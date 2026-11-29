@@ -1,0 +1,388 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Html.Tokenizer;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Types;
+
+type
+  TGpHtmlTokenKind = (
+    gpHtmlText,
+    gpHtmlStartTag,
+    gpHtmlEndTag,
+    gpHtmlComment,
+    gpHtmlDoctype,
+    gpHtmlCData,
+    gpHtmlProcessingInstruction,
+    gpHtmlError,
+    gpHtmlEOF
+  );
+
+  TGpHtmlAttribute = record
+    Name: string;
+    Value: string;
+    HasValue: Boolean;
+    class operator Initialize(out Dest: TGpHtmlAttribute);
+    class operator Finalize(var Dest: TGpHtmlAttribute);
+    class operator Assign(var Dest: TGpHtmlAttribute; const [ref] Src: TGpHtmlAttribute);
+  end;
+
+  TGpHtmlToken = record
+    Kind: TGpHtmlTokenKind;
+    Name: string;
+    Data: string;
+    Attributes: TArray<TGpHtmlAttribute>;
+    SelfClosing: Boolean;
+    Source: string;
+    class operator Initialize(out Dest: TGpHtmlToken);
+    class operator Finalize(var Dest: TGpHtmlToken);
+    class operator Assign(var Dest: TGpHtmlToken; const [ref] Src: TGpHtmlToken);
+    class function Text(const AText: string): TGpHtmlToken; static; inline;
+    class function StartTag(const AName: string; const AAttributes: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean): TGpHtmlToken; static; inline;
+    class function EndTag(const AName: string): TGpHtmlToken; static; inline;
+  end;
+
+  TGpHtmlTokenizer = record
+  public
+    class function Tokenize(const ASource: string): TArray<TGpHtmlToken>; static;
+  end;
+
+implementation
+
+function IsSpace(C: Char): Boolean; inline;
+begin
+  Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13) or (C = #12);
+end;
+
+function IsNameStart(C: Char): Boolean; inline;
+begin
+  Result := ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or (C = '_') or (C = ':') or (Ord(C) >= $80);
+end;
+
+function IsNameChar(C: Char): Boolean; inline;
+begin
+  Result := IsNameStart(C) or ((C >= '0') and (C <= '9')) or (C = '-') or (C = '.');
+end;
+
+class operator TGpHtmlAttribute.Initialize(out Dest: TGpHtmlAttribute);
+begin
+  Dest.Name := '';
+  Dest.Value := '';
+  Dest.HasValue := False;
+end;
+
+class operator TGpHtmlAttribute.Finalize(var Dest: TGpHtmlAttribute);
+begin
+end;
+
+class operator TGpHtmlAttribute.Assign(var Dest: TGpHtmlAttribute; const [ref] Src: TGpHtmlAttribute);
+begin
+  Dest.Name := Src.Name;
+  Dest.Value := Src.Value;
+  Dest.HasValue := Src.HasValue;
+end;
+
+class operator TGpHtmlToken.Initialize(out Dest: TGpHtmlToken);
+begin
+  Dest.Kind := gpHtmlText;
+  Dest.Name := '';
+  Dest.Data := '';
+  Dest.Attributes := nil;
+  Dest.SelfClosing := False;
+  Dest.Source := '';
+end;
+
+class operator TGpHtmlToken.Finalize(var Dest: TGpHtmlToken);
+begin
+end;
+
+class operator TGpHtmlToken.Assign(var Dest: TGpHtmlToken; const [ref] Src: TGpHtmlToken);
+begin
+  Dest.Kind := Src.Kind;
+  Dest.Name := Src.Name;
+  Dest.Data := Src.Data;
+  Dest.Attributes := Src.Attributes;
+  Dest.SelfClosing := Src.SelfClosing;
+  Dest.Source := Src.Source;
+end;
+
+class function TGpHtmlToken.Text(const AText: string): TGpHtmlToken;
+begin
+  Result.Kind := gpHtmlText;
+  Result.Data := AText;
+end;
+
+class function TGpHtmlToken.StartTag(const AName: string; const AAttributes: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean): TGpHtmlToken;
+begin
+  Result.Kind := gpHtmlStartTag;
+  Result.Name := AName;
+  Result.Attributes := AAttributes;
+  Result.SelfClosing := ASelfClosing;
+end;
+
+class function TGpHtmlToken.EndTag(const AName: string): TGpHtmlToken;
+begin
+  Result.Kind := gpHtmlEndTag;
+  Result.Name := AName;
+end;
+
+function StartsWith(const S: string; const Prefix: string; Pos: Integer): Boolean; inline;
+begin
+  Result := SameText(Copy(S, Pos, Length(Prefix)), Prefix);
+end;
+
+procedure AddToken(var Tokens: TArray<TGpHtmlToken>; const Token: TGpHtmlToken);
+begin
+  SetLength(Tokens, Length(Tokens) + 1);
+  Tokens[High(Tokens)] := Token;
+end;
+
+procedure AddAttribute(var Attributes: TArray<TGpHtmlAttribute>; const Name, Value: string; const HasValue: Boolean);
+begin
+  SetLength(Attributes, Length(Attributes) + 1);
+  Attributes[High(Attributes)].Name := LowerCase(Name);
+  Attributes[High(Attributes)].Value := Value;
+  Attributes[High(Attributes)].HasValue := HasValue;
+end;
+
+procedure AddText(var Tokens: TArray<TGpHtmlToken>; const S: string; StartPos, EndPos: Integer);
+begin
+  if EndPos > StartPos then
+    AddToken(Tokens, TGpHtmlToken.Text(Copy(S, StartPos, EndPos - StartPos)));
+end;
+
+function ReadName(const S: string; var I: Integer; const L: Integer): string;
+var
+  Start: Integer;
+begin
+  Start := I;
+  while (I <= L) and IsNameChar(S[I]) do
+    Inc(I);
+  Result := LowerCase(Copy(S, Start, I - Start));
+end;
+
+function ParseAttributes(const S: string; var I: Integer; const L: Integer; out SelfClosing: Boolean): TArray<TGpHtmlAttribute>;
+var
+  AttrName, AttrValue, Quote: string;
+  HasValue: Boolean;
+begin
+  Result := nil;
+  SelfClosing := False;
+  while I <= L do
+  begin
+    while (I <= L) and IsSpace(S[I]) do
+      Inc(I);
+    if I > L then
+      Break;
+    if S[I] = '>' then
+    begin
+      Inc(I);
+      Break;
+    end;
+    if (S[I] = '/') and (I + 1 <= L) and (S[I + 1] = '>') then
+    begin
+      SelfClosing := True;
+      Inc(I, 2);
+      Break;
+    end;
+    if S[I] = '/' then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    AttrName := ReadName(S, I, L);
+    if AttrName = '' then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    while (I <= L) and IsSpace(S[I]) do
+      Inc(I);
+    HasValue := False;
+    AttrValue := '';
+    if (I <= L) and (S[I] = '=') then
+    begin
+      HasValue := True;
+      Inc(I);
+      while (I <= L) and IsSpace(S[I]) do
+        Inc(I);
+      if I <= L then
+      begin
+        if (S[I] = '''') or (S[I] = '"') then
+        begin
+          Quote := S[I];
+          Inc(I);
+          var ValueStart := I;
+          while (I <= L) and (S[I] <> Quote[1]) do
+            Inc(I);
+          AttrValue := Copy(S, ValueStart, I - ValueStart);
+          if I <= L then
+            Inc(I);
+        end
+        else
+        begin
+          var ValueStart := I;
+          while (I <= L) and not IsSpace(S[I]) and (S[I] <> '>') and not ((S[I] = '/') and (I + 1 <= L) and (S[I + 1] = '>')) do
+            Inc(I);
+          AttrValue := Copy(S, ValueStart, I - ValueStart);
+        end;
+      end;
+    end;
+    AddAttribute(Result, AttrName, AttrValue, HasValue);
+  end;
+end;
+
+class function TGpHtmlTokenizer.Tokenize(const ASource: string): TArray<TGpHtmlToken>;
+var
+  S: string;
+  L, I, StartPos, ClosePos, NameStart: Integer;
+  Name, Data: string;
+  SelfClosing: Boolean;
+  Attrs: TArray<TGpHtmlAttribute>;
+  Token: TGpHtmlToken;
+begin
+  Result := nil;
+  S := ASource;
+  L := Length(S);
+  I := 1;
+  while I <= L do
+  begin
+    if S[I] <> '<' then
+    begin
+      StartPos := I;
+      while (I <= L) and (S[I] <> '<') do
+        Inc(I);
+      AddText(Result, S, StartPos, I);
+      Continue;
+    end;
+
+    if StartsWith(S, '<!--', I) then
+    begin
+      StartPos := I + 4;
+      ClosePos := Pos('-->', S, StartPos);
+      if ClosePos = 0 then
+        ClosePos := L + 1;
+      Token := TGpHtmlToken.Text('');
+      Token.Kind := gpHtmlComment;
+      Token.Data := Copy(S, StartPos, ClosePos - StartPos);
+      Token.Source := Copy(S, I, (ClosePos + 3) - I);
+      AddToken(Result, Token);
+      I := ClosePos + 3;
+      Continue;
+    end;
+
+    if StartsWith(S, '<![CDATA[', I) then
+    begin
+      StartPos := I + 9;
+      ClosePos := Pos(']]>', S, StartPos);
+      if ClosePos = 0 then
+        ClosePos := L + 1;
+      Token.Kind := gpHtmlCData;
+      Token.Data := Copy(S, StartPos, ClosePos - StartPos);
+      Token.Source := Copy(S, I, (ClosePos + 3) - I);
+      AddToken(Result, Token);
+      I := ClosePos + 3;
+      Continue;
+    end;
+
+    if StartsWith(S, '<!DOCTYPE', I) or StartsWith(S, '<!doctype', I) then
+    begin
+      StartPos := I;
+      ClosePos := Pos('>', S, I + 9);
+      if ClosePos = 0 then
+        ClosePos := L;
+      Data := Copy(S, I + 9, ClosePos - (I + 9));
+      Token.Kind := gpHtmlDoctype;
+      Token.Data := Trim(Data);
+      Name := Trim(Data);
+      Token.Name := Name;
+      Token.Source := Copy(S, I, ClosePos - I + 1);
+      AddToken(Result, Token);
+      I := ClosePos + 1;
+      Continue;
+    end;
+
+    if StartsWith(S, '<!', I) then
+    begin
+      ClosePos := Pos('>', S, I + 2);
+      if ClosePos = 0 then
+        ClosePos := L;
+      Token.Kind := gpHtmlDoctype;
+      Token.Data := Copy(S, I + 2, ClosePos - (I + 2));
+      Token.Source := Copy(S, I, ClosePos - I + 1);
+      AddToken(Result, Token);
+      I := ClosePos + 1;
+      Continue;
+    end;
+
+    if StartsWith(S, '<?', I) then
+    begin
+      ClosePos := Pos('>', S, I + 2);
+      if ClosePos = 0 then
+        ClosePos := L;
+      Token.Kind := gpHtmlProcessingInstruction;
+      Token.Data := Copy(S, I + 2, ClosePos - (I + 2));
+      Token.Source := Copy(S, I, ClosePos - I + 1);
+      AddToken(Result, Token);
+      I := ClosePos + 1;
+      Continue;
+    end;
+
+    if StartsWith(S, '</', I) then
+    begin
+      NameStart := I + 2;
+      while (NameStart <= L) and IsSpace(S[NameStart]) do
+        Inc(NameStart);
+      var NamePos := NameStart;
+      Name := ReadName(S, NamePos, L);
+      ClosePos := Pos('>', S, NamePos);
+      if ClosePos = 0 then
+        ClosePos := L + 1;
+      Token.Kind := gpHtmlEndTag;
+      Token.Name := Name;
+      Token.Source := Copy(S, I, ClosePos - I + 1);
+      AddToken(Result, Token);
+      I := ClosePos + 1;
+      Continue;
+    end;
+
+    if (I + 1 <= L) and IsNameStart(S[I + 1]) then
+    begin
+      var NamePos := I + 1;
+      Name := ReadName(S, NamePos, L);
+      Attrs := ParseAttributes(S, NamePos, L, SelfClosing);
+      Token.Kind := gpHtmlStartTag;
+      Token.Name := Name;
+      Token.Attributes := Attrs;
+      Token.SelfClosing := SelfClosing;
+      Token.Source := '';
+      AddToken(Result, Token);
+      I := NamePos;
+      Continue;
+    end;
+
+    AddText(Result, S, I, I + 1);
+    Inc(I);
+  end;
+
+  Token.Kind := gpHtmlEOF;
+  Token.Name := '';
+  Token.Data := '';
+  Token.Attributes := nil;
+  Token.SelfClosing := False;
+  Token.Source := '';
+  AddToken(Result, Token);
+end;
+
+end.
