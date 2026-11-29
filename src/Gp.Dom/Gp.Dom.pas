@@ -1,0 +1,639 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Dom;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Classes,
+  System.Generics.Collections,
+  Gp.Html.TreeBuilder;
+
+type
+  TGpNodeKind = (
+    gpNodeDocument,
+    gpNodeElement,
+    gpNodeText,
+    gpNodeComment,
+    gpNodeDocumentType,
+    gpNodeCData,
+    gpNodeDocumentFragment
+  );
+
+  TGpNode = class;
+  TGpElement = class;
+  TGpDocument = class;
+  TGpNodeList = TArray<TGpNode>;
+  TGpElementList = TArray<TGpElement>;
+
+  TGpAttr = record
+    Name: string;
+    Value: string;
+    HasValue: Boolean;
+  end;
+
+  TGpNodeListEnumerator = class;
+
+  TGpNode = class
+  private
+    FKind: TGpNodeKind;
+    FName: string;
+    FData: string;
+    FParent: TGpNode;
+    FChildren: TArray<TGpNode>;
+    FAttributes: TArray<TGpAttr>;
+    function GetChildCount: Integer; inline;
+    function GetChild(Index: Integer): TGpNode; inline;
+    function GetTextContent: string;
+    function GetFirstChild: TGpNode; inline;
+    function GetLastChild: TGpNode; inline;
+    function GetOwnerDocument: TGpDocument;
+  public
+    constructor Create(const AKind: TGpNodeKind; const AName: string = ''; const AData: string = '');
+    destructor Destroy; override;
+    function AppendChild(ANode: TGpNode): TGpNode;
+    function RemoveChild(ANode: TGpNode): TGpNode;
+    procedure Clear;
+    function GetEnumerator: TGpNodeListEnumerator;
+    function Clone(const ADeep: Boolean = True): TGpNode;
+    property Kind: TGpNodeKind read FKind;
+    property Name: string read FName;
+    property Data: string read FData;
+    property Parent: TGpNode read FParent;
+    property Children: TGpNodeList read FChildren;
+    property ChildCount: Integer read GetChildCount;
+    property Child[Index: Integer]: TGpNode read GetChild; default;
+    property FirstChild: TGpNode read GetFirstChild;
+    property LastChild: TGpNode read GetLastChild;
+    property TextContent: string read GetTextContent;
+    property OwnerDocument: TGpDocument read GetOwnerDocument;
+  end;
+
+  TGpNodeListEnumerator = class(TEnumerator<TGpNode>)
+  private
+    FNodes: TGpNodeList;
+    FIndex: Integer;
+  public
+    constructor Create(const ANodes: TGpNodeList);
+    function DoMoveNext: Boolean; override;
+    function DoGetCurrent: TGpNode; override;
+  end;
+
+  TGpDocumentType = class(TGpNode)
+  public
+    constructor Create(const AName: string; const AData: string = '');
+  end;
+
+  TGpDocumentFragment = class(TGpNode)
+  public
+    constructor Create;
+  end;
+
+  TGpText = class(TGpNode)
+  public
+    constructor Create(const AData: string);
+  end;
+
+  TGpComment = class(TGpNode)
+  public
+    constructor Create(const AData: string);
+  end;
+
+  TGpElement = class(TGpNode)
+  private
+    function GetId: string;
+    function GetClassName: string;
+    function GetAttributes: TArray<TGpAttr>;
+  public
+    constructor Create(const ATagName: string);
+    function HasAttribute(const AName: string): Boolean;
+    function GetAttribute(const AName: string; out AValue: string): Boolean;
+    function GetAttributeOrDefault(const AName, ADefault: string): string;
+    procedure SetAttribute(const AName, AValue: string);
+    procedure RemoveAttribute(const AName: string);
+    function ClassList: TArray<string>;
+    function HasClass(const AClassName: string): Boolean;
+    function Matches(const ASelector: string): Boolean;
+    function QuerySelector(const ASelector: string): TGpElement;
+    function QuerySelectorAll(const ASelector: string): TGpElementList;
+    function GetElementsByTagName(const ATagName: string): TGpElementList;
+    function GetElementsByClassName(const AClassName: string): TGpElementList;
+    property TagName: string read FName;
+    property Id: string read GetId;
+    property ClassName: string read GetClassName;
+    property Attributes: TArray<TGpAttr> read GetAttributes;
+  end;
+
+  TGpDocument = class(TGpNode)
+  private
+    FDocumentElement: TGpElement;
+    FTitle: string;
+  public
+    constructor Create;
+    class function Parse(const AHtml: string): TGpDocument; static;
+    class function FromHtml(const AHtml: string): TGpDocument; static; inline;
+    class function FromNode(const ANode: TGpHtmlNode): TGpDocument; static;
+    function GetElementById(const AId: string): TGpElement;
+    function QuerySelector(const ASelector: string): TGpElement;
+    function QuerySelectorAll(const ASelector: string): TGpElementList;
+    function GetElementsByTagName(const ATagName: string): TGpElementList;
+    function GetElementsByClassName(const AClassName: string): TGpElementList;
+    function CreateElement(const ATagName: string): TGpElement;
+    function CreateTextNode(const AData: string): TGpText;
+    function CreateComment(const AData: string): TGpComment;
+    function CreateDocumentFragment: TGpDocumentFragment;
+    property DocumentElement: TGpElement read FDocumentElement;
+    property Title: string read FTitle;
+  end;
+
+  TGpDom = record
+  public
+    class function Parse(const AHtml: string): TGpDocument; static; inline;
+    class function Matches(const AElement: TGpElement; const ASelector: string): Boolean; static;
+    class function QuerySelector(const ARoot: TGpNode; const ASelector: string): TGpElement; static;
+    class function QuerySelectorAll(const ARoot: TGpNode; const ASelector: string): TGpElementList; static;
+  end;
+
+implementation
+
+function IsSpace(C: Char): Boolean; inline;
+begin
+  Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13) or (C = #12);
+end;
+
+function SplitGroups(const S: string): TArray<string>;
+var
+  Groups: TArray<string>;
+  Cur: string;
+  I, L, Depth: Integer;
+begin
+  Result := nil; Cur := ''; I := 1; L := Length(S); Depth := 0;
+  while I <= L do
+  begin
+    if S[I] = '[' then Inc(Depth);
+    if S[I] = ']' then Dec(Depth);
+    if (S[I] = ',') and (Depth = 0) then
+    begin
+      Cur := Trim(Cur);
+      if Cur <> '' then
+      begin SetLength(Groups, Length(Groups) + 1); Groups[High(Groups)] := Cur; end;
+      Cur := '';
+    end
+    else Cur := Cur + S[I];
+    Inc(I);
+  end;
+  Cur := Trim(Cur);
+  if Cur <> '' then
+  begin SetLength(Groups, Length(Groups) + 1); Groups[High(Groups)] := Cur; end;
+  Result := Groups;
+end;
+
+function SplitSequence(const S: string): TArray<string>;
+var
+  Parts: TArray<string>;
+  Cur: string;
+  I, L, Depth: Integer;
+begin
+  Result := nil; Cur := ''; I := 1; L := Length(S); Depth := 0;
+  while I <= L do
+  begin
+    if S[I] = '[' then Inc(Depth);
+    if S[I] = ']' then Dec(Depth);
+    if (Depth = 0) and ((S[I] = '>') or IsSpace(S[I])) then
+    begin
+      if Trim(Cur) <> '' then
+      begin SetLength(Parts, Length(Parts) + 1); Parts[High(Parts)] := Trim(Cur); Cur := ''; end;
+      if S[I] = '>' then
+      begin SetLength(Parts, Length(Parts) + 1); Parts[High(Parts)] := '>'; end;
+    end
+    else Cur := Cur + S[I];
+    Inc(I);
+  end;
+  if Trim(Cur) <> '' then
+  begin SetLength(Parts, Length(Parts) + 1); Parts[High(Parts)] := Trim(Cur); end;
+  Result := Parts;
+end;
+
+function MatchSimple(const E: TGpElement; const Simple: string): Boolean;
+var
+  S, Tag, Rest, AttrName, AttrValue, AttrVal, Op, Body: string;
+  P, Q, Eq: Integer;
+  HasValue: Boolean;
+  Parts: TArray<string>;
+begin
+  Result := False;
+  if E = nil then Exit;
+  S := Trim(Simple);
+  if S = '' then Exit;
+  if S = '*' then Exit(True);
+  P := 1;
+  while (P <= Length(S)) and not (S[P] = '#') and not (S[P] = '.') and not (S[P] = '[') do Inc(P);
+  Tag := Copy(S, 1, P - 1);
+  Rest := Copy(S, P, MaxInt);
+  if (Tag <> '') and not SameText(Tag, E.TagName) then Exit;
+  while Rest <> '' do
+  begin
+    if Rest.StartsWith('.') then
+    begin
+      Q := 2;
+      while (Q <= Length(Rest)) and not (Rest[Q] = '.') and not (Rest[Q] = '#') and not (Rest[Q] = '[') do Inc(Q);
+      if not E.HasClass(Copy(Rest, 2, Q - 2)) then Exit;
+      Rest := Copy(Rest, Q, MaxInt);
+    end
+    else if Rest.StartsWith('#') then
+    begin
+      Q := 2;
+      while (Q <= Length(Rest)) and not (Rest[Q] = '.') and not (Rest[Q] = '#') and not (Rest[Q] = '[') do Inc(Q);
+      if not SameText(Copy(Rest, 2, Q - 2), E.Id) then Exit;
+      Rest := Copy(Rest, Q, MaxInt);
+    end
+    else if Rest.StartsWith('[') then
+    begin
+      Q := Pos(']', Rest);
+      if Q = 0 then Exit;
+      Body := Copy(Rest, 2, Q - 2);
+      Eq := Pos('=', Body);
+      HasValue := Eq > 0;
+      Op := '=';
+      AttrValue := '';
+      if HasValue then
+      begin
+        AttrName := Trim(Copy(Body, 1, Eq - 1));
+        AttrValue := Trim(Copy(Body, Eq + 1, MaxInt));
+        if AttrValue.StartsWith('~=') then begin Op := '~='; AttrValue := Trim(Copy(AttrValue, 3, MaxInt)); end
+        else if AttrValue.StartsWith('|=') then begin Op := '|='; AttrValue := Trim(Copy(AttrValue, 3, MaxInt)); end
+        else if AttrValue.StartsWith('^=') then begin Op := '^='; AttrValue := Trim(Copy(AttrValue, 3, MaxInt)); end
+        else if AttrValue.StartsWith('$=') then begin Op := '$='; AttrValue := Trim(Copy(AttrValue, 3, MaxInt)); end
+        else if AttrValue.StartsWith('*=') then begin Op := '*='; AttrValue := Trim(Copy(AttrValue, 3, MaxInt)); end
+        else if AttrValue.StartsWith('=') then AttrValue := Trim(Copy(AttrValue, 2, MaxInt));
+        if (AttrValue.Length >= 2) and (((AttrValue[1] = '''') and (AttrValue[AttrValue.Length] = '''')) or ((AttrValue[1] = '"') and (AttrValue[AttrValue.Length] = '"'))) then
+          AttrValue := Copy(AttrValue, 2, AttrValue.Length - 2);
+      end
+      else AttrName := Trim(Body);
+      if not E.HasAttribute(AttrName) then Exit;
+      if HasValue then
+      begin
+        if not E.GetAttribute(AttrName, AttrVal) then Exit;
+        if Op = '=' then begin if AttrVal <> AttrValue then Exit; end
+        else if Op = '~=' then
+        begin
+          Parts := AttrVal.Split([' ', #9, #10, #13]);
+          var Found := False;
+          for var W in Parts do if W = AttrValue then Found := True;
+          if not Found then Exit;
+        end
+        else if Op = '|=' then begin if not ((AttrVal = AttrValue) or AttrVal.StartsWith(AttrValue + '-')) then Exit; end
+        else if Op = '^=' then begin if not AttrVal.StartsWith(AttrValue) then Exit; end
+        else if Op = '$=' then begin if not AttrVal.EndsWith(AttrValue) then Exit; end
+        else if Op = '*=' then begin if not AttrVal.Contains(AttrValue) then Exit; end;
+      end;
+      Rest := Copy(Rest, Q + 1, MaxInt);
+    end
+    else Exit;
+  end;
+  Result := True;
+end;
+
+function MatchSequence(const E: TGpElement; const Parts: TArray<string>; const StartIndex: Integer): Boolean;
+var
+  I: Integer;
+  ParentElement: TGpElement;
+  Ancestor: TGpNode;
+begin
+  Result := False;
+  if E = nil then Exit;
+  if (StartIndex < 0) or (StartIndex >= Length(Parts)) then Exit;
+  if not MatchSimple(E, Parts[StartIndex]) then Exit;
+  if StartIndex = 0 then Exit(True);
+  I := StartIndex - 1;
+  if Parts[I] = '>' then
+  begin
+    ParentElement := nil;
+    if (E.Parent <> nil) and (E.Parent.Kind = gpNodeElement) then ParentElement := TGpElement(E.Parent);
+    if ParentElement = nil then Exit;
+    Exit(MatchSequence(ParentElement, Parts, I - 1));
+  end;
+  Ancestor := E.Parent;
+  while Ancestor <> nil do
+  begin
+    if Ancestor.Kind = gpNodeElement then
+      if MatchSequence(TGpElement(Ancestor), Parts, I) then Exit(True);
+    Ancestor := Ancestor.Parent;
+  end;
+end;
+
+function ElementMatches(const E: TGpElement; const Selector: string): Boolean;
+var
+  Groups, Parts: TArray<string>;
+begin
+  Result := False;
+  if E = nil then Exit;
+  Groups := SplitGroups(Selector);
+  for var G in Groups do
+  begin
+    Parts := SplitSequence(G);
+    if Length(Parts) = 0 then Continue;
+    if (Parts[High(Parts)] = '>') then SetLength(Parts, Length(Parts) - 1);
+    if MatchSequence(E, Parts, High(Parts)) then Exit(True);
+  end;
+end;
+
+procedure CollectMatches(const Root: TGpNode; const Selector: string; var Results: TGpElementList);
+begin
+  if Root = nil then Exit;
+  if (Root.Kind = gpNodeElement) and ElementMatches(TGpElement(Root), Selector) then
+  begin SetLength(Results, Length(Results) + 1); Results[High(Results)] := TGpElement(Root); end;
+  for var C in Root.Children do CollectMatches(C, Selector, Results);
+end;
+
+function FindById(const Root: TGpNode; const AId: string): TGpElement;
+begin
+  Result := nil;
+  if Root = nil then Exit;
+  if (Root.Kind = gpNodeElement) and SameText(TGpElement(Root).Id, AId) then Exit(TGpElement(Root));
+  for var C in Root.Children do
+  begin Result := FindById(C, AId); if Result <> nil then Exit; end;
+end;
+
+procedure CollectByTag(const Root: TGpNode; const TagName: string; var Results: TGpElementList);
+begin
+  if Root = nil then Exit;
+  if (Root.Kind = gpNodeElement) and ((TagName = '*') or SameText(Root.Name, TagName)) then
+  begin SetLength(Results, Length(Results) + 1); Results[High(Results)] := TGpElement(Root); end;
+  for var C in Root.Children do CollectByTag(C, TagName, Results);
+end;
+
+procedure CollectByClass(const Root: TGpNode; const ClassName: string; var Results: TGpElementList);
+begin
+  if Root = nil then Exit;
+  if (Root.Kind = gpNodeElement) and TGpElement(Root).HasClass(ClassName) then
+  begin SetLength(Results, Length(Results) + 1); Results[High(Results)] := TGpElement(Root); end;
+  for var C in Root.Children do CollectByClass(C, ClassName, Results);
+end;
+
+constructor TGpNode.Create(const AKind: TGpNodeKind; const AName: string; const AData: string);
+begin
+  inherited Create;
+  FKind := AKind; FName := AName; FData := AData; FParent := nil; FChildren := nil; FAttributes := nil;
+end;
+
+destructor TGpNode.Destroy;
+begin Clear; inherited Destroy; end;
+
+procedure TGpNode.Clear;
+begin
+  for var C in FChildren do C.Free;
+  FChildren := nil;
+end;
+
+function TGpNode.AppendChild(ANode: TGpNode): TGpNode;
+begin
+  if ANode = nil then Exit(nil);
+  if ANode.FParent <> nil then ANode.FParent.RemoveChild(ANode);
+  SetLength(FChildren, Length(FChildren) + 1);
+  FChildren[High(FChildren)] := ANode;
+  ANode.FParent := Self;
+  Result := ANode;
+end;
+
+function TGpNode.RemoveChild(ANode: TGpNode): TGpNode;
+var
+  I, K, N: Integer;
+begin
+  Result := nil; N := Length(FChildren);
+  for I := 0 to N - 1 do
+    if FChildren[I] = ANode then
+    begin
+      Result := FChildren[I];
+      for K := I to N - 2 do FChildren[K] := FChildren[K + 1];
+      SetLength(FChildren, N - 1);
+      if Result <> nil then Result.FParent := nil;
+      Exit;
+    end;
+end;
+
+function TGpNode.Clone(const ADeep: Boolean): TGpNode;
+begin
+  case FKind of
+    gpNodeElement: begin Result := TGpElement.Create(FName); Result.FAttributes := FAttributes; end;
+    gpNodeText: Result := TGpText.Create(FData);
+    gpNodeComment: Result := TGpComment.Create(FData);
+    gpNodeDocumentType: Result := TGpDocumentType.Create(FName, FData);
+    gpNodeCData: Result := TGpNode.Create(gpNodeCData, FName, FData);
+    gpNodeDocumentFragment: Result := TGpDocumentFragment.Create;
+    gpNodeDocument: Result := TGpDocument.Create;
+  else
+    Result := TGpNode.Create(FKind, FName, FData);
+  end;
+  if ADeep then for var C in FChildren do Result.AppendChild(C.Clone(True));
+end;
+
+function TGpNode.GetChildCount: Integer; begin Result := Length(FChildren); end;
+function TGpNode.GetChild(Index: Integer): TGpNode; begin Result := FChildren[Index]; end;
+function TGpNode.GetFirstChild: TGpNode; begin if Length(FChildren) = 0 then Result := nil else Result := FChildren[0]; end;
+function TGpNode.GetLastChild: TGpNode; begin if Length(FChildren) = 0 then Result := nil else Result := FChildren[High(FChildren)]; end;
+
+function TGpNode.GetTextContent: string;
+begin
+  Result := '';
+  if FKind = gpNodeText then Exit(FData);
+  if FKind = gpNodeCData then Exit(FData);
+  for var C in FChildren do Result := Result + C.TextContent;
+end;
+
+function TGpNode.GetOwnerDocument: TGpDocument;
+var N: TGpNode;
+begin
+  N := Self;
+  while (N <> nil) and (N.Kind <> gpNodeDocument) do N := N.Parent;
+  if (N <> nil) and (N.Kind = gpNodeDocument) then Result := TGpDocument(N) else Result := nil;
+end;
+
+function TGpNode.GetEnumerator: TGpNodeListEnumerator;
+begin Result := TGpNodeListEnumerator.Create(FChildren); end;
+
+constructor TGpNodeListEnumerator.Create(const ANodes: TGpNodeList);
+begin inherited Create; FNodes := ANodes; FIndex := -1; end;
+
+function TGpNodeListEnumerator.DoMoveNext: Boolean;
+begin Inc(FIndex); Result := FIndex < Length(FNodes); end;
+
+function TGpNodeListEnumerator.DoGetCurrent: TGpNode;
+begin Result := FNodes[FIndex]; end;
+
+constructor TGpDocumentType.Create(const AName: string; const AData: string);
+begin inherited Create(gpNodeDocumentType, AName, AData); end;
+
+constructor TGpDocumentFragment.Create; begin inherited Create(gpNodeDocumentFragment); end;
+constructor TGpText.Create(const AData: string); begin inherited Create(gpNodeText, '', AData); end;
+constructor TGpComment.Create(const AData: string); begin inherited Create(gpNodeComment, '', AData); end;
+constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); end;
+
+function TGpElement.GetId: string; begin Result := GetAttributeOrDefault('id', ''); end;
+function TGpElement.GetClassName: string; begin Result := GetAttributeOrDefault('class', ''); end;
+function TGpElement.GetAttributes: TArray<TGpAttr>; begin Result := FAttributes; end;
+
+function TGpElement.HasAttribute(const AName: string): Boolean;
+var Dummy: string;
+begin Result := GetAttribute(AName, Dummy); end;
+
+function TGpElement.GetAttribute(const AName: string; out AValue: string): Boolean;
+begin
+  AValue := '';
+  for var A in FAttributes do
+    if SameText(A.Name, AName) then begin AValue := A.Value; Exit(True); end;
+  Result := False;
+end;
+
+function TGpElement.GetAttributeOrDefault(const AName, ADefault: string): string;
+begin if not GetAttribute(AName, Result) then Result := ADefault; end;
+
+procedure TGpElement.SetAttribute(const AName, AValue: string);
+begin
+  for var I := 0 to Length(FAttributes) - 1 do
+    if SameText(FAttributes[I].Name, AName) then
+    begin FAttributes[I].Value := AValue; FAttributes[I].HasValue := True; Exit; end;
+  SetLength(FAttributes, Length(FAttributes) + 1);
+  FAttributes[High(FAttributes)].Name := LowerCase(AName);
+  FAttributes[High(FAttributes)].Value := AValue;
+  FAttributes[High(FAttributes)].HasValue := True;
+end;
+
+procedure TGpElement.RemoveAttribute(const AName: string);
+var I, K: Integer;
+begin
+  for I := 0 to Length(FAttributes) - 1 do
+    if SameText(FAttributes[I].Name, AName) then
+    begin
+      for K := I to Length(FAttributes) - 2 do FAttributes[K] := FAttributes[K + 1];
+      SetLength(FAttributes, Length(FAttributes) - 1);
+      Exit;
+    end;
+end;
+
+function TGpElement.ClassList: TArray<string>;
+var Parts: TArray<string>;
+begin
+  Parts := ClassName.Split([' ', #9, #10, #13]);
+  Result := nil;
+  for var P in Parts do if P <> '' then begin SetLength(Result, Length(Result) + 1); Result[High(Result)] := P; end;
+end;
+
+function TGpElement.HasClass(const AClassName: string): Boolean;
+begin
+  for var C in ClassList do if C = AClassName then Exit(True);
+  Result := False;
+end;
+
+function TGpElement.Matches(const ASelector: string): Boolean; begin Result := ElementMatches(Self, ASelector); end;
+
+function TGpElement.QuerySelector(const ASelector: string): TGpElement;
+begin
+  Result := nil;
+  for var C in FChildren do
+  begin
+    if C.Kind = gpNodeElement then
+    begin
+      if TGpElement(C).Matches(ASelector) then Exit(TGpElement(C));
+      Result := TGpElement(C).QuerySelector(ASelector);
+      if Result <> nil then Exit;
+    end;
+  end;
+end;
+
+function TGpElement.QuerySelectorAll(const ASelector: string): TGpElementList;
+begin
+  Result := nil;
+  for var C in FChildren do CollectMatches(C, ASelector, Result);
+end;
+
+function TGpElement.GetElementsByTagName(const ATagName: string): TGpElementList;
+begin Result := nil; for var C in FChildren do CollectByTag(C, ATagName, Result); end;
+
+function TGpElement.GetElementsByClassName(const AClassName: string): TGpElementList;
+begin Result := nil; for var C in FChildren do CollectByClass(C, AClassName, Result); end;
+
+constructor TGpDocument.Create; begin inherited Create(gpNodeDocument); FDocumentElement := nil; FTitle := ''; end;
+
+class function TGpDocument.Parse(const AHtml: string): TGpDocument; begin Result := FromHtml(AHtml); end;
+class function TGpDocument.FromHtml(const AHtml: string): TGpDocument;
+begin Result := FromNode(TGpHtmlTreeBuilder.Build(AHtml)); end;
+
+class function TGpDocument.FromNode(const ANode: TGpHtmlNode): TGpDocument;
+var Doc: TGpDocument; TitleEl: TGpElement;
+  function Convert(N: TGpHtmlNode): TGpNode;
+  begin
+    case N.Kind of
+      gpHtmlDocument: Result := Doc;
+      gpHtmlElement:
+        begin
+          Result := TGpElement.Create(N.Name);
+          for var A in N.Attributes do
+          begin
+            SetLength(Result.FAttributes, Length(Result.FAttributes) + 1);
+            Result.FAttributes[High(Result.FAttributes)].Name := LowerCase(A.Name);
+            Result.FAttributes[High(Result.FAttributes)].Value := A.Value;
+            Result.FAttributes[High(Result.FAttributes)].HasValue := A.HasValue;
+          end;
+        end;
+      gpHtmlText: Result := TGpText.Create(N.Data);
+      gpHtmlComment: Result := TGpComment.Create(N.Data);
+      gpHtmlDoctype: Result := TGpDocumentType.Create(N.Name, N.Data);
+      gpHtmlCData: Result := TGpNode.Create(gpNodeCData, N.Name, N.Data);
+      gpHtmlDocumentFragment: Result := TGpDocumentFragment.Create;
+    else
+      Result := TGpNode.Create(gpNodeElement, N.Name, N.Data);
+    end;
+    for var C in N.Children do
+      if N.Kind = gpHtmlDocument then Doc.AppendChild(Convert(C))
+      else Result.AppendChild(Convert(C));
+  end;
+begin
+  Doc := TGpDocument.Create;
+  if ANode <> nil then
+  begin
+    if ANode.Kind = gpHtmlDocument then Convert(ANode)
+    else Doc.AppendChild(Convert(ANode));
+  end;
+  Doc.FDocumentElement := TGpDom.QuerySelector(Doc, 'html');
+  TitleEl := TGpDom.QuerySelector(Doc, 'title');
+  if TitleEl <> nil then Doc.FTitle := TitleEl.TextContent;
+  if (ANode <> nil) and (ANode.Kind = gpHtmlDocument) then ANode.Free;
+  Result := Doc;
+end;
+
+function TGpDocument.GetElementById(const AId: string): TGpElement; begin Result := FindById(Self, AId); end;
+function TGpDocument.QuerySelector(const ASelector: string): TGpElement; begin Result := TGpDom.QuerySelector(Self, ASelector); end;
+function TGpDocument.QuerySelectorAll(const ASelector: string): TGpElementList; begin Result := TGpDom.QuerySelectorAll(Self, ASelector); end;
+function TGpDocument.GetElementsByTagName(const ATagName: string): TGpElementList; begin Result := nil; CollectByTag(Self, ATagName, Result); end;
+function TGpDocument.GetElementsByClassName(const AClassName: string): TGpElementList; begin Result := nil; CollectByClass(Self, AClassName, Result); end;
+function TGpDocument.CreateElement(const ATagName: string): TGpElement; begin Result := TGpElement.Create(ATagName); end;
+function TGpDocument.CreateTextNode(const AData: string): TGpText; begin Result := TGpText.Create(AData); end;
+function TGpDocument.CreateComment(const AData: string): TGpComment; begin Result := TGpComment.Create(AData); end;
+function TGpDocument.CreateDocumentFragment: TGpDocumentFragment; begin Result := TGpDocumentFragment.Create; end;
+
+class function TGpDom.Parse(const AHtml: string): TGpDocument; begin Result := TGpDocument.Parse(AHtml); end;
+class function TGpDom.Matches(const AElement: TGpElement; const ASelector: string): Boolean; begin Result := ElementMatches(AElement, ASelector); end;
+
+class function TGpDom.QuerySelector(const ARoot: TGpNode; const ASelector: string): TGpElement;
+begin
+  Result := nil;
+  if ARoot = nil then Exit;
+  if (ARoot.Kind = gpNodeElement) and ElementMatches(TGpElement(ARoot), ASelector) then Exit(TGpElement(ARoot));
+  for var C in ARoot.Children do
+  begin Result := QuerySelector(C, ASelector); if Result <> nil then Exit; end;
+end;
+
+class function TGpDom.QuerySelectorAll(const ARoot: TGpNode; const ASelector: string): TGpElementList;
+begin Result := nil; CollectMatches(ARoot, ASelector, Result); end;
+
+end.

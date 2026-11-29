@@ -1,6 +1,6 @@
 # GeckoPas plan — small executable steps
 
-This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Current: Phase 0 + initial Phase 1 executed; `GeckoPas.dpk`, `Gp.Base`, `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`, `Gp.Html.Tokenizer`, `Gp.Html.Entities`, `Gp.Html.TreeBuilder`, `CompilerFeatures`, `GpBaseTests`, `GpTextEncodingTests`, `GpCollectionsTests`, `GpUrlTests`, `GpHtmlTokenizerTests`, `GpHtmlEntitiesTests`, `GpHtmlTreeBuilderTests`; **Win64 dcc64 37.0 verified**. See `docs/PROGRESS.md`. No full DOM/CSS/layout/paint/JS yet.
+This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Current: Phase 0 + initial Phase 1 executed; `GeckoPas.dpk`, `Gp.Base`, `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`, `Gp.Html.Tokenizer`, `Gp.Html.Entities`, `Gp.Html.TreeBuilder`, `CompilerFeatures`, `GpBaseTests`, `GpTextEncodingTests`, `GpCollectionsTests`, `GpUrlTests`, `GpHtmlTokenizerTests`, `GpHtmlEntitiesTests`, `GpHtmlTreeBuilderTests`, `Gp.Dom`, `GpDomTests`; **Win64 dcc64 37.0 verified**. See `docs/PROGRESS.md`. No full DOM/CSS/layout/paint/JS yet.
 
 ## Rules for every step
 
