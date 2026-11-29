@@ -6,7 +6,7 @@ The engine is intended to be written almost entirely in modern Object Pascal. Fi
 
 ## Status
 
-**Phase 0 + initial Phase 1 executed.** `LICENSE` = **MPL-2.0**, `NOTICE`, `GeckoPas.dpk`, `Gp.Base` (`TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`), **`Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`**, `tests/CompilerFeatures`, `tests/Gp.Base`. **Win64 dcc64 37.0 verified:** package compiles; `CompilerFeatures PASS`; `GpBaseTests PASS`; `GpTextEncodingTests PASS`; `GpCollectionsTests PASS`. **No web-engine rendering/networking/DOM/JS yet**, no Gecko runtime linked, no Gecko component ported.
+**Phase 0 + initial Phase 1 executed.** `LICENSE` = **MPL-2.0**, `NOTICE`, `GeckoPas.dpk`, `Gp.Base` (`TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`), **`Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`**, `tests/CompilerFeatures`, `tests/Gp.Base`. **Win64 dcc64 37.0 verified:** package compiles; `CompilerFeatures PASS`; `GpBaseTests PASS`; `GpTextEncodingTests PASS`; `GpCollectionsTests PASS`; `GpUrlTests PASS`. **No web-engine rendering/networking/DOM/JS yet**, no Gecko runtime linked, no Gecko component ported.
 
 ## Non-goals
 
