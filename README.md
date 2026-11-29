@@ -1,0 +1,59 @@
+# GeckoPas
+
+**GeckoPas** is a plan for a **Delphi-native web engine**.
+
+The engine is intended to be written almost entirely in modern Object Pascal. Firefox Gecko in `firefox/` is kept as a **source-only reference** for algorithms, architecture, data tables, and tests. **No Gecko runtime is used.**
+
+## Status
+
+**Phase 0 + initial Phase 1 executed.** `LICENSE` = **MPL-2.0**, `NOTICE`, `GeckoPas.dpk`, trivial `Gp.Base` (`TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`), `tests/CompilerFeatures`, `tests/Gp.Base` created. **Win64 dcc64 37.0 verified:** package compiles; `CompilerFeatures PASS`; `GpBaseTests PASS`. **No web-engine rendering/networking/DOM/JS yet**, no Gecko runtime linked, no Gecko component ported.
+
+## Non-goals
+
+- No `xul.dll`, `mozglue.dll`, `nss3.dll`, `gkcodecs.dll`, or `omni.ja`.
+- No XPCOM / `nsISupports` / `XRE_main` / `XPCOMGlueStartup`.
+- No SpiderMonkey / `JSContext` / `jsval`.
+- No C++ shim.
+- No requirement to build the Firefox tree in `firefox/`.
+- `firefox/` is upstream source reference and is ignored by this repo (`.gitignore`).
+
+## Layout
+
+```
+GeckoPas/
+├─ docs/            project documentation
+│  └─ adr/          architecture decision records
+├─ src/             Pascal source (empty skeleton)
+├─ packages/        Delphi packages/project files (empty skeleton)
+├─ tests/           unit + conformance tests (empty skeleton)
+│  └─ WebPlatform/  WPT-style tests imported as data
+├─ samples/         VCL/FMX/headless samples (empty skeleton)
+├─ tools/           Pascal/Python generators, checkers (empty skeleton)
+├─ webidl/          WebIDL references / Pascal API design notes
+├─ resources/       images, fonts, UA stylesheet, test pages
+└─ firefox/         upstream Gecko source checkout (ignored)
+```
+
+## Targets
+
+- Compiler: modern Embarcadero Delphi, **Win64 first**.
+- Primary UI integration: VCL; secondary: FMX; core is renderer-agnostic.
+- No Gecko runtime dependency; no C++ engine code required.
+
+## Documentation
+
+- `docs/PLAN.md` — executable small-step plan.
+- `docs/SCOPE.md` — goal, boundaries, definition of done.
+- `docs/ARCHITECTURE.md` — modules, pipeline, ownership, threading.
+- `docs/BORROWING.md` — what may be borrowed from Gecko and how.
+- `docs/STYLE.md` — Pascal style + modern Delphi contract.
+- `docs/DELPHI-FEATURES.md` — feature matrix + compiler probes.
+- `docs/LICENSES.md` — license/attribution policy.
+- `docs/adr/` — architecture decisions.
+
+## Hard lines
+
+- Do not modify `firefox/` for GeckoPas work.
+- Do not link Gecko or SpiderMonkey.
+- Do not claim a feature works until a test proves it.
+- Keep MPL-2.0 notices on any copied/adapted Gecko material.

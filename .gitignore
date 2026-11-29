@@ -1,0 +1,47 @@
+# Upstream checkouts (separate git repositories)
+/firefox/
+
+# Delphi build artifacts
+*.dcu
+*.dcp
+*.dcpil
+*.dsk
+*.dproj.local
+*.dproj.user
+*.dpr.local
+*.dpk.local
+*.bpl
+*.dpl
+*.drc
+*.rsm
+*.identcache
+*.stat
+*.tmp
+*.local
+*.~*
+*.~dfm
+*.~pas
+*.~dpr
+*.~dpk
+*.~inc
+__history/
+__recovery/
+Win32/
+Win64/
+OSX32/
+OSX64/
+Linux64/
+Android/
+iOSDevice/
+iOSSimulator/
+*.dll
+*.exe
+*.map
+
+# GeckoPas outputs
+/dist/
+/artifacts/
+/tests/artifacts/
+/samples/*/Win32/
+/samples/*/Win64/
+

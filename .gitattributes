@@ -1,0 +1,30 @@
+# Source encoding + line endings
+* text=auto
+
+# Object Pascal: UTF-8 source; CRLF on disk for Delphi
+*.pas text eol=crlf
+*.dpr text eol=crlf
+*.dpk text eol=crlf
+*.dproj text eol=crlf
+*.inc text eol=crlf
+*.dfm text eol=crlf
+*.fmx text eol=crlf
+*.dsk -text
+*.dproj.local -text
+
+# Docs
+*.md text eol=lf
+*.txt text eol=lf
+
+# Generated/test data
+*.json text eol=lf
+*.xml text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.webidl text eol=lf
+*.idl text eol=lf
+
+# Licenses
+LICENSE text eol=lf
+NOTICE text eol=lf

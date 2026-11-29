@@ -1,0 +1,18 @@
+GeckoPas
+
+Copyright (c) 2026 GeckoPas contributors.
+
+This source form is subject to the terms of the Mozilla Public License, v. 2.0.
+A copy of the MPL-2.0 is in LICENSE at the repository root.
+
+No third-party source code has been incorporated into GeckoPas in this initial skeleton.
+No Gecko or SpiderMonkey runtime is linked or distributed.
+
+Firefox Gecko source reference:
+- `firefox/` is an ignored upstream checkout, not part of GeckoPas commits, not distributed, not linked, and not required at build time.
+- Gecko upstream is Mozilla Public License 2.0; see `firefox/toolkit/content/license.html`, `firefox/third_party`, and per-file headers.
+- When GeckoPas copies or adapts Gecko files, tests, data, or algorithms, preserve upstream copyright + MPL-2.0 notices, mark modifications, and add attribution below.
+- `firefox/third_party` components have their own licenses; verify before copying.
+
+Attributed material:
+- None in this initial skeleton.
