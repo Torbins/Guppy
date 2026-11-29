@@ -84,4 +84,4 @@ A Win64 Delphi app can:
 
 ## Current status
 
-**MPL-2.0** chosen. Initial skeleton executed: `GeckoPas.dpk`, `Gp.Base`, `tests/CompilerFeatures`, `tests/Gp.Base`. **Win64 dcc64 37.0 verified:** package compile; `CompilerFeatures PASS`; `GpBaseTests PASS`. **No web-engine feature** (HTML/CSS/DOM/layout/paint/network/JS) implemented or conformance-tested. No Gecko runtime linked.
+**MPL-2.0** chosen. Initial skeleton executed: `GeckoPas.dpk`, `Gp.Base`, `Gp.Url`, `tests/CompilerFeatures`, `tests/Gp.Base`, `tests/Gp.Url`, `tests/Gp.Html`. **Win64 dcc64 37.0 verified:** package compile; `CompilerFeatures PASS`; `GpBaseTests PASS`. **Gp.Html.Tokenizer**, **Gp.Html.Entities**, **Gp.Html.TreeBuilder** implemented; **no full DOM/CSS/layout/paint/network/JS** implemented or conformance-tested. No Gecko runtime linked.

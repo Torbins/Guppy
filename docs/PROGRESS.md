@@ -1,0 +1,33 @@
+# Current progress
+
+## Completed
+
+- **Phase 0:** Delphi-native scope, no actual Gecko runtime, source-only borrowing, Win64 dcc64 37.0 baseline, `GeckoPas.dpk`, `Gp.*` modules, MPL-2.0 `LICENSE`, `NOTICE`, docs/ADRs, empty dirs.
+- **Phase 1 `Gp.Base`:** `Gp.Base` `TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`; `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`; `Gp.Types`; `Gp.Collections`; `tests/CompilerFeatures`; `GpBaseTests`, `GpTextEncodingTests`, `GpCollectionsTests`.
+- **Phase 2 `Gp.Url`:** `Gp.Url` `TGpUrl`, `TGpUrlParts`, `TGpUrlOrigin`, `TGpPercent`, `TGpDataUrl`, `TGpUrlSchemeKind`, `TryParse`, `TryParseAbsolute`, `TryParseReference`, `Parse`, `TryResolve`, `Resolve`, `Origin`, `Serialize`, `RemoveDotSegments`, `DefaultPort`, `SchemeKindFor`, `PercentEncode`, `PercentDecode`, `TryDecodeData`, `data:`/`about:`/`file:`/`mailto:`/`javascript:`/`http(s):`/`ftp:`/`ws(s):`/`blob:`/custom; `GpUrlTests`.
+- **`Gp.Html.Tokenizer`:** `Gp.Html.Tokenizer` `TGpHtmlTokenizer`, `TGpHtmlToken`, `TGpHtmlAttribute`, `TGpHtmlTokenKind`, managed records, `for-in`, start/end tags, text, comments, doctype, CDATA, processing instructions, EOF, attribute parsing; `GpHtmlTokenizerTests`.
+- **`Gp.Html.Entities`:** `Gp.Html.Entities` `TGpHtmlEntities`, `TGpHtmlEntity`, `TGpHtmlEntityContext`, common named entities, numeric decimal/hex, no-semicolon + attribute rules, `U+FFFD`, Windows-1252 numeric remapping; `GpHtmlEntitiesTests`.
+- **`Gp.Html.TreeBuilder`:** `Gp.Html.TreeBuilder` `TGpHtmlTreeBuilder`, `TGpHtmlNode`, `TGpHtmlNodeKind`, `TGpHtmlNodeEnumerator`, simple tree building, void elements, self-closing, mismatched-tag tolerance, entity decoding, attribute preservation, `for-in`, `TextContent`, `AppendChild`, `RemoveChild`, `Clear`, `FindAttribute`, `HasAttribute`, `FirstChild`, `LastChild`, `Child[]`; `GpHtmlTreeBuilderTests`.
+
+## Verified
+
+- **Win64 dcc64 37.0.**
+- Package `GeckoPas.dpk` builds.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`.
+- No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
+
+## Not yet done
+
+- `Gp.Html.TreeBuilder` is not full HTML5 tree construction; no raw-text `<script>`/`<style>`, no `<template>`, no implied `<html>`/`<head>`/`<body>`, no table foster parenting, no full formatting reconstruction, no foreign content.
+- No `Gp.Dom`, no CSS/style, no layout, no paint, no `Gp.Render`, no `Gp.Js`, no `Gp.Net`, no `Gp.Web`, no `TGeckoPasBrowser`.
+- No WPT/reftest run; no standards conformance claim.
+
+## Continue from here
+
+1. `git pull` not needed; use this repo state.
+2. Build package: `dcc64 -B GeckoPas.dpk` in `packages/`.
+3. Next small step: `Gp.Dom` over `TGpHtmlNode`, or `Gp.Css`. Recommended `Gp.Dom` `TGpDocument`, `TGpElement`, `TGpText`, `querySelector`, `matches`, `getElementById`, events.
+4. Add tests under `tests/`, commit one step.
+5. Keep `firefox/` read-only reference only.
+
+See `docs/PLAN.md`; `docs/BORROWING.md`.
