@@ -24,6 +24,7 @@ contains
   Gp.Types in '..\src\Gp.Base\Gp.Types.pas',
   Gp.Collections in '..\src\Gp.Base\Gp.Collections.pas',
   Gp.Url in '..\src\Gp.Url\Gp.Url.pas',
-  Gp.Html.Tokenizer in '..\src\Gp.Html\Gp.Html.Tokenizer.pas';
+  Gp.Html.Tokenizer in '..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\src\Gp.Html\Gp.Html.Entities.pas';
 
 end.
