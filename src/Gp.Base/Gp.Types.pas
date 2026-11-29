@@ -1,0 +1,403 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Types;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Math,
+  System.Types;
+
+type
+  TGpIntegerHelper = record helper for Integer
+  public
+    function Clamp(const AMin, AMax: Integer): Integer; inline;
+    function IsOdd: Boolean; inline;
+    function IsEven: Boolean; inline;
+  end;
+
+  TGpDoubleHelper = record helper for Double
+  public
+    function Clamp(const AMin, AMax: Double): Double; inline;
+    function IsNaN: Boolean; inline;
+    function IsInfinite: Boolean; inline;
+    function IsFinite: Boolean; inline;
+  end;
+
+  TGpBooleanHelper = record helper for Boolean
+  public
+    function ToInteger: Integer; inline;
+    function ToStringInvariant: string; inline;
+  end;
+
+  TGpPointerHelper = record helper for Pointer
+  public
+    function IsNil: Boolean; inline;
+    function IsAssigned: Boolean; inline;
+  end;
+
+  TGpGuidHelper = record helper for TGUID
+  public
+    function ToStringNoBraces: string; inline;
+    function IsEmptyGuid: Boolean; inline;
+  end;
+
+  TGpTBytesHelper = record helper for TBytes
+  public
+    function IsEmpty: Boolean; inline;
+    function Length: Integer; inline;
+    function ToHex: string;
+  end;
+
+  TGpStringHelper = record helper for string
+  public
+    function IsEmptyOrWhitespace: Boolean; inline;
+    function OrDefault(const ADefault: string): string; inline;
+  end;
+
+  TGpSize = record
+    Width: Integer;
+    Height: Integer;
+    class function Create(const AWidth, AHeight: Integer): TGpSize; static; inline;
+    class operator Add(const ALeft, ARight: TGpSize): TGpSize; inline;
+    class operator Subtract(const ALeft, ARight: TGpSize): TGpSize; inline;
+    class operator Multiply(const ALeft: TGpSize; const ARight: Integer): TGpSize; inline;
+    class operator Divide(const ALeft: TGpSize; const ARight: Integer): TGpSize; inline;
+    class operator Equal(const ALeft, ARight: TGpSize): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpSize): Boolean; inline;
+    function IsEmpty: Boolean; inline;
+  end;
+
+  TGpPoint = record
+    X: Integer;
+    Y: Integer;
+    class function Create(const AX, AY: Integer): TGpPoint; static; inline;
+    class operator Add(const ALeft, ARight: TGpPoint): TGpPoint; inline;
+    class operator Subtract(const ALeft, ARight: TGpPoint): TGpPoint; inline;
+    class operator Equal(const ALeft, ARight: TGpPoint): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpPoint): Boolean; inline;
+  end;
+
+  TGpRect = record
+    Left: Integer;
+    Top: Integer;
+    Width: Integer;
+    Height: Integer;
+    class function Create(const ALeft, ATop, AWidth, AHeight: Integer): TGpRect; static; inline;
+    class operator Equal(const ALeft, ARight: TGpRect): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpRect): Boolean; inline;
+    function Right: Integer; inline;
+    function Bottom: Integer; inline;
+    function IsEmpty: Boolean; inline;
+    function Contains(const AX, AY: Integer): Boolean; inline;
+    function Offset(const ADX, ADY: Integer): TGpRect; inline;
+    function Inflate(const ADX, ADY: Integer): TGpRect; inline;
+  end;
+
+  TGpRgba = record
+    R: Byte;
+    G: Byte;
+    B: Byte;
+    A: Byte;
+    class function Create(const AR, AG, AB: Byte; const AA: Byte = 255): TGpRgba; static; inline;
+    class function FromRgb(const AR, AG, AB: Byte): TGpRgba; static; inline;
+    class operator Equal(const ALeft, ARight: TGpRgba): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpRgba): Boolean; inline;
+    class operator Implicit(const AValue: Cardinal): TGpRgba; inline;
+    class operator Implicit(const AValue: TGpRgba): Cardinal; inline;
+    function ToCardinal: Cardinal; inline;
+  end;
+
+implementation
+
+function TGpIntegerHelper.Clamp(const AMin, AMax: Integer): Integer;
+begin
+  Result := EnsureRange(Self, AMin, AMax);
+end;
+
+function TGpIntegerHelper.IsOdd: Boolean;
+begin
+  Result := Odd(Self);
+end;
+
+function TGpIntegerHelper.IsEven: Boolean;
+begin
+  Result := not Odd(Self);
+end;
+
+function TGpDoubleHelper.Clamp(const AMin, AMax: Double): Double;
+begin
+  Result := EnsureRange(Self, AMin, AMax);
+end;
+
+function TGpDoubleHelper.IsNaN: Boolean;
+begin
+  Result := System.Math.IsNaN(Self);
+end;
+
+function TGpDoubleHelper.IsInfinite: Boolean;
+begin
+  Result := System.Math.IsInfinite(Self);
+end;
+
+function TGpDoubleHelper.IsFinite: Boolean;
+begin
+  Result := not (System.Math.IsNaN(Self) or System.Math.IsInfinite(Self));
+end;
+
+function TGpBooleanHelper.ToInteger: Integer;
+begin
+  if Self then
+    Result := 1
+  else
+    Result := 0;
+end;
+
+function TGpBooleanHelper.ToStringInvariant: string;
+begin
+  if Self then
+    Result := 'true'
+  else
+    Result := 'false';
+end;
+
+function TGpPointerHelper.IsNil: Boolean;
+begin
+  Result := Self = nil;
+end;
+
+function TGpPointerHelper.IsAssigned: Boolean;
+begin
+  Result := Self <> nil;
+end;
+
+function TGpGuidHelper.ToStringNoBraces: string;
+begin
+  Result := GUIDToString(Self);
+  if (Length(Result) >= 2) and (Result[1] = '{') and (Result[Length(Result)] = '}') then
+    Result := Copy(Result, 2, Length(Result) - 2);
+end;
+
+function TGpGuidHelper.IsEmptyGuid: Boolean;
+begin
+  Result := IsEqualGUID(Self, TGUID.Empty);
+end;
+
+function TGpTBytesHelper.IsEmpty: Boolean;
+begin
+  Result := System.Length(Self) = 0;
+end;
+
+function TGpTBytesHelper.Length: Integer;
+begin
+  Result := System.Length(Self);
+end;
+
+function TGpTBytesHelper.ToHex: string;
+const
+  Hex: array[0..15] of Char = ('0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f');
+var
+  I: Integer;
+  B: Byte;
+begin
+  SetLength(Result, System.Length(Self) * 2);
+  for I := 0 to System.Length(Self) - 1 do
+  begin
+    B := Self[I];
+    Result[I * 2 + 1] := Hex[B shr 4];
+    Result[I * 2 + 2] := Hex[B and $0F];
+  end;
+end;
+
+function TGpStringHelper.IsEmptyOrWhitespace: Boolean;
+begin
+  Result := Trim(Self) = '';
+end;
+
+function TGpStringHelper.OrDefault(const ADefault: string): string;
+begin
+  if Self = '' then
+    Result := ADefault
+  else
+    Result := Self;
+end;
+
+class function TGpSize.Create(const AWidth, AHeight: Integer): TGpSize;
+begin
+  Result.Width := AWidth;
+  Result.Height := AHeight;
+end;
+
+class operator TGpSize.Add(const ALeft, ARight: TGpSize): TGpSize;
+begin
+  Result.Width := ALeft.Width + ARight.Width;
+  Result.Height := ALeft.Height + ARight.Height;
+end;
+
+class operator TGpSize.Subtract(const ALeft, ARight: TGpSize): TGpSize;
+begin
+  Result.Width := ALeft.Width - ARight.Width;
+  Result.Height := ALeft.Height - ARight.Height;
+end;
+
+class operator TGpSize.Multiply(const ALeft: TGpSize; const ARight: Integer): TGpSize;
+begin
+  Result.Width := ALeft.Width * ARight;
+  Result.Height := ALeft.Height * ARight;
+end;
+
+class operator TGpSize.Divide(const ALeft: TGpSize; const ARight: Integer): TGpSize;
+begin
+  Result.Width := ALeft.Width div ARight;
+  Result.Height := ALeft.Height div ARight;
+end;
+
+class operator TGpSize.Equal(const ALeft, ARight: TGpSize): Boolean;
+begin
+  Result := (ALeft.Width = ARight.Width) and (ALeft.Height = ARight.Height);
+end;
+
+class operator TGpSize.NotEqual(const ALeft, ARight: TGpSize): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+function TGpSize.IsEmpty: Boolean;
+begin
+  Result := (Width <= 0) or (Height <= 0);
+end;
+
+class function TGpPoint.Create(const AX, AY: Integer): TGpPoint;
+begin
+  Result.X := AX;
+  Result.Y := AY;
+end;
+
+class operator TGpPoint.Add(const ALeft, ARight: TGpPoint): TGpPoint;
+begin
+  Result.X := ALeft.X + ARight.X;
+  Result.Y := ALeft.Y + ARight.Y;
+end;
+
+class operator TGpPoint.Subtract(const ALeft, ARight: TGpPoint): TGpPoint;
+begin
+  Result.X := ALeft.X - ARight.X;
+  Result.Y := ALeft.Y - ARight.Y;
+end;
+
+class operator TGpPoint.Equal(const ALeft, ARight: TGpPoint): Boolean;
+begin
+  Result := (ALeft.X = ARight.X) and (ALeft.Y = ARight.Y);
+end;
+
+class operator TGpPoint.NotEqual(const ALeft, ARight: TGpPoint): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+class function TGpRect.Create(const ALeft, ATop, AWidth, AHeight: Integer): TGpRect;
+begin
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Width := AWidth;
+  Result.Height := AHeight;
+end;
+
+class operator TGpRect.Equal(const ALeft, ARight: TGpRect): Boolean;
+begin
+  Result := (ALeft.Left = ARight.Left) and (ALeft.Top = ARight.Top) and
+    (ALeft.Width = ARight.Width) and (ALeft.Height = ARight.Height);
+end;
+
+class operator TGpRect.NotEqual(const ALeft, ARight: TGpRect): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+function TGpRect.Right: Integer;
+begin
+  Result := Left + Width;
+end;
+
+function TGpRect.Bottom: Integer;
+begin
+  Result := Top + Height;
+end;
+
+function TGpRect.IsEmpty: Boolean;
+begin
+  Result := (Width <= 0) or (Height <= 0);
+end;
+
+function TGpRect.Contains(const AX, AY: Integer): Boolean;
+begin
+  Result := (AX >= Left) and (AY >= Top) and (AX < Right) and (AY < Bottom);
+end;
+
+function TGpRect.Offset(const ADX, ADY: Integer): TGpRect;
+begin
+  Result := Self;
+  Inc(Result.Left, ADX);
+  Inc(Result.Top, ADY);
+end;
+
+function TGpRect.Inflate(const ADX, ADY: Integer): TGpRect;
+begin
+  Result := Self;
+  Dec(Result.Left, ADX);
+  Dec(Result.Top, ADY);
+  Inc(Result.Width, ADX * 2);
+  Inc(Result.Height, ADY * 2);
+end;
+
+class function TGpRgba.Create(const AR, AG, AB: Byte; const AA: Byte): TGpRgba;
+begin
+  Result.R := AR;
+  Result.G := AG;
+  Result.B := AB;
+  Result.A := AA;
+end;
+
+class function TGpRgba.FromRgb(const AR, AG, AB: Byte): TGpRgba;
+begin
+  Result := Create(AR, AG, AB, 255);
+end;
+
+class operator TGpRgba.Equal(const ALeft, ARight: TGpRgba): Boolean;
+begin
+  Result := (ALeft.R = ARight.R) and (ALeft.G = ARight.G) and (ALeft.B = ARight.B) and (ALeft.A = ARight.A);
+end;
+
+class operator TGpRgba.NotEqual(const ALeft, ARight: TGpRgba): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+class operator TGpRgba.Implicit(const AValue: Cardinal): TGpRgba;
+begin
+  Result.R := Byte(AValue shr 24);
+  Result.G := Byte(AValue shr 16);
+  Result.B := Byte(AValue shr 8);
+  Result.A := Byte(AValue);
+end;
+
+class operator TGpRgba.Implicit(const AValue: TGpRgba): Cardinal;
+begin
+  Result := AValue.ToCardinal;
+end;
+
+function TGpRgba.ToCardinal: Cardinal;
+begin
+  Result := (Cardinal(R) shl 24) or (Cardinal(G) shl 16) or (Cardinal(B) shl 8) or Cardinal(A);
+end;
+
+end.

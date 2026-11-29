@@ -1,6 +1,6 @@
 # GeckoPas plan — small executable steps
 
-This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Current: Phase 0 + initial Phase 1 executed; `GeckoPas.dpk`, `Gp.Base`, `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `CompilerFeatures`, `GpBaseTests`, `GpTextEncodingTests`; **Win64 dcc64 37.0 verified**. No web-engine feature yet.
+This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Current: Phase 0 + initial Phase 1 executed; `GeckoPas.dpk`, `Gp.Base`, `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `CompilerFeatures`, `GpBaseTests`, `GpTextEncodingTests`, `GpCollectionsTests`; **Win64 dcc64 37.0 verified**. No web-engine feature yet.
 
 ## Rules for every step
 

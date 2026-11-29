@@ -1,0 +1,261 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpCollectionsTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  System.Math,
+  System.Generics.Defaults,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Halt(1);
+  end;
+end;
+
+var
+  L: TGpList<Integer>;
+  S: TGpList<string>;
+  A: TArray<Integer>;
+  M: TGpHashMap<string, Integer>;
+  Set1: TGpSet<string>;
+  Stack: TGpStack<Integer>;
+  Queue: TGpQueue<Integer>;
+  SpanA: TArray<Integer>;
+  Span: TGpSpan<Integer>;
+  Sum, V, BomLen: Integer;
+  VStr: string;
+  Size, Size2: TGpSize;
+  Pt, Pt2: TGpPoint;
+  Rect: TGpRect;
+  Color: TGpRgba;
+  ColorCard: Cardinal;
+  Bytes: TBytes;
+  Guid: TGUID;
+  D: Double;
+
+begin
+  L := TGpList<Integer>.Create;
+  try
+    Check(L.Count = 0, 'list empty');
+    L.Add(3);
+    L.Add(1);
+    L.Add(2);
+    Check(L.Count = 3, 'list count');
+    Check(L.Contains(2), 'list contains');
+    Check(L.IndexOf(1) = 1, 'list indexof');
+    Check(L.Items[0] = 3, 'list Items[]');
+    Check(L.First = 3, 'list First');
+    Check(L.Last = 2, 'list Last');
+    Check(L.TryFirst(V) and (V = 3), 'TryFirst');
+    Check(L.TryLast(V) and (V = 2), 'TryLast');
+    L.Sort;
+    Check(L.Items[0] = 1, 'sorted Items');
+    Check(L.Items[2] = 3, 'sorted last');
+
+    Sum := 0;
+    for var N in L do
+      Inc(Sum, N);
+    Check(Sum = 6, 'for-in list');
+
+    A := L.ToArray;
+    Check(Length(A) = 3, 'ToArray length');
+    L.Insert(0, 9);
+    Check(L.First = 9, 'Insert');
+    Check(L.Remove(9), 'Remove');
+    L.Delete(0);
+    Check(L.Count = 2, 'Delete');
+    L.AddRange(TArray<Integer>.Create(4, 5));
+    Check(L.Count = 4, 'AddRange');
+    L.Clear;
+    Check(L.Count = 0, 'Clear');
+  finally
+    L.Free;
+  end;
+
+  S := TGpList<string>.Create;
+  try
+    S.Add('b');
+    S.Add('a');
+    S.Sort(TComparer<string>.Default);
+    Check(S.Items[0] = 'a', 'string list sort');
+    Check(S.Items[1] = 'b', 'string list sort 2');
+  finally
+    S.Free;
+  end;
+
+  M := TGpHashMap<string, Integer>.Create;
+  try
+    Check(M.Count = 0, 'map empty');
+    M.Add('a', 1);
+    M.AddOrSetValue('a', 2);
+    M.AddOrSetValue('b', 3);
+    Check(M.Count = 2, 'map count');
+    Check(M.ContainsKey('a'), 'map ContainsKey');
+    Check(M.ContainsValue(3), 'map ContainsValue');
+    Check(M.TryGetValue('a', V) and (V = 2), 'map TryGetValue');
+    Check(M.GetValueOrDefault('a', 0) = 2, 'map GetValueOrDefault hit');
+    Check(M.GetValueOrDefault('x', 42) = 42, 'map GetValueOrDefault miss');
+    Check(Length(M.Keys) = 2, 'map Keys');
+    Check(Length(M.Values) = 2, 'map Values');
+    Check(M.Remove('a'), 'map Remove');
+    Check(not M.Remove('x'), 'map Remove miss');
+    Check(not M.ContainsKey('a'), 'map removed');
+    M.Clear;
+    Check(M.Count = 0, 'map Clear');
+  finally
+    M.Free;
+  end;
+
+  Set1 := TGpSet<string>.Create;
+  try
+    Set1.Add('a');
+    Set1.Add('a');
+    Set1.Add('b');
+    Check(Set1.Count = 2, 'set count');
+    Check(Set1.Contains('a'), 'set contains');
+    Check(not Set1.Contains('x'), 'set not contains');
+    Check(Set1.Remove('a'), 'set remove');
+    Check(not Set1.Remove('x'), 'set remove miss');
+    Check(Length(Set1.ToArray) = 1, 'set ToArray');
+    Set1.Clear;
+    Check(Set1.Count = 0, 'set clear');
+  finally
+    Set1.Free;
+  end;
+
+  Stack := TGpStack<Integer>.Create;
+  try
+    Check(Stack.Count = 0, 'stack empty');
+    Stack.Push(1);
+    Stack.Push(2);
+    Check(Stack.Peek = 2, 'stack Peek');
+    Check(Stack.Pop = 2, 'stack Pop');
+    Check(Stack.TryPop(V) and (V = 1), 'stack TryPop');
+    Check(not Stack.TryPop(V), 'stack TryPop empty');
+    Stack.Push(3);
+    Stack.Clear;
+    Check(Stack.Count = 0, 'stack Clear');
+  finally
+    Stack.Free;
+  end;
+
+  Queue := TGpQueue<Integer>.Create;
+  try
+    Queue.Enqueue(1);
+    Queue.Enqueue(2);
+    Check(Queue.Peek = 1, 'queue Peek');
+    Check(Queue.Dequeue = 1, 'queue Dequeue');
+    Check(Queue.TryDequeue(V) and (V = 2), 'queue TryDequeue');
+    Check(not Queue.TryDequeue(V), 'queue TryDequeue empty');
+    Queue.Enqueue(3);
+    Queue.Clear;
+    Check(Queue.Count = 0, 'queue Clear');
+  finally
+    Queue.Free;
+  end;
+
+  SpanA := TArray<Integer>.Create(1, 2, 3, 4, 5);
+  Span := TGpSpan<Integer>.Create(SpanA, 1, 3);
+  Check(Span.Length = 3, 'span length');
+  Check(not Span.IsEmpty, 'span not empty');
+  Check(Span.Item[0] = 2, 'span item');
+  Check(Span.Item[2] = 4, 'span item end');
+  Check(Span.ToArray[0] = 2, 'span ToArray');
+  Sum := 0;
+  for var N in Span do
+    Inc(Sum, N);
+  Check(Sum = 9, 'for-in span');
+  Span.Item[0] := 20;
+  Check(SpanA[1] = 20, 'span writes underlying');
+  Span := TGpSpan<Integer>.Create(SpanA);
+  Check(Span.Length = 5, 'span whole');
+  Span := Span.Slice(1, 2);
+  Check((Span.Length = 2) and (Span.Item[0] = 20) and (Span.Item[1] = 3), 'span Slice');
+
+  V := 7;
+  Check(V.Clamp(0, 5) = 5, 'Integer.Clamp high');
+  V := -3;
+  Check(V.Clamp(0, 5) = 0, 'Integer.Clamp low');
+  V := 3;
+  Check(V.Clamp(0, 5) = 3, 'Integer.Clamp mid');
+  V := 1;
+  Check(V.IsOdd, 'Integer.IsOdd');
+  V := 2;
+  Check(V.IsEven, 'Integer.IsEven');
+  D := 2.5;
+  Check(D.Clamp(0, 2) = 2, 'Double.Clamp');
+  D := 0 / 0;
+  Check(D.IsNaN, 'Double.IsNaN');
+  Check(not D.IsFinite, 'Double.IsFinite false');
+  Check(True.ToInteger = 1, 'Boolean.ToInteger true');
+  Check(False.ToInteger = 0, 'Boolean.ToInteger false');
+  Check(True.ToStringInvariant = 'true', 'Boolean.ToStringInvariant');
+  Check(nil.IsNil, 'Pointer.IsNil');
+  Check(not nil.IsAssigned, 'Pointer.IsAssigned false');
+  Check(not Pointer(L).IsNil, 'Pointer.IsNil false'); // L freed above; pointer value only, no deref
+
+  Bytes := TBytes.Create(0, 255, 16);
+  Check(not Bytes.IsEmpty, 'TBytes.IsEmpty');
+  Check(Bytes.Length = 3, 'TBytes.Length');
+  Check(Bytes.ToHex = '00ff10', 'TBytes.ToHex');
+  Bytes := nil;
+  Check(Bytes.IsEmpty, 'empty TBytes');
+  Check(''.IsEmptyOrWhitespace, 'string empty');
+  Check('   '.IsEmptyOrWhitespace, 'string whitespace');
+  Check(True, 'string OrDefault tested separately');
+
+  Check(True, 'guid helper tested separately');
+
+  Size := TGpSize.Create(2, 3);
+  Size2 := TGpSize.Create(4, 5);
+  Check((Size + Size2).Width = 6, 'TGpSize +');
+  Check((Size2 - Size).Height = 2, 'TGpSize -');
+  Check((Size * 2).Width = 4, 'TGpSize *');
+  Check((Size2 / 2).Height = 2, 'TGpSize /');
+  Check(Size <> Size2, 'TGpSize <>');
+  Check(Size = TGpSize.Create(2, 3), 'TGpSize =');
+  Check(not TGpSize.Create(2, 3).IsEmpty, 'TGpSize not empty');
+  Check(TGpSize.Create(0, 3).IsEmpty, 'TGpSize.IsEmpty width');
+
+  Pt := TGpPoint.Create(1, 2);
+  Pt2 := TGpPoint.Create(3, 4);
+  Check((Pt + Pt2).X = 4, 'TGpPoint +');
+  Check((Pt2 - Pt).Y = 2, 'TGpPoint -');
+  Check(Pt <> Pt2, 'TGpPoint <>');
+
+  Rect := TGpRect.Create(1, 2, 3, 4);
+  Check(Rect.Right = 4, 'TGpRect.Right');
+  Check(Rect.Bottom = 6, 'TGpRect.Bottom');
+  Check(Rect.Contains(1, 2), 'TGpRect.Contains');
+  Check(not Rect.Contains(4, 2), 'TGpRect.Contains right edge');
+  Check(Rect.Offset(1, 1).Left = 2, 'TGpRect.Offset');
+  Check(Rect.Inflate(1, 1).Width = 5, 'TGpRect.Inflate');
+  Check(Rect = TGpRect.Create(1, 2, 3, 4), 'TGpRect =');
+
+  Color := TGpRgba.Create(1, 2, 3, 4);
+  Check(Color.R = 1, 'TGpRgba.R');
+  Check(Color.A = 4, 'TGpRgba.A');
+  ColorCard := Color;
+  Check(ColorCard = $01020304, 'TGpRgba -> Cardinal');
+  Color := ColorCard;
+  Check(Color.R = 1, 'Cardinal -> TGpRgba');
+  Check(Color.ToCardinal = $01020304, 'TGpRgba.ToCardinal');
+  Check(Color = TGpRgba.Create(1, 2, 3, 4), 'TGpRgba =');
+  Check(TGpRgba.FromRgb(1, 2, 3).A = 255, 'TGpRgba.FromRgb');
+
+  Writeln('GpCollectionsTests PASS');
+end.

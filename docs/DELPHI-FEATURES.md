@@ -9,7 +9,7 @@
 
 ## Verified in this workspace (not memory)
 
-`tests/CompilerFeatures/CompilerFeatures.dpr` built with **dcc64 37.0** and ran `CompilerFeatures PASS`. `tests/Gp.Base/GpBaseTests.dpr` built with **dcc64 37.0** and ran `GpBaseTests PASS`. `packages/GeckoPas.dpk` built with **dcc64 37.0**.
+`tests/CompilerFeatures/CompilerFeatures.dpr` built with **dcc64 37.0** and ran `CompilerFeatures PASS`. `tests/Gp.Base/GpBaseTests.dpr` built with **dcc64 37.0** and ran `GpBaseTests PASS`. `tests/Gp.Base/GpTextEncodingTests.dpr` ran `GpTextEncodingTests PASS`. `tests/Gp.Base/GpCollectionsTests.dpr` ran `GpCollectionsTests PASS`. `packages/GeckoPas.dpk` built with **dcc64 37.0**.
 
 Runtime prints:
 
