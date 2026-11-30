@@ -16,11 +16,13 @@
 - **`Gp.Events`:** `Gp.Events` `TGpEvent`, `TGpCustomEvent`, `TGpEventTarget`, `TGpEventListener`, `TGpEventPhase`, `AddEventListener`/`RemoveEventListener`/`DispatchEvent`; dispatch capture→at-target→bubble; `once`, `capture`, `passive`, `preventDefault`, `stopPropagation`, `stopImmediatePropagation`, `CustomEvent`; listeners non-owning `reference to procedure`, no exception across dispatch, duplicate ignore; `TGpNode` inherits `TGpEventTarget`, `ParentEventTarget`→`Parent`. `GpDomEventTests`. Not staged: `signal`/`AbortController`, `composedPath`, shadow DOM, `relatedTarget`, `passive` enforcement. Added `Gp.Events` to `GeckoPas.dpk`.
 - **`Gp.Dom` mutation:** `InsertBefore`, `ReplaceChild`, `Remove`, `ReplaceWith`, `Append`, `Prepend`, `InsertAdjacentHTML`, `TextContent` setter, `InnerHTML` get/set, `OuterHTML`, `Data` setter, re-parenting, void-element HTML serialization + escaping; `for-in` snapshot. `GpDomMutationTests`.
 
+- **`Gp.Css` `@supports` + `@media`:** `TGpCss.Supports`, `IsSupportedProperty`, `TGpMediaContext`, `TGpCss.MediaMatches`. `@supports` conditions (`(prop:value)`, `not`, `and`, `or`, `selector(...)`, nested groups, known-property list + custom `--x`, staged non-empty-value); `@media` (media type, `all`,`screen`,`print`, `not`, `only`, `and`, comma list, `(min/max-width)`, `(min/max-height)`, `(width)`, `(height)`, `(orientation)`, `(color-scheme)`/`(prefers-color-scheme)`, `(prefers-reduced-motion)`, `(hover)`, `(pointer)`, px/em/rem lengths); garbage→no-match. **Staged subset:** no full value grammar, no `@layer`, no `CSS.supports` DOM hook, `@media`/`@supports` not yet fed into `Gp.Style` cascade. `GpCssAtRuleTests`.
+
 ## Verified
 
 - **Win64 dcc64 37.0.**
 - Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpCssTests PASS`, `GpStyleTests PASS`.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpCssTests PASS`, `GpCssAtRuleTests PASS`, `GpStyleTests PASS`.
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 
 ## Not yet done

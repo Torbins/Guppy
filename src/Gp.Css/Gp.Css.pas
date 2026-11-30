@@ -4,7 +4,7 @@
 
 unit Gp.Css;
 
-// Gp.Css вЂ” Delphi-native CSS syntax + minimal CSSOM + selector matching.
+// Gp.Css РІР‚вЂќ Delphi-native CSS syntax + minimal CSSOM + selector matching.
 // Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
 // CSS Syntax Level 3 tokenization/parsing; Selectors Level 4 subset matching.
 // getComputedStyle here is a *staging* cascade subset, not full CSS computed
@@ -233,6 +233,16 @@ type
     property Items: TGpCssDeclarationList read FItems;
   end;
 
+  TGpMediaContext = record
+    MediaType: string; // screen/print/speech/all
+    Width, Height: Double; // px
+    Orientation: string;  // landscape/portrait
+    ColorScheme: string;  // light/dark
+    ReducedMotion: Boolean;
+    HoverCapable: Boolean;
+    FinePointer: Boolean;
+  end;
+
   TGpCss = record
   public
     // tokenization
@@ -253,6 +263,13 @@ type
     class function Matches(const AElement: TGpElement; const ASelectorText: string): Boolean; static;
     class function MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean; static;
     class function MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean; static;
+
+    // `@supports` evaluation (staged; known-prop + non-empty value, no full value grammar)
+    class function Supports(const ACondition: string): Boolean; static;
+    class function IsSupportedProperty(const AName: string): Boolean; static;
+
+    // `@media` matching against a staged media context (staged subset)
+    class function MediaMatches(const AQuery: string; const AContext: TGpMediaContext): Boolean; static;
 
     // staged cascade (see unit header for limits)
     class function GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle; static;
@@ -580,7 +597,7 @@ begin
   case C of
     '"', '''':
       begin
-        // string token вЂ” robust re-implementation (no shared nested state)
+        // string token РІР‚вЂќ robust re-implementation (no shared nested state)
         var StrBuf := '';
         var Bad := False;
         Inc(FPos); // past quote
@@ -1493,7 +1510,7 @@ begin
   P := TGpCssSelParser.Create(Toks);
   try
     Result := P.ParseSelectorList;
-    // hmm: invalid selector в†’ drop whole list
+    // hmm: invalid selector РІвЂ вЂ™ drop whole list
     if not P.FValid then Result := nil;
   finally P.Free; end;
 end;
@@ -1924,7 +1941,7 @@ var
 begin
   Cands := nil; CandCount := 0; Order := 0;
 
-  // author stylesheets (top-level style rules only; at-rule contexts not evaluated вЂ” staging)
+  // author stylesheets (top-level style rules only; at-rule contexts not evaluated РІР‚вЂќ staging)
   for K := 0 to High(ASheets) do
   begin
     Sheet := ASheets[K];
@@ -2008,7 +2025,236 @@ begin
   Result := TGpCssComputedStyle.Create(ResultItems);
 end;
 
+// ---------- `@supports` ----------
+
+function SplitTopLevel(const S: string; const Keyword: string): TArray<string>;
+var Depth: Integer; I, N, KLen: Integer; Lower: string; Cur: string; InStr: Char;
+begin
+  Result := nil; Depth := 0; Cur := ''; Lower := AsciiLower(S); KLen := Length(Keyword); N := Length(S); I := 1; InStr := #0;
+  while I <= N do
+  begin
+    var Ch := S[I];
+    if InStr <> #0 then
+    begin
+      Cur := Cur + Ch;
+      if Ch = InStr then InStr := #0;
+      Inc(I); Continue;
+    end;
+    if (Ch = '"') or (Ch = '''') then begin InStr := Ch; Cur := Cur + Ch; Inc(I); Continue; end;
+    if (Ch = '(') or (Ch = '[') then Inc(Depth)
+    else if (Ch = ')') or (Ch = ']') then Dec(Depth);
+    if (Depth = 0) and (I + KLen - 1 <= N) and (Copy(Lower, I, KLen) = Keyword) then
+    begin
+      var BeforeOk := (I = 1) or not (IsNameChar(S[I - 1]));
+      var AfterOk := (I + KLen > N) or not (IsNameChar(S[I + KLen]));
+      if BeforeOk and AfterOk then
+      begin
+        SetLength(Result, Length(Result) + 1); Result[High(Result)] := Cur; Cur := '';
+        Inc(I, KLen); Continue;
+      end;
+    end;
+    Cur := Cur + Ch; Inc(I);
+  end;
+  SetLength(Result, Length(Result) + 1); Result[High(Result)] := Cur;
+end;
+
+function FindMatchingParen(const S: string; Open: Integer): Integer;
+var Depth, I: Integer; InStr: Char;
+begin
+  Depth := 0; I := Open; InStr := #0;
+  while I <= Length(S) do
+  begin
+    var Ch := S[I];
+    if InStr <> #0 then begin if Ch = InStr then InStr := #0; Inc(I); Continue; end;
+    if (Ch = '"') or (Ch = '''') then InStr := Ch
+    else if Ch = '(' then Inc(Depth)
+    else if Ch = ')' then begin Dec(Depth); if Depth = 0 then Exit(I); end;
+    Inc(I);
+  end;
+  Result := 0;
+end;
+
+function IsSupportedPropertyName(const AName: string): Boolean;
+const Props: array[0..163] of string = (
+  'color','background','background-color','background-image','background-position','background-repeat','background-size','background-attachment','background-clip','background-origin',
+  'display','position','top','right','bottom','left','float','clear','z-index','overflow','overflow-x','overflow-y','visibility','opacity','clip','clip-path',
+  'width','height','min-width','max-width','min-height','max-height','box-sizing','aspect-ratio',
+  'margin','margin-top','margin-right','margin-bottom','margin-left','padding','padding-top','padding-right','padding-bottom','padding-left',
+  'border','border-width','border-style','border-color','border-top','border-right','border-bottom','border-left','border-top-width','border-top-style','border-top-color','border-right-width','border-right-style','border-right-color','border-bottom-width','border-bottom-style','border-bottom-color','border-left-width','border-left-style','border-left-color','border-radius','outline','outline-width','outline-style','outline-color','outline-offset','box-shadow',
+  'font','font-family','font-size','font-weight','font-style','font-variant','line-height','letter-spacing','word-spacing','text-align','text-decoration','text-decoration-line','text-decoration-color','text-decoration-style','text-transform','text-indent','white-space','word-break','overflow-wrap','vertical-align','direction','writing-mode',
+  'list-style','list-style-type','list-style-position','list-style-image',
+  'transform','transform-origin','transition','transition-property','transition-duration','transition-timing-function','transition-delay','animation','animation-name','animation-duration','animation-timing-function','animation-delay','animation-iteration-count','animation-direction','animation-fill-mode','animation-play-state',
+  'flex','flex-direction','flex-wrap','flex-grow','flex-shrink','flex-basis','order','justify-content','align-items','align-content','align-self','gap','row-gap','column-gap',
+  'grid','grid-template','grid-template-columns','grid-template-rows','grid-area','grid-column','grid-row',
+  'cursor','pointer-events','user-select','content','counter-increment','counter-reset','quotes','all','unicode-bidi','text-overflow','border-collapse','border-spacing','caption-side','empty-cells','table-layout','resize','box-decoration-break','contain','will-change','filter','mix-blend-mode','object-fit','object-position','isolation','backdrop-filter','appearance','scroll-behavior','scroll-margin','scroll-padding','overscroll-behavior'
+);
+var I: Integer; Key: string;
+begin
+  if (Length(AName) >= 2) and (AName[1] = '-') and (AName[2] = '-') then Exit(True);
+  Key := AsciiLower(Trim(AName));
+  for I := Low(Props) to High(Props) do if Props[I] = Key then Exit(True);
+  Result := False;
+end;
+
+class function TGpCss.IsSupportedProperty(const AName: string): Boolean;
+begin Result := IsSupportedPropertyName(AName); end;
+
+function SupportsEval(const Cond: string): Boolean;
+var S, Inner, Prop, Value, FuncArg: string; Parts: TArray<string>; Lower: string; CloseP, ColonP, I: Integer;
+begin
+  S := Trim(Cond);
+  if S = '' then Exit(False);
+  Lower := AsciiLower(S);
+  if (Copy(Lower, 1, 3) = 'not') and ((Length(S) = 3) or not IsNameChar(S[4])) then
+    Exit(not SupportsEval(Trim(Copy(S, 4, MaxInt))));
+  Parts := SplitTopLevel(S, 'or');
+  if Length(Parts) > 1 then
+  begin
+    for I := 0 to High(Parts) do if SupportsEval(Parts[I]) then Exit(True);
+    Exit(False);
+  end;
+  Parts := SplitTopLevel(S, 'and');
+  if Length(Parts) > 1 then
+  begin
+    for I := 0 to High(Parts) do if not SupportsEval(Parts[I]) then Exit(False);
+    Exit(True);
+  end;
+  if Copy(Lower, 1, 9) = 'selector(' then
+  begin
+    CloseP := FindMatchingParen(S, 9);
+    if CloseP = 0 then Exit(False);
+    FuncArg := Trim(Copy(S, 10, CloseP - 10));
+    Exit(Length(TGpCss.ParseSelectorList(FuncArg)) > 0);
+  end;
+  if S[1] = '(' then
+  begin
+    CloseP := FindMatchingParen(S, 1);
+    if CloseP = 0 then Exit(False);
+    Inner := Trim(Copy(S, 2, CloseP - 2));
+    var InnerLower := AsciiLower(Inner);
+    if (Copy(InnerLower, 1, 3) = 'not') and ((Length(Inner) = 3) or not IsNameChar(Inner[4])) then
+      Exit(not SupportsEval(Trim(Copy(Inner, 4, MaxInt))));
+    if Inner[1] = '(' then Exit(SupportsEval(Inner)); // nested group
+    ColonP := Pos(':', Inner);
+    if ColonP > 0 then
+    begin
+      Prop := Trim(Copy(Inner, 1, ColonP - 1));
+      Value := Trim(Copy(Inner, ColonP + 1, MaxInt));
+      if not IsSupportedPropertyName(Prop) then Exit(False);
+      if Value = '' then Exit(False);
+      Exit(True);
+    end;
+    Exit(SupportsEval(Inner));
+  end;
+  Result := False;
+end;
+
+class function TGpCss.Supports(const ACondition: string): Boolean;
+begin Result := SupportsEval(Trim(ACondition)); end;
+
+// ---------- `@media` ----------
+
+function ParseLengthPx(const S: string; out Val: Double): Boolean;
+var NumStr, UnitName, T: string; InvFmt: TFormatSettings; N, I: Integer;
+begin
+  T := Trim(S); N := Length(T); NumStr := ''; UnitName := ''; I := 1;
+  while (I <= N) and (((T[I] >= '0') and (T[I] <= '9')) or (T[I] = '.') or (T[I] = '+') or (T[I] = '-')) do begin NumStr := NumStr + T[I]; Inc(I); end;
+  UnitName := Trim(Copy(T, I, N - I + 1));
+  if NumStr = '' then Exit(False);
+  InvFmt := TFormatSettings.Create; InvFmt.DecimalSeparator := '.'; InvFmt.ThousandSeparator := #0;
+  if not TryStrToFloat(NumStr, Val, InvFmt) then Exit(False);
+  UnitName := AsciiLower(UnitName);
+  if (UnitName = '') or (UnitName = 'px') then Exit(True);
+  if UnitName = 'em' then begin Val := Val * 16; Exit(True); end;
+  if UnitName = 'rem' then begin Val := Val * 16; Exit(True); end;
+  Result := False;
+end;
+
+function MediaFeatureMatches(const Feature: string; const Ctx: TGpMediaContext): Boolean;
+var F, Name, Value: string; CP, ColonP: Integer; Limit: Double; Orient: string;
+begin
+  F := Trim(Feature);
+  if (Length(F) >= 2) and (F[1] = '(') then
+  begin
+    CP := FindMatchingParen(F, 1);
+    F := Trim(Copy(F, 2, CP - 2));
+  end;
+  ColonP := Pos(':', F);
+  if ColonP > 0 then begin Name := AsciiLower(Trim(Copy(F, 1, ColonP - 1))); Value := Trim(Copy(F, ColonP + 1, MaxInt)); end
+  else begin Name := AsciiLower(F); Value := ''; end;
+  Orient := AsciiLower(Ctx.Orientation);
+  if Name = 'width' then if Value = '' then Exit(Ctx.Width > 0) else Exit(ParseLengthPx(Value, Limit) and (Ctx.Width = Limit));
+  if Name = 'min-width' then Exit(ParseLengthPx(Value, Limit) and (Ctx.Width >= Limit));
+  if Name = 'max-width' then Exit(ParseLengthPx(Value, Limit) and (Ctx.Width <= Limit));
+  if Name = 'height' then if Value = '' then Exit(Ctx.Height > 0) else Exit(ParseLengthPx(Value, Limit) and (Ctx.Height = Limit));
+  if Name = 'min-height' then Exit(ParseLengthPx(Value, Limit) and (Ctx.Height >= Limit));
+  if Name = 'max-height' then Exit(ParseLengthPx(Value, Limit) and (Ctx.Height <= Limit));
+  if Name = 'orientation' then begin if Value = '' then Exit(True); Exit(Orient = AsciiLower(Value)); end;
+  if (Name = 'color-scheme') or (Name = 'prefers-color-scheme') then Exit(AsciiLower(Ctx.ColorScheme) = AsciiLower(Value));
+  if Name = 'prefers-reduced-motion' then
+  begin
+    if Value = '' then Exit(Ctx.ReducedMotion);
+    Exit(Ctx.ReducedMotion = (AsciiLower(Value) = 'reduce'));
+  end;
+  if Name = 'hover' then Exit(Ctx.HoverCapable = (AsciiLower(Value) <> 'none'));
+  if Name = 'pointer' then
+  begin
+    if Value = '' then Exit(True);
+    Exit(Ctx.FinePointer = (AsciiLower(Value) = 'fine'));
+  end;
+  Result := False;
+end;
+
+function MediaQueryMatches(Query: string; const Ctx: TGpMediaContext): Boolean;
+var S, Lower, TypeName, First, FirstLower: string; IsNot, TypeMatch: Boolean; AndParts: TArray<string>; I: Integer;
+begin
+  S := Trim(Query);
+  if S = '' then Exit(True);
+  Lower := AsciiLower(S);
+  IsNot := False;
+  if (Copy(Lower, 1, 4) = 'not ') or (Lower = 'not') then
+  begin IsNot := True; S := Trim(Copy(S, 5, MaxInt)); Lower := AsciiLower(S); end;
+  if Copy(Lower, 1, 5) = 'only ' then begin S := Trim(Copy(S, 6, MaxInt)); Lower := AsciiLower(S); end;
+  AndParts := SplitTopLevel(S, 'and');
+  TypeMatch := True; TypeName := '';
+  First := Trim(AndParts[0]); FirstLower := AsciiLower(First);
+  if (First <> '') and (First[1] <> '(') then
+  begin
+    TypeName := FirstLower;
+    if (TypeName <> 'all') and (TypeName <> '') and (TypeName <> AsciiLower(Ctx.MediaType)) then TypeMatch := False;
+    for I := 1 to High(AndParts) do if not MediaFeatureMatches(Trim(AndParts[I]), Ctx) then TypeMatch := False;
+    Result := TypeMatch; if IsNot then Result := not Result; Exit;
+  end;
+  for I := 0 to High(AndParts) do if not MediaFeatureMatches(Trim(AndParts[I]), Ctx) then TypeMatch := False;
+  Result := TypeMatch; if IsNot then Result := not Result;
+end;
+
+class function TGpCss.MediaMatches(const AQuery: string; const AContext: TGpMediaContext): Boolean;
+var S, Q, Cur: string; Queries: TArray<string>; I, Depth: Integer; InStr: Char;
+begin
+  S := Trim(AQuery);
+  if S = '' then Exit(True);
+  Queries := nil; Cur := ''; Depth := 0; InStr := #0;
+  for I := 1 to Length(S) do
+  begin
+    Q := S[I];
+    if InStr <> #0 then begin Cur := Cur + Q; if Q = InStr then InStr := #0; Continue; end;
+    if (Q = '"') or (Q = '''') then InStr := Q[1];
+    if Q = '(' then Inc(Depth) else if Q = ')' then Dec(Depth);
+    if (Q = ',') and (Depth = 0) then begin SetLength(Queries, Length(Queries)+1); Queries[High(Queries)] := Cur; Cur := ''; end
+    else Cur := Cur + Q;
+  end;
+  SetLength(Queries, Length(Queries)+1); Queries[High(Queries)] := Cur;
+  for I := 0 to High(Queries) do if MediaQueryMatches(Trim(Queries[I]), AContext) then Exit(True);
+  Result := False;
+end;
 end.
+
+
+
+
+
+
 
 
 
