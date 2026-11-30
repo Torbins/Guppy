@@ -1,4 +1,4 @@
-{ This Source Code Form is subject to the terms of the Mozilla Public }
+﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
@@ -54,27 +54,41 @@ type
     function GetChildCount: Integer; inline;
     function GetChild(Index: Integer): TGpNode; inline;
     function GetTextContent: string;
+    procedure SetTextContent(const AValue: string);
     function GetFirstChild: TGpNode; inline;
     function GetLastChild: TGpNode; inline;
     function GetOwnerDocument: TGpDocument;
+    function GetInnerHTML: string;
+    function GetOuterHTML: string;
+    procedure SetInnerHTML(const AValue: string);
   public
     constructor Create(const AKind: TGpNodeKind; const AName: string = ''; const AData: string = '');
     destructor Destroy; override;
     function AppendChild(ANode: TGpNode): TGpNode;
     function RemoveChild(ANode: TGpNode): TGpNode;
     procedure Clear;
+    // mutation
+    function InsertBefore(ANode, ARef: TGpNode): TGpNode; // ARef=nil -> append
+    function ReplaceChild(ANew, AOld: TGpNode): TGpNode;  // returns AOld
+    function Remove: TGpNode;                             // detach self; returns self
+    procedure ReplaceWith(ANode: TGpNode);
+    procedure Append(ANode: TGpNode); inline;             // alias AppendChild
+    procedure Prepend(ANode: TGpNode); inline;            // insert as first child
+    procedure InsertAdjacentHTML(const APosition, AHTML: string);
     function GetEnumerator: TGpNodeListEnumerator;
     function Clone(const ADeep: Boolean = True): TGpNode;
     property Kind: TGpNodeKind read FKind;
     property Name: string read FName;
-    property Data: string read FData;
+    property Data: string read FData write FData;
     property Parent: TGpNode read FParent;
     property Children: TGpNodeList read FChildren;
     property ChildCount: Integer read GetChildCount;
     property Child[Index: Integer]: TGpNode read GetChild; default;
     property FirstChild: TGpNode read GetFirstChild;
     property LastChild: TGpNode read GetLastChild;
-    property TextContent: string read GetTextContent;
+    property TextContent: string read GetTextContent write SetTextContent;
+    property InnerHTML: string read GetInnerHTML write SetInnerHTML;
+    property OuterHTML: string read GetOuterHTML;
     property OwnerDocument: TGpDocument read GetOwnerDocument;
   end;
 
@@ -421,6 +435,196 @@ begin
     end;
 end;
 
+// ---------- mutation ----------
+// Ownership: appending a node re-parents it (removing it from any previous
+// parent) but does not change ownership semantics of the tree (tree owns
+// children; detaching does not free). No stale caches in Gp.Dom. Mutation
+// during `for-in` over `Children` is safe: enumerator snapshots the array.
+// Policy: `for-in` over `Children` iterates a snapshot; reordering during
+// iteration does not affect current enumeration.
+
+function TGpNode.InsertBefore(ANode, ARef: TGpNode): TGpNode;
+var I, K, N: Integer;
+begin
+  if ANode = nil then Exit(nil);
+  if ANode = ARef then Exit(ANode);
+  if ARef = nil then Exit(AppendChild(ANode));
+  // find ref position
+  N := Length(FChildren); I := -1;
+  for K := 0 to N - 1 do if FChildren[K] = ARef then begin I := K; Break; end;
+  if I < 0 then Exit(AppendChild(ANode)); // ref not a child -> append (DOM would raise; staged tolerant)
+  // re-parent
+  if ANode.FParent <> nil then ANode.FParent.RemoveChild(ANode);
+  // recompute I after removal (removal may have shifted indices, incl. removing ANode before ARef)
+  N := Length(FChildren); I := -1;
+  for K := 0 to N - 1 do if FChildren[K] = ARef then begin I := K; Break; end;
+  if I < 0 then Exit(AppendChild(ANode));
+  SetLength(FChildren, N + 1);
+  for K := N - 1 downto I do FChildren[K + 1] := FChildren[K];
+  FChildren[I] := ANode;
+  ANode.FParent := Self;
+  Result := ANode;
+end;
+
+function TGpNode.ReplaceChild(ANew, AOld: TGpNode): TGpNode;
+var I, K, N: Integer;
+begin
+  Result := nil;
+  if (ANew = nil) or (AOld = nil) then Exit;
+  if ANew = AOld then Exit(AOld);
+  N := Length(FChildren); I := -1;
+  for K := 0 to N - 1 do if FChildren[K] = AOld then begin I := K; Break; end;
+  if I < 0 then Exit; // not a child
+  // re-parent new node
+  if ANew.FParent <> nil then ANew.FParent.RemoveChild(ANew);
+  // recompute I after removal
+  N := Length(FChildren); I := -1;
+  for K := 0 to N - 1 do if FChildren[K] = AOld then begin I := K; Break; end;
+  if I < 0 then begin AppendChild(ANew); Exit(AOld); end;
+  // remove old
+  for K := I to N - 2 do FChildren[K] := FChildren[K + 1];
+  SetLength(FChildren, N - 1);
+  // insert new at I
+  N := Length(FChildren);
+  SetLength(FChildren, N + 1);
+  for K := N - 1 downto I do FChildren[K + 1] := FChildren[K];
+  FChildren[I] := ANew;
+  ANew.FParent := Self;
+  AOld.FParent := nil;
+  Result := AOld;
+end;
+
+function TGpNode.Remove: TGpNode;
+begin
+  if FParent <> nil then FParent.RemoveChild(Self);
+  Result := Self;
+end;
+
+procedure TGpNode.ReplaceWith(ANode: TGpNode);
+begin
+  if FParent <> nil then FParent.ReplaceChild(ANode, Self);
+end;
+
+procedure TGpNode.Append(ANode: TGpNode);
+begin AppendChild(ANode); end;
+
+procedure TGpNode.Prepend(ANode: TGpNode);
+begin InsertBefore(ANode, FirstChild); end;
+
+procedure TGpNode.SetTextContent(const AValue: string);
+begin
+  if (FKind = gpNodeText) or (FKind = gpNodeCData) then
+  begin FData := AValue; Exit; end;
+  Clear;
+  if AValue <> '' then AppendChild(TGpText.Create(AValue));
+end;
+
+// ---------- HTML serialization ----------
+
+function EscapeTextHTML(const S: string): string;
+begin
+  Result := S;
+  Result := StringReplace(Result, '&', '&amp;', [rfReplaceAll]);
+  Result := StringReplace(Result, '<', '&lt;', [rfReplaceAll]);
+  Result := StringReplace(Result, '>', '&gt;', [rfReplaceAll]);
+end;
+
+function EscapeAttrHTML(const S: string): string;
+begin
+  Result := S;
+  Result := StringReplace(Result, '&', '&amp;', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
+end;
+
+function IsVoidElement(const TagName: string): Boolean;
+const Voids: array[0..13] of string = ('area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr');
+var I: Integer;
+begin
+  for I := Low(Voids) to High(Voids) do if Voids[I] = LowerCase(TagName) then Exit(True);
+  Result := False;
+end;
+
+function SerializeNodeHTML(N: TGpNode; const AChildrenOnly: Boolean): string;
+var C: TGpNode; A: TGpAttr; ChildHTML: string;
+begin
+  Result := '';
+  if N = nil then Exit;
+  // children first
+  ChildHTML := '';
+  for C in N.FChildren do ChildHTML := ChildHTML + SerializeNodeHTML(C, False);
+  if AChildrenOnly then Exit(ChildHTML);
+  case N.Kind of
+    gpNodeText: Exit(EscapeTextHTML(N.Data));
+    gpNodeCData: Exit('<![CDATA[' + N.Data + ']]>');
+    gpNodeComment: Exit('<!--' + N.Data + '-->');
+    gpNodeDocumentType: Exit('<!DOCTYPE ' + N.Name + '>');
+    gpNodeDocument, gpNodeDocumentFragment: Exit(ChildHTML); // no own tag
+  end;
+  // element
+  Result := '<' + N.Name;
+  if N.Kind = gpNodeElement then
+    for A in N.FAttributes do
+    begin
+      Result := Result + ' ' + A.Name;
+      if A.HasValue then Result := Result + '="' + EscapeAttrHTML(A.Value) + '"';
+    end;
+  Result := Result + '>';
+  if IsVoidElement(N.Name) then Exit; // void: no end tag, no children
+  Result := Result + ChildHTML + '</' + N.Name + '>';
+end;
+
+function TGpNode.GetInnerHTML: string;
+begin Result := SerializeNodeHTML(Self, True); end;
+
+function TGpNode.GetOuterHTML: string;
+begin Result := SerializeNodeHTML(Self, False); end;
+
+procedure TGpNode.SetInnerHTML(const AValue: string);
+var Frag: TGpDocument;
+begin
+  Clear;
+  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.Build(AValue));
+  try
+    while Frag.FirstChild <> nil do AppendChild(Frag.FirstChild); // re-parent out of Frag
+  finally Frag.Free; end;
+end;
+
+function NextSiblingOf(N: TGpNode): TGpNode;
+var Sibs: TGpNodeList; I: Integer;
+begin
+  Result := nil;
+  if N.FParent = nil then Exit;
+  Sibs := N.FParent.FChildren;
+  for I := 0 to High(Sibs) do
+    if Sibs[I] = N then
+    begin if I + 1 <= High(Sibs) then Result := Sibs[I + 1]; Exit; end;
+end;
+
+procedure TGpNode.InsertAdjacentHTML(const APosition, AHTML: string);
+var Frag: TGpDocument; Pos: string;
+  procedure MoveFrag(ATarget: TGpNode; ARef: TGpNode);
+  begin
+    while Frag.FirstChild <> nil do ATarget.InsertBefore(Frag.FirstChild, ARef);
+  end;
+begin
+  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.Build(AHTML));
+  try
+    Pos := LowerCase(Trim(APosition));
+    if Pos = 'beforebegin' then
+    begin
+      if FParent = nil then Exit;
+      MoveFrag(FParent, Self);
+    end
+    else if Pos = 'afterbegin' then MoveFrag(Self, FirstChild)
+    else if Pos = 'beforeend' then MoveFrag(Self, nil)
+    else if Pos = 'afterend' then
+    begin
+      if FParent = nil then Exit;
+      MoveFrag(FParent, NextSiblingOf(Self));
+    end;
+  finally Frag.Free; end;
+end;
+
 function TGpNode.Clone(const ADeep: Boolean): TGpNode;
 begin
   case FKind of
@@ -637,3 +841,6 @@ class function TGpDom.QuerySelectorAll(const ARoot: TGpNode; const ASelector: st
 begin Result := nil; CollectMatches(ARoot, ASelector, Result); end;
 
 end.
+
+
+
