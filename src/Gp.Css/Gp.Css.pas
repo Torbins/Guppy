@@ -1,0 +1,2020 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Css;
+
+// Gp.Css вЂ” Delphi-native CSS syntax + minimal CSSOM + selector matching.
+// Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
+// CSS Syntax Level 3 tokenization/parsing; Selectors Level 4 subset matching.
+// getComputedStyle here is a *staging* cascade subset, not full CSS computed
+// values: no inheritance, no initial/unset/inherit/revert, no var(), no layers,
+// no UA stylesheet, no property normalization, no at-rule context matching.
+// Unsupported = not supported; invalid selectors never match (no exception).
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Classes,
+  System.Generics.Collections,
+  Gp.Dom;
+
+type
+  TGpCssTokenKind = (
+    gpCssEof,
+    gpCssIdent,
+    gpCssFunction,
+    gpCssAtKeyword,
+    gpCssHash,        // Value = name; Flag = 'id' or 'unrestricted'
+    gpCssString,
+    gpCssBadString,
+    gpCssUrl,
+    gpCssBadUrl,
+    gpCssNumber,      // Number set; Repr = source representation
+    gpCssPercentage,  // Number set; Repr = source representation
+    gpCssDimension,   // Number set; UnitName set; Repr = source representation
+    gpCssWhitespace,
+    gpCssCdo,
+    gpCssCdc,
+    gpCssColon,
+    gpCssSemicolon,
+    gpCssComma,
+    gpCssOpenSquare,
+    gpCssCloseSquare,
+    gpCssOpenParen,
+    gpCssCloseParen,
+    gpCssOpenBrace,
+    gpCssCloseBrace,
+    gpCssDelim
+  );
+
+  TGpCssToken = record
+    Kind: TGpCssTokenKind;
+    Value: string;
+    Number: Double;
+    UnitName: string;
+    Repr: string;
+    Flag: string;
+    StartPos: Integer;  // 1-based inclusive in preprocessed source
+    EndPos: Integer;    // 1-based exclusive
+  end;
+
+  TGpCssTokenList = TArray<TGpCssToken>;
+
+  // CSS Syntax Level 3 tokenizer. Input is preprocessed (CR/CRLF/FF -> LF, NUL -> U+FFFD).
+  TGpCssTokenizer = class
+  private
+    FSrc: string;
+    FPos: Integer; // next char, 1-based
+  public
+    constructor Create(const ASource: string);
+    function Next: TGpCssToken;
+    function TokenizeAll: TGpCssTokenList;
+    property Source: string read FSrc;
+  end;
+
+  TGpCssDeclaration = record
+    Name: string;      // original casing; matching lowercases non-custom names
+    Value: string;     // serialized token value, trimmed
+    Important: Boolean;
+  end;
+
+  TGpCssDeclarationList = TArray<TGpCssDeclaration>;
+
+  TGpCssRuleKind = (gpCssRuleStyle, gpCssRuleAt);
+
+  TGpCssRule = class
+  private
+    FKind: TGpCssRuleKind;
+  public
+    constructor Create(const AKind: TGpCssRuleKind);
+    property Kind: TGpCssRuleKind read FKind;
+  end;
+
+  TGpCssRuleList = TObjectList<TGpCssRule>;
+
+  TGpCssSpecificity = record
+    A, B, C: Integer; // id; class+attr+pseudo-class; type+pseudo-element
+    class operator Equal(const L, R: TGpCssSpecificity): Boolean;
+    class operator NotEqual(const L, R: TGpCssSpecificity): Boolean;
+    class operator LessThan(const L, R: TGpCssSpecificity): Boolean;
+    class operator LessThanOrEqual(const L, R: TGpCssSpecificity): Boolean;
+    class operator GreaterThan(const L, R: TGpCssSpecificity): Boolean;
+    class operator GreaterThanOrEqual(const L, R: TGpCssSpecificity): Boolean;
+    class function Create(const AA, AB, AC: Integer): TGpCssSpecificity; static;
+    function Compare(const Other: TGpCssSpecificity): Integer;
+  end;
+
+  TGpCssCombinator = (
+    gpCssCombNone,             // first compound in complex selector
+    gpCssCombDescendant,       // A B
+    gpCssCombChild,            // A > B
+    gpCssCombNextSibling,      // A + B
+    gpCssCombSubsequentSibling // A ~ B
+  );
+
+  TGpCssSimpleSelectorKind = (
+    gpCssSimpleUniversal,    // *
+    gpCssSimpleType,         // tag
+    gpCssSimpleId,           // #id
+    gpCssSimpleClass,        // .class
+    gpCssSimpleAttr,         // [attr...]
+    gpCssSimplePseudoClass,  // :name(...)
+    gpCssSimplePseudoElement // ::name / legacy :before etc.
+  );
+
+  TGpCssAttrOp = (
+    gpCssAttrExists,
+    gpCssAttrEquals,       // =
+    gpCssAttrIncludes,     // ~=
+    gpCssAttrDashMatch,    // |=
+    gpCssAttrPrefix,       // ^=
+    gpCssAttrSuffix,       // $=
+    gpCssAttrSubstring     // *=
+  );
+
+  TGpCssSimpleSelector = record
+    Kind: TGpCssSimpleSelectorKind;
+    Name: string;             // type/id/class name, pseudo name, pseudo-element name
+    AttrOp: TGpCssAttrOp;
+    AttrName: string;
+    AttrValue: string;
+    AttrCaseInsensitive: Boolean; // [attr=value i]
+    NthA, NthB: Integer;      // :nth-*(An+B)
+    Arg: string;              // raw argument for :not/:is/:where/:has etc.
+  end;
+
+  TGpCssCompoundSelector = record
+    Combinator: TGpCssCombinator; // relation to previous compound
+    Simples: TArray<TGpCssSimpleSelector>;
+  end;
+
+  TGpCssComplexSelector = record
+    Compounds: TArray<TGpCssCompoundSelector>;
+    RawText: string;
+  end;
+
+  TGpCssSelectorList = TArray<TGpCssComplexSelector>;
+
+  TGpCssStyleRule = class(TGpCssRule)
+  private
+    FSelectorText: string;
+    FSelectors: TGpCssSelectorList;
+    FDeclarations: TGpCssDeclarationList;
+    FInvalidSelector: Boolean;
+  public
+    constructor Create(const ASelectorText: string; const ADeclarations: TGpCssDeclarationList);
+    property SelectorText: string read FSelectorText;
+    property Selectors: TGpCssSelectorList read FSelectors;
+    property Declarations: TGpCssDeclarationList read FDeclarations;
+    property InvalidSelector: Boolean read FInvalidSelector;
+  end;
+
+  TGpCssAtRule = class(TGpCssRule)
+  private
+    FName: string;       // lowercased keyword after '@'
+    FPrelude: string;    // serialized prelude, trimmed
+    FRawBlock: string;   // serialized inner block
+    FHasBlock: Boolean;
+    FDeclarations: TGpCssDeclarationList; // best-effort declaration list of block
+    FNestedRules: TGpCssRuleList;         // best-effort nested rule list of block
+  public
+    constructor Create(const AName, APrelude: string);
+    destructor Destroy; override;
+    property Name: string read FName;
+    property Prelude: string read FPrelude;
+    property RawBlock: string read FRawBlock;
+    property HasBlock: Boolean read FHasBlock;
+    property Declarations: TGpCssDeclarationList read FDeclarations;
+    property NestedRules: TGpCssRuleList read FNestedRules;
+  end;
+
+  TGpCssStyleSheet = class
+  private
+    FRules: TGpCssRuleList;
+    FSource: string;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    class function Parse(const ASource: string): TGpCssStyleSheet; static;
+    property Rules: TGpCssRuleList read FRules;
+    property Source: string read FSource;
+  end;
+
+  // CSS Syntax Level 3 parser with error recovery (garbage dropped, never raises).
+  TGpCssParser = class
+  private
+    FToks: TGpCssTokenList;
+    FPos: Integer;
+  public
+    constructor Create(const ATokens: TGpCssTokenList);
+    function ParseRuleList(const ATopLevel: Boolean; const AStopAtCloseBrace: Boolean): TGpCssRuleList;
+    class function ParseStyleSheetTokens(const ATokens: TGpCssTokenList): TGpCssRuleList; static;
+    class function ParseDeclarationList(const ATokens: TGpCssTokenList): TGpCssDeclarationList; static;
+  end;
+
+  // ---- staged computed style ----
+
+  TGpCssComputedStyle = record
+  private
+    FItems: TGpCssDeclarationList;
+  public
+    class function Create(const AItems: TGpCssDeclarationList): TGpCssComputedStyle; static;
+    function Count: Integer; inline;
+    function HasProperty(const AName: string): Boolean;
+    function GetPropertyValue(const AName: string): string; // '' when absent
+    property Items: TGpCssDeclarationList read FItems;
+  end;
+
+  TGpCss = record
+  public
+    // tokenization
+    class function Preprocess(const ASource: string): string; static;
+    class function Tokenize(const ASource: string): TGpCssTokenList; static;
+    class function SerializeTokens(const ATokens: TGpCssTokenList): string; static;
+    class function SerializeToken(const T: TGpCssToken): string; static;
+
+    // stylesheet parsing
+    class function ParseStyleSheet(const ASource: string): TGpCssStyleSheet; static;
+    class function ParseDeclarations(const ASource: string): TGpCssDeclarationList; static;
+
+    // selectors
+    class function ParseSelectorList(const ASource: string): TGpCssSelectorList; static;
+    class function SelectorText(const Sel: TGpCssComplexSelector): string; static; inline;
+    class function Specificity(const ASelectorText: string): TGpCssSpecificity; static; // first complex selector
+    class function SpecificityOf(const Sel: TGpCssComplexSelector): TGpCssSpecificity; static;
+    class function Matches(const AElement: TGpElement; const ASelectorText: string): Boolean; static;
+    class function MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean; static;
+    class function MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean; static;
+
+    // staged cascade (see unit header for limits)
+    class function GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle; static;
+  end;
+
+implementation
+
+// ---------- character classes ----------
+
+function IsDigit(C: Char): Boolean; inline;
+begin Result := (C >= '0') and (C <= '9'); end;
+
+function IsHexDigit(C: Char): Boolean; inline;
+begin Result := ((C >= '0') and (C <= '9')) or ((C >= 'a') and (C <= 'f')) or ((C >= 'A') and (C <= 'F')); end;
+
+function IsWs(C: Char): Boolean; inline;
+begin Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13) or (C = #12); end;
+
+function IsNewline(C: Char): Boolean; inline;
+begin Result := (C = #10) or (C = #13) or (C = #12); end;
+
+function IsNameStart(C: Char): Boolean; inline;
+begin Result := ((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or (C = '_') or (C >= #$80); end;
+
+function IsNameChar(C: Char): Boolean; inline;
+begin Result := IsNameStart(C) or IsDigit(C) or (C = '-'); end;
+
+function IsNonPrintable(C: Char): Boolean; inline;
+begin Result := (C <= #8) or (C = #11) or ((C >= #14) and (C <= #$1F)) or (C = #$7F); end;
+
+function AsciiLower(const S: string): string;
+var I: Integer; C: Char;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+  begin
+    C := Result[I];
+    if (C >= 'A') and (C <= 'Z') then Result[I] := Char(Ord(C) + 32);
+  end;
+end;
+
+function AsciiEqCI(const A, B: string): Boolean; inline;
+begin Result := AsciiLower(A) = AsciiLower(B); end;
+
+function HexVal(C: Char): Integer; inline;
+begin
+  if (C >= '0') and (C <= '9') then Result := Ord(C) - Ord('0')
+  else if (C >= 'a') and (C <= 'f') then Result := Ord(C) - Ord('a') + 10
+  else if (C >= 'A') and (C <= 'F') then Result := Ord(C) - Ord('A') + 10
+  else Result := 0;
+end;
+
+procedure AppendCodePoint(var S: string; CP: Cardinal);
+begin
+  if (CP = 0) or (CP > $10FFFF) or ((CP >= $D800) and (CP <= $DFFF)) then CP := $FFFD;
+  if CP <= $FFFF then S := S + Char(CP)
+  else
+  begin
+    CP := CP - $10000;
+    S := S + Char($D800 + (CP shr 10)) + Char($DC00 + (CP and $3FF));
+  end;
+end;
+
+// ---------- TGpCss ----------
+
+class function TGpCss.Preprocess(const ASource: string): string;
+var I, N: Integer; C: Char; Out_: string; S: string;
+begin
+  // CSS input preprocessing: NUL -> U+FFFD; CRLF -> LF; lone CR -> LF; FF -> LF
+  S := StringReplace(ASource, #0, #$FFFD, [rfReplaceAll]);
+  Out_ := '';
+  N := Length(S);
+  I := 1;
+  while I <= N do
+  begin
+    C := S[I];
+    if C = #13 then
+    begin
+      Out_ := Out_ + #10;
+      if (I < N) and (S[I + 1] = #10) then Inc(I);
+    end
+    else if (C = #10) or (C = #12) then Out_ := Out_ + #10
+    else Out_ := Out_ + C;
+    Inc(I);
+  end;
+  Result := Out_;
+end;
+
+// ---------- tokenizer ----------
+
+constructor TGpCssTokenizer.Create(const ASource: string);
+begin
+  inherited Create;
+  FSrc := TGpCss.Preprocess(ASource);
+  FPos := 1;
+end;
+
+function IsValidEscapeAt(const S: string; I: Integer): Boolean; inline;
+begin
+  // S[I] = backslash; valid escape = not followed by newline / EOF
+  Result := (I <= Length(S)) and (S[I] = '\') and (I < Length(S)) and not IsNewline(S[I + 1]);
+end;
+
+function WouldStartIdent(const S: string; I: Integer): Boolean;
+var C1, C2, C3: Char; N: Integer;
+begin
+  N := Length(S);
+  C1 := #0; C2 := #0; C3 := #0;
+  if I <= N then C1 := S[I];
+  if I + 1 <= N then C2 := S[I + 1];
+  if I + 2 <= N then C3 := S[I + 2];
+  if C1 = '-' then
+  begin
+    Result := IsNameStart(C2) or (C2 = '-') or ((C2 = '\') and not IsNewline(C3) and (I + 1 < N));
+    Exit;
+  end;
+  if IsNameStart(C1) then Exit(True);
+  if C1 = '\' then Exit(not IsNewline(C2) and (I < N));
+  Result := False;
+end;
+
+function WouldStartNumber(const S: string; I: Integer): Boolean;
+var C1, C2, C3: Char; N: Integer;
+begin
+  N := Length(S);
+  C1 := #0; C2 := #0; C3 := #0;
+  if I <= N then C1 := S[I];
+  if I + 1 <= N then C2 := S[I + 1];
+  if I + 2 <= N then C3 := S[I + 2];
+  if (C1 = '+') or (C1 = '-') then
+  begin
+    if IsDigit(C2) then Exit(True);
+    if (C2 = '.') and IsDigit(C3) then Exit(True);
+    Exit(False);
+  end;
+  if C1 = '.' then Exit(IsDigit(C2));
+  Result := IsDigit(C1);
+end;
+
+function ConsumeEscape(const S: string; var I: Integer): string;
+var CP: Cardinal; Digits, MaxDigits: Integer; C: Char; N: Integer;
+begin
+  // S[I] = backslash on entry; advances I past escape
+  N := Length(S);
+  Inc(I);
+  if I > N then Exit(#$FFFD);
+  C := S[I];
+  if not IsHexDigit(C) then
+  begin
+    // literal char (newline handled by caller)
+    Inc(I);
+    Exit(C);
+  end;
+  CP := 0; Digits := 0; MaxDigits := 6;
+  while (I <= N) and (Digits < MaxDigits) and IsHexDigit(S[I]) do
+  begin
+    CP := CP * 16 + Cardinal(HexVal(S[I]));
+    Inc(I); Inc(Digits);
+  end;
+  // optional single whitespace after hex
+  if I <= N then
+  begin
+    if S[I] = #13 then
+    begin
+      Inc(I);
+      if (I <= N) and (S[I] = #10) then Inc(I);
+    end
+    else if IsWs(S[I]) then Inc(I);
+  end;
+  Result := '';
+  AppendCodePoint(Result, CP);
+end;
+
+function TGpCssTokenizer.Next: TGpCssToken;
+
+  procedure ConsumeComments;
+  begin
+    while FPos + 1 <= Length(FSrc) do
+    begin
+      if (FSrc[FPos] = '/') and (FSrc[FPos + 1] = '*') then
+      begin
+        var I := FPos + 2;
+        var Closed := False;
+        while I + 1 <= Length(FSrc) do
+        begin
+          if (FSrc[I] = '*') and (FSrc[I + 1] = '/') then begin Closed := True; Break; end;
+          Inc(I);
+        end;
+        if Closed then FPos := I + 2 else FPos := Length(FSrc) + 1;
+      end
+      else Break;
+    end;
+  end;
+
+  function Cur: Char;
+  begin if FPos <= Length(FSrc) then Result := FSrc[FPos] else Result := #0; end;
+
+  function PeekAt(Off: Integer): Char;
+  begin if FPos + Off <= Length(FSrc) then Result := FSrc[FPos + Off] else Result := #0; end;
+
+  function ConsumeIdentSeq: string;
+  var C: Char;
+  begin
+    Result := '';
+    while FPos <= Length(FSrc) do
+    begin
+      C := FSrc[FPos];
+      if IsNameChar(C) then begin Result := Result + C; Inc(FPos); end
+      else if IsValidEscapeAt(FSrc, FPos) then Result := Result + ConsumeEscape(FSrc, FPos)
+      else Break;
+    end;
+  end;
+
+  procedure ConsumeBadUrlRemnants;
+  begin
+    while FPos <= Length(FSrc) do
+    begin
+      if Cur = ')' then begin Inc(FPos); Exit; end;
+      if IsValidEscapeAt(FSrc, FPos) then ConsumeEscape(FSrc, FPos)
+      else Inc(FPos);
+    end;
+  end;
+
+  function ConsumeUrlToken(const AStart: Integer): TGpCssToken;
+  var UrlBuf: string; C: Char; Bad: Boolean;
+  begin
+    // FPos just past 'url('
+    UrlBuf := ''; Bad := False;
+    while (FPos <= Length(FSrc)) and IsWs(FSrc[FPos]) do Inc(FPos);
+    while FPos <= Length(FSrc) do
+    begin
+      C := FSrc[FPos];
+      if C = ')' then begin Inc(FPos); Break; end;
+      if IsWs(C) then
+      begin
+        while (FPos <= Length(FSrc)) and IsWs(FSrc[FPos]) do Inc(FPos);
+        if FPos > Length(FSrc) then Break; // EOF inside url -> emit what we have
+        if FSrc[FPos] = ')' then begin Inc(FPos); Break; end;
+        Bad := True; ConsumeBadUrlRemnants; Break;
+      end
+      else if (C = '"') or (C = '''') or (C = '(') or IsNonPrintable(C) then
+      begin
+        Bad := True; ConsumeBadUrlRemnants; Break;
+      end
+      else if C = '\' then
+      begin
+        if IsValidEscapeAt(FSrc, FPos) then UrlBuf := UrlBuf + ConsumeEscape(FSrc, FPos)
+        else begin Bad := True; ConsumeBadUrlRemnants; Break; end;
+      end
+      else begin UrlBuf := UrlBuf + C; Inc(FPos); end;
+    end;
+    Result.Kind := gpCssBadUrl; if not Bad then Result.Kind := gpCssUrl;
+    Result.Value := UrlBuf; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+    Result.StartPos := AStart; Result.EndPos := FPos;
+  end;
+
+  function ConsumeNumericToken(const AStart: Integer): TGpCssToken;
+  var NumStr: string; Num: Double; InvFmt: TFormatSettings;
+  begin
+    NumStr := '';
+    if (Cur = '+') or (Cur = '-') then begin NumStr := Cur; Inc(FPos); end;
+    while IsDigit(Cur) do begin NumStr := NumStr + Cur; Inc(FPos); end;
+    if (Cur = '.') and IsDigit(PeekAt(1)) then
+    begin
+      NumStr := NumStr + '.'; Inc(FPos);
+      while IsDigit(Cur) do begin NumStr := NumStr + Cur; Inc(FPos); end;
+    end;
+    // exponent
+    if (Cur = 'e') or (Cur = 'E') then
+    begin
+      var SignOff := 1;
+      var HaveSign := False;
+      if (PeekAt(1) = '+') or (PeekAt(1) = '-') then begin SignOff := 2; HaveSign := True; end;
+      if IsDigit(PeekAt(SignOff)) then
+      begin
+        NumStr := NumStr + Cur; Inc(FPos);
+        if HaveSign then begin NumStr := NumStr + Cur; Inc(FPos); end;
+        while IsDigit(Cur) do begin NumStr := NumStr + Cur; Inc(FPos); end;
+      end;
+    end;
+    InvFmt := TFormatSettings.Create;
+    InvFmt.DecimalSeparator := '.';
+    InvFmt.ThousandSeparator := #0;
+    Num := 0;
+    TryStrToFloat(NumStr, Num, InvFmt);
+    Result.Number := Num; Result.Repr := NumStr; Result.Value := ''; Result.UnitName := ''; Result.Flag := '';
+    Result.StartPos := AStart;
+    // dimension / percentage
+    if Cur = '%' then
+    begin
+      Inc(FPos);
+      Result.Kind := gpCssPercentage; Result.EndPos := FPos;
+    end
+    else if WouldStartIdent(FSrc, FPos) then
+    begin
+      Result.UnitName := ConsumeIdentSeq; // nested call can't see FPos... replaced below
+      Result.Kind := gpCssDimension; Result.EndPos := FPos;
+    end
+    else
+    begin Result.Kind := gpCssNumber; Result.EndPos := FPos; end;
+  end;
+
+var
+  StartPos: Integer;
+  C: Char;
+  SavePos: Integer;
+begin
+  ConsumeComments;
+  if FPos > Length(FSrc) then
+  begin
+    Result.Kind := gpCssEof; Result.Value := ''; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+    Result.StartPos := FPos; Result.EndPos := FPos;
+    Exit;
+  end;
+  StartPos := FPos;
+  C := FSrc[FPos];
+  // whitespace run
+  if IsWs(C) then
+  begin
+    while (FPos <= Length(FSrc)) and IsWs(FSrc[FPos]) do Inc(FPos);
+    Result.Kind := gpCssWhitespace; Result.Value := ' '; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+    Result.StartPos := StartPos; Result.EndPos := FPos;
+    Exit;
+  end;
+  case C of
+    '"', '''':
+      begin
+        // string token вЂ” robust re-implementation (no shared nested state)
+        var StrBuf := '';
+        var Bad := False;
+        Inc(FPos); // past quote
+        while FPos <= Length(FSrc) do
+        begin
+          var Ch := FSrc[FPos];
+          if Ch = C then begin Inc(FPos); Break; end;
+          if Ch = #10 then begin Bad := True; Break; end;
+          if Ch = '\' then
+          begin
+            if FPos + 1 > Length(FSrc) then begin Inc(FPos); Break; end;
+            if FSrc[FPos + 1] = #10 then begin Inc(FPos); Inc(FPos); end
+            else StrBuf := StrBuf + ConsumeEscape(FSrc, FPos);
+          end
+          else begin StrBuf := StrBuf + Ch; Inc(FPos); end;
+        end;
+        Result.Kind := gpCssString; if Bad then Result.Kind := gpCssBadString;
+        Result.Value := StrBuf; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+        Result.StartPos := StartPos; Result.EndPos := FPos;
+        Exit;
+      end;
+    '#':
+      begin
+        if (FPos + 1 <= Length(FSrc)) and (IsNameChar(FSrc[FPos + 1]) or IsValidEscapeAt(FSrc, FPos + 1)) then
+        begin
+          Inc(FPos);
+          Result.Kind := gpCssHash; Result.Value := ConsumeIdentSeq;
+          Result.Flag := 'unrestricted';
+          if WouldStartIdent(FSrc, StartPos + 1) then Result.Flag := 'id';
+          Result.Number := 0; Result.UnitName := ''; Result.Repr := '';
+          Result.StartPos := StartPos; Result.EndPos := FPos;
+        end
+        else
+        begin
+          Inc(FPos);
+          Result.Kind := gpCssDelim; Result.Value := '#'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+          Result.StartPos := StartPos; Result.EndPos := FPos;
+        end;
+        Exit;
+      end;
+    '@':
+      begin
+        if WouldStartIdent(FSrc, FPos + 1) then
+        begin
+          Inc(FPos);
+          Result.Kind := gpCssAtKeyword; Result.Value := ConsumeIdentSeq;
+          Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+        end
+        else
+        begin
+          Inc(FPos);
+          Result.Kind := gpCssDelim; Result.Value := '@'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+        end;
+        Result.StartPos := StartPos; Result.EndPos := FPos;
+        Exit;
+      end;
+    '(':
+      begin Inc(FPos); Result.Kind := gpCssOpenParen; Result.Value := '('; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    ')':
+      begin Inc(FPos); Result.Kind := gpCssCloseParen; Result.Value := ')'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    '[':
+      begin Inc(FPos); Result.Kind := gpCssOpenSquare; Result.Value := '['; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    ']':
+      begin Inc(FPos); Result.Kind := gpCssCloseSquare; Result.Value := ']'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    '{':
+      begin Inc(FPos); Result.Kind := gpCssOpenBrace; Result.Value := '{'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    '}':
+      begin Inc(FPos); Result.Kind := gpCssCloseBrace; Result.Value := '}'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    ':':
+      begin Inc(FPos); Result.Kind := gpCssColon; Result.Value := ':'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    ';':
+      begin Inc(FPos); Result.Kind := gpCssSemicolon; Result.Value := ';'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+    ',':
+      begin Inc(FPos); Result.Kind := gpCssComma; Result.Value := ','; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit; end;
+  end;
+  // comments markers
+  if (C = '<') and (FPos + 3 <= Length(FSrc)) and (Copy(FSrc, FPos, 4) = '<!--') then
+  begin
+    Inc(FPos, 4); Result.Kind := gpCssCdo; Result.Value := '<!--'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit;
+  end;
+  // CDC '-->'
+  if (C = '-') and (FPos + 2 <= Length(FSrc)) and (FSrc[FPos + 1] = '-') and (FSrc[FPos + 2] = '>') then
+  begin
+    Inc(FPos, 3); Result.Kind := gpCssCdc; Result.Value := '-->'; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := StartPos; Result.EndPos := FPos; Exit;
+  end;
+  // numeric
+  if WouldStartNumber(FSrc, FPos) then
+  begin
+    Result := ConsumeNumericToken(StartPos);
+    Exit;
+  end;
+  // ident-like
+  if WouldStartIdent(FSrc, FPos) then
+  begin
+    var IdentVal := ConsumeIdentSeq;
+    if Cur = '(' then
+    begin
+      if AsciiEqCI(IdentVal, 'url') then
+      begin
+        SavePos := FPos;
+        Inc(FPos); // past '('
+        while (FPos <= Length(FSrc)) and IsWs(FSrc[FPos]) do Inc(FPos);
+        if (Cur = '"') or (Cur = '''') then
+        begin
+          // function token url(, string + ')' handled by caller
+          FPos := SavePos + 1;
+          Result.Kind := gpCssFunction; Result.Value := IdentVal;
+          Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+          Result.StartPos := StartPos; Result.EndPos := FPos;
+          Exit;
+        end;
+        Result := ConsumeUrlToken(StartPos);
+        Exit;
+      end
+      else
+      begin
+        Inc(FPos); // past '('
+        Result.Kind := gpCssFunction; Result.Value := IdentVal;
+        Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+        Result.StartPos := StartPos; Result.EndPos := FPos;
+        Exit;
+      end;
+    end;
+    Result.Kind := gpCssIdent; Result.Value := IdentVal;
+    Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+    Result.StartPos := StartPos; Result.EndPos := FPos;
+    Exit;
+  end;
+  // backslash escape at start of ident handled in WouldStartIdent; lone backslash = delim
+  Inc(FPos);
+  Result.Kind := gpCssDelim; Result.Value := C; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := '';
+  Result.StartPos := StartPos; Result.EndPos := FPos;
+end;
+
+function TGpCssTokenizer.TokenizeAll: TGpCssTokenList;
+var T: TGpCssToken;
+begin
+  Result := nil;
+  repeat
+    T := Next;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := T;
+  until T.Kind = gpCssEof;
+end;
+
+class function TGpCss.Tokenize(const ASource: string): TGpCssTokenList;
+var Tk: TGpCssTokenizer;
+begin
+  Tk := TGpCssTokenizer.Create(ASource);
+  try Result := Tk.TokenizeAll; finally Tk.Free; end;
+end;
+
+// ---------- token serialization ----------
+
+class function TGpCss.SerializeToken(const T: TGpCssToken): string;
+var I: Integer;
+begin
+  case T.Kind of
+    gpCssEof: Result := '';
+    gpCssIdent: Result := T.Value;
+    gpCssFunction: Result := T.Value + '(';
+    gpCssAtKeyword: Result := '@' + T.Value;
+    gpCssHash: Result := '#' + T.Value;
+    gpCssString, gpCssBadString:
+      begin
+        Result := '"';
+        for I := 1 to Length(T.Value) do
+        begin
+          var Ch := T.Value[I];
+          if (Ch = '"') or (Ch = '\') then Result := Result + '\' + Ch
+          else if Ch = #10 then Result := Result + '\A '
+          else Result := Result + Ch;
+        end;
+        Result := Result + '"';
+      end;
+    gpCssUrl, gpCssBadUrl: Result := 'url("' + T.Value + '")';
+    gpCssNumber: Result := T.Repr;
+    gpCssPercentage: Result := T.Repr + '%';
+    gpCssDimension: Result := T.Repr + T.UnitName;
+    gpCssWhitespace: Result := ' ';
+    gpCssCdo: Result := '<!--';
+    gpCssCdc: Result := '-->';
+    gpCssColon: Result := ':';
+    gpCssSemicolon: Result := ';';
+    gpCssComma: Result := ',';
+    gpCssOpenSquare: Result := '[';
+    gpCssCloseSquare: Result := ']';
+    gpCssOpenParen: Result := '(';
+    gpCssCloseParen: Result := ')';
+    gpCssOpenBrace: Result := '{';
+    gpCssCloseBrace: Result := '}';
+    gpCssDelim: Result := T.Value;
+  else Result := '';
+  end;
+end;
+
+class function TGpCss.SerializeTokens(const ATokens: TGpCssTokenList): string;
+var I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(ATokens) do
+    Result := Result + SerializeToken(ATokens[I]);
+end;
+
+// ---------- specificity ----------
+
+class function TGpCssSpecificity.Create(const AA, AB, AC: Integer): TGpCssSpecificity;
+begin Result.A := AA; Result.B := AB; Result.C := AC; end;
+
+function TGpCssSpecificity.Compare(const Other: TGpCssSpecificity): Integer;
+begin
+  if A <> Other.A then Exit(Ord(A > Other.A) - Ord(A < Other.A));
+  if B <> Other.B then Exit(Ord(B > Other.B) - Ord(B < Other.B));
+  if C <> Other.C then Exit(Ord(C > Other.C) - Ord(C < Other.C));
+  Result := 0;
+end;
+
+class operator TGpCssSpecificity.Equal(const L, R: TGpCssSpecificity): Boolean; begin Result := L.Compare(R) = 0; end;
+class operator TGpCssSpecificity.NotEqual(const L, R: TGpCssSpecificity): Boolean; begin Result := L.Compare(R) <> 0; end;
+class operator TGpCssSpecificity.LessThan(const L, R: TGpCssSpecificity): Boolean; begin Result := L.Compare(R) < 0; end;
+class operator TGpCssSpecificity.LessThanOrEqual(const L, R: TGpCssSpecificity): Boolean; begin Result := L.Compare(R) <= 0; end;
+class operator TGpCssSpecificity.GreaterThan(const L, R: TGpCssSpecificity): Boolean; begin Result := L.Compare(R) > 0; end;
+class operator TGpCssSpecificity.GreaterThanOrEqual(const L, R: TGpCssSpecificity): Boolean; begin Result := L.Compare(R) >= 0; end;
+
+// ---------- rule classes ----------
+
+constructor TGpCssRule.Create(const AKind: TGpCssRuleKind); begin inherited Create; FKind := AKind; end;
+
+constructor TGpCssStyleRule.Create(const ASelectorText: string; const ADeclarations: TGpCssDeclarationList);
+begin
+  inherited Create(gpCssRuleStyle);
+  FSelectorText := ASelectorText;
+  FDeclarations := ADeclarations;
+  FSelectors := TGpCss.ParseSelectorList(ASelectorText);
+  FInvalidSelector := (Trim(ASelectorText) = '') or (Length(FSelectors) = 0);
+end;
+
+constructor TGpCssAtRule.Create(const AName, APrelude: string);
+begin
+  inherited Create(gpCssRuleAt);
+  FName := AsciiLower(AName);
+  FPrelude := APrelude;
+  FRawBlock := '';
+  FHasBlock := False;
+  FDeclarations := nil;
+  FNestedRules := TGpCssRuleList.Create(True);
+end;
+
+destructor TGpCssAtRule.Destroy;
+begin FNestedRules.Free; inherited Destroy; end;
+
+constructor TGpCssStyleSheet.Create;
+begin inherited Create; FRules := TGpCssRuleList.Create(True); FSource := ''; end;
+
+destructor TGpCssStyleSheet.Destroy;
+begin FRules.Free; inherited Destroy; end;
+
+class function TGpCssStyleSheet.Parse(const ASource: string): TGpCssStyleSheet;
+begin Result := TGpCss.ParseStyleSheet(ASource); end;
+
+// ---------- parser ----------
+
+constructor TGpCssParser.Create(const ATokens: TGpCssTokenList);
+begin inherited Create; FToks := ATokens; FPos := 0; end;
+
+function IsBalancingOpener(K: TGpCssTokenKind): Boolean; inline;
+begin Result := (K = gpCssOpenParen) or (K = gpCssOpenSquare) or (K = gpCssOpenBrace) or (K = gpCssFunction); end;
+
+function BalancingCloser(K: TGpCssTokenKind): TGpCssTokenKind; inline;
+begin
+  case K of
+    gpCssOpenParen: Result := gpCssCloseParen;
+    gpCssOpenSquare: Result := gpCssCloseSquare;
+    gpCssOpenBrace: Result := gpCssCloseBrace;
+  else Result := gpCssEof;
+  end;
+end;
+
+// collect tokens until matching close brace at depth 0; consumes close; returns inner list
+function CollectBlock(const Toks: TGpCssTokenList; var Pos: Integer): TGpCssTokenList;
+var Depth: Integer; T: TGpCssToken;
+begin
+  Result := nil;
+  Depth := 1; // already inside '{'
+  while Pos < Length(Toks) do
+  begin
+    T := Toks[Pos];
+    if T.Kind = gpCssEof then Break;
+    if T.Kind = gpCssOpenBrace then Inc(Depth)
+    else if T.Kind = gpCssCloseBrace then
+    begin
+      Dec(Depth);
+      if Depth = 0 then begin Inc(Pos); Break; end;
+    end;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := T;
+    Inc(Pos);
+  end;
+end;
+
+// collect tokens until top-level terminator; returns list; Pos left at terminator
+function CollectUntil(const Toks: TGpCssTokenList; var Pos: Integer; const Terminators: array of TGpCssTokenKind): TGpCssTokenList;
+var Depth: Integer; T: TGpCssToken; I: Integer; IsTerm: Boolean;
+begin
+  Result := nil;
+  Depth := 0;
+  while Pos < Length(Toks) do
+  begin
+    T := Toks[Pos];
+    if T.Kind = gpCssEof then Break;
+    if Depth = 0 then
+    begin
+      // stop conditions: '}' always terminator here too
+      IsTerm := False;
+      for I := Low(Terminators) to High(Terminators) do
+        if T.Kind = Terminators[I] then IsTerm := True;
+      if IsTerm then Break;
+    end;
+    if IsBalancingOpener(T.Kind) then Inc(Depth)
+    else if (T.Kind = gpCssCloseParen) or (T.Kind = gpCssCloseSquare) or (T.Kind = gpCssCloseBrace) then
+    begin
+      if Depth > 0 then Dec(Depth)
+      else Break; // stray closer terminates
+    end;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := T;
+    Inc(Pos);
+  end;
+end;
+
+procedure SkipWs(const Toks: TGpCssTokenList; var Pos: Integer); inline;
+begin while (Pos < Length(Toks)) and (Toks[Pos].Kind = gpCssWhitespace) do Inc(Pos); end;
+
+procedure TrimWsEnds(var Toks: TGpCssTokenList);
+var A, B: Integer;
+begin
+  A := 0; B := Length(Toks);
+  while (A < B) and (Toks[A].Kind = gpCssWhitespace) do Inc(A);
+  while (B > A) and (Toks[B - 1].Kind = gpCssWhitespace) do Dec(B);
+  if (A > 0) or (B < Length(Toks)) then Toks := Copy(Toks, A, B - A);
+end;
+
+function DetectImportant(var Toks: TGpCssTokenList): Boolean;
+var N, BangPos: Integer;
+begin
+  Result := False;
+  N := Length(Toks);
+  // strip trailing ws
+  while (N > 0) and (Toks[N - 1].Kind = gpCssWhitespace) do Dec(N);
+  if N < 2 then Exit;
+  // last significant token must be ident 'important'
+  if not ((Toks[N - 1].Kind = gpCssIdent) and AsciiEqCI(Toks[N - 1].Value, 'important')) then Exit;
+  // find preceding '!' delim, skipping ws between
+  BangPos := N - 2;
+  while (BangPos >= 0) and (Toks[BangPos].Kind = gpCssWhitespace) do Dec(BangPos);
+  if BangPos < 0 then Exit;
+  if not ((Toks[BangPos].Kind = gpCssDelim) and (Toks[BangPos].Value = '!')) then Exit;
+  // truncate tokens before '!'
+  SetLength(Toks, BangPos);
+  // trim trailing ws
+  while (Length(Toks) > 0) and (Toks[High(Toks)].Kind = gpCssWhitespace) do SetLength(Toks, Length(Toks) - 1);
+  Result := True;
+end;
+
+function IsCustomProperty(const Name: string): Boolean; inline;
+begin Result := (Length(Name) >= 2) and (Name[1] = '-') and (Name[2] = '-'); end;
+
+class function TGpCssParser.ParseDeclarationList(const ATokens: TGpCssTokenList): TGpCssDeclarationList;
+var
+  Pos: Integer;
+  Toks: TGpCssTokenList;
+  N: Integer;
+  Name: string;
+  ValueToks: TGpCssTokenList;
+  Important: Boolean;
+begin
+  Result := nil;
+  Toks := ATokens;
+  N := Length(Toks);
+  Pos := 0;
+  while Pos < N do
+  begin
+    SkipWs(Toks, Pos);
+    if Pos >= N then Break;
+    if Toks[Pos].Kind = gpCssSemicolon then begin Inc(Pos); Continue; end;
+    if Toks[Pos].Kind = gpCssCloseBrace then Break;
+    if Toks[Pos].Kind = gpCssAtKeyword then
+    begin
+      // nested at-rule inside declaration list: skip prelude + optional block, recover
+      Inc(Pos);
+      var Inner := CollectUntil(Toks, Pos, [gpCssSemicolon, gpCssOpenBrace, gpCssCloseBrace]);
+      // CollectUntil leaves Pos at terminator
+      if (Pos < N) and (Toks[Pos].Kind = gpCssSemicolon) then Inc(Pos)
+      else if (Pos < N) and (Toks[Pos].Kind = gpCssOpenBrace) then
+      begin
+        Inc(Pos);
+        CollectBlock(Toks, Pos);
+      end;
+      Continue;
+    end;
+    // declaration name
+    if Toks[Pos].Kind <> gpCssIdent then
+    begin
+      // garbage: recover to next ';' at top level
+      while Pos < N do
+      begin
+        if (Toks[Pos].Kind = gpCssSemicolon) then begin Inc(Pos); Break; end;
+        if Toks[Pos].Kind = gpCssCloseBrace then Break;
+        Inc(Pos);
+      end;
+      Continue;
+    end;
+    Name := Toks[Pos].Value;
+    Inc(Pos);
+    // expect colon
+    SkipWs(Toks, Pos);
+    if (Pos >= N) or (Toks[Pos].Kind <> gpCssColon) then
+    begin
+      // invalid declaration: recover to next ';'
+      while Pos < N do
+      begin
+        if (Toks[Pos].Kind = gpCssSemicolon) then begin Inc(Pos); Break; end;
+        if Toks[Pos].Kind = gpCssCloseBrace then Break;
+        Inc(Pos);
+      end;
+      Continue;
+    end;
+    Inc(Pos);
+    // value tokens until top-level ';' or end
+    ValueToks := CollectUntil(Toks, Pos, [gpCssSemicolon, gpCssCloseBrace]);
+    if (Pos < N) and (Toks[Pos].Kind = gpCssSemicolon) then Inc(Pos);
+    // !important
+    Important := DetectImportant(ValueToks);
+    TrimWsEnds(ValueToks);
+    // custom property names are case-sensitive; keep everything else as-is for output
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)].Name := Name;
+    Result[High(Result)].Value := TGpCss.SerializeTokens(ValueToks);
+    Result[High(Result)].Important := Important;
+  end;
+end;
+
+function TGpCssParser.ParseRuleList(const ATopLevel: Boolean; const AStopAtCloseBrace: Boolean): TGpCssRuleList;
+var
+  N: Integer;
+  PreludeToks: TGpCssTokenList;
+  BlockToks: TGpCssTokenList;
+  SelectorText: string;
+  Decls: TGpCssDeclarationList;
+  StyleRule: TGpCssStyleRule;
+  AtRule: TGpCssAtRule;
+  AtName: string;
+  HadBlock: Boolean;
+begin
+  Result := TGpCssRuleList.Create(True);
+  N := Length(FToks);
+  while FPos < N do
+  begin
+
+    SkipWs(FToks, FPos);
+    if FPos >= N then Break;
+    if FToks[FPos].Kind = gpCssEof then Break;
+    if (FToks[FPos].Kind = gpCssCloseBrace) then
+    begin
+      if AStopAtCloseBrace then Break else begin Inc(FPos); Continue; end;
+    end;
+    if (FToks[FPos].Kind = gpCssSemicolon) then begin Inc(FPos); Continue; end;
+    // CDO/CDC allowed at top level only
+    if ATopLevel and ((FToks[FPos].Kind = gpCssCdo) or (FToks[FPos].Kind = gpCssCdc)) then begin Inc(FPos); Continue; end;
+
+    if FToks[FPos].Kind = gpCssAtKeyword then
+    begin
+      AtName := FToks[FPos].Value;
+      Inc(FPos);
+      PreludeToks := CollectUntil(FToks, FPos, [gpCssSemicolon, gpCssOpenBrace, gpCssCloseBrace]);
+      AtRule := TGpCssAtRule.Create(AtName, '');
+      TrimWsEnds(PreludeToks);
+      AtRule.FPrelude := TGpCss.SerializeTokens(PreludeToks);
+      HadBlock := False;
+      BlockToks := nil;
+      if (FPos < N) and (FToks[FPos].Kind = gpCssOpenBrace) then
+      begin
+        Inc(FPos);
+        BlockToks := CollectBlock(FToks, FPos);
+        HadBlock := True;
+      end
+      else if (FPos < N) and (FToks[FPos].Kind = gpCssSemicolon) then Inc(FPos);
+      if HadBlock then
+      begin
+        AtRule.FHasBlock := True;
+        AtRule.FRawBlock := TGpCss.SerializeTokens(BlockToks);
+        AtRule.FDeclarations := ParseDeclarationList(BlockToks);
+        // best-effort nested rules
+        var SubParser := TGpCssParser.Create(BlockToks);
+        try
+          AtRule.FNestedRules.Free;
+          AtRule.FNestedRules := SubParser.ParseRuleList(False, False);
+        finally SubParser.Free; end;
+      end;
+      Result.Add(AtRule);
+      Continue;
+    end;
+
+    // qualified rule
+    PreludeToks := CollectUntil(FToks, FPos, [gpCssOpenBrace, gpCssSemicolon, gpCssCloseBrace]);
+    // invalid: no block
+    if (FPos >= N) or (FToks[FPos].Kind <> gpCssOpenBrace) then
+    begin
+      if (FPos < N) and (FToks[FPos].Kind = gpCssSemicolon) then Inc(FPos)
+      else if (FPos < N) and (FToks[FPos].Kind = gpCssCloseBrace) then ; // leave for caller
+      Continue;
+    end;
+    Inc(FPos); // past '{'
+    BlockToks := CollectBlock(FToks, FPos);
+    TrimWsEnds(PreludeToks);
+    SelectorText := TGpCss.SerializeTokens(PreludeToks);
+    Decls := ParseDeclarationList(BlockToks);
+    StyleRule := TGpCssStyleRule.Create(SelectorText, Decls);
+    Result.Add(StyleRule);
+  end;
+end;
+
+class function TGpCssParser.ParseStyleSheetTokens(const ATokens: TGpCssTokenList): TGpCssRuleList;
+var P: TGpCssParser;
+begin
+  P := TGpCssParser.Create(ATokens);
+  try Result := P.ParseRuleList(True, False); finally P.Free; end;
+end;
+
+class function TGpCss.ParseStyleSheet(const ASource: string): TGpCssStyleSheet;
+var Toks: TGpCssTokenList;
+begin
+
+  Toks := Tokenize(ASource);
+  Result := TGpCssStyleSheet.Create;
+
+  Result.FSource := ASource;
+  Result.FRules.Free;
+
+Result.FRules := TGpCssParser.ParseStyleSheetTokens(Toks);
+end;
+
+class function TGpCss.ParseDeclarations(const ASource: string): TGpCssDeclarationList;
+var Toks, Wrapped: TGpCssTokenList; Inner: TGpCssTokenList; Pos: Integer;
+begin
+  // accept bare declaration text or a { ... } block
+  Toks := Tokenize(ASource);
+  // strip optional outer braces
+  if (Length(Toks) >= 2) and (Toks[0].Kind = gpCssOpenBrace) then
+  begin
+    Inner := Toks;
+    Pos := 1;
+    Wrapped := CollectBlock(Inner, Pos);
+    Result := TGpCssParser.ParseDeclarationList(Wrapped);
+    Exit;
+  end;
+  Result := TGpCssParser.ParseDeclarationList(Toks);
+end;
+
+// ---------- selector parsing ----------
+
+type
+  TGpCssSelParser = class
+  private
+    FToks: TGpCssTokenList;
+    FPos: Integer;
+    FValid: Boolean;
+    function Peek: TGpCssTokenKind; inline;
+    function CurTok: TGpCssToken; inline;
+    procedure SkipWs;
+    function ParseSimpleSelector(var Simple: TGpCssSimpleSelector): Boolean;
+    function ParseCompound: TGpCssCompoundSelector;
+    function ParseComplex: TGpCssComplexSelector;
+  public
+    constructor Create(const AToks: TGpCssTokenList);
+    function ParseSelectorList: TGpCssSelectorList;
+  end;
+
+constructor TGpCssSelParser.Create(const AToks: TGpCssTokenList);
+begin inherited Create; FToks := AToks; FPos := 0; FValid := True; end;
+
+function TGpCssSelParser.Peek: TGpCssTokenKind;
+begin if FPos < Length(FToks) then Result := FToks[FPos].Kind else Result := gpCssEof; end;
+
+function TGpCssSelParser.CurTok: TGpCssToken;
+begin if FPos < Length(FToks) then Result := FToks[FPos] else begin Result.Kind := gpCssEof; Result.Value := ''; Result.Number := 0; Result.UnitName := ''; Result.Repr := ''; Result.Flag := ''; Result.StartPos := 0; Result.EndPos := 0; end; end;
+
+procedure TGpCssSelParser.SkipWs;
+begin while Peek = gpCssWhitespace do Inc(FPos); end;
+
+// An+B microsyntax
+function ParseAnPlusB(const S: string; var A, B: Integer): Boolean;
+var T: string; I, N, NumStart, Val: Integer; HaveN: Boolean;
+begin
+  T := AsciiLower(Trim(S));
+  // strip 'of selector' suffix (unsupported for matching; parse An+B part only)
+  var OfPos := Pos(' of ', T);
+  if OfPos > 0 then T := Trim(Copy(T, 1, OfPos - 1));
+  if T = 'odd' then begin A := 2; B := 1; Exit(True); end;
+  if T = 'even' then begin A := 2; B := 0; Exit(True); end;
+  // replace internal whitespace
+  T := StringReplace(T, ' ', '', [rfReplaceAll]);
+  T := StringReplace(T, #9, '', [rfReplaceAll]);
+  T := StringReplace(T, #10, '', [rfReplaceAll]);
+  N := Length(T);
+  if N = 0 then Exit(False);
+  // find 'n'
+  HaveN := False;
+  var NPos := 0;
+  for I := 1 to N do if T[I] = 'n' then begin HaveN := True; NPos := I; Break; end;
+  if not HaveN then
+  begin
+    // pure integer
+    if (T[1] = '+') or (T[1] = '-') then NumStart := 2 else NumStart := 1;
+    if NumStart > N then Exit(False);
+    for I := NumStart to N do if not IsDigit(T[I]) then Exit(False);
+    Val := StrToInt(T);
+    A := 0; B := Val;
+    Exit(True);
+  end;
+  // a-part before n
+  if NPos = 1 then A := 1
+  else if (NPos = 2) and (T[1] = '-') then A := -1
+  else if (NPos = 2) and (T[1] = '+') then A := 1
+  else
+  begin
+    var APart := Copy(T, 1, NPos - 1);
+    if APart = '-' then A := -1
+    else if APart = '+' then A := 1
+    else if TryStrToInt(APart, Val) then A := Val
+    else Exit(False);
+  end;
+  // b-part after n
+  if NPos = N then B := 0
+  else
+  begin
+    var BPart := Copy(T, NPos + 1, N - NPos);
+    if BPart = '' then B := 0
+    else
+    begin
+      if (BPart[1] <> '+') and (BPart[1] <> '-') then Exit(False);
+      if TryStrToInt(BPart, Val) then B := Val else Exit(False);
+    end;
+  end;
+  Result := True;
+end;
+
+function TGpCssSelParser.ParseSimpleSelector(var Simple: TGpCssSimpleSelector): Boolean;
+var
+  T: TGpCssToken;
+  PseudoName: string;
+  ArgToks: TGpCssTokenList;
+  Depth: Integer;
+begin
+  Result := False;
+  T := CurTok;
+  if T.Kind = gpCssDelim then
+  begin
+    if T.Value = '.' then
+    begin
+      // class
+      Inc(FPos);
+      if Peek <> gpCssIdent then begin FValid := False; Exit; end;
+      Simple.Kind := gpCssSimpleClass;
+      Simple.Name := CurTok.Value;
+      Inc(FPos);
+      Result := True;
+    end
+    else if T.Value = '*' then
+    begin
+      Simple.Kind := gpCssSimpleUniversal;
+      Simple.Name := '*';
+      Inc(FPos);
+      Result := True;
+    end;
+    Exit;
+  end;
+  if T.Kind = gpCssHash then
+  begin
+    Simple.Kind := gpCssSimpleId;
+    Simple.Name := T.Value;
+    Inc(FPos);
+    Result := True;
+    Exit;
+  end;
+  if T.Kind = gpCssIdent then
+  begin
+    Simple.Kind := gpCssSimpleType;
+    Simple.Name := T.Value;
+    Inc(FPos);
+    Result := True;
+    Exit;
+  end;
+  if T.Kind = gpCssOpenSquare then
+  begin
+    // attribute selector
+    Inc(FPos);
+    SkipWs;
+    if Peek <> gpCssIdent then begin FValid := False; while (Peek <> gpCssEof) and (Peek <> gpCssCloseSquare) do Inc(FPos); if Peek = gpCssCloseSquare then Inc(FPos); Exit; end;
+    Simple.Kind := gpCssSimpleAttr;
+    Simple.AttrName := CurTok.Value;
+    Simple.AttrOp := gpCssAttrExists;
+    Simple.AttrValue := '';
+    Simple.AttrCaseInsensitive := False;
+    Inc(FPos);
+    SkipWs;
+    if Peek = gpCssCloseSquare then begin Inc(FPos); Result := True; Exit; end;
+    // operator
+    if Peek = gpCssDelim then
+    begin
+      var Op := CurTok.Value;
+      Inc(FPos);
+      if (Peek = gpCssDelim) and (CurTok.Value = '=') then
+      begin
+        // ~= |= ^= $= *=
+        if Op = '~' then Simple.AttrOp := gpCssAttrIncludes
+        else if Op = '|' then Simple.AttrOp := gpCssAttrDashMatch
+        else if Op = '^' then Simple.AttrOp := gpCssAttrPrefix
+        else if Op = '$' then Simple.AttrOp := gpCssAttrSuffix
+        else if Op = '*' then Simple.AttrOp := gpCssAttrSubstring
+        else begin FValid := False; end;
+        Inc(FPos);
+      end
+      else if Op = '=' then Simple.AttrOp := gpCssAttrEquals
+      else begin FValid := False; end;
+    end
+    else begin FValid := False; end;
+    SkipWs;
+    // value
+    if Peek = gpCssString then begin Simple.AttrValue := CurTok.Value; Inc(FPos); end
+    else if Peek = gpCssIdent then begin Simple.AttrValue := CurTok.Value; Inc(FPos); end
+    else if Peek = gpCssNumber then begin Simple.AttrValue := CurTok.Repr; Inc(FPos); end
+    else begin FValid := False; end;
+    SkipWs;
+    // optional case flag i/s
+    if Peek = gpCssIdent then
+    begin
+      if AsciiEqCI(CurTok.Value, 'i') then Simple.AttrCaseInsensitive := True
+      else if AsciiEqCI(CurTok.Value, 's') then Simple.AttrCaseInsensitive := False
+      else FValid := False;
+      Inc(FPos);
+      SkipWs;
+    end;
+    if Peek = gpCssCloseSquare then Inc(FPos) else FValid := False;
+    Result := FValid;
+    Exit;
+  end;
+  if T.Kind = gpCssColon then
+  begin
+    Inc(FPos);
+    // pseudo-element '::'
+    if Peek = gpCssColon then
+    begin
+      Inc(FPos);
+      if Peek <> gpCssIdent then begin FValid := False; Exit; end;
+      Simple.Kind := gpCssSimplePseudoElement;
+      Simple.Name := AsciiLower(CurTok.Value);
+      Inc(FPos);
+      Result := True;
+      Exit;
+    end;
+    // legacy pseudo-elements
+    if Peek = gpCssIdent then
+    begin
+      PseudoName := AsciiLower(CurTok.Value);
+      if (PseudoName = 'before') or (PseudoName = 'after') or (PseudoName = 'first-line') or (PseudoName = 'first-letter') then
+      begin
+        Simple.Kind := gpCssSimplePseudoElement;
+        Simple.Name := PseudoName;
+        Inc(FPos);
+        Result := True;
+        Exit;
+      end;
+    end;
+    // pseudo-class
+    ArgToks := nil;
+    if Peek = gpCssIdent then
+    begin
+      PseudoName := AsciiLower(CurTok.Value);
+      Inc(FPos);
+      Simple.Kind := gpCssSimplePseudoClass;
+      Simple.Name := PseudoName;
+      Result := True;
+    end
+    else if Peek = gpCssFunction then
+    begin
+      PseudoName := AsciiLower(CurTok.Value);
+      Inc(FPos);
+      // capture raw arg tokens until matching ')'
+      Depth := 1;
+      ArgToks := nil;
+      while FPos < Length(FToks) do
+      begin
+        if FToks[FPos].Kind = gpCssOpenParen then Inc(Depth)
+        else if FToks[FPos].Kind = gpCssCloseParen then
+        begin
+          Dec(Depth);
+          if Depth = 0 then Break;
+        end;
+        SetLength(ArgToks, Length(ArgToks) + 1);
+        ArgToks[High(ArgToks)] := FToks[FPos];
+        Inc(FPos);
+      end;
+      if FPos < Length(FToks) then Inc(FPos); // past ')'
+      Simple.Kind := gpCssSimplePseudoClass;
+      Simple.Name := PseudoName;
+      TrimWsEnds(ArgToks);
+      Simple.Arg := TGpCss.SerializeTokens(ArgToks);
+      // An+B for nth-*
+      if (PseudoName = 'nth-child') or (PseudoName = 'nth-last-child') or (PseudoName = 'nth-of-type') or (PseudoName = 'nth-last-of-type') then
+      begin
+        var AA, BB: Integer;
+        if ParseAnPlusB(Simple.Arg, AA, BB) then begin Simple.NthA := AA; Simple.NthB := BB; end
+        else FValid := False;
+      end;
+      Result := True;
+    end
+    else begin FValid := False; Exit; end;
+    Exit;
+  end;
+end;
+
+function TGpCssSelParser.ParseCompound: TGpCssCompoundSelector;
+var Simple: TGpCssSimpleSelector;
+begin
+  Result.Combinator := gpCssCombNone;
+  Result.Simples := nil;
+  // optional leading type / universal
+  SkipWs; // handled by caller
+  if (Peek = gpCssIdent) or ((Peek = gpCssDelim) and (CurTok.Value = '*')) then
+  begin
+    Simple := Default(TGpCssSimpleSelector);
+    if ParseSimpleSelector(Simple) then
+    begin SetLength(Result.Simples, Length(Result.Simples) + 1); Result.Simples[High(Result.Simples)] := Simple; end;
+  end;
+  // remaining simple selectors
+  while FPos < Length(FToks) do
+  begin
+    if Peek = gpCssWhitespace then Break;
+    if (Peek = gpCssComma) or (Peek = gpCssEof) then Break;
+    if (Peek = gpCssDelim) and ((CurTok.Value = '>') or (CurTok.Value = '+') or (CurTok.Value = '~')) then Break;
+    if Peek = gpCssCloseParen then Break;
+    Simple := Default(TGpCssSimpleSelector);
+    if ParseSimpleSelector(Simple) then
+    begin SetLength(Result.Simples, Length(Result.Simples) + 1); Result.Simples[High(Result.Simples)] := Simple; end
+    else Break;
+  end;
+end;
+
+function TGpCssSelParser.ParseComplex: TGpCssComplexSelector;
+var Comb: TGpCssCombinator; Compound: TGpCssCompoundSelector; HadWs: Boolean; First: Boolean;
+begin
+  Result.Compounds := nil;
+  Result.RawText := '';
+  Comb := gpCssCombNone;
+  First := True;
+  while FPos < Length(FToks) do
+  begin
+    HadWs := False;
+    while Peek = gpCssWhitespace do begin HadWs := True; Inc(FPos); end;
+    if (FPos >= Length(FToks)) or (Peek = gpCssComma) or (Peek = gpCssEof) or (Peek = gpCssCloseParen) then Break;
+    // explicit combinator
+    if (Peek = gpCssDelim) and ((CurTok.Value = '>') or (CurTok.Value = '+') or (CurTok.Value = '~')) then
+    begin
+      if CurTok.Value = '>' then Comb := gpCssCombChild
+      else if CurTok.Value = '+' then Comb := gpCssCombNextSibling
+      else Comb := gpCssCombSubsequentSibling;
+      Inc(FPos);
+      SkipWs;
+      // combinator must be followed by a compound
+      if (FPos >= Length(FToks)) or (Peek = gpCssComma) or (Peek = gpCssEof) or (Peek = gpCssCloseParen) then
+      begin FValid := False; Break; end;
+    end
+    else if not First and (Comb = gpCssCombNone) and HadWs then Comb := gpCssCombDescendant;
+    Compound := ParseCompound;
+    Compound.Combinator := Comb;
+    if Length(Compound.Simples) = 0 then
+    begin FValid := False; Break; end;
+    SetLength(Result.Compounds, Length(Result.Compounds) + 1);
+    Result.Compounds[High(Result.Compounds)] := Compound;
+    Comb := gpCssCombNone;
+    First := False;
+  end;
+end;
+
+function TGpCssSelParser.ParseSelectorList: TGpCssSelectorList;
+var Sel: TGpCssComplexSelector;
+begin
+  Result := nil;
+  SkipWs;
+  if FPos >= Length(FToks) then Exit;
+  while FPos < Length(FToks) do
+  begin
+    Sel := ParseComplex;
+    SkipWs;
+    // reconstruct raw text for diagnostics
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Sel;
+    if Peek = gpCssComma then begin Inc(FPos); SkipWs; Continue; end;
+    Break;
+  end;
+end;
+
+class function TGpCss.ParseSelectorList(const ASource: string): TGpCssSelectorList;
+var Toks: TGpCssTokenList; P: TGpCssSelParser;
+begin
+  Toks := Tokenize(ASource);
+  // drop EOF
+  if (Length(Toks) > 0) and (Toks[High(Toks)].Kind = gpCssEof) then SetLength(Toks, Length(Toks) - 1);
+  P := TGpCssSelParser.Create(Toks);
+  try
+    Result := P.ParseSelectorList;
+    // hmm: invalid selector в†’ drop whole list
+    if not P.FValid then Result := nil;
+  finally P.Free; end;
+end;
+
+class function TGpCss.SelectorText(const Sel: TGpCssComplexSelector): string;
+begin Result := Sel.RawText; end;
+
+// ---------- specificity of parsed selectors ----------
+
+function SpecificityOfSimple(const S: TGpCssSimpleSelector): TGpCssSpecificity;
+var Nested: TGpCssSelectorList; I: Integer; Best: TGpCssSpecificity; Cur: TGpCssSpecificity;
+begin
+  Result := TGpCssSpecificity.Create(0, 0, 0);
+  case S.Kind of
+    gpCssSimpleId: Result.A := 1;
+    gpCssSimpleClass, gpCssSimpleAttr: Result.B := 1;
+    gpCssSimpleType, gpCssSimplePseudoElement: Result.C := 1;
+    gpCssSimplePseudoClass:
+      begin
+        if S.Name = 'where' then Exit; // :where adds nothing
+        if (S.Name = 'not') or (S.Name = 'is') or (S.Name = 'has') then
+        begin
+          // add specificity of most specific argument
+          Nested := TGpCss.ParseSelectorList(S.Arg);
+          Best := TGpCssSpecificity.Create(0, 0, 0);
+          for I := 0 to High(Nested) do
+          begin
+            Cur := TGpCss.SpecificityOf(Nested[I]);
+            if Cur.Compare(Best) > 0 then Best := Cur;
+          end;
+          Result := Best;
+          Exit;
+        end;
+        Result.B := 1; // ordinary pseudo-class
+      end;
+  end;
+end;
+
+class function TGpCss.SpecificityOf(const Sel: TGpCssComplexSelector): TGpCssSpecificity;
+var I, J: Integer; S: TGpCssSpecificity;
+begin
+  Result := TGpCssSpecificity.Create(0, 0, 0);
+  for I := 0 to High(Sel.Compounds) do
+    for J := 0 to High(Sel.Compounds[I].Simples) do
+    begin
+      S := SpecificityOfSimple(Sel.Compounds[I].Simples[J]);
+      Result.A := Result.A + S.A;
+      Result.B := Result.B + S.B;
+      Result.C := Result.C + S.C;
+    end;
+end;
+
+class function TGpCss.Specificity(const ASelectorText: string): TGpCssSpecificity;
+var Sels: TGpCssSelectorList;
+begin
+  Result := TGpCssSpecificity.Create(0, 0, 0);
+  Sels := ParseSelectorList(ASelectorText);
+  if Length(Sels) = 0 then Exit;
+  Result := SpecificityOf(Sels[0]);
+end;
+
+// ---------- matching ----------
+
+function AsciiEq(const A, B: string): Boolean; inline;
+begin Result := AsciiLower(A) = AsciiLower(B); end;
+
+function ElementTag(const E: TGpElement): string; inline;
+begin Result := AsciiLower(E.TagName); end;
+
+function HasClassToken(const E: TGpElement; const AName: string): Boolean;
+var Cls: TArray<string>; I: Integer;
+begin
+  Cls := E.ClassList;
+  for I := 0 to High(Cls) do if Cls[I] = AName then Exit(True);
+  Result := False;
+end;
+
+function ElementSiblings(const E: TGpElement): TArray<TGpElement>;
+var P: TGpNode; C: TGpNode;
+begin
+  Result := nil;
+  if E.Parent = nil then Exit;
+  P := E.Parent;
+  for C in P.Children do
+    if C.Kind = gpNodeElement then
+    begin SetLength(Result, Length(Result) + 1); Result[High(Result)] := TGpElement(C); end;
+end;
+
+function SiblingIndex(const E: TGpElement): Integer; // 1-based among element siblings
+var Sibs: TArray<TGpElement>; I: Integer;
+begin
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do if Sibs[I] = E then Exit(I + 1);
+  Result := 1;
+end;
+
+function SiblingIndexFromEnd(const E: TGpElement): Integer;
+var Sibs: TArray<TGpElement>; I: Integer;
+begin
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do if Sibs[I] = E then Exit(Length(Sibs) - I);
+  Result := 1;
+end;
+
+function SiblingIndexOfType(const E: TGpElement): Integer;
+var Sibs: TArray<TGpElement>; I, N: Integer;
+begin
+  N := 0;
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do
+  begin
+    if ElementTag(Sibs[I]) = ElementTag(E) then
+    begin
+      Inc(N);
+      if Sibs[I] = E then Exit(N);
+    end;
+  end;
+  Result := 1;
+end;
+
+function SiblingIndexOfTypeFromEnd(const E: TGpElement): Integer;
+var Sibs: TArray<TGpElement>; I, N: Integer;
+begin
+  N := 0;
+  Sibs := ElementSiblings(E);
+  for I := High(Sibs) downto 0 do
+  begin
+    if ElementTag(Sibs[I]) = ElementTag(E) then
+    begin
+      Inc(N);
+      if Sibs[I] = E then Exit(N);
+    end;
+  end;
+  Result := 1;
+end;
+
+function SiblingCount(const E: TGpElement): Integer;
+var Sibs: TArray<TGpElement>;
+begin Sibs := ElementSiblings(E); Result := Length(Sibs); end;
+
+function SiblingCountOfType(const E: TGpElement): Integer;
+var Sibs: TArray<TGpElement>; I, N: Integer;
+begin
+  N := 0;
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do if ElementTag(Sibs[I]) = ElementTag(E) then Inc(N);
+  Result := N;
+end;
+
+function PrevSiblingElement(const E: TGpElement): TGpElement;
+var Sibs: TArray<TGpElement>; I: Integer;
+begin
+  Result := nil;
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do
+    if Sibs[I] = E then
+    begin
+      if I > 0 then Result := Sibs[I - 1];
+      Exit;
+    end;
+end;
+
+function PrevSiblingElements(const E: TGpElement): TArray<TGpElement>;
+var Sibs: TArray<TGpElement>; I, J: Integer;
+begin
+  Result := nil;
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do
+    if Sibs[I] = E then
+    begin
+      SetLength(Result, I);
+      for J := 0 to I - 1 do Result[J] := Sibs[J];
+      Exit;
+    end;
+end;
+
+function MatchesNth(Index, Count, A, B: Integer): Boolean;
+var K: Integer;
+begin
+  if (Index < 1) or (Index > Count) then Exit(False);
+  if A = 0 then Exit(Index = B);
+  K := Index - B;
+  if A = 1 then Exit(K >= 0);
+  Result := (K mod A = 0) and (K div A >= 0);
+end;
+
+function IsEmptyElement(const E: TGpElement): Boolean;
+var C: TGpNode;
+begin
+  for C in E.Children do
+  begin
+    if C.Kind = gpNodeElement then Exit(False);
+    if (C.Kind = gpNodeText) and (C.Data <> '') then Exit(False);
+    if C.Kind = gpNodeCData then Exit(False);
+  end;
+  Result := True;
+end;
+
+function IsRootElement(const E: TGpElement): Boolean;
+var Doc: TGpDocument;
+begin
+  Result := False;
+  if (E.Parent <> nil) and (E.Parent.Kind = gpNodeDocument) then
+  begin
+    Doc := E.OwnerDocument;
+    if (Doc <> nil) and (Doc.DocumentElement = E) then Result := True;
+  end;
+end;
+
+function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector): Boolean;
+var
+  AttrVal, WantVal: string;
+  Parts: TArray<string>;
+  I: Integer;
+  Nested: TGpCssSelectorList;
+begin
+  Result := False;
+  if E = nil then Exit;
+  case S.Kind of
+    gpCssSimpleUniversal: Result := True;
+    gpCssSimpleType: Result := AsciiEq(ElementTag(E), S.Name);
+    gpCssSimpleId: Result := E.Id = S.Name; // CSS ids are case-sensitive
+    gpCssSimpleClass: Result := HasClassToken(E, S.Name);
+    gpCssSimplePseudoElement: Result := False; // no generated content staged
+    gpCssSimpleAttr:
+      begin
+        if not E.HasAttribute(S.AttrName) then Exit(False);
+        if S.AttrOp = gpCssAttrExists then Exit(True);
+        if not E.GetAttribute(S.AttrName, AttrVal) then Exit(False);
+        WantVal := S.AttrValue;
+        if S.AttrCaseInsensitive then
+        begin AttrVal := AsciiLower(AttrVal); WantVal := AsciiLower(WantVal); end;
+        case S.AttrOp of
+          gpCssAttrEquals: Result := AttrVal = WantVal;
+          gpCssAttrIncludes:
+            begin
+              if WantVal = '' then Exit(False);
+              Parts := AttrVal.Split([#9, #10, #12, #13, ' ']);
+              for I := 0 to High(Parts) do if Parts[I] = WantVal then Exit(True);
+              Result := False;
+            end;
+          gpCssAttrDashMatch: Result := (AttrVal = WantVal) or (Copy(AttrVal, 1, Length(WantVal) + 1) = WantVal + '-');
+          gpCssAttrPrefix: Result := (WantVal <> '') and (Copy(AttrVal, 1, Length(WantVal)) = WantVal);
+          gpCssAttrSuffix: Result := (WantVal <> '') and (Length(AttrVal) >= Length(WantVal)) and (Copy(AttrVal, Length(AttrVal) - Length(WantVal) + 1, Length(WantVal)) = WantVal);
+          gpCssAttrSubstring: Result := (WantVal <> '') and (AttrVal.Contains(WantVal));
+        end;
+      end;
+    gpCssSimplePseudoClass:
+      begin
+        Nested := TGpCss.ParseSelectorList(S.Arg);
+        if S.Name = 'root' then Result := IsRootElement(E)
+        else if S.Name = 'empty' then Result := IsEmptyElement(E)
+        else if S.Name = 'first-child' then Result := SiblingIndex(E) = 1
+        else if S.Name = 'last-child' then Result := SiblingIndex(E) = SiblingCount(E)
+        else if S.Name = 'only-child' then Result := SiblingCount(E) = 1
+        else if S.Name = 'first-of-type' then Result := SiblingIndexOfType(E) = 1
+        else if S.Name = 'last-of-type' then Result := SiblingIndexOfType(E) = SiblingCountOfType(E)
+        else if S.Name = 'only-of-type' then Result := SiblingCountOfType(E) = 1
+        else if S.Name = 'nth-child' then Result := MatchesNth(SiblingIndex(E), SiblingCount(E), S.NthA, S.NthB)
+        else if S.Name = 'nth-last-child' then Result := MatchesNth(SiblingIndexFromEnd(E), SiblingCount(E), S.NthA, S.NthB)
+        else if S.Name = 'nth-of-type' then Result := MatchesNth(SiblingIndexOfType(E), SiblingCountOfType(E), S.NthA, S.NthB)
+        else if S.Name = 'nth-last-of-type' then Result := MatchesNth(SiblingIndexOfTypeFromEnd(E), SiblingCountOfType(E), S.NthA, S.NthB)
+        else if S.Name = 'not' then
+        begin
+          Result := True;
+          if TGpCss.MatchesList(E, Nested) then Result := False;
+        end
+        else if (S.Name = 'is') or (S.Name = 'where') then Result := TGpCss.MatchesList(E, Nested)
+        else if S.Name = 'has' then Result := False // :has not staged
+        else Result := False; // unknown / dynamic pseudo-class: not matched
+      end;
+  end;
+end;
+
+function MatchCompound(const E: TGpElement; const C: TGpCssCompoundSelector): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if E = nil then Exit;
+  for I := 0 to High(C.Simples) do
+    if not MatchSimple(E, C.Simples[I]) then Exit;
+  Result := True;
+end;
+
+function MatchComplexFrom(const E: TGpElement; const Sel: TGpCssComplexSelector; const Idx: Integer): Boolean;
+var
+  Comb: TGpCssCombinator;
+  ParentEl, Prev: TGpElement;
+  P: TGpNode;
+  Prevs: TArray<TGpElement>;
+  I: Integer;
+begin
+  Result := False;
+  if E = nil then Exit;
+  if (Idx < 0) or (Idx >= Length(Sel.Compounds)) then Exit;
+  if not MatchCompound(E, Sel.Compounds[Idx]) then Exit;
+  if Idx = 0 then Exit(True);
+  Comb := Sel.Compounds[Idx].Combinator;
+  case Comb of
+    gpCssCombChild:
+      begin
+        ParentEl := nil;
+        if (E.Parent <> nil) and (E.Parent.Kind = gpNodeElement) then ParentEl := TGpElement(E.Parent);
+        if ParentEl = nil then Exit;
+        Exit(MatchComplexFrom(ParentEl, Sel, Idx - 1));
+      end;
+    gpCssCombDescendant:
+      begin
+        P := E.Parent;
+        while P <> nil do
+        begin
+          if P.Kind = gpNodeElement then
+          begin
+            if MatchComplexFrom(TGpElement(P), Sel, Idx - 1) then Exit(True);
+          end;
+          P := P.Parent;
+        end;
+      end;
+    gpCssCombNextSibling:
+      begin
+        Prev := PrevSiblingElement(E);
+        if Prev = nil then Exit;
+        Exit(MatchComplexFrom(Prev, Sel, Idx - 1));
+      end;
+    gpCssCombSubsequentSibling:
+      begin
+        Prevs := PrevSiblingElements(E);
+        for I := 0 to High(Prevs) do
+          if MatchComplexFrom(Prevs[I], Sel, Idx - 1) then Exit(True);
+      end;
+  end;
+end;
+
+class function TGpCss.MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean;
+begin
+  if Length(Sel.Compounds) = 0 then Exit(False);
+  Result := MatchComplexFrom(AElement, Sel, High(Sel.Compounds));
+end;
+
+class function TGpCss.MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(Sels) do if MatchesComplex(AElement, Sels[I]) then Exit(True);
+end;
+
+class function TGpCss.Matches(const AElement: TGpElement; const ASelectorText: string): Boolean;
+begin Result := MatchesList(AElement, ParseSelectorList(ASelectorText)); end;
+
+// ---------- staged computed style ----------
+
+class function TGpCssComputedStyle.Create(const AItems: TGpCssDeclarationList): TGpCssComputedStyle;
+begin Result.FItems := AItems; end;
+
+function TGpCssComputedStyle.Count: Integer; begin Result := Length(FItems); end;
+
+function PropKey(const Name: string): string; inline;
+begin
+  if IsCustomProperty(Name) then Result := Name else Result := AsciiLower(Name);
+end;
+
+function TGpCssComputedStyle.HasProperty(const AName: string): Boolean;
+var I: Integer; Key: string;
+begin
+  Key := PropKey(AName);
+  for I := 0 to High(FItems) do if PropKey(FItems[I].Name) = Key then Exit(True);
+  Result := False;
+end;
+
+function TGpCssComputedStyle.GetPropertyValue(const AName: string): string;
+var I: Integer; Key: string;
+begin
+  Key := PropKey(AName);
+  for I := 0 to High(FItems) do if PropKey(FItems[I].Name) = Key then Exit(FItems[I].Value);
+  Result := '';
+end;
+
+type
+  TGpCssCandidate = record
+    PropKey, PropName, Value: string;
+    Important, IsInline: Boolean;
+    Specificity: TGpCssSpecificity;
+    Order: Integer;
+  end;
+
+function CompareCandidate(const A, B: TGpCssCandidate): Integer;
+begin
+  // ascending; last applied wins (staging subset: no origin/layer reversal)
+  if A.Important <> B.Important then
+  begin if A.Important then Result := 1 else Result := -1; Exit; end;
+  if A.IsInline <> B.IsInline then begin if A.IsInline then Result := 1 else Result := -1; Exit; end;
+  Result := A.Specificity.Compare(B.Specificity);
+  if Result <> 0 then Exit;
+  Result := Ord(A.Order > B.Order) - Ord(A.Order < B.Order);
+end;
+
+class function TGpCss.GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle;
+var
+  Cands: TArray<TGpCssCandidate>;
+  CandCount: Integer;
+  Order: Integer;
+  InlineStyle: string;
+  InlineDecls: TGpCssDeclarationList;
+  Sheet: TGpCssStyleSheet;
+  Rule: TGpCssRule;
+  StyleRule: TGpCssStyleRule;
+  Sel: TGpCssComplexSelector;
+  Spec: TGpCssSpecificity;
+  Decl: TGpCssDeclaration;
+  I, J, K: Integer;
+  // sorted result accumulation
+  ResultItems: TGpCssDeclarationList;
+  Key: string;
+
+  procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer);
+  begin
+    SetLength(Cands, CandCount + 1);
+    Cands[CandCount].PropKey := PropKey(AProp);
+    Cands[CandCount].PropName := AProp;
+    Cands[CandCount].Value := AValue;
+    Cands[CandCount].Important := AImportant;
+    Cands[CandCount].IsInline := AInline;
+    Cands[CandCount].Specificity := ASpec;
+    Cands[CandCount].Order := AOrder;
+    Inc(CandCount);
+  end;
+
+begin
+  Cands := nil; CandCount := 0; Order := 0;
+
+  // author stylesheets (top-level style rules only; at-rule contexts not evaluated вЂ” staging)
+  for K := 0 to High(ASheets) do
+  begin
+    Sheet := ASheets[K];
+    if Sheet = nil then Continue;
+    for I := 0 to Sheet.Rules.Count - 1 do
+    begin
+      Rule := Sheet.Rules[I];
+      if Rule.Kind <> gpCssRuleStyle then Continue;
+      StyleRule := TGpCssStyleRule(Rule);
+      if StyleRule.InvalidSelector then Continue;
+      // find specificity of matching selector in list
+      for J := 0 to High(StyleRule.Selectors) do
+      begin
+        Sel := StyleRule.Selectors[J];
+        if TGpCss.MatchesComplex(AElement, Sel) then
+        begin
+          Spec := TGpCss.SpecificityOf(Sel);
+          for var D := 0 to High(StyleRule.Declarations) do
+          begin
+            Decl := StyleRule.Declarations[D];
+            AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order);
+            Inc(Order);
+          end;
+          Break; // one match per rule; source order preserved
+        end;
+      end;
+    end;
+  end;
+
+  // inline style attribute
+  InlineStyle := '';
+  if AElement <> nil then
+    if AElement.GetAttribute('style', InlineStyle) then
+    begin
+      InlineDecls := TGpCss.ParseDeclarations(InlineStyle);
+      for I := 0 to High(InlineDecls) do
+      begin
+        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True,
+          TGpCssSpecificity.Create(1, 0, 0), Order);
+        Inc(Order);
+      end;
+    end;
+
+  // stable insertion sort ascending
+  for I := 1 to CandCount - 1 do
+  begin
+    var Tmp := Cands[I];
+    J := I - 1;
+    while (J >= 0) and (CompareCandidate(Cands[J], Tmp) > 0) do
+    begin
+      Cands[J + 1] := Cands[J];
+      Dec(J);
+    end;
+    Cands[J + 1] := Tmp;
+  end;
+
+  // last-wins per property key
+  ResultItems := nil;
+  for I := 0 to CandCount - 1 do
+  begin
+    Key := Cands[I].PropKey;
+    // find existing
+    J := -1;
+    for K := 0 to High(ResultItems) do
+      if PropKey(ResultItems[K].Name) = Key then begin J := K; Break; end;
+    if J >= 0 then
+    begin
+      ResultItems[J].Name := Cands[I].PropName;
+      ResultItems[J].Value := Cands[I].Value;
+      ResultItems[J].Important := Cands[I].Important;
+    end
+    else
+    begin
+      SetLength(ResultItems, Length(ResultItems) + 1);
+      ResultItems[High(ResultItems)].Name := Cands[I].PropName;
+      ResultItems[High(ResultItems)].Value := Cands[I].Value;
+      ResultItems[High(ResultItems)].Important := Cands[I].Important;
+    end;
+  end;
+
+  Result := TGpCssComputedStyle.Create(ResultItems);
+end;
+
+end.
+
+
+
+
+
+
+
+
+
