@@ -1,0 +1,133 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpStyleTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+var
+  Sheet: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+  Doc: TGpDocument;
+
+function StyleOf(D: TGpDocument; const Sel: string): TGpComputedStyle;
+begin
+  Result := TGpStyle.ComputedStyle(D.QuerySelector(Sel), Sheets);
+end;
+
+begin
+  // staged table sanity
+  Check(TGpStyle.IsInheritedProperty('color'), 'color inherited');
+  Check(TGpStyle.IsInheritedProperty('font-size'), 'font-size inherited');
+  Check(not TGpStyle.IsInheritedProperty('display'), 'display not inherited');
+  Check(not TGpStyle.IsInheritedProperty('background-color'), 'background not inherited');
+  Check(TGpStyle.IsInheritedProperty('--x'), 'custom prop inherited');
+  Check(TGpStyle.InitialValue('display') = 'inline', 'display initial');
+  Check(TGpStyle.InitialValue('background-color') = 'transparent', 'background initial');
+  Check(TGpStyle.InitialValue('color') <> '', 'color has initial');
+  Check(TGpStyle.InitialValue('margin-top') = '0', 'margin initial');
+
+  Sheet := TGpCss.ParseStyleSheet(
+    'body { color: navy; font-size: 20px; }' +
+    '.parent { background-color: red; color: green; }' +
+    '.child { margin-top: 5px; }' +
+    '.i { color: inherit; }' +
+    '.n { color: initial; }' +
+    '.u { color: unset; }' +
+    '.r { color: revert; }' +
+    '.b { background-color: unset; }' +
+    '.var { color: var(--c); }' +
+    '.varf { color: var(--nope, rebeccapurple); }' +
+    '.varnested { color: var(--a); }' +
+    '.provider { --c: teal; --a: var(--b); --b: orange; }' +
+    '.customparent { --x: 10px; color: black; }' +
+    '.customchild { width: var(--x); }' +
+    '.badvar { color: var(--nope); }' +
+    '.unknown { color: var(--nope, var(--alsonope, silver)); }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  try
+    // ---- inheritance ----
+    Doc := TGpDocument.Parse('<body class="parent"><span class="child">x</span><span class="i">y</span><span class="n">z</span></body>');
+    try
+      // inherited property flows down
+      Check(StyleOf(Doc, '.child').GetPropertyValue('color') = 'green', 'color inherits');
+      Check(StyleOf(Doc, '.child').GetPropertyValue('font-size') = '20px', 'font-size inherits');
+      // non-inherited does NOT flow down
+      Check(StyleOf(Doc, '.child').GetPropertyValue('background-color') = 'transparent', 'background not inherited');
+      // own declaration beats inheritance
+      Check(StyleOf(Doc, 'body').GetPropertyValue('color') = 'green', 'class beats type; own value');
+      // `inherit` keyword
+      Check(StyleOf(Doc, '.i').GetPropertyValue('color') = 'green', 'inherit keyword');
+      // `initial` keyword resets
+      Check(StyleOf(Doc, '.n').GetPropertyValue('color') <> 'green', 'initial keyword resets');
+      // initial for non-declared non-inherited
+      Check(StyleOf(Doc, '.child').GetPropertyValue('display') = 'inline', 'display initial');
+      Check(StyleOf(Doc, '.child').GetPropertyValue('margin-top') = '5px', 'margin declared');
+      Check(StyleOf(Doc, '.child').GetPropertyValue('margin-left') = '0', 'margin initial');
+    finally Doc.Free; end;
+
+    // ---- unset / revert ----
+    Doc := TGpDocument.Parse('<body class="parent"><span class="u">x</span><span class="r">y</span><span class="b">z</span></body>');
+    try
+      // unset on inherited -> inherit
+      Check(StyleOf(Doc, '.u').GetPropertyValue('color') = 'green', 'unset inherited->inherit');
+      // revert (staged->unset) on inherited -> inherit
+      Check(StyleOf(Doc, '.r').GetPropertyValue('color') = 'green', 'revert->unset->inherit');
+      // unset on non-inherited -> initial
+      Check(StyleOf(Doc, '.b').GetPropertyValue('background-color') = 'transparent', 'unset non-inherited->initial');
+    finally Doc.Free; end;
+
+    // ---- var() ----
+    Doc := TGpDocument.Parse('<body class="provider parent"><span class="var child">x</span><span class="varf child">y</span><span class="varnested child">z</span><span class="badvar child">w</span><span class="unknown child">q</span></body>');
+    try
+      // hmm: .provider sets --c on body; child inherits custom props
+      Check(StyleOf(Doc, '.var').GetPropertyValue('color') = 'teal', 'var() custom prop');
+      Check(StyleOf(Doc, '.varf').GetPropertyValue('color') = 'rebeccapurple', 'var() fallback');
+      Check(StyleOf(Doc, '.varnested').GetPropertyValue('color') = 'orange', 'var() chained');
+      Check(StyleOf(Doc, '.badvar').GetPropertyValue('color') <> '', 'bad var safe');
+      Check(StyleOf(Doc, '.unknown').GetPropertyValue('color') = 'silver', 'nested var fallback');
+    finally Doc.Free; end;
+
+    // ---- custom property inheritance ----
+    Doc := TGpDocument.Parse('<body class="customparent"><span class="customchild">x</span></body>');
+    try
+      Check(StyleOf(Doc, '.customchild').GetPropertyValue('width') = '10px', 'custom prop inherits + var()');
+      Check(StyleOf(Doc, '.customchild').GetPropertyValue('--x') = '10px', 'custom prop visible');
+      Check(StyleOf(Doc, '.customchild').GetPropertyValue('--nope') = '', 'unknown custom prop empty');
+    finally Doc.Free; end;
+
+    // ---- unknown props passthrough ----
+    Doc := TGpDocument.Parse('<span style="frobnicate: blah; color: red">x</span>');
+    try
+      Check(StyleOf(Doc, 'span').GetPropertyValue('color') = 'red', 'inline style via Gp.Css');
+      Check(StyleOf(Doc, 'span').GetPropertyValue('frobnicate') = 'blah', 'unknown prop passthrough');
+    finally Doc.Free; end;
+
+    // ResolveValue unit
+    Check(TGpStyle.ResolveValue('var(--x, red)', TGpComputedStyle.Create(nil)) = 'red', 'ResolveValue fallback');
+    Check(TGpStyle.ResolveValue('1px solid', TGpComputedStyle.Create(nil)) = '1px solid', 'ResolveValue no-var');
+  finally Sheet.Free; end;
+
+  Writeln('GpStyleTests PASS');
+end.
+
+

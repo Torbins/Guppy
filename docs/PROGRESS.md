@@ -11,25 +11,27 @@
 - **`Gp.Dom`:** `Gp.Dom` `TGpDom`, `TGpDocument`, `TGpElement`, `TGpText`, `TGpComment`, `TGpDocumentType`, `TGpDocumentFragment`, `TGpNode`, `TGpAttr`, `TGpNodeList`, `TGpElementList`, `TGpNodeListEnumerator`; `TGpDocument.Parse/FromHtml/FromNode`, `GetElementById`, `QuerySelector`, `QuerySelectorAll`, `GetElementsByTagName`, `GetElementsByClassName`, `Matches`, `CreateElement`, `CreateTextNode`, `CreateComment`, `CreateDocumentFragment`, `GetAttribute`, `SetAttribute`, `RemoveAttribute`, `ClassList`, `HasClass`, `Clone`, `for-in`; selector subset `*`, tag, `#id`, `.class`, `[attr]`, `[attr=value]`, `~=`, `|=`, `^=`, `$=`, `*=`, `A B`, `A > B`, `A,B`; `GpDomTests`.
 - **`Gp.Css`:** `Gp.Css` `TGpCss`, `TGpCssTokenizer`, `TGpCssToken`, `TGpCssTokenKind`, `TGpCssParser`, `TGpCssStyleSheet`, `TGpCssRule`, `TGpCssStyleRule`, `TGpCssAtRule`, `TGpCssRuleList`, `TGpCssDeclaration`, `TGpCssDeclarationList`, `TGpCssSpecificity`, `TGpCssCombinator`, `TGpCssSimpleSelectorKind`, `TGpCssAttrOp`, `TGpCssSimpleSelector`, `TGpCssCompoundSelector`, `TGpCssComplexSelector`, `TGpCssSelectorList`, `TGpCssComputedStyle`; CSS Syntax Level 3 tokenizer (escapes, strings, urls, numbers, comments, CDO/CDC, EOF, input preprocessing, error recovery); stylesheet parsing (style rules, `@`-rules incl. nested rules + declarations, `!important`, custom props, garbage recovery); selector parsing + matching against `Gp.Dom` (type/universal/id/class/attr ops + case flag, combinators ` ` `>` `+` `~`, comma groups, structural pseudo-classes `:root :empty :first/last/only-child :first/last/only-of-type :nth-*(An+B)`, `:not/:is/:where`, invalid→no match; pseudo-elements + dynamic pseudo-classes not staged); `TGpCssSpecificity` + ordering; `TGpCss.GetComputedStyle` staged cascade subset (author sheets + inline `style`, `!important`, specificity, source order, inline precedence; no inheritance/initial-unset-inherit-revert/`var()`/layers/origins-reversal/UA sheet/at-rule-context/name normalization); `GpCssTests`.
 
+- **`Gp.Style`:** `Gp.Style` `TGpStyle`, `TGpComputedStyle`, `TGpStyledProperty`, `TGpStylePropInfo`; computed style on top of `Gp.Css`; staged property subset (inherited vs not); initial values; inheritance; `inherit`/`initial`/`unset`/`revert`; `var(--x, fallback)` custom-property resolution (chained, depth-capped, custom props inherited, invalid→fallback/unset); unknown props passthrough; `GpStyleTests`. Not full CSS; `revert` staged→`unset`, no `revert-layer`, no `@media`/`@supports` in cascade, no shorthand expansion/normalization, no `@scope`, no origin/layer reversal.
+
 ## Verified
 
 - **Win64 dcc64 37.0.**
 - Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpCssTests PASS`.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpCssTests PASS`, `GpStyleTests PASS`.
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 
 ## Not yet done
 
 - `Gp.Html.TreeBuilder` is not full HTML5 tree construction; no raw-text `<script>`/`<style>`, no `<template>`, no implied `<html>`/`<head>`/`<body>`, no table foster parenting, no full formatting reconstruction, no foreign content.
 - No full `Gp.Dom` mutation/events; no layout, no paint, no `Gp.Render`, no `Gp.Js`, no `Gp.Net`, no `Gp.Web`, no `TGeckoPasBrowser`.
-- `Gp.Css` is tokenizer/parser + selector matching + a **staged** `getComputedStyle` subset; not full CSS: no inheritance, `initial`/`unset`/`inherit`/`revert`, `var()`, cascade layers/origins-reversal, UA stylesheet, at-rule context matching (`@media`/`@supports` in cascade), CSS nesting, dynamic pseudo-classes (`:hover` etc.), `:has`, pseudo-elements, namespaces, property normalization, CSSOM mutation.
+- `Gp.Css` is tokenizer/parser + selector matching + a **staged** `getComputedStyle` subset; `Gp.Style` adds a staged property subset + inheritance + `inherit`/`initial`/`unset`/`revert` + `var()` on top; not full CSS: no origin/layer reversal, UA stylesheet, at-rule context matching (`@media`/`@supports` in cascade), CSS nesting, dynamic pseudo-classes (`:hover` etc.), `:has`, pseudo-elements, namespaces, shorthand expansion, property normalization, CSSOM mutation, `revert-layer`, `@scope`.
 - No WPT/reftest run; no standards conformance claim.
 
 ## Continue from here
 
 1. `git pull` not needed; use this repo state.
 2. Build package: `dcc64 -B GeckoPas.dpk` in `packages/`.
-3. Next small step (after `Gp.Css` tokenizer/parser + selector matching + staged `getComputedStyle`): complete `Gp.Dom` mutation/events, or `Gp.Style` computed style (cascade + inheritance + property subset) on top of `Gp.Css`, or `Gp.Css` `@media`/`@supports` + full selectors.
+3. Next small step (after `Gp.Css` + `Gp.Style`): complete `Gp.Dom` mutation/events, or `@media`/`@supports` + full selectors in `Gp.Css`, or fuller cascade (origins/layers/`revert-layer`/`@scope`) + shorthand expansion in `Gp.Style`, or start `Gp.Layout`.
 4. Add tests under `tests/`, commit one step.
 5. Keep `firefox/` read-only reference only.
 

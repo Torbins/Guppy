@@ -28,6 +28,7 @@ contains
   Gp.Html.Entities in '..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\src\Gp.Dom\Gp.Dom.pas',
-  Gp.Css in '..\src\Gp.Css\Gp.Css.pas';
+  Gp.Css in '..\src\Gp.Css\Gp.Css.pas',
+  Gp.Style in '..\src\Gp.Style\Gp.Style.pas';
 
 end.

@@ -1,0 +1,496 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Style;
+
+// Gp.Style вЂ” computed style on top of Gp.Css.
+// Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
+// Builds on Gp.Css cascade matching; adds a *staged property subset*:
+//   - inheritance for inherited properties (per CSS inheritance table, subset)
+//   - initial values for a staged property set
+//   - `inherit`, `initial`, `unset`, `revert` keywords
+//   - `var(--custom-prop, fallback)` custom-property resolution (single-level
+//     chained; no cycle detection beyond a depth cap; invalid->fallback/unset)
+//   - custom properties `--x` (inherited; initial = guaranteed-invalid/empty)
+// NOT full CSS: no origin/layer reversal, no `@media`/`@supports` context in
+// cascade, no CSS nesting, no property normalization/shorthand expansion,
+// no computed-value type conversion, no `revert-layer`, no `@scope`.
+// Unsupported = not supported; unknown props passed through.
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Classes,
+  System.Generics.Collections,
+  Gp.Dom,
+  Gp.Css;
+
+type
+  TGpStyledProperty = record
+    Name: string;
+    Value: string;
+  end;
+
+  TGpStyledPropertyList = TArray<TGpStyledProperty>;
+
+  TGpComputedStyle = record
+  private
+    FItems: TGpStyledPropertyList;
+  public
+    class function Create(const AItems: TGpStyledPropertyList): TGpComputedStyle; static;
+    function Count: Integer; inline;
+    function HasProperty(const AName: string): Boolean;
+    function GetPropertyValue(const AName: string): string; // '' when absent
+    property Items: TGpStyledPropertyList read FItems;
+  end;
+
+  TGpStylePropInfo = record
+    Name: string;
+    Initial: string;
+    Inherit: Boolean;
+  end;
+
+  TGpStyle = record
+  public
+    // staged property table (subset; see header)
+    class function StagedProperties: TArray<TGpStylePropInfo>; static;
+    class function IsInheritedProperty(const AName: string): Boolean; static;
+    class function InitialValue(const AName: string): string; static;
+
+    // computed style for element; recursively computes parent chain
+    class function ComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpComputedStyle; static;
+    // explicit parent (caller-built), nil = no parent
+    class function ComputedStyleFrom(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle; static;
+
+    // `var()` resolution against a custom-property provider
+    class function ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer = 0): string; static;
+  end;
+
+implementation
+
+const
+  MAX_VAR_DEPTH = 32;
+
+function IsCustomProperty(const Name: string): Boolean; inline;
+begin Result := (Length(Name) >= 2) and (Name[1] = '-') and (Name[2] = '-'); end;
+
+function AsciiLower(const S: string): string;
+var I: Integer; C: Char;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+  begin C := Result[I]; if (C >= 'A') and (C <= 'Z') then Result[I] := Char(Ord(C) + 32); end;
+end;
+
+function PropKey(const Name: string): string; inline;
+begin if IsCustomProperty(Name) then Result := Name else Result := AsciiLower(Name); end;
+
+// ---------- staged property table ----------
+
+function MakeProp(const N, Init: string; const Inh: Boolean): TGpStylePropInfo; inline;
+begin Result.Name := N; Result.Initial := Init; Result.Inherit := Inh; end;
+
+class function TGpStyle.StagedProperties: TArray<TGpStylePropInfo>;
+begin
+  Result := [
+    // inherited (subset)
+    MakeProp('color', 'canvastext', True),
+    MakeProp('font-family', 'sans-serif', True),
+    MakeProp('font-size', 'medium', True),
+    MakeProp('font-weight', 'normal', True),
+    MakeProp('font-style', 'normal', True),
+    MakeProp('font-variant', 'normal', True),
+    MakeProp('line-height', 'normal', True),
+    MakeProp('letter-spacing', 'normal', True),
+    MakeProp('word-spacing', 'normal', True),
+    MakeProp('text-align', 'start', True),
+    MakeProp('text-indent', '0', True),
+    MakeProp('text-transform', 'none', True),
+    MakeProp('white-space', 'normal', True),
+    MakeProp('word-break', 'normal', True),
+    MakeProp('overflow-wrap', 'normal', True),
+    MakeProp('direction', 'ltr', True),
+    MakeProp('writing-mode', 'horizontal-tb', True),
+    MakeProp('list-style-type', 'disc', True),
+    MakeProp('list-style-position', 'outside', True),
+    MakeProp('list-style-image', 'none', True),
+    MakeProp('visibility', 'visible', True),
+    MakeProp('cursor', 'auto', True),
+    MakeProp('border-collapse', 'separate', True),
+    MakeProp('caption-side', 'top', True),
+    MakeProp('empty-cells', 'show', True),
+    // not inherited (subset)
+    MakeProp('display', 'inline', False),
+    MakeProp('position', 'static', False),
+    MakeProp('top', 'auto', False),
+    MakeProp('right', 'auto', False),
+    MakeProp('bottom', 'auto', False),
+    MakeProp('left', 'auto', False),
+    MakeProp('float', 'none', False),
+    MakeProp('clear', 'none', False),
+    MakeProp('width', 'auto', False),
+    MakeProp('height', 'auto', False),
+    MakeProp('min-width', 'auto', False),
+    MakeProp('max-width', 'none', False),
+    MakeProp('min-height', 'auto', False),
+    MakeProp('max-height', 'none', False),
+    MakeProp('margin-top', '0', False),
+    MakeProp('margin-right', '0', False),
+    MakeProp('margin-bottom', '0', False),
+    MakeProp('margin-left', '0', False),
+    MakeProp('margin', '0', False),
+    MakeProp('padding-top', '0', False),
+    MakeProp('padding-right', '0', False),
+    MakeProp('padding-bottom', '0', False),
+    MakeProp('padding-left', '0', False),
+    MakeProp('padding', '0', False),
+    MakeProp('border-top-width', 'medium', False),
+    MakeProp('border-right-width', 'medium', False),
+    MakeProp('border-bottom-width', 'medium', False),
+    MakeProp('border-left-width', 'medium', False),
+    MakeProp('border-width', 'medium', False),
+    MakeProp('border-top-style', 'none', False),
+    MakeProp('border-right-style', 'none', False),
+    MakeProp('border-bottom-style', 'none', False),
+    MakeProp('border-left-style', 'none', False),
+    MakeProp('border-style', 'none', False),
+    MakeProp('border-top-color', 'currentcolor', False),
+    MakeProp('border-right-color', 'currentcolor', False),
+    MakeProp('border-bottom-color', 'currentcolor', False),
+    MakeProp('border-left-color', 'currentcolor', False),
+    MakeProp('border-color', 'currentcolor', False),
+    MakeProp('background-color', 'transparent', False),
+    MakeProp('background-image', 'none', False),
+    MakeProp('background-position', '0% 0%', False),
+    MakeProp('background-repeat', 'repeat', False),
+    MakeProp('background-size', 'auto', False),
+    MakeProp('opacity', '1', False),
+    MakeProp('z-index', 'auto', False),
+    MakeProp('overflow', 'visible', False),
+    MakeProp('overflow-x', 'visible', False),
+    MakeProp('overflow-y', 'visible', False),
+    MakeProp('vertical-align', 'baseline', False),
+    MakeProp('text-decoration-line', 'none', False),
+    MakeProp('text-decoration-color', 'currentcolor', False),
+    MakeProp('text-decoration-style', 'solid', False),
+    MakeProp('box-sizing', 'content-box', False),
+    MakeProp('clip-path', 'none', False),
+    MakeProp('transform', 'none', False),
+    MakeProp('pointer-events', 'auto', False),
+    MakeProp('user-select', 'auto', False),
+    MakeProp('content', 'normal', False)
+  ];
+end;
+
+class function TGpStyle.IsInheritedProperty(const AName: string): Boolean;
+var I: Integer; Props: TArray<TGpStylePropInfo>; Key: string;
+begin
+  Key := PropKey(AName);
+  if IsCustomProperty(Key) then Exit(True); // custom properties inherit
+  Props := StagedProperties;
+  for I := 0 to High(Props) do if PropKey(Props[I].Name) = Key then Exit(Props[I].Inherit);
+  Result := False; // unknown props: not inherited (CSS default for unknown)
+end;
+
+class function TGpStyle.InitialValue(const AName: string): string;
+var I: Integer; Props: TArray<TGpStylePropInfo>; Key: string;
+begin
+  Key := PropKey(AName);
+  if IsCustomProperty(Key) then Exit(''); // custom property initial = guaranteed-invalid
+  Props := StagedProperties;
+  for I := 0 to High(Props) do if PropKey(Props[I].Name) = Key then Exit(Props[I].Initial);
+  Result := ''; // unknown prop: no known initial
+end;
+
+// ---------- TGpComputedStyle ----------
+
+class function TGpComputedStyle.Create(const AItems: TGpStyledPropertyList): TGpComputedStyle;
+begin Result.FItems := AItems; end;
+
+function TGpComputedStyle.Count: Integer; begin Result := Length(FItems); end;
+
+function TGpComputedStyle.HasProperty(const AName: string): Boolean;
+var I: Integer; Key: string;
+begin
+  Key := PropKey(AName);
+  for I := 0 to High(FItems) do if PropKey(FItems[I].Name) = Key then Exit(True);
+  Result := False;
+end;
+
+function TGpComputedStyle.GetPropertyValue(const AName: string): string;
+var I: Integer; Key: string;
+begin
+  Key := PropKey(AName);
+  for I := 0 to High(FItems) do if PropKey(FItems[I].Name) = Key then Exit(FItems[I].Value);
+  Result := '';
+end;
+
+// ---------- var() resolution ----------
+
+function FindVarEnd(const S: string; OpenParen: Integer): Integer;
+// OpenParen points at '(' after 'var'; returns index of matching ')' or 0
+var Depth, I: Integer;
+begin
+  Depth := 0;
+  for I := OpenParen to Length(S) do
+  begin
+    if S[I] = '(' then Inc(Depth)
+    else if S[I] = ')' then
+    begin
+      Dec(Depth);
+      if Depth = 0 then Exit(I);
+    end;
+  end;
+  Result := 0;
+end;
+
+// split top-level comma inside a var() body
+function SplitVarArg(const S: string; out NamePart, FallbackPart: string; out HasFallback: Boolean): Boolean;
+var Depth, I, CommaPos: Integer;
+begin
+  Depth := 0; CommaPos := 0;
+  for I := 1 to Length(S) do
+  begin
+    if S[I] = '(' then Inc(Depth)
+    else if S[I] = ')' then Dec(Depth)
+    else if (S[I] = ',') and (Depth = 0) then begin CommaPos := I; Break; end;
+  end;
+  if CommaPos > 0 then
+  begin
+    NamePart := Trim(Copy(S, 1, CommaPos - 1));
+    FallbackPart := Trim(Copy(S, CommaPos + 1, MaxInt));
+    HasFallback := True;
+  end
+  else
+  begin
+    NamePart := Trim(S);
+    FallbackPart := '';
+    HasFallback := False;
+  end;
+  Result := (NamePart <> '') and IsCustomProperty(NamePart);
+end;
+
+class function TGpStyle.ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer): string;
+var S, Lower, NamePart, FallbackPart, Resolved, Custom: string; HasFallback: Boolean; P, E: Integer; Found: Boolean;
+begin
+  Result := AValue;
+  if ADepth > MAX_VAR_DEPTH then Exit;
+  S := AValue;
+  // find `var(` case-insensitive
+  Lower := AsciiLower(S);
+  P := Pos('var(', Lower);
+  if P = 0 then Exit;
+  // require token boundary before 'var'
+  if (P > 1) and (((S[P - 1] >= 'a') and (S[P - 1] <= 'z')) or ((S[P - 1] >= 'A') and (S[P - 1] <= 'Z')) or (S[P - 1] = '-') or IsCustomProperty(Copy(S, 1, P - 1))) then
+  begin
+    // not a var() reference; nothing to do at this position
+    Exit(S);
+  end;
+  E := FindVarEnd(S, P + 3);
+  if E = 0 then Exit; // unbalanced; leave as-is
+  // resolve recursively: fallback may itself contain var()
+  var Body := Copy(S, P + 4, E - (P + 4));
+  var Prefix := Copy(S, 1, P - 1);
+  var Suffix := Copy(S, E + 1, MaxInt);
+  if SplitVarArg(Body, NamePart, FallbackPart, HasFallback) then
+  begin
+    Found := ACustomProps.HasProperty(NamePart);
+    Custom := '';
+    if Found then Custom := ACustomProps.GetPropertyValue(NamePart);
+    // resolve custom prop value itself (it may reference other vars)
+    if Found and (Custom <> '') then Custom := ResolveValue(Custom, ACustomProps, ADepth + 1);
+    if Found and (Custom <> '') then
+      Resolved := Custom
+    else if HasFallback then
+      Resolved := ResolveValue(FallbackPart, ACustomProps, ADepth + 1)
+    else
+      Resolved := ''; // invalid at computed-value time -> empty (caller applies unset)
+    Result := ResolveValue(Prefix + Resolved + Suffix, ACustomProps, ADepth + 1);
+  end
+  else
+    Result := S; // invalid var() -> leave; honest no-match
+end;
+
+// ---------- cascade + inheritance ----------
+
+function CssItemGet(const CS: TGpCssComputedStyle; const Name: string; out Value: string): Boolean;
+begin
+  Result := CS.HasProperty(Name);
+  if Result then Value := CS.GetPropertyValue(Name) else Value := '';
+end;
+
+class function TGpStyle.ComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpComputedStyle;
+var ParentStyle: TGpComputedStyle; HasParent: Boolean; P: TGpNode; ParentEl: TGpElement;
+begin
+  ParentStyle := TGpComputedStyle.Create(nil);
+  HasParent := False;
+  if AElement <> nil then
+  begin
+    P := AElement.Parent;
+    while (P <> nil) and (P.Kind <> gpNodeElement) do P := P.Parent;
+    if (P <> nil) and (P.Kind = gpNodeElement) then
+    begin
+      ParentEl := TGpElement(P);
+      ParentStyle := ComputedStyle(ParentEl, ASheets);
+      HasParent := True;
+    end;
+  end;
+  Result := ComputedStyleFrom(AElement, ASheets, ParentStyle, HasParent);
+end;
+
+class function TGpStyle.ComputedStyleFrom(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle;
+var
+  Base: TGpCssComputedStyle;
+  Props: TArray<TGpStylePropInfo>;
+  Items: TGpStyledPropertyList;
+  I: Integer;
+  CustomKeys: TArray<string>;
+  CustomCount: Integer;
+  // first pass: resolve custom properties (they may reference each other)
+  CustomResolved: TGpComputedStyle;
+
+  procedure AddItem(const AName, AValue: string);
+  begin
+    SetLength(Items, Length(Items) + 1);
+    Items[High(Items)].Name := AName;
+    Items[High(Items)].Value := AValue;
+  end;
+
+  function IsCascadeKeyword(const V: string): Boolean;
+  begin
+    var L := AsciiLower(Trim(V));
+    Result := (L = 'inherit') or (L = 'initial') or (L = 'unset') or (L = 'revert');
+  end;
+
+begin
+  Items := nil;
+  Props := TGpStyle.StagedProperties;
+  if AElement = nil then Exit(TGpComputedStyle.Create(nil));
+
+  Base := TGpCss.GetComputedStyle(AElement, ASheets);
+
+  // ---- custom properties first (inherited; own value else parent; `inherit`/`initial` keywords) ----
+  // gather custom-property names from base + parent
+  CustomKeys := nil; CustomCount := 0;
+  for var CI := 0 to Base.Count - 1 do
+    if IsCustomProperty(Base.Items[CI].Name) then
+    begin SetLength(CustomKeys, CustomCount + 1); CustomKeys[CustomCount] := Base.Items[CI].Name; Inc(CustomCount); end;
+  if AHasParent then
+    for var PI := 0 to AParentStyle.Count - 1 do
+      if IsCustomProperty(AParentStyle.Items[PI].Name) then
+      begin
+        var K := AParentStyle.Items[PI].Name;
+        var Seen := False;
+        for var SI := 0 to CustomCount - 1 do if CustomKeys[SI] = K then Seen := True;
+        if not Seen then begin SetLength(CustomKeys, CustomCount + 1); CustomKeys[CustomCount] := K; Inc(CustomCount); end;
+      end;
+
+  // custom props resolved against (base-custom + inherited-custom) provider
+  var RawCustomItems: TGpStyledPropertyList := nil;
+  for var CK := 0 to CustomCount - 1 do
+  begin
+    var CKName := CustomKeys[CK];
+    var RawVal: string;
+    var Owned := Base.HasProperty(CKName);
+    var OwnedVal: string;
+    CssItemGet(Base, CKName, OwnedVal);
+    var InheritedVal := '';
+    if AHasParent then InheritedVal := AParentStyle.GetPropertyValue(CKName);
+    var Keyword := AsciiLower(Trim(OwnedVal));
+    if Owned and (Keyword = 'inherit') then RawVal := InheritedVal
+    else if Owned and (Keyword = 'initial') then RawVal := ''
+    else if Owned and (Keyword = 'unset') then RawVal := InheritedVal  // custom props inherit
+    else if Owned then RawVal := OwnedVal
+    else RawVal := InheritedVal; // inherit when not specified
+    SetLength(RawCustomItems, Length(RawCustomItems) + 1);
+    RawCustomItems[High(RawCustomItems)].Name := CKName;
+    RawCustomItems[High(RawCustomItems)].Value := RawVal;
+  end;
+  CustomResolved := TGpComputedStyle.Create(RawCustomItems);
+
+  // resolve var() inside custom props
+  var CustomItems: TGpStyledPropertyList := nil;
+  for var RI := 0 to Length(RawCustomItems) - 1 do
+  begin
+    SetLength(CustomItems, Length(CustomItems) + 1);
+    CustomItems[High(CustomItems)].Name := RawCustomItems[RI].Name;
+    CustomItems[High(CustomItems)].Value := TGpStyle.ResolveValue(RawCustomItems[RI].Value, CustomResolved, 0);
+  end;
+  CustomResolved := TGpComputedStyle.Create(CustomItems);
+
+  // emit custom properties
+  for var EI := 0 to Length(CustomItems) - 1 do AddItem(CustomItems[EI].Name, CustomItems[EI].Value);
+
+  // ---- staged known properties ----
+  // provider for var(): custom props + (for resolution) we use custom-only provider
+  for I := 0 to High(Props) do
+  begin
+    var PName := Props[I].Name;
+    var PKey := PropKey(PName);
+    var Declared: Boolean;
+    var RawValue: string;
+    Declared := CssItemGet(Base, PKey, RawValue);
+    var Kw := AsciiLower(Trim(RawValue));
+    var FinalValue: string;
+
+    // var() resolution on declared value
+    var ResolvedValue := RawValue;
+    if Declared then ResolvedValue := TGpStyle.ResolveValue(RawValue, CustomResolved, 0);
+
+    if Declared and (AsciiLower(Trim(ResolvedValue)) = 'inherit') or Declared and (Kw = 'inherit') then
+    begin
+      if AHasParent and AParentStyle.HasProperty(PKey) then FinalValue := AParentStyle.GetPropertyValue(PKey)
+      else FinalValue := Props[I].Initial;
+    end
+    else if Declared and ((AsciiLower(Trim(ResolvedValue)) = 'initial') or (Kw = 'initial')) then FinalValue := Props[I].Initial
+    else if Declared and (Kw = 'revert') then
+    begin
+      // staging: `revert` removes this origin's declaration -> fall back as `unset`
+      if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then FinalValue := AParentStyle.GetPropertyValue(PKey)
+      else FinalValue := Props[I].Initial;
+    end
+    else if Declared and ((AsciiLower(Trim(ResolvedValue)) = 'unset') or (Kw = 'unset')) then
+    begin
+      if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then FinalValue := AParentStyle.GetPropertyValue(PKey)
+      else FinalValue := Props[I].Initial;
+    end
+    else if Declared then FinalValue := ResolvedValue
+    else if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then FinalValue := AParentStyle.GetPropertyValue(PKey)
+    else FinalValue := Props[I].Initial;
+
+    // invalid var() -> treat as unset
+    if Declared and (Trim(ResolvedValue) = '') and (Trim(RawValue) <> '') and not IsCascadeKeyword(RawValue) then
+    begin
+      if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then FinalValue := AParentStyle.GetPropertyValue(PKey)
+      else FinalValue := Props[I].Initial;
+    end;
+
+    AddItem(PName, FinalValue);
+  end;
+
+  // unknown (non-staged, non-custom) declared properties: pass through with var() resolved
+  for var UI := 0 to Base.Count - 1 do
+  begin
+    var UName := Base.Items[UI].Name;
+    var UKey := PropKey(UName);
+    if IsCustomProperty(UName) then Continue;
+    var Known := False;
+    for var KI := 0 to High(Props) do if PropKey(Props[KI].Name) = UKey then Known := True;
+    if not Known then AddItem(UName, TGpStyle.ResolveValue(Base.Items[UI].Value, CustomResolved, 0));
+  end;
+
+  Result := TGpComputedStyle.Create(Items);
+end;
+
+end.
+
+
+
