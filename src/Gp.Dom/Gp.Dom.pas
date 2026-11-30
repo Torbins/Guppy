@@ -1,4 +1,4 @@
-﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
@@ -16,6 +16,7 @@ uses
   System.SysUtils,
   System.Classes,
   System.Generics.Collections,
+  Gp.Events,
   Gp.Html.TreeBuilder;
 
 type
@@ -43,7 +44,7 @@ type
 
   TGpNodeListEnumerator = class;
 
-  TGpNode = class
+  TGpNode = class(TGpEventTarget)
   private
     FKind: TGpNodeKind;
     FName: string;
@@ -90,6 +91,7 @@ type
     property InnerHTML: string read GetInnerHTML write SetInnerHTML;
     property OuterHTML: string read GetOuterHTML;
     property OwnerDocument: TGpDocument read GetOwnerDocument;
+    function ParentEventTarget: TGpEventTarget; override;
   end;
 
   TGpNodeListEnumerator = class(TEnumerator<TGpNode>)
@@ -654,6 +656,8 @@ begin
   for var C in FChildren do Result := Result + C.TextContent;
 end;
 
+function TGpNode.ParentEventTarget: TGpEventTarget; begin Result := FParent; end;
+
 function TGpNode.GetOwnerDocument: TGpDocument;
 var N: TGpNode;
 begin
@@ -841,6 +845,10 @@ class function TGpDom.QuerySelectorAll(const ARoot: TGpNode; const ASelector: st
 begin Result := nil; CollectMatches(ARoot, ASelector, Result); end;
 
 end.
+
+
+
+
 
 
 

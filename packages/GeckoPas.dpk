@@ -29,6 +29,7 @@ contains
   Gp.Html.TreeBuilder in '..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Css in '..\src\Gp.Css\Gp.Css.pas',
-  Gp.Style in '..\src\Gp.Style\Gp.Style.pas';
+  Gp.Style in '..\src\Gp.Style\Gp.Style.pas',
+  Gp.Events in '..\src\Gp.Events\Gp.Events.pas';
 
 end.

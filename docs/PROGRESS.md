@@ -13,11 +13,14 @@
 
 - **`Gp.Style`:** `Gp.Style` `TGpStyle`, `TGpComputedStyle`, `TGpStyledProperty`, `TGpStylePropInfo`; computed style on top of `Gp.Css`; staged property subset (inherited vs not); initial values; inheritance; `inherit`/`initial`/`unset`/`revert`; `var(--x, fallback)` custom-property resolution (chained, depth-capped, custom props inherited, invalid→fallback/unset); unknown props passthrough; `GpStyleTests`. Not full CSS; `revert` staged→`unset`, no `revert-layer`, no `@media`/`@supports` in cascade, no shorthand expansion/normalization, no `@scope`, no origin/layer reversal.
 
+- **`Gp.Events`:** `Gp.Events` `TGpEvent`, `TGpCustomEvent`, `TGpEventTarget`, `TGpEventListener`, `TGpEventPhase`, `AddEventListener`/`RemoveEventListener`/`DispatchEvent`; dispatch capture→at-target→bubble; `once`, `capture`, `passive`, `preventDefault`, `stopPropagation`, `stopImmediatePropagation`, `CustomEvent`; listeners non-owning `reference to procedure`, no exception across dispatch, duplicate ignore; `TGpNode` inherits `TGpEventTarget`, `ParentEventTarget`→`Parent`. `GpDomEventTests`. Not staged: `signal`/`AbortController`, `composedPath`, shadow DOM, `relatedTarget`, `passive` enforcement. Added `Gp.Events` to `GeckoPas.dpk`.
+- **`Gp.Dom` mutation:** `InsertBefore`, `ReplaceChild`, `Remove`, `ReplaceWith`, `Append`, `Prepend`, `InsertAdjacentHTML`, `TextContent` setter, `InnerHTML` get/set, `OuterHTML`, `Data` setter, re-parenting, void-element HTML serialization + escaping; `for-in` snapshot. `GpDomMutationTests`.
+
 ## Verified
 
 - **Win64 dcc64 37.0.**
 - Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpCssTests PASS`, `GpStyleTests PASS`.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpCssTests PASS`, `GpStyleTests PASS`.
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 
 ## Not yet done
