@@ -4,7 +4,7 @@
 
 unit Gp.Css;
 
-// Gp.Css РІР‚вЂќ Delphi-native CSS syntax + minimal CSSOM + selector matching.
+// Gp.Css Р Р†Р вЂљРІР‚Сњ Delphi-native CSS syntax + minimal CSSOM + selector matching.
 // Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
 // CSS Syntax Level 3 tokenization/parsing; Selectors Level 4 subset matching.
 // getComputedStyle here is a *staging* cascade subset, not full CSS computed
@@ -273,6 +273,7 @@ type
 
     // staged cascade (see unit header for limits)
     class function GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle; static;
+    class function GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle; static;
   end;
 
 implementation
@@ -597,7 +598,7 @@ begin
   case C of
     '"', '''':
       begin
-        // string token РІР‚вЂќ robust re-implementation (no shared nested state)
+        // string token Р Р†Р вЂљРІР‚Сњ robust re-implementation (no shared nested state)
         var StrBuf := '';
         var Bad := False;
         Inc(FPos); // past quote
@@ -1510,7 +1511,7 @@ begin
   P := TGpCssSelParser.Create(Toks);
   try
     Result := P.ParseSelectorList;
-    // hmm: invalid selector РІвЂ вЂ™ drop whole list
+    // hmm: invalid selector Р Р†РІР‚В РІР‚в„ў drop whole list
     if not P.FValid then Result := nil;
   finally P.Free; end;
 end;
@@ -1908,6 +1909,45 @@ begin
 end;
 
 class function TGpCss.GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle;
+var DefaultCtx: TGpMediaContext;
+begin
+  DefaultCtx := Default(TGpMediaContext);
+  DefaultCtx.MediaType := 'screen'; DefaultCtx.Width := 1024; DefaultCtx.Height := 768; DefaultCtx.Orientation := 'landscape'; DefaultCtx.ColorScheme := 'light';
+  Result := GetComputedStyleCtx(AElement, ASheets, DefaultCtx);
+end;
+
+procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; var Flat: TArray<TGpCssStyleRule>);
+var R: TGpCssRule; AR: TGpCssAtRule; I: Integer; LName: string;
+begin
+  if Rules = nil then Exit;
+  for I := 0 to Rules.Count - 1 do
+  begin
+    R := Rules[I];
+    if R = nil then Continue;
+    if R.Kind = gpCssRuleStyle then
+    begin
+      SetLength(Flat, Length(Flat) + 1); Flat[High(Flat)] := TGpCssStyleRule(R); Continue;
+    end;
+    // at-rule contexts (staging)
+    AR := TGpCssAtRule(R);
+    LName := AsciiLower(AR.Name);
+    if (LName = 'supports') then
+    begin
+      if TGpCss.Supports(AR.Prelude) then AddStyleRules(AR.NestedRules, Ctx, Flat);
+    end
+    else if (LName = 'media') then
+    begin
+      if TGpCss.MediaMatches(AR.Prelude, Ctx) then AddStyleRules(AR.NestedRules, Ctx, Flat);
+    end
+    else if (LName = 'layer') then
+    begin
+      // `@layer`: no layer priority staged; include nested rules in order
+      AddStyleRules(AR.NestedRules, Ctx, Flat);
+    end;
+    // other at-rules: no nested cascade staged
+  end;
+end;
+class function TGpCss.GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
 var
   Cands: TArray<TGpCssCandidate>;
   CandCount: Integer;
@@ -1915,8 +1955,8 @@ var
   InlineStyle: string;
   InlineDecls: TGpCssDeclarationList;
   Sheet: TGpCssStyleSheet;
-  Rule: TGpCssRule;
   StyleRule: TGpCssStyleRule;
+  Flat: TArray<TGpCssStyleRule>;
   Sel: TGpCssComplexSelector;
   Spec: TGpCssSpecificity;
   Decl: TGpCssDeclaration;
@@ -1941,36 +1981,36 @@ var
 begin
   Cands := nil; CandCount := 0; Order := 0;
 
-  // author stylesheets (top-level style rules only; at-rule contexts not evaluated РІР‚вЂќ staging)
+  // author stylesheets (top-level style rules only; at-rule contexts not evaluated Р Р†Р вЂљРІР‚Сњ staging)
+    // author stylesheets; at-rule contexts @supports/@media/@layer flattened (staging)
+  Flat := nil;
   for K := 0 to High(ASheets) do
   begin
     Sheet := ASheets[K];
     if Sheet = nil then Continue;
-    for I := 0 to Sheet.Rules.Count - 1 do
+    AddStyleRules(Sheet.Rules, AMediaContext, Flat);
+  end;
+  for I := 0 to High(Flat) do
+  begin
+    StyleRule := Flat[I];
+    if StyleRule.InvalidSelector then Continue;
+    // find specificity of matching selector in list
+    for J := 0 to High(StyleRule.Selectors) do
     begin
-      Rule := Sheet.Rules[I];
-      if Rule.Kind <> gpCssRuleStyle then Continue;
-      StyleRule := TGpCssStyleRule(Rule);
-      if StyleRule.InvalidSelector then Continue;
-      // find specificity of matching selector in list
-      for J := 0 to High(StyleRule.Selectors) do
+      Sel := StyleRule.Selectors[J];
+      if TGpCss.MatchesComplex(AElement, Sel) then
       begin
-        Sel := StyleRule.Selectors[J];
-        if TGpCss.MatchesComplex(AElement, Sel) then
+        Spec := TGpCss.SpecificityOf(Sel);
+        for var D := 0 to High(StyleRule.Declarations) do
         begin
-          Spec := TGpCss.SpecificityOf(Sel);
-          for var D := 0 to High(StyleRule.Declarations) do
-          begin
-            Decl := StyleRule.Declarations[D];
-            AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order);
-            Inc(Order);
-          end;
-          Break; // one match per rule; source order preserved
+          Decl := StyleRule.Declarations[D];
+          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order);
+          Inc(Order);
         end;
+        Break; // one match per rule; source order preserved
       end;
     end;
   end;
-
   // inline style attribute
   InlineStyle := '';
   if AElement <> nil then
@@ -2249,6 +2289,14 @@ begin
   Result := False;
 end;
 end.
+
+
+
+
+
+
+
+
 
 
 

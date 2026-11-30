@@ -18,11 +18,13 @@
 
 - **`Gp.Css` `@supports` + `@media`:** `TGpCss.Supports`, `IsSupportedProperty`, `TGpMediaContext`, `TGpCss.MediaMatches`. `@supports` conditions (`(prop:value)`, `not`, `and`, `or`, `selector(...)`, nested groups, known-property list + custom `--x`, staged non-empty-value); `@media` (media type, `all`,`screen`,`print`, `not`, `only`, `and`, comma list, `(min/max-width)`, `(min/max-height)`, `(width)`, `(height)`, `(orientation)`, `(color-scheme)`/`(prefers-color-scheme)`, `(prefers-reduced-motion)`, `(hover)`, `(pointer)`, px/em/rem lengths); garbage→no-match. **Staged subset:** no full value grammar, no `@layer`, no `CSS.supports` DOM hook, `@media`/`@supports` not yet fed into `Gp.Style` cascade. `GpCssAtRuleTests`.
 
+- **`@supports`/`@media`/`@layer`-in-cascade:** `TGpCss.GetComputedStyle` now `TGpCss.GetComputedStyleCtx(E, sheets, mediaContext)` (2-arg keeps default `screen` 1024×768 landscape/light); nested style rules inside `@supports` (when `Supports(prelude)`), `@media` (when `MediaMatches(prelude, ctx)`), and `@layer` (nested included in order) are flattened into the cascade preserving source order; other at-rules not evaluated. **No `@layer` priority** staged. `GpCssCascadeTests`.
+
 ## Verified
 
 - **Win64 dcc64 37.0.**
 - Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpCssTests PASS`, `GpCssAtRuleTests PASS`, `GpStyleTests PASS`.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpCssTests PASS`, `GpCssAtRuleTests PASS`, `GpCssCascadeTests PASS`, `GpStyleTests PASS`.
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 
 ## Not yet done
