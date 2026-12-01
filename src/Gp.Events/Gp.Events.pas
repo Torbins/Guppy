@@ -1,4 +1,4 @@
-{ This Source Code Form is subject to the terms of the Mozilla Public }
+﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
@@ -28,11 +28,11 @@ unit Gp.Events;
 interface
 
 uses
-  System.SysUtils,
-  System.Classes;
+  System.SysUtils, System.Classes;
 
 type
   TGpEventPhase = (gpPhaseNone, gpPhaseCapture, gpPhaseAtTarget, gpPhaseBubble);
+
   TGpEventTarget = class;
 
   TGpEvent = class
@@ -136,32 +136,58 @@ implementation
 constructor TGpEvent.Create(const AType: string; const ABubbles, ACancelable, AComposed: Boolean);
 begin
   inherited Create;
-  FType := AType; FBubbles := ABubbles; FCancelable := ACancelable; FComposed := AComposed;
-  FEventPhase := gpPhaseNone; FDefaultPrevented := False; FPropagationStopped := False; FImmediatePropagationStopped := False; FInPassive := False;
+  FType := AType;
+  FBubbles := ABubbles;
+  FCancelable := ACancelable;
+  FComposed := AComposed;
+  FEventPhase := gpPhaseNone;
+  FDefaultPrevented := False;
+  FPropagationStopped := False;
+  FImmediatePropagationStopped := False;
+  FInPassive := False;
   FTimeStamp := UInt64(TThread.GetTickCount64);
 end;
 
 procedure TGpEvent.PreventDefault;
-begin if FCancelable and not FInPassive then FDefaultPrevented := True; end;
+begin
+  if FCancelable and not FInPassive then
+    FDefaultPrevented := True;
+end;
 
-procedure TGpEvent.StopPropagation; begin FPropagationStopped := True; end;
-procedure TGpEvent.StopImmediatePropagation; begin FImmediatePropagationStopped := True; FPropagationStopped := True; end;
+procedure TGpEvent.StopPropagation;
+begin
+  FPropagationStopped := True;
+end;
+
+procedure TGpEvent.StopImmediatePropagation;
+begin
+  FImmediatePropagationStopped := True;
+  FPropagationStopped := True;
+end;
 
 function TGpEvent.ComposedPath: TArray<TObject>;
-begin Result := FPath; end;
+begin
+  Result := FPath;
+end;
 
 procedure TGpEvent.Reset(const ANewTarget: TObject);
 begin
-  FTarget := ANewTarget; FCurrentTarget := nil; FEventPhase := gpPhaseNone; FInPassive := False;
-  FDefaultPrevented := False; FPropagationStopped := False; FImmediatePropagationStopped := False;
+  FTarget := ANewTarget;
+  FCurrentTarget := nil;
+  FEventPhase := gpPhaseNone;
+  FInPassive := False;
+  FDefaultPrevented := False;
+  FPropagationStopped := False;
+  FImmediatePropagationStopped := False;
 end;
 
 constructor TGpCustomEvent.Create(const AType: string; const ADetail: TObject; const ABubbles, ACancelable: Boolean);
-begin inherited Create(AType, ABubbles, ACancelable, False); FDetail := ADetail; end;
+begin
+  inherited Create(AType, ABubbles, ACancelable, False);
+  FDetail := ADetail;
+end;
 
 // ---------- TGpEventTarget ----------
-
-
 
 destructor TGpEventTarget.Destroy;
 begin
@@ -170,92 +196,145 @@ begin
 end;
 
 procedure TGpEventTarget.AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture, AOnce, APassive: Boolean; const ASignal: TGpAbortSignal);
-var N: Integer; E: TGpEventListenerEntry;
+var
+  N: Integer;
+  E: TGpEventListenerEntry;
 begin
-  if not Assigned(AListener) then Exit;
+  if not Assigned(AListener) then
+    Exit;
   // already-aborted signal: never add (DOM semantic)
-  if (ASignal <> nil) and ASignal.FAborted then Exit;
+  if (ASignal <> nil) and ASignal.FAborted then
+    Exit;
   // duplicate (type+capture) ignored
   for var I := 0 to High(FListeners) do
-    if (FListeners[I].EType = AType) and FListeners[I].Capture = ACapture  then Exit;
-  E.EType := AType; E.Listener := AListener; E.Capture := ACapture; E.Once := AOnce; E.Passive := APassive; E.Signal := ASignal;
-  N := Length(FListeners); SetLength(FListeners, N + 1); FListeners[N] := E;
-  if ASignal <> nil then ASignal.Register(Self, AType, ACapture);
+    if (FListeners[I].EType = AType) and FListeners[I].Capture = ACapture then
+      Exit;
+  E.EType := AType;
+  E.Listener := AListener;
+  E.Capture := ACapture;
+  E.Once := AOnce;
+  E.Passive := APassive;
+  E.Signal := ASignal;
+  N := Length(FListeners);
+  SetLength(FListeners, N + 1);
+  FListeners[N] := E;
+  if ASignal <> nil then
+    ASignal.Register(Self, AType, ACapture);
 end;
 
 procedure TGpEventTarget.RemoveEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean);
-var I, K, N: Integer; Sig: TGpAbortSignal;
+var
+  I, K, N: Integer;
+  Sig: TGpAbortSignal;
 begin
   for I := 0 to High(FListeners) do
-    if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture)  then
+    if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture) then
     begin
       Sig := FListeners[I].Signal;
       N := Length(FListeners);
-      for K := I to N - 2 do FListeners[K] := FListeners[K + 1];
+      for K := I to N - 2 do
+        FListeners[K] := FListeners[K + 1];
       SetLength(FListeners, N - 1);
-      if Sig <> nil then Sig.Unregister(Self, AType, ACapture);
+      if Sig <> nil then
+        Sig.Unregister(Self, AType, ACapture);
       Exit;
     end;
 end;
 
 procedure TGpEventTarget.RemoveAllEventListeners;
-var E: TGpEventListenerEntry;
+var
+  E: TGpEventListenerEntry;
 begin
   for E in FListeners do
-    if E.Signal <> nil then E.Signal.Unregister(Self, E.EType, E.Capture);
+    if E.Signal <> nil then
+      E.Signal.Unregister(Self, E.EType, E.Capture);
   FListeners := nil;
 end;
 
 // ---------- TGpAbortSignal / TGpAbortController ----------
 
 procedure TGpAbortSignal.Register(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
-var N: Integer; R: TGpAbortRegistration;
+var
+  N: Integer;
+  R: TGpAbortRegistration;
 begin
-  R.Target := ATarget; R.EventType := AType; R.Capture := ACapture;
-  N := Length(FRegistrations); SetLength(FRegistrations, N + 1); FRegistrations[N] := R;
+  R.Target := ATarget;
+  R.EventType := AType;
+  R.Capture := ACapture;
+  N := Length(FRegistrations);
+  SetLength(FRegistrations, N + 1);
+  FRegistrations[N] := R;
 end;
 
 procedure TGpAbortSignal.Unregister(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
-var I, K, N: Integer;
+var
+  I, K, N: Integer;
 begin
   for I := High(FRegistrations) downto 0 do
     if (FRegistrations[I].Target = ATarget) and (FRegistrations[I].EventType = AType) and (FRegistrations[I].Capture = ACapture) then
     begin
       N := Length(FRegistrations);
-      for K := I to N - 2 do FRegistrations[K] := FRegistrations[K + 1];
+      for K := I to N - 2 do
+        FRegistrations[K] := FRegistrations[K + 1];
       SetLength(FRegistrations, N - 1);
     end;
 end;
 
 procedure TGpAbortSignal.Abort;
-var Snapshot: TArray<TGpAbortRegistration>; R: TGpAbortRegistration;
+var
+  Snapshot: TArray<TGpAbortRegistration>;
+  R: TGpAbortRegistration;
 begin
-  if FAborted then Exit;
+  if FAborted then
+    Exit;
   FAborted := True;
   // remove every listener registered with this signal
   Snapshot := Copy(FRegistrations);
   FRegistrations := nil;
   for R in Snapshot do
-    if R.Target <> nil then R.Target.RemoveEventListener(R.EventType, nil, R.Capture);
+    if R.Target <> nil then
+      R.Target.RemoveEventListener(R.EventType, nil, R.Capture);
   // notify 'abort' listeners on the signal itself
   var Ev := TGpEvent.Create('abort');
-  try DispatchEvent(Ev); finally Ev.Free; end;
+  try
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
 constructor TGpAbortController.Create;
-begin inherited Create; FSignal := TGpAbortSignal.Create; end;
+begin
+  inherited Create;
+  FSignal := TGpAbortSignal.Create;
+end;
 
 destructor TGpAbortController.Destroy;
 begin
-  if FSignal <> nil then begin FSignal.Abort; FSignal.Free; FSignal := nil; end;
+  if FSignal <> nil then
+  begin
+    FSignal.Abort;
+    FSignal.Free;
+    FSignal := nil;
+  end;
   inherited Destroy;
 end;
 
 procedure TGpAbortController.Abort(const AReason: string);
-begin FSignal.FReason := AReason; FSignal.Abort; end;
+begin
+  FSignal.FReason := AReason;
+  FSignal.Abort;
+end;
 
-function TGpEventTarget.ParentEventTarget: TGpEventTarget; begin Result := nil; end;
-function TGpEventTarget.GetParentTarget: TGpEventTarget; begin Result := ParentEventTarget; end;
+function TGpEventTarget.ParentEventTarget: TGpEventTarget;
+begin
+  Result := nil;
+end;
+
+function TGpEventTarget.GetParentTarget: TGpEventTarget;
+begin
+  Result := ParentEventTarget;
+end;
 
 procedure InvokeListeners(Target: TGpEventTarget; Ev: TGpEvent; const AType: string; const APhase: TGpEventPhase; const ACaptureOnly, ABubbleOnly: Boolean);
 var
@@ -268,23 +347,35 @@ begin
   Ev.FEventPhase := APhase;
   for I := 0 to High(Snapshot) do
   begin
-    if Ev.FImmediatePropagationStopped then Break;
+    if Ev.FImmediatePropagationStopped then
+      Break;
     Entry := Snapshot[I];
-    if Entry.EType <> AType then Continue;
+    if Entry.EType <> AType then
+      Continue;
     if APhase = gpPhaseAtTarget then
     begin
       // at-target: both capture and bubble listeners
     end
     else if ACaptureOnly then
-    begin if not Entry.Capture then Continue; end
+    begin
+      if not Entry.Capture then
+        Continue;
+    end
     else if ABubbleOnly then
-    begin if Entry.Capture then Continue; end;
+    begin
+      if Entry.Capture then
+        Continue;
+    end;
     // verify listener still registered (not removed during dispatch)
     var StillThere := False;
     for var J := 0 to High(Target.FListeners) do
-      if (Target.FListeners[J].EType = Entry.EType) and (Target.FListeners[J].Capture = Entry.Capture)  then
-      begin StillThere := True; Break; end;
-    if not StillThere then Continue;
+      if (Target.FListeners[J].EType = Entry.EType) and (Target.FListeners[J].Capture = Entry.Capture) then
+      begin
+        StillThere := True;
+        Break;
+      end;
+    if not StillThere then
+      Continue;
     // invoke; no exception crosses dispatch; passive listeners can't preventDefault
     Ev.FInPassive := Entry.Passive;
     try
@@ -293,7 +384,8 @@ begin
       // swallow; event dispatch continues (staged). no rethrow across boundary
     end;
     Ev.FInPassive := False;
-    if Entry.Once then Target.RemoveEventListener(Entry.EType, nil, Entry.Capture);
+    if Entry.Once then
+      Target.RemoveEventListener(Entry.EType, nil, Entry.Capture);
   end;
 end;
 
@@ -303,24 +395,32 @@ var
   P: TGpEventTarget;
   N, I: Integer;
 begin
-  if AEvent = nil then Exit(True);
+  if AEvent = nil then
+    Exit(True);
   AEvent.FTarget := Self;
   AEvent.FDefaultPrevented := False;
   AEvent.FPropagationStopped := False;
   AEvent.FImmediatePropagationStopped := False;
   // build ancestor path (excluding self)
-  Path := nil; P := ParentEventTarget;
+  Path := nil;
+  P := ParentEventTarget;
   while P <> nil do
-  begin SetLength(Path, Length(Path) + 1); Path[High(Path)] := P; P := P.ParentEventTarget; end;
+  begin
+    SetLength(Path, Length(Path) + 1);
+    Path[High(Path)] := P;
+    P := P.ParentEventTarget;
+  end;
   N := Length(Path);
   // composedPath snapshot: target -> root
   SetLength(AEvent.FPath, N + 1);
   AEvent.FPath[0] := Self;
-  for I := 0 to N - 1 do AEvent.FPath[I + 1] := Path[I];
+  for I := 0 to N - 1 do
+    AEvent.FPath[I + 1] := Path[I];
   // capture: root -> parent (not target)
   for I := N - 1 downto 0 do
   begin
-    if AEvent.FPropagationStopped then Break;
+    if AEvent.FPropagationStopped then
+      Break;
     InvokeListeners(Path[I], AEvent, AEvent.FType, gpPhaseCapture, True, False);
   end;
   // at-target
@@ -330,7 +430,8 @@ begin
   if AEvent.FBubbles and not AEvent.FPropagationStopped then
     for I := 0 to N - 1 do
     begin
-      if AEvent.FPropagationStopped then Break;
+      if AEvent.FPropagationStopped then
+        Break;
       InvokeListeners(Path[I], AEvent, AEvent.FType, gpPhaseBubble, False, True);
     end;
   AEvent.FEventPhase := gpPhaseNone;
@@ -339,11 +440,4 @@ begin
 end;
 
 end.
-
-
-
-
-
-
-
 

@@ -13,32 +13,13 @@ unit Gp.Url;
 interface
 
 uses
-  System.SysUtils,
-  System.Classes,
-  System.NetEncoding,
-  System.Types,
-  Gp.Base,
-  Gp.Utf8,
-  Gp.Utf16;
+  System.SysUtils, System.Classes, System.NetEncoding, System.Types, Gp.Base,
+  Gp.Utf8, Gp.Utf16;
 
 type
   EGpUrlException = class(Exception);
 
-  TGpUrlSchemeKind = (
-    gpUrlSchemeUnknown,
-    gpUrlSchemeCustom,
-    gpUrlSchemeHttp,
-    gpUrlSchemeHttps,
-    gpUrlSchemeFile,
-    gpUrlSchemeData,
-    gpUrlSchemeAbout,
-    gpUrlSchemeJavascript,
-    gpUrlSchemeMailto,
-    gpUrlSchemeFtp,
-    gpUrlSchemeWs,
-    gpUrlSchemeWss,
-    gpUrlSchemeBlob
-  );
+  TGpUrlSchemeKind = (gpUrlSchemeUnknown, gpUrlSchemeCustom, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeData, gpUrlSchemeAbout, gpUrlSchemeJavascript, gpUrlSchemeMailto, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss, gpUrlSchemeBlob);
 
   TGpUrlParts = record
     Scheme: string;
@@ -183,7 +164,9 @@ type
 implementation
 
 function IsHexChar(C: Char): Boolean; forward;
+
 function HexValue(C: Char): Integer; forward;
+
 procedure ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts); forward;
 
 procedure TGpUrlParts.Clear;
@@ -226,8 +209,7 @@ end;
 
 class function TGpPercent.IsUnreserved(C: Char): Boolean;
 begin
-  Result := ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
-    ((C >= '0') and (C <= '9')) or (C = '-') or (C = '.') or (C = '_') or (C = '~');
+  Result := ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or ((C >= '0') and (C <= '9')) or (C = '-') or (C = '.') or (C = '_') or (C = '~');
 end;
 
 class function TGpPercent.IsValidPercentEncoded(const S: string): Boolean;
@@ -271,7 +253,7 @@ end;
 
 class function TGpPercent.Encode(const S: string): string;
 const
-  Hex: array[0..15] of Char = ('0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F');
+  Hex: array[0..15] of Char = ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F');
 var
   U8: UTF8String;
   I, L: Integer;
@@ -296,9 +278,12 @@ begin
     else
     begin
       B := Byte(C);
-      Inc(N); R[N] := '%';
-      Inc(N); R[N] := Hex[B shr 4];
-      Inc(N); R[N] := Hex[B and $0F];
+      Inc(N);
+      R[N] := '%';
+      Inc(N);
+      R[N] := Hex[B shr 4];
+      Inc(N);
+      R[N] := Hex[B and $0F];
     end;
     Inc(I);
   end;
@@ -435,18 +420,30 @@ var
   S: string;
 begin
   S := LowerCase(AScheme);
-  if S = 'http' then Exit(gpUrlSchemeHttp);
-  if S = 'https' then Exit(gpUrlSchemeHttps);
-  if S = 'file' then Exit(gpUrlSchemeFile);
-  if S = 'data' then Exit(gpUrlSchemeData);
-  if S = 'about' then Exit(gpUrlSchemeAbout);
-  if S = 'javascript' then Exit(gpUrlSchemeJavascript);
-  if S = 'mailto' then Exit(gpUrlSchemeMailto);
-  if S = 'ftp' then Exit(gpUrlSchemeFtp);
-  if S = 'ws' then Exit(gpUrlSchemeWs);
-  if S = 'wss' then Exit(gpUrlSchemeWss);
-  if S = 'blob' then Exit(gpUrlSchemeBlob);
-  if S = '' then Exit(gpUrlSchemeUnknown);
+  if S = 'http' then
+    Exit(gpUrlSchemeHttp);
+  if S = 'https' then
+    Exit(gpUrlSchemeHttps);
+  if S = 'file' then
+    Exit(gpUrlSchemeFile);
+  if S = 'data' then
+    Exit(gpUrlSchemeData);
+  if S = 'about' then
+    Exit(gpUrlSchemeAbout);
+  if S = 'javascript' then
+    Exit(gpUrlSchemeJavascript);
+  if S = 'mailto' then
+    Exit(gpUrlSchemeMailto);
+  if S = 'ftp' then
+    Exit(gpUrlSchemeFtp);
+  if S = 'ws' then
+    Exit(gpUrlSchemeWs);
+  if S = 'wss' then
+    Exit(gpUrlSchemeWss);
+  if S = 'blob' then
+    Exit(gpUrlSchemeBlob);
+  if S = '' then
+    Exit(gpUrlSchemeUnknown);
   Result := gpUrlSchemeCustom;
 end;
 
@@ -464,8 +461,7 @@ begin
   for I := 2 to L do
   begin
     C := S[I];
-    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
-      ((C >= '0') and (C <= '9')) or (C = '+') or (C = '-') or (C = '.')) then
+    if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or ((C >= '0') and (C <= '9')) or (C = '+') or (C = '-') or (C = '.')) then
       Exit;
   end;
   Result := True;
@@ -476,9 +472,12 @@ var
   S: string;
 begin
   S := LowerCase(AScheme);
-  if (S = 'http') or (S = 'ws') then Exit(80);
-  if (S = 'https') or (S = 'wss') then Exit(443);
-  if S = 'ftp' then Exit(21);
+  if (S = 'http') or (S = 'ws') then
+    Exit(80);
+  if (S = 'https') or (S = 'wss') then
+    Exit(443);
+  if S = 'ftp' then
+    Exit(21);
   Result := -1;
 end;
 
@@ -1153,7 +1152,7 @@ class operator TGpUrl.Finalize(var Dest: TGpUrl);
 begin
 end;
 
-class operator TGpUrl.Assign(var Dest: TGpUrl; const [ref] Src: TGpUrl);
+class operator TGpUrl.Assign(var Dest: TGpUrl; const [Ref] Src: TGpUrl);
 begin
   Dest.FParts := Src.FParts;
 end;
@@ -1257,3 +1256,4 @@ begin
 end;
 
 end.
+

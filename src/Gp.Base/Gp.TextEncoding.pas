@@ -13,20 +13,10 @@ unit Gp.TextEncoding;
 interface
 
 uses
-  System.SysUtils,
-  System.Types,
-  Gp.Utf8,
-  Gp.Utf16;
+  System.SysUtils, System.Types, Gp.Utf8, Gp.Utf16;
 
 type
-  TGpEncodingKind = (
-    gpEncodingUtf8,
-    gpEncodingUtf16LE,
-    gpEncodingUtf16BE,
-    gpEncodingAscii,
-    gpEncodingWindows1252,
-    gpEncodingIso88591
-  );
+  TGpEncodingKind = (gpEncodingUtf8, gpEncodingUtf16LE, gpEncodingUtf16BE, gpEncodingAscii, gpEncodingWindows1252, gpEncodingIso88591);
 
   TGpTextEncoding = record
   private
@@ -153,12 +143,18 @@ end;
 function TGpTextEncoding.EncodingName: string;
 begin
   case FKind of
-    gpEncodingUtf8: Result := 'utf-8';
-    gpEncodingUtf16LE: Result := 'utf-16le';
-    gpEncodingUtf16BE: Result := 'utf-16be';
-    gpEncodingAscii: Result := 'us-ascii';
-    gpEncodingWindows1252: Result := 'windows-1252';
-    gpEncodingIso88591: Result := 'iso-8859-1';
+    gpEncodingUtf8:
+      Result := 'utf-8';
+    gpEncodingUtf16LE:
+      Result := 'utf-16le';
+    gpEncodingUtf16BE:
+      Result := 'utf-16be';
+    gpEncodingAscii:
+      Result := 'us-ascii';
+    gpEncodingWindows1252:
+      Result := 'windows-1252';
+    gpEncodingIso88591:
+      Result := 'iso-8859-1';
   else
     Result := 'unknown';
   end;
@@ -281,3 +277,4 @@ begin
 end;
 
 end.
+

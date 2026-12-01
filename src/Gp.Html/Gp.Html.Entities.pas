@@ -13,8 +13,7 @@ unit Gp.Html.Entities;
 interface
 
 uses
-  System.SysUtils,
-  Gp.Utf16;
+  System.SysUtils, Gp.Utf16;
 
 const
   GpHtmlReplacementChar = Char($FFFD);
@@ -52,10 +51,14 @@ end;
 
 function HexValue(C: Char): Integer; inline;
 begin
-  if (C >= '0') and (C <= '9') then Result := Ord(C) - Ord('0')
-  else if (C >= 'A') and (C <= 'F') then Result := Ord(C) - Ord('A') + 10
-  else if (C >= 'a') and (C <= 'f') then Result := Ord(C) - Ord('a') + 10
-  else Result := -1;
+  if (C >= '0') and (C <= '9') then
+    Result := Ord(C) - Ord('0')
+  else if (C >= 'A') and (C <= 'F') then
+    Result := Ord(C) - Ord('A') + 10
+  else if (C >= 'a') and (C <= 'f') then
+    Result := Ord(C) - Ord('a') + 10
+  else
+    Result := -1;
 end;
 
 function CodePointString(Cp: Cardinal): string;
@@ -69,65 +72,326 @@ begin
 end;
 
 const
-  GpHtmlNamedEntities: array[0..84] of TGpHtmlEntity = (
-    (Name: 'amp'; CodePoint: $26), (Name: 'AMP'; CodePoint: $26),
-    (Name: 'lt'; CodePoint: $3C), (Name: 'LT'; CodePoint: $3C),
-    (Name: 'gt'; CodePoint: $3E), (Name: 'GT'; CodePoint: $3E),
-    (Name: 'quot'; CodePoint: $22), (Name: 'QUOT'; CodePoint: $22),
-    (Name: 'apos'; CodePoint: $27), (Name: 'nbsp'; CodePoint: $A0),
-    (Name: 'copy'; CodePoint: $A9), (Name: 'COPY'; CodePoint: $A9),
-    (Name: 'reg'; CodePoint: $AE), (Name: 'REG'; CodePoint: $AE),
-    (Name: 'trade'; CodePoint: $2122), (Name: 'hellip'; CodePoint: $2026),
-    (Name: 'mdash'; CodePoint: $2014), (Name: 'ndash'; CodePoint: $2013),
-    (Name: 'lsquo'; CodePoint: $2018), (Name: 'rsquo'; CodePoint: $2019),
-    (Name: 'ldquo'; CodePoint: $201C), (Name: 'rdquo'; CodePoint: $201D),
-    (Name: 'laquo'; CodePoint: $AB), (Name: 'raquo'; CodePoint: $BB),
-    (Name: 'times'; CodePoint: $D7), (Name: 'divide'; CodePoint: $F7),
-    (Name: 'plusmn'; CodePoint: $B1), (Name: 'middot'; CodePoint: $B7),
-    (Name: 'deg'; CodePoint: $B0), (Name: 'micro'; CodePoint: $B5),
-    (Name: 'para'; CodePoint: $B6), (Name: 'sect'; CodePoint: $A7),
-    (Name: 'euro'; CodePoint: $20AC), (Name: 'pound'; CodePoint: $A3),
-    (Name: 'yen'; CodePoint: $A5), (Name: 'cent'; CodePoint: $A2),
-    (Name: 'curren'; CodePoint: $A4), (Name: 'sup1'; CodePoint: $B9),
-    (Name: 'sup2'; CodePoint: $B2), (Name: 'sup3'; CodePoint: $B3),
-    (Name: 'frac12'; CodePoint: $BD), (Name: 'frac14'; CodePoint: $BC),
-    (Name: 'frac34'; CodePoint: $BE), (Name: 'iexcl'; CodePoint: $A1),
-    (Name: 'iquest'; CodePoint: $BF), (Name: 'szlig'; CodePoint: $DF),
-    (Name: 'eacute'; CodePoint: $E9), (Name: 'Eacute'; CodePoint: $C9),
-    (Name: 'agrave'; CodePoint: $E0), (Name: 'Agrave'; CodePoint: $C0),
-    (Name: 'ccedil'; CodePoint: $E7), (Name: 'Ccedil'; CodePoint: $C7),
-    (Name: 'ntilde'; CodePoint: $F1), (Name: 'Ntilde'; CodePoint: $D1),
-    (Name: 'ouml'; CodePoint: $F6), (Name: 'Ouml'; CodePoint: $D6),
-    (Name: 'uuml'; CodePoint: $FC), (Name: 'Uuml'; CodePoint: $DC),
-    (Name: 'auml'; CodePoint: $E4), (Name: 'Auml'; CodePoint: $C4),
-    (Name: 'aring'; CodePoint: $E5), (Name: 'Aring'; CodePoint: $C5),
-    (Name: 'aelig'; CodePoint: $E6), (Name: 'AElig'; CodePoint: $C6),
-    (Name: 'oslash'; CodePoint: $F8), (Name: 'Oslash'; CodePoint: $D8),
-    (Name: 'szlig2'; CodePoint: $DF), (Name: 'bull'; CodePoint: $2022),
-    (Name: 'dagger'; CodePoint: $2020), (Name: 'Dagger'; CodePoint: $2021),
-    (Name: 'permil'; CodePoint: $2030), (Name: 'prime'; CodePoint: $2032),
-    (Name: 'Prime'; CodePoint: $2033), (Name: 'frasl'; CodePoint: $2044),
-    (Name: 'minus'; CodePoint: $2212), (Name: 'infin'; CodePoint: $221E),
-    (Name: 'larr'; CodePoint: $2190), (Name: 'uarr'; CodePoint: $2191),
-    (Name: 'rarr'; CodePoint: $2192), (Name: 'darr'; CodePoint: $2193),
-    (Name: 'harr'; CodePoint: $2194), (Name: 'zwj'; CodePoint: $200D),
-    (Name: 'zwnj'; CodePoint: $200C), (Name: 'lrm'; CodePoint: $200E),
-    (Name: 'rlm'; CodePoint: $200F)
-  );
+  GpHtmlNamedEntities: array[0..84] of TGpHtmlEntity = ((
+    Name: 'amp';
+    CodePoint: $26
+  ), (
+    Name: 'AMP';
+    CodePoint: $26
+  ), (
+    Name: 'lt';
+    CodePoint: $3C
+  ), (
+    Name: 'LT';
+    CodePoint: $3C
+  ), (
+    Name: 'gt';
+    CodePoint: $3E
+  ), (
+    Name: 'GT';
+    CodePoint: $3E
+  ), (
+    Name: 'quot';
+    CodePoint: $22
+  ), (
+    Name: 'QUOT';
+    CodePoint: $22
+  ), (
+    Name: 'apos';
+    CodePoint: $27
+  ), (
+    Name: 'nbsp';
+    CodePoint: $A0
+  ), (
+    Name: 'copy';
+    CodePoint: $A9
+  ), (
+    Name: 'COPY';
+    CodePoint: $A9
+  ), (
+    Name: 'reg';
+    CodePoint: $AE
+  ), (
+    Name: 'REG';
+    CodePoint: $AE
+  ), (
+    Name: 'trade';
+    CodePoint: $2122
+  ), (
+    Name: 'hellip';
+    CodePoint: $2026
+  ), (
+    Name: 'mdash';
+    CodePoint: $2014
+  ), (
+    Name: 'ndash';
+    CodePoint: $2013
+  ), (
+    Name: 'lsquo';
+    CodePoint: $2018
+  ), (
+    Name: 'rsquo';
+    CodePoint: $2019
+  ), (
+    Name: 'ldquo';
+    CodePoint: $201C
+  ), (
+    Name: 'rdquo';
+    CodePoint: $201D
+  ), (
+    Name: 'laquo';
+    CodePoint: $AB
+  ), (
+    Name: 'raquo';
+    CodePoint: $BB
+  ), (
+    Name: 'times';
+    CodePoint: $D7
+  ), (
+    Name: 'divide';
+    CodePoint: $F7
+  ), (
+    Name: 'plusmn';
+    CodePoint: $B1
+  ), (
+    Name: 'middot';
+    CodePoint: $B7
+  ), (
+    Name: 'deg';
+    CodePoint: $B0
+  ), (
+    Name: 'micro';
+    CodePoint: $B5
+  ), (
+    Name: 'para';
+    CodePoint: $B6
+  ), (
+    Name: 'sect';
+    CodePoint: $A7
+  ), (
+    Name: 'euro';
+    CodePoint: $20AC
+  ), (
+    Name: 'pound';
+    CodePoint: $A3
+  ), (
+    Name: 'yen';
+    CodePoint: $A5
+  ), (
+    Name: 'cent';
+    CodePoint: $A2
+  ), (
+    Name: 'curren';
+    CodePoint: $A4
+  ), (
+    Name: 'sup1';
+    CodePoint: $B9
+  ), (
+    Name: 'sup2';
+    CodePoint: $B2
+  ), (
+    Name: 'sup3';
+    CodePoint: $B3
+  ), (
+    Name: 'frac12';
+    CodePoint: $BD
+  ), (
+    Name: 'frac14';
+    CodePoint: $BC
+  ), (
+    Name: 'frac34';
+    CodePoint: $BE
+  ), (
+    Name: 'iexcl';
+    CodePoint: $A1
+  ), (
+    Name: 'iquest';
+    CodePoint: $BF
+  ), (
+    Name: 'szlig';
+    CodePoint: $DF
+  ), (
+    Name: 'eacute';
+    CodePoint: $E9
+  ), (
+    Name: 'Eacute';
+    CodePoint: $C9
+  ), (
+    Name: 'agrave';
+    CodePoint: $E0
+  ), (
+    Name: 'Agrave';
+    CodePoint: $C0
+  ), (
+    Name: 'ccedil';
+    CodePoint: $E7
+  ), (
+    Name: 'Ccedil';
+    CodePoint: $C7
+  ), (
+    Name: 'ntilde';
+    CodePoint: $F1
+  ), (
+    Name: 'Ntilde';
+    CodePoint: $D1
+  ), (
+    Name: 'ouml';
+    CodePoint: $F6
+  ), (
+    Name: 'Ouml';
+    CodePoint: $D6
+  ), (
+    Name: 'uuml';
+    CodePoint: $FC
+  ), (
+    Name: 'Uuml';
+    CodePoint: $DC
+  ), (
+    Name: 'auml';
+    CodePoint: $E4
+  ), (
+    Name: 'Auml';
+    CodePoint: $C4
+  ), (
+    Name: 'aring';
+    CodePoint: $E5
+  ), (
+    Name: 'Aring';
+    CodePoint: $C5
+  ), (
+    Name: 'aelig';
+    CodePoint: $E6
+  ), (
+    Name: 'AElig';
+    CodePoint: $C6
+  ), (
+    Name: 'oslash';
+    CodePoint: $F8
+  ), (
+    Name: 'Oslash';
+    CodePoint: $D8
+  ), (
+    Name: 'szlig2';
+    CodePoint: $DF
+  ), (
+    Name: 'bull';
+    CodePoint: $2022
+  ), (
+    Name: 'dagger';
+    CodePoint: $2020
+  ), (
+    Name: 'Dagger';
+    CodePoint: $2021
+  ), (
+    Name: 'permil';
+    CodePoint: $2030
+  ), (
+    Name: 'prime';
+    CodePoint: $2032
+  ), (
+    Name: 'Prime';
+    CodePoint: $2033
+  ), (
+    Name: 'frasl';
+    CodePoint: $2044
+  ), (
+    Name: 'minus';
+    CodePoint: $2212
+  ), (
+    Name: 'infin';
+    CodePoint: $221E
+  ), (
+    Name: 'larr';
+    CodePoint: $2190
+  ), (
+    Name: 'uarr';
+    CodePoint: $2191
+  ), (
+    Name: 'rarr';
+    CodePoint: $2192
+  ), (
+    Name: 'darr';
+    CodePoint: $2193
+  ), (
+    Name: 'harr';
+    CodePoint: $2194
+  ), (
+    Name: 'zwj';
+    CodePoint: $200D
+  ), (
+    Name: 'zwnj';
+    CodePoint: $200C
+  ), (
+    Name: 'lrm';
+    CodePoint: $200E
+  ), (
+    Name: 'rlm';
+    CodePoint: $200F
+  ));
 
 function NumericCpRemap(Cp: Cardinal): Cardinal;
 begin
-  if Cp = 0 then Exit($FFFD);
-  if Cp > $10FFFF then Exit($FFFD);
-  if (Cp >= $D800) and (Cp <= $DFFF) then Exit($FFFD);
+  if Cp = 0 then
+    Exit($FFFD);
+  if Cp > $10FFFF then
+    Exit($FFFD);
+  if (Cp >= $D800) and (Cp <= $DFFF) then
+    Exit($FFFD);
   case Cp of
-    $80: Result := $20AC; $82: Result := $201A; $83: Result := $0192; $84: Result := $201E;
-    $85: Result := $2026; $86: Result := $2020; $87: Result := $2021; $88: Result := $02C6;
-    $89: Result := $2030; $8A: Result := $0160; $8B: Result := $2039; $8C: Result := $0152;
-    $8E: Result := $017D; $91: Result := $2018; $92: Result := $2019; $93: Result := $201C;
-    $94: Result := $201D; $95: Result := $2022; $96: Result := $2013; $97: Result := $2014;
-    $98: Result := $02DC; $99: Result := $2122; $9A: Result := $0161; $9B: Result := $203A;
-    $9C: Result := $0153; $9E: Result := $017E; $9F: Result := $0178;
+    $80:
+      Result := $20AC;
+    $82:
+      Result := $201A;
+    $83:
+      Result := $0192;
+    $84:
+      Result := $201E;
+    $85:
+      Result := $2026;
+    $86:
+      Result := $2020;
+    $87:
+      Result := $2021;
+    $88:
+      Result := $02C6;
+    $89:
+      Result := $2030;
+    $8A:
+      Result := $0160;
+    $8B:
+      Result := $2039;
+    $8C:
+      Result := $0152;
+    $8E:
+      Result := $017D;
+    $91:
+      Result := $2018;
+    $92:
+      Result := $2019;
+    $93:
+      Result := $201C;
+    $94:
+      Result := $201D;
+    $95:
+      Result := $2022;
+    $96:
+      Result := $2013;
+    $97:
+      Result := $2014;
+    $98:
+      Result := $02DC;
+    $99:
+      Result := $2122;
+    $9A:
+      Result := $0161;
+    $9B:
+      Result := $203A;
+    $9C:
+      Result := $0153;
+    $9E:
+      Result := $017E;
+    $9F:
+      Result := $0178;
   else
     Result := Cp;
   end;
@@ -180,7 +444,8 @@ begin
     H := HexValue(S[I]);
     if IsHex then
     begin
-      if H < 0 then Exit(False);
+      if H < 0 then
+        Exit(False);
       if Cp > (Cardinal($10FFFF + 1) div 16) then
       begin
         Cp := $110000;
@@ -190,7 +455,8 @@ begin
     end
     else
     begin
-      if (S[I] < '0') or (S[I] > '9') then Exit(False);
+      if (S[I] < '0') or (S[I] > '9') then
+        Exit(False);
       if Cp > (Cardinal($10FFFF + 1) div 10) then
         Cp := $110000
       else
@@ -266,10 +532,12 @@ begin
       while NameEnd <= L do
       begin
         C := S[NameEnd];
-        if C = ';' then Break;
+        if C = ';' then
+          Break;
         if IsHexDigit then
         begin
-          if HexValue(C) < 0 then Break;
+          if HexValue(C) < 0 then
+            Break;
         end
         else if (C < '0') or (C > '9') then
           Break;
@@ -277,7 +545,8 @@ begin
       end;
       HasSemi := (NameEnd <= L) and (S[NameEnd] = ';');
       Name := Copy(S, I + 1, NameEnd - (I + 1));
-      if HasSemi then Name := Name + ';';
+      if HasSemi then
+        Name := Name + ';';
       if TryDecodeNumeric(Name, Value) then
       begin
         Result := Result + Value;
@@ -332,3 +601,4 @@ begin
 end;
 
 end.
+

@@ -13,21 +13,10 @@ unit Gp.Html.Tokenizer;
 interface
 
 uses
-  System.SysUtils,
-  System.Types;
+  System.SysUtils, System.Types;
 
 type
-  TGpHtmlTokenKind = (
-    gpHtmlText,
-    gpHtmlStartTag,
-    gpHtmlEndTag,
-    gpHtmlComment,
-    gpHtmlDoctype,
-    gpHtmlCData,
-    gpHtmlProcessingInstruction,
-    gpHtmlError,
-    gpHtmlEOF
-  );
+  TGpHtmlTokenKind = (gpHtmlText, gpHtmlStartTag, gpHtmlEndTag, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlProcessingInstruction, gpHtmlError, gpHtmlEOF);
 
   TGpHtmlAttribute = record
     Name: string;
@@ -386,3 +375,4 @@ begin
 end;
 
 end.
+

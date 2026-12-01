@@ -13,24 +13,13 @@ unit Gp.Html.TreeBuilder;
 interface
 
 uses
-  System.SysUtils,
-  System.Classes,
-  System.Generics.Collections,
-  Gp.Html.Tokenizer,
-  Gp.Html.Entities;
+  System.SysUtils, System.Classes, System.Generics.Collections,
+  Gp.Html.Tokenizer, Gp.Html.Entities;
 
 type
   TGpHtmlNodeEnumerator = class;
 
-  TGpHtmlNodeKind = (
-    gpHtmlDocument,
-    gpHtmlElement,
-    gpHtmlText,
-    gpHtmlComment,
-    gpHtmlDoctype,
-    gpHtmlCData,
-    gpHtmlDocumentFragment
-  );
+  TGpHtmlNodeKind = (gpHtmlDocument, gpHtmlElement, gpHtmlText, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlDocumentFragment);
 
   TGpHtmlNode = class
   private
@@ -179,12 +168,18 @@ end;
 
 function TGpHtmlNode.FirstChild: TGpHtmlNode;
 begin
-  if Length(FChildren) = 0 then Result := nil else Result := FChildren[0];
+  if Length(FChildren) = 0 then
+    Result := nil
+  else
+    Result := FChildren[0];
 end;
 
 function TGpHtmlNode.LastChild: TGpHtmlNode;
 begin
-  if Length(FChildren) = 0 then Result := nil else Result := FChildren[High(FChildren)];
+  if Length(FChildren) = 0 then
+    Result := nil
+  else
+    Result := FChildren[High(FChildren)];
 end;
 
 function TGpHtmlNode.GetEnumerator: TGpHtmlNodeEnumerator;
@@ -239,7 +234,8 @@ begin
     begin
       Current := TGpHtmlNode(Stack[Stack.Count - 1]);
       case T.Kind of
-        gpHtmlEOF: Break;
+        gpHtmlEOF:
+          Break;
         TGpHtmlTokenKind.gpHtmlDoctype:
           begin
             Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlDoctype, T.Name, T.Data);

@@ -64,6 +64,7 @@ type
   end;
 
 function GpOk: TGpStatus; inline;
+
 function GpFailed(const AStatus: TGpStatus): Boolean; inline;
 
 implementation
@@ -159,3 +160,4 @@ begin
 end;
 
 end.
+

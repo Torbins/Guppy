@@ -13,9 +13,7 @@ unit Gp.Collections;
 interface
 
 uses
-  System.SysUtils,
-  System.Generics.Collections,
-  System.Generics.Defaults;
+  System.SysUtils, System.Generics.Collections, System.Generics.Defaults;
 
 type
   TGpEnumerator<T> = class abstract(TEnumerator<T>)
@@ -650,3 +648,4 @@ begin
 end;
 
 end.
+

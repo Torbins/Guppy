@@ -13,9 +13,7 @@ unit Gp.Types;
 interface
 
 uses
-  System.SysUtils,
-  System.Math,
-  System.Types;
+  System.SysUtils, System.Math, System.Types;
 
 type
   TGpIntegerHelper = record helper for Integer
@@ -204,7 +202,7 @@ end;
 
 function TGpTBytesHelper.ToHex: string;
 const
-  Hex: array[0..15] of Char = ('0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f');
+  Hex: array[0..15] of Char = ('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f');
 var
   I: Integer;
   B: Byte;
@@ -314,8 +312,7 @@ end;
 
 class operator TGpRect.Equal(const ALeft, ARight: TGpRect): Boolean;
 begin
-  Result := (ALeft.Left = ARight.Left) and (ALeft.Top = ARight.Top) and
-    (ALeft.Width = ARight.Width) and (ALeft.Height = ARight.Height);
+  Result := (ALeft.Left = ARight.Left) and (ALeft.Top = ARight.Top) and (ALeft.Width = ARight.Width) and (ALeft.Height = ARight.Height);
 end;
 
 class operator TGpRect.NotEqual(const ALeft, ARight: TGpRect): Boolean;
