@@ -33,6 +33,7 @@ uses
 
 type
   TGpEventPhase = (gpPhaseNone, gpPhaseCapture, gpPhaseAtTarget, gpPhaseBubble);
+  TGpEventTarget = class;
 
   TGpEvent = class
   private
@@ -47,6 +48,7 @@ type
     FPropagationStopped: Boolean;
     FImmediatePropagationStopped: Boolean;
     FInPassive: Boolean;
+    FPath: TArray<TObject>;
     FTimeStamp: UInt64;
   public
     constructor Create(const AType: string; const ABubbles: Boolean = False; const ACancelable: Boolean = False; const AComposed: Boolean = False);
@@ -55,6 +57,7 @@ type
     procedure StopImmediatePropagation;
     // reset for redispatch
     procedure Reset(const ANewTarget: TObject);
+    function ComposedPath: TArray<TObject>; // target -> ancestors (staged; no shadow composed retargeting)
     property &Type: string read FType;
     property Target: TObject read FTarget;
     property CurrentTarget: TObject read FCurrentTarget;
@@ -76,7 +79,6 @@ type
 
   TGpEventListener = reference to procedure(const AEvent: TGpEvent);
 
-  TGpEventTarget = class;
   TGpAbortSignal = class;
 
   TGpEventListenerEntry = record
@@ -144,6 +146,9 @@ begin if FCancelable and not FInPassive then FDefaultPrevented := True; end;
 
 procedure TGpEvent.StopPropagation; begin FPropagationStopped := True; end;
 procedure TGpEvent.StopImmediatePropagation; begin FImmediatePropagationStopped := True; FPropagationStopped := True; end;
+
+function TGpEvent.ComposedPath: TArray<TObject>;
+begin Result := FPath; end;
 
 procedure TGpEvent.Reset(const ANewTarget: TObject);
 begin
@@ -308,6 +313,10 @@ begin
   while P <> nil do
   begin SetLength(Path, Length(Path) + 1); Path[High(Path)] := P; P := P.ParentEventTarget; end;
   N := Length(Path);
+  // composedPath snapshot: target -> root
+  SetLength(AEvent.FPath, N + 1);
+  AEvent.FPath[0] := Self;
+  for I := 0 to N - 1 do AEvent.FPath[I + 1] := Path[I];
   // capture: root -> parent (not target)
   for I := N - 1 downto 0 do
   begin
