@@ -17,7 +17,7 @@ unit Gp.Layout;
 interface
 
 uses
-  System.SysUtils, System.Classes, Gp.Dom, Gp.Css, Gp.Style;
+  System.SysUtils, System.Classes, System.Math, Gp.Dom, Gp.Css, Gp.Style;
 
 type
   TGpStyledTree = record
@@ -221,6 +221,21 @@ begin
   Result := PxVal(S, 'border-' + Side + '-width', 0);
 end;
 
+// next block sibling after FromIndex: its margin-top + True; False if none
+function TryNextBlockMarginTop(const ABox: TGpBox; const FromIndex: Integer; out AMarginTop: Double): Boolean;
+var
+  J: Integer;
+begin
+  AMarginTop := 0;
+  for J := FromIndex + 1 to ABox.ChildCount - 1 do
+    if ABox.FChildren[J].FKind = gpBoxBlock then
+    begin
+      AMarginTop := PxVal(ABox.FChildren[J].FStyle, 'margin-top', 0);
+      Exit(True);
+    end;
+  Result := False;
+end;
+
 class function TGpLayout.LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect;
 var
   S: TGpComputedStyle;
@@ -233,6 +248,8 @@ var
   ChildR: TGpLayoutRect;
   WidthDecl: Boolean;
   HeightDecl: Double;
+  ChildBottom, MBi, NextMT: Double;
+  HasNextBlock: Boolean;
 begin
   S := ABox.FStyle;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
@@ -257,12 +274,21 @@ begin
   CurY := ContentY;
 
   // normal-flow block children stacked vertically (staged: only block children laid out)
+  // adjacent-sibling vertical margin collapsing (CSS2.1, staged):
+  //   gap = max(prevBottomMargin, nextTopMargin) when both >= 0 and a next block sibling exists;
+  //   no collapsing with parent/first/last-child, no clearance, negative margins summed (unchanged).
   for I := 0 to ABox.ChildCount - 1 do
   begin
     if ABox.FChildren[I].FKind <> gpBoxBlock then
       Continue;
     ChildR := TGpLayout.LayoutBlock(ABox.FChildren[I], ContentW, ContentX, CurY);
-    CurY := ChildR.Top + ChildR.Height + PxVal(ABox.FChildren[I].FStyle, 'margin-bottom', 0);
+    ChildBottom := ChildR.Top + ChildR.Height;
+    MBi := PxVal(ABox.FChildren[I].FStyle, 'margin-bottom', 0);
+    HasNextBlock := TryNextBlockMarginTop(ABox, I, NextMT);
+    if HasNextBlock and (MBi >= 0) and (NextMT >= 0) then
+      CurY := ChildBottom + MBi - Min(MBi, NextMT) // child adds next top margin; reduce to max
+    else
+      CurY := ChildBottom + MBi;
   end;
 
   // height: declared px or content

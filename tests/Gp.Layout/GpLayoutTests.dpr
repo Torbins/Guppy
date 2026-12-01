@@ -136,5 +136,54 @@ begin
     UASheets[0].Free; // owned UA sheet from WithUA
   end;
 
+  // ---- adjacent-sibling vertical margin collapsing (staged; non-negative; no parent collapse) ----
+  // two 50px blocks, no border/padding; gap = max(prevMarginBottom, nextMarginTop), not sum
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-bottom: 20px; }' +
+    '.b { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-top: 10px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Bc := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Rc := TGpLayout.LayoutBlock(Bc, 800, 0, 0);
+    Check(Bc.ChildCount = 2, 'collapse two children');
+    var C0 := Bc.Child(0).Rect; var C1 := Bc.Child(1).Rect;
+    // child0 height 50 at top of content; child1 starts after collapsed gap max(20,10)=20
+    Check(Abs(C0.Height - 50) < 0.01, 'collapse child0 height');
+    Check(Abs((C1.Top - C0.Top - C0.Height) - 20) < 0.01, 'sibling margins collapse to max'); // not sum 30
+    Check(Abs(C1.Height - 50) < 0.01, 'collapse child1 height');
+    // total root content height = 50 + 20 + 50 (collapsed), no parent collapse
+    Check(Abs(Rc.Height - 120) < 0.01, 'collapsed root height');
+  finally Sheet.Free; Doc.Free; end;
+
+  // larger next top margin wins; and a next top margin larger than prev bottom wins
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-bottom: 10px; }' +
+    '.b { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-top: 30px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Bm := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bm, 800, 0, 0);
+    var M0 := Bm.Child(0).Rect; var M1 := Bm.Child(1).Rect;
+    Check(Abs((M1.Top - M0.Top - M0.Height) - 30) < 0.01, 'larger next top margin wins'); // max(10,30)=30
+  finally Sheet.Free; Doc.Free; end;
+
+  // negative margins are NOT collapsed (unchanged summed behavior); staged
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-bottom: 10px; }' +
+    '.b { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-top: -5px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Bn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bn, 800, 0, 0);
+    var N0 := Bn.Child(0).Rect; var N1 := Bn.Child(1).Rect;
+    Check(Abs((N1.Top - N0.Top - N0.Height) - 5) < 0.01, 'negative margins summed not collapsed'); // 10 + (-5) = 5
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.
