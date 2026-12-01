@@ -73,5 +73,40 @@ begin
     Sheet.Free; Doc.Free;
   end;
 
+  // ---- gpRenderBackground: background-color emission (not transparent); CollectRects unaffected ----
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; background-color: white; }' +
+    '.a { display: block; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; background-color: red; }' +
+    '.b { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; background-color: transparent; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var BgBox := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(BgBox, 800, 0, 0);
+    var BgDL := TGpRender.BuildDisplayList(BgBox);
+    var FoundRed := False;
+    var FoundWhite := False;
+    var TransparentBg := False;
+    var BgCount := 0;
+    var I: Integer;
+    for I := 0 to BgDL.Count - 1 do
+    begin
+      if BgDL.Item(I).Kind = gpRenderBackground then
+      begin
+        Inc(BgCount);
+        if BgDL.Item(I).Color = 'red' then FoundRed := True;
+        if BgDL.Item(I).Color = 'white' then FoundWhite := True;
+        if (BgDL.Item(I).Tag = 'div') and (BgDL.Item(I).Color = 'transparent') then TransparentBg := True;
+      end;
+    end;
+    Check(FoundRed, 'background-color red emitted');
+    Check(FoundWhite, 'background-color white emitted'); // root
+    Check(not TransparentBg, 'transparent background not emitted');
+    Check(BgCount = 2, 'two backgrounds (root + red child)');
+    // CollectRects still only box rects
+    Check(Length(TGpRender.CollectRects(BgBox)) = 3, 'CollectRects excludes background items');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpRenderTests PASS');
 end.
+

@@ -20,7 +20,7 @@ uses
   System.SysUtils, Gp.Layout;
 
 type
-  TGpRenderItemKind = (gpRenderBoxRect); // staged; rect only for now
+  TGpRenderItemKind = (gpRenderBoxRect, gpRenderBackground); // staged; no paint
 
   TGpRenderItem = record
     Kind: TGpRenderItemKind;
@@ -28,8 +28,12 @@ type
     Rect: TGpLayoutRect;
     // element tag (lowercase) when a box has an element; '' otherwise
     Tag: string;
+    // background color for gpRenderBackground; '' otherwise
+    Color: string;
     class function CreateBoxRect(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
       const ATag: string): TGpRenderItem; static;
+    class function CreateBackground(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
+      const ATag, AColor: string): TGpRenderItem; static;
   end;
 
   TGpDisplayList = record
@@ -71,6 +75,17 @@ begin
   Result.BoxKind := ABoxKind;
   Result.Rect := ARect;
   Result.Tag := ATag;
+  Result.Color := '';
+end;
+
+class function TGpRenderItem.CreateBackground(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
+  const ATag, AColor: string): TGpRenderItem;
+begin
+  Result.Kind := gpRenderBackground;
+  Result.BoxKind := ABoxKind;
+  Result.Rect := ARect;
+  Result.Tag := ATag;
+  Result.Color := AColor;
 end;
 
 function TGpDisplayList.Count: Integer;
@@ -97,11 +112,18 @@ end;
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>);
 var
   I: Integer;
-  Tag: string;
+  Tag, Bg: string;
 begin
   if ABox.Kind = gpBoxNone then Exit;
   if ABox.Element <> nil then Tag := AsciiLowerLocal(ABox.Element.TagName) else Tag := '';
   AppendItem(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, ABox.Rect, Tag));
+  // background-color: emit gpRenderBackground when set (not transparent/empty); staged, no paint order beyond
+  if (ABox.Style.HasProperty('background-color')) then
+  begin
+    Bg := Trim(ABox.Style.GetPropertyValue('background-color'));
+    if (Bg <> '') and (AsciiLowerLocal(Bg) <> 'transparent') then
+      AppendItem(AOut, TGpRenderItem.CreateBackground(ABox.Kind, ABox.Rect, Tag, Bg));
+  end;
   for I := 0 to ABox.ChildCount - 1 do
     CollectBox(ABox.Child(I), AOut);
 end;
@@ -116,11 +138,18 @@ class function TGpRender.CollectRects(const ABox: TGpBox): TArray<TGpLayoutRect>
 var
   L: TGpDisplayList;
   I: Integer;
+  N: Integer;
 begin
   L := BuildDisplayList(ABox);
   SetLength(Result, L.Count);
+  N := 0;
   for I := 0 to L.Count - 1 do
-    Result[I] := L.Item(I).Rect;
+    if L.Item(I).Kind = gpRenderBoxRect then
+    begin
+      Result[N] := L.Item(I).Rect;
+      Inc(N);
+    end;
+  SetLength(Result, N);
 end;
 
 end.
