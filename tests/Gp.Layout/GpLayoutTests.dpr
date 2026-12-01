@@ -185,5 +185,55 @@ begin
     Check(Abs((N1.Top - N0.Top - N0.Height) - 5) < 0.01, 'negative margins summed not collapsed'); // 10 + (-5) = 5
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- min-width/max-width + min-height/max-height clamping (staged px; min wins; none/auto=no bound) ----
+  var ClampCSS :=
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; padding: 0; border: 0; }';
+  // max-width clamps content width; max-height clamps content height
+  Sheet := TGpCss.ParseStyleSheet(ClampCSS + ' .a { width: 500px; max-width: 200px; height: 500px; max-height: 100px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bx := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bx, 800, 0, 0);
+    var X0 := Bx.Child(0).Rect;
+    Check(Abs(X0.Width - 200) < 0.01, 'max-width clamps'); // 500 -> 200
+    Check(Abs(X0.Height - 100) < 0.01, 'max-height clamps'); // 500 -> 100
+  finally Sheet.Free; Doc.Free; end;
+
+  // min-width / min-height force larger size
+  Sheet := TGpCss.ParseStyleSheet(ClampCSS + ' .a { width: 50px; min-width: 200px; height: 10px; min-height: 100px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bmn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bmn, 800, 0, 0);
+    var N0 := Bmn.Child(0).Rect;
+    Check(Abs(N0.Width - 200) < 0.01, 'min-width forces'); // 50 -> 200
+    Check(Abs(N0.Height - 100) < 0.01, 'min-height forces'); // 10 -> 100
+  finally Sheet.Free; Doc.Free; end;
+
+  // CSS order: min wins over max when min > max
+  Sheet := TGpCss.ParseStyleSheet(ClampCSS + ' .a { width: 50px; min-width: 200px; max-width: 100px; height: 50px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bmx := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bmx, 800, 0, 0);
+    Check(Abs(Bmx.Child(0).Rect.Width - 200) < 0.01, 'min-width wins over max-width');
+  finally Sheet.Free; Doc.Free; end;
+
+  // no bound: max-width none / max-height none leave size unchanged
+  Sheet := TGpCss.ParseStyleSheet(ClampCSS + ' .a { width: 300px; max-width: none; height: 70px; max-height: none; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bnn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bnn, 800, 0, 0);
+    var NN0 := Bnn.Child(0).Rect;
+    Check(Abs(NN0.Width - 300) < 0.01, 'max-width none no clamp');
+    Check(Abs(NN0.Height - 70) < 0.01, 'max-height none no clamp');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.

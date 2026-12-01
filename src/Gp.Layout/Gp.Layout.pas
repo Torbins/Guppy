@@ -250,6 +250,7 @@ var
   HeightDecl: Double;
   ChildBottom, MBi, NextMT: Double;
   HasNextBlock: Boolean;
+  MinW, MaxW, MinH, MaxH: Double;
 begin
   S := ABox.FStyle;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
@@ -267,6 +268,11 @@ begin
     ContentW := AContainingWidth - ML - MR - BL - BR - PL - PR;
   if ContentW < 0 then
     ContentW := 0;
+  // min/max-width clamp (staged px; CSS2.1 order: max then min, min wins; 'none'/'auto'=no bound; no % intrinsic)
+  MaxW := PxVal(S, 'max-width', -1);
+  if (MaxW >= 0) and (ContentW > MaxW) then ContentW := MaxW;
+  MinW := PxVal(S, 'min-width', 0);
+  if ContentW < MinW then ContentW := MinW;
   OuterW := ContentW + ML + MR + BL + BR + PL + PR;
 
   ContentX := AX + ML + BL + PL;
@@ -299,6 +305,11 @@ begin
     ContentH := CurY - ContentY;
   if ContentH < 0 then
     ContentH := 0;
+  // min/max-height clamp (staged px; CSS2.1 order: max then min, min wins; 'none'/'auto'=no bound; no % intrinsic)
+  MaxH := PxVal(S, 'max-height', -1);
+  if (MaxH >= 0) and (ContentH > MaxH) then ContentH := MaxH;
+  MinH := PxVal(S, 'min-height', 0);
+  if ContentH < MinH then ContentH := MinH;
 
   H := ContentH + PT + PB + BT + BB;
   ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR, H);
