@@ -308,9 +308,10 @@ begin
   CurY := ContentY;
 
   // normal-flow block children stacked vertically (staged: only block children laid out)
-  // adjacent-sibling vertical margin collapsing (CSS2.1, staged):
-  //   gap = max(prevBottomMargin, nextTopMargin) when both >= 0 and a next block sibling exists;
-  //   no collapsing with parent/first/last-child, no clearance, negative margins summed (unchanged).
+  // adjacent-sibling vertical margin collapsing (CSS2.1 §8.3.1, staged):
+  //   collapsed gap = max(0, largest positive) + min(0, smallest negative) between prevBottom and nextTop margins;
+  //   positive-only -> max; both-negative -> most negative (not sum); mixed -> positive + negative;
+  //   only between adjacent block siblings; no collapsing with parent/first/last-child; no clearance.
   for I := 0 to ABox.ChildCount - 1 do
   begin
     if ABox.FChildren[I].FKind <> gpBoxBlock then
@@ -319,8 +320,9 @@ begin
     ChildBottom := ChildR.Top + ChildR.Height;
     MBi := PxVal(ABox.FChildren[I].FStyle, 'margin-bottom', 0);
     HasNextBlock := TryNextBlockMarginTop(ABox, I, NextMT);
-    if HasNextBlock and (MBi >= 0) and (NextMT >= 0) then
-      CurY := ChildBottom + MBi - Min(MBi, NextMT) // child adds next top margin; reduce to max
+    if HasNextBlock then
+      // space = collapsed - NextMT; child itself adds NextMT inside LayoutBlock
+      CurY := ChildBottom + (Max(0, Max(MBi, NextMT)) + Min(0, Min(MBi, NextMT))) - NextMT
     else
       CurY := ChildBottom + MBi;
   end;

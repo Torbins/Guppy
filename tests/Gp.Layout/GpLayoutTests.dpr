@@ -171,7 +171,7 @@ begin
     Check(Abs((M1.Top - M0.Top - M0.Height) - 30) < 0.01, 'larger next top margin wins'); // max(10,30)=30
   finally Sheet.Free; Doc.Free; end;
 
-  // negative margins are NOT collapsed (unchanged summed behavior); staged
+  // mixed positive + negative sibling margins collapse to positive + negative (CSS2.1 §8.3.1): 10 + (-5) = 5
   Sheet := TGpCss.ParseStyleSheet(
     '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
     '.a { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-bottom: 10px; }' +
@@ -182,7 +182,21 @@ begin
     var Bn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
     TGpLayout.LayoutBlock(Bn, 800, 0, 0);
     var N0 := Bn.Child(0).Rect; var N1 := Bn.Child(1).Rect;
-    Check(Abs((N1.Top - N0.Top - N0.Height) - 5) < 0.01, 'negative margins summed not collapsed'); // 10 + (-5) = 5
+    Check(Abs((N1.Top - N0.Top - N0.Height) - 5) < 0.01, 'mixed positive+negative collapse'); // maxPos10 + minNeg-5 = 5
+  finally Sheet.Free; Doc.Free; end;
+
+  // both-negative sibling margins collapse to the MOST NEGATIVE, not summed (CSS2.1 §8.3.1): min(-5,-10) = -10
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-bottom: -5px; }' +
+    '.b { display: block; margin: 0; padding: 0; border: 0; height: 50px; margin-top: -10px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Bnn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bnn, 800, 0, 0);
+    var NN0 := Bnn.Child(0).Rect; var NN1 := Bnn.Child(1).Rect;
+    Check(Abs((NN1.Top - NN0.Top - NN0.Height) + 10) < 0.01, 'both-negative collapse to most negative'); // -10 not -15
   finally Sheet.Free; Doc.Free; end;
 
   // ---- min-width/max-width + min-height/max-height clamping (staged px; min wins; none/auto=no bound) ----
