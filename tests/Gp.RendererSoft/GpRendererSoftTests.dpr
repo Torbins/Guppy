@@ -89,5 +89,23 @@ begin
     Check(Length(PpmOut) = Length('P6' + #10 + '800 600' + #10 + '255' + #10) + 800 * 600 * 3, 'RenderPPM size');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- PNG output (RGB8 filter0; zlib stored; CRC32/Adler32; no external zlib) ----
+  var PngCanvas := TGpCanvas.Create(2, 2, TGpRgba.Create(255, 255, 255));
+  PngCanvas.SetPixel(0, 0, TGpRgba.Create(255, 0, 0));
+  var Png := PngCanvas.ToPNG;
+  // 8-byte PNG signature
+  Check(Length(Png) >= 8, 'PNG length');
+  Check((Byte(Png[1]) = $89) and (Byte(Png[2]) = $50) and (Byte(Png[3]) = $4E) and (Byte(Png[4]) = $47) and
+        (Byte(Png[5]) = $0D) and (Byte(Png[6]) = $0A) and (Byte(Png[7]) = $1A) and (Byte(Png[8]) = $0A), 'PNG signature');
+  // chunk order IHDR .. IDAT .. IEND
+  Check(Pos('IHDR', Png) > 0, 'IHDR chunk');
+  Check(Pos('IDAT', Png) > Pos('IHDR', Png), 'IDAT after IHDR');
+  Check(Pos('IEND', Png) > Pos('IDAT', Png), 'IEND after IDAT');
+  // IEND CRC = 0xAE426082
+  Check((Byte(Png[Length(Png) - 3]) = $AE) and (Byte(Png[Length(Png) - 2]) = $42) and
+        (Byte(Png[Length(Png) - 1]) = $60) and (Byte(Png[Length(Png) - 0]) = $82), 'IEND CRC 0xAE426082');
+  // zlib stored header inside IDAT: 0x78 0x01
+  Check(Pos(#$78 + #$01, Png) > 0, 'zlib 0x78 0x01');
+
   Writeln('GpRendererSoftTests PASS');
 end.

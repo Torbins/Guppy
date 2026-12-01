@@ -33,6 +33,7 @@ type
     procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
     function ToPPM: RawByteString; // P6 PPM (binary), opaque (alpha ignored)
+    function ToPNG: RawByteString; // PNG RGB8, filter0, non-interlaced; zlib stored blocks; no external zlib
   end;
 
   TGpRendererSoft = record
@@ -42,6 +43,9 @@ type
       const AClear: TGpRgba): TGpCanvas; static;
     // PPM string
     class function RenderPPM(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+      const AClear: TGpRgba): RawByteString; static;
+    // PNG string
+    class function RenderPNG(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
       const AClear: TGpRgba): RawByteString; static;
   end;
 
@@ -225,6 +229,112 @@ begin
   Result := Header + Body;
 end;
 
+function Crc32(const AData: RawByteString): Cardinal;
+var
+  I, K: Integer;
+  CRC: Cardinal;
+begin
+  CRC := $FFFFFFFF;
+  for I := 1 to Length(AData) do
+  begin
+    CRC := CRC xor Byte(AData[I]);
+    for K := 0 to 7 do
+      if (CRC and 1) <> 0 then CRC := (CRC shr 1) xor $EDB88320 else CRC := CRC shr 1;
+  end;
+  Result := CRC xor $FFFFFFFF;
+end;
+
+function Adler32(const AData: RawByteString): Cardinal;
+var
+  I: Integer;
+  A, B: Cardinal;
+begin
+  A := 1; B := 0;
+  for I := 1 to Length(AData) do
+  begin
+    A := (A + Byte(AData[I])) mod 65521;
+    B := (B + A) mod 65521;
+  end;
+  Result := (B shl 16) or A;
+end;
+
+procedure AppendByte(var AOut: RawByteString; const AValue: Byte);
+begin
+  AOut := AOut + AnsiChar(AValue);
+end;
+
+procedure AppendU32BE(var AOut: RawByteString; const AValue: Cardinal);
+begin
+  AppendByte(AOut, (AValue shr 24) and $FF);
+  AppendByte(AOut, (AValue shr 16) and $FF);
+  AppendByte(AOut, (AValue shr 8) and $FF);
+  AppendByte(AOut, AValue and $FF);
+end;
+
+procedure AppendChunk(var AOut: RawByteString; const AName: RawByteString; const AData: RawByteString);
+begin
+  AppendU32BE(AOut, Cardinal(Length(AData)));
+  AOut := AOut + AName + AData;
+  AppendU32BE(AOut, Crc32(AName + AData));
+end;
+
+function TGpCanvas.ToPNG: RawByteString;
+var
+  IHDR, Raw, Z, ChunkData, ChunkName: RawByteString;
+  RowBytes, RawLen, Pos, BlockLen, Total, Y, X, Off: Integer;
+  Px: TGpRgba;
+begin
+  // IHDR: width,height BE; 8-bit; color type 2 (RGB); deflate; filter; no interlace
+  IHDR := '';
+  AppendU32BE(IHDR, Cardinal(FWidth));
+  AppendU32BE(IHDR, Cardinal(FHeight));
+  AppendByte(IHDR, 8); AppendByte(IHDR, 2); AppendByte(IHDR, 0); AppendByte(IHDR, 0); AppendByte(IHDR, 0);
+
+  // raw scanlines: filter byte 0 + RGB per row
+  RowBytes := FWidth * 3; if RowBytes < 0 then RowBytes := 0;
+  RawLen := (RowBytes + 1) * FHeight; if RawLen < 0 then RawLen := 0;
+  SetLength(Raw, RawLen);
+  Off := 1;
+  for Y := 0 to FHeight - 1 do
+  begin
+    Raw[Off] := #0; Inc(Off); // filter none
+    for X := 0 to FWidth - 1 do
+    begin
+      Px := FPixels[Y * FWidth + X];
+      Raw[Off] := AnsiChar(Px.R); Raw[Off + 1] := AnsiChar(Px.G); Raw[Off + 2] := AnsiChar(Px.B);
+      Inc(Off, 3);
+    end;
+  end;
+
+  // zlib: CMF/FLG 0x78 0x01 + stored DEFLATE blocks + Adler32
+  Z := #$78 + #$01;
+  Pos := 1; Total := RawLen;
+  while Pos <= Total do
+  begin
+    BlockLen := Total - Pos + 1;
+    if BlockLen > 65535 then BlockLen := 65535;
+    // BFINAL=1 if last block
+    if (Pos + BlockLen - 1) >= Total then AppendByte(Z, 1) else AppendByte(Z, 0);
+    // LEN little-endian + NLEN one's complement
+    AppendByte(Z, BlockLen and $FF); AppendByte(Z, (BlockLen shr 8) and $FF);
+    AppendByte(Z, (not BlockLen) and $FF); AppendByte(Z, ((not BlockLen) shr 8) and $FF);
+    Z := Z + Copy(Raw, Pos, BlockLen);
+    Inc(Pos, BlockLen);
+  end;
+  if Total = 0 then
+  begin
+    AppendByte(Z, 1); AppendByte(Z, 0); AppendByte(Z, 0); AppendByte(Z, $FF); AppendByte(Z, $FF); // empty stored block
+  end;
+  AppendU32BE(Z, Adler32(Raw));
+
+  Result := '';
+  AppendByte(Result, $89); AppendByte(Result, $50); AppendByte(Result, $4E); AppendByte(Result, $47);
+  AppendByte(Result, $0D); AppendByte(Result, $0A); AppendByte(Result, $1A); AppendByte(Result, $0A);
+  ChunkName := 'IHDR'; AppendChunk(Result, ChunkName, IHDR);
+  ChunkData := Z; ChunkName := 'IDAT'; AppendChunk(Result, ChunkName, ChunkData);
+  ChunkName := 'IEND'; AppendChunk(Result, ChunkName, '');
+end;
+
 class function TGpRendererSoft.Render(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
   const AClear: TGpRgba): TGpCanvas;
 var
@@ -248,6 +358,17 @@ begin
   Result := Render(ADisplayList, AWidth, AHeight, AClear).ToPPM;
 end;
 
+class function TGpRendererSoft.RenderPNG(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+  const AClear: TGpRgba): RawByteString;
+begin
+  Result := Render(ADisplayList, AWidth, AHeight, AClear).ToPNG;
+end;
+
 end.
+
+
+
+
+
 
 
