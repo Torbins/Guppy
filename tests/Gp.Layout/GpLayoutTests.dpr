@@ -108,5 +108,33 @@ begin
     Check(Abs(R2.Height - 64) < 0.01, 'height content+padding+border');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- TGpLayout.UAStyleSheet / WithUA: minimal UA; author sheets win ----
+  var UASheets := TGpLayout.WithUA(nil);
+  try
+    Doc := TGpDocument.Parse('<body><p>x</p><h1>t</h1><span>s</span></body>');
+    try
+      // with UA: body block; <p> block; <h1> block; <span> inline; body margin 8
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), UASheets).GetPropertyValue('display') = 'block', 'UA body block');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('p'), UASheets).GetPropertyValue('display') = 'block', 'UA p block');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('h1'), UASheets).GetPropertyValue('display') = 'block', 'UA h1 block');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('span'), UASheets).GetPropertyValue('display') = 'inline', 'UA span inline');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), UASheets).GetPropertyValue('margin-top') = '8px', 'UA body margin');
+      // styled tree + box tree with UA now stack blocks without manual display
+      var BoxUA := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), UASheets));
+      Check(BoxUA.Kind = gpBoxBlock, 'UA body box block');
+      Check(BoxUA.ChildCount = 3, 'UA p+h1 blocks + span');
+    finally Doc.Free; end;
+    // author sheets appended after UA win
+    Sheet := TGpCss.ParseStyleSheet('p { display: inline; } body { margin: 0; }');
+    var WithAuthor := TGpLayout.WithUA(TArray<TGpCssStyleSheet>.Create(Sheet));
+    Doc := TGpDocument.Parse('<body><p>x</p></body>');
+    try
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('p'), WithAuthor).GetPropertyValue('display') = 'inline', 'author overrides UA');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), WithAuthor).GetPropertyValue('margin-top') = '0', 'author margin overrides UA');
+    finally Sheet.Free; Doc.Free; end;
+  finally
+    UASheets[0].Free; // owned UA sheet from WithUA
+  end;
+
   Writeln('GpLayoutTests PASS');
 end.

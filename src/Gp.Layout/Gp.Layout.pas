@@ -1,4 +1,4 @@
-﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
@@ -66,6 +66,10 @@ type
   TGpLayout = record
   public
     class function LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect; static;
+    // minimal UA stylesheet; prepend before author sheets (author wins); staged subset
+    class function UAStyleSheet: TGpCssStyleSheet; static;
+    // sheets with UA prepended
+    class function WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>; static;
   end;
 
 implementation
@@ -227,7 +231,6 @@ var
   OuterW, CurY, H: Double;
   I: Integer;
   ChildR: TGpLayoutRect;
-  WV: string;
   WidthDecl: Boolean;
   HeightDecl: Double;
 begin
@@ -274,6 +277,38 @@ begin
   H := ContentH + PT + PB + BT + BB;
   ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR, H);
   Result := ABox.FRect;
+end;
+
+class function TGpLayout.UAStyleSheet: TGpCssStyleSheet;
+const
+  UA_CSS =
+    'html,body{display:block;margin:0;padding:0}' +
+    'div,p,section,article,header,footer,main,aside,nav,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,blockquote,pre,figure,figcaption,address,hr,form,fieldset,table{display:block}' +
+    'body{margin:8px}' +
+    'h1{display:block;font-size:2em;font-weight:bold;margin-top:0.67em;margin-bottom:0.67em}' +
+    'h2{display:block;font-size:1.5em;font-weight:bold;margin-top:0.83em;margin-bottom:0.83em}' +
+    'h3{display:block;font-size:1.17em;font-weight:bold;margin-top:1em;margin-bottom:1em}' +
+    'h4{display:block;font-weight:bold;margin-top:1.33em;margin-bottom:1.33em}' +
+    'h5{display:block;font-size:0.83em;font-weight:bold;margin-top:1.67em;margin-bottom:1.67em}' +
+    'h6{display:block;font-size:0.67em;font-weight:bold;margin-top:2.33em;margin-bottom:2.33em}' +
+    'p{margin-top:1em;margin-bottom:1em}' +
+    'ul,ol{margin-top:1em;margin-bottom:1em;padding-left:40px}' +
+    'blockquote{margin-top:1em;margin-bottom:1em;margin-left:40px;margin-right:40px}' +
+    'pre{font-family:monospace;white-space:pre}' +
+    'a{display:inline;text-decoration-line:underline}' +
+    'span,em,strong,i,b,a,code{display:inline}';
+begin
+  Result := TGpCss.ParseStyleSheet(UA_CSS);
+end;
+
+class function TGpLayout.WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(ASheets) + 1);
+  Result[0] := TGpLayout.UAStyleSheet; // UA origin staged: first; author sheets win
+  for I := 0 to High(ASheets) do
+    Result[I + 1] := ASheets[I];
 end;
 
 end.
