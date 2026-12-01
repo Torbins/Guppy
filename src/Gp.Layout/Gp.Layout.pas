@@ -38,6 +38,11 @@ type
 
   TGpBoxKind = (gpBoxBlock, gpBoxInline, gpBoxAnonymousBlock, gpBoxAnonymousInline, gpBoxNone);
 
+  TGpLayoutRect = record
+    Left, Top, Width, Height: Double;
+    class function Create(const ALeft, ATop, AWidth, AHeight: Double): TGpLayoutRect; static; inline;
+  end;
+
   // staged box tree scaffolding; no geometry/layout/paint yet
   TGpBox = record
   private
@@ -45,14 +50,22 @@ type
     FElement: TGpElement;
     FStyle: TGpComputedStyle;
     FChildren: TArray<TGpBox>;
+    FRect: TGpLayoutRect;
   public
     class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
     property Kind: TGpBoxKind read FKind;
     property Element: TGpElement read FElement;
     property Style: TGpComputedStyle read FStyle;
     property Children: TArray<TGpBox> read FChildren;
+    property Rect: TGpLayoutRect read FRect;
     function ChildCount: Integer; inline;
     function Child(Index: Integer): TGpBox; inline;
+  end;
+
+  // staged normal-flow block layout (px); no inline/float/position/scroll
+  TGpLayout = record
+  public
+    class function LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect; static;
   end;
 
 implementation
@@ -150,6 +163,117 @@ end;
 function TGpBox.Child(Index: Integer): TGpBox;
 begin
   Result := FChildren[Index];
+end;
+
+class function TGpLayoutRect.Create(const ALeft, ATop, AWidth, AHeight: Double): TGpLayoutRect;
+begin
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Width := AWidth;
+  Result.Height := AHeight;
+end;
+
+function AsciiLower(const S: string): string;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+  begin
+    C := Result[I];
+    if (C >= 'A') and (C <= 'Z') then
+      Result[I] := Char(Ord(C) + 32);
+  end;
+end;
+
+function PxVal(const S: TGpComputedStyle; const Name: string; const Default: Double): Double;
+var
+  V, L: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := Default;
+  if not S.HasProperty(Name) then
+    Exit;
+  V := Trim(S.GetPropertyValue(Name));
+  L := V;
+  if (L = '') or (L = 'auto') or (L = 'none') or (L = 'medium') or (L = 'thin') or (L = 'thick') then
+    Exit;
+  // strip trailing 'px'
+  if (Length(L) >= 2) and (Copy(LowerCase(L), Length(L) - 1, 2) = 'px') then
+    L := Trim(Copy(L, 1, Length(L) - 2));
+  Val(L, N, Code);
+  if Code = 0 then
+    Result := N;
+end;
+
+function BorderWidthPx(const S: TGpComputedStyle; const Side: string): Double;
+begin
+  // border occupies space only when border-<side>-style <> none
+  Result := 0;
+  if AsciiLower(Trim(S.GetPropertyValue('border-' + Side + '-style'))) = 'none' then
+    Exit;
+  Result := PxVal(S, 'border-' + Side + '-width', 0);
+end;
+
+class function TGpLayout.LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect;
+var
+  S: TGpComputedStyle;
+  ML, MR, MT, MB: Double;
+  PL, PR, PT, PB: Double;
+  BL, BR, BT, BB: Double;
+  ContentX, ContentY, ContentW, ContentH: Double;
+  OuterW, CurY, H: Double;
+  I: Integer;
+  ChildR: TGpLayoutRect;
+  WV: string;
+  WidthDecl: Boolean;
+  HeightDecl: Double;
+begin
+  S := ABox.FStyle;
+  ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
+  MT := PxVal(S, 'margin-top', 0); MB := PxVal(S, 'margin-bottom', 0);
+  PL := PxVal(S, 'padding-left', 0); PR := PxVal(S, 'padding-right', 0);
+  PT := PxVal(S, 'padding-top', 0); PB := PxVal(S, 'padding-bottom', 0);
+  BL := BorderWidthPx(S, 'left'); BR := BorderWidthPx(S, 'right');
+  BT := BorderWidthPx(S, 'top'); BB := BorderWidthPx(S, 'bottom');
+
+  // width: declared px or fill containing width minus horizontal edges
+  WidthDecl := S.HasProperty('width') and (Trim(S.GetPropertyValue('width')) <> 'auto') and (Trim(S.GetPropertyValue('width')) <> '');
+  if WidthDecl then
+    ContentW := PxVal(S, 'width', 0)
+  else
+    ContentW := AContainingWidth - ML - MR - BL - BR - PL - PR;
+  if ContentW < 0 then
+    ContentW := 0;
+  OuterW := ContentW + ML + MR + BL + BR + PL + PR;
+
+  ContentX := AX + ML + BL + PL;
+  ContentY := AY + MT + BT + PT;
+  CurY := ContentY;
+
+  // normal-flow block children stacked vertically (staged: only block children laid out)
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    if ABox.FChildren[I].FKind <> gpBoxBlock then
+      Continue;
+    ChildR := TGpLayout.LayoutBlock(ABox.FChildren[I], ContentW, ContentX, CurY);
+    CurY := ChildR.Top + ChildR.Height + PxVal(ABox.FChildren[I].FStyle, 'margin-bottom', 0);
+  end;
+
+  // height: declared px or content
+  HeightDecl := PxVal(S, 'height', -1);
+  if HeightDecl >= 0 then
+    ContentH := HeightDecl
+  else
+    ContentH := CurY - ContentY;
+  if ContentH < 0 then
+    ContentH := 0;
+
+  H := ContentH + PT + PB + BT + BB;
+  ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR, H);
+  Result := ABox.FRect;
 end;
 
 end.

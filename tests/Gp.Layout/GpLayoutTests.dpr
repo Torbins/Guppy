@@ -78,5 +78,35 @@ begin
     Doc.Free;
   end;
 
+  // ---- TGpLayout.LayoutBlock: normal-flow block; px; margin/padding/border; width/height ----
+  Sheet := TGpCss.ParseStyleSheet('body { display: block; margin: 0; padding: 0; } p { display: block; margin: 0; padding: 0; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<body><p>a</p><p>b</p></body>');
+  try
+    var Root := TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), Sheets);
+    var Box := TGpBox.BuildFrom(Root);
+    var R := TGpLayout.LayoutBlock(Box, 800, 0, 0);
+    Check(Box.Kind = gpBoxBlock, 'root block');
+    // two <p> blocks stacked; width fills containing; p has no own height
+    Check(Box.ChildCount = 2, 'two p children');
+    Check(Box.Child(0).Rect.Width = 800, 'child width fills');
+    Check(Box.Child(1).Rect.Top >= Box.Child(0).Rect.Top + Box.Child(0).Rect.Height, 'stacked vertically');
+    Check(R.Width = 800, 'root width');
+  finally Sheet.Free; Doc.Free; end;
+
+  // explicit width + margin + padding + border; px
+  Sheet := TGpCss.ParseStyleSheet('div { display: block; width: 100px; margin: 10px; padding: 5px; border: 2px solid black; height: 50px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<body><div>x</div></body>');
+  try
+    var B2 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('div'), Sheets));
+    var R2 := TGpLayout.LayoutBlock(B2, 800, 0, 0);
+    // left = margin 10 + border 2; top = margin 10 + border 2; width = content 100 + padding 10; height = content 50 + padding 10 + border 4
+    Check(Abs(R2.Left - 12) < 0.01, 'left margin+border');
+    Check(Abs(R2.Top - 12) < 0.01, 'top margin+border');
+    Check(Abs(R2.Width - 110) < 0.01, 'width content+padding');
+    Check(Abs(R2.Height - 64) < 0.01, 'height content+padding+border');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.
