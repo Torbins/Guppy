@@ -252,6 +252,8 @@ var
   HasNextBlock: Boolean;
   MinW, MaxW, MinH, MaxH: Double;
   BorderBox: Boolean;
+  MLAuto, MRAuto: Boolean;
+  Remaining: Double;
 begin
   S := ABox.FStyle;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
@@ -281,6 +283,24 @@ begin
   if (MaxW >= 0) and (ContentW > MaxW) then ContentW := MaxW;
   MinW := PxVal(S, 'min-width', 0);
   if ContentW < MinW then ContentW := MinW;
+
+  // horizontal auto margins (CSS2.1 §10.3.3; staged: only when width declared; no overconstrain adjust; no % )
+  if WidthDecl then
+  begin
+    MLAuto := AsciiLower(Trim(S.GetPropertyValue('margin-left'))) = 'auto';
+    MRAuto := AsciiLower(Trim(S.GetPropertyValue('margin-right'))) = 'auto';
+    if MLAuto or MRAuto then
+    begin
+      Remaining := AContainingWidth - (ML + MR + BL + BR + PL + PR + ContentW);
+      if Remaining < 0 then Remaining := 0; // auto margins -> 0 when overconstrained
+      if MLAuto and MRAuto then
+      begin
+        ML := Remaining / 2; MR := Remaining / 2; // center
+      end
+      else if MLAuto then ML := Remaining // push to right
+      else MR := Remaining;                // push left; margin-right auto absorbs (no positioning effect)
+    end;
+  end;
   OuterW := ContentW + ML + MR + BL + BR + PL + PR;
 
   ContentX := AX + ML + BL + PL;

@@ -279,6 +279,53 @@ begin
     Check(BbRect2.Width > 700, 'auto width still fills containing');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- horizontal auto margins (CSS2.1 §10.3.3; staged px; only when width declared) ----
+  // containing 800; child width 100; no padding/border on child; AX=0
+  var AutoCSS := '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; } .a { display: block; width: 100px; height: 50px; padding: 0; border: 0; }';
+  // margin-left:auto + margin-right:auto -> centered
+  Sheet := TGpCss.ParseStyleSheet(AutoCSS + ' .a { margin-left: auto; margin-right: auto; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bac := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bac, 800, 0, 0);
+    var AC := Bac.Child(0).Rect;
+    Check(Abs(AC.Left - 350) < 0.01, 'both auto margins center'); // (800-100)/2
+    Check(Abs(AC.Width - 100) < 0.01, 'auto margin width unchanged');
+  finally Sheet.Free; Doc.Free; end;
+
+  // margin-left:auto only -> push to right edge
+  Sheet := TGpCss.ParseStyleSheet(AutoCSS + ' .a { margin-left: auto; margin-right: 0; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bal := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bal, 800, 0, 0);
+    Check(Abs(Bal.Child(0).Rect.Left - 700) < 0.01, 'margin-left auto pushes right'); // 800-100
+  finally Sheet.Free; Doc.Free; end;
+
+  // margin-right:auto only -> left edge (no visual shift)
+  Sheet := TGpCss.ParseStyleSheet(AutoCSS + ' .a { margin-left: 0; margin-right: auto; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bar := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bar, 800, 0, 0);
+    Check(Abs(Bar.Child(0).Rect.Left - 0) < 0.01, 'margin-right auto pushes left / no shift');
+  finally Sheet.Free; Doc.Free; end;
+
+  // auto margins ignored when width is auto (fills containing)
+  Sheet := TGpCss.ParseStyleSheet('#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; } .a { display: block; height: 50px; padding: 0; border: 0; margin-left: auto; margin-right: auto; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Baa := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Baa, 800, 0, 0);
+    var AA := Baa.Child(0).Rect;
+    Check(Abs(AA.Left - 0) < 0.01, 'auto margins no-op when width auto');
+    Check(AA.Width >= 799, 'auto width fills containing');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.
 
