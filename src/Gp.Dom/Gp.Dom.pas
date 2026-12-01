@@ -174,6 +174,8 @@ type
     constructor Create;
   end;
 
+  TGpShadowRoot = class(TGpDocumentFragment);
+
   TGpText = class(TGpNode)
   public
     constructor Create(const AData: string);
@@ -193,6 +195,7 @@ type
   TGpElement = class(TGpNode)
   private
     FStyleDecl: TGpCSSStyleDeclaration;
+    FShadowRoot: TGpShadowRoot;
     function GetId: string;
     function GetClassName: string;
     function GetAttributes: TArray<TGpAttr>;
@@ -221,6 +224,8 @@ type
     property ClassName: string read GetClassName;
     property Attributes: TArray<TGpAttr> read GetAttributes;
     property Style: TGpCSSStyleDeclaration read FStyleDecl; // CSSOM CSSStyleDeclaration (staged)
+    property ShadowRoot: TGpShadowRoot read FShadowRoot; // nil unless AttachShadow
+    function AttachShadow: TGpShadowRoot; // creates shadow root (staged; no slots/composed events)
   end;
 
   // CSSStyleDeclaration (Phase 3 step 29, staged minimal): bound to an element's
@@ -1037,8 +1042,14 @@ destructor TGpTemplateElement.Destroy; begin FContent.Free; inherited Destroy; e
 constructor TGpText.Create(const AData: string); begin inherited Create(gpNodeText, '', AData); end;
 constructor TGpComment.Create(const AData: string); begin inherited Create(gpNodeComment, '', AData); end;
 constructor TGpCData.Create(const AData: string); begin inherited Create(gpNodeCData, '', AData); end;
-constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); FStyleDecl := TGpCSSStyleDeclaration.Create(Self); end;
-destructor TGpElement.Destroy; begin FStyleDecl.Free; inherited Destroy; end;
+constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); FStyleDecl := TGpCSSStyleDeclaration.Create(Self); FShadowRoot := nil; end;
+destructor TGpElement.Destroy; begin FStyleDecl.Free; FShadowRoot.Free; inherited Destroy; end;
+
+function TGpElement.AttachShadow: TGpShadowRoot;
+begin
+  if FShadowRoot = nil then FShadowRoot := TGpShadowRoot.Create;
+  Result := FShadowRoot;
+end;
 
 // ---------- TGpCSSStyleDeclaration (staged CSSOM) ----------
 
