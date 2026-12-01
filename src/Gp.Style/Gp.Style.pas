@@ -13,9 +13,12 @@ unit Gp.Style;
 //   - `var(--custom-prop, fallback)` custom-property resolution (single-level
 //     chained; no cycle detection beyond a depth cap; invalid->fallback/unset)
 //   - custom properties `--x` (inherited; initial = guaranteed-invalid/empty)
-// NOT full CSS: no origin/layer reversal, no `@media`/`@supports` context in
-// cascade, no CSS nesting, no property normalization/shorthand expansion,
-// no computed-value type conversion, no `revert-layer`, no `@scope`.
+// `revert-layer` (CSS Cascade 5) resolved by Gp.Css before inheritance.
+// `@media`/`@supports`/`@layer` in cascade via Gp.Css with default media
+// context; no `TGpMediaContext` parameter on `TGpStyle`.
+// NOT full CSS: no origin reversal, no CSS nesting,
+// no property normalization/shorthand expansion,
+// no computed-value type conversion, no `@scope`.
 // Unsupported = not supported; unknown props passed through.
 
 {$ALIGN 8}
@@ -433,7 +436,7 @@ var
   function IsCascadeKeyword(const V: string): Boolean;
   begin
     var L := AsciiLower(Trim(V));
-    Result := (L = 'inherit') or (L = 'initial') or (L = 'unset') or (L = 'revert');
+    Result := (L = 'inherit') or (L = 'initial') or (L = 'unset') or (L = 'revert') or (L = 'revert-layer');
   end;
 
 begin

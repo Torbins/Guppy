@@ -122,6 +122,16 @@ begin
       Check(StyleOf(Doc, 'span').GetPropertyValue('frobnicate') = 'blah', 'unknown prop passthrough');
     finally Doc.Free; end;
 
+    // `revert-layer` (CSS Cascade 5): rolls back current layer; Gp.Css resolves before inheritance
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: revert-layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      Check(StyleOf(Doc, 'span').GetPropertyValue('color') = 'red', 'revert-layer -> earlier layer');
+      Check(StyleOf(Doc, 'span').GetPropertyValue('color') <> 'revert-layer', 'revert-layer not passed through');
+    finally Doc.Free; end;
+
     // ResolveValue unit
     Check(TGpStyle.ResolveValue('var(--x, red)', TGpComputedStyle.Create(nil)) = 'red', 'ResolveValue fallback');
     Check(TGpStyle.ResolveValue('1px solid', TGpComputedStyle.Create(nil)) = '1px solid', 'ResolveValue no-var');

@@ -152,6 +152,65 @@ begin
     Check(Color(Sheets) = 'green', '@layer inside @media');
     Sheet.Free;
 
+    // ---- `revert-layer` (CSS Cascade 5; rolls back current layer for this property) ----
+    // revert-layer in later layer -> earlier layer applies
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: revert-layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', 'revert-layer -> earlier layer');
+    Sheet.Free;
+
+    // revert-layer removes current layer's declaration for property; unlayered revert -> layered
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } span { color: revert-layer; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', 'revert-layer unlayered -> layered');
+    Sheet.Free;
+
+    // removes ALL current-layer declarations for property, not just one
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: green; } span { color: revert-layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', 'revert-layer removes whole layer');
+    Sheet.Free;
+
+    // chained across layers
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: green; } } @layer c { span { color: revert-layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', 'revert-layer chained');
+    Sheet.Free;
+
+    // no lower-priority declaration -> property undeclared (not raw revert-layer)
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: revert-layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(not TGpCss.GetComputedStyle(Doc.QuerySelector('span'), Sheets).HasProperty('color'), 'revert-layer no lower -> undeclared');
+    Check(Color(Sheets) <> 'revert-layer', 'revert-layer not emitted raw');
+    Sheet.Free;
+
+    // CSS-wide keyword case-insensitive
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: Revert-Layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', 'revert-layer case-insensitive');
+    Sheet.Free;
+
+    // !important reversal + revert-layer: earlier layer wins important; revert-layer in it reverts to lower-priority
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: revert-layer !important; } } @layer b { span { color: green !important; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', 'revert-layer !important + reversal');
+    Sheet.Free;
+
+    // revert-layer applies to unknown/non-staged props too (Gp.Css level)
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { --x: 1; } } @layer b { span { --x: revert-layer; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(TGpCss.GetComputedStyle(Doc.QuerySelector('span'), Sheets).GetPropertyValue('--x') = '1', 'revert-layer custom property');
+    Sheet.Free;
+
+    // inline style attribute is its own layer; inline revert-layer -> stylesheet
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    var InlineDoc := TGpDocument.Parse('<body><span style="color: revert-layer">x</span></body>');
+    try
+      Check(TGpCss.GetComputedStyle(InlineDoc.QuerySelector('span'), Sheets).GetPropertyValue('color') = 'red', 'revert-layer inline');
+    finally InlineDoc.Free; end;
+    Sheet.Free;
+
     // ---- plain Gp.Style still works via TGpCss.GetComputedStyle ----
     Sheet := TGpCss.ParseStyleSheet('span { color: teal; }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);

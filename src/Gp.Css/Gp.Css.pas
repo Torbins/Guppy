@@ -11,7 +11,7 @@ unit Gp.Css;
 // values: no inheritance, no initial/unset/inherit/revert, no var(),
 // no UA stylesheet, no property normalization, no at-rule context matching.
 // @layer ordering (CSS Cascade 5) is staged: ordered named/anonymous/nested
-// layers + statement ordering; no revert-layer, no origin reversal.
+// layers + statement ordering + `revert-layer`; no origin reversal.
 // Unsupported = not supported; invalid selectors never match (no exception).
 
 {$ALIGN 8}
@@ -2944,6 +2944,32 @@ begin
   end;
 end;
 
+function ContainsStr(const A: TArray<string>; const S: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(A) do
+    if A[I] = S then
+      Exit(True);
+  Result := False;
+end;
+
+function IsRevertLayer(const V: string): Boolean;
+begin
+  Result := AsciiLower(Trim(V)) = 'revert-layer';
+end;
+
+// same cascade layer (origin flag + inline flag + order index)
+function LayerExcluded(const Excl: TArray<TGpCssCandidate>; const C: TGpCssCandidate): Boolean;
+var
+  E: Integer;
+begin
+  for E := 0 to High(Excl) do
+    if (Excl[E].Layered = C.Layered) and (Excl[E].IsInline = C.IsInline) and (Excl[E].LayerOrder = C.LayerOrder) then
+      Exit(True);
+  Result := False;
+end;
+
 class function TGpCss.GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
 var
   Cands: TArray<TGpCssCandidate>;
@@ -3044,31 +3070,42 @@ begin
     Cands[J + 1] := Tmp;
   end;
 
-  // last-wins per property key
-  ResultItems := nil;
+  // highest-priority per property key; `revert-layer` rolls back current layer
+  var Keys: TArray<string> := nil;
   for I := 0 to CandCount - 1 do
+    if not ContainsStr(Keys, Cands[I].PropKey) then
+    begin
+      SetLength(Keys, Length(Keys) + 1);
+      Keys[High(Keys)] := Cands[I].PropKey;
+    end;
+  ResultItems := nil;
+  for var KI := 0 to High(Keys) do
   begin
-    Key := Cands[I].PropKey;
-    // find existing
-    J := -1;
-    for K := 0 to High(ResultItems) do
-      if PropKey(ResultItems[K].Name) = Key then
+    Key := Keys[KI];
+    var Excl: TArray<TGpCssCandidate> := nil;
+    while True do
+    begin
+      J := -1;
+      for I := CandCount - 1 downto 0 do
+        if (Cands[I].PropKey = Key) and not LayerExcluded(Excl, Cands[I]) then
+        begin
+          J := I;
+          Break;
+        end;
+      if J < 0 then
+        Break; // no remaining candidate: property undeclared
+      if IsRevertLayer(Cands[J].Value) then
       begin
-        J := K;
-        Break;
+        // `revert-layer`: remove current layer's declarations for this property
+        SetLength(Excl, Length(Excl) + 1);
+        Excl[High(Excl)] := Cands[J];
+        Continue;
       end;
-    if J >= 0 then
-    begin
-      ResultItems[J].Name := Cands[I].PropName;
-      ResultItems[J].Value := Cands[I].Value;
-      ResultItems[J].Important := Cands[I].Important;
-    end
-    else
-    begin
       SetLength(ResultItems, Length(ResultItems) + 1);
-      ResultItems[High(ResultItems)].Name := Cands[I].PropName;
-      ResultItems[High(ResultItems)].Value := Cands[I].Value;
-      ResultItems[High(ResultItems)].Important := Cands[I].Important;
+      ResultItems[High(ResultItems)].Name := Cands[J].PropName;
+      ResultItems[High(ResultItems)].Value := Cands[J].Value;
+      ResultItems[High(ResultItems)].Important := Cands[J].Important;
+      Break;
     end;
   end;
 
