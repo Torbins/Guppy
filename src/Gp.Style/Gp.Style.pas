@@ -1,10 +1,10 @@
-﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
 unit Gp.Style;
 
-// Gp.Style вЂ” computed style on top of Gp.Css.
+// Gp.Style — computed style on top of Gp.Css.
 // Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
 // Builds on Gp.Css cascade matching; adds a *staged property subset*:
 //   - inheritance for inherited properties (per CSS inheritance table, subset)
@@ -18,7 +18,9 @@ unit Gp.Style;
 // context (screen 1024x768 landscape light); `ComputedStyleCtx` /
 // `ComputedStyleFromCtx` accept `TGpMediaContext`.
 // NOT full CSS: no origin reversal, no CSS nesting,
-// no property normalization/shorthand expansion,
+// `margin`/`padding` 4-value shorthand expansion staged (explicit longhand
+// wins; no shorthand-vs-longhand ordering across origins/orders);
+// no full shorthand expansion / property normalization,
 // no computed-value type conversion, no `@scope`.
 // Unsupported = not supported; unknown props passed through.
 
@@ -386,6 +388,18 @@ end;
 
 // ---------- cascade + inheritance ----------
 
+function HasPropName(const Items: TGpCssDeclarationList; const Name: string): Boolean;
+var
+  K: Integer;
+  Key: string;
+begin
+  Key := PropKey(Name);
+  Result := False;
+  for K := 0 to High(Items) do
+    if PropKey(Items[K].Name) = Key then
+      Exit(True);
+end;
+
 function CssItemGet(const CS: TGpCssComputedStyle; const Name: string; out Value: string): Boolean;
 begin
   Result := CS.HasProperty(Name);
@@ -393,6 +407,113 @@ begin
     Value := CS.GetPropertyValue(Name)
   else
     Value := '';
+end;
+
+// split top-level whitespace (not inside parens/strings)
+function SplitTopLevelSpace(const S: string): TArray<string>;
+var
+  Depth, I, N: Integer;
+  Cur: string;
+  InStr: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Cur := '';
+  InStr := #0;
+  N := Length(S);
+  I := 1;
+  while I <= N do
+  begin
+    var Ch := S[I];
+    if InStr <> #0 then
+    begin
+      Cur := Cur + Ch;
+      if Ch = InStr then
+        InStr := #0;
+      Inc(I);
+      Continue;
+    end;
+    if (Ch = '"') or (Ch = '''') then
+    begin
+      InStr := Ch;
+      Cur := Cur + Ch;
+      Inc(I);
+      Continue;
+    end;
+    if (Ch = '(') or (Ch = '[') then
+      Inc(Depth)
+    else if (Ch = ')') or (Ch = ']') then
+      Dec(Depth);
+    if (Depth = 0) and (Ch <= ' ') then
+    begin
+      if Cur <> '' then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Cur;
+        Cur := '';
+      end;
+    end
+    else
+      Cur := Cur + Ch;
+    Inc(I);
+  end;
+  if Cur <> '' then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Cur;
+  end;
+end;
+
+procedure AppendDecl(var Items: TGpCssDeclarationList; const Name, Value: string);
+begin
+  SetLength(Items, Length(Items) + 1);
+  Items[High(Items)].Name := Name;
+  Items[High(Items)].Value := Value;
+end;
+
+// `margin`/`padding` 4-value shorthand -> longhands; explicit longhands win
+// (originals first; expanded appended; CssItemGet returns first match).
+// staged subset; no shorthand-vs-longhand ordering across origins/orders.
+function ExpandShorthands(const CS: TGpCssComputedStyle): TGpCssComputedStyle;
+var
+  Items: TGpCssDeclarationList;
+  I: Integer;
+  Name, Val, Prefix: string;
+  Parts: TArray<string>;
+  V: array[0..3] of string;
+  Top, Right, Bottom, Left: string;
+begin
+  Items := nil;
+  for I := 0 to CS.Count - 1 do
+    AppendDecl(Items, CS.Items[I].Name, CS.Items[I].Value);
+  for I := 0 to CS.Count - 1 do
+    begin
+      Name := AsciiLower(CS.Items[I].Name);
+      if (Name <> 'margin') and (Name <> 'padding') then
+        Continue;
+      Prefix := Name;
+      Val := CS.Items[I].Value;
+      Parts := SplitTopLevelSpace(Trim(Val));
+      case Length(Parts) of
+        1:
+          begin V[0] := Parts[0]; V[1] := Parts[0]; V[2] := Parts[0]; V[3] := Parts[0]; end;
+        2:
+          begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[0]; V[3] := Parts[1]; end;
+        3:
+          begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[2]; V[3] := Parts[1]; end;
+        4:
+          begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[2]; V[3] := Parts[3]; end;
+      else
+        Continue; // invalid shorthand: don't expand
+      end;
+      Top := V[0]; Right := V[1]; Bottom := V[2]; Left := V[3];
+      // don't append a longhand that is explicitly declared (original wins)
+      if not HasPropName(Items, Prefix + '-top') then AppendDecl(Items, Prefix + '-top', Top);
+      if not HasPropName(Items, Prefix + '-right') then AppendDecl(Items, Prefix + '-right', Right);
+      if not HasPropName(Items, Prefix + '-bottom') then AppendDecl(Items, Prefix + '-bottom', Bottom);
+      if not HasPropName(Items, Prefix + '-left') then AppendDecl(Items, Prefix + '-left', Left);
+    end;
+  Result := TGpCssComputedStyle.Create(Items);
 end;
 
 function DefaultGpStyleMediaCtx: TGpMediaContext; inline;
@@ -470,6 +591,7 @@ begin
     Exit(TGpComputedStyle.Create(nil));
 
   Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
+  Base := ExpandShorthands(Base);
 
   // ---- custom properties first (inherited; own value else parent; `inherit`/`initial` keywords) ----
   // gather custom-property names from base + parent

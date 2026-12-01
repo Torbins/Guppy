@@ -122,6 +122,40 @@ begin
       Check(StyleOf(Doc, 'span').GetPropertyValue('frobnicate') = 'blah', 'unknown prop passthrough');
     finally Doc.Free; end;
 
+    // `margin`/`padding` 4-value shorthand expansion -> longhands
+    Sheet := TGpCss.ParseStyleSheet('span { margin: 1px 2px 3px 4px; padding: 5px; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var MS := TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets);
+      Check(MS.GetPropertyValue('margin-top') = '1px', 'margin shorthand top');
+      Check(MS.GetPropertyValue('margin-right') = '2px', 'margin shorthand right');
+      Check(MS.GetPropertyValue('margin-bottom') = '3px', 'margin shorthand bottom');
+      Check(MS.GetPropertyValue('margin-left') = '4px', 'margin shorthand left');
+      Check(MS.GetPropertyValue('margin') = '1px 2px 3px 4px', 'margin key retained');
+      Check(MS.GetPropertyValue('padding-top') = '5px', 'padding 1-value top');
+      Check(MS.GetPropertyValue('padding-right') = '5px', 'padding 1-value right');
+      Check(MS.GetPropertyValue('padding-bottom') = '5px', 'padding 1-value bottom');
+      Check(MS.GetPropertyValue('padding-left') = '5px', 'padding 1-value left');
+    finally Doc.Free; end;
+
+    // 2-value and 3-value forms; explicit longhand wins over shorthand
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('span { margin: 1px 2px; } span { padding: 1px 2px 3px; padding-left: 9px; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var MS2 := TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets);
+      Check(MS2.GetPropertyValue('margin-top') = '1px', 'margin 2v top');
+      Check(MS2.GetPropertyValue('margin-right') = '2px', 'margin 2v right');
+      Check(MS2.GetPropertyValue('margin-bottom') = '1px', 'margin 2v bottom');
+      Check(MS2.GetPropertyValue('margin-left') = '2px', 'margin 2v left');
+      Check(MS2.GetPropertyValue('padding-top') = '1px', 'padding 3v top');
+      Check(MS2.GetPropertyValue('padding-right') = '2px', 'padding 3v right');
+      Check(MS2.GetPropertyValue('padding-bottom') = '3px', 'padding 3v bottom');
+      Check(MS2.GetPropertyValue('padding-left') = '9px', 'padding explicit longhand wins');
+    finally Doc.Free; end;
+
     // `TGpMediaContext` in cascade via `ComputedStyleCtx` (@media/@supports)
     Sheet := TGpCss.ParseStyleSheet('span { color: red; } @media print { span { color: blue; } } @media (min-width: 600px) { span { background-color: green; } }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
