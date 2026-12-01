@@ -80,10 +80,76 @@ begin
     Check(ColorCtx(Sheets, Ctx) = 'red', '@media print no on screen');
     Sheet.Free;
 
-    // @layer (no priority staged; nested rules included in order)
+    // ---- @layer ordering (CSS Cascade 5) ----
+    // unlayered styles take precedence over layered (normal declarations)
     Sheet := TGpCss.ParseStyleSheet('@layer base { span { color: red; } } span { color: blue; }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
-    Check(Color(Sheets) = 'blue', '@layer no priority, order');
+    Check(Color(Sheets) = 'blue', '@layer unlayered wins over layered');
+    Sheet.Free;
+
+    // later layers take precedence over earlier (normal); source order within rules irrelevant
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: green; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer later layer wins');
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('@layer b { span { color: green; } } @layer a { span { color: red; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', '@layer registration order, not source order');
+    Sheet.Free;
+
+    // @layer statement form (no block) establishes order; comma lists
+    Sheet := TGpCss.ParseStyleSheet('@layer a, b; @layer b { span { color: green; } } @layer a { span { color: red; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer statement ordering');
+    Sheet.Free;
+
+    // layer order sorts before specificity
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { * { color: green; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer order before specificity');
+    Sheet.Free;
+
+    // !important reverses layer order; layered !important beats unlayered !important
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red !important; } } @layer b { span { color: green !important; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', '@layer !important reversal');
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: green; } } @layer b { span { color: red; } }' +
+      '@layer a { span { color: green !important; } } @layer b { span { color: red !important; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer !important earlier layer wins');
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red !important; } } span { color: blue !important; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'red', '@layer !important layered beats unlayered');
+    Sheet.Free;
+
+    // anonymous layers: distinct, ordered by occurrence, never matchable by name
+    Sheet := TGpCss.ParseStyleSheet('@layer { span { color: red; } } span { color: blue; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'blue', '@layer anonymous vs unlayered');
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('@layer { span { color: red; } } @layer { span { color: green; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer anonymous ordered by occurrence');
+    Sheet.Free;
+
+    // nested layers: dotted names; nested layer ordered after parent's own styles
+    Sheet := TGpCss.ParseStyleSheet('@layer a { @layer b { span { color: green; } } } @layer a { span { color: red; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer nested a.b ordered after a');
+    Sheet.Free;
+
+    // @layer repeated blocks share one layer; ordered by rule order within layer
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer a { span { color: green; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer repeated blocks same layer');
+    Sheet.Free;
+
+    // @layer inside @media applies when media matches
+    Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @media screen { @layer b { span { color: green; } } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Check(Color(Sheets) = 'green', '@layer inside @media');
     Sheet.Free;
 
     // ---- plain Gp.Style still works via TGpCss.GetComputedStyle ----

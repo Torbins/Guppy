@@ -8,8 +8,10 @@ unit Gp.Css;
 // Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
 // CSS Syntax Level 3 tokenization/parsing; Selectors Level 4 subset matching.
 // getComputedStyle here is a *staging* cascade subset, not full CSS computed
-// values: no inheritance, no initial/unset/inherit/revert, no var(), no layers,
+// values: no inheritance, no initial/unset/inherit/revert, no var(),
 // no UA stylesheet, no property normalization, no at-rule context matching.
+// @layer ordering (CSS Cascade 5) is staged: ordered named/anonymous/nested
+// layers + statement ordering; no revert-layer, no origin reversal.
 // Unsupported = not supported; invalid selectors never match (no exception).
 
 {$ALIGN 8}
@@ -2730,11 +2732,13 @@ type
     Important, IsInline: Boolean;
     Specificity: TGpCssSpecificity;
     Order: Integer;
+    Layered: Boolean;    // inside a named/anonymous @layer (not style attribute)
+    LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
   end;
 
 function CompareCandidate(const A, B: TGpCssCandidate): Integer;
 begin
-  // ascending; last applied wins (staging subset: no origin/layer reversal)
+  // ascending; last applied wins (staging subset: no origin reversal)
   if A.Important <> B.Important then
   begin
     if A.Important then
@@ -2750,6 +2754,30 @@ begin
     else
       Result := -1;
     Exit;
+  end;
+  // @layer ordering (CSS Cascade 5) sorts before specificity; style attribute exempt.
+  // Unlayered sorts last for normal declarations, first for !important;
+  // layer order reversed for !important. A.Important = B.Important here.
+  if (not A.IsInline) and (not B.IsInline) then
+  begin
+    if A.Layered <> B.Layered then
+    begin
+      if A.Important then
+        Result := Ord(A.Layered) - Ord(B.Layered)
+      else
+        Result := Ord(B.Layered) - Ord(A.Layered);
+      Exit;
+    end;
+    if A.Layered and B.Layered and (A.LayerOrder <> B.LayerOrder) then
+    begin
+      if A.LayerOrder < B.LayerOrder then
+        Result := -1
+      else
+        Result := 1;
+      if A.Important then
+        Result := -Result;
+      Exit;
+    end;
   end;
   Result := A.Specificity.Compare(B.Specificity);
   if Result <> 0 then
@@ -2770,12 +2798,96 @@ begin
   Result := GetComputedStyleCtx(AElement, ASheets, DefaultCtx);
 end;
 
-procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; var Flat: TArray<TGpCssStyleRule>);
+type
+  TGpCssFlatRule = record
+    Rule: TGpCssStyleRule;
+    Layered: Boolean;    // inside a named/anonymous @layer
+    LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
+  end;
+
+function IndexOfLayerName(const Names: TArray<string>; const Name: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Names) do
+    if Names[I] = Name then
+      Exit(I);
+  Result := -1;
+end;
+
+procedure RegisterLayer(var Names: TArray<string>; const Name: string);
+begin
+  if Name = '' then
+    Exit;
+  if IndexOfLayerName(Names, Name) >= 0 then
+    Exit;
+  SetLength(Names, Length(Names) + 1);
+  Names[High(Names)] := Name;
+end;
+
+// `a.b.c` registers `a`, `a.b`, `a.b.c` in order (CSS Cascade 5 nested layers)
+procedure RegisterLayerPath(var Names: TArray<string>; const Name: string);
+var
+  P: Integer;
+begin
+  if Name = '' then
+    Exit;
+  for P := 1 to Length(Name) - 1 do
+    if Name[P] = '.' then
+      RegisterLayer(Names, Copy(Name, 1, P - 1));
+  RegisterLayer(Names, Name);
+end;
+
+function NormalizeLayerName(const S: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+    if S[I] > ' ' then
+      Result := Result + S[I];
+end;
+
+function SplitLayerNames(const S: string): TArray<string>;
+var
+  I: Integer;
+  Cur, Part: string;
+begin
+  Result := nil;
+  Cur := '';
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I > Length(S)) or (S[I] = ',') then
+    begin
+      Part := NormalizeLayerName(Cur);
+      if Part <> '' then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Part;
+      end;
+      Cur := '';
+    end
+    else
+      Cur := Cur + S[I];
+  end;
+end;
+
+function ChildLayerName(const Parent, Child: string): string;
+begin
+  if Parent = '' then
+    Result := Child
+  else
+    Result := Parent + '.' + Child;
+end;
+
+procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; const CurrentLayer: string;
+  var Flat: TArray<TGpCssFlatRule>; var LayerNames: TArray<string>; var AnonCounter: Integer);
 var
   R: TGpCssRule;
   AR: TGpCssAtRule;
   I: Integer;
-  LName: string;
+  LName, ChildLayer, PreludeName: string;
+  Names: TArray<string>;
 begin
   if Rules = nil then
     Exit;
@@ -2787,7 +2899,9 @@ begin
     if R.Kind = gpCssRuleStyle then
     begin
       SetLength(Flat, Length(Flat) + 1);
-      Flat[High(Flat)] := TGpCssStyleRule(R);
+      Flat[High(Flat)].Rule := TGpCssStyleRule(R);
+      Flat[High(Flat)].Layered := CurrentLayer <> '';
+      Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, CurrentLayer);
       Continue;
     end;
     // at-rule contexts (staging)
@@ -2796,17 +2910,35 @@ begin
     if (LName = 'supports') then
     begin
       if TGpCss.Supports(AR.Prelude) then
-        AddStyleRules(AR.NestedRules, Ctx, Flat);
+        AddStyleRules(AR.NestedRules, Ctx, CurrentLayer, Flat, LayerNames, AnonCounter);
     end
     else if (LName = 'media') then
     begin
       if TGpCss.MediaMatches(AR.Prelude, Ctx) then
-        AddStyleRules(AR.NestedRules, Ctx, Flat);
+        AddStyleRules(AR.NestedRules, Ctx, CurrentLayer, Flat, LayerNames, AnonCounter);
     end
     else if (LName = 'layer') then
     begin
-      // `@layer`: no layer priority staged; include nested rules in order
-      AddStyleRules(AR.NestedRules, Ctx, Flat);
+      if AR.HasBlock then
+      begin
+        // block form: named (dotted) or anonymous layer
+        PreludeName := NormalizeLayerName(AR.Prelude);
+        if PreludeName = '' then
+        begin
+          Inc(AnonCounter);
+          PreludeName := '#' + IntToStr(AnonCounter); // anonymous: distinct, unrepeatable
+        end;
+        ChildLayer := ChildLayerName(CurrentLayer, PreludeName);
+        RegisterLayerPath(LayerNames, ChildLayer);
+        AddStyleRules(AR.NestedRules, Ctx, ChildLayer, Flat, LayerNames, AnonCounter);
+      end
+      else
+      begin
+        // statement form `@layer a, b;`: register order only (nested under current layer)
+        Names := SplitLayerNames(AR.Prelude);
+        for var J := 0 to High(Names) do
+          RegisterLayerPath(LayerNames, ChildLayerName(CurrentLayer, Names[J]));
+      end;
     end;
     // other at-rules: no nested cascade staged
   end;
@@ -2821,16 +2953,19 @@ var
   InlineDecls: TGpCssDeclarationList;
   Sheet: TGpCssStyleSheet;
   StyleRule: TGpCssStyleRule;
-  Flat: TArray<TGpCssStyleRule>;
+  Flat: TArray<TGpCssFlatRule>;
   Sel: TGpCssComplexSelector;
   Spec: TGpCssSpecificity;
   Decl: TGpCssDeclaration;
   I, J, K: Integer;
+  LayerNames: TArray<string>;
+  AnonCounter: Integer;
   // sorted result accumulation
   ResultItems: TGpCssDeclarationList;
   Key: string;
 
-  procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer);
+  procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
+    const ALayered: Boolean; const ALayerOrder: Integer);
   begin
     SetLength(Cands, CandCount + 1);
     Cands[CandCount].PropKey := PropKey(AProp);
@@ -2840,6 +2975,8 @@ var
     Cands[CandCount].IsInline := AInline;
     Cands[CandCount].Specificity := ASpec;
     Cands[CandCount].Order := AOrder;
+    Cands[CandCount].Layered := ALayered;
+    Cands[CandCount].LayerOrder := ALayerOrder;
     Inc(CandCount);
   end;
 
@@ -2848,19 +2985,20 @@ begin
   CandCount := 0;
   Order := 0;
 
-  // author stylesheets (top-level style rules only; at-rule contexts not evaluated РІР‚вЂќ staging)
-    // author stylesheets; at-rule contexts @supports/@media/@layer flattened (staging)
+  // author stylesheets; at-rule contexts @supports/@media/@layer flattened; @layer order tracked (staging)
   Flat := nil;
+  LayerNames := nil;
+  AnonCounter := 0;
   for K := 0 to High(ASheets) do
   begin
     Sheet := ASheets[K];
     if Sheet = nil then
       Continue;
-    AddStyleRules(Sheet.Rules, AMediaContext, Flat);
+    AddStyleRules(Sheet.Rules, AMediaContext, '', Flat, LayerNames, AnonCounter);
   end;
   for I := 0 to High(Flat) do
   begin
-    StyleRule := Flat[I];
+    StyleRule := Flat[I].Rule;
     if StyleRule.InvalidSelector then
       Continue;
     // find specificity of matching selector in list
@@ -2873,7 +3011,7 @@ begin
         for var D := 0 to High(StyleRule.Declarations) do
         begin
           Decl := StyleRule.Declarations[D];
-          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order);
+          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order, Flat[I].Layered, Flat[I].LayerOrder);
           Inc(Order);
         end;
         Break; // one match per rule; source order preserved
@@ -2888,7 +3026,7 @@ begin
       InlineDecls := TGpCss.ParseDeclarations(InlineStyle);
       for I := 0 to High(InlineDecls) do
       begin
-        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True, TGpCssSpecificity.Create(1, 0, 0), Order);
+        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True, TGpCssSpecificity.Create(1, 0, 0), Order, False, -1);
         Inc(Order);
       end;
     end;
