@@ -17,7 +17,7 @@ unit Gp.Events;
 // `AddEventListener(..., ASignal)`. Abort removes listeners + fires `abort`.
 // One listener per (type,capture); re-add ignored. Staged: no `composedPath`,
 // no shadow DOM, no `relatedTarget`, no `eventPhase` for non-DOM targets,
-// no `passive` enforcement. `passive` stored.
+// `passive` enforced (passive listener `preventDefault` is ignored).
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -46,6 +46,7 @@ type
     FDefaultPrevented: Boolean;
     FPropagationStopped: Boolean;
     FImmediatePropagationStopped: Boolean;
+    FInPassive: Boolean;
     FTimeStamp: UInt64;
   public
     constructor Create(const AType: string; const ABubbles: Boolean = False; const ACancelable: Boolean = False; const AComposed: Boolean = False);
@@ -134,19 +135,19 @@ constructor TGpEvent.Create(const AType: string; const ABubbles, ACancelable, AC
 begin
   inherited Create;
   FType := AType; FBubbles := ABubbles; FCancelable := ACancelable; FComposed := AComposed;
-  FEventPhase := gpPhaseNone; FDefaultPrevented := False; FPropagationStopped := False; FImmediatePropagationStopped := False;
+  FEventPhase := gpPhaseNone; FDefaultPrevented := False; FPropagationStopped := False; FImmediatePropagationStopped := False; FInPassive := False;
   FTimeStamp := UInt64(TThread.GetTickCount64);
 end;
 
 procedure TGpEvent.PreventDefault;
-begin if FCancelable then FDefaultPrevented := True; end;
+begin if FCancelable and not FInPassive then FDefaultPrevented := True; end;
 
 procedure TGpEvent.StopPropagation; begin FPropagationStopped := True; end;
 procedure TGpEvent.StopImmediatePropagation; begin FImmediatePropagationStopped := True; FPropagationStopped := True; end;
 
 procedure TGpEvent.Reset(const ANewTarget: TObject);
 begin
-  FTarget := ANewTarget; FCurrentTarget := nil; FEventPhase := gpPhaseNone;
+  FTarget := ANewTarget; FCurrentTarget := nil; FEventPhase := gpPhaseNone; FInPassive := False;
   FDefaultPrevented := False; FPropagationStopped := False; FImmediatePropagationStopped := False;
 end;
 
@@ -279,12 +280,14 @@ begin
       if (Target.FListeners[J].EType = Entry.EType) and (Target.FListeners[J].Capture = Entry.Capture)  then
       begin StillThere := True; Break; end;
     if not StillThere then Continue;
-    // invoke; no exception crosses dispatch
+    // invoke; no exception crosses dispatch; passive listeners can't preventDefault
+    Ev.FInPassive := Entry.Passive;
     try
       Entry.Listener(Ev);
     except
       // swallow; event dispatch continues (staged). no rethrow across boundary
     end;
+    Ev.FInPassive := False;
     if Entry.Once then Target.RemoveEventListener(Entry.EType, nil, Entry.Capture);
   end;
 end;
