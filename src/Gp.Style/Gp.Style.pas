@@ -18,7 +18,7 @@ unit Gp.Style;
 // context (screen 1024x768 landscape light); `ComputedStyleCtx` /
 // `ComputedStyleFromCtx` accept `TGpMediaContext`.
 // NOT full CSS: no origin reversal, no CSS nesting,
-// `margin`/`padding` + `border-width`/`border-style`/`border-color` 4-value + `overflow` 1/2-value shorthand expansion staged (explicit longhand
+// `margin`/`padding` + `border-width`/`border-style`/`border-color` 4-value + `overflow` 1/2-value + `border` (all-sides) shorthand expansion staged (explicit longhand
 // wins; no shorthand-vs-longhand ordering across origins/orders);
 // no full shorthand expansion / property normalization,
 // no computed-value type conversion, no `@scope`.
@@ -471,6 +471,27 @@ begin
   Items[High(Items)].Value := Value;
 end;
 
+function IsBorderStyleKw(const L: string): Boolean;
+begin
+  Result := (L = 'none') or (L = 'hidden') or (L = 'dotted') or (L = 'dashed') or (L = 'solid') or
+    (L = 'double') or (L = 'groove') or (L = 'ridge') or (L = 'inset') or (L = 'outset');
+end;
+
+function IsBorderWidthVal(const L: string): Boolean;
+begin
+  Result := (L = 'thin') or (L = 'medium') or (L = 'thick');
+  if Result then
+    Exit;
+  Result := (L <> '') and CharInSet(L[1], ['0'..'9', '.', '+', '-']);
+end;
+
+procedure ApplyBorderSide(var Items: TGpCssDeclarationList; const Side, W, St, Col: string);
+begin
+  if not HasPropName(Items, 'border-' + Side + '-width') then AppendDecl(Items, 'border-' + Side + '-width', W);
+  if not HasPropName(Items, 'border-' + Side + '-style') then AppendDecl(Items, 'border-' + Side + '-style', St);
+  if not HasPropName(Items, 'border-' + Side + '-color') then AppendDecl(Items, 'border-' + Side + '-color', Col);
+end;
+
 // `margin`/`padding` 4-value shorthand -> longhands; explicit longhands win
 // (originals first; expanded appended; CssItemGet returns first match).
 // staged subset; no shorthand-vs-longhand ordering across origins/orders.
@@ -550,6 +571,31 @@ begin
     if Length(Parts) = 2 then OY := Parts[1] else OY := Parts[0];
     if not HasPropName(Items, 'overflow-x') then AppendDecl(Items, 'overflow-x', OX);
     if not HasPropName(Items, 'overflow-y') then AppendDecl(Items, 'overflow-y', OY);
+  end;
+  // `border` shorthand -> all-sides width+style+color; unspecified reset to initial
+  for I := 0 to CS.Count - 1 do
+  begin
+    Name := AsciiLower(CS.Items[I].Name);
+    if Name <> 'border' then Continue;
+    Parts := SplitTopLevelSpace(Trim(CS.Items[I].Value));
+    if Length(Parts) = 0 then Continue;
+    var BW: string := 'medium';
+    var BSt: string := 'none';
+    var BCol: string := 'currentcolor';
+    for var BI := 0 to High(Parts) do
+    begin
+      var LP := AsciiLower(Parts[BI]);
+      if IsBorderStyleKw(LP) then
+        BSt := Parts[BI]
+      else if IsBorderWidthVal(LP) then
+        BW := Parts[BI]
+      else
+        BCol := Parts[BI];
+    end;
+    ApplyBorderSide(Items, 'top', BW, BSt, BCol);
+    ApplyBorderSide(Items, 'right', BW, BSt, BCol);
+    ApplyBorderSide(Items, 'bottom', BW, BSt, BCol);
+    ApplyBorderSide(Items, 'left', BW, BSt, BCol);
   end;
   Result := TGpCssComputedStyle.Create(Items);
 end;

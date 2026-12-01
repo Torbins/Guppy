@@ -175,6 +175,33 @@ begin
       Check(BS.GetPropertyValue('overflow-y') = 'scroll', 'overflow y');
     finally Doc.Free; end;
 
+    // `border` shorthand -> all-sides width+style+color; unspecified reset to initial
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('span { border: 1px solid red; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var BD := TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets);
+      Check(BD.GetPropertyValue('border-top-width') = '1px', 'border width');
+      Check(BD.GetPropertyValue('border-left-style') = 'solid', 'border style');
+      Check(BD.GetPropertyValue('border-top-color') = 'red', 'border color');
+      Check(BD.GetPropertyValue('border-right-width') = '1px', 'border all sides width');
+      Check(BD.GetPropertyValue('border-bottom-style') = 'solid', 'border all sides style');
+      Check(BD.GetPropertyValue('border-right-color') = 'red', 'border all sides color');
+    finally Doc.Free; end;
+
+    // `border` parts in any order; omitted parts reset to initial
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('span { border: red dashed; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var BD2 := TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets);
+      Check(BD2.GetPropertyValue('border-top-color') = 'red', 'border any order color');
+      Check(BD2.GetPropertyValue('border-top-style') = 'dashed', 'border any order style');
+      Check(BD2.GetPropertyValue('border-top-width') = 'medium', 'border width reset');
+    finally Doc.Free; end;
+
     // `TGpMediaContext` in cascade via `ComputedStyleCtx` (@media/@supports)
     Sheet := TGpCss.ParseStyleSheet('span { color: red; } @media print { span { color: blue; } } @media (min-width: 600px) { span { background-color: green; } }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
