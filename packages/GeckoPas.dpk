@@ -32,6 +32,7 @@ contains
   Gp.Style in '..\src\Gp.Style\Gp.Style.pas',
   Gp.Layout in '..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Render in '..\src\Gp.Render\Gp.Render.pas',
+  Gp.RendererSoft in '..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Events in '..\src\Gp.Events\Gp.Events.pas';
 
 end.
