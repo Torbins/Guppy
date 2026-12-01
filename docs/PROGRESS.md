@@ -16,6 +16,8 @@
 - **`Gp.Events`:** `Gp.Events` `TGpEvent`, `TGpCustomEvent`, `TGpEventTarget`, `TGpEventListener`, `TGpEventPhase`, `AddEventListener`/`RemoveEventListener`/`DispatchEvent`; dispatch capture→at-target→bubble; `once`, `capture`, `passive`, `preventDefault`, `stopPropagation`, `stopImmediatePropagation`, `CustomEvent`; listeners non-owning `reference to procedure`, no exception across dispatch, duplicate ignore; `TGpNode` inherits `TGpEventTarget`, `ParentEventTarget`→`Parent`. `GpDomEventTests`. Not staged: `signal`/`AbortController`, `composedPath`, shadow DOM, `relatedTarget`, `passive` enforcement. Added `Gp.Events` to `GeckoPas.dpk`.
 - **`Gp.Dom` mutation:** `InsertBefore`, `ReplaceChild`, `Remove`, `ReplaceWith`, `Append`, `Prepend`, `InsertAdjacentHTML`, `TextContent` setter, `InnerHTML` get/set, `OuterHTML`, `Data` setter, re-parenting, void-element HTML serialization + escaping; `for-in` snapshot. `GpDomMutationTests`.
 
+- **`Gp.Dom` mutation observation (Phase 3 step 27):** `TGpMutationObserver`, `TGpMutationRecord`, `TGpMutationObserverInit`, `TGpMutationType`, `TGpMutationCallback`; observe/disconnect; `childList`, `attributes`, `characterData`, `subtree`, `attributeFilter`, `attributeOldValue`, `characterDataOldValue`; hooks on `AppendChild`/`InsertBefore`/`RemoveChild`/`ReplaceChild`, `SetAttribute`/`RemoveAttribute`, `Data` setter; re-parenting emits removal+insertion; freed observed targets unregister. **Staged:** synchronous delivery per primitive mutation (no microtask/batching); `Clear` not instrumented (frees children); removal records reference detached not-freed nodes; no `takeRecords`. `GpDomMutationObserverTests`.
+
 - **`Gp.Css` `@supports` + `@media`:** `TGpCss.Supports`, `IsSupportedProperty`, `TGpMediaContext`, `TGpCss.MediaMatches`. `@supports` conditions (`(prop:value)`, `not`, `and`, `or`, `selector(...)`, nested groups, known-property list + custom `--x`, staged non-empty-value); `@media` (media type, `all`,`screen`,`print`, `not`, `only`, `and`, comma list, `(min/max-width)`, `(min/max-height)`, `(width)`, `(height)`, `(orientation)`, `(color-scheme)`/`(prefers-color-scheme)`, `(prefers-reduced-motion)`, `(hover)`, `(pointer)`, px/em/rem lengths); garbage→no-match. **Staged subset:** no full value grammar, no `@layer`, no `CSS.supports` DOM hook, `@media`/`@supports` not yet fed into `Gp.Style` cascade. `GpCssAtRuleTests`.
 
 - **`@supports`/`@media`/`@layer`-in-cascade:** `TGpCss.GetComputedStyle` now `TGpCss.GetComputedStyleCtx(E, sheets, mediaContext)` (2-arg keeps default `screen` 1024×768 landscape/light); nested style rules inside `@supports` (when `Supports(prelude)`), `@media` (when `MediaMatches(prelude, ctx)`), and `@layer` (nested included in order) are flattened into the cascade preserving source order; other at-rules not evaluated. **No `@layer` priority** staged. `GpCssCascadeTests`.
@@ -24,14 +26,14 @@
 
 - **Win64 dcc64 37.0.**
 - Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpCssTests PASS`, `GpCssAtRuleTests PASS`, `GpCssCascadeTests PASS`, `GpStyleTests PASS`.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpDomMutationObserverTests PASS`, `GpCssTests PASS`, `GpCssAtRuleTests PASS`, `GpCssCascadeTests PASS`, `GpStyleTests PASS`.
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 
 ## Not yet done
 
 - `Gp.Html.TreeBuilder` is not full HTML5 tree construction; no raw-text `<script>`/`<style>`, no `<template>`, no implied `<html>`/`<head>`/`<body>`, no table foster parenting, no full formatting reconstruction, no foreign content.
 - No full `Gp.Dom` mutation/events; no layout, no paint, no `Gp.Render`, no `Gp.Js`, no `Gp.Net`, no `Gp.Web`, no `TGeckoPasBrowser`.
-- `Gp.Css` is tokenizer/parser + selector matching + a **staged** `getComputedStyle` subset; `Gp.Style` adds a staged property subset + inheritance + `inherit`/`initial`/`unset`/`revert` + `var()` on top; not full CSS: no origin/layer reversal, UA stylesheet, at-rule context matching (`@media`/`@supports` in cascade), CSS nesting, dynamic pseudo-classes (`:hover` etc.), `:has`, pseudo-elements, namespaces, shorthand expansion, property normalization, CSSOM mutation, `revert-layer`, `@scope`.
+- `Gp.Css` is tokenizer/parser + selector matching + a **staged** `getComputedStyle` subset; `Gp.Style` adds a staged property subset + inheritance + `inherit`/`initial`/`unset`/`revert` + `var()` on top; not full CSS: no origin/layer reversal, UA stylesheet, CSS nesting, dynamic pseudo-classes (`:hover` etc.), `:has`, pseudo-elements, namespaces, shorthand expansion, property normalization, CSSOM mutation, `revert-layer`, `@scope`.
 - No WPT/reftest run; no standards conformance claim.
 
 ## Continue from here
@@ -43,3 +45,4 @@
 5. Keep `firefox/` read-only reference only.
 
 See `docs/PLAN.md`; `docs/BORROWING.md`.
+

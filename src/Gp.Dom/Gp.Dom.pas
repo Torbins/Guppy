@@ -36,6 +36,57 @@ type
   TGpNodeList = TArray<TGpNode>;
   TGpElementList = TArray<TGpElement>;
 
+  // ---------- mutation observation (Phase 3 step 27; staged) ----------
+  // Synchronous delivery per primitive mutation (no microtask queue); hooks
+  // live on the primitives AppendChild/InsertBefore/RemoveChild/ReplaceChild/
+  // SetAttribute/RemoveAttribute/SetData. Clear is not instrumented (frees
+  // children); removal records only reference detached, not freed, nodes.
+  TGpMutationType = (
+    gpMutationChildList,
+    gpMutationAttributes,
+    gpMutationCharacterData
+  );
+
+  TGpMutationRecord = record
+    MutationType: TGpMutationType;
+    Target: TGpNode;              // node whose children/attributes/data changed
+    AddedNodes: TGpNodeList;      // childList: nodes added (single entry)
+    RemovedNodes: TGpNodeList;    // childList: nodes removed (single entry)
+    PreviousSibling: TGpNode;     // childList siblings at time of change
+    NextSibling: TGpNode;
+    AttributeName: string;        // attributes: lowercase name
+    HasOldValue: Boolean;         // OldValue valid?
+    OldValue: string;             // prior value; per-observer filtered
+  end;
+
+  TGpMutationObserver = class;
+
+  TGpMutationCallback = reference to procedure(const ARecord: TGpMutationRecord;
+    AObserver: TGpMutationObserver);
+
+  TGpMutationObserverInit = record
+    ChildList: Boolean;           // observe child insertions/removals
+    Attributes: Boolean;          // observe attribute changes
+    CharacterData: Boolean;       // observe text/comment data changes
+    Subtree: Boolean;             // include descendants of target
+    AttributeOldValue: Boolean;   // include prior attribute value
+    CharacterDataOldValue: Boolean; // include prior character data
+    AttributeFilter: TArray<string>; // lowercase names; empty = all
+    class function Default: TGpMutationObserverInit; static;
+  end;
+
+  TGpMutationObserver = class
+  private
+    FCallback: TGpMutationCallback;
+    FTargets: TGpNodeList;
+    FInits: TArray<TGpMutationObserverInit>;
+  public
+    constructor Create(ACallback: TGpMutationCallback);
+    destructor Destroy; override;
+    procedure Observe(ATarget: TGpNode; const AOptions: TGpMutationObserverInit);
+    procedure Disconnect;
+  end;
+
   TGpAttr = record
     Name: string;
     Value: string;
@@ -52,6 +103,8 @@ type
     FParent: TGpNode;
     FChildren: TArray<TGpNode>;
     FAttributes: TArray<TGpAttr>;
+    FDestroying: Boolean;
+    procedure SetData(const AValue: string);
     function GetChildCount: Integer; inline;
     function GetChild(Index: Integer): TGpNode; inline;
     function GetTextContent: string;
@@ -80,7 +133,7 @@ type
     function Clone(const ADeep: Boolean = True): TGpNode;
     property Kind: TGpNodeKind read FKind;
     property Name: string read FName;
-    property Data: string read FData write FData;
+    property Data: string read FData write SetData;
     property Parent: TGpNode read FParent;
     property Children: TGpNodeList read FChildren;
     property ChildCount: Integer read GetChildCount;
@@ -185,6 +238,225 @@ function IsSpace(C: Char): Boolean; inline;
 begin
   Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13) or (C = #12);
 end;
+
+// ---------- mutation observation ----------
+
+var
+  GMutationObservers: TArray<TGpMutationObserver> = nil;
+
+class function TGpMutationObserverInit.Default: TGpMutationObserverInit;
+begin
+  Result.ChildList := False;
+  Result.Attributes := False;
+  Result.CharacterData := False;
+  Result.Subtree := False;
+  Result.AttributeOldValue := False;
+  Result.CharacterDataOldValue := False;
+  Result.AttributeFilter := nil;
+end;
+
+constructor TGpMutationObserver.Create(ACallback: TGpMutationCallback);
+begin
+  inherited Create;
+  FCallback := ACallback;
+  FTargets := nil;
+  FInits := nil;
+  SetLength(GMutationObservers, Length(GMutationObservers) + 1);
+  GMutationObservers[High(GMutationObservers)] := Self;
+end;
+
+destructor TGpMutationObserver.Destroy;
+var I, K: Integer;
+begin
+  Disconnect;
+  FCallback := nil;
+  for I := High(GMutationObservers) downto 0 do
+    if GMutationObservers[I] = Self then
+    begin
+      for K := I to Length(GMutationObservers) - 2 do
+        GMutationObservers[K] := GMutationObservers[K + 1];
+      SetLength(GMutationObservers, Length(GMutationObservers) - 1);
+    end;
+  inherited Destroy;
+end;
+
+procedure TGpMutationObserver.Disconnect;
+begin
+  // clears all observations; observer stays registered and can Observe again
+  // (DOM semantic); only Destroy removes it from the global registry
+  FTargets := nil;
+  FInits := nil;
+end;
+
+procedure TGpMutationObserver.Observe(ATarget: TGpNode; const AOptions: TGpMutationObserverInit);
+var I, N: Integer;
+begin
+  if ATarget = nil then Exit;
+  // re-observing a target replaces its options (DOM semantic)
+  for I := 0 to Length(FTargets) - 1 do
+    if FTargets[I] = ATarget then
+    begin
+      FInits[I] := AOptions;
+      Exit;
+    end;
+  N := Length(FTargets);
+  SetLength(FTargets, N + 1);
+  SetLength(FInits, N + 1);
+  FTargets[N] := ATarget;
+  FInits[N] := AOptions;
+end;
+
+function IsSelfOrAncestor(ANode, AMaybeAncestor: TGpNode): Boolean;
+var N: TGpNode;
+begin
+  N := ANode;
+  while N <> nil do
+  begin
+    if N = AMaybeAncestor then Exit(True);
+    N := N.Parent;
+  end;
+  Result := False;
+end;
+
+procedure UnregisterObservedTarget(ATarget: TGpNode);
+var O: TGpMutationObserver; I, K: Integer;
+begin
+  for O in GMutationObservers do
+  begin
+    I := 0;
+    while I < Length(O.FTargets) do
+      if O.FTargets[I] = ATarget then
+      begin
+        for K := I to Length(O.FTargets) - 2 do
+        begin
+          O.FTargets[K] := O.FTargets[K + 1];
+          O.FInits[K] := O.FInits[K + 1];
+        end;
+        SetLength(O.FTargets, Length(O.FTargets) - 1);
+        SetLength(O.FInits, Length(O.FInits) - 1);
+      end
+      else Inc(I);
+  end;
+end;
+
+function AttributeFilterMatch(const Filter: TArray<string>; const AName: string): Boolean;
+var F: string;
+begin
+  if Length(Filter) = 0 then Exit(True);
+  for F in Filter do if SameText(F, AName) then Exit(True);
+  Result := False;
+end;
+
+procedure EmitMutation(const ARecord: TGpMutationRecord);
+var
+  Snapshot: TArray<TGpMutationObserver>;
+  O: TGpMutationObserver;
+  I: Integer;
+  Init: TGpMutationObserverInit;
+  Emitted: TGpMutationRecord;
+  Matched: Boolean;
+begin
+  if Length(GMutationObservers) = 0 then Exit;
+  // snapshot: callbacks may add/remove observers
+  Snapshot := Copy(GMutationObservers);
+  for O in Snapshot do
+  begin
+    Matched := False;
+    for I := 0 to Length(O.FTargets) - 1 do
+    begin
+      Init := O.FInits[I];
+      if not IsSelfOrAncestor(ARecord.Target, O.FTargets[I]) then Continue;
+      if (not Init.Subtree) and (ARecord.Target <> O.FTargets[I]) then Continue;
+      case ARecord.MutationType of
+        gpMutationChildList:
+          Matched := Init.ChildList;
+        gpMutationCharacterData:
+          Matched := Init.CharacterData;
+        gpMutationAttributes:
+          Matched := Init.Attributes and AttributeFilterMatch(Init.AttributeFilter, ARecord.AttributeName);
+      end;
+      if Matched then Break;
+    end;
+    if not Matched then Continue;
+    Emitted := ARecord;
+    // OldValue inclusion depends on this observer's options
+    if ARecord.MutationType = gpMutationAttributes then
+    begin
+      if not Init.AttributeOldValue then begin Emitted.HasOldValue := False; Emitted.OldValue := ''; end;
+    end
+    else if ARecord.MutationType = gpMutationCharacterData then
+    begin
+      if not Init.CharacterDataOldValue then begin Emitted.HasOldValue := False; Emitted.OldValue := ''; end;
+    end;
+    if Assigned(O.FCallback) then O.FCallback(Emitted, O);
+  end;
+end;
+
+procedure EmitChildList(const ATarget, AAdded, ARemoved, APrev, ANext: TGpNode);
+var R: TGpMutationRecord;
+begin
+  if ATarget.FDestroying then Exit;
+  R.MutationType := gpMutationChildList;
+  R.Target := ATarget;
+  R.AddedNodes := nil;
+  R.RemovedNodes := nil;
+  if AAdded <> nil then begin SetLength(R.AddedNodes, 1); R.AddedNodes[0] := AAdded; end;
+  if ARemoved <> nil then begin SetLength(R.RemovedNodes, 1); R.RemovedNodes[0] := ARemoved; end;
+  R.PreviousSibling := APrev;
+  R.NextSibling := ANext;
+  R.AttributeName := '';
+  R.HasOldValue := False;
+  R.OldValue := '';
+  EmitMutation(R);
+end;
+
+procedure EmitAttribute(const ATarget: TGpNode; const AName, AOldValue: string; AHasOldValue: Boolean);
+var R: TGpMutationRecord;
+begin
+  if ATarget.FDestroying then Exit;
+  R.MutationType := gpMutationAttributes;
+  R.Target := ATarget;
+  R.AddedNodes := nil;
+  R.RemovedNodes := nil;
+  R.PreviousSibling := nil;
+  R.NextSibling := nil;
+  R.AttributeName := LowerCase(AName);
+  R.HasOldValue := AHasOldValue;
+  R.OldValue := AOldValue;
+  EmitMutation(R);
+end;
+
+procedure EmitCharacterData(const ATarget: TGpNode; const AOldValue: string);
+var R: TGpMutationRecord;
+begin
+  if ATarget.FDestroying then Exit;
+  R.MutationType := gpMutationCharacterData;
+  R.Target := ATarget;
+  R.AddedNodes := nil;
+  R.RemovedNodes := nil;
+  R.PreviousSibling := nil;
+  R.NextSibling := nil;
+  R.AttributeName := '';
+  R.HasOldValue := True;
+  R.OldValue := AOldValue;
+  EmitMutation(R);
+end;
+
+function PrevSiblingOf(ANode: TGpNode): TGpNode;
+var Sibs: TGpNodeList; I: Integer;
+begin
+  Result := nil;
+  if ANode.FParent = nil then Exit;
+  Sibs := ANode.FParent.FChildren;
+  for I := 0 to High(Sibs) do
+    if Sibs[I] = ANode then
+    begin
+      if I > 0 then Result := Sibs[I - 1];
+      Exit;
+    end;
+end;
+
+function NextSiblingOf(N: TGpNode): TGpNode; forward;
 
 function SplitGroups(const S: string): TArray<string>;
 var
@@ -400,10 +672,16 @@ constructor TGpNode.Create(const AKind: TGpNodeKind; const AName: string; const 
 begin
   inherited Create;
   FKind := AKind; FName := AName; FData := AData; FParent := nil; FChildren := nil; FAttributes := nil;
+  FDestroying := False;
 end;
 
 destructor TGpNode.Destroy;
-begin Clear; inherited Destroy; end;
+begin
+  FDestroying := True;
+  UnregisterObservedTarget(Self);
+  Clear;
+  inherited Destroy;
+end;
 
 procedure TGpNode.Clear;
 begin
@@ -412,27 +690,34 @@ begin
 end;
 
 function TGpNode.AppendChild(ANode: TGpNode): TGpNode;
+var Prev: TGpNode;
 begin
   if ANode = nil then Exit(nil);
   if ANode.FParent <> nil then ANode.FParent.RemoveChild(ANode);
+  if Length(FChildren) = 0 then Prev := nil else Prev := FChildren[High(FChildren)];
   SetLength(FChildren, Length(FChildren) + 1);
   FChildren[High(FChildren)] := ANode;
   ANode.FParent := Self;
   Result := ANode;
+  EmitChildList(Self, ANode, nil, Prev, nil);
 end;
 
 function TGpNode.RemoveChild(ANode: TGpNode): TGpNode;
 var
   I, K, N: Integer;
+  Prev, Next: TGpNode;
 begin
   Result := nil; N := Length(FChildren);
   for I := 0 to N - 1 do
     if FChildren[I] = ANode then
     begin
       Result := FChildren[I];
+      if I > 0 then Prev := FChildren[I - 1] else Prev := nil;
       for K := I to N - 2 do FChildren[K] := FChildren[K + 1];
       SetLength(FChildren, N - 1);
+      if I <= High(FChildren) then Next := FChildren[I] else Next := nil;
       if Result <> nil then Result.FParent := nil;
+      EmitChildList(Self, nil, Result, Prev, Next);
       Exit;
     end;
 end;
@@ -466,6 +751,7 @@ begin
   FChildren[I] := ANode;
   ANode.FParent := Self;
   Result := ANode;
+  EmitChildList(Self, ANode, nil, PrevSiblingOf(ANode), NextSiblingOf(ANode));
 end;
 
 function TGpNode.ReplaceChild(ANew, AOld: TGpNode): TGpNode;
@@ -484,16 +770,22 @@ begin
   for K := 0 to N - 1 do if FChildren[K] = AOld then begin I := K; Break; end;
   if I < 0 then begin AppendChild(ANew); Exit(AOld); end;
   // remove old
+  var OldPrev: TGpNode;
+  if I > 0 then OldPrev := FChildren[I - 1] else OldPrev := nil;
   for K := I to N - 2 do FChildren[K] := FChildren[K + 1];
   SetLength(FChildren, N - 1);
+  var OldNext: TGpNode;
+  if I <= High(FChildren) then OldNext := FChildren[I] else OldNext := nil;
+  AOld.FParent := nil;
+  EmitChildList(Self, nil, AOld, OldPrev, OldNext); // removal before insertion
   // insert new at I
   N := Length(FChildren);
   SetLength(FChildren, N + 1);
   for K := N - 1 downto I do FChildren[K + 1] := FChildren[K];
   FChildren[I] := ANew;
   ANew.FParent := Self;
-  AOld.FParent := nil;
   Result := AOld;
+  EmitChildList(Self, ANew, nil, PrevSiblingOf(ANew), NextSiblingOf(ANew));
 end;
 
 function TGpNode.Remove: TGpNode;
@@ -516,9 +808,18 @@ begin InsertBefore(ANode, FirstChild); end;
 procedure TGpNode.SetTextContent(const AValue: string);
 begin
   if (FKind = gpNodeText) or (FKind = gpNodeCData) then
-  begin FData := AValue; Exit; end;
+  begin SetData(AValue); Exit; end;
   Clear;
   if AValue <> '' then AppendChild(TGpText.Create(AValue));
+end;
+
+procedure TGpNode.SetData(const AValue: string);
+var Old: string;
+begin
+  Old := FData;
+  FData := AValue;
+  if not FDestroying and (FKind in [gpNodeText, gpNodeCData, gpNodeComment]) then
+    EmitCharacterData(Self, Old);
 end;
 
 // ---------- HTML serialization ----------
@@ -706,24 +1007,38 @@ function TGpElement.GetAttributeOrDefault(const AName, ADefault: string): string
 begin if not GetAttribute(AName, Result) then Result := ADefault; end;
 
 procedure TGpElement.SetAttribute(const AName, AValue: string);
+var OldValue: string; HasOld: Boolean;
 begin
+  OldValue := '';
+  HasOld := False;
   for var I := 0 to Length(FAttributes) - 1 do
     if SameText(FAttributes[I].Name, AName) then
-    begin FAttributes[I].Value := AValue; FAttributes[I].HasValue := True; Exit; end;
+    begin
+      OldValue := FAttributes[I].Value;
+      HasOld := True;
+      FAttributes[I].Value := AValue;
+      FAttributes[I].HasValue := True;
+      EmitAttribute(Self, FAttributes[I].Name, OldValue, HasOld);
+      Exit;
+    end;
   SetLength(FAttributes, Length(FAttributes) + 1);
   FAttributes[High(FAttributes)].Name := LowerCase(AName);
   FAttributes[High(FAttributes)].Value := AValue;
   FAttributes[High(FAttributes)].HasValue := True;
+  EmitAttribute(Self, FAttributes[High(FAttributes)].Name, '', HasOld);
 end;
 
 procedure TGpElement.RemoveAttribute(const AName: string);
-var I, K: Integer;
+var I, K: Integer; OldValue, OldName: string;
 begin
   for I := 0 to Length(FAttributes) - 1 do
     if SameText(FAttributes[I].Name, AName) then
     begin
+      OldValue := FAttributes[I].Value;
+      OldName := FAttributes[I].Name;
       for K := I to Length(FAttributes) - 2 do FAttributes[K] := FAttributes[K + 1];
       SetLength(FAttributes, Length(FAttributes) - 1);
+      EmitAttribute(Self, OldName, OldValue, True);
       Exit;
     end;
 end;
