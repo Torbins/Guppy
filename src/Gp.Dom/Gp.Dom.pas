@@ -188,13 +188,16 @@ type
     constructor Create(const AData: string);
   end;
 
+  TGpCSSStyleDeclaration = class;
   TGpElement = class(TGpNode)
   private
+    FStyleDecl: TGpCSSStyleDeclaration;
     function GetId: string;
     function GetClassName: string;
     function GetAttributes: TArray<TGpAttr>;
   public
     constructor Create(const ATagName: string);
+    destructor Destroy; override;
     function HasAttribute(const AName: string): Boolean;
     function GetAttribute(const AName: string; out AValue: string): Boolean;
     function GetAttributeOrDefault(const AName, ADefault: string): string;
@@ -216,6 +219,24 @@ type
     property Id: string read GetId;
     property ClassName: string read GetClassName;
     property Attributes: TArray<TGpAttr> read GetAttributes;
+    property Style: TGpCSSStyleDeclaration read FStyleDecl; // CSSOM CSSStyleDeclaration (staged)
+  end;
+
+  // CSSStyleDeclaration (Phase 3 step 29, staged minimal): bound to an element's
+  // `style` attribute. No computed values, no shorthand expansion/normalization,
+  // no cascaded-style read; reads inline `style` only. SetProperty/RemoveProperty
+  // emit `attributes` mutation (via element.SetAttribute/RemoveAttribute).
+  TGpCSSStyleDeclaration = class
+  private
+    FElement: TGpElement; // non-owning
+    function GetCssText: string;
+    procedure SetCssText(const AValue: string);
+  public
+    constructor Create(AElement: TGpElement);
+    function GetPropertyValue(const AName: string): string;   // '' when absent
+    procedure SetProperty(const AName, AValue: string);
+    procedure RemoveProperty(const AName: string);
+    property CssText: string read GetCssText write SetCssText;
   end;
 
   TGpTemplateElement = class(TGpElement)
@@ -1015,7 +1036,101 @@ destructor TGpTemplateElement.Destroy; begin FContent.Free; inherited Destroy; e
 constructor TGpText.Create(const AData: string); begin inherited Create(gpNodeText, '', AData); end;
 constructor TGpComment.Create(const AData: string); begin inherited Create(gpNodeComment, '', AData); end;
 constructor TGpCData.Create(const AData: string); begin inherited Create(gpNodeCData, '', AData); end;
-constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); end;
+constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); FStyleDecl := TGpCSSStyleDeclaration.Create(Self); end;
+destructor TGpElement.Destroy; begin FStyleDecl.Free; inherited Destroy; end;
+
+// ---------- TGpCSSStyleDeclaration (staged CSSOM) ----------
+
+type
+  TStylePair = record Name, Value: string; end;
+
+function ParseStyleAttr(const S: string): TArray<TStylePair>;
+var Parts: TArray<string>; P, C: string; Colon: Integer; N: Integer; Pair: TStylePair;
+begin
+  Result := nil;
+  Parts := S.Split([';']);
+  for P in Parts do
+  begin
+    C := Trim(P);
+    if C = '' then Continue;
+    Colon := Pos(':', C);
+    if Colon = 0 then Continue; // no value -> skipped
+    Pair.Name := LowerCase(Trim(Copy(C, 1, Colon - 1)));
+    Pair.Value := Trim(Copy(C, Colon + 1, MaxInt));
+    if Pair.Name = '' then Continue;
+    // later declaration wins for same property: replace
+    var Replaced := False;
+    for N := 0 to High(Result) do
+      if Result[N].Name = Pair.Name then begin Result[N].Value := Pair.Value; Replaced := True; Break; end;
+    if not Replaced then
+    begin SetLength(Result, Length(Result) + 1); Result[High(Result)] := Pair; end;
+  end;
+end;
+
+function SerializeStyle(const Pairs: TArray<TStylePair>): string;
+var P: TStylePair; First: Boolean;
+begin
+  Result := '';
+  First := True;
+  for P in Pairs do
+  begin
+    if not First then Result := Result + ' ';
+    Result := Result + P.Name + ': ' + P.Value + ';';
+    First := False;
+  end;
+end;
+
+constructor TGpCSSStyleDeclaration.Create(AElement: TGpElement);
+begin inherited Create; FElement := AElement; end;
+
+function TGpCSSStyleDeclaration.GetCssText: string;
+begin if FElement = nil then Result := '' else Result := FElement.GetAttributeOrDefault('style', ''); end;
+
+procedure TGpCSSStyleDeclaration.SetCssText(const AValue: string);
+begin if FElement <> nil then FElement.SetAttribute('style', AValue); end;
+
+function TGpCSSStyleDeclaration.GetPropertyValue(const AName: string): string;
+var Pairs: TArray<TStylePair>; P: TStylePair; Key: string;
+begin
+  Result := '';
+  if FElement = nil then Exit;
+  Key := LowerCase(Trim(AName));
+  Pairs := ParseStyleAttr(GetCssText);
+  for P in Pairs do if P.Name = Key then Exit(P.Value);
+end;
+
+procedure TGpCSSStyleDeclaration.SetProperty(const AName, AValue: string);
+var Pairs: TArray<TStylePair>; Key: string; N: Integer; Found: Boolean;
+begin
+  if FElement = nil then Exit;
+  Key := LowerCase(Trim(AName));
+  if Key = '' then Exit;
+  Pairs := ParseStyleAttr(GetCssText);
+  Found := False;
+  for N := 0 to High(Pairs) do
+    if Pairs[N].Name = Key then begin Pairs[N].Value := Trim(AValue); Found := True; Break; end;
+  if not Found then
+  begin
+    SetLength(Pairs, Length(Pairs) + 1);
+    Pairs[High(Pairs)].Name := Key;
+    Pairs[High(Pairs)].Value := Trim(AValue);
+  end;
+  FElement.SetAttribute('style', SerializeStyle(Pairs));
+end;
+
+procedure TGpCSSStyleDeclaration.RemoveProperty(const AName: string);
+var Pairs, Out_: TArray<TStylePair>; P: TStylePair; Key: string;
+begin
+  if FElement = nil then Exit;
+  Key := LowerCase(Trim(AName));
+  Pairs := ParseStyleAttr(GetCssText);
+  Out_ := nil;
+  for P in Pairs do
+    if P.Name <> Key then
+    begin SetLength(Out_, Length(Out_) + 1); Out_[High(Out_)] := P; end;
+  if Length(Out_) = 0 then FElement.RemoveAttribute('style')
+  else FElement.SetAttribute('style', SerializeStyle(Out_));
+end;
 
 function TGpElement.GetId: string; begin Result := GetAttributeOrDefault('id', ''); end;
 function TGpElement.GetClassName: string; begin Result := GetAttributeOrDefault('class', ''); end;
