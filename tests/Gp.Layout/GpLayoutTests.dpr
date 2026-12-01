@@ -235,5 +235,50 @@ begin
     Check(Abs(NN0.Height - 70) < 0.01, 'max-height none no clamp');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- box-sizing: content-box (default) vs border-box (staged px; min/max still on content) ----
+  // 100x80 declared; padding 10; border 5. content-box -> border box 130x110; border-box -> border box 100x80
+  var BSBase :=
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; width: 100px; height: 80px; padding: 10px; border: 5px solid black; }';
+  // default content-box
+  Sheet := TGpCss.ParseStyleSheet(BSBase);
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bc0 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bc0, 800, 0, 0);
+    var CB0 := Bc0.Child(0).Rect;
+    // repo rect semantics: width=content+padding (no border); height=content+padding+border
+    Check(Abs(CB0.Width - 120) < 0.01, 'content-box width = content + padding'); // 100 + 20
+    Check(Abs(CB0.Height - 110) < 0.01, 'content-box height adds padding+border'); // 80 + 20 + 10
+  finally Sheet.Free; Doc.Free; end;
+
+  // border-box
+  Sheet := TGpCss.ParseStyleSheet(BSBase + ' .a { box-sizing: border-box; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var BbBox1 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(BbBox1, 800, 0, 0);
+    var BbRect1 := BbBox1.Child(0).Rect;
+    Check(Abs(BbRect1.Width - 100) < 0.01, 'border-box width includes padding+border'); // total 100
+    Check(Abs(BbRect1.Height - 80) < 0.01, 'border-box height includes padding+border'); // total 80
+  finally Sheet.Free; Doc.Free; end;
+
+  // border-box with no explicit width still fills containing (auto) and no-op for height:auto
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; margin: 0; padding: 10px; border: 5px solid black; box-sizing: border-box; height: 50px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var BbBox2 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(BbBox2, 800, 0, 0);
+    var BbRect2 := BbBox2.Child(0).Rect;
+    Check(Abs(BbRect2.Height - 50) < 0.01, 'border-box auto width + declared height'); // height total 50
+    Check(BbRect2.Width > 700, 'auto width still fills containing');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.
+

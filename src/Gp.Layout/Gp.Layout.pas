@@ -251,6 +251,7 @@ var
   ChildBottom, MBi, NextMT: Double;
   HasNextBlock: Boolean;
   MinW, MaxW, MinH, MaxH: Double;
+  BorderBox: Boolean;
 begin
   S := ABox.FStyle;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
@@ -260,10 +261,17 @@ begin
   BL := BorderWidthPx(S, 'left'); BR := BorderWidthPx(S, 'right');
   BT := BorderWidthPx(S, 'top'); BB := BorderWidthPx(S, 'bottom');
 
+  // box-sizing: border-box -> declared width/height include padding+border (staged; min/max still on content; no %)
+  BorderBox := AsciiLower(Trim(S.GetPropertyValue('box-sizing'))) = 'border-box';
+
   // width: declared px or fill containing width minus horizontal edges
   WidthDecl := S.HasProperty('width') and (Trim(S.GetPropertyValue('width')) <> 'auto') and (Trim(S.GetPropertyValue('width')) <> '');
   if WidthDecl then
-    ContentW := PxVal(S, 'width', 0)
+  begin
+    ContentW := PxVal(S, 'width', 0);
+    if BorderBox then
+      ContentW := ContentW - PL - PR - BL - BR; // border-box: width = content + padding + border
+  end
   else
     ContentW := AContainingWidth - ML - MR - BL - BR - PL - PR;
   if ContentW < 0 then
@@ -300,7 +308,11 @@ begin
   // height: declared px or content
   HeightDecl := PxVal(S, 'height', -1);
   if HeightDecl >= 0 then
-    ContentH := HeightDecl
+  begin
+    ContentH := HeightDecl;
+    if BorderBox then
+      ContentH := ContentH - PT - PB - BT - BB; // border-box: height = content + padding + border
+  end
   else
     ContentH := CurY - ContentY;
   if ContentH < 0 then
@@ -312,7 +324,11 @@ begin
   if ContentH < MinH then ContentH := MinH;
 
   H := ContentH + PT + PB + BT + BB;
-  ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR, H);
+  // rect width historically = content + padding (no border); for border-box add border to reach CSS border-box total
+  if BorderBox then
+    ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR + BL + BR, H)
+  else
+    ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR, H);
   Result := ABox.FRect;
 end;
 
