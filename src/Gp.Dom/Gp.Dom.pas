@@ -202,6 +202,11 @@ type
     procedure RemoveAttribute(const AName: string);
     function ClassList: TArray<string>;
     function HasClass(const AClassName: string): Boolean;
+    // classList mutation (staged); operates on `class` attr; emits attribute mutation
+    procedure AddClass(const AClassName: string);
+    procedure RemoveClass(const AClassName: string);
+    function ToggleClass(const AClassName: string): Boolean; // returns new presence
+    function ReplaceClass(const AOld, ANew: string): Boolean; // False if old absent
     function Matches(const ASelector: string): Boolean;
     function QuerySelector(const ASelector: string): TGpElement;
     function QuerySelectorAll(const ASelector: string): TGpElementList;
@@ -1080,6 +1085,54 @@ function TGpElement.HasClass(const AClassName: string): Boolean;
 begin
   for var C in ClassList do if C = AClassName then Exit(True);
   Result := False;
+end;
+
+procedure TGpElement.AddClass(const AClassName: string);
+var Cls: TArray<string>;
+begin
+  if AClassName = '' then Exit;
+  if HasClass(AClassName) then Exit; // no change -> no mutation
+  Cls := ClassList;
+  SetLength(Cls, Length(Cls) + 1);
+  Cls[High(Cls)] := AClassName;
+  SetAttribute('class', string.Join(' ', Cls));
+end;
+
+procedure TGpElement.RemoveClass(const AClassName: string);
+var Cls, Out_: TArray<string>;
+begin
+  if not HasClass(AClassName) then Exit; // no change -> no mutation
+  Cls := ClassList;
+  Out_ := nil;
+  for var C in Cls do if C <> AClassName then
+  begin SetLength(Out_, Length(Out_) + 1); Out_[High(Out_)] := C; end;
+  if Length(Out_) = 0 then RemoveAttribute('class')
+  else SetAttribute('class', string.Join(' ', Out_));
+end;
+
+function TGpElement.ToggleClass(const AClassName: string): Boolean;
+begin
+  if HasClass(AClassName) then begin RemoveClass(AClassName); Result := False; end
+  else begin AddClass(AClassName); Result := HasClass(AClassName); end;
+end;
+
+function TGpElement.ReplaceClass(const AOld, ANew: string): Boolean;
+var Cls: TArray<string>;
+begin
+  Result := False;
+  if not HasClass(AOld) then Exit;
+  Cls := ClassList;
+  for var I := 0 to High(Cls) do if Cls[I] = AOld then Cls[I] := ANew;
+  // drop duplicates introduced by replacement, keep first occurrence
+  var Out_: TArray<string> := nil;
+  for var C in Cls do
+  begin
+    var Dup := False;
+    for var J := 0 to High(Out_) do if Out_[J] = C then begin Dup := True; Break; end;
+    if not Dup then begin SetLength(Out_, Length(Out_) + 1); Out_[High(Out_)] := C; end;
+  end;
+  SetAttribute('class', string.Join(' ', Out_));
+  Result := True;
 end;
 
 function TGpElement.Matches(const ASelector: string): Boolean; begin Result := ElementMatches(Self, ASelector); end;
