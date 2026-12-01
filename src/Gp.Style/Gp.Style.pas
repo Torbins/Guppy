@@ -14,8 +14,9 @@ unit Gp.Style;
 //     chained; no cycle detection beyond a depth cap; invalid->fallback/unset)
 //   - custom properties `--x` (inherited; initial = guaranteed-invalid/empty)
 // `revert-layer` (CSS Cascade 5) resolved by Gp.Css before inheritance.
-// `@media`/`@supports`/`@layer` in cascade via Gp.Css with default media
-// context; no `TGpMediaContext` parameter on `TGpStyle`.
+// `@media`/`@supports`/`@layer` in cascade via Gp.Css; default media
+// context (screen 1024x768 landscape light); `ComputedStyleCtx` /
+// `ComputedStyleFromCtx` accept `TGpMediaContext`.
 // NOT full CSS: no origin reversal, no CSS nesting,
 // no property normalization/shorthand expansion,
 // no computed-value type conversion, no `@scope`.
@@ -66,8 +67,11 @@ type
 
     // computed style for element; recursively computes parent chain
     class function ComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpComputedStyle; static;
+    // as ComputedStyle with explicit media context (@media/@supports); default = screen 1024x768 landscape light
+    class function ComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpComputedStyle; static;
     // explicit parent (caller-built), nil = no parent
     class function ComputedStyleFrom(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle; static;
+    class function ComputedStyleFromCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle; static;
 
     // `var()` resolution against a custom-property provider
     class function ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer = 0): string; static;
@@ -391,7 +395,22 @@ begin
     Value := '';
 end;
 
+function DefaultGpStyleMediaCtx: TGpMediaContext; inline;
+begin
+  Result := Default(TGpMediaContext);
+  Result.MediaType := 'screen';
+  Result.Width := 1024;
+  Result.Height := 768;
+  Result.Orientation := 'landscape';
+  Result.ColorScheme := 'light';
+end;
+
 class function TGpStyle.ComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpComputedStyle;
+begin
+  Result := ComputedStyleCtx(AElement, ASheets, DefaultGpStyleMediaCtx);
+end;
+
+class function TGpStyle.ComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpComputedStyle;
 var
   ParentStyle: TGpComputedStyle;
   HasParent: Boolean;
@@ -408,14 +427,19 @@ begin
     if (P <> nil) and (P.Kind = gpNodeElement) then
     begin
       ParentEl := TGpElement(P);
-      ParentStyle := ComputedStyle(ParentEl, ASheets);
+      ParentStyle := ComputedStyleCtx(ParentEl, ASheets, AMediaContext);
       HasParent := True;
     end;
   end;
-  Result := ComputedStyleFrom(AElement, ASheets, ParentStyle, HasParent);
+  Result := ComputedStyleFromCtx(AElement, ASheets, AMediaContext, ParentStyle, HasParent);
 end;
 
 class function TGpStyle.ComputedStyleFrom(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle;
+begin
+  Result := ComputedStyleFromCtx(AElement, ASheets, DefaultGpStyleMediaCtx, AParentStyle, AHasParent);
+end;
+
+class function TGpStyle.ComputedStyleFromCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle;
 var
   Base: TGpCssComputedStyle;
   Props: TArray<TGpStylePropInfo>;
@@ -445,7 +469,7 @@ begin
   if AElement = nil then
     Exit(TGpComputedStyle.Create(nil));
 
-  Base := TGpCss.GetComputedStyle(AElement, ASheets);
+  Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
 
   // ---- custom properties first (inherited; own value else parent; `inherit`/`initial` keywords) ----
   // gather custom-property names from base + parent

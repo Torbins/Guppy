@@ -122,6 +122,34 @@ begin
       Check(StyleOf(Doc, 'span').GetPropertyValue('frobnicate') = 'blah', 'unknown prop passthrough');
     finally Doc.Free; end;
 
+    // `TGpMediaContext` in cascade via `ComputedStyleCtx` (@media/@supports)
+    Sheet := TGpCss.ParseStyleSheet('span { color: red; } @media print { span { color: blue; } } @media (min-width: 600px) { span { background-color: green; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var MC: TGpMediaContext := Default(TGpMediaContext);
+      MC.MediaType := 'screen'; MC.Width := 400; MC.Height := 600; MC.Orientation := 'portrait';
+      Check(TGpStyle.ComputedStyleCtx(Doc.QuerySelector('span'), Sheets, MC).GetPropertyValue('color') = 'red', 'ComputedStyleCtx screen narrow');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets).GetPropertyValue('color') = 'red', 'ComputedStyle default ctx');
+      MC.MediaType := 'print';
+      Check(TGpStyle.ComputedStyleCtx(Doc.QuerySelector('span'), Sheets, MC).GetPropertyValue('color') = 'blue', 'ComputedStyleCtx print');
+      MC.MediaType := 'screen'; MC.Width := 800; MC.Orientation := 'landscape';
+      Check(TGpStyle.ComputedStyleCtx(Doc.QuerySelector('span'), Sheets, MC).GetPropertyValue('background-color') = 'green', 'ComputedStyleCtx min-width');
+      // default ctx (screen 1024x768) used by ComputedStyle applies @media (min-width:600px)
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets).GetPropertyValue('background-color') = 'green', 'ComputedStyle default ctx media');
+    finally Doc.Free; end;
+
+    // `@media` inheritance: parent + child both evaluated with same media context
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('@media print { body { color: green; } } @media screen { body { color: red; } }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var MC2: TGpMediaContext := Default(TGpMediaContext);
+      MC2.MediaType := 'print';
+      Check(TGpStyle.ComputedStyleCtx(Doc.QuerySelector('span'), Sheets, MC2).GetPropertyValue('color') = 'green', 'ComputedStyleCtx inherit via media');
+    finally Doc.Free; end;
+
     // `revert-layer` (CSS Cascade 5): rolls back current layer; Gp.Css resolves before inheritance
     Sheet.Free;
     Sheet := TGpCss.ParseStyleSheet('@layer a { span { color: red; } } @layer b { span { color: revert-layer; } }');
