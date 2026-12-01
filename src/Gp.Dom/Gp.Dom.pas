@@ -162,6 +162,12 @@ type
     constructor Create(const AName: string; const AData: string = '');
   end;
 
+  // `<template>` (Phase 3 step 24, staged): parsed children live in `Content`
+  // (a TGpDocumentFragment), NOT in `Children`. `querySelector` on the template
+  // does not search `Content`. No `<template>`-specific insertion-mode handling
+  // in Gp.Html.TreeBuilder (not full HTML5); no shadow root; Content not freed
+  // from tree queries. Serialization/clone of `Content` is staged-minimal.
+
   TGpDocumentFragment = class(TGpNode)
   public
     constructor Create;
@@ -200,6 +206,15 @@ type
     property Id: string read GetId;
     property ClassName: string read GetClassName;
     property Attributes: TArray<TGpAttr> read GetAttributes;
+  end;
+
+  TGpTemplateElement = class(TGpElement)
+  private
+    FContent: TGpDocumentFragment;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    property Content: TGpDocumentFragment read FContent;
   end;
 
   TGpDocument = class(TGpNode)
@@ -983,6 +998,9 @@ constructor TGpDocumentType.Create(const AName: string; const AData: string);
 begin inherited Create(gpNodeDocumentType, AName, AData); end;
 
 constructor TGpDocumentFragment.Create; begin inherited Create(gpNodeDocumentFragment); end;
+constructor TGpTemplateElement.Create; begin inherited Create('template'); FContent := TGpDocumentFragment.Create; end;
+destructor TGpTemplateElement.Destroy; begin FContent.Free; inherited Destroy; end;
+
 constructor TGpText.Create(const AData: string); begin inherited Create(gpNodeText, '', AData); end;
 constructor TGpComment.Create(const AData: string); begin inherited Create(gpNodeComment, '', AData); end;
 constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); end;
@@ -1099,7 +1117,8 @@ var Doc: TGpDocument; TitleEl: TGpElement;
       gpHtmlDocument: Result := Doc;
       gpHtmlElement:
         begin
-          Result := TGpElement.Create(N.Name);
+          if SameText(N.Name, 'template') then Result := TGpTemplateElement.Create
+          else Result := TGpElement.Create(N.Name);
           for var A in N.Attributes do
           begin
             SetLength(Result.FAttributes, Length(Result.FAttributes) + 1);
@@ -1118,6 +1137,7 @@ var Doc: TGpDocument; TitleEl: TGpElement;
     end;
     for var C in N.Children do
       if N.Kind = gpHtmlDocument then Doc.AppendChild(Convert(C))
+      else if Result is TGpTemplateElement then TGpTemplateElement(Result).FContent.AppendChild(Convert(C))
       else Result.AppendChild(Convert(C));
   end;
 begin
