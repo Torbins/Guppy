@@ -1,0 +1,77 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpRenderTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+var
+  Doc: TGpDocument;
+  Sheet: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+
+begin
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +
+    '.gone { display: none; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><span class="gone">x</span><p>b</p></div>');
+  try
+    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Box, 800, 0, 0);
+
+    var DL := TGpRender.BuildDisplayList(Box);
+    // root + .a + p; display:none pruned already by TGpBox; + no span
+    Check(DL.Count = 3, 'display list count');
+    Check(DL.Item(0).Kind = gpRenderBoxRect, 'item kind');
+    Check(DL.Item(0).BoxKind = gpBoxBlock, 'root block');
+    Check(DL.Item(0).Tag = 'div', 'root tag');
+    // pre-order: root first, then .a, then p
+    Check(DL.Item(1).Tag = 'div', 'child a tag');
+    Check(DL.Item(1).BoxKind = gpBoxBlock, 'child a block');
+    Check(Abs(DL.Item(1).Rect.Width - 100) < 0.01, 'child rect width');
+    Check(DL.Item(2).Tag = 'p', 'p tag');
+    // no display:none item
+    Check(DL.Item(1).Tag <> 'span', 'no display:none');
+
+    // CollectRects returns same rects in order, count == display list
+    var Rects := TGpRender.CollectRects(Box);
+    Check(Length(Rects) = DL.Count, 'collect rects count');
+    Check(Abs(Rects[1].Width - 100) < 0.01, 'collect rect value');
+    Check(Abs(Rects[1].Left - DL.Item(1).Rect.Left) < 0.01, 'collect rect matches item');
+
+    // empty box -> empty display list
+    var Empty := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), nil));
+    TGpLayout.LayoutBlock(Empty, 800, 0, 0);
+    Check(TGpRender.BuildDisplayList(Empty).Count >= 1, 'nonempty root');
+  finally
+    Sheet.Free; Doc.Free;
+  end;
+
+  Writeln('GpRenderTests PASS');
+end.

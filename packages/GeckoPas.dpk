@@ -31,6 +31,7 @@ contains
   Gp.Css in '..\src\Gp.Css\Gp.Css.pas',
   Gp.Style in '..\src\Gp.Style\Gp.Style.pas',
   Gp.Layout in '..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Render in '..\src\Gp.Render\Gp.Render.pas',
   Gp.Events in '..\src\Gp.Events\Gp.Events.pas';
 
 end.
