@@ -183,6 +183,11 @@ type
     constructor Create(const AData: string);
   end;
 
+  TGpCData = class(TGpNode)
+  public
+    constructor Create(const AData: string);
+  end;
+
   TGpElement = class(TGpNode)
   private
     function GetId: string;
@@ -234,6 +239,7 @@ type
     function CreateElement(const ATagName: string): TGpElement;
     function CreateTextNode(const AData: string): TGpText;
     function CreateComment(const AData: string): TGpComment;
+    function CreateCDATASection(const AData: string): TGpCData;
     function CreateDocumentFragment: TGpDocumentFragment;
     property DocumentElement: TGpElement read FDocumentElement;
     property Title: string read FTitle;
@@ -950,7 +956,7 @@ begin
     gpNodeText: Result := TGpText.Create(FData);
     gpNodeComment: Result := TGpComment.Create(FData);
     gpNodeDocumentType: Result := TGpDocumentType.Create(FName, FData);
-    gpNodeCData: Result := TGpNode.Create(gpNodeCData, FName, FData);
+    gpNodeCData: Result := TGpCData.Create(FData);
     gpNodeDocumentFragment: Result := TGpDocumentFragment.Create;
     gpNodeDocument: Result := TGpDocument.Create;
   else
@@ -1003,6 +1009,7 @@ destructor TGpTemplateElement.Destroy; begin FContent.Free; inherited Destroy; e
 
 constructor TGpText.Create(const AData: string); begin inherited Create(gpNodeText, '', AData); end;
 constructor TGpComment.Create(const AData: string); begin inherited Create(gpNodeComment, '', AData); end;
+constructor TGpCData.Create(const AData: string); begin inherited Create(gpNodeCData, '', AData); end;
 constructor TGpElement.Create(const ATagName: string); begin inherited Create(gpNodeElement, LowerCase(ATagName)); end;
 
 function TGpElement.GetId: string; begin Result := GetAttributeOrDefault('id', ''); end;
@@ -1130,7 +1137,7 @@ var Doc: TGpDocument; TitleEl: TGpElement;
       gpHtmlText: Result := TGpText.Create(N.Data);
       gpHtmlComment: Result := TGpComment.Create(N.Data);
       gpHtmlDoctype: Result := TGpDocumentType.Create(N.Name, N.Data);
-      gpHtmlCData: Result := TGpNode.Create(gpNodeCData, N.Name, N.Data);
+      gpHtmlCData: Result := TGpCData.Create(N.Data);
       gpHtmlDocumentFragment: Result := TGpDocumentFragment.Create;
     else
       Result := TGpNode.Create(gpNodeElement, N.Name, N.Data);
@@ -1162,6 +1169,7 @@ function TGpDocument.GetElementsByClassName(const AClassName: string): TGpElemen
 function TGpDocument.CreateElement(const ATagName: string): TGpElement; begin Result := TGpElement.Create(ATagName); end;
 function TGpDocument.CreateTextNode(const AData: string): TGpText; begin Result := TGpText.Create(AData); end;
 function TGpDocument.CreateComment(const AData: string): TGpComment; begin Result := TGpComment.Create(AData); end;
+function TGpDocument.CreateCDATASection(const AData: string): TGpCData; begin Result := TGpCData.Create(AData); end;
 function TGpDocument.CreateDocumentFragment: TGpDocumentFragment; begin Result := TGpDocumentFragment.Create; end;
 
 class function TGpDom.Parse(const AHtml: string): TGpDocument; begin Result := TGpDocument.Parse(AHtml); end;
