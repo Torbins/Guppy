@@ -96,6 +96,20 @@ type
 
   TGpNodeListEnumerator = class;
 
+  // TGpNamedNodeMap (Phase 3 step 25, staged): snapshot of attributes; not live;
+  // `name` matching case-insensitive (HTML). GetNamedItem/Item/Length + for-in.
+  TGpNamedNodeMap = class
+  private
+    FItems: TArray<TGpAttr>;
+  public
+    constructor Create(const AItems: TArray<TGpAttr>);
+    function Length: Integer; inline;
+    function Item(Index: Integer): TGpAttr; inline;
+    function GetNamedItem(const AName: string; out AValue: TGpAttr): Boolean;
+    function Contains(const AName: string): Boolean;
+    property Items: TArray<TGpAttr> read FItems;
+  end;
+
   TGpNode = class(TGpEventTarget)
   private
     FKind: TGpNodeKind;
@@ -223,6 +237,7 @@ type
     property Id: string read GetId;
     property ClassName: string read GetClassName;
     property Attributes: TArray<TGpAttr> read GetAttributes;
+    function AttributesNamedMap: TGpNamedNodeMap; // `attributes` name taken; returns snapshot map
     property Style: TGpCSSStyleDeclaration read FStyleDecl; // CSSOM CSSStyleDeclaration (staged)
     property ShadowRoot: TGpShadowRoot read FShadowRoot; // nil unless AttachShadow
     function AttachShadow: TGpShadowRoot; // creates shadow root (staged; no slots/composed events)
@@ -1147,6 +1162,19 @@ end;
 function TGpElement.GetId: string; begin Result := GetAttributeOrDefault('id', ''); end;
 function TGpElement.GetClassName: string; begin Result := GetAttributeOrDefault('class', ''); end;
 function TGpElement.GetAttributes: TArray<TGpAttr>; begin Result := FAttributes; end;
+
+function TGpElement.AttributesNamedMap: TGpNamedNodeMap; begin Result := TGpNamedNodeMap.Create(FAttributes); end;
+
+constructor TGpNamedNodeMap.Create(const AItems: TArray<TGpAttr>); begin inherited Create; FItems := Copy(AItems); end;
+function TGpNamedNodeMap.Length: Integer; begin Result := System.Length(FItems); end;
+function TGpNamedNodeMap.Item(Index: Integer): TGpAttr; begin Result := FItems[Index]; end;
+function TGpNamedNodeMap.GetNamedItem(const AName: string; out AValue: TGpAttr): Boolean;
+begin
+  AValue.Name := ''; AValue.Value := ''; AValue.HasValue := False;
+  for var A in FItems do if SameText(A.Name, AName) then begin AValue := A; Exit(True); end;
+  Result := False;
+end;
+function TGpNamedNodeMap.Contains(const AName: string): Boolean; var D: TGpAttr; begin Result := GetNamedItem(AName, D); end;
 
 function TGpElement.HasAttribute(const AName: string): Boolean;
 var Dummy: string;
