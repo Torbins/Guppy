@@ -61,5 +61,22 @@ begin
     Doc.Free;
   end;
 
+  // ---- TGpBox: box tree from styled tree; display mapping; display:none pruning ----
+  Sheet := TGpCss.ParseStyleSheet('p { display: block; } span { display: inline; } .hide { display: none; } div { display: block; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<body><p>hi<span>s</span></p><span class="hide">gone</span><div>d</div></body>');
+  try
+    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), Sheets));
+    Check(Box.ChildCount = 2, 'box children (display:none pruned)');
+    Check(Box.Child(0).Kind = gpBoxBlock, 'p block');
+    Check(Box.Child(0).ChildCount = 1, 'span child');
+    Check(Box.Child(0).Child(0).Kind = gpBoxInline, 'span inline');
+    Check(Box.Child(1).Kind = gpBoxBlock, 'div block');
+    Check(Box.Child(1).ChildCount = 0, 'leaf empty');
+  finally
+    Sheet.Free;
+    Doc.Free;
+  end;
+
   Writeln('GpLayoutTests PASS');
 end.

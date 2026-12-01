@@ -36,6 +36,25 @@ type
     function Child(Index: Integer): TGpStyledTree; inline;
   end;
 
+  TGpBoxKind = (gpBoxBlock, gpBoxInline, gpBoxAnonymousBlock, gpBoxAnonymousInline, gpBoxNone);
+
+  // staged box tree scaffolding; no geometry/layout/paint yet
+  TGpBox = record
+  private
+    FKind: TGpBoxKind;
+    FElement: TGpElement;
+    FStyle: TGpComputedStyle;
+    FChildren: TArray<TGpBox>;
+  public
+    class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
+    property Kind: TGpBoxKind read FKind;
+    property Element: TGpElement read FElement;
+    property Style: TGpComputedStyle read FStyle;
+    property Children: TArray<TGpBox> read FChildren;
+    function ChildCount: Integer; inline;
+    function Child(Index: Integer): TGpBox; inline;
+  end;
+
 implementation
 
 function DefaultMediaCtx: TGpMediaContext; inline;
@@ -85,6 +104,50 @@ begin
 end;
 
 function TGpStyledTree.Child(Index: Integer): TGpStyledTree;
+begin
+  Result := FChildren[Index];
+end;
+
+function BoxKindForDisplay(const Display: string): TGpBoxKind;
+var
+  D: string;
+begin
+  D := Trim(Display);
+  if (D = '') or (D = 'inline') then
+    Result := gpBoxInline
+  else if (D = 'none') then
+    Result := gpBoxNone
+  else
+    Result := gpBoxBlock; // block/inline-block/list-item/... -> block scaffolding
+end;
+
+class function TGpBox.BuildFrom(const ATree: TGpStyledTree): TGpBox;
+var
+  I: Integer;
+  ChildBox: TGpBox;
+begin
+  Result.FElement := ATree.Element;
+  Result.FStyle := ATree.Style;
+  Result.FChildren := nil;
+  Result.FKind := BoxKindForDisplay(ATree.Style.GetPropertyValue('display'));
+  if Result.FKind = gpBoxNone then
+    Exit; // display:none -> no box, no children
+  for I := 0 to ATree.ChildCount - 1 do
+  begin
+    ChildBox := TGpBox.BuildFrom(ATree.Child(I));
+    if ChildBox.FKind = gpBoxNone then
+      Continue; // prune display:none subtree
+    SetLength(Result.FChildren, Length(Result.FChildren) + 1);
+    Result.FChildren[High(Result.FChildren)] := ChildBox;
+  end;
+end;
+
+function TGpBox.ChildCount: Integer;
+begin
+  Result := Length(FChildren);
+end;
+
+function TGpBox.Child(Index: Integer): TGpBox;
 begin
   Result := FChildren[Index];
 end;
