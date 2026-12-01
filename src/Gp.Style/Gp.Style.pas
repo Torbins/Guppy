@@ -18,7 +18,7 @@ unit Gp.Style;
 // context (screen 1024x768 landscape light); `ComputedStyleCtx` /
 // `ComputedStyleFromCtx` accept `TGpMediaContext`.
 // NOT full CSS: no origin reversal, no CSS nesting,
-// `margin`/`padding` 4-value shorthand expansion staged (explicit longhand
+// `margin`/`padding` + `border-width`/`border-style`/`border-color` 4-value + `overflow` 1/2-value shorthand expansion staged (explicit longhand
 // wins; no shorthand-vs-longhand ordering across origins/orders);
 // no full shorthand expansion / property normalization,
 // no computed-value type conversion, no `@scope`.
@@ -513,6 +513,44 @@ begin
       if not HasPropName(Items, Prefix + '-bottom') then AppendDecl(Items, Prefix + '-bottom', Bottom);
       if not HasPropName(Items, Prefix + '-left') then AppendDecl(Items, Prefix + '-left', Left);
     end;
+  // `border-width`/`border-style`/`border-color` 4-value shorthand -> border-*-* longhands
+  for I := 0 to CS.Count - 1 do
+  begin
+    Name := AsciiLower(CS.Items[I].Name);
+    var Kind: string;
+    if (Name = 'border-width') then Kind := 'width'
+    else if (Name = 'border-style') then Kind := 'style'
+    else if (Name = 'border-color') then Kind := 'color'
+    else Continue;
+    Val := CS.Items[I].Value;
+    Parts := SplitTopLevelSpace(Trim(Val));
+    case Length(Parts) of
+      1: begin V[0] := Parts[0]; V[1] := Parts[0]; V[2] := Parts[0]; V[3] := Parts[0]; end;
+      2: begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[0]; V[3] := Parts[1]; end;
+      3: begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[2]; V[3] := Parts[1]; end;
+      4: begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[2]; V[3] := Parts[3]; end;
+    else
+      Continue;
+    end;
+    Top := V[0]; Right := V[1]; Bottom := V[2]; Left := V[3];
+    if not HasPropName(Items, 'border-top-' + Kind) then AppendDecl(Items, 'border-top-' + Kind, Top);
+    if not HasPropName(Items, 'border-right-' + Kind) then AppendDecl(Items, 'border-right-' + Kind, Right);
+    if not HasPropName(Items, 'border-bottom-' + Kind) then AppendDecl(Items, 'border-bottom-' + Kind, Bottom);
+    if not HasPropName(Items, 'border-left-' + Kind) then AppendDecl(Items, 'border-left-' + Kind, Left);
+  end;
+  // `overflow` shorthand -> overflow-x + overflow-y (1- or 2-value)
+  for I := 0 to CS.Count - 1 do
+  begin
+    Name := AsciiLower(CS.Items[I].Name);
+    if Name <> 'overflow' then Continue;
+    Parts := SplitTopLevelSpace(Trim(CS.Items[I].Value));
+    if (Length(Parts) < 1) or (Length(Parts) > 2) then Continue;
+    var OX := Parts[0];
+    var OY: string;
+    if Length(Parts) = 2 then OY := Parts[1] else OY := Parts[0];
+    if not HasPropName(Items, 'overflow-x') then AppendDecl(Items, 'overflow-x', OX);
+    if not HasPropName(Items, 'overflow-y') then AppendDecl(Items, 'overflow-y', OY);
+  end;
   Result := TGpCssComputedStyle.Create(Items);
 end;
 

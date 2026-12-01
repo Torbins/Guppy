@@ -156,6 +156,25 @@ begin
       Check(MS2.GetPropertyValue('padding-left') = '9px', 'padding explicit longhand wins');
     finally Doc.Free; end;
 
+    // `border-width`/`border-style`/`border-color` 4-value shorthand; `overflow` shorthand
+    Sheet.Free;
+    Sheet := TGpCss.ParseStyleSheet('span { border-width: 1px 2px 3px 4px; border-style: solid dotted; border-color: red; overflow: hidden scroll; }');
+    Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+    Doc := TGpDocument.Parse('<body><span>x</span></body>');
+    try
+      var BS := TGpStyle.ComputedStyle(Doc.QuerySelector('span'), Sheets);
+      Check(BS.GetPropertyValue('border-top-width') = '1px', 'border-width top');
+      Check(BS.GetPropertyValue('border-right-width') = '2px', 'border-width right');
+      Check(BS.GetPropertyValue('border-bottom-width') = '3px', 'border-width bottom');
+      Check(BS.GetPropertyValue('border-left-width') = '4px', 'border-width left');
+      Check(BS.GetPropertyValue('border-top-style') = 'solid', 'border-style 2v top');
+      Check(BS.GetPropertyValue('border-right-style') = 'dotted', 'border-style 2v right');
+      Check(BS.GetPropertyValue('border-bottom-style') = 'solid', 'border-style 2v bottom');
+      Check(BS.GetPropertyValue('border-left-color') = 'red', 'border-color 1v');
+      Check(BS.GetPropertyValue('overflow-x') = 'hidden', 'overflow x');
+      Check(BS.GetPropertyValue('overflow-y') = 'scroll', 'overflow y');
+    finally Doc.Free; end;
+
     // `TGpMediaContext` in cascade via `ComputedStyleCtx` (@media/@supports)
     Sheet := TGpCss.ParseStyleSheet('span { color: red; } @media print { span { color: blue; } } @media (min-width: 600px) { span { background-color: green; } }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
