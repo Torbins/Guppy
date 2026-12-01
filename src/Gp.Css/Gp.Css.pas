@@ -2488,6 +2488,142 @@ begin
   end;
 end;
 
+function SplitTopLevel(const S: string; const Keyword: string): TArray<string>; forward;
+
+// :has(<relative-selector-list>) staged subset:
+// `:has(C)`, `:has(> C)`, `:has(+ C)`, `:has(~ C)`, comma lists; C = complex
+// selector matched against scope-appropriate candidates; no `:scope` anchoring.
+function NextSiblingElement(const E: TGpElement): TGpElement;
+var
+  Sibs: TArray<TGpElement>;
+  I: Integer;
+begin
+  Result := nil;
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do
+    if Sibs[I] = E then
+    begin
+      if I < High(Sibs) then
+        Result := Sibs[I + 1];
+      Exit;
+    end;
+end;
+
+function SubsequentSiblingElements(const E: TGpElement): TArray<TGpElement>;
+var
+  Sibs: TArray<TGpElement>;
+  I, J: Integer;
+begin
+  Result := nil;
+  Sibs := ElementSiblings(E);
+  for I := 0 to High(Sibs) do
+    if Sibs[I] = E then
+    begin
+      SetLength(Result, Length(Sibs) - I - 1);
+      for J := 0 to Length(Result) - 1 do
+        Result[J] := Sibs[I + 1 + J];
+      Exit;
+    end;
+end;
+
+procedure CollectDescendantElements(const E: TGpElement; var Arr: TArray<TGpElement>);
+var
+  I: Integer;
+  C: TGpNode;
+  ChildEl: TGpElement;
+begin
+  for I := 0 to E.ChildCount - 1 do
+  begin
+    C := E.Child[I];
+    if C.Kind <> gpNodeElement then
+      Continue;
+    ChildEl := TGpElement(C);
+    SetLength(Arr, Length(Arr) + 1);
+    Arr[High(Arr)] := ChildEl;
+    CollectDescendantElements(ChildEl, Arr);
+  end;
+end;
+
+function DirectChildElements(const E: TGpElement): TArray<TGpElement>;
+var
+  I: Integer;
+  C: TGpNode;
+begin
+  Result := nil;
+  for I := 0 to E.ChildCount - 1 do
+  begin
+    C := E.Child[I];
+    if C.Kind = gpNodeElement then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := TGpElement(C);
+    end;
+  end;
+end;
+
+function AnyMatches(const Candidates: TArray<TGpElement>; const Sels: TGpCssSelectorList): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(Candidates) do
+    if TGpCss.MatchesList(Candidates[I], Sels) then
+      Exit(True);
+end;
+
+function MatchHas(const E: TGpElement; const Arg: string): Boolean;
+var
+  Rels: TArray<string>;
+  Rel, Rest: string;
+  Sels: TGpCssSelectorList;
+  I: Integer;
+  Comb: Char;
+  Cands: TArray<TGpElement>;
+  One: TArray<TGpElement>;
+begin
+  Result := False;
+  if E = nil then
+    Exit;
+  Rels := SplitTopLevel(Arg, ',');
+  for I := 0 to High(Rels) do
+  begin
+    Rel := Trim(Rels[I]);
+    if Rel = '' then
+      Continue;
+    Comb := ' '; // descendant
+    if (Rel[1] = '>') or (Rel[1] = '+') or (Rel[1] = '~') then
+    begin
+      Comb := Rel[1];
+      Rest := Trim(Copy(Rel, 2, MaxInt));
+    end
+    else
+      Rest := Rel;
+    if Rest = '' then
+      Continue;
+    Sels := TGpCss.ParseSelectorList(Rest);
+    Cands := nil;
+    case Comb of
+      '>': Cands := DirectChildElements(E);
+      '+':
+        begin
+          One := nil;
+          var N := NextSiblingElement(E);
+          if N <> nil then
+          begin
+            SetLength(One, 1);
+            One[0] := N;
+          end;
+          Cands := One;
+        end;
+      '~': Cands := SubsequentSiblingElements(E);
+    else
+      CollectDescendantElements(E, Cands);
+    end;
+    if AnyMatches(Cands, Sels) then
+      Exit(True);
+  end;
+end;
+
 function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector): Boolean;
 var
   AttrVal, WantVal: string;
@@ -2582,7 +2718,7 @@ begin
         else if (S.Name = 'is') or (S.Name = 'where') then
           Result := TGpCss.MatchesList(E, Nested)
         else if S.Name = 'has' then
-          Result := False // :has not staged
+          Result := MatchHas(E, S.Arg)
         else
           Result := False; // unknown / dynamic pseudo-class: not matched
       end;

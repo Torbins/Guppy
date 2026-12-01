@@ -254,6 +254,23 @@ begin
     Check(TGpCss.Matches(Span1, ':where(span, p)'), ':where');
     Check(not TGpCss.Matches(Span1, ':is(DivEl, p)'), ':is no');
 
+    // :has (Selectors Level 4 staged subset)
+    Check(TGpCss.Matches(DivEl, 'DivEl:has(span)'), ':has descendant');
+    Check(TGpCss.Matches(DivEl, ':has(em)'), ':has descendant em');
+    Check(not TGpCss.Matches(DivEl, 'DivEl:has(article)'), ':has no match');
+    Check(TGpCss.Matches(DivEl, 'DivEl:has(span.a)'), ':has compound');
+    Check(not TGpCss.Matches(DivEl, 'DivEl:has(span.z)'), ':has compound no');
+    Check(TGpCss.Matches(DivEl, 'DivEl:has(article, em)'), ':has list');
+    Check(TGpCss.Matches(DivEl, 'DivEl:has(> span)'), ':has child');
+    Check(TGpCss.Matches(DivEl, 'DivEl:has(> p)'), ':has child p');
+    Check(not TGpCss.Matches(DivEl, 'DivEl:has(> em.z)'), ':has child no');
+    Check(TGpCss.Matches(Span1, 'span:has(+ p)'), ':has next sibling');
+    Check(not TGpCss.Matches(Span1, 'span:has(+ span)'), ':has next sibling no');
+    Check(TGpCss.Matches(Span1, 'span:has(~ em)'), ':has subsequent sibling');
+    Check(not TGpCss.Matches(Span1, 'span:has(~ article)'), ':has subsequent sibling no');
+    Check(TGpCss.Matches(DivEl, 'DivEl:not(:has(article))'), ':has inside :not');
+    Check(not TGpCss.Matches(Span1, 'span:has(article)'), ':has no descendants');
+
     // pseudo-elements never match real elements
     Check(not TGpCss.Matches(Span1, 'span::before'), 'pseudo-element no match');
     Check(not TGpCss.Matches(Span1, 'span:before'), 'legacy pseudo-element no match');
