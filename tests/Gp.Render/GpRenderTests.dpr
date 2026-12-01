@@ -107,6 +107,32 @@ begin
     Check(Length(TGpRender.CollectRects(BgBox)) = 3, 'CollectRects excludes background items');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- gpRenderBorder: border emission when any side style<>none + width>0; no paint ----
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; width: 100px; height: 50px; margin: 0; padding: 0; border: 2px solid red; }' +
+    '.b { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var BdBox := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(BdBox, 800, 0, 0);
+    var BdDL := TGpRender.BuildDisplayList(BdBox);
+    var FoundBorder := False;
+    var BdCount := 0;
+    var J: Integer;
+    for J := 0 to BdDL.Count - 1 do
+      if BdDL.Item(J).Kind = gpRenderBorder then
+      begin
+        Inc(BdCount);
+        FoundBorder := True;
+        Check(BdDL.Item(J).Color = 'red', 'border color red');
+      end;
+    Check(FoundBorder, 'gpRenderBorder emitted');
+    Check(BdCount = 1, 'one border (2px solid red child only)');
+    Check(Length(TGpRender.CollectRects(BdBox)) = 3, 'CollectRects excludes border items');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpRenderTests PASS');
 end.
 

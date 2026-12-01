@@ -17,10 +17,10 @@ unit Gp.Render;
 interface
 
 uses
-  System.SysUtils, Gp.Layout;
+  System.SysUtils, Gp.Layout, Gp.Style;
 
 type
-  TGpRenderItemKind = (gpRenderBoxRect, gpRenderBackground); // staged; no paint
+  TGpRenderItemKind = (gpRenderBoxRect, gpRenderBackground, gpRenderBorder); // staged; no paint
 
   TGpRenderItem = record
     Kind: TGpRenderItemKind;
@@ -33,6 +33,8 @@ type
     class function CreateBoxRect(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
       const ATag: string): TGpRenderItem; static;
     class function CreateBackground(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
+      const ATag, AColor: string): TGpRenderItem; static;
+    class function CreateBorder(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
       const ATag, AColor: string): TGpRenderItem; static;
   end;
 
@@ -88,6 +90,16 @@ begin
   Result.Color := AColor;
 end;
 
+class function TGpRenderItem.CreateBorder(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
+  const ATag, AColor: string): TGpRenderItem;
+begin
+  Result.Kind := gpRenderBorder;
+  Result.BoxKind := ABoxKind;
+  Result.Rect := ARect;
+  Result.Tag := ATag;
+  Result.Color := AColor;
+end;
+
 function TGpDisplayList.Count: Integer;
 begin
   Result := Length(FItems);
@@ -101,6 +113,29 @@ end;
 function TGpDisplayList.Items: TArray<TGpRenderItem>;
 begin
   Result := FItems;
+end;
+
+// border px width (staged; 'thin'/'medium'/'thick'->0 like Gp.Layout; no % intrinsic)
+function BorderSideWidth(const S: TGpComputedStyle; const Side: string): Double;
+var
+  V, L: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := 0;
+  if AsciiLowerLocal(Trim(S.GetPropertyValue('border-' + Side + '-style'))) = 'none' then Exit;
+  V := Trim(S.GetPropertyValue('border-' + Side + '-width'));
+  L := V;
+  if (L = '') or (L = 'auto') or (L = 'none') or (L = 'medium') or (L = 'thin') or (L = 'thick') then Exit;
+  if (Length(L) >= 2) and (Copy(AsciiLowerLocal(L), Length(L) - 1, 2) = 'px') then L := Trim(Copy(L, 1, Length(L) - 2));
+  Val(L, N, Code);
+  if Code = 0 then Result := N;
+end;
+
+function AnyBorder(const S: TGpComputedStyle): Boolean;
+begin
+  Result := (BorderSideWidth(S, 'left') > 0) or (BorderSideWidth(S, 'right') > 0) or
+            (BorderSideWidth(S, 'top') > 0) or (BorderSideWidth(S, 'bottom') > 0);
 end;
 
 procedure AppendItem(var AList: TArray<TGpRenderItem>; const AItem: TGpRenderItem);
@@ -124,6 +159,9 @@ begin
     if (Bg <> '') and (AsciiLowerLocal(Bg) <> 'transparent') then
       AppendItem(AOut, TGpRenderItem.CreateBackground(ABox.Kind, ABox.Rect, Tag, Bg));
   end;
+  // border: emit gpRenderBorder when any side has style<>none + width>0; staged, no per-side detail; no paint
+  if AnyBorder(ABox.Style) then
+    AppendItem(AOut, TGpRenderItem.CreateBorder(ABox.Kind, ABox.Rect, Tag, Trim(ABox.Style.GetPropertyValue('border-left-color'))));
   for I := 0 to ABox.ChildCount - 1 do
     CollectBox(ABox.Child(I), AOut);
 end;
@@ -153,3 +191,5 @@ begin
 end;
 
 end.
+
+
