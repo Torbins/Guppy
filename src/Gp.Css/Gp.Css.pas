@@ -4,7 +4,7 @@
 
 unit Gp.Css;
 
-// Gp.Css Р Р†Р вЂљРІР‚Сњ Delphi-native CSS syntax + minimal CSSOM + selector matching.
+// Gp.Css РІР‚вЂќ Delphi-native CSS syntax + minimal CSSOM + selector matching.
 // Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
 // CSS Syntax Level 3 tokenization/parsing; Selectors Level 4 subset matching.
 // getComputedStyle here is a *staging* cascade subset, not full CSS computed
@@ -266,6 +266,7 @@ type
 
     // `@supports` evaluation (staged; known-prop + non-empty value, no full value grammar)
     class function Supports(const ACondition: string): Boolean; static;
+    class function SupportsPropertyValue(const AProperty, AValue: string): Boolean; static; // CSS.supports(property, value)
     class function IsSupportedProperty(const AName: string): Boolean; static;
 
     // `@media` matching against a staged media context (staged subset)
@@ -598,7 +599,7 @@ begin
   case C of
     '"', '''':
       begin
-        // string token Р Р†Р вЂљРІР‚Сњ robust re-implementation (no shared nested state)
+        // string token РІР‚вЂќ robust re-implementation (no shared nested state)
         var StrBuf := '';
         var Bad := False;
         Inc(FPos); // past quote
@@ -1511,7 +1512,7 @@ begin
   P := TGpCssSelParser.Create(Toks);
   try
     Result := P.ParseSelectorList;
-    // hmm: invalid selector Р Р†РІР‚В РІР‚в„ў drop whole list
+    // hmm: invalid selector РІвЂ вЂ™ drop whole list
     if not P.FValid then Result := nil;
   finally P.Free; end;
 end;
@@ -1981,7 +1982,7 @@ var
 begin
   Cands := nil; CandCount := 0; Order := 0;
 
-  // author stylesheets (top-level style rules only; at-rule contexts not evaluated Р Р†Р вЂљРІР‚Сњ staging)
+  // author stylesheets (top-level style rules only; at-rule contexts not evaluated РІР‚вЂќ staging)
     // author stylesheets; at-rule contexts @supports/@media/@layer flattened (staging)
   Flat := nil;
   for K := 0 to High(ASheets) do
@@ -2191,6 +2192,12 @@ end;
 
 class function TGpCss.Supports(const ACondition: string): Boolean;
 begin Result := SupportsEval(Trim(ACondition)); end;
+
+class function TGpCss.SupportsPropertyValue(const AProperty, AValue: string): Boolean;
+// CSS.supports(property, value): single-declaration test
+begin
+  Result := (Trim(AProperty) <> '') and SupportsEval('(' + Trim(AProperty) + ':' + Trim(AValue) + ')');
+end;
 
 // ---------- `@media` ----------
 
