@@ -35,6 +35,7 @@ type
   TGpDocument = class;
   TGpNodeList = TArray<TGpNode>;
   TGpElementList = TArray<TGpElement>;
+  TGpHTMLCollection = TGpElementList; // CSSOM/DOM HTMLCollection (staged: snapshot array alias, not live)
 
   // ---------- mutation observation (Phase 3 step 27; staged) ----------
   // Synchronous delivery per primitive mutation (no microtask queue); hooks
