@@ -13,9 +13,11 @@ unit Gp.Events;
 // at-target, bubble target->root (if event.Bubbles). Memory: listeners
 // are non-owning callbacks; `once` listeners removed after invocation;
 // `RemoveEventListener` matches type+capture (anonymous-method identity not relied upon). No `[unsafe]`.
-// Staged: no `signal`/`AbortController`, no `composedPath`, no shadow DOM,
-// no `relatedTarget`, no `eventPhase` for non-DOM targets, no `passive`
-// enforcement. `passive` stored.
+// `signal`/`AbortController`: `TGpAbortController`, `TGpAbortSignal`;
+// `AddEventListener(..., ASignal)`. Abort removes listeners + fires `abort`.
+// One listener per (type,capture); re-add ignored. Staged: no `composedPath`,
+// no shadow DOM, no `relatedTarget`, no `eventPhase` for non-DOM targets,
+// no `passive` enforcement. `passive` stored.
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -73,10 +75,14 @@ type
 
   TGpEventListener = reference to procedure(const AEvent: TGpEvent);
 
+  TGpEventTarget = class;
+  TGpAbortSignal = class;
+
   TGpEventListenerEntry = record
     EType: string;
     Listener: TGpEventListener;
     Capture, Once, Passive: Boolean;
+    Signal: TGpAbortSignal;
   end;
 
   TGpEventTarget = class
@@ -84,12 +90,42 @@ type
     FListeners: TArray<TGpEventListenerEntry>;
     function GetParentTarget: TGpEventTarget;
   public
-    procedure AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean = False; const AOnce: Boolean = False; const APassive: Boolean = False);
+    destructor Destroy; override;
+    procedure AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean = False; const AOnce: Boolean = False; const APassive: Boolean = False; const ASignal: TGpAbortSignal = nil);
     procedure RemoveEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean = False);
     procedure RemoveAllEventListeners;
     function DispatchEvent(const AEvent: TGpEvent): Boolean; // False if cancelable+defaultPrevented
     function ParentEventTarget: TGpEventTarget; virtual;
     property ParentTarget: TGpEventTarget read GetParentTarget;
+  end;
+
+  TGpAbortRegistration = record
+    Target: TGpEventTarget;
+    EventType: string;
+    Capture: Boolean;
+  end;
+
+  TGpAbortSignal = class(TGpEventTarget)
+  private
+    FAborted: Boolean;
+    FReason: string;
+    FRegistrations: TArray<TGpAbortRegistration>;
+    procedure Register(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
+    procedure Unregister(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
+    procedure Abort; // called by TGpAbortController
+  public
+    property Aborted: Boolean read FAborted;
+    property Reason: string read FReason;
+  end;
+
+  TGpAbortController = class
+  private
+    FSignal: TGpAbortSignal;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Abort(const AReason: string = '');
+    property Signal: TGpAbortSignal read FSignal;
   end;
 
 implementation
@@ -121,31 +157,96 @@ begin inherited Create(AType, ABubbles, ACancelable, False); FDetail := ADetail;
 
 
 
-procedure TGpEventTarget.AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture, AOnce, APassive: Boolean);
+destructor TGpEventTarget.Destroy;
+begin
+  RemoveAllEventListeners;
+  inherited Destroy;
+end;
+
+procedure TGpEventTarget.AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture, AOnce, APassive: Boolean; const ASignal: TGpAbortSignal);
 var N: Integer; E: TGpEventListenerEntry;
 begin
   if not Assigned(AListener) then Exit;
+  // already-aborted signal: never add (DOM semantic)
+  if (ASignal <> nil) and ASignal.FAborted then Exit;
   // duplicate (type+capture) ignored
   for var I := 0 to High(FListeners) do
     if (FListeners[I].EType = AType) and FListeners[I].Capture = ACapture  then Exit;
-  E.EType := AType; E.Listener := AListener; E.Capture := ACapture; E.Once := AOnce; E.Passive := APassive;
+  E.EType := AType; E.Listener := AListener; E.Capture := ACapture; E.Once := AOnce; E.Passive := APassive; E.Signal := ASignal;
   N := Length(FListeners); SetLength(FListeners, N + 1); FListeners[N] := E;
+  if ASignal <> nil then ASignal.Register(Self, AType, ACapture);
 end;
 
 procedure TGpEventTarget.RemoveEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean);
-var I, K, N: Integer;
+var I, K, N: Integer; Sig: TGpAbortSignal;
 begin
   for I := 0 to High(FListeners) do
     if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture)  then
     begin
+      Sig := FListeners[I].Signal;
       N := Length(FListeners);
       for K := I to N - 2 do FListeners[K] := FListeners[K + 1];
       SetLength(FListeners, N - 1);
+      if Sig <> nil then Sig.Unregister(Self, AType, ACapture);
       Exit;
     end;
 end;
 
-procedure TGpEventTarget.RemoveAllEventListeners; begin FListeners := nil; end;
+procedure TGpEventTarget.RemoveAllEventListeners;
+var E: TGpEventListenerEntry;
+begin
+  for E in FListeners do
+    if E.Signal <> nil then E.Signal.Unregister(Self, E.EType, E.Capture);
+  FListeners := nil;
+end;
+
+// ---------- TGpAbortSignal / TGpAbortController ----------
+
+procedure TGpAbortSignal.Register(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
+var N: Integer; R: TGpAbortRegistration;
+begin
+  R.Target := ATarget; R.EventType := AType; R.Capture := ACapture;
+  N := Length(FRegistrations); SetLength(FRegistrations, N + 1); FRegistrations[N] := R;
+end;
+
+procedure TGpAbortSignal.Unregister(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
+var I, K, N: Integer;
+begin
+  for I := High(FRegistrations) downto 0 do
+    if (FRegistrations[I].Target = ATarget) and (FRegistrations[I].EventType = AType) and (FRegistrations[I].Capture = ACapture) then
+    begin
+      N := Length(FRegistrations);
+      for K := I to N - 2 do FRegistrations[K] := FRegistrations[K + 1];
+      SetLength(FRegistrations, N - 1);
+    end;
+end;
+
+procedure TGpAbortSignal.Abort;
+var Snapshot: TArray<TGpAbortRegistration>; R: TGpAbortRegistration;
+begin
+  if FAborted then Exit;
+  FAborted := True;
+  // remove every listener registered with this signal
+  Snapshot := Copy(FRegistrations);
+  FRegistrations := nil;
+  for R in Snapshot do
+    if R.Target <> nil then R.Target.RemoveEventListener(R.EventType, nil, R.Capture);
+  // notify 'abort' listeners on the signal itself
+  var Ev := TGpEvent.Create('abort');
+  try DispatchEvent(Ev); finally Ev.Free; end;
+end;
+
+constructor TGpAbortController.Create;
+begin inherited Create; FSignal := TGpAbortSignal.Create; end;
+
+destructor TGpAbortController.Destroy;
+begin
+  if FSignal <> nil then begin FSignal.Abort; FSignal.Free; FSignal := nil; end;
+  inherited Destroy;
+end;
+
+procedure TGpAbortController.Abort(const AReason: string);
+begin FSignal.FReason := AReason; FSignal.Abort; end;
 
 function TGpEventTarget.ParentEventTarget: TGpEventTarget; begin Result := nil; end;
 function TGpEventTarget.GetParentTarget: TGpEventTarget; begin Result := ParentEventTarget; end;
