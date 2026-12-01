@@ -382,6 +382,27 @@ begin
     Check(Abs(S0.Top - 0) < 0.01, 'position static no shift top');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- width percentage (staged; % of containing width; CSS2.1) ----
+  // containing 800; child width:50% -> content 400; no padding/border
+  Sheet := TGpCss.ParseStyleSheet('#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; } .a { display: block; width: 50%; height: 50px; margin: 0; padding: 0; border: 0; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bp := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bp, 800, 0, 0);
+    Check(Abs(Bp.Child(0).Rect.Width - 400) < 0.01, 'width 50% of containing'); // 800 * 0.5
+  finally Sheet.Free; Doc.Free; end;
+
+  // width 100% + containing 800 -> 800; px still works; auto fills
+  Sheet := TGpCss.ParseStyleSheet('#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; } .a { display: block; width: 100%; height: 50px; margin: 0; padding: 0; border: 0; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  try
+    var Bp1 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bp1, 800, 0, 0);
+    Check(Abs(Bp1.Child(0).Rect.Width - 800) < 0.01, 'width 100% of containing');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.
 

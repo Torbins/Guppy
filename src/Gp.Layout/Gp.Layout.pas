@@ -212,6 +212,30 @@ begin
     Result := N;
 end;
 
+// width value: px (or bare number) or staged percentage of containing width; 'auto'/empty/none/medium/thin/thick -> Default
+function WidthPx(const S: TGpComputedStyle; const Name: string; const Base, Default: Double): Double;
+var
+  V, NumStr: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := Default;
+  V := Trim(S.GetPropertyValue(Name));
+  if (V = '') or (V = 'auto') or (V = 'none') or (V = 'medium') or (V = 'thin') or (V = 'thick') then Exit;
+  // staged percentage: NN% -> NN% of Base
+  if (Length(V) >= 2) and (V[Length(V)] = '%') then
+  begin
+    NumStr := Trim(Copy(V, 1, Length(V) - 1));
+    Val(NumStr, N, Code);
+    if Code = 0 then Result := N * Base / 100;
+    Exit;
+  end;
+  // strip trailing 'px'
+  if (Length(V) >= 2) and (Copy(AsciiLower(V), Length(V) - 1, 2) = 'px') then V := Trim(Copy(V, 1, Length(V) - 2));
+  Val(V, N, Code);
+  if Code = 0 then Result := N;
+end;
+
 function BorderWidthPx(const S: TGpComputedStyle; const Side: string): Double;
 begin
   // border occupies space only when border-<side>-style <> none
@@ -273,7 +297,7 @@ begin
   WidthDecl := S.HasProperty('width') and (Trim(S.GetPropertyValue('width')) <> 'auto') and (Trim(S.GetPropertyValue('width')) <> '');
   if WidthDecl then
   begin
-    ContentW := PxVal(S, 'width', 0);
+    ContentW := WidthPx(S, 'width', AContainingWidth, 0); // px or staged % of containing width
     if BorderBox then
       ContentW := ContentW - PL - PR - BL - BR; // border-box: width = content + padding + border
   end
