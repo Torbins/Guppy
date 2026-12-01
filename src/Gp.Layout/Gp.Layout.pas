@@ -254,6 +254,9 @@ var
   BorderBox: Boolean;
   MLAuto, MRAuto: Boolean;
   Remaining: Double;
+  Relative: Boolean;
+  OffX, OffY, BaseLeft, BaseTop, RW: Double;
+  RUnshifted: TGpLayoutRect;
 begin
   S := ABox.FStyle;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
@@ -347,11 +350,23 @@ begin
 
   H := ContentH + PT + PB + BT + BB;
   // rect width historically = content + padding (no border); for border-box add border to reach CSS border-box total
-  if BorderBox then
-    ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR + BL + BR, H)
+  BaseLeft := AX + ML + BL; BaseTop := AY + MT + BT;
+  if BorderBox then RW := ContentW + PL + PR + BL + BR else RW := ContentW + PL + PR;
+  RUnshifted := TGpLayoutRect.Create(BaseLeft, BaseTop, RW, H);
+
+  // position:relative (CSS, staged px): shift own rect only; flow/siblings use unshifted; no subtree shift; no %
+  Relative := AsciiLower(Trim(S.GetPropertyValue('position'))) = 'relative';
+  if Relative then
+  begin
+    OffX := PxVal(S, 'left', 0);                                   // left wins over right
+    if AsciiLower(Trim(S.GetPropertyValue('left'))) = 'auto' then OffX := -PxVal(S, 'right', 0);
+    OffY := PxVal(S, 'top', 0);                                    // top wins over bottom
+    if AsciiLower(Trim(S.GetPropertyValue('top'))) = 'auto' then OffY := -PxVal(S, 'bottom', 0);
+    ABox.FRect := TGpLayoutRect.Create(BaseLeft + OffX, BaseTop + OffY, RW, H);
+  end
   else
-    ABox.FRect := TGpLayoutRect.Create(AX + ML + BL, AY + MT + BT, ContentW + PL + PR, H);
-  Result := ABox.FRect;
+    ABox.FRect := RUnshifted;
+  Result := RUnshifted; // flow uses unshifted normal-flow position
 end;
 
 class function TGpLayout.UAStyleSheet: TGpCssStyleSheet;

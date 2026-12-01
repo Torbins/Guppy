@@ -340,6 +340,48 @@ begin
     Check(AA.Width >= 799, 'auto width fills containing');
   finally Sheet.Free; Doc.Free; end;
 
+  // ---- position:relative (staged px; shift own rect; siblings/flow unaffected; no subtree shift; no %) ----
+  var RelBase :=
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +
+    '.b { display: block; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }';
+  // top/left shift; sibling after uses unshifted normal-flow position
+  Sheet := TGpCss.ParseStyleSheet(RelBase + ' .a { position: relative; top: 10px; left: 5px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Br := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Br, 800, 0, 0);
+    var RA := Br.Child(0).Rect; var RB := Br.Child(1).Rect;
+    Check(Abs(RA.Left - 5) < 0.01, 'relative left shifts own rect');
+    Check(Abs(RA.Top - 10) < 0.01, 'relative top shifts own rect');
+    Check(Abs(RA.Width - 100) < 0.01, 'relative width unchanged');
+    Check(Abs(RB.Top - 50) < 0.01, 'sibling flow unaffected by relative'); // unshifted a bottom=50
+  finally Sheet.Free; Doc.Free; end;
+
+  // right/bottom shift opposite direction; left/top win over right/bottom; position:static no shift
+  Sheet := TGpCss.ParseStyleSheet(RelBase + ' .a { position: relative; right: 5px; bottom: 10px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Brb := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Brb, 800, 0, 0);
+    var RB0 := Brb.Child(0).Rect;
+    Check(Abs(RB0.Left + 5) < 0.01, 'relative right shifts left');
+    Check(Abs(RB0.Top + 10) < 0.01, 'relative bottom shifts up');
+  finally Sheet.Free; Doc.Free; end;
+
+  Sheet := TGpCss.ParseStyleSheet(RelBase + ' .a { position: static; top: 10px; left: 5px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
+  try
+    var Bs := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Bs, 800, 0, 0);
+    var S0 := Bs.Child(0).Rect;
+    Check(Abs(S0.Left - 0) < 0.01, 'position static no shift left');
+    Check(Abs(S0.Top - 0) < 0.01, 'position static no shift top');
+  finally Sheet.Free; Doc.Free; end;
+
   Writeln('GpLayoutTests PASS');
 end.
 
