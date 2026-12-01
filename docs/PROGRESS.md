@@ -33,13 +33,13 @@
 
 - **Win64 dcc64 37.0.**
 - Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomTemplateTests PASS`, `GpDomCDataTests PASS`, `GpDomClassListTests PASS`, `GpDomStyleTests PASS`, `GpDomHTMLCollectionTests PASS`, `GpDomShadowRootTests PASS`, `GpDomNamedNodeMapTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpAbortControllerTests PASS`, `GpPassiveTests PASS`, `GpComposedPathTests PASS`, `GpDomMutationObserverTests PASS`, `GpCssTests PASS`, `GpCssSupportsTests PASS`, `GpCssAtRuleTests PASS`, `GpCssCascadeTests PASS`, `GpStyleTests PASS`.
+- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomTemplateTests PASS`, `GpDomCDataTests PASS`, `GpDomClassListTests PASS`, `GpDomStyleTests PASS`, `GpDomHTMLCollectionTests PASS`, `GpDomShadowRootTests PASS`, `GpDomNamedNodeMapTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpAbortControllerTests PASS`, `GpPassiveTests PASS`, `GpComposedPathTests PASS`, `GpDomMutationObserverTests PASS`, `GpCssTests PASS`, `GpCssSupportsTests PASS`, `GpCssAtRuleTests PASS`, `GpCssCascadeTests PASS`, `GpStyleTests PASS`, `GpLayoutTests PASS`.
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 
 ## Not yet done
 
 - `Gp.Html.TreeBuilder` is not full HTML5 tree construction; no raw-text `<script>`/`<style>`, no `<template>`, no implied `<html>`/`<head>`/`<body>`, no table foster parenting, no full formatting reconstruction, no foreign content.
-- No full `Gp.Dom` mutation/events; no layout, no paint, no `Gp.Render`, no `Gp.Js`, no `Gp.Net`, no `Gp.Web`, no `TGeckoPasBrowser`.
+- No full `Gp.Dom` mutation/events; `Gp.Layout` started (`TGpStyledTree` styled tree scaffolding; no box geometry/layout/paint yet); no `Gp.Render`, no `Gp.Js`, no `Gp.Net`, no `Gp.Web`, no `TGeckoPasBrowser`.
 - `Gp.Css` is tokenizer/parser + selector matching + a **staged** `getComputedStyle` subset; `Gp.Style` adds a staged property subset + inheritance + `inherit`/`initial`/`unset`/`revert` + `var()` on top; not full CSS: no origin reversal, UA stylesheet, CSS nesting, dynamic pseudo-classes (`:hover` etc.), pseudo-elements, namespaces, full shorthand expansion, property normalization, CSSOM mutation, `@scope`.
 - No WPT/reftest run; no standards conformance claim.
 

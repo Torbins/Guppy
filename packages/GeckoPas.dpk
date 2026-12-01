@@ -30,6 +30,7 @@ contains
   Gp.Dom in '..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Css in '..\src\Gp.Css\Gp.Css.pas',
   Gp.Style in '..\src\Gp.Style\Gp.Style.pas',
+  Gp.Layout in '..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Events in '..\src\Gp.Events\Gp.Events.pas';
 
 end.
