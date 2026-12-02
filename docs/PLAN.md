@@ -122,7 +122,8 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 ## Phase 3 — HTML5 + DOM
 
 21. 🟡 `TGpHtmlTokenizer` (tags, attrs, text, comments, doctype, CDATA, PI, EOF; `for-in`). Not the spec state machine.
-    - 21.a ⬜ Run html5lib tokenizer tests via R8 (baseline). **Blocked on data:** html5lib-tests `tokenizer/*.test` are not in the `firefox/` checkout; needs an approved import from upstream html5lib-tests (MIT).
+    - 21.a ✅ Baseline via R8 (`GpHtml5libTokenizerTests`, data from upstream html5lib-tests @ `c5495c5`): **3449/7046** pass, 342 skipped (non-Data initial states → 21.b) (2026-12-03). 2119 failures are `namedEntities` (→ 22.a).
+    - 21.e Fixes surfaced by 21.a: lowercase DOCTYPE names; DOCTYPE public/system ids + force-quirks flag; `<!DOC>`-style malformed markup declarations → bogus comment; no token for `</>`; drop duplicate attributes (first wins).
     - 21.b Spec states: RCDATA (`<title>`, `<textarea>`), RAWTEXT (`<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`), script data (+ escaped/double-escaped), PLAINTEXT; switchable by tree builder. **Today `<script>if (a<b)</script>` is mis-tokenized.**
     - 21.c Character references inside the tokenizer state machine (attribute vs text rules) using 22.
     - 21.d Parse-error reporting (code + position), no exceptions.
@@ -301,9 +302,9 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 
 Earlier phases were left with gaps while later phases started. Close the gaps that block the next visible milestone first; keep each item one commit + one test.
 
-1. **Phase R:** R1–R8 ✅ (2026-12-02). Optional: R5.a. Data import for 21.a pending approval.
+1. **Phase R:** R1–R8 ✅ (2026-12-02), incl. baselines 16.a / 21.a / 23.a. Optional: R5.a.
 2. **Foundations needed downstream:** 7.a, 12, 13.a–13.c, 14.a–14.c, 10.a, 8.a.
-3. **Spec-correct HTML:** 22.a, 21.b–21.c, 23.b–23.e, 24.a, 25.a, 23.g (with R8 baselines 21.a/23.a).
+3. **Spec-correct HTML:** 22.a, 21.e, 21.b–21.c, 23.b–23.e, 24.a, 23.g (measured by R8 baselines 21.a/23.a).
 4. **First real page render (milestone "text on screen"):** 33.b–33.c, 34.a, 38.a–38.c, 36.a–36.b (inline/text), 37.b–37.c, 39.a–39.b, 40.b, 37.i.
 5. **JS core:** 44.c (GC ADR) → 43.a–43.d → 44.d–44.e → 44.g → 45 → 44.f subset.
 6. **Load path:** 17, 18, 8.c, 19, 20, then 50 with `<script>`/`<style>`/`<link>`.
