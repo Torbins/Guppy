@@ -29,11 +29,18 @@
 
 - **`@supports`/`@media`/`@layer`-in-cascade:** `TGpCss.GetComputedStyle` now `TGpCss.GetComputedStyleCtx(E, sheets, mediaContext)` (2-arg keeps default `screen` 1024×768 landscape/light); nested style rules inside `@supports` (when `Supports(prelude)`), `@media` (when `MediaMatches(prelude, ctx)`), and `@layer` are flattened into the cascade; other at-rules not evaluated. **`@layer` priority (CSS Cascade 5) staged:** ordered layers by first occurrence; `@layer a, b;` statement form + comma lists; named `@layer a { ... }`, anonymous `@layer { ... }`, nested dotted names (`a.b`, `@layer a { @layer b {...} }`, `@layer a.b;`); `@layer` inside `@supports`/`@media`, and `@supports`/`@media` inside `@layer`; layer order sorts before specificity; unlayered > layered; later layers > earlier; `!important` reverses layer order (layered `!important` > unlayered); inline style stays in separate final layer; **`revert-layer` (CSS Cascade 5): raw keyword rolls back current layer for the property; removes all current-layer declarations; chained; unlayered→layered; inline own layer; case-insensitive; no lower-priority declaration → property undeclared (inherit/initial via `Gp.Style`); not injectable via `var()`; applies to custom props; no origin reversal; no recursive tree ordering** (nested layers ordered by first occurrence); layer registration inside non-applied conditional rules not staged. `GpCssCascadeTests`.
 
+- **Phase R (repair, 2026-12-02):** test programs self-contained (explicit transitive `uses`); `tools/run-tests.ps1` (clean out-of-tree build, leak + FAIL + exit-code detection, policy checks); `ReportMemoryLeaksOnShutdown` in all tests; `tools/check-style.ps1` + `tools/check-no-gecko.ps1` (+ `tools/GpScan.psm1`: comment/string-aware Pascal scan, PE import reader — no `dumpbin` needed); **one selector engine**: `Gp.Dom` `QuerySelector`/`QuerySelectorAll`/`Matches` delegate to `Gp.Css` (implementation-level `uses Gp.Css`), old `Gp.Dom` subset matcher removed, new `TGpElement.Closest`; element `QuerySelector*` search descendants only, `TGpDom.QuerySelector*(Root)` include `Root`; invalid selector → no match. `TGpLayout.UAStyleSheet` is now a shared `Gp.Layout`-owned instance (lazy, lock-free init, freed at finalization; `WithUA` no longer hands out an owned sheet).
+
 ## Verified
 
-- **Win64 dcc64 37.0.**
-- Package `GeckoPas.dpk` builds.
-- `CompilerFeatures PASS`, `GpBaseTests PASS`, `GpTextEncodingTests PASS`, `GpCollectionsTests PASS`, `GpUrlTests PASS`, `GpHtmlTokenizerTests PASS`, `GpHtmlEntitiesTests PASS`, `GpHtmlTreeBuilderTests PASS`, `GpDomTests PASS`, `GpDomTemplateTests PASS`, `GpDomCDataTests PASS`, `GpDomClassListTests PASS`, `GpDomStyleTests PASS`, `GpDomHTMLCollectionTests PASS`, `GpDomShadowRootTests PASS`, `GpDomNamedNodeMapTests PASS`, `GpDomMutationTests PASS`, `GpDomEventTests PASS`, `GpAbortControllerTests PASS`, `GpPassiveTests PASS`, `GpComposedPathTests PASS`, `GpDomMutationObserverTests PASS`, `GpCssTests PASS`, `GpCssSupportsTests PASS`, `GpCssAtRuleTests PASS`, `GpCssCascadeTests PASS`, `GpStyleTests PASS`, `GpLayoutTests PASS`, `GpRenderTests PASS`, `GpRendererSoftTests PASS`, `GpBitmapTests PASS`, `GpRenderTargetTests PASS`, `GpRendererVclTests PASS`, `GpRendererDirect2DTests PASS`, `GpRendererFmxTests PASS`, `GpPngImageFmxTests PASS`.
+Command of record (clean out-of-tree build, no `-U` path, leak check, policy checks): `powershell -File tools/run-tests.ps1`.
+
+Run 2026-12-02, dcc64 37.0 Win64: **56/56 passed** —
+- `check-style.ps1` PASS (no `with`/`goto`/`FreeOnTerminate`; no `GetMem`/`FillChar` in `src/`; MPL headers), `check-no-gecko.ps1` PASS (sources + PE imports of all 53 built binaries).
+- Packages `GeckoPas`, `GeckoPas.Vcl`, `GeckoPas.Fmx` build.
+- 50/50 test programs build + PASS + leak-free (`ReportMemoryLeaksOnShutdown`): `CompilerFeatures`, `GpBaseTests`, `GpCollectionsTests`, `GpTextEncodingTests`, `GpUrlTests`, `GpHtmlTokenizerTests`, `GpHtmlEntitiesTests`, `GpHtmlTreeBuilderTests`, `GpDomTests`, `GpDomTemplateTests`, `GpDomCDataTests`, `GpDomClassListTests`, `GpDomStyleTests`, `GpDomHTMLCollectionTests`, `GpDomShadowRootTests`, `GpDomNamedNodeMapTests`, `GpDomMutationTests`, `GpDomMutationObserverTests`, `GpDomEventTests`, `GpAbortControllerTests`, `GpPassiveTests`, `GpComposedPathTests`, `GpCssTests`, `GpCssSupportsTests`, `GpCssAtRuleTests`, `GpCssCascadeTests`, `GpStyleTests`, `GpLayoutTests`, `GpRenderTests`, `GpRendererSoftTests`, `GpBitmapTests`, `GpRenderTargetTests`, `GpRendererVclTests`, `GpRendererDirect2DTests`, `GpRendererFmxTests`, `GpPngImageFmxTests`, `GpJsTests`, `GpJsParserTests`, `GpJsValueTests`, `GpJsObjectTests`, `GpJsScopeTests`, `GpJsFunctionTests`, `GpJsRealmTests`, `GpJsEnvironmentTests`, `GpJsEvaluatorTests`, `GpJsPrototypeTests`, `GpJsInOperatorTests`, `GpJsInstanceofTests`, `GpJsMemberTests`, `GpJsAssignmentTests`.
+- History: before Phase R, 15/50 tests did not build from a clean checkout (passes relied on stale in-tree `.dcu`), and 4 leaked (3 test-side, 1 `Gp.Layout` UA-sheet ownership). Fixed in Phase R; see `docs/PLAN.md`.
+- Skia sink (`Gp.RendererSkia`) is **not** built or tested by the runner (needs IDE `Skia.Package.VCL` linking).
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
 - **Optional LLVM 24 JIT approved (ADR-0004):** source-built LLVM 24 `llvm-c`/`LLVM-C.dll` ORC `LLJIT` optional backend; no C++ shim, no C++ JavaScript engine, no SpiderMonkey/Gecko. Temporary Win64 `dcc64` 37.0 source-built LLVM 24 probe passed `LLVM 24.0.0`, `add1(41) = 42`. See `docs/LLVM-JIT.md`. No `Gp.Js` LLVM backend implemented; no ECMAScript/GC/performance/security test.
 
@@ -48,12 +55,10 @@
 
 ## Continue from here
 
-1. `git pull` not needed; use this repo state.
-2. Build package: `dcc64 -B GeckoPas.dpk` in `packages/`.
-3. Next small step (after `Gp.Css` + `Gp.Style`): complete `Gp.Dom` mutation/events, or `@media`/`@supports` + full selectors in `Gp.Css`, or fuller cascade (origins/`@scope`/recursive layer ordering) + full shorthand expansion in `Gp.Style`, or start `Gp.Layout`.
-4. Add tests under `tests/`, commit one step.
-5. Keep `firefox/` read-only reference only.
-
+1. Run `powershell -File tools/run-tests.ps1` (must be green before and after every step).
+2. Follow `docs/PLAN.md` "Execution order from here" (Phase R remainder → foundations → spec HTML → first text render → JS core).
+3. One step = one artifact + one test + one commit; update this file from runner output only.
+4. Keep `firefox/` read-only reference only.
 See `docs/PLAN.md`; `docs/BORROWING.md`.
 
 

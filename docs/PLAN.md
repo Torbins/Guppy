@@ -1,205 +1,312 @@
 # GeckoPas plan — small executable steps
 
-This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Current: Phase 0 + initial Phase 1 executed; `GeckoPas.dpk`, `Gp.Base`, `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`, `Gp.Html.Tokenizer`, `Gp.Html.Entities`, `Gp.Html.TreeBuilder`, `CompilerFeatures`, `GpBaseTests`, `GpTextEncodingTests`, `GpCollectionsTests`, `GpUrlTests`, `GpHtmlTokenizerTests`, `GpHtmlEntitiesTests`, `GpHtmlTreeBuilderTests`, `Gp.Dom`, `GpDomTests`, `Gp.Css`, `GpCssTests`, `Gp.Style`, `GpStyleTests`; **Win64 dcc64 37.0 verified**. See `docs/PROGRESS.md`. `Gp.Css` = CSS Syntax 3 tokenizer + stylesheet parser + selector matching + staged `getComputedStyle` subset; `Gp.Style` = computed style on `Gp.Css` (staged property subset + inheritance + `inherit`/`initial`/`unset`/`revert` + `var()`); no full cascade/CSSOM/layout/paint/JS yet.
+This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Detailed per-module state: `docs/PROGRESS.md`.
 
 ## Rules for every step
 
 - **Small:** one artifact + one test.
-- **Verify before next:** don't claim done without output.
+- **Verify before next:** don't claim done without output from a **clean, out-of-tree build** (`tools/run-tests.ps1`, step R2). A pass against stale in-tree `.dcu` does not count.
 - **No Gecko runtime:** no `xul.dll`, `XPCOM`, `SpiderMonkey`, C++ shim, `firefox/` linkage. Optional LLVM 24 JIT uses source-built `LLVM-C`, not Gecko and not a C++ shim.
 - **No edits to `firefox/`.**
 - **Modern Delphi Win64:** `docs/STYLE.md`; feature probes first.
-- **License:** **MPL-2.0** (`LICENSE`, `NOTICE`, `LICENSES.md`, ADR-0003); preserve notices.
-- **Honesty:** unsupported = not supported.
+- **License:** **MPL-2.0** (`LICENSE`, `NOTICE`, `LICENSES.md`, ADR-0003); preserve notices; record attribution in `NOTICE` when data/tables/tests are imported.
+- **Honesty:** unsupported = not supported. A step is ✅ only when every item listed in it exists and is tested; otherwise it stays 🟡 with its gaps listed.
+
+**Status legend:** ✅ done · 🟡 partial (gaps listed as `NN.x` sub-steps) · ⬜ not started.
+
+---
+
+## Audit 2026-12-02
+
+Every step 1–63 was checked against tracked source (`git ls-files`), declared types, and tests. All 50 test programs and the 3 packages were rebuilt **out-of-tree from a clean state** with dcc64 37.0 Win64 and run.
+
+- **Packages:** `GeckoPas`, `GeckoPas.Vcl`, `GeckoPas.Fmx` build clean.
+- **Tests:** 35/50 build and pass as committed. **15/50 do not build from a clean checkout** (`F2613 Unit 'Gp.Events' / 'Gp.Utf8' / 'Gp.PngImage' not found`): `GpDomTests`, `GpDomMutationTests`, `GpCssTests`, `GpCssAtRuleTests`, `GpCssCascadeTests`, `GpStyleTests`, `GpLayoutTests`, `GpRenderTests`, `GpRendererSoftTests`, `GpBitmapTests`, `GpRenderTargetTests`, `GpRendererVclTests`, `GpRendererFmxTests`, `GpRendererDirect2DTests`, `GpPngImageFmxTests`. Their `uses` clauses omit transitive units; earlier "PASS" relied on stale `.dcu` files in `src/`. With all `src/*` dirs on `-U` all 15 pass. → fixed by R1.
+- **No leak checking** in any test (`ReportMemoryLeaksOnShutdown` absent). → fixed by R3 (found 4 leaks).
+- **No data-driven conformance tests** (html5lib, WHATWG URL, CSS syntax); all tests are hand-written checks. → R8.
+- **Two selector engines:** `Gp.Dom` `QuerySelector`/`Matches` use their own small subset (no `+`, `~`, `:nth-*`, `:not`, `:is`, `:has`), while `Gp.Css` has the full staged engine. → fixed by R5.
+- **Skipped steps:** Phase 1 steps 12–13 (ownership/signals/async) and Phase 2 steps 17–20 (MIME, streams, net, loader) were never started although later phases were. `First 10 commits` item 8 (`[weak]`/`TGpSubscription`/`TGpSignal`) is not done.
+- **`CSS.supports` over-reports:** `TGpCss.IsSupportedProperty` uses a fixed 164-name list, not what `Gp.Style`/`Gp.Layout` implement — violates step 34's "reports actual implemented support". → 34.a.
+- **Paint gap:** `Gp.Render` emits `gpRenderBorder`, but no renderer consumes it; there is no text at all (`Gp.Text` empty), so no page text can render. → 38, 39.a.
+- **JS GC risk:** `TGpJsObject = class(TInterfacedObject)` with refcounted values; object cycles will leak. No GC design yet. → 44.c.
+
+---
+
+## Phase R — repair (do first; small, unblock honest verification)
+
+R1. ✅ **Self-contained test programs.** Explicit transitive `Gp.*` units in every `.dpr` (relative paths; the absolute path in `GpCssTests.dpr` removed).
+    **Verified:** 50/50 build out-of-tree with no `-U` path.
+R2. ✅ **`tools/run-tests.ps1`.** Clean out-of-tree build (temp `-E`/`-NU`) of the 3 packages + every `tests/**/*.dpr`; runs each test with timeout; fails on build error, non-zero exit, `FAIL` line, or leak report; runs R4 checks; exit code 0/1.
+    **Verified:** 56/56 green; injected `Halt(3)` → FAIL, injected leak → LEAK, runner exit 1.
+R3. ✅ **Leak checking.** `ReportMemoryLeaksOnShutdown := True` in all 50 tests (probe: console exes print the report to stdout, no dialog, exit code unchanged → runner parses it). FastMM5 not probed.
+    **Verified:** 4 leaking tests found and fixed — 3 test-side (detached DOM nodes / reassigned sheets not freed) and 1 engine-side (`TGpLayout.UAStyleSheet`/`WithUA` returned a fresh unowned sheet per call → now one shared, lazily created, unit-owned instance).
+R4. ✅ **Policy checkers.** `tools/check-style.ps1` (`with`, `goto`, `FreeOnTerminate` everywhere; `GetMem`/`ReallocMem`/`AllocMem`/`FillChar` in `src/`; MPL header), `tools/check-no-gecko.ps1` (no native files tracked; Gecko identifiers in code; Gecko DLL names in string literals; `-BinDir`: PE import + delay-import tables of built binaries). Shared `tools/GpScan.psm1` blanks comments/strings first, so prose like "no SpiderMonkey" is not flagged. No `dumpbin` dependency. Closes step 15; covers the scan part of 62.
+    **Verified:** seeded file with `with`/`goto`/`GetMem`/`FillChar`/no header/`nsIChannel`/`external 'xul.dll'` → all 7 caught; repo clean.
+R5. ✅ **One selector engine.** `Gp.Dom` `QuerySelector`/`QuerySelectorAll`/`Matches` + new `Closest` (25.a) delegate to `Gp.Css` selectors via an implementation-level `uses Gp.Css`; the `Gp.Dom` subset matcher is deleted. Element `QuerySelector*` search descendants only; `TGpDom.QuerySelector*(Root)` include `Root`; invalid selector → no match; selector parsed once per call.
+    **Deviation:** no separate `Gp.Selectors` unit yet — the selector parser runs on the `Gp.Css` tokenizer, so a split means also extracting `Gp.Css.Tokenizer`. Do that when a consumer needs selectors without the cascade (R5.a).
+    **Verified:** existing DOM/CSS tests unchanged + new `GpDomTests` cases (`li:nth-child(2n) + li`, `~`, `:not`, `:has`, `closest('.a:not(.b)')`, invalid selectors, descendants-only).
+    - R5.a ⬜ Extract `Gp.Css.Tokenizer` + `Gp.Selectors` units (optional; architecture only).
+R6. ✅ **Honest `PROGRESS.md`.** "Verified" now records the runner run; history of the pre-R state kept.
+R7. ✅ **`.dproj` decision (default, reversible):** build of record is `packages/*.dpk` + `dcc64` via `tools/run-tests.ps1`; `.dproj` files are IDE-generated with machine-local paths and are not committed. Recorded in `packages/README.md`; step 4 amended.R8. **Conformance data harness** (`tests/WebPlatform`): small Pascal loader for JSON/`.dat` test data with a pass/fail/skip report. First consumers: WHATWG `urltestdata.json` (16.a), html5lib tokenizer (21.a), html5lib tree-construction (23.a). Record source + license of each data set in `NOTICE`/`LICENSES.md` before import.
+    **Verify:** report with counts; no conformance claim.
 
 ---
 
 ## Phase 0 — skeleton + compiler reality
 
-1. **Create repo skeleton.** `README`, `AGENTS`, `docs/`, `src/`, `packages/`, `tests/`, `samples/`, `tools/`, `webidl/`, `resources/`, `firefox/` ignored.  
-   **Verify:** empty dirs tracked via `.gitkeep`; `git status`.
-2. **Pin toolchain.** `dcc64`, Delphi version, Windows SDK; Win64.  
-   **Verify:** `dcc64 -V`; `docs/DELPHI-FEATURES.md`.
-3. **Compiler probes.** `tests/CompilerFeatures`. inline vars, multiline strings, managed records, `[weak]`, `for-in`, `inline`, generics, anonymous, record helpers, `UTF8String`, `AnsiString(CodePage)`, `class operator`, `class constructor`, `TValue`, `TCustomAttribute`, `TThread.Queue`.  
-   **Verify:** Win64 builds; feature matrix filled; **no Gecko**.
-4. **Project skeleton.** `packages/GeckoPas.dpk`, `packages/GeckoPas.dproj`, `src/Gp.Base`, `tests/Gp.Base`; no code yet or trivial `Gp.Base`.  
-   **Verify:** empty package compiles on Win64; no `firefox/` dependency.
-5. **Style + scope lock.** `docs/STYLE.md`, `docs/SCOPE.md`, `AGENTS.md`, `.editorconfig`, `.gitattributes`, `.gitignore`.  
-   **Verify:** no `with/goto`, no C++/XPCOM/SpiderMonkey references in `src/`, `packages/`, `tests/`.
-6. **License policy.** `docs/LICENSES.md`; no copied code yet; no `NOTICE` falsely populated.  
-   **Verify:** no unlicensed copies.
+1. ✅ **Repo skeleton.**
+2. ✅ **Pin toolchain.** dcc64 37.0 Win64 in `DELPHI-FEATURES.md`.
+3. 🟡 **Compiler probes.** Present: inline vars, `for var`, `for-in`, multiline `'''`, managed records, `[weak]` interface field, class constructor/destructor, anonymous methods, `TThread.Queue`, `TTask`, RTTI/`TCustomAttribute`/`TValue`, `AnsiString(CodePage)`.
+   - 3.a `[unsafe]` probe + object/interface cycle probe (needed by 12).
+   - 3.b `class operator` probe on a real `TGpLength` (probe list item 6) and the operators 14 relies on.
+   - 3.c Exception-boundary probe: anonymous method raising inside `TThread.Queue`/`TTask` → captured as `TGpResult` (probe list item 9).
+   - 3.d `PUREPASCAL`, `readonly` fields — probe or mark unsupported.
+4. ✅ **Project skeleton.** `GeckoPas.dpk` + `GeckoPas.Vcl.dpk` + `GeckoPas.Fmx.dpk` build. `.dproj` not committed by decision (R7).
+5. ✅ **Style + scope lock.** Enforced by `tools/check-style.ps1` (R4).
+6. ✅ **License policy.**
 
 ---
 
 ## Phase 1 — `Gp.Base` + modern Pascal core
 
-7. `TGpResult<T,E>`, `TGpOption<T>`, `TGpStatus`, `TGpError`, `Gp.Try*`.  
-   **Verify:** tests.
-8. `TGpUtf8`, `TGpUtf16`, `TGpTextEncoding`, `TGpUnicode`, strict/replacement, UTF-8/UTF-16, `AnsiString(CodePage)`.  
-   **Verify:** encoding tests; no silent casts.
-9. `TGpSpan`, `TGpReadOnlySpan`, `TGpUtf8Span`, `TGpUtf16Span`, `TGpBytes`, `TGpStringSpan`.  
-   **Verify:** bounds; no owning raw memory.
-10. `TGpList`, `TGpHashMap`, `TGpOrderedMap`, `TGpSet`, `TGpStack`, `TGpQueue`, `TGpDeque`, `TGpRing`, `TGpTree`, `TGpArena`, `TGpPool`, `TGpEnumerator`.  
-    **Verify:** `for-in`, generic tests, leak tests.
-11. **Intrinsic helpers.** `Gp.Types`, `TStringHelper`, `TArrayHelper`, `TGpIntegerHelper`, `TGpDoubleHelper`, `TGpBooleanHelper`, `TGpPointerHelper`, `TGpGuidHelper`, `TGpTBytesHelper`.  
-    **Verify:** pure tests; no built-in conflicts.
-12. **Ownership.** `TGpOwned`, `TGpShared`, `TGpWeak`, `[weak]`, `TGpSubscription`, `TGpSignal`, `try/finally`.  
-    **Verify:** cycle test; no `FreeOnTerminate`; no `Synchronize` in `Finalize`.
-13. **Async.** `TGpPromise`, `TGpAsync`, `TGpTask`, `TGpCancellation`, event queues, `TThread.Queue`.  
-    **Verify:** no exceptions across boundary; cancellation; shutdown.
-14. **Records.** `TGpSize`, `TGpPoint`, `TGpRect`, `TGpRectF`, `TGpInsets`, `TGpLength`, `TGpMatrix`, `TGpColor`, `TGpRgba`, `TGpVector*`, `class operator`, managed.  
-    **Verify:** math tests; `for-in` unaffected; no raw move.
-15. **No-Gecko check.** `dumpbin /dependents`, search `xul`, `XPCOM`, `nsI`, `JSContext`, `JSObject`, `jsval`, `XRE`, `SpiderMonkey`.  
-    **Verify:** none.
+7. 🟡 `TGpResult<T,E>`, `TGpOption<T>`, `TGpStatus`, `TGpError` done.
+   - 7.a `Gp.Try*`: `GpTry(func): TGpResult<T,TGpError>` capturing exceptions at boundaries; used by async (13) and JS native callbacks (47).
+8. 🟡 `TGpUtf8`, `TGpUtf16`, `TGpTextEncoding` (UTF-8, UTF-16LE/BE, ASCII, Windows-1252, ISO-8859-1, BOM detect, `FromName`).
+   - 8.a `TGpUnicode`: code point iteration, general category, whitespace/ID_Start/ID_Continue (needed by JS lexer 43 and CSS idents), case folding.
+   - 8.b WHATWG Encoding label table (all labels → encodings) + remaining single-byte legacy encodings; strict vs replacement mode per encoding.
+   - 8.c Incremental decoder (`TGpTextDecoder` with state across chunks; split UTF-8/UTF-16 sequences). Needed by 18 and incremental HTML (50).
+9. 🟡 `TGpSpan<T>` only.
+   - 9.a `TGpReadOnlySpan<T>`, `TGpBytes`, `TGpUtf8Span`, `TGpUtf16Span`/`TGpStringSpan` (non-owning, bounds-checked, slice). Use in tokenizers to avoid `Copy`.
+10. 🟡 `TGpList`, `TGpHashMap`, `TGpSet`, `TGpStack`, `TGpQueue`, `TGpEnumerator`.
+    - 10.a `TGpOrderedMap` (insertion order; needed by JS property order + CSS declarations).
+    - 10.b `TGpDeque`, `TGpRing`.
+    - 10.c `TGpArena` + `TGpPool` (node/box allocation; no raw `GetMem` in core — define the allowed allocation primitive here).
+    - 10.d `TGpTree` (or drop from plan with reason; DOM/box trees are bespoke).
+    - 10.e Leak tests for every container (depends R3).
+11. 🟡 `TGpIntegerHelper`, `TGpDoubleHelper`, `TGpBooleanHelper`, `TGpPointerHelper`, `TGpGuidHelper`, `TGpTBytesHelper`, `TGpStringHelper`.
+    - 11.a **Conflict check:** `TGpStringHelper = record helper for string` hides SysUtils `TStringHelper` in any unit that uses `Gp.Types` (only one helper per type is active). Test that `S.ToUpper`, `S.Split`, etc. still compile in such a unit, or rename to free functions.
+    - 11.b `TArrayHelper` — verify existence on dcc64 37.0 or implement `TGpArray` static helpers.
+12. ⬜ **Ownership.** `TGpOwned<T>`, `TGpShared<T>`, `TGpWeak<T>`, `TGpSubscription`, `TGpSignal<T>`.
+    - 12.a `TGpOwned`/`TGpShared` managed records + test.
+    - 12.b `TGpWeak<T>` over `[weak]` interface (probe 3.a first).
+    - 12.c `TGpSignal<T>` + `TGpSubscription` (auto-unsubscribe on scope exit); cycle test; no `FreeOnTerminate`.
+13. ⬜ **Async.**
+    - 13.a `TGpCancellation` (token + source).
+    - 13.b `TGpTask`/`TGpPromise<T>` resolving to `TGpResult`; no exception crosses thread; continuation on UI thread via `TThread.Queue`.
+    - 13.c `TGpEventLoop`: task queue + microtask queue + timers, single-threaded, deterministic test pump. **Required by 27 (microtask MutationObserver), 45, 50.**
+    - 13.d Shutdown test: pending tasks cancelled, no `Synchronize` in destructors.
+14. 🟡 `TGpSize`, `TGpPoint`, `TGpRect`, `TGpRgba` exist (integer).
+    - 14.a `TGpRectF`, `TGpPointF`, `TGpInsets` (Double) — replace `Gp.Layout.TGpLayoutRect`.
+    - 14.b `TGpLength` (value + unit: px/em/rem/%/vw/vh/…) with `class operator`s; used by `Gp.Style` computed values (33.b).
+    - 14.c `TGpColor` (sRGB + alpha, parse/serialize) — move `TryParseCssColor` out of `Gp.RendererSoft`.
+    - 14.d `TGpMatrix` (2D affine; 3D later) for transforms (39).
+15. ✅ **No-Gecko check.** `tools/check-no-gecko.ps1` (R4), run by `tools/run-tests.ps1`.
 
 ---
 
 ## Phase 2 — URL + bytes + networking
 
-16. `TGpUrl` record + `TGpUrlParts`, `Parse`, `Serialize`, `Resolve`, `Origin`, `Scheme`, `Host`, `Port`, `Path`, `Query`, `Fragment`, percent rules, `data:`, `file:`, `about:`.  
-    **Verify:** WHATWG URL tests as data; no `nsIURI`.
-17. `TGpMimeType`, `TGpContentType`, `TGpCharset`, MIME sniffing.  
-    **Verify:** tests.
-18. `TGpStream`, `TGpByteReader`, `TGpByteWriter`, `TGpAsyncStream`, incremental decoding.  
-    **Verify:** chunked; split UTF-8; huge.
-19. `Gp.Net`: `TGpHttpClient`, `TGpRequest`, `TGpResponse`, `TGpHeaders`, `TGpCookieJar`, `TGpCache`, redirects, timeout, cancellation.  
-    **Verify:** local server; `data:`; `file:`; `http`; `https`. **Not Gecko netwerk.**
-20. `TGpLoader`, `TGpResource`, cancellation, error mapping, safe `file:`.  
-    **Verify:** parallel; cancellation; no hangs.
+16. 🟡 `TGpUrl` parse/serialize/resolve/origin, percent rules, `data:`, `file:`, `about:`, `blob:`; 136 hand checks.
+    - 16.a Run WHATWG `urltestdata.json` via R8; report pass rate.
+    - 16.b Host parser: IPv4 numeric forms (hex/octal/short), IPv6 compression/serialization, forbidden code points.
+    - 16.c IDNA/punycode (UTS #46 subset) — or document as unsupported with failing-test list.
+    - 16.d `TGpUrlSearchParams` (`application/x-www-form-urlencoded` parse/serialize, sort, iteration). Needed by 46.
+17. ⬜ `TGpMimeType` (parse/serialize, essence, params), `TGpContentType`, charset extraction, MIME sniffing (HTML/image/text). **Verify:** WHATWG mimesniff cases.
+18. ⬜ `TGpStream`, `TGpByteReader`, `TGpByteWriter`, `TGpAsyncStream`, incremental decoding (uses 8.c). **Verify:** chunked; split UTF-8; huge.
+19. ⬜ `Gp.Net`: `TGpHttpClient` (WinHTTP or `System.Net.HttpClient` sink, documented in `DEPENDENCIES.md`), `TGpRequest`, `TGpResponse`, `TGpHeaders`, `TGpCookieJar`, `TGpCache`, redirects, timeout, cancellation (13.a). **Verify:** local server; `data:`; `file:`; `http`; `https`. **Not Gecko netwerk.**
+20. ⬜ `TGpLoader`, `TGpResource`, cancellation, error mapping, safe `file:`. **Verify:** parallel; cancellation; no hangs.
 
 ---
 
 ## Phase 3 — HTML5 + DOM
 
-21. `TGpHtmlTokenizer`, `TGpHtmlToken`, `TGpHtmlTokenKind`; `for-in`. Reference `firefox/parser/html`.  
-    **Verify:** tokenizer tests.
-22. `Gp.HtmlEntities`. Reference `nsHtml5NamedCharacters*`.  
-    **Verify:** entity tests.
-23. `TGpHtmlTreeBuilder`. Reference `nsHtml5TreeBuilder`.  
-    **Verify:** html5lib/WPT data; no Gecko.
-24. Fragment parsing. `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `<template>`.  
-    **Verify:** fragment tests.
-25. DOM core. `TGpNode`, `TGpDocument`, `TGpDocumentFragment`, `TGpElement`, `TGpText`, `TGpComment`, `TGpCData`, `TGpDocumentType`, `TGpAttr`, `TGpNamedNodeMap`, `TGpNodeList`, `TGpHTMLCollection`, `TGpShadowRoot`.  
-    **Verify:** tree tests; `for-in`; `querySelector`; `matches`; `closest`.
-26. `TGpDom`, `TGpHTMLDocument`, `TGpHTMLElement`, `TGpHTMLInputElement`, etc. WebIDL-shaped Pascal; no `nsI*`.  
-    **Verify:** compile samples; no Gecko.
-27. Mutation + invalidation. `append`, `remove`, `replace`, `setAttribute`, `textContent`, `innerHTML`, `MutationObserver`, `MutationRecord`.  
-    **Verify:** no stale caches; mutation during `for-in` policy.
-28. `TGpEvent`, `TGpEventTarget`, `TGpEventListener`, capture/bubble, `once`, `passive`, `signal`, `AbortController`, `CustomEvent`, `MouseEvent`, `KeyboardEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `FocusEvent`, `LoadEvent`, `ProgressEvent`, `SubmitEvent`, etc.  
-    **Verify:** order; `preventDefault`; `stop*`; `[weak]`; anonymous methods; no leaks.
-29. CSSOM hooks. `style`, `classList`, `dataset`, `document.styleSheets`, `CSSStyleSheet`, `CSSRuleList`, `CSSStyleDeclaration`, `getComputedStyle`.  
-    **Verify:** read/write + invalidation.
+21. 🟡 `TGpHtmlTokenizer` (tags, attrs, text, comments, doctype, CDATA, PI, EOF; `for-in`). Not the spec state machine.
+    - 21.a Run html5lib tokenizer tests via R8 (baseline).
+    - 21.b Spec states: RCDATA (`<title>`, `<textarea>`), RAWTEXT (`<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`), script data (+ escaped/double-escaped), PLAINTEXT; switchable by tree builder. **Today `<script>if (a<b)</script>` is mis-tokenized.**
+    - 21.c Character references inside the tokenizer state machine (attribute vs text rules) using 22.
+    - 21.d Parse-error reporting (code + position), no exceptions.
+22. 🟡 `Gp.Html.Entities`: 85 named entities + numeric + Windows-1252 remap.
+    - 22.a Full named-entity table (2,231 entries) generated by `tools/` from WHATWG `entities.json` or Gecko `nsHtml5NamedCharacters` (record source + license in `NOTICE`); longest-prefix match; legacy no-semicolon set.
+23. 🟡 `TGpHtmlTreeBuilder`: simple stack builder, void elements, mismatched-tag tolerance.
+    - 23.a Run html5lib tree-construction tests via R8 (baseline).
+    - 23.b Insertion modes (initial → after after frameset); implied `<html>`/`<head>`/`<body>`; implied end tags.
+    - 23.c Active formatting elements + adoption agency algorithm.
+    - 23.d Tables: in-table modes + foster parenting.
+    - 23.e `<template>` insertion mode + template contents owner document (closes 24's staging).
+    - 23.f Foreign content (SVG/MathML namespaces, attribute adjustments). Requires namespaces (25.e).
+    - 23.g Build `Gp.Dom` directly (or via sink interface) instead of `TGpHtmlNode` → `TGpDocument.FromNode` copy.
+24. 🟡 `InnerHTML`, `OuterHTML`, `InsertAdjacentHTML`, `<template>` (`TGpTemplateElement.Content`) staged.
+    - 24.a HTML fragment parsing algorithm with context element (e.g. `innerHTML` on `<tr>`, `<select>`, `<template>`).
+    - 24.b `<template>` content cloned by `Clone` and serialized by `InnerHTML`/`OuterHTML`.
+    - 24.c HTML serialization algorithm conformance (raw-text children, attribute escaping, `<template>`).
+25. 🟡 DOM core node classes present (`TGpDocument`, `TGpDocumentFragment`, `TGpElement`, `TGpText`, `TGpComment`, `TGpCData`, `TGpDocumentType`, `TGpShadowRoot`, `TGpNamedNodeMap`, `TGpHTMLCollection`).
+    - 25.a ✅ `Closest` (done in R5).
+    - 25.b `TGpNodeList` is `TArray<TGpNode>`; add live `childNodes` NodeList and live `HTMLCollection` (`children`, `getElementsBy*`) with invalidation on mutation.
+    - 25.c `TGpAttr` as a node object (`ownerElement`, `value` setter) or document the record choice in an ADR.
+    - 25.d `compareDocumentPosition`, `contains`, `isEqualNode`, `normalize`, `ownerDocument`, `previousSibling`/`nextSibling`, `parentElement`, `TreeWalker`/`NodeIterator`, `Range` (needed for selection 39/51).
+    - 25.e Namespaces (`namespaceURI`, `createElementNS`, `getAttributeNS`) — prerequisite for 23.f and SVG.
+    - 25.g `GetElementById` / id matching uses `SameText` (case-insensitive); spec is case-sensitive in no-quirks documents. Fix + test.
+    - 25.h `TGpElement.ClassName` property hides `TObject.ClassName` (compiler W1009; also W1045 on `FName`). Rename to `ClassAttr`/`ClassNameAttr` before bindings (46) rely on RTTI names.
+    - 25.f Shadow DOM completion: `mode`, slots/`assignedNodes`, `slotchange`, shadow-aware selectors (`:host`, `::slotted`) — or keep staged with explicit list.
+26. ⬜ **HTML element interfaces.** `TGpHTMLDocument`, `TGpHTMLElement`, `TGpHTMLInputElement`, … WebIDL-shaped; `webidl/` is still empty.
+    - 26.a Import selected `.webidl` files (record license) + generator or hand-written mapping doc.
+    - 26.b Element factory by tag name; reflected attributes (`id`, `className`, `hidden`, `title`, `lang`, `dir`, `href`, `src`, `value`, `checked`, `disabled`).
+    - 26.c `document.title`, `head`, `body`, `documentElement`, `readyState`, `URL`/`baseURI`.
+27. 🟡 Mutation API + `TGpMutationObserver` (sync delivery).
+    - 27.a Microtask-queued delivery + `takeRecords` (needs 13.c).
+    - 27.b Instrument `Clear`; detached-node lifetime rule for removal records (no use-after-free).
+    - 27.c Invalidation hooks to style/layout (dirty bits) — used by 29.e and 58.
+28. 🟡 `Gp.Events`: dispatch, capture/bubble, `once`, `passive`, `signal`/`AbortController`, `CustomEvent`, `composedPath`.
+    - 28.a Event subclasses: `UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`, `KeyboardEvent`, `InputEvent`, `FocusEvent`, `ProgressEvent`, `SubmitEvent`, `PageTransitionEvent`.
+    - 28.b `isTrusted`, `timeStamp`, `eventPhase`, `currentTarget`, `defaultPrevented`, `cancelable`/`bubbles` init dict, `returnValue`.
+    - 28.c Shadow retargeting + `composed` + `relatedTarget` retargeting (with 25.f).
+    - 28.d `window` as event target at top of path (with 46/49).
+    - 28.e Default-action hook (activation behavior: click on `<a>`, `<input type=checkbox>`, submit button) — used by 51.
+29. 🟡 `TGpElement.Style` (`TGpCSSStyleDeclaration`, own minimal parser), `AddClass`/`RemoveClass`/`ToggleClass`/`ReplaceClass`.
+    - 29.a `dataset` (`data-*` ↔ camelCase).
+    - 29.b `classList` as `TGpDOMTokenList` (`contains`, `item`, `length`, `value`, iteration).
+    - 29.c `TGpCSSStyleDeclaration` uses `Gp.Css` declaration parser (shorthands, `!important`, priority) instead of its own split.
+    - 29.d CSSOM objects: `document.styleSheets`, `CSSStyleSheet` (`insertRule`/`deleteRule`/`replaceSync`), `CSSRuleList`, `CSSStyleRule.selectorText`/`style`.
+    - 29.e `getComputedStyle(element)` on the document, wired to `Gp.Style` with invalidation (27.c).
 
 ---
 
 ## Phase 4 — CSS
 
-30. `TGpCssTokenizer`, `TGpCssParser`, CSSOM; recover from garbage; `@import`, `@media`, `@supports`, `@font-face`, `@keyframes`, `@layer`, `@container`, `@property`.  
-    **Verify:** CSS syntax tests. Reference `firefox/layout/style` + `firefox/servo`.
-31. Selectors. type/class/id/attr/`:nth-*`/`:not`/`:is`/`:where`/`:has`/`:root`/`:empty`/`:checked`/`:hover`/`:focus`/`::before`/`::after`/etc.  
-    **Verify:** selector tests; specificity; `for-in`.
-32. Cascade + inheritance. origins, `!important`, layers, `unset`, `initial`, `inherit`, `revert`, `var()`, custom props, `all`, `@scope`.  
-    **Verify:** computed style tests. Reference `firefox/servo/components/style`.
-33. Properties subset. `display`, `position`, `float`, `clear`, `overflow`, `visibility`, `z-index`, `box-sizing`, `width/height`, `min/max`, `margin`, `padding`, `border`, `background`, `color`, `opacity`, `transform`, `contain`, `content`, `counter`, `list-style`, `vertical-align`, `line-height`, `white-space`, `word-break`, `font-*`, `text-*`, `letter-spacing`, `word-spacing`, `direction`, `writing-mode`.  
-    **Verify:** parser + computed matrix; unsupported→non-support.
-34. `@supports` + `@media`. `CSS.supports`.  
-    **Verify:** reports actual implemented support.
-35. Modern CSS staged. flex→grid→container→anchor→multi-column→nesting→`@layer`→`@starting-style`. **No pretending.**  
-    **Verify:** tests; `@supports`.
+30. 🟡 CSS Syntax 3 tokenizer + stylesheet parser + error recovery done; at-rules kept as generic blocks.
+    - 30.a Run CSS syntax test data (`css-parsing-tests` JSON) via R8.
+    - 30.b Interpret `@import` (via loader 20; media/supports/layer conditions; cycles), `@namespace`, `@font-face` (descriptors → 38.d), `@keyframes` (→ 35), `@property` (registered custom properties → 32.e), `@container` (→ 35), `@page` (ignore explicitly).
+    - 30.c CSS Nesting (`&`, nested style rules).
+31. 🟡 Selectors: type/universal/id/class/attr, all combinators, structural pseudos, `:not/:is/:where/:has` (staged), specificity.
+    - 31.a Element state model (`hover`, `active`, `focus`, `focus-visible`, `focus-within`, `checked`, `disabled`, `enabled`, `target`, `link`/`visited`, `placeholder-shown`, `required`/`optional`, `valid`/`invalid`) + matching. Today `:hover` etc. never match.
+    - 31.b Pseudo-elements in cascade: `::before`, `::after`, `::marker`, `::placeholder`, `::selection`, `::first-line`, `::first-letter` (computed style per pseudo; generated boxes in 36).
+    - 31.c `:scope` + `:has` relative anchoring; `:nth-child(An+B of S)`; `:lang()`, `:dir()`, `:defined`, `:any-link`.
+    - 31.d Selector invalidation sets (which mutations restyle which elements) — perf, with 58.
+32. 🟡 Cascade: author + inline, `!important`, specificity, order, `@layer` + `revert-layer`, `@media`/`@supports`; `Gp.Style` inheritance, `inherit`/`initial`/`unset`, `var()`.
+    - 32.a Origins: UA / user / author with `!important` origin reversal; move `TGpLayout.UAStyleSheet` into a real UA sheet resource (`resources/`) adapted from Gecko `html.css` (MPL notice).
+    - 32.b Proper `revert` (roll back to previous origin) — today staged as `unset`.
+    - 32.c `all` shorthand.
+    - 32.d `@scope` (proximity + scoping roots).
+    - 32.e Registered custom properties (`@property` syntax/inherits/initial-value); cycle detection for `var()` (spec-cycle → guaranteed-invalid, not just depth cap).
+    - 32.f Recursive (tree-ordered) layer ordering for nested layers.
+33. 🟡 Longhand subset with inheritance flags; shorthands only `margin`, `padding`, `border`, `border-width/style/color`, `overflow`.
+    - 33.a Remaining shorthands: `background`, `font`, `border-top/right/bottom/left`, `border-radius`, `inset`, `list-style`, `outline`, `flex`, `flex-flow`, `gap`, `place-*`, `text-decoration`, `transition`, `animation`; shorthand/longhand ordering.
+    - 33.b Typed computed values: lengths (`em`, `rem`, `%`, `vw`/`vh`, `ch`, `ex`) resolved per spec, `calc()`/`min()`/`max()`/`clamp()`, colors (all CSS Color 4 syntaxes via 14.c), keywords validated per property; invalid at parse → dropped.
+    - 33.c Property registry = single source of truth (name, inherited, initial, parser, animatable, implemented-in-layout flag). Feeds 34.a.
+    - 33.d Serialization (`cssText`, computed-value serialization) for CSSOM (29) and tests.
+34. 🟡 `@supports`, `@media`, `TGpCss.Supports`, `SupportsPropertyValue`, `TGpMediaContext` threaded into `Gp.Style`.
+    - 34.a `Supports` answers from the 33.c registry + value parser, not a fixed 164-name list. Test: an unimplemented property returns false.
+    - 34.b Media features: `resolution`, `aspect-ratio`, `prefers-contrast`, `forced-colors`, `any-hover`, `any-pointer`, range syntax (`width >= 600px`); `window.matchMedia` hook for 46.
+35. ⬜ Modern CSS staged: flex → grid → container queries → anchor → multi-column → `@starting-style`, transitions/animations. Nesting moved to 30.c, `@layer` already in 32.
 
 ---
 
 ## Phase 5 — Layout + text + render
 
-36. `TGpStyledTree`, `TGpBox`, `TGpBlockBox`, `TGpInlineBox`, `TGpInlineText`, `TGpLineBox`, `TGpReplacedBox`, `TGpTableBox`, `TGpFlexBox`, `TGpGridBox`, `TGpAbsoluteBox`, `TGpFixedBox`, `TGpFloatBox`, `TGpRootBox`, anonymous boxes.  
-    **Verify:** styled→box tests. Reference `firefox/layout`.
-37. MVP layout. normal block, inline, `<br>`, `<img>`, `<a>`, `<p>`, headings, lists, basic table, `position`, `overflow`, scroll, `z-index`, `float`.  
-    **Verify:** layout reftests; `firefox/layout/reftests` data; no Gecko rendering.
-38. Text. Unicode, grapheme, line breaking, `TGpFont`, `TGpFontFamily`, `TGpGlyph`, `TGpGlyphRun`, `TGpTextRun`, `@font-face`, fallback. Reference `firefox/gfx/harfbuzz`, `gfx/freetype2`. **Not linked.**  
-    **Verify:** font/line tests; no external shaping DLL for MVP.
-39. `TGpDisplayList`, `TGpRender`, `TGpPaint`, stacking, backgrounds, borders, text, images, shadows, clips, opacity, transforms, caret, selection, scrollbars.  
-    **Verify:** display-list snapshot. Reference `firefox/layout/painting` + `firefox/gfx`.
-40. `TGpCanvas`, `TGpBitmap`, `TGpRendererSoft`, `TGpRenderTarget`, PNG/PPM output.  
-    **Verify:** pixel tests; known screenshot; no Gecko pixels.
-41. Optional sinks. `TGpRendererVCL`, `TGpRendererFMX`, `TGpRendererDirect2D`, `TGpRendererSkiaDelphi`. **Output only; not engine; not Gecko.**  
-    **Verify:** same display list.
+36. 🟡 `TGpStyledTree`, `TGpBox` with `gpBoxBlock`, `gpBoxInline`, `gpBoxAnonymousBlock`, `gpBoxAnonymousInline`, `gpBoxNone`; `display` mapping; `display:none` pruning.
+    - 36.a Anonymous box fix-up rules (block-in-inline split, whitespace-only text handling).
+    - 36.b Box kinds: line box, inline text, replaced, list-item + marker, table (wrapper/row-group/row/cell), flex, grid, float, absolute, fixed, root; generated content boxes for `::before`/`::after` (31.b).
+    - 36.c Box tree arena allocation (10.c) instead of value-record copies.
+37. 🟡 Block normal flow: width/height px + `%` width, min/max, `box-sizing`, margins incl. sibling collapsing, `margin:auto` centering, `position:relative`; minimal UA sheet.
+    - 37.a Parent/first-child/last-child and empty-block margin collapsing; clearance.
+    - 37.b Inline formatting context: line breaking (38.b), line boxes, `text-align`, `vertical-align` (baseline/top/middle), `line-height`, `white-space`. **Blocked by 38.**
+    - 37.c `<br>`, `<img>` (intrinsic size, `width`/`height` attrs), replaced elements.
+    - 37.d Lists (`list-style-type`, markers, counters).
+    - 37.e Floats + `clear`; BFC roots.
+    - 37.f `position: absolute`/`fixed`/`sticky`, containing blocks, `z-index` stacking contexts.
+    - 37.g `overflow` + scroll containers; `%` heights; `auto` height from content.
+    - 37.h Tables (auto + fixed layout).
+    - 37.i Reftest harness: render HTML → PNG, compare to reference HTML render (pixel diff) — feeds 56.
+38. ⬜ **Text** (`Gp.Text` empty). Nothing renders text today.
+    - 38.a `TGpFont`, `TGpFontFamily`, font matching (family list, weight, style, stretch) over OS font enumeration (sink, documented in `DEPENDENCIES.md`).
+    - 38.b UAX #14 line breaking + UAX #29 graphemes/words (pure Pascal tables generated by `tools/`).
+    - 38.c Glyph runs + measurement: `TGpGlyph`, `TGpGlyphRun`, `TGpTextRun`; MVP shaping via OS (DirectWrite/GDI) sink behind an interface; pure-Pascal OpenType reader/shaper later (reference `gfx/harfbuzz`, not linked).
+    - 38.d `@font-face` loading (TTF/OTF; WOFF/WOFF2 later) + fallback chain.
+    - 38.e Bidi (UAX #9) — staged after Latin MVP.
+39. 🟡 `TGpDisplayList` with `gpRenderBoxRect`, `gpRenderBackground`, `gpRenderBorder`.
+    - 39.a Paint borders in `Gp.RendererSoft` and all sinks (item exists, never rasterized); per-side colors/styles.
+    - 39.b Text items (glyph runs from 38) + text decoration.
+    - 39.c Image items + decoders (PNG/JPEG/GIF/WebP via sink, pure-Pascal later per 63).
+    - 39.d Stacking-context ordering (CSS 2.1 Appendix E), clips (`overflow`), `opacity` groups, transforms (14.d), `border-radius`, `box-shadow`.
+    - 39.e Caret, selection highlight (needs 25.d `Range`), scrollbars.
+    - 39.f Display-list snapshot tests (textual dump compare).
+40. 🟡 `TGpCanvas`, `TGpBitmap`, `TGpRenderTarget`, `TGpRendererSoft`, PPM + PNG (PNG via registered `TGpPngImage` backend; core has no encoder without a VCL/FMX sink).
+    - 40.a Anti-aliased rasterization (fractional rects, paths, rounded rects), alpha blending.
+    - 40.b Headless PNG in core without VCL/FMX (pure-Pascal deflate+CRC, or `System.ZLib` — document choice) so CI/reftests need no UI framework.
+    - 40.c Golden-image pixel tests with tolerance.
+41. 🟡 Sinks: VCL, FMX, Direct2D tested; Skia unit compiles only.
+    - 41.a Skia sink test via an IDE project / `Skia.Package.VCL` (or remove from plan).
+    - 41.b All sinks consume the full display list kinds from 39 (parity test).
 
 ---
 
 ## Phase 6 — `Gp.Js` Pascal ECMAScript
 
-42. No SpiderMonkey/Gecko JS. `Gp.Js`. No-JS MVP allowed but boundary stable. Optional source-built LLVM 24 `LLVM-C` JIT backend is allowed under ADR-0004; it is not an external JS engine and pure-Pascal interpreter remains fallback.
-    **Verify:** no external JS DLL; no SpiderMonkey/V8/JavaScriptCore/Gecko linkage; optional `LLVM-C.dll` version/license inventory.
-43. `TGpJsLexer`, `TGpJsParser`, `TGpJsAst`, `TGpJsSpan`, ASI, strict, modules, template strings, regex parse, numeric forms.  
-    **Verify:** parser tests. Reference `firefox/js/src`.
-44. `TGpJsValue`, `TGpJsObject`, `TGpJsFunction`, `TGpJsRealm`, `TGpJsEnvironment`, `TGpJsScope`, `undefined/null/boolean/number/string/object/symbol/bigint`.  
-    **Verify:** language tests.
-45. `TGpJsPromise`, `Promise`, microtasks, `async/await`, timers, `queueMicrotask`, `requestAnimationFrame`.  
-    **Verify:** job ordering.
-46. `TGpJsDom`, WebIDL-shaped bindings, `document`, `window`, `navigator`, `location`, `history`, `event`, `addEventListener`, `classList`, `style`, `fetch`, `FormData`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `MutationObserver`, `customElements`.  
-    **Verify:** JS→DOM→JS; no `jsval`; no `nsXPConnect`.
-47. `Gp.JsNative`, `TGpJsExposed`, `TGpJsName`, Pascal→JS→Pascal, `TGpResult`, no exception crossing.  
-    **Verify:** native callback + Promise.
-48. Conformance staged. test262-style data; Gecko JS tests **data only**.  
-    **Verify:** report; no conformance claim.
+42. ✅ Pure-Pascal `Gp.Js`; no external JS DLL. LLVM JIT: design + probe only (ADR-0004).
+43. 🟡 Lexer (numbers, strings, escapes, comments, punctuators, keywords) + **expression-only** parser (literals, identifiers, unary, binary, conditional, sequence, member, `=`).
+    - 43.a Statements: `var`/`let`/`const`, block, `if`, `for`/`while`/`do`, `for-in`/`for-of`, `break`/`continue`/labels, `return`, `throw`/`try`/`catch`/`finally`, `switch`, expression statement, program.
+    - 43.b Functions: declarations, expressions, arrows, default/rest params, closures.
+    - 43.c Calls + `new`, object/array literals, spread, computed keys, getters/setters, shorthand.
+    - 43.d Compound assignment, `++`/`--`, `delete`, `typeof`/`void`, logical assignment, `??`, `?.`.
+    - 43.e Template literals (lexer currently rejects), regex literals (lexer goal symbols), ASI, strict mode, line terminators in tokens.
+    - 43.f Classes, destructuring, generators, `async`/`await` syntax, modules (`import`/`export`).
+    - 43.g Unicode identifiers (needs 8.a).
+44. 🟡 Values (`undefined`/`null`/boolean/number/string/object), ordinary objects + attributes, prototype chain, scopes, environments, realm, `in`, `instanceof`, member read/write.
+    - 44.a Symbol + BigInt value kinds.
+    - 44.b Property attributes enforced (writable/configurable), accessors, `[[DefineOwnProperty]]` validation, insertion order (10.a), integer-index ordering.
+    - 44.c **Memory model/GC ADR**: refcounted `TInterfacedObject` leaks on cycles (closures ↔ scopes, `obj.self = obj`). Choose tracing GC over arena/handles; cycle leak test with R3.
+    - 44.d Callable invocation (`[[Call]]`/`[[Construct]]`), `this` binding, native functions.
+    - 44.e Abstract ops: `ToPrimitive`, `ToNumeric`, `ToPropertyKey`, `==`/`===` full semantics, `typeof`.
+    - 44.f Built-ins: `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`, `Math`, `JSON`, `Error` family, `Map`/`Set`, `RegExp` (own engine), `Date`, `Symbol`.
+    - 44.g Exceptions as completion records (no Pascal exceptions crossing evaluator).
+45. ⬜ `TGpJsPromise`, microtasks (on 13.c event loop), `async/await`, timers, `queueMicrotask`, `requestAnimationFrame`. **Verify:** job ordering.
+46. ⬜ DOM bindings: `document`, `window`, `navigator`, `location`, `history`, `addEventListener`, `classList`, `style`, `fetch`, `FormData`, `URL`, `URLSearchParams` (16.d), `TextEncoder`/`TextDecoder` (8), `MutationObserver`, `customElements`, `matchMedia` (34.b). Wrapper identity cache; GC integration with 44.c.
+47. ⬜ `Gp.JsNative`, `TGpJsExposed`, `TGpJsName` attributes (RTTI), Pascal→JS→Pascal, `TGpResult` (7.a), no exception crossing.
+48. ⬜ Conformance: test262 harness via R8; report only.
 
 ---
 
 ## Phase 7 — Browsing + VCL/FMX
 
-49. `TGpBrowsingContext`, navigation, history, `about:blank`, `data:`, `file:`, `http(s):`, `javascript:` policy, frames/iframes, origins, `target`, `window.open`.  
-    **Verify:** navigation tests.
-50. Load pipeline. incremental parse; progressive paint; `DOMContentLoaded`, `load`, `readystatechange`, `pageshow`, `pagehide`, `beforeunload`, `unload`.  
-    **Verify:** event order; progressive; no blank flash. Reference `nsIWebProgressListener` semantics only.
-51. Forms + input. `<form>`, `<input>`, `<textarea>`, `<button>`, `<select>`, `<label>`, constraint validation, `submit`, `input`, `change`, `click`, key/pointer/focus, scroll, resize, IME, clipboard, drag-drop.  
-    **Verify:** form/input tests.
-52. Scrolling/resize/zoom/DPI. `TGpScroll`, `TGpViewport`, `TGpDpi`, `TGpTransform`, hit testing.  
-    **Verify:** pixel tests; resize storms.
-53. `TGeckoPasBrowser`. VCL `TCustomControl` + FMX sibling; `Navigate`, `LoadHTML`, `Back`, `Forward`, `Reload`, `Stop`, `EvalJS`, `OnLoad`, `OnDOMReady`, `OnLocationChange`, `OnProgress`, `OnConsole`, `OnError`, `OnNewWindow`, `OnTitleChange`, `OnLinkStatus`. **Not `nsIWebBrowser`.**  
-    **Verify:** VCL sample + FMX sample; UI-thread marshaling; no `TThread.Synchronize` in destructor.
-54. Optional `TGpBrowserShell`. address bar, tabs, bookmarks, history UI. Not required for engine.
+49. ⬜ `TGpBrowsingContext`, navigation, history, `about:blank`, `data:`, `file:`, `http(s):`, `javascript:` policy, iframes, origins, `target`, `window.open`. Needs 20.
+50. ⬜ Load pipeline: incremental parse (8.c, 21–23 resumable), `<script>` execution (blocking/`defer`/`async`), `<link rel=stylesheet>` + `<style>`, progressive paint; `DOMContentLoaded`, `load`, `readystatechange`, `pageshow`, `pagehide`, `beforeunload`, `unload`.
+51. ⬜ Forms + input: controls, constraint validation, `submit`, `input`, `change`, `click` default actions (28.e), focus management, key/pointer, IME, clipboard, drag-drop.
+52. ⬜ Scrolling/resize/zoom/DPI: `TGpScroll`, `TGpViewport`, `TGpDpi`, hit testing (box tree → element).
+53. ⬜ `TGeckoPasBrowser` VCL `TCustomControl` + FMX sibling with listed API/events; samples (`samples/` empty). **Not `nsIWebBrowser`.**
+54. ⬜ Optional `TGpBrowserShell`.
 
 ---
 
 ## Phase 8 — Conformance + hardening
 
-55. **WPT.** `firefox/testing/web-platform` data against Pascal; JSON output. **No Gecko invocation.**  
-    **Verify:** pass rate; regressions.
-56. **Reftests.** `firefox/layout/reftests`, `firefox/testing/reftest`.  
-    **Verify:** pixel compare; no Gecko.
-57. **Security.** same-origin, CORS, CSP, mixed content, safe URL, `javascript:`, `data:`, `file:`, sandbox, `noopener`, `noreferrer`, no XSS via Pascal.  
-    **Verify:** security tests.
-58. **Performance.** profile parser/style/layout/paint/JS; dirty flags; display cache; `inline` measured; arenas.  
-    **Verify:** benchmark; no regression.
-59. **Memory.** no leaks; no cycles; shutdown; huge pages; cancellation.  
-    **Verify:** leak checker; stress.
-60. **Packaging.** Win64; no Gecko files; own resource pack; `NOTICE`; clean-machine.  
-    **Verify:** dependency report.
+55. ⬜ WPT data against Pascal (builds on R8); JSON output.
+56. ⬜ Reftests (`firefox/layout/reftests` data) via 37.i.
+57. ⬜ Security: same-origin, CORS, CSP, mixed content, `javascript:`/`data:`/`file:`, sandbox, `noopener`/`noreferrer`.
+58. ⬜ Performance: benchmarks for parser/style/layout/paint/JS; dirty flags (27.c), selector invalidation (31.d), display-list cache.
+59. ⬜ Memory: leak checker in CI (R3), stress, shutdown, cancellation.
+60. ⬜ Packaging: Win64, no Gecko files, resource pack (UA sheet, entity/Unicode tables), `NOTICE`, clean-machine test.
 
 ---
 
 ## Phase 9 — “almost entirely in Delphi” cleanup
 
-61. **Inventory every non-Pascal dependency.** `xul`, `XPCOM`, `SpiderMonkey`, `ns*`, C++ shim, HarfBuzz, FreeType, Skia, NSS, `System.Net`, `WinINet`, `WinHTTP`, `SChannel`, OS fonts, third-party Delphi, optional source-built LLVM 24 `LLVM-C.dll`, MSVC runtime.
-    **Verify:** `docs/DEPENDENCIES.md`; OS + optional Delphi + documented TLS/render sinks + optional source-built LLVM 24 JIT only.
-62. **No C++ engine/shim.** no C++ JavaScript engine; no `.cpp/.h` added to GeckoPas; no `.lib/.a/.dll` from `firefox/`; no `GeckoPasShim`. Optional LLVM 24 is built separately from pinned upstream source and called through C `LLVM-C`, not a C++ shim.
-    **Verify:** `dumpbin /dependents`; no `xul.dll`, `mozglue.dll`, `nss3.dll`, SpiderMonkey; optional `LLVM-C.dll` version 24 + license + runtime inventory.
-63. **Pure-Pascal optional.** TLS, compression, font shaping, image decoders, JS, CSS, HTML, DOM, layout, rendering as separate `Gp.*` packages. **“Almost entirely” ≠ literal zero OS APIs.** Optional LLVM JIT does not replace Pascal `Gp.Js`; interpreter remains.
-    **Verify:** ADRs; boundaries.
+61. 🟡 `docs/DEPENDENCIES.md` exists; update as sinks land (OS fonts/DirectWrite, WinHTTP, image codecs, `Vcl.Imaging.pngimage`, FMX/Skia).
+62. 🟡 No C++/shim today; automated check → R4 (`dumpbin /dependents`).
+63. ⬜ Pure-Pascal optional replacements (TLS, compression, shaping, image decoders) as separate `Gp.*` packages + ADRs.
 
 ---
 
-## First 10 commits
+## Execution order from here
 
-1. `docs/SCOPE.md`, `docs/ARCHITECTURE.md`, `docs/BORROWING.md`, `docs/STYLE.md`, `docs/DELPHI-FEATURES.md`, `docs/LICENSES.md`, `docs/PLAN.md`, `AGENTS.md`, `README.md`, dirs.  
-2. `.gitignore`, `.gitattributes`, `.editorconfig`, no Gecko changes.  
-3. `tests/CompilerFeatures` Win64 probes + results.  
-4. `packages/GeckoPas.dpk`, `GeckoPas.dproj`, trivial `Gp.Base`.  
-5. `TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`, tests.  
-6. `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, encoding tests.  
-7. `TGpList`, `TGpHashMap`, `TGpEnumerator`, `for-in`, tests.  
-8. `[weak]`, `TGpSubscription`, `TGpSignal`, cycle test.  
-9. `TGpUrl`, URL tests.  
-10. `Gp.Html` tokenizer + entity table + tests.
+Earlier phases were left with gaps while later phases started. Close the gaps that block the next visible milestone first; keep each item one commit + one test.
 
-Each commit: tests green; no Gecko linkage; `git status` clean; honest docs.
+1. **Phase R:** R1–R7 ✅ (2026-12-02). Remaining: R8 (conformance data harness), optional R5.a.
+2. **Foundations needed downstream:** 7.a, 12, 13.a–13.c, 14.a–14.c, 10.a, 8.a.
+3. **Spec-correct HTML:** 22.a, 21.b–21.c, 23.b–23.e, 24.a, 25.a, 23.g (with R8 baselines 21.a/23.a).
+4. **First real page render (milestone "text on screen"):** 33.b–33.c, 34.a, 38.a–38.c, 36.a–36.b (inline/text), 37.b–37.c, 39.a–39.b, 40.b, 37.i.
+5. **JS core:** 44.c (GC ADR) → 43.a–43.d → 44.d–44.e → 44.g → 45 → 44.f subset.
+6. **Load path:** 17, 18, 8.c, 19, 20, then 50 with `<script>`/`<style>`/`<link>`.
+7. **Bindings + browser control:** 26, 28.a–28.e, 46, 47, 49, 53.
+8. Remaining CSS (31.a–31.c, 32.a–32.f, 33.a, 35) and layout (37.d–37.h) interleaved by reftest failures.
+
+Each commit: R2 runner green from clean build; leak-free; no Gecko linkage; `git status` clean; honest docs.
