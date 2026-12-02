@@ -70,7 +70,8 @@ try {
     }
   }
 
-  $tests = git ls-files 'tests/*.dpr' | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_) -like $Filter }
+  # tracked + new not-ignored programs, so uncommitted tests are run too
+  $tests = git ls-files --cached --others --exclude-standard -- 'tests/*.dpr' | Sort-Object -Unique | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_) -like $Filter }
   foreach ($t in $tests) {
     $name = [IO.Path]::GetFileNameWithoutExtension($t)
     $dir = Join-Path $Root (Split-Path $t -Parent)
@@ -95,6 +96,9 @@ try {
     $text = (Get-Content -Raw $outFile) + (Get-Content -Raw "$outFile.err")
     if ($null -eq $text) { $text = '' }
     $status = 'PASS'; $detail = ''
+    # conformance suites (tests/WebPlatform) print "<suite>: pass N / fail N / skip N ..."
+    $conf = ($text -split "`r?`n" | Where-Object { $_ -match '^\S+: pass \d+ / fail \d+ / skip \d+' } | Select-Object -First 1)
+    if ($conf) { $detail = ($conf -replace '^\S+:\s*', '' -replace ' \(total.*$', '') }
     if ($proc.ExitCode -ne 0) { $status = 'FAIL'; $detail = "exit $($proc.ExitCode)" }
     $failLine = ($text -split "`r?`n" | Where-Object { $_ -match '^\s*FAIL\b' } | Select-Object -First 1)
     if ($failLine) { $status = 'FAIL'; $detail = $failLine.Trim() }

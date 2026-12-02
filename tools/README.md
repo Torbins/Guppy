@@ -11,4 +11,6 @@ Windows PowerShell 5.1 scripts; no Gecko build, no extra installs.
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-tests.ps1
 ```
 
-Planned: generated-table importers (license-preserving), WPT/html5lib/URL data importers (PLAN R8), `NOTICE` checker.
+The run shows conformance counts for `tests/WebPlatform` suites in the Detail column, and also picks up test programs not yet committed.
+
+Planned: generated-table importers (license-preserving), scripted re-import of `tests/WebPlatform/data`, `NOTICE` checker.
