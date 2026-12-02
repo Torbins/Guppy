@@ -34,6 +34,7 @@ contains
   Gp.Render in '..\src\Gp.Render\Gp.Render.pas',
   Gp.RendererSoft in '..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\src\Gp.RendererSoft\Gp.PngImage.pas',
+  Gp.Js in '..\src\Gp.Js\Gp.Js.pas',
 
 
 
