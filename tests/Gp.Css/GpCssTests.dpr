@@ -11,12 +11,13 @@ program GpCssTests;
 
 uses
   System.SysUtils,
-  Gp.Css in 'C:\dev\GeckoPas\src\Gp.Css\Gp.Css.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
-  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas';
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin

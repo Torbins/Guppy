@@ -26,7 +26,8 @@ uses
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
-  Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas';
+  Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin

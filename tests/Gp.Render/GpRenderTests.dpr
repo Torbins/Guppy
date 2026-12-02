@@ -22,7 +22,8 @@ uses
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
-  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas';
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
