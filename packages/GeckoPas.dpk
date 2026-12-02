@@ -36,6 +36,7 @@ contains
   Gp.PngImage in '..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.Js in '..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Parser in '..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.Value in '..\src\Gp.Js\Gp.Js.Value.pas',
 
 
 
