@@ -11,7 +11,11 @@ program GpRendererSoftTests;
 
 uses
   System.SysUtils,
+  System.Classes,
+  Vcl.Imaging.pngimage,
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
+  Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
@@ -89,7 +93,8 @@ begin
     Check(Length(PpmOut) = Length('P6' + #10 + '800 600' + #10 + '255' + #10) + 800 * 600 * 3, 'RenderPPM size');
   finally Sheet.Free; Doc.Free; end;
 
-  // ---- PNG output (RGB8 filter0; zlib stored; CRC32/Adler32; no external zlib) ----
+  // ---- PNG output (RGB8 non-interlaced; Vcl.Imaging.pngimage TPngImage backend) ----
+  Check(TGpPngImage.PngImageClass = TGpVclPngImage, 'VCL PNG backend registered');
   var PngCanvas := TGpCanvas.Create(2, 2, TGpRgba.Create(255, 255, 255));
   PngCanvas.SetPixel(0, 0, TGpRgba.Create(255, 0, 0));
   var Png := PngCanvas.ToPNG;
@@ -104,8 +109,24 @@ begin
   // IEND CRC = 0xAE426082
   Check((Byte(Png[Length(Png) - 3]) = $AE) and (Byte(Png[Length(Png) - 2]) = $42) and
         (Byte(Png[Length(Png) - 1]) = $60) and (Byte(Png[Length(Png) - 0]) = $82), 'IEND CRC 0xAE426082');
-  // zlib stored header inside IDAT: 0x78 0x01
-  Check(Pos(#$78 + #$01, Png) > 0, 'zlib 0x78 0x01');
+  // roundtrip via Vcl.Imaging.pngimage TPngImage: dimensions + pixels survive
+  var PngStream := TMemoryStream.Create;
+  try
+    PngStream.WriteBuffer(Png[1], Length(Png));
+    PngStream.Position := 0;
+    var CheckPng := TPngImage.Create;
+    try
+      CheckPng.LoadFromStream(PngStream);
+      Check((CheckPng.Width = 2) and (CheckPng.Height = 2), 'PNG roundtrip dims');
+      Check(CheckPng.Header.ColorType = COLOR_RGB, 'PNG color type RGB');
+      Check(CheckPng.Header.BitDepth = 8, 'PNG bit depth 8');
+      // pixel (0,0) red; (1,1) white
+      Check((CheckPng.Pixels[0, 0] and $FF) = 255, 'PNG roundtrip red R');
+      Check(((CheckPng.Pixels[0, 0] shr 8) and $FF) = 0, 'PNG roundtrip red G');
+      Check(((CheckPng.Pixels[0, 0] shr 16) and $FF) = 0, 'PNG roundtrip red B');
+      Check(CheckPng.Pixels[1, 1] = $FFFFFF, 'PNG roundtrip white');
+    finally CheckPng.Free; end;
+  finally PngStream.Free; end;
 
   Writeln('GpRendererSoftTests PASS');
 end.

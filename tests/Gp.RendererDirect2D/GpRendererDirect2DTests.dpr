@@ -1,0 +1,69 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpRendererDirect2DTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Vcl.Graphics,
+  Vcl.Direct2D,
+  Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
+  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+begin
+  // existing VCL Direct2D bindings used; check availability honestly
+  var IsSupported := TGpRendererDirect2D.Supported;
+  Check(IsSupported = Vcl.Direct2D.TDirect2DCanvas.Supported, 'Supported passthrough');
+
+  // nil bitmap -> false (no crash)
+  Check(not TGpRendererDirect2D.RenderToBitmap(Default(TGpDisplayList), 4, 4, TGpRgba.Create(0, 0, 0), nil), 'nil bitmap false');
+
+  if not IsSupported then
+  begin
+    Writeln('GpRendererDirect2DTests PASS (Direct2D unsupported on this system; rendering skipped)');
+    Halt(0);
+  end;
+
+  // real pipeline -> offscreen Direct2D bitmap
+  var Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  var Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; background-color: red; }');
+  var Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  try
+    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Box, 800, 0, 0);
+    var DL := TGpRender.BuildDisplayList(Box);
+    var Bmp := TBitmap.Create;
+    try
+      Check(TGpRendererDirect2D.RenderToBitmap(DL, 100, 100, TGpRgba.Create(255, 255, 255), Bmp), 'RenderToBitmap true');
+      Check((Bmp.Width = 100) and (Bmp.Height = 100), 'bitmap size');
+    finally Bmp.Free; end;
+  finally Sheet.Free; Doc.Free; end;
+
+  Writeln('GpRendererDirect2DTests PASS');
+end.

@@ -1,0 +1,28 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+package GeckoPas.Vcl;
+
+// Optional VCL sinks/backends for GeckoPas (output only; not engine; no Gecko).
+
+{$RUNONLY}
+{$IMPLICITBUILD OFF}
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+{$STRONGLINKTYPES ON}
+
+requires
+  rtl,
+  vcl,
+  GeckoPas;
+
+contains
+  Gp.PngImage.Vcl in '..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
+  Gp.RendererVcl in '..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
+  Gp.RendererDirect2D in '..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas';
+
+end.

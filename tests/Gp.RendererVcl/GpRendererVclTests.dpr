@@ -1,0 +1,83 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpRendererVclTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Vcl.Graphics,
+  Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
+  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+function Red(C: TColor): Byte; begin Result := C and $FF; end;
+function Green(C: TColor): Byte; begin Result := (C shr 8) and $FF; end;
+function Blue(C: TColor): Byte; begin Result := (C shr 16) and $FF; end;
+
+begin
+  // real pipeline: CSS background -> layout -> display list -> VCL bitmap sink
+  var Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
+  var Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; background-color: red; }');
+  var Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  try
+    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    TGpLayout.LayoutBlock(Box, 800, 0, 0);
+    var DL := TGpRender.BuildDisplayList(Box);
+
+    // ---- RenderToBitmap into an existing bitmap ----
+    var Bmp := TBitmap.Create;
+    try
+      Check(TGpRendererVcl.RenderToBitmap(DL, 100, 100, TGpRgba.Create(255, 255, 255), Bmp), 'RenderToBitmap true');
+      Check((Bmp.Width = 100) and (Bmp.Height = 100), 'bitmap size');
+      Check(Bmp.PixelFormat = pf24bit, 'pf24bit');
+      // inside red 50x50 child at (0,0)
+      Check((Red(Bmp.Canvas.Pixels[10, 10]) = 255) and (Green(Bmp.Canvas.Pixels[10, 10]) = 0) and (Blue(Bmp.Canvas.Pixels[10, 10]) = 0), 'red child pixel');
+      // outside child on white clear
+      Check((Red(Bmp.Canvas.Pixels[80, 80]) = 255) and (Green(Bmp.Canvas.Pixels[80, 80]) = 255) and (Blue(Bmp.Canvas.Pixels[80, 80]) = 255), 'white clear pixel');
+    finally Bmp.Free; end;
+
+    // ---- CreateBitmap ----
+    var Created := TGpRendererVcl.CreateBitmap(DL, 100, 100, TGpRgba.Create(255, 255, 255));
+    try
+      Check(Created <> nil, 'CreateBitmap non-nil');
+      Check((Created.Width = 100) and (Created.Height = 100), 'created size');
+      Check((Red(Created.Canvas.Pixels[10, 10]) = 255) and (Green(Created.Canvas.Pixels[10, 10]) = 0), 'created red child pixel');
+      Check(Red(Created.Canvas.Pixels[80, 80]) = 255, 'created white clear pixel');
+    finally Created.Free; end;
+
+    // ---- empty display list -> clear color; nil bitmap -> false ----
+    var EmptyBmp := TGpRendererVcl.CreateBitmap(Default(TGpDisplayList), 4, 4, TGpRgba.Create(0, 0, 0));
+    try
+      Check(EmptyBmp <> nil, 'empty list bitmap');
+      Check((Red(EmptyBmp.Canvas.Pixels[0, 0]) = 0) and (Green(EmptyBmp.Canvas.Pixels[0, 0]) = 0) and (Blue(EmptyBmp.Canvas.Pixels[0, 0]) = 0), 'empty list clear');
+    finally EmptyBmp.Free; end;
+    Check(not TGpRendererVcl.RenderToBitmap(Default(TGpDisplayList), 4, 4, TGpRgba.Create(0, 0, 0), nil), 'nil bitmap false');
+  finally Sheet.Free; Doc.Free; end;
+
+  Writeln('GpRendererVclTests PASS');
+end.

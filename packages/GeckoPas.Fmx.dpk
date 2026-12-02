@@ -1,0 +1,27 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+package GeckoPas.Fmx;
+
+// Optional FMX sinks for GeckoPas (output only; not engine; no Gecko).
+
+{$RUNONLY}
+{$IMPLICITBUILD OFF}
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+{$STRONGLINKTYPES ON}
+
+requires
+  rtl,
+  fmx,
+  GeckoPas;
+
+contains
+  Gp.RendererFmx in '..\src\Gp.RendererSoft\Gp.RendererFmx.pas',
+  Gp.PngImage.Fmx in '..\src\Gp.RendererSoft\Gp.PngImage.Fmx.pas';
+
+end.

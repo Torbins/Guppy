@@ -6,7 +6,7 @@ unit Gp.RendererSoft;
 
 // Gp.RendererSoft - staged software renderer (Delphi-native; no Gecko).
 // Renders a Gp.Render display list onto a pixel TGpCanvas; P6 PPM output.
-// No PNG/JPEG; no GPU; no VCL/FMX; staged background fills only.
+// PNG output via Gp.PngImage proxy (backend e.g. Gp.PngImage.Vcl/TPngImage); no GPU; staged background fills only.
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -17,7 +17,7 @@ unit Gp.RendererSoft;
 interface
 
 uses
-  System.SysUtils, Gp.Types, Gp.Layout, Gp.Render;
+  System.SysUtils, Gp.Types, Gp.Layout, Gp.Render, Gp.PngImage;
 
 type
   TGpCanvas = record
@@ -33,7 +33,53 @@ type
     procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
     function ToPPM: RawByteString; // P6 PPM (binary), opaque (alpha ignored)
-    function ToPNG: RawByteString; // PNG RGB8, filter0, non-interlaced; zlib stored blocks; no external zlib
+    function ToPNG: RawByteString; // PNG RGB8, non-interlaced (Gp.PngImage proxy); '' if empty/failed
+  end;
+
+  // standalone owning RGBA bitmap (PLAN step 40); separate from render target TGpCanvas
+  TGpBitmap = class
+  private
+    FWidth: Integer;
+    FHeight: Integer;
+    FPixels: TArray<TGpRgba>;
+  public
+    constructor Create(const AWidth, AHeight: Integer; const AClear: TGpRgba);
+    constructor CreateFromCanvas(const ACanvas: TGpCanvas);
+    class function FromCanvas(const ACanvas: TGpCanvas): TGpBitmap; static;
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    function Pixel(X, Y: Integer): TGpRgba;
+    procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
+    procedure Clear(const AColor: TGpRgba);
+    procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
+    procedure CopyFromCanvas(const ACanvas: TGpCanvas);
+    function ToCanvas: TGpCanvas;
+    function ToPPM: RawByteString; // P6 PPM (binary), opaque (alpha ignored)
+    function ToPNG: RawByteString; // PNG RGB8, non-interlaced (Gp.PngImage proxy); '' if empty/failed
+  end;
+
+  // render target (PLAN step 40): renderable surface owning a TGpCanvas; render display list into it
+  TGpRenderTarget = class
+  private
+    FWidth: Integer;
+    FHeight: Integer;
+    FCanvas: TGpCanvas;
+    FClear: TGpRgba;
+  public
+    constructor Create(const AWidth, AHeight: Integer; const AClear: TGpRgba);
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    procedure Resize(const AWidth, AHeight: Integer; const AClear: TGpRgba);
+    procedure Clear(const AColor: TGpRgba);
+    // render display list into this target (rebuilds canvas; clear AClear; staged backgrounds)
+    procedure Render(const ADisplayList: TGpDisplayList; const AClear: TGpRgba);
+    procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
+    procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
+    function Pixel(X, Y: Integer): TGpRgba;
+    function ToCanvas: TGpCanvas; // copy
+    function ToBitmap: TGpBitmap; // owning copy; caller Free
+    function ToPPM: RawByteString;
+    function ToPNG: RawByteString;
   end;
 
   TGpRendererSoft = record
@@ -229,110 +275,194 @@ begin
   Result := Header + Body;
 end;
 
-function Crc32(const AData: RawByteString): Cardinal;
-var
-  I, K: Integer;
-  CRC: Cardinal;
-begin
-  CRC := $FFFFFFFF;
-  for I := 1 to Length(AData) do
-  begin
-    CRC := CRC xor Byte(AData[I]);
-    for K := 0 to 7 do
-      if (CRC and 1) <> 0 then CRC := (CRC shr 1) xor $EDB88320 else CRC := CRC shr 1;
-  end;
-  Result := CRC xor $FFFFFFFF;
-end;
-
-function Adler32(const AData: RawByteString): Cardinal;
-var
-  I: Integer;
-  A, B: Cardinal;
-begin
-  A := 1; B := 0;
-  for I := 1 to Length(AData) do
-  begin
-    A := (A + Byte(AData[I])) mod 65521;
-    B := (B + A) mod 65521;
-  end;
-  Result := (B shl 16) or A;
-end;
-
-procedure AppendByte(var AOut: RawByteString; const AValue: Byte);
-begin
-  AOut := AOut + AnsiChar(AValue);
-end;
-
-procedure AppendU32BE(var AOut: RawByteString; const AValue: Cardinal);
-begin
-  AppendByte(AOut, (AValue shr 24) and $FF);
-  AppendByte(AOut, (AValue shr 16) and $FF);
-  AppendByte(AOut, (AValue shr 8) and $FF);
-  AppendByte(AOut, AValue and $FF);
-end;
-
-procedure AppendChunk(var AOut: RawByteString; const AName: RawByteString; const AData: RawByteString);
-begin
-  AppendU32BE(AOut, Cardinal(Length(AData)));
-  AOut := AOut + AName + AData;
-  AppendU32BE(AOut, Crc32(AName + AData));
-end;
-
 function TGpCanvas.ToPNG: RawByteString;
 var
-  IHDR, Raw, Z, ChunkData, ChunkName: RawByteString;
-  RowBytes, RawLen, Pos, BlockLen, Total, Y, X, Off: Integer;
+  Png: TGpPngImage;
+  Line: PByte;
   Px: TGpRgba;
+  X, Y: Integer;
 begin
-  // IHDR: width,height BE; 8-bit; color type 2 (RGB); deflate; filter; no interlace
-  IHDR := '';
-  AppendU32BE(IHDR, Cardinal(FWidth));
-  AppendU32BE(IHDR, Cardinal(FHeight));
-  AppendByte(IHDR, 8); AppendByte(IHDR, 2); AppendByte(IHDR, 0); AppendByte(IHDR, 0); AppendByte(IHDR, 0);
-
-  // raw scanlines: filter byte 0 + RGB per row
-  RowBytes := FWidth * 3; if RowBytes < 0 then RowBytes := 0;
-  RawLen := (RowBytes + 1) * FHeight; if RawLen < 0 then RawLen := 0;
-  SetLength(Raw, RawLen);
-  Off := 1;
-  for Y := 0 to FHeight - 1 do
-  begin
-    Raw[Off] := #0; Inc(Off); // filter none
-    for X := 0 to FWidth - 1 do
-    begin
-      Px := FPixels[Y * FWidth + X];
-      Raw[Off] := AnsiChar(Px.R); Raw[Off + 1] := AnsiChar(Px.G); Raw[Off + 2] := AnsiChar(Px.B);
-      Inc(Off, 3);
-    end;
-  end;
-
-  // zlib: CMF/FLG 0x78 0x01 + stored DEFLATE blocks + Adler32
-  Z := #$78 + #$01;
-  Pos := 1; Total := RawLen;
-  while Pos <= Total do
-  begin
-    BlockLen := Total - Pos + 1;
-    if BlockLen > 65535 then BlockLen := 65535;
-    // BFINAL=1 if last block
-    if (Pos + BlockLen - 1) >= Total then AppendByte(Z, 1) else AppendByte(Z, 0);
-    // LEN little-endian + NLEN one's complement
-    AppendByte(Z, BlockLen and $FF); AppendByte(Z, (BlockLen shr 8) and $FF);
-    AppendByte(Z, (not BlockLen) and $FF); AppendByte(Z, ((not BlockLen) shr 8) and $FF);
-    Z := Z + Copy(Raw, Pos, BlockLen);
-    Inc(Pos, BlockLen);
-  end;
-  if Total = 0 then
-  begin
-    AppendByte(Z, 1); AppendByte(Z, 0); AppendByte(Z, 0); AppendByte(Z, $FF); AppendByte(Z, $FF); // empty stored block
-  end;
-  AppendU32BE(Z, Adler32(Raw));
-
   Result := '';
-  AppendByte(Result, $89); AppendByte(Result, $50); AppendByte(Result, $4E); AppendByte(Result, $47);
-  AppendByte(Result, $0D); AppendByte(Result, $0A); AppendByte(Result, $1A); AppendByte(Result, $0A);
-  ChunkName := 'IHDR'; AppendChunk(Result, ChunkName, IHDR);
-  ChunkData := Z; ChunkName := 'IDAT'; AppendChunk(Result, ChunkName, ChunkData);
-  ChunkName := 'IEND'; AppendChunk(Result, ChunkName, '');
+  if (FWidth <= 0) or (FHeight <= 0) then Exit;
+  try
+    Png := TGpPngImage.CreateRgb8(FWidth, FHeight);
+    try
+      for Y := 0 to FHeight - 1 do
+      begin
+        Line := Png.ScanlineRgb(Y);
+        for X := 0 to FWidth - 1 do
+        begin
+          Px := FPixels[Y * FWidth + X];
+          Line[X * 3] := Px.R;
+          Line[X * 3 + 1] := Px.G;
+          Line[X * 3 + 2] := Px.B;
+        end;
+      end;
+      Result := Png.SaveToRawByteString;
+    finally
+      Png.Free;
+    end;
+  except
+    // no exceptions across boundaries (TGpResult convention); empty output on PNG failure
+    Result := '';
+  end;
+end;
+
+constructor TGpBitmap.Create(const AWidth, AHeight: Integer; const AClear: TGpRgba);
+begin
+  inherited Create;
+  FWidth := AWidth;
+  FHeight := AHeight;
+  if FWidth < 0 then FWidth := 0;
+  if FHeight < 0 then FHeight := 0;
+  SetLength(FPixels, FWidth * FHeight);
+  Clear(AClear);
+end;
+
+constructor TGpBitmap.CreateFromCanvas(const ACanvas: TGpCanvas);
+begin
+  inherited Create;
+  CopyFromCanvas(ACanvas);
+end;
+
+class function TGpBitmap.FromCanvas(const ACanvas: TGpCanvas): TGpBitmap;
+begin
+  Result := TGpBitmap.CreateFromCanvas(ACanvas);
+end;
+
+function TGpBitmap.Pixel(X, Y: Integer): TGpRgba;
+begin
+  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then
+    Result := TGpRgba.Create(0, 0, 0, 0)
+  else
+    Result := FPixels[Y * FWidth + X];
+end;
+
+procedure TGpBitmap.SetPixel(X, Y: Integer; const AColor: TGpRgba);
+begin
+  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
+  FPixels[Y * FWidth + X] := AColor;
+end;
+
+procedure TGpBitmap.Clear(const AColor: TGpRgba);
+var
+  I: Integer;
+begin
+  for I := 0 to FWidth * FHeight - 1 do FPixels[I] := AColor;
+end;
+
+procedure TGpBitmap.FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
+var
+  X0, Y0, X1, Y1, X, Y: Integer;
+begin
+  X0 := Round(ARect.Left); Y0 := Round(ARect.Top);
+  X1 := Round(ARect.Left + ARect.Width); Y1 := Round(ARect.Top + ARect.Height);
+  if X0 < 0 then X0 := 0; if Y0 < 0 then Y0 := 0;
+  if X1 > FWidth then X1 := FWidth; if Y1 > FHeight then Y1 := FHeight;
+  for Y := Y0 to Y1 - 1 do
+    for X := X0 to X1 - 1 do
+      SetPixel(X, Y, AColor);
+end;
+
+procedure TGpBitmap.CopyFromCanvas(const ACanvas: TGpCanvas);
+var
+  X, Y: Integer;
+  CW, CH: Integer;
+begin
+  FWidth := ACanvas.Width;
+  FHeight := ACanvas.Height;
+  if FWidth < 0 then FWidth := 0;
+  if FHeight < 0 then FHeight := 0;
+  SetLength(FPixels, FWidth * FHeight);
+  CW := ACanvas.Width; CH := ACanvas.Height;
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      if (X < CW) and (Y < CH) then FPixels[Y * FWidth + X] := ACanvas.Pixel(X, Y)
+      else FPixels[Y * FWidth + X] := TGpRgba.Create(0, 0, 0, 0);
+end;
+
+function TGpBitmap.ToCanvas: TGpCanvas;
+var
+  X, Y: Integer;
+begin
+  Result := TGpCanvas.Create(FWidth, FHeight, TGpRgba.Create(0, 0, 0, 0));
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      Result.SetPixel(X, Y, FPixels[Y * FWidth + X]);
+end;
+
+function TGpBitmap.ToPPM: RawByteString;
+begin
+  Result := ToCanvas.ToPPM;
+end;
+
+function TGpBitmap.ToPNG: RawByteString;
+begin
+  Result := ToCanvas.ToPNG;
+end;
+
+constructor TGpRenderTarget.Create(const AWidth, AHeight: Integer; const AClear: TGpRgba);
+begin
+  inherited Create;
+  FWidth := AWidth; if FWidth < 0 then FWidth := 0;
+  FHeight := AHeight; if FHeight < 0 then FHeight := 0;
+  FClear := AClear;
+  FCanvas := TGpCanvas.Create(FWidth, FHeight, AClear);
+end;
+
+procedure TGpRenderTarget.Resize(const AWidth, AHeight: Integer; const AClear: TGpRgba);
+begin
+  FWidth := AWidth; if FWidth < 0 then FWidth := 0;
+  FHeight := AHeight; if FHeight < 0 then FHeight := 0;
+  FClear := AClear;
+  FCanvas := TGpCanvas.Create(FWidth, FHeight, AClear);
+end;
+
+procedure TGpRenderTarget.Clear(const AColor: TGpRgba);
+begin
+  FClear := AColor;
+  FCanvas := TGpCanvas.Create(FWidth, FHeight, AColor);
+end;
+
+procedure TGpRenderTarget.Render(const ADisplayList: TGpDisplayList; const AClear: TGpRgba);
+begin
+  FClear := AClear;
+  FCanvas := TGpRendererSoft.Render(ADisplayList, FWidth, FHeight, AClear);
+end;
+
+procedure TGpRenderTarget.FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
+begin
+  FCanvas.FillRect(ARect, AColor);
+end;
+
+procedure TGpRenderTarget.SetPixel(X, Y: Integer; const AColor: TGpRgba);
+begin
+  FCanvas.SetPixel(X, Y, AColor);
+end;
+
+function TGpRenderTarget.Pixel(X, Y: Integer): TGpRgba;
+begin
+  Result := FCanvas.Pixel(X, Y);
+end;
+
+function TGpRenderTarget.ToCanvas: TGpCanvas;
+begin
+  Result := FCanvas; // record copy
+end;
+
+function TGpRenderTarget.ToBitmap: TGpBitmap;
+begin
+  Result := TGpBitmap.FromCanvas(FCanvas);
+end;
+
+function TGpRenderTarget.ToPPM: RawByteString;
+begin
+  Result := FCanvas.ToPPM;
+end;
+
+function TGpRenderTarget.ToPNG: RawByteString;
+begin
+  Result := FCanvas.ToPNG;
 end;
 
 class function TGpRendererSoft.Render(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
