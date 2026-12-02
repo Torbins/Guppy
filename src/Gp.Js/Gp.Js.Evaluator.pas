@@ -245,6 +245,7 @@ var
   ProtoValue: TGpJsValue;
   Ctor, TargetProto, ProtoNode: TGpJsObject;
   KeyStr: string;
+  KeyVal: TGpJsValue;
 begin
   Value := TGpJsValue.MakeUndefined;
   case Node.Kind of
@@ -487,6 +488,35 @@ begin
         KeyStr := Right.ToJsString;
         if not (Left.ObjectValue as TGpJsObject).TryGet(KeyStr, Value) then
           Value := TGpJsValue.MakeUndefined;
+      end;
+    gpJsNodeAssign:
+      begin
+        if Node.Children[0].Kind = gpJsNodeMember then
+        begin
+          // member target: eval object, then key, then RHS; set own property
+          if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+            Exit(False);
+          if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
+            Exit(False);
+          if not EvalNode(Node.Children[1], Env, Right) then
+            Exit(False);
+          if not Left.IsObject then
+            Exit(False);
+          if not (Left.ObjectValue is TGpJsObject) then
+            Exit(False);
+          KeyStr := KeyVal.ToJsString;
+          (Left.ObjectValue as TGpJsObject).SetProperty(KeyStr, Right);
+          Value := Right;
+        end
+        else
+        begin
+          // identifier target; assignment to undeclared name is an error (no sloppy-global)
+          if not EvalNode(Node.Children[1], Env, Right) then
+            Exit(False);
+          if not Env.Assign(Node.Children[0].Text, Right) then
+            Exit(False);
+          Value := Right;
+        end;
       end;
     gpJsNodeSequence:
       begin

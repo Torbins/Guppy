@@ -31,7 +31,8 @@ type
     gpJsNodeBinary,
     gpJsNodeConditional,
     gpJsNodeSequence,
-    gpJsNodeMember
+    gpJsNodeMember,
+    gpJsNodeAssign
   );
 
   TGpJsNode = record
@@ -57,6 +58,7 @@ type
     class function MakeConditional(const ACondition, AThenBranch, AElseBranch: TGpJsNode): TGpJsNode; static;
     class function MakeSequence(const AItems: TArray<TGpJsNode>): TGpJsNode; static;
     class function MakeMember(const AObject, AKey: TGpJsNode): TGpJsNode; static;
+    class function MakeAssign(const ATarget, AValue: TGpJsNode): TGpJsNode; static;
   end;
 
   TGpJsAst = TGpJsNode;
@@ -208,6 +210,18 @@ begin
   Result.EndPos := AKey.EndPos;
 end;
 
+class function TGpJsNode.MakeAssign(const ATarget, AValue: TGpJsNode): TGpJsNode;
+begin
+  Result := MakeNode(gpJsNodeAssign);
+  Result.Start := ATarget.Start;
+  Result.Line := ATarget.Line;
+  Result.Column := ATarget.Column;
+  Result.EndPos := AValue.EndPos;
+  SetLength(Result.Children, 2);
+  Result.Children[0] := ATarget;
+  Result.Children[1] := AValue;
+end;
+
 function Current(const S: TGpJsParseState): TGpJsToken; inline;
 begin
   if S.Index < Length(S.Tokens) then
@@ -256,6 +270,7 @@ end;
 
 function ParseSequence(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseConditional(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseAssignment(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseExpression(var S: TGpJsParseState): TGpJsNode; forward;
 
 function ParsePrimary(var S: TGpJsParseState): TGpJsNode;
@@ -635,13 +650,36 @@ begin
       ExpectPunctuator(S, ':');
     if S.Failed then
       Exit(MakeNode(gpJsNodeInvalid));
-    ElseBranch := ParseConditional(S);
+    ElseBranch := ParseAssignment(S);
     if S.Failed then
       Exit(MakeNode(gpJsNodeInvalid));
     Result := TGpJsNode.MakeConditional(Condition, ThenBranch, ElseBranch);
   end
   else
     Result := Condition;
+end;
+
+function ParseAssignment(var S: TGpJsParseState): TGpJsNode;
+var
+  Target, Value: TGpJsNode;
+begin
+  Target := ParseConditional(S);
+  if S.Failed then
+    Exit(Target);
+  if not MatchPunctuator(S, '=') then
+  begin
+    Result := Target;
+    Exit;
+  end;
+  if (Target.Kind <> gpJsNodeIdentifier) and (Target.Kind <> gpJsNodeMember) then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Invalid assignment target');
+    Exit(MakeNode(gpJsNodeInvalid));
+  end;
+  Value := ParseAssignment(S); // right-associative
+  if S.Failed then
+    Exit(MakeNode(gpJsNodeInvalid));
+  Result := TGpJsNode.MakeAssign(Target, Value);
 end;
 
 function ParseSequence(var S: TGpJsParseState): TGpJsNode;
@@ -653,7 +691,7 @@ begin
   SetLength(Items, 0);
   repeat
     SetLength(Items, N + 1);
-    Items[N] := ParseConditional(S);
+    Items[N] := ParseAssignment(S);
     Inc(N);
     if S.Failed then
     begin
