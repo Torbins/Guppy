@@ -1,0 +1,74 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpJsRealmTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
+  Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
+  Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Halt(1);
+  end;
+end;
+
+var
+  Realm: TGpJsRealm;
+  V: TGpJsValue;
+  Child: TGpJsScope;
+begin
+  Realm := TGpJsRealm.Create;
+  try
+    Check(Realm.GlobalObject <> nil, 'global object');
+    Check(Realm.GlobalScope <> nil, 'global scope');
+    Check(Realm.GlobalScope.Parent = nil, 'global scope root');
+    Check(Realm.GlobalScope.BindingCount = 1, 'globalThis binding count');
+    Check(Realm.GlobalScope.Has('globalThis'), 'globalThis binding');
+    Check(Realm.GlobalScope.TryGet('globalThis', V), 'globalThis value');
+    Check(V.Kind = gpJsValueObject, 'globalThis object kind');
+    Check(V.ObjectValue <> nil, 'globalThis object interface');
+    Check(V.ToBoolean, 'globalThis true');
+
+    Realm.GlobalObject.SetProperty('x', TGpJsValue.MakeNumber(42));
+    Check(Realm.GlobalObject.HasOwn('x'), 'global object own property');
+    Check(Realm.GlobalObject.TryGetOwnValue('x', V), 'global object property value');
+    Check(V.Number = 42, 'global object property number');
+
+    Realm.GlobalScope.Define('y', TGpJsValue.MakeString('hello'));
+    Check(Realm.GlobalScope.TryGet('y', V), 'global scope binding');
+    Check(V.StringValue = 'hello', 'global scope binding value');
+    Check(not Realm.GlobalObject.HasOwn('y'), 'scope binding not global object property');
+
+    Child := Realm.GlobalScope.CreateChild;
+    try
+      Check(Child.Parent = Realm.GlobalScope, 'child scope parent');
+      Check(Child.TryGet('globalThis', V), 'child sees globalThis');
+      Check(Child.TryGet('y', V), 'child sees global binding');
+      Check(V.StringValue = 'hello', 'child global binding value');
+      Child.Define('y', TGpJsValue.MakeString('local'));
+      Check(Child.TryGet('y', V), 'child shadow');
+      Check(V.StringValue = 'local', 'child shadow value');
+      Check(Realm.GlobalScope.TryGet('y', V), 'global unchanged');
+      Check(V.StringValue = 'hello', 'global unchanged value');
+    finally
+      Child.Free;
+    end;
+  finally
+    Realm.Free;
+  end;
+
+  Writeln('GpJsRealmTests PASS');
+end.
