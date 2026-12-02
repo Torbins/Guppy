@@ -16,12 +16,17 @@ const
   GpJsValueUnitVersion = 1;
 
 type
+  IGpJsValueObject = interface
+    ['{4F8A6D25-8F1A-4C6B-9B7F-6B5F3A9C4E10}']
+  end;
+
   TGpJsValueKind = (
     gpJsValueUndefined,
     gpJsValueNull,
     gpJsValueBoolean,
     gpJsValueNumber,
-    gpJsValueString
+    gpJsValueString,
+    gpJsValueObject
   );
 
   TGpJsValue = record
@@ -29,17 +34,20 @@ type
     BooleanValue: Boolean;
     Number: Double;
     StringValue: string;
+    ObjectValue: IGpJsValueObject;
     class function MakeUndefined: TGpJsValue; static; inline;
     class function MakeNull: TGpJsValue; static; inline;
     class function MakeBoolean(const AValue: Boolean): TGpJsValue; static; inline;
     class function MakeNumber(const AValue: Double): TGpJsValue; static; inline;
     class function MakeString(const AValue: string): TGpJsValue; static; inline;
+    class function MakeObject(const AValue: IGpJsValueObject): TGpJsValue; static; inline;
     function IsUndefined: Boolean; inline;
     function IsNull: Boolean; inline;
     function IsNullish: Boolean; inline;
     function IsBoolean: Boolean; inline;
     function IsNumber: Boolean; inline;
     function IsString: Boolean; inline;
+    function IsObject: Boolean; inline;
     function ToBoolean: Boolean;
     function ToNumber: Double;
     function ToJsString: string;
@@ -57,6 +65,7 @@ begin
   Result.BooleanValue := False;
   Result.Number := 0;
   Result.StringValue := '';
+  Result.ObjectValue := nil;
 end;
 
 class function TGpJsValue.MakeUndefined: TGpJsValue;
@@ -85,6 +94,12 @@ class function TGpJsValue.MakeString(const AValue: string): TGpJsValue;
 begin
   Result := MakeValue(gpJsValueString);
   Result.StringValue := AValue;
+end;
+
+class function TGpJsValue.MakeObject(const AValue: IGpJsValueObject): TGpJsValue;
+begin
+  Result := MakeValue(gpJsValueObject);
+  Result.ObjectValue := AValue;
 end;
 
 function TGpJsValue.IsUndefined: Boolean;
@@ -117,6 +132,11 @@ begin
   Result := Kind = gpJsValueString;
 end;
 
+function TGpJsValue.IsObject: Boolean;
+begin
+  Result := Kind = gpJsValueObject;
+end;
+
 function TGpJsValue.ToBoolean: Boolean;
 begin
   case Kind of
@@ -128,6 +148,8 @@ begin
       Result := (not IsNan(Number)) and (Number <> 0);
     gpJsValueString:
       Result := StringValue <> '';
+    gpJsValueObject:
+      Result := True;
   else
     Result := False;
   end;
@@ -234,6 +256,8 @@ begin
       Result := Number;
     gpJsValueString:
       Result := JsStringToNumber(StringValue);
+    gpJsValueObject:
+      Result := Double.NaN;
   else
     Result := Double.NaN;
   end;
@@ -275,6 +299,8 @@ begin
       Result := NumberToJsString(Number);
     gpJsValueString:
       Result := StringValue;
+    gpJsValueObject:
+      Result := '[object Object]';
   else
     Result := 'undefined';
   end;

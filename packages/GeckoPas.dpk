@@ -37,6 +37,7 @@ contains
   Gp.Js in '..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Parser in '..\src\Gp.Js\Gp.Js.Parser.pas',
   Gp.Js.Value in '..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.Objects in '..\src\Gp.Js\Gp.Js.Objects.pas',
 
 
 
