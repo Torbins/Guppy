@@ -1,0 +1,41 @@
+# Keys of cases GeckoPas is expected to pass (generated with --update).
+# Format: <key><TAB><escaped description>. Only the key is compared.
+template#116	<template><form><input name="q"></form><div>second</div></template>
+template#118	<table><form></table>
+template#120	<form><form>
+tests1#9	<html><head></head><body>
+tests1#10	<html><head></head><body></body>
+tests2#33	<!DOCTYPE html><html><head></head><body><thisISasillyTESTelementNameToMakeSur...
+tests3#9	<!DOCTYPE html><html><head></head><body><pre>x</pre><span>\n</span></body></html>
+tests3#10	<!DOCTYPE html><html><head></head><body><pre>x\ny</pre></body></html>
+tests3#11	<!DOCTYPE html><html><head></head><body><pre>x<div>\ny</pre></body></html>
+tests4#1	direct div content
+tests4#2	direct textarea content
+tests4#7	<title>setting head's innerHTML</title>
+tests6#18	</caption><div>
+tests6#21	</table><div>
+tests6#25	</table></tbody></tfoot></thead></tr><div>
+tests6#30	</frameset><frame>
+tests6#32	</body><div>
+tests6#34	</tr><td>
+tests6#35	</tbody></tfoot></thead><td>
+tests6#39	</table><tr>
+tests_innerHTML_1#11	<a>
+tests_innerHTML_1#21	</table><span>
+tests_innerHTML_1#22	<span></table>
+tests_innerHTML_1#23	</caption><span>
+tests_innerHTML_1#24	<span></caption><span>
+tests_innerHTML_1#35	<span></table><span>
+tests_innerHTML_1#36	</colgroup><col>
+tests_innerHTML_1#44	</table><a>
+tests_innerHTML_1#48	</tr><td>
+tests_innerHTML_1#57	</table><td>
+tests_innerHTML_1#67	</table><a>
+tests_innerHTML_1#68	</tbody><a>
+tests_innerHTML_1#69	</td><a>
+tests_innerHTML_1#70	</tfoot><a>
+tests_innerHTML_1#71	</thead><a>
+tests_innerHTML_1#72	</th><a>
+tests_innerHTML_1#73	</tr><a>
+tests_innerHTML_1#75	</select><option>
+tests_innerHTML_1#80	</frameset><frame>
