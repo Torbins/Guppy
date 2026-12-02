@@ -30,6 +30,7 @@ type
   TGpJsObject = class(TInterfacedObject, IGpJsValueObject)
   private
     FProperties: TDictionary<string, TGpJsProperty>;
+    FPrototype: TGpJsObject; // non-owning [[Prototype]] reference; must outlive this object
   public
     constructor Create;
     destructor Destroy; override;
@@ -43,6 +44,10 @@ type
     procedure Clear;
     function PropertyNames: TArray<string>;
     function OwnPropertyCount: Integer;
+    function TrySetPrototype(const APrototype: TGpJsObject): Boolean;
+    function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
+    function Has(const Name: string): Boolean;
+    property Prototype: TGpJsObject read FPrototype;
   end;
 
 implementation
@@ -132,6 +137,57 @@ end;
 function TGpJsObject.OwnPropertyCount: Integer;
 begin
   Result := FProperties.Count;
+end;
+
+function TGpJsObject.TrySetPrototype(const APrototype: TGpJsObject): Boolean;
+var
+  Node: TGpJsObject;
+begin
+  Result := False;
+  if APrototype = Self then
+    Exit;
+  Node := APrototype;
+  while Node <> nil do
+  begin
+    if Node = Self then
+      Exit;
+    Node := Node.FPrototype;
+  end;
+  FPrototype := APrototype;
+  Result := True;
+end;
+
+function TGpJsObject.TryGet(const Name: string; out Value: TGpJsValue): Boolean;
+var
+  Node: TGpJsObject;
+  P: TGpJsProperty;
+begin
+  Node := Self;
+  while Node <> nil do
+  begin
+    if Node.FProperties.TryGetValue(Name, P) then
+    begin
+      Value := P.Value;
+      Exit(True);
+    end;
+    Node := Node.FPrototype;
+  end;
+  Value := TGpJsValue.MakeUndefined;
+  Result := False;
+end;
+
+function TGpJsObject.Has(const Name: string): Boolean;
+var
+  Node: TGpJsObject;
+begin
+  Node := Self;
+  while Node <> nil do
+  begin
+    if Node.FProperties.ContainsKey(Name) then
+      Exit(True);
+    Node := Node.FPrototype;
+  end;
+  Result := False;
 end;
 
 end.
