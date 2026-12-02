@@ -8,4 +8,4 @@ One console program per area (`tests/<Area>/<Name>.dpr`). Each must:
 
 Run all: `powershell -File tools/run-tests.ps1` (see `tools/README.md`).
 
-No Gecko runtime; conformance data only. No network-dependent tests by default. `WebPlatform/` is reserved for the data-driven conformance harness (PLAN R8).
+No Gecko runtime; conformance data only. No network-dependent tests by default. `WebPlatform/` holds the data-driven conformance baselines (PLAN R8): imported upstream data, expectations of passing keys, failure only on regressions; see `WebPlatform/README.md`.
