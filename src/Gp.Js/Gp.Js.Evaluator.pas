@@ -16,6 +16,7 @@ uses
   Gp.Base,
   Gp.Js,
   Gp.Js.Environment,
+  Gp.Js.Objects,
   Gp.Js.Parser,
   Gp.Js.Value;
 
@@ -374,6 +375,14 @@ begin
           B := False;
           Compare(Left, Right, Op, B);
           Value := TGpJsValue.MakeBoolean(B);
+        end
+        else if Op = 'in' then
+        begin
+          if not Right.IsObject then
+            Exit(False);
+          if not (Right.ObjectValue is TGpJsObject) then
+            Exit(False);
+          Value := TGpJsValue.MakeBoolean((Right.ObjectValue as TGpJsObject).Has(Left.ToJsString));
         end
         else if Op = '&' then
         begin

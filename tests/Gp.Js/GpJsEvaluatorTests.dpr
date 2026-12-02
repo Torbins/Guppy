@@ -176,7 +176,7 @@ begin
       P := TGpJsParser.ParseExpression('1 in x');
       Check(P.IsOk, 'parse in');
       R := TGpJsEvaluator.Eval(P.Value, Env);
-      Check(R.IsError, 'in unsupported');
+      Check(R.IsError, 'in non-object RHS error');
 
       P := TGpJsParser.ParseExpression('1 instanceof x');
       Check(P.IsOk, 'parse instanceof');
