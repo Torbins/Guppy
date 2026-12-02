@@ -16,7 +16,8 @@ unit Gp.Conformance.Html5lib;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Dom;
+  System.SysUtils, System.Classes, System.Generics.Collections, System.JSON, Gp.Dom,
+  Gp.Html.Tokenizer;
 
 type
   TGpHtml5libScript = (gpScriptBoth, gpScriptOff, gpScriptOn); // Both = no flag given
@@ -37,12 +38,25 @@ type
     // html5lib dump of ANode's children ("| " + 2 spaces per depth); lines joined with #10.
     // Gp.Dom has no namespaces: every element/attribute is dumped without a namespace prefix.
     class function DumpChildren(const ANode: TGpNode): string; static;
+
+    // ---- tokenizer tests (data/html5lib-tokenizer/FORMAT.md) ----
+    // "doubleEscaped": second round of \uHHHH unescaping (may yield lone surrogates)
+    class function UnescapeDouble(const S: string): string; static;
+    // canonical one-line-per-token form of an expected "output" array; adjacent
+    // Character tokens coalesced, attributes sorted by name (ordinal)
+    class function CanonicalExpected(const AOutput: TJSONArray; ADoubleEscaped: Boolean): string; static;
+    // same canonical form for Gp.Html.Tokenizer output. Character references are
+    // decoded with TGpHtmlEntities.DecodeText/DecodeAttribute exactly as
+    // Gp.Html.TreeBuilder does (the tokenizer itself leaves them raw). DOCTYPE is
+    // reported as name/null/null/no-quirks (no ids or force-quirks in the token).
+    // Error tokens are ignored; EOF ends the stream.
+    class function CanonicalEngine(const ATokens: TArray<TGpHtmlToken>): string; static;
   end;
 
 implementation
 
 uses
-  System.Generics.Defaults;
+  System.Generics.Defaults, Gp.Conformance, Gp.Html.Entities;
 
 const
   Headings: array[0..7] of string = ('data', 'errors', 'new-errors', 'document-fragment',
@@ -225,6 +239,277 @@ begin
       DumpLine(SB, ADepth, '<![CDATA[' + ANode.Data + ']]>');
     gpNodeDocument, gpNodeDocumentFragment:
       DumpList(ANode, ADepth, SB);
+  end;
+end;
+
+// ---------- tokenizer canonical form ----------
+
+type
+  TCanonAttr = record
+    Name, Value: string;
+  end;
+
+  TCanonWriter = class
+  private
+    FLines: TStringBuilder;
+    FPendingChars: TStringBuilder;
+    FHasPending: Boolean;
+    procedure Line(const S: string);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Chars(const S: string);
+    procedure FlushChars;
+    procedure Token(const S: string);
+    procedure StartTag(const AName: string; AAttrs: TArray<TCanonAttr>; ASelfClosing: Boolean);
+    function Text: string;
+  end;
+
+function Q(const S: string): string;
+begin
+  Result := '"' + TGpConformance.Escape(S) + '"';
+end;
+
+constructor TCanonWriter.Create;
+begin
+  inherited Create;
+  FLines := TStringBuilder.Create;
+  FPendingChars := TStringBuilder.Create;
+end;
+
+destructor TCanonWriter.Destroy;
+begin
+  FPendingChars.Free;
+  FLines.Free;
+  inherited Destroy;
+end;
+
+procedure TCanonWriter.Line(const S: string);
+begin
+  if FLines.Length > 0 then
+    FLines.Append(#10);
+  FLines.Append(S);
+end;
+
+procedure TCanonWriter.Chars(const S: string);
+begin
+  FPendingChars.Append(S);
+  FHasPending := True;
+end;
+
+procedure TCanonWriter.FlushChars;
+begin
+  if FHasPending and (FPendingChars.Length > 0) then
+    Line('Character ' + Q(FPendingChars.ToString));
+  FPendingChars.Clear;
+  FHasPending := False;
+end;
+
+procedure TCanonWriter.Token(const S: string);
+begin
+  FlushChars;
+  Line(S);
+end;
+
+procedure TCanonWriter.StartTag(const AName: string; AAttrs: TArray<TCanonAttr>; ASelfClosing: Boolean);
+var
+  SB: TStringBuilder;
+begin
+  TArray.Sort<TCanonAttr>(AAttrs, TDelegatedComparer<TCanonAttr>.Construct(
+    function(const A, B: TCanonAttr): Integer
+    begin
+      Result := CompareStr(A.Name, B.Name);
+    end));
+  SB := TStringBuilder.Create;
+  try
+    SB.Append('StartTag ').Append(Q(AName)).Append(' {');
+    for var I := 0 to High(AAttrs) do
+    begin
+      if I > 0 then
+        SB.Append(', ');
+      SB.Append(Q(AAttrs[I].Name)).Append('=').Append(Q(AAttrs[I].Value));
+    end;
+    SB.Append('}');
+    if ASelfClosing then
+      SB.Append(' /');
+    Token(SB.ToString);
+  finally
+    SB.Free;
+  end;
+end;
+
+function TCanonWriter.Text: string;
+begin
+  FlushChars;
+  Result := FLines.ToString;
+end;
+
+function IsHex4(const S: string; out AValue: Integer): Boolean;
+begin
+  AValue := 0;
+  if Length(S) <> 4 then
+    Exit(False);
+  for var C in S do
+  begin
+    AValue := AValue shl 4;
+    case C of
+      '0'..'9': Inc(AValue, Ord(C) - Ord('0'));
+      'a'..'f': Inc(AValue, Ord(C) - Ord('a') + 10);
+      'A'..'F': Inc(AValue, Ord(C) - Ord('A') + 10);
+    else
+      Exit(False);
+    end;
+  end;
+  Result := True;
+end;
+
+class function TGpHtml5lib.UnescapeDouble(const S: string): string;
+var
+  SB: TStringBuilder;
+  I, V: Integer;
+begin
+  SB := TStringBuilder.Create;
+  try
+    I := 1;
+    while I <= Length(S) do
+    begin
+      if (S[I] = '\') and (I + 5 <= Length(S)) and (S[I + 1] = 'u') and IsHex4(Copy(S, I + 2, 4), V) then
+      begin
+        SB.Append(Char(V));
+        Inc(I, 6);
+      end
+      else
+      begin
+        SB.Append(S[I]);
+        Inc(I);
+      end;
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+class function TGpHtml5lib.CanonicalExpected(const AOutput: TJSONArray; ADoubleEscaped: Boolean): string;
+var
+  W: TCanonWriter;
+
+  function Str(const V: TJSONValue): string;
+  begin
+    if (V = nil) or (V is TJSONNull) then
+      Exit('null');
+    if V is TJSONString then
+    begin
+      Result := TJSONString(V).Value;
+      if ADoubleEscaped then
+        Result := UnescapeDouble(Result);
+      Exit(Q(Result));
+    end;
+    Result := V.ToJSON;
+  end;
+
+  function Raw(const V: TJSONValue): string;
+  begin
+    Result := '';
+    if V is TJSONString then
+    begin
+      Result := TJSONString(V).Value;
+      if ADoubleEscaped then
+        Result := UnescapeDouble(Result);
+    end;
+  end;
+
+var
+  Tok: TJSONArray;
+  Kind: string;
+  Attrs: TArray<TCanonAttr>;
+begin
+  W := TCanonWriter.Create;
+  try
+    for var V in AOutput do
+    begin
+      if not (V is TJSONArray) or (TJSONArray(V).Count = 0) then
+      begin
+        W.Token('Invalid ' + V.ToJSON);
+        Continue;
+      end;
+      Tok := TJSONArray(V);
+      Kind := Raw(Tok.Items[0]);
+      if Kind = 'Character' then
+        W.Chars(Raw(Tok.Items[1]))
+      else if Kind = 'StartTag' then
+      begin
+        Attrs := nil;
+        if (Tok.Count > 2) and (Tok.Items[2] is TJSONObject) then
+          for var P in TJSONObject(Tok.Items[2]) do
+          begin
+            SetLength(Attrs, Length(Attrs) + 1);
+            Attrs[High(Attrs)].Name := Raw(P.JsonString);
+            Attrs[High(Attrs)].Value := Raw(P.JsonValue);
+          end;
+        W.StartTag(Raw(Tok.Items[1]), Attrs, (Tok.Count > 3) and (Tok.Items[3] is TJSONTrue));
+      end
+      else if Kind = 'EndTag' then
+        W.Token('EndTag ' + Str(Tok.Items[1]))
+      else if (Kind = 'Comment') or (Kind = 'ProcessingInstruction') then
+        W.Token(Kind + ' ' + Str(Tok.Items[1]))
+      else if Kind = 'DOCTYPE' then
+      begin
+        var Quirks := 'quirks';
+        if (Tok.Count > 4) and (Tok.Items[4] is TJSONTrue) then
+          Quirks := 'no-quirks';
+        W.Token('DOCTYPE ' + Str(Tok.Items[1]) + ' ' + Str(Tok.Items[2]) + ' ' + Str(Tok.Items[3]) + ' ' + Quirks);
+      end
+      else
+        W.Token('Unknown ' + V.ToJSON);
+    end;
+    Result := W.Text;
+  finally
+    W.Free;
+  end;
+end;
+
+class function TGpHtml5lib.CanonicalEngine(const ATokens: TArray<TGpHtmlToken>): string;
+var
+  W: TCanonWriter;
+  Attrs: TArray<TCanonAttr>;
+begin
+  W := TCanonWriter.Create;
+  try
+    for var T in ATokens do
+    begin
+      case T.Kind of
+        gpHtmlText:
+          W.Chars(TGpHtmlEntities.DecodeText(T.Data));
+        gpHtmlStartTag:
+          begin
+            SetLength(Attrs, Length(T.Attributes));
+            for var I := 0 to High(T.Attributes) do
+            begin
+              Attrs[I].Name := T.Attributes[I].Name;
+              Attrs[I].Value := TGpHtmlEntities.DecodeAttribute(T.Attributes[I].Value);
+            end;
+            W.StartTag(T.Name, Attrs, T.SelfClosing);
+          end;
+        gpHtmlEndTag:
+          W.Token('EndTag ' + Q(T.Name));
+        gpHtmlComment:
+          W.Token('Comment ' + Q(T.Data));
+        gpHtmlDoctype:
+          W.Token('DOCTYPE ' + Q(T.Name) + ' null null no-quirks');
+        gpHtmlCData:
+          W.Token('CDATA ' + Q(T.Data)); // never equal to html5lib output in HTML content
+        gpHtmlProcessingInstruction:
+          W.Token('ProcessingInstruction ' + Q(T.Data));
+        gpHtmlError:
+          ;
+        gpHtmlEOF:
+          Break;
+      end;
+    end;
+    Result := W.Text;
+  finally
+    W.Free;
   end;
 end;
 

@@ -14,13 +14,14 @@ program GpConformanceHarnessTests;
 uses
   System.SysUtils,
   System.IOUtils,
+  System.JSON,
   Gp.Conformance in 'Gp.Conformance.pas',
   Gp.Conformance.Html5lib in 'Gp.Conformance.Html5lib.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
-  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas', // TGpHtmlToken in canonical tests
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas';
 
@@ -113,6 +114,44 @@ begin
       TFile.Delete(Tmp);
   end;
   Check(Length(TGpConformance.LoadExpectations(Tmp)) = 0, 'missing expectations file = empty');
+
+  // ---- tokenizer canonical forms (each side against literals, not against each other) ----
+  var Json := TJSONObject.ParseJSONValue(
+    '[["StartTag","a",{"z":"2","b":"1&"}],["Character","x"],["Character","<y"],' +
+    '["EndTag","a"],["Comment","c"],["StartTag","br",{},true],["DOCTYPE","html",null,null,true],' +
+    '["DOCTYPE",null,"p","s",false]]');
+  try
+    Check(TGpHtml5lib.CanonicalExpected(TJSONArray(Json), False) =
+      'StartTag "a" {"b"="1&", "z"="2"}'#10'Character "x<y"'#10'EndTag "a"'#10'Comment "c"'#10 +
+      'StartTag "br" {} /'#10'DOCTYPE "html" null null no-quirks'#10'DOCTYPE null "p" "s" quirks',
+      'canonical expected: coalesce, sorted attrs, self-closing, doctype');
+  finally
+    Json.Free;
+  end;
+  // doubleEscaped: JSON "\\uD800" -> backslash-u text -> lone surrogate
+  Json := TJSONObject.ParseJSONValue('[["Character","a\\' + 'uD800b"]]');
+  try
+    Check(TGpHtml5lib.CanonicalExpected(TJSONArray(Json), True) = 'Character "a\' + 'uD800b"',
+      'doubleEscaped unescape (escaped back for display)');
+    Check(TGpHtml5lib.CanonicalExpected(TJSONArray(Json), False) = 'Character "a\\' + 'uD800b"',
+      'no double unescape without flag');
+  finally
+    Json.Free;
+  end;
+  Check(TGpHtml5lib.UnescapeDouble('x\' + 'u0041\' + 'uZZZZ\' + 'u12') = 'xA\' + 'uZZZZ\' + 'u12',
+    'unescape only well-formed \' + 'uHHHH');
+
+  var Toks: TArray<TGpHtmlToken>;
+  var A: TGpHtmlAttribute;
+  A.Name := 'z'; A.Value := '1&amp;2'; A.HasValue := True;
+  Toks := [TGpHtmlToken.StartTag('a', [A], False), TGpHtmlToken.Text('x&lt;'), TGpHtmlToken.Text('y'),
+    TGpHtmlToken.EndTag('a')];
+  SetLength(Toks, Length(Toks) + 2);
+  Toks[4].Kind := gpHtmlError;
+  Toks[5].Kind := gpHtmlEOF;
+  Check(TGpHtml5lib.CanonicalEngine(Toks) =
+    'StartTag "a" {"z"="1&2"}'#10'Character "x<y"'#10'EndTag "a"',
+    'canonical engine: entity decode as tree builder, coalesce, errors/EOF dropped');
 
   // ---- escape ----
   // non-ASCII via #$ escapes: dcc64 reads BOM-less source in the ANSI code page
