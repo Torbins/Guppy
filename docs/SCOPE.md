@@ -14,7 +14,7 @@ Core responsibilities, eventually, are Pascal:
 - Style/layout: block, inline, table, flex/grid staged, positioning, floats, scrolling.
 - Text: Unicode, line breaking, shaping, fonts, fallback.
 - Paint: display list, stacking, rasterization, rendering.
-- JavaScript engine in Pascal, staged from subset to ECMAScript conformance.
+- JavaScript engine in Pascal, staged from subset to ECMAScript conformance; optional source-built LLVM 24 JIT backend for native code generation only.
 - Browsing contexts, navigation, history, input, forms, timers, events.
 - VCL/FMX integration as output/input shells, not engine core.
 
@@ -46,7 +46,8 @@ Allowed external boundaries, each explicitly documented:
 - OS APIs: windows, message loop, files, sockets, TLS provider, fonts, clipboard, drag-drop, IME, printing.
 - Optional **Delphi** libraries for rendering (e.g. FMX output, Skia4Delphi as sink) or TLS, clearly outside engine core.
 - OS crypto/TLS provider (e.g. SChannel) initially, isolated; pure-Pascal replacement later.
-- Not allowed: Gecko runtime, SpiderMonkey, C++ engine, “ask Firefox to render.”
+- Optional **LLVM 24** `LLVM-C` source-built native JIT backend for `Gp.Js`, clearly outside engine semantics; see `docs/adr/0004-llvm-24-optional-jit-backend.md`.
+- Not allowed: Gecko runtime, SpiderMonkey, C++ JavaScript engine, C++ shim, “ask Firefox to render.”
 
 ## Non-goals for early phases
 
@@ -68,7 +69,7 @@ A Win64 Delphi app can:
 5. Layout a safe subset: block, inline, lists, links, images, basic table, `position`, `overflow`, scroll.
 6. Paint to `TGpBitmap` with software renderer; show in VCL/FMX.
 7. `DOMContentLoaded`, `load`, resize, scroll, click, key input.
-8. Evaluate a JavaScript **subset** in `Gp.Js` (no external JS engine); call Pascal; mutate DOM; run timers.
+8. Evaluate a JavaScript **subset** in `Gp.Js` (no external JS engine); call Pascal; mutate DOM; run timers. Optional LLVM 24 JIT may accelerate `Gp.Js`, but Pascal interpreter remains the correctness fallback.
 9. Fire `OnLoad`, `OnDOMReady`, `OnLocationChange`, `OnProgress`, `OnConsole`, `OnError`, `OnTitleChange`.
 10. `EvalJS`, `GetHTML`, `SetHTML`, `InsertCSS`, `SaveScreenshot`.
 11. Ship with no Gecko runtime files.

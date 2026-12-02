@@ -1,0 +1,39 @@
+# Dependency inventory
+
+## Current tracked source
+
+- GeckoPas itself: MPL-2.0; no third-party source incorporated in initial skeleton.
+- `firefox/`: ignored read-only Gecko reference; not linked; not distributed; not required at build time.
+- `llvm-project/`: ignored upstream LLVM source checkout for optional LLVM 24 JIT; not linked as source from `firefox`; not edited; not required unless LLVM JIT is enabled. Build separately from pinned source.
+
+## Always-required runtime baseline
+
+- Embarcadero Delphi Win64 RTL.
+- Windows OS APIs.
+- No `xul.dll`, `mozglue.dll`, `nss3.dll`, `gkcodecs.dll`, `lgpllibs.dll`, `omni.ja`, XPCOM, SpiderMonkey, `JSContext`, `jsval`, Gecko runtime, C++ shim.
+- No external JavaScript engine.
+- No LLVM runtime for pure-Pascal `Gp.Js`; LLVM is optional.
+
+## Optional source-built LLVM 24 JIT
+
+Approved by ADR-0004; **not implemented yet**. `docs/LLVM-JIT.md` has build recipe and constraints.
+
+Runtime/package items when enabled:
+
+- `LLVM-C.dll`: source-built **LLVM 24** Win64 C API library. Not committed. No `LLVM-C.dll` from `firefox/`.
+- `LLVM-C.lib`: import library for native linking; Delphi `external` can load DLL directly. Not committed.
+- Matching MSVC runtime/redistributables for exact LLVM build. Observed LLVM-C imports: `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `api-ms-win-crt-*`, `KERNEL32.dll`, `ADVAPI32.dll`, `ntdll.dll`, `SHELL32.dll`, `ole32.dll`. Run `dumpbin /dependents`.
+- LLVM Apache-2.0 WITH LLVM-exception notices; separately licensed LLVM third-party notices; product `NOTICE`. No LLVM source is currently incorporated.
+- No C++ shim. `LLVM-C` is LLVM’s C API; `LLVM-C.dll` is internally C++ LLVM but not a C++ JS engine or `GeckoPasShim`.
+- No SpiderMonkey/Gecko substitute. `LLVM-C.dll` does not provide `JSContext`, `jsval`, `JSAutoRealm`, XPCOM, or DOM.
+
+## Verification checklist
+
+- `dcc64 -B`.
+- `dumpbin /dependents`.
+- No `.dll`, `.lib`, `.dcp`, `.dcu`, `.exe`, `__history`, `__recovery`, build artifacts committed.
+- `git -C llvm-project status --short` clean.
+- `git -C firefox status --short` clean.
+- `LLVMGetVersion` major `24`.
+- `LLVM-C` target built from pinned LLVM 24 source.
+- `docs/LICENSES`, `NOTICE`, this file updated before distributing optional LLVM runtime.

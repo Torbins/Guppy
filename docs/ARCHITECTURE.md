@@ -2,7 +2,7 @@
 
 ## Principles
 
-1. **Pascal core.** Engine logic is Object Pascal. No Gecko/SpiderMonkey/C++ runtime.
+1. **Pascal core.** Engine logic is Object Pascal. No Gecko/SpiderMonkey/C++ runtime. Optional source-built LLVM 24 `LLVM-C` is a native JIT backend only, not a C++ engine or shim; see ADR-0004.
 2. **Reference-only Gecko.** `firefox/` is read-only reference. No linkage.
 3. **Renderer-agnostic core.** Layout produces a display list; renderers consume it. VCL/FMX/OS are shells.
 4. **Explicit ownership.** No cycles; `[weak]` backrefs; no hidden `Free`.
@@ -24,7 +24,7 @@ Gp.Layout ....... box tree, block/inline/table/flex/grid staged, floats, positio
 Gp.Text ......... Unicode, bidi, line breaking, shaping, fonts, @font-face, glyph runs
 Gp.Paint ........ display list, stacking, backgrounds, borders, clipping, transforms, selection
 Gp.Render ....... TGpCanvas, TGpBitmap, software renderer, optional sinks
-Gp.Js ........... Pascal ECMAScript engine, realm, objects, promises, jobs, DOM binding, natives
+Gp.Js ........... Pascal ECMAScript engine, realm, objects, promises, jobs, DOM binding, natives; optional LLVM 24 JIT backend
 Gp.Web .......... BrowsingContext, navigation, history, forms, input, timers, events, sandbox
 Gp.Ui ........... VCL/FMX TGeckoPasBrowser, event marshaling, input, screenshot
 ```
@@ -64,6 +64,8 @@ See `docs/STYLE.md` and `docs/DELPHI-FEATURES.md`.
 ## JavaScript
 
 `Gp.Js` is a separate engine boundary. Start no-JS, then subset, then conformance. DOM binding is WebIDL-shaped Pascal generated/checked manually; **not** `nsXPConnect`, **not** SpiderMonkey. `Promise`, `async`, `await`, microtasks, timers, `requestAnimationFrame`, native Pascal callbacks staged.
+
+JavaScript semantics, object model, GC, exceptions, safe points, and DOM bindings remain Pascal `Gp.Js` responsibilities. An optional `TGpJsLlvmJit` backend may lower already-validated Pascal bytecode/own IR to **source-built LLVM 24** LLVM IR and use ORC `LLJIT` through `llvm-c`/`LLVM-C.dll`; it calls stable `cdecl` Pascal runtime helpers, returns `TGpResult`, does not throw across native boundaries, and never replaces `Gp.Js`. Pure-Pascal interpreter remains available as correctness oracle/fallback. See `docs/adr/0004-llvm-24-optional-jit-backend.md`.
 
 ## Networking
 

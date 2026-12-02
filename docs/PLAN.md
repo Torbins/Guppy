@@ -6,7 +6,7 @@ This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-nati
 
 - **Small:** one artifact + one test.
 - **Verify before next:** don't claim done without output.
-- **No Gecko runtime:** no `xul.dll`, `XPCOM`, `SpiderMonkey`, C++ shim, `firefox/` linkage.
+- **No Gecko runtime:** no `xul.dll`, `XPCOM`, `SpiderMonkey`, C++ shim, `firefox/` linkage. Optional LLVM 24 JIT uses source-built `LLVM-C`, not Gecko and not a C++ shim.
 - **No edits to `firefox/`.**
 - **Modern Delphi Win64:** `docs/STYLE.md`; feature probes first.
 - **License:** **MPL-2.0** (`LICENSE`, `NOTICE`, `LICENSES.md`, ADR-0003); preserve notices.
@@ -128,8 +128,8 @@ This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-nati
 
 ## Phase 6 — `Gp.Js` Pascal ECMAScript
 
-42. No SpiderMonkey/Gecko JS. `Gp.Js`. No-JS MVP allowed but boundary stable.  
-    **Verify:** no external JS DLL.
+42. No SpiderMonkey/Gecko JS. `Gp.Js`. No-JS MVP allowed but boundary stable. Optional source-built LLVM 24 `LLVM-C` JIT backend is allowed under ADR-0004; it is not an external JS engine and pure-Pascal interpreter remains fallback.
+    **Verify:** no external JS DLL; no SpiderMonkey/V8/JavaScriptCore/Gecko linkage; optional `LLVM-C.dll` version/license inventory.
 43. `TGpJsLexer`, `TGpJsParser`, `TGpJsAst`, `TGpJsSpan`, ASI, strict, modules, template strings, regex parse, numeric forms.  
     **Verify:** parser tests. Reference `firefox/js/src`.
 44. `TGpJsValue`, `TGpJsObject`, `TGpJsFunction`, `TGpJsRealm`, `TGpJsEnvironment`, `TGpJsScope`, `undefined/null/boolean/number/string/object/symbol/bigint`.  
@@ -180,11 +180,11 @@ This plan supersedes any earlier Gecko-embedding plan. **GeckoPas is Delphi-nati
 
 ## Phase 9 — “almost entirely in Delphi” cleanup
 
-61. **Inventory every non-Pascal dependency.** `xul`, `XPCOM`, `SpiderMonkey`, `ns*`, C++ shim, HarfBuzz, FreeType, Skia, NSS, `System.Net`, `WinINet`, `WinHTTP`, `SChannel`, OS fonts, third-party Delphi.  
-    **Verify:** `docs/DEPENDENCIES.md`; only OS + optional Delphi + documented TLS/render sinks.
-62. **No C++ engine.** no `.cpp/.h` built; no `.lib/.a/.dll` from `firefox/`; no `GeckoPasShim`.  
-    **Verify:** `dumpbin /dependents`; no `xul.dll`, `mozglue.dll`, `nss3.dll`.
-63. **Pure-Pascal optional.** TLS, compression, font shaping, image decoders, JS, CSS, HTML, DOM, layout, rendering as separate `Gp.*` packages. **“Almost entirely” ≠ literal zero OS APIs.**  
+61. **Inventory every non-Pascal dependency.** `xul`, `XPCOM`, `SpiderMonkey`, `ns*`, C++ shim, HarfBuzz, FreeType, Skia, NSS, `System.Net`, `WinINet`, `WinHTTP`, `SChannel`, OS fonts, third-party Delphi, optional source-built LLVM 24 `LLVM-C.dll`, MSVC runtime.
+    **Verify:** `docs/DEPENDENCIES.md`; OS + optional Delphi + documented TLS/render sinks + optional source-built LLVM 24 JIT only.
+62. **No C++ engine/shim.** no C++ JavaScript engine; no `.cpp/.h` added to GeckoPas; no `.lib/.a/.dll` from `firefox/`; no `GeckoPasShim`. Optional LLVM 24 is built separately from pinned upstream source and called through C `LLVM-C`, not a C++ shim.
+    **Verify:** `dumpbin /dependents`; no `xul.dll`, `mozglue.dll`, `nss3.dll`, SpiderMonkey; optional `LLVM-C.dll` version 24 + license + runtime inventory.
+63. **Pure-Pascal optional.** TLS, compression, font shaping, image decoders, JS, CSS, HTML, DOM, layout, rendering as separate `Gp.*` packages. **“Almost entirely” ≠ literal zero OS APIs.** Optional LLVM JIT does not replace Pascal `Gp.Js`; interpreter remains.
     **Verify:** ADRs; boundaries.
 
 ---

@@ -14,6 +14,7 @@ The engine is intended to be written almost entirely in modern Object Pascal. Fi
 - No XPCOM / `nsISupports` / `XRE_main` / `XPCOMGlueStartup`.
 - No SpiderMonkey / `JSContext` / `jsval`.
 - No C++ shim.
+- No C++ JavaScript engine. Optional source-built **LLVM 24** `LLVM-C` native JIT backend for `Gp.Js` is approved (`docs/adr/0004-llvm-24-optional-jit-backend.md`, `docs/LLVM-JIT.md`); it does not replace Pascal `Gp.Js`, does not link Gecko/SpiderMonkey, and pure-Pascal interpreter remains correctness fallback.
 - No requirement to build the Firefox tree in `firefox/`.
 - `firefox/` is upstream source reference and is ignored by this repo (`.gitignore`).
 
@@ -38,7 +39,7 @@ GeckoPas/
 
 - Compiler: modern Embarcadero Delphi, **Win64 first**.
 - Primary UI integration: VCL; secondary: FMX; core is renderer-agnostic.
-- No Gecko runtime dependency; no C++ engine code required.
+- No Gecko runtime dependency; no C++ JavaScript engine; optional source-built LLVM 24 `LLVM-C` JIT backend only.
 
 ## Documentation
 
@@ -49,6 +50,8 @@ GeckoPas/
 - `docs/STYLE.md` — Pascal style + modern Delphi contract.
 - `docs/DELPHI-FEATURES.md` — feature matrix + compiler probes.
 - `docs/LICENSES.md` — license/attribution policy.
+- `docs/LLVM-JIT.md` — optional source-built LLVM 24 JIT backend design.
+- `docs/DEPENDENCIES.md` — non-Pascal dependency inventory.
 - `docs/adr/` — architecture decisions.
 
 ## Hard lines

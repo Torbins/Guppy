@@ -2,7 +2,15 @@
 
 ## Current state
 
-**GeckoPas is licensed Mozilla Public License 2.0 (MPL-2.0).** `LICENSE` at repository root + `NOTICE`. Original Pascal code uses MPL-2.0 notice. **No third-party source has been incorporated** in the initial skeleton; no Gecko runtime is linked. No Gecko/SpiderMonkey file has been copied/adapted yet. **Do not remove upstream notices.** Update `NOTICE` before committing copied/adapted material.
+**GeckoPas is licensed Mozilla Public License 2.0 (MPL-2.0).** `LICENSE` at repository root + `NOTICE`. Original Pascal code uses MPL-2.0 notice. **No third-party source has been incorporated** in the initial skeleton; no Gecko runtime is linked. No Gecko/SpiderMonkey file has been copied/adapted yet. **Do not remove upstream notices.** Update `NOTICE` before committing copied/adapted material or shipping a new third-party runtime artifact.
+
+## Optional LLVM 24 JIT backend
+
+ADR-0004 approves optional **source-built LLVM 24** `LLVM-C` native JIT codegen for `Gp.Js`. No LLVM runtime artifact is committed to this repository. Build LLVM 24 separately from a pinned upstream source checkout; currently verified source commit `f9964246a15b175726dff0bbab1345215430de86`, source-reported version `24.0.0`, git description `llvmorg-24-init-23664-gf9964246a15b`. Do not use prebuilt LLVM 18 or another LLVM version as a substitute. Do not edit `firefox/` or `llvm-project/` for GeckoPas work.
+
+LLVM is licensed **Apache-2.0 WITH LLVM-exception**; see `llvm-project/LICENSE.TXT` in the source checkout. Third-party components inside LLVM can have separate licenses. No LLVM source is copied into GeckoPas. `NOTICE` records optional external LLVM without adding third-party attributed material. A product shipping `LLVM-C.dll`, `LLVM-C.lib`, or object code emitted by LLVM must ship required LLVM license/notice files and matching MSVC runtime/redistributables according to the exact LLVM build. The LLVM exception does not remove notice obligations for separately licensed third-party components or MSVC. This is not legal advice; license review remains required for distribution.
+
+No C++ shim is added. The `llvm-c` C API is called directly from Delphi. `LLVM-C.dll` itself is native C++ LLVM internally; its imports include `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `api-ms-win-crt-*`, OS libraries, `SHELL32.dll`, and `ole32.dll`. Packaging must run `dumpbin /dependents` and inventory runtime files.
 
 ## Firefox Gecko source reference
 

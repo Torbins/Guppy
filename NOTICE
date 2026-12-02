@@ -7,6 +7,7 @@ A copy of the MPL-2.0 is in LICENSE at the repository root.
 
 No third-party source code has been incorporated into GeckoPas in this initial skeleton.
 No Gecko or SpiderMonkey runtime is linked or distributed.
+No LLVM runtime artifact is committed. ADR-0004 approves optional source-built LLVM 24 `LLVM-C.dll` as a non-Gecko JIT backend; a product shipping LLVM must include LLVM's Apache-2.0 WITH LLVM-exception notice, third-party notices, and matching runtime requirements. No LLVM source is copied into GeckoPas.
 
 Firefox Gecko source reference:
 - `firefox/` is an ignored upstream checkout, not part of GeckoPas commits, not distributed, not linked, and not required at build time.
