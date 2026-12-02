@@ -35,7 +35,9 @@ type
     gpJsErrorUnterminatedComment,
     gpJsErrorInvalidEscape,
     gpJsErrorInvalidNumber,
-    gpJsErrorUnsupported
+    gpJsErrorUnsupported,
+    gpJsErrorUnexpectedToken,
+    gpJsErrorUnexpectedEof
   );
 
   TGpJsError = record
