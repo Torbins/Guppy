@@ -12,4 +12,12 @@ Imported 2026-12-02 from the local `firefox/` checkout, commit `46b47ff24af5662c
 | `html5lib-tree/LICENSE-html5lib.txt` | `parser/htmlparser/tests/mochitest/html5lib_tree_construction/html5lib_license.txt` | html5lib | MIT (license text) |
 | `LICENSE-wpt.md` | `testing/web-platform/tests/LICENSE.md` | web-platform-tests | license text |
 
-Not imported: html5lib **tokenizer** tests (`*.test` JSON) are not present in the `firefox/` checkout (PLAN 21.a needs them from upstream html5lib-tests).
+Downloaded 2026-12-03 (approved by the project owner) from upstream html5lib-tests, `https://github.com/html5lib/html5lib-tests`, commit `c5495c539ca8a79c3c5107f5f14010bcff9a35d5` (2026-11-05):
+
+| Directory | Upstream path | License |
+|---|---|---|
+| `html5lib-tokenizer/*.test` (13 files) | `tokenizer/*.test` | MIT, `html5lib-tokenizer/LICENSE-html5lib-tests.txt` |
+| `html5lib-tokenizer/FORMAT.md` | `tokenizer/README.md` | MIT |
+| `html5lib-tokenizer/LICENSE-html5lib-tests.txt` | `LICENSE` | license text |
+
+Not imported: `tokenizer/xmlViolation.test` (expects XML-infoset coercion, not browser tokenization).

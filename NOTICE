@@ -25,3 +25,7 @@ Attributed material:
   - html5lib-tests tree-construction *.dat (via web-platform-tests).
     Copyright (c) 2006-2010 The Authors (html5lib). MIT License; full text in
     tests/WebPlatform/data/html5lib-tree/LICENSE-html5lib.txt.
+  - html5lib-tests tokenizer *.test (from github.com/html5lib/html5lib-tests).
+    Copyright (c) 2006-2013 James Graham, Geoffrey Sneddon, and other
+    contributors. MIT License; full text in
+    tests/WebPlatform/data/html5lib-tokenizer/LICENSE-html5lib-tests.txt.
