@@ -25,6 +25,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // CSS.supports(conditionText)
   Check(TGpCss.Supports('(color: red)'), 'condition known prop');
   Check(TGpCss.Supports('(color: red)'), 'condition paren prop:value');

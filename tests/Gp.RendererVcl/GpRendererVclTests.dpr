@@ -40,6 +40,7 @@ function Green(C: TColor): Byte; begin Result := (C shr 8) and $FF; end;
 function Blue(C: TColor): Byte; begin Result := (C shr 16) and $FF; end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // real pipeline: CSS background -> layout -> display list -> VCL bitmap sink
   var Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   var Sheet := TGpCss.ParseStyleSheet(

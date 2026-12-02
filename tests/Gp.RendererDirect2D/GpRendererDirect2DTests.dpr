@@ -37,6 +37,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // existing VCL Direct2D bindings used; check availability honestly
   var IsSupported := TGpRendererDirect2D.Supported;
   Check(IsSupported = Vcl.Direct2D.TDirect2DCanvas.Supported, 'Supported passthrough');

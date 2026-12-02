@@ -35,6 +35,7 @@ var
   Body, A, B, C, X, Moved, Old: TGpElement;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><span id="a">A</span><span id="b">B</span><span id="c">C</span></body>');
   try
     Body := Doc.QuerySelector('body');
@@ -143,6 +144,9 @@ begin
       Body.AppendChild(Doc.CreateElement('span'));
     end;
     Check(Seen = 3, 'for-in snapshot during mutation');
+
+    // detached nodes are caller-owned (Gp.Dom: detaching never frees)
+    Old.Free; NewB.Free; X.Free; A.Free; Tn.Free;
   finally
     Doc.Free;
   end;

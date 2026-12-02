@@ -29,6 +29,7 @@ var
   O: TGpOption<Integer>;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Check(GpStatusOk = TGpStatus(0), 'GpStatusOk');
   Check(GpOk = GpStatusOk, 'GpOk');
   Check(not GpFailed(GpStatusOk), 'not GpFailed ok');

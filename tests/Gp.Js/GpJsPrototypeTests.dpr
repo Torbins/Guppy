@@ -27,6 +27,7 @@ var
   Proto, Mid, Obj, Other: TGpJsObject;
   V: TGpJsValue;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Proto := TGpJsObject.Create;
   Mid := TGpJsObject.Create;
   Obj := TGpJsObject.Create;

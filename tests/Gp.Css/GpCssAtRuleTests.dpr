@@ -27,6 +27,7 @@ end;
 var Ctx: TGpMediaContext;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // ---- @supports ----
   Check(TGpCss.Supports('(color: red)'), '@supports prop');
   Check(TGpCss.Supports('(color:red)'), '@supports no space');

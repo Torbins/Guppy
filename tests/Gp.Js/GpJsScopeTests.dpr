@@ -27,6 +27,7 @@ var
   Parent, Child: TGpJsScope;
   V: TGpJsValue;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Parent := TGpJsScope.Create;
   try
     Child := Parent.CreateChild;

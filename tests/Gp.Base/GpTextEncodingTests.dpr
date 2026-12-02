@@ -36,6 +36,7 @@ var
   Raw: RawByteString;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Check(TGpUtf8.IsValid('abc'), 'utf8 ascii');
   Check(TGpUtf8.IsValid(TBytes.Create($C3, $A9)), 'utf8 2-byte');
   Check(TGpUtf8.IsValid(TBytes.Create($E2, $82, $AC)), 'utf8 3-byte');

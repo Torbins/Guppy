@@ -36,6 +36,7 @@ function ColorCtx(const SheetsArr: TArray<TGpCssStyleSheet>; const C: TGpMediaCo
 begin Result := TGpCss.GetComputedStyleCtx(Doc.QuerySelector('span'), SheetsArr, C).GetPropertyValue('color'); end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><span>x</span></body>');
   try
     // ---- @supports in cascade ----

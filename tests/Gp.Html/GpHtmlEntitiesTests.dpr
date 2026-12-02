@@ -27,6 +27,7 @@ var
   V: string;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Check(TGpHtmlEntities.DecodeText('&amp;') = '&', 'amp');
   Check(TGpHtmlEntities.DecodeText('&AMP;') = '&', 'AMP');
   Check(TGpHtmlEntities.DecodeText('&lt;') = '<', 'lt');

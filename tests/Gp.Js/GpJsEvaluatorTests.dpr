@@ -93,6 +93,7 @@ var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
   Env := nil;
   try

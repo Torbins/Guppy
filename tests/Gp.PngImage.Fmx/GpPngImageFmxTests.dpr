@@ -38,6 +38,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // FMX backend registered
   Check(TGpPngImage.PngImageClass = TGpFmxPngImage, 'FMX PNG backend registered');
 

@@ -76,6 +76,7 @@ var
   Env: TGpJsEnvironment;
   CtorB, ProtoB, OtherCtor, OtherProto, Obj, Other: TGpJsObject;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
   Env := TGpJsEnvironment.Create(Realm);
   try

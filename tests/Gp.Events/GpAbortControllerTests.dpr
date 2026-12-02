@@ -37,6 +37,7 @@ var
   Ev: TGpEvent;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // ---- listener removed on abort ----
   Ctl := TGpAbortController.Create;
   T := TTarget.Create;

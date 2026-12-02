@@ -41,6 +41,7 @@ var
   ResolvedOK: Boolean;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Check(TGpUrl.IsValidScheme('http'), 'scheme http');
   Check(TGpUrl.IsValidScheme('a+b-c.d'), 'scheme chars');
   Check(not TGpUrl.IsValidScheme('1http'), 'scheme rejects digit');

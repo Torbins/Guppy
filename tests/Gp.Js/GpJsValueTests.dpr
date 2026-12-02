@@ -35,6 +35,7 @@ end;
 var
   U, N, B, Num, S: TGpJsValue;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   U := TGpJsValue.MakeUndefined;
   Check(U.Kind = gpJsValueUndefined, 'undefined kind');
   Check(U.IsUndefined, 'IsUndefined');

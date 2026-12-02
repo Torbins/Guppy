@@ -30,6 +30,7 @@ var
   V: TGpJsValue;
   Child: TGpJsScope;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
   try
     Check(Realm.GlobalObject <> nil, 'global object');

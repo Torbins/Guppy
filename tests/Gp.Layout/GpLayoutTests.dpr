@@ -36,6 +36,7 @@ var
   Tree: TGpStyledTree;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><p class="x">hi<span>s</span></p><div>d</div></body>');
   Sheet := TGpCss.ParseStyleSheet('p { color: red; } p.x { font-weight: bold; } span { color: blue; }');
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
@@ -111,7 +112,7 @@ begin
 
   // ---- TGpLayout.UAStyleSheet / WithUA: minimal UA; author sheets win ----
   var UASheets := TGpLayout.WithUA(nil);
-  try
+  begin
     Doc := TGpDocument.Parse('<body><p>x</p><h1>t</h1><span>s</span></body>');
     try
       // with UA: body block; <p> block; <h1> block; <span> inline; body margin 8
@@ -133,8 +134,9 @@ begin
       Check(TGpStyle.ComputedStyle(Doc.QuerySelector('p'), WithAuthor).GetPropertyValue('display') = 'inline', 'author overrides UA');
       Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), WithAuthor).GetPropertyValue('margin-top') = '0', 'author margin overrides UA');
     finally Sheet.Free; Doc.Free; end;
-  finally
-    UASheets[0].Free; // owned UA sheet from WithUA
+    // UA sheet is a shared Gp.Layout-owned instance, never caller-owned
+    Check(UASheets[0] = TGpLayout.UAStyleSheet, 'UA sheet shared instance');
+    Check(WithAuthor[0] = TGpLayout.UAStyleSheet, 'WithUA reuses shared UA sheet');
   end;
 
   // ---- adjacent-sibling vertical margin collapsing (staged; non-negative; no parent collapse) ----

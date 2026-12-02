@@ -29,6 +29,7 @@ var
   N: TGpNode;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse(
     '<body><template id="t" class="x"><span id="inner">hi</span><b>bold</b>text<!--c--></template><p>after</p></body>');
   try

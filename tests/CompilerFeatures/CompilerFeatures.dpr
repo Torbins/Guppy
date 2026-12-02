@@ -172,6 +172,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Writeln('CompilerVersion=', CompilerVersion:0:2);
   Writeln('RTLVersion=', RTLVersion:0:2);
   {$IFDEF WIN64} Writeln('Target=Win64'); {$ENDIF}

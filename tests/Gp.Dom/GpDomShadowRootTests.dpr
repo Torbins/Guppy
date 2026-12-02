@@ -29,6 +29,7 @@ var
   SR: TGpShadowRoot;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><div id="host"><span>light</span></div></body>');
   try
     Host := Doc.GetElementById('host');

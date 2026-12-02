@@ -40,6 +40,7 @@ var
   P: TGpJsProperty;
   Names: TArray<string>;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Obj := TGpJsObject.Create;
   try
     Check(Obj.OwnPropertyCount = 0, 'empty object');

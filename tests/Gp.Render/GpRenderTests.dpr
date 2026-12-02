@@ -36,6 +36,7 @@ var
   Sheets: TArray<TGpCssStyleSheet>;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Sheet := TGpCss.ParseStyleSheet(
     '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
     '.a { display: block; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +

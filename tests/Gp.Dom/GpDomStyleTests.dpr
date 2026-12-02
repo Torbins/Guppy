@@ -28,6 +28,7 @@ var
   E: TGpElement;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><p id="x" style="color: red; margin-top: 4px">hi</p></body>');
   try
     E := Doc.GetElementById('x');

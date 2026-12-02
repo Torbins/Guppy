@@ -17,7 +17,7 @@ unit Gp.Layout;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Math, Gp.Dom, Gp.Css, Gp.Style;
+  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Dom, Gp.Css, Gp.Style;
 
 type
   TGpStyledTree = record
@@ -66,13 +66,18 @@ type
   TGpLayout = record
   public
     class function LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect; static;
-    // minimal UA stylesheet; prepend before author sheets (author wins); staged subset
+    // minimal UA stylesheet; prepend before author sheets (author wins); staged subset.
+    // Shared instance owned by Gp.Layout (created once, freed at unit finalization):
+    // callers must not Free or modify it.
     class function UAStyleSheet: TGpCssStyleSheet; static;
-    // sheets with UA prepended
+    // sheets with the shared UA sheet prepended (UA entry is not caller-owned)
     class function WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>; static;
   end;
 
 implementation
+
+var
+  GUAStyleSheet: TGpCssStyleSheet = nil; // see TGpLayout.UAStyleSheet
 
 function DefaultMediaCtx: TGpMediaContext; inline;
 begin
@@ -411,8 +416,17 @@ const
     'pre{font-family:monospace;white-space:pre}' +
     'a{display:inline;text-decoration-line:underline}' +
     'span,em,strong,i,b,a,code{display:inline}';
+var
+  Sheet: TGpCssStyleSheet;
 begin
-  Result := TGpCss.ParseStyleSheet(UA_CSS);
+  Result := GUAStyleSheet;
+  if Result <> nil then
+    Exit;
+  Sheet := TGpCss.ParseStyleSheet(UA_CSS);
+  // lock-free lazy init: losing racer frees its copy
+  if TInterlocked.CompareExchange<TGpCssStyleSheet>(GUAStyleSheet, Sheet, nil) <> nil then
+    Sheet.Free;
+  Result := GUAStyleSheet;
 end;
 
 class function TGpLayout.WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>;
@@ -424,5 +438,10 @@ begin
   for I := 0 to High(ASheets) do
     Result[I + 1] := ASheets[I];
 end;
+
+initialization
+
+finalization
+  FreeAndNil(GUAStyleSheet);
 
 end.

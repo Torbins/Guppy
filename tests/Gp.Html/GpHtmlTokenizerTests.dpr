@@ -34,6 +34,7 @@ var
   Tokens: TArray<TGpHtmlToken>;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Tokens := TGpHtmlTokenizer.Tokenize('<!DOCTYPE html><html><body>Hello <b class="x" disabled>World</b><br/></body></html>');
   Check(Length(Tokens) > 0, 'tokens emitted');
   Check(Tokens[0].Kind = gpHtmlDoctype, 'doctype');

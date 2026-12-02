@@ -35,6 +35,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // construction + clear + pixel access
   var Bmp := TGpBitmap.Create(4, 4, TGpRgba.Create(255, 255, 255));
   try

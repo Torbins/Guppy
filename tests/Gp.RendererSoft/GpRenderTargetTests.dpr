@@ -35,6 +35,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   var Target := TGpRenderTarget.Create(4, 4, TGpRgba.Create(255, 255, 255));
   try
     Check((Target.Width = 4) and (Target.Height = 4), 'size');

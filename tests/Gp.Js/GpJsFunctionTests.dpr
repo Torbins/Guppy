@@ -48,6 +48,7 @@ var
   Body: TGpJsAst;
   V: TGpJsValue;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Scope := TGpJsScope.Create;
   Fn := nil;
   try

@@ -48,6 +48,7 @@ var
   Body, A, B, C, X, Txt: TGpNode;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><span id="a">A</span><span id="b">B</span><span id="c">C</span></body>');
   try
     Body := Doc.QuerySelector('body');
@@ -203,6 +204,9 @@ begin
 
       // no pending records leak across checks
       Check(GCount = 0, 'quiet at end');
+
+      // detached nodes are caller-owned (Gp.Dom: detaching never frees)
+      X.Free; B.Free;
     finally
       Obs.Free;
     end;

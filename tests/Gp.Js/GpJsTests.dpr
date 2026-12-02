@@ -50,6 +50,7 @@ var
   R: TGpJsLexResult;
   T: TArray<TGpJsToken>;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   R := TGpJsLexer.Tokenize('const answer = 42; // comment');
   CheckOk(R, 'keyword number punctuation');
   T := R.Value;

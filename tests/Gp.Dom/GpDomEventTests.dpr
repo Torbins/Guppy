@@ -31,6 +31,7 @@ procedure Log(const S: string);
 begin SetLength(Order, Length(Order) + 1); Order[High(Order)] := S; end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   var Doc := TGpDocument.Parse('<body><div id="d"><span id="s">x</span></div></body>');
   try
     var Body := Doc.QuerySelector('body');

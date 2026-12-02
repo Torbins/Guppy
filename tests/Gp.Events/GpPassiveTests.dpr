@@ -31,6 +31,7 @@ var
   DispatchResult: Boolean;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   T := TTarget.Create;
   try
     // ---- non-passive cancelable listener: PreventDefault honored ----

@@ -32,6 +32,7 @@ var
   Clone: TGpNode;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<!DOCTYPE html><html><head><title>Test Title</title></head><body><div id="root" class="a b c" data-x="1"><span class="a">Span</span><p>Para <a href="/x">Link</a></p></div></body></html>');
   try
     Check(Doc.Kind = gpNodeDocument, 'document');

@@ -36,6 +36,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // staged table sanity
   Check(TGpStyle.IsInheritedProperty('color'), 'color inherited');
   Check(TGpStyle.IsInheritedProperty('font-size'), 'font-size inherited');
@@ -124,6 +125,7 @@ begin
     finally Doc.Free; end;
 
     // `margin`/`padding` 4-value shorthand expansion -> longhands
+    Sheet.Free;
     Sheet := TGpCss.ParseStyleSheet('span { margin: 1px 2px 3px 4px; padding: 5px; }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
     Doc := TGpDocument.Parse('<body><span>x</span></body>');
@@ -204,6 +206,7 @@ begin
     finally Doc.Free; end;
 
     // `TGpMediaContext` in cascade via `ComputedStyleCtx` (@media/@supports)
+    Sheet.Free;
     Sheet := TGpCss.ParseStyleSheet('span { color: red; } @media print { span { color: blue; } } @media (min-width: 600px) { span { background-color: green; } }');
     Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
     Doc := TGpDocument.Parse('<body><span>x</span></body>');

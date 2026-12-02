@@ -82,6 +82,7 @@ var
   Env: TGpJsEnvironment;
   Obj: TGpJsObject;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
   Env := TGpJsEnvironment.Create(Realm);
   try

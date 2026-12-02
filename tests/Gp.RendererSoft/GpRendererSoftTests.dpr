@@ -40,6 +40,7 @@ var
   C: TGpRgba;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // ---- TryParseCssColor staged ----
   Check(TryParseCssColor('red', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'named red');
   Check(TryParseCssColor('white', C) and (C.R = 255) and (C.G = 255) and (C.B = 255), 'named white');

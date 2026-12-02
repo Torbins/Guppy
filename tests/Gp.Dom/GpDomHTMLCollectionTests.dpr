@@ -31,6 +31,7 @@ var
   Seen: Integer;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse('<body><p class="k">1</p><p>2</p><span class="k">3</span></body>');
   try
     // TGpHTMLCollection usable wherever TGpElementList is

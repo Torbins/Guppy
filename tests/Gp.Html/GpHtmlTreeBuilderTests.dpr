@@ -42,6 +42,7 @@ var
   Attr: string;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpHtmlTreeBuilder.Build('<!DOCTYPE html><html><body>Hello <b class="x" title="a&amp;b">World</b><br/><p>Para &amp; entity</p></body></html>');
   try
     Check(Doc.Kind = gpHtmlDocument, 'document root');

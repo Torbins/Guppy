@@ -50,6 +50,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Root := TTarget.Create(nil);
   Mid := TTarget.Create(Root);
   Leaf := TTarget.Create(Mid);

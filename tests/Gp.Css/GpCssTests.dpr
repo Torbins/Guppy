@@ -375,6 +375,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   TestTokenizer;
   TestParser;
   TestSelectors;

@@ -50,6 +50,7 @@ begin
 end;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   // real pipeline: CSS background -> layout -> display list -> FMX bitmap sink
   var Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   var Sheet := TGpCss.ParseStyleSheet(

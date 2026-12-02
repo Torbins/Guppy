@@ -51,6 +51,7 @@ var
   R: TGpJsParseResult;
   A: TGpJsAst;
 begin
+  ReportMemoryLeaksOnShutdown := True;
   R := TGpJsParser.ParseExpression('1 + 2 * 3');
   CheckOk(R, 'precedence additive multiplicative');
   A := R.Value;

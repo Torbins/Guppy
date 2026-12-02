@@ -48,6 +48,7 @@ var
   D: Double;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   L := TGpList<Integer>.Create;
   try
     Check(L.Count = 0, 'list empty');

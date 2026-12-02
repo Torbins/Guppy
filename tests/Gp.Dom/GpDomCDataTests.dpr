@@ -30,6 +30,7 @@ var
   Clone: TGpNode;
 
 begin
+  ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Create;
   try
     // ---- CreateCDATASection ----
