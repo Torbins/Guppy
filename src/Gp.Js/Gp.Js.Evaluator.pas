@@ -242,6 +242,8 @@ var
   B: Boolean;
   LeftInt, RightInt: Integer;
   LeftUint, RightUint: Cardinal;
+  ProtoValue: TGpJsValue;
+  Ctor, TargetProto, ProtoNode: TGpJsObject;
 begin
   Value := TGpJsValue.MakeUndefined;
   case Node.Kind of
@@ -383,6 +385,36 @@ begin
           if not (Right.ObjectValue is TGpJsObject) then
             Exit(False);
           Value := TGpJsValue.MakeBoolean((Right.ObjectValue as TGpJsObject).Has(Left.ToJsString));
+        end
+        else if Op = 'instanceof' then
+        begin
+          if not Right.IsObject then
+            Exit(False);
+          if not (Right.ObjectValue is TGpJsObject) then
+            Exit(False);
+          Ctor := Right.ObjectValue as TGpJsObject;
+          if not Ctor.TryGet('prototype', ProtoValue) then
+            Exit(False);
+          if not ProtoValue.IsObject then
+            Exit(False);
+          if not (ProtoValue.ObjectValue is TGpJsObject) then
+            Exit(False);
+          TargetProto := ProtoValue.ObjectValue as TGpJsObject;
+          B := False;
+          if Left.IsObject and (Left.ObjectValue is TGpJsObject) then
+          begin
+            ProtoNode := (Left.ObjectValue as TGpJsObject).Prototype;
+            while ProtoNode <> nil do
+            begin
+              if ProtoNode = TargetProto then
+              begin
+                B := True;
+                Break;
+              end;
+              ProtoNode := ProtoNode.Prototype;
+            end;
+          end;
+          Value := TGpJsValue.MakeBoolean(B);
         end
         else if Op = '&' then
         begin

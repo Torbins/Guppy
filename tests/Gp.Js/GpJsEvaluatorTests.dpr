@@ -181,7 +181,7 @@ begin
       P := TGpJsParser.ParseExpression('1 instanceof x');
       Check(P.IsOk, 'parse instanceof');
       R := TGpJsEvaluator.Eval(P.Value, Env);
-      Check(R.IsError, 'instanceof unsupported');
+      Check(R.IsError, 'instanceof non-object RHS error');
     finally
       Env.Free;
     end;
