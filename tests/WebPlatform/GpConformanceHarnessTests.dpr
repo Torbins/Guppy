@@ -1,0 +1,122 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpConformanceHarnessTests;
+
+// Self-tests of the conformance harness (PLAN R8): .dat reader, tree dump,
+// expectation compare/save/load, escaping. No engine conformance involved.
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+
+uses
+  System.SysUtils,
+  System.IOUtils,
+  Gp.Conformance in 'Gp.Conformance.pas',
+  Gp.Conformance.Html5lib in 'Gp.Conformance.Html5lib.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+function R(const AKey: string; AStatus: TGpConfStatus): TGpConfResult;
+begin
+  Result := Default(TGpConfResult);
+  Result.Key := AKey;
+  Result.Status := AStatus;
+end;
+
+const
+  LF = #10;
+
+var
+  Cases: TArray<TGpHtml5libTreeCase>;
+  Cmp: TGpConfComparison;
+  Doc: TGpDocument;
+  Tmp: string;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+
+  // ---- .dat reader ----
+  Cases := TGpHtml5lib.ParseTreeTests(
+    '#data' + LF + 'Test' + LF + '#errors' + LF + '(1,0): expected-doctype' + LF +
+    '#document' + LF + '| <html>' + LF + '|   <head>' + LF + '|   <body>' + LF + '|     "Test"' + LF +
+    LF +
+    '#description' + LF + 'blank line and CR inside data' + LF +
+    '#data' + LF + '<p>a' + LF + LF + 'b'#13'c' + LF + '#errors' + LF + 'e1' + LF + 'e2' + LF +
+    '#new-errors' + LF + 'e3' + LF +
+    '#document' + LF + '| <p>' + LF + '|   "a' + LF + LF + 'b'#13'c"' + LF +
+    LF +
+    '#data' + LF + '<td>x' + LF + '#errors' + LF + '#document-fragment' + LF + 'tr' + LF +
+    '#script-on' + LF + '#document' + LF + '| <td>' + LF + '|   "x"' + LF);
+  Check(Length(Cases) = 3, 'three cases');
+  Check(Cases[0].Index = 1, 'index 1-based');
+  Check(Cases[0].Data = 'Test', 'data final newline removed');
+  Check(Cases[0].ErrorCount = 1, 'error count');
+  Check(Cases[0].Document = '| <html>'#10'|   <head>'#10'|   <body>'#10'|     "Test"', 'document, separator trimmed');
+  Check(not Cases[0].HasFragment and (Cases[0].Script = gpScriptBoth), 'defaults');
+  Check(Cases[1].Description = 'blank line and CR inside data', 'description');
+  Check(Cases[1].Data = '<p>a'#10#10'b'#13'c', 'blank line + CR kept in data');
+  Check(Cases[1].ErrorCount = 3, 'errors + new-errors');
+  Check(Cases[1].Document = '| <p>'#10'|   "a'#10#10'b'#13'c"', 'multi-line text in document');
+  Check(Cases[2].HasFragment and (Cases[2].FragmentContext = 'tr'), 'fragment context');
+  Check(Cases[2].Script = gpScriptOn, 'script-on');
+  Check(Cases[2].Document = '| <td>'#10'|   "x"', 'last case without trailing separator');
+
+  // ---- tree dump ----
+  Doc := TGpDocument.Parse('<div b="2" a="1">t<!--c--></div>');
+  try
+    var Div_ := Doc.QuerySelector('div');
+    Check(TGpHtml5lib.DumpChildren(Div_) = '| "t"'#10'| <!-- c -->', 'dump children');
+    var Holder := Doc.CreateElement('x');
+    try
+      Holder.AppendChild(Div_.Clone(True));
+      Check(TGpHtml5lib.DumpChildren(Holder) =
+        '| <div>'#10'|   a="1"'#10'|   b="2"'#10'|   "t"'#10'|   <!-- c -->', 'dump element, sorted attrs');
+    finally
+      Holder.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
+  // ---- compare ----
+  Cmp := TGpConformance.Compare(TArray<string>.Create('a', 'b', 'gone'),
+    TArray<TGpConfResult>.Create(R('a', gpConfPass), R('b', gpConfFail), R('c', gpConfPass), R('d', gpConfSkip)));
+  Check((Length(Cmp.Regressions) = 2) and (Cmp.Regressions[0] = 'b') and (Cmp.Regressions[1] = 'gone'),
+    'regressions: now failing + missing');
+  Check((Length(Cmp.NewPasses) = 1) and (Cmp.NewPasses[0] = 'c'), 'new passes');
+  Cmp := TGpConformance.Compare(nil, TArray<TGpConfResult>.Create(R('a', gpConfFail)));
+  Check((Length(Cmp.Regressions) = 0) and (Length(Cmp.NewPasses) = 0), 'empty expectations');
+
+  // ---- expectations save/load roundtrip ----
+  Tmp := TPath.Combine(TPath.GetTempPath, 'GpConfHarness-' + TGUID.NewGuid.ToString + '.txt');
+  try
+    var Rs := TArray<TGpConfResult>.Create(R('k1', gpConfPass), R('k2', gpConfFail), R('k3', gpConfPass));
+    Rs[0].Description := 'tab'#9'and'#10'nl '#$00E9;
+    TGpConformance.SaveExpectations(Tmp, Rs);
+    var Loaded := TGpConformance.LoadExpectations(Tmp);
+    Check((Length(Loaded) = 2) and (Loaded[0] = 'k1') and (Loaded[1] = 'k3'), 'expectations roundtrip (passes only)');
+  finally
+    if TFile.Exists(Tmp) then
+      TFile.Delete(Tmp);
+  end;
+  Check(Length(TGpConformance.LoadExpectations(Tmp)) = 0, 'missing expectations file = empty');
+
+  // ---- escape ----
+  // non-ASCII via #$ escapes: dcc64 reads BOM-less source in the ANSI code page
+  Check(TGpConformance.Escape('a\b'#9#10#13#$00E9#0)  = 'a\\b\t\n\r\' + 'u00E9\' + 'u0000', 'escape');
+
+  Writeln('GpConformanceHarnessTests PASS');
+end.

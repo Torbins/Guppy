@@ -28,3 +28,6 @@
 # Licenses
 LICENSE text eol=lf
 NOTICE text eol=lf
+
+# Conformance data: byte-exact (some html5lib .dat tests contain literal CR)
+tests/WebPlatform/data/** -text
