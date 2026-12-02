@@ -244,6 +244,7 @@ var
   LeftUint, RightUint: Cardinal;
   ProtoValue: TGpJsValue;
   Ctor, TargetProto, ProtoNode: TGpJsObject;
+  KeyStr: string;
 begin
   Value := TGpJsValue.MakeUndefined;
   case Node.Kind of
@@ -472,6 +473,20 @@ begin
             Exit(False);
           Value := ElseValue;
         end;
+      end;
+    gpJsNodeMember:
+      begin
+        if not EvalNode(Node.Children[0], Env, Left) then
+          Exit(False);
+        if not EvalNode(Node.Children[1], Env, Right) then
+          Exit(False);
+        if not Left.IsObject then
+          Exit(False);
+        if not (Left.ObjectValue is TGpJsObject) then
+          Exit(False);
+        KeyStr := Right.ToJsString;
+        if not (Left.ObjectValue as TGpJsObject).TryGet(KeyStr, Value) then
+          Value := TGpJsValue.MakeUndefined;
       end;
     gpJsNodeSequence:
       begin

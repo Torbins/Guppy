@@ -30,7 +30,8 @@ type
     gpJsNodeUnary,
     gpJsNodeBinary,
     gpJsNodeConditional,
-    gpJsNodeSequence
+    gpJsNodeSequence,
+    gpJsNodeMember
   );
 
   TGpJsNode = record
@@ -55,6 +56,7 @@ type
     class function MakeBinary(const AOperator: string; const ALeft, ARight: TGpJsNode): TGpJsNode; static;
     class function MakeConditional(const ACondition, AThenBranch, AElseBranch: TGpJsNode): TGpJsNode; static;
     class function MakeSequence(const AItems: TArray<TGpJsNode>): TGpJsNode; static;
+    class function MakeMember(const AObject, AKey: TGpJsNode): TGpJsNode; static;
   end;
 
   TGpJsAst = TGpJsNode;
@@ -193,6 +195,19 @@ begin
   end;
 end;
 
+class function TGpJsNode.MakeMember(const AObject, AKey: TGpJsNode): TGpJsNode;
+begin
+  Result := MakeNode(gpJsNodeMember);
+  Result.Start := AObject.Start;
+  Result.Line := AObject.Line;
+  Result.Column := AObject.Column;
+  SetLength(Result.Children, 2);
+  Result.Children[0] := AObject;
+  Result.Children[1] := AKey;
+  // EndPos set by caller when available; default to key end.
+  Result.EndPos := AKey.EndPos;
+end;
+
 function Current(const S: TGpJsParseState): TGpJsToken; inline;
 begin
   if S.Index < Length(S.Tokens) then
@@ -316,6 +331,42 @@ begin
   end;
 end;
 
+function ParseMember(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  Key: TGpJsNode;
+begin
+  Result := ParsePrimary(S);
+  while not S.Failed do
+  begin
+    if MatchPunctuator(S, '.') then
+    begin
+      T := Current(S);
+      if (T.Kind <> gpJsTokenIdentifier) and (T.Kind <> gpJsTokenKeyword) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected member name after .');
+        Exit;
+      end;
+      Advance(S);
+      Key := TGpJsNode.MakeLiteralString(T.Text, T.Start, T.EndPos, T.Line, T.Column);
+      Result := TGpJsNode.MakeMember(Result, Key);
+      Result.EndPos := T.EndPos;
+    end
+    else if MatchPunctuator(S, '[') then
+    begin
+      Key := ParseSequence(S);
+      if S.Failed then
+        Exit;
+      if not ExpectPunctuator(S, ']') then
+        Exit;
+      Result := TGpJsNode.MakeMember(Result, Key);
+      // EndPos from MakeMember (key end); close bracket not tracked.
+    end
+    else
+      Break;
+  end;
+end;
+
 function ParseUnary(var S: TGpJsParseState): TGpJsNode;
 var
   Op: TGpJsToken;
@@ -335,7 +386,7 @@ begin
     Result := TGpJsNode.MakeUnary(Op.Text, Argument, Op.Start, Argument.EndPos, Op.Line, Op.Column);
   end
   else
-    Result := ParsePrimary(S);
+    Result := ParseMember(S);
 end;
 
 function ParseExponent(var S: TGpJsParseState): TGpJsNode;
