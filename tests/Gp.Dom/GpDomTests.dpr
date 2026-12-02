@@ -16,7 +16,8 @@ uses
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
-  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas';
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -130,6 +131,38 @@ begin
     var CommentNode := Doc.CreateComment('c');
     Check(CommentNode.Kind = gpNodeComment, 'CreateComment');
     CommentNode.Free;
+  finally
+    Doc.Free;
+  end;
+
+  // ---- one selector engine (Gp.Css) behind Gp.Dom queries (PLAN R5) ----
+  Doc := TGpDocument.Parse('<body><ul id="l"><li id="i1" class="a">1</li><li id="i2" class="a b">2</li>' +
+    '<li id="i3">3</li><li id="i4" class="a">4</li></ul></body>');
+  try
+    Results := Doc.QuerySelectorAll('li:nth-child(2n) + li');
+    Check((Length(Results) = 1) and (Results[0].Id = 'i3'), 'nth-child + adjacent sibling');
+    Results := Doc.QuerySelectorAll('#i1 ~ li');
+    Check(Length(Results) = 3, 'general sibling ~');
+    Results := Doc.QuerySelectorAll('li:not(.a)');
+    Check((Length(Results) = 1) and (Results[0].Id = 'i3'), ':not');
+    Results := Doc.QuerySelectorAll('ul:has(> li.b)');
+    Check(Length(Results) = 1, ':has');
+    Check(Doc.QuerySelector('li:last-child').Id = 'i4', ':last-child');
+    Check(Length(Doc.QuerySelectorAll('li[')) = 0,'invalid selector -> no match');
+    Check(Doc.QuerySelector('li[') = nil, 'invalid selector -> nil');
+
+    var I3 := Doc.GetElementById('i3');
+    Check(I3.Closest('.a:not(.b)') = nil, 'closest none on ancestors');
+    Check(Doc.GetElementById('i4').Closest('.a:not(.b)').Id = 'i4', 'closest self');
+    Check(I3.Closest('ul').Id = 'l', 'closest ancestor');
+    Check(I3.Closest('body > ul') <> nil, 'closest complex');
+    Check(I3.Closest('li[') = nil, 'closest invalid -> nil');
+
+    var Ul := Doc.GetElementById('l');
+    Check(Ul.QuerySelector('ul') = nil, 'element querySelector excludes self');
+    Check(Length(Ul.QuerySelectorAll('li.a')) = 3, 'element querySelectorAll descendants');
+    Check(Ul.QuerySelector('li + li').Id = 'i2', 'element querySelector combinator');
+    Check(Doc.GetElementById('i2').Matches('ul > li.a.b:nth-of-type(2)'), 'Matches full engine');
   finally
     Doc.Free;
   end;

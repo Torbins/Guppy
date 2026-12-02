@@ -220,8 +220,9 @@ type
     function ToggleClass(const AClassName: string): Boolean; // returns new presence
     function ReplaceClass(const AOld, ANew: string): Boolean; // False if old absent
     function Matches(const ASelector: string): Boolean;
-    function QuerySelector(const ASelector: string): TGpElement;
-    function QuerySelectorAll(const ASelector: string): TGpElementList;
+    function Closest(const ASelector: string): TGpElement; // self or nearest ancestor element
+    function QuerySelector(const ASelector: string): TGpElement;    // descendants only
+    function QuerySelectorAll(const ASelector: string): TGpElementList; // descendants only
     function GetElementsByTagName(const ATagName: string): TGpElementList;
     function GetElementsByClassName(const AClassName: string): TGpElementList;
     property TagName: string read FName;
@@ -293,10 +294,8 @@ type
 
 implementation
 
-function IsSpace(C: Char): Boolean; inline;
-begin
-  Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13) or (C = #12);
-end;
+uses
+  Gp.Css; // selector engine; Gp.Css interface uses Gp.Dom (implementation-level cycle)
 
 // ---------- mutation observation ----------
 
@@ -561,293 +560,79 @@ end;
 
 function NextSiblingOf(N: TGpNode): TGpNode; forward;
 
-function SplitGroups(const S: string): TArray<string>;
-var
-  Groups: TArray<string>;
-  Cur: string;
-  I, L, Depth: Integer;
-begin
-  Result := nil;
-  Cur := '';
-  I := 1;
-  L := Length(S);
-  Depth := 0;
-  while I <= L do
-  begin
-    if S[I] = '[' then
-      Inc(Depth);
-    if S[I] = ']' then
-      Dec(Depth);
-    if (S[I] = ',') and (Depth = 0) then
-    begin
-      Cur := Trim(Cur);
-      if Cur <> '' then
-      begin
-        SetLength(Groups, Length(Groups) + 1);
-        Groups[High(Groups)] := Cur;
-      end;
-      Cur := '';
-    end
-    else
-      Cur := Cur + S[I];
-    Inc(I);
-  end;
-  Cur := Trim(Cur);
-  if Cur <> '' then
-  begin
-    SetLength(Groups, Length(Groups) + 1);
-    Groups[High(Groups)] := Cur;
-  end;
-  Result := Groups;
-end;
+// Selectors: single engine in Gp.Css (parse once per call, then match).
+// Invalid selector list -> empty list -> no match (no exception).
 
-function SplitSequence(const S: string): TArray<string>;
-var
-  Parts: TArray<string>;
-  Cur: string;
-  I, L, Depth: Integer;
+function ElementMatchesList(const E: TGpElement; const Sels: TGpCssSelectorList): Boolean; inline;
 begin
-  Result := nil;
-  Cur := '';
-  I := 1;
-  L := Length(S);
-  Depth := 0;
-  while I <= L do
-  begin
-    if S[I] = '[' then
-      Inc(Depth);
-    if S[I] = ']' then
-      Dec(Depth);
-    if (Depth = 0) and ((S[I] = '>') or IsSpace(S[I])) then
-    begin
-      if Trim(Cur) <> '' then
-      begin
-        SetLength(Parts, Length(Parts) + 1);
-        Parts[High(Parts)] := Trim(Cur);
-        Cur := '';
-      end;
-      if S[I] = '>' then
-      begin
-        SetLength(Parts, Length(Parts) + 1);
-        Parts[High(Parts)] := '>';
-      end;
-    end
-    else
-      Cur := Cur + S[I];
-    Inc(I);
-  end;
-  if Trim(Cur) <> '' then
-  begin
-    SetLength(Parts, Length(Parts) + 1);
-    Parts[High(Parts)] := Trim(Cur);
-  end;
-  Result := Parts;
-end;
-
-function MatchSimple(const E: TGpElement; const Simple: string): Boolean;
-var
-  S, Tag, Rest, AttrName, AttrValue, AttrVal, Op, Body: string;
-  P, Q, Eq: Integer;
-  HasValue: Boolean;
-  Parts: TArray<string>;
-begin
-  Result := False;
-  if E = nil then
-    Exit;
-  S := Trim(Simple);
-  if S = '' then
-    Exit;
-  if S = '*' then
-    Exit(True);
-  P := 1;
-  while (P <= Length(S)) and not (S[P] = '#') and not (S[P] = '.') and not (S[P] = '[') do
-    Inc(P);
-  Tag := Copy(S, 1, P - 1);
-  Rest := Copy(S, P, MaxInt);
-  if (Tag <> '') and not SameText(Tag, E.TagName) then
-    Exit;
-  while Rest <> '' do
-  begin
-    if Rest.StartsWith('.') then
-    begin
-      Q := 2;
-      while (Q <= Length(Rest)) and not (Rest[Q] = '.') and not (Rest[Q] = '#') and not (Rest[Q] = '[') do
-        Inc(Q);
-      if not E.HasClass(Copy(Rest, 2, Q - 2)) then
-        Exit;
-      Rest := Copy(Rest, Q, MaxInt);
-    end
-    else if Rest.StartsWith('#') then
-    begin
-      Q := 2;
-      while (Q <= Length(Rest)) and not (Rest[Q] = '.') and not (Rest[Q] = '#') and not (Rest[Q] = '[') do
-        Inc(Q);
-      if not SameText(Copy(Rest, 2, Q - 2), E.Id) then
-        Exit;
-      Rest := Copy(Rest, Q, MaxInt);
-    end
-    else if Rest.StartsWith('[') then
-    begin
-      Q := Pos(']', Rest);
-      if Q = 0 then
-        Exit;
-      Body := Copy(Rest, 2, Q - 2);
-      Eq := Pos('=', Body);
-      HasValue := Eq > 0;
-      Op := '=';
-      AttrValue := '';
-      if HasValue then
-      begin
-        AttrName := Trim(Copy(Body, 1, Eq - 1));
-        AttrValue := Trim(Copy(Body, Eq + 1, MaxInt));
-        if AttrValue.StartsWith('~=') then
-        begin
-          Op := '~=';
-          AttrValue := Trim(Copy(AttrValue, 3, MaxInt));
-        end
-        else if AttrValue.StartsWith('|=') then
-        begin
-          Op := '|=';
-          AttrValue := Trim(Copy(AttrValue, 3, MaxInt));
-        end
-        else if AttrValue.StartsWith('^=') then
-        begin
-          Op := '^=';
-          AttrValue := Trim(Copy(AttrValue, 3, MaxInt));
-        end
-        else if AttrValue.StartsWith('$=') then
-        begin
-          Op := '$=';
-          AttrValue := Trim(Copy(AttrValue, 3, MaxInt));
-        end
-        else if AttrValue.StartsWith('*=') then
-        begin
-          Op := '*=';
-          AttrValue := Trim(Copy(AttrValue, 3, MaxInt));
-        end
-        else if AttrValue.StartsWith('=') then
-          AttrValue := Trim(Copy(AttrValue, 2, MaxInt));
-        if (AttrValue.Length >= 2) and (((AttrValue[1] = '''') and (AttrValue[AttrValue.Length] = '''')) or ((AttrValue[1] = '"') and (AttrValue[AttrValue.Length] = '"'))) then
-          AttrValue := Copy(AttrValue, 2, AttrValue.Length - 2);
-      end
-      else
-        AttrName := Trim(Body);
-      if not E.HasAttribute(AttrName) then
-        Exit;
-      if HasValue then
-      begin
-        if not E.GetAttribute(AttrName, AttrVal) then
-          Exit;
-        if Op = '=' then
-        begin
-          if AttrVal <> AttrValue then
-            Exit;
-        end
-        else if Op = '~=' then
-        begin
-          Parts := AttrVal.Split([' ', #9, #10, #13]);
-          var Found := False;
-          for var W in Parts do
-            if W = AttrValue then
-              Found := True;
-          if not Found then
-            Exit;
-        end
-        else if Op = '|=' then
-        begin
-          if not ((AttrVal = AttrValue) or AttrVal.StartsWith(AttrValue + '-')) then
-            Exit;
-        end
-        else if Op = '^=' then
-        begin
-          if not AttrVal.StartsWith(AttrValue) then
-            Exit;
-        end
-        else if Op = '$=' then
-        begin
-          if not AttrVal.EndsWith(AttrValue) then
-            Exit;
-        end
-        else if Op = '*=' then
-        begin
-          if not AttrVal.Contains(AttrValue) then
-            Exit;
-        end;
-      end;
-      Rest := Copy(Rest, Q + 1, MaxInt);
-    end
-    else
-      Exit;
-  end;
-  Result := True;
-end;
-
-function MatchSequence(const E: TGpElement; const Parts: TArray<string>; const StartIndex: Integer): Boolean;
-var
-  I: Integer;
-  ParentElement: TGpElement;
-  Ancestor: TGpNode;
-begin
-  Result := False;
-  if E = nil then
-    Exit;
-  if (StartIndex < 0) or (StartIndex >= Length(Parts)) then
-    Exit;
-  if not MatchSimple(E, Parts[StartIndex]) then
-    Exit;
-  if StartIndex = 0 then
-    Exit(True);
-  I := StartIndex - 1;
-  if Parts[I] = '>' then
-  begin
-    ParentElement := nil;
-    if (E.Parent <> nil) and (E.Parent.Kind = gpNodeElement) then
-      ParentElement := TGpElement(E.Parent);
-    if ParentElement = nil then
-      Exit;
-    Exit(MatchSequence(ParentElement, Parts, I - 1));
-  end;
-  Ancestor := E.Parent;
-  while Ancestor <> nil do
-  begin
-    if Ancestor.Kind = gpNodeElement then
-      if MatchSequence(TGpElement(Ancestor), Parts, I) then
-        Exit(True);
-    Ancestor := Ancestor.Parent;
-  end;
+  Result := (E <> nil) and (Length(Sels) > 0) and TGpCss.MatchesList(E, Sels);
 end;
 
 function ElementMatches(const E: TGpElement; const Selector: string): Boolean;
-var
-  Groups, Parts: TArray<string>;
 begin
-  Result := False;
-  if E = nil then
-    Exit;
-  Groups := SplitGroups(Selector);
-  for var G in Groups do
-  begin
-    Parts := SplitSequence(G);
-    if Length(Parts) = 0 then
-      Continue;
-    if (Parts[High(Parts)] = '>') then
-      SetLength(Parts, Length(Parts) - 1);
-    if MatchSequence(E, Parts, High(Parts)) then
-      Exit(True);
-  end;
+  Result := ElementMatchesList(E, TGpCss.ParseSelectorList(Selector));
 end;
 
-procedure CollectMatches(const Root: TGpNode; const Selector: string; var Results: TGpElementList);
+// pre-order; includes Root itself when it is an element
+procedure CollectMatchesList(const Root: TGpNode; const Sels: TGpCssSelectorList; const Results: TList<TGpElement>);
 begin
   if Root = nil then
     Exit;
-  if (Root.Kind = gpNodeElement) and ElementMatches(TGpElement(Root), Selector) then
-  begin
-    SetLength(Results, Length(Results) + 1);
-    Results[High(Results)] := TGpElement(Root);
-  end;
+  if (Root.Kind = gpNodeElement) and ElementMatchesList(TGpElement(Root), Sels) then
+    Results.Add(TGpElement(Root));
   for var C in Root.Children do
-    CollectMatches(C, Selector, Results);
+    CollectMatchesList(C, Sels, Results);
+end;
+
+function FirstMatchList(const Root: TGpNode; const Sels: TGpCssSelectorList): TGpElement;
+begin
+  Result := nil;
+  if Root = nil then
+    Exit;
+  if (Root.Kind = gpNodeElement) and ElementMatchesList(TGpElement(Root), Sels) then
+    Exit(TGpElement(Root));
+  for var C in Root.Children do
+  begin
+    Result := FirstMatchList(C, Sels);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
+// descendants of ARoot only (ARoot excluded), as Element.querySelectorAll
+function DescendantMatches(const ARoot: TGpNode; const Selector: string): TGpElementList;
+var
+  Sels: TGpCssSelectorList;
+  L: TList<TGpElement>;
+begin
+  Result := nil;
+  Sels := TGpCss.ParseSelectorList(Selector);
+  if (ARoot = nil) or (Length(Sels) = 0) then
+    Exit;
+  L := TList<TGpElement>.Create;
+  try
+    for var C in ARoot.Children do
+      CollectMatchesList(C, Sels, L);
+    Result := L.ToArray;
+  finally
+    L.Free;
+  end;
+end;
+
+function FirstDescendantMatch(const ARoot: TGpNode; const Selector: string): TGpElement;
+var
+  Sels: TGpCssSelectorList;
+begin
+  Result := nil;
+  Sels := TGpCss.ParseSelectorList(Selector);
+  if (ARoot = nil) or (Length(Sels) = 0) then
+    Exit;
+  for var C in ARoot.Children do
+  begin
+    Result := FirstMatchList(C, Sels);
+    if Result <> nil then
+      Exit;
+  end;
 end;
 
 function FindById(const Root: TGpNode; const AId: string): TGpElement;
@@ -1821,27 +1606,32 @@ begin
   Result := ElementMatches(Self, ASelector);
 end;
 
-function TGpElement.QuerySelector(const ASelector: string): TGpElement;
+function TGpElement.Closest(const ASelector: string): TGpElement;
+var
+  Sels: TGpCssSelectorList;
+  N: TGpNode;
 begin
   Result := nil;
-  for var C in FChildren do
+  Sels := TGpCss.ParseSelectorList(ASelector);
+  if Length(Sels) = 0 then
+    Exit;
+  N := Self;
+  while N <> nil do
   begin
-    if C.Kind = gpNodeElement then
-    begin
-      if TGpElement(C).Matches(ASelector) then
-        Exit(TGpElement(C));
-      Result := TGpElement(C).QuerySelector(ASelector);
-      if Result <> nil then
-        Exit;
-    end;
+    if (N.Kind = gpNodeElement) and ElementMatchesList(TGpElement(N), Sels) then
+      Exit(TGpElement(N));
+    N := N.Parent;
   end;
+end;
+
+function TGpElement.QuerySelector(const ASelector: string): TGpElement;
+begin
+  Result := FirstDescendantMatch(Self, ASelector);
 end;
 
 function TGpElement.QuerySelectorAll(const ASelector: string): TGpElementList;
 begin
-  Result := nil;
-  for var C in FChildren do
-    CollectMatches(C, ASelector, Result);
+  Result := DescendantMatches(Self, ASelector);
 end;
 
 function TGpElement.GetElementsByTagName(const ATagName: string): TGpElementList;
@@ -2001,25 +1791,28 @@ begin
   Result := ElementMatches(AElement, ASelector);
 end;
 
+// subtree including ARoot itself (ARoot is usually a document/fragment)
 class function TGpDom.QuerySelector(const ARoot: TGpNode; const ASelector: string): TGpElement;
 begin
-  Result := nil;
-  if ARoot = nil then
-    Exit;
-  if (ARoot.Kind = gpNodeElement) and ElementMatches(TGpElement(ARoot), ASelector) then
-    Exit(TGpElement(ARoot));
-  for var C in ARoot.Children do
-  begin
-    Result := QuerySelector(C, ASelector);
-    if Result <> nil then
-      Exit;
-  end;
+  Result := FirstMatchList(ARoot, TGpCss.ParseSelectorList(ASelector));
 end;
 
 class function TGpDom.QuerySelectorAll(const ARoot: TGpNode; const ASelector: string): TGpElementList;
+var
+  Sels: TGpCssSelectorList;
+  L: TList<TGpElement>;
 begin
   Result := nil;
-  CollectMatches(ARoot, ASelector, Result);
+  Sels := TGpCss.ParseSelectorList(ASelector);
+  if (ARoot = nil) or (Length(Sels) = 0) then
+    Exit;
+  L := TList<TGpElement>.Create;
+  try
+    CollectMatchesList(ARoot, Sels, L);
+    Result := L.ToArray;
+  finally
+    L.Free;
+  end;
 end;
 
 end.
