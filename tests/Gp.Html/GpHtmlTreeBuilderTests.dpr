@@ -109,7 +109,9 @@ begin
   try
     Check(Doc.TextContent = 'ab', 'comment no text');
     var SawComment := False;
-    for var C in Doc do
+    // PLAN 23.b: implied <html>/<head>/<body>; comment is inside <body>
+    var Body := FindFirst(Doc, gpHtmlElement, 'body');
+    for var C in Body do
       if C.Kind = gpHtmlComment then SawComment := True;
     Check(SawComment, 'comment node');
   finally

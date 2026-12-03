@@ -997,7 +997,7 @@ var
   Frag: TGpDocument;
 begin
   Clear;
-  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.Build(AValue));
+  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AValue));
   try
     while Frag.FirstChild <> nil do
       AppendChild(Frag.FirstChild); // re-parent out of Frag
@@ -1036,7 +1036,7 @@ var
   end;
 
 begin
-  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.Build(AHTML));
+  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AHTML));
   try
     Pos := LowerCase(Trim(APosition));
     if Pos = 'beforebegin' then

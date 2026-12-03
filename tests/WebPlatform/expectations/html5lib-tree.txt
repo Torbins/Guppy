@@ -1,25 +1,801 @@
 # Keys of cases GeckoPas is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
+adoption01#16	<b><b><b><b>x</b></b></b></b>y
+blocks#1	<!doctype html><p>foo<address>bar<p>baz
+blocks#2	<!doctype html><address><p>foo</address>bar
+blocks#3	<!doctype html><p>foo<article>bar<p>baz
+blocks#4	<!doctype html><article><p>foo</article>bar
+blocks#5	<!doctype html><p>foo<aside>bar<p>baz
+blocks#6	<!doctype html><aside><p>foo</aside>bar
+blocks#7	<!doctype html><p>foo<blockquote>bar<p>baz
+blocks#8	<!doctype html><blockquote><p>foo</blockquote>bar
+blocks#9	<!doctype html><p>foo<center>bar<p>baz
+blocks#10	<!doctype html><center><p>foo</center>bar
+blocks#11	<!doctype html><p>foo<details>bar<p>baz
+blocks#12	<!doctype html><details><p>foo</details>bar
+blocks#13	<!doctype html><p>foo<dialog>bar<p>baz
+blocks#14	<!doctype html><dialog><p>foo</dialog>bar
+blocks#15	<!doctype html><p>foo<dir>bar<p>baz
+blocks#16	<!doctype html><dir><p>foo</dir>bar
+blocks#17	<!doctype html><p>foo<div>bar<p>baz
+blocks#18	<!doctype html><div><p>foo</div>bar
+blocks#19	<!doctype html><p>foo<dl>bar<p>baz
+blocks#20	<!doctype html><dl><p>foo</dl>bar
+blocks#21	<!doctype html><p>foo<fieldset>bar<p>baz
+blocks#22	<!doctype html><fieldset><p>foo</fieldset>bar
+blocks#23	<!doctype html><p>foo<figcaption>bar<p>baz
+blocks#24	<!doctype html><figcaption><p>foo</figcaption>bar
+blocks#25	<!doctype html><p>foo<figure>bar<p>baz
+blocks#26	<!doctype html><figure><p>foo</figure>bar
+blocks#27	<!doctype html><p>foo<footer>bar<p>baz
+blocks#28	<!doctype html><footer><p>foo</footer>bar
+blocks#29	<!doctype html><p>foo<header>bar<p>baz
+blocks#30	<!doctype html><header><p>foo</header>bar
+blocks#31	<!doctype html><p>foo<hgroup>bar<p>baz
+blocks#32	<!doctype html><hgroup><p>foo</hgroup>bar
+blocks#34	<!doctype html><listing><p>foo</listing>bar
+blocks#35	<!doctype html><p>foo<menu>bar<p>baz
+blocks#36	<!doctype html><menu><p>foo</menu>bar
+blocks#37	<!doctype html><p>foo<nav>bar<p>baz
+blocks#38	<!doctype html><nav><p>foo</nav>bar
+blocks#39	<!doctype html><p>foo<ol>bar<p>baz
+blocks#40	<!doctype html><ol><p>foo</ol>bar
+blocks#41	<!doctype html><p>foo<pre>bar<p>baz
+blocks#42	<!doctype html><pre><p>foo</pre>bar
+blocks#43	<!doctype html><p>foo<section>bar<p>baz
+blocks#44	<!doctype html><section><p>foo</section>bar
+blocks#46	<!doctype html><summary><p>foo</summary>bar
+blocks#47	<!doctype html><p>foo<ul>bar<p>baz
+blocks#48	<!doctype html><ul><p>foo</ul>bar
+comments01#1	FOO<!-- BAR -->BAZ
+comments01#3	FOO<!-- BAR --! >BAZ
+comments01#4	FOO<!-- BAR --!\n>BAZ
+comments01#5	FOO<!-- BAR --   >BAZ
+comments01#6	FOO<!-- BAR -- <QUX> -- MUX -->BAZ
+comments01#8	FOO<!-- BAR -- <QUX> -- MUX -- >BAZ
+comments01#9	FOO<!---->BAZ
+comments01#15	FOO<!----->BAZ
+comments01#16	<html><!-- comment --><title>Comment before head</title>
+doctype01#1	<!DOCTYPE html>Hello
+doctype01#2	<!dOctYpE HtMl>Hello
+doctype01#3	<!DOCTYPEhtml>Hello
+doctype01#4	<!DOCTYPE>Hello
+doctype01#5	<!DOCTYPE >Hello
+doctype01#6	<!DOCTYPE potato>Hello
+doctype01#7	<!DOCTYPE potato >Hello
+doctype01#8	<!DOCTYPE potato taco>Hello
+doctype01#9	<!DOCTYPE potato taco "ddd>Hello
+doctype01#10	<!DOCTYPE potato sYstEM>Hello
+doctype01#11	<!DOCTYPE potato sYstEM    >Hello
+doctype01#12	<!DOCTYPE   potato       sYstEM  ggg>Hello
+doctype01#13	<!DOCTYPE potato SYSTEM taco  >Hello
+doctype01#17	<!DOCTYPE potato SYSTEMtaco "ddd">Hello
+doctype01#18	<!DOCTYPE potato grass SYSTEM taco>Hello
+doctype01#19	<!DOCTYPE potato pUbLIc>Hello
+doctype01#20	<!DOCTYPE potato pUbLIc >Hello
+doctype01#21	<!DOCTYPE potato pUbLIcgoof>Hello
+doctype01#22	<!DOCTYPE potato PUBLIC goof>Hello
+doctype01#28	<!DOCTYPE ...>Hello
+domjs-unsafe#9	<script type="data"><!-- foo-
+domjs-unsafe#10	<script type="data"><!-- foo-<</script>
+domjs-unsafe#11	<script type="data"><!-- foo-<S
+domjs-unsafe#12	<script type="data"><!-- foo-</SCRIPT>
+domjs-unsafe#13	<script type="data"><!--<p></script>
+domjs-unsafe#14	<script type="data"><!--<script></script></script>
+domjs-unsafe#18	<script type="data"><!--<script>---</script></script>
+domjs-unsafe#19	<script type="data"><!--<script></scrip></SCRIPT></script>
+domjs-unsafe#20	<script type="data"><!--<script></scrip </SCRIPT></script>
+domjs-unsafe#21	<script type="data"><!--<script></scrip/</SCRIPT></script>
+domjs-unsafe#22	<script type="data"></scrip/></script>
+domjs-unsafe#23	<script type="data"></scrip ></script>
+domjs-unsafe#24	<script type="data"><!--</scrip></script>
+domjs-unsafe#25	<script type="data"><!--</scrip </script>
+domjs-unsafe#26	<script type="data"><!--</scrip/</script>
+domjs-unsafe#27	<!DOCTYPE html><!DOCTYPE html>
+domjs-unsafe#28	<html><!DOCTYPE html>
+domjs-unsafe#29	<html><head><!DOCTYPE html></head>
+domjs-unsafe#30	<html><head></head><!DOCTYPE html>
+domjs-unsafe#31	<body></body><!DOCTYPE html>
+domjs-unsafe#32	<table><!DOCTYPE html></table>
+domjs-unsafe#33	<select><!DOCTYPE html></select>
+domjs-unsafe#34	<table><colgroup><!DOCTYPE html></colgroup></table>
+domjs-unsafe#35	<table><colgroup><!--test--></colgroup></table>
+domjs-unsafe#36	<table><colgroup><html></colgroup></table>
+domjs-unsafe#38	<select><!--test--></select>
+domjs-unsafe#39	<select><html></select>
+domjs-unsafe#43	<html><body></body></html><!DOCTYPE html>
+entities01#1	FOO&gt;BAR
+entities01#2	FOO&gtBAR
+entities01#3	FOO&gt BAR
+entities01#4	FOO&gt;;;BAR
+entities01#5	I'm &notit; I tell you
+entities01#6	I'm &notin; I tell you
+entities01#7	&ammmp;
+entities01#8	&ammmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm...
+entities01#9	FOO& BAR
+entities01#10	FOO&<BAR>
+entities01#11	FOO&&&&gt;BAR
+entities01#12	FOO&#41;BAR
+entities01#13	FOO&#x41;BAR
+entities01#14	FOO&#X41;BAR
+entities01#15	FOO&#BAR
+entities01#16	FOO&#ZOO
+entities01#17	FOO&#xBAR
+entities01#18	FOO&#xZOO
+entities01#19	FOO&#XZOO
+entities01#20	FOO&#41BAR
+entities01#21	FOO&#x41BAR
+entities01#22	FOO&#x41ZOO
+entities01#23	FOO&#x0000;ZOO
+entities01#24	FOO&#x0078;ZOO
+entities01#25	FOO&#x0079;ZOO
+entities01#26	FOO&#x0080;ZOO
+entities01#27	FOO&#x0081;ZOO
+entities01#28	FOO&#x0082;ZOO
+entities01#29	FOO&#x0083;ZOO
+entities01#30	FOO&#x0084;ZOO
+entities01#31	FOO&#x0085;ZOO
+entities01#32	FOO&#x0086;ZOO
+entities01#33	FOO&#x0087;ZOO
+entities01#34	FOO&#x0088;ZOO
+entities01#35	FOO&#x0089;ZOO
+entities01#36	FOO&#x008A;ZOO
+entities01#37	FOO&#x008B;ZOO
+entities01#38	FOO&#x008C;ZOO
+entities01#39	FOO&#x008D;ZOO
+entities01#40	FOO&#x008E;ZOO
+entities01#41	FOO&#x008F;ZOO
+entities01#42	FOO&#x0090;ZOO
+entities01#43	FOO&#x0091;ZOO
+entities01#44	FOO&#x0092;ZOO
+entities01#45	FOO&#x0093;ZOO
+entities01#46	FOO&#x0094;ZOO
+entities01#47	FOO&#x0095;ZOO
+entities01#48	FOO&#x0096;ZOO
+entities01#49	FOO&#x0097;ZOO
+entities01#50	FOO&#x0098;ZOO
+entities01#51	FOO&#x0099;ZOO
+entities01#52	FOO&#x009A;ZOO
+entities01#53	FOO&#x009B;ZOO
+entities01#54	FOO&#x009C;ZOO
+entities01#55	FOO&#x009D;ZOO
+entities01#56	FOO&#x009E;ZOO
+entities01#57	FOO&#x009F;ZOO
+entities01#58	FOO&#x00A0;ZOO
+entities01#59	FOO&#xD7FF;ZOO
+entities01#60	FOO&#xD800;ZOO
+entities01#61	FOO&#xD801;ZOO
+entities01#62	FOO&#xDFFE;ZOO
+entities01#63	FOO&#xDFFF;ZOO
+entities01#64	FOO&#xE000;ZOO
+entities01#65	FOO&#x10FFFE;ZOO
+entities01#66	FOO&#x1087D4;ZOO
+entities01#67	FOO&#x10FFFF;ZOO
+entities01#68	FOO&#x110000;ZOO
+entities01#69	FOO&#xFFFFFF;ZOO
+entities01#70	FOO&#11111111111
+entities01#71	FOO&#1111111111
+entities01#72	FOO&#111111111111
+entities01#73	FOO&#11111111111ZOO
+entities01#74	FOO&#1111111111ZOO
+entities01#75	FOO&#111111111111ZOO
+entities02#1	<div bar="ZZ&gt;YY"></div>
+entities02#2	<div bar="ZZ&"></div>
+entities02#3	<div bar='ZZ&'></div>
+entities02#4	<div bar=ZZ&></div>
+entities02#5	<div bar="ZZ&gt=YY"></div>
+entities02#6	<div bar="ZZ&gt0YY"></div>
+entities02#7	<div bar="ZZ&gt9YY"></div>
+entities02#8	<div bar="ZZ&gtaYY"></div>
+entities02#9	<div bar="ZZ&gtZYY"></div>
+entities02#10	<div bar="ZZ&gt YY"></div>
+entities02#11	<div bar="ZZ&gt"></div>
+entities02#12	<div bar='ZZ&gt'></div>
+entities02#13	<div bar=ZZ&gt></div>
+entities02#14	<div bar="ZZ&pound_id=23"></div>
+entities02#15	<div bar="ZZ&prod_id=23"></div>
+entities02#16	<div bar="ZZ&pound;_id=23"></div>
+entities02#17	<div bar="ZZ&prod;_id=23"></div>
+entities02#18	<div bar="ZZ&pound=23"></div>
+entities02#19	<div bar="ZZ&prod=23"></div>
+entities02#20	<div>ZZ&pound_id=23</div>
+entities02#21	<div>ZZ&prod_id=23</div>
+entities02#22	<div>ZZ&pound;_id=23</div>
+entities02#23	<div>ZZ&prod;_id=23</div>
+entities02#24	<div>ZZ&pound=23</div>
+entities02#25	<div>ZZ&prod=23</div>
+entities02#26	<div>ZZ&AElig=</div>
+html5test-com#3	<div foo=`bar`>
+html5test-com#5	<a href='\\nbar'></a>
+html5test-com#6	<!DOCTYPE html>
+html5test-com#7	&lang;&rang;
+html5test-com#8	&apos;
+html5test-com#9	&ImaginaryI;
+html5test-com#10	&Kopf;
+html5test-com#11	&notinva;
+html5test-com#13	<!--foo--bar-->
+html5test-com#21	<textarea><!--</textarea>--></textarea>
+html5test-com#22	<textarea><!--</textarea>-->
+html5test-com#23	<style><!--</style>--></style>
+html5test-com#24	<style><!--</style>-->
+html5test-com#25	<ul><li>A </li> <li>B</li></ul>
+html5test-com#28	<div></div>
+inbody01#1	<button>1</foo>
+inbody01#2	<foo>1<p>2</foo>
+inbody01#3	<dd>1</foo>
+inbody01#4	<foo>1<dd>2</foo>
+isindex#1	<isindex>
+isindex#2	<isindex name="A" action="B" prompt="C" foo="D">
+isindex#3	<form><isindex>
+isindex#4	<!doctype html><isindex>x</isindex>x
+main-element#1	<!doctype html><p>foo<main>bar<p>baz
+main-element#2	<!doctype html><main><p>foo</main>bar
+menuitem-element#1	<menuitem>
+menuitem-element#2	</menuitem>
+menuitem-element#3	<!DOCTYPE html><body><menuitem>A
+menuitem-element#4	<!DOCTYPE html><body><menuitem>A<menuitem>B
+menuitem-element#5	<!DOCTYPE html><body><menuitem>A<menu>B</menu>
+menuitem-element#6	<!DOCTYPE html><body><menuitem>A<hr>B
+menuitem-element#7	<!DOCTYPE html><li><menuitem><li>
+menuitem-element#10	<!DOCTYPE html><menuitem><asdf></menuitem>x
+menuitem-element#11	<!DOCTYPE html></menuitem>
+menuitem-element#12	<!DOCTYPE html><html></menuitem>
+menuitem-element#13	<!DOCTYPE html><head></menuitem>
+menuitem-element#14	<!DOCTYPE html><select><menuitem></select>
+menuitem-element#15	<!DOCTYPE html><option><menuitem>
+menuitem-element#16	<!DOCTYPE html><menuitem><option>
+menuitem-element#17	<!DOCTYPE html><menuitem></body>
+menuitem-element#18	<!DOCTYPE html><menuitem></html>
+menuitem-element#19	<!DOCTYPE html><menuitem><p>
+menuitem-element#20	<!DOCTYPE html><menuitem><li>
+noscript01#2	<head><noscript><html class="foo"><!--foo--></noscript>
+noscript01#3	<head><noscript></noscript>
+noscript01#4	<head><noscript>   </noscript>
+noscript01#5	<head><noscript><!--foo--></noscript>
+noscript01#8	<head><noscript><link><!--foo--></noscript>
+noscript01#9	<head><noscript><meta><!--foo--></noscript>
+noscript01#10	<head><noscript><noframes>XXX</noscript></noframes></noscript>
+noscript01#11	<head><noscript><style>XXX</style></noscript>
+noscript01#12	<head><noscript></br><!--foo--></noscript>
+noscript01#13	<head><noscript><head class="foo"><!--foo--></noscript>
+noscript01#16	<head><noscript><p><!--foo--></noscript>
+noscript01#18	<head><noscript>
+plain-text-unsafe#1	FOO&#x000D;ZOO
+processing-instructions#101	<body><?start
+processing-instructions#102	<body><?start?
+processing-instructions#103	<body><?start 
+processing-instructions#104	<body><?start data
+processing-instructions#105	<body><?start ? ?
+processing-instructions#106	<body><?
+processing-instructions#112	<script><?something></script>
+processing-instructions#113	<style><?something></style>
+processing-instructions#121	<body><textarea><?something></textarea>
+processing-instructions#122	<body><title><?something></title>
+ruby#5	<html><ruby>a<rb>b<span></ruby></html>
+ruby#10	<html><ruby>a<rt>b<span></ruby></html>
+ruby#14	<html><ruby>a<rtc>b<rp></ruby></html>
+ruby#15	<html><ruby>a<rtc>b<span></ruby></html>
+ruby#20	<html><ruby>a<rp>b<span></ruby></html>
+scriptdata01#1	FOO<script>'Hello'</script>BAR
+scriptdata01#2	FOO<script></script>BAR
+scriptdata01#3	FOO<script></script >BAR
+scriptdata01#4	FOO<script></script/>BAR
+scriptdata01#5	FOO<script></script/ >BAR
+scriptdata01#6	FOO<script type="text/plain"></scriptx>BAR
+scriptdata01#8	FOO<script>'<'</script>BAR
+scriptdata01#9	FOO<script>'<!'</script>BAR
+scriptdata01#10	FOO<script>'<!-'</script>BAR
+scriptdata01#11	FOO<script>'<!--'</script>BAR
+scriptdata01#12	FOO<script>'<!---'</script>BAR
+scriptdata01#13	FOO<script>'<!-->'</script>BAR
+scriptdata01#14	FOO<script>'<!-- potato'</script>BAR
+scriptdata01#15	FOO<script>'<!-- <sCrIpt'</script>BAR
+scriptdata01#16	FOO<script type="text/plain">'<!-- <sCrIpt>'</script>BAR
+scriptdata01#17	FOO<script type="text/plain">'<!-- <sCrIpt> -'</script>BAR
+scriptdata01#18	FOO<script type="text/plain">'<!-- <sCrIpt> --'</script>BAR
+scriptdata01#20	FOO<script type="text/plain">'<!-- <sCrIpt> --!>'</script>BAR
+scriptdata01#21	FOO<script type="text/plain">'<!-- <sCrIpt> -- >'</script>BAR
+scriptdata01#22	FOO<script type="text/plain">'<!-- <sCrIpt '</script>BAR
+scriptdata01#23	FOO<script type="text/plain">'<!-- <sCrIpt/'</script>BAR
+scriptdata01#24	FOO<script type="text/plain">'<!-- <sCrIpt\\'</script>BAR
+scriptdata01#25	FOO<script type="text/plain">'<!-- <sCrIpt/'</script>BAR</script>QUX
+scriptdata01#26	FOO<script><!--<script>-></script>--></script>QUX
+search-element#2	<!doctype html><search><p>foo</search>bar
+tables01#5	<table></table><p>foo
+template#1	<body><template>Hello</template>
+template#3	<template></template><div></div>
+template#6	<div><template><div><span></template><b>
+template#8	<div></template></div>
+template#9	<table><template></template></table>
+template#10	<table><template></template></div>
+template#13	<table>   <template></template></table>
+template#14	<table><tbody><template></template></tbody>
+template#15	<table><tbody><template></tbody></template>
+template#16	<table><tbody><template></template></tbody></table>
+template#17	<table><thead><template></template></thead>
+template#18	<table><tfoot><template></template></tfoot>
+template#19	<select><template></template></select>
+template#20	<select><template><option></option></template></select>
+template#22	<select><template></template><option></select>
+template#23	<select><option><template></template></select>
+template#24	<select><template>
+template#25	<select><option></option><template>
+template#26	<select><option></option><template><option>
+template#27	<table><thead><template><td></template></table>
+template#28	<table><template><thead></template></table>
+template#29	<body><table><template><td></tr><div></template></table>
+template#30	<table><template><thead></template></thead></table>
+template#31	<table><thead><template><tr></template></table>
+template#32	<table><template><tr></template></table>
+template#34	<table><template><tr><template><td></template></tr></template></table>
+template#35	<table><template><tr><template><td></td></template></tr></template></table>
+template#36	<table><template><td></template>
+template#37	<body><template><td></td></template>
+template#38	<body><template><template><tr></tr></template><td></td></template>
+template#39	<table><colgroup><template><col>
+template#50	<body><template><script>var i = 1;</script><td></td></template>
+template#54	<body><template><td></td></tr><td></td></template>
+template#58	<body><template><td></td></table><td></td></template>
+template#61	<body><template><tr></tr></table><tr></tr></template>
+template#62	<body><template><thead></thead><caption></caption><tbody></tbody></template>
+template#63	<body><template><thead></thead></table><tbody></tbody></template></body>
+template#65	<body><template><em>Hello</em></template>
+template#66	<body><template><!--comment--></template>
+template#67	<body><template><style></style><td></td></template>
+template#68	<body><template><meta><td></td></template>
+template#69	<body><template><link><td></td></template>
+template#70	<body><table><colgroup><template><col></col></template></colgroup></table></b...
+template#77	<body><template><template><b><template></template></template>text</template>
+template#79	<body><template><col></colgroup>
+template#82	<body><template><col></div>
+template#88	<template><template>
+template#101	<template><template><script>var i
+template#102	<template><template><style>var i
+template#108	<dummy><template><span></dummy>
+template#110	<body></body><template>
+template#114	<!DOCTYPE HTML><dummy><table><template><table><template><table><script>
 template#116	<template><form><input name="q"></form><div>second</div></template>
 template#118	<table><form></table>
 template#120	<form><form>
+tests1#1	Test
+tests1#2	<p>One<p>Two
+tests1#3	Line1<br>Line2<br>Line3<br>Line4
+tests1#4	<html>
+tests1#5	<head>
+tests1#6	<body>
+tests1#7	<html><head>
+tests1#8	<html><head></head>
 tests1#9	<html><head></head><body>
 tests1#10	<html><head></head><body></body>
+tests1#11	<html><head><body></body></html>
+tests1#12	<html><head></body></html>
+tests1#13	<html><head><body></html>
+tests1#14	<html><body></html>
+tests1#15	<body></html>
+tests1#16	<head></html>
+tests1#17	</head>
+tests1#18	</body>
+tests1#19	</html>
+tests1#29	<p><hr></p>
+tests1#36	<
+tests1#40	<?
+tests1#42	<!
+tests1#45	<!COMMENT>
+tests1#48	<!COM--MENT>
+tests1#50	<!DOCTYPE html><style> EOF
+tests1#53	<p id=a><b><p id=b></b>TEST
+tests1#55	<!DOCTYPE html><title>U-test</title><body><div><p>Test<u></p></div></body>
+tests1#56	<!DOCTYPE html><font><table></font></table></font>
+tests1#59	<b>A<cite>B<div>C
+tests1#62	
+tests1#63	<DIV>
+tests1#64	<DIV> abc
+tests1#65	<DIV> abc <B>
+tests1#66	<DIV> abc <B> def
+tests1#67	<DIV> abc <B> def <I>
+tests1#68	<DIV> abc <B> def <I> ghi
+tests1#69	<DIV> abc <B> def <I> ghi <P>
+tests1#70	<DIV> abc <B> def <I> ghi <P> jkl
+tests1#77	<test attribute--------------------------------------------------------------...
+tests1#81	<a href=a>aa<marquee>aa<a href=b>bb</marquee>aa
+tests1#83	<!DOCTYPE html><spacer>foo
+tests1#84	<title><meta></title><link><title><meta></title>
+tests1#85	<style><!--</style><meta><script>--><link></script>
+tests1#88	<body><body><base><link><meta><title><p></title><body><p></body>
+tests1#89	<textarea><p></textarea>
+tests1#101	<html><head><title></title><body></body></html>
+tests1#103	<ul><li></li><div><li></div><li><li><div><li><address><li><b><em></b><li></ul>
+tests1#110	</strong></b></em></i></u></strike></s></blink></tt></pre></big></small></fon...
+tests14#1	<!DOCTYPE html><html><body><xyz:abc></xyz:abc>
+tests14#2	<!DOCTYPE html><html><body><xyz:abc></xyz:abc><span></span>
+tests14#3	<!DOCTYPE html><html><html abc:def=gh><xyz:abc></xyz:abc>
+tests14#4	<!DOCTYPE html><html xml:lang=bar><html xml:lang=foo>
+tests14#5	<!DOCTYPE html><html 123=456>
+tests14#6	<!DOCTYPE html><html 123=456><html 789=012>
+tests14#7	<!DOCTYPE html><html><body 789=012>
+tests15#14	<!DOCTYPE html><object></html>
+tests16#1	<!doctype html><script>
+tests16#2	<!doctype html><script>a
+tests16#3	<!doctype html><script><
+tests16#4	<!doctype html><script></
+tests16#5	<!doctype html><script></S
+tests16#6	<!doctype html><script></SC
+tests16#7	<!doctype html><script></SCR
+tests16#8	<!doctype html><script></SCRI
+tests16#9	<!doctype html><script></SCRIP
+tests16#11	<!doctype html><script></SCRIPT 
+tests16#12	<!doctype html><script></s
+tests16#13	<!doctype html><script></sc
+tests16#14	<!doctype html><script></scr
+tests16#15	<!doctype html><script></scri
+tests16#16	<!doctype html><script></scrip
+tests16#18	<!doctype html><script></script 
+tests16#19	<!doctype html><script><!
+tests16#20	<!doctype html><script><!a
+tests16#21	<!doctype html><script><!-
+tests16#22	<!doctype html><script><!-a
+tests16#23	<!doctype html><script><!--
+tests16#24	<!doctype html><script><!--a
+tests16#25	<!doctype html><script><!--<
+tests16#26	<!doctype html><script><!--<a
+tests16#27	<!doctype html><script><!--</
+tests16#29	<!doctype html><script><!--</script 
+tests16#30	<!doctype html><script><!--<s
+tests16#31	<!doctype html><script><!--<script
+tests16#32	<!doctype html><script><!--<script 
+tests16#33	<!doctype html><script><!--<script <
+tests16#34	<!doctype html><script><!--<script <a
+tests16#35	<!doctype html><script><!--<script </
+tests16#36	<!doctype html><script><!--<script </s
+tests16#37	<!doctype html><script><!--<script </script
+tests16#38	<!doctype html><script><!--<script </scripta
+tests16#39	<!doctype html><script><!--<script </script 
+tests16#40	<!doctype html><script><!--<script </script>
+tests16#41	<!doctype html><script><!--<script </script/
+tests16#42	<!doctype html><script><!--<script </script <
+tests16#43	<!doctype html><script><!--<script </script <a
+tests16#44	<!doctype html><script><!--<script </script </
+tests16#46	<!doctype html><script><!--<script </script </script 
+tests16#47	<!doctype html><script><!--<script </script </script/
+tests16#48	<!doctype html><script><!--<script </script </script>
+tests16#49	<!doctype html><script><!--<script -
+tests16#50	<!doctype html><script><!--<script -a
+tests16#51	<!doctype html><script><!--<script -<
+tests16#52	<!doctype html><script><!--<script --
+tests16#53	<!doctype html><script><!--<script --a
+tests16#54	<!doctype html><script><!--<script --<
+tests16#55	<!doctype html><script><!--<script -->
+tests16#56	<!doctype html><script><!--<script --><
+tests16#57	<!doctype html><script><!--<script --></
+tests16#58	<!doctype html><script><!--<script --></script
+tests16#64	<!doctype html><script><!--<script></script><script></script></script>
+tests16#65	<!doctype html><script><!--<script></script><script></script>--><!--</script>
+tests16#66	<!doctype html><script><!--<script></script><script></script>-- ></script>
+tests16#67	<!doctype html><script><!--<script></script><script></script>- -></script>
+tests16#68	<!doctype html><script><!--<script></script><script></script>- - ></script>
+tests16#69	<!doctype html><script><!--<script></script><script></script>-></script>
+tests16#70	<!doctype html><script><!--<script>--!></script>X
+tests16#71	<!doctype html><script><!--<scr'+'ipt></script>--></script>
+tests16#72	<!doctype html><script><!--<script></scr'+'ipt></script>X
+tests16#73	<!doctype html><style><!--<style></style>--></style>
+tests16#74	<!doctype html><style><!--</style>X
+tests16#75	<!doctype html><style><!--...</style>...--></style>
+tests16#76	<!doctype html><style><!--<br><html xmlns:v="urn:schemas-microsoft-com:vml"><...
+tests16#77	<!doctype html><style><!--...<style><!--...--!></style>--></style>
+tests16#78	<!doctype html><style><!--...</style><!-- --><style>@import ...</style>
+tests16#79	<!doctype html><style>...<style><!--...</style><!-- --></style>
+tests16#80	<!doctype html><style>...<!--[if IE]><style>...</style>X
+tests16#81	<!doctype html><title><!--<title></title>--></title>
+tests16#82	<!doctype html><title>&lt;/title></title>
+tests16#83	<!doctype html><title>foo/title><link></head><body>X
+tests16#85	<!doctype html><noscript><!--<noscript></noscript>--></noscript>
+tests16#87	<!doctype html><noscript><!--</noscript>X<noscript>--></noscript>
+tests16#89	<!doctype html><noscript><iframe></noscript>X
+tests16#90	<!doctype html><noframes><!--<noframes></noframes>--></noframes>
+tests16#91	<!doctype html><noframes><body><script><!--...</script></body></noframes></html>
+tests16#92	<!doctype html><textarea><!--<textarea></textarea>--></textarea>
+tests16#93	<!doctype html><textarea>&lt;/textarea></textarea>
+tests16#94	<!doctype html><textarea>&lt;</textarea>
+tests16#95	<!doctype html><textarea>a&lt;b</textarea>
+tests16#96	<!doctype html><iframe><!--<iframe></iframe>--></iframe>
+tests16#97	<!doctype html><iframe>...<!--X->...<!--/X->...</iframe>
+tests16#98	<!doctype html><xmp><!--<xmp></xmp>--></xmp>
+tests16#99	<!doctype html><noembed><!--<noembed></noembed>--></noembed>
+tests16#100	<script>
+tests16#101	<script>a
+tests16#102	<script><
+tests16#103	<script></
+tests16#104	<script></S
+tests16#105	<script></SC
+tests16#106	<script></SCR
+tests16#107	<script></SCRI
+tests16#108	<script></SCRIP
+tests16#110	<script></SCRIPT 
+tests16#111	<script></s
+tests16#112	<script></sc
+tests16#113	<script></scr
+tests16#114	<script></scri
+tests16#115	<script></scrip
+tests16#117	<script></script 
+tests16#118	<script><!
+tests16#119	<script><!a
+tests16#120	<script><!-
+tests16#121	<script><!-a
+tests16#122	<script><!--
+tests16#123	<script><!--a
+tests16#124	<script><!--<
+tests16#125	<script><!--<a
+tests16#126	<script><!--</
+tests16#128	<script><!--</script 
+tests16#129	<script><!--<s
+tests16#130	<script><!--<script
+tests16#131	<script><!--<script 
+tests16#132	<script><!--<script <
+tests16#133	<script><!--<script <a
+tests16#134	<script><!--<script </
+tests16#135	<script><!--<script </s
+tests16#136	<script><!--<script </script
+tests16#137	<script><!--<script </scripta
+tests16#138	<script><!--<script </script 
+tests16#139	<script><!--<script </script>
+tests16#140	<script><!--<script </script/
+tests16#141	<script><!--<script </script <
+tests16#142	<script><!--<script </script <a
+tests16#143	<script><!--<script </script </
+tests16#145	<script><!--<script </script </script 
+tests16#146	<script><!--<script </script </script/
+tests16#147	<script><!--<script </script </script>
+tests16#148	<script><!--<script -
+tests16#149	<script><!--<script -a
+tests16#150	<script><!--<script --
+tests16#151	<script><!--<script --a
+tests16#152	<script><!--<script -->
+tests16#153	<script><!--<script --><
+tests16#154	<script><!--<script --></
+tests16#155	<script><!--<script --></script
+tests16#161	<script><!--<script></script><script></script></script>
+tests16#162	<script><!--<script></script><script></script>--><!--</script>
+tests16#163	<script><!--<script></script><script></script>-- ></script>
+tests16#164	<script><!--<script></script><script></script>- -></script>
+tests16#165	<script><!--<script></script><script></script>- - ></script>
+tests16#166	<script><!--<script></script><script></script>-></script>
+tests16#167	<script><!--<script>--!></script>X
+tests16#168	<script><!--<scr'+'ipt></script>--></script>
+tests16#169	<script><!--<script></scr'+'ipt></script>X
+tests16#170	<style><!--<style></style>--></style>
+tests16#171	<style><!--</style>X
+tests16#172	<style><!--...</style>...--></style>
+tests16#173	<style><!--<br><html xmlns:v="urn:schemas-microsoft-com:vml"><!--[if !mso]><s...
+tests16#174	<style><!--...<style><!--...--!></style>--></style>
+tests16#175	<style><!--...</style><!-- --><style>@import ...</style>
+tests16#176	<style>...<style><!--...</style><!-- --></style>
+tests16#177	<style>...<!--[if IE]><style>...</style>X
+tests16#178	<title><!--<title></title>--></title>
+tests16#179	<title>&lt;/title></title>
+tests16#180	<title>foo/title><link></head><body>X
+tests16#182	<noscript><!--<noscript></noscript>--></noscript>
+tests16#184	<noscript><!--</noscript>X<noscript>--></noscript>
+tests16#186	<noscript><iframe></noscript>X
+tests16#187	<noframes><!--<noframes></noframes>--></noframes>
+tests16#188	<noframes><body><script><!--...</script></body></noframes></html>
+tests16#189	<textarea><!--<textarea></textarea>--></textarea>
+tests16#190	<textarea>&lt;/textarea></textarea>
+tests16#191	<iframe><!--<iframe></iframe>--></iframe>
+tests16#192	<iframe>...<!--X->...<!--/X->...</iframe>
+tests16#193	<xmp><!--<xmp></xmp>--></xmp>
+tests16#194	<noembed><!--<noembed></noembed>--></noembed>
+tests16#195	<!doctype html><table>\n
+tests18#1	<plaintext></plaintext>
+tests18#2	<!doctype html><plaintext></plaintext>
+tests18#3	<!doctype html><html><plaintext></plaintext>
+tests18#4	<!doctype html><head><plaintext></plaintext>
+tests18#5	<!doctype html><html><noscript><plaintext></plaintext>
+tests18#6	<!doctype html></head><plaintext></plaintext>
+tests18#7	<!doctype html><body><plaintext></plaintext>
+tests18#12	<!doctype html><table><caption><plaintext></plaintext>
+tests18#14	<!doctype html><select><plaintext></plaintext>X
+tests18#17	<!doctype html><body></body><plaintext></plaintext>
+tests18#20	<!doctype html><body></body></html><plaintext></plaintext>
+tests18#26	<!doctype html><table><caption><style></script></style>abc
+tests18#28	<!doctype html><select><script></style></script>abc
+tests19#4	<!doctype html><body><p><pre>
+tests19#7	<!doctype html><p><h1>
+tests19#8	<!doctype html><isindex type="hidden">
+tests19#10	<!doctype html><ruby><div><span><rp>
+tests19#13	<!doctype html><ruby><div><span><rt>
+tests19#23	<!doctype html><p></h3>foo
+tests19#26	<!doctype html><table>  <!--foo-->
+tests19#28	<!doctype html><select><option><option>
+tests19#29	<!doctype html><select><option></optgroup>
+tests19#30	<!doctype html><dd><optgroup><dd>
+tests19#37	<!doctype html><html c=d><body></html><html a=b>
+tests19#89	<!doctype html><meta charset="ascii">
+tests19#90	<!doctype html><meta http-equiv="content-type" content="text/html;charset=asc...
+tests19#91	<!doctype html><head><!--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...
+tests19#92	<!doctype html><html a=b><head></head><html c=d>
+tests19#100	<!doctype html><body><bgsound>
+tests19#101	<!doctype html><body><basefont>
+tests19#102	<!doctype html><a><b></a><basefont>
+tests19#103	<!doctype html><a><b></a><bgsound>
+tests19#104	<!doctype html><figcaption><article></figcaption>a
+tests19#105	<!doctype html><summary><article></summary>a
+tests2#1	<!DOCTYPE html>Test
+tests2#2	<textarea>test</div>test
+tests2#11	<!DOCTYPE html><dt><div><dd>
+tests2#12	<script></x
+tests2#14	<plaintext></plaintext>
+tests2#16	<!DOCTYPE html><body t1=1><body t2=2><body t3=3 t4=4>
+tests2#17	</b test
+tests2#18	<!DOCTYPE html></b test<b &=&amp>X
+tests2#20	&
+tests2#21	&#
+tests2#22	&#X
+tests2#23	&#x
+tests2#24	&#45
+tests2#25	&x-test
+tests2#26	<!doctypehtml><p><li>
+tests2#27	<!doctypehtml><p><dt>
+tests2#28	<!doctypehtml><p><dd>
+tests2#29	<!doctypehtml><p><form>
+tests2#30	<!DOCTYPE html><p></P>X
+tests2#31	&AMP
+tests2#32	&AMp;
 tests2#33	<!DOCTYPE html><html><head></head><body><thisISasillyTESTelementNameToMakeSur...
+tests2#40	<!DOCTYPE html><datalist><option>foo</datalist>bar
+tests2#41	<!DOCTYPE html><font><input><input></font>
+tests2#45	<!DOCTYPE html> <!DOCTYPE html>
+tests2#46	test\ntest
+tests2#47	<!DOCTYPE html><body><title>test</body></title>
+tests2#48	<!DOCTYPE html><body><title>X</title><meta name=z><link rel=foo><style>\nx { c...
+tests2#49	<!DOCTYPE html><select><optgroup></optgroup></select>
+tests2#50	 \n 
+tests2#51	<!DOCTYPE html>  <html>
+tests2#52	<!DOCTYPE html><script>\n</script>  <title>x</title>  </head>
+tests2#53	<!DOCTYPE html><html><body><html id=x>
+tests2#54	<!DOCTYPE html>X</body><html id="x">
+tests2#55	<!DOCTYPE html><head><html id=x>
+tests2#58	<!DOCTYPE html>X</html><p>X
+tests2#59	<!DOCTYPE html>X<p/x/y/z>
+tests2#62	<!DOCTYPE <!DOCTYPE HTML>><!--<!--x-->-->
+tests2#63	<!doctype html><div><form></form><div></div></div>
+tests20#1	<!doctype html><p><button><button>
+tests20#2	<!doctype html><p><button><address>
+tests20#3	<!doctype html><p><button><article>
+tests20#4	<!doctype html><p><button><aside>
+tests20#5	<!doctype html><p><button><blockquote>
+tests20#6	<!doctype html><p><button><center>
+tests20#7	<!doctype html><p><button><details>
+tests20#8	<!doctype html><p><button><dialog>
+tests20#9	<!doctype html><p><button><dir>
+tests20#10	<!doctype html><p><button><div>
+tests20#11	<!doctype html><p><button><dl>
+tests20#12	<!doctype html><p><button><fieldset>
+tests20#13	<!doctype html><p><button><figcaption>
+tests20#14	<!doctype html><p><button><figure>
+tests20#15	<!doctype html><p><button><footer>
+tests20#16	<!doctype html><p><button><header>
+tests20#17	<!doctype html><p><button><hgroup>
+tests20#18	<!doctype html><p><button><main>
+tests20#19	<!doctype html><p><button><menu>
+tests20#20	<!doctype html><p><button><nav>
+tests20#21	<!doctype html><p><button><ol>
+tests20#22	<!doctype html><p><button><p>
+tests20#23	<!doctype html><p><button><search>
+tests20#24	<!doctype html><p><button><section>
+tests20#25	<!doctype html><p><button><summary>
+tests20#26	<!doctype html><p><button><ul>
+tests20#27	<!doctype html><p><button><h1>
+tests20#28	<!doctype html><p><button><h6>
+tests20#29	<!doctype html><p><button><listing>
+tests20#30	<!doctype html><p><button><pre>
+tests20#31	<!doctype html><p><button><form>
+tests20#32	<!doctype html><p><button><li>
+tests20#33	<!doctype html><p><button><dd>
+tests20#34	<!doctype html><p><button><dt>
+tests20#35	<!doctype html><p><button><plaintext>
+tests20#36	<!doctype html><p><button><table>
+tests20#37	<!doctype html><p><button><hr>
+tests20#38	<!doctype html><p><button><xmp>
+tests20#39	<!doctype html><p><button></p>
+tests20#40	<!doctype html><button><p></button>x
+tests20#41	<!doctype html><address><button></address>a
+tests20#44	<!doctype html><p><figcaption>
+tests20#51	<option><span><option>
+tests20#52	<option><option>
+tests24#1	<!DOCTYPE html>&NotEqualTilde;
+tests24#2	<!DOCTYPE html>&NotEqualTilde;A
+tests24#3	<!DOCTYPE html>&ThickSpace;
+tests24#4	<!DOCTYPE html>&ThickSpace;A
+tests24#5	<!DOCTYPE html>&NotSubset;
+tests24#6	<!DOCTYPE html>&NotSubset;A
+tests24#7	<!DOCTYPE html>&Gopf;
+tests24#8	<!DOCTYPE html>&Gopf;A
+tests25#1	<!DOCTYPE html><body><foo>A
+tests25#2	<!DOCTYPE html><body><area>A
+tests25#3	<!DOCTYPE html><body><base>A
+tests25#6	<!DOCTYPE html><body><br>A
+tests25#8	<!DOCTYPE html><body><command>A
+tests25#9	<!DOCTYPE html><body><embed>A
+tests25#11	<!DOCTYPE html><body><hr>A
+tests25#12	<!DOCTYPE html><body><img>A
+tests25#13	<!DOCTYPE html><body><input>A
+tests25#16	</keygen>A
+tests25#17	<!DOCTYPE html></keygen>A
+tests25#18	<!DOCTYPE html><head></keygen>A
+tests25#19	<!DOCTYPE html><head></head></keygen>A
+tests25#20	<!DOCTYPE html><body></keygen>A
+tests25#21	<!DOCTYPE html><body><link>A
+tests25#22	<!DOCTYPE html><body><meta>A
+tests25#23	<!DOCTYPE html><body><param>A
+tests25#24	<!DOCTYPE html><body><source>A
+tests25#25	<!DOCTYPE html><body><track>A
+tests25#26	<!DOCTYPE html><body><wbr>A
+tests26#15	<!DOCTYPE html><body><div><!/div>a
+tests26#16	<button><p><button>
+tests3#4	<head></head><!-- -->x<style></style><!-- --><script></script>
 tests3#9	<!DOCTYPE html><html><head></head><body><pre>x</pre><span>\n</span></body></html>
 tests3#10	<!DOCTYPE html><html><head></head><body><pre>x\ny</pre></body></html>
 tests3#11	<!DOCTYPE html><html><head></head><body><pre>x<div>\ny</pre></body></html>
+tests3#13	<!DOCTYPE html><HTML><META><HEAD></HEAD></HTML>
+tests3#14	<!DOCTYPE html><HTML><HEAD><head></HEAD></HTML>
+tests3#15	<textarea>foo<span>bar</span><i>baz
+tests3#16	<title>foo<span>bar</em><i>baz
+tests3#20	<!DOCTYPE html><html><head></head><body><ul><li><div><p><li></ul></body></html>
+tests3#23	<!doctype html><html><body><p><table></table></body></html>
 tests4#1	direct div content
 tests4#2	direct textarea content
 tests4#7	<title>setting head's innerHTML</title>
+tests5#1	<style> <!-- </style>x
+tests5#3	<style> <!--> </style>x
+tests5#4	<style> <!---> </style>x
+tests5#5	<iframe> <!---> </iframe>x
+tests5#10	<style> <!</-- </style>x
+tests5#12	<xmp> <!-- > --> </xmp>
+tests5#13	<title>&amp;</title>
+tests5#14	<title><!--&amp;--></title>
+tests5#15	<title><!--</title>
+tests5#17	<noscript><!--</noscript>--></noscript>
+tests6#3	<!doctype html><title>&amp;</title>
+tests6#4	<!doctype html><title><!--&amp;--></title>
+tests6#5	<!doctype>
+tests6#6	<!---x
+tests6#14	<button><button>
+tests6#17	<table><caption><div>
 tests6#18	</caption><div>
+tests6#19	<table><caption><div></caption>
+tests6#20	<table><caption></table>
 tests6#21	</table><div>
+tests6#22	<table><caption></body></col></colgroup></html></tbody></td></tfoot></th></th...
+tests6#23	<table><caption><div></div>
 tests6#25	</table></tbody></tfoot></thead></tr><div>
+tests6#28	<table><colgroup></col>
 tests6#30	</frameset><frame>
 tests6#32	</body><div>
 tests6#34	</tr><td>
 tests6#35	</tbody></tfoot></thead><td>
+tests6#38	<table><tbody></thead>
 tests6#39	</table><tr>
+tests6#40	<table><tbody></body></caption></col></colgroup></html></td></th></tr>
+tests6#41	<table><tbody></div>
+tests6#43	<table></body></caption></col></colgroup></html></tbody></td></tfoot></th></t...
+tests7#1	<!doctype html><body><title>X</title>
+tests7#4	<!doctype html></head><title>X</title>
+tests7#5	<!doctype html></head><base>X
+tests7#6	<!doctype html></head><basefont>X
+tests7#7	<!doctype html></head><bgsound>X
+tests7#10	<!doctype html><html> <head>
+tests7#11	<!doctype html> <head>
+tests7#12	<!doctype html><table><style> <tr>x </style> </table>
+tests7#13	<!doctype html><table><TBODY><script> <tr>x </script> </table>
+tests7#14	<!doctype html><p><applet><p>X</p></applet>
+tests7#15	<!doctype html><p><object type="application/x-non-existant-plugin"><p>X</p></...
+tests7#19	<!doctype html><table><input type=hidDEN></table>
+tests7#21	<!doctype html><table>  <input type=hidDEN></table>
+tests7#22	<!doctype html><table>  <input type='hidDEN'></table>
+tests7#25	<!doctype html><select>X</select>
+tests7#26	<!DOCTYPE hTmL><html></html>
+tests7#27	<!DOCTYPE HTML><html></html>
+tests7#34	<select><keygen>
 tests_innerHTML_1#11	<a>
 tests_innerHTML_1#21	</table><span>
 tests_innerHTML_1#22	<span></table>
@@ -38,4 +814,53 @@ tests_innerHTML_1#71	</thead><a>
 tests_innerHTML_1#72	</th><a>
 tests_innerHTML_1#73	</tr><a>
 tests_innerHTML_1#75	</select><option>
+tests_innerHTML_1#78	<textarea><option>
 tests_innerHTML_1#80	</frameset><frame>
+void-in-phrasing#1	<!DOCTYPE html><body><p><br></p>
+void-in-phrasing#2	<!DOCTYPE html><body><p><br>text</p>
+void-in-phrasing#3	<!DOCTYPE html><body><p>before<br>after</p>
+void-in-phrasing#4	<!DOCTYPE html><body><p><br><br></p>
+void-in-phrasing#5	<!DOCTYPE html><body><p>a<br>b<br>c</p>
+void-in-phrasing#6	<!DOCTYPE html><body><h1><br></h1>
+void-in-phrasing#7	<!DOCTYPE html><body><p><input></p>
+void-in-phrasing#8	<!DOCTYPE html><body><p><img></p>
+void-in-phrasing#9	<!DOCTYPE html><body><p><wbr></p>
+void-in-phrasing#10	<!DOCTYPE html><body><p><embed></p>
+void-in-phrasing#11	<!DOCTYPE html><body><h2><input></h2>
+void-in-phrasing#12	<!DOCTYPE html><body><em><br></em>
+void-in-phrasing#13	<!DOCTYPE html><body><strong><br>text</strong>
+webkit01#1	Test
+webkit01#2	<div></div>
+webkit01#3	<div>Test</div>
+webkit01#5	<div>Hello</div>\n<script>\nconsole.log("PASS");\n</script>\n<div>Bye</div>
+webkit01#6	<div foo="bar">Hello</div>
+webkit01#7	<div>Hello</div>\n<script>\nconsole.log("FOO<span>BAR</span>BAZ");\n</script>\n<d...
+webkit01#8	<foo bar="baz"></foo><potato quack="duck"></potato>
+webkit01#9	<foo bar="baz"><potato quack="duck"></potato></foo>
+webkit01#10	<foo></foo bar="baz"><potato></potato quack="duck">
+webkit01#12	<div FOO ><img><img></div>
+webkit01#14	<rdar://problem/6869687>
+webkit01#16	&lt;
+webkit01#17	<body foo='bar'><body foo='baz' yo='mama'>
+webkit01#18	<body></br foo="bar"></body>
+webkit01#19	<bdy><br foo="bar"></body>
+webkit01#20	<body></body></br foo="bar">
+webkit01#22	<html><body></body></html><!-- Hi there -->
+webkit01#23	<html><body></body></html><!-- Comment A --><!-- Comment B --><!-- Comment C ...
+webkit01#24	<html><body></body></html>x<!-- Hi there -->
+webkit01#25	<html><body></body></html>x<!-- Hi there --></html><!-- Again -->
+webkit01#26	<html><body></body></html>x<!-- Hi there --></body></html><!-- Again -->
+webkit01#29	<html><body><ruby><div><rp>xx</rp></div></ruby></body></html>
+webkit01#30	<html><body><ruby><div><rt>xx</rt></div></ruby></body></html>
+webkit01#33	<dd><dd><dt><dt><dd><li><li>
+webkit01#35	<head></head>\n<body></body>
+webkit02#3	<p id="status"><noscript><strong>A</strong></noscript><span>B</span></p>
+webkit02#4	<div><sarcasm><div></div></sarcasm></div>
+webkit02#10	<legend>test</legend>
+webkit02#22	</foreignObject><plaintext><div>foo</div>
+webkit02#26	<select><hr>
+webkit02#38	<select><div>div 1</div><button>button</button><div>div 2</div><datalist><opt...
+webkit02#39	<select><button>button</select>
+webkit02#40	<select><datalist>datalist</select>
+webkit02#43	<select><div><option><img>option</option></div></select>
+webkit02#49	<font><select><option>a</option></font></select>
