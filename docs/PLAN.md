@@ -98,7 +98,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 13.d Shutdown test: pending tasks cancelled, no `Synchronize` in destructors.
 14. 🟡 `TGpSize`, `TGpPoint`, `TGpRect`, `TGpRgba` exist (integer).
     - 14.a ✅ `TGpRectF`, `TGpPointF`, `TGpInsets` (Double) in `Gp.Types` — `Gp.Layout.TGpLayoutRect` replaced (`TGpLayoutRect = TGpRectF` alias; `Gp.Layout` now `uses Gp.Types`; R1 added `Gp.Types` to `GpLayoutTests`/`GpRenderTests`). `TGpRectF` Create/Right/Bottom/IsEmpty/Contains/ContainsPoint/Offset/Inflate/`=`; `TGpPointF` Create/Add/Subtract/`=`; `TGpInsets` Create/CreateSymmetric/CreateAll/`=`. Verified `GpGeometryTests`.
-    - 14.b `TGpLength` (value + unit: px/em/rem/%/vw/vh/…) with `class operator`s; used by `Gp.Style` computed values (33.b).
+    - 14.b ✅ `TGpLength` (Double value + `TGpLengthUnit`: px/em/rem/%/vw/vh/vmin/vmax/pt/pc/in/cm/mm/q/ch/ex/number/auto/unknown) with `class operator`s in `Gp.Types`; `Px`/`Em`/`Rem`/`Percent`/`Number`/`Auto`/`Zero`; `Add`/`Subtract`(same unit, else `EConvertError`)/`Multiply`/`Divide`/`Negative`/`Equal`; `IsZero`/`IsAuto`/`IsAbsolute`/`IsRelative`. Field named `LengthUnit` (`Unit` reserved). Verified `GpLengthTests`.
     - 14.c `TGpColor` (sRGB + alpha, parse/serialize) — move `TryParseCssColor` out of `Gp.RendererSoft`.
     - 14.d `TGpMatrix` (2D affine; 3D later) for transforms (39).
 15. ✅ **No-Gecko check.** `tools/check-no-gecko.ps1` (R4), run by `tools/run-tests.ps1`.

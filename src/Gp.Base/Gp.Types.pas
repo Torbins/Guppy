@@ -102,6 +102,39 @@ type
   end;
 
   { Double-precision point. }
+  { CSS length unit. }
+  TGpLengthUnit = (
+    gpLenPx, gpLenEm, gpLenRem, gpLenPercent,
+    gpLenVw, gpLenVh, gpLenVmin, gpLenVmax,
+    gpLenPt, gpLenPc, gpLenIn, gpLenCm, gpLenMm, gpLenQ,
+    gpLenCh, gpLenEx, gpLenNumber, gpLenAuto, gpLenUnknown
+  );
+
+  { Typed length: numeric value + unit (CSS); class operators. }
+  TGpLength = record
+    Value: Double;
+    LengthUnit: TGpLengthUnit;
+    class function Create(const AValue: Double; const AUnit: TGpLengthUnit): TGpLength; static; inline;
+    class function Px(const AValue: Double): TGpLength; static; inline;
+    class function Em(const AValue: Double): TGpLength; static; inline;
+    class function Rem(const AValue: Double): TGpLength; static; inline;
+    class function Percent(const AValue: Double): TGpLength; static; inline;
+    class function Number(const AValue: Double): TGpLength; static; inline;
+    class function Auto: TGpLength; static; inline;
+    class function Zero: TGpLength; static; inline;
+    class operator Add(const ALeft, ARight: TGpLength): TGpLength; inline;
+    class operator Subtract(const ALeft, ARight: TGpLength): TGpLength; inline;
+    class operator Multiply(const ALeft: TGpLength; const ARight: Double): TGpLength; inline;
+    class operator Divide(const ALeft: TGpLength; const ARight: Double): TGpLength; inline;
+    class operator Negative(const AValue: TGpLength): TGpLength; inline;
+    class operator Equal(const ALeft, ARight: TGpLength): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpLength): Boolean; inline;
+    function IsZero: Boolean; inline;
+    function IsAuto: Boolean; inline;
+    function IsAbsolute: Boolean; inline;   // px + absolute physical units
+    function IsRelative: Boolean; inline;   // em/rem/%/vw/vh/...
+  end;
+
   TGpPointF = record
     X: Double;
     Y: Double;
@@ -397,6 +430,107 @@ begin
   Dec(Result.Top, ADY);
   Inc(Result.Width, ADX * 2);
   Inc(Result.Height, ADY * 2);
+end;
+
+class function TGpLength.Create(const AValue: Double; const AUnit: TGpLengthUnit): TGpLength;
+begin
+  Result.Value := AValue;
+  Result.LengthUnit := AUnit;
+end;
+
+class function TGpLength.Px(const AValue: Double): TGpLength;
+begin
+  Result := Create(AValue, gpLenPx);
+end;
+
+class function TGpLength.Em(const AValue: Double): TGpLength;
+begin
+  Result := Create(AValue, gpLenEm);
+end;
+
+class function TGpLength.Rem(const AValue: Double): TGpLength;
+begin
+  Result := Create(AValue, gpLenRem);
+end;
+
+class function TGpLength.Percent(const AValue: Double): TGpLength;
+begin
+  Result := Create(AValue, gpLenPercent);
+end;
+
+class function TGpLength.Number(const AValue: Double): TGpLength;
+begin
+  Result := Create(AValue, gpLenNumber);
+end;
+
+class function TGpLength.Auto: TGpLength;
+begin
+  Result := Create(0, gpLenAuto);
+end;
+
+class function TGpLength.Zero: TGpLength;
+begin
+  Result := Create(0, gpLenPx);
+end;
+
+class operator TGpLength.Add(const ALeft, ARight: TGpLength): TGpLength;
+begin
+  if ALeft.LengthUnit <> ARight.LengthUnit then
+    raise EConvertError.Create('TGpLength.Add: incompatible units');
+  Result := Create(ALeft.Value + ARight.Value, ALeft.LengthUnit);
+end;
+
+class operator TGpLength.Subtract(const ALeft, ARight: TGpLength): TGpLength;
+begin
+  if ALeft.LengthUnit <> ARight.LengthUnit then
+    raise EConvertError.Create('TGpLength.Subtract: incompatible units');
+  Result := Create(ALeft.Value - ARight.Value, ALeft.LengthUnit);
+end;
+
+class operator TGpLength.Multiply(const ALeft: TGpLength; const ARight: Double): TGpLength;
+begin
+  Result := Create(ALeft.Value * ARight, ALeft.LengthUnit);
+end;
+
+class operator TGpLength.Divide(const ALeft: TGpLength; const ARight: Double): TGpLength;
+begin
+  Result := Create(ALeft.Value / ARight, ALeft.LengthUnit);
+end;
+
+class operator TGpLength.Negative(const AValue: TGpLength): TGpLength;
+begin
+  Result := Create(-AValue.Value, AValue.LengthUnit);
+end;
+
+class operator TGpLength.Equal(const ALeft, ARight: TGpLength): Boolean;
+begin
+  Result := (ALeft.LengthUnit = ARight.LengthUnit) and (ALeft.Value = ARight.Value);
+end;
+
+class operator TGpLength.NotEqual(const ALeft, ARight: TGpLength): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+function TGpLength.IsZero: Boolean;
+begin
+  Result := Value = 0;
+end;
+
+function TGpLength.IsAuto: Boolean;
+begin
+  Result := LengthUnit = gpLenAuto;
+end;
+
+function TGpLength.IsAbsolute: Boolean;
+begin
+  Result := LengthUnit in [gpLenPx, gpLenPt, gpLenPc, gpLenIn, gpLenCm, gpLenMm, gpLenQ];
+end;
+
+function TGpLength.IsRelative: Boolean;
+begin
+  Result := LengthUnit in [gpLenEm, gpLenRem, gpLenPercent, gpLenVw, gpLenVh,
+    gpLenVmin, gpLenVmax, gpLenCh, gpLenEx, gpLenNumber];
 end;
 
 class function TGpPointF.Create(const AX, AY: Double): TGpPointF;
