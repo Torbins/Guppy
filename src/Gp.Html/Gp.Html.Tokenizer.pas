@@ -34,6 +34,9 @@ type
     Attributes: TArray<TGpHtmlAttribute>;
     SelfClosing: Boolean;
     Source: string;
+    PublicId: string;      // gpHtmlDoctype: PUBLIC identifier
+    SystemId: string;      // gpHtmlDoctype: SYSTEM identifier
+    ForceQuirks: Boolean;  // gpHtmlDoctype: force-quirks flag
     class operator Initialize(out Dest: TGpHtmlToken);
     class operator Finalize(var Dest: TGpHtmlToken);
     class operator Assign(var Dest: TGpHtmlToken; const [ref] Src: TGpHtmlToken);
@@ -90,6 +93,9 @@ begin
   Dest.Attributes := nil;
   Dest.SelfClosing := False;
   Dest.Source := '';
+  Dest.PublicId := '';
+  Dest.SystemId := '';
+  Dest.ForceQuirks := False;
 end;
 
 class operator TGpHtmlToken.Finalize(var Dest: TGpHtmlToken);
@@ -104,6 +110,9 @@ begin
   Dest.Attributes := Src.Attributes;
   Dest.SelfClosing := Src.SelfClosing;
   Dest.Source := Src.Source;
+  Dest.PublicId := Src.PublicId;
+  Dest.SystemId := Src.SystemId;
+  Dest.ForceQuirks := Src.ForceQuirks;
 end;
 
 class function TGpHtmlToken.Text(const AText: string): TGpHtmlToken;
@@ -126,6 +135,94 @@ begin
   Result.Name := AName;
 end;
 
+procedure ParseDoctype(const AData: string; out AName, APublicId, ASystemId: string; out AForceQuirks: Boolean);
+var
+  S: string;
+  P, N, Start: Integer;
+
+  procedure SkipSpace;
+  begin
+    while (P <= N) and IsSpace(S[P]) do
+      Inc(P);
+  end;
+
+  function ReadQuotedOrWord: string;
+  var
+    Q: Char;
+    QStart: Integer;
+  begin
+    SkipSpace;
+    if P > N then
+      Exit('');
+    if (S[P] = '''') or (S[P] = '"') then
+    begin
+      Q := S[P];
+      Inc(P);
+      QStart := P;
+      while (P <= N) and (S[P] <> Q) do
+        Inc(P);
+      Result := Copy(S, QStart, P - QStart);
+      if P <= N then
+        Inc(P);
+    end
+    else
+    begin
+      QStart := P;
+      while (P <= N) and not IsSpace(S[P]) do
+        Inc(P);
+      Result := Copy(S, QStart, P - QStart);
+    end;
+  end;
+
+begin
+  S := AData;
+  N := Length(S);
+  P := 1;
+  AName := '';
+  APublicId := '';
+  ASystemId := '';
+  AForceQuirks := False;
+
+  SkipSpace;
+  Start := P;
+  while (P <= N) and not IsSpace(S[P]) do
+    Inc(P);
+  AName := LowerCase(Copy(S, Start, P - Start));
+  if AName = '' then
+    AForceQuirks := True;
+
+  SkipSpace;
+  if P <= N then
+  begin
+    var KWStart := P;
+    while (P <= N) and not IsSpace(S[P]) do
+      Inc(P);
+    var KW := Copy(S, KWStart, P - KWStart);
+    if SameText(KW, 'PUBLIC') then
+    begin
+      APublicId := ReadQuotedOrWord;
+      if APublicId = '' then
+        AForceQuirks := True;
+      // system id optional after public id
+      SkipSpace;
+      if (P <= N) and ((S[P] = '''') or (S[P] = '"')) then
+      begin
+        ASystemId := ReadQuotedOrWord;
+        if ASystemId = '' then
+          AForceQuirks := True;
+      end;
+    end
+    else if SameText(KW, 'SYSTEM') then
+    begin
+      ASystemId := ReadQuotedOrWord;
+      if ASystemId = '' then
+        AForceQuirks := True;
+    end
+    else
+      AForceQuirks := True;   // unexpected keyword
+  end;
+end;
+
 function StartsWith(const S: string; const Prefix: string; Pos: Integer): Boolean; inline;
 begin
   Result := SameText(Copy(S, Pos, Length(Prefix)), Prefix);
@@ -138,9 +235,15 @@ begin
 end;
 
 procedure AddAttribute(var Attributes: TArray<TGpHtmlAttribute>; const Name, Value: string; const HasValue: Boolean);
+var
+  LName: string;
 begin
+  LName := LowerCase(Name);
+  for var Existing in Attributes do
+    if Existing.Name = LName then
+      Exit;   // duplicate attribute: first wins
   SetLength(Attributes, Length(Attributes) + 1);
-  Attributes[High(Attributes)].Name := LowerCase(Name);
+  Attributes[High(Attributes)].Name := LName;
   Attributes[High(Attributes)].Value := Value;
   Attributes[High(Attributes)].HasValue := HasValue;
 end;
@@ -294,8 +397,8 @@ begin
       Data := Copy(S, I + 9, ClosePos - (I + 9));
       Token.Kind := gpHtmlDoctype;
       Token.Data := Trim(Data);
-      Name := Trim(Data);
-      Token.Name := Name;
+      ParseDoctype(Data, Name, Token.PublicId, Token.SystemId, Token.ForceQuirks);
+      Token.Name := Name;   // lowercased
       Token.Source := Copy(S, I, ClosePos - I + 1);
       AddToken(Result, Token);
       I := ClosePos + 1;
@@ -307,7 +410,7 @@ begin
       ClosePos := Pos('>', S, I + 2);
       if ClosePos = 0 then
         ClosePos := L;
-      Token.Kind := gpHtmlDoctype;
+      Token.Kind := gpHtmlComment;   // bogus comment (not doctype/CDATA/markup declaration)
       Token.Data := Copy(S, I + 2, ClosePos - (I + 2));
       Token.Source := Copy(S, I, ClosePos - I + 1);
       AddToken(Result, Token);
@@ -325,6 +428,12 @@ begin
       Token.Source := Copy(S, I, ClosePos - I + 1);
       AddToken(Result, Token);
       I := ClosePos + 1;
+      Continue;
+    end;
+
+    if (I + 2 <= L) and StartsWith(S, '</', I) and (S[I + 2] = '>') then
+    begin
+      I := I + 3;   // </> produces no token
       Continue;
     end;
 

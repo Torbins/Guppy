@@ -123,7 +123,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 
 21. 🟡 `TGpHtmlTokenizer` (tags, attrs, text, comments, doctype, CDATA, PI, EOF; `for-in`). Not the spec state machine.
     - 21.a ✅ Baseline via R8 (`GpHtml5libTokenizerTests`, data from upstream html5lib-tests @ `c5495c5`): **3449/7046** pass, 342 skipped (non-Data initial states → 21.b) (2026-12-03). 2119 failures are `namedEntities` (→ 22.a).
-    - 21.e Fixes surfaced by 21.a: lowercase DOCTYPE names; DOCTYPE public/system ids + force-quirks flag; `<!DOC>`-style malformed markup declarations → bogus comment; no token for `</>`; drop duplicate attributes (first wins).
+    - 21.e ✅ Fixes surfaced by 21.a: lowercase DOCTYPE names; DOCTYPE public/system ids + force-quirks flag (`TGpHtmlToken.PublicId`/`SystemId`/`ForceQuirks`, `PUBLIC`/`SYSTEM`, `ParseDoctype`, case-insensitive `DOCTYPE`); `<!DOC>`-style malformed markup declarations → bogus `gpHtmlComment` (not `gpHtmlDoctype`); no token for `</>`; drop duplicate attributes first-wins (case-insensitive). Verified `GpHtml21eTests`.
     - 21.b Spec states: RCDATA (`<title>`, `<textarea>`), RAWTEXT (`<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`), script data (+ escaped/double-escaped), PLAINTEXT; switchable by tree builder. **Today `<script>if (a<b)</script>` is mis-tokenized.**
     - 21.c Character references inside the tokenizer state machine (attribute vs text rules) using 22.
     - 21.d Parse-error reporting (code + position), no exceptions.
