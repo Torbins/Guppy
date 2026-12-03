@@ -98,6 +98,23 @@ type
     function IsEmpty: Boolean;
   end;
 
+  { Weak reference: does not keep the target alive; auto-clears when it dies.
+    Target type must be an interface (Delphi [weak] is interface/class weak). }
+  TGpWeak<T: IInterface> = record
+  strict private
+    [weak] FTarget: T;
+  public
+    class operator Initialize(out Dest: TGpWeak<T>);
+    class operator Finalize(var Dest: TGpWeak<T>);
+    { Weakly references ATarget; does not affect its reference count. }
+    procedure Reset(const ATarget: T); overload;
+    procedure Reset; overload;
+    { Returns the target if still alive, otherwise nil. }
+    function TryGet(out ATarget: T): Boolean;
+    function Get: T;
+    function IsEmpty: Boolean;
+  end;
+
   { Managed record sharing one T instance; last release frees it. }
   TGpShared<T: class> = record
   strict private type
@@ -288,6 +305,42 @@ end;
 function TGpOwned<T>.IsEmpty: Boolean;
 begin
   Result := FInstance = nil;
+end;
+
+class operator TGpWeak<T>.Initialize(out Dest: TGpWeak<T>);
+begin
+  Dest.FTarget := nil;
+end;
+
+class operator TGpWeak<T>.Finalize(var Dest: TGpWeak<T>);
+begin
+  Dest.FTarget := nil;
+end;
+
+procedure TGpWeak<T>.Reset(const ATarget: T);
+begin
+  FTarget := ATarget;
+end;
+
+procedure TGpWeak<T>.Reset;
+begin
+  FTarget := nil;
+end;
+
+function TGpWeak<T>.TryGet(out ATarget: T): Boolean;
+begin
+  ATarget := FTarget;
+  Result := ATarget <> nil;
+end;
+
+function TGpWeak<T>.Get: T;
+begin
+  Result := FTarget;
+end;
+
+function TGpWeak<T>.IsEmpty: Boolean;
+begin
+  Result := FTarget = nil;
 end;
 
 constructor TGpShared<T>.TSharedCell.Create(const AInstance: T);
