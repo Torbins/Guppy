@@ -291,6 +291,205 @@ begin
   Result := L + 1;
 end;
 
+// WHATWG script data: find `</script` closing tag honoring script data
+// escaped (`<!--` ... `-->`) and script data double escaped (`<script` ...
+// `</script>`) states. Returns index of '<' of the appropriate end tag, or L+1.
+// Content itself is emitted verbatim; only the end is located.
+function FindScriptEnd(const S: string; const AStart, L: Integer): Integer;
+type
+  TScriptState = (
+    ssData, ssLt, ssEndTagOpen, ssEscStart, ssEscStartDash, ssEscaped,
+    ssEscDash, ssEscDashDash, ssEscLt, ssEscEndTagOpen,
+    ssDoubleEscStart, ssDoubleEscaped, ssDoubleEscDash, ssDoubleEscDashDash,
+    ssDoubleEscLt, ssDoubleEscEnd);
+var
+  P: Integer;
+  State: TScriptState;
+  Temp: string;
+  C: Char;
+  Reconsume: Boolean;
+
+  function IsAlpha(Ch: Char): Boolean; inline;
+  begin
+    Result := ((Ch >= 'A') and (Ch <= 'Z')) or ((Ch >= 'a') and (Ch <= 'z'));
+  end;
+
+  function IsAlnum(Ch: Char): Boolean; inline;
+  begin
+    Result := IsAlpha(Ch) or ((Ch >= '0') and (Ch <= '9'));
+  end;
+
+  function IsDelim(Pos: Integer): Boolean;
+  begin
+    Result := (Pos > L) or IsSpace(S[Pos]) or (S[Pos] = '/') or (S[Pos] = '>');
+  end;
+
+  function ScriptEndAt(Pos: Integer): Boolean;
+  begin
+    // S[Pos]='<', S[Pos+1]='/', 'script', appropriate-end-tag delim
+    Result := (Pos + 1 <= L) and (S[Pos + 1] = '/') and (Pos + 7 <= L) and
+      SameText(Copy(S, Pos + 2, 6), 'script') and IsDelim(Pos + 8);
+  end;
+
+begin
+  P := AStart;
+  State := ssData;
+  Temp := '';
+  while P <= L do
+  begin
+    C := S[P];
+    Reconsume := False;
+    case State of
+      ssData:
+        if C = '<' then
+        begin
+          if ScriptEndAt(P) then
+            Exit(P);
+          State := ssLt;
+        end;
+      ssLt:
+        if C = '!' then
+          State := ssEscStart
+        else if C = '/' then
+          State := ssEndTagOpen
+        else if C = '<' then
+        begin
+          // reconsume '<' in script data state
+          if ScriptEndAt(P) then Exit(P);
+          State := ssData;
+          Reconsume := True;
+        end
+        else
+          State := ssData;
+      ssEndTagOpen:
+        // appropriate end tag `</script>` checked at '<'; anything else -> data
+        State := ssData;
+      ssEscStart:
+        if C = '-' then
+          State := ssEscStartDash
+        else
+        begin
+          State := ssData;
+          Reconsume := True;   // reconsume in script data state
+        end;
+      ssEscStartDash:
+        if C = '-' then
+          State := ssEscDashDash
+        else
+        begin
+          State := ssData;
+          Reconsume := True;
+        end;
+      ssEscaped:
+        if C = '-' then
+          State := ssEscDash
+        else if C = '<' then
+        begin
+          if ScriptEndAt(P) then Exit(P);
+          State := ssEscLt;
+        end;
+      ssEscDash:
+        if C = '-' then
+          State := ssEscDashDash
+        else if C = '<' then
+        begin
+          if ScriptEndAt(P) then Exit(P);
+          State := ssEscLt;
+        end
+        else
+          State := ssEscaped;
+      ssEscDashDash:
+        if C = '-' then
+          // stay in ssEscDashDash
+        else if C = '<' then
+        begin
+          if ScriptEndAt(P) then Exit(P);
+          State := ssEscLt;
+        end
+        else if C = '>' then
+          State := ssData
+        else
+          State := ssEscaped;
+      ssEscLt:
+        if C = '/' then
+          State := ssEscEndTagOpen
+        else if IsAlpha(C) then
+        begin
+          Temp := '';
+          State := ssDoubleEscStart;
+          Reconsume := True;   // reprocess letter in ssDoubleEscStart
+        end
+        else
+        begin
+          State := ssEscaped;
+          Reconsume := True;   // reconsume in ssEscaped
+        end;
+      ssEscEndTagOpen:
+        // appropriate end tag `</script>` in escaped checked at '<'; else escaped
+        State := ssEscaped;
+      ssDoubleEscStart:
+        if IsAlnum(C) then
+          Temp := Temp + LowerCase(C)
+        else if IsDelim(P) then
+        begin
+          if Temp = 'script' then
+            State := ssDoubleEscaped
+          else
+            State := ssEscaped;
+          Reconsume := True;   // reprocess delim
+        end
+        else
+          State := ssEscaped;
+      ssDoubleEscaped:
+        if C = '-' then
+          State := ssDoubleEscDash
+        else if C = '<' then
+          State := ssDoubleEscLt;
+      ssDoubleEscDash:
+        if C = '-' then
+          State := ssDoubleEscDashDash
+        else if C = '<' then
+          State := ssDoubleEscLt
+        else
+          State := ssDoubleEscaped;
+      ssDoubleEscDashDash:
+        if C = '-' then
+          // stay
+        else if C = '<' then
+          State := ssDoubleEscLt
+        else
+          State := ssDoubleEscaped;
+      ssDoubleEscLt:
+        if C = '/' then
+        begin
+          Temp := '';
+          State := ssDoubleEscEnd;
+        end
+        else
+        begin
+          State := ssDoubleEscaped;
+          Reconsume := True;   // reconsume in ssDoubleEscaped
+        end;
+      ssDoubleEscEnd:
+        if IsAlnum(C) then
+          Temp := Temp + LowerCase(C)
+        else if IsDelim(P) then
+        begin
+          if Temp = 'script' then
+            State := ssEscaped
+          else
+            State := ssDoubleEscaped;
+          Reconsume := True;   // reprocess delim
+        end
+        else
+          State := ssDoubleEscaped;
+    end;
+    if not Reconsume then
+      Inc(P);
+  end;
+  Result := L + 1;
+end;
+
 function ReadName(const S: string; var I: Integer; const L: Integer): string;
 var
   Start: Integer;
@@ -526,7 +725,7 @@ begin
         if SameText(Name, 'script') then
         begin
           // script data (+ escaped/double-escaped) until matching </script>
-          var CloseAt := FindClosingTag(S, I, L, Name);
+          var CloseAt := FindScriptEnd(S, I, L);
           Token.Kind := gpHtmlText;
           Token.Name := '';
           Token.Data := Copy(S, I, CloseAt - I);

@@ -104,9 +104,20 @@ begin
   // script data with escaped sections + inner <script> (double-escaped) handled as raw text
   Check(TextBetween('<script><!-- <b>x</b> --></script>') = '<!-- <b>x</b> -->', 'script escaped comment raw');
   Check(TextBetween('<script>a<!--<script>--></script></script>').Length > 0, 'script double-escaped content');
-  // `</script>` inside a JS string still closes in this staged impl (documented)...
-  // matching close tag must not be inside script-escaped `<!-- -->` here: raw scan
+  // `</script>` inside a JS string still closes (HTML has no JS string tracking)
   Check(TextBetween('<script>var s="<b>";</script>') = 'var s="<b>";', 'script string raw');
+
+  // PLAN 21.b: WHATWG script data escaped + double escaped states
+  // `<!--` enters escaped; `-->` returns to script data; in escaped, `</script>` closes
+  Check(TextBetween('<script>a<!-- b --></script>') = 'a<!-- b -->', 'script escaped --> closes region not script');
+  Check(TextBetween('<script>a<!-- b </script>') = 'a<!-- b ', 'script escaped </script> closes');
+  // `<script>` inside escaped enters double escaped; first `</script>` only exits double escaped
+  Check(TextBetween('<script>a<!--<script>x</script>y--></script>tail') = 'a<!--<script>x</script>y-->tail', 'script double escaped inner');
+  Check(TextBetween('<script><!--<script></script></script>') = '<!--<script></script>', 'script double escaped inner close');
+  // `</scriptx>` is not an appropriate end tag
+  Check(TextBetween('<script>a</scriptx>b</script>') = 'a</scriptx>b', 'script appropriate end tag boundary');
+  // `-->` inside double escaped does not leave double escaped
+  Check(TextBetween('<script><!--<script>a--></script>b</script>c') = '<!--<script>a--></script>bc', 'script double escaped dash dash');
 
   // PLAINTEXT: rest of input is text
   Check(TextBetween('<plaintext><b>not a tag') = '<b>not a tag', 'plaintext raw');
