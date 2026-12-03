@@ -12,6 +12,9 @@ unit Gp.Base;
 
 interface
 
+uses
+  System.Generics.Collections;
+
 const
   GpBaseUnitVersion = 1;
 
@@ -113,6 +116,46 @@ type
     function TryGet(out ATarget: T): Boolean;
     function Get: T;
     function IsEmpty: Boolean;
+  end;
+
+  TGpSignalBase = class
+  public
+    procedure UnsubscribeById(const AId: Integer); virtual; abstract;
+  end;
+
+  { Managed record; unsubscribes automatically when it leaves scope. }
+  TGpSubscription = record
+  private
+    [weak] FSignal: TGpSignalBase;
+    FId: Integer;
+  public
+    class operator Initialize(out Dest: TGpSubscription);
+    class operator Finalize(var Dest: TGpSubscription);
+    { Removes the subscription now; safe to call more than once. }
+    procedure Unsubscribe;
+    function IsActive: Boolean;
+    function Id: Integer;
+  end;
+
+  { Multicast signal; listeners are non-owning, called synchronously in Emit. }
+  TGpSignal<T> = class(TGpSignalBase)
+  strict private type
+    TListener = reference to procedure(const AValue: T);
+  strict private
+    FListeners: TList<TListener>;   // parallel ids in FIds
+    FIds: TList<Integer>;
+    FNextId: Integer;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { Adds a non-owning listener; outs a subscription (auto-unsubscribe).
+      out-param (not a returned managed record) so no temporary is finalized. }
+    procedure Subscribe(const AListener: TListener; out ASubscription: TGpSubscription);
+    procedure UnsubscribeById(const AId: Integer); override;
+    procedure Unsubscribe(const ASubscription: TGpSubscription);
+    { Calls all current listeners (snapshot); safe to unsubscribe during Emit. }
+    procedure Emit(const AValue: T);
+    function Count: Integer;
   end;
 
   { Managed record sharing one T instance; last release frees it. }
@@ -341,6 +384,99 @@ end;
 function TGpWeak<T>.IsEmpty: Boolean;
 begin
   Result := FTarget = nil;
+end;
+
+class operator TGpSubscription.Initialize(out Dest: TGpSubscription);
+begin
+  Dest.FSignal := nil;
+  Dest.FId := -1;
+end;
+
+class operator TGpSubscription.Finalize(var Dest: TGpSubscription);
+begin
+  Dest.Unsubscribe;
+end;
+
+procedure TGpSubscription.Unsubscribe;
+begin
+  if FSignal <> nil then
+  begin
+    FSignal.UnsubscribeById(FId);
+    FSignal := nil;
+  end;
+  FId := -1;
+end;
+
+function TGpSubscription.IsActive: Boolean;
+begin
+  Result := FSignal <> nil;
+end;
+
+function TGpSubscription.Id: Integer;
+begin
+  Result := FId;
+end;
+
+constructor TGpSignal<T>.Create;
+begin
+  inherited Create;
+  FListeners := TList<TListener>.Create;
+  FIds := TList<Integer>.Create;
+  FNextId := 0;
+end;
+
+destructor TGpSignal<T>.Destroy;
+begin
+  FListeners.Free;
+  FIds.Free;
+  inherited Destroy;
+end;
+
+procedure TGpSignal<T>.Subscribe(const AListener: TListener; out ASubscription: TGpSubscription);
+var
+  Id: Integer;
+begin
+  Id := FNextId;
+  Inc(FNextId);
+  FIds.Add(Id);
+  FListeners.Add(AListener);
+  ASubscription.FSignal := Self;   // [weak]: does not keep the signal alive
+  ASubscription.FId := Id;
+end;
+
+procedure TGpSignal<T>.UnsubscribeById(const AId: Integer);
+var
+  Idx: Integer;
+begin
+  Idx := FIds.IndexOf(AId);
+  if Idx >= 0 then
+  begin
+    FIds.Delete(Idx);
+    FListeners.Delete(Idx);
+  end;
+end;
+
+procedure TGpSignal<T>.Unsubscribe(const ASubscription: TGpSubscription);
+begin
+  UnsubscribeById(ASubscription.Id);
+end;
+
+procedure TGpSignal<T>.Emit(const AValue: T);
+var
+  Snapshot: TArray<TListener>;
+  I, N: Integer;
+begin
+  N := FListeners.Count;
+  SetLength(Snapshot, N);
+  for I := 0 to N - 1 do
+    Snapshot[I] := FListeners[I];
+  for I := 0 to N - 1 do
+    Snapshot[I](AValue);
+end;
+
+function TGpSignal<T>.Count: Integer;
+begin
+  Result := FListeners.Count;
 end;
 
 constructor TGpShared<T>.TSharedCell.Create(const AInstance: T);
