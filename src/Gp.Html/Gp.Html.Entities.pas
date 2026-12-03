@@ -24,6 +24,7 @@ type
   TGpHtmlEntity = record
     Name: string;
     CodePoint: Cardinal;
+    CodePoint2: Cardinal;   // 0 if none (some entities map to two code points)
   end;
 
   TGpHtmlEntities = record
@@ -71,263 +72,7 @@ begin
   Result := S;
 end;
 
-const
-  GpHtmlNamedEntities: array[0..84] of TGpHtmlEntity = ((
-    Name: 'amp';
-    CodePoint: $26
-  ), (
-    Name: 'AMP';
-    CodePoint: $26
-  ), (
-    Name: 'lt';
-    CodePoint: $3C
-  ), (
-    Name: 'LT';
-    CodePoint: $3C
-  ), (
-    Name: 'gt';
-    CodePoint: $3E
-  ), (
-    Name: 'GT';
-    CodePoint: $3E
-  ), (
-    Name: 'quot';
-    CodePoint: $22
-  ), (
-    Name: 'QUOT';
-    CodePoint: $22
-  ), (
-    Name: 'apos';
-    CodePoint: $27
-  ), (
-    Name: 'nbsp';
-    CodePoint: $A0
-  ), (
-    Name: 'copy';
-    CodePoint: $A9
-  ), (
-    Name: 'COPY';
-    CodePoint: $A9
-  ), (
-    Name: 'reg';
-    CodePoint: $AE
-  ), (
-    Name: 'REG';
-    CodePoint: $AE
-  ), (
-    Name: 'trade';
-    CodePoint: $2122
-  ), (
-    Name: 'hellip';
-    CodePoint: $2026
-  ), (
-    Name: 'mdash';
-    CodePoint: $2014
-  ), (
-    Name: 'ndash';
-    CodePoint: $2013
-  ), (
-    Name: 'lsquo';
-    CodePoint: $2018
-  ), (
-    Name: 'rsquo';
-    CodePoint: $2019
-  ), (
-    Name: 'ldquo';
-    CodePoint: $201C
-  ), (
-    Name: 'rdquo';
-    CodePoint: $201D
-  ), (
-    Name: 'laquo';
-    CodePoint: $AB
-  ), (
-    Name: 'raquo';
-    CodePoint: $BB
-  ), (
-    Name: 'times';
-    CodePoint: $D7
-  ), (
-    Name: 'divide';
-    CodePoint: $F7
-  ), (
-    Name: 'plusmn';
-    CodePoint: $B1
-  ), (
-    Name: 'middot';
-    CodePoint: $B7
-  ), (
-    Name: 'deg';
-    CodePoint: $B0
-  ), (
-    Name: 'micro';
-    CodePoint: $B5
-  ), (
-    Name: 'para';
-    CodePoint: $B6
-  ), (
-    Name: 'sect';
-    CodePoint: $A7
-  ), (
-    Name: 'euro';
-    CodePoint: $20AC
-  ), (
-    Name: 'pound';
-    CodePoint: $A3
-  ), (
-    Name: 'yen';
-    CodePoint: $A5
-  ), (
-    Name: 'cent';
-    CodePoint: $A2
-  ), (
-    Name: 'curren';
-    CodePoint: $A4
-  ), (
-    Name: 'sup1';
-    CodePoint: $B9
-  ), (
-    Name: 'sup2';
-    CodePoint: $B2
-  ), (
-    Name: 'sup3';
-    CodePoint: $B3
-  ), (
-    Name: 'frac12';
-    CodePoint: $BD
-  ), (
-    Name: 'frac14';
-    CodePoint: $BC
-  ), (
-    Name: 'frac34';
-    CodePoint: $BE
-  ), (
-    Name: 'iexcl';
-    CodePoint: $A1
-  ), (
-    Name: 'iquest';
-    CodePoint: $BF
-  ), (
-    Name: 'szlig';
-    CodePoint: $DF
-  ), (
-    Name: 'eacute';
-    CodePoint: $E9
-  ), (
-    Name: 'Eacute';
-    CodePoint: $C9
-  ), (
-    Name: 'agrave';
-    CodePoint: $E0
-  ), (
-    Name: 'Agrave';
-    CodePoint: $C0
-  ), (
-    Name: 'ccedil';
-    CodePoint: $E7
-  ), (
-    Name: 'Ccedil';
-    CodePoint: $C7
-  ), (
-    Name: 'ntilde';
-    CodePoint: $F1
-  ), (
-    Name: 'Ntilde';
-    CodePoint: $D1
-  ), (
-    Name: 'ouml';
-    CodePoint: $F6
-  ), (
-    Name: 'Ouml';
-    CodePoint: $D6
-  ), (
-    Name: 'uuml';
-    CodePoint: $FC
-  ), (
-    Name: 'Uuml';
-    CodePoint: $DC
-  ), (
-    Name: 'auml';
-    CodePoint: $E4
-  ), (
-    Name: 'Auml';
-    CodePoint: $C4
-  ), (
-    Name: 'aring';
-    CodePoint: $E5
-  ), (
-    Name: 'Aring';
-    CodePoint: $C5
-  ), (
-    Name: 'aelig';
-    CodePoint: $E6
-  ), (
-    Name: 'AElig';
-    CodePoint: $C6
-  ), (
-    Name: 'oslash';
-    CodePoint: $F8
-  ), (
-    Name: 'Oslash';
-    CodePoint: $D8
-  ), (
-    Name: 'szlig2';
-    CodePoint: $DF
-  ), (
-    Name: 'bull';
-    CodePoint: $2022
-  ), (
-    Name: 'dagger';
-    CodePoint: $2020
-  ), (
-    Name: 'Dagger';
-    CodePoint: $2021
-  ), (
-    Name: 'permil';
-    CodePoint: $2030
-  ), (
-    Name: 'prime';
-    CodePoint: $2032
-  ), (
-    Name: 'Prime';
-    CodePoint: $2033
-  ), (
-    Name: 'frasl';
-    CodePoint: $2044
-  ), (
-    Name: 'minus';
-    CodePoint: $2212
-  ), (
-    Name: 'infin';
-    CodePoint: $221E
-  ), (
-    Name: 'larr';
-    CodePoint: $2190
-  ), (
-    Name: 'uarr';
-    CodePoint: $2191
-  ), (
-    Name: 'rarr';
-    CodePoint: $2192
-  ), (
-    Name: 'darr';
-    CodePoint: $2193
-  ), (
-    Name: 'harr';
-    CodePoint: $2194
-  ), (
-    Name: 'zwj';
-    CodePoint: $200D
-  ), (
-    Name: 'zwnj';
-    CodePoint: $200C
-  ), (
-    Name: 'lrm';
-    CodePoint: $200E
-  ), (
-    Name: 'rlm';
-    CodePoint: $200F
-  ));
+{$I GpHtmlNamedEntities.inc}
 
 function NumericCpRemap(Cp: Cardinal): Cardinal;
 begin
@@ -402,12 +147,12 @@ var
   Name: string;
 begin
   Name := AName;
-  if Name.EndsWith(';') then
-    Name := Copy(Name, 1, Length(Name) - 1);
   for var E in GpHtmlNamedEntities do
     if E.Name = Name then
     begin
       AValue := CodePointString(E.CodePoint);
+      if E.CodePoint2 <> 0 then
+        AValue := AValue + CodePointString(E.CodePoint2);
       Exit(True);
     end;
   AValue := '';
