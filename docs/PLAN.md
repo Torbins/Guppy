@@ -93,7 +93,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 12.c ✅ `TGpSignal<T>` + `TGpSubscription` (auto-unsubscribe on scope exit); cycle test; no `FreeOnTerminate`. `TGpSubscription` managed record, `[weak]` back-ref to `TGpSignalBase`, `Finalize`→unsubscribe; listeners non-owning `reference to procedure`; `Subscribe(listener, out sub)` uses out-param (a returned managed record would be `Finalize`d→unsubscribed); `Emit` snapshots + safe unsubscribe-during-emit; cycle test. Verified `GpSignalTests`.
 13. ⬜ **Async.**
     - 13.a ✅ `TGpCancellation` (token + source combined; shared; one-way `Cancel`, `IsCancelled`). Verified `GpCancellationTests`.
-    - 13.b `TGpTask`/`TGpPromise<T>` resolving to `TGpResult`; no exception crosses thread; continuation on UI thread via `TThread.Queue`.
+    - 13.b ✅ `TGpTask`/`TGpPromise<T>` resolving to `TGpResult`; no exception crosses thread; continuation on UI thread via `TThread.Queue`. New `Gp.Task`; `TGpPromise<T>` (`Resolved`/`Rejected`/`Complete`/`Resolve`/`Reject`/`&Then`/`IsResolved`/`IsRejected`/`Result`/`TryGetResult`, `TCriticalSection`, snapshot, first-completion-wins, continuation exception swallowed); `TGpTask.Run<T>(TGpTryFunc<T>)` on `TThread.CreateAnonymousThread`, worker exception→`TGpError`, `CheckSynchronize` pump verified; `TThread.Queue` confirmed on main. Verified `GpTaskTests`.
     - 13.c `TGpEventLoop`: task queue + microtask queue + timers, single-threaded, deterministic test pump. **Required by 27 (microtask MutationObserver), 45, 50.**
     - 13.d Shutdown test: pending tasks cancelled, no `Synchronize` in destructors.
 14. 🟡 `TGpSize`, `TGpPoint`, `TGpRect`, `TGpRgba` exist (integer).

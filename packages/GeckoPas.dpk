@@ -46,6 +46,7 @@ contains
 
 
 
+  Gp.Task in '..\src\Gp.Base\Gp.Task.pas',
   Gp.Events in '..\src\Gp.Events\Gp.Events.pas';
 
 end.
