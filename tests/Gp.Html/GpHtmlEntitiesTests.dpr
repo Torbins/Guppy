@@ -50,7 +50,18 @@ begin
   Check(TGpHtmlEntities.DecodeText('&zwj;') = string(#$200D), 'zwj');
   Check(TGpHtmlEntities.DecodeText('&amp;amp;') = '&amp;', 'nested');
   Check(TGpHtmlEntities.DecodeText('&bogus;') = '&bogus;', 'unknown named');
-  Check(TGpHtmlEntities.DecodeText('&notanentity;') = '&notanentity;', 'unknown long');
+  // WHATWG longest-prefix matching (PLAN 22.a): `&notanentity;` -> `&not` + `anentity;`
+  Check(TGpHtmlEntities.DecodeText('&notanentity;') = string(#$AC) + 'anentity;', 'longest-prefix legacy not');
+  Check(TGpHtmlEntities.DecodeText('&notit;') = string(#$AC) + 'it;', 'longest-prefix notit');
+  Check(TGpHtmlEntities.DecodeText('&notin;') = string(#$2209), 'longest-prefix notin wins');
+  Check(TGpHtmlEntities.DecodeText('&notinx;') = string(#$AC) + 'inx;', 'longest-prefix not shadowed');
+  Check(TGpHtmlEntities.DecodeText('&ampamp;') = '&amp;', 'longest-prefix amp');
+  Check(TGpHtmlEntities.DecodeText('&ampx') = '&x', 'longest-prefix amp no-semi text');
+  Check(TGpHtmlEntities.DecodeAttribute('&notanentity;') = '&notanentity;', 'attribute rule blocks prefix inside semi name');
+  Check(TGpHtmlEntities.DecodeAttribute('&notin;') = string(#$2209), 'attribute longest-prefix semi');
+  Check(TGpHtmlEntities.DecodeAttribute('&notit;') = '&notit;', 'attribute rule blocks no-semi prefix');
+  Check(TGpHtmlEntities.DecodeAttribute('&ampx') = '&ampx', 'attribute rule blocks amp');
+  Check(TGpHtmlEntities.DecodeAttribute('&amp=1') = '&amp=1', 'attribute rule blocks equals');
 
   Check(TGpHtmlEntities.DecodeText('&#65;') = 'A', 'decimal');
   Check(TGpHtmlEntities.DecodeText('&#00065;') = 'A', 'decimal leading zeros');
@@ -72,7 +83,7 @@ begin
   Check(TGpHtmlEntities.DecodeText('&amp') = '&', 'amp no semicolon text');
   Check(TGpHtmlEntities.DecodeText('&copy') = string(#$A9), 'copy no semicolon text');
   Check(TGpHtmlEntities.DecodeText('&nbsp')[1] = #$A0, 'nbsp no semicolon text');
-  Check(TGpHtmlEntities.DecodeText('&ampx') = '&ampx', 'no semicolon alnum boundary text');
+  Check(TGpHtmlEntities.DecodeText('&ampx') = '&x', 'no semicolon alnum boundary text longest-prefix');
   Check(TGpHtmlEntities.DecodeAttribute('&amp=1') = '&amp=1', 'attribute no semicolon before equals');
   Check(TGpHtmlEntities.DecodeAttribute('&ampx') = '&ampx', 'attribute no semicolon alnum');
   Check(TGpHtmlEntities.DecodeAttribute('&amp;=1') = '&=1', 'attribute semicolon');

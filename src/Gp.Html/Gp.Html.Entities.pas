@@ -307,7 +307,7 @@ begin
 
     Start := I + 1;
     NameEnd := Start;
-    while (NameEnd <= L) and IsNameChar(S[NameEnd]) do
+    while (NameEnd <= L) and IsAlphaNum(S[NameEnd]) do
       Inc(NameEnd);
     if NameEnd = Start then
     begin
@@ -315,33 +315,50 @@ begin
       Inc(I);
       Continue;
     end;
+    // WHATWG named character reference state: consume the LONGEST match in the
+    // named-entity table (case-sensitive); `;`-terminated keys win over the
+    // legacy no-semicolon keys at the same length; in attribute context a
+    // no-semicolon match is rejected when the next input char is `=`/alnum.
     HasSemi := (NameEnd <= L) and (S[NameEnd] = ';');
-    Name := Copy(S, Start, NameEnd - Start);
-    if HasSemi then
+    var NameLen := NameEnd - Start;
+    var MatchLen := 0;
+    var MatchSemi := False;
+    for var K := NameLen downto 1 do
     begin
-      if TryDecodeNamed(Name + ';', Value) or TryDecodeNamed(Name, Value) then
+      var Prefix := Copy(S, Start, K);
+      if HasSemi and (K = NameLen) and TryDecodeNamed(Prefix + ';', Value) then
       begin
-        Result := Result + Value;
-        I := NameEnd + 1;
-      end
-      else
-      begin
-        Result := Result + '&' + Name + ';';
-        I := NameEnd + 1;
+        MatchLen := K;
+        MatchSemi := True;
+        Break;
       end;
+      if TryDecodeNamed(Prefix, Value) then
+      begin
+        // attribute historical rule: last matched char not `;`, next input `=`/alnum
+        AllowNoSemi := not ((AContext = gpHtmlEntityAttribute) and
+          ((K < NameLen) or ((NameEnd <= L) and IsAlphaNum(S[NameEnd])) or
+           ((NameEnd <= L) and (S[NameEnd] = '='))));
+        if AllowNoSemi then
+        begin
+          MatchLen := K;
+          MatchSemi := False;
+          Break;
+        end;
+      end;
+    end;
+    if MatchLen = 0 then
+    begin
+      Result := Result + '&';
+      Inc(I);
       Continue;
     end;
-    AllowNoSemi := not ((AContext = gpHtmlEntityAttribute) and (NameEnd <= L) and (IsAlphaNum(S[NameEnd]) or (S[NameEnd] = '=')));
-    if AllowNoSemi and (TryDecodeNamed(Name, Value)) then
-    begin
-      Result := Result + Value;
-      I := NameEnd;
-    end
+    // re-decode the matched key for its value (shorter scans may have run)
+    if MatchSemi then
+      TryDecodeNamed(Copy(S, Start, MatchLen) + ';', Value)
     else
-    begin
-      Result := Result + '&' + Name;
-      I := NameEnd;
-    end;
+      TryDecodeNamed(Copy(S, Start, MatchLen), Value);
+    Result := Result + Value;
+    I := Start + MatchLen + Ord(MatchSemi);
   end;
 end;
 

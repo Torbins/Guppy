@@ -37,6 +37,6 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 |---|---|---|---|---|---|
 | WHATWG URL | 322 | 582 | 0 | 904 | 2026-12-02 |
 | html5lib tree construction | 39 | 1853 | 81 | 1973 | 2026-12-02 |
-| html5lib tokenizer | 3449 | 3255 | 342 | 7046 | 2026-12-03 |
+| html5lib tokenizer | 5592 | 1112 | 342 | 7046 | 2026-12-03 |
 
 URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree failures: mostly the missing implied `<html>`/`<head>`/`<body>` (PLAN 23.b). Tokenizer failures: 2119 in `namedEntities` (85 of 2231 entities, PLAN 22.a); others include unlowercased DOCTYPE names, `<!DOC>` not becoming a bogus comment, empty end tags `</>` emitted, duplicate attributes kept.
