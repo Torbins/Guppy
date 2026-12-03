@@ -143,15 +143,16 @@ begin
 
   var Toks: TArray<TGpHtmlToken>;
   var A: TGpHtmlAttribute;
-  A.Name := 'z'; A.Value := '1&amp;2'; A.HasValue := True;
-  Toks := [TGpHtmlToken.StartTag('a', [A], False), TGpHtmlToken.Text('x&lt;'), TGpHtmlToken.Text('y'),
+  // tokenizer emits already-decoded output (PLAN 21.c); adapter passes through
+  A.Name := 'z'; A.Value := '1&2'; A.HasValue := True;
+  Toks := [TGpHtmlToken.StartTag('a', [A], False), TGpHtmlToken.Text('x<'), TGpHtmlToken.Text('y'),
     TGpHtmlToken.EndTag('a')];
   SetLength(Toks, Length(Toks) + 2);
   Toks[4].Kind := gpHtmlError;
   Toks[5].Kind := gpHtmlEOF;
   Check(TGpHtml5lib.CanonicalEngine(Toks) =
     'StartTag "a" {"z"="1&2"}'#10'Character "x<y"'#10'EndTag "a"',
-    'canonical engine: entity decode as tree builder, coalesce, errors/EOF dropped');
+    'canonical engine: pass-through, coalesce, errors/EOF dropped');
 
   // ---- escape ----
   // non-ASCII via #$ escapes: dcc64 reads BOM-less source in the ANSI code page

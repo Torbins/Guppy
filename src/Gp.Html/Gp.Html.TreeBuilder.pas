@@ -14,7 +14,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Generics.Collections,
-  Gp.Html.Tokenizer, Gp.Html.Entities;
+  Gp.Html.Tokenizer;
 
 type
   TGpHtmlNodeEnumerator = class;
@@ -243,7 +243,7 @@ begin
           end;
         TGpHtmlTokenKind.gpHtmlText:
           begin
-            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlText, '', TGpHtmlEntities.DecodeText(T.Data));
+            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlText, '', T.Data);
             Current.AppendChild(Child);
           end;
         TGpHtmlTokenKind.gpHtmlComment:
@@ -260,8 +260,6 @@ begin
           begin
             Element := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlElement, T.Name);
             Element.FAttributes := T.Attributes;
-            for I := 0 to Length(Element.FAttributes) - 1 do
-              Element.FAttributes[I].Value := TGpHtmlEntities.DecodeAttribute(Element.FAttributes[I].Value);
             Element.FSelfClosing := T.SelfClosing or IsVoidElement(T.Name);
             Current.AppendChild(Element);
             if not Element.FSelfClosing then

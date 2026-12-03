@@ -29,7 +29,7 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 
 ## Tokenizer adapter
 
-`Gp.Html.Tokenizer` leaves character references raw; the adapter decodes text and attribute values with `TGpHtmlEntities.DecodeText`/`DecodeAttribute`, exactly as `Gp.Html.TreeBuilder` does, so the result reflects the engine pipeline. DOCTYPE tokens carry no public/system id or force-quirks flag and are reported as `name null null no-quirks`. Only the "Data state" runs; other initial states are skipped (PLAN 21.b). Input is fed unchanged.
+`Gp.Html.Tokenizer` decodes character references itself (PLAN 21.c: text states vs attribute rules); the adapter passes tokens through. DOCTYPE tokens carry no public/system id or force-quirks flag and are reported as `name null null no-quirks`. Only the "Data state" runs; other initial states are skipped (PLAN 21.b). Input is fed unchanged.
 
 ## Baselines
 

@@ -256,7 +256,7 @@ end;
 procedure AddText(var Tokens: TArray<TGpHtmlToken>; const S: string; StartPos, EndPos: Integer);
 begin
   if EndPos > StartPos then
-    AddToken(Tokens, TGpHtmlToken.Text(Copy(S, StartPos, EndPos - StartPos)));
+    AddToken(Tokens, TGpHtmlToken.Text(TGpHtmlEntities.DecodeText(Copy(S, StartPos, EndPos - StartPos))));
 end;
 
 function IsRcdataName(const AName: string): Boolean;
@@ -368,7 +368,8 @@ begin
         end;
       end;
     end;
-    AddAttribute(Result, AttrName, AttrValue, HasValue);
+    // character references in attribute values (WHATWG attribute context rules)
+    AddAttribute(Result, AttrName, TGpHtmlEntities.DecodeAttribute(AttrValue), HasValue);
   end;
 end;
 

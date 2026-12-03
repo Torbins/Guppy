@@ -1,0 +1,143 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpHtml21cTests;
+
+// PLAN 21.c: character references inside the tokenizer state machine.
+// Tokenizer output is already decoded (text states vs attribute rules);
+// raw-text states are raw; Gp.Html.TreeBuilder does NOT re-decode.
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Halt(1);
+  end;
+end;
+
+function AllText(const ASource: string): string;
+var
+  T: TGpHtmlToken;
+begin
+  Result := '';
+  for T in TGpHtmlTokenizer.Tokenize(ASource) do
+    if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+      Result := Result + T.Data;
+end;
+
+function FirstAttrValue(const ASource, AAttr: string): string;
+var
+  T: TGpHtmlToken;
+begin
+  Result := '';
+  for T in TGpHtmlTokenizer.Tokenize(ASource) do
+    if T.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
+      for var A in T.Attributes do
+        if A.Name = AAttr then
+          Exit(A.Value);
+end;
+
+function FindFirst(const Root: TGpHtmlNode; const Kind: TGpHtmlNodeKind; const Name: string): TGpHtmlNode;
+begin
+  Result := nil;
+  if Root = nil then Exit;
+  if (Root.Kind = Kind) and ((Name = '') or SameText(Root.Name, Name)) then Exit(Root);
+  // (Kind is TGpHtmlNodeKind here)
+  for var C in Root do
+  begin
+    Result := FindFirst(C, Kind, Name);
+    if Result <> nil then Exit;
+  end;
+end;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+
+  // ---- Data state: character references decoded by the tokenizer ----
+  Check(AllText('a&amp;b') = 'a&b', 'data named');
+  Check(AllText('&lt;tag&gt;') = '<tag>', 'data lt/gt');
+  Check(AllText('&#65;&#x42;') = 'AB', 'data numeric');
+  Check(AllText('&notin;') = string(#$2209), 'data longest-prefix');
+  Check(AllText('&amp;amp;') = '&amp;', 'data no double decode');
+  Check(AllText('&bogus;') = '&bogus;', 'data unknown raw');
+  Check(AllText('&') = '&', 'data lone amp');
+  Check(AllText('&amp') = '&', 'data no-semi legacy');
+  // raw `<` produced by a reference does not start a tag
+  Check(AllText('&lt;b>x') = '<b>x', 'decoded lt not a tag start');
+
+  // ---- attribute values: decoded, attribute context rule ----
+  Check(FirstAttrValue('<a title="a&amp;b">', 'title') = 'a&b', 'attr named');
+  Check(FirstAttrValue('<a title="&amp;amp;">', 'title') = '&amp;', 'attr no double decode');
+  Check(FirstAttrValue('<a title="&quot;&#39;">', 'title') = '"''', 'attr quot;/numeric');
+  Check(FirstAttrValue('<a title="&ampx">', 'title') = '&ampx', 'attr no-semi alnum blocked');
+  Check(FirstAttrValue('<a title="&amp=1">', 'title') = '&amp=1', 'attr no-semi equals blocked');
+  Check(FirstAttrValue('<a title="&amp=1">x</a>', 'title') = '&amp=1', 'attr no-semi equals blocked 2');
+  Check(FirstAttrValue('<a title="&ampx&amp;">', 'title') = '&ampx&', 'attr no-semi blocked then semi');
+  Check(FirstAttrValue('<a title="&amp;=1">', 'title') = '&=1', 'attr semi before equals');
+  Check(FirstAttrValue('<a title=&ampx>', 'title') = '&ampx', 'unquoted attr no-semi blocked');
+  Check(FirstAttrValue('<a title=&amp;x>', 'title') = '&x', 'unquoted attr semi not blocked');
+  Check(FirstAttrValue('<a title="&notanentity;">', 'title') = '&notanentity;', 'attr prefix blocked');
+
+  // ---- RCDATA (title/textarea): refs decoded, no tags inside ----
+  Check(AllText('<title>a &amp; b</title>') = 'a & b', 'rcdata title');
+  Check(AllText('<textarea>&lt;x&gt;</textarea>') = '<x>', 'rcdata textarea');
+  Check(AllText('<title>&amp;amp;</title>') = '&amp;', 'rcdata no double decode');
+
+  // ---- RAWTEXT: no character references ----
+  Check(AllText('<style>a&amp;b{}</style>') = 'a&amp;b{}', 'rawtext style');
+  Check(AllText('<xmp>&amp;</xmp>') = '&amp;', 'rawtext xmp');
+  Check(AllText('<iframe>&amp;</iframe>') = '&amp;', 'rawtext iframe');
+  Check(AllText('<noembed>&amp;</noembed>') = '&amp;', 'rawtext noembed');
+  Check(AllText('<noframes>&amp;</noframes>') = '&amp;', 'rawtext noframes');
+
+  // ---- script data: raw ----
+  Check(AllText('<script>var s="&amp;";</script>') = 'var s="&amp;";', 'script raw');
+
+  // ---- PLAINTEXT: raw ----
+  Check(AllText('<plaintext>&amp;</plaintext>') = '&amp;</plaintext>', 'plaintext raw');
+
+  // ---- CDATA: raw, separate token kind ----
+  var CDataSeen := '';
+  for var T in TGpHtmlTokenizer.Tokenize('<![CDATA[&amp;]]>') do
+    if T.Kind = TGpHtmlTokenKind.gpHtmlCData then
+      CDataSeen := T.Data;
+  Check(CDataSeen = '&amp;', 'cdata raw');
+
+  // ---- tree builder does not re-decode ----
+  var Doc := TGpHtmlTreeBuilder.Build('<p title="&amp;amp;">&amp;amp;</p><style>a&amp;b</style><script>x&amp;y</script><title>&amp;amp;</title><plaintext>&amp;');
+  try
+    var P := FindFirst(Doc, gpHtmlElement, 'p');
+    Check(P <> nil, 'p');
+    var V: string;
+    Check(P.FindAttribute('title', V) and (V = '&amp;'), 'tree attr no re-decode');
+    Check(P.TextContent = '&amp;', 'tree text no re-decode');
+    var Style := FindFirst(Doc, gpHtmlElement, 'style');
+    Check((Style <> nil) and (Style.TextContent = 'a&amp;b'), 'tree rawtext no decode');
+    var Script := FindFirst(Doc, gpHtmlElement, 'script');
+    Check((Script <> nil) and (Script.TextContent = 'x&amp;y'), 'tree script no decode');
+    var Title := FindFirst(Doc, gpHtmlElement, 'title');
+    Check((Title <> nil) and (Title.TextContent = '&amp;'), 'tree rcdata once');
+    var Pt := FindFirst(Doc, gpHtmlElement, 'plaintext');
+    Check((Pt <> nil) and (Pt.TextContent = '&amp;'), 'tree plaintext no decode');
+  finally
+    Doc.Free;
+  end;
+
+  Writeln('GpHtml21cTests PASS');
+end.

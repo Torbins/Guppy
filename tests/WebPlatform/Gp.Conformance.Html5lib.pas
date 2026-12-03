@@ -46,8 +46,7 @@ type
     // Character tokens coalesced, attributes sorted by name (ordinal)
     class function CanonicalExpected(const AOutput: TJSONArray; ADoubleEscaped: Boolean): string; static;
     // same canonical form for Gp.Html.Tokenizer output. Character references are
-    // decoded with TGpHtmlEntities.DecodeText/DecodeAttribute exactly as
-    // Gp.Html.TreeBuilder does (the tokenizer itself leaves them raw). DOCTYPE is
+    // already decoded by the tokenizer (PLAN 21.c); output taken verbatim. DOCTYPE is
     // reported as name/null/null/no-quirks (no ids or force-quirks in the token).
     // Error tokens are ignored; EOF ends the stream.
     class function CanonicalEngine(const ATokens: TArray<TGpHtmlToken>): string; static;
@@ -56,7 +55,7 @@ type
 implementation
 
 uses
-  System.Generics.Defaults, Gp.Conformance, Gp.Html.Entities;
+  System.Generics.Defaults, Gp.Conformance;
 
 const
   Headings: array[0..7] of string = ('data', 'errors', 'new-errors', 'document-fragment',
@@ -480,14 +479,14 @@ begin
     begin
       case T.Kind of
         gpHtmlText:
-          W.Chars(TGpHtmlEntities.DecodeText(T.Data));
+          W.Chars(T.Data);
         gpHtmlStartTag:
           begin
             SetLength(Attrs, Length(T.Attributes));
             for var I := 0 to High(T.Attributes) do
             begin
               Attrs[I].Name := T.Attributes[I].Name;
-              Attrs[I].Value := TGpHtmlEntities.DecodeAttribute(T.Attributes[I].Value);
+              Attrs[I].Value := T.Attributes[I].Value;
             end;
             W.StartTag(T.Name, Attrs, T.SelfClosing);
           end;
