@@ -22,6 +22,7 @@ contains
   Gp.Utf16 in '..\src\Gp.Base\Gp.Utf16.pas',
   Gp.TextEncoding in '..\src\Gp.Base\Gp.TextEncoding.pas',
   Gp.Types in '..\src\Gp.Base\Gp.Types.pas',
+  Gp.Color in '..\src\Gp.Base\Gp.Color.pas',
   Gp.Collections in '..\src\Gp.Base\Gp.Collections.pas',
   Gp.Url in '..\src\Gp.Url\Gp.Url.pas',
   Gp.Html.Tokenizer in '..\src\Gp.Html\Gp.Html.Tokenizer.pas',

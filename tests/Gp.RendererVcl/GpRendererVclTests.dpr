@@ -11,6 +11,7 @@ program GpRendererVclTests;
 
 uses
   System.SysUtils,
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Vcl.Graphics,
   Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',

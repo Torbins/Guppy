@@ -17,7 +17,7 @@ unit Gp.RendererSoft;
 interface
 
 uses
-  System.SysUtils, Gp.Types, Gp.Layout, Gp.Render, Gp.PngImage;
+  System.SysUtils, Gp.Types, Gp.Color, Gp.Layout, Gp.Render, Gp.PngImage;
 
 type
   TGpCanvas = record
@@ -95,119 +95,10 @@ type
       const AClear: TGpRgba): RawByteString; static;
   end;
 
-// staged CSS color: named basics + #rgb/#rrggbb + rgb(r,g,b); false if transparent/unknown
-function TryParseCssColor(const AValue: string; out AColor: TGpRgba): Boolean;
+// CSS color parsing moved to Gp.Color.TGpColor (PLAN 14.c)
 
 implementation
 
-function AsciiLowerLocal(const S: string): string;
-var
-  I: Integer;
-  C: Char;
-begin
-  Result := S;
-  for I := 1 to Length(Result) do
-  begin
-    C := Result[I];
-    if (C >= 'A') and (C <= 'Z') then
-      Result[I] := Char(Ord(C) + 32);
-  end;
-end;
-
-function HexNibble(C: Char; out V: Integer): Boolean;
-begin
-  V := 0; Result := True;
-  case C of
-    '0'..'9': V := Ord(C) - Ord('0');
-    'a'..'f': V := Ord(C) - Ord('a') + 10;
-    'A'..'F': V := Ord(C) - Ord('A') + 10;
-  else
-    Result := False;
-  end;
-end;
-
-function HexByte(const S: string; const Pos: Integer): Byte;
-var
-  Hi, Lo: Integer;
-begin
-  if HexNibble(S[Pos], Hi) and HexNibble(S[Pos + 1], Lo) then Result := Hi * 16 + Lo else Result := 0;
-end;
-
-function SplitCsv(const S: string): TArray<string>;
-var
-  I, Start, Count: Integer;
-begin
-  SetLength(Result, 1);
-  Count := 0; Start := 1;
-  for I := 1 to Length(S) do
-    if S[I] = ',' then
-    begin
-      Result[Count] := Copy(S, Start, I - Start); Inc(Count); SetLength(Result, Count + 1); Start := I + 1;
-    end;
-  Result[Count] := Copy(S, Start, Length(S) - Start + 1);
-end;
-
-function ClampByte(V: Integer): Byte;
-begin
-  if V < 0 then Result := 0 else if V > 255 then Result := 255 else Result := V;
-end;
-
-function TryParseCssColor(const AValue: string; out AColor: TGpRgba): Boolean;
-var
-  V, T: string;
-
-  R, G, B, Code: Integer;
-  Parts: TArray<string>;
-  Splitted: string;
-begin
-  AColor := TGpRgba.Create(0, 0, 0, 0);
-  V := Trim(AValue);
-  if V = '' then Exit(False);
-  T := AsciiLowerLocal(V);
-  // named basics (staged)
-  if T = 'transparent' then Exit(False);
-  if T = 'black' then begin AColor := TGpRgba.Create(0, 0, 0); Exit(True); end;
-  if T = 'white' then begin AColor := TGpRgba.Create(255, 255, 255); Exit(True); end;
-  if T = 'red' then begin AColor := TGpRgba.Create(255, 0, 0); Exit(True); end;
-  if T = 'green' then begin AColor := TGpRgba.Create(0, 128, 0); Exit(True); end;
-  if T = 'blue' then begin AColor := TGpRgba.Create(0, 0, 255); Exit(True); end;
-  if T = 'yellow' then begin AColor := TGpRgba.Create(255, 255, 0); Exit(True); end;
-  if T = 'currentcolor' then Exit(False); // staged: not resolved here
-  // hex
-  if (Length(V) >= 1) and (V[1] = '#') then
-  begin
-    if (Length(V) = 4) then
-    begin
-      // #rgb
-      if HexNibble(V[2], R) and HexNibble(V[3], G) and HexNibble(V[4], B) then
-      begin
-        AColor := TGpRgba.Create(R * 17, G * 17, B * 17); Exit(True);
-      end;
-      Exit(False);
-    end;
-    if Length(V) = 7 then
-    begin
-      AColor := TGpRgba.Create(HexByte(V, 2), HexByte(V, 4), HexByte(V, 6)); Exit(True);
-    end;
-    Exit(False);
-  end;
-  // rgb(r,g,b)
-  if (Copy(T, 1, 4) = 'rgb(') and (V[Length(V)] = ')') then
-  begin
-    Splitted := Copy(V, 5, Length(V) - 5);
-    Parts := SplitCsv(Splitted);
-    if Length(Parts) = 3 then
-    begin
-      Val(Trim(Parts[0]), R, Code); if Code <> 0 then Exit(False);
-      Val(Trim(Parts[1]), G, Code); if Code <> 0 then Exit(False);
-      Val(Trim(Parts[2]), B, Code); if Code <> 0 then Exit(False);
-      AColor := TGpRgba.Create(ClampByte(R), ClampByte(G), ClampByte(B)); Exit(True);
-    end;
-    Exit(False);
-  end;
-  // plain integer 0..255 gray? staged no
-  Result := False;
-end;
 
 class function TGpCanvas.Create(const AWidth, AHeight: Integer; const AClear: TGpRgba): TGpCanvas;
 var
@@ -477,7 +368,7 @@ begin
   for I := 0 to ADisplayList.Count - 1 do
   begin
     It := ADisplayList.Item(I);
-    if (It.Kind = gpRenderBackground) and TryParseCssColor(It.Color, Col) then
+    if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
       Result.FillRect(It.Rect, Col);
   end;
 end;

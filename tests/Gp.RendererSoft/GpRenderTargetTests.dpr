@@ -11,6 +11,7 @@ program GpRenderTargetTests;
 
 uses
   System.SysUtils,
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',

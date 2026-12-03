@@ -6,7 +6,7 @@ unit Gp.RendererDirect2D;
 
 // Gp.RendererDirect2D - optional output-only Direct2D sink (Phase 5 step 41; no Gecko).
 // Renders a Gp.Render display list onto a Vcl.Direct2D.TDirect2DCanvas using
-// Direct2D canvas primitives; uses existing VCL Direct2D bindings (Vcl.Direct2D /
+// Direct2D canvas primitives; uses Gp.Color, existing VCL Direct2D bindings (Vcl.Direct2D /
 // Winapi.D2D1), no hand-written D2D bindings. Output only; not engine.
 // FMX already exposes Direct2D via FMX.Canvas.D2D + FMX framework backend selection.
 // Staged: clear color + gpRenderBackground fills only.
@@ -20,7 +20,7 @@ unit Gp.RendererDirect2D;
 interface
 
 uses
-  System.SysUtils, System.Types, Winapi.D2D1, Vcl.Direct2D, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
+  Gp.Color, System.SysUtils, System.Types, Winapi.D2D1, Vcl.Direct2D, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
   TGpRendererDirect2D = record
@@ -66,7 +66,7 @@ begin
       for I := 0 to ADisplayList.Count - 1 do
       begin
         It := ADisplayList.Item(I);
-        if (It.Kind = gpRenderBackground) and TryParseCssColor(It.Color, Col) then
+        if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
         begin
           R.left := It.Rect.Left; R.top := It.Rect.Top;
           R.right := It.Rect.Left + It.Rect.Width; R.bottom := It.Rect.Top + It.Rect.Height;

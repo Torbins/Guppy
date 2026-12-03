@@ -11,6 +11,7 @@ program GpRendererDirect2DTests;
 
 uses
   System.SysUtils,
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Vcl.Graphics,
   Vcl.Direct2D,
   Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',

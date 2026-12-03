@@ -13,7 +13,8 @@ uses
   System.SysUtils,
   System.Classes,
   Vcl.Imaging.pngimage,
-  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.RendererSoft in '..\\..\\src\\Gp.RendererSoft\\Gp.RendererSoft.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
@@ -42,17 +43,17 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
   // ---- TryParseCssColor staged ----
-  Check(TryParseCssColor('red', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'named red');
-  Check(TryParseCssColor('white', C) and (C.R = 255) and (C.G = 255) and (C.B = 255), 'named white');
-  Check(TryParseCssColor('black', C) and (C.R = 0) and (C.G = 0) and (C.B = 0), 'named black');
-  Check(not TryParseCssColor('transparent', C), 'transparent false');
-  Check(not TryParseCssColor('', C), 'empty false');
-  Check(not TryParseCssColor('currentcolor', C), 'currentcolor false (staged)');
-  Check(TryParseCssColor('#f00', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'hex #rgb');
-  Check(TryParseCssColor('#ff0000', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'hex #rrggbb');
-  Check(TryParseCssColor('#00ff00', C) and (C.G = 255), 'hex green');
-  Check(TryParseCssColor('rgb(0,0,255)', C) and (C.B = 255), 'rgb()');
-  Check(TryParseCssColor('rgb(10, 20, 30)', C) and (C.R = 10) and (C.G = 20) and (C.B = 30), 'rgb spaces');
+  Check(TGpColor.TryParseCssColorRgba('red', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'named red');
+  Check(TGpColor.TryParseCssColorRgba('white', C) and (C.R = 255) and (C.G = 255) and (C.B = 255), 'named white');
+  Check(TGpColor.TryParseCssColorRgba('black', C) and (C.R = 0) and (C.G = 0) and (C.B = 0), 'named black');
+  Check(not TGpColor.TryParseCssColorRgba('transparent', C), 'transparent false');
+  Check(not TGpColor.TryParseCssColorRgba('', C), 'empty false');
+  Check(not TGpColor.TryParseCssColorRgba('currentcolor', C), 'currentcolor false (staged)');
+  Check(TGpColor.TryParseCssColorRgba('#f00', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'hex #rgb');
+  Check(TGpColor.TryParseCssColorRgba('#ff0000', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'hex #rrggbb');
+  Check(TGpColor.TryParseCssColorRgba('#00ff00', C) and (C.G = 255), 'hex green');
+  Check(TGpColor.TryParseCssColorRgba('rgb(0,0,255)', C) and (C.B = 255), 'rgb()');
+  Check(TGpColor.TryParseCssColorRgba('rgb(10, 20, 30)', C) and (C.R = 10) and (C.G = 20) and (C.B = 30), 'rgb spaces');
 
   // ---- TGpCanvas + TGpRendererSoft PPM ----
   var Canvas := TGpCanvas.Create(2, 2, TGpRgba.Create(255, 255, 255));

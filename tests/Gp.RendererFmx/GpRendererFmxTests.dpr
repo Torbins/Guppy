@@ -11,6 +11,7 @@ program GpRendererFmxTests;
 
 uses
   System.SysUtils,
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   System.UITypes,
   FMX.Types,
   FMX.Graphics,

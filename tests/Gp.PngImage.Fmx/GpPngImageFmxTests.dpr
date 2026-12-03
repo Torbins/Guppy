@@ -11,6 +11,7 @@ program GpPngImageFmxTests;
 
 uses
   System.SysUtils,
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   System.Classes,
   FMX.Types,
   FMX.Graphics,

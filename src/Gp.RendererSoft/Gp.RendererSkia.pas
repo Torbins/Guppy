@@ -5,7 +5,7 @@
 unit Gp.RendererSkia;
 
 // Gp.RendererSkia - optional output-only Skia4Delphi sink (Phase 5 step 41; no Gecko).
-// Renders a Gp.Render display list onto a System.Skia.ISkCanvas; uses existing
+// Renders a Gp.Render display list onto a System.Skia.ISkCanvas; uses Gp.Color, existing
 // VCL Skia4Delphi bindings (Vcl.Skia / System.Skia, Skia.Package.VCL).
 // FMX also provides Skia (FMX.Skia + Skia.Package.FMX + backend selection).
 // Output only; not engine. Staged: clear color + gpRenderBackground fills only.
@@ -19,7 +19,7 @@ unit Gp.RendererSkia;
 interface
 
 uses
-  System.SysUtils, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
+  Gp.Color, System.SysUtils, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
   TGpRendererSkiaDelphi = record
@@ -58,7 +58,7 @@ begin
     for I := 0 to ADisplayList.Count - 1 do
     begin
       It := ADisplayList.Item(I);
-      if (It.Kind = gpRenderBackground) and TryParseCssColor(It.Color, Col) then
+      if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
       begin
         Paint.Color := SkColor(Col);
         ACanvas.DrawRect(TRectF.Create(It.Rect.Left, It.Rect.Top,

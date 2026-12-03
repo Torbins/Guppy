@@ -9,7 +9,7 @@ unit Gp.RendererFmx;
 // primitives (Clear + FillRect; BeginScene/EndScene); the FMX framework chooses
 // the actual rendering technology (Direct2D / GPU / Skia / software). No engine
 // pixel copying. Staged: clear color + gpRenderBackground fills only.
-// Engine units stay framework-free; only this unit uses FMX.
+// Engine units stay framework-free; only this unit uses Gp.Color, FMX.
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -20,7 +20,7 @@ unit Gp.RendererFmx;
 interface
 
 uses
-  System.SysUtils, System.UITypes, System.Types, FMX.Types, FMX.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
+  Gp.Color, System.SysUtils, System.UITypes, System.Types, FMX.Types, FMX.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
   TGpRendererFmx = record
@@ -61,7 +61,7 @@ begin
       for I := 0 to ADisplayList.Count - 1 do
       begin
         It := ADisplayList.Item(I);
-        if (It.Kind = gpRenderBackground) and TryParseCssColor(It.Color, Col) then
+        if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
         begin
           R := RectF(It.Rect.Left, It.Rect.Top, It.Rect.Left + It.Rect.Width, It.Rect.Top + It.Rect.Height);
           ACanvas.Fill.Kind := TBrushKind.Solid;
