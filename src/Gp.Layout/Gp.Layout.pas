@@ -17,7 +17,7 @@ unit Gp.Layout;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Dom, Gp.Css, Gp.Style;
+  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Types, Gp.Dom, Gp.Css, Gp.Style;
 
 type
   TGpStyledTree = record
@@ -38,10 +38,7 @@ type
 
   TGpBoxKind = (gpBoxBlock, gpBoxInline, gpBoxAnonymousBlock, gpBoxAnonymousInline, gpBoxNone);
 
-  TGpLayoutRect = record
-    Left, Top, Width, Height: Double;
-    class function Create(const ALeft, ATop, AWidth, AHeight: Double): TGpLayoutRect; static; inline;
-  end;
+  TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
   // staged box tree scaffolding; no geometry/layout/paint yet
   TGpBox = record
@@ -174,13 +171,7 @@ begin
   Result := FChildren[Index];
 end;
 
-class function TGpLayoutRect.Create(const ALeft, ATop, AWidth, AHeight: Double): TGpLayoutRect;
-begin
-  Result.Left := ALeft;
-  Result.Top := ATop;
-  Result.Width := AWidth;
-  Result.Height := AHeight;
-end;
+// TGpLayoutRect = TGpRectF (Gp.Types); constructor inherited from TGpRectF.Create
 
 function AsciiLower(const S: string): string;
 var

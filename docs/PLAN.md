@@ -97,7 +97,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 13.c ✅ `TGpEventLoop`: task queue + microtask queue + timers, single-threaded, deterministic test pump. **Required by 27 (microtask MutationObserver), 45, 50.** New `Gp.EventLoop`; `TList<TTask>` FIFO macrotask + microtask (dcc64 `TQueue<reference-to-procedure>` mismatch); `PostTask`/`QueueMicrotask`; `SetTimeout(cb,ms,id)`/`ClearTimeout`; deterministic virtual clock `NowMs`+`AdvanceTimeMs`; `RunUntilIdle`/`RunDueTimers`; microtask drains after current + before next macrotask + after timer; timers ordered (due,insertion); no exception crosses callback. `TList` not `TQueue`. Verified `GpEventLoopTests`.
     - 13.d Shutdown test: pending tasks cancelled, no `Synchronize` in destructors.
 14. 🟡 `TGpSize`, `TGpPoint`, `TGpRect`, `TGpRgba` exist (integer).
-    - 14.a `TGpRectF`, `TGpPointF`, `TGpInsets` (Double) — replace `Gp.Layout.TGpLayoutRect`.
+    - 14.a ✅ `TGpRectF`, `TGpPointF`, `TGpInsets` (Double) in `Gp.Types` — `Gp.Layout.TGpLayoutRect` replaced (`TGpLayoutRect = TGpRectF` alias; `Gp.Layout` now `uses Gp.Types`; R1 added `Gp.Types` to `GpLayoutTests`/`GpRenderTests`). `TGpRectF` Create/Right/Bottom/IsEmpty/Contains/ContainsPoint/Offset/Inflate/`=`; `TGpPointF` Create/Add/Subtract/`=`; `TGpInsets` Create/CreateSymmetric/CreateAll/`=`. Verified `GpGeometryTests`.
     - 14.b `TGpLength` (value + unit: px/em/rem/%/vw/vh/…) with `class operator`s; used by `Gp.Style` computed values (33.b).
     - 14.c `TGpColor` (sRGB + alpha, parse/serialize) — move `TryParseCssColor` out of `Gp.RendererSoft`.
     - 14.d `TGpMatrix` (2D affine; 3D later) for transforms (39).

@@ -101,6 +101,49 @@ type
     function Inflate(const ADX, ADY: Integer): TGpRect; inline;
   end;
 
+  { Double-precision point. }
+  TGpPointF = record
+    X: Double;
+    Y: Double;
+    class function Create(const AX, AY: Double): TGpPointF; static; inline;
+    class operator Add(const ALeft, ARight: TGpPointF): TGpPointF; inline;
+    class operator Subtract(const ALeft, ARight: TGpPointF): TGpPointF; inline;
+    class operator Equal(const ALeft, ARight: TGpPointF): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpPointF): Boolean; inline;
+  end;
+
+  { Double-precision rectangle (Left/Top origin + Width/Height). }
+  TGpRectF = record
+    Left: Double;
+    Top: Double;
+    Width: Double;
+    Height: Double;
+    class function Create(const ALeft, ATop, AWidth, AHeight: Double): TGpRectF; static; inline;
+    class operator Equal(const ALeft, ARight: TGpRectF): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpRectF): Boolean; inline;
+    function Right: Double; inline;
+    function Bottom: Double; inline;
+    function IsEmpty: Boolean; inline;
+    function Contains(const AX, AY: Double): Boolean; inline;
+    function ContainsPoint(const APoint: TGpPointF): Boolean; inline;
+    function Offset(const ADX, ADY: Double): TGpRectF; inline;
+    function Inflate(const ADX, ADY: Double): TGpRectF; inline;
+  end;
+
+  { Double-precision insets (Left/Top/Right/Bottom spacing). }
+  TGpInsets = record
+    Left: Double;
+    Top: Double;
+    Right: Double;
+    Bottom: Double;
+    class function Create(const ALeft, ATop, ARight, ABottom: Double): TGpInsets; static; inline;
+    class function CreateSymmetric(const AHorizontal, AVertical: Double): TGpInsets; static; inline;
+    class function CreateAll(const AAll: Double): TGpInsets; static; inline;
+    class operator Equal(const ALeft, ARight: TGpInsets): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpInsets): Boolean; inline;
+    function IsEmpty: Boolean; inline;
+  end;
+
   TGpRgba = record
     R: Byte;
     G: Byte;
@@ -354,6 +397,128 @@ begin
   Dec(Result.Top, ADY);
   Inc(Result.Width, ADX * 2);
   Inc(Result.Height, ADY * 2);
+end;
+
+class function TGpPointF.Create(const AX, AY: Double): TGpPointF;
+begin
+  Result.X := AX;
+  Result.Y := AY;
+end;
+
+class operator TGpPointF.Add(const ALeft, ARight: TGpPointF): TGpPointF;
+begin
+  Result.X := ALeft.X + ARight.X;
+  Result.Y := ALeft.Y + ARight.Y;
+end;
+
+class operator TGpPointF.Subtract(const ALeft, ARight: TGpPointF): TGpPointF;
+begin
+  Result.X := ALeft.X - ARight.X;
+  Result.Y := ALeft.Y - ARight.Y;
+end;
+
+class operator TGpPointF.Equal(const ALeft, ARight: TGpPointF): Boolean;
+begin
+  Result := (ALeft.X = ARight.X) and (ALeft.Y = ARight.Y);
+end;
+
+class operator TGpPointF.NotEqual(const ALeft, ARight: TGpPointF): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+class function TGpRectF.Create(const ALeft, ATop, AWidth, AHeight: Double): TGpRectF;
+begin
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Width := AWidth;
+  Result.Height := AHeight;
+end;
+
+class operator TGpRectF.Equal(const ALeft, ARight: TGpRectF): Boolean;
+begin
+  Result := (ALeft.Left = ARight.Left) and (ALeft.Top = ARight.Top) and
+            (ALeft.Width = ARight.Width) and (ALeft.Height = ARight.Height);
+end;
+
+class operator TGpRectF.NotEqual(const ALeft, ARight: TGpRectF): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+function TGpRectF.Right: Double;
+begin
+  Result := Left + Width;
+end;
+
+function TGpRectF.Bottom: Double;
+begin
+  Result := Top + Height;
+end;
+
+function TGpRectF.IsEmpty: Boolean;
+begin
+  Result := (Width <= 0) or (Height <= 0);
+end;
+
+function TGpRectF.Contains(const AX, AY: Double): Boolean;
+begin
+  Result := (AX >= Left) and (AY >= Top) and (AX < Right) and (AY < Bottom);
+end;
+
+function TGpRectF.ContainsPoint(const APoint: TGpPointF): Boolean;
+begin
+  Result := Contains(APoint.X, APoint.Y);
+end;
+
+function TGpRectF.Offset(const ADX, ADY: Double): TGpRectF;
+begin
+  Result := Self;
+  Result.Left := Result.Left + ADX;
+  Result.Top := Result.Top + ADY;
+end;
+
+function TGpRectF.Inflate(const ADX, ADY: Double): TGpRectF;
+begin
+  Result := Self;
+  Result.Left := Result.Left - ADX;
+  Result.Top := Result.Top - ADY;
+  Result.Width := Result.Width + ADX * 2;
+  Result.Height := Result.Height + ADY * 2;
+end;
+
+class function TGpInsets.Create(const ALeft, ATop, ARight, ABottom: Double): TGpInsets;
+begin
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Right := ARight;
+  Result.Bottom := ABottom;
+end;
+
+class function TGpInsets.CreateSymmetric(const AHorizontal, AVertical: Double): TGpInsets;
+begin
+  Result := Create(AHorizontal, AVertical, AHorizontal, AVertical);
+end;
+
+class function TGpInsets.CreateAll(const AAll: Double): TGpInsets;
+begin
+  Result := Create(AAll, AAll, AAll, AAll);
+end;
+
+class operator TGpInsets.Equal(const ALeft, ARight: TGpInsets): Boolean;
+begin
+  Result := (ALeft.Left = ARight.Left) and (ALeft.Top = ARight.Top) and
+            (ALeft.Right = ARight.Right) and (ALeft.Bottom = ARight.Bottom);
+end;
+
+class operator TGpInsets.NotEqual(const ALeft, ARight: TGpInsets): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+function TGpInsets.IsEmpty: Boolean;
+begin
+  Result := (Left = 0) and (Top = 0) and (Right = 0) and (Bottom = 0);
 end;
 
 class function TGpRgba.Create(const AR, AG, AB: Byte; const AA: Byte): TGpRgba;
