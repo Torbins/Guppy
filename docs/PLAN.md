@@ -71,7 +71,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 ## Phase 1 — `Gp.Base` + modern Pascal core
 
 7. 🟡 `TGpResult<T,E>`, `TGpOption<T>`, `TGpStatus`, `TGpError` done.
-   - 7.a `Gp.Try*`: `GpTry(func): TGpResult<T,TGpError>` capturing exceptions at boundaries; used by async (13) and JS native callbacks (47).
+   - 7.a ✅ `Gp.Try*`: `TGpTry.Capture<T>(func): TGpResult<T,TGpError>` capturing exceptions at boundaries (Delphi has no global generic functions → static method on `TGpTry`, not a free `GpTry<T>`); used by async (13) and JS native callbacks (47). Verified `GpTryTests`.
 8. 🟡 `TGpUtf8`, `TGpUtf16`, `TGpTextEncoding` (UTF-8, UTF-16LE/BE, ASCII, Windows-1252, ISO-8859-1, BOM detect, `FromName`).
    - 8.a `TGpUnicode`: code point iteration, general category, whitespace/ID_Start/ID_Continue (needed by JS lexer 43 and CSS idents), case folding.
    - 8.b WHATWG Encoding label table (all labels → encodings) + remaining single-byte legacy encodings; strict vs replacement mode per encoding.

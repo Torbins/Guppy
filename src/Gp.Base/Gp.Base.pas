@@ -67,7 +67,19 @@ function GpOk: TGpStatus; inline;
 
 function GpFailed(const AStatus: TGpStatus): Boolean; inline;
 
+type
+  TGpTryFunc<T> = reference to function: T;
+
+  { Boundary helper: runs AFunc, captures any exception as TGpError. }
+  TGpTry = record
+  public
+    class function Capture<T>(AFunc: TGpTryFunc<T>): TGpResult<T, TGpError>; static;
+  end;
+
 implementation
+
+uses
+  System.SysUtils;
 
 class function TGpError.Create(const ACode: TGpStatus; const AMessage: string): TGpError;
 begin
@@ -157,6 +169,17 @@ end;
 function GpFailed(const AStatus: TGpStatus): Boolean;
 begin
   Result := AStatus <> GpStatusOk;
+end;
+
+class function TGpTry.Capture<T>(AFunc: TGpTryFunc<T>): TGpResult<T, TGpError>;
+begin
+  try
+    Result := TGpResult<T, TGpError>.Ok(AFunc());
+  except
+    on E: Exception do
+      Result := TGpResult<T, TGpError>.Err(
+        TGpError.Create(GpStatusError, E.ClassName + ': ' + E.Message));
+  end;
 end;
 
 end.
