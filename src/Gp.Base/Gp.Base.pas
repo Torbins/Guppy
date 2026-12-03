@@ -76,6 +76,54 @@ type
     class function Capture<T>(AFunc: TGpTryFunc<T>): TGpResult<T, TGpError>; static;
   end;
 
+  { Managed record owning a single T instance; assignment (A := B) moves ownership.
+    dcc64 does not call class operator Assign for a record-valued function result,
+    so owned construction is exposed as a procedure (Take/Reset), not a function. }
+  TGpOwned<T: class> = record
+  strict private
+    FInstance: T;
+  public
+    class operator Initialize(out Dest: TGpOwned<T>);
+    class operator Finalize(var Dest: TGpOwned<T>);
+    class operator Assign(var Dest: TGpOwned<T>; [ref] Src: TGpOwned<T>);
+    { Frees any current instance, then takes ownership of AInstance (not copied). }
+    procedure Take(const AInstance: T);
+    function Get: T;
+    { Detaches the instance without freeing it; record is empty afterwards. }
+    function Release: T;
+    { Frees any current instance, then takes ownership of AInstance. }
+    procedure Reset(const AInstance: T); overload;
+    { Frees any current instance; record is empty afterwards. }
+    procedure Reset; overload;
+    function IsEmpty: Boolean;
+  end;
+
+  { Managed record sharing one T instance; last release frees it. }
+  TGpShared<T: class> = record
+  strict private type
+    TSharedCell = class
+    public
+      Instance: T;
+      RefCount: Integer;
+      constructor Create(const AInstance: T);
+    end;
+  strict private
+    FCell: TSharedCell;
+    procedure ReleaseCell;
+  public
+    class operator Initialize(out Dest: TGpShared<T>);
+    class operator Finalize(var Dest: TGpShared<T>);
+    class operator Assign(var Dest: TGpShared<T>; const [ref] Src: TGpShared<T>);
+    { Takes ownership of AInstance (not copied) with a shared reference count. }
+    class function Create(const AInstance: T): TGpShared<T>; static;
+    function Get: T;
+    function IsEmpty: Boolean;
+    { Number of TGpShared records currently sharing this instance. }
+    function SharedCount: Integer;
+    { Drops this reference; frees the instance when the last reference goes. }
+    procedure Reset;
+  end;
+
 implementation
 
 uses
@@ -179,6 +227,138 @@ begin
     on E: Exception do
       Result := TGpResult<T, TGpError>.Err(
         TGpError.Create(GpStatusError, E.ClassName + ': ' + E.Message));
+  end;
+end;
+
+class operator TGpOwned<T>.Initialize(out Dest: TGpOwned<T>);
+begin
+  Dest.FInstance := nil;
+end;
+
+class operator TGpOwned<T>.Finalize(var Dest: TGpOwned<T>);
+begin
+  Dest.FInstance.Free;
+  Dest.FInstance := nil;
+end;
+
+class operator TGpOwned<T>.Assign(var Dest: TGpOwned<T>; [ref] Src: TGpOwned<T>);
+begin
+  if @Dest = @Src then
+    Exit;
+  Dest.FInstance.Free;
+  Dest.FInstance := Src.FInstance;
+  Src.FInstance := nil;   // move: source no longer owns it
+end;
+
+procedure TGpOwned<T>.Take(const AInstance: T);
+begin
+  if FInstance <> AInstance then
+  begin
+    FInstance.Free;
+    FInstance := AInstance;
+  end;
+end;
+
+function TGpOwned<T>.Get: T;
+begin
+  Result := FInstance;
+end;
+
+function TGpOwned<T>.Release: T;
+begin
+  Result := FInstance;
+  FInstance := nil;
+end;
+
+procedure TGpOwned<T>.Reset(const AInstance: T);
+begin
+  if FInstance <> AInstance then
+  begin
+    FInstance.Free;
+    FInstance := AInstance;
+  end;
+end;
+
+procedure TGpOwned<T>.Reset;
+begin
+  FInstance.Free;
+  FInstance := nil;
+end;
+
+function TGpOwned<T>.IsEmpty: Boolean;
+begin
+  Result := FInstance = nil;
+end;
+
+constructor TGpShared<T>.TSharedCell.Create(const AInstance: T);
+begin
+  inherited Create;
+  Instance := AInstance;
+  RefCount := 1;
+end;
+
+class operator TGpShared<T>.Initialize(out Dest: TGpShared<T>);
+begin
+  Dest.FCell := nil;
+end;
+
+class operator TGpShared<T>.Finalize(var Dest: TGpShared<T>);
+begin
+  Dest.ReleaseCell;
+end;
+
+class operator TGpShared<T>.Assign(var Dest: TGpShared<T>; const [ref] Src: TGpShared<T>);
+begin
+  if @Dest = @Src then
+    Exit;
+  if Src.FCell <> nil then
+    Inc(Src.FCell.RefCount);   // inc source before releasing dest (self-share safe)
+  Dest.ReleaseCell;
+  Dest.FCell := Src.FCell;
+end;
+
+class function TGpShared<T>.Create(const AInstance: T): TGpShared<T>;
+begin
+  Result.FCell := TSharedCell.Create(AInstance);
+end;
+
+function TGpShared<T>.Get: T;
+begin
+  if FCell = nil then
+    Result := nil
+  else
+    Result := FCell.Instance;
+end;
+
+function TGpShared<T>.IsEmpty: Boolean;
+begin
+  Result := FCell = nil;
+end;
+
+function TGpShared<T>.SharedCount: Integer;
+begin
+  if FCell = nil then
+    Result := 0
+  else
+    Result := FCell.RefCount;
+end;
+
+procedure TGpShared<T>.Reset;
+begin
+  ReleaseCell;
+end;
+
+procedure TGpShared<T>.ReleaseCell;
+begin
+  if FCell <> nil then
+  begin
+    Dec(FCell.RefCount);
+    if FCell.RefCount <= 0 then
+    begin
+      FCell.Instance.Free;
+      FCell.Free;
+    end;
+    FCell := nil;
   end;
 end;
 

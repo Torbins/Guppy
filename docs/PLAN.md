@@ -87,8 +87,8 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 11. 🟡 `TGpIntegerHelper`, `TGpDoubleHelper`, `TGpBooleanHelper`, `TGpPointerHelper`, `TGpGuidHelper`, `TGpTBytesHelper`, `TGpStringHelper`.
     - 11.a **Conflict check:** `TGpStringHelper = record helper for string` hides SysUtils `TStringHelper` in any unit that uses `Gp.Types` (only one helper per type is active). Test that `S.ToUpper`, `S.Split`, etc. still compile in such a unit, or rename to free functions.
     - 11.b `TArrayHelper` — verify existence on dcc64 37.0 or implement `TGpArray` static helpers.
-12. ⬜ **Ownership.** `TGpOwned<T>`, `TGpShared<T>`, `TGpWeak<T>`, `TGpSubscription`, `TGpSignal<T>`.
-    - 12.a `TGpOwned`/`TGpShared` managed records + test.
+12. 🟡 **Ownership.** `TGpOwned<T>`, `TGpShared<T>`, `TGpWeak<T>`, `TGpSubscription`, `TGpSignal<T>`.
+    - 12.a ✅ `TGpOwned`/`TGpShared` managed records + test. `TGpOwned<T>` move-on-`A := B` (`class operator Assign`); dcc64 does not call `Assign` for record-valued function results, so owned-take is `A.Take(F)`/`A.Reset(F)`, not `A := TGpOwned.Take(F)`. `TGpShared<T>` reference-counted cell. `Initialize`/`Finalize`/`Assign` verified on dcc64 37.0. Verified `GpOwnershipTests`.
     - 12.b `TGpWeak<T>` over `[weak]` interface (probe 3.a first).
     - 12.c `TGpSignal<T>` + `TGpSubscription` (auto-unsubscribe on scope exit); cycle test; no `FreeOnTerminate`.
 13. ⬜ **Async.**
