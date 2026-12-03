@@ -79,7 +79,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 9. 🟡 `TGpSpan<T>` only.
    - 9.a `TGpReadOnlySpan<T>`, `TGpBytes`, `TGpUtf8Span`, `TGpUtf16Span`/`TGpStringSpan` (non-owning, bounds-checked, slice). Use in tokenizers to avoid `Copy`.
 10. 🟡 `TGpList`, `TGpHashMap`, `TGpSet`, `TGpStack`, `TGpQueue`, `TGpEnumerator`.
-    - 10.a `TGpOrderedMap` (insertion order; needed by JS property order + CSS declarations).
+    - 10.a ✅ `TGpOrderedMap` (insertion order; needed by JS property order + CSS declarations). `Add`/`AddOrSetValue`/`Remove`/`Clear`/`TryGetValue`/`Keys`/`Values` + insertion-order `KeyOrder`/`ValueOrder` + `Items[Key]`; update-in-place keeps order, remove drops, re-add appends. Verified `GpOrderedMapTests`.
     - 10.b `TGpDeque`, `TGpRing`.
     - 10.c `TGpArena` + `TGpPool` (node/box allocation; no raw `GetMem` in core — define the allowed allocation primitive here).
     - 10.d `TGpTree` (or drop from plan with reason; DOM/box trees are bespoke).

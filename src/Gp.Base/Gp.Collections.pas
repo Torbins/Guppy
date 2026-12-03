@@ -89,6 +89,40 @@ type
     property Count: Integer read GetCount;
   end;
 
+  { Insertion-ordered map: iteration order = first-insertion order of keys.
+    Setting an existing key updates its value without changing order;
+    removing a key drops it; re-adding appends at the end. }
+  TGpOrderedMap<K, V> = class
+  private
+    FKeys: TList<K>;
+    FValues: TList<V>;
+    FIndex: TDictionary<K, Integer>;
+    function GetCount: Integer; inline;
+    function GetKey(Index: Integer): K;
+    function GetValueByIndex(Index: Integer): V;
+    function GetItem(Key: K): V;
+    procedure SetItem(Key: K; Value: V);
+    procedure RebuildIndex;
+  public
+    constructor Create;
+    constructor CreateCapacity(const ACapacity: Integer);
+    destructor Destroy; override;
+    procedure Add(const Key: K; const Value: V);
+    procedure AddOrSetValue(const Key: K; const Value: V);
+    function Remove(const Key: K): Boolean;
+    procedure Clear;
+    function ContainsKey(const Key: K): Boolean; inline;
+    function TryGetValue(const Key: K; out Value: V): Boolean;
+    function GetValueOrDefault(const Key: K; const ADefault: V): V;
+    function Keys: TArray<K>;
+    function Values: TArray<V>;
+    property Count: Integer read GetCount;
+    { Insertion order, 0-based. }
+    property KeyOrder[Index: Integer]: K read GetKey;
+    property ValueOrder[Index: Integer]: V read GetValueByIndex;
+    property Items[Key: K]: V read GetItem write SetItem; default;
+  end;
+
   TGpSet<T> = class
   private
     FDictionary: TDictionary<T, Byte>;
@@ -417,6 +451,148 @@ end;
 function TGpHashMap<K, V>.GetCount: Integer;
 begin
   Result := FDictionary.Count;
+end;
+
+constructor TGpOrderedMap<K, V>.Create;
+begin
+  inherited Create;
+  FKeys := TList<K>.Create;
+  FValues := TList<V>.Create;
+  FIndex := TDictionary<K, Integer>.Create;
+end;
+
+constructor TGpOrderedMap<K, V>.CreateCapacity(const ACapacity: Integer);
+begin
+  inherited Create;
+  FKeys := TList<K>.Create;
+  FValues := TList<V>.Create;
+  FIndex := TDictionary<K, Integer>.Create(ACapacity);
+  FKeys.Capacity := ACapacity;
+  FValues.Capacity := ACapacity;
+end;
+
+destructor TGpOrderedMap<K, V>.Destroy;
+begin
+  FKeys.Free;
+  FValues.Free;
+  FIndex.Free;
+  inherited Destroy;
+end;
+
+procedure TGpOrderedMap<K, V>.RebuildIndex;
+var
+  I: Integer;
+begin
+  FIndex.Clear;
+  for I := 0 to FKeys.Count - 1 do
+    FIndex.Add(FKeys[I], I);
+end;
+
+procedure TGpOrderedMap<K, V>.Add(const Key: K; const Value: V);
+var
+  Idx: Integer;
+begin
+  if FIndex.TryGetValue(Key, Idx) then
+    raise EListError.Create('Duplicate key');
+  Idx := FKeys.Count;
+  FKeys.Add(Key);
+  FValues.Add(Value);
+  FIndex.Add(Key, Idx);
+end;
+
+procedure TGpOrderedMap<K, V>.AddOrSetValue(const Key: K; const Value: V);
+var
+  Idx: Integer;
+begin
+  if FIndex.TryGetValue(Key, Idx) then
+    FValues[Idx] := Value
+  else
+    Add(Key, Value);
+end;
+
+function TGpOrderedMap<K, V>.Remove(const Key: K): Boolean;
+var
+  Idx: Integer;
+begin
+  Result := FIndex.TryGetValue(Key, Idx);
+  if not Result then
+    Exit;
+  FIndex.Remove(Key);
+  FKeys.Delete(Idx);
+  FValues.Delete(Idx);
+  RebuildIndex;
+end;
+
+procedure TGpOrderedMap<K, V>.Clear;
+begin
+  FKeys.Clear;
+  FValues.Clear;
+  FIndex.Clear;
+end;
+
+function TGpOrderedMap<K, V>.ContainsKey(const Key: K): Boolean;
+begin
+  Result := FIndex.ContainsKey(Key);
+end;
+
+function TGpOrderedMap<K, V>.TryGetValue(const Key: K; out Value: V): Boolean;
+var
+  Idx: Integer;
+begin
+  Result := FIndex.TryGetValue(Key, Idx);
+  if Result then
+    Value := FValues[Idx]
+  else
+    Value := Default(V);
+end;
+
+function TGpOrderedMap<K, V>.GetValueOrDefault(const Key: K; const ADefault: V): V;
+begin
+  if not TryGetValue(Key, Result) then
+    Result := ADefault;
+end;
+
+function TGpOrderedMap<K, V>.Keys: TArray<K>;
+var
+  I: Integer;
+begin
+  SetLength(Result, FKeys.Count);
+  for I := 0 to FKeys.Count - 1 do
+    Result[I] := FKeys[I];
+end;
+
+function TGpOrderedMap<K, V>.Values: TArray<V>;
+var
+  I: Integer;
+begin
+  SetLength(Result, FValues.Count);
+  for I := 0 to FValues.Count - 1 do
+    Result[I] := FValues[I];
+end;
+
+function TGpOrderedMap<K, V>.GetCount: Integer;
+begin
+  Result := FKeys.Count;
+end;
+
+function TGpOrderedMap<K, V>.GetKey(Index: Integer): K;
+begin
+  Result := FKeys[Index];
+end;
+
+function TGpOrderedMap<K, V>.GetValueByIndex(Index: Integer): V;
+begin
+  Result := FValues[Index];
+end;
+
+function TGpOrderedMap<K, V>.GetItem(Key: K): V;
+begin
+  Result := FValues[FIndex[Key]];
+end;
+
+procedure TGpOrderedMap<K, V>.SetItem(Key: K; Value: V);
+begin
+  AddOrSetValue(Key, Value);
 end;
 
 constructor TGpSet<T>.Create;
