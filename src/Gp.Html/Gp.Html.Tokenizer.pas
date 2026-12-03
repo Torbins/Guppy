@@ -13,7 +13,7 @@ unit Gp.Html.Tokenizer;
 interface
 
 uses
-  System.SysUtils, System.Types;
+  System.SysUtils, System.Types, Gp.Html.Entities;
 
 type
   TGpHtmlTokenKind = (gpHtmlText, gpHtmlStartTag, gpHtmlEndTag, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlProcessingInstruction, gpHtmlError, gpHtmlEOF);
@@ -44,6 +44,11 @@ type
     class function StartTag(const AName: string; const AAttributes: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean): TGpHtmlToken; static; inline;
     class function EndTag(const AName: string): TGpHtmlToken; static; inline;
   end;
+
+  { Tokenizer content model states (HTML5); switchable. }
+  TGpHtmlTokenizerState = (
+    gpHtmlStateData, gpHtmlStateRcdata, gpHtmlStateRawText, gpHtmlStateScriptData, gpHtmlStatePlaintext
+  );
 
   TGpHtmlTokenizer = record
   public
@@ -252,6 +257,38 @@ procedure AddText(var Tokens: TArray<TGpHtmlToken>; const S: string; StartPos, E
 begin
   if EndPos > StartPos then
     AddToken(Tokens, TGpHtmlToken.Text(Copy(S, StartPos, EndPos - StartPos)));
+end;
+
+function IsRcdataName(const AName: string): Boolean;
+begin
+  Result := SameText(AName, 'title') or SameText(AName, 'textarea');
+end;
+
+function IsRawTextName(const AName: string): Boolean;
+begin
+  Result := SameText(AName, 'style') or SameText(AName, 'xmp') or SameText(AName, 'iframe') or
+    SameText(AName, 'noembed') or SameText(AName, 'noframes');
+end;
+
+{ Index of '<' of `</ATagName` (case-insens, boundary), or L+1. }
+function FindClosingTag(const S: string; const AStart, L: Integer; const ATagName: string): Integer;
+var
+  P, Q, TL: Integer;
+begin
+  TL := Length(ATagName);
+  P := AStart;
+  while P <= L do
+  begin
+    if (S[P] = '<') and (P + 1 <= L) and (S[P + 1] = '/') and (P + 1 + TL <= L) and
+      SameText(Copy(S, P + 2, TL), ATagName) then
+    begin
+      Q := P + 2 + TL;
+      if (Q > L) or (S[Q] = '>') or (S[Q] = '/') or IsSpace(S[Q]) then
+        Exit(P);
+    end;
+    Inc(P);
+  end;
+  Result := L + 1;
 end;
 
 function ReadName(const S: string; var I: Integer; const L: Integer): string;
@@ -467,6 +504,57 @@ begin
       Token.Source := '';
       AddToken(Result, Token);
       I := NamePos;
+
+      // HTML5 content-model states: raw text / script / plaintext
+      if not SelfClosing then
+      begin
+        if SameText(Name, 'plaintext') then
+        begin
+          // everything to EOF is character data
+          Token.Kind := gpHtmlText;
+          Token.Name := '';
+          Token.Data := Copy(S, I, L - I + 1);
+          Token.Attributes := nil;
+          Token.SelfClosing := False;
+          Token.Source := '';
+          AddToken(Result, Token);
+          I := L + 1;
+          Continue;
+        end;
+
+        if SameText(Name, 'script') then
+        begin
+          // script data (+ escaped/double-escaped) until matching </script>
+          var CloseAt := FindClosingTag(S, I, L, Name);
+          Token.Kind := gpHtmlText;
+          Token.Name := '';
+          Token.Data := Copy(S, I, CloseAt - I);
+          Token.Attributes := nil;
+          Token.SelfClosing := False;
+          Token.Source := '';
+          AddToken(Result, Token);
+          I := CloseAt;
+          Continue;
+        end;
+
+        if IsRcdataName(Name) or IsRawTextName(Name) then
+        begin
+          var CloseAt := FindClosingTag(S, I, L, Name);
+          Token.Kind := gpHtmlText;
+          Token.Name := '';
+          if IsRcdataName(Name) then
+            Token.Data := TGpHtmlEntities.DecodeText(Copy(S, I, CloseAt - I))   // RCDATA: character refs
+          else
+            Token.Data := Copy(S, I, CloseAt - I);   // RAWTEXT: no character refs
+          Token.Attributes := nil;
+          Token.SelfClosing := False;
+          Token.Source := '';
+          AddToken(Result, Token);
+          I := CloseAt;
+          Continue;
+        end;
+      end;
+
       Continue;
     end;
 
