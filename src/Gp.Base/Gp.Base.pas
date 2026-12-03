@@ -118,6 +118,17 @@ type
     function IsEmpty: Boolean;
   end;
 
+  { Cancellation token + source combined: Cancel (source) / IsCancelled (token).
+    Shared; cancellation is one-way (no reset). }
+  TGpCancellation = class
+  strict private
+    FCancelled: Boolean;
+  public
+    constructor Create;
+    procedure Cancel;
+    function IsCancelled: Boolean;
+  end;
+
   TGpSignalBase = class
   public
     procedure UnsubscribeById(const AId: Integer); virtual; abstract;
@@ -384,6 +395,22 @@ end;
 function TGpWeak<T>.IsEmpty: Boolean;
 begin
   Result := FTarget = nil;
+end;
+
+constructor TGpCancellation.Create;
+begin
+  inherited Create;
+  FCancelled := False;
+end;
+
+procedure TGpCancellation.Cancel;
+begin
+  FCancelled := True;
+end;
+
+function TGpCancellation.IsCancelled: Boolean;
+begin
+  Result := FCancelled;
 end;
 
 class operator TGpSubscription.Initialize(out Dest: TGpSubscription);
