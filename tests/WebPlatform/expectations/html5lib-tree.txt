@@ -1,6 +1,8 @@
 # Keys of cases GeckoPas is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
+adoption01#12	<table>A<td>B</td>C</table>
 adoption01#16	<b><b><b><b>x</b></b></b></b>y
+adoption02#4	<a><table><marquee></table><a>
 blocks#1	<!doctype html><p>foo<address>bar<p>baz
 blocks#2	<!doctype html><address><p>foo</address>bar
 blocks#3	<!doctype html><p>foo<article>bar<p>baz
@@ -99,7 +101,6 @@ domjs-unsafe#31	<body></body><!DOCTYPE html>
 domjs-unsafe#32	<table><!DOCTYPE html></table>
 domjs-unsafe#33	<select><!DOCTYPE html></select>
 domjs-unsafe#34	<table><colgroup><!DOCTYPE html></colgroup></table>
-domjs-unsafe#35	<table><colgroup><!--test--></colgroup></table>
 domjs-unsafe#36	<table><colgroup><html></colgroup></table>
 domjs-unsafe#38	<select><!--test--></select>
 domjs-unsafe#39	<select><html></select>
@@ -301,13 +302,31 @@ scriptdata01#24	FOO<script type="text/plain">'<!-- <sCrIpt\\'</script>BAR
 scriptdata01#25	FOO<script type="text/plain">'<!-- <sCrIpt/'</script>BAR</script>QUX
 scriptdata01#26	FOO<script><!--<script>-></script>--></script>QUX
 search-element#2	<!doctype html><search><p>foo</search>bar
+tables01#1	<table><th>
+tables01#2	<table><td>
+tables01#3	<table><col foo='bar'>
+tables01#4	<table><colgroup></html>foo
 tables01#5	<table></table><p>foo
+tables01#6	<table></body></caption></col></colgroup></html></tbody></td></tfoot></th></t...
+tables01#7	<table><select><option>3</select></table>
+tables01#8	<table><select><table></table></select></table>
+tables01#9	<table><select></table>
+tables01#10	<table><select><option>A<tr><td>B</td></tr></table>
+tables01#11	<table><td></body></caption></col></colgroup></html>foo
+tables01#12	<table><td>A</table>B
+tables01#13	<table><tr><caption>
+tables01#14	<table><tr></body></caption></col></colgroup></html></td></th><td>foo
+tables01#15	<table><td><tr>
+tables01#16	<table><td><button><td>
+tables01#19	<table>a<!doctype html>
 template#1	<body><template>Hello</template>
 template#3	<template></template><div></div>
 template#6	<div><template><div><span></template><b>
 template#8	<div></template></div>
 template#9	<table><template></template></table>
 template#10	<table><template></template></div>
+template#11	<table><div><template></template></div>
+template#12	<table><template></template><div></div>
 template#13	<table>   <template></template></table>
 template#14	<table><tbody><template></template></tbody>
 template#15	<table><tbody><template></tbody></template>
@@ -321,18 +340,12 @@ template#23	<select><option><template></template></select>
 template#24	<select><template>
 template#25	<select><option></option><template>
 template#26	<select><option></option><template><option>
-template#27	<table><thead><template><td></template></table>
 template#28	<table><template><thead></template></table>
-template#29	<body><table><template><td></tr><div></template></table>
 template#30	<table><template><thead></template></thead></table>
 template#31	<table><thead><template><tr></template></table>
-template#32	<table><template><tr></template></table>
-template#34	<table><template><tr><template><td></template></tr></template></table>
-template#35	<table><template><tr><template><td></td></template></tr></template></table>
-template#36	<table><template><td></template>
+template#33	<table><tr><template><td>
 template#37	<body><template><td></td></template>
 template#38	<body><template><template><tr></tr></template><td></td></template>
-template#39	<table><colgroup><template><col>
 template#50	<body><template><script>var i = 1;</script><td></td></template>
 template#54	<body><template><td></td></tr><td></td></template>
 template#58	<body><template><td></td></table><td></td></template>
@@ -344,7 +357,6 @@ template#66	<body><template><!--comment--></template>
 template#67	<body><template><style></style><td></td></template>
 template#68	<body><template><meta><td></td></template>
 template#69	<body><template><link><td></td></template>
-template#70	<body><table><colgroup><template><col></col></template></colgroup></table></b...
 template#77	<body><template><template><b><template></template></template>text</template>
 template#79	<body><template><col></colgroup>
 template#82	<body><template><col></div>
@@ -352,8 +364,8 @@ template#88	<template><template>
 template#101	<template><template><script>var i
 template#102	<template><template><style>var i
 template#108	<dummy><template><span></dummy>
+template#109	<body><table><tr><td><select><template>Foo</template><caption>A</table>
 template#110	<body></body><template>
-template#114	<!DOCTYPE HTML><dummy><table><template><table><template><table><script>
 template#116	<template><form><input name="q"></form><div>second</div></template>
 template#118	<table><form></table>
 template#120	<form><form>
@@ -376,6 +388,7 @@ tests1#16	<head></html>
 tests1#17	</head>
 tests1#18	</body>
 tests1#19	</html>
+tests1#20	<b><table><td><i></table>
 tests1#29	<p><hr></p>
 tests1#36	<
 tests1#40	<?
@@ -384,6 +397,7 @@ tests1#45	<!COMMENT>
 tests1#48	<!COM--MENT>
 tests1#50	<!DOCTYPE html><style> EOF
 tests1#53	<p id=a><b><p id=b></b>TEST
+tests1#54	<b id=a><p><b id=b></p></b>TEST
 tests1#55	<!DOCTYPE html><title>U-test</title><body><div><p>Test<u></p></div></body>
 tests1#56	<!DOCTYPE html><font><table></font></table></font>
 tests1#59	<b>A<cite>B<div>C
@@ -403,8 +417,10 @@ tests1#84	<title><meta></title><link><title><meta></title>
 tests1#85	<style><!--</style><meta><script>--><link></script>
 tests1#88	<body><body><base><link><meta><title><p></title><body><p></body>
 tests1#89	<textarea><p></textarea>
+tests1#94	<b><table><td></b><i></table>
 tests1#101	<html><head><title></title><body></body></html>
 tests1#103	<ul><li></li><div><li></div><li><li><div><li><address><li><b><em></b><li></ul>
+tests1#106	<h1><table><td><h3></table><h3></h1>
 tests1#110	</strong></b></em></i></u></strike></s></blink></tt></pre></big></small></fon...
 tests14#1	<!DOCTYPE html><html><body><xyz:abc></xyz:abc>
 tests14#2	<!DOCTYPE html><html><body><xyz:abc></xyz:abc><span></span>
@@ -413,6 +429,10 @@ tests14#4	<!DOCTYPE html><html xml:lang=bar><html xml:lang=foo>
 tests14#5	<!DOCTYPE html><html 123=456>
 tests14#6	<!DOCTYPE html><html 123=456><html 789=012>
 tests14#7	<!DOCTYPE html><html><body 789=012>
+tests15#7	<!doctype html><table> X<meta></table>
+tests15#8	<!doctype html><table> x</table>
+tests15#9	<!doctype html><table> x </table>
+tests15#10	<!doctype html><table><tr> x</table>
 tests15#14	<!DOCTYPE html><object></html>
 tests16#1	<!doctype html><script>
 tests16#2	<!doctype html><script>a
@@ -585,6 +605,8 @@ tests16#192	<iframe>...<!--X->...<!--/X->...</iframe>
 tests16#193	<xmp><!--<xmp></xmp>--></xmp>
 tests16#194	<noembed><!--<noembed></noembed>--></noembed>
 tests16#195	<!doctype html><table>\n
+tests17#5	<!doctype html><table><caption><select><tr>
+tests17#13	<!doctype html><table><tr></table>a
 tests18#1	<plaintext></plaintext>
 tests18#2	<!doctype html><plaintext></plaintext>
 tests18#3	<!doctype html><html><plaintext></plaintext>
@@ -592,19 +614,22 @@ tests18#4	<!doctype html><head><plaintext></plaintext>
 tests18#5	<!doctype html><html><noscript><plaintext></plaintext>
 tests18#6	<!doctype html></head><plaintext></plaintext>
 tests18#7	<!doctype html><body><plaintext></plaintext>
+tests18#8	<!doctype html><table><plaintext></plaintext>
+tests18#11	<!doctype html><table><td><plaintext></plaintext>
 tests18#12	<!doctype html><table><caption><plaintext></plaintext>
+tests18#13	<!doctype html><table><colgroup><plaintext></plaintext>
 tests18#14	<!doctype html><select><plaintext></plaintext>X
+tests18#15	<!doctype html><table><select><plaintext>a<caption>b
 tests18#17	<!doctype html><body></body><plaintext></plaintext>
 tests18#20	<!doctype html><body></body></html><plaintext></plaintext>
-tests18#26	<!doctype html><table><caption><style></script></style>abc
 tests18#28	<!doctype html><select><script></style></script>abc
+tests18#35	<!doctype html><table><tr></tbody><tfoot>
 tests19#4	<!doctype html><body><p><pre>
 tests19#7	<!doctype html><p><h1>
 tests19#8	<!doctype html><isindex type="hidden">
 tests19#10	<!doctype html><ruby><div><span><rp>
 tests19#13	<!doctype html><ruby><div><span><rt>
 tests19#23	<!doctype html><p></h3>foo
-tests19#26	<!doctype html><table>  <!--foo-->
 tests19#28	<!doctype html><select><option><option>
 tests19#29	<!doctype html><select><option></optgroup>
 tests19#30	<!doctype html><dd><optgroup><dd>
@@ -621,9 +646,13 @@ tests19#104	<!doctype html><figcaption><article></figcaption>a
 tests19#105	<!doctype html><summary><article></summary>a
 tests2#1	<!DOCTYPE html>Test
 tests2#2	<textarea>test</div>test
+tests2#3	<table><td>
+tests2#4	<table><td>test</tbody></table>
 tests2#11	<!DOCTYPE html><dt><div><dd>
 tests2#12	<script></x
+tests2#13	<table><plaintext><td>
 tests2#14	<plaintext></plaintext>
+tests2#15	<!DOCTYPE html><table><tr>TEST
 tests2#16	<!DOCTYPE html><body t1=1><body t2=2><body t3=3 t4=4>
 tests2#17	</b test
 tests2#18	<!DOCTYPE html></b test<b &=&amp>X
@@ -641,6 +670,7 @@ tests2#30	<!DOCTYPE html><p></P>X
 tests2#31	&AMP
 tests2#32	&AMp;
 tests2#33	<!DOCTYPE html><html><head></head><body><thisISasillyTESTelementNameToMakeSur...
+tests2#36	<!DOCTYPE html><table><caption>test TEST</caption><td>test
 tests2#40	<!DOCTYPE html><datalist><option>foo</datalist>bar
 tests2#41	<!DOCTYPE html><font><input><input></font>
 tests2#45	<!DOCTYPE html> <!DOCTYPE html>
@@ -760,6 +790,8 @@ tests6#4	<!doctype html><title><!--&amp;--></title>
 tests6#5	<!doctype>
 tests6#6	<!---x
 tests6#14	<button><button>
+tests6#15	<table><tr><td></th>
+tests6#16	<table><caption><td>
 tests6#17	<table><caption><div>
 tests6#18	</caption><div>
 tests6#19	<table><caption><div></caption>
@@ -767,7 +799,9 @@ tests6#20	<table><caption></table>
 tests6#21	</table><div>
 tests6#22	<table><caption></body></col></colgroup></html></tbody></td></tfoot></th></th...
 tests6#23	<table><caption><div></div>
+tests6#24	<table><tr><td></body></caption></col></colgroup></html>
 tests6#25	</table></tbody></tfoot></thead></tr><div>
+tests6#26	<table><colgroup>foo
 tests6#28	<table><colgroup></col>
 tests6#30	</frameset><frame>
 tests6#32	</body><div>
@@ -779,23 +813,24 @@ tests6#40	<table><tbody></body></caption></col></colgroup></html></td></th></tr>
 tests6#41	<table><tbody></div>
 tests6#43	<table></body></caption></col></colgroup></html></tbody></td></tfoot></th></t...
 tests7#1	<!doctype html><body><title>X</title>
+tests7#2	<!doctype html><table><title>X</title></table>
 tests7#4	<!doctype html></head><title>X</title>
 tests7#5	<!doctype html></head><base>X
 tests7#6	<!doctype html></head><basefont>X
 tests7#7	<!doctype html></head><bgsound>X
+tests7#8	<!doctype html><table><meta></table>
 tests7#10	<!doctype html><html> <head>
 tests7#11	<!doctype html> <head>
-tests7#12	<!doctype html><table><style> <tr>x </style> </table>
-tests7#13	<!doctype html><table><TBODY><script> <tr>x </script> </table>
 tests7#14	<!doctype html><p><applet><p>X</p></applet>
 tests7#15	<!doctype html><p><object type="application/x-non-existant-plugin"><p>X</p></...
-tests7#19	<!doctype html><table><input type=hidDEN></table>
-tests7#21	<!doctype html><table>  <input type=hidDEN></table>
-tests7#22	<!doctype html><table>  <input type='hidDEN'></table>
+tests7#24	<!doctype html><table><select>X<tr>
 tests7#25	<!doctype html><select>X</select>
 tests7#26	<!DOCTYPE hTmL><html></html>
 tests7#27	<!DOCTYPE HTML><html></html>
+tests7#32	A<table><tr> B</tr> B</table>
+tests7#33	A<table><tr> B</tr> </em>C</table>
 tests7#34	<select><keygen>
+tests8#7	x<table>x
 tests_innerHTML_1#11	<a>
 tests_innerHTML_1#21	</table><span>
 tests_innerHTML_1#22	<span></table>
@@ -854,11 +889,17 @@ webkit01#29	<html><body><ruby><div><rp>xx</rp></div></ruby></body></html>
 webkit01#30	<html><body><ruby><div><rt>xx</rt></div></ruby></body></html>
 webkit01#33	<dd><dd><dt><dt><dd><li><li>
 webkit01#35	<head></head>\n<body></body>
+webkit01#37	<kbd><table></kbd><col><select><tr>
 webkit02#3	<p id="status"><noscript><strong>A</strong></noscript><span>B</span></p>
 webkit02#4	<div><sarcasm><div></div></sarcasm></div>
+webkit02#7	<table><td></thead>A
+webkit02#8	<table><td></tfoot>A
+webkit02#9	<table><thead><td></tbody>A
 webkit02#10	<legend>test</legend>
+webkit02#11	<table><input>
 webkit02#22	</foreignObject><plaintext><div>foo</div>
 webkit02#26	<select><hr>
+webkit02#31	<table><tr><td><select><hr>
 webkit02#38	<select><div>div 1</div><button>button</button><div>div 2</div><datalist><opt...
 webkit02#39	<select><button>button</select>
 webkit02#40	<select><datalist>datalist</select>

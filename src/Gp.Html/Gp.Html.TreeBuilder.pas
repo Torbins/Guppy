@@ -332,7 +332,12 @@ type
   TGpHtmlInsertionMode = (
     gpHtmlImInitial, gpHtmlImBeforeHtml, gpHtmlImBeforeHead, gpHtmlImInHead,
     gpHtmlImAfterHead, gpHtmlImInBody, gpHtmlImAfterBody, gpHtmlImAfterAfterBody,
-    gpHtmlImAfterAfterFrameset);
+    gpHtmlImAfterAfterFrameset,
+    // PLAN 23.d: table insertion modes + foster parenting
+    gpHtmlImInTable, gpHtmlImInTableBody, gpHtmlImInRow, gpHtmlImInCell,
+    gpHtmlImInCaption, gpHtmlImInColumnGroup, gpHtmlImInColumn,
+    gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow, gpHtmlImInSelectInCell
+  );
 
 function IsHeadContentElement(const Name: string): Boolean;
 begin
@@ -364,6 +369,45 @@ end;
 function IsPEndName(const Name: string): Boolean;
 begin
   Result := IsBlockCloseP(Name);
+end;
+
+// ---------- PLAN 23.d: table structure helpers ----------
+
+function IsTableContextElement(const Name: string): Boolean; inline;
+begin
+  // Elements that can be direct children of <table> (and switch to a table sub-mode)
+  Result := (Name = 'caption') or (Name = 'colgroup') or (Name = 'col') or
+    (Name = 'tbody') or (Name = 'thead') or (Name = 'tfoot') or
+    (Name = 'tr') or (Name = 'td') or (Name = 'th') or (Name = 'table');
+end;
+
+function IsCellElement(const Name: string): Boolean; inline;
+begin
+  Result := (Name = 'td') or (Name = 'th');
+end;
+
+function IsTableBodyElement(const Name: string): Boolean; inline;
+begin
+  Result := (Name = 'tbody') or (Name = 'thead') or (Name = 'tfoot');
+end;
+
+function IsColumnGroupElement(const Name: string): Boolean; inline;
+begin
+  Result := (Name = 'colgroup') or (Name = 'col');
+end;
+
+function IsTableStructureElement(const Name: string): Boolean; inline;
+begin
+  Result := IsTableContextElement(Name);
+end;
+
+function IsFosterParentingElement(const Name: string): Boolean; inline;
+begin
+  // Elements that are foster-parented (moved out of a table context) when they
+  // appear where they are not allowed. style/script/template are inserted
+  // directly instead of foster-parented (they are raw-text / parser-inserted).
+  Result := not IsTableContextElement(Name) and not SameText(Name, 'style') and
+    not SameText(Name, 'script') and not SameText(Name, 'template');
 end;
 
 class function TGpHtmlTreeBuilder.Build(const ASource: string): TGpHtmlNode;
@@ -669,9 +713,716 @@ var
       Exit;
     end;
     if IsBlockCloseP(LName) and HasInScope('p') then CloseP;
+    if LName = 'table' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInTable;
+      Exit;
+    end;
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
     if IsFormattingElement(LName) and not AT.SelfClosing then
       Formatting.Add(Element);   // PLAN 23.c
+  end;
+
+  // ---------- PLAN 23.d: table insertion modes + foster parenting ----------
+
+  function FindTableInStack: TGpHtmlNode;
+  var
+    I: Integer;
+  begin
+    Result := nil;
+    for I := Stack.Count - 1 downto 0 do
+      if SameText(TGpHtmlNode(Stack[I]).Name, 'table') then
+      begin
+        Result := TGpHtmlNode(Stack[I]);
+        Exit;
+      end;
+  end;
+
+  procedure FosterParentNode(const ANode: TGpHtmlNode);
+  var
+    Table: TGpHtmlNode;
+    Parent: TGpHtmlNode;
+    Prev: TGpHtmlNode;
+    I, J: Integer;
+  begin
+    Table := FindTableInStack;
+    if Table = nil then Exit;
+    Parent := Table.FParent;
+    if Parent = nil then Exit;
+
+    // Text nodes: merge with the previous sibling if it is text directly before the table
+    if ANode.Kind = TGpHtmlNodeKind.gpHtmlText then
+    begin
+      Prev := nil;
+      for I := 0 to Length(Parent.FChildren) - 1 do
+        if Parent.FChildren[I] = Table then
+        begin
+          if I > 0 then Prev := Parent.FChildren[I - 1];
+          Break;
+        end;
+      if (Prev <> nil) and (Prev.Kind = TGpHtmlNodeKind.gpHtmlText) then
+      begin
+        Prev.FData := Prev.FData + ANode.FData;
+        ANode.Free;
+        Exit;
+      end;
+    end;
+
+    // Insert ANode before Table in Parent's children
+    if ANode.FParent <> nil then
+      ANode.FParent.RemoveChild(ANode);
+    for I := 0 to Length(Parent.FChildren) - 1 do
+      if Parent.FChildren[I] = Table then
+      begin
+        SetLength(Parent.FChildren, Length(Parent.FChildren) + 1);
+        for J := High(Parent.FChildren) downto I + 1 do
+          Parent.FChildren[J] := Parent.FChildren[J - 1];
+        Parent.FChildren[I] := ANode;
+        ANode.FParent := Parent;
+        Break;
+      end;
+  end;
+
+  // Pop from the stack down to (and keeping) the <table> element. Used when a
+  // table structure element appears inside a <select> that is inside a table.
+  procedure PopToTableKeep;
+  var
+    N: string;
+  begin
+    while Stack.Count > 0 do
+    begin
+      N := TGpHtmlNode(Stack[Stack.Count - 1]).Name;
+      if SameText(N, 'table') then Break;
+      Pop;
+    end;
+  end;
+
+  // Pop from the stack until (and including) the <table> element.
+  procedure PopUntilTable;
+  begin
+    while Stack.Count > 0 do
+    begin
+      Pop;
+      if (Stack.Count > 0) and SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'table') then
+      begin
+        Pop;   // pop the table itself
+        Break;
+      end;
+    end;
+    // After the loop the popped table is no longer on the stack; the node above
+    // it (if any) is the new top. If the stack is empty, Top returns Document.
+  end;
+
+  procedure CloseTable;
+  begin
+    PopUntilTable;
+    Mode := gpHtmlImAfterBody;
+  end;
+
+  function CurrentTableChild(const AName: string): TGpHtmlNode;
+  // Find the last child of the current table with the given name, or nil.
+  var
+    Table: TGpHtmlNode;
+    I: Integer;
+  begin
+    Result := nil;
+    Table := FindTableInStack;
+    if Table = nil then Exit;
+    for I := Length(Table.FChildren) - 1 downto 0 do
+      if SameText(Table.FChildren[I].Name, AName) then
+      begin
+        Result := Table.FChildren[I];
+        Exit;
+      end;
+  end;
+
+  procedure ProcInTable(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
+      else
+        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        // Mismatched end tags in table context are ignored
+        Exit;
+      end;
+      Exit;
+    end;
+    // start tags
+    if LName = 'caption' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInCaption;
+      Exit;
+    end;
+    if LName = 'colgroup' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInColumnGroup;
+      Exit;
+    end;
+    if LName = 'col' then
+    begin
+      if (Stack.Count = 0) or not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'colgroup') then
+        InsertElement('colgroup', nil, False);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInColumnGroup;
+      Exit;
+    end;
+    if IsTableBodyElement(LName) then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInTableBody;
+      Exit;
+    end;
+    if LName = 'tr' then
+    begin
+      if (Stack.Count = 0) or (not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tbody') and
+        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'thead') and
+        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tfoot')) then
+        InsertElement('tbody', nil, False);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInRow;
+      Exit;
+    end;
+    if IsCellElement(LName) then
+    begin
+      if (Stack.Count = 0) or (not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tbody') and
+        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'thead') and
+        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tfoot')) then
+        InsertElement('tbody', nil, False);
+      if not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tr') then
+        InsertElement('tr', nil, False);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInCell;
+      Exit;
+    end;
+    if LName = 'table' then
+    begin
+      PopUntilTable;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInTable;
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      // Foster parent select before the table, push onto stack, switch to in-select-in-table
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      FosterParentNode(Element);
+      Stack.Add(Element);
+      Mode := gpHtmlImInSelectInTable;
+      Exit;
+    end;
+    // style / script / template: insert directly into table
+    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    // Anything else: foster parent, push onto stack, switch to in-body so
+    // subsequent content lands inside the foster-parented element
+    if IsFosterParentingElement(LName) then
+    begin
+      Element := TGpHtmlNode.Create(gpHtmlElement, LName);
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := AT.SelfClosing;
+      FosterParentNode(Element);
+      Stack.Add(Element);
+      Mode := gpHtmlImInBody;
+      Exit;
+    end;
+  end;
+
+  procedure ProcInTableBody(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      // Text directly in tbody/thead/tfoot (not in a cell) is foster-parented
+      if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
+      else
+        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if IsTableBodyElement(LName) then
+        begin
+          PopUntil(LName);
+          Mode := gpHtmlImInTable;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        Exit; // ignore mismatched end tags
+      end;
+      Exit;
+    end;
+    // start tags
+    if LName = 'tr' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInRow;
+      Exit;
+    end;
+    if IsTableBodyElement(LName) then
+    begin
+      // Nested tbody/thead/tfoot closes the current one
+      PopUntil(LName);
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+      Exit;
+    end;
+    if IsCellElement(LName) then
+    begin
+      // <td>/<th> directly in table body: create implicit tr
+      if not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tr') then
+        InsertElement('tr', nil, False);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInCell;
+      Exit;
+    end;
+    if IsTableStructureElement(LName) then
+    begin
+      // Table structure element in table body: close body, reprocess in table
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'table' then
+    begin
+      CloseTable;
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      // Foster parent select before the table
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      FosterParentNode(Element);
+      Stack.Add(Element);
+      Mode := gpHtmlImInSelectInTable;
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if IsFosterParentingElement(LName) then
+    begin
+      // Process as in body: insert into current context
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+  end;
+
+  procedure ProcInRow(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      // Text directly in tr (not in a cell) is foster-parented
+      if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
+      else
+        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'tr' then
+        begin
+          PopUntil('tr');
+          Mode := gpHtmlImInTableBody;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        Exit;
+      end;
+      Exit;
+    end;
+    // start tags
+    if IsCellElement(LName) then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInCell;
+      Exit;
+    end;
+    if LName = 'tr' then
+    begin
+      // New tr closes the previous tr
+      PopUntil('tr');
+      InsertElement('tr', nil, False);
+      Mode := gpHtmlImInRow;
+      Exit;
+    end;
+    if IsTableStructureElement(LName) then
+    begin
+      // Table structure element in row: close row, close table body, reprocess in table
+      PopUntil('tr');
+      // Pop the table body element if present, to get back to <table> context
+      if (Stack.Count > 0) and IsTableBodyElement(TGpHtmlNode(Stack[Stack.Count - 1]).Name) then
+        Pop;
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'table' then
+    begin
+      CloseTable;
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      // Foster parent select before the table
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      FosterParentNode(Element);
+      Stack.Add(Element);
+      Mode := gpHtmlImInSelectInTable;
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if IsFosterParentingElement(LName) then
+    begin
+      // Process as in body: insert into current context
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+  end;
+
+  procedure ProcInCell(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      InsertText(AT.Data);
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlCData then
+    begin
+      Top.AppendChild(TGpHtmlNode.Create(gpHtmlCData, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if IsCellElement(LName) then
+        begin
+          PopUntil(LName);
+          Mode := gpHtmlImInRow;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        Exit;
+      end;
+      Exit;
+    end;
+    // start tags
+    if IsCellElement(LName) then
+    begin
+      // New cell closes the previous cell
+      PopUntil(LName);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInCell;
+      Exit;
+    end;
+    if IsTableStructureElement(LName) then
+    begin
+      // Table structure element in cell: close cell, reprocess in row
+      PopUntil(LName);
+      // We popped the cell. Now we're in row context. Reprocess in row mode.
+      Mode := gpHtmlImInRow;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'table' then
+    begin
+      CloseTable;
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      // <select> inside a cell is inserted directly into the cell
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      Top.AppendChild(Element);
+      Stack.Add(Element);
+      Mode := gpHtmlImInSelectInTable;
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if IsFosterParentingElement(LName) then
+    begin
+      // Process as in body: insert into current context
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+  end;
+
+  procedure ProcInCaption(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      InsertText(AT.Data);
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'caption' then
+        begin
+          PopUntil('caption');
+          Mode := gpHtmlImInTable;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        Exit;
+      end;
+      Exit;
+    end;
+    // start tags: most elements go into caption; table elements close caption
+    if IsTableStructureElement(LName) then
+    begin
+      // Close caption, reprocess in table mode
+      PopUntil('caption');
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      Top.AppendChild(Element);
+      Stack.Add(Element);
+      Mode := gpHtmlImInSelectInTable;
+      Exit;
+    end;
+    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+  end;
+
+  procedure ProcInColumnGroup(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
+      else
+        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'colgroup' then
+        begin
+          PopUntil('colgroup');
+          Mode := gpHtmlImInTable;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        Exit;
+      end;
+      Exit;
+    end;
+    if LName = 'col' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'table' then
+    begin
+      CloseTable;
+      Exit;
+    end;
+    // Anything else: close colgroup, reprocess in table
+    Mode := gpHtmlImInTable;
+    Reprocess := True;
+  end;
+
+  procedure ProcInColumn(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
+      else
+        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'col' then
+        begin
+          PopUntil('col');
+          Mode := gpHtmlImInColumnGroup;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        Exit;
+      end;
+      Exit;
+    end;
+    // Any start tag in column mode: close col, reprocess in column group
+    while Stack.Count > 0 do
+    begin
+      Pop;
+      if SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'col') then Break;
+    end;
+    Mode := gpHtmlImInColumnGroup;
+    Reprocess := True;
+  end;
+
+  procedure ProcInSelectInTable(const AT: TGpHtmlToken);
+  // <select> is open inside a table context. Table structure elements close the
+  // select and the table, then reprocess. Other elements go into the select.
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+    begin
+      if LName = 'select' then
+      begin
+        PopUntil('select');
+        Mode := gpHtmlImInTable;
+        Exit;
+      end;
+      if LName = 'table' then
+      begin
+        CloseTable;
+        Exit;
+      end;
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      // Text, etc.: process as in body (into select)
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+        InsertText(AT.Data);
+      Exit;
+    end;
+    // start tags
+    if LName = 'table' then
+    begin
+      // New table: close select and table, insert new table after old one
+      PopUntilTable;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInTable;
+      Exit;
+    end;
+    if IsTableStructureElement(LName) then
+    begin
+      // Table structure element: pop down to table (keep table), reprocess in table mode
+      PopToTableKeep;
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      // Nested select: close current select, then insert new one
+      PopUntil('select');
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      Top.AppendChild(Element);
+      Stack.Add(Element);
+      Exit;
+    end;
+    // Anything else: process as in body (into select, which is the current top)
+    InsertElement(LName, AT.Attributes, AT.SelfClosing);
   end;
 
 begin
@@ -911,6 +1662,25 @@ begin
               if (Stack.Count = 0) or (Top <> Body) then Stack.Add(Body);
               Reprocess := True;
             end;
+
+          // ---- PLAN 23.d: table modes ----
+          gpHtmlImInTable:
+            ProcInTable(T);
+          gpHtmlImInTableBody:
+            ProcInTableBody(T);
+          gpHtmlImInRow:
+            ProcInRow(T);
+          gpHtmlImInCell:
+            ProcInCell(T);
+          gpHtmlImInCaption:
+            ProcInCaption(T);
+          gpHtmlImInColumnGroup:
+            ProcInColumnGroup(T);
+          gpHtmlImInColumn:
+            ProcInColumn(T);
+          gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow,
+          gpHtmlImInSelectInCell:
+            ProcInSelectInTable(T);
 
           // ---- after after body ----
           gpHtmlImAfterAfterBody, gpHtmlImAfterAfterFrameset:
