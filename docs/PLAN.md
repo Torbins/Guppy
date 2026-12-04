@@ -132,7 +132,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 23. 🟡 `TGpHtmlTreeBuilder`: simple stack builder, void elements, mismatched-tag tolerance.
     - 23.a ✅ Baseline via R8 (`GpHtml5libTreeTests`): **39/1973** pass, 81 skipped (`#script-on`, SVG/MathML fragment contexts) (2026-12-02). 1,583 failures start at the missing implied `<html>` (23.b).
     - 23.b Insertion modes (initial → after after frameset); implied `<html>`/`<head>`/`<body>`; implied end tags.
-    - 23.c Active formatting elements + adoption agency algorithm.
+    - 23.c ?? Active formatting elements + adoption agency algorithm (staged). Track active formatting (`a,b,big,code,em,font,i,nobr,s,small,strike,strong,tt,u`); simplified adoption agency for formatting end tags (pop through + drop; orphan ignored). **Remaining gaps:** no furthest-block re-parenting, no markers, no reconstruct-active-formatting reopening, no furthest-block/`<a>`-in-`<a>` nuance. Verified `GpHtml23cTests`; conformance 864>865 no regressions.
     - 23.d Tables: in-table modes + foster parenting.
     - 23.e `<template>` insertion mode + template contents owner document (closes 24's staging).
     - 23.f Foreign content (SVG/MathML namespaces, attribute adjustments). Requires namespaces (25.e).
@@ -147,7 +147,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 25.c `TGpAttr` as a node object (`ownerElement`, `value` setter) or document the record choice in an ADR.
     - 25.d `compareDocumentPosition`, `contains`, `isEqualNode`, `normalize`, `ownerDocument`, `previousSibling`/`nextSibling`, `parentElement`, `TreeWalker`/`NodeIterator`, `Range` (needed for selection 39/51).
     - 25.e Namespaces (`namespaceURI`, `createElementNS`, `getAttributeNS`) — prerequisite for 23.f and SVG.
-    - 25.g `GetElementById` / id matching uses `SameText` (case-insensitive); spec is case-sensitive in no-quirks documents. Fix + test.
+    - 25.g ? `GetElementById` / id matching case-sensitive (no-quirks); was `SameText`. `GpDomGetElementByIdCaseTests`.
     - 25.h `TGpElement.ClassName` property hides `TObject.ClassName` (compiler W1009; also W1045 on `FName`). Rename to `ClassAttr`/`ClassNameAttr` before bindings (46) rely on RTTI names.
     - 25.f Shadow DOM completion: `mode`, slots/`assignedNodes`, `slotchange`, shadow-aware selectors (`:host`, `::slotted`) — or keep staged with explicit list.
 26. ⬜ **HTML element interfaces.** `TGpHTMLDocument`, `TGpHTMLElement`, `TGpHTMLInputElement`, … WebIDL-shaped; `webidl/` is still empty.
