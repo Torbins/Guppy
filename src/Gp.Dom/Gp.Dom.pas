@@ -640,7 +640,8 @@ begin
   Result := nil;
   if Root = nil then
     Exit;
-  if (Root.Kind = gpNodeElement) and SameText(TGpElement(Root).Id, AId) then
+  // PLAN 25.g: id matching is case-sensitive (no-quirks)
+  if (Root.Kind = gpNodeElement) and (TGpElement(Root).Id = AId) then
     Exit(TGpElement(Root));
   for var C in Root.Children do
   begin
