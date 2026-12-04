@@ -346,6 +346,7 @@ template#31	<table><thead><template><tr></template></table>
 template#33	<table><tr><template><td>
 template#37	<body><template><td></td></template>
 template#38	<body><template><template><tr></tr></template><td></td></template>
+template#39	<table><colgroup><template><col>
 template#50	<body><template><script>var i = 1;</script><td></td></template>
 template#54	<body><template><td></td></tr><td></td></template>
 template#58	<body><template><td></td></table><td></td></template>
@@ -357,6 +358,7 @@ template#66	<body><template><!--comment--></template>
 template#67	<body><template><style></style><td></td></template>
 template#68	<body><template><meta><td></td></template>
 template#69	<body><template><link><td></td></template>
+template#70	<body><table><colgroup><template><col></col></template></colgroup></table></b...
 template#77	<body><template><template><b><template></template></template>text</template>
 template#79	<body><template><col></colgroup>
 template#82	<body><template><col></div>

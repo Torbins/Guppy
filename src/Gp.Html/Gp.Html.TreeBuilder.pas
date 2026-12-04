@@ -336,7 +336,9 @@ type
     // PLAN 23.d: table insertion modes + foster parenting
     gpHtmlImInTable, gpHtmlImInTableBody, gpHtmlImInRow, gpHtmlImInCell,
     gpHtmlImInCaption, gpHtmlImInColumnGroup, gpHtmlImInColumn,
-    gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow, gpHtmlImInSelectInCell
+    gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow, gpHtmlImInSelectInCell,
+    // PLAN 23.e: <template> insertion mode
+    gpHtmlImInTemplate
   );
 
 function IsHeadContentElement(const Name: string): Boolean;
@@ -417,6 +419,8 @@ var
   Stack: TList;
   Formatting: TList;   // PLAN 23.c
   Mode: TGpHtmlInsertionMode;
+  TemplateMode: TGpHtmlInsertionMode;   // PLAN 23.e: saved mode before entering <template>
+  TemplateModes: TList<TGpHtmlInsertionMode>;  // PLAN 23.e: nested template mode stack
   TokIdx, N2: Integer;
   LName: string;
   T: TGpHtmlToken;
@@ -717,6 +721,13 @@ var
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInTable;
+      Exit;
+    end;
+    if LName = 'template' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      TemplateMode := Mode;
+      Mode := gpHtmlImInTemplate;
       Exit;
     end;
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
@@ -1221,6 +1232,56 @@ var
     end;
   end;
 
+  procedure ProcInTemplate(const AT: TGpHtmlToken);
+  // PLAN 23.e: <template> insertion mode. Elements go into the template's
+  // content (as children of the template element). Only <template> itself is
+  // allowed to close back out to TemplateMode.
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      InsertText(AT.Data);
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'template' then
+        begin
+          PopUntil('template');
+          // Restore the template mode saved when we entered this template level
+          if TemplateModes.Count > 0 then
+          begin
+            TemplateMode := TemplateModes[TemplateModes.Count - 1];
+            TemplateModes.Delete(TemplateModes.Count - 1);
+          end;
+          Mode := TemplateMode;
+          Exit;
+        end;
+        // Other end tags inside template: pop until matching element (like in body)
+        PopUntil(LName);
+        Exit;
+      end;
+      Exit;
+    end;
+    // start tags
+    if LName = 'template' then
+    begin
+      // Entering a template: save current template mode, switch to template mode
+      TemplateModes.Add(TemplateMode);
+      TemplateMode := Mode;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInTemplate;
+      Exit;
+    end;
+    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+  end;
+
   procedure ProcInCaption(const AT: TGpHtmlToken);
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
@@ -1318,6 +1379,11 @@ var
       CloseTable;
       Exit;
     end;
+    if LName = 'template' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
     // Anything else: close colgroup, reprocess in table
     Mode := gpHtmlImInTable;
     Reprocess := True;
@@ -1358,6 +1424,11 @@ var
       Exit;
     end;
     // Any start tag in column mode: close col, reprocess in column group
+    if LName = 'template' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
     while Stack.Count > 0 do
     begin
       Pop;
@@ -1431,6 +1502,8 @@ begin
   Stack := TList.Create;
   Formatting := TList.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;
+  TemplateMode := gpHtmlImInitial;
+  TemplateModes := TList<TGpHtmlInsertionMode>.Create;
   Html := nil; Head := nil; Body := nil;
   try
     TokIdx := 0;
@@ -1681,6 +1754,8 @@ begin
           gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow,
           gpHtmlImInSelectInCell:
             ProcInSelectInTable(T);
+          gpHtmlImInTemplate:
+            ProcInTemplate(T);
 
           // ---- after after body ----
           gpHtmlImAfterAfterBody, gpHtmlImAfterAfterFrameset:
@@ -1704,10 +1779,12 @@ begin
     Document.Free;
     Stack.Free;
     Formatting.Free;
+    TemplateModes.Free;
     raise;
   end;
   Stack.Free;
   Formatting.Free;
+  TemplateModes.Free;
 end;
 
 end.
