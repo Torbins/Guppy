@@ -35,7 +35,7 @@
 
 Command of record (clean out-of-tree build, no `-U` path, leak check, policy checks): `powershell -File tools/run-tests.ps1`.
 
-Run 2026-12-03, dcc64 37.0 Win64: **78/78 passed** —
+Run 2026-12-03, dcc64 37.0 Win64: **81/81 passed** —
 - `check-style.ps1` PASS (no `with`/`goto`/`FreeOnTerminate`; no `GetMem`/`FillChar` in `src/`; MPL headers), `check-no-gecko.ps1` PASS (sources + PE imports of all 66 built binaries).
 - Packages `GeckoPas`, `GeckoPas.Vcl`, `GeckoPas.Fmx` build.
 - Conformance baselines (no regressions; not a conformance claim): `GpWptUrlTests` pass 322 / fail 582 / skip 0; `GpHtml5libTreeTests` pass 865 / fail 1027 / skip 81; `GpHtml5libTokenizerTests` pass 5592 / fail 1112 / skip 342; `GpConformanceHarnessTests` PASS.
