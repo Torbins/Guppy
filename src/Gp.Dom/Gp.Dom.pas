@@ -941,31 +941,48 @@ begin
   Result := False;
 end;
 
-function SerializeNodeHTML(N: TGpNode; const AChildrenOnly: Boolean): string;
+// PLAN 24.c: raw-text elements are not escaped in serialization
+function IsRawTextSerialization(const TagName: string): Boolean;
+const
+  Raw: array[0..7] of string = ('script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext');
+begin
+  for var I := Low(Raw) to High(Raw) do
+    if Raw[I] = LowerCase(TagName) then Exit(True);
+  Result := False;
+end;
+
+function SerializeNodeHTML(N: TGpNode; const AChildrenOnly: Boolean; const ARawTextParent: Boolean = False): string;
 var
   C: TGpNode;
   A: TGpAttr;
   ChildHTML: string;
+  RawParent, SkipEscape: Boolean;
 begin
   Result := '';
   if N = nil then
     Exit;
+  SkipEscape := ARawTextParent;   // inside raw-text element
   // children first
   ChildHTML := '';
+  RawParent := (N.Kind = gpNodeElement) and IsRawTextSerialization(N.Name);
   for C in N.FChildren do
-    ChildHTML := ChildHTML + SerializeNodeHTML(C, False);
+    ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
   // PLAN 24.b: <template> serializes its Content fragment
   if N is TGpTemplateElement then
   begin
     ChildHTML := '';
     for C in TGpTemplateElement(N).Content.FChildren do
-      ChildHTML := ChildHTML + SerializeNodeHTML(C, False);
+      ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
   end;
   if AChildrenOnly then
     Exit(ChildHTML);
   case N.Kind of
     gpNodeText:
-      Exit(EscapeTextHTML(N.Data));
+      // PLAN 24.c: raw-text children not escaped
+      if SkipEscape then
+        Exit(N.Data)
+      else
+        Exit(EscapeTextHTML(N.Data));
     gpNodeCData:
       Exit('<![CDATA[' + N.Data + ']]>');
     gpNodeComment:
