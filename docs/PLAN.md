@@ -138,9 +138,9 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 23.f Foreign content (SVG/MathML namespaces, attribute adjustments). Requires namespaces (25.e).
     - 23.g Build `Gp.Dom` directly (or via sink interface) instead of `TGpHtmlNode` → `TGpDocument.FromNode` copy.
 24. 🟡 `InnerHTML`, `OuterHTML`, `InsertAdjacentHTML`, `<template>` (`TGpTemplateElement.Content`) staged.
-    - 24.a HTML fragment parsing algorithm with context element (e.g. `innerHTML` on `<tr>`, `<select>`, `<template>`).
-    - 24.b `<template>` content cloned by `Clone` and serialized by `InnerHTML`/`OuterHTML`.
-    - 24.c HTML serialization algorithm conformance (raw-text children, attribute escaping, `<template>`).
+    - 24.a 🟡 HTML fragment parsing algorithm with context element (e.g. `innerHTML` on `<tr>`, `<select>`, `<template>`). `TGpHtmlTreeBuilder.BuildFragment(ASource; AContextTagName='')`; synthetic context root not in output; matching end-tag search stops at context root; `</context>` no-op; children moved back in order. **Remaining gaps:** no raw-text tokenizer initial-state adjustment; no in-table/in-select/in-template fragment insertion modes; `SetInnerHTML` stays context-free. Verified `GpHtml24aTests`; conformance no regressions.
+    - 24.b ✅ `<template>` content cloned by `Clone` (+ deep Content) and serialized by `InnerHTML`/`OuterHTML`. `GpDomTemplateCloneSerializeTests`.
+    - 24.c ✅ HTML serialization algorithm conformance (raw-text children not escaped; `&`/`<`/`>` text escaping; attr `&`+`"` escaping; void; `<template>`; CDATA; comment; doctype). `GpDomSerializationTests`.
 25. 🟡 DOM core node classes present (`TGpDocument`, `TGpDocumentFragment`, `TGpElement`, `TGpText`, `TGpComment`, `TGpCData`, `TGpDocumentType`, `TGpShadowRoot`, `TGpNamedNodeMap`, `TGpHTMLCollection`).
     - 25.a ✅ `Closest` (done in R5).
     - 25.b `TGpNodeList` is `TArray<TGpNode>`; add live `childNodes` NodeList and live `HTMLCollection` (`children`, `getElementsBy*`) with invalidation on mutation.
