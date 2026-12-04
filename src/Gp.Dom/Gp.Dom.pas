@@ -954,6 +954,13 @@ begin
   ChildHTML := '';
   for C in N.FChildren do
     ChildHTML := ChildHTML + SerializeNodeHTML(C, False);
+  // PLAN 24.b: <template> serializes its Content fragment
+  if N is TGpTemplateElement then
+  begin
+    ChildHTML := '';
+    for C in TGpTemplateElement(N).Content.FChildren do
+      ChildHTML := ChildHTML + SerializeNodeHTML(C, False);
+  end;
   if AChildrenOnly then
     Exit(ChildHTML);
   case N.Kind of
@@ -1066,7 +1073,11 @@ begin
   case FKind of
     gpNodeElement:
       begin
-        Result := TGpElement.Create(FName);
+        // PLAN 24.b: <template> clones into a TGpTemplateElement + its Content
+        if FName = 'template' then
+          Result := TGpTemplateElement.Create
+        else
+          Result := TGpElement.Create(FName);
         Result.FAttributes := FAttributes;
       end;
     gpNodeText:
@@ -1087,6 +1098,10 @@ begin
   if ADeep then
     for var C in FChildren do
       Result.AppendChild(C.Clone(True));
+  // PLAN 24.b: <template> clones its Content fragment separately
+  if ADeep and (Self is TGpTemplateElement) and (Result is TGpTemplateElement) then
+    for var C in TGpTemplateElement(Self).Content.FChildren do
+      TGpTemplateElement(Result).Content.AppendChild(C.Clone(True));
 end;
 
 function TGpNode.GetChildCount: Integer;
