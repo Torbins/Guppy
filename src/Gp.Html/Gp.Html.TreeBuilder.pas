@@ -73,7 +73,7 @@ type
     class function Build(const ASource: string): TGpHtmlNode; static;
     // Raw fragment tree (no html/head/body synthesis, no insertion modes):
     // simple stack builder, mismatched-tag tolerance; for innerHTML etc (24.a).
-    class function BuildFragment(const ASource: string): TGpHtmlNode; static;
+    class function BuildFragment(const ASource: string; const AContextTagName: string = ''): TGpHtmlNode; static;
   end;
 
 implementation
@@ -221,21 +221,30 @@ begin
   Result := FNodes[FIndex];
 end;
 
-class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string): TGpHtmlNode;
+class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string; const AContextTagName: string): TGpHtmlNode;
 var
   Tokens: TArray<TGpHtmlToken>;
-  Document: TGpHtmlNode;
+  Document, ContextRoot: TGpHtmlNode;
   Stack: TList;
 
   Current: TGpHtmlNode;
-  I, J, TopMatch: Integer;
+  I, J, TopMatch, FragBase: Integer;
   Element, Child: TGpHtmlNode;
 begin
   Tokens := TGpHtmlTokenizer.Tokenize(ASource);
   Document := TGpHtmlNode.Create(gpHtmlDocument);
   Stack := TList.Create;
+  ContextRoot := nil;
+  FragBase := 0;
   try
     Stack.Add(Document);
+    // PLAN 24.a: synthetic context element (not part of output); children go inside it
+    if AContextTagName <> '' then
+    begin
+      ContextRoot := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlElement, LowerCase(AContextTagName));
+      Stack.Add(ContextRoot);
+      FragBase := 1;
+    end;
     for var T in Tokens do
     begin
       Current := TGpHtmlNode(Stack[Stack.Count - 1]);
@@ -273,14 +282,17 @@ begin
           end;
         gpHtmlEndTag:
           begin
+            // PLAN 24.a: `</context>` (matching the synthetic context root) ignored:
+            // PopUntil searches only within FragBase+1.., so context root can't match.
             TopMatch := -1;
-            for J := Stack.Count - 1 downto 1 do
+            // search only within context (not past ContextRoot at index FragBase)
+            for J := Stack.Count - 1 downto FragBase + 1 do
               if SameText(TGpHtmlNode(Stack[J]).Name, T.Name) then
               begin
                 TopMatch := J;
                 Break;
               end;
-            if TopMatch >= 1 then
+            if TopMatch >= FragBase + 1 then
             begin
               while Stack.Count - 1 >= TopMatch do
                 Stack.Delete(Stack.Count - 1);
@@ -288,12 +300,30 @@ begin
           end;
       end;
     end;
+    // PLAN 24.a: move parsed children out of the synthetic context into the result
+    if ContextRoot <> nil then
+    begin
+      while ContextRoot.FChildren <> nil do
+      begin
+        var C := ContextRoot.FChildren[0];   // move in original order
+        ContextRoot.RemoveChild(C);
+        Document.AppendChild(C);
+      end;
+    end;
     Result := Document;
   except
     Document.Free;
+    Stack.Free;
+    if ContextRoot <> nil then ContextRoot.Free;   // not in tree
     raise;
   end;
   Stack.Free;
+  // PLAN 24.a: free synthetic context (not in tree)
+  if ContextRoot <> nil then
+  begin
+    ContextRoot.Clear;   // children already moved; nothing left
+    ContextRoot.Free;
+  end;
 end;
 
 // ---------- PLAN 23.b: document tree construction (staged insertion modes) ----------
