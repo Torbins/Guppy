@@ -226,6 +226,7 @@ var
   Tokens: TArray<TGpHtmlToken>;
   Document: TGpHtmlNode;
   Stack: TList;
+
   Current: TGpHtmlNode;
   I, J, TopMatch: Integer;
   Element, Child: TGpHtmlNode;
@@ -340,6 +341,7 @@ var
   Tokens: TArray<TGpHtmlToken>;
   Document, Html, Head, Body, Element, Child, Match: TGpHtmlNode;
   Stack: TList;
+  Formatting: TList;   // PLAN 23.c
   Mode: TGpHtmlInsertionMode;
   TokIdx, N2: Integer;
   LName: string;
@@ -503,6 +505,50 @@ var
     Mode := gpHtmlImAfterBody;
   end;
 
+  // ---------- PLAN 23.c (staged): active formatting + simplified adoption agency ----------
+  function IsFormattingElement(const AName: string): Boolean;
+  begin
+    Result := (AName = 'a') or (AName = 'b') or (AName = 'big') or (AName = 'code') or
+      (AName = 'em') or (AName = 'font') or (AName = 'i') or (AName = 'nobr') or
+      (AName = 's') or (AName = 'small') or (AName = 'strike') or (AName = 'strong') or
+      (AName = 'tt') or (AName = 'u');
+  end;
+
+  procedure AdoptionAgency(const ASubject: string);
+  var
+    J, FmtIdx, StackIdx: Integer;
+    F: TGpHtmlNode;
+  begin
+    FmtIdx := -1;
+    for J := Formatting.Count - 1 downto 0 do
+      if (TGpHtmlNode(Formatting[J]) <> nil) and (TGpHtmlNode(Formatting[J]).Name = ASubject) then
+      begin
+        FmtIdx := J;
+        Break;
+      end;
+    if FmtIdx < 0 then
+    begin
+      PopUntil(ASubject);   // not in active formatting: ordinary end tag
+      Exit;
+    end;
+    F := TGpHtmlNode(Formatting[FmtIdx]);
+    StackIdx := -1;
+    for J := Stack.Count - 1 downto 0 do
+      if TGpHtmlNode(Stack[J]) = F then
+      begin
+        StackIdx := J;
+        Break;
+      end;
+    if StackIdx < 0 then
+    begin
+      Formatting.Delete(FmtIdx);   // formatting element not in stack
+      Exit;
+    end;
+    // simplified adoption agency: pop through the formatting element + drop it
+    while Stack.Count - 1 >= StackIdx do Pop;
+    Formatting.Delete(FmtIdx);
+  end;
+
   procedure ProcInBody(const AT: TGpHtmlToken);
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
@@ -532,6 +578,11 @@ var
           Exit;
         end;
         if IsVoidElement(LName) then Exit;   // ignore `</x>` for voids
+        if IsFormattingElement(LName) then
+        begin
+          AdoptionAgency(LName);   // PLAN 23.c
+          Exit;
+        end;
         PopUntil(LName);
       end;
       Exit;
@@ -589,12 +640,15 @@ var
     end;
     if IsBlockCloseP(LName) and HasInScope('p') then CloseP;
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    if IsFormattingElement(LName) and not AT.SelfClosing then
+      Formatting.Add(Element);   // PLAN 23.c
   end;
 
 begin
   Tokens := TGpHtmlTokenizer.Tokenize(ASource);
   Document := TGpHtmlNode.Create(gpHtmlDocument);
   Stack := TList.Create;
+  Formatting := TList.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;
   Html := nil; Head := nil; Body := nil;
   try
@@ -849,9 +903,11 @@ begin
   except
     Document.Free;
     Stack.Free;
+    Formatting.Free;
     raise;
   end;
   Stack.Free;
+  Formatting.Free;
 end;
 
 end.
