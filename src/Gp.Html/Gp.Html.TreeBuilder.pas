@@ -624,7 +624,7 @@ var
   begin
     Result := (AName = 'applet') or (AName = 'caption') or (AName = 'html') or
       (AName = 'table') or (AName = 'td') or (AName = 'th') or (AName = 'marquee') or
-      (AName = 'object') or (AName = 'button') or (AName = 'select') or (AName = 'template');
+      (AName = 'object') or (AName = 'select') or (AName = 'template');
   end;
 
   function IsFosterParentingParent(const AName: string): Boolean;

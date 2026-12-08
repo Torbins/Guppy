@@ -137,5 +137,20 @@ begin
     Doc.Free;
   end;
 
+  // A button inside an anchor is a furthest block for `</a>`; an `a` clone
+  // is reconstructed inside it. Button is not an ordinary in-scope boundary
+  // for adoption agency (it is only added by "button scope").
+  Doc := TGpHtmlTreeBuilder.Build('<body><a>1<button>2</a>3</button></body>');
+  try
+    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
+    var FirstA := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'a');
+    var Button := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'button');
+    Check((FirstA <> nil) and (FirstA.TextContent = '1'), 'anchor before button closed');
+    Check((Button <> nil) and (Button.TextContent = '23'), 'button contents preserved');
+    Check(Body.TextContent = '123', 'button-in-anchor contents preserved');
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpHtml23cTests PASS');
 end.

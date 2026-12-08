@@ -2,6 +2,7 @@
 # Format: <key><TAB><escaped description>. Only the key is compared.
 adoption01#1	<a><p></a></p>
 adoption01#2	<a>1<p>2</a>3</p>
+adoption01#3	<a>1<button>2</a>3</button>
 adoption01#4	<a>1<b>2</a>3</b>
 adoption01#5	<a>1<div>2<div>3</a>4</div>5</div>
 adoption01#7	<b><b><a><p></a>
@@ -409,6 +410,7 @@ tests1#18	</body>
 tests1#19	</html>
 tests1#20	<b><table><td><i></table>
 tests1#23	<a><p>X<a>Y</a>Z</p></a>
+tests1#24	<b><button>foo</b>bar
 tests1#29	<p><hr></p>
 tests1#32	<a X>0<b>1<a Y>2
 tests1#36	<
@@ -450,6 +452,7 @@ tests1#88	<body><body><base><link><meta><title><p></title><body><p></body>
 tests1#89	<textarea><p></textarea>
 tests1#94	<b><table><td></b><i></table>
 tests1#96	<a><p><a></a></p></a>
+tests1#97	<b><button></b></button></b>
 tests1#98	<p><b><div><marquee></p></b></div>
 tests1#101	<html><head><title></title><body></body></html>
 tests1#103	<ul><li></li><div><li></div><li><li><div><li><address><li><b><em></b><li></ul>
