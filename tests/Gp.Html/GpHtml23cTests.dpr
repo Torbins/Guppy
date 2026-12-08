@@ -4,8 +4,8 @@
 
 program GpHtml23cTests;
 
-// PLAN 23.c (staged): active formatting elements + simplified adoption agency.
-// Scope: no furthest-block re-parenting, no markers, no reconstruction.
+// PLAN 23.c: active formatting elements + adoption agency algorithm.
+// Focused checks; full WHATWG html5lib coverage is in tests/WebPlatform.
 
 {$APPTYPE CONSOLE}
 {$ZEROBASEDSTRINGS OFF}
@@ -97,6 +97,42 @@ begin
   Doc := TGpHtmlTreeBuilder.Build('<body>a</b>c</body>');
   try
     Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body').TextContent = 'ac', 'orphan </b> ignored');
+  finally
+    Doc.Free;
+  end;
+
+  // Furthest-block re-parenting: misnested formatting around a special element
+  // is rearranged instead of merely popping the formatting element.
+  Doc := TGpHtmlTreeBuilder.Build('<body><b>1<i>2<p>3</b>4</body>');
+  try
+    var P := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'p');
+    Check(P <> nil, 'furthest block p present');
+    var PB := FindFirst(P, TGpHtmlNodeKind.gpHtmlElement, 'b');
+    Check(PB <> nil, 'formatting clone inside furthest block');
+    Check((PB <> nil) and (PB.TextContent = '3'), 'formatting element moved around furthest block');
+    Check(P.TextContent = '34', 'furthest block contents preserved');
+  finally
+    Doc.Free;
+  end;
+
+  // Reconstruction: popped formatting elements are reopened for later content.
+  Doc := TGpHtmlTreeBuilder.Build('<body><p><b>1</p>2</body>');
+  try
+    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
+    var P := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'p');
+    Check((P <> nil) and (P.TextContent = '1'), 'formatting inside first block');
+    Check(Body.TextContent.EndsWith('2'), 'formatting reconstructed for later text');
+  finally
+    Doc.Free;
+  end;
+
+  // `<a>`-in-`<a>`: opening a nested anchor first runs adoption agency for `a`.
+  Doc := TGpHtmlTreeBuilder.Build('<body><a>1<a>2</a></body>');
+  try
+    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
+    var FirstA := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'a');
+    Check((FirstA <> nil) and (FirstA.TextContent = '1'), 'nested a closed first anchor');
+    Check(Body.TextContent = '12', 'nested a contents preserved');
   finally
     Doc.Free;
   end;

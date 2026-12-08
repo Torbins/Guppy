@@ -583,7 +583,9 @@ var
     Mode := gpHtmlImAfterBody;
   end;
 
-  // ---------- PLAN 23.c (staged): active formatting + simplified adoption agency ----------
+  // ---------- PLAN 23.c: active formatting + adoption agency ----------
+  procedure FosterParentNode(const ANode: TGpHtmlNode); forward;
+
   function IsFormattingElement(const AName: string): Boolean;
   begin
     Result := (AName = 'a') or (AName = 'b') or (AName = 'big') or (AName = 'code') or
@@ -592,45 +594,370 @@ var
       (AName = 'tt') or (AName = 'u');
   end;
 
-  procedure AdoptionAgency(const ASubject: string);
-  var
-    J, FmtIdx, StackIdx: Integer;
-    F: TGpHtmlNode;
+  function IsSpecialElement(const AName: string): Boolean;
   begin
-    FmtIdx := -1;
-    for J := Formatting.Count - 1 downto 0 do
-      if (TGpHtmlNode(Formatting[J]) <> nil) and (TGpHtmlNode(Formatting[J]).Name = ASubject) then
-      begin
-        FmtIdx := J;
-        Break;
-      end;
-    if FmtIdx < 0 then
-    begin
-      PopUntil(ASubject);   // not in active formatting: ordinary end tag
-      Exit;
-    end;
-    F := TGpHtmlNode(Formatting[FmtIdx]);
-    StackIdx := -1;
+    Result :=
+      (AName = 'address') or (AName = 'applet') or (AName = 'area') or (AName = 'article') or
+      (AName = 'aside') or (AName = 'base') or (AName = 'basefont') or (AName = 'bgsound') or
+      (AName = 'blockquote') or (AName = 'body') or (AName = 'br') or (AName = 'button') or
+      (AName = 'caption') or (AName = 'center') or (AName = 'col') or (AName = 'colgroup') or
+      (AName = 'dd') or (AName = 'details') or (AName = 'dialog') or (AName = 'dir') or
+      (AName = 'div') or (AName = 'dl') or (AName = 'dt') or (AName = 'embed') or
+      (AName = 'fieldset') or (AName = 'figcaption') or (AName = 'figure') or (AName = 'footer') or
+      (AName = 'form') or (AName = 'frame') or (AName = 'frameset') or (AName = 'h1') or
+      (AName = 'h2') or (AName = 'h3') or (AName = 'h4') or (AName = 'h5') or (AName = 'h6') or
+      (AName = 'head') or (AName = 'header') or (AName = 'hgroup') or (AName = 'hr') or
+      (AName = 'html') or (AName = 'iframe') or (AName = 'img') or (AName = 'input') or
+      (AName = 'keygen') or (AName = 'li') or (AName = 'link') or (AName = 'listing') or
+      (AName = 'main') or (AName = 'marquee') or (AName = 'menu') or (AName = 'meta') or
+      (AName = 'nav') or (AName = 'nobr') or (AName = 'noembed') or (AName = 'noframes') or
+      (AName = 'noscript') or (AName = 'object') or (AName = 'ol') or (AName = 'p') or
+      (AName = 'param') or (AName = 'plaintext') or (AName = 'pre') or (AName = 'script') or
+      (AName = 'search') or (AName = 'section') or (AName = 'select') or (AName = 'source') or
+      (AName = 'style') or (AName = 'summary') or (AName = 'table') or (AName = 'tbody') or
+      (AName = 'td') or (AName = 'template') or (AName = 'textarea') or (AName = 'tfoot') or
+      (AName = 'th') or (AName = 'thead') or (AName = 'title') or (AName = 'tr') or
+      (AName = 'track') or (AName = 'ul') or (AName = 'wbr') or (AName = 'xmp');
+  end;
+
+  function IsScopeBoundary(const AName: string): Boolean;
+  begin
+    Result := (AName = 'applet') or (AName = 'caption') or (AName = 'html') or
+      (AName = 'table') or (AName = 'td') or (AName = 'th') or (AName = 'marquee') or
+      (AName = 'object') or (AName = 'button') or (AName = 'select') or (AName = 'template');
+  end;
+
+  function IsFosterParentingParent(const AName: string): Boolean;
+  begin
+    Result := (AName = 'table') or (AName = 'tbody') or (AName = 'tfoot') or
+      (AName = 'thead') or (AName = 'tr');
+  end;
+
+  function FindInStack(const ANode: TGpHtmlNode): Integer;
+  var
+    J: Integer;
+  begin
+    Result := -1;
     for J := Stack.Count - 1 downto 0 do
-      if TGpHtmlNode(Stack[J]) = F then
-      begin
-        StackIdx := J;
-        Break;
-      end;
-    if StackIdx < 0 then
+      if TGpHtmlNode(Stack[J]) = ANode then
+        Exit(J);
+  end;
+
+  function FindInFormattingList(const ANode: TGpHtmlNode): Integer;
+  var
+    J: Integer;
+  begin
+    Result := -1;
+    if ANode = nil then Exit;
+    for J := Formatting.Count - 1 downto 0 do
+      if Formatting[J] = ANode then
+        Exit(J);
+  end;
+
+  function FindFormattingBeforeMarker(const AName: string): Integer;
+  var
+    J: Integer;
+    Node: TGpHtmlNode;
+  begin
+    Result := -1;
+    for J := Formatting.Count - 1 downto 0 do
     begin
-      Formatting.Delete(FmtIdx);   // formatting element not in stack
+      Node := TGpHtmlNode(Formatting[J]);
+      if Node = nil then Exit;
+      if Node.Name = AName then
+        Exit(J);
+    end;
+  end;
+
+  procedure InsertMarker;
+  begin
+    Formatting.Add(nil);
+  end;
+
+  procedure ClearActiveFormattingToMarker;
+  begin
+    while Formatting.Count > 0 do
+    begin
+      var Node := TGpHtmlNode(Formatting[Formatting.Count - 1]);
+      Formatting.Delete(Formatting.Count - 1);
+      if Node = nil then Exit;
+    end;
+  end;
+
+  function CloneElementForAdoption(const Src: TGpHtmlNode): TGpHtmlNode;
+  begin
+    Result := TGpHtmlNode.Create(Src.Kind, Src.Name, Src.Data);
+    Result.FAttributes := Copy(Src.FAttributes, 0, Length(Src.FAttributes));
+    Result.FSelfClosing := Src.FSelfClosing;
+  end;
+
+  procedure RemoveFromParent(const ANode: TGpHtmlNode);
+  begin
+    if (ANode <> nil) and (ANode.FParent <> nil) then
+      ANode.FParent.RemoveChild(ANode);
+  end;
+
+  procedure InsertNodeAtLocation(const AParent: TGpHtmlNode; const ANode: TGpHtmlNode);
+  var
+    J: Integer;
+    HasTable: Boolean;
+  begin
+    if ANode = nil then Exit;
+    if not IsFosterParentingParent(AParent.Name) then
+    begin
+      AParent.AppendChild(ANode);
       Exit;
     end;
-    // simplified adoption agency: pop through the formatting element + drop it
-    while Stack.Count - 1 >= StackIdx do Pop;
-    Formatting.Delete(FmtIdx);
+    HasTable := False;
+    for J := Stack.Count - 1 downto 0 do
+      if TGpHtmlNode(Stack[J]).Name = 'table' then
+      begin
+        HasTable := True;
+        Break;
+      end;
+    if HasTable then
+      FosterParentNode(ANode)
+    else
+      AParent.AppendChild(ANode);
+  end;
+
+  function AttributesEqual(const A, B: TGpHtmlAttribute): Boolean;
+  begin
+    Result := (A.Name = B.Name) and (A.Value = B.Value) and (A.HasValue = B.HasValue);
+  end;
+
+  function AttributeListsEqual(const A, B: TArray<TGpHtmlAttribute>): Boolean;
+  var
+    I, J: Integer;
+    Found: Boolean;
+  begin
+    Result := False;
+    if Length(A) <> Length(B) then Exit;
+    for I := 0 to Length(A) - 1 do
+    begin
+      Found := False;
+      for J := 0 to Length(B) - 1 do
+        if AttributesEqual(A[I], B[J]) then
+        begin
+          Found := True;
+          Break;
+        end;
+      if not Found then Exit;
+    end;
+    Result := True;
+  end;
+
+  procedure MaybeForgetEarlierDuplicateFormattingElement(const AName: string; const AAttributes: TArray<TGpHtmlAttribute>);
+  var
+    Candidate, Count, J: Integer;
+    Node: TGpHtmlNode;
+  begin
+    Candidate := -1;
+    Count := 0;
+    for J := Formatting.Count - 1 downto 0 do
+    begin
+      Node := TGpHtmlNode(Formatting[J]);
+      if Node = nil then Break;
+      if (Node.Name = AName) and AttributeListsEqual(Node.FAttributes, AAttributes) then
+      begin
+        Candidate := J;
+        Inc(Count);
+      end;
+    end;
+    if Count >= 3 then Formatting.Delete(Candidate);
+  end;
+
+  procedure ReconstructActiveFormatting;
+  var
+    EntryPos, LastPos: Integer;
+    Entry, MostRecent, Current, NewNode: TGpHtmlNode;
+  begin
+    if Formatting.Count = 0 then Exit;
+    MostRecent := TGpHtmlNode(Formatting[Formatting.Count - 1]);
+    if (MostRecent = nil) or (FindInStack(MostRecent) >= 0) then Exit;
+
+    EntryPos := Formatting.Count - 1;
+    LastPos := EntryPos;
+    while True do
+    begin
+      Dec(EntryPos);
+      if EntryPos = -1 then Break;
+      if Formatting[EntryPos] = nil then Break;
+      if FindInStack(TGpHtmlNode(Formatting[EntryPos])) >= 0 then Break;
+    end;
+
+    while EntryPos < LastPos do
+    begin
+      Inc(EntryPos);
+      Entry := TGpHtmlNode(Formatting[EntryPos]);
+      if Entry = nil then Continue;
+      Current := Top;
+      NewNode := CloneElementForAdoption(Entry);
+      InsertNodeAtLocation(Current, NewNode);
+      Stack.Add(NewNode);
+      Formatting[EntryPos] := NewNode;
+    end;
+  end;
+
+  procedure AnyOtherEndTag(const AName: string);
+  var
+    J: Integer;
+    Node: TGpHtmlNode;
+  begin
+    for J := Stack.Count - 1 downto 0 do
+    begin
+      Node := TGpHtmlNode(Stack[J]);
+      if Node.Name = AName then
+      begin
+        GenerateImpliedEndTags(AName);
+        while Stack.Count - 1 >= J do Pop;
+        Exit;
+      end;
+      if IsSpecialElement(Node.Name) then Exit;
+    end;
+  end;
+
+  function AdoptionAgency(const ASubject: string): Boolean;
+  var
+    J, InnerLoopCounter, OuterLoopCounter: Integer;
+    FormattingEltListPos, FormattingEltStackPos, FurthestBlockPos: Integer;
+    NodeListPos, NodePos, Bookmark: Integer;
+    FormattingElt, FurthestBlock, CommonAncestor: TGpHtmlNode;
+    Node, LastNode, CloneNode, FormattingClone: TGpHtmlNode;
+    ScopeOk: Boolean;
+  begin
+    Result := True;
+
+    // Current node shortcut (WHATWG adoption agency step 1).
+    if (Stack.Count > 0) and (Top.Name = ASubject) and (FindInFormattingList(Top) = -1) then
+    begin
+      Pop;
+      Exit;
+    end;
+
+    OuterLoopCounter := 0;
+    while True do
+    begin
+      if OuterLoopCounter >= 8 then Exit;
+      Inc(OuterLoopCounter);
+
+      FormattingEltListPos := FindFormattingBeforeMarker(ASubject);
+      if FormattingEltListPos < 0 then
+      begin
+        // Signal callers to run the "any other end tag" fallback.
+        Result := False;
+        Exit;
+      end;
+
+      FormattingElt := TGpHtmlNode(Formatting[FormattingEltListPos]);
+      FormattingEltStackPos := FindInStack(FormattingElt);
+      if FormattingEltStackPos < 0 then
+      begin
+        Formatting.Delete(FormattingEltListPos);
+        Exit;
+      end;
+
+      ScopeOk := True;
+      for J := Stack.Count - 1 downto FormattingEltStackPos + 1 do
+        if IsScopeBoundary(TGpHtmlNode(Stack[J]).Name) then
+        begin
+          ScopeOk := False;
+          Break;
+        end;
+      if not ScopeOk then Exit;
+
+      FurthestBlockPos := FormattingEltStackPos + 1;
+      while FurthestBlockPos <= Stack.Count - 1 do
+      begin
+        if IsSpecialElement(TGpHtmlNode(Stack[FurthestBlockPos]).Name) then Break;
+        Inc(FurthestBlockPos);
+      end;
+
+      if FurthestBlockPos > Stack.Count - 1 then
+      begin
+        while Stack.Count - 1 >= FormattingEltStackPos do Pop;
+        Formatting.Delete(FormattingEltListPos);
+        Exit;
+      end;
+
+      FurthestBlock := TGpHtmlNode(Stack[FurthestBlockPos]);
+      if FormattingEltStackPos = 0 then
+        CommonAncestor := nil
+      else
+        CommonAncestor := TGpHtmlNode(Stack[FormattingEltStackPos - 1]);
+      Bookmark := FormattingEltListPos;
+
+      NodePos := FurthestBlockPos;
+      LastNode := FurthestBlock;
+      InnerLoopCounter := 0;
+
+      while True do
+      begin
+        Inc(InnerLoopCounter);
+        Dec(NodePos);
+        if NodePos = FormattingEltStackPos then Break;
+        if (NodePos < 0) or (NodePos >= Stack.Count) then Break;
+
+        Node := TGpHtmlNode(Stack[NodePos]);
+        NodeListPos := FindInFormattingList(Node);
+
+        if (InnerLoopCounter > 3) and (NodeListPos <> -1) then
+        begin
+          Formatting.Delete(NodeListPos);
+          if NodeListPos <= FormattingEltListPos then Dec(FormattingEltListPos);
+          if NodeListPos <= Bookmark then Dec(Bookmark);
+          NodeListPos := -1;
+        end;
+
+        if NodeListPos = -1 then
+        begin
+          Stack.Delete(NodePos);
+          Dec(FurthestBlockPos);
+          Continue;
+        end;
+
+        if NodePos = FurthestBlockPos then
+          Bookmark := NodeListPos + 1;
+
+        CloneNode := CloneElementForAdoption(Node);
+        Formatting[NodeListPos] := CloneNode;
+        Stack[NodePos] := CloneNode;
+        Node := CloneNode;
+        Node.AppendChild(LastNode);   // moves LastNode under the replacement clone
+        LastNode := Node;
+      end;
+
+      if CommonAncestor = nil then
+        RemoveFromParent(LastNode)
+      else
+        InsertNodeAtLocation(CommonAncestor, LastNode);   // moves LastNode to common ancestor location
+
+      FormattingClone := CloneElementForAdoption(FormattingElt);
+      // WHATWG step 24-26: move furthestBlock's children into the new formatting clone,
+      // then append it to furthestBlock; replace formattingElement in list/stack.
+      while Length(FurthestBlock.FChildren) > 0 do
+        FormattingClone.AppendChild(FurthestBlock.FChildren[0]);
+      FurthestBlock.AppendChild(FormattingClone);
+
+      if FormattingEltListPos >= 0 then
+        Formatting.Delete(FormattingEltListPos);
+      if Bookmark < 0 then Bookmark := 0;
+      if Bookmark > Formatting.Count then Bookmark := Formatting.Count;
+      Formatting.Insert(Bookmark, FormattingClone);
+
+      if FormattingEltStackPos >= 0 then
+        Stack.Delete(FormattingEltStackPos);
+      if FurthestBlockPos < 0 then FurthestBlockPos := 0;
+      if FurthestBlockPos > Stack.Count then FurthestBlockPos := Stack.Count;
+      Stack.Insert(FurthestBlockPos, FormattingClone);
+    end;
   end;
 
   procedure ProcInBody(const AT: TGpHtmlToken);
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
+      ReconstructActiveFormatting;
       InsertText(AT.Data);
       Exit;
     end;
@@ -652,13 +979,24 @@ var
         end;
         if LName = 'br' then
         begin
+          ReconstructActiveFormatting;
           InsertElement('br', nil, True);
           Exit;
         end;
         if IsVoidElement(LName) then Exit;   // ignore `</x>` for voids
+        if (LName = 'applet') or (LName = 'marquee') or (LName = 'object') then
+        begin
+          if HasInScope(LName) then
+          begin
+            GenerateImpliedEndTags('');
+            PopUntil(LName);
+            ClearActiveFormattingToMarker;
+          end;
+          Exit;
+        end;
         if IsFormattingElement(LName) then
         begin
-          AdoptionAgency(LName);   // PLAN 23.c
+          if not AdoptionAgency(LName) then AnyOtherEndTag(LName);   // PLAN 23.c
           Exit;
         end;
         PopUntil(LName);
@@ -713,6 +1051,7 @@ var
         GenerateImpliedEndTags('');
         PopUntil('button');
       end;
+      ReconstructActiveFormatting;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
@@ -726,13 +1065,68 @@ var
     if LName = 'template' then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       TemplateMode := Mode;
       Mode := gpHtmlImInTemplate;
       Exit;
     end;
+    if LName = 'a' then
+    begin
+      if FindFormattingBeforeMarker('a') >= 0 then
+      begin
+        var ActiveAPos := FindFormattingBeforeMarker('a');
+        var ActiveA := TGpHtmlNode(Formatting[ActiveAPos]);
+        AdoptionAgency('a');
+        var StackPos := FindInStack(ActiveA);
+        if StackPos >= 0 then Stack.Delete(StackPos);
+        var FmtPos := FindInFormattingList(ActiveA);
+        if FmtPos >= 0 then Formatting.Delete(FmtPos);
+      end;
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      if not AT.SelfClosing then Formatting.Add(Element);
+      Exit;
+    end;
+    if LName = 'nobr' then
+    begin
+      ReconstructActiveFormatting;
+      if HasInScope('nobr') then
+      begin
+        if not AdoptionAgency('nobr') then AnyOtherEndTag('nobr');
+        ReconstructActiveFormatting;
+      end;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      if not AT.SelfClosing then Formatting.Add(Element);
+      Exit;
+    end;
+    if IsFormattingElement(LName) then
+    begin
+      ReconstructActiveFormatting;
+      if (LName <> 'a') and (LName <> 'nobr') then
+        MaybeForgetEarlierDuplicateFormattingElement(LName, AT.Attributes);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      if not AT.SelfClosing then Formatting.Add(Element);   // PLAN 23.c
+      Exit;
+    end;
+    if LName = 'object' then
+    begin
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
+      Exit;
+    end;
+    if (LName = 'applet') or (LName = 'marquee') then
+    begin
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
+      Exit;
+    end;
+    if (LName = 'br') or (LName = 'img') or (LName = 'hr') or (LName = 'input') or
+       (LName = 'embed') or (LName = 'area') or (LName = 'wbr') or (LName = 'keygen') or
+       (LName = 'param') or (LName = 'source') or (LName = 'track') then
+      ReconstructActiveFormatting;
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
-    if IsFormattingElement(LName) and not AT.SelfClosing then
-      Formatting.Add(Element);   // PLAN 23.c
   end;
 
   // ---------- PLAN 23.d: table insertion modes + foster parenting ----------
@@ -881,6 +1275,7 @@ var
     if LName = 'caption' then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       Mode := gpHtmlImInCaption;
       Exit;
     end;
@@ -923,6 +1318,7 @@ var
       if not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tr') then
         InsertElement('tr', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       Mode := gpHtmlImInCell;
       Exit;
     end;
@@ -959,6 +1355,8 @@ var
       Element.FSelfClosing := AT.SelfClosing;
       FosterParentNode(Element);
       Stack.Add(Element);
+      if (LName = 'applet') or (LName = 'marquee') or (LName = 'object') then
+        InsertMarker;
       Mode := gpHtmlImInBody;
       Exit;
     end;
@@ -1020,6 +1418,7 @@ var
       if not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tr') then
         InsertElement('tr', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       Mode := gpHtmlImInCell;
       Exit;
     end;
@@ -1098,6 +1497,7 @@ var
     if IsCellElement(LName) then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       Mode := gpHtmlImInCell;
       Exit;
     end;
@@ -1153,6 +1553,7 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
+      ReconstructActiveFormatting;
       InsertText(AT.Data);
       Exit;
     end;
@@ -1173,6 +1574,7 @@ var
         if IsCellElement(LName) then
         begin
           PopUntil(LName);
+          ClearActiveFormattingToMarker;
           Mode := gpHtmlImInRow;
           Exit;
         end;
@@ -1181,6 +1583,22 @@ var
           CloseTable;
           Exit;
         end;
+        if IsFormattingElement(LName) then
+        begin
+          if not AdoptionAgency(LName) then AnyOtherEndTag(LName);
+          Exit;
+        end;
+        if (LName = 'applet') or (LName = 'marquee') or (LName = 'object') then
+        begin
+          if HasInScope(LName) then
+          begin
+            GenerateImpliedEndTags('');
+            PopUntil(LName);
+            ClearActiveFormattingToMarker;
+          end;
+          Exit;
+        end;
+        ProcInBody(AT);
         Exit;
       end;
       Exit;
@@ -1190,7 +1608,9 @@ var
     begin
       // New cell closes the previous cell
       PopUntil(LName);
+      ClearActiveFormattingToMarker;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       Mode := gpHtmlImInCell;
       Exit;
     end;
@@ -1224,12 +1644,8 @@ var
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
-    if IsFosterParentingElement(LName) then
-    begin
-      // Process as in body: insert into current context
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      Exit;
-    end;
+    // Anything else is processed using the rules for "in body".
+    ProcInBody(AT);
   end;
 
   procedure ProcInTemplate(const AT: TGpHtmlToken);
@@ -1254,6 +1670,7 @@ var
         if LName = 'template' then
         begin
           PopUntil('template');
+          ClearActiveFormattingToMarker;
           // Restore the template mode saved when we entered this template level
           if TemplateModes.Count > 0 then
           begin
@@ -1276,6 +1693,7 @@ var
       TemplateModes.Add(TemplateMode);
       TemplateMode := Mode;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      InsertMarker;
       Mode := gpHtmlImInTemplate;
       Exit;
     end;
@@ -1286,6 +1704,7 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
+      ReconstructActiveFormatting;
       InsertText(AT.Data);
       Exit;
     end;
@@ -1301,6 +1720,7 @@ var
         if LName = 'caption' then
         begin
           PopUntil('caption');
+          ClearActiveFormattingToMarker;
           Mode := gpHtmlImInTable;
           Exit;
         end;
@@ -1309,6 +1729,12 @@ var
           CloseTable;
           Exit;
         end;
+        if IsFormattingElement(LName) then
+        begin
+          if not AdoptionAgency(LName) then AnyOtherEndTag(LName);
+          Exit;
+        end;
+        ProcInBody(AT);
         Exit;
       end;
       Exit;
@@ -1332,7 +1758,7 @@ var
       Mode := gpHtmlImInSelectInTable;
       Exit;
     end;
-    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    ProcInBody(AT);
   end;
 
   procedure ProcInColumnGroup(const AT: TGpHtmlToken);
