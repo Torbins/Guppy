@@ -5,10 +5,12 @@ adoption01#2	<a>1<p>2</a>3</p>
 adoption01#3	<a>1<button>2</a>3</button>
 adoption01#4	<a>1<b>2</a>3</b>
 adoption01#5	<a>1<div>2<div>3</a>4</div>5</div>
+adoption01#6	<table><a>1<p>2</a>3</p>
 adoption01#7	<b><b><a><p></a>
 adoption01#8	<b><a><b><p></a>
 adoption01#9	<a><b><b><p></a>
 adoption01#10	<p>1<s id="A">2<b id="B">3</p>4</s>5</b>
+adoption01#11	<table><a>1<td>2</td>3</table>
 adoption01#12	<table>A<td>B</td>C</table>
 adoption01#14	<div><a><b><div><div><div><div><div><div><div><div><div><div></a>
 adoption01#15	<div><a><b><u><i><code><div></a>
@@ -413,6 +415,7 @@ tests1#23	<a><p>X<a>Y</a>Z</p></a>
 tests1#24	<b><button>foo</b>bar
 tests1#29	<p><hr></p>
 tests1#32	<a X>0<b>1<a Y>2
+tests1#33	<!-----><font><div>hello<table>excite!<b>me!<th><i>please!</tr><!--X-->
 tests1#36	<
 tests1#40	<?
 tests1#42	<!
@@ -450,6 +453,7 @@ tests1#84	<title><meta></title><link><title><meta></title>
 tests1#85	<style><!--</style><meta><script>--><link></script>
 tests1#88	<body><body><base><link><meta><title><p></title><body><p></body>
 tests1#89	<textarea><p></textarea>
+tests1#91	<a><table><a></table><p><a><div><a>
 tests1#94	<b><table><td></b><i></table>
 tests1#96	<a><p><a></a></p></a>
 tests1#97	<b><button></b></button></b>
@@ -457,6 +461,7 @@ tests1#98	<p><b><div><marquee></p></b></div>
 tests1#101	<html><head><title></title><body></body></html>
 tests1#103	<ul><li></li><div><li></div><li><li><div><li><address><li><b><em></b><li></ul>
 tests1#106	<h1><table><td><h3></table><h3></h1>
+tests1#107	<table><colgroup><col><colgroup><col><col><col><colgroup><col><col><thead><tr...
 tests1#110	</strong></b></em></i></u></strike></s></blink></tt></pre></big></small></fon...
 tests14#1	<!DOCTYPE html><html><body><xyz:abc></xyz:abc>
 tests14#2	<!DOCTYPE html><html><body><xyz:abc></xyz:abc><span></span>

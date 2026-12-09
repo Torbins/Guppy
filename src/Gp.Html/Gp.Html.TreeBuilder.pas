@@ -684,6 +684,25 @@ var
     end;
   end;
 
+  procedure ClearStackBackToTable;
+  var
+    J: Integer;
+    HasTableInScopeRoot: Boolean;
+  begin
+    HasTableInScopeRoot := False;
+    for J := Stack.Count - 1 downto 0 do
+    begin
+      if TGpHtmlNode(Stack[J]).Name = 'table' then
+      begin
+        HasTableInScopeRoot := True;
+        Break;
+      end;
+      if TGpHtmlNode(Stack[J]).Name = 'template' then Break;
+    end;
+    if not HasTableInScopeRoot then Exit;
+    while (Stack.Count > 0) and (Top.Name <> 'table') do Pop;
+  end;
+
   function CloneElementForAdoption(const Src: TGpHtmlNode): TGpHtmlNode;
   begin
     Result := TGpHtmlNode.Create(Src.Kind, Src.Name, Src.Data);
@@ -953,6 +972,9 @@ var
     end;
   end;
 
+  procedure ProcInTable(const AT: TGpHtmlToken); forward;
+  function FindTableInStack: TGpHtmlNode; forward;
+
   procedure ProcInBody(const AT: TGpHtmlToken);
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
@@ -1004,6 +1026,11 @@ var
       Exit;
     end;
     // start tags
+    if ((LName = 'td') or (LName = 'th')) and (FindTableInStack <> nil) then
+    begin
+      ProcInTable(AT);
+      Exit;
+    end;
     if LName = 'p' then
     begin
       if HasInScope('p') then CloseP;
@@ -1274,6 +1301,7 @@ var
     // start tags
     if LName = 'caption' then
     begin
+      ClearStackBackToTable;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       InsertMarker;
       Mode := gpHtmlImInCaption;
@@ -1281,12 +1309,14 @@ var
     end;
     if LName = 'colgroup' then
     begin
+      ClearStackBackToTable;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInColumnGroup;
       Exit;
     end;
     if LName = 'col' then
     begin
+      ClearStackBackToTable;
       if (Stack.Count = 0) or not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'colgroup') then
         InsertElement('colgroup', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
@@ -1295,12 +1325,14 @@ var
     end;
     if IsTableBodyElement(LName) then
     begin
+      ClearStackBackToTable;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInTableBody;
       Exit;
     end;
     if LName = 'tr' then
     begin
+      ClearStackBackToTable;
       if (Stack.Count = 0) or (not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tbody') and
         not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'thead') and
         not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tfoot')) then
@@ -1311,6 +1343,7 @@ var
     end;
     if IsCellElement(LName) then
     begin
+      ClearStackBackToTable;
       if (Stack.Count = 0) or (not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tbody') and
         not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'thead') and
         not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tfoot')) then
@@ -1344,6 +1377,28 @@ var
     if (LName = 'style') or (LName = 'script') or (LName = 'template') then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'a' then
+    begin
+      if FindFormattingBeforeMarker('a') >= 0 then
+      begin
+        var ActiveAPos := FindFormattingBeforeMarker('a');
+        var ActiveA := TGpHtmlNode(Formatting[ActiveAPos]);
+        AdoptionAgency('a');
+        var StackPos := FindInStack(ActiveA);
+        if StackPos >= 0 then Stack.Delete(StackPos);
+        var FmtPos := FindInFormattingList(ActiveA);
+        if FmtPos >= 0 then Formatting.Delete(FmtPos);
+      end;
+      ReconstructActiveFormatting;
+      Element := TGpHtmlNode.Create(gpHtmlElement, LName);
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := AT.SelfClosing;
+      FosterParentNode(Element);
+      Stack.Add(Element);
+      if not AT.SelfClosing then Formatting.Add(Element);
+      Mode := gpHtmlImInBody;
       Exit;
     end;
     // Anything else: foster parent, push onto stack, switch to in-body so
@@ -1465,6 +1520,11 @@ var
       // Text directly in tr (not in a cell) is foster-parented
       if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
+      else if FindFormattingBeforeMarker('a') >= 0 then
+      begin
+        ReconstructActiveFormatting;
+        InsertText(AT.Data);
+      end
       else
         FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
       Exit;

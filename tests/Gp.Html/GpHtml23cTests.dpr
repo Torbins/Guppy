@@ -152,5 +152,19 @@ begin
     Doc.Free;
   end;
 
+  // Table structure clears back to <table>; cells insert implicit structure,
+  // and active formatting is reconstructed at the foster-parent location.
+  Doc := TGpHtmlTreeBuilder.Build('<table><a>1<td>2</td>3</table>');
+  try
+    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
+    var FirstA := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'a');
+    var Cell := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'td');
+    Check((FirstA <> nil) and (FirstA.TextContent = '1'), 'anchor before cell preserved');
+    Check((Cell <> nil) and (Cell.TextContent = '2'), 'cell contents preserved');
+    Check(Body.TextContent = '132', 'cell adoption contents preserved');
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpHtml23cTests PASS');
 end.
