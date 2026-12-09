@@ -139,6 +139,18 @@ begin
     Doc.Free;
   end;
 
+  for var Tag in TArray<string>.Create('listing', 'summary', 'search', 'xmp') do
+  begin
+    Doc := TGpHtmlTreeBuilder.Build('<p>foo<' + Tag + '>bar</' + Tag + '>');
+    try
+      Check(El(Doc, Tag) <> nil, Tag + ' inserted');
+      Check(DescendantNamed(El(Doc, 'p'), Tag) = nil, Tag + ' not inside p');
+      Check(El(Doc, Tag).Parent = El(Doc, 'body'), Tag + ' closes p sibling');
+    finally
+      Doc.Free;
+    end;
+  end;
+
   Doc := TGpHtmlTreeBuilder.Build('a</p>b');
   try
     var P := El(Doc, 'p');

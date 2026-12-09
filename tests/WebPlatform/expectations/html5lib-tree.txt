@@ -53,6 +53,7 @@ blocks#29	<!doctype html><p>foo<header>bar<p>baz
 blocks#30	<!doctype html><header><p>foo</header>bar
 blocks#31	<!doctype html><p>foo<hgroup>bar<p>baz
 blocks#32	<!doctype html><hgroup><p>foo</hgroup>bar
+blocks#33	<!doctype html><p>foo<listing>bar<p>baz
 blocks#34	<!doctype html><listing><p>foo</listing>bar
 blocks#35	<!doctype html><p>foo<menu>bar<p>baz
 blocks#36	<!doctype html><menu><p>foo</menu>bar
@@ -64,6 +65,7 @@ blocks#41	<!doctype html><p>foo<pre>bar<p>baz
 blocks#42	<!doctype html><pre><p>foo</pre>bar
 blocks#43	<!doctype html><p>foo<section>bar<p>baz
 blocks#44	<!doctype html><section><p>foo</section>bar
+blocks#45	<!doctype html><p>foo<summary>bar<p>baz
 blocks#46	<!doctype html><summary><p>foo</summary>bar
 blocks#47	<!doctype html><p>foo<ul>bar<p>baz
 blocks#48	<!doctype html><ul><p>foo</ul>bar
@@ -320,6 +322,7 @@ scriptdata01#23	FOO<script type="text/plain">'<!-- <sCrIpt/'</script>BAR
 scriptdata01#24	FOO<script type="text/plain">'<!-- <sCrIpt\\'</script>BAR
 scriptdata01#25	FOO<script type="text/plain">'<!-- <sCrIpt/'</script>BAR</script>QUX
 scriptdata01#26	FOO<script><!--<script>-></script>--></script>QUX
+search-element#1	<!doctype html><p>foo<search>bar<p>baz
 search-element#2	<!doctype html><search><p>foo</search>bar
 search-element#4	<!doctype html><a><search>x</a>y
 search-element#5	<!doctype html><a><search>x<p>y<a>z
@@ -671,6 +674,7 @@ tests18#27	<!doctype html><table><td><style></script></style>abc
 tests18#28	<!doctype html><select><script></style></script>abc
 tests18#35	<!doctype html><table><tr></tbody><tfoot>
 tests19#4	<!doctype html><body><p><pre>
+tests19#5	<!doctype html><body><p><listing>
 tests19#7	<!doctype html><p><h1>
 tests19#8	<!doctype html><isindex type="hidden">
 tests19#10	<!doctype html><ruby><div><span><rp>
@@ -780,6 +784,7 @@ tests20#39	<!doctype html><p><button></p>
 tests20#40	<!doctype html><button><p></button>x
 tests20#41	<!doctype html><address><button></address>a
 tests20#44	<!doctype html><p><figcaption>
+tests20#45	<!doctype html><p><summary>
 tests20#51	<option><span><option>
 tests20#52	<option><option>
 tests22#1	<a><b><big><em><strong><div>X</a>
@@ -846,6 +851,7 @@ tests5#3	<style> <!--> </style>x
 tests5#4	<style> <!---> </style>x
 tests5#5	<iframe> <!---> </iframe>x
 tests5#10	<style> <!</-- </style>x
+tests5#11	<p><xmp></xmp>
 tests5#12	<xmp> <!-- > --> </xmp>
 tests5#13	<title>&amp;</title>
 tests5#14	<title><!--&amp;--></title>

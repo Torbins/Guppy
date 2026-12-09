@@ -490,9 +490,10 @@ begin
     (Name = 'center') or (Name = 'details') or (Name = 'dialog') or (Name = 'dir') or (Name = 'div') or
     (Name = 'dl') or (Name = 'fieldset') or (Name = 'figcaption') or (Name = 'figure') or (Name = 'footer') or
     (Name = 'form') or (Name = 'h1') or (Name = 'h2') or (Name = 'h3') or (Name = 'h4') or (Name = 'h5') or
-    (Name = 'h6') or (Name = 'header') or (Name = 'hgroup') or (Name = 'hr') or (Name = 'main') or
-    (Name = 'menu') or (Name = 'nav') or (Name = 'ol') or (Name = 'p') or (Name = 'pre') or
-    (Name = 'section') or (Name = 'table') or (Name = 'ul');
+    (Name = 'h6') or (Name = 'header') or (Name = 'hgroup') or (Name = 'hr') or (Name = 'listing') or
+    (Name = 'main') or (Name = 'menu') or (Name = 'nav') or (Name = 'ol') or (Name = 'p') or
+    (Name = 'pre') or (Name = 'search') or (Name = 'section') or (Name = 'summary') or (Name = 'table') or
+    (Name = 'ul') or (Name = 'xmp');
 end;
 
 function IsPEndName(const Name: string): Boolean;
