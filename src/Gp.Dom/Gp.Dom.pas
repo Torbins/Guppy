@@ -134,6 +134,10 @@ type
     procedure Disconnect;
   end;
 
+  // Attribute value object (ADR-0005): plain record, not a TGpNode.
+  // Element.SetAttribute/RemoveAttribute are the mutation path; reads return
+  // records/copies. `Value=''` + `HasValue=True` differs from valueless attr
+  // (`HasValue=False`, `Value=''`). No `ownerElement`, no attr-value setter.
   TGpAttr = record
     Name: string;
     Value: string;
@@ -1656,7 +1660,7 @@ end;
 
 function TGpElement.GetAttributes: TArray<TGpAttr>;
 begin
-  Result := FAttributes;
+  Result := Copy(FAttributes);
 end;
 
 function TGpElement.AttributesNamedMap: TGpNamedNodeMap;
