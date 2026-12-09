@@ -29,7 +29,7 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 
 ## Tokenizer adapter
 
-`Gp.Html.Tokenizer` decodes character references itself (PLAN 21.c: text states vs attribute rules); the adapter passes tokens through. DOCTYPE tokens carry no public/system id or force-quirks flag and are reported as `name null null no-quirks`. Only the "Data state" runs; other initial states are skipped (PLAN 21.b). Input is fed unchanged.
+`Gp.Html.Tokenizer` decodes character references itself (PLAN 21.c: text states vs attribute rules); the adapter passes tokens through. DOCTYPE tokens are reported by this adapter as `name null null no-quirks`. All advertised initial states run (`Data`, `RCDATA`, `RAWTEXT`, `Script data`, `PLAINTEXT`, `CDATA section`); appropriate end tag = `lastStartTag`. Input is fed unchanged. `Feed` + `EOF` accumulates chunks; this conformance adapter feeds each complete test in one chunk.
 
 ## Baselines
 
@@ -37,6 +37,6 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 |---|---|---|---|---|---|
 | WHATWG URL | 322 | 582 | 0 | 904 | 2026-12-02 |
 | html5lib tree construction | 39 | 1853 | 81 | 1973 | 2026-12-02 |
-| html5lib tokenizer | 5592 | 1112 | 342 | 7046 | 2026-12-03 |
+| html5lib tokenizer | 5935 | 1111 | 0 | 7046 | 2026-12-10 |
 
-URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree failures: mostly the missing implied `<html>`/`<head>`/`<body>` (PLAN 23.b). Tokenizer failures: 2119 in `namedEntities` (85 of 2231 entities, PLAN 22.a); others include unlowercased DOCTYPE names, `<!DOC>` not becoming a bogus comment, empty end tags `</>` emitted, duplicate attributes kept.
+URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree failures: remaining insertion-mode, formatting, namespace, and serialization-adjacent cases; no conformance claim. Tokenizer failures: remaining original Data-state cases + `domjs#17`; `namedEntities` is clean; no initial-state skips.

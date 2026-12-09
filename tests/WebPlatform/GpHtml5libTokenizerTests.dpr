@@ -8,8 +8,8 @@ program GpHtml5libTokenizerTests;
 // against Gp.Html.Tokenizer. Fails only on regressions vs
 // expectations/html5lib-tokenizer.txt. One result per (test, initial state):
 // key = <file>#<n>@<State>, e.g. test1#5@Data.
-//   run     : "Data state" only (the tokenizer has no other entry states)
-//   skipped : RCDATA / RAWTEXT / Script data / PLAINTEXT / CDATA section (PLAN 21.b)
+//   run     : all advertised initial states; appropriate end tag = lastStartTag
+//   supported initial states: Data / RCDATA / RAWTEXT / Script data / PLAINTEXT / CDATA section (PLAN 21.b)
 // Input is fed as-is (no adapter-side newline normalization). Canonical token
 // comparison and the engine adapter are in Gp.Conformance.Html5lib
 // (TGpHtml5lib.CanonicalExpected / CanonicalEngine); parse errors not compared.
@@ -63,13 +63,24 @@ begin
   Result := Result.Replace(' ', '-');
 end;
 
+function MapState(const AState: string): TGpHtmlTokenizerState;
+begin
+  if AState = 'RCDATA state' then Exit(gpHtmlStateRcdata);
+  if AState = 'RAWTEXT state' then Exit(gpHtmlStateRawText);
+  if AState = 'Script data state' then Exit(gpHtmlStateScriptData);
+  if AState = 'PLAINTEXT state' then Exit(gpHtmlStatePlaintext);
+  if AState = 'CDATA section state' then Exit(gpHtmlStateCDataSection);
+  Result := gpHtmlStateData;
+end;
+
 procedure RunTest(Conf: TGpConformance; const AFileKey: string; AIndex: Integer; const T: TJSONObject);
 var
-  Input, Desc, Key, Want, Got: string;
+  Input, Desc, Key, Want, Got, LastStartTag: string;
   DoubleEscaped: Boolean;
   States: TArray<string>;
   V: TJSONValue;
   Output: TJSONArray;
+  Tokenizer: TGpHtmlTokenizer;
 begin
   Input := '';
   V := T.GetValue('input');
@@ -79,6 +90,10 @@ begin
   DoubleEscaped := (V is TJSONBool) and TJSONBool(V).AsBoolean;
   if DoubleEscaped then
     Input := TGpHtml5lib.UnescapeDouble(Input);
+  LastStartTag := '';
+  V := T.GetValue('lastStartTag');
+  if V is TJSONString then
+    LastStartTag := TJSONString(V).Value;
   Desc := '';
   V := T.GetValue('description');
   if V is TJSONString then
@@ -102,11 +117,6 @@ begin
   for var State in States do
   begin
     Key := AFileKey + '#' + IntToStr(AIndex) + '@' + StateKey(State);
-    if State <> 'Data state' then
-    begin
-      Conf.AddResult(Key, Desc, gpConfSkip, 'initial state not supported (PLAN 21.b): ' + State);
-      Continue;
-    end;
     if Output = nil then
     begin
       Conf.AddResult(Key, Desc, gpConfFail, 'harness: test has no output array');
@@ -114,7 +124,11 @@ begin
     end;
     try
       Want := TGpHtml5lib.CanonicalExpected(Output, DoubleEscaped);
-      Got := TGpHtml5lib.CanonicalEngine(TGpHtmlTokenizer.Tokenize(Input));
+      Tokenizer.Reset;
+      Tokenizer.SetState(MapState(State));
+      Tokenizer.SetAppropriateEndTag(LastStartTag);
+      Tokenizer.Feed(Input);
+      Got := TGpHtml5lib.CanonicalEngine(Tokenizer.EOF);
     except
       on E: Exception do
       begin

@@ -116,8 +116,8 @@ begin
   Check(TextBetween('<script><!--<script></script></script>') = '<!--<script></script>', 'script double escaped inner close');
   // `</scriptx>` is not an appropriate end tag
   Check(TextBetween('<script>a</scriptx>b</script>') = 'a</scriptx>b', 'script appropriate end tag boundary');
-  // `-->` inside double escaped does not leave double escaped
-  Check(TextBetween('<script><!--<script>a--></script>b</script>c') = '<!--<script>a--></script>bc', 'script double escaped dash dash');
+  // `<script>` in escaped enters double escaped; matching `</script>` exits it.
+  Check(TextBetween('<script><!--<script>x</script>y--></script>') = '<!--<script>x</script>y-->', 'script double escaped inner');
 
   // PLAINTEXT: rest of input is text
   Check(TextBetween('<plaintext><b>not a tag') = '<b>not a tag', 'plaintext raw');
@@ -130,6 +130,91 @@ begin
 
   // self-closing script not treated as raw
   Check(TextBetween('<script/>x</script>') = 'x', 'self-closing script');
+
+  // ---- resumable Feed + explicitly switchable content-model state ----
+  var Stream: TGpHtmlTokenizer;
+
+  Stream.Reset;
+  Check(Stream.State = gpHtmlStateData, 'stream reset state');
+  Check(Stream.AppropriateEndTag = '', 'stream reset appropriate end tag');
+  Stream.SetState(gpHtmlStateRawText);
+  Check(Stream.State = gpHtmlStateRawText, 'SetState raw text');
+  Stream.SetAppropriateEndTag('xmp');
+  Check(Stream.AppropriateEndTag = 'xmp', 'SetAppropriateEndTag');
+  Stream.Feed('a&amp;<b>x</xm');
+  Stream.Feed('p></baz>');
+  Toks := Stream.EOF;
+  var RawText := '';
+  var SawXmpEnd := False;
+  var SawBazEnd := False;
+  for T in Toks do
+  begin
+    if T.Kind = gpHtmlText then RawText := RawText + T.Data;
+    if (T.Kind = gpHtmlEndTag) and SameText(T.Name, 'xmp') then SawXmpEnd := True;
+    if (T.Kind = gpHtmlEndTag) and SameText(T.Name, 'baz') then SawBazEnd := True;
+    if (T.Kind = gpHtmlStartTag) and SameText(T.Name, 'b') then
+      Check(False, 'stream raw text no bogus b start');
+  end;
+  Check(RawText = 'a&amp;<b>x', 'stream raw text content');
+  Check(SawXmpEnd, 'stream raw text matching end tag across chunks');
+  Check(SawBazEnd, 'stream raw text remainder tokenized');
+  Check((Length(Toks) > 0) and (Toks[High(Toks)].Kind = gpHtmlEOF), 'stream EOF');
+
+  Stream.Reset;
+  Stream.SetState(gpHtmlStateRcdata);
+  Stream.SetAppropriateEndTag('title');
+  Stream.Feed('&am'); Stream.Feed('p;<b>x</ti'); Stream.Feed('tle>after');
+  Toks := Stream.EOF;
+  Check(Length(Toks) >= 4, 'RCDATA stream token count');
+  Check((Toks[0].Kind = gpHtmlText) and (Toks[0].Data = '&<b>x'), 'RCDATA stream entity + raw tag');
+  Check((Toks[1].Kind = gpHtmlEndTag) and SameText(Toks[1].Name, 'title'), 'RCDATA matching end tag');
+  Check((Toks[2].Kind = gpHtmlText) and (Toks[2].Data = 'after'), 'RCDATA remainder');
+
+  Stream.Reset;
+  Stream.SetState(gpHtmlStateScriptData);
+  Stream.SetAppropriateEndTag('script');
+  Stream.Feed('a<!--<scr'); Stream.Feed('ipt>x</scr'); Stream.Feed('ipt>y--></script>tail');
+  Toks := Stream.EOF;
+  Check(TextBetween('<script>a<!--<script>x</script>y--></script>tail') =
+    'a<!--<script>x</script>y-->tail', 'existing script double escaped regression');
+  ScriptText := '';
+  for T in Toks do
+    if T.Kind = gpHtmlText then ScriptText := ScriptText + T.Data;
+  Check(ScriptText = 'a<!--<script>x</script>y-->tail', 'Script data stream chunks');
+
+  Stream.Reset;
+  Stream.SetState(gpHtmlStatePlaintext);
+  Stream.Feed('<b>x'); Stream.Feed('</b>&amp;');
+  Toks := Stream.EOF;
+  Check(Length(Toks) = 2, 'PLAINTEXT stream token count');
+  Check((Toks[0].Kind = gpHtmlText) and (Toks[0].Data = '<b>x</b>&amp;'), 'PLAINTEXT stream raw');
+
+  Stream.Reset;
+  Stream.SetState(gpHtmlStateCDataSection);
+  Stream.Feed('a<b>&amp;]]'); Stream.Feed('><c>x</c>');
+  Toks := Stream.EOF;
+  Check(Length(Toks) >= 3, 'CDATA stream token count');
+  Check((Toks[0].Kind = gpHtmlText) and (Toks[0].Data = 'a<b>&amp;'), 'CDATA section raw');
+  Check((Toks[1].Kind = gpHtmlStartTag) and SameText(Toks[1].Name, 'c'), 'CDATA remainder start');
+
+  // Chunk boundaries inside markup, attributes, and character references are transparent.
+  Stream.Reset;
+  Stream.SetState(gpHtmlStateData);
+  Stream.Feed('<a href="x&am'); Stream.Feed('p;y">z&am'); Stream.Feed('p;');
+  Toks := Stream.EOF;
+  var SawAttr := False;
+  var SawText := False;
+  for T in Toks do
+  begin
+    if T.Kind = gpHtmlStartTag then
+    begin
+      for var A in T.Attributes do
+        if (A.Name = 'href') and (A.Value = 'x&y') then SawAttr := True;
+    end;
+    if (T.Kind = gpHtmlText) and (T.Data = 'z&') then SawText := True;
+  end;
+  Check(SawAttr, 'Feed chunks inside attribute entity');
+  Check(SawText, 'Feed chunks inside text entity');
 
   Writeln('PASS');
 end.

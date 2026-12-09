@@ -1,7 +1,81 @@
 # Keys of cases GeckoPas is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
+contentModelFlags#1@PLAINTEXT	PLAINTEXT content model flag
+contentModelFlags#2@PLAINTEXT	PLAINTEXT with seeming close tag
+contentModelFlags#3@RCDATA	End tag closing RCDATA or RAWTEXT
+contentModelFlags#3@RAWTEXT	End tag closing RCDATA or RAWTEXT
+contentModelFlags#4@RCDATA	End tag closing RCDATA or RAWTEXT (case-insensitivity)
+contentModelFlags#4@RAWTEXT	End tag closing RCDATA or RAWTEXT (case-insensitivity)
+contentModelFlags#5@RCDATA	End tag closing RCDATA or RAWTEXT (ending with space)
+contentModelFlags#5@RAWTEXT	End tag closing RCDATA or RAWTEXT (ending with space)
+contentModelFlags#6@RCDATA	End tag closing RCDATA or RAWTEXT (ending with EOF)
+contentModelFlags#6@RAWTEXT	End tag closing RCDATA or RAWTEXT (ending with EOF)
+contentModelFlags#7@RCDATA	End tag closing RCDATA or RAWTEXT (ending with slash)
+contentModelFlags#7@RAWTEXT	End tag closing RCDATA or RAWTEXT (ending with slash)
+contentModelFlags#8@RCDATA	End tag not closing RCDATA or RAWTEXT (ending with left-angle-bracket)
+contentModelFlags#8@RAWTEXT	End tag not closing RCDATA or RAWTEXT (ending with left-angle-bracket)
+contentModelFlags#9@RCDATA	End tag with incorrect name in RCDATA or RAWTEXT
+contentModelFlags#9@RAWTEXT	End tag with incorrect name in RCDATA or RAWTEXT
+contentModelFlags#10@RCDATA	Partial end tags leading straight into partial end tags
+contentModelFlags#10@RAWTEXT	Partial end tags leading straight into partial end tags
+contentModelFlags#11@RCDATA	End tag with incorrect name in RCDATA or RAWTEXT (starting like correct name)
+contentModelFlags#11@RAWTEXT	End tag with incorrect name in RCDATA or RAWTEXT (starting like correct name)
+contentModelFlags#12@RCDATA	End tag closing RCDATA or RAWTEXT, switching back to PCDATA
+contentModelFlags#12@RAWTEXT	End tag closing RCDATA or RAWTEXT, switching back to PCDATA
+contentModelFlags#13@RAWTEXT	RAWTEXT w/ something looking like an entity
+contentModelFlags#14@RCDATA	RCDATA w/ an entity
+domjs#1@RCDATA	Raw NUL replacement
+domjs#1@RAWTEXT	Raw NUL replacement
+domjs#1@PLAINTEXT	Raw NUL replacement
+domjs#1@Script-data	Raw NUL replacement
+domjs#2@CDATA-section	NUL in CDATA section
+domjs#3@Script-data	NUL in script HTML comment
+domjs#4@Script-data	NUL in script HTML comment - double escaped
+domjs#5@Script-data	EOF in script HTML comment
+domjs#6@Script-data	EOF in script HTML comment after dash
+domjs#7@Script-data	EOF in script HTML comment after dash dash
+domjs#8@Script-data	EOF in script HTML comment double escaped after dash
+domjs#9@Script-data	EOF in script HTML comment double escaped after dash dash
+domjs#10@Script-data	EOF in script HTML comment - double escaped
+domjs#11@Script-data	Dash in script HTML comment
+domjs#12@Script-data	Dash less-than in script HTML comment
+domjs#13@Script-data	Dash at end of script HTML comment
+domjs#14@Script-data	</script> in script HTML comment
+domjs#15@Script-data	</script> in script HTML comment - double escaped
+domjs#16@Script-data	</script> in script HTML comment - double escaped with nested <script>
+domjs#18@Script-data	Incomplete start tag in script HTML comment double escaped
+domjs#19@Script-data	Unclosed start tag in script HTML comment double escaped
+domjs#20@Script-data	Incomplete end tag in script HTML comment double escaped
+domjs#21@Script-data	Unclosed end tag in script HTML comment double escaped
 domjs#22@Data	leading U+FEFF must pass through
+domjs#22@RCDATA	leading U+FEFF must pass through
+domjs#22@RAWTEXT	leading U+FEFF must pass through
+domjs#22@Script-data	leading U+FEFF must pass through
+domjs#23@RCDATA	Non BMP-charref in RCDATA
+domjs#24@RCDATA	Bad charref in RCDATA
+domjs#25@RCDATA	lowercase endtags
+domjs#25@RAWTEXT	lowercase endtags
+domjs#25@Script-data	lowercase endtags
+domjs#26@RCDATA	bad endtag (space before name)
+domjs#26@RAWTEXT	bad endtag (space before name)
+domjs#26@Script-data	bad endtag (space before name)
+domjs#27@RCDATA	bad endtag (not matching last start tag)
+domjs#27@RAWTEXT	bad endtag (not matching last start tag)
+domjs#27@Script-data	bad endtag (not matching last start tag)
+domjs#28@RCDATA	bad endtag (without close bracket)
+domjs#28@RAWTEXT	bad endtag (without close bracket)
+domjs#28@Script-data	bad endtag (without close bracket)
+domjs#29@RCDATA	bad endtag (trailing solidus)
+domjs#29@RAWTEXT	bad endtag (trailing solidus)
+domjs#29@Script-data	bad endtag (trailing solidus)
 domjs#30@Data	Non BMP-charref in attribute
+domjs#34@CDATA-section	CDATA content
+domjs#35@CDATA-section	CDATA followed by HTML content
+domjs#36@CDATA-section	CDATA with extra bracket
+domjs#37@CDATA-section	CDATA without end marker
+domjs#38@CDATA-section	CDATA with single bracket ending
+domjs#39@CDATA-section	CDATA with two brackets ending
+domjs#40@Script-data	HTML tag in script data
 entities#1@Data	Undefined named entity in a double-quoted attribute value ending in semicolon and whose name starts with a known entity name.
 entities#2@Data	Entity name requiring semicolon instead followed by the equals sign in a double-quoted attribute value.
 entities#3@Data	Valid entity name followed by the equals sign in a double-quoted attribute value.
@@ -82,6 +156,15 @@ entities#77@Data	Decimal numeric entity followed by hex character a.
 entities#78@Data	Decimal numeric entity followed by hex character A.
 entities#79@Data	Decimal numeric entity followed by hex character f.
 entities#80@Data	Decimal numeric entity followed by hex character A.
+escapeFlag#1@RCDATA	Commented close tag in RCDATA or RAWTEXT
+escapeFlag#1@RAWTEXT	Commented close tag in RCDATA or RAWTEXT
+escapeFlag#2@RCDATA	Bogus comment in RCDATA or RAWTEXT
+escapeFlag#2@RAWTEXT	Bogus comment in RCDATA or RAWTEXT
+escapeFlag#3@RCDATA	End tag surrounded by bogus comment in RCDATA or RAWTEXT
+escapeFlag#3@RAWTEXT	End tag surrounded by bogus comment in RCDATA or RAWTEXT
+escapeFlag#4@RCDATA	Commented entities in RCDATA
+escapeFlag#5@RCDATA	Incorrect comment ending sequences in RCDATA or RAWTEXT
+escapeFlag#5@RAWTEXT	Incorrect comment ending sequences in RCDATA or RAWTEXT
 namedEntities#1@Data	Named entity: AElig without a semi-colon
 namedEntities#2@Data	Named entity: AElig; with a semi-colon
 namedEntities#3@Data	Named entity: AMP without a semi-colon
@@ -4650,6 +4733,8 @@ test1#19@Data	Comment, Central dash no space
 test1#20@Data	Comment, two central dashes
 test1#21@Data	Comment, central less-than bang
 test1#22@Data	Unfinished comment
+test1#25@Data	Short comment
+test1#26@Data	Short comment two
 test1#27@Data	Short comment three
 test1#28@Data	< in comment
 test1#29@Data	<< in comment
@@ -4657,6 +4742,19 @@ test1#30@Data	<! in comment
 test1#31@Data	<!- in comment
 test1#32@Data	Nested comment
 test1#33@Data	Nested comment with extra <
+test1#34@Script-data	< in script data
+test1#35@Script-data	<! in script data
+test1#36@Script-data	<!- in script data
+test1#37@Script-data	Escaped script data
+test1#38@Script-data	< in script HTML comment
+test1#39@Script-data	</ in script HTML comment
+test1#40@Script-data	Start tag in script HTML comment
+test1#41@Script-data	End tag in script HTML comment
+test1#42@Script-data	- in script HTML comment double escaped
+test1#43@Script-data	-- in script HTML comment double escaped
+test1#44@Script-data	--- in script HTML comment double escaped
+test1#45@Script-data	- spaced in script HTML comment double escaped
+test1#46@Script-data	-- spaced in script HTML comment double escaped
 test1#47@Data	Ampersand EOF
 test1#48@Data	Ampersand ampersand EOF
 test1#49@Data	Ampersand space EOF
@@ -4707,39 +4805,209 @@ test2#44@Data	Empty end tag with following tag
 test2#45@Data	Empty end tag with following comment
 test2#46@Data	Empty end tag with following end tag
 test3#1@Data	[empty]
+test3#1@PLAINTEXT	[empty]
+test3#1@RCDATA	[empty]
+test3#1@RAWTEXT	[empty]
+test3#1@Script-data	[empty]
+test3#2@CDATA-section	[empty]
 test3#3@Data	\\u0009
+test3#3@PLAINTEXT	\\u0009
+test3#3@RCDATA	\\u0009
+test3#3@RAWTEXT	\\u0009
+test3#3@Script-data	\\u0009
+test3#4@CDATA-section	\\u0009
 test3#5@Data	\\u000A
+test3#5@PLAINTEXT	\\u000A
+test3#5@RCDATA	\\u000A
+test3#5@RAWTEXT	\\u000A
+test3#5@Script-data	\\u000A
+test3#6@CDATA-section	\\u000A
 test3#7@Data	\\u000B
+test3#7@PLAINTEXT	\\u000B
+test3#7@RCDATA	\\u000B
+test3#7@RAWTEXT	\\u000B
+test3#7@Script-data	\\u000B
+test3#8@CDATA-section	\\u000B
 test3#9@Data	\\u000C
+test3#9@PLAINTEXT	\\u000C
+test3#9@RCDATA	\\u000C
+test3#9@RAWTEXT	\\u000C
+test3#9@Script-data	\\u000C
+test3#10@CDATA-section	\\u000C
 test3#11@Data	 
+test3#11@PLAINTEXT
+test3#11@RCDATA
+test3#11@RAWTEXT
+test3#11@Script-data
+test3#12@CDATA-section
 test3#13@Data	!
+test3#13@PLAINTEXT	!
+test3#13@RCDATA	!
+test3#13@RAWTEXT	!
+test3#13@Script-data	!
+test3#14@CDATA-section	!
 test3#15@Data	"
+test3#15@PLAINTEXT	"
+test3#15@RCDATA	"
+test3#15@RAWTEXT	"
+test3#15@Script-data	"
+test3#16@CDATA-section	"
 test3#17@Data	%
+test3#17@PLAINTEXT	%
+test3#17@RCDATA	%
+test3#17@RAWTEXT	%
+test3#17@Script-data	%
+test3#18@CDATA-section	%
 test3#19@Data	&
+test3#19@PLAINTEXT	&
+test3#19@RCDATA	&
+test3#19@RAWTEXT	&
+test3#19@Script-data	&
+test3#20@CDATA-section	&
 test3#21@Data	'
+test3#21@PLAINTEXT	'
+test3#21@RCDATA	'
+test3#21@RAWTEXT	'
+test3#21@Script-data	'
+test3#22@CDATA-section	'
 test3#23@Data	,
+test3#23@PLAINTEXT	,
+test3#23@RCDATA	,
+test3#23@RAWTEXT	,
+test3#23@Script-data	,
+test3#24@CDATA-section	,
 test3#25@Data	-
+test3#25@PLAINTEXT	-
+test3#25@RCDATA	-
+test3#25@RAWTEXT	-
+test3#25@Script-data	-
+test3#26@CDATA-section	-
 test3#27@Data	.
+test3#27@PLAINTEXT	.
+test3#27@RCDATA	.
+test3#27@RAWTEXT	.
+test3#27@Script-data	.
+test3#28@CDATA-section	.
 test3#29@Data	/
+test3#29@PLAINTEXT	/
+test3#29@RCDATA	/
+test3#29@RAWTEXT	/
+test3#29@Script-data	/
+test3#30@CDATA-section	/
 test3#31@Data	0
+test3#31@PLAINTEXT	0
+test3#31@RCDATA	0
+test3#31@RAWTEXT	0
+test3#31@Script-data	0
+test3#32@CDATA-section	0
 test3#33@Data	1
+test3#33@PLAINTEXT	1
+test3#33@RCDATA	1
+test3#33@RAWTEXT	1
+test3#33@Script-data	1
+test3#34@CDATA-section	1
 test3#35@Data	9
+test3#35@PLAINTEXT	9
+test3#35@RCDATA	9
+test3#35@RAWTEXT	9
+test3#35@Script-data	9
+test3#36@CDATA-section	9
 test3#37@Data	;
+test3#37@PLAINTEXT	;
+test3#37@RCDATA	;
+test3#37@RAWTEXT	;
+test3#37@Script-data	;
+test3#38@CDATA-section	;
 test3#39@Data	;=
+test3#39@PLAINTEXT	;=
+test3#39@RCDATA	;=
+test3#39@RAWTEXT	;=
+test3#39@Script-data	;=
+test3#40@CDATA-section	;=
 test3#41@Data	;>
+test3#41@PLAINTEXT	;>
+test3#41@RCDATA	;>
+test3#41@RAWTEXT	;>
+test3#41@Script-data	;>
+test3#42@CDATA-section	;>
 test3#43@Data	;?
+test3#43@PLAINTEXT	;?
+test3#43@RCDATA	;?
+test3#43@RAWTEXT	;?
+test3#43@Script-data	;?
+test3#44@CDATA-section	;?
 test3#45@Data	;@
+test3#45@PLAINTEXT	;@
+test3#45@RCDATA	;@
+test3#45@RAWTEXT	;@
+test3#45@Script-data	;@
+test3#46@CDATA-section	;@
 test3#47@Data	;A
+test3#47@PLAINTEXT	;A
+test3#47@RCDATA	;A
+test3#47@RAWTEXT	;A
+test3#47@Script-data	;A
+test3#48@CDATA-section	;A
 test3#49@Data	;B
+test3#49@PLAINTEXT	;B
+test3#49@RCDATA	;B
+test3#49@RAWTEXT	;B
+test3#49@Script-data	;B
+test3#50@CDATA-section	;B
 test3#51@Data	;Y
+test3#51@PLAINTEXT	;Y
+test3#51@RCDATA	;Y
+test3#51@RAWTEXT	;Y
+test3#51@Script-data	;Y
+test3#52@CDATA-section	;Y
 test3#53@Data	;Z
+test3#53@PLAINTEXT	;Z
+test3#53@RCDATA	;Z
+test3#53@RAWTEXT	;Z
+test3#53@Script-data	;Z
+test3#54@CDATA-section	;Z
 test3#55@Data	;`
+test3#55@PLAINTEXT	;`
+test3#55@RCDATA	;`
+test3#55@RAWTEXT	;`
+test3#55@Script-data	;`
+test3#56@CDATA-section	;`
 test3#57@Data	;a
+test3#57@PLAINTEXT	;a
+test3#57@RCDATA	;a
+test3#57@RAWTEXT	;a
+test3#57@Script-data	;a
+test3#58@CDATA-section	;a
 test3#59@Data	;b
+test3#59@PLAINTEXT	;b
+test3#59@RCDATA	;b
+test3#59@RAWTEXT	;b
+test3#59@Script-data	;b
+test3#60@CDATA-section	;b
 test3#61@Data	;y
+test3#61@PLAINTEXT	;y
+test3#61@RCDATA	;y
+test3#61@RAWTEXT	;y
+test3#61@Script-data	;y
+test3#62@CDATA-section	;y
 test3#63@Data	;z
+test3#63@PLAINTEXT	;z
+test3#63@RCDATA	;z
+test3#63@RAWTEXT	;z
+test3#63@Script-data	;z
+test3#64@CDATA-section	;z
 test3#65@Data	;{
+test3#65@PLAINTEXT	;{
+test3#65@RCDATA	;{
+test3#65@RAWTEXT	;{
+test3#65@Script-data	;{
+test3#66@CDATA-section	;{
 test3#67@Data	;\\uDBC0\\uDC00
+test3#67@PLAINTEXT	;\\uDBC0\\uDC00
+test3#67@RCDATA	;\\uDBC0\\uDC00
+test3#67@RAWTEXT	;\\uDBC0\\uDC00
+test3#67@Script-data	;\\uDBC0\\uDC00
+test3#68@CDATA-section	;\\uDBC0\\uDC00
 test3#69@Data	<
 test3#70@Data	<\\u0000
 test3#71@Data	<\\u0009
@@ -5207,20 +5475,95 @@ test3#1573@Data	<y>
 test3#1574@Data	<z>
 test3#1575@Data	<{
 test3#1577@Data	=
+test3#1577@PLAINTEXT	=
+test3#1577@RCDATA	=
+test3#1577@RAWTEXT	=
+test3#1577@Script-data	=
+test3#1578@CDATA-section	=
 test3#1579@Data	>
+test3#1579@PLAINTEXT	>
+test3#1579@RCDATA	>
+test3#1579@RAWTEXT	>
+test3#1579@Script-data	>
+test3#1580@CDATA-section	>
 test3#1581@Data	?
+test3#1581@PLAINTEXT	?
+test3#1581@RCDATA	?
+test3#1581@RAWTEXT	?
+test3#1581@Script-data	?
+test3#1582@CDATA-section	?
 test3#1583@Data	@
+test3#1583@PLAINTEXT	@
+test3#1583@RCDATA	@
+test3#1583@RAWTEXT	@
+test3#1583@Script-data	@
+test3#1584@CDATA-section	@
 test3#1585@Data	A
+test3#1585@PLAINTEXT	A
+test3#1585@RCDATA	A
+test3#1585@RAWTEXT	A
+test3#1585@Script-data	A
+test3#1586@CDATA-section	A
 test3#1587@Data	B
+test3#1587@PLAINTEXT	B
+test3#1587@RCDATA	B
+test3#1587@RAWTEXT	B
+test3#1587@Script-data	B
+test3#1588@CDATA-section	B
 test3#1589@Data	Y
+test3#1589@PLAINTEXT	Y
+test3#1589@RCDATA	Y
+test3#1589@RAWTEXT	Y
+test3#1589@Script-data	Y
+test3#1590@CDATA-section	Y
 test3#1591@Data	Z
+test3#1591@PLAINTEXT	Z
+test3#1591@RCDATA	Z
+test3#1591@RAWTEXT	Z
+test3#1591@Script-data	Z
+test3#1592@CDATA-section	Z
 test3#1593@Data	`
+test3#1593@PLAINTEXT	`
+test3#1593@RCDATA	`
+test3#1593@RAWTEXT	`
+test3#1593@Script-data	`
+test3#1594@CDATA-section	`
 test3#1595@Data	a
+test3#1595@PLAINTEXT	a
+test3#1595@RCDATA	a
+test3#1595@RAWTEXT	a
+test3#1595@Script-data	a
+test3#1596@CDATA-section	a
 test3#1597@Data	b
+test3#1597@PLAINTEXT	b
+test3#1597@RCDATA	b
+test3#1597@RAWTEXT	b
+test3#1597@Script-data	b
+test3#1598@CDATA-section	b
 test3#1599@Data	y
+test3#1599@PLAINTEXT	y
+test3#1599@RCDATA	y
+test3#1599@RAWTEXT	y
+test3#1599@Script-data	y
+test3#1600@CDATA-section	y
 test3#1601@Data	z
+test3#1601@PLAINTEXT	z
+test3#1601@RCDATA	z
+test3#1601@RAWTEXT	z
+test3#1601@Script-data	z
+test3#1602@CDATA-section	z
 test3#1603@Data	{
+test3#1603@PLAINTEXT	{
+test3#1603@RCDATA	{
+test3#1603@RAWTEXT	{
+test3#1603@Script-data	{
+test3#1604@CDATA-section	{
 test3#1605@Data	\\uDBC0\\uDC00
+test3#1605@PLAINTEXT	\\uDBC0\\uDC00
+test3#1605@RCDATA	\\uDBC0\\uDC00
+test3#1605@RAWTEXT	\\uDBC0\\uDC00
+test3#1605@Script-data	\\uDBC0\\uDC00
+test3#1606@CDATA-section	\\uDBC0\\uDC00
 test4#2@Data	< in unquoted attribute value
 test4#3@Data	= in unquoted attribute value
 test4#8@Data	" after ampersand in double-quoted attribute value

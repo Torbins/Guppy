@@ -244,6 +244,15 @@ begin
     (AName = 'script') or (AName = 'plaintext');
 end;
 
+function TokenizeSource(const ASource: string): TArray<TGpHtmlToken>;
+var
+  Tokenizer: TGpHtmlTokenizer;
+begin
+  Tokenizer.Reset;
+  Tokenizer.Feed(ASource);
+  Result := Tokenizer.EOF;
+end;
+
 function BuildFragmentTemplate(const ASource: string): TGpHtmlNode;
 var
   SourceTokens: TArray<TGpHtmlToken>;
@@ -260,7 +269,7 @@ var
 
 begin
   Result := TGpHtmlNode.Create(gpHtmlDocument);
-  SourceTokens := TGpHtmlTokenizer.Tokenize(ASource);
+  SourceTokens := TokenizeSource(ASource);
   TemplateDepth := 0;
 
   AddToken(TGpHtmlToken.StartTag('body', nil, False));
@@ -355,9 +364,9 @@ var
 
 begin
   Result := TGpHtmlNode.Create(gpHtmlDocument);
-  PrefixTokens := TGpHtmlTokenizer.Tokenize(APrefix);
-  SourceTokens := TGpHtmlTokenizer.Tokenize(ASource);
-  SuffixTokens := TGpHtmlTokenizer.Tokenize(ASuffix);
+  PrefixTokens := TokenizeSource(APrefix);
+  SourceTokens := TokenizeSource(ASource);
+  SuffixTokens := TokenizeSource(ASuffix);
   FilteredSourceTokens := nil;
   for var P in PrefixTokens do
     if P.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
@@ -487,7 +496,7 @@ begin
   Result := nil;
   ContextName := LowerCase(AContextTagName);
   if not IsRawTextFragmentContext(ContextName) then
-    Exit(TGpHtmlTokenizer.Tokenize(ASource));
+    Exit(TokenizeSource(ASource));
 
   // Reuse the tokenizer's content-model states by supplying the real context
   // start tag. The synthetic start/end tags are removed from the returned tokens.
@@ -495,7 +504,7 @@ begin
   if ContextName <> 'plaintext' then
     Synthetic := Synthetic + '</' + ContextName + '>';
 
-  Wrapped := TGpHtmlTokenizer.Tokenize(Synthetic);
+  Wrapped := TokenizeSource(Synthetic);
   I := 0;
   while I < Length(Wrapped) do
   begin
@@ -795,7 +804,7 @@ end;
 
 class function TGpHtmlTreeBuilder.Build(const ASource: string): TGpHtmlNode;
 begin
-  Result := BuildTokens(TGpHtmlTokenizer.Tokenize(ASource));
+  Result := BuildTokens(TokenizeSource(ASource));
 end;
 
 class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpHtmlNode;

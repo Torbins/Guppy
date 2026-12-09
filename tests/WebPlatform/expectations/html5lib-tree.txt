@@ -76,6 +76,8 @@ comments01#5	FOO<!-- BAR --   >BAZ
 comments01#6	FOO<!-- BAR -- <QUX> -- MUX -->BAZ
 comments01#8	FOO<!-- BAR -- <QUX> -- MUX -- >BAZ
 comments01#9	FOO<!---->BAZ
+comments01#10	FOO<!--->BAZ
+comments01#11	FOO<!-->BAZ
 comments01#15	FOO<!----->BAZ
 comments01#16	<html><!-- comment --><title>Comment before head</title>
 doctype01#1	<!DOCTYPE html>Hello
@@ -417,6 +419,7 @@ tests1#19	</html>
 tests1#20	<b><table><td><i></table>
 tests1#23	<a><p>X<a>Y</a>Z</p></a>
 tests1#24	<b><button>foo</b>bar
+tests1#28	<!--><div>--<!-->
 tests1#29	<p><hr></p>
 tests1#32	<a X>0<b>1<a Y>2
 tests1#33	<!-----><font><div>hello<table>excite!<b>me!<th><i>please!</tr><!--X-->

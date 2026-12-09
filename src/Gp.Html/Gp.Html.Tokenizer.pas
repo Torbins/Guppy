@@ -47,12 +47,27 @@ type
 
   { Tokenizer content model states (HTML5); switchable. }
   TGpHtmlTokenizerState = (
-    gpHtmlStateData, gpHtmlStateRcdata, gpHtmlStateRawText, gpHtmlStateScriptData, gpHtmlStatePlaintext
+    gpHtmlStateData, gpHtmlStateRcdata, gpHtmlStateRawText, gpHtmlStateScriptData,
+    gpHtmlStatePlaintext, gpHtmlStateCDataSection
   );
 
   TGpHtmlTokenizer = record
+  private
+    FSource: string;
+    FState: TGpHtmlTokenizerState;
+    FAppropriateEndTag: string;
   public
+    class operator Initialize(out Dest: TGpHtmlTokenizer);
     class function Tokenize(const ASource: string): TArray<TGpHtmlToken>; static;
+    { Chunk-safe input + explicit content-model selection. Feed accumulates
+      complete chunks; EOF emits the accumulated source and the EOF token. }
+    procedure Reset;
+    procedure SetState(const AState: TGpHtmlTokenizerState);
+    procedure SetAppropriateEndTag(const ATagName: string);
+    function Feed(const AChunk: string): TArray<TGpHtmlToken>;
+    function EOF: TArray<TGpHtmlToken>;
+    property State: TGpHtmlTokenizerState read FState;
+    property AppropriateEndTag: string read FAppropriateEndTag;
   end;
 
 implementation
@@ -233,6 +248,18 @@ begin
   Result := SameText(Copy(S, Pos, Length(Prefix)), Prefix);
 end;
 
+class operator TGpHtmlTokenizer.Initialize(out Dest: TGpHtmlTokenizer);
+begin
+  Dest.FSource := '';
+  Dest.FState := gpHtmlStateData;
+  Dest.FAppropriateEndTag := '';
+end;
+
+function NormalizeInput(const S: string): string; inline;
+begin
+  Result := StringReplace(S, #0, #$FFFD, [rfReplaceAll]);   // WHATWG input preprocessing
+end;
+
 procedure AddToken(var Tokens: TArray<TGpHtmlToken>; const Token: TGpHtmlToken);
 begin
   SetLength(Tokens, Length(Tokens) + 1);
@@ -283,7 +310,7 @@ begin
       SameText(Copy(S, P + 2, TL), ATagName) then
     begin
       Q := P + 2 + TL;
-      if (Q > L) or (S[Q] = '>') or (S[Q] = '/') or IsSpace(S[Q]) then
+      if (Q <= L) and ((S[Q] = '>') or (S[Q] = '/') or IsSpace(S[Q])) then
         Exit(P);
     end;
     Inc(P);
@@ -295,7 +322,7 @@ end;
 // escaped (`<!--` ... `-->`) and script data double escaped (`<script` ...
 // `</script>`) states. Returns index of '<' of the appropriate end tag, or L+1.
 // Content itself is emitted verbatim; only the end is located.
-function FindScriptEnd(const S: string; const AStart, L: Integer): Integer;
+function FindScriptEnd(const S: string; const AStart, L: Integer; const ATagName: string = 'script'): Integer;
 type
   TScriptState = (
     ssData, ssLt, ssEndTagOpen, ssEscStart, ssEscStartDash, ssEscaped,
@@ -324,11 +351,15 @@ var
     Result := (Pos > L) or IsSpace(S[Pos]) or (S[Pos] = '/') or (S[Pos] = '>');
   end;
 
-  function ScriptEndAt(Pos: Integer): Boolean;
+  function ScriptEndAt(APos: Integer): Boolean;
+  var
+    NameLen: Integer;
   begin
-    // S[Pos]='<', S[Pos+1]='/', 'script', appropriate-end-tag delim
-    Result := (Pos + 1 <= L) and (S[Pos + 1] = '/') and (Pos + 7 <= L) and
-      SameText(Copy(S, Pos + 2, 6), 'script') and IsDelim(Pos + 8);
+    // S[APos]='<', S[APos+1]='/', appropriate tag, appropriate-end-tag delim
+    NameLen := Length(ATagName);
+    Result := (ATagName <> '') and (APos + 1 <= L) and (S[APos + 1] = '/') and
+      (APos + 1 + NameLen <= L) and SameText(Copy(S, APos + 2, NameLen), ATagName) and
+      IsDelim(APos + 2 + NameLen);
   end;
 
 begin
@@ -439,7 +470,10 @@ begin
           Reconsume := True;   // reprocess delim
         end
         else
+        begin
           State := ssEscaped;
+          Reconsume := True;   // reprocess in script data escaped
+        end;
       ssDoubleEscaped:
         if C = '-' then
           State := ssDoubleEscDash
@@ -482,12 +516,143 @@ begin
           Reconsume := True;   // reprocess delim
         end
         else
+        begin
           State := ssDoubleEscaped;
+          Reconsume := True;   // reprocess in script data double escaped
+        end;
     end;
     if not Reconsume then
       Inc(P);
   end;
   Result := L + 1;
+end;
+
+procedure AppendTokenized(var Tokens: TArray<TGpHtmlToken>; const ASource: string);
+var
+  SubTokens: TArray<TGpHtmlToken>;
+begin
+  if ASource = '' then Exit;
+  SubTokens := TGpHtmlTokenizer.Tokenize(ASource);
+  for var T in SubTokens do
+    if T.Kind <> gpHtmlEOF then
+      AddToken(Tokens, T);
+end;
+
+function TokenizeInitialState(const ASource: string; const AInitialState: TGpHtmlTokenizerState;
+  const AAppropriateEndTag: string): TArray<TGpHtmlToken>;
+var
+  S, Content, Remainder, AppropriateEndTag: string;
+  L, MatchingStart, GtPos: Integer;
+  MatchingComplete: Boolean;
+  Token: TGpHtmlToken;
+begin
+  Result := nil;
+  if (AInitialState = gpHtmlStateRcdata) or (AInitialState = gpHtmlStateRawText) or
+     (AInitialState = gpHtmlStateScriptData) or (AInitialState = gpHtmlStatePlaintext) then
+    S := NormalizeInput(ASource)
+  else
+    S := ASource;
+  if AInitialState = gpHtmlStateData then
+  begin
+    Result := TGpHtmlTokenizer.Tokenize(S);
+    Exit;
+  end;
+
+  if AInitialState = gpHtmlStatePlaintext then
+  begin
+    if S <> '' then
+    begin
+      Token := TGpHtmlToken.Text(S);
+      AddToken(Result, Token);
+    end;
+    Token.Kind := gpHtmlEOF;
+    Token.Name := '';
+    Token.Data := '';
+    Token.Attributes := nil;
+    Token.SelfClosing := False;
+    Token.Source := '';
+    AddToken(Result, Token);
+    Exit;
+  end;
+
+  if AInitialState = gpHtmlStateCDataSection then
+  begin
+    MatchingStart := Pos(']]>', S, 1);
+    if MatchingStart = 0 then
+    begin
+      Content := S;
+      Remainder := '';
+    end
+    else
+    begin
+      Content := Copy(S, 1, MatchingStart - 1);
+      Remainder := Copy(S, MatchingStart + 3, Length(S));
+    end;
+    if Content <> '' then
+      AddToken(Result, TGpHtmlToken.Text(Content));
+    AppendTokenized(Result, Remainder);
+    Token.Kind := gpHtmlEOF;
+    Token.Name := '';
+    Token.Data := '';
+    Token.Attributes := nil;
+    Token.SelfClosing := False;
+    Token.Source := '';
+    AddToken(Result, Token);
+    Exit;
+  end;
+
+  L := Length(S);
+  AppropriateEndTag := LowerCase(AAppropriateEndTag);
+  MatchingStart := L + 1;
+  if (AppropriateEndTag <> '') and (L > 0) then
+  begin
+    if AInitialState = gpHtmlStateScriptData then
+      MatchingStart := FindScriptEnd(S, 1, L, AppropriateEndTag)
+    else
+      MatchingStart := FindClosingTag(S, 1, L, AppropriateEndTag);
+  end;
+
+  GtPos := 0;
+  MatchingComplete := MatchingStart <= L;
+  if MatchingComplete then
+  begin
+    GtPos := Pos('>', S, MatchingStart + 2 + Length(AppropriateEndTag));
+    if GtPos = 0 then
+      MatchingComplete := False;
+  end;
+  if MatchingStart <= L then
+    Content := Copy(S, 1, MatchingStart - 1)
+  else
+    Content := S;
+
+  if Content <> '' then
+  begin
+    Token := TGpHtmlToken.Text(Content);
+    if AInitialState = gpHtmlStateRcdata then
+      Token.Data := TGpHtmlEntities.DecodeText(Content);   // RCDATA character refs
+    AddToken(Result, Token);
+  end;
+
+  if MatchingComplete then
+  begin
+    Token.Kind := gpHtmlEndTag;
+    Token.Name := AppropriateEndTag;
+    Token.Data := '';
+    Token.Attributes := nil;
+    Token.SelfClosing := False;
+    Token.Source := '';
+    AddToken(Result, Token);
+    Remainder := Copy(S, GtPos + 1, Length(S));
+    AppendTokenized(Result, Remainder);
+  end;
+
+  Token.Kind := gpHtmlEOF;
+  Token.Name := '';
+  Token.Data := '';
+  Token.Attributes := nil;
+  Token.SelfClosing := False;
+  Token.Source := '';
+  AddToken(Result, Token);
 end;
 
 function ReadName(const S: string; var I: Integer; const L: Integer): string;
@@ -598,6 +763,24 @@ begin
 
     if StartsWith(S, '<!--', I) then
     begin
+      if (I + 4 <= L) and (S[I + 4] = '>') then
+      begin
+        Token.Kind := gpHtmlComment;
+        Token.Data := '';
+        Token.Source := Copy(S, I, 5);
+        AddToken(Result, Token);
+        I := I + 5;
+        Continue;
+      end;
+      if (I + 5 <= L) and (S[I + 4] = '-') and (S[I + 5] = '>') then
+      begin
+        Token.Kind := gpHtmlComment;
+        Token.Data := '';
+        Token.Source := Copy(S, I, 6);
+        AddToken(Result, Token);
+        I := I + 6;
+        Continue;
+      end;
       StartPos := I + 4;
       ClosePos := Pos('-->', S, StartPos);
       if ClosePos = 0 then
@@ -769,6 +952,34 @@ begin
   Token.SelfClosing := False;
   Token.Source := '';
   AddToken(Result, Token);
+end;
+
+procedure TGpHtmlTokenizer.Reset;
+begin
+  FSource := '';
+  FState := gpHtmlStateData;
+  FAppropriateEndTag := '';
+end;
+
+procedure TGpHtmlTokenizer.SetState(const AState: TGpHtmlTokenizerState);
+begin
+  FState := AState;
+end;
+
+procedure TGpHtmlTokenizer.SetAppropriateEndTag(const ATagName: string);
+begin
+  FAppropriateEndTag := LowerCase(ATagName);
+end;
+
+function TGpHtmlTokenizer.Feed(const AChunk: string): TArray<TGpHtmlToken>;
+begin
+  FSource := FSource + AChunk;
+  Result := nil;   // output is emitted at EOF; chunk boundaries are transparent
+end;
+
+function TGpHtmlTokenizer.EOF: TArray<TGpHtmlToken>;
+begin
+  Result := TokenizeInitialState(FSource, FState, FAppropriateEndTag);
 end;
 
 end.
