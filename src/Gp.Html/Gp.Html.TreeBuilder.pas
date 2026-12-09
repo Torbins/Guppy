@@ -234,6 +234,65 @@ begin
   Result := FNodes[FIndex];
 end;
 
+function IsRawTextFragmentContext(const AName: string): Boolean; inline;
+begin
+  Result :=
+    (AName = 'title') or (AName = 'textarea') or
+    (AName = 'style') or (AName = 'xmp') or (AName = 'iframe') or
+    (AName = 'noembed') or (AName = 'noframes') or
+    (AName = 'script') or (AName = 'plaintext');
+end;
+
+function TokenizeFragmentSource(const ASource: string; const AContextTagName: string): TArray<TGpHtmlToken>;
+var
+  ContextName, Synthetic: string;
+  Wrapped: TArray<TGpHtmlToken>;
+  EOFToken: TGpHtmlToken;
+  I: Integer;
+
+  procedure AddToken(const AToken: TGpHtmlToken);
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := AToken;
+  end;
+
+begin
+  Result := nil;
+  ContextName := LowerCase(AContextTagName);
+  if not IsRawTextFragmentContext(ContextName) then
+    Exit(TGpHtmlTokenizer.Tokenize(ASource));
+
+  // Reuse the tokenizer's content-model states by supplying the real context
+  // start tag. The synthetic start/end tags are removed from the returned tokens.
+  Synthetic := '<' + ContextName + '>' + ASource;
+  if ContextName <> 'plaintext' then
+    Synthetic := Synthetic + '</' + ContextName + '>';
+
+  Wrapped := TGpHtmlTokenizer.Tokenize(Synthetic);
+  I := 0;
+  while I < Length(Wrapped) do
+  begin
+    if (Wrapped[I].Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Wrapped[I].Name, ContextName) then
+    begin
+      Inc(I);
+      Break;
+    end;
+    Inc(I);
+  end;
+
+  while I < Length(Wrapped) do
+  begin
+    if Wrapped[I].Kind = TGpHtmlTokenKind.gpHtmlEOF then Break;
+    if (Wrapped[I].Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(Wrapped[I].Name, ContextName) then Break;
+    AddToken(Wrapped[I]);
+    Inc(I);
+  end;
+
+  EOFToken := TGpHtmlToken.Text('');
+  EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
+  AddToken(EOFToken);
+end;
+
 class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string; const AContextTagName: string): TGpHtmlNode;
 var
   Tokens: TArray<TGpHtmlToken>;
@@ -253,7 +312,7 @@ var
   end;
 
 begin
-  Tokens := TGpHtmlTokenizer.Tokenize(ASource);
+  Tokens := TokenizeFragmentSource(ASource, AContextTagName);
   if SameText(AContextTagName, 'div') then
   begin
     // In-body fragment contexts share the document insertion-mode machinery.

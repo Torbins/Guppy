@@ -88,5 +88,17 @@ begin
   // `</tr>` against context root ignored
   Check(FragText('a<td>b', 'tr').Contains('b'), 'tr context td text');
 
+  // Raw-text / RCDATA tokenizer initial-state adjustment for fragment context.
+  Check(FragText('&amp;<b>x</b>', 'title') = '&<b>x</b>', 'title RCDATA initial state');
+  Check(FragText('&lt;b&gt;<i>x</i>', 'textarea') = '<b><i>x</i>', 'textarea RCDATA initial state');
+  Check(FragText('&amp;<b>x</b>', 'style') = '&amp;<b>x</b>', 'style RAWTEXT initial state');
+  Check(FragText('&amp;<b>x</b>', 'xmp') = '&amp;<b>x</b>', 'xmp RAWTEXT initial state');
+  Check(FragText('<b>x</b>', 'iframe') = '<b>x</b>', 'iframe RAWTEXT initial state');
+  Check(FragText('<b>x</b>', 'noembed') = '<b>x</b>', 'noembed RAWTEXT initial state');
+  Check(FragText('<b>x</b>', 'noframes') = '<b>x</b>', 'noframes RAWTEXT initial state');
+  Check(FragText('if (a < b) x = "&amp;";', 'script') = 'if (a < b) x = "&amp;";', 'script data initial state');
+  Check(FragText('a</plaintext><b>x</b>&amp;', 'plaintext') = 'a</plaintext><b>x</b>&amp;', 'plaintext initial state');
+  Check(FragText('&amp;<b>x</b>', 'TITLE') = '&<b>x</b>', 'raw context case-insensitive');
+
   Writeln('GpHtml24aTests PASS');
 end.

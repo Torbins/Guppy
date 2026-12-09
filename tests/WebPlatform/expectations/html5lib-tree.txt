@@ -836,7 +836,11 @@ tests3#22	<!doctype html><nobr><nobr></nobr><nobr>
 tests3#23	<!doctype html><html><body><p><table></table></body></html>
 tests4#1	direct div content
 tests4#2	direct textarea content
+tests4#3	textarea content with <em>pseudo</em> <foo>markup
+tests4#4	this is &#x0043;DATA inside a <style> element
+tests4#5	</plaintext>
 tests4#7	<title>setting head's innerHTML</title>
+tests4#8	direct <title> content
 tests5#1	<style> <!-- </style>x
 tests5#3	<style> <!--> </style>x
 tests5#4	<style> <!---> </style>x
