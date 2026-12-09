@@ -71,6 +71,7 @@ type
     // PLAN 23.b: document tree construction with WHATWG insertion modes
     // (staged subset); implied <html>/<head>/<body>; implied end tags.
     class function Build(const ASource: string): TGpHtmlNode; static;
+    class function BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpHtmlNode; static;
     // Raw fragment tree (no html/head/body synthesis, no insertion modes):
     // simple stack builder, mismatched-tag tolerance; for innerHTML etc (24.a).
     class function BuildFragment(const ASource: string; const AContextTagName: string = ''): TGpHtmlNode; static;
@@ -84,6 +85,18 @@ begin
     (Name = 'embed') or (Name = 'hr') or (Name = 'img') or (Name = 'input') or
     (Name = 'link') or (Name = 'meta') or (Name = 'param') or (Name = 'source') or
     (Name = 'track') or (Name = 'wbr');
+end;
+
+function FindFirstNamed(const ANode: TGpHtmlNode; const AName: string): TGpHtmlNode;
+begin
+  Result := nil;
+  if ANode = nil then Exit;
+  if (ANode.Kind = gpHtmlElement) and (ANode.Name = AName) then Exit(ANode);
+  for var C in ANode do
+  begin
+    Result := FindFirstNamed(C, AName);
+    if Result <> nil then Exit;
+  end;
 end;
 
 constructor TGpHtmlNode.Create(const AKind: TGpHtmlNodeKind; const AName: string; const AData: string);
@@ -230,8 +243,63 @@ var
   Current: TGpHtmlNode;
   I, J, TopMatch, FragBase: Integer;
   Element, Child: TGpHtmlNode;
+  SyntheticTokens: TArray<TGpHtmlToken>;
+  DivDepth: Integer;
+
+  procedure AddSynthetic(const AToken: TGpHtmlToken);
+  begin
+    SetLength(SyntheticTokens, Length(SyntheticTokens) + 1);
+    SyntheticTokens[High(SyntheticTokens)] := AToken;
+  end;
+
 begin
   Tokens := TGpHtmlTokenizer.Tokenize(ASource);
+  if SameText(AContextTagName, 'div') then
+  begin
+    // In-body fragment contexts share the document insertion-mode machinery.
+    // A synthetic <div> supplies the context; its children are returned, not it.
+    Result := TGpHtmlNode.Create(gpHtmlDocument);
+    SyntheticTokens := nil;
+    DivDepth := 0;
+    AddSynthetic(TGpHtmlToken.StartTag('div', nil, False));
+    for var Tok in Tokens do
+    begin
+      if Tok.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+      if (Tok.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Tok.Name, 'div') then
+      begin
+        AddSynthetic(Tok);
+        if not Tok.SelfClosing then Inc(DivDepth);
+        Continue;
+      end;
+      if (Tok.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(Tok.Name, 'div') then
+      begin
+        if DivDepth = 0 then Continue;   // would close only the synthetic root
+        Dec(DivDepth);
+        AddSynthetic(Tok);
+        Continue;
+      end;
+      AddSynthetic(Tok);
+    end;
+    AddSynthetic(TGpHtmlToken.EndTag('div'));
+    var EOFToken := TGpHtmlToken.Text('');
+    EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
+    AddSynthetic(EOFToken);
+
+    Document := BuildTokens(SyntheticTokens);
+    try
+      ContextRoot := FindFirstNamed(Document, 'div');
+      if ContextRoot <> nil then
+        while ContextRoot.FChildren <> nil do
+        begin
+          Child := ContextRoot.FChildren[0];
+          ContextRoot.RemoveChild(Child);
+          Result.AppendChild(Child);
+        end;
+    finally
+      Document.Free;
+    end;
+    Exit;
+  end;
   Document := TGpHtmlNode.Create(gpHtmlDocument);
   Stack := TList.Create;
   ContextRoot := nil;
@@ -413,6 +481,11 @@ begin
 end;
 
 class function TGpHtmlTreeBuilder.Build(const ASource: string): TGpHtmlNode;
+begin
+  Result := BuildTokens(TGpHtmlTokenizer.Tokenize(ASource));
+end;
+
+class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpHtmlNode;
 var
   Tokens: TArray<TGpHtmlToken>;
   Document, Html, Head, Body, Element, Child, Match: TGpHtmlNode;
@@ -1983,7 +2056,7 @@ var
   end;
 
 begin
-  Tokens := TGpHtmlTokenizer.Tokenize(ASource);
+  Tokens := ATokens;
   Document := TGpHtmlNode.Create(gpHtmlDocument);
   Stack := TList.Create;
   Formatting := TList.Create;   // PLAN 23.c

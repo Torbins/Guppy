@@ -16,6 +16,7 @@ adoption01#14	<div><a><b><div><div><div><div><div><div><div><div><div><div></a>
 adoption01#15	<div><a><b><u><i><code><div></a>
 adoption01#16	<b><b><b><b>x</b></b></b></b>y
 adoption01#17	<p><b><b><b><b><p>x
+adoption01#18	<b><em><foo><foob><fooc><aside></b></em>
 adoption02#1	<b>1<i>2<p>3</b>4
 adoption02#2	<a><div><style></style><address><a>
 adoption02#3	<nobr><table><marquee></table><nobr>
@@ -895,6 +896,7 @@ tests7#34	<select><keygen>
 tests8#7	x<table>x
 tests8#9	<b>a<div></div><div></b>y
 tests8#10	<a><div><p></a>
+tests_innerHTML_1#3	<span><body>
 tests_innerHTML_1#11	<a>
 tests_innerHTML_1#21	</table><span>
 tests_innerHTML_1#22	<span></table>
@@ -969,10 +971,13 @@ webkit02#8	<table><td></tfoot>A
 webkit02#9	<table><thead><td></tbody>A
 webkit02#10	<legend>test</legend>
 webkit02#11	<table><input>
+webkit02#12	<b><em><dcell><postfield><postfield><postfield><postfield><missing_glyph><mis...
 webkit02#13	<b><em><foo><foo><aside></b>
 webkit02#14	<b><em><foo><foo><aside></b></em>
 webkit02#15	<b><em><foo><foo><foo><aside></b>
 webkit02#16	<b><em><foo><foo><foo><aside></b></em>
+webkit02#17	<b><em><foo><foo><foo><foo><foo><foo><foo><foo><foo><foo><aside></b></em>
+webkit02#18	<b><em><foo><foob><foob><foob><foob><fooc><fooc><fooc><fooc><food><aside></b>...
 webkit02#22	</foreignObject><plaintext><div>foo</div>
 webkit02#26	<select><hr>
 webkit02#31	<table><tr><td><select><hr>

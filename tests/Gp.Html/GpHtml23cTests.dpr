@@ -166,5 +166,19 @@ begin
     Doc.Free;
   end;
 
+  // Full in-body `div` fragment parsing: adoption agency re-parents `<aside>`
+  // out of `<fooc>`, then reconstructs `<b>` inside it.
+  Doc := TGpHtmlTreeBuilder.BuildFragment('<b><em><foo><foob><fooc><aside></b></em>', 'div');
+  try
+    var FoC := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'fooc');
+    var Aside := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'aside');
+    Check(FoC <> nil, 'fooc preserved in fragment');
+    Check((FoC <> nil) and (FindFirst(FoC, TGpHtmlNodeKind.gpHtmlElement, 'aside') = nil), 'aside re-parented out');
+    Check(Aside <> nil, 'aside inserted');
+    Check((Aside <> nil) and (FindFirst(Aside, TGpHtmlNodeKind.gpHtmlElement, 'b') <> nil), 'formatting reconstructed inside aside');
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpHtml23cTests PASS');
 end.
