@@ -724,6 +724,9 @@ tests2#31	&AMP
 tests2#32	&AMp;
 tests2#33	<!DOCTYPE html><html><head></head><body><thisISasillyTESTelementNameToMakeSur...
 tests2#36	<!DOCTYPE html><table><caption>test TEST</caption><td>test
+tests2#37	<!DOCTYPE html><select><option><optgroup>
+tests2#38	<!DOCTYPE html><select><optgroup><option></optgroup><option><select><option>
+tests2#39	<!DOCTYPE html><select><optgroup><option><optgroup>
 tests2#40	<!DOCTYPE html><datalist><option>foo</datalist>bar
 tests2#41	<!DOCTYPE html><font><input><input></font>
 tests2#45	<!DOCTYPE html> <!DOCTYPE html>
@@ -884,6 +887,7 @@ tests6#39	</table><tr>
 tests6#40	<table><tbody></body></caption></col></colgroup></html></td></th></tr>
 tests6#41	<table><tbody></div>
 tests6#43	<table></body></caption></col></colgroup></html></tbody></td></tfoot></th></t...
+tests6#44	</table><tr>
 tests7#1	<!doctype html><body><title>X</title>
 tests7#2	<!doctype html><table><title>X</title></table>
 tests7#4	<!doctype html></head><title>X</title>
@@ -895,6 +899,8 @@ tests7#10	<!doctype html><html> <head>
 tests7#11	<!doctype html> <head>
 tests7#14	<!doctype html><p><applet><p>X</p></applet>
 tests7#15	<!doctype html><p><object type="application/x-non-existant-plugin"><p>X</p></...
+tests7#17	<!doctype html><select><input>X
+tests7#18	<!doctype html><select><select>X
 tests7#24	<!doctype html><table><select>X<tr>
 tests7#25	<!doctype html><select>X</select>
 tests7#26	<!DOCTYPE hTmL><html></html>
@@ -907,16 +913,24 @@ tests8#7	x<table>x
 tests8#9	<b>a<div></div><div></b>y
 tests8#10	<a><div><p></a>
 tests_innerHTML_1#3	<span><body>
+tests_innerHTML_1#10	</table><tr>
 tests_innerHTML_1#11	<a>
+tests_innerHTML_1#18	<a><th>
+tests_innerHTML_1#19	<a><td>
 tests_innerHTML_1#21	</table><span>
 tests_innerHTML_1#22	<span></table>
 tests_innerHTML_1#23	</caption><span>
 tests_innerHTML_1#24	<span></caption><span>
+tests_innerHTML_1#28	<span><html><span>
 tests_innerHTML_1#35	<span></table><span>
 tests_innerHTML_1#36	</colgroup><col>
+tests_innerHTML_1#39	<col><a>
+tests_innerHTML_1#40	<colgroup><a>
 tests_innerHTML_1#44	</table><a>
 tests_innerHTML_1#48	</tr><td>
 tests_innerHTML_1#57	</table><td>
+tests_innerHTML_1#60	<col><a>
+tests_innerHTML_1#61	<colgroup><a>
 tests_innerHTML_1#67	</table><a>
 tests_innerHTML_1#68	</tbody><a>
 tests_innerHTML_1#69	</td><a>
@@ -967,6 +981,7 @@ webkit01#25	<html><body></body></html>x<!-- Hi there --></html><!-- Again -->
 webkit01#26	<html><body></body></html>x<!-- Hi there --></body></html><!-- Again -->
 webkit01#29	<html><body><ruby><div><rp>xx</rp></div></ruby></body></html>
 webkit01#30	<html><body><ruby><div><rt>xx</rt></div></ruby></body></html>
+webkit01#32	<select><option>A<select><option>B<select><option>C<select><option>D<select><...
 webkit01#33	<dd><dd><dt><dt><dd><li><li>
 webkit01#34	<div><b></div><div><nobr>a<nobr>
 webkit01#35	<head></head>\n<body></body>
@@ -990,9 +1005,16 @@ webkit02#17	<b><em><foo><foo><foo><foo><foo><foo><foo><foo><foo><foo><aside></b>
 webkit02#18	<b><em><foo><foob><foob><foob><foob><fooc><fooc><fooc><fooc><food><aside></b>...
 webkit02#22	</foreignObject><plaintext><div>foo</div>
 webkit02#26	<select><hr>
+webkit02#27	<select><option><hr>
+webkit02#28	<select><optgroup><option><hr>
+webkit02#29	<select><optgroup><hr>
+webkit02#30	<select><option><optgroup><hr>
 webkit02#31	<table><tr><td><select><hr>
 webkit02#38	<select><div>div 1</div><button>button</button><div>div 2</div><datalist><opt...
 webkit02#39	<select><button>button</select>
 webkit02#40	<select><datalist>datalist</select>
+webkit02#41	<select><button><select></select></button></select>
+webkit02#42	<select><button><div><select></select>
 webkit02#43	<select><div><option><img>option</option></div></select>
+webkit02#44	<select><input>
 webkit02#49	<font><select><option>a</option></font></select>

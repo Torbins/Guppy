@@ -88,6 +88,39 @@ begin
   // `</tr>` against context root ignored
   Check(FragText('a<td>b', 'tr').Contains('b'), 'tr context td text');
 
+  // 24.a in-table fragment insertion modes + foster parenting
+  Check(FragHas('<tr><td>x</td></tr>', 'table', 'tbody'), 'table implies tbody');
+  Check(FragHas('<td>x</td>', 'tbody', 'tr'), 'tbody implies tr');
+  Check(FragHas('<a>x</a>', 'table', 'a'), 'table foster-parented output');
+  Check(FragHas('<col>', 'colgroup', 'col'), 'colgroup context');
+  Check(FragHas('<option>x</option>', 'caption', 'option'), 'caption context');
+
+  // 24.a in-select fragment insertion modes
+  D := TGpHtmlTreeBuilder.BuildFragment('<option>1<option>2', 'select');
+  try
+    Check(D.ChildCount = 2, 'in-select option count');
+    Check((D.ChildCount >= 1) and (D[0].Name = 'option') and (D[0].TextContent = '1'), 'in-select first option');
+    Check((D.ChildCount >= 2) and (D[1].Name = 'option') and (D[1].TextContent = '2'), 'in-select implied option close');
+    Check(D[0].ChildCount = 1, 'in-select no nested option');
+  finally
+    D.Free;
+  end;
+  Check(FragHas('<option>x</option>', 'select', 'option'), 'select context option full insertion mode');
+  Check(FragHas('<optgroup><option>x</option></optgroup>', 'select', 'optgroup'), 'select optgroup');
+  Check(FragHas('<hr><option>x</option>', 'select', 'hr'), 'select hr');
+  Check(FragHas('<keygen><option>x</option>', 'select', 'keygen'), 'select keygen'); // we insert keygen rather than discarding it
+  Check(FragHas('<script>x</script><option>y</option>', 'select', 'script'), 'select script');
+  Check(FragHas('<option>x</option>', 'select', 'option'), 'select source matching tag');
+
+  // 24.a in-template fragment insertion modes
+  Check(FragHas('<b>x</b>', 'template', 'b'), 'template full insertion mode');
+  Check(FragHas('<td>x</td>', 'template', 'td'), 'template table cell dispatch');
+  Check(FragHas('<tr><td>x</td></tr>', 'template', 'tr'), 'template table row dispatch');
+  Check(FragHas('<caption>x</caption>', 'template', 'caption'), 'template caption dispatch');
+  Check(FragHas('<col>', 'template', 'col'), 'template column dispatch');
+  Check(FragHas('<option>x</option>', 'template', 'option'), 'template select/option dispatch');
+  Check(FragHas('<style>x</style><td>y</td>', 'template', 'style'), 'template style + table reprocess');
+
   // Raw-text / RCDATA tokenizer initial-state adjustment for fragment context.
   Check(FragText('&amp;<b>x</b>', 'title') = '&<b>x</b>', 'title RCDATA initial state');
   Check(FragText('&lt;b&gt;<i>x</i>', 'textarea') = '<b><i>x</i>', 'textarea RCDATA initial state');

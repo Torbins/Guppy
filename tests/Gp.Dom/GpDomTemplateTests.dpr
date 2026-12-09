@@ -74,8 +74,35 @@ begin
     T.Content.AppendChild(Doc.CreateElement('em'));
     Check(TGpDom.QuerySelector(T.Content, 'em') <> nil, 'Content append + query');
 
-    // fragment parse via InnerHTML on template... staged; ensure no crash + template intact
-    Check(T.ChildCount = 0, 'template still no direct children');
+    // 24.a context-sensitive SetInnerHTML dispatch
+    T.InnerHTML := '<tr><td>x</td></tr>';
+    Check(T.ChildCount = 0, 'template has no direct children after innerHTML');
+    Check(TGpDom.QuerySelector(T.Content, 'tr') <> nil, 'template in-template tr');
+    Check(TGpDom.QuerySelector(T.Content, 'td') <> nil, 'template in-template td');
+    Check(TGpDom.QuerySelector(T.Content, 'td').TextContent = 'x', 'template content text');
+
+    var Tr := Doc.CreateElement('tr');
+    try
+      Tr.InnerHTML := '<td>x</td><td>y</td>';
+      Check(Length(Tr.QuerySelectorAll('td')) = 2, 'tr innerHTML cells');
+    finally
+      Tr.Free;
+    end;
+    var SelectEl := Doc.CreateElement('select');
+    try
+      SelectEl.InnerHTML := '<option>1<option>2';
+      Check(Length(SelectEl.QuerySelectorAll('option')) = 2, 'select innerHTML options');
+    finally
+      SelectEl.Free;
+    end;
+    var TableEl := Doc.CreateElement('table');
+    try
+      TableEl.InnerHTML := '<tr><td>x</td></tr>';
+      Check(TableEl.QuerySelector('tbody tr td') <> nil, 'table innerHTML in-table'); // Full in-table reconstruction.
+      Check(TableEl.QuerySelector('tbody') <> nil, 'table implies tbody');
+    finally
+      TableEl.Free;
+    end;
   finally
     Doc.Free;
   end;

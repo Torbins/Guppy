@@ -72,8 +72,9 @@ type
     // (staged subset); implied <html>/<head>/<body>; implied end tags.
     class function Build(const ASource: string): TGpHtmlNode; static;
     class function BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpHtmlNode; static;
-    // Raw fragment tree (no html/head/body synthesis, no insertion modes):
-    // simple stack builder, mismatched-tag tolerance; for innerHTML etc (24.a).
+    // Context-sensitive HTML fragment parsing (24.a): raw-text initial states;
+    // in-table / in-select / in-template + in-body insertion modes; synthetic
+    // context scaffolding is removed and children are returned in document order.
     class function BuildFragment(const ASource: string; const AContextTagName: string = ''): TGpHtmlNode; static;
   end;
 
@@ -243,6 +244,232 @@ begin
     (AName = 'script') or (AName = 'plaintext');
 end;
 
+function BuildFragmentTemplate(const ASource: string): TGpHtmlNode;
+var
+  SourceTokens: TArray<TGpHtmlToken>;
+  Tokens: TArray<TGpHtmlToken>;
+  Built, ContextRoot: TGpHtmlNode;
+  EOFToken: TGpHtmlToken;
+  TemplateDepth: Integer;
+
+  procedure AddToken(const AToken: TGpHtmlToken);
+  begin
+    SetLength(Tokens, Length(Tokens) + 1);
+    Tokens[High(Tokens)] := AToken;
+  end;
+
+begin
+  Result := TGpHtmlNode.Create(gpHtmlDocument);
+  SourceTokens := TGpHtmlTokenizer.Tokenize(ASource);
+  TemplateDepth := 0;
+
+  AddToken(TGpHtmlToken.StartTag('body', nil, False));
+  AddToken(TGpHtmlToken.StartTag('template', nil, False));
+  for var T in SourceTokens do
+  begin
+    if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(T.Name, 'template') then
+    begin
+      Inc(TemplateDepth);
+      AddToken(T);
+      Continue;
+    end;
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(T.Name, 'template') then
+    begin
+      if TemplateDepth = 0 then Continue;   // would close only the synthetic context
+      Dec(TemplateDepth);
+      AddToken(T);
+      Continue;
+    end;
+    AddToken(T);
+  end;
+  AddToken(TGpHtmlToken.EndTag('template'));
+  EOFToken := TGpHtmlToken.Text('');
+  EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
+  AddToken(EOFToken);
+
+  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens);
+  try
+    ContextRoot := FindFirstNamed(Built, 'template');
+    if ContextRoot <> nil then
+      while ContextRoot.FChildren <> nil do
+      begin
+        var C := ContextRoot.FChildren[0];
+        ContextRoot.RemoveChild(C);
+        Result.AppendChild(C);
+      end;
+  finally
+    Built.Free;
+  end;
+end;
+
+function BuildFragmentFull(const ASource, APrefix, ASuffix, AContextTagName: string): TGpHtmlNode;
+var
+  Built: TGpHtmlNode;
+  ContextRoot: TGpHtmlNode;
+  PrefixTokens, SourceTokens, FilteredSourceTokens, SuffixTokens, Tokens: TArray<TGpHtmlToken>;
+  EOFToken: TGpHtmlToken;
+  ProtectedNames: TArray<string>;
+  ProtectedDepths: TArray<Integer>;
+
+  procedure AddFiltered(const AToken: TGpHtmlToken);
+  begin
+    SetLength(FilteredSourceTokens, Length(FilteredSourceTokens) + 1);
+    FilteredSourceTokens[High(FilteredSourceTokens)] := AToken;
+  end;
+
+  function ProtectedIndex(const AName: string): Integer;
+  var
+    Name: string;
+  begin
+    Name := LowerCase(AName);
+    for var I := 0 to High(ProtectedNames) do
+      if ProtectedNames[I] = Name then Exit(I);
+    Result := -1;
+  end;
+
+  procedure AddProtectedName(const AName: string);
+  var
+    Name: string;
+  begin
+    Name := LowerCase(AName);
+    if ProtectedIndex(Name) >= 0 then Exit;
+    SetLength(ProtectedNames, Length(ProtectedNames) + 1);
+    ProtectedNames[High(ProtectedNames)] := Name;
+    SetLength(ProtectedDepths, Length(ProtectedDepths) + 1);
+    ProtectedDepths[High(ProtectedDepths)] := 0;
+  end;
+
+  procedure AddToken(const AToken: TGpHtmlToken);
+  begin
+    SetLength(Tokens, Length(Tokens) + 1);
+    Tokens[High(Tokens)] := AToken;
+  end;
+
+  procedure AppendTokens(const AInput: TArray<TGpHtmlToken>);
+  begin
+    for var T in AInput do
+      if T.Kind <> TGpHtmlTokenKind.gpHtmlEOF then
+        AddToken(T);
+  end;
+
+begin
+  Result := TGpHtmlNode.Create(gpHtmlDocument);
+  PrefixTokens := TGpHtmlTokenizer.Tokenize(APrefix);
+  SourceTokens := TGpHtmlTokenizer.Tokenize(ASource);
+  SuffixTokens := TGpHtmlTokenizer.Tokenize(ASuffix);
+  FilteredSourceTokens := nil;
+  for var P in PrefixTokens do
+    if P.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
+      AddProtectedName(P.Name);
+  for var T in SourceTokens do
+  begin
+    if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+    var PI := ProtectedIndex(T.Name);
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (PI >= 0) then
+    begin
+      Inc(ProtectedDepths[PI]);
+      AddFiltered(T);
+      Continue;
+    end;
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (PI >= 0) then
+    begin
+      if ProtectedDepths[PI] = 0 then Continue;   // would close only synthetic scaffolding
+      Dec(ProtectedDepths[PI]);
+      AddFiltered(T);
+      Continue;
+    end;
+    AddFiltered(T);
+  end;
+  AppendTokens(PrefixTokens);
+  AppendTokens(FilteredSourceTokens);
+  AppendTokens(SuffixTokens);
+  EOFToken := TGpHtmlToken.Text('');
+  EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
+  AddToken(EOFToken);
+
+  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens);
+  try
+    ContextRoot := FindFirstNamed(Built, AContextTagName);
+    if ContextRoot <> nil then
+    begin
+      if SameText(AContextTagName, 'select') then
+      begin
+        // Re-dispatch can close the synthetic select and insert output into its
+        // parent. Return in-context and re-dispatched output in document order.
+        if ContextRoot.FParent <> nil then
+        begin
+          var ParentChildren: TArray<TGpHtmlNode>;
+          var ContextParent := ContextRoot.FParent;
+          for var I := 0 to High(ContextParent.FChildren) do
+          begin
+            SetLength(ParentChildren, Length(ParentChildren) + 1);
+            ParentChildren[High(ParentChildren)] := ContextParent.FChildren[I];
+          end;
+          for var C in ParentChildren do
+            if C = ContextRoot then
+            begin
+              while ContextRoot.FChildren <> nil do
+              begin
+                var InnerChild := ContextRoot.FChildren[0];
+                ContextRoot.RemoveChild(InnerChild);
+                Result.AppendChild(InnerChild);
+              end;
+            end
+            else
+              Result.AppendChild(C);
+        end
+        else
+          while ContextRoot.FChildren <> nil do
+          begin
+            var InnerChild := ContextRoot.FChildren[0];
+            ContextRoot.RemoveChild(InnerChild);
+            Result.AppendChild(InnerChild);
+          end;
+      end
+      else
+      begin
+        // Foster-parented table output can be inserted before the synthetic
+        // table, rather than inside ContextRoot. It precedes ContextRoot's output.
+        var TableRoot := FindFirstNamed(Built, 'table');
+        if TableRoot <> nil then
+        begin
+          var TableParent := TableRoot.FParent;
+          if TableParent <> nil then
+          begin
+            var TablePos := -1;
+            for var I := 0 to High(TableParent.FChildren) do
+              if TableParent.FChildren[I] = TableRoot then
+              begin
+                TablePos := I;
+                Break;
+              end;
+            if TablePos > 0 then
+            begin
+              var Fostered: TArray<TGpHtmlNode>;
+              for var I := 0 to TablePos - 1 do
+              begin
+                SetLength(Fostered, Length(Fostered) + 1);
+                Fostered[High(Fostered)] := TableParent.FChildren[I];
+              end;
+              for var C in Fostered do
+                Result.AppendChild(C);
+            end;
+          end;
+        end;
+        while ContextRoot.FChildren <> nil do
+        begin
+          var C := ContextRoot.FChildren[0];
+          ContextRoot.RemoveChild(C);
+          Result.AppendChild(C);
+        end;
+      end;
+    end;
+  finally
+    Built.Free;
+  end;
+end;
+
 function TokenizeFragmentSource(const ASource: string; const AContextTagName: string): TArray<TGpHtmlToken>;
 var
   ContextName, Synthetic: string;
@@ -300,10 +527,11 @@ var
   Stack: TList;
 
   Current: TGpHtmlNode;
-  I, J, TopMatch, FragBase: Integer;
+  J, TopMatch, FragBase: Integer;
   Element, Child: TGpHtmlNode;
   SyntheticTokens: TArray<TGpHtmlToken>;
   DivDepth: Integer;
+  ContextName: string;
 
   procedure AddSynthetic(const AToken: TGpHtmlToken);
   begin
@@ -312,8 +540,31 @@ var
   end;
 
 begin
+  ContextName := LowerCase(AContextTagName);
+
+  // Fragment contexts handled by the full insertion-mode machinery. Synthetic
+  // ancestors/context tags are removed; only their parsed children are returned.
+  if ContextName = 'select' then
+    Exit(BuildFragmentFull(ASource, '<select>', '</select>', 'select'));
+  if ContextName = 'template' then
+    Exit(BuildFragmentTemplate(ASource));
+  if ContextName = 'table' then
+    Exit(BuildFragmentFull(ASource, '<table>', '</table>', 'table'));
+  if ContextName = 'caption' then
+    Exit(BuildFragmentFull(ASource, '<table><caption>', '</caption></table>', 'caption'));
+  if ContextName = 'colgroup' then
+    Exit(BuildFragmentFull(ASource, '<table><colgroup>', '</colgroup></table>', 'colgroup'));
+  if (ContextName = 'tbody') or (ContextName = 'thead') or (ContextName = 'tfoot') then
+    Exit(BuildFragmentFull(ASource, '<table><' + ContextName + '>', '</' + ContextName + '></table>', ContextName));
+  if ContextName = 'tr' then
+    Exit(BuildFragmentFull(ASource, '<table><tbody><tr>', '</tr></tbody></table>', 'tr'));
+  if ContextName = 'td' then
+    Exit(BuildFragmentFull(ASource, '<table><tbody><tr><td>', '</td></tr></tbody></table>', 'td'));
+  if ContextName = 'th' then
+    Exit(BuildFragmentFull(ASource, '<table><tbody><tr><th>', '</th></tr></tbody></table>', 'th'));
+
   Tokens := TokenizeFragmentSource(ASource, AContextTagName);
-  if SameText(AContextTagName, 'div') then
+  if ContextName = 'div' then
   begin
     // In-body fragment contexts share the document insertion-mode machinery.
     // A synthetic <div> supplies the context; its children are returned, not it.
@@ -463,6 +714,8 @@ type
     // PLAN 23.d: table insertion modes + foster parenting
     gpHtmlImInTable, gpHtmlImInTableBody, gpHtmlImInRow, gpHtmlImInCell,
     gpHtmlImInCaption, gpHtmlImInColumnGroup, gpHtmlImInColumn,
+    // PLAN 24.a: in-select + in-select-in-table fragment insertion modes
+    gpHtmlImInSelect,
     gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow, gpHtmlImInSelectInCell,
     // PLAN 23.e: <template> insertion mode
     gpHtmlImInTemplate
@@ -1268,6 +1521,13 @@ var
       if not AT.SelfClosing then Formatting.Add(Element);   // PLAN 23.c
       Exit;
     end;
+    if LName = 'select' then
+    begin
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, False);
+      Mode := gpHtmlImInSelect;
+      Exit;
+    end;
     if LName = 'object' then
     begin
       ReconstructActiveFormatting;
@@ -2057,6 +2317,135 @@ var
     Reprocess := True;
   end;
 
+  procedure ResetInsertionMode;
+  var
+    I: Integer;
+    Name: string;
+  begin
+    for I := Stack.Count - 1 downto 0 do
+    begin
+      Name := TGpHtmlNode(Stack[I]).Name;
+      if (Name = 'td') or (Name = 'th') then
+      begin Mode := gpHtmlImInCell; Exit; end;
+      if Name = 'tr' then
+      begin Mode := gpHtmlImInRow; Exit; end;
+      if (Name = 'tbody') or (Name = 'thead') or (Name = 'tfoot') then
+      begin Mode := gpHtmlImInTableBody; Exit; end;
+      if Name = 'caption' then
+      begin Mode := gpHtmlImInCaption; Exit; end;
+      if Name = 'colgroup' then
+      begin Mode := gpHtmlImInColumnGroup; Exit; end;
+      if Name = 'table' then
+      begin Mode := gpHtmlImInTable; Exit; end;
+      if Name = 'template' then
+      begin Mode := gpHtmlImInTemplate; Exit; end;
+      if Name = 'head' then
+      begin Mode := gpHtmlImInHead; Exit; end;
+      if (Name = 'body') or (Name = 'html') then
+      begin Mode := gpHtmlImInBody; Exit; end;
+      if I = 0 then
+      begin Mode := gpHtmlImInBody; Exit; end;
+    end;
+    Mode := gpHtmlImInBody;
+  end;
+
+  procedure CloseSelect;
+  begin
+    PopUntil('select');
+    ResetInsertionMode;
+  end;
+
+  procedure ProcInSelect(const AT: TGpHtmlToken);
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      InsertText(AT.Data);
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    begin
+      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlCData then Exit;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+      begin
+        if LName = 'optgroup' then
+        begin
+          if (Stack.Count > 0) and (Top.Name = 'option') and
+             (Stack.Count > 1) and (TGpHtmlNode(Stack[Stack.Count - 2]).Name = 'optgroup') then
+            Pop;
+          if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+          Exit;
+        end;
+        if LName = 'option' then
+        begin
+          if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+          Exit;
+        end;
+        if LName = 'select' then
+        begin
+          CloseSelect;
+          Exit;
+        end;
+        if LName = 'script' then
+        begin
+          PopUntil('script');
+          Exit;
+        end;
+        PopUntil(LName);
+      end;
+      Exit;
+    end;
+    // start tags
+    if LName = 'option' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'optgroup' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'select' then
+    begin
+      CloseSelect;
+      Exit;
+    end;
+    if (LName = 'input') or (LName = 'textarea') then
+    begin
+      if not HasInScope('select') then Exit;
+      CloseSelect;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'script' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'template' then
+    begin
+      ProcInBody(AT);
+      Exit;
+    end;
+    if LName = 'hr' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+  end;
+
   procedure ProcInSelectInTable(const AT: TGpHtmlToken);
   // <select> is open inside a table context. Table structure elements close the
   // select and the table, then reprocess. Other elements go into the select.
@@ -2370,6 +2759,8 @@ begin
             ProcInColumnGroup(T);
           gpHtmlImInColumn:
             ProcInColumn(T);
+          gpHtmlImInSelect:
+            ProcInSelect(T);
           gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow,
           gpHtmlImInSelectInCell:
             ProcInSelectInTable(T);

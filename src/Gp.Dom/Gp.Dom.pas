@@ -1021,15 +1021,22 @@ procedure TGpNode.SetInnerHTML(const AValue: string);
 var
   Frag: TGpDocument;
   ContextTagName: string;
+  Target: TGpNode;
 begin
   Clear;
+  Target := Self;
   ContextTagName := '';
   if Kind = gpNodeElement then
     ContextTagName := FName;
+  if Self is TGpTemplateElement then
+  begin
+    TGpTemplateElement(Self).FContent.Clear;
+    Target := TGpTemplateElement(Self).FContent;
+  end;
   Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AValue, ContextTagName));
   try
     while Frag.FirstChild <> nil do
-      AppendChild(Frag.FirstChild); // re-parent out of Frag
+      Target.AppendChild(Frag.FirstChild); // re-parent out of Frag
   finally
     Frag.Free;
   end;
