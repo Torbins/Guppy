@@ -26,30 +26,177 @@ end;
 
 var
   Doc: TGpDocument;
+  Root, Span1, Span2, Nested, Extra, Klass: TGpElement;
+  Nodes: TGpChildNodes;
+  Children: TGpHTMLCollection;
   Coll: TGpHTMLCollection;
-  Alt: TGpElementList;
-  E: TGpElement;
+  Removed: TGpNode;
   Seen: Integer;
+  E: TGpNode;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
-  Doc := TGpDocument.Parse('<body><p class="k">1</p><p>2</p><span class="k">3</span></body>');
+  Doc := TGpDocument.Create;
   try
-    // TGpHTMLCollection usable wherever TGpElementList is
-    Coll := Doc.GetElementsByTagName('p');
-    Check(Length(Coll) = 2, 'length');
-    Check(Coll[0].TextContent = '1', 'index');
-    // for-in over TGpHTMLCollection
+    Root := Doc.CreateElement('div');
+    Doc.AppendChild(Root);
+
+    // ---------- live childNodes NodeList ----------
+    Nodes := Root.ChildNodes;
+    Children := Root.Children; // live HTMLCollection; node-owned
+    Check(Nodes.Length = 0, 'childNodes empty');
+    Check(Children.Length = 0, 'children empty');
+
+    Root.AppendChild(Doc.CreateTextNode('hello'));
+    Check(Nodes.Length = 1, 'childNodes text added');
+    Check(Nodes[0].Kind = gpNodeText, 'childNodes text kind');
+    Check(Nodes[0].Data = 'hello', 'childNodes text data');
+    Check(Children.Length = 0, 'children ignores text');
+    Check(Root.ChildCount = 1, 'ChildCount text');
+
+    Span1 := Doc.CreateElement('span');
+    Span1.SetAttribute('class', 'k');
+    Root.AppendChild(Span1);
+    Check(Nodes.Length = 2, 'childNodes element added');
+    Check(Nodes[1] = Span1, 'childNodes order');
+    Check(Nodes.Item(1) = Span1, 'childNodes Item');
+    Check(Children.Length = 1, 'children element added');
+    Check(Children[0] = Span1, 'children first element');
+
+    Extra := Doc.CreateElement('b');
+    Root.InsertBefore(Extra, Span1); // inserts before Span1
+    Check(Nodes.Length = 3, 'childNodes insert');
+    Check(Children.Length = 2, 'children insert');
+    Check(Children[0] = Extra, 'children insertion order');
+    Check(Children[1] = Span1, 'children shifted');
+
+    Removed := Root.RemoveChild(Root.FirstChild); // removes text node
+    Removed.Free;
+    Check(Nodes.Length = 2, 'childNodes removal');
+    Check(Children.Length = 2, 'children removal irrelevant');
+
+    Nested := Doc.CreateElement('i');
+    Removed := Root.ReplaceChild(Nested, Root.FirstChild); // replaces first element
+    Removed.Free;
+    Check(Nodes.Length = 2, 'childNodes replace');
+    Check(Children.Length = 2, 'children replace');
+    Check(Children[0] = Nested, 'children replacement order');
+
+    // for-in over childNodes iterates a snapshot
     Seen := 0;
-    for E in Coll do Inc(Seen);
-    Check(Seen = 2, 'for-in');
-    // assignable to/from TGpElementList
-    Alt := Coll;
-    Check(Length(Alt) = 2, 'alias assign');
-    // GetElementsByClassName returns compatible collection
+    for E in Nodes do Inc(Seen);
+    Check(Seen = 2, 'childNodes for-in');
+
+    // snapshot iteration while mutating: collection reads are live between accesses
+    Check(Nodes.Length = 2, 'childNodes live re-read');
+
+    Root.Clear;
+    Check(Nodes.Length = 0, 'childNodes Clear');
+    Check(Children.Length = 0, 'children Clear');
+
+    // ---------- live GetElementsByTagName ----------
+    Span1 := Doc.CreateElement('span');
+    Root.AppendChild(Span1);
+
+    Nested := Doc.CreateElement('p');
+    Root.AppendChild(Nested);
+    Span2 := Doc.CreateElement('span');
+    Nested.AppendChild(Span2);
+    Root.AppendChild(Doc.CreateElement('b'));
+
+    Coll := Root.GetElementsByTagName('span');
+    try
+      Check(Coll.Length = 2, 'GetElementsByTagName initial');
+      Check(Coll[0] = Span1, 'GetElementsByTagName order 1');
+      Check(Coll[1] = Span2, 'GetElementsByTagName order 2');
+
+      Extra := Doc.CreateElement('span'); // Extra reused for a span
+      Root.AppendChild(Extra);
+      Check(Coll.Length = 3, 'GetElementsByTagName add invalidation');
+
+      Removed := Span1.Remove;
+      Removed.Free;
+      Check(Coll.Length = 2, 'GetElementsByTagName remove invalidation');
+
+      // matching is case-insensitive; created collections filter current tree
+    finally
+      Coll.Free;
+    end;
+
+    Coll := Root.GetElementsByTagName('SPAN');
+    try
+      Check(Coll.Length = 2, 'GetElementsByTagName case');
+    finally
+      Coll.Free;
+    end;
+
+    // root itself is excluded
+    Span1 := Doc.CreateElement('span');
+    Span1.AppendChild(Doc.CreateElement('span'));
+    Coll := Span1.GetElementsByTagName('span');
+    try
+      Check(Coll.Length = 1, 'GetElementsByTagName root excluded');
+    finally
+      Coll.Free;
+    end;
+    Span1.Free; // detached; owns its own detached child
+
+    Root.Clear;
+
+    // ---------- live GetElementsByClassName ----------
+    Klass := Doc.CreateElement('p');
+    Klass.SetAttribute('class', 'other');
+    Root.AppendChild(Klass);
+    Root.SetAttribute('class', 'k'); // root excluded
+
+    Coll := Root.GetElementsByClassName('k');
+    try
+      Check(Coll.Length = 0, 'GetElementsByClassName root excluded + no match');
+      Klass.AddClass('k');
+      Check(Coll.Length = 1, 'GetElementsByClassName attribute invalidation add');
+      Check(Coll[0] = Klass, 'GetElementsByClassName item');
+      Klass.RemoveClass('k');
+      Check(Coll.Length = 0, 'GetElementsByClassName attribute invalidation remove');
+      Klass.AddClass('k');
+      Check(Coll.Length = 1, 'GetElementsByClassName re-add');
+      Removed := Klass.Remove;
+      Removed.Free;
+      Check(Coll.Length = 0, 'GetElementsByClassName child removal');
+    finally
+      Coll.Free;
+    end;
+
+    // ---------- document-level getElementsBy* + children ----------
+    Root.Clear;
+    Root.RemoveAttribute('class');
+    Nested := Doc.CreateElement('span');
+    Nested.SetAttribute('class', 'k');
+    Root.AppendChild(Nested);
+
+    Coll := Doc.GetElementsByTagName('span');
+    try
+      Check(Coll.Length = 1, 'document GetElementsByTagName');
+      Nested.Remove.Free;
+      Check(Coll.Length = 0, 'document GetElementsByTagName invalidation');
+    finally
+      Coll.Free;
+    end;
+
+    Nested := Doc.CreateElement('span');
+    Nested.SetAttribute('class', 'k');
+    Root.AppendChild(Nested);
+
     Coll := Doc.GetElementsByClassName('k');
-    Check(Length(Coll) = 2, 'class collection');
-    Check(Coll[1].Name = 'span', 'second');
+    try
+      Check(Coll.Length = 1, 'document GetElementsByClassName');
+      Nested.RemoveClass('k');
+      Check(Coll.Length = 0, 'document GetElementsByClassName invalidation');
+    finally
+      Coll.Free;
+    end;
+
+    // Doc.Children lists direct element children only
+    Check(Doc.Children.Length >= 1, 'document children');
   finally
     Doc.Free;
   end;

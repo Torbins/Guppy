@@ -2321,7 +2321,7 @@ begin
   if E.Parent = nil then
     Exit;
   P := E.Parent;
-  for C in P.Children do
+  for C in P.ChildNodes do
     if C.Kind = gpNodeElement then
     begin
       SetLength(Result, Length(Result) + 1);
@@ -2463,7 +2463,7 @@ function IsEmptyElement(const E: TGpElement): Boolean;
 var
   C: TGpNode;
 begin
-  for C in E.Children do
+  for C in E.ChildNodes do
   begin
     if C.Kind = gpNodeElement then
       Exit(False);

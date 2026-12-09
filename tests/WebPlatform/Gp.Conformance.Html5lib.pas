@@ -195,7 +195,7 @@ end;
 
 procedure DumpList(const ANode: TGpNode; ADepth: Integer; const SB: TStringBuilder);
 begin
-  for var C in ANode.Children do
+  for var C in ANode.ChildNodes do
     DumpNode(C, ADepth, SB);
 end;
 

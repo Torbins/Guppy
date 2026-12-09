@@ -29,7 +29,63 @@ type
 
   TGpElementList = TArray<TGpElement>;
 
-  TGpHTMLCollection = TGpElementList; // CSSOM/DOM HTMLCollection (staged: snapshot array alias, not live)
+  TGpNodeListEnumerator = class;
+
+  // Live childNodes NodeList: reads current children on each access; `for-in`
+  // iterates a snapshot.
+  TGpChildNodes = class
+  private
+    FNode: TGpNode; // non-owning
+    function GetLength: Integer; inline;
+    function GetItem(Index: Integer): TGpNode;
+  public
+    constructor Create(ANode: TGpNode);
+    function Item(Index: Integer): TGpNode; inline;
+    function GetEnumerator: TGpNodeListEnumerator;
+    property Length: Integer read GetLength;
+    property Items[Index: Integer]: TGpNode read GetItem; default;
+  end;
+
+  TGpHTMLCollectionMode = (gpHTMLCollectChildren, gpHTMLCollectByTagName, gpHTMLCollectByClassName);
+
+  TGpElementListEnumerator = class;
+
+  // Live HTMLCollection: `children`, `getElementsBy*`. Contents are recomputed
+  // when any DOM mutation bumped the mutation serial; matching is over current
+  // tree. `for-in` iterates a snapshot. Instances returned by `GetElementsBy*`
+  // are caller-owned; `children` is node-owned. Root itself is excluded;
+  // `children` lists direct element children, `getElementsBy*` scan descendants.
+  TGpHTMLCollection = class
+  private
+    FRoot: TGpNode; // non-owning
+    FMode: TGpHTMLCollectionMode;
+    FFilter: string;
+    FSnapshot: TGpElementList;
+    FSnapshotSerial: UInt64;
+    FSnapshotValid: Boolean;
+    function BuildSnapshot: TGpElementList;
+    function EnsureSnapshot: TGpElementList;
+    function GetLength: Integer; inline;
+    function GetItem(Index: Integer): TGpElement;
+  public
+    constructor CreateChildren(ARoot: TGpNode);
+    constructor CreateByTagName(ARoot: TGpNode; const ATagName: string);
+    constructor CreateByClassName(ARoot: TGpNode; const AClassName: string);
+    function Item(Index: Integer): TGpElement; inline;
+    function GetEnumerator: TGpElementListEnumerator;
+    property Length: Integer read GetLength;
+    property Items[Index: Integer]: TGpElement read GetItem; default;
+  end;
+
+  TGpElementListEnumerator = class(TEnumerator<TGpElement>)
+  private
+    FItems: TGpElementList;
+    FIndex: Integer;
+  public
+    constructor Create(const AItems: TGpElementList);
+    function DoMoveNext: Boolean; override;
+    function DoGetCurrent: TGpElement; override;
+  end;
 
   // ---------- mutation observation (Phase 3 step 27; staged) ----------
   // Synchronous delivery per primitive mutation (no microtask queue); hooks
@@ -84,8 +140,6 @@ type
     HasValue: Boolean;
   end;
 
-  TGpNodeListEnumerator = class;
-
   // TGpNamedNodeMap (Phase 3 step 25, staged): snapshot of attributes; not live;
   // `name` matching case-insensitive (HTML). GetNamedItem/Item/Length + for-in.
   TGpNamedNodeMap = class
@@ -107,6 +161,8 @@ type
     FData: string;
     FParent: TGpNode;
     FChildren: TArray<TGpNode>;
+    FChildrenCollection: TGpHTMLCollection;
+    FChildNodes: TGpChildNodes;
     FAttributes: TArray<TGpAttr>;
     FDestroying: Boolean;
     procedure SetData(const AValue: string);
@@ -140,7 +196,8 @@ type
     property Name: string read FName;
     property Data: string read FData write SetData;
     property Parent: TGpNode read FParent;
-    property Children: TGpNodeList read FChildren;
+    property ChildNodes: TGpChildNodes read FChildNodes; // live NodeList
+    property Children: TGpHTMLCollection read FChildrenCollection; // live HTMLCollection (elements only)
     property ChildCount: Integer read GetChildCount;
     property Child[Index: Integer]: TGpNode read GetChild; default;
     property FirstChild: TGpNode read GetFirstChild;
@@ -223,8 +280,8 @@ type
     function Closest(const ASelector: string): TGpElement; // self or nearest ancestor element
     function QuerySelector(const ASelector: string): TGpElement;    // descendants only
     function QuerySelectorAll(const ASelector: string): TGpElementList; // descendants only
-    function GetElementsByTagName(const ATagName: string): TGpElementList;
-    function GetElementsByClassName(const AClassName: string): TGpElementList;
+    function GetElementsByTagName(const ATagName: string): TGpHTMLCollection;
+    function GetElementsByClassName(const AClassName: string): TGpHTMLCollection;
     property TagName: string read FName;
     property Id: string read GetId;
     property ClassName: string read GetClassName;
@@ -273,8 +330,8 @@ type
     function GetElementById(const AId: string): TGpElement;
     function QuerySelector(const ASelector: string): TGpElement;
     function QuerySelectorAll(const ASelector: string): TGpElementList;
-    function GetElementsByTagName(const ATagName: string): TGpElementList;
-    function GetElementsByClassName(const AClassName: string): TGpElementList;
+    function GetElementsByTagName(const ATagName: string): TGpHTMLCollection;
+    function GetElementsByClassName(const AClassName: string): TGpHTMLCollection;
     function CreateElement(const ATagName: string): TGpElement;
     function CreateTextNode(const AData: string): TGpText;
     function CreateComment(const AData: string): TGpComment;
@@ -301,6 +358,12 @@ uses
 
 var
   GMutationObservers: TArray<TGpMutationObserver> = nil;
+  GMutationSerial: UInt64 = 0; // bumped on any mutation; invalidates live-collection snapshots
+
+procedure BumpMutation; inline;
+begin
+  Inc(GMutationSerial);
+end;
 
 class function TGpMutationObserverInit.Default: TGpMutationObserverInit;
 begin
@@ -480,6 +543,7 @@ procedure EmitChildList(const ATarget, AAdded, ARemoved, APrev, ANext: TGpNode);
 var
   R: TGpMutationRecord;
 begin
+  BumpMutation;
   if ATarget.FDestroying then
     Exit;
   R.MutationType := gpMutationChildList;
@@ -508,6 +572,7 @@ procedure EmitAttribute(const ATarget: TGpNode; const AName, AOldValue: string; 
 var
   R: TGpMutationRecord;
 begin
+  BumpMutation;
   if ATarget.FDestroying then
     Exit;
   R.MutationType := gpMutationAttributes;
@@ -526,6 +591,7 @@ procedure EmitCharacterData(const ATarget: TGpNode; const AOldValue: string);
 var
   R: TGpMutationRecord;
 begin
+  BumpMutation;
   if ATarget.FDestroying then
     Exit;
   R.MutationType := gpMutationCharacterData;
@@ -580,7 +646,7 @@ begin
     Exit;
   if (Root.Kind = gpNodeElement) and ElementMatchesList(TGpElement(Root), Sels) then
     Results.Add(TGpElement(Root));
-  for var C in Root.Children do
+  for var C in Root.ChildNodes do
     CollectMatchesList(C, Sels, Results);
 end;
 
@@ -591,7 +657,7 @@ begin
     Exit;
   if (Root.Kind = gpNodeElement) and ElementMatchesList(TGpElement(Root), Sels) then
     Exit(TGpElement(Root));
-  for var C in Root.Children do
+  for var C in Root.ChildNodes do
   begin
     Result := FirstMatchList(C, Sels);
     if Result <> nil then
@@ -611,7 +677,7 @@ begin
     Exit;
   L := TList<TGpElement>.Create;
   try
-    for var C in ARoot.Children do
+    for var C in ARoot.ChildNodes do
       CollectMatchesList(C, Sels, L);
     Result := L.ToArray;
   finally
@@ -627,7 +693,7 @@ begin
   Sels := TGpCss.ParseSelectorList(Selector);
   if (ARoot = nil) or (Length(Sels) = 0) then
     Exit;
-  for var C in ARoot.Children do
+  for var C in ARoot.ChildNodes do
   begin
     Result := FirstMatchList(C, Sels);
     if Result <> nil then
@@ -643,7 +709,7 @@ begin
   // PLAN 25.g: id matching is case-sensitive (no-quirks)
   if (Root.Kind = gpNodeElement) and (TGpElement(Root).Id = AId) then
     Exit(TGpElement(Root));
-  for var C in Root.Children do
+  for var C in Root.ChildNodes do
   begin
     Result := FindById(C, AId);
     if Result <> nil then
@@ -660,7 +726,7 @@ begin
     SetLength(Results, Length(Results) + 1);
     Results[High(Results)] := TGpElement(Root);
   end;
-  for var C in Root.Children do
+  for var C in Root.ChildNodes do
     CollectByTag(C, TagName, Results);
 end;
 
@@ -673,8 +739,153 @@ begin
     SetLength(Results, Length(Results) + 1);
     Results[High(Results)] := TGpElement(Root);
   end;
-  for var C in Root.Children do
+  for var C in Root.ChildNodes do
     CollectByClass(C, ClassName, Results);
+end;
+
+// ---------- live lists ----------
+
+constructor TGpChildNodes.Create(ANode: TGpNode);
+begin
+  inherited Create;
+  FNode := ANode;
+end;
+
+function TGpChildNodes.GetLength: Integer;
+begin
+  if FNode = nil then
+    Result := 0
+  else
+    Result := System.Length(FNode.FChildren);
+end;
+
+function TGpChildNodes.GetItem(Index: Integer): TGpNode;
+begin
+  Result := nil;
+  if FNode = nil then
+    Exit;
+  if (Index < 0) or (Index >= System.Length(FNode.FChildren)) then
+    Exit;
+  Result := FNode.FChildren[Index];
+end;
+
+function TGpChildNodes.Item(Index: Integer): TGpNode;
+begin
+  Result := GetItem(Index);
+end;
+
+function TGpChildNodes.GetEnumerator: TGpNodeListEnumerator;
+var
+  Snapshot: TGpNodeList;
+begin
+  Snapshot := nil;
+  if FNode <> nil then
+    Snapshot := Copy(FNode.FChildren);
+  Result := TGpNodeListEnumerator.Create(Snapshot);
+end;
+
+constructor TGpHTMLCollection.CreateChildren(ARoot: TGpNode);
+begin
+  inherited Create;
+  FRoot := ARoot;
+  FMode := gpHTMLCollectChildren;
+  FFilter := '';
+  FSnapshot := nil;
+  FSnapshotSerial := 0;
+  FSnapshotValid := False;
+end;
+
+constructor TGpHTMLCollection.CreateByTagName(ARoot: TGpNode; const ATagName: string);
+begin
+  CreateChildren(ARoot);
+  FMode := gpHTMLCollectByTagName;
+  FFilter := ATagName;
+end;
+
+constructor TGpHTMLCollection.CreateByClassName(ARoot: TGpNode; const AClassName: string);
+begin
+  CreateChildren(ARoot);
+  FMode := gpHTMLCollectByClassName;
+  FFilter := AClassName;
+end;
+
+function TGpHTMLCollection.BuildSnapshot: TGpElementList;
+var
+  C: TGpNode;
+begin
+  Result := nil;
+  if FRoot = nil then
+    Exit;
+  case FMode of
+    gpHTMLCollectChildren:
+      for C in FRoot.FChildren do
+        if C.Kind = gpNodeElement then
+        begin
+          SetLength(Result, System.Length(Result) + 1);
+          Result[High(Result)] := TGpElement(C);
+        end;
+    gpHTMLCollectByTagName:
+      for C in FRoot.FChildren do
+        CollectByTag(C, FFilter, Result);
+    gpHTMLCollectByClassName:
+      for C in FRoot.FChildren do
+        CollectByClass(C, FFilter, Result);
+  end;
+end;
+
+function TGpHTMLCollection.EnsureSnapshot: TGpElementList;
+begin
+  if (not FSnapshotValid) or (FSnapshotSerial <> GMutationSerial) then
+  begin
+    FSnapshot := BuildSnapshot;
+    FSnapshotSerial := GMutationSerial;
+    FSnapshotValid := True;
+  end;
+  Result := FSnapshot;
+end;
+
+function TGpHTMLCollection.GetLength: Integer;
+begin
+  Result := System.Length(EnsureSnapshot);
+end;
+
+function TGpHTMLCollection.GetItem(Index: Integer): TGpElement;
+var
+  Snapshot: TGpElementList;
+begin
+  Snapshot := EnsureSnapshot;
+  if (Index < 0) or (Index >= System.Length(Snapshot)) then
+    Result := nil
+  else
+    Result := Snapshot[Index];
+end;
+
+function TGpHTMLCollection.Item(Index: Integer): TGpElement;
+begin
+  Result := GetItem(Index);
+end;
+
+function TGpHTMLCollection.GetEnumerator: TGpElementListEnumerator;
+begin
+  Result := TGpElementListEnumerator.Create(Copy(EnsureSnapshot));
+end;
+
+constructor TGpElementListEnumerator.Create(const AItems: TGpElementList);
+begin
+  inherited Create;
+  FItems := Copy(AItems);
+  FIndex := -1;
+end;
+
+function TGpElementListEnumerator.DoMoveNext: Boolean;
+begin
+  Inc(FIndex);
+  Result := FIndex < System.Length(FItems);
+end;
+
+function TGpElementListEnumerator.DoGetCurrent: TGpElement;
+begin
+  Result := FItems[FIndex];
 end;
 
 constructor TGpNode.Create(const AKind: TGpNodeKind; const AName: string; const AData: string);
@@ -687,6 +898,8 @@ begin
   FChildren := nil;
   FAttributes := nil;
   FDestroying := False;
+  FChildNodes := TGpChildNodes.Create(Self);
+  FChildrenCollection := TGpHTMLCollection.CreateChildren(Self);
 end;
 
 destructor TGpNode.Destroy;
@@ -694,14 +907,25 @@ begin
   FDestroying := True;
   UnregisterObservedTarget(Self);
   Clear;
+  FChildNodes.Free;
+  FChildrenCollection.Free;
   inherited Destroy;
 end;
 
 procedure TGpNode.Clear;
+var
+  OldChildren: TGpNodeList;
+  C: TGpNode;
 begin
-  for var C in FChildren do
-    C.Free;
+  OldChildren := FChildren;
   FChildren := nil;
+  if Length(OldChildren) = 0 then
+    Exit;
+  BumpMutation;
+  for C in OldChildren do
+    C.FParent := nil;
+  for C in OldChildren do
+    C.Free;
 end;
 
 function TGpNode.AppendChild(ANode: TGpNode): TGpNode;
@@ -755,10 +979,11 @@ end;
 // ---------- mutation ----------
 // Ownership: appending a node re-parents it (removing it from any previous
 // parent) but does not change ownership semantics of the tree (tree owns
-// children; detaching does not free). No stale caches in Gp.Dom. Mutation
-// during `for-in` over `Children` is safe: enumerator snapshots the array.
-// Policy: `for-in` over `Children` iterates a snapshot; reordering during
-// iteration does not affect current enumeration.
+// children; detaching does not free). Live lists invalidate cached snapshots
+// on mutation. `for-in` over `ChildNodes` is safe: enumerator snapshots.
+// Policy: `for-in` over `ChildNodes` iterates a snapshot; reordering during
+// iteration does not affect current enumeration. `Children`/`getElementsBy*`
+// are live but `for-in` iterates a snapshot.
 
 function TGpNode.InsertBefore(ANode, ARef: TGpNode): TGpNode;
 var
@@ -1195,7 +1420,7 @@ end;
 constructor TGpNodeListEnumerator.Create(const ANodes: TGpNodeList);
 begin
   inherited Create;
-  FNodes := ANodes;
+  FNodes := Copy(ANodes);
   FIndex := -1;
 end;
 
@@ -1678,18 +1903,14 @@ begin
   Result := DescendantMatches(Self, ASelector);
 end;
 
-function TGpElement.GetElementsByTagName(const ATagName: string): TGpElementList;
+function TGpElement.GetElementsByTagName(const ATagName: string): TGpHTMLCollection;
 begin
-  Result := nil;
-  for var C in FChildren do
-    CollectByTag(C, ATagName, Result);
+  Result := TGpHTMLCollection.CreateByTagName(Self, ATagName);
 end;
 
-function TGpElement.GetElementsByClassName(const AClassName: string): TGpElementList;
+function TGpElement.GetElementsByClassName(const AClassName: string): TGpHTMLCollection;
 begin
-  Result := nil;
-  for var C in FChildren do
-    CollectByClass(C, AClassName, Result);
+  Result := TGpHTMLCollection.CreateByClassName(Self, AClassName);
 end;
 
 constructor TGpDocument.Create;
@@ -1788,16 +2009,14 @@ begin
   Result := TGpDom.QuerySelectorAll(Self, ASelector);
 end;
 
-function TGpDocument.GetElementsByTagName(const ATagName: string): TGpElementList;
+function TGpDocument.GetElementsByTagName(const ATagName: string): TGpHTMLCollection;
 begin
-  Result := nil;
-  CollectByTag(Self, ATagName, Result);
+  Result := TGpHTMLCollection.CreateByTagName(Self, ATagName);
 end;
 
-function TGpDocument.GetElementsByClassName(const AClassName: string): TGpElementList;
+function TGpDocument.GetElementsByClassName(const AClassName: string): TGpHTMLCollection;
 begin
-  Result := nil;
-  CollectByClass(Self, AClassName, Result);
+  Result := TGpHTMLCollection.CreateByClassName(Self, AClassName);
 end;
 
 function TGpDocument.CreateElement(const ATagName: string): TGpElement;

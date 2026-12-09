@@ -85,10 +85,18 @@ begin
     Check(Length(Results) = 2, 'QuerySelectorAll class count');
     Results := Doc.QuerySelectorAll('span, a');
     Check(Length(Results) = 2, 'QuerySelectorAll groups');
-    Results := Doc.GetElementsByTagName('span');
-    Check((Length(Results) = 1) and (Results[0].TagName = 'span'), 'GetElementsByTagName');
-    Results := Doc.GetElementsByClassName('a');
-    Check(Length(Results) = 2, 'GetElementsByClassName');
+    var Coll := Doc.GetElementsByTagName('span');
+    try
+      Check((Coll.Length = 1) and (Coll[0].TagName = 'span'), 'GetElementsByTagName');
+    finally
+      Coll.Free;
+    end;
+    Coll := Doc.GetElementsByClassName('a');
+    try
+      Check(Coll.Length = 2, 'GetElementsByClassName');
+    finally
+      Coll.Free;
+    end;
     Results := DivEl.QuerySelectorAll('span');
     Check(Length(Results) = 1, 'Element.QuerySelectorAll');
 
