@@ -16,6 +16,32 @@ uses
   System.SysUtils, System.Classes, System.Generics.Collections, Gp.Events,
   Gp.Html.TreeBuilder;
 
+const
+  GP_FILTER_ACCEPT = 1;
+  GP_FILTER_REJECT = 2;
+  GP_FILTER_SKIP = 3;
+
+  GP_SHOW_ALL = Cardinal($FFFFFFFF);
+  GP_SHOW_ELEMENT = Cardinal(1);
+  GP_SHOW_TEXT = Cardinal(4);
+  GP_SHOW_CDATA_SECTION = Cardinal(8);
+  GP_SHOW_COMMENT = Cardinal(128);
+  GP_SHOW_DOCUMENT = Cardinal(256);
+  GP_SHOW_DOCUMENT_TYPE = Cardinal(512);
+  GP_SHOW_DOCUMENT_FRAGMENT = Cardinal(1024);
+
+  GP_DOCUMENT_POSITION_DISCONNECTED = $01;
+  GP_DOCUMENT_POSITION_PRECEDING = $02;
+  GP_DOCUMENT_POSITION_FOLLOWING = $04;
+  GP_DOCUMENT_POSITION_CONTAINS = $08;
+  GP_DOCUMENT_POSITION_CONTAINED_BY = $10;
+  GP_DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC = $20;
+
+  GP_RANGE_START_TO_START = 0;
+  GP_RANGE_START_TO_END = 1;
+  GP_RANGE_END_TO_END = 2;
+  GP_RANGE_END_TO_START = 3;
+
 type
   TGpNodeKind = (gpNodeDocument, gpNodeElement, gpNodeText, gpNodeComment, gpNodeDocumentType, gpNodeCData, gpNodeDocumentFragment);
 
@@ -25,11 +51,15 @@ type
 
   TGpDocument = class;
 
+  TGpDocumentFragment = class;
+
   TGpNodeList = TArray<TGpNode>;
 
   TGpElementList = TArray<TGpElement>;
 
   TGpNodeListEnumerator = class;
+
+  // ---------- traversal + ranges (Phase 3 step 25.d) ----------
 
   // Live childNodes NodeList: reads current children on each access; `for-in`
   // iterates a snapshot.
@@ -165,6 +195,7 @@ type
     FData: string;
     FParent: TGpNode;
     FChildren: TArray<TGpNode>;
+    FOwnerDocument: TGpDocument;
     FChildrenCollection: TGpHTMLCollection;
     FChildNodes: TGpChildNodes;
     FAttributes: TArray<TGpAttr>;
@@ -176,6 +207,9 @@ type
     procedure SetTextContent(const AValue: string);
     function GetFirstChild: TGpNode; inline;
     function GetLastChild: TGpNode; inline;
+    function GetPreviousSibling: TGpNode;
+    function GetNextSibling: TGpNode;
+    function GetParentElement: TGpElement;
     function GetOwnerDocument: TGpDocument;
     function GetInnerHTML: string;
     function GetOuterHTML: string;
@@ -206,12 +240,22 @@ type
     property Child[Index: Integer]: TGpNode read GetChild; default;
     property FirstChild: TGpNode read GetFirstChild;
     property LastChild: TGpNode read GetLastChild;
+    property PreviousSibling: TGpNode read GetPreviousSibling;
+    property NextSibling: TGpNode read GetNextSibling;
+    property ParentElement: TGpElement read GetParentElement;
     property TextContent: string read GetTextContent write SetTextContent;
     property InnerHTML: string read GetInnerHTML write SetInnerHTML;
     property OuterHTML: string read GetOuterHTML;
     property OwnerDocument: TGpDocument read GetOwnerDocument;
+    function Contains(ANode: TGpNode): Boolean;
+    function IsSameNode(ANode: TGpNode): Boolean; inline;
+    function IsEqualNode(ANode: TGpNode): Boolean;
+    function CompareDocumentPosition(ANode: TGpNode): Integer;
+    procedure Normalize;
     function ParentEventTarget: TGpEventTarget; override;
   end;
+
+  TGpNodeFilter = reference to function(ANode: TGpNode): Integer;
 
   TGpNodeListEnumerator = class(TEnumerator<TGpNode>)
   private
@@ -221,6 +265,99 @@ type
     constructor Create(const ANodes: TGpNodeList);
     function DoMoveNext: Boolean; override;
     function DoGetCurrent: TGpNode; override;
+  end;
+
+  TGpNodeIterator = class
+  private
+    FRoot: TGpNode; // non-owning
+    FWhatToShow: Cardinal;
+    FFilter: TGpNodeFilter;
+    FReferenceNode: TGpNode; // non-owning
+    FPointerBeforeReferenceNode: Boolean;
+    function TestNode(ANode: TGpNode): Integer;
+  public
+    constructor Create(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil);
+    function NextNode: TGpNode;
+    function PreviousNode: TGpNode;
+    procedure Detach; inline;
+    property Root: TGpNode read FRoot;
+    property WhatToShow: Cardinal read FWhatToShow;
+    property Filter: TGpNodeFilter read FFilter;
+    property ReferenceNode: TGpNode read FReferenceNode;
+    property PointerBeforeReferenceNode: Boolean read FPointerBeforeReferenceNode;
+  end;
+
+  TGpTreeWalker = class
+  private
+    FRoot: TGpNode; // non-owning
+    FWhatToShow: Cardinal;
+    FFilter: TGpNodeFilter;
+    FCurrentNode: TGpNode; // non-owning
+    function TestNode(ANode: TGpNode): Integer;
+    procedure SetCurrentNode(AValue: TGpNode);
+  public
+    constructor Create(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil);
+    function ParentNode: TGpNode;
+    function FirstChild: TGpNode;
+    function LastChild: TGpNode;
+    function PreviousSibling: TGpNode;
+    function NextSibling: TGpNode;
+    function PreviousNode: TGpNode;
+    function NextNode: TGpNode;
+    property Root: TGpNode read FRoot;
+    property WhatToShow: Cardinal read FWhatToShow;
+    property Filter: TGpNodeFilter read FFilter;
+    property CurrentNode: TGpNode read FCurrentNode write SetCurrentNode;
+  end;
+
+  TGpRangePoint = record
+    Node: TGpNode;
+    Offset: Integer;
+  end;
+
+  TGpRange = class
+  private
+    FStart: TGpRangePoint;
+    FEnd: TGpRangePoint;
+    FOwnerDocument: TGpDocument; // non-owning
+    function GetCollapsed: Boolean;
+    function GetCommonAncestorContainer: TGpNode;
+    function GetStartContainer: TGpNode; inline;
+    function GetStartOffset: Integer; inline;
+    function GetEndContainer: TGpNode; inline;
+    function GetEndOffset: Integer; inline;
+    procedure SetStartInternal(ANode: TGpNode; AOffset: Integer);
+    procedure SetEndInternal(ANode: TGpNode; AOffset: Integer);
+  public
+    constructor Create(ARoot: TGpNode = nil);
+    procedure SetStartBefore(ANode: TGpNode);
+    procedure SetStartAfter(ANode: TGpNode);
+    procedure SetEndBefore(ANode: TGpNode);
+    procedure SetEndAfter(ANode: TGpNode);
+    procedure SelectNode(ANode: TGpNode);
+    procedure SelectNodeContents(ANode: TGpNode);
+    procedure Collapse(AToStart: Boolean = False);
+    procedure SetStart(ANode: TGpNode; AOffset: Integer);
+    procedure SetEnd(ANode: TGpNode; AOffset: Integer);
+    function CloneRange: TGpRange;
+    function CloneContents: TGpDocumentFragment;
+    function ExtractContents: TGpDocumentFragment;
+    procedure DeleteContents;
+    procedure InsertNode(ANode: TGpNode);
+    procedure SurroundContents(ANode: TGpNode);
+    function CompareBoundaryPoints(AHow: Integer; ASourceRange: TGpRange): Integer;
+    function ComparePoint(ANode: TGpNode; AOffset: Integer): Integer;
+    function IsPointInRange(ANode: TGpNode; AOffset: Integer): Boolean;
+    function IntersectsNode(ANode: TGpNode): Boolean;
+    function ToString: string; reintroduce;
+    procedure Detach; inline;
+    property StartContainer: TGpNode read GetStartContainer;
+    property StartOffset: Integer read GetStartOffset;
+    property EndContainer: TGpNode read GetEndContainer;
+    property EndOffset: Integer read GetEndOffset;
+    property Collapsed: Boolean read GetCollapsed;
+    property CommonAncestorContainer: TGpNode read GetCommonAncestorContainer;
+    property OwnerDocument: TGpDocument read FOwnerDocument;
   end;
 
   TGpDocumentType = class(TGpNode)
@@ -341,6 +478,9 @@ type
     function CreateComment(const AData: string): TGpComment;
     function CreateCDATASection(const AData: string): TGpCData;
     function CreateDocumentFragment: TGpDocumentFragment;
+    function CreateRange: TGpRange;
+    function CreateNodeIterator(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpNodeIterator;
+    function CreateTreeWalker(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpTreeWalker;
     property DocumentElement: TGpElement read FDocumentElement;
     property Title: string read FTitle;
   end;
@@ -446,6 +586,51 @@ begin
     N := N.Parent;
   end;
   Result := False;
+end;
+
+function NodeContains(AContainer, ANode: TGpNode): Boolean; inline;
+begin
+  Result := (AContainer <> nil) and IsSelfOrAncestor(ANode, AContainer);
+end;
+
+function RootOf(ANode: TGpNode): TGpNode;
+begin
+  Result := ANode;
+  if Result = nil then
+    Exit;
+  while Result.FParent <> nil do
+    Result := Result.FParent;
+end;
+
+function RootOwnerDocument(ANode: TGpNode): TGpDocument;
+var
+  Root: TGpNode;
+begin
+  Result := nil;
+  if ANode = nil then
+    Exit;
+  if ANode.Kind = gpNodeDocument then
+    Exit(TGpDocument(ANode));
+  Root := RootOf(ANode);
+  if (Root <> nil) and (Root.Kind = gpNodeDocument) then
+    Result := TGpDocument(Root)
+  else if Root <> nil then
+    Result := Root.FOwnerDocument
+  else
+    Result := ANode.FOwnerDocument;
+end;
+
+procedure SetOwnerDocumentRecursive(ANode: TGpNode; ADocument: TGpDocument);
+var
+  C: TGpNode;
+begin
+  if ANode = nil then
+    Exit;
+  ANode.FOwnerDocument := ADocument;
+  for C in ANode.FChildren do
+    SetOwnerDocumentRecursive(C, ADocument);
+  if ANode is TGpTemplateElement then
+    SetOwnerDocumentRecursive(TGpTemplateElement(ANode).FContent, ADocument);
 end;
 
 procedure UnregisterObservedTarget(ATarget: TGpNode);
@@ -900,6 +1085,7 @@ begin
   FData := AData;
   FParent := nil;
   FChildren := nil;
+  FOwnerDocument := nil;
   FAttributes := nil;
   FDestroying := False;
   FChildNodes := TGpChildNodes.Create(Self);
@@ -947,6 +1133,8 @@ begin
   SetLength(FChildren, Length(FChildren) + 1);
   FChildren[High(FChildren)] := ANode;
   ANode.FParent := Self;
+  if RootOwnerDocument(Self) <> nil then
+    SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
   Result := ANode;
   EmitChildList(Self, ANode, nil, Prev, nil);
 end;
@@ -1029,6 +1217,8 @@ begin
     FChildren[K + 1] := FChildren[K];
   FChildren[I] := ANode;
   ANode.FParent := Self;
+  if RootOwnerDocument(Self) <> nil then
+    SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
   Result := ANode;
   EmitChildList(Self, ANode, nil, PrevSiblingOf(ANode), NextSiblingOf(ANode));
 end;
@@ -1092,6 +1282,8 @@ begin
     FChildren[K + 1] := FChildren[K];
   FChildren[I] := ANew;
   ANew.FParent := Self;
+  if RootOwnerDocument(Self) <> nil then
+    SetOwnerDocumentRecursive(ANew, RootOwnerDocument(Self));
   Result := AOld;
   EmitChildList(Self, ANew, nil, PrevSiblingOf(ANew), NextSiblingOf(ANew));
 end;
@@ -1335,7 +1527,7 @@ begin
           Result := TGpTemplateElement.Create
         else
           Result := TGpElement.Create(FName);
-        Result.FAttributes := FAttributes;
+        Result.FAttributes := Copy(FAttributes);
       end;
     gpNodeText:
       Result := TGpText.Create(FData);
@@ -1352,6 +1544,9 @@ begin
   else
     Result := TGpNode.Create(FKind, FName, FData);
   end;
+  Result.FOwnerDocument := FOwnerDocument;
+  if Result is TGpTemplateElement then
+    TGpTemplateElement(Result).FContent.FOwnerDocument := FOwnerDocument;
   if ADeep then
     for var C in FChildren do
       Result.AppendChild(C.Clone(True));
@@ -1403,17 +1598,188 @@ begin
   Result := FParent;
 end;
 
+function TGpNode.GetPreviousSibling: TGpNode;
+begin
+  Result := PrevSiblingOf(Self);
+end;
+
+function TGpNode.GetNextSibling: TGpNode;
+begin
+  Result := NextSiblingOf(Self);
+end;
+
+function TGpNode.GetParentElement: TGpElement;
+begin
+  Result := nil;
+  if (FParent <> nil) and (FParent.Kind = gpNodeElement) then
+    Result := TGpElement(FParent);
+end;
+
 function TGpNode.GetOwnerDocument: TGpDocument;
 var
   N: TGpNode;
 begin
+  Result := nil;
+  if Kind = gpNodeDocument then
+    Exit;
   N := Self;
   while (N <> nil) and (N.Kind <> gpNodeDocument) do
     N := N.Parent;
   if (N <> nil) and (N.Kind = gpNodeDocument) then
     Result := TGpDocument(N)
+  else if FOwnerDocument <> nil then
+    Result := FOwnerDocument;
+end;
+
+function TGpNode.Contains(ANode: TGpNode): Boolean;
+begin
+  Result := NodeContains(Self, ANode);
+end;
+
+function TGpNode.IsSameNode(ANode: TGpNode): Boolean;
+begin
+  Result := Self = ANode;
+end;
+
+function AttrNameValueMatch(const AAttr: TGpAttr; const AOtherAttrs: TArray<TGpAttr>): Boolean;
+var
+  A: TGpAttr;
+begin
+  for A in AOtherAttrs do
+    if (A.Name = AAttr.Name) and (A.Value = AAttr.Value) then
+      Exit(True);
+  Result := False;
+end;
+
+function TGpNode.IsEqualNode(ANode: TGpNode): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if ANode = nil then
+    Exit;
+  if Self = ANode then
+    Exit(True);
+  if Kind <> ANode.Kind then
+    Exit;
+  if FName <> ANode.FName then
+    Exit;
+  if FData <> ANode.FData then
+    Exit;
+  if Kind = gpNodeElement then
+  begin
+    if Length(FAttributes) <> Length(ANode.FAttributes) then
+      Exit;
+    for var A in FAttributes do
+      if not AttrNameValueMatch(A, ANode.FAttributes) then
+        Exit;
+  end;
+  if Length(FChildren) <> Length(ANode.FChildren) then
+    Exit;
+  for I := 0 to Length(FChildren) - 1 do
+    if not FChildren[I].IsEqualNode(ANode.FChildren[I]) then
+      Exit;
+  if Self is TGpTemplateElement then
+  begin
+    if not (ANode is TGpTemplateElement) then
+      Exit;
+    if not TGpTemplateElement(Self).FContent.IsEqualNode(TGpTemplateElement(ANode).FContent) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+procedure CollectTreeOrder(ANode: TGpNode; var AList: TGpNodeList);
+begin
+  if ANode = nil then
+    Exit;
+  SetLength(AList, Length(AList) + 1);
+  AList[High(AList)] := ANode;
+  for var C in ANode.FChildren do
+    CollectTreeOrder(C, AList);
+end;
+
+function TGpNode.CompareDocumentPosition(ANode: TGpNode): Integer;
+var
+  RootA, RootB: TGpNode;
+  Ordered: TGpNodeList;
+  IndexA, IndexB, I: Integer;
+begin
+  if ANode = nil then
+    Exit(GP_DOCUMENT_POSITION_DISCONNECTED or GP_DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC or GP_DOCUMENT_POSITION_FOLLOWING);
+  if Self = ANode then
+    Exit(0);
+  RootA := RootOf(Self);
+  RootB := RootOf(ANode);
+  if RootA <> RootB then
+  begin
+    Result := GP_DOCUMENT_POSITION_DISCONNECTED or GP_DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC;
+    if NativeUInt(RootA) < NativeUInt(RootB) then
+      Result := Result or GP_DOCUMENT_POSITION_PRECEDING
+    else
+      Result := Result or GP_DOCUMENT_POSITION_FOLLOWING;
+    Exit;
+  end;
+  if NodeContains(Self, ANode) then
+    Exit(GP_DOCUMENT_POSITION_CONTAINED_BY or GP_DOCUMENT_POSITION_FOLLOWING);
+  if NodeContains(ANode, Self) then
+    Exit(GP_DOCUMENT_POSITION_CONTAINS or GP_DOCUMENT_POSITION_PRECEDING);
+  Ordered := nil;
+  CollectTreeOrder(RootA, Ordered);
+  IndexA := -1;
+  IndexB := -1;
+  for I := 0 to High(Ordered) do
+  begin
+    if Ordered[I] = Self then
+      IndexA := I;
+    if Ordered[I] = ANode then
+      IndexB := I;
+  end;
+  if (IndexA < 0) or (IndexB < 0) then
+    Exit(GP_DOCUMENT_POSITION_DISCONNECTED or GP_DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC or GP_DOCUMENT_POSITION_FOLLOWING);
+  if IndexA < IndexB then
+    Result := GP_DOCUMENT_POSITION_FOLLOWING
   else
-    Result := nil;
+    Result := GP_DOCUMENT_POSITION_PRECEDING;
+end;
+
+procedure TGpNode.Normalize;
+var
+  I: Integer;
+  Current, Previous, Removed: TGpNode;
+begin
+  I := 0;
+  while I < Length(FChildren) do
+  begin
+    Current := FChildren[I];
+    if Current.Kind = gpNodeText then
+    begin
+      if Current.FData = '' then
+      begin
+        Removed := RemoveChild(Current);
+        if Removed <> nil then
+          Removed.Free;
+        Continue;
+      end;
+      if (I > 0) and (FChildren[I - 1].Kind = gpNodeText) then
+      begin
+        Previous := FChildren[I - 1];
+        Previous.SetData(Previous.FData + Current.FData);
+        Removed := RemoveChild(Current);
+        if Removed <> nil then
+          Removed.Free;
+        Continue;
+      end;
+      Inc(I);
+    end
+    else
+    begin
+      Current.Normalize;
+      Inc(I);
+    end;
+  end;
+  if Self is TGpTemplateElement then
+    TGpTemplateElement(Self).FContent.Normalize;
 end;
 
 function TGpNode.GetEnumerator: TGpNodeListEnumerator;
@@ -1437,6 +1803,1131 @@ end;
 function TGpNodeListEnumerator.DoGetCurrent: TGpNode;
 begin
   Result := FNodes[FIndex];
+end;
+
+// ---------- TreeWalker + NodeIterator ----------
+
+function NodeKindShowBit(AKind: TGpNodeKind): Cardinal;
+begin
+  case AKind of
+    gpNodeElement: Result := GP_SHOW_ELEMENT;
+    gpNodeText: Result := GP_SHOW_TEXT;
+    gpNodeComment: Result := GP_SHOW_COMMENT;
+    gpNodeDocumentType: Result := GP_SHOW_DOCUMENT_TYPE;
+    gpNodeCData: Result := GP_SHOW_CDATA_SECTION;
+    gpNodeDocument: Result := GP_SHOW_DOCUMENT;
+    gpNodeDocumentFragment: Result := GP_SHOW_DOCUMENT_FRAGMENT;
+  else
+    Result := 0;
+  end;
+end;
+
+function TraversalTestNode(ANode: TGpNode; AWhatToShow: Cardinal; AFilter: TGpNodeFilter): Integer;
+var
+  F: Integer;
+begin
+  Result := GP_FILTER_SKIP;
+  if ANode = nil then
+    Exit;
+  if (AWhatToShow and NodeKindShowBit(ANode.Kind)) = 0 then
+    Exit;
+  if not Assigned(AFilter) then
+    Exit(GP_FILTER_ACCEPT);
+  F := AFilter(ANode);
+  case F of
+    GP_FILTER_ACCEPT, GP_FILTER_REJECT, GP_FILTER_SKIP: Result := F;
+  else
+    Result := GP_FILTER_SKIP;
+  end;
+end;
+
+function NodeIteratorMoveToNext(var ANode: TGpNode; var ABefore: Boolean; ARoot: TGpNode): Boolean;
+var
+  Ordered: TGpNodeList;
+  I: Integer;
+begin
+  Result := False;
+  if ANode = nil then
+    Exit;
+  if ABefore then
+  begin
+    ABefore := False;
+    Exit(True);
+  end;
+  Ordered := nil;
+  CollectTreeOrder(ARoot, Ordered);
+  for I := 0 to High(Ordered) - 1 do
+    if Ordered[I] = ANode then
+    begin
+      ANode := Ordered[I + 1];
+      Exit(True);
+    end;
+end;
+
+function NodeIteratorMoveToPrevious(var ANode: TGpNode; var ABefore: Boolean; ARoot: TGpNode): Boolean;
+var
+  Ordered: TGpNodeList;
+  I: Integer;
+begin
+  Result := False;
+  if ANode = nil then
+    Exit;
+  if not ABefore then
+  begin
+    ABefore := True;
+    Exit(True);
+  end;
+  if ANode = ARoot then
+    Exit;
+  Ordered := nil;
+  CollectTreeOrder(ARoot, Ordered);
+  for I := 1 to High(Ordered) do
+    if Ordered[I] = ANode then
+    begin
+      ANode := Ordered[I - 1];
+      Exit(True);
+    end;
+end;
+
+constructor TGpNodeIterator.Create(ARoot: TGpNode; AWhatToShow: Cardinal; AFilter: TGpNodeFilter);
+begin
+  inherited Create;
+  FRoot := ARoot;
+  FWhatToShow := AWhatToShow;
+  FFilter := AFilter;
+  FReferenceNode := ARoot;
+  FPointerBeforeReferenceNode := True;
+end;
+
+function TGpNodeIterator.TestNode(ANode: TGpNode): Integer;
+begin
+  Result := TraversalTestNode(ANode, FWhatToShow, FFilter);
+end;
+
+function TGpNodeIterator.NextNode: TGpNode;
+var
+  WorkNode: TGpNode;
+  WorkBefore: Boolean;
+begin
+  Result := nil;
+  if FRoot = nil then
+    Exit;
+  WorkNode := FReferenceNode;
+  WorkBefore := FPointerBeforeReferenceNode;
+  while NodeIteratorMoveToNext(WorkNode, WorkBefore, FRoot) do
+    if TestNode(WorkNode) = GP_FILTER_ACCEPT then
+    begin
+      FReferenceNode := WorkNode;
+      FPointerBeforeReferenceNode := WorkBefore;
+      Exit(WorkNode);
+    end;
+end;
+
+function TGpNodeIterator.PreviousNode: TGpNode;
+var
+  WorkNode: TGpNode;
+  WorkBefore: Boolean;
+begin
+  Result := nil;
+  if FRoot = nil then
+    Exit;
+  WorkNode := FReferenceNode;
+  WorkBefore := FPointerBeforeReferenceNode;
+  while NodeIteratorMoveToPrevious(WorkNode, WorkBefore, FRoot) do
+    if TestNode(WorkNode) = GP_FILTER_ACCEPT then
+    begin
+      FReferenceNode := WorkNode;
+      FPointerBeforeReferenceNode := WorkBefore;
+      Exit(WorkNode);
+    end;
+end;
+
+procedure TGpNodeIterator.Detach;
+begin
+end;
+
+constructor TGpTreeWalker.Create(ARoot: TGpNode; AWhatToShow: Cardinal; AFilter: TGpNodeFilter);
+begin
+  inherited Create;
+  FRoot := ARoot;
+  FWhatToShow := AWhatToShow;
+  FFilter := AFilter;
+  FCurrentNode := ARoot;
+end;
+
+function TGpTreeWalker.TestNode(ANode: TGpNode): Integer;
+begin
+  Result := TraversalTestNode(ANode, FWhatToShow, FFilter);
+end;
+
+procedure TGpTreeWalker.SetCurrentNode(AValue: TGpNode);
+begin
+  if AValue <> nil then
+    FCurrentNode := AValue;
+end;
+
+function TGpTreeWalker.ParentNode: TGpNode;
+var
+  Node: TGpNode;
+begin
+  Result := nil;
+  if FCurrentNode = nil then
+    Exit;
+  Node := FCurrentNode;
+  while (Node <> nil) and (Node <> FRoot) do
+  begin
+    Node := Node.Parent;
+    if (Node <> nil) and (TestNode(Node) = GP_FILTER_ACCEPT) then
+    begin
+      FCurrentNode := Node;
+      Exit(Node);
+    end;
+  end;
+end;
+
+function TreeWalkerFirstChild(ATreeWalker: TGpTreeWalker; AReversed: Boolean): TGpNode;
+var
+  Node, Child, Sibling, Parent: TGpNode;
+  Filtered: Integer;
+begin
+  Result := nil;
+  if ATreeWalker.FCurrentNode = nil then
+    Exit;
+  if AReversed then
+    Node := ATreeWalker.FCurrentNode.LastChild
+  else
+    Node := ATreeWalker.FCurrentNode.FirstChild;
+  while Node <> nil do
+  begin
+    Filtered := ATreeWalker.TestNode(Node);
+    if Filtered = GP_FILTER_ACCEPT then
+    begin
+      ATreeWalker.FCurrentNode := Node;
+      Exit(Node);
+    end;
+    if Filtered = GP_FILTER_SKIP then
+    begin
+      if AReversed then
+        Child := Node.LastChild
+      else
+        Child := Node.FirstChild;
+      if Child <> nil then
+      begin
+        Node := Child;
+        Continue;
+      end;
+    end;
+    while Node <> nil do
+    begin
+      if AReversed then
+        Sibling := Node.PreviousSibling
+      else
+        Sibling := Node.NextSibling;
+      if Sibling <> nil then
+      begin
+        Node := Sibling;
+        Break;
+      end;
+      Parent := Node.Parent;
+      if (Parent = nil) or (Parent = ATreeWalker.FRoot) or (Parent = ATreeWalker.FCurrentNode) then
+        Exit;
+      Node := Parent;
+    end;
+  end;
+end;
+
+function TGpTreeWalker.FirstChild: TGpNode;
+begin
+  Result := TreeWalkerFirstChild(Self, False);
+end;
+
+function TGpTreeWalker.LastChild: TGpNode;
+begin
+  Result := TreeWalkerFirstChild(Self, True);
+end;
+
+function TreeWalkerNextSiblingInternal(ATreeWalker: TGpTreeWalker; AReversed: Boolean): TGpNode;
+var
+  Node, Sibling: TGpNode;
+  Filtered: Integer;
+begin
+  Result := nil;
+  Node := ATreeWalker.FCurrentNode;
+  if (Node = nil) or (Node = ATreeWalker.FRoot) then
+    Exit;
+  while True do
+  begin
+    if AReversed then
+      Sibling := Node.PreviousSibling
+    else
+      Sibling := Node.NextSibling;
+    while Sibling <> nil do
+    begin
+      Node := Sibling;
+      Filtered := ATreeWalker.TestNode(Node);
+      if Filtered = GP_FILTER_ACCEPT then
+      begin
+        ATreeWalker.FCurrentNode := Node;
+        Exit(Node);
+      end;
+      if Filtered = GP_FILTER_REJECT then
+        Sibling := nil
+      else
+      begin
+        if AReversed then
+          Sibling := Node.LastChild
+        else
+          Sibling := Node.FirstChild;
+      end;
+      if Sibling = nil then
+      begin
+        if AReversed then
+          Sibling := Node.PreviousSibling
+        else
+          Sibling := Node.NextSibling;
+      end;
+    end;
+    Node := Node.Parent;
+    if (Node = nil) or (Node = ATreeWalker.FRoot) then
+      Exit;
+    if ATreeWalker.TestNode(Node) = GP_FILTER_ACCEPT then
+      Exit;
+  end;
+end;
+
+function TGpTreeWalker.PreviousSibling: TGpNode;
+begin
+  Result := TreeWalkerNextSiblingInternal(Self, True);
+end;
+
+function TGpTreeWalker.NextSibling: TGpNode;
+begin
+  Result := TreeWalkerNextSiblingInternal(Self, False);
+end;
+
+function TGpTreeWalker.PreviousNode: TGpNode;
+var
+  Node, LastChild, Parent: TGpNode;
+  Filtered: Integer;
+begin
+  Result := nil;
+  Node := FCurrentNode;
+  if Node = nil then
+    Exit;
+  while Node <> FRoot do
+  begin
+    if Node = nil then
+      Exit;
+    while Node.PreviousSibling <> nil do
+    begin
+      Node := Node.PreviousSibling;
+      Filtered := TestNode(Node);
+      LastChild := Node.LastChild;
+      while (Filtered <> GP_FILTER_REJECT) and (LastChild <> nil) do
+      begin
+        Node := LastChild;
+        Filtered := TestNode(Node);
+        LastChild := Node.LastChild;
+      end;
+      if Filtered = GP_FILTER_ACCEPT then
+      begin
+        FCurrentNode := Node;
+        Exit(Node);
+      end;
+    end;
+    if Node = FRoot then
+      Break;
+    Parent := Node.Parent;
+    if Parent = nil then
+      Exit;
+    Node := Parent;
+    Filtered := TestNode(Node);
+    if Filtered = GP_FILTER_ACCEPT then
+    begin
+      FCurrentNode := Node;
+      Exit(Node);
+    end;
+  end;
+end;
+
+function TGpTreeWalker.NextNode: TGpNode;
+var
+  Node, FirstChildNode, Sibling, Temp: TGpNode;
+  Filtered: Integer;
+begin
+  Result := nil;
+  if FCurrentNode = nil then
+    Exit;
+  Filtered := GP_FILTER_ACCEPT;
+  Node := FCurrentNode;
+  while True do
+  begin
+    while Filtered <> GP_FILTER_REJECT do
+    begin
+      FirstChildNode := Node.FirstChild;
+      if FirstChildNode = nil then
+        Break;
+      Node := FirstChildNode;
+      Filtered := TestNode(Node);
+      if Filtered = GP_FILTER_ACCEPT then
+      begin
+        FCurrentNode := Node;
+        Exit(Node);
+      end;
+    end;
+    Sibling := nil;
+    Temp := Node;
+    while Temp <> nil do
+    begin
+      if Temp = FRoot then
+        Break;
+      Sibling := Temp.NextSibling;
+      if Sibling <> nil then
+        Break;
+      Temp := Temp.Parent;
+    end;
+    if Sibling = nil then
+      Exit;
+    Node := Sibling;
+    Filtered := TestNode(Node);
+    if Filtered = GP_FILTER_ACCEPT then
+    begin
+      FCurrentNode := Node;
+      Exit(Node);
+    end;
+  end;
+end;
+
+// ---------- Range ----------
+
+function MakePoint(ANode: TGpNode; AOffset: Integer): TGpRangePoint;
+begin
+  Result.Node := ANode;
+  Result.Offset := AOffset;
+end;
+
+function IsCharacterDataNode(ANode: TGpNode): Boolean; inline;
+begin
+  Result := (ANode <> nil) and (ANode.Kind in [gpNodeText, gpNodeCData, gpNodeComment]);
+end;
+
+function NodeContentLength(ANode: TGpNode): Integer;
+begin
+  Result := 0;
+  if ANode = nil then
+    Exit;
+  if IsCharacterDataNode(ANode) then
+    Result := Length(ANode.FData)
+  else
+    Result := Length(ANode.FChildren);
+end;
+
+function ClampRangeOffset(ANode: TGpNode; AOffset: Integer): Integer;
+begin
+  if AOffset < 0 then
+    Result := 0
+  else if AOffset > NodeContentLength(ANode) then
+    Result := NodeContentLength(ANode)
+  else
+    Result := AOffset;
+end;
+
+function NodeChildIndex(ANode: TGpNode): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Exit;
+  for I := 0 to High(ANode.FParent.FChildren) do
+    if ANode.FParent.FChildren[I] = ANode then
+      Exit(I);
+end;
+
+function NodeChildAt(ANode: TGpNode; AIndex: Integer): TGpNode;
+begin
+  Result := nil;
+  if ANode = nil then
+    Exit;
+  if (AIndex < 0) or (AIndex >= Length(ANode.FChildren)) then
+    Exit;
+  Result := ANode.FChildren[AIndex];
+end;
+
+function NodeStartPoint(ANode: TGpNode): TGpRangePoint;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Result := MakePoint(ANode, 0)
+  else
+    Result := MakePoint(ANode.FParent, NodeChildIndex(ANode));
+end;
+
+function NodeEndPoint(ANode: TGpNode): TGpRangePoint;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Result := MakePoint(ANode, 0)
+  else
+    Result := MakePoint(ANode.FParent, NodeChildIndex(ANode) + 1);
+end;
+
+function ChildOnPath(AContainer, ADescendant: TGpNode): TGpNode;
+var
+  N: TGpNode;
+begin
+  Result := nil;
+  if not NodeContains(AContainer, ADescendant) or (AContainer = ADescendant) then
+    Exit;
+  N := ADescendant;
+  while N <> nil do
+  begin
+    if N.FParent = AContainer then
+      Exit(N);
+    N := N.FParent;
+  end;
+end;
+
+function PointCompare(const A, B: TGpRangePoint): Integer;
+var
+  ChildUnderA: TGpNode;
+  ChildUnderB: TGpNode;
+  RootA, RootB: TGpNode;
+  Ordered: TGpNodeList;
+  IndexA, IndexB, I: Integer;
+  ChildIndex: Integer;
+  ContainsB, ContainsA: Boolean;
+begin
+  if (A.Node = nil) or (B.Node = nil) then
+    Exit(-1);
+  if A.Node = B.Node then
+  begin
+    if A.Offset < B.Offset then
+      Exit(-1);
+    if A.Offset > B.Offset then
+      Exit(1);
+    Exit(0);
+  end;
+  RootA := RootOf(A.Node);
+  RootB := RootOf(B.Node);
+  if RootA <> RootB then
+    Exit(-1);
+  ContainsB := NodeContains(A.Node, B.Node); // A contains B
+  ContainsA := NodeContains(B.Node, A.Node); // B contains A
+  if ContainsB then
+  begin
+    ChildUnderA := ChildOnPath(A.Node, B.Node);
+    ChildIndex := NodeChildIndex(ChildUnderA);
+    if A.Offset <= ChildIndex then
+      Exit(-1);
+    Exit(1);
+  end;
+  if ContainsA then
+    Exit(-PointCompare(B, A));
+  Ordered := nil;
+  CollectTreeOrder(RootA, Ordered);
+  IndexA := -1;
+  IndexB := -1;
+  for I := 0 to High(Ordered) do
+  begin
+    if Ordered[I] = A.Node then
+      IndexA := I;
+    if Ordered[I] = B.Node then
+      IndexB := I;
+  end;
+  if (IndexA < 0) or (IndexB < 0) then
+    Exit(-1);
+  if IndexA < IndexB then
+    Result := -1
+  else
+    Result := 1;
+end;
+
+function NodeFullyContained(ARange: TGpRange; N: TGpNode): Boolean;
+var
+  NS, NE: TGpRangePoint;
+begin
+  Result := False;
+  if (N = nil) or (ARange.FStart.Node = nil) or (RootOf(N) <> RootOf(ARange.FStart.Node)) then
+    Exit;
+  NS := NodeStartPoint(N);
+  NE := NodeEndPoint(N);
+  Result := (PointCompare(ARange.FStart, NS) <= 0) and (PointCompare(NE, ARange.FEnd) <= 0);
+end;
+
+function NodeIntersectsRange(ARange: TGpRange; N: TGpNode): Boolean;
+begin
+  Result := False;
+  if (N = nil) or (ARange.FStart.Node = nil) or (RootOf(N) <> RootOf(ARange.FStart.Node)) then
+    Exit;
+  if NodeFullyContained(ARange, N) then
+    Exit(True);
+  if (N = ARange.FStart.Node) or (N = ARange.FEnd.Node) then
+    Exit(True);
+  if NodeContains(N, ARange.FStart.Node) or NodeContains(N, ARange.FEnd.Node) then
+    Exit(True);
+end;
+
+function RangeCollapsed(ARange: TGpRange): Boolean;
+begin
+  Result := (ARange.FStart.Node = ARange.FEnd.Node) and (ARange.FStart.Offset = ARange.FEnd.Offset);
+end;
+
+procedure CloneNodeInto(ARange: TGpRange; N: TGpNode; OutParent: TGpNode); forward;
+
+procedure CloneChildrenOf(ARange: TGpRange; OriginalParent, ClonedParent: TGpNode);
+var
+  Snapshot: TGpNodeList;
+  C: TGpNode;
+begin
+  if (OriginalParent = nil) or (ClonedParent = nil) then
+    Exit;
+  Snapshot := Copy(OriginalParent.FChildren);
+  for C in Snapshot do
+    CloneNodeInto(ARange, C, ClonedParent);
+end;
+
+procedure CloneNodeInto(ARange: TGpRange; N: TGpNode; OutParent: TGpNode);
+var
+  ClonedShell, Cloned: TGpNode;
+  OriginalData, ClonedData: string;
+  IsStart, IsEnd: Boolean;
+begin
+  if (N = nil) or (OutParent = nil) then
+    Exit;
+  if not NodeIntersectsRange(ARange, N) then
+    Exit;
+  if NodeFullyContained(ARange, N) then
+  begin
+    OutParent.AppendChild(N.Clone(True));
+    Exit;
+  end;
+  if IsCharacterDataNode(N) then
+  begin
+    OriginalData := N.FData;
+    IsStart := N = ARange.FStart.Node;
+    IsEnd := N = ARange.FEnd.Node;
+    ClonedData := OriginalData;
+    if IsStart and IsEnd then
+      ClonedData := Copy(OriginalData, ARange.FStart.Offset + 1, ARange.FEnd.Offset - ARange.FStart.Offset)
+    else if IsStart then
+      ClonedData := Copy(OriginalData, ARange.FStart.Offset + 1, MaxInt)
+    else if IsEnd then
+      ClonedData := Copy(OriginalData, 1, ARange.FEnd.Offset);
+    Cloned := N.Clone(False);
+    Cloned.FData := ClonedData;
+    OutParent.AppendChild(Cloned);
+    Exit;
+  end;
+  ClonedShell := N.Clone(False);
+  OutParent.AppendChild(ClonedShell);
+  CloneChildrenOf(ARange, N, ClonedShell);
+end;
+
+constructor TGpRange.Create(ARoot: TGpNode);
+begin
+  inherited Create;
+  if ARoot <> nil then
+  begin
+    FStart := MakePoint(ARoot, 0);
+    FEnd := FStart;
+    if ARoot.Kind = gpNodeDocument then
+      FOwnerDocument := TGpDocument(ARoot)
+    else
+      FOwnerDocument := ARoot.OwnerDocument;
+  end;
+end;
+
+function TGpRange.GetStartContainer: TGpNode;
+begin
+  Result := FStart.Node;
+end;
+
+function TGpRange.GetStartOffset: Integer;
+begin
+  Result := FStart.Offset;
+end;
+
+function TGpRange.GetEndContainer: TGpNode;
+begin
+  Result := FEnd.Node;
+end;
+
+function TGpRange.GetEndOffset: Integer;
+begin
+  Result := FEnd.Offset;
+end;
+
+function TGpRange.GetCollapsed: Boolean;
+begin
+  Result := RangeCollapsed(Self);
+end;
+
+function TGpRange.GetCommonAncestorContainer: TGpNode;
+var
+  Ancestors: TGpNodeList;
+  N: TGpNode;
+  A: TGpNode;
+begin
+  Result := nil;
+  if FStart.Node = nil then
+    Exit;
+  if FStart.Node = FEnd.Node then
+    Exit(FStart.Node);
+  if RootOf(FStart.Node) <> RootOf(FEnd.Node) then
+    Exit;
+  Ancestors := nil;
+  N := FStart.Node;
+  while N <> nil do
+  begin
+    SetLength(Ancestors, Length(Ancestors) + 1);
+    Ancestors[High(Ancestors)] := N;
+    N := N.FParent;
+  end;
+  N := FEnd.Node;
+  while N <> nil do
+  begin
+    for A in Ancestors do
+      if A = N then
+        Exit(A);
+    N := N.FParent;
+  end;
+end;
+
+procedure TGpRange.SetStartInternal(ANode: TGpNode; AOffset: Integer);
+begin
+  if ANode = nil then
+    Exit;
+  FStart := MakePoint(ANode, ClampRangeOffset(ANode, AOffset));
+  if FOwnerDocument = nil then
+    FOwnerDocument := ANode.OwnerDocument;
+  if FEnd.Node = nil then
+    FEnd := FStart
+  else if RootOf(FEnd.Node) <> RootOf(FStart.Node) then
+    FEnd := FStart
+  else if PointCompare(FStart, FEnd) > 0 then
+    FEnd := FStart;
+end;
+
+procedure TGpRange.SetEndInternal(ANode: TGpNode; AOffset: Integer);
+begin
+  if ANode = nil then
+    Exit;
+  FEnd := MakePoint(ANode, ClampRangeOffset(ANode, AOffset));
+  if FOwnerDocument = nil then
+    FOwnerDocument := ANode.OwnerDocument;
+  if FStart.Node = nil then
+    FStart := FEnd
+  else if RootOf(FEnd.Node) <> RootOf(FStart.Node) then
+    FStart := FEnd
+  else if PointCompare(FStart, FEnd) > 0 then
+    FStart := FEnd;
+end;
+
+procedure TGpRange.SetStart(ANode: TGpNode; AOffset: Integer);
+begin
+  SetStartInternal(ANode, AOffset);
+end;
+
+procedure TGpRange.SetEnd(ANode: TGpNode; AOffset: Integer);
+begin
+  SetEndInternal(ANode, AOffset);
+end;
+
+procedure TGpRange.SetStartBefore(ANode: TGpNode);
+var
+  Idx: Integer;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Exit;
+  Idx := NodeChildIndex(ANode);
+  if Idx < 0 then
+    Exit;
+  SetStartInternal(ANode.FParent, Idx);
+end;
+
+procedure TGpRange.SetStartAfter(ANode: TGpNode);
+var
+  Idx: Integer;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Exit;
+  Idx := NodeChildIndex(ANode);
+  if Idx < 0 then
+    Exit;
+  SetStartInternal(ANode.FParent, Idx + 1);
+end;
+
+procedure TGpRange.SetEndBefore(ANode: TGpNode);
+var
+  Idx: Integer;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Exit;
+  Idx := NodeChildIndex(ANode);
+  if Idx < 0 then
+    Exit;
+  SetEndInternal(ANode.FParent, Idx);
+end;
+
+procedure TGpRange.SetEndAfter(ANode: TGpNode);
+var
+  Idx: Integer;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Exit;
+  Idx := NodeChildIndex(ANode);
+  if Idx < 0 then
+    Exit;
+  SetEndInternal(ANode.FParent, Idx + 1);
+end;
+
+procedure TGpRange.SelectNode(ANode: TGpNode);
+var
+  Idx: Integer;
+begin
+  if (ANode = nil) or (ANode.FParent = nil) then
+    Exit;
+  Idx := NodeChildIndex(ANode);
+  if Idx < 0 then
+    Exit;
+  SetStartInternal(ANode.FParent, Idx);
+  SetEndInternal(ANode.FParent, Idx + 1);
+end;
+
+procedure TGpRange.SelectNodeContents(ANode: TGpNode);
+begin
+  if ANode = nil then
+    Exit;
+  SetStartInternal(ANode, 0);
+  SetEndInternal(ANode, NodeContentLength(ANode));
+end;
+
+procedure TGpRange.Collapse(AToStart: Boolean);
+begin
+  if AToStart then
+    FEnd := FStart
+  else
+    FStart := FEnd;
+end;
+
+function TGpRange.CloneRange: TGpRange;
+begin
+  Result := TGpRange.Create(FStart.Node);
+  Result.FStart := FStart;
+  Result.FEnd := FEnd;
+  Result.FOwnerDocument := FOwnerDocument;
+end;
+
+function TGpRange.CloneContents: TGpDocumentFragment;
+var
+  Frag: TGpDocumentFragment;
+  Cloned: TGpNode;
+  CommonAncestor: TGpNode;
+begin
+  Frag := TGpDocumentFragment.Create;
+  Frag.FOwnerDocument := FOwnerDocument;
+  if RangeCollapsed(Self) then
+    Exit(Frag);
+  if FStart.Node = FEnd.Node then
+  begin
+    if IsCharacterDataNode(FStart.Node) then
+    begin
+      Cloned := FStart.Node.Clone(False);
+      Cloned.FData := Copy(FStart.Node.FData, FStart.Offset + 1, FEnd.Offset - FStart.Offset);
+      Frag.AppendChild(Cloned);
+      Exit(Frag);
+    end;
+  end;
+  CommonAncestor := GetCommonAncestorContainer;
+  if CommonAncestor = nil then
+    Exit(Frag);
+  CloneChildrenOf(Self, CommonAncestor, Frag);
+  Result := Frag;
+end;
+
+procedure DeleteChildrenOf(ARange: TGpRange; N: TGpNode); forward;
+
+procedure DeleteNodeIfSelected(ARange: TGpRange; N: TGpNode); forward;
+
+function TGpRange.ExtractContents: TGpDocumentFragment;
+begin
+  Result := CloneContents;
+  DeleteContents;
+end;
+
+procedure TGpRange.DeleteContents;
+var
+  SavedStart: TGpRangePoint;
+  N: TGpNode;
+  OriginalData, Prefix, Suffix: string;
+  StartOffset, EndOffset, RemovedCount, I: Integer;
+  CommonAncestor: TGpNode;
+  Removed: TGpNode;
+begin
+  if RangeCollapsed(Self) or (FStart.Node = nil) then
+    Exit;
+  SavedStart := FStart;
+  if FStart.Node = FEnd.Node then
+  begin
+    N := FStart.Node;
+    StartOffset := FStart.Offset;
+    EndOffset := FEnd.Offset;
+    if IsCharacterDataNode(N) then
+    begin
+      OriginalData := N.FData;
+      Prefix := Copy(OriginalData, 1, StartOffset);
+      Suffix := Copy(OriginalData, EndOffset + 1, MaxInt);
+      N.SetData(Prefix + Suffix);
+      FStart := SavedStart;
+      FEnd := SavedStart;
+      Exit;
+    end;
+    RemovedCount := EndOffset - StartOffset;
+    for I := 1 to RemovedCount do
+      if StartOffset < Length(N.FChildren) then
+      begin
+        Removed := N.FChildren[StartOffset];
+        if N.RemoveChild(Removed) <> nil then
+          Removed.Free;
+      end;
+    FStart := SavedStart;
+    FEnd := SavedStart;
+    Exit;
+  end;
+  CommonAncestor := GetCommonAncestorContainer;
+  if CommonAncestor <> nil then
+    DeleteChildrenOf(Self, CommonAncestor);
+  FStart := SavedStart;
+  FEnd := SavedStart;
+end;
+
+procedure DeleteNodeIfSelected(ARange: TGpRange; N: TGpNode);
+var
+  Parent, Removed: TGpNode;
+  OriginalData, Prefix, Suffix: string;
+  IsStart, IsEnd: Boolean;
+  StartOffset, EndOffset: Integer;
+begin
+  if not NodeIntersectsRange(ARange, N) then
+    Exit;
+  if NodeFullyContained(ARange, N) then
+  begin
+    Parent := N.FParent;
+    if Parent <> nil then
+    begin
+      Removed := Parent.RemoveChild(N);
+      if Removed <> nil then
+        Removed.Free;
+    end;
+    Exit;
+  end;
+  if IsCharacterDataNode(N) then
+  begin
+    IsStart := N = ARange.FStart.Node;
+    IsEnd := N = ARange.FEnd.Node;
+    OriginalData := N.FData;
+    if IsStart and IsEnd then
+    begin
+      StartOffset := ARange.FStart.Offset;
+      EndOffset := ARange.FEnd.Offset;
+      Prefix := Copy(OriginalData, 1, StartOffset);
+      Suffix := Copy(OriginalData, EndOffset + 1, MaxInt);
+      N.SetData(Prefix + Suffix);
+    end
+    else if IsStart then
+    begin
+      StartOffset := ARange.FStart.Offset;
+      N.SetData(Copy(OriginalData, 1, StartOffset));
+    end
+    else if IsEnd then
+    begin
+      EndOffset := ARange.FEnd.Offset;
+      N.SetData(Copy(OriginalData, EndOffset + 1, MaxInt));
+    end;
+    Exit;
+  end;
+  DeleteChildrenOf(ARange, N);
+end;
+
+procedure DeleteChildrenOf(ARange: TGpRange; N: TGpNode);
+var
+  Snapshot: TGpNodeList;
+  C: TGpNode;
+begin
+  if N = nil then
+    Exit;
+  Snapshot := Copy(N.FChildren);
+  for C in Snapshot do
+    DeleteNodeIfSelected(ARange, C);
+end;
+
+procedure InsertFragmentBefore(AParent, AFragment, ARef: TGpNode);
+begin
+  if (AParent = nil) or (AFragment = nil) then
+    Exit;
+  while AFragment.FirstChild <> nil do
+    AParent.InsertBefore(AFragment.FirstChild, ARef);
+end;
+
+function SplitTextNode(ANode: TGpNode; AOffset: Integer): TGpNode;
+var
+  Parent: TGpNode;
+  OriginalData, Prefix, Suffix: string;
+begin
+  Result := nil;
+  if (ANode = nil) or (ANode.Kind <> gpNodeText) or (ANode.FParent = nil) then
+    Exit;
+  Parent := ANode.FParent;
+  OriginalData := ANode.FData;
+  Prefix := Copy(OriginalData, 1, AOffset);
+  Suffix := Copy(OriginalData, AOffset + 1, MaxInt);
+  Result := ANode.Clone(False);
+  Result.FData := Suffix;
+  ANode.SetData(Prefix);
+  Parent.InsertBefore(Result, NextSiblingOf(ANode));
+end;
+
+procedure TGpRange.InsertNode(ANode: TGpNode);
+var
+  Parent: TGpNode;
+  ARef: TGpNode;
+  Trailing: TGpNode;
+  InsertOffset: Integer;
+begin
+  if (ANode = nil) or (FStart.Node = nil) then
+    Exit;
+  if NodeContains(ANode, FStart.Node) then
+    Exit;
+  if FStart.Node.Kind = gpNodeText then
+  begin
+    if FStart.Node.FParent = nil then
+      Exit;
+    Parent := FStart.Node.FParent;
+    if FStart.Offset = 0 then
+      ARef := FStart.Node
+    else if FStart.Offset >= Length(FStart.Node.FData) then
+      ARef := NextSiblingOf(FStart.Node)
+    else
+    begin
+      Trailing := SplitTextNode(FStart.Node, FStart.Offset);
+      if Trailing = nil then
+        Exit;
+      ARef := Trailing;
+    end;
+  end
+  else if FStart.Node.Kind in [gpNodeDocument, gpNodeDocumentFragment, gpNodeElement] then
+  begin
+    Parent := FStart.Node;
+    InsertOffset := FStart.Offset;
+    ARef := NodeChildAt(Parent, InsertOffset);
+  end
+  else
+    Exit;
+  if Parent = nil then
+    Exit;
+  if ANode.Kind = gpNodeDocumentFragment then
+    InsertFragmentBefore(Parent, ANode, ARef)
+  else
+    Parent.InsertBefore(ANode, ARef);
+end;
+
+procedure TGpRange.SurroundContents(ANode: TGpNode);
+var
+  Frag: TGpDocumentFragment;
+begin
+  if ANode = nil then
+    Exit;
+  Frag := ExtractContents;
+  try
+    ANode.Clear;
+    InsertNode(ANode);
+    if ANode.FParent <> nil then
+      InsertFragmentBefore(ANode, Frag, nil)
+    else if FStart.Node <> nil then
+    begin
+      // InsertNode refused; restore extracted contents at collapsed start.
+      if FStart.Node.Kind in [gpNodeDocument, gpNodeDocumentFragment, gpNodeElement] then
+        InsertFragmentBefore(FStart.Node, Frag, NodeChildAt(FStart.Node, FStart.Offset));
+    end;
+  finally
+    Frag.Free; // no children remain when insertion succeeded; otherwise discard only after restore
+  end;
+end;
+
+function TGpRange.CompareBoundaryPoints(AHow: Integer; ASourceRange: TGpRange): Integer;
+var
+  A, B: TGpRangePoint;
+begin
+  Result := 0;
+  if ASourceRange = nil then
+    Exit;
+  case AHow of
+    GP_RANGE_START_TO_START:
+      begin A := FStart; B := ASourceRange.FStart; end;
+    GP_RANGE_START_TO_END:
+      begin A := FEnd; B := ASourceRange.FStart; end;
+    GP_RANGE_END_TO_END:
+      begin A := FEnd; B := ASourceRange.FEnd; end;
+    GP_RANGE_END_TO_START:
+      begin A := FStart; B := ASourceRange.FEnd; end;
+  else
+    Exit;
+  end;
+  Result := PointCompare(A, B);
+end;
+
+function TGpRange.ComparePoint(ANode: TGpNode; AOffset: Integer): Integer;
+var
+  P: TGpRangePoint;
+begin
+  Result := -1;
+  if (ANode = nil) or (FStart.Node = nil) then
+    Exit;
+  if (AOffset < 0) or (AOffset > NodeContentLength(ANode)) then
+    Exit;
+  if RootOf(ANode) <> RootOf(FStart.Node) then
+    Exit;
+  P := MakePoint(ANode, AOffset);
+  if PointCompare(P, FStart) < 0 then
+    Exit(-1);
+  if PointCompare(P, FEnd) > 0 then
+    Exit(1);
+  Result := 0;
+end;
+
+function TGpRange.IsPointInRange(ANode: TGpNode; AOffset: Integer): Boolean;
+var
+  P: TGpRangePoint;
+begin
+  Result := False;
+  if (ANode = nil) or (FStart.Node = nil) then
+    Exit;
+  if (AOffset < 0) or (AOffset > NodeContentLength(ANode)) then
+    Exit;
+  if RootOf(ANode) <> RootOf(FStart.Node) then
+    Exit;
+  P := MakePoint(ANode, AOffset);
+  Result := (PointCompare(FStart, P) <= 0) and (PointCompare(P, FEnd) <= 0);
+end;
+
+function TGpRange.IntersectsNode(ANode: TGpNode): Boolean;
+begin
+  Result := NodeIntersectsRange(Self, ANode);
+end;
+
+function TGpRange.ToString: string;
+var
+  Frag: TGpDocumentFragment;
+begin
+  Frag := CloneContents;
+  try
+    Result := Frag.TextContent;
+  finally
+    Frag.Free;
+  end;
+end;
+
+procedure TGpRange.Detach;
+begin
 end;
 
 constructor TGpDocumentType.Create(const AName: string; const AData: string);
@@ -2026,26 +3517,48 @@ end;
 function TGpDocument.CreateElement(const ATagName: string): TGpElement;
 begin
   Result := TGpElement.Create(ATagName);
+  Result.FOwnerDocument := Self;
+  if Result is TGpTemplateElement then
+    TGpTemplateElement(Result).FContent.FOwnerDocument := Self;
 end;
 
 function TGpDocument.CreateTextNode(const AData: string): TGpText;
 begin
   Result := TGpText.Create(AData);
+  Result.FOwnerDocument := Self;
 end;
 
 function TGpDocument.CreateComment(const AData: string): TGpComment;
 begin
   Result := TGpComment.Create(AData);
+  Result.FOwnerDocument := Self;
 end;
 
 function TGpDocument.CreateCDATASection(const AData: string): TGpCData;
 begin
   Result := TGpCData.Create(AData);
+  Result.FOwnerDocument := Self;
 end;
 
 function TGpDocument.CreateDocumentFragment: TGpDocumentFragment;
 begin
   Result := TGpDocumentFragment.Create;
+  Result.FOwnerDocument := Self;
+end;
+
+function TGpDocument.CreateRange: TGpRange;
+begin
+  Result := TGpRange.Create(Self);
+end;
+
+function TGpDocument.CreateNodeIterator(ARoot: TGpNode; AWhatToShow: Cardinal; AFilter: TGpNodeFilter): TGpNodeIterator;
+begin
+  Result := TGpNodeIterator.Create(ARoot, AWhatToShow, AFilter);
+end;
+
+function TGpDocument.CreateTreeWalker(ARoot: TGpNode; AWhatToShow: Cardinal; AFilter: TGpNodeFilter): TGpTreeWalker;
+begin
+  Result := TGpTreeWalker.Create(ARoot, AWhatToShow, AFilter);
 end;
 
 class function TGpDom.Parse(const AHtml: string): TGpDocument;
