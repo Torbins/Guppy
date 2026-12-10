@@ -28,7 +28,7 @@ unit Gp.Events;
 interface
 
 uses
-  System.SysUtils, System.Classes;
+  System.SysUtils, System.Classes, Gp.Collections;
 
 type
   TGpEventPhase = (gpPhaseNone, gpPhaseCapture, gpPhaseAtTarget, gpPhaseBubble);
@@ -88,7 +88,7 @@ type
     Signal: TGpAbortSignal;
   end;
 
-  TGpEventTarget = class
+  TGpEventTarget = class(TGpTree)
   private
     FListeners: TArray<TGpEventListenerEntry>;
     function GetParentTarget: TGpEventTarget;
@@ -100,6 +100,11 @@ type
     function DispatchEvent(const AEvent: TGpEvent): Boolean; // False if cancelable+defaultPrevented
     function ParentEventTarget: TGpEventTarget; virtual;
     property ParentTarget: TGpEventTarget read GetParentTarget;
+    { TGpTree: event targets are leaf nodes (no children). }
+    function GetParent: TGpTree; override;
+    procedure SetParent(const AParent: TGpTree); override;
+    function GetChildCount: Integer; override;
+    function GetChild(Index: Integer): TGpTree; override;
   end;
 
   TGpAbortRegistration = record
@@ -193,6 +198,27 @@ destructor TGpEventTarget.Destroy;
 begin
   RemoveAllEventListeners;
   inherited Destroy;
+end;
+
+{ TGpTree: event targets are leaf nodes (no children). }
+function TGpEventTarget.GetParent: TGpTree;
+begin
+  Result := nil;
+end;
+
+procedure TGpEventTarget.SetParent(const AParent: TGpTree);
+begin
+  { no-op: event targets are not parented }
+end;
+
+function TGpEventTarget.GetChildCount: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpEventTarget.GetChild(Index: Integer): TGpTree;
+begin
+  Result := nil;
 end;
 
 procedure TGpEventTarget.AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture, AOnce, APassive: Boolean; const ASignal: TGpAbortSignal);

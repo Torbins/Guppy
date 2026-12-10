@@ -13,7 +13,7 @@ unit Gp.Dom;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Events,
+  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Collections, Gp.Events,
   Gp.Html.TreeBuilder;
 
 const
@@ -209,8 +209,9 @@ type
     FLocalName: string;
     FDestroying: Boolean;
     procedure SetData(const AValue: string);
-    function GetChildCount: Integer; inline;
-    function GetChild(Index: Integer): TGpNode; inline;
+    function GetChildCount: Integer; override;
+    function GetChild(Index: Integer): TGpTree; override;
+    function GetChildNode(Index: Integer): TGpNode; inline;
     function GetTextContent: string;
     procedure SetTextContent(const AValue: string);
     function GetFirstChild: TGpNode; inline;
@@ -218,6 +219,8 @@ type
     function GetPreviousSibling: TGpNode;
     function GetNextSibling: TGpNode;
     function GetParentElement: TGpElement;
+    function GetParent: TGpTree; override;
+    procedure SetParent(const AParent: TGpTree); override;
     function GetOwnerDocument: TGpDocument;
     function GetInnerHTML: string;
     function GetOuterHTML: string;
@@ -248,7 +251,7 @@ type
     property ChildNodes: TGpChildNodes read FChildNodes; // live NodeList
     property Children: TGpHTMLCollection read FChildrenCollection; // live HTMLCollection (elements only)
     property ChildCount: Integer read GetChildCount;
-    property Child[Index: Integer]: TGpNode read GetChild; default;
+    property Child[Index: Integer]: TGpNode read GetChildNode;
     property FirstChild: TGpNode read GetFirstChild;
     property LastChild: TGpNode read GetLastChild;
     property PreviousSibling: TGpNode read GetPreviousSibling;
@@ -1141,6 +1144,16 @@ begin
   inherited Destroy;
 end;
 
+function TGpNode.GetParent: TGpTree;
+begin
+  Result := TGpTree(FParent);
+end;
+
+procedure TGpNode.SetParent(const AParent: TGpTree);
+begin
+  FParent := TGpNode(AParent);
+end;
+
 procedure TGpNode.Clear;
 var
   OldChildren: TGpNodeList;
@@ -1152,7 +1165,7 @@ begin
     Exit;
   BumpMutation;
   for C in OldChildren do
-    C.FParent := nil;
+    C.SetParent(nil);
   for C in OldChildren do
     C.Free;
 end;
@@ -1171,7 +1184,7 @@ begin
     Prev := FChildren[High(FChildren)];
   SetLength(FChildren, Length(FChildren) + 1);
   FChildren[High(FChildren)] := ANode;
-  ANode.FParent := Self;
+  ANode.SetParent(Self);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
   Result := ANode;
@@ -1201,7 +1214,7 @@ begin
       else
         Next := nil;
       if Result <> nil then
-        Result.FParent := nil;
+        Result.SetParent(nil);
       EmitChildList(Self, nil, Result, Prev, Next);
       Exit;
     end;
@@ -1255,7 +1268,7 @@ begin
   for K := N - 1 downto I do
     FChildren[K + 1] := FChildren[K];
   FChildren[I] := ANode;
-  ANode.FParent := Self;
+  ANode.SetParent(Self);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
   Result := ANode;
@@ -1312,7 +1325,7 @@ begin
     OldNext := FChildren[I]
   else
     OldNext := nil;
-  AOld.FParent := nil;
+  AOld.SetParent(nil);
   EmitChildList(Self, nil, AOld, OldPrev, OldNext); // removal before insertion
   // insert new at I
   N := Length(FChildren);
@@ -1320,7 +1333,7 @@ begin
   for K := N - 1 downto I do
     FChildren[K + 1] := FChildren[K];
   FChildren[I] := ANew;
-  ANew.FParent := Self;
+  ANew.SetParent(Self);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANew, RootOwnerDocument(Self));
   Result := AOld;
@@ -1620,7 +1633,12 @@ begin
   Result := Length(FChildren);
 end;
 
-function TGpNode.GetChild(Index: Integer): TGpNode;
+function TGpNode.GetChild(Index: Integer): TGpTree;
+begin
+  Result := TGpTree(FChildren[Index]);
+end;
+
+function TGpNode.GetChildNode(Index: Integer): TGpNode;
 begin
   Result := FChildren[Index];
 end;

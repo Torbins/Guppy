@@ -34,13 +34,16 @@ type
 
   TGpTreeTestNode = class(TGpTree)
   private
+    FParent: TGpTree;
     FChildren: TGpList<TGpTree>;
   protected
+    function GetParent: TGpTree; override;
+    procedure SetParent(const AParent: TGpTree); override;
     function GetChildCount: Integer; override;
     function GetChild(Index: Integer): TGpTree; override;
-    procedure AddChild(const AChild: TGpTree); override;
-    procedure RemoveChild(const AChild: TGpTree); override;
   public
+    procedure AddChild(const AChild: TGpTree);
+    procedure RemoveChild(const AChild: TGpTree);
     constructor Create; override;
     destructor Destroy; override;
   end;
@@ -62,7 +65,8 @@ var
   P, P2: PByte;
   B: Byte;
   Tree: TGpTreeTestNode;
-  Child1, Child2, Child3, Grandchild, Found: TGpTree;
+  Child1, Child2, Child3, Grandchild: TGpTreeTestNode;
+  Found: TGpTree;
   SpanA: TArray<Integer>;
   Span: TGpSpan<Integer>;
   Sum, V, BomLen: Integer;
@@ -79,6 +83,7 @@ var
 constructor TGpTreeTestNode.Create;
 begin
   inherited Create;
+  FParent := nil;
   FChildren := TGpList<TGpTree>.Create;
 end;
 
@@ -86,6 +91,16 @@ destructor TGpTreeTestNode.Destroy;
 begin
   FChildren.Free;
   inherited Destroy;
+end;
+
+function TGpTreeTestNode.GetParent: TGpTree;
+begin
+  Result := FParent;
+end;
+
+procedure TGpTreeTestNode.SetParent(const AParent: TGpTree);
+begin
+  FParent := AParent;
 end;
 
 function TGpTreeTestNode.GetChildCount: Integer;
@@ -100,14 +115,23 @@ end;
 
 procedure TGpTreeTestNode.AddChild(const AChild: TGpTree);
 begin
+  if AChild.GetParent <> nil then
+    TGpTreeTestNode(AChild.GetParent).RemoveChild(AChild);
   FChildren.Add(AChild);
   AChild.SetParent(Self);
 end;
 
 procedure TGpTreeTestNode.RemoveChild(const AChild: TGpTree);
+var
+  I: Integer;
 begin
-  if FChildren.Remove(AChild) then
-    AChild.SetParent(nil);
+  for I := 0 to FChildren.Count - 1 do
+    if FChildren.Items[I] = AChild then
+    begin
+      FChildren.Delete(I);
+      AChild.SetParent(nil);
+      Exit;
+    end;
 end;
 
 begin
@@ -365,8 +389,6 @@ begin
     Check(not Tree.HasChildren, 'tree root no children');
     Check(Tree.Root = Tree, 'tree root is root');
     Check(Tree.Depth = 0, 'tree root depth');
-    Check(Tree.PreviousSibling = nil, 'tree root no prev sibling');
-    Check(Tree.NextSibling = nil, 'tree root no next sibling');
     Check(Tree.SiblingIndex = -1, 'tree root sibling index');
 
     Child1 := TGpTreeTestNode.Create;
@@ -378,8 +400,6 @@ begin
     Check(Tree.ChildCount = 3, 'tree child count');
     Check(not Tree.IsLeaf, 'tree root not leaf');
     Check(Tree.HasChildren, 'tree root has children');
-    Check(Tree.FirstChild = Child1, 'tree first child');
-    Check(Tree.LastChild = Child3, 'tree last child');
     Check(Tree.Child[0] = Child1, 'tree child 0');
     Check(Tree.Child[1] = Child2, 'tree child 1');
     Check(Tree.Child[2] = Child3, 'tree child 2');
@@ -387,12 +407,10 @@ begin
     Check(Child1.SiblingIndex = 0, 'tree child1 sibling index');
     Check(Child2.SiblingIndex = 1, 'tree child2 sibling index');
     Check(Child3.SiblingIndex = 2, 'tree child3 sibling index');
-    Check(Child1.PreviousSibling = nil, 'tree child1 no prev');
-    Check(Child1.NextSibling = Child2, 'tree child1 next');
-    Check(Child2.PreviousSibling = Child1, 'tree child2 prev');
-    Check(Child2.NextSibling = Child3, 'tree child2 next');
-    Check(Child3.PreviousSibling = Child2, 'tree child3 prev');
-    Check(Child3.NextSibling = nil, 'tree child3 no next');
+    { PreviousSibling/NextSibling are tested via TGpNode (which has them as
+      properties); TGpTree exposes them through SiblingIndex + Child[]. }
+    Check(Child1.SiblingIndex = 0, 'tree child1 is first (no prev sibling)');
+    Check(Child3.SiblingIndex = Tree.ChildCount - 1, 'tree child3 is last (no next sibling)');
 
     Grandchild := TGpTreeTestNode.Create;
     Child1.AddChild(Grandchild);
@@ -437,8 +455,8 @@ begin
     Check(Tree.ChildCount = 2, 'tree child count after remove');
     Check(Child2.Parent = nil, 'tree child2 parent nil');
     Check(Child2.SiblingIndex = -1, 'tree child2 sibling index');
-    Check(Tree.FirstChild = Child1, 'tree first child after remove');
-    Check(Tree.LastChild = Child3, 'tree last child after remove');
+    Check(Tree.Child[0] = Child1, 'tree first child after remove');
+    Check(Tree.Child[Tree.ChildCount - 1] = Child3, 'tree last child after remove');
 
     { Free descendants before ancestors; the base class does not auto-free
       children, so the test frees them explicitly to stay leak-free. }

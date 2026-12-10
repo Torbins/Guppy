@@ -323,35 +323,33 @@ type
 
     Ownership: the base class does NOT free its children on Destroy; the
     concrete subclass decides when children are destroyed. }
+  { Abstract base class for tree nodes (DOM elements, layout boxes, etc.).
+    The concrete subclass owns the storage of its parent/child links and
+    implements GetParent/SetParent/GetChildCount/GetChild. All navigation
+    (root, depth, ancestor tests, child traversal, search) is shared here.
+
+    Ownership: the base class does NOT free its children on Destroy; the
+    concrete subclass decides when children are destroyed. }
   TGpTree = class abstract
   private
-    FParent: TGpTree;
     function GetSiblingIndex: Integer;
-  protected
   public
     constructor Create; virtual;
     destructor Destroy; override;
-    { SetParent is public so concrete subclasses (which implement AddChild /
-      RemoveChild) can wire the parent link of an adopted child. }
-    procedure SetParent(const AParent: TGpTree); virtual;
     { Structure: implemented by the concrete subclass. }
+    function GetParent: TGpTree; virtual; abstract;
+    procedure SetParent(const AParent: TGpTree); virtual; abstract;
     function GetChildCount: Integer; virtual; abstract;
     function GetChild(Index: Integer): TGpTree; virtual; abstract;
-    procedure AddChild(const AChild: TGpTree); virtual; abstract;
-    procedure RemoveChild(const AChild: TGpTree); virtual; abstract;
     { Navigation: shared by every subclass. }
-    property Parent: TGpTree read FParent;
+    property Parent: TGpTree read GetParent;
     property ChildCount: Integer read GetChildCount;
     property Child[Index: Integer]: TGpTree read GetChild; default;
-    function FirstChild: TGpTree;
-    function LastChild: TGpTree;
-    function PreviousSibling: TGpTree;
-    function NextSibling: TGpTree;
     function Root: TGpTree;
     function Depth: Integer;
+    function SiblingIndex: Integer;
     function HasChildren: Boolean; inline;
     function IsLeaf: Boolean; inline;
-    function SiblingIndex: Integer;
     function IsAncestorOf(const ADescendant: TGpTree): Boolean;
     function IsDescendantOf(const AAncestor: TGpTree): Boolean;
     procedure ForEachChild(const AVisitor: TProc<TGpTree>);
@@ -1000,7 +998,6 @@ end;
 constructor TGpTree.Create;
 begin
   inherited Create;
-  FParent := nil;
 end;
 
 destructor TGpTree.Destroy;
@@ -1010,18 +1007,13 @@ begin
   inherited Destroy;
 end;
 
-procedure TGpTree.SetParent(const AParent: TGpTree);
-begin
-  FParent := AParent;
-end;
-
 function TGpTree.GetSiblingIndex: Integer;
 var
   LParent: TGpTree;
   I: Integer;
 begin
   Result := -1;
-  LParent := FParent;
+  LParent := GetParent;
   if LParent = nil then
     Exit;
   for I := 0 to LParent.GetChildCount - 1 do
@@ -1032,55 +1024,11 @@ begin
     end;
 end;
 
-function TGpTree.FirstChild: TGpTree;
-begin
-  if GetChildCount > 0 then
-    Result := GetChild(0)
-  else
-    Result := nil;
-end;
-
-function TGpTree.LastChild: TGpTree;
-begin
-  if GetChildCount > 0 then
-    Result := GetChild(GetChildCount - 1)
-  else
-    Result := nil;
-end;
-
-function TGpTree.PreviousSibling: TGpTree;
-var
-  LParent: TGpTree;
-  LIdx: Integer;
-begin
-  Result := nil;
-  LParent := FParent;
-  if LParent = nil then
-    Exit;
-  LIdx := GetSiblingIndex;
-  if LIdx > 0 then
-    Result := LParent.GetChild(LIdx - 1);
-end;
-
-function TGpTree.NextSibling: TGpTree;
-var
-  LParent: TGpTree;
-  LIdx: Integer;
-begin
-  Result := nil;
-  LParent := FParent;
-  if LParent = nil then
-    Exit;
-  LIdx := GetSiblingIndex;
-  if (LIdx >= 0) and (LIdx < LParent.GetChildCount - 1) then
-    Result := LParent.GetChild(LIdx + 1);
-end;
-
 function TGpTree.Root: TGpTree;
 begin
   Result := Self;
-  while Result.FParent <> nil do
-    Result := Result.FParent;
+  while Result.GetParent <> nil do
+    Result := Result.GetParent;
 end;
 
 function TGpTree.Depth: Integer;
@@ -1088,11 +1036,11 @@ var
   LNode: TGpTree;
 begin
   Result := 0;
-  LNode := FParent;
+  LNode := GetParent;
   while LNode <> nil do
   begin
     Inc(Result);
-    LNode := LNode.FParent;
+    LNode := LNode.GetParent;
   end;
 end;
 
@@ -1118,7 +1066,7 @@ begin
   Result := False;
   if ADescendant = nil then
     Exit;
-  LNode := ADescendant.FParent;
+  LNode := ADescendant.GetParent;
   while LNode <> nil do
   begin
     if LNode = Self then
@@ -1126,7 +1074,7 @@ begin
       Result := True;
       Exit;
     end;
-    LNode := LNode.FParent;
+    LNode := LNode.GetParent;
   end;
 end;
 
