@@ -21,7 +21,8 @@ uses
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
-  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas', // TGpHtmlToken in canonical tests
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas', // TGpHtmlToken in canonical tests
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas';
 

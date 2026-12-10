@@ -13,7 +13,7 @@ unit Gp.Html.Tokenizer;
 interface
 
 uses
-  System.SysUtils, System.Types, Gp.Html.Entities;
+  System.SysUtils, System.Types, Gp.Html.Entities, Gp.Collections;
 
 type
   TGpHtmlTokenKind = (gpHtmlText, gpHtmlStartTag, gpHtmlEndTag, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlProcessingInstruction, gpHtmlError, gpHtmlEOF);
@@ -253,8 +253,15 @@ begin
 end;
 
 function StartsWith(const S: string; const Prefix: string; Pos: Integer): Boolean; inline;
+var
+  Span: TGpStringSpan;
+  PrefixLen: Integer;
 begin
-  Result := SameText(Copy(S, Pos, Length(Prefix)), Prefix);
+  PrefixLen := Length(Prefix);
+  if (Pos < 1) or (Pos + PrefixLen - 1 > Length(S)) then
+    Exit(False);
+  Span := TGpStringSpan.Create(S, Pos - 1, PrefixLen);
+  Result := Span.EqualsText(Prefix);
 end;
 
 class operator TGpHtmlTokenizer.Initialize(out Dest: TGpHtmlTokenizer);

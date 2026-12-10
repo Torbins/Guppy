@@ -1,4 +1,4 @@
-﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
@@ -15,6 +15,7 @@ uses
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas';

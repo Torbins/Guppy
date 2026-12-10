@@ -15,6 +15,7 @@ uses
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

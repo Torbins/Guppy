@@ -20,6 +20,7 @@ uses
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas';
