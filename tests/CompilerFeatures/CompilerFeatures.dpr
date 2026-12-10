@@ -54,6 +54,34 @@ type
     property Weak: IInterface read FWeak write FWeak;
   end;
 
+  IGpCycleProbe = interface
+    ['{4D6A1A0D-8E1B-4D47-9B62-4C4C96B4F101}']
+    function GetOther: IGpCycleProbe;
+    procedure SetOther(const AValue: IGpCycleProbe);
+    property Other: IGpCycleProbe read GetOther write SetOther;
+  end;
+
+  TGpCycleProbe = class(TInterfacedObject, IGpCycleProbe)
+  strict private
+    [weak] FOther: IGpCycleProbe;
+    function GetOther: IGpCycleProbe;
+    procedure SetOther(const AValue: IGpCycleProbe);
+  public
+    class var InstanceCount: Integer;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  TGpUnsafeProbe = class
+  public
+    [unsafe] FUnsafe: IGpCycleProbe;
+  end;
+
+  TGpObjectCycleProbe = class
+  public
+    Other: TGpObjectCycleProbe;
+  end;
+
   TGpProbeEnumerator = record
     FIndex: Integer;
     FMax: Integer;
@@ -109,6 +137,28 @@ procedure TGpProbeClass.Run;
 begin
 end;
 
+constructor TGpCycleProbe.Create;
+begin
+  inherited Create;
+  Inc(InstanceCount);
+end;
+
+destructor TGpCycleProbe.Destroy;
+begin
+  Dec(InstanceCount);
+  inherited Destroy;
+end;
+
+function TGpCycleProbe.GetOther: IGpCycleProbe;
+begin
+  Result := FOther;
+end;
+
+procedure TGpCycleProbe.SetOther(const AValue: IGpCycleProbe);
+begin
+  FOther := AValue;
+end;
+
 function TGpProbeEnumerator.MoveNext: Boolean;
 begin
   Inc(FIndex);
@@ -150,6 +200,108 @@ var
   Short: ShortString;
   Ucs4: UCS4String;
   Collection: TGpProbeCollection;
+
+procedure TestUnsafeReferenceProbe;
+var
+  Holder: TGpUnsafeProbe;
+  Strong: IGpCycleProbe;
+begin
+  Holder := TGpUnsafeProbe.Create;
+  try
+    Strong := TGpCycleProbe.Create;
+    Check(TGpCycleProbe.InstanceCount = 1, '[unsafe] probe created');
+    Holder.FUnsafe := Strong;
+    Check(TGpCycleProbe.InstanceCount = 1, '[unsafe] assignment');
+    Strong := nil;
+    Check(TGpCycleProbe.InstanceCount = 0, '[unsafe] does not retain');
+    Holder.FUnsafe := nil;
+  finally
+    Holder.Free;
+  end;
+end;
+
+procedure TestCycleProbes;
+var
+  A, B: IGpCycleProbe;
+  ObjectA, ObjectB: TGpObjectCycleProbe;
+begin
+  A := TGpCycleProbe.Create;
+  B := TGpCycleProbe.Create;
+  A.Other := B;
+  B.Other := A;
+  Check(TGpCycleProbe.InstanceCount = 2, '[weak] interface cycle created + no retain');
+  A := nil;
+  Check(TGpCycleProbe.InstanceCount = 1, '[weak] interface cycle release A');
+  Check(B.Other = nil, '[weak] interface cycle auto-clears');
+  B := nil;
+  Check(TGpCycleProbe.InstanceCount = 0, '[weak] interface cycle release B');
+
+  ObjectA := TGpObjectCycleProbe.Create;
+  ObjectB := TGpObjectCycleProbe.Create;
+  try
+    ObjectA.Other := ObjectB;
+    ObjectB.Other := ObjectA;
+    Check(ObjectA.Other.Other = ObjectA, 'object cycle A');
+    Check(ObjectB.Other.Other = ObjectB, 'object cycle B');
+    ObjectA.Other := nil;
+    ObjectB.Other := nil;
+  finally
+    ObjectA.Free;
+    ObjectB.Free;
+  end;
+end;
+
+procedure TestExceptionBoundaryProbe;
+var
+  QueueResult, TaskResult: TGpResult<Integer, TGpError>;
+  Escaped: Boolean;
+begin
+  var QueueProc: TThreadProcedure :=
+    procedure
+    begin
+      QueueResult :=
+        TGpTry.Capture<Integer>(
+          function: Integer
+          begin
+            raise EInvalidOperation.Create('queue exception probe');
+          end);
+    end;
+  TThread.Queue(TThread.CurrentThread, QueueProc);
+
+  Escaped := False;
+  try
+    CheckSynchronize(100);
+  except
+    Escaped := True;
+  end;
+  Check(not Escaped, 'TThread.Queue exception does not escape');
+  Check(QueueResult.IsError, 'TThread.Queue exception -> TGpResult');
+  Check(Pos('queue exception probe', QueueResult.Error.Message) > 0,
+    'TThread.Queue exception message');
+
+  var TaskProc: TProc :=
+    procedure
+    begin
+      TaskResult :=
+        TGpTry.Capture<Integer>(
+          function: Integer
+          begin
+            raise EInvalidOperation.Create('task exception probe');
+          end);
+    end;
+  var ExceptionTask := TTask.Run(TaskProc);
+
+  Escaped := False;
+  try
+    ExceptionTask.Wait;
+  except
+    Escaped := True;
+  end;
+  Check(not Escaped, 'TTask exception does not escape');
+  Check(TaskResult.IsError, 'TTask exception -> TGpResult');
+  Check(Pos('task exception probe', TaskResult.Error.Message) > 0,
+    'TTask exception message');
+end;
 
 procedure AnonymousProbe;
 const
@@ -255,6 +407,10 @@ begin
   finally
     ProbeInstance.Free;
   end;
+
+  TestUnsafeReferenceProbe;
+  TestCycleProbes;
+  TestExceptionBoundaryProbe;
 
   AnonymousProbe;
   Check(Captured = 'x7', 'anonymous method + inline var + inline const');

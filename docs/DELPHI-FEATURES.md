@@ -31,14 +31,14 @@ OS=Windows
 - `for-in`; custom `GetEnumerator`; `TEnumerator`; `TEnumerable`; custom `TGpProbeEnumerator`. Mutation policy still must be documented/tested.
 - `inline;`; `{$INLINE ON}`. **Hint only; measure.**
 - **Multiline strings:** `'''` + newline + `...` + `'''` passed. **`"""..."""` rejected** on dcc64 37.0. Verify whitespace/escaping separately before using in generated code. **`docs/STYLE.md`: `'''` only.**
-- **Managed records:** `record` + managed `string`; `class operator Initialize`, `Finalize`, `Assign`; `const [ref]`; `ManagedCopy := Managed`; `SetLength` growth; no leak observed in probe. **`class operator Copy` invalid** on dcc64 37.0. `readonly` not yet verified.
-- `overload` + `static` order: **`; overload; static;`** (`; static; overload;` rejected on dcc64 37.0). `class operator` on records. Additional operators (`Implicit`, `Explicit`, `Equal`, `NotEqual`, `Less`, `LessThanOrEqual`, `Greater`, `GreaterThanOrEqual`, `Add`, `Subtract`, `Multiply`, `Divide`, `IntDivide`, `Modulus`, `Negative`, `Positive`, `In`, `Inc`, `Dec`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `LeftShift`, `RightShift`, `Round`, `Trunc`) still per-type test; none assumed.
+- **Managed records:** `record` + managed `string`; `class operator Initialize`, `Finalize`, `Assign`; `const [ref]`; `ManagedCopy := Managed`; `SetLength` growth; no leak observed in probe. **`class operator Copy` invalid** on dcc64 37.0. Readonly fields rejected; readonly properties supported.
+- `overload` + `static` order: **`; overload; static;`** (`; static; overload;` rejected on dcc64 37.0). `class operator` on records. Real `TGpLength` `Add`, `Subtract`, `Multiply`, `Divide`, `Negative`, `Equal`, `NotEqual` + unit checks verified in `GpLengthTests`. Additional operators (`Implicit`, `Explicit`, `Less`, `LessThanOrEqual`, `Greater`, `GreaterThanOrEqual`, `IntDivide`, `Modulus`, `Positive`, `In`, `Inc`, `Dec`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `LeftShift`, `RightShift`, `Round`, `Trunc`) still per-type test; none assumed.
 - `generics`: `TArray<T>`, `TDictionary<K,V>`, `TObjectDictionary<K,V>`, `TGpResult<T,E>`, `TGpOption<T>`, custom generic records. Constraints (`class`, `constructor`, `record`, `interface`, `string`, `not null`) test per type; not all assumed.
 - `anonymous methods`: `reference to procedure`, `reference to function`, `TProc`, `TFunc`, `TThreadProcedure`, anonymous `procedure`/`procedure` + `end`, `Self` capture risk, `[weak]`. Exception boundary/cancellation test per API.
-- `[weak]` interface references. **No `TWeakReference` requirement; no `System.WeakReference` unit on dcc64 37.0.** `[unsafe]` not used. `[weak]`+`[unsafe]` not combined. No `FreeOnTerminate`.
+- `[weak]` interface references. **No `TWeakReference` requirement; no `System.WeakReference` unit on dcc64 37.0.** `[weak]` interface cycle no-retain + auto-clear verified; raw object cycle teardown verified; `[unsafe]` suppresses interface `AddRef`/`Release` and does not retain. `[unsafe]` not used in production without proof. `[weak]`+`[unsafe]` not combined. No `FreeOnTerminate`.
 - `class constructor`; `class var`; `class destructor`; **`class destructor` called once at unit finalization**, not on instance `Free`. No `TThread.Synchronize` inside `Finalize`, `class destructor`, `Destroy`, `Finalization`.
 - `TCustomAttribute`; `System.Rtti`; `TRttiContext`; `TRttiType`; `TValue`; `TypInfo`; `GetTypeName`; `TypeInfo`; `RttiAttribute` patterns test per binding. **No `Rtti.TRttiContext` namespace assumption.**
-- `TThread.Queue(AThread, AThreadProcedure)` + `System.Classes.CheckSynchronize` global; **not `TThread.CheckSynchronize`.** `TThread.Synchronize`, `TThread.CurrentThread`, `TThreadProcedure`, `TTask.Run(const Func: TProc): ITask`, `ITask.Wait`, `TInterlocked`, `TMonitor`, `TCriticalSection`, `System.SyncObjs`, `System.Threading`. `TMonitor`/`TTask` usage further tested per module. No throwing across threads. No shared mutable DOM off-thread.
+- `TThread.Queue(AThread, AThreadProcedure)` + `System.Classes.CheckSynchronize` global; **not `TThread.CheckSynchronize`.** `TThread.Synchronize`, `TThread.CurrentThread`, `TThreadProcedure`, `TTask.Run(const Func: TProc): ITask`, `ITask.Wait`, `TInterlocked`, `TMonitor`, `TCriticalSection`, `System.SyncObjs`, `System.Threading`. `TMonitor`/`TTask` usage further tested per module. `TGpTry.Capture<T>` converts raised exceptions to `TGpResult<T,TGpError>` inside `TThread.Queue` / `TTask`. No throwing across threads. No shared mutable DOM off-thread.
 - `TGpStatus`, `TGpResult`, `TGpOption`, `TGpError`. `TGpResultKind = (gpResultOk, gpResultError)`. `GpOk`, `GpFailed`, `GpStatusOk`, `GpStatusError`, `GpStatusNotImplemented`, `GpStatusInvalidArgument`. 
 - `TStringHelper`, `string.IsEmpty`, `string.Join`, `string.ToInteger`, `string.Equals`. `TArray` length. **`TArrayHelper` not claimed**; verify before using.
 - `System.SysUtils`, `System.Classes`, `System.StrUtils`, `System.Character`, `System.Math`, `System.Variants`, `System.Hash`, `System.NetEncoding`, `System.IOUtils`, `System.Zip`, `System.ZLib`, `System.RegularExpressions`, `System.DateUtils`. Wrap; not Gecko.
@@ -49,7 +49,7 @@ Modern Embarcadero Delphi, Win64. Keep features in `tests/CompilerFeatures`. Do 
 
 ## Probe list (keep green)
 
-1. `CompilerVersion`, `RTLVersion`, `WIN32/WIN64`, `CPUX64`, `MSWINDOWS`, `PUREPASCAL`.
+1. `CompilerVersion`, `RTLVersion`, `WIN32/WIN64`, `CPUX64`, `MSWINDOWS`; `PUREPASCAL` **rejected** on dcc64 37.0.
 2. Encodings + no silent cast + `TEncoding`.
 3. inline var + `for var` + inline `const`.
 4. multiline `'''`; whitespace/escaping; no `"""`.
@@ -73,7 +73,7 @@ Modern Embarcadero Delphi, Win64. Keep features in `tests/CompilerFeatures`. Do 
 | managed record `Initialize/Finalize/Assign` | dcc64 37.0 | **pass** | untested | no `Copy` | require; no `Copy` |
 | `class operator Copy` | dcc64 37.0 | **rejected** | untested | E2393 | do not use |
 | `[weak]` interface field | dcc64 37.0 | **pass** | untested | no `TWeakReference` | require `[weak]` |
-| `[unsafe]` | n/a | untested | untested | no use | only with proof |
+| `[unsafe]` interface field | dcc64 37.0 | **pass; no retain** | untested | suppresses `AddRef`/`Release`; no production use | only with proof |
 | custom `GetEnumerator` + `for var` | dcc64 37.0 | **pass** | untested | mutation policy TBD | require + test |
 | `inline;` | dcc64 37.0 | **pass** | untested | hint | measure |
 | generic `TGpResult<T,E>` / `TGpOption<T>` | dcc64 37.0 | **pass** | untested | `Gp.Base` + probes | require |
@@ -87,6 +87,6 @@ Modern Embarcadero Delphi, Win64. Keep features in `tests/CompilerFeatures`. Do 
 | `System.Rtti` + `TCustomAttribute` | dcc64 37.0 | **pass** | untested | `TRttiContext` not `Rtti.TRttiContext` | optional |
 | `TStringHelper` | dcc64 37.0 | **pass** | untested | `string.IsEmpty`, `Join`, `ToInteger`, `Equals` | require |
 | `TArrayHelper` | dcc64 37.0 | **untested** | untested | no claim | verify before use |
-| `readonly` | dcc64 37.0 | **untested** | untested | no claim | verify before use |
+| readonly fields | dcc64 37.0 | **rejected** | untested | `readonly FX` rejected; `[readonly]` unknown attribute; readonly properties supported | use readonly properties / controlled mutation |
 | `AnsiString(CodePage)` syntax | dcc64 37.0 | **pass** | untested | conversion semantics separate | explicit convert |
 | `UTF8String`→`UnicodeString` silent cast | dcc64 37.0 | **warns** | untested | W1057 | avoid; `UTF8ToString` |

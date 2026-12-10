@@ -57,11 +57,11 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 
 1. ✅ **Repo skeleton.**
 2. ✅ **Pin toolchain.** dcc64 37.0 Win64 in `DELPHI-FEATURES.md`.
-3. 🟡 **Compiler probes.** Present: inline vars, `for var`, `for-in`, multiline `'''`, managed records, `[weak]` interface field, class constructor/destructor, anonymous methods, `TThread.Queue`, `TTask`, RTTI/`TCustomAttribute`/`TValue`, `AnsiString(CodePage)`.
-   - 3.a `[unsafe]` probe + object/interface cycle probe (needed by 12).
-   - 3.b `class operator` probe on a real `TGpLength` (probe list item 6) and the operators 14 relies on.
-   - 3.c Exception-boundary probe: anonymous method raising inside `TThread.Queue`/`TTask` → captured as `TGpResult` (probe list item 9).
-   - 3.d `PUREPASCAL`, `readonly` fields — probe or mark unsupported.
+3. ✅ **Compiler probes.** Present: inline vars, `for var`, `for-in`, multiline `'''`, managed records, `[weak]` interface field, class constructor/destructor, anonymous methods, `TThread.Queue`, `TTask`, RTTI/`TCustomAttribute`/`TValue`, `AnsiString(CodePage)`.
+   - 3.a ✅ `[unsafe]` interface field suppresses `AddRef`/`Release` and does not retain; `[weak]` breaks an interface cycle, does not retain, and auto-clears on target release; raw object cycles can form and are torn down explicitly. `[weak]` object references are accepted but simple `Free` does not clear them; no production `[unsafe]`. Verified `CompilerFeatures`.
+   - 3.b ✅ `class operator` probe on real `TGpLength`; `Add`, `Subtract`, scalar `Multiply`, scalar `Divide`, `Negative`, `Equal`, `NotEqual`, unit checks, `IsZero`, `IsAuto`, `IsAbsolute`, `IsRelative`. Verified `GpLengthTests`. (`CompilerFeatures` itself stays on `Gp.Base`; adding `Gp.Types` would hide `SysUtils.TStringHelper`, the conflict tracked in 11.a.)
+   - 3.c ✅ Exception-boundary probe: anonymous method raising inside `TThread.Queue` / `TTask` → `TGpTry.Capture<T>` returns `TGpResult<T,TGpError>`; no exception escapes. Verified `CompilerFeatures`; `TGpTask` exception mapping verified `GpTaskTests`.
+   - 3.d ✅ `PUREPASCAL` **unsupported**: `{$PUREPASCAL}` is rejected; no built-in `PUREPASCAL`; `{$DEFINE PUREPASCAL}` only defines a conditional. `readonly` fields **unsupported**: `readonly FX` is rejected on records/classes; `[readonly]` is only an unknown custom attribute; readonly properties remain the supported form. Verified dcc64 37.0; unsupported syntax kept out of engine.
 4. ✅ **Project skeleton.** `GeckoPas.dpk` + `GeckoPas.Vcl.dpk` + `GeckoPas.Fmx.dpk` build. `.dproj` not committed by decision (R7).
 5. ✅ **Style + scope lock.** Enforced by `tools/check-style.ps1` (R4).
 6. ✅ **License policy.**
