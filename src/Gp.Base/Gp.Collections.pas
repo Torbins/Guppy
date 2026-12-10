@@ -168,6 +168,153 @@ type
     property Count: Integer read GetCount;
   end;
 
+  { The single allowed core memory-block primitive.
+    All engine-core raw-memory allocation goes through TGpAlloc -> TGpArena / TGpPool.
+    No other unit in src/ may call System.GetMem / FreeMem / ReallocMem directly. }
+  TGpAlloc = class sealed
+  public
+    { Ensure ABlock holds at least ASize bytes (growing it if necessary) and return
+      a pointer to its data. SetLength zero-fills new bytes, so a freshly grown
+      block is zero-initialized. The caller owns ABlock and must keep it alive while
+      any pointer into it is live; blocks are never resized in place after use, so
+      such pointers stay valid. This is the only core routine that obtains raw memory. }
+    class procedure Block(var ABlock: TArray<Byte>; const ASize: NativeInt); static; inline;
+  end;
+
+  { Double-ended queue over a wrapped dynamic array. Push/Pop at both ends in O(1).
+    Elements are handed out by value (caller owns the copy); the queue releases its
+    reference on Pop/Clear/Destroy, so managed element types are not leaked. }
+  TGpDeque<T> = class
+  private
+    FItems: TArray<T>;
+    FHead: Integer;
+    FCount: Integer;
+    function GetCount: Integer; inline;
+    function GetIsEmpty: Boolean; inline;
+    function GetCapacity: Integer; inline;
+    function GetItem(Index: Integer): T;
+    procedure EnsureCapacity(const ANeeded: Integer);
+    function Slot(const AIndex: Integer): Integer; inline;
+  public
+    constructor Create; overload;
+    constructor CreateCapacity(const ACapacity: Integer); overload;
+    destructor Destroy; override;
+    procedure PushBack(const Value: T); inline;
+    procedure PushFront(const Value: T); inline;
+    function PopBack: T; inline;
+    function PopFront: T; inline;
+    function TryPopBack(out Value: T): Boolean; inline;
+    function TryPopFront(out Value: T): Boolean; inline;
+    function PeekBack: T; inline;
+    function PeekFront: T; inline;
+    procedure Clear; inline;
+    function ToArray: TArray<T>; inline;
+    function GetEnumerator: TGpEnumerator<T>; inline;
+    property Count: Integer read GetCount;
+    property Capacity: Integer read GetCapacity;
+    property IsEmpty: Boolean read GetIsEmpty;
+    { Logical order, front(0) .. back(Count-1). }
+    property Items[Index: Integer]: T read GetItem;
+  end;
+
+  TGpDequeEnumerator<T> = class(TGpEnumerator<T>)
+  private
+    FDeque: TGpDeque<T>;
+    FIndex: Integer;
+  public
+    constructor Create(ADeque: TGpDeque<T>);
+    function DoMoveNext: Boolean; override;
+    function DoGetCurrent: T; override;
+  end;
+
+  { Ring (circular) buffer of fixed capacity. Push appends; when full it overwrites
+    the oldest element. Useful for fixed-size history / sliding windows. }
+  TGpRing<T> = class
+  private
+    FItems: TArray<T>;
+    FHead: Integer;  // oldest element
+    FTail: Integer;  // next write slot
+    FCount: Integer;
+    function GetCount: Integer; inline;
+    function GetIsEmpty: Boolean; inline;
+    function GetIsFull: Boolean; inline;
+    function GetCapacity: Integer; inline;
+    function GetItem(Index: Integer): T;
+    function Slot(const AIndex: Integer): Integer; inline;
+  public
+    constructor Create(const ACapacity: Integer);
+    destructor Destroy; override;
+    procedure Push(const Value: T); inline;
+    function Pop: T; inline;
+    function TryPop(out Value: T): Boolean; inline;
+    function Peek: T; inline;
+    procedure Clear; inline;
+    function ToArray: TArray<T>; inline;
+    function GetEnumerator: TGpEnumerator<T>; inline;
+    property Count: Integer read GetCount;
+    property Capacity: Integer read GetCapacity;
+    property IsEmpty: Boolean read GetIsEmpty;
+    property IsFull: Boolean read GetIsFull;
+    { Logical order, oldest(0) .. newest(Count-1). }
+    property Items[Index: Integer]: T read GetItem;
+  end;
+
+  TGpRingEnumerator<T> = class(TGpEnumerator<T>)
+  private
+    FRing: TGpRing<T>;
+    FIndex: Integer;
+  public
+    constructor Create(ARing: TGpRing<T>);
+    function DoMoveNext: Boolean; override;
+    function DoGetCurrent: T; override;
+  end;
+
+  { Bump-pointer region allocator. Hands out raw memory blocks from TGpAlloc;
+    all allocated memory is released together by Clear/Destroy. No per-allocation
+    free. Suitable for parse/box arenas with uniform lifetime. All handed-out
+    memory is zero-initialized. }
+  TGpArena = class
+  private
+    FBlocks: TList<TArray<Byte>>;
+    FCurBlock: TArray<Byte>;
+    FCurPos: NativeInt;
+    FBlockSize: NativeInt;
+    FAllocated: NativeInt;
+    function AllocBlock(const ASize: NativeInt): TArray<Byte>;
+  public
+    constructor Create(ABlockSize: NativeInt = 4096);
+    destructor Destroy; override;
+    function Alloc(const ASize: NativeInt): Pointer;
+    function AllocZero(const ASize: NativeInt): Pointer;
+    procedure Clear;
+    function GetBlockCount: Integer; inline;
+    property Allocated: NativeInt read FAllocated;
+    property BlockCount: Integer read GetBlockCount;
+    property BlockSize: NativeInt read FBlockSize;
+  end;
+
+  { Pool of class instances (nodes/boxes). Acquire returns a pooled or freshly
+    created instance (T.Create); Release returns it to the pool. Destroy frees all
+    pooled instances. The caller is responsible for resetting acquired instance
+    state before reuse. }
+  TGpPool<T: class, constructor> = class
+  private
+    FFree: TStack<T>;
+    FCreated: Integer;
+    function GetCount: Integer; inline;
+    function GetAvailable: Integer; inline;
+    function GetInUse: Integer; inline;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function Acquire: T; inline;
+    procedure Release(const AItem: T); inline;
+    procedure Clear;
+    property Count: Integer read GetCount;
+    property Available: Integer read GetAvailable;
+    property InUse: Integer read GetInUse;
+  end;
+
   TGpSpanEnumerator<T> = class;
 
   TGpSpan<T> = record
@@ -803,6 +950,490 @@ end;
 function TGpQueue<T>.GetCount: Integer;
 begin
   Result := FQueue.Count;
+end;
+
+{ TGpAlloc }
+
+class procedure TGpAlloc.Block(var ABlock: TArray<Byte>; const ASize: NativeInt);
+begin
+  if System.Length(ABlock) < ASize then
+    System.SetLength(ABlock, ASize);
+end;
+
+{ TGpDeque<T> }
+
+constructor TGpDeque<T>.Create;
+begin
+  inherited Create;
+end;
+
+constructor TGpDeque<T>.CreateCapacity(const ACapacity: Integer);
+begin
+  inherited Create;
+  if ACapacity < 0 then
+    raise EArgumentOutOfRangeException.Create('ACapacity');
+  SetLength(FItems, ACapacity);
+end;
+
+destructor TGpDeque<T>.Destroy;
+begin
+  Clear;
+  inherited Destroy;
+end;
+
+function TGpDeque<T>.GetCount: Integer;
+begin
+  Result := FCount;
+end;
+
+function TGpDeque<T>.GetIsEmpty: Boolean;
+begin
+  Result := FCount = 0;
+end;
+
+function TGpDeque<T>.GetCapacity: Integer;
+begin
+  Result := System.Length(FItems);
+end;
+
+function TGpDeque<T>.Slot(const AIndex: Integer): Integer;
+begin
+  Result := (FHead + AIndex) mod System.Length(FItems);
+end;
+
+function TGpDeque<T>.GetItem(Index: Integer): T;
+begin
+  if (Index < 0) or (Index >= FCount) then
+    raise EArgumentOutOfRangeException.Create('Index');
+  Result := FItems[Slot(Index)];
+end;
+
+procedure TGpDeque<T>.EnsureCapacity(const ANeeded: Integer);
+var
+  NewCap: Integer;
+  NewItems: TArray<T>;
+  I: Integer;
+begin
+  if System.Length(FItems) >= ANeeded then
+    Exit;
+  NewCap := System.Length(FItems);
+  if NewCap = 0 then
+    NewCap := 4
+  else
+    NewCap := NewCap * 2;
+  while NewCap < ANeeded do
+    NewCap := NewCap * 2;
+  SetLength(NewItems, NewCap);
+  for I := 0 to FCount - 1 do
+    NewItems[I] := FItems[Slot(I)];
+  FItems := NewItems;
+  FHead := 0;
+end;
+
+procedure TGpDeque<T>.PushBack(const Value: T);
+var
+  Idx: Integer;
+begin
+  if FCount = System.Length(FItems) then
+    EnsureCapacity(FCount + 1);
+  Idx := Slot(FCount);
+  FItems[Idx] := Value;
+  Inc(FCount);
+end;
+
+procedure TGpDeque<T>.PushFront(const Value: T);
+var
+  Idx: Integer;
+begin
+  if FCount = System.Length(FItems) then
+    EnsureCapacity(FCount + 1);
+  FHead := (FHead - 1 + System.Length(FItems)) mod System.Length(FItems);
+  Idx := FHead;
+  FItems[Idx] := Value;
+  Inc(FCount);
+end;
+
+function TGpDeque<T>.PopBack: T;
+var
+  Idx: Integer;
+begin
+  if FCount = 0 then
+    raise EListError.Create('deque is empty');
+  Dec(FCount);
+  Idx := Slot(FCount);
+  Result := FItems[Idx];
+  FItems[Idx] := Default(T);
+end;
+
+function TGpDeque<T>.PopFront: T;
+begin
+  if FCount = 0 then
+    raise EListError.Create('deque is empty');
+  Result := FItems[FHead];
+  FItems[FHead] := Default(T);
+  FHead := Slot(1);
+  Dec(FCount);
+end;
+
+function TGpDeque<T>.TryPopBack(out Value: T): Boolean;
+var
+  Idx: Integer;
+begin
+  Result := FCount > 0;
+  if Result then
+  begin
+    Dec(FCount);
+    Idx := Slot(FCount);
+    Value := FItems[Idx];
+    FItems[Idx] := Default(T);
+  end
+  else
+    Value := Default(T);
+end;
+
+function TGpDeque<T>.TryPopFront(out Value: T): Boolean;
+begin
+  Result := FCount > 0;
+  if Result then
+  begin
+    Value := FItems[FHead];
+    FItems[FHead] := Default(T);
+    FHead := Slot(1);
+    Dec(FCount);
+  end
+  else
+    Value := Default(T);
+end;
+
+function TGpDeque<T>.PeekBack: T;
+begin
+  if FCount = 0 then
+    raise EListError.Create('deque is empty');
+  Result := FItems[Slot(FCount - 1)];
+end;
+
+function TGpDeque<T>.PeekFront: T;
+begin
+  if FCount = 0 then
+    raise EListError.Create('deque is empty');
+  Result := FItems[FHead];
+end;
+
+procedure TGpDeque<T>.Clear;
+begin
+  FItems := nil;
+  FCount := 0;
+  FHead := 0;
+end;
+
+function TGpDeque<T>.ToArray: TArray<T>;
+var
+  I: Integer;
+begin
+  SetLength(Result, FCount);
+  if FCount = 0 then
+    Exit;
+  for I := 0 to FCount - 1 do
+    Result[I] := FItems[Slot(I)];
+end;
+
+function TGpDeque<T>.GetEnumerator: TGpEnumerator<T>;
+begin
+  Result := TGpDequeEnumerator<T>.Create(Self);
+end;
+
+{ TGpDequeEnumerator<T> }
+
+constructor TGpDequeEnumerator<T>.Create(ADeque: TGpDeque<T>);
+begin
+  inherited Create;
+  FDeque := ADeque;
+  FIndex := -1;
+end;
+
+function TGpDequeEnumerator<T>.DoMoveNext: Boolean;
+begin
+  Inc(FIndex);
+  Result := FIndex < FDeque.Count;
+end;
+
+function TGpDequeEnumerator<T>.DoGetCurrent: T;
+begin
+  Result := FDeque.Items[FIndex];
+end;
+
+{ TGpRing<T> }
+
+constructor TGpRing<T>.Create(const ACapacity: Integer);
+begin
+  inherited Create;
+  if ACapacity < 1 then
+    raise EArgumentOutOfRangeException.Create('ACapacity');
+  SetLength(FItems, ACapacity);
+  FHead := 0;
+  FTail := 0;
+  FCount := 0;
+end;
+
+destructor TGpRing<T>.Destroy;
+begin
+  Clear;
+  inherited Destroy;
+end;
+
+function TGpRing<T>.GetCount: Integer;
+begin
+  Result := FCount;
+end;
+
+function TGpRing<T>.GetIsEmpty: Boolean;
+begin
+  Result := FCount = 0;
+end;
+
+function TGpRing<T>.GetIsFull: Boolean;
+begin
+  Result := FCount = System.Length(FItems);
+end;
+
+function TGpRing<T>.GetCapacity: Integer;
+begin
+  Result := System.Length(FItems);
+end;
+
+function TGpRing<T>.Slot(const AIndex: Integer): Integer;
+begin
+  Result := (FHead + AIndex) mod System.Length(FItems);
+end;
+
+function TGpRing<T>.GetItem(Index: Integer): T;
+begin
+  if (Index < 0) or (Index >= FCount) then
+    raise EArgumentOutOfRangeException.Create('Index');
+  Result := FItems[Slot(Index)];
+end;
+
+procedure TGpRing<T>.Push(const Value: T);
+var
+  Idx: Integer;
+begin
+  Idx := FTail;
+  FItems[Idx] := Value;
+  FTail := (FTail + 1) mod System.Length(FItems);
+  if FCount = System.Length(FItems) then
+    FHead := FTail
+  else
+    Inc(FCount);
+end;
+
+function TGpRing<T>.Pop: T;
+begin
+  if FCount = 0 then
+    raise EListError.Create('ring is empty');
+  Result := FItems[FHead];
+  FItems[FHead] := Default(T);
+  FHead := (FHead + 1) mod System.Length(FItems);
+  Dec(FCount);
+end;
+
+function TGpRing<T>.TryPop(out Value: T): Boolean;
+begin
+  Result := FCount > 0;
+  if Result then
+  begin
+    Value := FItems[FHead];
+    FItems[FHead] := Default(T);
+    FHead := (FHead + 1) mod System.Length(FItems);
+    Dec(FCount);
+  end
+  else
+    Value := Default(T);
+end;
+
+function TGpRing<T>.Peek: T;
+begin
+  if FCount = 0 then
+    raise EListError.Create('ring is empty');
+  Result := FItems[FHead];
+end;
+
+procedure TGpRing<T>.Clear;
+var
+  I: Integer;
+begin
+  for I := 0 to FCount - 1 do
+    FItems[Slot(I)] := Default(T);
+  FCount := 0;
+  FHead := 0;
+  FTail := 0;
+end;
+
+function TGpRing<T>.ToArray: TArray<T>;
+var
+  I: Integer;
+begin
+  SetLength(Result, FCount);
+  if FCount = 0 then
+    Exit;
+  for I := 0 to FCount - 1 do
+    Result[I] := FItems[Slot(I)];
+end;
+
+function TGpRing<T>.GetEnumerator: TGpEnumerator<T>;
+begin
+  Result := TGpRingEnumerator<T>.Create(Self);
+end;
+
+{ TGpRingEnumerator<T> }
+
+constructor TGpRingEnumerator<T>.Create(ARing: TGpRing<T>);
+begin
+  inherited Create;
+  FRing := ARing;
+  FIndex := -1;
+end;
+
+function TGpRingEnumerator<T>.DoMoveNext: Boolean;
+begin
+  Inc(FIndex);
+  Result := FIndex < FRing.Count;
+end;
+
+function TGpRingEnumerator<T>.DoGetCurrent: T;
+begin
+  Result := FRing.Items[FIndex];
+end;
+
+{ TGpArena }
+
+constructor TGpArena.Create(ABlockSize: NativeInt);
+begin
+  inherited Create;
+  if ABlockSize < 1 then
+    ABlockSize := 1;
+  FBlockSize := ABlockSize;
+  FBlocks := TList<TArray<Byte>>.Create;
+end;
+
+destructor TGpArena.Destroy;
+begin
+  Clear;
+  inherited Destroy;
+end;
+
+function TGpArena.AllocBlock(const ASize: NativeInt): TArray<Byte>;
+begin
+  Result := nil;
+  if ASize > 0 then
+  begin
+    TGpAlloc.Block(Result, ASize);
+    FBlocks.Add(Result);
+  end;
+end;
+
+function TGpArena.GetBlockCount: Integer;
+begin
+  if FBlocks = nil then
+    Result := 0
+  else
+    Result := FBlocks.Count;
+end;
+
+function TGpArena.Alloc(const ASize: NativeInt): Pointer;
+var
+  Aligned: NativeInt;
+  Need: NativeInt;
+begin
+  Result := nil;
+  if ASize <= 0 then
+    Exit;
+  Aligned := (ASize + (SizeOf(Pointer) - 1)) and not (SizeOf(Pointer) - 1);
+  if (FCurBlock = nil) or (FCurPos + Aligned > System.Length(FCurBlock)) then
+  begin
+    if Aligned > FBlockSize then
+      Need := Aligned
+    else
+      Need := FBlockSize;
+    FCurBlock := AllocBlock(Need);
+    FCurPos := 0;
+  end;
+  Result := @FCurBlock[Integer(FCurPos)];
+  Inc(FCurPos, Aligned);
+  Inc(FAllocated, Aligned);
+end;
+
+function TGpArena.AllocZero(const ASize: NativeInt): Pointer;
+begin
+  // Blocks are zero-initialized by TGpAlloc.Block (SetLength), so handed-out
+  // memory is already zero. AllocZero is a separate entry point for clarity.
+  Result := Alloc(ASize);
+end;
+
+procedure TGpArena.Clear;
+begin
+  FreeAndNil(FBlocks);
+  FCurBlock := nil;
+  FCurPos := 0;
+  FAllocated := 0;
+end;
+
+{ TGpPool<T> }
+
+constructor TGpPool<T>.Create;
+begin
+  inherited Create;
+  FFree := TStack<T>.Create;
+  FCreated := 0;
+end;
+
+destructor TGpPool<T>.Destroy;
+begin
+  Clear;
+  FFree.Free;
+  inherited Destroy;
+end;
+
+function TGpPool<T>.GetCount: Integer;
+begin
+  Result := FCreated;
+end;
+
+function TGpPool<T>.GetAvailable: Integer;
+begin
+  Result := FFree.Count;
+end;
+
+function TGpPool<T>.GetInUse: Integer;
+begin
+  Result := FCreated - FFree.Count;
+end;
+
+function TGpPool<T>.Acquire: T;
+begin
+  if FFree.Count > 0 then
+    Result := FFree.Pop
+  else
+  begin
+    Result := T.Create;
+    Inc(FCreated);
+  end;
+end;
+
+procedure TGpPool<T>.Release(const AItem: T);
+begin
+  if AItem <> nil then
+    FFree.Push(AItem);
+end;
+
+procedure TGpPool<T>.Clear;
+var
+  Item: T;
+begin
+  while FFree.Count > 0 do
+  begin
+    Item := FFree.Pop;
+    Item.Free;
+  end;
 end;
 
 constructor TGpSpanEnumerator<T>.Create(const AData: Pointer; const ALength: Integer);

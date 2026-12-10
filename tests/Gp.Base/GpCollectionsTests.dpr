@@ -26,6 +26,12 @@ begin
   end;
 end;
 
+type
+  TGpPoolItem = class
+  public
+    Value: Integer;
+  end;
+
 var
   L: TGpList<Integer>;
   S: TGpList<string>;
@@ -34,6 +40,14 @@ var
   Set1: TGpSet<string>;
   Stack: TGpStack<Integer>;
   Queue: TGpQueue<Integer>;
+  Deque: TGpDeque<Integer>;
+  Ring: TGpRing<Integer>;
+  Arena: TGpArena;
+  Pool: TGpPool<TGpPoolItem>;
+  PItem: TGpPoolItem;
+  SDeque: TGpDeque<string>;
+  P, P2: PByte;
+  B: Byte;
   SpanA: TArray<Integer>;
   Span: TGpSpan<Integer>;
   Sum, V, BomLen: Integer;
@@ -167,6 +181,131 @@ begin
     Check(Queue.Count = 0, 'queue Clear');
   finally
     Queue.Free;
+  end;
+
+  Deque := TGpDeque<Integer>.Create;
+  try
+    Check(Deque.IsEmpty, 'deque empty');
+    Deque.PushBack(1);
+    Deque.PushBack(2);
+    Deque.PushFront(0);
+    Check(Deque.Count = 3, 'deque count');
+    Check(Deque.PeekFront = 0, 'deque peek front');
+    Check(Deque.PeekBack = 2, 'deque peek back');
+    Check(Deque.Items[0] = 0, 'deque Items[0]');
+    Check(Deque.Items[1] = 1, 'deque Items[1]');
+    Check(Deque.Items[2] = 2, 'deque Items[2]');
+    Check(Deque.PopFront = 0, 'deque pop front');
+    Check(Deque.PopBack = 2, 'deque pop back');
+    Check(Deque.PopBack = 1, 'deque pop back 2');
+    Check(Deque.IsEmpty, 'deque empty after pops');
+    Check(not Deque.TryPopBack(V), 'deque try pop back empty');
+    Check(not Deque.TryPopFront(V), 'deque try pop front empty');
+    Deque.PushBack(5);
+    Deque.PushBack(6);
+    Sum := 0;
+    for var N in Deque do
+      Inc(Sum, N);
+    Check(Sum = 11, 'deque for-in');
+    Deque.Clear;
+    Check(Deque.Count = 0, 'deque clear');
+  finally
+    Deque.Free;
+  end;
+
+  SDeque := TGpDeque<string>.Create;
+  try
+    SDeque.PushBack('a');
+    SDeque.PushBack('b');
+    Check(SDeque.PopFront = 'a', 'sdeque pop front');
+    Check(SDeque.PopBack = 'b', 'sdeque pop back');
+    SDeque.Clear;
+    Check(SDeque.Count = 0, 'sdeque clear');
+  finally
+    SDeque.Free;
+  end;
+
+  Ring := TGpRing<Integer>.Create(4);
+  try
+    Check(Ring.Capacity = 4, 'ring capacity');
+    Check(Ring.IsEmpty, 'ring empty');
+    Ring.Push(1);
+    Ring.Push(2);
+    Ring.Push(3);
+    Ring.Push(4);
+    Check(Ring.IsFull, 'ring full');
+    Check(Ring.Count = 4, 'ring count');
+    Check(Ring.Peek = 1, 'ring peek oldest');
+    Check(Ring.Pop = 1, 'ring pop oldest');
+    Check(Ring.Pop = 2, 'ring pop next');
+    Ring.Push(5);
+    Ring.Push(6);
+    Check(Ring.IsFull, 'ring full again');
+    Check(Ring.Pop = 3, 'ring pop after overwrite');
+    Check(Ring.Pop = 4, 'ring pop');
+    Check(Ring.Pop = 5, 'ring pop');
+    Check(Ring.Pop = 6, 'ring pop last');
+    Check(Ring.IsEmpty, 'ring empty');
+    Check(not Ring.TryPop(V), 'ring try pop empty');
+    Ring.Push(7);
+    Ring.Push(8);
+    Sum := 0;
+    for var N in Ring do
+      Inc(Sum, N);
+    Check(Sum = 15, 'ring for-in');
+    Ring.Clear;
+    Check(Ring.Count = 0, 'ring clear');
+    Check(Ring.Capacity = 4, 'ring capacity kept');
+  finally
+    Ring.Free;
+  end;
+  Arena := TGpArena.Create;
+  try
+    Check(Arena.BlockSize = 4096, 'arena block size');
+    Check(Arena.Allocated = 0, 'arena allocated 0');
+    P := Arena.Alloc(100);
+    Check(P <> nil, 'arena alloc');
+    Check(Arena.Allocated = 104, 'arena allocated 104');
+    P[0] := 65;
+    B := 0;
+    Move(P^, B, 1);
+    Check(B = 65, 'arena readback');
+    P2 := Arena.AllocZero(50);
+    Check(P2 <> nil, 'arena alloc zero');
+    B := 0;
+    Move(P2^, B, 1);
+    Check(B = 0, 'arena alloc zero zeroed');
+    Check(Arena.Allocated = 160, 'arena allocated 160');
+    Check(Arena.BlockCount = 1, 'arena block count 1');
+    Arena.Clear;
+    Check(Arena.Allocated = 0, 'arena allocated after clear');
+    Check(Arena.BlockCount = 0, 'arena blocks after clear');
+  finally
+    Arena.Free;
+  end;
+
+  Pool := TGpPool<TGpPoolItem>.Create;
+  try
+    Check(Pool.Count = 0, 'pool count 0');
+    Check(Pool.Available = 0, 'pool available 0');
+    Check(Pool.InUse = 0, 'pool inuse 0');
+    PItem := Pool.Acquire;
+    Check(PItem <> nil, 'pool acquire');
+    Check(Pool.Count = 1, 'pool count 1');
+    Check(Pool.InUse = 1, 'pool inuse 1');
+    PItem.Value := 42;
+    Check(PItem.Value = 42, 'pool item value');
+    Pool.Release(PItem);
+    Check(Pool.Available = 1, 'pool available 1');
+    Check(Pool.InUse = 0, 'pool inuse 0');
+    PItem := Pool.Acquire;
+    Check(Pool.Count = 1, 'pool count still 1 reused');
+    Check(Pool.InUse = 1, 'pool inuse 1 again');
+    Pool.Release(PItem);
+    Pool.Clear;
+    Check(Pool.Available = 0, 'pool available after clear');
+  finally
+    Pool.Free;
   end;
 
   SpanA := TArray<Integer>.Create(1, 2, 3, 4, 5);
