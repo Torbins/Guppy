@@ -22,6 +22,9 @@ type
     Name: string;
     Value: string;
     HasValue: Boolean;
+    NamespaceURI: string;
+    Prefix: string;
+    LocalName: string;
     class operator Initialize(out Dest: TGpHtmlAttribute);
     class operator Finalize(var Dest: TGpHtmlAttribute);
     class operator Assign(var Dest: TGpHtmlAttribute; const [ref] Src: TGpHtmlAttribute);
@@ -92,6 +95,9 @@ begin
   Dest.Name := '';
   Dest.Value := '';
   Dest.HasValue := False;
+  Dest.NamespaceURI := '';
+  Dest.Prefix := '';
+  Dest.LocalName := '';
 end;
 
 class operator TGpHtmlAttribute.Finalize(var Dest: TGpHtmlAttribute);
@@ -103,6 +109,9 @@ begin
   Dest.Name := Src.Name;
   Dest.Value := Src.Value;
   Dest.HasValue := Src.HasValue;
+  Dest.NamespaceURI := Src.NamespaceURI;
+  Dest.Prefix := Src.Prefix;
+  Dest.LocalName := Src.LocalName;
 end;
 
 class operator TGpHtmlToken.Initialize(out Dest: TGpHtmlToken);
@@ -278,6 +287,9 @@ begin
   Attributes[High(Attributes)].Name := LName;
   Attributes[High(Attributes)].Value := Value;
   Attributes[High(Attributes)].HasValue := HasValue;
+  Attributes[High(Attributes)].NamespaceURI := '';
+  Attributes[High(Attributes)].Prefix := '';
+  Attributes[High(Attributes)].LocalName := LName;
 end;
 
 procedure AddText(var Tokens: TArray<TGpHtmlToken>; const S: string; StartPos, EndPos: Integer);
@@ -740,7 +752,7 @@ end;
 class function TGpHtmlTokenizer.Tokenize(const ASource: string): TArray<TGpHtmlToken>;
 var
   S: string;
-  L, I, StartPos, ClosePos, NameStart: Integer;
+  L, I, StartPos, ClosePos, NameStart, ForeignDepth: Integer;
   Name, Data: string;
   SelfClosing: Boolean;
   Attrs: TArray<TGpHtmlAttribute>;
@@ -750,6 +762,7 @@ begin
   S := ASource;
   L := Length(S);
   I := 1;
+  ForeignDepth := 0;
   while I <= L do
   begin
     if S[I] <> '<' then
@@ -872,6 +885,8 @@ begin
       Token.Source := Copy(S, I, ClosePos - I + 1);
       AddToken(Result, Token);
       I := ClosePos + 1;
+      if (ForeignDepth > 0) and ((Name = 'svg') or (Name = 'math')) then
+        Dec(ForeignDepth);
       Continue;
     end;
 
@@ -887,6 +902,8 @@ begin
       Token.Source := '';
       AddToken(Result, Token);
       I := NamePos;
+      if not SelfClosing and ((Name = 'svg') or (Name = 'math')) then
+        Inc(ForeignDepth);
 
       // HTML5 content-model states: raw text / script / plaintext
       if not SelfClosing then
@@ -920,7 +937,7 @@ begin
           Continue;
         end;
 
-        if IsRcdataName(Name) or IsRawTextName(Name) then
+        if IsRawTextName(Name) or ((ForeignDepth = 0) and IsRcdataName(Name)) then
         begin
           var CloseAt := FindClosingTag(S, I, L, Name);
           Token.Kind := gpHtmlText;

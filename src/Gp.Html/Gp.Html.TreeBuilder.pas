@@ -30,6 +30,7 @@ type
     FChildren: TArray<TGpHtmlNode>;
     FParent: TGpHtmlNode;
     FSelfClosing: Boolean;
+    FNamespaceURI: string;
     function GetChildCount: Integer; inline;
     function GetChild(Index: Integer): TGpHtmlNode; inline;
     function GetTextContent: string;
@@ -46,6 +47,7 @@ type
     function GetEnumerator: TGpHtmlNodeEnumerator;
     property Kind: TGpHtmlNodeKind read FKind;
     property Name: string read FName;
+    property NamespaceURI: string read FNamespaceURI;
     property Data: string read FData;
     property Attributes: TArray<TGpHtmlAttribute> read FAttributes;
     property Children: TArray<TGpHtmlNode> read FChildren;
@@ -75,10 +77,203 @@ type
     // Context-sensitive HTML fragment parsing (24.a): raw-text initial states;
     // in-table / in-select / in-template + in-body insertion modes; synthetic
     // context scaffolding is removed and children are returned in document order.
-    class function BuildFragment(const ASource: string; const AContextTagName: string = ''): TGpHtmlNode; static;
+    class function BuildFragment(const ASource: string; const AContextTagName: string = '';
+      const AContextNamespaceURI: string = ''; const AContextEncoding: string = ''): TGpHtmlNode; static;
   end;
 
 implementation
+
+const
+  HtmlNS = 'http://www.w3.org/1999/xhtml';
+  MathMLNS = 'http://www.w3.org/1998/Math/MathML';
+  SvgNS = 'http://www.w3.org/2000/svg';
+  XLinkNS = 'http://www.w3.org/1999/xlink';
+  XmlNS = 'http://www.w3.org/XML/1998/namespace';
+  XmlnsNS = 'http://www.w3.org/2000/xmlns/';
+
+type
+  TGpNameAdjustment = record
+    FromName: string;
+    ToName: string;
+  end;
+
+const
+  SvgTagAdjustments: array[0..36] of TGpNameAdjustment = (
+    (FromName: 'fefunca'; ToName: 'feFuncA'),
+    (FromName: 'fefuncb'; ToName: 'feFuncB'),
+    (FromName: 'feblend'; ToName: 'feBlend'),
+    (FromName: 'feflood'; ToName: 'feFlood'),
+    (FromName: 'feturbulence'; ToName: 'feTurbulence'),
+    (FromName: 'femergenode'; ToName: 'feMergeNode'),
+    (FromName: 'feimage'; ToName: 'feImage'),
+    (FromName: 'femerge'; ToName: 'feMerge'),
+    (FromName: 'fetile'; ToName: 'feTile'),
+    (FromName: 'fecomposite'; ToName: 'feComposite'),
+    (FromName: 'altglyphdef'; ToName: 'altGlyphDef'),
+    (FromName: 'glyphref'; ToName: 'glyphRef'),
+    (FromName: 'fefuncg'; ToName: 'feFuncG'),
+    (FromName: 'fediffuselighting'; ToName: 'feDiffuseLighting'),
+    (FromName: 'fespecularlighting'; ToName: 'feSpecularLighting'),
+    (FromName: 'altglyph'; ToName: 'altGlyph'),
+    (FromName: 'clippath'; ToName: 'clipPath'),
+    (FromName: 'textpath'; ToName: 'textPath'),
+    (FromName: 'altglyphitem'; ToName: 'altGlyphItem'),
+    (FromName: 'animatetransform'; ToName: 'animateTransform'),
+    (FromName: 'animatemotion'; ToName: 'animateMotion'),
+    (FromName: 'fedisplacementmap'; ToName: 'feDisplacementMap'),
+    (FromName: 'animatecolor'; ToName: 'animateColor'),
+    (FromName: 'fefuncr'; ToName: 'feFuncR'),
+    (FromName: 'fecomponenttransfer'; ToName: 'feComponentTransfer'),
+    (FromName: 'fegaussianblur'; ToName: 'feGaussianBlur'),
+    (FromName: 'foreignobject'; ToName: 'foreignObject'),
+    (FromName: 'feoffset'; ToName: 'feOffset'),
+    (FromName: 'fespotlight'; ToName: 'feSpotLight'),
+    (FromName: 'fepointlight'; ToName: 'fePointLight'),
+    (FromName: 'fedistantlight'; ToName: 'feDistantLight'),
+    (FromName: 'lineargradient'; ToName: 'linearGradient'),
+    (FromName: 'radialgradient'; ToName: 'radialGradient'),
+    (FromName: 'fedropshadow'; ToName: 'feDropShadow'),
+    (FromName: 'fecolormatrix'; ToName: 'feColorMatrix'),
+    (FromName: 'feconvolvematrix'; ToName: 'feConvolveMatrix'),
+    (FromName: 'femorphology'; ToName: 'feMorphology')
+  );
+
+  SvgAttributeAdjustments: array[0..57] of TGpNameAdjustment = (
+    (FromName: 'xchannelselector'; ToName: 'xChannelSelector'),
+    (FromName: 'ychannelselector'; ToName: 'yChannelSelector'),
+    (FromName: 'calcmode'; ToName: 'calcMode'),
+    (FromName: 'specularexponent'; ToName: 'specularExponent'),
+    (FromName: 'specularconstant'; ToName: 'specularConstant'),
+    (FromName: 'gradienttransform'; ToName: 'gradientTransform'),
+    (FromName: 'gradientunits'; ToName: 'gradientUnits'),
+    (FromName: 'stddeviation'; ToName: 'stdDeviation'),
+    (FromName: 'basefrequency'; ToName: 'baseFrequency'),
+    (FromName: 'baseprofile'; ToName: 'baseProfile'),
+    (FromName: 'edgemode'; ToName: 'edgeMode'),
+    (FromName: 'repeatcount'; ToName: 'repeatCount'),
+    (FromName: 'repeatdur'; ToName: 'repeatDur'),
+    (FromName: 'spreadmethod'; ToName: 'spreadMethod'),
+    (FromName: 'diffuseconstant'; ToName: 'diffuseConstant'),
+    (FromName: 'surfacescale'; ToName: 'surfaceScale'),
+    (FromName: 'lengthadjust'; ToName: 'lengthAdjust'),
+    (FromName: 'targetx'; ToName: 'targetX'),
+    (FromName: 'targety'; ToName: 'targetY'),
+    (FromName: 'pathlength'; ToName: 'pathLength'),
+    (FromName: 'limitingconeangle'; ToName: 'limitingConeAngle'),
+    (FromName: 'markerheight'; ToName: 'markerHeight'),
+    (FromName: 'markerwidth'; ToName: 'markerWidth'),
+    (FromName: 'maskunits'; ToName: 'maskUnits'),
+    (FromName: 'markerunits'; ToName: 'markerUnits'),
+    (FromName: 'maskcontentunits'; ToName: 'maskContentUnits'),
+    (FromName: 'tablevalues'; ToName: 'tableValues'),
+    (FromName: 'primitiveunits'; ToName: 'primitiveUnits'),
+    (FromName: 'zoomandpan'; ToName: 'zoomAndPan'),
+    (FromName: 'kernelmatrix'; ToName: 'kernelMatrix'),
+    (FromName: 'kernelunitlength'; ToName: 'kernelUnitLength'),
+    (FromName: 'pointsatx'; ToName: 'pointsAtX'),
+    (FromName: 'pointsaty'; ToName: 'pointsAtY'),
+    (FromName: 'pointsatz'; ToName: 'pointsAtZ'),
+    (FromName: 'numoctaves'; ToName: 'numOctaves'),
+    (FromName: 'clippathunits'; ToName: 'clipPathUnits'),
+    (FromName: 'glyphref'; ToName: 'glyphRef'),
+    (FromName: 'keypoints'; ToName: 'keyPoints'),
+    (FromName: 'attributename'; ToName: 'attributeName'),
+    (FromName: 'attributetype'; ToName: 'attributeType'),
+    (FromName: 'startoffset'; ToName: 'startOffset'),
+    (FromName: 'keysplines'; ToName: 'keySplines'),
+    (FromName: 'preservealpha'; ToName: 'preserveAlpha'),
+    (FromName: 'preserveaspectratio'; ToName: 'preserveAspectRatio'),
+    (FromName: 'filterunits'; ToName: 'filterUnits'),
+    (FromName: 'keytimes'; ToName: 'keyTimes'),
+    (FromName: 'patterntransform'; ToName: 'patternTransform'),
+    (FromName: 'patternunits'; ToName: 'patternUnits'),
+    (FromName: 'patterncontentunits'; ToName: 'patternContentUnits'),
+    (FromName: 'stitchtiles'; ToName: 'stitchTiles'),
+    (FromName: 'systemlanguage'; ToName: 'systemLanguage'),
+    (FromName: 'textlength'; ToName: 'textLength'),
+    (FromName: 'requiredfeatures'; ToName: 'requiredFeatures'),
+    (FromName: 'requiredextensions'; ToName: 'requiredExtensions'),
+    (FromName: 'viewtarget'; ToName: 'viewTarget'),
+    (FromName: 'viewbox'; ToName: 'viewBox'),
+    (FromName: 'refx'; ToName: 'refX'),
+    (FromName: 'refy'; ToName: 'refY')
+  );
+
+function AdjustName(const AName: string; const AAdjustments: array of TGpNameAdjustment): string;
+begin
+  Result := AName;
+  for var I := Low(AAdjustments) to High(AAdjustments) do
+    if AAdjustments[I].FromName = AName then
+      Exit(AAdjustments[I].ToName);
+end;
+
+function AdjustSvgTagName(const AName: string): string; inline;
+begin
+  Result := AdjustName(AName, SvgTagAdjustments);
+end;
+
+function AdjustSvgAttributeName(const AName: string): string; inline;
+begin
+  Result := AdjustName(AName, SvgAttributeAdjustments);
+end;
+
+function PrepareForeignAttributes(const ANamespaceURI: string;
+  const AAttrs: TArray<TGpHtmlAttribute>): TArray<TGpHtmlAttribute>;
+var
+  SourceName: string;
+begin
+  Result := Copy(AAttrs, 0, Length(AAttrs));
+  for var I := 0 to High(Result) do
+  begin
+    SourceName := Result[I].Name;
+    Result[I].NamespaceURI := '';
+    Result[I].Prefix := '';
+    Result[I].LocalName := SourceName;
+
+    if (ANamespaceURI = MathMLNS) and (SourceName = 'definitionurl') then
+    begin
+      Result[I].Name := 'definitionURL';
+      Result[I].LocalName := 'definitionURL';
+    end
+    else if (ANamespaceURI = SvgNS) then
+      Result[I].Name := AdjustSvgAttributeName(SourceName);
+
+    if (SourceName = 'xlink:actuate') or (SourceName = 'xlink:arcrole') or
+       (SourceName = 'xlink:href') or (SourceName = 'xlink:role') or
+       (SourceName = 'xlink:show') or (SourceName = 'xlink:title') or
+       (SourceName = 'xlink:type') then
+    begin
+      Result[I].NamespaceURI := XLinkNS;
+      Result[I].Prefix := 'xlink';
+      Result[I].LocalName := Copy(SourceName, Pos(':', SourceName) + 1, MaxInt);
+    end
+    else if (SourceName = 'xml:lang') or (SourceName = 'xml:space') then
+    begin
+      Result[I].NamespaceURI := XmlNS;
+      Result[I].Prefix := 'xml';
+      Result[I].LocalName := Copy(SourceName, Pos(':', SourceName) + 1, MaxInt);
+    end
+    else if SourceName = 'xmlns' then
+    begin
+      Result[I].NamespaceURI := XmlnsNS;
+      Result[I].Prefix := '';
+      Result[I].LocalName := 'xmlns';
+    end
+    else if SourceName = 'xmlns:xlink' then
+    begin
+      Result[I].NamespaceURI := XmlnsNS;
+      Result[I].Prefix := 'xmlns';
+      Result[I].LocalName := 'xlink';
+    end
+    else if (ANamespaceURI = SvgNS) or (ANamespaceURI = MathMLNS) then
+    begin
+      // AdjustSvgAttributeName leaves unaffected names unchanged.
+      Result[I].LocalName := Result[I].Name;
+    end
+    else
+      Result[I].LocalName := SourceName;
+  end;
+end;
 
 function IsVoidElement(const Name: string): Boolean; inline;
 begin
@@ -92,7 +287,7 @@ function FindFirstNamed(const ANode: TGpHtmlNode; const AName: string): TGpHtmlN
 begin
   Result := nil;
   if ANode = nil then Exit;
-  if (ANode.Kind = gpHtmlElement) and (ANode.Name = AName) then Exit(ANode);
+  if (ANode.Kind = gpHtmlElement) and SameText(ANode.Name, AName) then Exit(ANode);
   for var C in ANode do
   begin
     Result := FindFirstNamed(C, AName);
@@ -110,6 +305,9 @@ begin
   FChildren := nil;
   FParent := nil;
   FSelfClosing := False;
+  FNamespaceURI := '';
+  if FKind = gpHtmlElement then
+    FNamespaceURI := HtmlNS;
 end;
 
 destructor TGpHtmlNode.Destroy;
@@ -529,7 +727,55 @@ begin
   AddToken(EOFToken);
 end;
 
-class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string; const AContextTagName: string): TGpHtmlNode;
+function BuildFragmentForeign(const ASource, AContextTagName, AContextNamespaceURI,
+  AContextEncoding: string): TGpHtmlNode;
+var
+  Built, ContextRoot: TGpHtmlNode;
+  ContextName, Prefix, Suffix, RootName, SyntheticSource, ContextAttributes, EscapedEncoding: string;
+begin
+  Result := TGpHtmlNode.Create(gpHtmlDocument);
+  ContextName := LowerCase(AContextTagName);
+  if AContextNamespaceURI = MathMLNS then
+    RootName := 'math'
+  else
+    RootName := 'svg';
+  if ContextName = '' then
+    ContextName := RootName;
+  ContextAttributes := '';
+  if (ContextName = 'annotation-xml') and (AContextEncoding <> '') then
+  begin
+    EscapedEncoding := StringReplace(AContextEncoding, '&', '&amp;', [rfReplaceAll]);
+    EscapedEncoding := StringReplace(EscapedEncoding, '"', '&quot;', [rfReplaceAll]);
+    ContextAttributes := ' encoding="' + EscapedEncoding + '"';
+  end;
+  if ContextName = RootName then
+  begin
+    Prefix := '<' + RootName + '>';
+    Suffix := '</' + RootName + '>';
+  end
+  else
+  begin
+    Prefix := '<' + RootName + '><' + ContextName + ContextAttributes + '>';
+    Suffix := '</' + ContextName + '></' + RootName + '>';
+  end;
+  SyntheticSource := '<body>' + Prefix + ASource + Suffix + '</body>';
+  Built := TGpHtmlTreeBuilder.BuildTokens(TokenizeSource(SyntheticSource));
+  try
+    ContextRoot := FindFirstNamed(Built, ContextName);
+    if ContextRoot <> nil then
+      while ContextRoot.FChildren <> nil do
+      begin
+        var C := ContextRoot.FChildren[0];
+        ContextRoot.RemoveChild(C);
+        Result.AppendChild(C);
+      end;
+  finally
+    Built.Free;
+  end;
+end;
+
+class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string; const AContextTagName: string;
+  const AContextNamespaceURI: string; const AContextEncoding: string): TGpHtmlNode;
 var
   Tokens: TArray<TGpHtmlToken>;
   Document, ContextRoot: TGpHtmlNode;
@@ -550,6 +796,9 @@ var
 
 begin
   ContextName := LowerCase(AContextTagName);
+
+  if (AContextNamespaceURI = SvgNS) or (AContextNamespaceURI = MathMLNS) then
+    Exit(BuildFragmentForeign(ASource, ContextName, AContextNamespaceURI, AContextEncoding));
 
   // Fragment contexts handled by the full insertion-mode machinery. Synthetic
   // ancestors/context tags are removed; only their parsed children are returned.
@@ -891,10 +1140,182 @@ var
   begin
     Element := TGpHtmlNode.Create(gpHtmlElement, AName);
     Element.FAttributes := Copy(AAttrs, 0, Length(AAttrs));
+    for var I := 0 to High(Element.FAttributes) do
+      if Element.FAttributes[I].LocalName = '' then
+        Element.FAttributes[I].LocalName := Element.FAttributes[I].Name;
     Element.FSelfClosing := ASelfClosing or IsVoidElement(AName);
     Top.AppendChild(Element);
     if not Element.FSelfClosing then
       Stack.Add(Element);
+  end;
+
+  // HTML tree-construction dispatcher: choose HTML vs foreign insertion.
+  function IsMathMLTextIntegrationPoint(const ANode: TGpHtmlNode): Boolean;
+  begin
+    Result := (ANode <> nil) and (ANode.FNamespaceURI = MathMLNS) and
+      ((ANode.Name = 'mi') or (ANode.Name = 'mo') or (ANode.Name = 'mn') or
+       (ANode.Name = 'ms') or (ANode.Name = 'mtext'));
+  end;
+
+  function FindAttributeValue(const ANode: TGpHtmlNode; const AName: string; out AValue: string): Boolean;
+  begin
+    AValue := '';
+    if ANode = nil then Exit(False);
+    for var A in ANode.FAttributes do
+      if A.Name = AName then
+      begin
+        AValue := A.Value;
+        Exit(True);
+      end;
+    Result := False;
+  end;
+
+  function IsHtmlIntegrationPoint(const ANode: TGpHtmlNode): Boolean;
+  var
+    Encoding: string;
+  begin
+    Result := False;
+    if ANode = nil then Exit;
+    if ANode.FNamespaceURI = SvgNS then
+      Exit((ANode.Name = 'foreignObject') or (ANode.Name = 'desc') or (ANode.Name = 'title'));
+    if ANode.FNamespaceURI <> MathMLNS then Exit;
+    if ANode.Name = 'annotation-xml' then
+    begin
+      if FindAttributeValue(ANode, 'encoding', Encoding) then
+        Result := SameText(Encoding, 'text/html') or SameText(Encoding, 'application/xhtml+xml');
+    end;
+  end;
+
+  function ShouldProcessInHTML(const AT: TGpHtmlToken): Boolean;
+  var
+    CurrentNode: TGpHtmlNode;
+  begin
+    Result := True;
+    if Stack.Count = 0 then Exit;
+    CurrentNode := TGpHtmlNode(Stack[Stack.Count - 1]);
+    if (CurrentNode = nil) or (CurrentNode.FNamespaceURI = HtmlNS) then Exit;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlEOF then Exit;
+
+    if IsMathMLTextIntegrationPoint(CurrentNode) then
+    begin
+      if AT.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
+      begin
+        if (AT.Name <> 'mglyph') and (AT.Name <> 'malignmark') then Exit;
+      end
+      else if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+        Exit;
+    end;
+
+    if (CurrentNode.FNamespaceURI = MathMLNS) and (CurrentNode.Name = 'annotation-xml') and
+       (AT.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (AT.Name = 'svg') then
+      Exit;
+
+    if IsHtmlIntegrationPoint(CurrentNode) then
+      if (AT.Kind = TGpHtmlTokenKind.gpHtmlStartTag) or (AT.Kind = TGpHtmlTokenKind.gpHtmlText) then
+        Exit;
+
+    Result := False;
+  end;
+
+  function IsForeignBreakoutStartTag(const AT: TGpHtmlToken): Boolean;
+  begin
+    Result := False;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then Exit;
+    if (AT.Name = 'b') or (AT.Name = 'big') or (AT.Name = 'blockquote') or
+       (AT.Name = 'body') or (AT.Name = 'br') or (AT.Name = 'center') or
+       (AT.Name = 'code') or (AT.Name = 'dd') or (AT.Name = 'div') or
+       (AT.Name = 'dl') or (AT.Name = 'dt') or (AT.Name = 'em') or
+       (AT.Name = 'embed') or (AT.Name = 'h1') or (AT.Name = 'h2') or
+       (AT.Name = 'h3') or (AT.Name = 'h4') or (AT.Name = 'h5') or
+       (AT.Name = 'h6') or (AT.Name = 'head') or (AT.Name = 'hr') or
+       (AT.Name = 'i') or (AT.Name = 'img') or (AT.Name = 'li') or
+       (AT.Name = 'listing') or (AT.Name = 'menu') or (AT.Name = 'meta') or
+       (AT.Name = 'nobr') or (AT.Name = 'ol') or (AT.Name = 'p') or
+       (AT.Name = 'pre') or (AT.Name = 'ruby') or (AT.Name = 's') or
+       (AT.Name = 'small') or (AT.Name = 'span') or (AT.Name = 'strong') or
+       (AT.Name = 'strike') or (AT.Name = 'sub') or (AT.Name = 'sup') or
+       (AT.Name = 'table') or (AT.Name = 'tt') or (AT.Name = 'u') or
+       (AT.Name = 'ul') or (AT.Name = 'var') then
+      Exit(True);
+    if AT.Name = 'font' then
+      for var A in AT.Attributes do
+        if (A.Name = 'color') or (A.Name = 'face') or (A.Name = 'size') then
+          Exit(True);
+  end;
+
+  procedure PopForeignContentToHtml;
+  var
+    CurrentNode: TGpHtmlNode;
+  begin
+    while Stack.Count > 0 do
+    begin
+      CurrentNode := TGpHtmlNode(Stack[Stack.Count - 1]);
+      if CurrentNode = nil then
+      begin
+        Pop;
+        Continue;
+      end;
+      if (CurrentNode.FNamespaceURI = HtmlNS) or IsMathMLTextIntegrationPoint(CurrentNode) or
+         IsHtmlIntegrationPoint(CurrentNode) then
+        Break;
+      Pop;
+    end;
+  end;
+
+  procedure InsertText(const AData: string); forward;
+  procedure InsertForeignElement(const ANamespaceURI, AName: string;
+    const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean;
+    const AFosterParent: Boolean = False); forward;
+
+  function ProcForeignContent(const AT: TGpHtmlToken): Boolean; // True: reprocess in HTML
+  var
+    J: Integer;
+    CurrentNode, Node: TGpHtmlNode;
+    CurrentNamespace, EndName: string;
+    Data: string;
+  begin
+    Result := False;
+    case AT.Kind of
+      TGpHtmlTokenKind.gpHtmlText:
+        begin
+          Data := StringReplace(AT.Data, #0, #$FFFD, [rfReplaceAll]);
+          InsertText(Data);
+        end;
+      TGpHtmlTokenKind.gpHtmlComment:
+        Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      TGpHtmlTokenKind.gpHtmlDoctype:
+        ; // ignored in foreign content
+      TGpHtmlTokenKind.gpHtmlCData:
+        InsertText(AT.Data);
+      TGpHtmlTokenKind.gpHtmlStartTag:
+        begin
+          if IsForeignBreakoutStartTag(AT) then
+          begin
+            PopForeignContentToHtml;
+            Exit(True);
+          end;
+          CurrentNode := TGpHtmlNode(Stack[Stack.Count - 1]);
+          CurrentNamespace := CurrentNode.FNamespaceURI;
+          InsertForeignElement(CurrentNamespace, AT.Name, AT.Attributes, AT.SelfClosing);
+        end;
+      TGpHtmlTokenKind.gpHtmlEndTag:
+        begin
+          EndName := LowerCase(AT.Name);
+          J := Stack.Count - 1;
+          while J >= 0 do
+          begin
+            Node := TGpHtmlNode(Stack[J]);
+            if LowerCase(Node.Name) = EndName then
+            begin
+              while Stack.Count - 1 >= J do Pop;
+              Exit;
+            end;
+            if Node.FNamespaceURI = HtmlNS then
+              Exit(True); // reprocess in HTML insertion mode
+            Dec(J);
+          end;
+        end;
+    end;
   end;
 
   procedure InsertText(const AData: string);
@@ -980,6 +1401,27 @@ var
 
   // ---------- PLAN 23.c: active formatting + adoption agency ----------
   procedure FosterParentNode(const ANode: TGpHtmlNode); forward;
+
+  procedure InsertForeignElement(const ANamespaceURI, AName: string;
+    const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean;
+    const AFosterParent: Boolean);
+  var
+    LocalName: string;
+  begin
+    LocalName := AName;
+    if ANamespaceURI = SvgNS then
+      LocalName := AdjustSvgTagName(LocalName);
+    Element := TGpHtmlNode.Create(gpHtmlElement, LocalName);
+    Element.FNamespaceURI := ANamespaceURI;
+    Element.FAttributes := PrepareForeignAttributes(ANamespaceURI, AAttrs);
+    Element.FSelfClosing := ASelfClosing;
+    if AFosterParent then
+      FosterParentNode(Element)
+    else
+      Top.AppendChild(Element);
+    if not Element.FSelfClosing then
+      Stack.Add(Element);
+  end;
 
   function IsFormattingElement(const AName: string): Boolean;
   begin
@@ -1103,6 +1545,7 @@ var
     Result := TGpHtmlNode.Create(Src.Kind, Src.Name, Src.Data);
     Result.FAttributes := Copy(Src.FAttributes, 0, Length(Src.FAttributes));
     Result.FSelfClosing := Src.FSelfClosing;
+    Result.FNamespaceURI := Src.FNamespaceURI;
   end;
 
   procedure RemoveFromParent(const ANode: TGpHtmlNode);
@@ -1492,6 +1935,16 @@ var
       Mode := gpHtmlImInTemplate;
       Exit;
     end;
+    if LName = 'svg' then
+    begin
+      InsertForeignElement(SvgNS, LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'math' then
+    begin
+      InsertForeignElement(MathMLNS, LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
     if LName = 'a' then
     begin
       if FindFormattingBeforeMarker('a') >= 0 then
@@ -1779,6 +2232,18 @@ var
     if (LName = 'style') or (LName = 'script') or (LName = 'template') then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'svg' then
+    begin
+      InsertForeignElement(SvgNS, LName, AT.Attributes, AT.SelfClosing, True);
+      Mode := gpHtmlImInBody;
+      Exit;
+    end;
+    if LName = 'math' then
+    begin
+      InsertForeignElement(MathMLNS, LName, AT.Attributes, AT.SelfClosing, True);
+      Mode := gpHtmlImInBody;
       Exit;
     end;
     if LName = 'a' then
@@ -2159,6 +2624,11 @@ var
       Mode := gpHtmlImInTemplate;
       Exit;
     end;
+    if (LName = 'svg') or (LName = 'math') then
+    begin
+      ProcInBody(AT);
+      Exit;
+    end;
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
   end;
 
@@ -2534,7 +3004,7 @@ begin
       // ---- global handling independent of mode ----
       if T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction then Continue;
       // `<html>` start tag merges attributes onto the existing <html>
-      if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then
+      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then
       begin
         if Mode = gpHtmlImInitial then Mode := gpHtmlImBeforeHtml;
         if Mode = gpHtmlImBeforeHtml then begin EnsureHtml; Mode := gpHtmlImBeforeHead; end;
@@ -2542,18 +3012,18 @@ begin
         MergeAttributes(Html, T.Attributes);
         Continue;
       end;
-      if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'html') then
+      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'html') then
       begin
         if Mode = gpHtmlImInBody then CloseBody;
         Continue;
       end;
-      if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'head') then
+      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'head') then
       begin
         if Mode = gpHtmlImInHead then CloseHead;
         Continue;
       end;
       // `<body>` start tag: close head, enter body, merge attributes; never re-insert
-      if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'body') then
+      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'body') then
       begin
         if Mode = gpHtmlImInitial then Mode := gpHtmlImBeforeHtml;
         EnsureHtml;
@@ -2566,11 +3036,15 @@ begin
         MergeAttributes(Body, T.Attributes);   // first-wins; merge onto <body>
         Continue;
       end;
-      if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'body') then
+      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'body') then
       begin
         if Mode = gpHtmlImInBody then CloseBody;
         Continue;
       end;
+
+      if not ShouldProcessInHTML(T) then
+        if not ProcForeignContent(T) then
+          Continue; // outer
 
       // reprocess loop (a token may need re-dispatch after a mode change)
       Reprocess := True;

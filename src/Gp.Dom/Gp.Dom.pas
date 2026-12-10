@@ -1402,6 +1402,12 @@ begin
 end;
 
 // PLAN 24.c: raw-text elements are not escaped in serialization
+function IsHTMLSerializationNamespace(const ANamespaceURI: string): Boolean; inline;
+begin
+  Result := (ANamespaceURI = '') or (ANamespaceURI = 'http://www.w3.org/1999/xhtml');
+end;
+
+// PLAN 24.c: raw-text elements are not escaped in serialization
 function IsRawTextSerialization(const TagName: string): Boolean;
 const
   Raw: array[0..7] of string = ('script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext');
@@ -1424,7 +1430,8 @@ begin
   SkipEscape := ARawTextParent;   // inside raw-text element
   // children first
   ChildHTML := '';
-  RawParent := (N.Kind = gpNodeElement) and IsRawTextSerialization(N.Name);
+  RawParent := (N.Kind = gpNodeElement) and IsHTMLSerializationNamespace(N.NamespaceURI) and
+    IsRawTextSerialization(N.Name);
   for C in N.FChildren do
     ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
   // PLAN 24.b: <template> serializes its Content fragment
@@ -1462,7 +1469,7 @@ begin
         Result := Result + '="' + EscapeAttrHTML(A.Value) + '"';
     end;
   Result := Result + '>';
-  if IsVoidElement(N.Name) then
+  if IsHTMLSerializationNamespace(N.NamespaceURI) and IsVoidElement(N.Name) then
     Exit; // void: no end tag, no children
   Result := Result + ChildHTML + '</' + N.Name + '>';
 end;
@@ -1480,20 +1487,25 @@ end;
 procedure TGpNode.SetInnerHTML(const AValue: string);
 var
   Frag: TGpDocument;
-  ContextTagName: string;
+  ContextTagName, ContextEncoding: string;
   Target: TGpNode;
 begin
   Clear;
   Target := Self;
   ContextTagName := '';
+  ContextEncoding := '';
   if Kind = gpNodeElement then
     ContextTagName := FName;
+  if (Kind = gpNodeElement) and (FNamespaceURI = 'http://www.w3.org/1998/Math/MathML') and
+     (ContextTagName = 'annotation-xml') then
+    ContextEncoding := TGpElement(Self).GetAttributeOrDefault('encoding', '');
   if Self is TGpTemplateElement then
   begin
     TGpTemplateElement(Self).FContent.Clear;
     Target := TGpTemplateElement(Self).FContent;
   end;
-  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AValue, ContextTagName));
+  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(
+    AValue, ContextTagName, FNamespaceURI, ContextEncoding));
   try
     while Frag.FirstChild <> nil do
       Target.AppendChild(Frag.FirstChild); // re-parent out of Frag
@@ -1532,7 +1544,11 @@ var
   end;
 
 begin
-  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AHTML));
+  if (FNamespaceURI = 'http://www.w3.org/2000/svg') or
+     (FNamespaceURI = 'http://www.w3.org/1998/Math/MathML') then
+    Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AHTML, FName, FNamespaceURI))
+  else
+    Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AHTML));
   try
     Pos := LowerCase(Trim(APosition));
     if Pos = 'beforebegin' then
@@ -1562,7 +1578,7 @@ begin
     gpNodeElement:
       begin
         // PLAN 24.b: <template> clones into a TGpTemplateElement + its Content
-        if FName = 'template' then
+        if (FName = 'template') and IsHTMLSerializationNamespace(FNamespaceURI) then
           Result := TGpTemplateElement.Create
         else
           Result := TGpElement.Create(FName);
@@ -3249,14 +3265,22 @@ begin
 end;
 
 function TGpElement.GetAttribute(const AName: string; out AValue: string): Boolean;
+var
+  NameMatches: Boolean;
 begin
   AValue := '';
   for var A in FAttributes do
-    if SameText(A.Name, AName) then
+  begin
+    if IsHTMLSerializationNamespace(FNamespaceURI) then
+      NameMatches := SameText(A.Name, AName)
+    else
+      NameMatches := A.Name = AName;
+    if NameMatches then
     begin
       AValue := A.Value;
       Exit(True);
     end;
+  end;
   Result := False;
 end;
 
@@ -3270,11 +3294,17 @@ procedure TGpElement.SetAttribute(const AName, AValue: string);
 var
   OldValue: string;
   HasOld: Boolean;
+  NameMatches: Boolean;
 begin
   OldValue := '';
   HasOld := False;
   for var I := 0 to Length(FAttributes) - 1 do
-    if SameText(FAttributes[I].Name, AName) then
+  begin
+    if IsHTMLSerializationNamespace(FNamespaceURI) then
+      NameMatches := SameText(FAttributes[I].Name, AName)
+    else
+      NameMatches := FAttributes[I].Name = AName;
+    if NameMatches then
     begin
       OldValue := FAttributes[I].Value;
       HasOld := True;
@@ -3283,8 +3313,12 @@ begin
       EmitAttribute(Self, FAttributes[I].Name, OldValue, HasOld);
       Exit;
     end;
+  end;
   SetLength(FAttributes, Length(FAttributes) + 1);
-  FAttributes[High(FAttributes)].Name := LowerCase(AName);
+  if IsHTMLSerializationNamespace(FNamespaceURI) then
+    FAttributes[High(FAttributes)].Name := LowerCase(AName)
+  else
+    FAttributes[High(FAttributes)].Name := AName;
   FAttributes[High(FAttributes)].Value := AValue;
   FAttributes[High(FAttributes)].HasValue := True;
   FAttributes[High(FAttributes)].NamespaceURI := '';
@@ -3371,9 +3405,15 @@ procedure TGpElement.RemoveAttribute(const AName: string);
 var
   I, K: Integer;
   OldValue, OldName: string;
+  NameMatches: Boolean;
 begin
   for I := 0 to Length(FAttributes) - 1 do
-    if SameText(FAttributes[I].Name, AName) then
+  begin
+    if IsHTMLSerializationNamespace(FNamespaceURI) then
+      NameMatches := SameText(FAttributes[I].Name, AName)
+    else
+      NameMatches := FAttributes[I].Name = AName;
+    if NameMatches then
     begin
       OldValue := FAttributes[I].Value;
       OldName := FAttributes[I].Name;
@@ -3383,6 +3423,7 @@ begin
       EmitAttribute(Self, OldName, OldValue, True);
       Exit;
     end;
+  end;
 end;
 
 function TGpElement.ClassList: TArray<string>;
@@ -3559,19 +3600,28 @@ var
         Result := Doc;
       gpHtmlElement:
         begin
-          if SameText(N.Name, 'template') then
+          if SameText(N.Name, 'template') and IsHTMLSerializationNamespace(N.NamespaceURI) then
             Result := TGpTemplateElement.Create
           else
             Result := TGpElement.Create(N.Name);
+          Result.FName := N.Name;
+          Result.FNamespaceURI := N.NamespaceURI;
+          Result.FPrefix := '';
+          Result.FLocalName := N.Name;
           for var A in N.Attributes do
           begin
             SetLength(Result.FAttributes, Length(Result.FAttributes) + 1);
-            Result.FAttributes[High(Result.FAttributes)].Name := LowerCase(A.Name);
+            if (A.NamespaceURI = '') and IsHTMLSerializationNamespace(N.NamespaceURI) then
+              Result.FAttributes[High(Result.FAttributes)].Name := LowerCase(A.Name)
+            else
+              Result.FAttributes[High(Result.FAttributes)].Name := A.Name;
             Result.FAttributes[High(Result.FAttributes)].Value := A.Value;
             Result.FAttributes[High(Result.FAttributes)].HasValue := A.HasValue;
-            Result.FAttributes[High(Result.FAttributes)].NamespaceURI := '';
-            Result.FAttributes[High(Result.FAttributes)].Prefix := '';
-            Result.FAttributes[High(Result.FAttributes)].LocalName := Result.FAttributes[High(Result.FAttributes)].Name;
+            Result.FAttributes[High(Result.FAttributes)].NamespaceURI := A.NamespaceURI;
+            Result.FAttributes[High(Result.FAttributes)].Prefix := A.Prefix;
+            Result.FAttributes[High(Result.FAttributes)].LocalName := A.LocalName;
+            if Result.FAttributes[High(Result.FAttributes)].LocalName = '' then
+              Result.FAttributes[High(Result.FAttributes)].LocalName := Result.FAttributes[High(Result.FAttributes)].Name;
           end;
         end;
       gpHtmlText:
