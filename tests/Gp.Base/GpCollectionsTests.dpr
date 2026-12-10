@@ -32,6 +32,19 @@ type
     Value: Integer;
   end;
 
+  TGpTreeTestNode = class(TGpTree)
+  private
+    FChildren: TGpList<TGpTree>;
+  protected
+    function GetChildCount: Integer; override;
+    function GetChild(Index: Integer): TGpTree; override;
+    procedure AddChild(const AChild: TGpTree); override;
+    procedure RemoveChild(const AChild: TGpTree); override;
+  public
+    constructor Create; override;
+    destructor Destroy; override;
+  end;
+
 var
   L: TGpList<Integer>;
   S: TGpList<string>;
@@ -48,6 +61,8 @@ var
   SDeque: TGpDeque<string>;
   P, P2: PByte;
   B: Byte;
+  Tree: TGpTreeTestNode;
+  Child1, Child2, Child3, Grandchild, Found: TGpTree;
   SpanA: TArray<Integer>;
   Span: TGpSpan<Integer>;
   Sum, V, BomLen: Integer;
@@ -60,6 +75,40 @@ var
   Bytes: TBytes;
   Guid: TGUID;
   D: Double;
+
+constructor TGpTreeTestNode.Create;
+begin
+  inherited Create;
+  FChildren := TGpList<TGpTree>.Create;
+end;
+
+destructor TGpTreeTestNode.Destroy;
+begin
+  FChildren.Free;
+  inherited Destroy;
+end;
+
+function TGpTreeTestNode.GetChildCount: Integer;
+begin
+  Result := FChildren.Count;
+end;
+
+function TGpTreeTestNode.GetChild(Index: Integer): TGpTree;
+begin
+  Result := FChildren.Items[Index];
+end;
+
+procedure TGpTreeTestNode.AddChild(const AChild: TGpTree);
+begin
+  FChildren.Add(AChild);
+  AChild.SetParent(Self);
+end;
+
+procedure TGpTreeTestNode.RemoveChild(const AChild: TGpTree);
+begin
+  if FChildren.Remove(AChild) then
+    AChild.SetParent(nil);
+end;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -306,6 +355,99 @@ begin
     Check(Pool.Available = 0, 'pool available after clear');
   finally
     Pool.Free;
+  end;
+
+  Tree := TGpTreeTestNode.Create;
+  try
+    Check(Tree.Parent = nil, 'tree root parent nil');
+    Check(Tree.ChildCount = 0, 'tree root empty');
+    Check(Tree.IsLeaf, 'tree root is leaf');
+    Check(not Tree.HasChildren, 'tree root no children');
+    Check(Tree.Root = Tree, 'tree root is root');
+    Check(Tree.Depth = 0, 'tree root depth');
+    Check(Tree.PreviousSibling = nil, 'tree root no prev sibling');
+    Check(Tree.NextSibling = nil, 'tree root no next sibling');
+    Check(Tree.SiblingIndex = -1, 'tree root sibling index');
+
+    Child1 := TGpTreeTestNode.Create;
+    Child2 := TGpTreeTestNode.Create;
+    Child3 := TGpTreeTestNode.Create;
+    Tree.AddChild(Child1);
+    Tree.AddChild(Child2);
+    Tree.AddChild(Child3);
+    Check(Tree.ChildCount = 3, 'tree child count');
+    Check(not Tree.IsLeaf, 'tree root not leaf');
+    Check(Tree.HasChildren, 'tree root has children');
+    Check(Tree.FirstChild = Child1, 'tree first child');
+    Check(Tree.LastChild = Child3, 'tree last child');
+    Check(Tree.Child[0] = Child1, 'tree child 0');
+    Check(Tree.Child[1] = Child2, 'tree child 1');
+    Check(Tree.Child[2] = Child3, 'tree child 2');
+    Check(Child1.Parent = Tree, 'tree child1 parent');
+    Check(Child1.SiblingIndex = 0, 'tree child1 sibling index');
+    Check(Child2.SiblingIndex = 1, 'tree child2 sibling index');
+    Check(Child3.SiblingIndex = 2, 'tree child3 sibling index');
+    Check(Child1.PreviousSibling = nil, 'tree child1 no prev');
+    Check(Child1.NextSibling = Child2, 'tree child1 next');
+    Check(Child2.PreviousSibling = Child1, 'tree child2 prev');
+    Check(Child2.NextSibling = Child3, 'tree child2 next');
+    Check(Child3.PreviousSibling = Child2, 'tree child3 prev');
+    Check(Child3.NextSibling = nil, 'tree child3 no next');
+
+    Grandchild := TGpTreeTestNode.Create;
+    Child1.AddChild(Grandchild);
+    Check(Grandchild.Parent = Child1, 'tree grandchild parent');
+    Check(Child1.Depth = 1, 'tree child1 depth');
+    Check(Grandchild.Depth = 2, 'tree grandchild depth');
+    Check(Grandchild.Root = Tree, 'tree grandchild root');
+    Check(Tree.IsAncestorOf(Grandchild), 'tree root is ancestor');
+    Check(Grandchild.IsDescendantOf(Tree), 'tree grandchild is descendant');
+    Check(Child1.IsAncestorOf(Grandchild), 'tree child1 is ancestor');
+    Check(not Grandchild.IsAncestorOf(Child1), 'tree grandchild not ancestor');
+    Check(not Tree.IsAncestorOf(Tree), 'tree not ancestor of self');
+
+    Sum := 0;
+    Tree.ForEachChild(
+      procedure(ANode: TGpTree)
+      begin
+        Inc(Sum, ANode.SiblingIndex);
+      end);
+    Check(Sum = 3, 'tree for each child');
+
+    Found := Tree.Find(
+      function(ANode: TGpTree): Boolean
+      begin
+        Result := ANode = Grandchild;
+      end);
+    Check(Found = Grandchild, 'tree find grandchild');
+    Found := Tree.Find(
+      function(ANode: TGpTree): Boolean
+      begin
+        Result := ANode = Tree;
+      end);
+    Check(Found = Tree, 'tree find root');
+    Found := Tree.Find(
+      function(ANode: TGpTree): Boolean
+      begin
+        Result := False;
+      end);
+    Check(Found = nil, 'tree find not found');
+
+    Tree.RemoveChild(Child2);
+    Check(Tree.ChildCount = 2, 'tree child count after remove');
+    Check(Child2.Parent = nil, 'tree child2 parent nil');
+    Check(Child2.SiblingIndex = -1, 'tree child2 sibling index');
+    Check(Tree.FirstChild = Child1, 'tree first child after remove');
+    Check(Tree.LastChild = Child3, 'tree last child after remove');
+
+    { Free descendants before ancestors; the base class does not auto-free
+      children, so the test frees them explicitly to stay leak-free. }
+    Grandchild.Free;
+    Child1.Free;
+    Child3.Free;
+    Child2.Free;
+  finally
+    Tree.Free;
   end;
 
   SpanA := TArray<Integer>.Create(1, 2, 3, 4, 5);
