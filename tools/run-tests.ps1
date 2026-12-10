@@ -19,6 +19,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
+$SafeMMDir = 'C:\dev\SafeMM'
+if (-not (Test-Path -LiteralPath $SafeMMDir)) { Write-Error "SafeMM not found at $SafeMMDir"; exit 2 }
 $Namespaces = '-NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;FMX;Data'
 $Dcc = (Get-Command dcc64 -ErrorAction SilentlyContinue)
 if ($null -eq $Dcc) { Write-Error 'dcc64 not found on PATH'; exit 2 }
@@ -29,10 +31,20 @@ New-Item -ItemType Directory -Force $Bin | Out-Null
 $Failures = New-Object System.Collections.Generic.List[string]
 $Results = New-Object System.Collections.Generic.List[object]
 
-function Invoke-Dcc([string]$Dir, [string]$Source, [string[]]$Extra, [string]$Log) {
+function Invoke-Dcc([string]$Dir, [string]$Source, [string[]]$Extra, [string]$Log, [switch]$SafeMM, [switch]$SafeMMHeader, [string]$SafeMMSuffix) {
+  $actualSource = $Source
+  if ($SafeMM) {
+    # $Source is relative to $Dir; resolve it before changing directory.
+    $sourcePath = if ([IO.Path]::IsPathRooted($Source)) { $Source } else { Join-Path $Dir $Source }
+    $actualSource = Prepare-SafeMMSource $sourcePath $SafeMMSuffix
+  }
   Push-Location $Dir
   try {
-    & $Dcc.Source -B -Q $Namespaces @Extra $Source *> $Log
+    $args = @($Extra)
+    if ($SafeMM) { $args += @('-U' + $SafeMMDir) }
+    if ($SafeMMHeader) { $args += '-DHEADERMODE' }
+    if ($SafeMM) { $args += '-DSAFEMM' }
+    & $Dcc.Source -B -Q $Namespaces @args $actualSource *> $Log
     return $LASTEXITCODE
   } finally { Pop-Location }
 }
@@ -41,6 +53,25 @@ function Get-FirstError([string]$Log) {
   $m = Select-String -Path $Log -Pattern '(Error|Fatal)' | Select-Object -First 1
   if ($m) { return $m.Line.Trim() } else { return '(no error line in log)' }
 }
+
+# ************************************************************************
+function Prepare-SafeMMSource([string]$Source, [string]$Suffix) {
+  # Copy the test program into the out-of-tree dir and inject SafeMMInstall as
+  # the first unit in the uses clause, so SafeMM becomes the memory manager.
+  $name = [IO.Path]::GetFileNameWithoutExtension($Source)
+  $dest = Join-Path $OutDir "srcgen\$name$Suffix.dpr"
+  New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
+  Copy-Item $Source $dest -Force
+  $text = [IO.File]::ReadAllText($dest)
+  # Insert SafeMMInstall immediately after the `uses` keyword; it is then the
+  # first unit named in the project uses clause, as SafeMM requires.
+  # Match `uses` only when it starts a line (the actual uses clause), never
+  # when it appears inside a string literal or comment elsewhere in the file.
+  $text = [regex]::Replace($text, '(?m)^(\s*uses\b)', { param($m) "$($m.Groups[1])`n  SafeMMInstall," }, 1)
+  [IO.File]::WriteAllText($dest, $text)
+  return $dest
+}
+# ************************************************************************
 
 function Invoke-Check([string]$Check, [string[]]$CheckArgs) {
   & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $Check) @CheckArgs
@@ -70,45 +101,63 @@ try {
     }
   }
 
-  # tracked + new not-ignored programs, so uncommitted tests are run too
+  # tracked + new not-ignored programs, so uncommitted tests are run too.
+  # Every test is executed three times:
+  #   1. default     - no SafeMM, FastMM memory-leak reporting (ReportMemoryLeaksOnShutdown)
+  #   2. safemm-footer - SafeMM memory manager, footer guard mode (protects writes past block end)
+  #   3. safemm-header - SafeMM memory manager, header guard mode (protects reads/writes before block start)
+  # Any new failure under SafeMM is a likely hidden memory bug revealed by the guard pages.
   $tests = git ls-files --cached --others --exclude-standard -- 'tests/*.dpr' | Sort-Object -Unique | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_) -like $Filter }
+  $testPasses = @(
+    @{ Name = 'default';     SafeMM = $false; SafeMMHeader = $false },
+    @{ Name = 'safemm-footer'; SafeMM = $true;  SafeMMHeader = $false },
+    @{ Name = 'safemm-header'; SafeMM = $true;  SafeMMHeader = $true  }
+  )
   foreach ($t in $tests) {
     $name = [IO.Path]::GetFileNameWithoutExtension($t)
     $dir = Join-Path $Root (Split-Path $t -Parent)
-    $dcu = Join-Path $OutDir "dcu\$name"
-    New-Item -ItemType Directory -Force $dcu | Out-Null
-    $log = Join-Path $Bin "$name.build.log"
-    $rc = Invoke-Dcc $dir "$name.dpr" @("-E$Bin", "-NU$dcu", '-$R+', '-$Q+') $log
-    $exe = Join-Path $Bin "$name.exe"
-    if ($rc -ne 0 -or -not (Test-Path $exe)) {
-      $Results.Add([pscustomobject]@{ Name = $name; Status = 'BUILD FAIL'; Detail = Get-FirstError $log })
-      $Failures.Add($name); continue
+    foreach ($pass in $testPasses) {
+      $passName = $pass.Name
+      $dcu = Join-Path $OutDir "dcu\$name\$passName"
+      New-Item -ItemType Directory -Force $dcu | Out-Null
+      $exeSuffix = if ($passName -eq 'default') { '' } else { ".$passName" }
+      $exe = Join-Path $Bin "$name$exeSuffix.exe"
+      $log = Join-Path $Bin "$name$exeSuffix.build.log"
+      $rc = Invoke-Dcc $dir "$name.dpr" @("-E$Bin", "-NU$dcu", '-$R+', '-$Q+') $log -SafeMM:$pass.SafeMM -SafeMMHeader:$pass.SafeMMHeader -SafeMMSuffix:$exeSuffix
+      # dcc64 returns a non-zero exit code for warning-only builds (SafeMM emits
+      # several warnings); treat the build as failed only when the exe is missing
+      # or the log contains a real Error/Fatal diagnostic.
+      $buildError = Get-FirstError $log
+      if (-not (Test-Path $exe) -or $buildError -ne '(no error line in log)') {
+        $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = 'BUILD FAIL'; Detail = $buildError })
+        $Failures.Add("$name ($passName)"); continue
+      }
+      $outFile = Join-Path $Bin "$name$exeSuffix.out.txt"
+      $proc = Start-Process -FilePath $exe -WorkingDirectory $dir -NoNewWindow -PassThru `
+        -RedirectStandardOutput $outFile -RedirectStandardError "$outFile.err"
+      $null = $proc.Handle  # PS 5.1: ExitCode stays $null unless the handle is opened while running
+      if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+        $proc.Kill()
+        $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = 'TIMEOUT'; Detail = "> $TimeoutSec s" })
+        $Failures.Add("$name ($passName)"); continue
+      }
+      $text = (Get-Content -Raw $outFile) + (Get-Content -Raw "$outFile.err")
+      if ($null -eq $text) { $text = '' }
+      $status = 'PASS'; $detail = ''
+      # conformance suites (tests/WebPlatform) print "<suite>: pass N / fail N / skip N ..."
+      $conf = ($text -split "`r?`n" | Where-Object { $_ -match '^\S+: pass \d+ / fail \d+ / skip \d+' } | Select-Object -First 1)
+      if ($conf) { $detail = ($conf -replace '^\S+:\s*', '' -replace ' \(total.*$', '') }
+      if ($proc.ExitCode -ne 0) { $status = 'FAIL'; $detail = "exit $($proc.ExitCode)" }
+      $failLine = ($text -split "`r?`n" | Where-Object { $_ -match '^\s*FAIL\b' } | Select-Object -First 1)
+      if ($failLine) { $status = 'FAIL'; $detail = $failLine.Trim() }
+      if ($text -match 'Unexpected Memory Leak') {
+        $status = 'LEAK'
+        $detail = (($text -split "`r?`n" | Where-Object { $_ -match 'bytes:' }) -join ' / ').Trim()
+        if ($detail.Length -gt 160) { $detail = $detail.Substring(0, 160) + '...' }
+      }
+      $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = $status; Detail = $detail })
+      if ($status -ne 'PASS') { $Failures.Add("$name ($passName)") }
     }
-    $outFile = Join-Path $Bin "$name.out.txt"
-    $proc = Start-Process -FilePath $exe -WorkingDirectory $dir -NoNewWindow -PassThru `
-      -RedirectStandardOutput $outFile -RedirectStandardError "$outFile.err"
-    $null = $proc.Handle  # PS 5.1: ExitCode stays $null unless the handle is opened while running
-    if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
-      $proc.Kill()
-      $Results.Add([pscustomobject]@{ Name = $name; Status = 'TIMEOUT'; Detail = "> $TimeoutSec s" })
-      $Failures.Add($name); continue
-    }
-    $text = (Get-Content -Raw $outFile) + (Get-Content -Raw "$outFile.err")
-    if ($null -eq $text) { $text = '' }
-    $status = 'PASS'; $detail = ''
-    # conformance suites (tests/WebPlatform) print "<suite>: pass N / fail N / skip N ..."
-    $conf = ($text -split "`r?`n" | Where-Object { $_ -match '^\S+: pass \d+ / fail \d+ / skip \d+' } | Select-Object -First 1)
-    if ($conf) { $detail = ($conf -replace '^\S+:\s*', '' -replace ' \(total.*$', '') }
-    if ($proc.ExitCode -ne 0) { $status = 'FAIL'; $detail = "exit $($proc.ExitCode)" }
-    $failLine = ($text -split "`r?`n" | Where-Object { $_ -match '^\s*FAIL\b' } | Select-Object -First 1)
-    if ($failLine) { $status = 'FAIL'; $detail = $failLine.Trim() }
-    if ($text -match 'Unexpected Memory Leak') {
-      $status = 'LEAK'
-      $detail = (($text -split "`r?`n" | Where-Object { $_ -match 'bytes:' }) -join ' / ').Trim()
-      if ($detail.Length -gt 160) { $detail = $detail.Substring(0, 160) + '...' }
-    }
-    $Results.Add([pscustomobject]@{ Name = $name; Status = $status; Detail = $detail })
-    if ($status -ne 'PASS') { $Failures.Add($name) }
   }
 
   if (-not $SkipChecks) {
