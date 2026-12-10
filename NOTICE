@@ -36,6 +36,17 @@ Attributed material:
   (firefox/testing/web-platform/tests/html/the-xhtml-syntax/parsing-xhtml-documents/support/entities.json;
   WHATWG named character references; MPL-2.0-compatible). Data only; unmodified source read; generated output.
 
+- WHATWG Encoding label table (228 labels mapping to all 42 WHATWG encodings)
+  generated into src/Gp.Base/Gp.TextEncoding.WhatwgLabels.inc from
+  https://encoding.spec.whatwg.org/encodings.json (retrieved 2026-12-10).
+  ISO-8859-10, ISO-8859-14, and ISO-8859-16 single-byte high tables in
+  src/Gp.Base/Gp.TextEncoding.SingleByte.inc adapted from
+  firefox/third_party/rust/encoding_rs src/data.rs, with WHATWG license notice
+  (LICENSE-WHATWG) copied to docs/LICENSE-WHATWG.txt. GeckoPas converts tables
+  to Pascal; implements only single-byte encodings; labels and canonical names
+  are not changed. Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+  Full license in docs/LICENSE-WHATWG.txt.
+
 - Foreign-content insertion + SVG/MathML adjustment tables in
   src/Gp.Html/Gp.Html.TreeBuilder.pas adapted from Firefox checkout @
   46b47ff24af5662c33b8651a14f683c6eb03b1f6

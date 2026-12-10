@@ -2,7 +2,7 @@
 
 ## Current state
 
-**GeckoPas is licensed Mozilla Public License 2.0 (MPL-2.0).** `LICENSE` at repository root + `NOTICE`. Original Pascal code uses MPL-2.0 notice. **No third-party source has been incorporated** in the initial skeleton; no Gecko runtime is linked. No Gecko/SpiderMonkey file has been copied/adapted yet. **Do not remove upstream notices.** Update `NOTICE` before committing copied/adapted material or shipping a new third-party runtime artifact.
+**GeckoPas is licensed Mozilla Public License 2.0 (MPL-2.0).** `LICENSE` at repository root + `NOTICE`. Original Pascal code uses MPL-2.0 notice. **Third-party source and data are incorporated where attributed in `NOTICE`;** no Gecko runtime is linked. No Gecko/SpiderMonkey runtime is shipped. **Do not remove upstream notices.** Update `NOTICE` before committing copied/adapted material or shipping a new third-party runtime artifact.
 
 ## Optional LLVM 24 JIT backend
 
@@ -47,4 +47,4 @@ Expectation files in `tests/WebPlatform/expectations/` are GeckoPas-generated (l
 
 ## NOTICE
 
-`NOTICE` exists. Third-party material incorporated: conformance test data only (see above); no third-party code. When adapted material is committed, add component, source URL/path, version, license, modifications, attribution.
+`NOTICE` exists. Third-party material incorporated: conformance test data, WHATWG Encoding tables, attributed source tables, and any material listed in `NOTICE`. No third-party runtime artifact is shipped. When adapted material is committed, add component, source URL/path, version, license, modifications, attribution.
