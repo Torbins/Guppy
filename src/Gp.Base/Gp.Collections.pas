@@ -168,20 +168,13 @@ type
     property Count: Integer read GetCount;
   end;
 
-  TGpSpanEnumerator<T> = class(TEnumerator<T>)
-  private
-    FData: TArray<T>;
-    FStart, FLength, FIndex: Integer;
-  public
-    constructor Create(const AData: TArray<T>; const AStart, ALength: Integer);
-    function DoMoveNext: Boolean; override;
-    function DoGetCurrent: T; override;
-  end;
+  TGpSpanEnumerator<T> = class;
 
   TGpSpan<T> = record
+  private type
+    PT = ^T;
   private
-    FData: TArray<T>;
-    FStart: Integer;
+    FData: PT;
     FLength: Integer;
     function GetItem(Index: Integer): T;
     procedure SetItem(Index: Integer; const Value: T);
@@ -189,13 +182,85 @@ type
   public
     class function Create(const AData: TArray<T>; const AStart, ALength: Integer): TGpSpan<T>; overload; static; inline;
     class function Create(const AData: TArray<T>): TGpSpan<T>; overload; static; inline;
+    class function CreatePointer(const AData: Pointer; const ALength: Integer): TGpSpan<T>; static;
     function IsEmpty: Boolean; inline;
-    function Slice(const AStart, ALength: Integer): TGpSpan<T>; inline;
-    function ToArray: TArray<T>; inline;
-    function GetEnumerator: TEnumerator<T>; inline;
+    function Slice(const AStart, ALength: Integer): TGpSpan<T>;
+    function ToArray: TArray<T>;
+    function GetEnumerator: TGpSpanEnumerator<T>;
     property Length: Integer read GetLength;
     property Item[Index: Integer]: T read GetItem write SetItem;
   end;
+
+  TGpReadOnlySpan<T> = record
+  private type
+    PT = ^T;
+  private
+    FData: PT;
+    FLength: Integer;
+    function GetItem(Index: Integer): T;
+    function GetLength: Integer; inline;
+  public
+    class function Create(const AData: TArray<T>; const AStart, ALength: Integer): TGpReadOnlySpan<T>; overload; static;
+    class function Create(const AData: TArray<T>): TGpReadOnlySpan<T>; overload; static;
+    class function CreatePointer(const AData: Pointer; const ALength: Integer): TGpReadOnlySpan<T>; static;
+    function IsEmpty: Boolean; inline;
+    function Slice(const AStart, ALength: Integer): TGpReadOnlySpan<T>;
+    function ToArray: TArray<T>;
+    function GetEnumerator: TGpSpanEnumerator<T>;
+    property Length: Integer read GetLength;
+    property Item[Index: Integer]: T read GetItem;
+  end;
+
+  TGpSpanEnumerator<T> = class(TEnumerator<T>)
+  private
+    FSpan: TGpSpan<T>;
+    FIndex: Integer;
+  public
+    constructor Create(const AData: Pointer; const ALength: Integer);
+    function DoMoveNext: Boolean; override;
+    function DoGetCurrent: T; override;
+  end;
+
+  TGpBytes = TGpSpan<Byte>;
+
+  TGpUtf8Span = record
+  private
+    FSpan: TGpReadOnlySpan<Byte>;
+    function GetByte(Index: Integer): Byte;
+    function GetLength: Integer; inline;
+  public
+    class function Create(const ASource: UTF8String): TGpUtf8Span; overload; static;
+    class function Create(const ASource: UTF8String; const AStart, ALength: Integer): TGpUtf8Span; overload; static;
+    class function Create(const ABytes: TBytes; const AStart, ALength: Integer): TGpUtf8Span; overload; static;
+    class function Create(const ABytes: TBytes): TGpUtf8Span; overload; static;
+    class function CreatePointer(const AData: PByte; const ALength: Integer): TGpUtf8Span; static;
+    function IsEmpty: Boolean; inline;
+    function Slice(const AStart, ALength: Integer): TGpUtf8Span;
+    function ToBytes: TBytes;
+    function ToUtf8String: UTF8String;
+    property Item[Index: Integer]: Byte read GetByte;
+    property Length: Integer read GetLength;
+  end;
+
+  TGpUtf16Span = record
+  private
+    FSpan: TGpReadOnlySpan<Char>;
+    function GetChar(Index: Integer): Char;
+    function GetLength: Integer; inline;
+  public
+    class function Create(const ASource: UnicodeString): TGpUtf16Span; overload; static;
+    class function Create(const ASource: UnicodeString; const AStart, ALength: Integer): TGpUtf16Span; overload; static;
+    class function CreatePointer(const AData: PChar; const ALength: Integer): TGpUtf16Span; static;
+    function IsEmpty: Boolean; inline;
+    function Slice(const AStart, ALength: Integer): TGpUtf16Span;
+    function Equals(const AValue: UnicodeString): Boolean;
+    function EqualsText(const AValue: UnicodeString): Boolean;
+    function ToString: UnicodeString;
+    property Item[Index: Integer]: Char read GetChar;
+    property Length: Integer read GetLength;
+  end;
+
+  TGpStringSpan = TGpUtf16Span;
 
 implementation
 
@@ -740,44 +805,58 @@ begin
   Result := FQueue.Count;
 end;
 
-constructor TGpSpanEnumerator<T>.Create(const AData: TArray<T>; const AStart, ALength: Integer);
+constructor TGpSpanEnumerator<T>.Create(const AData: Pointer; const ALength: Integer);
 begin
   inherited Create;
-  FData := AData;
-  FStart := AStart;
-  FLength := ALength;
+  FSpan := TGpSpan<T>.CreatePointer(AData, ALength);
   FIndex := -1;
 end;
 
 function TGpSpanEnumerator<T>.DoMoveNext: Boolean;
 begin
   Inc(FIndex);
-  Result := FIndex < FLength;
+  Result := FIndex < FSpan.Length;
 end;
 
 function TGpSpanEnumerator<T>.DoGetCurrent: T;
 begin
-  Result := FData[FStart + FIndex];
+  Result := FSpan.Item[FIndex];
 end;
 
 class function TGpSpan<T>.Create(const AData: TArray<T>; const AStart, ALength: Integer): TGpSpan<T>;
+var
+  L: Integer;
 begin
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
     raise EArgumentOutOfRangeException.Create('ALength');
-  if AStart + ALength > System.Length(AData) then
+  L := System.Length(AData);
+  if AStart > L then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > L - AStart then
     raise EArgumentOutOfRangeException.Create('ALength');
-  Result.FData := AData;
-  Result.FStart := AStart;
+
+  Result.FData := nil;
   Result.FLength := ALength;
+  if ALength > 0 then
+    Result.FData := @AData[AStart];
 end;
 
 class function TGpSpan<T>.Create(const AData: TArray<T>): TGpSpan<T>;
 begin
-  Result.FData := AData;
-  Result.FStart := 0;
+  Result.FData := nil;
   Result.FLength := System.Length(AData);
+  if Result.FLength > 0 then
+    Result.FData := @AData[0];
+end;
+
+class function TGpSpan<T>.CreatePointer(const AData: Pointer; const ALength: Integer): TGpSpan<T>;
+begin
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  Result.FData := PT(AData);
+  Result.FLength := ALength;
 end;
 
 function TGpSpan<T>.IsEmpty: Boolean;
@@ -787,7 +866,19 @@ end;
 
 function TGpSpan<T>.Slice(const AStart, ALength: Integer): TGpSpan<T>;
 begin
-  Result := Create(FData, FStart + AStart, ALength);
+  if AStart < 0 then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  if AStart > FLength then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > FLength - AStart then
+    raise EArgumentOutOfRangeException.Create('ALength');
+
+  Result.FData := FData;
+  if Result.FData <> nil then
+    Inc(Result.FData, AStart);
+  Result.FLength := ALength;
 end;
 
 function TGpSpan<T>.ToArray: TArray<T>;
@@ -796,31 +887,313 @@ var
 begin
   SetLength(Result, FLength);
   for I := 0 to FLength - 1 do
-    Result[I] := FData[FStart + I];
+    Result[I] := GetItem(I);
 end;
 
-function TGpSpan<T>.GetEnumerator: TEnumerator<T>;
+function TGpSpan<T>.GetEnumerator: TGpSpanEnumerator<T>;
 begin
-  Result := TGpSpanEnumerator<T>.Create(FData, FStart, FLength);
+  Result := TGpSpanEnumerator<T>.Create(Pointer(FData), FLength);
 end;
 
 function TGpSpan<T>.GetItem(Index: Integer): T;
+var
+  P: PT;
 begin
   if (Index < 0) or (Index >= FLength) then
     raise EArgumentOutOfRangeException.Create('Index');
-  Result := FData[FStart + Index];
+  P := FData;
+  Inc(P, Index);
+  Result := P^;
 end;
 
 procedure TGpSpan<T>.SetItem(Index: Integer; const Value: T);
+var
+  P: PT;
 begin
   if (Index < 0) or (Index >= FLength) then
     raise EArgumentOutOfRangeException.Create('Index');
-  FData[FStart + Index] := Value;
+  P := FData;
+  Inc(P, Index);
+  P^ := Value;
 end;
 
 function TGpSpan<T>.GetLength: Integer;
 begin
   Result := FLength;
+end;
+
+class function TGpReadOnlySpan<T>.Create(const AData: TArray<T>; const AStart, ALength: Integer): TGpReadOnlySpan<T>;
+var
+  L: Integer;
+begin
+  if AStart < 0 then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  L := System.Length(AData);
+  if AStart > L then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > L - AStart then
+    raise EArgumentOutOfRangeException.Create('ALength');
+
+  Result.FData := nil;
+  Result.FLength := ALength;
+  if ALength > 0 then
+    Result.FData := @AData[AStart];
+end;
+
+class function TGpReadOnlySpan<T>.Create(const AData: TArray<T>): TGpReadOnlySpan<T>;
+begin
+  Result.FData := nil;
+  Result.FLength := System.Length(AData);
+  if Result.FLength > 0 then
+    Result.FData := @AData[0];
+end;
+
+class function TGpReadOnlySpan<T>.CreatePointer(const AData: Pointer; const ALength: Integer): TGpReadOnlySpan<T>;
+begin
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  Result.FData := PT(AData);
+  Result.FLength := ALength;
+end;
+
+function TGpReadOnlySpan<T>.IsEmpty: Boolean;
+begin
+  Result := FLength = 0;
+end;
+
+function TGpReadOnlySpan<T>.Slice(const AStart, ALength: Integer): TGpReadOnlySpan<T>;
+begin
+  if AStart < 0 then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  if AStart > FLength then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > FLength - AStart then
+    raise EArgumentOutOfRangeException.Create('ALength');
+
+  Result.FData := FData;
+  if Result.FData <> nil then
+    Inc(Result.FData, AStart);
+  Result.FLength := ALength;
+end;
+
+function TGpReadOnlySpan<T>.ToArray: TArray<T>;
+var
+  I: Integer;
+begin
+  SetLength(Result, FLength);
+  for I := 0 to FLength - 1 do
+    Result[I] := GetItem(I);
+end;
+
+function TGpReadOnlySpan<T>.GetEnumerator: TGpSpanEnumerator<T>;
+begin
+  Result := TGpSpanEnumerator<T>.Create(Pointer(FData), FLength);
+end;
+
+function TGpReadOnlySpan<T>.GetItem(Index: Integer): T;
+var
+  P: PT;
+begin
+  if (Index < 0) or (Index >= FLength) then
+    raise EArgumentOutOfRangeException.Create('Index');
+  P := FData;
+  Inc(P, Index);
+  Result := P^;
+end;
+
+function TGpReadOnlySpan<T>.GetLength: Integer;
+begin
+  Result := FLength;
+end;
+
+class function TGpUtf8Span.Create(const ASource: UTF8String): TGpUtf8Span;
+begin
+  Result := Create(ASource, 0, System.Length(ASource));
+end;
+
+class function TGpUtf8Span.Create(const ASource: UTF8String; const AStart, ALength: Integer): TGpUtf8Span;
+var
+  L: Integer;
+  P: PAnsiChar;
+begin
+  if AStart < 0 then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  L := System.Length(ASource);
+  if AStart > L then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > L - AStart then
+    raise EArgumentOutOfRangeException.Create('ALength');
+
+  if ALength = 0 then
+    Result.FSpan := TGpReadOnlySpan<Byte>.CreatePointer(nil, 0)
+  else
+  begin
+    P := PAnsiChar(ASource);
+    Inc(P, AStart);
+    Result.FSpan := TGpReadOnlySpan<Byte>.CreatePointer(PByte(P), ALength);
+  end;
+end;
+
+class function TGpUtf8Span.Create(const ABytes: TBytes; const AStart, ALength: Integer): TGpUtf8Span;
+var
+  L: Integer;
+begin
+  if AStart < 0 then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  L := System.Length(ABytes);
+  if AStart > L then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > L - AStart then
+    raise EArgumentOutOfRangeException.Create('ALength');
+
+  if ALength = 0 then
+    Result.FSpan := TGpReadOnlySpan<Byte>.CreatePointer(nil, 0)
+  else
+    Result.FSpan := TGpReadOnlySpan<Byte>.CreatePointer(@ABytes[AStart], ALength);
+end;
+
+class function TGpUtf8Span.Create(const ABytes: TBytes): TGpUtf8Span;
+begin
+  Result := Create(ABytes, 0, System.Length(ABytes));
+end;
+
+class function TGpUtf8Span.CreatePointer(const AData: PByte; const ALength: Integer): TGpUtf8Span;
+begin
+  Result.FSpan := TGpReadOnlySpan<Byte>.CreatePointer(Pointer(AData), ALength);
+end;
+
+function TGpUtf8Span.IsEmpty: Boolean;
+begin
+  Result := FSpan.IsEmpty;
+end;
+
+function TGpUtf8Span.Slice(const AStart, ALength: Integer): TGpUtf8Span;
+begin
+  Result.FSpan := FSpan.Slice(AStart, ALength);
+end;
+
+function TGpUtf8Span.ToBytes: TBytes;
+begin
+  Result := FSpan.ToArray;
+end;
+
+function TGpUtf8Span.ToUtf8String: UTF8String;
+var
+  B: TBytes;
+  I: Integer;
+begin
+  B := ToBytes;
+  SetLength(Result, System.Length(B));
+  for I := 0 to High(B) do
+    Result[I + 1] := AnsiChar(B[I]);
+end;
+
+function TGpUtf8Span.GetByte(Index: Integer): Byte;
+begin
+  Result := FSpan.Item[Index];
+end;
+
+function TGpUtf8Span.GetLength: Integer;
+begin
+  Result := FSpan.Length;
+end;
+
+class function TGpUtf16Span.Create(const ASource: UnicodeString): TGpUtf16Span;
+begin
+  Result := Create(ASource, 0, System.Length(ASource));
+end;
+
+class function TGpUtf16Span.Create(const ASource: UnicodeString; const AStart, ALength: Integer): TGpUtf16Span;
+var
+  L: Integer;
+  P: PChar;
+begin
+  if AStart < 0 then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength < 0 then
+    raise EArgumentOutOfRangeException.Create('ALength');
+  L := System.Length(ASource);
+  if AStart > L then
+    raise EArgumentOutOfRangeException.Create('AStart');
+  if ALength > L - AStart then
+    raise EArgumentOutOfRangeException.Create('ALength');
+
+  if ALength = 0 then
+    Result.FSpan := TGpReadOnlySpan<Char>.CreatePointer(nil, 0)
+  else
+  begin
+    P := PChar(ASource);
+    Inc(P, AStart);
+    Result.FSpan := TGpReadOnlySpan<Char>.CreatePointer(Pointer(P), ALength);
+  end;
+end;
+
+class function TGpUtf16Span.CreatePointer(const AData: PChar; const ALength: Integer): TGpUtf16Span;
+begin
+  Result.FSpan := TGpReadOnlySpan<Char>.CreatePointer(Pointer(AData), ALength);
+end;
+
+function TGpUtf16Span.IsEmpty: Boolean;
+begin
+  Result := FSpan.IsEmpty;
+end;
+
+function TGpUtf16Span.Slice(const AStart, ALength: Integer): TGpUtf16Span;
+begin
+  Result.FSpan := FSpan.Slice(AStart, ALength);
+end;
+
+function TGpUtf16Span.Equals(const AValue: UnicodeString): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if FSpan.Length <> System.Length(AValue) then
+    Exit;
+  for I := 0 to FSpan.Length - 1 do
+    if FSpan.Item[I] <> AValue[I + 1] then
+      Exit;
+  Result := True;
+end;
+
+function TGpUtf16Span.EqualsText(const AValue: UnicodeString): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if FSpan.Length <> System.Length(AValue) then
+    Exit;
+  for I := 0 to FSpan.Length - 1 do
+    if not SameText(string(FSpan.Item[I]), string(AValue[I + 1])) then
+      Exit;
+  Result := True;
+end;
+
+function TGpUtf16Span.ToString: UnicodeString;
+var
+  I: Integer;
+begin
+  SetLength(Result, FSpan.Length);
+  for I := 0 to FSpan.Length - 1 do
+    Result[I + 1] := FSpan.Item[I];
+end;
+
+function TGpUtf16Span.GetChar(Index: Integer): Char;
+begin
+  Result := FSpan.Item[Index];
+end;
+
+function TGpUtf16Span.GetLength: Integer;
+begin
+  Result := FSpan.Length;
 end;
 
 end.
