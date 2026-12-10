@@ -63,7 +63,7 @@ try {
     New-Item -ItemType Directory -Force $pkgDcu, $pkgBpl | Out-Null
     foreach ($pkg in 'GeckoPas', 'GeckoPas.Vcl', 'GeckoPas.Fmx') {
       $log = Join-Path $OutDir "pkg\$pkg.log"
-      $rc = Invoke-Dcc (Join-Path $Root 'packages') "$pkg.dpk" @("-NU$pkgDcu", "-LE$pkgBpl", "-LN$pkgBpl", "-U$pkgBpl") $log
+      $rc = Invoke-Dcc (Join-Path $Root 'packages') "$pkg.dpk" @("-NU$pkgDcu", "-LE$pkgBpl", "-LN$pkgBpl", "-U$pkgBpl", '-$R+', '-$Q+') $log
       $ok = ($rc -eq 0)
       $Results.Add([pscustomobject]@{ Name = "package $pkg"; Status = $(if ($ok) { 'PASS' } else { 'BUILD FAIL' }); Detail = $(if ($ok) { '' } else { Get-FirstError $log }) })
       if (-not $ok) { $Failures.Add("package $pkg") }
@@ -78,7 +78,7 @@ try {
     $dcu = Join-Path $OutDir "dcu\$name"
     New-Item -ItemType Directory -Force $dcu | Out-Null
     $log = Join-Path $Bin "$name.build.log"
-    $rc = Invoke-Dcc $dir "$name.dpr" @("-E$Bin", "-NU$dcu") $log
+    $rc = Invoke-Dcc $dir "$name.dpr" @("-E$Bin", "-NU$dcu", '-$R+', '-$Q+') $log
     $exe = Join-Path $Bin "$name.exe"
     if ($rc -ne 0 -or -not (Test-Path $exe)) {
       $Results.Add([pscustomobject]@{ Name = $name; Status = 'BUILD FAIL'; Detail = Get-FirstError $log })
