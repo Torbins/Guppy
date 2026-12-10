@@ -165,13 +165,18 @@ type
   end;
 
   // Attribute value object (ADR-0005): plain record, not a TGpNode.
-  // Element.SetAttribute/RemoveAttribute are the mutation path; reads return
-  // records/copies. `Value=''` + `HasValue=True` differs from valueless attr
-  // (`HasValue=False`, `Value=''`). No `ownerElement`, no attr-value setter.
+  // `Name` is the qualified name; `NamespaceURI=''` means no namespace.
+  // `Prefix`/`LocalName` accompany `Name`; `NamespaceURI` + `LocalName`
+  // identify a namespaced attr. Element mutation APIs are the write path;
+  // reads return records/copies. `Value=''` + `HasValue=True` differs from
+  // valueless attr (`HasValue=False`, `Value=''`). No `ownerElement`.
   TGpAttr = record
     Name: string;
     Value: string;
     HasValue: Boolean;
+    NamespaceURI: string;
+    Prefix: string;
+    LocalName: string;
   end;
 
   // TGpNamedNodeMap (Phase 3 step 25, staged): snapshot of attributes; not live;
@@ -199,6 +204,9 @@ type
     FChildrenCollection: TGpHTMLCollection;
     FChildNodes: TGpChildNodes;
     FAttributes: TArray<TGpAttr>;
+    FNamespaceURI: string;
+    FPrefix: string;
+    FLocalName: string;
     FDestroying: Boolean;
     procedure SetData(const AValue: string);
     function GetChildCount: Integer; inline;
@@ -232,6 +240,9 @@ type
     function Clone(const ADeep: Boolean = True): TGpNode;
     property Kind: TGpNodeKind read FKind;
     property Name: string read FName;
+    property NamespaceURI: string read FNamespaceURI;
+    property Prefix: string read FPrefix;
+    property LocalName: string read FLocalName;
     property Data: string read FData write SetData;
     property Parent: TGpNode read FParent;
     property ChildNodes: TGpChildNodes read FChildNodes; // live NodeList
@@ -410,6 +421,11 @@ type
     function GetAttributeOrDefault(const AName, ADefault: string): string;
     procedure SetAttribute(const AName, AValue: string);
     procedure RemoveAttribute(const AName: string);
+    function HasAttributeNS(const ANamespaceURI, ALocalName: string): Boolean;
+    function GetAttributeNS(const ANamespaceURI, ALocalName: string; out AValue: string): Boolean; overload;
+    function GetAttributeNS(const ANamespaceURI, ALocalName: string): string; overload;
+    procedure SetAttributeNS(const ANamespaceURI, AQualifiedName, AValue: string);
+    procedure RemoveAttributeNS(const ANamespaceURI, ALocalName: string);
     function ClassList: TArray<string>;
     function HasClass(const AClassName: string): Boolean;
     // classList mutation (staged); operates on `class` attr; emits attribute mutation
@@ -474,6 +490,7 @@ type
     function GetElementsByTagName(const ATagName: string): TGpHTMLCollection;
     function GetElementsByClassName(const AClassName: string): TGpHTMLCollection;
     function CreateElement(const ATagName: string): TGpElement;
+    function CreateElementNS(const ANamespaceURI, AQualifiedName: string): TGpElement;
     function CreateTextNode(const AData: string): TGpText;
     function CreateComment(const AData: string): TGpComment;
     function CreateCDATASection(const AData: string): TGpCData;
@@ -507,6 +524,23 @@ var
 procedure BumpMutation; inline;
 begin
   Inc(GMutationSerial);
+end;
+
+procedure SplitQualifiedName(const AName: string; out APrefix, ALocalName: string);
+var
+  Colon: Integer;
+begin
+  Colon := Pos(':', AName);
+  if Colon = 0 then
+  begin
+    APrefix := '';
+    ALocalName := AName;
+  end
+  else
+  begin
+    APrefix := Copy(AName, 1, Colon - 1);
+    ALocalName := Copy(AName, Colon + 1, MaxInt);
+  end;
 end;
 
 class function TGpMutationObserverInit.Default: TGpMutationObserverInit;
@@ -1087,7 +1121,12 @@ begin
   FChildren := nil;
   FOwnerDocument := nil;
   FAttributes := nil;
+  FNamespaceURI := '';
+  FPrefix := '';
+  FLocalName := '';
   FDestroying := False;
+  if FKind = gpNodeElement then
+    FLocalName := FName;
   FChildNodes := TGpChildNodes.Create(Self);
   FChildrenCollection := TGpHTMLCollection.CreateChildren(Self);
 end;
@@ -1527,6 +1566,7 @@ begin
           Result := TGpTemplateElement.Create
         else
           Result := TGpElement.Create(FName);
+        Result.FName := FName;
         Result.FAttributes := Copy(FAttributes);
       end;
     gpNodeText:
@@ -1544,6 +1584,9 @@ begin
   else
     Result := TGpNode.Create(FKind, FName, FData);
   end;
+  Result.FNamespaceURI := FNamespaceURI;
+  Result.FPrefix := FPrefix;
+  Result.FLocalName := FLocalName;
   Result.FOwnerDocument := FOwnerDocument;
   if Result is TGpTemplateElement then
     TGpTemplateElement(Result).FContent.FOwnerDocument := FOwnerDocument;
@@ -1646,7 +1689,9 @@ var
   A: TGpAttr;
 begin
   for A in AOtherAttrs do
-    if (A.Name = AAttr.Name) and (A.Value = AAttr.Value) then
+    if (A.NamespaceURI = AAttr.NamespaceURI) and
+       (A.LocalName = AAttr.LocalName) and
+       (A.Value = AAttr.Value) then
       Exit(True);
   Result := False;
 end;
@@ -1663,6 +1708,8 @@ begin
   if Kind <> ANode.Kind then
     Exit;
   if FName <> ANode.FName then
+    Exit;
+  if FNamespaceURI <> ANode.FNamespaceURI then
     Exit;
   if FData <> ANode.FData then
     Exit;
@@ -3177,9 +3224,7 @@ end;
 
 function TGpNamedNodeMap.GetNamedItem(const AName: string; out AValue: TGpAttr): Boolean;
 begin
-  AValue.Name := '';
-  AValue.Value := '';
-  AValue.HasValue := False;
+  AValue := Default(TGpAttr);
   for var A in FItems do
     if SameText(A.Name, AName) then
     begin
@@ -3242,7 +3287,84 @@ begin
   FAttributes[High(FAttributes)].Name := LowerCase(AName);
   FAttributes[High(FAttributes)].Value := AValue;
   FAttributes[High(FAttributes)].HasValue := True;
+  FAttributes[High(FAttributes)].NamespaceURI := '';
+  FAttributes[High(FAttributes)].Prefix := '';
+  FAttributes[High(FAttributes)].LocalName := FAttributes[High(FAttributes)].Name;
   EmitAttribute(Self, FAttributes[High(FAttributes)].Name, '', HasOld);
+end;
+
+function TGpElement.HasAttributeNS(const ANamespaceURI, ALocalName: string): Boolean;
+var
+  Dummy: string;
+begin
+  Result := GetAttributeNS(ANamespaceURI, ALocalName, Dummy);
+end;
+
+function TGpElement.GetAttributeNS(const ANamespaceURI, ALocalName: string; out AValue: string): Boolean;
+begin
+  AValue := '';
+  for var A in FAttributes do
+    if (A.NamespaceURI = ANamespaceURI) and (A.LocalName = ALocalName) then
+    begin
+      AValue := A.Value;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function TGpElement.GetAttributeNS(const ANamespaceURI, ALocalName: string): string;
+begin
+  if not GetAttributeNS(ANamespaceURI, ALocalName, Result) then
+    Result := '';
+end;
+
+procedure TGpElement.SetAttributeNS(const ANamespaceURI, AQualifiedName, AValue: string);
+var
+  OldValue: string;
+  Prefix, LocalName: string;
+begin
+  SplitQualifiedName(AQualifiedName, Prefix, LocalName);
+  for var I := 0 to Length(FAttributes) - 1 do
+    if (FAttributes[I].NamespaceURI = ANamespaceURI) and
+       (FAttributes[I].LocalName = LocalName) then
+    begin
+      OldValue := FAttributes[I].Value;
+      FAttributes[I].Name := AQualifiedName;
+      FAttributes[I].Value := AValue;
+      FAttributes[I].HasValue := True;
+      FAttributes[I].NamespaceURI := ANamespaceURI;
+      FAttributes[I].Prefix := Prefix;
+      FAttributes[I].LocalName := LocalName;
+      EmitAttribute(Self, FAttributes[I].Name, OldValue, True);
+      Exit;
+    end;
+  SetLength(FAttributes, Length(FAttributes) + 1);
+  FAttributes[High(FAttributes)].Name := AQualifiedName;
+  FAttributes[High(FAttributes)].Value := AValue;
+  FAttributes[High(FAttributes)].HasValue := True;
+  FAttributes[High(FAttributes)].NamespaceURI := ANamespaceURI;
+  FAttributes[High(FAttributes)].Prefix := Prefix;
+  FAttributes[High(FAttributes)].LocalName := LocalName;
+  EmitAttribute(Self, FAttributes[High(FAttributes)].Name, '', False);
+end;
+
+procedure TGpElement.RemoveAttributeNS(const ANamespaceURI, ALocalName: string);
+var
+  I, K: Integer;
+  OldValue, OldName: string;
+begin
+  for I := 0 to Length(FAttributes) - 1 do
+    if (FAttributes[I].NamespaceURI = ANamespaceURI) and
+       (FAttributes[I].LocalName = ALocalName) then
+    begin
+      OldValue := FAttributes[I].Value;
+      OldName := FAttributes[I].Name;
+      for K := I to Length(FAttributes) - 2 do
+        FAttributes[K] := FAttributes[K + 1];
+      SetLength(FAttributes, Length(FAttributes) - 1);
+      EmitAttribute(Self, OldName, OldValue, True);
+      Exit;
+    end;
 end;
 
 procedure TGpElement.RemoveAttribute(const AName: string);
@@ -3447,6 +3569,9 @@ var
             Result.FAttributes[High(Result.FAttributes)].Name := LowerCase(A.Name);
             Result.FAttributes[High(Result.FAttributes)].Value := A.Value;
             Result.FAttributes[High(Result.FAttributes)].HasValue := A.HasValue;
+            Result.FAttributes[High(Result.FAttributes)].NamespaceURI := '';
+            Result.FAttributes[High(Result.FAttributes)].Prefix := '';
+            Result.FAttributes[High(Result.FAttributes)].LocalName := Result.FAttributes[High(Result.FAttributes)].Name;
           end;
         end;
       gpHtmlText:
@@ -3520,6 +3645,14 @@ begin
   Result.FOwnerDocument := Self;
   if Result is TGpTemplateElement then
     TGpTemplateElement(Result).FContent.FOwnerDocument := Self;
+end;
+
+function TGpDocument.CreateElementNS(const ANamespaceURI, AQualifiedName: string): TGpElement;
+begin
+  Result := CreateElement(AQualifiedName);
+  Result.FName := AQualifiedName; // TGpElement lower-cases; restore source case
+  Result.FNamespaceURI := ANamespaceURI;
+  SplitQualifiedName(AQualifiedName, Result.FPrefix, Result.FLocalName);
 end;
 
 function TGpDocument.CreateTextNode(const AData: string): TGpText;
