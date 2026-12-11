@@ -132,6 +132,7 @@ type
   TGpSignalBase = class
   public
     procedure UnsubscribeById(const AId: Integer); virtual; abstract;
+    function IsSubscribedById(const AId: Integer): Boolean; virtual; abstract;
   end;
 
   { Managed record; unsubscribes automatically when it leaves scope. }
@@ -163,6 +164,7 @@ type
       out-param (not a returned managed record) so no temporary is finalized. }
     procedure Subscribe(const AListener: TListener; out ASubscription: TGpSubscription);
     procedure UnsubscribeById(const AId: Integer); override;
+    function IsSubscribedById(const AId: Integer): Boolean; override;
     procedure Unsubscribe(const ASubscription: TGpSubscription);
     { Calls all current listeners (snapshot); safe to unsubscribe during Emit. }
     procedure Emit(const AValue: T);
@@ -436,7 +438,10 @@ end;
 
 function TGpSubscription.IsActive: Boolean;
 begin
-  Result := FSignal <> nil;
+  if FSignal = nil then
+    Result := False
+  else
+    Result := FSignal.IsSubscribedById(FId);
 end;
 
 function TGpSubscription.Id: Integer;
@@ -483,9 +488,15 @@ begin
   end;
 end;
 
+function TGpSignal<T>.IsSubscribedById(const AId: Integer): Boolean;
+begin
+  Result := FIds.IndexOf(AId) >= 0;
+end;
+
 procedure TGpSignal<T>.Unsubscribe(const ASubscription: TGpSubscription);
 begin
-  UnsubscribeById(ASubscription.Id);
+  if ASubscription.FSignal = Self then
+    UnsubscribeById(ASubscription.FId);
 end;
 
 procedure TGpSignal<T>.Emit(const AValue: T);

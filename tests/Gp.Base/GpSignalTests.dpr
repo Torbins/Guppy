@@ -105,6 +105,79 @@ begin
   end;
 end;
 
+procedure TestUnsubscribeViaSignal;
+var
+  Sig: TGpSignal<Integer>;
+  Hits: Integer;
+  Sub: TGpSubscription;
+begin
+  Hits := 0;
+  Sig := TGpSignal<Integer>.Create;
+  try
+    Sig.Subscribe(procedure(const V: Integer) begin Inc(Hits); end, Sub);
+    Check(Sub.IsActive, 'active before Sig.Unsubscribe');
+    Sig.Unsubscribe(Sub);
+    Check(not Sub.IsActive, 'Sig.Unsubscribe marks inactive through listener registry');
+    Check(Sig.Count = 0, 'Sig.Unsubscribe removes listener');
+    Sig.Emit(1);
+    Check(Hits = 0, 'Sig.Unsubscribe listener not called');
+    Sig.Unsubscribe(Sub);   // already removed; no-op
+    Sub.Unsubscribe;        // already removed; no-op
+  finally
+    Sig.Free;
+  end;
+end;
+
+procedure TestUnsubscribeRequiresMatchingSignal;
+var
+  SigA, SigB: TGpSignal<Integer>;
+  HitsA, HitsB: Integer;
+  SubA, SubB: TGpSubscription;
+begin
+  HitsA := 0;
+  HitsB := 0;
+  SigA := TGpSignal<Integer>.Create;
+  SigB := TGpSignal<Integer>.Create;
+  try
+    SigA.Subscribe(procedure(const V: Integer) begin Inc(HitsA); end, SubA);
+    SigB.Subscribe(procedure(const V: Integer) begin Inc(HitsB); end, SubB);
+    Check(SubA.Id = SubB.Id, 'ids are per-signal');
+    SigA.Unsubscribe(SubB);   // SubB belongs to SigB; must not remove SubA
+    Check(SigA.Count = 1, 'wrong-signal unsubscribe leaves target intact');
+    Check(SigB.Count = 1, 'wrong-signal unsubscribe leaves source intact');
+    Check(SubA.IsActive, 'wrong-signal unsubscribe leaves SubA active');
+    Check(SubB.IsActive, 'wrong-signal unsubscribe leaves SubB active');
+    SigA.Emit(1);
+    SigB.Emit(1);
+    Check((HitsA = 1) and (HitsB = 1), 'wrong-signal unsubscribe emits both');
+  finally
+    SubA.Unsubscribe;
+    SubB.Unsubscribe;
+    SigA.Free;
+    SigB.Free;
+  end;
+end;
+
+procedure TestCopiedSubscriptionActivity;
+var
+  Sig: TGpSignal<Integer>;
+  Sub, Copy: TGpSubscription;
+begin
+  Sig := TGpSignal<Integer>.Create;
+  try
+    Sig.Subscribe(procedure(const V: Integer) begin end, Sub);
+    Copy := Sub;
+    Check(Sub.IsActive and Copy.IsActive, 'copied subscription active');
+    Sub.Unsubscribe;
+    Check(not Sub.IsActive, 'original inactive after unsubscribe');
+    Check(not Copy.IsActive, 'copy inactive after original unsubscribe');
+    Check(Sig.Count = 0, 'copy unsubscribe removes one listener');
+    Copy.Unsubscribe;   // no-op
+  finally
+    Sig.Free;
+  end;
+end;
+
 procedure TestUnsubscribeDuringEmit;
 var
   Sig: TGpSignal<Integer>;
@@ -161,6 +234,9 @@ begin
   ReportMemoryLeaksOnShutdown := True;
   TestEmitOrderAndValue;
   TestUnsubscribe;
+  TestUnsubscribeViaSignal;
+  TestUnsubscribeRequiresMatchingSignal;
+  TestCopiedSubscriptionActivity;
   TestAutoUnsubscribeOnScopeExit;
   TestUnsubscribeDuringEmit;
   TestCycleBrokenBySubscription;
