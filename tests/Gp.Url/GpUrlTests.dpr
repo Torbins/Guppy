@@ -14,6 +14,7 @@ uses
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

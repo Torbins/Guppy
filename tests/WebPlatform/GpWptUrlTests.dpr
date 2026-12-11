@@ -23,6 +23,7 @@ uses
   System.IOUtils,
   System.JSON,
   Gp.Conformance in 'Gp.Conformance.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',

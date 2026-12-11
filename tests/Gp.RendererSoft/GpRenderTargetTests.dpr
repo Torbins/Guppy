@@ -26,6 +26,7 @@ uses
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',

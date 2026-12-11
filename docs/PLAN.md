@@ -126,7 +126,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 16.a ✅ Baseline via R8 (`GpWptUrlTests`): **322/904** pass (2026-12-02). Failures: mostly `href` serialization; 244 inputs the spec rejects are accepted. Raise with 16.b/16.c.
     - 16.b Host parser: IPv4 numeric forms (hex/octal/short), IPv6 compression/serialization, forbidden code points.
     - 16.c IDNA/punycode (UTS #46 subset) — or document as unsupported with failing-test list.
-    - 16.d `TGpUrlSearchParams` (`application/x-www-form-urlencoded` parse/serialize, sort, iteration). Needed by 46.
+    - 16.d ✅ `TGpUrlSearchParams`. `application/x-www-form-urlencoded` parsing + serialization (UTF-8 percent rules, `+` space, replacement on invalid UTF-8, repeated names, valueless fields, optional leading `?`); `Append`, `Delete(name[,value])`, `Get`, `GetAll`, `Has(name[,value])`, `&Set`, `Sort` (stable UTF-16 name order), `Count`, name/value `GetEnumerator`, `Serialize`, `ToString`. Verified `GpUrlSearchParamsTests`.
 17. ⬜ `TGpMimeType` (parse/serialize, essence, params), `TGpContentType`, charset extraction, MIME sniffing (HTML/image/text). **Verify:** WHATWG mimesniff cases.
 18. ⬜ `TGpStream`, `TGpByteReader`, `TGpByteWriter`, `TGpAsyncStream`, incremental decoding (uses 8.c). **Verify:** chunked; split UTF-8; huge.
 19. ⬜ `Gp.Net`: `TGpHttpClient` (WinHTTP or `System.Net.HttpClient` sink, documented in `DEPENDENCIES.md`), `TGpRequest`, `TGpResponse`, `TGpHeaders`, `TGpCookieJar`, `TGpCache`, redirects, timeout, cancellation (13.a). **Verify:** local server; `data:`; `file:`; `http`; `https`. **Not Gecko netwerk.**

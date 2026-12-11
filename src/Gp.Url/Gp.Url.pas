@@ -13,8 +13,8 @@ unit Gp.Url;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.NetEncoding, System.Types, Gp.Base,
-  Gp.Utf8, Gp.Utf16;
+  System.SysUtils, System.Classes, System.NetEncoding, System.Types,
+  System.Generics.Collections, Gp.Base, Gp.TextEncoding, Gp.Utf8, Gp.Utf16;
 
 type
   EGpUrlException = class(Exception);
@@ -70,6 +70,33 @@ type
     Data: TBytes;
     IsBase64: Boolean;
     function TryDecode(const AUrl: string; out AMimeType: string; out AData: TBytes; out AIsBase64: Boolean): Boolean;
+  end;
+
+  TGpUrlSearchParam = record
+    Name: string;
+    Value: string;
+  end;
+
+  TGpUrlSearchParams = class
+  strict private
+    FItems: TList<TGpUrlSearchParam>;
+  public
+    constructor Create; overload;
+    constructor Create(const AQuery: string); overload;
+    destructor Destroy; override;
+    procedure Append(const AName, AValue: string);
+    procedure Delete(const AName: string); overload;
+    procedure Delete(const AName, AValue: string); overload;
+    function Get(const AName: string): string;
+    function GetAll(const AName: string): TArray<string>;
+    function Has(const AName: string): Boolean; overload;
+    function Has(const AName, AValue: string): Boolean; overload;
+    procedure &Set(const AName, AValue: string);
+    procedure Sort;
+    function Serialize: string;
+    function ToString: string; override;
+    function GetEnumerator: TList<TGpUrlSearchParam>.TEnumerator;
+    function Count: Integer;
   end;
 
   TGpUrl = record
@@ -413,6 +440,325 @@ end;
 function TGpDataUrl.TryDecode(const AUrl: string; out AMimeType: string; out AData: TBytes; out AIsBase64: Boolean): Boolean;
 begin
   Result := TGpUrl.TryDecodeData(AUrl, AMimeType, AData, AIsBase64);
+end;
+
+function DecodeUtf8Replacement(const AChunk: TBytes): string;
+var
+  Decoder: TGpTextDecoder;
+begin
+  Decoder := TGpTextDecoder.Create(TGpTextEncoding.Utf8, gpDecodeReplacement);
+  try
+    { Clear TGpTextDecoder.FAtStart; form-urlencoded content is not a BOM-prefixed stream. }
+    Decoder.Feed(TBytes.Create(Ord('X')));
+    Result := Decoder.Feed(AChunk) + Decoder.Finish;
+  finally
+    Decoder.Free;
+  end;
+end;
+
+function FormDecode(const S: string): string;
+var
+  U8: UTF8String;
+  Bytes: TBytes;
+  I, L, N, H1, H2, ByteValue: Integer;
+  Source: string;
+begin
+  Source := StringReplace(S, '+', ' ', [rfReplaceAll]);
+  U8 := TGpUtf8.Encode(Source);
+  L := Length(U8);
+  SetLength(Bytes, L);
+  N := 0;
+  I := 1;
+  while I <= L do
+  begin
+    if (U8[I] = '%') and (I + 2 <= L) and
+       IsHexChar(Char(U8[I + 1])) and IsHexChar(Char(U8[I + 2])) then
+    begin
+      H1 := HexValue(Char(U8[I + 1]));
+      H2 := HexValue(Char(U8[I + 2]));
+      ByteValue := (H1 shl 4) or H2;
+      Inc(N);
+      Bytes[N - 1] := ByteValue;
+      Inc(I, 3);
+    end
+    else
+    begin
+      Inc(N);
+      Bytes[N - 1] := Byte(U8[I]);
+      Inc(I);
+    end;
+  end;
+  SetLength(Bytes, N);
+  Result := DecodeUtf8Replacement(Bytes);
+end;
+
+function FormEncode(const S: string): string;
+const
+  Hex: array[0..15] of Char = ('0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F');
+var
+  U8: UTF8String;
+  I, L, B: Integer;
+  SB: TStringBuilder;
+begin
+  U8 := TGpUtf8.Encode(S);
+  L := Length(U8);
+  SB := TStringBuilder.Create;
+  try
+    for I := 1 to L do
+    begin
+      B := Byte(U8[I]);
+      if B = Ord(' ') then
+        SB.Append('+')
+      else if ((B >= Ord('A')) and (B <= Ord('Z'))) or
+              ((B >= Ord('a')) and (B <= Ord('z'))) or
+              ((B >= Ord('0')) and (B <= Ord('9'))) or
+              (B = Ord('*')) or (B = Ord('-')) or
+              (B = Ord('.')) or (B = Ord('_')) then
+        SB.Append(Char(B))
+      else
+      begin
+        SB.Append('%');
+        SB.Append(Hex[B shr 4]);
+        SB.Append(Hex[B and $0F]);
+      end;
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function CompareNames(const ALeft, ARight: string): Integer;
+var
+  I, L, MinLen: Integer;
+  C1, C2: Char;
+begin
+  L := Length(ALeft);
+  MinLen := L;
+  if Length(ARight) < MinLen then
+    MinLen := Length(ARight);
+  for I := 1 to MinLen do
+  begin
+    C1 := ALeft[I];
+    C2 := ARight[I];
+    if C1 < C2 then
+      Exit(-1);
+    if C1 > C2 then
+      Exit(1);
+  end;
+  if L < Length(ARight) then
+    Exit(-1);
+  if L > Length(ARight) then
+    Exit(1);
+  Result := 0;
+end;
+
+constructor TGpUrlSearchParams.Create;
+begin
+  inherited Create;
+  FItems := TList<TGpUrlSearchParam>.Create;
+end;
+
+constructor TGpUrlSearchParams.Create(const AQuery: string);
+var
+  Q, Piece: string;
+  I, P, Start, L: Integer;
+  Item: TGpUrlSearchParam;
+begin
+  Create;
+  Q := AQuery;
+  if Q = '' then
+    Exit;
+  if Q[1] = '?' then
+    Q := Copy(Q, 2, MaxInt);
+  if Q = '' then
+    Exit;
+
+  Start := 1;
+  L := Length(Q);
+  I := 1;
+  while I <= L + 1 do
+  begin
+    if (I > L) or (Q[I] = '&') then
+    begin
+      Piece := Copy(Q, Start, I - Start);
+      if Piece <> '' then
+      begin
+        P := Pos('=', Piece);
+        if P = 0 then
+        begin
+          Item.Name := FormDecode(Piece);
+          Item.Value := '';
+        end
+        else
+        begin
+          Item.Name := FormDecode(Copy(Piece, 1, P - 1));
+          Item.Value := FormDecode(Copy(Piece, P + 1, MaxInt));
+        end;
+        FItems.Add(Item);
+      end;
+      Start := I + 1;
+    end;
+    Inc(I);
+  end;
+end;
+
+destructor TGpUrlSearchParams.Destroy;
+begin
+  FItems.Free;
+  inherited Destroy;
+end;
+
+procedure TGpUrlSearchParams.Append(const AName, AValue: string);
+var
+  Item: TGpUrlSearchParam;
+begin
+  Item.Name := AName;
+  Item.Value := AValue;
+  FItems.Add(Item);
+end;
+
+procedure TGpUrlSearchParams.Delete(const AName: string);
+var
+  I: Integer;
+begin
+  for I := FItems.Count - 1 downto 0 do
+    if FItems[I].Name = AName then
+      FItems.Delete(I);
+end;
+
+procedure TGpUrlSearchParams.Delete(const AName, AValue: string);
+var
+  I: Integer;
+begin
+  for I := FItems.Count - 1 downto 0 do
+    if (FItems[I].Name = AName) and (FItems[I].Value = AValue) then
+      FItems.Delete(I);
+end;
+
+function TGpUrlSearchParams.Get(const AName: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to FItems.Count - 1 do
+    if FItems[I].Name = AName then
+      Exit(FItems[I].Value);
+end;
+
+function TGpUrlSearchParams.GetAll(const AName: string): TArray<string>;
+var
+  I: Integer;
+begin
+  Result := nil;
+  for I := 0 to FItems.Count - 1 do
+    if FItems[I].Name = AName then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := FItems[I].Value;
+    end;
+end;
+
+function TGpUrlSearchParams.Has(const AName: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to FItems.Count - 1 do
+    if FItems[I].Name = AName then
+      Exit(True);
+end;
+
+function TGpUrlSearchParams.Has(const AName, AValue: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to FItems.Count - 1 do
+    if (FItems[I].Name = AName) and (FItems[I].Value = AValue) then
+      Exit(True);
+end;
+
+procedure TGpUrlSearchParams.&Set(const AName, AValue: string);
+var
+  I, FirstIdx: Integer;
+  Item: TGpUrlSearchParam;
+begin
+  FirstIdx := -1;
+  for I := 0 to FItems.Count - 1 do
+    if FItems[I].Name = AName then
+    begin
+      FirstIdx := I;
+      Break;
+    end;
+
+  if FirstIdx < 0 then
+  begin
+    Append(AName, AValue);
+    Exit;
+  end;
+
+  Item := FItems[FirstIdx];
+  Item.Value := AValue;
+  FItems[FirstIdx] := Item;
+  for I := FItems.Count - 1 downto 0 do
+    if (I <> FirstIdx) and (FItems[I].Name = AName) then
+      FItems.Delete(I);
+end;
+
+procedure TGpUrlSearchParams.Sort;
+var
+  I, J: Integer;
+  Key: TGpUrlSearchParam;
+begin
+  for I := 1 to FItems.Count - 1 do
+  begin
+    Key := FItems[I];
+    J := I - 1;
+    while (J >= 0) and (CompareNames(FItems[J].Name, Key.Name) > 0) do
+    begin
+      FItems[J + 1] := FItems[J];
+      Dec(J);
+    end;
+    FItems[J + 1] := Key;
+  end;
+end;
+
+function TGpUrlSearchParams.Serialize: string;
+var
+  I: Integer;
+  SB: TStringBuilder;
+begin
+  SB := TStringBuilder.Create;
+  try
+    for I := 0 to FItems.Count - 1 do
+    begin
+      if I > 0 then
+        SB.Append('&');
+      SB.Append(FormEncode(FItems[I].Name));
+      SB.Append('=');
+      SB.Append(FormEncode(FItems[I].Value));
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function TGpUrlSearchParams.ToString: string;
+begin
+  Result := Serialize;
+end;
+
+function TGpUrlSearchParams.GetEnumerator: TList<TGpUrlSearchParam>.TEnumerator;
+begin
+  Result := FItems.GetEnumerator;
+end;
+
+function TGpUrlSearchParams.Count: Integer;
+begin
+  Result := FItems.Count;
 end;
 
 class function TGpUrl.SchemeKindFor(const AScheme: string): TGpUrlSchemeKind;
