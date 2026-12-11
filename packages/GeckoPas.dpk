@@ -28,6 +28,7 @@ contains
   Gp.Punycode in '..\src\Gp.Base\Gp.Punycode.pas',
   Gp.Idna in '..\src\Gp.Base\Gp.Idna.pas',
   Gp.MimeType in '..\src\Gp.Base\Gp.MimeType.pas',
+  Gp.Stream in '..\src\Gp.Base\Gp.Stream.pas',
   Gp.Collections in '..\src\Gp.Base\Gp.Collections.pas',
   Gp.Url in '..\src\Gp.Url\Gp.Url.pas',
   Gp.Html.Tokenizer in '..\src\Gp.Html\Gp.Html.Tokenizer.pas',
