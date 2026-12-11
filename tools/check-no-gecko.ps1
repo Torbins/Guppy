@@ -4,8 +4,8 @@
 
 # PLAN steps 15/62: GeckoPas must not link or embed Gecko/SpiderMonkey/XPCOM.
 # 1. No native sources/binaries tracked outside firefox/ + llvm-project/.
-# 2. No Gecko/XPCOM/SpiderMonkey identifiers in Pascal code (comments ignored).
-# 3. No Gecko runtime DLL names in Pascal string literals (external/LoadLibrary).
+# 2. No Gecko/XPCOM/SpiderMonkey identifiers in Pascal + include code (comments ignored).
+# 3. No Gecko runtime DLL names in Pascal + include string literals (external/LoadLibrary).
 # 4. With -BinDir: no built .exe/.dll/.bpl imports a Gecko runtime DLL.
 
 [CmdletBinding()]
@@ -26,7 +26,11 @@ foreach ($f in Get-TrackedFiles @('*')) {
 }
 
 $root = Get-RepoRoot
-foreach ($f in Get-TrackedFiles @('src/*.pas', 'packages/*.dpk', 'tests/*.pas', 'tests/*.dpr', 'samples/*.pas', 'samples/*.dpr')) {
+foreach ($f in Get-TrackedFiles @(
+  'src/*.pas', 'src/*.inc', 'packages/*.dpk', 'packages/*.inc',
+  'tests/*.pas', 'tests/*.dpr', 'tests/*.inc',
+  'samples/*.pas', 'samples/*.dpr', 'samples/*.inc'
+)) {
   $text = [IO.File]::ReadAllText((Join-Path $root $f))
   $parts = Split-PascalSource $text
   foreach ($m in [regex]::Matches($parts.Code, $geckoIdent)) {

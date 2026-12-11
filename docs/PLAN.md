@@ -116,7 +116,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 14.b ✅ `TGpLength` (Double value + `TGpLengthUnit`: px/em/rem/%/vw/vh/vmin/vmax/pt/pc/in/cm/mm/q/ch/ex/number/auto/unknown) with `class operator`s in `Gp.Types`; `Px`/`Em`/`Rem`/`Percent`/`Number`/`Auto`/`Zero`; `Add`/`Subtract`(same unit, else `EConvertError`)/`Multiply`/`Divide`/`Negative`/`Equal`; `IsZero`/`IsAuto`/`IsAbsolute`/`IsRelative`. Field named `LengthUnit` (`Unit` reserved). Verified `GpLengthTests`.
     - 14.c ✅ `TGpColor` (sRGB + alpha Double, `Gp.Color`; `Create`/`FromRgba8`/`Transparent`/`Black`/`White`, `ToRgba`, `ToCssString` rgb/rgba, `=`, `TryParseCssColor`, `TryParseCssColorRgba`) — **`TryParseCssColor` moved out of `Gp.RendererSoft`** into `TGpColor.TryParseCssColorRgba`; re-pointed `Gp.RendererSoft` + `GpRendererDirect2D`/`GpRendererFmx`/`GpRendererSkia` + tests; removed duplicated `Hex*`/`SplitCsv`/`ClampByte`/`AsciiLowerLocal` helpers. Verified `GpColorTests`.
     - 14.d ✅ `TGpMatrix` (2D affine; 3D later) for transforms (39). Fields `A,B,C,D,E,F`; convention `x' = A*x + C*y + E`, `y' = B*x + D*y + F`. `Create`, `Identity`, `Translation`, `Scaling`, `Rotation`, `Multiply` operator, `Equal`, `NotEqual`, `TransformPoint`, `TransformVector`, `TryInverse`, `IsIdentity`. Verified `GpGeometryTests`.
-15. ✅ **No-Gecko check.** `tools/check-no-gecko.ps1` (R4), run by `tools/run-tests.ps1`.
+15. ✅ **No-Gecko check.** `tools/check-no-gecko.ps1` (R4), run by `tools/run-tests.ps1`. Scans Pascal `.pas`/`.dpr` + include `.inc`, packages, tests/samples for forbidden Gecko identifiers + DLL names; rejects tracked native/binary artifacts; `-BinDir` checks PE import + delay-import tables. Negative probes verified.
 
 ---
 

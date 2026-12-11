@@ -4,7 +4,7 @@ Windows PowerShell 5.1 scripts; no Gecko build, no extra installs.
 
 - `run-tests.ps1` — clean out-of-tree build of `packages/*.dpk` and every `tests/**/*.dpr`, runs each test, fails on build error / non-zero exit / `FAIL` line / memory-leak report, runs the checks below (incl. PE imports of built binaries). Options: `-Filter <name>`, `-OutDir`, `-Keep`, `-SkipPackages`, `-SkipChecks`, `-TimeoutSec`.
 - `check-style.ps1` — no `with`/`goto`/`FreeOnTerminate`; no `GetMem`/`ReallocMem`/`AllocMem`/`FillChar` in `src/`; MPL-2.0 header on Pascal + tool files. Comments and strings ignored.
-- `check-no-gecko.ps1` — no tracked native sources/binaries; no Gecko/XPCOM/SpiderMonkey identifiers in Pascal code; no Gecko DLL names in string literals; `-BinDir <dir>` scans PE import/delay-import tables (`-ListImports` prints them).
+- `check-no-gecko.ps1` — no tracked native sources/binaries; no Gecko/XPCOM/SpiderMonkey identifiers in Pascal + include code; no Gecko DLL names in string literals; `-BinDir <dir>` scans PE import/delay-import tables (`-ListImports` prints them).
 - `GpScan.psm1` — shared helpers (Pascal comment/string splitter, PE import reader).
 
 ```

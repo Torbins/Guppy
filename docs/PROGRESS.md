@@ -67,6 +67,12 @@ Step 14 verification run, 2026-12-11, dcc64 37.0 Win64, same command: **255/255 
 - `GpGeometryTests`, `GpLengthTests`, `GpColorTests` PASS; `GpGeometryTests` adds `TGpMatrix` identity, construction, transforms, composition order, inverse, singular-matrix, equality, translation/scaling/rotation, and vector tests.
 - Conformance output unchanged; no new conformance claim.
 
+Step 15 verification run, 2026-12-11, dcc64 37.0 Win64, same command: **255/255 passed** —
+- `check-style.ps1`, `check-no-gecko.ps1`, all packages, default + SafeMM modes, and leak checks PASS; 252 built binaries scanned for forbidden imports.
+- Added `.inc` scanning for forbidden Gecko identifiers + DLL references in `src`, `packages`, `tests`, `samples`; tracked-native rejection + PE import/delay-import scanning remain.
+- Negative probes verified `.pas`, `.inc`, native-source rejection; comments ignored; `-BinDir` + `-ListImports`; repository clean.
+- Conformance output unchanged; no new conformance claim.
+
 Previous run 2026-12-10, dcc64 37.0 Win64: **87/87 passed** —
 - `check-style.ps1` PASS (no `with`/`goto`/`FreeOnTerminate`; no `GetMem`/`FillChar` in `src/`; MPL headers), `check-no-gecko.ps1` PASS (sources + PE imports of all built binaries).
 - Packages `GeckoPas`, `GeckoPas.Vcl`, `GeckoPas.Fmx` build.
