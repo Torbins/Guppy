@@ -20,7 +20,7 @@ GeckoPas is **Pascal**, not C++ translated token-for-token.
 - `TEncoding`, `TEncoding.UTF8/UTF16LE/UTF16BE`, `Convert`, `GetByteCount`, `GetBytes`, `GetString`.
 - `Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Unicode`, `TGpTextEncoding`, `TGpStringSpan`, `TGpUtf8Span`, `TGpUtf16Span`.
 - Explicit `Decode`, `Encode`, `TryDecode`, replacement policy, BOM, invalid-input policy. `Content-Type`, `<meta charset>`, URL encoding separate from string casts.
-- `TStringHelper`, own `Gp.Types` helpers; `TArray` for arrays; verify `TArrayHelper` before using. Culture-invariant. No `Pos`/`Copy` byte confusion. No locale-dependent lowercasing for CSS/URLs; use explicit ASCII/Unicode modes.
+- `TStringHelper`, own `Gp.Types` helpers; `TArray` for arrays; `System.Generics.Collections.TArray` static helpers verified; `TArrayHelper` not available. Culture-invariant. No `Pos`/`Copy` byte confusion. No locale-dependent lowercasing for CSS/URLs; use explicit ASCII/Unicode modes.
 - `{$HIGHCHARUNICODE}` / `{$ZEROBASEDSTRINGS}` policy verified; **avoid** `PChar` arithmetic unless documented.
 
 ## Strings examples
@@ -69,7 +69,7 @@ Use `record` with managed fields. **Win64 Delphi 37 verified:** `class operator 
 
 ## Record helpers for intrinsic types
 
-`TStringHelper`, `Gp.Types`, verified `TArrayHelper` where available: `Integer`, `Cardinal`, `Int64`, `UInt64`, `NativeInt`, `NativeUInt`, `Byte`, `Word`, `ShortInt`, `Smallint`, `Single`, `Double`, `Extended`, `Currency`, `Boolean`, `ByteBool`, `WordBool`, `LongBool`, `Pointer`, `PChar`, `PWideChar`, `PAnsiChar`, `PUTF8Char`, `TGUID`, `TDateTime`, `Variant`, `TBytes`, `string`, `UTF8String`, `UnicodeString`, `RawByteString`. `IsEmpty`, `Split`, `Trim`, `Contains`, `StartsWith`, `EndsWith`, `Replace`, `ToInteger`, `TryToInteger`, `ToLower`, `ToUpper`, `IndexOf`, `Substring`, `Pad*`, `Join`, `ToHex`. Pure; encoding-safe; no conflicting built-ins; scoped names; test `TStringHelper` interactions.
+`TStringHelper`, `Gp.Types`, verified `TArray` where available: `Integer`, `Cardinal`, `Int64`, `UInt64`, `NativeInt`, `NativeUInt`, `Byte`, `Word`, `ShortInt`, `Smallint`, `Single`, `Double`, `Extended`, `Currency`, `Boolean`, `ByteBool`, `WordBool`, `LongBool`, `Pointer`, `PChar`, `PWideChar`, `PAnsiChar`, `PUTF8Char`, `TGUID`, `TDateTime`, `Variant`, `TBytes`, `string`, `UTF8String`, `UnicodeString`, `RawByteString`. `IsEmpty`, `Split`, `Trim`, `Contains`, `StartsWith`, `EndsWith`, `Replace`, `ToInteger`, `TryToInteger`, `ToLower`, `ToUpper`, `IndexOf`, `Substring`, `Pad*`, `Join`, `ToHex`. Pure; encoding-safe; no conflicting built-ins; scoped names; test `TStringHelper` interactions. Own `TGp*Helper` record helpers must not shadow SysUtils helpers; string extras are `GpStringIsEmptyOrWhitespace`, `GpStringOrDefault`.
 
 ## Inline variables
 

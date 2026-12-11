@@ -56,12 +56,6 @@ type
     function ToHex: string;
   end;
 
-  TGpStringHelper = record helper for string
-  public
-    function IsEmptyOrWhitespace: Boolean; inline;
-    function OrDefault(const ADefault: string): string; inline;
-  end;
-
   TGpSize = record
     Width: Integer;
     Height: Integer;
@@ -191,6 +185,9 @@ type
     function ToCardinal: Cardinal; inline;
   end;
 
+function GpStringIsEmptyOrWhitespace(const S: string): Boolean; inline;
+function GpStringOrDefault(const S, ADefault: string): string; inline;
+
 implementation
 
 function TGpIntegerHelper.Clamp(const AMin, AMax: Integer): Integer;
@@ -292,17 +289,17 @@ begin
   end;
 end;
 
-function TGpStringHelper.IsEmptyOrWhitespace: Boolean;
+function GpStringIsEmptyOrWhitespace(const S: string): Boolean;
 begin
-  Result := Trim(Self) = '';
+  Result := Trim(S) = '';
 end;
 
-function TGpStringHelper.OrDefault(const ADefault: string): string;
+function GpStringOrDefault(const S, ADefault: string): string;
 begin
-  if Self = '' then
+  if S = '' then
     Result := ADefault
   else
-    Result := Self;
+    Result := S;
 end;
 
 class function TGpSize.Create(const AWidth, AHeight: Integer): TGpSize;

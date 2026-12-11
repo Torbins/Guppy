@@ -40,7 +40,7 @@ OS=Windows
 - `TCustomAttribute`; `System.Rtti`; `TRttiContext`; `TRttiType`; `TValue`; `TypInfo`; `GetTypeName`; `TypeInfo`; `RttiAttribute` patterns test per binding. **No `Rtti.TRttiContext` namespace assumption.**
 - `TThread.Queue(AThread, AThreadProcedure)` + `System.Classes.CheckSynchronize` global; **not `TThread.CheckSynchronize`.** `TThread.Synchronize`, `TThread.CurrentThread`, `TThreadProcedure`, `TTask.Run(const Func: TProc): ITask`, `ITask.Wait`, `TInterlocked`, `TMonitor`, `TCriticalSection`, `System.SyncObjs`, `System.Threading`. `TMonitor`/`TTask` usage further tested per module. `TGpTry.Capture<T>` converts raised exceptions to `TGpResult<T,TGpError>` inside `TThread.Queue` / `TTask`. No throwing across threads. No shared mutable DOM off-thread.
 - `TGpStatus`, `TGpResult`, `TGpOption`, `TGpError`. `TGpResultKind = (gpResultOk, gpResultError)`. `GpOk`, `GpFailed`, `GpStatusOk`, `GpStatusError`, `GpStatusNotImplemented`, `GpStatusInvalidArgument`. 
-- `TStringHelper`, `string.IsEmpty`, `string.Join`, `string.ToInteger`, `string.Equals`. `TArray` length. **`TArrayHelper` not claimed**; verify before using.
+- `TStringHelper`, `string.IsEmpty`, `string.Join`, `string.ToInteger`, `string.Equals`. `TArray` length. **`TArrayHelper` not declared**; `System.Generics.Collections.TArray` `Contains`, `IndexOf`, `LastIndexOf`, `Concat`, `Copy`, `Sort`, `BinarySearch` verified.
 - `System.SysUtils`, `System.Classes`, `System.StrUtils`, `System.Character`, `System.Math`, `System.Variants`, `System.Hash`, `System.NetEncoding`, `System.IOUtils`, `System.Zip`, `System.ZLib`, `System.RegularExpressions`, `System.DateUtils`. Wrap; not Gecko.
 
 ## Required compiler baseline
@@ -86,7 +86,8 @@ Modern Embarcadero Delphi, Win64. Keep features in `tests/CompilerFeatures`. Do 
 | `class destructor` | dcc64 37.0 | **pass** | untested | unit finalization | no `Synchronize` |
 | `System.Rtti` + `TCustomAttribute` | dcc64 37.0 | **pass** | untested | `TRttiContext` not `Rtti.TRttiContext` | optional |
 | `TStringHelper` | dcc64 37.0 | **pass** | untested | `string.IsEmpty`, `Join`, `ToInteger`, `Equals` | require |
-| `TArrayHelper` | dcc64 37.0 | **untested** | untested | no claim | verify before use |
+| `TArrayHelper` | dcc64 37.0 | **not declared** | untested | no claim | not available; `TArray` helpers verified |
+| `TArray` static helpers | dcc64 37.0 | **pass** | untested | `Contains`, `IndexOf`, `LastIndexOf`, `Concat`, `Copy`, `Sort`, `BinarySearch`, `Create` | `System.Generics.Collections` |
 | readonly fields | dcc64 37.0 | **rejected** | untested | `readonly FX` rejected; `[readonly]` unknown attribute; readonly properties supported | use readonly properties / controlled mutation |
 | `AnsiString(CodePage)` syntax | dcc64 37.0 | **pass** | untested | conversion semantics separate | explicit convert |
 | `UTF8String`→`UnicodeString` silent cast | dcc64 37.0 | **warns** | untested | W1057 | avoid; `UTF8ToString` |

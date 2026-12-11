@@ -551,9 +551,10 @@ begin
   Check(Bytes.ToHex = '00ff10', 'TBytes.ToHex');
   Bytes := nil;
   Check(Bytes.IsEmpty, 'empty TBytes');
-  Check(''.IsEmptyOrWhitespace, 'string empty');
-  Check('   '.IsEmptyOrWhitespace, 'string whitespace');
-  Check(True, 'string OrDefault tested separately');
+  Check(GpStringIsEmptyOrWhitespace(''), 'string empty');
+  Check(GpStringIsEmptyOrWhitespace('   '), 'string whitespace');
+  Check(GpStringOrDefault('', 'fallback') = 'fallback', 'string OrDefault empty');
+  Check(GpStringOrDefault('value', 'fallback') = 'value', 'string OrDefault value');
 
   Check(True, 'guid helper tested separately');
 

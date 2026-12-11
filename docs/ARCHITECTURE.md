@@ -48,7 +48,7 @@ events → JS + Pascal listeners → anonymous methods → queued delivery
 - `TGpList<T>`, `TGpHashMap<K,V>`, `TGpOrderedMap`, `TGpSet<T>`, `TGpTree<T>`, `TGpArena<T>`, `TGpPool<T>`, `TGpResult<T,E>`, `TGpPromise<T>`, `TGpSignal`.
 - `GetEnumerator` + `for-in` on DOM lists, CSS rules, token streams, render tree, attributes, class lists.
 - `reference to procedure/function`, `TProc`, `TFunc`, cancellation, `[weak]`.
-- `TStringHelper`, intrinsic-type helpers in `Gp.Types`, `TArray`, verified `TArrayHelper` where available.
+- `TStringHelper`, intrinsic-type helpers in `Gp.Types`, `TArray`, verified `System.Generics.Collections.TArray` static helpers.
 - inline vars, `for var`, inline `const`, `inline;`, scoped helpers.
 - `class constructor`, `class destructor`, `class operator`, `class var`, `strict`, `sealed`, `abstract`, `final`.
 - `TCustomAttribute` + RTTI for WebIDL/JS exposure later, optional.
