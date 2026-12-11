@@ -36,6 +36,8 @@ var
   P, P2: TGpPointF;
   R, R2: TGpRectF;
   I, I2: TGpInsets;
+  M, M2, M3, MInv: TGpMatrix;
+  PM: TGpPointF;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -48,6 +50,48 @@ begin
   Check(P - P2 = TGpPointF.Create(1.0, -3.0), 'pointf sub');
   Check(P = TGpPointF.Create(1.5, -2.25), 'pointf eq');
   Check(P <> P2, 'pointf neq');
+
+  // TGpMatrix (2D affine; x'=A*x+C*y+E, y'=B*x+D*y+F)
+  M := TGpMatrix.Identity;
+  PM := TGpPointF.Create(3.5, -2.25);
+  Check(M.TransformPoint(PM) = PM, 'matrix identity point');
+  Check(M.TransformVector(PM) = PM, 'matrix identity vector');
+  Check(M.IsIdentity, 'matrix identity');
+  Check(M = TGpMatrix.Create(1, 0, 0, 1, 0, 0), 'matrix identity components');
+  Check(M <> TGpMatrix.Translation(1, 0), 'matrix inequality');
+
+  M := TGpMatrix.Create(1, 2, 3, 4, 5, 6);
+  CheckD(M.TransformPoint(TGpPointF.Create(7, 8)).X, 36, 'matrix transform x');   // 1*7 + 3*8 + 5
+  CheckD(M.TransformPoint(TGpPointF.Create(7, 8)).Y, 52, 'matrix transform y');   // 2*7 + 4*8 + 6
+  CheckD(M.TransformVector(TGpPointF.Create(7, 8)).X, 31, 'matrix vector x');     // no translation
+  CheckD(M.TransformVector(TGpPointF.Create(7, 8)).Y, 46, 'matrix vector y');
+
+  M := TGpMatrix.Translation(10, 20);
+  Check(M.TransformPoint(TGpPointF.Create(1, 2)) = TGpPointF.Create(11, 22), 'matrix translation');
+  M := TGpMatrix.Scaling(2, 3);
+  Check(M.TransformPoint(TGpPointF.Create(4, 5)) = TGpPointF.Create(8, 15), 'matrix scaling');
+  M := TGpMatrix.Scaling(4);
+  Check(M.TransformPoint(TGpPointF.Create(2, 3)) = TGpPointF.Create(8, 12), 'matrix uniform scaling');
+  M := TGpMatrix.Rotation(PI / 2);
+  PM := M.TransformPoint(TGpPointF.Create(1, 0));
+  CheckD(PM.X, 0, 'matrix rotation x');
+  CheckD(PM.Y, 1, 'matrix rotation y');
+
+  M := TGpMatrix.Translation(10, 20);
+  M2 := TGpMatrix.Scaling(2, 3);
+  M3 := M * M2;   // scale first, then translate
+  Check(M3.TransformPoint(TGpPointF.Create(1, 1)) = TGpPointF.Create(12, 23), 'matrix multiply translate*scale');
+  M3 := M2 * M;   // translate first, then scale
+  Check(M3.TransformPoint(TGpPointF.Create(1, 1)) = TGpPointF.Create(22, 63), 'matrix multiply scale*translate');
+
+  M := TGpMatrix.Create(1, 2, 3, 4, 5, 6);   // determinant -2
+  Check(M.TryInverse(MInv), 'matrix inverse');
+  PM := TGpPointF.Create(7, 8);
+  CheckD((M * MInv).TransformPoint(PM).X, PM.X, 'matrix inverse left x');
+  CheckD((M * MInv).TransformPoint(PM).Y, PM.Y, 'matrix inverse left y');
+  CheckD((MInv * M).TransformPoint(PM).X, PM.X, 'matrix inverse right x');
+  CheckD((MInv * M).TransformPoint(PM).Y, PM.Y, 'matrix inverse right y');
+  Check(not TGpMatrix.Create(1, 2, 2, 4, 0, 0).TryInverse(MInv), 'matrix singular inverse');
 
   // TGpRectF
   R := TGpRectF.Create(1.0, 2.0, 10.0, 4.0);

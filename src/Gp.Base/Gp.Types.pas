@@ -139,6 +139,26 @@ type
     class operator NotEqual(const ALeft, ARight: TGpPointF): Boolean; inline;
   end;
 
+  { 2D affine matrix. Points transform as:
+      x' = A*x + C*y + E
+      y' = B*x + D*y + F }
+  TGpMatrix = record
+    A, B, C, D, E, F: Double;
+    class function Create(const AA, AB, AC, AD, AE, AF: Double): TGpMatrix; static; inline;
+    class function Identity: TGpMatrix; static; inline;
+    class function Translation(const ADX, ADY: Double): TGpMatrix; static; inline;
+    class function Scaling(const ASX, ASY: Double): TGpMatrix; overload; static; inline;
+    class function Scaling(const AScale: Double): TGpMatrix; overload; static; inline;
+    class function Rotation(const AAngleRadians: Double): TGpMatrix; static; inline;
+    class operator Multiply(const ALeft, ARight: TGpMatrix): TGpMatrix; inline;
+    class operator Equal(const ALeft, ARight: TGpMatrix): Boolean; inline;
+    class operator NotEqual(const ALeft, ARight: TGpMatrix): Boolean; inline;
+    function TransformPoint(const APoint: TGpPointF): TGpPointF; inline;
+    function TransformVector(const AVector: TGpPointF): TGpPointF; inline;
+    function TryInverse(out AInverse: TGpMatrix): Boolean;
+    function IsIdentity: Boolean; inline;
+  end;
+
   { Double-precision rectangle (Left/Top origin + Width/Height). }
   TGpRectF = record
     Left: Double;
@@ -556,6 +576,110 @@ end;
 class operator TGpPointF.NotEqual(const ALeft, ARight: TGpPointF): Boolean;
 begin
   Result := not (ALeft = ARight);
+end;
+
+class function TGpMatrix.Create(const AA, AB, AC, AD, AE, AF: Double): TGpMatrix;
+begin
+  Result.A := AA;
+  Result.B := AB;
+  Result.C := AC;
+  Result.D := AD;
+  Result.E := AE;
+  Result.F := AF;
+end;
+
+class function TGpMatrix.Identity: TGpMatrix;
+begin
+  Result := Create(1, 0, 0, 1, 0, 0);
+end;
+
+class function TGpMatrix.Translation(const ADX, ADY: Double): TGpMatrix;
+begin
+  Result := Create(1, 0, 0, 1, ADX, ADY);
+end;
+
+class function TGpMatrix.Scaling(const ASX, ASY: Double): TGpMatrix;
+begin
+  Result := Create(ASX, 0, 0, ASY, 0, 0);
+end;
+
+class function TGpMatrix.Scaling(const AScale: Double): TGpMatrix;
+begin
+  Result := Create(AScale, 0, 0, AScale, 0, 0);
+end;
+
+class function TGpMatrix.Rotation(const AAngleRadians: Double): TGpMatrix;
+var
+  CosAngle, SinAngle: Double;
+begin
+  CosAngle := Cos(AAngleRadians);
+  SinAngle := Sin(AAngleRadians);
+  Result := Create(CosAngle, SinAngle, -SinAngle, CosAngle, 0, 0);
+end;
+
+class operator TGpMatrix.Multiply(const ALeft, ARight: TGpMatrix): TGpMatrix;
+begin
+  Result.A := ALeft.A * ARight.A + ALeft.C * ARight.B;
+  Result.B := ALeft.B * ARight.A + ALeft.D * ARight.B;
+  Result.C := ALeft.A * ARight.C + ALeft.C * ARight.D;
+  Result.D := ALeft.B * ARight.C + ALeft.D * ARight.D;
+  Result.E := ALeft.A * ARight.E + ALeft.C * ARight.F + ALeft.E;
+  Result.F := ALeft.B * ARight.E + ALeft.D * ARight.F + ALeft.F;
+end;
+
+class operator TGpMatrix.Equal(const ALeft, ARight: TGpMatrix): Boolean;
+begin
+  Result := (ALeft.A = ARight.A) and (ALeft.B = ARight.B) and
+            (ALeft.C = ARight.C) and (ALeft.D = ARight.D) and
+            (ALeft.E = ARight.E) and (ALeft.F = ARight.F);
+end;
+
+class operator TGpMatrix.NotEqual(const ALeft, ARight: TGpMatrix): Boolean;
+begin
+  Result := not (ALeft = ARight);
+end;
+
+function TGpMatrix.TransformPoint(const APoint: TGpPointF): TGpPointF;
+begin
+  Result.X := A * APoint.X + C * APoint.Y + E;
+  Result.Y := B * APoint.X + D * APoint.Y + F;
+end;
+
+function TGpMatrix.TransformVector(const AVector: TGpPointF): TGpPointF;
+begin
+  Result.X := A * AVector.X + C * AVector.Y;
+  Result.Y := B * AVector.X + D * AVector.Y;
+end;
+
+function TGpMatrix.TryInverse(out AInverse: TGpMatrix): Boolean;
+var
+  Det: Double;
+  InvA, InvB, InvC, InvD: Double;
+begin
+  Det := A * D - B * C;
+  if Det = 0 then
+  begin
+    AInverse := Identity;
+    Result := False;
+    Exit;
+  end;
+
+  InvA := D / Det;
+  InvB := -B / Det;
+  InvC := -C / Det;
+  InvD := A / Det;
+  AInverse.A := InvA;
+  AInverse.B := InvB;
+  AInverse.C := InvC;
+  AInverse.D := InvD;
+  AInverse.E := (C * F - D * E) / Det;
+  AInverse.F := (B * E - A * F) / Det;
+  Result := True;
+end;
+
+function TGpMatrix.IsIdentity: Boolean;
+begin
+  Result := Self = Identity;
 end;
 
 class function TGpRectF.Create(const ALeft, ATop, AWidth, AHeight: Double): TGpRectF;
