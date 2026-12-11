@@ -14,7 +14,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.NetEncoding, System.Types,
-  System.Generics.Collections, Gp.Base, Gp.TextEncoding, Gp.Utf8, Gp.Utf16;
+  System.Generics.Collections, Gp.Base, Gp.Idna, Gp.TextEncoding, Gp.Utf8, Gp.Utf16;
 
 type
   EGpUrlException = class(Exception);
@@ -1384,6 +1384,30 @@ begin
         Host := PercentDecodedHost;
       end;
       Host := LowerCase(Host);
+      { IDNA2008 ToASCII for non-ASCII hosts in special schemes (RFC 5891). }
+      if (TGpUrl.SchemeKindFor(AReference.Scheme) in
+           [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) then
+      begin
+        var HasNonAscii: Boolean := False;
+        var Ch: Char;
+        for Ch in Host do
+        begin
+          if Ord(Ch) > $7F then
+          begin
+            HasNonAscii := True;
+            Break;
+          end;
+        end;
+        if HasNonAscii then
+        begin
+          var AsciiHost: UnicodeString;
+          var IdnaError: TGpIdnaError;
+          AsciiHost := TGpIdna.ToAscii(Host, IdnaError);
+          if IdnaError <> gieNone then
+            Exit(False);
+          Host := AsciiHost;
+        end;
+      end;
       Ipv4Result := ParseIpv4Host(Host, NormalizedHost);
       if Ipv4Result = gpIpv4Invalid then
         Exit(False);
