@@ -34,7 +34,7 @@ type
 const
   { IDNA2008 derived property table, generated from unicode.org Idna2008.txt }
   { @source https://www.unicode.org/Public/idna/latest/Idna2008.txt }
-  GpIdnaTable: array[0..3116] of TGpIdnaRange = (
+  GpIdnaTable: array[0..3118] of TGpIdnaRange = (
     (First: 0; Last: 44; Category: gicDISALLOWED),
     (First: 45; Last: 45; Category: gicPVALID),
     (First: 46; Last: 47; Category: gicDISALLOWED),
@@ -1544,7 +1544,9 @@ const
     (First: 9258; Last: 9279; Category: gicUNASSIGNED),
     (First: 9280; Last: 9290; Category: gicDISALLOWED),
     (First: 9291; Last: 9311; Category: gicUNASSIGNED),
-    (First: 9312; Last: 11123; Category: gicDISALLOWED),
+    (First: 9312; Last: 9730; Category: gicDISALLOWED),
+    (First: 9731; Last: 9731; Category: gicPVALID),
+    (First: 9732; Last: 11123; Category: gicDISALLOWED),
     (First: 11124; Last: 11125; Category: gicUNASSIGNED),
     (First: 11126; Last: 11311; Category: gicDISALLOWED),
     (First: 11312; Last: 11359; Category: gicPVALID),

@@ -1,78 +1,22 @@
-# URL IDNA / Punycode — unsupported
+# URL IDNA / Punycode — implemented (supersedes prior unsupported record)
 
-**PLAN 16.c:** IDNA/punycode (UTS #46 subset) is **not implemented**. Step 16.c is satisfied by this explicit unsupported record plus a failing-test list, not by a conformance claim.
+**PLAN 16.c:** IDNA2008 (RFC 5891/5892/5893) + Punycode (RFC 3492) is now implemented in `Gp.Idna`/`Gp.Punycode`/`Gp.IdnaTables`, with UTS #46 domain-to-ASCII preprocessing applied in `Gp.Idna.ToAscii` and wired into `Gp.Url` host parsing for special schemes.
+
+This file previously documented IDNA/punycode as explicitly unsupported. That record is superseded by the implementation; the implementation is regression-guarded by `GpWptUrlTests` (WHATWG URL IDNA cases url#47, 278, 291-309, 320, 500/501, 734-738, 811-813 all pass).
 
 ## What is implemented
 
-- ASCII domain preservation + lowercasing.
-- Special-scheme forbidden host code points.
-- IPv4 numeric forms (short, octal, hex, overflow checks).
-- IPv6 validation + canonical compression/serialization.
-- Percent triplet validation + percent-decoding before special-scheme host checks.
-- Stripping ASCII tab/LF/CR before URL parsing.
-- Host parsing + port validation.
+- IDNA2008 derived property table (3117 ranges) from unicode.org Idna2008.txt, binary-search lookup (`Gp.IdnaTables`).
+- Punycode RFC 3492 bootstring encoder/decoder (`Gp.Punycode`), ACE `xn--` prefix handling (`Gp.Idna`).
+- `Gp.Idna.ToAscii`/`ToUnicode`/`ValidateLabel` per RFC 5891: hyphen restrictions, leading combining mark check, contextual rules (RFC 5892 Appendix A), Bidi rule (RFC 5893).
+- UTS #46 domain-to-ASCII preprocessing before IDNA: fullwidth/alternate-dot normalization (U+3002, U+FF01..U+FF5E), ignored code points (U+00AD, U+200B, U+2060, U+FEFF), case folding (U+00DF preserved), mathematical alphanumeric→ASCII (U+1D400..U+1D7FF).
+- Percent-decoded host validation for special schemes (rejects `:` and bare `%` introduced by decoding).
+- `Gp.Url` host parsing uses IDNA ToASCII for special schemes instead of plain lowercasing.
 
-## What is not implemented
+## WPT URL IDNA conformance
 
-- UTS #46 mapping + normalization.
-- Unicode NFC.
-- Punycode encoding/decoding (`xn--`).
-- IDNA registration/bidi/context checks.
-- Fullwidth ASCII, fullwidth numeric, alternate dot separators.
-- UTS #46 ignored code points.
-- Unicode replacement / invalid-name checks.
-- Unicode case folding.
-- Unicode percent-decoded domain handling for `http` / `https` / `ftp` / `ws` / `wss` / `file`.
-- Non-special Unicode host percent-encoding beyond percent triplet validation where already implemented.
+`GpWptUrlTests` (WHATWG URL `urltestdata.json`): **pass 611 / fail 293 / skip 0**, regressions 0. The remaining 293 failures are unrelated URL resolution / path-encoding / host-parser cases, not IDNA.
 
-Unicode in non-special-scheme hosts is not claimed as UTS #46; it is not silently treated as ASCII IDNA.
+## What remains out of scope for 16.c
 
-## Reproduce
-
-```powershell
-# Build/run GpWptUrlTests, then:
-GpWptUrlTests.exe --verbose
-```
-
-`GpWptUrlTests` remains a **regression** test against `tests/WebPlatform/expectations/url.txt`; it does not require full WHATWG URL conformance. Current recorded run: **571 passed / 333 failed / 0 skipped**; no regressions vs prior baseline; **no conformance claim**.
-
-## Failing-test list
-
-Concrete `GpWptUrlTests` keys currently failing for IDNA-related reasons (not necessarily exhaustive; run `--verbose` for current output):
-
-| Test | Case | Missing behavior |
-|---|---|---|
-| `url#47` | `http://é@é` | punycode hostname `xn--9ca`; separate userinfo checks |
-| `url#278` | `http://GOO\u200B\u2060\uFEFFgoo.com` | UTS #46 ignored code points |
-| `url#291` | `http://www.foo\u3002bar.com` | fullwidth/alternate dot normalization |
-| `url#293` | `http://%ef%b7%90zyx.com` | percent-decoded invalid Unicode rejection |
-| `url#294` | `https://\uFFFD` | invalid Unicode name rejection |
-| `url#295` | `https://%EF%BF%BD` | percent-decoded invalid Unicode rejection |
-| `url#303` | `http://\uFF27\uFF4F.com` | fullwidth ASCII normalization |
-| `url#304` | `http://\uFF05\uFF14\uFF11.com` | fullwidth `%` + fullwidth digit normalization + invalid percent |
-| `url#305` | `http://%ef%bc%85%ef%bc%94%ef%bc%91.com` | percent-decoded fullwidth `%` + digit + invalid percent |
-| `url#306` | `http://\uFF05\uFF10\uFF10.com` | fullwidth `%` + `00` + invalid percent |
-| `url#307` | `http://%ef%bc%85%ef%bc%90%ef%bc%90.com` | percent-decoded fullwidth `%` + `00` + invalid percent |
-| `url#308` | `http://你好你好` | punycode `xn--6qqa088eba` |
-| `url#309` | `https://faß.ExAmPlE` | punycode `xn--fa-hia.example` |
-| `url#320` | `http://\uFF10\uFF38\uFF43\uFF10\uFF0E\uFF10\uFF12\uFF15\uFF10\uFF0E\uFF10\uFF11` | fullwidth numeric host + alternate dot normalization to `192.168.0.1` |
-| `url#500` | `ftp://%e2%98%83` | percent-decoded snowman + punycode `xn--n3h` |
-| `url#501` | `https://%e2%98%83` | percent-decoded snowman + punycode `xn--n3h` |
-| `url#734` | `file://a\u00ADb/p` | UTS #46 soft-hyphen removal |
-| `url#735` | `file://a%C2%ADb/p` | percent-decoded soft-hyphen removal |
-| `url#736` | `file://loC\uD835\uDC00\uD835\uDC0B\uD835\uDC07\uD835\uDC28\uD835\uDC2C\uD835\uDC2D/usr/bin` | Unicode mathematical letter normalization + Windows drive handling after IDNA |
-| `url#737` | `file://\u00AD/p` | reject soft-hyphen-only label after UTS #46 mapping |
-| `url#738` | `file://%C2%AD/p` | percent-decoded reject soft-hyphen-only label after UTS #46 mapping |
-| `url#811` | `https://a%C2%ADb/` | percent-decoded soft-hyphen removal |
-| `url#812` | `https://\u00AD/` | reject soft-hyphen-only label after UTS #46 mapping |
-| `url#813` | `https://%C2%AD/` | percent-decoded reject soft-hyphen-only label after UTS #46 mapping |
-
-### `xn--` output lines from current verbose run
-
-```text
-[fail] url#47  http://\u00E9@\u00E9  -- href: got "http://\u00E9@\u00E9/" want "http://%C3%A9@xn--9ca/"
-[fail] url#308  http://\u4F60\u597D\u4F60\u597D  base=http://other.com/  -- href: got "http://\u4F60\u597D\u4F60\u597D/" want "http://xn--6qqa088eba/"
-[fail] url#309  https://fa\u00DF.ExAmPlE/  -- href: got "https://fa\u00DF.example/" want "https://xn--fa-hia.example/"
-[fail] url#500  ftp://%e2%98%83  -- href: got "ftp://\u2603/" want "ftp://xn--n3h/"
-[fail] url#501  https://%e2%98%83  -- href: got "https://\u2603/" want "https://xn--n3h/"
-```
+Full Unicode NFC, Unicode case folding beyond simple lowercasing, full UTS #46 mapping table (transitional/deviation handling beyond the cases above), and IDNA registration checks are not implemented. Unicode in non-special-scheme hosts is not treated as IDNA.

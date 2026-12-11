@@ -14,7 +14,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.NetEncoding, System.Types,
-  System.Generics.Collections, Gp.Base, Gp.Idna, Gp.TextEncoding, Gp.Utf8, Gp.Utf16;
+  System.Generics.Collections, Gp.Base, Gp.Idna, Gp.Unicode, Gp.TextEncoding, Gp.Utf8, Gp.Utf16;
 
 type
   EGpUrlException = class(Exception);
@@ -1308,6 +1308,38 @@ begin
   Result := ValidAuthority;
 end;
 
+{ WHATWG userinfo percent-encode: UTF-8 percent-encode non-ASCII code points
+  (e.g. 'é' -> '%C3%A9'); ASCII, including the ':' user:password separator, is
+  preserved. }
+function EncodeUserInfo(const AValue: string): string;
+var
+  I: Integer;
+  CP: Cardinal;
+  U8: UTF8String;
+  Ch: AnsiChar;
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(AValue) do
+  begin
+    CP := Ord(AValue[I]);
+    if (CP >= $D800) and (CP <= $DBFF) and (I < Length(AValue)) then
+    begin
+      CP := $10000 + ((CP - $D800) shl 10) + (Ord(AValue[I + 1]) - $DC00);
+      Inc(I);
+    end;
+    if CP <= $7F then
+      Result := Result + Char(CP)
+    else
+    begin
+      U8 := TGpUtf8.Encode(TGpUnicode.CodePointToString(CP));
+      for Ch in U8 do
+        Result := Result + '%' + IntToHex(Byte(Ch), 2);
+    end;
+    Inc(I);
+  end;
+end;
+
 function ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts): Boolean;
 var
   Auth, UserInfo, HostPort, Host, PortStr, NormalizedHost, Ipv6Host: string;
@@ -1324,6 +1356,10 @@ begin
   begin
     UserInfo := Copy(Auth, 1, P - 1);
     HostPort := Copy(Auth, P + 1, MaxInt);
+    { WHATWG userinfo percent-encode: UTF-8 percent-encode non-ASCII
+      (e.g. 'é' -> '%C3%A9'); ASCII, incl. the ':' user:password separator,
+      is preserved. }
+    UserInfo := EncodeUserInfo(UserInfo);
   end
   else
   begin
@@ -1382,6 +1418,10 @@ begin
         if ContainsForbiddenHostCodePoint(PercentDecodedHost) then
           Exit(False);
         Host := PercentDecodedHost;
+        { A percent-decoded host must not contain a literal ':' (e.g. from
+          %3A) or a bare '%' (e.g. from %25), as those are invalid in a host. }
+        if (Pos(':', Host) > 0) or (Pos('%', Host) > 0) then
+          Exit(False);
       end;
       Host := LowerCase(Host);
       { IDNA2008 ToASCII for non-ASCII hosts in special schemes (RFC 5891). }
@@ -1408,6 +1448,10 @@ begin
           Host := AsciiHost;
         end;
       end;
+      { WHATWG: file://localhost/... is equivalent to file:///... (empty host). }
+      if (TGpUrl.SchemeKindFor(AReference.Scheme) = gpUrlSchemeFile) and
+         (Host = 'localhost') then
+        Host := '';
       Ipv4Result := ParseIpv4Host(Host, NormalizedHost);
       if Ipv4Result = gpIpv4Invalid then
         Exit(False);
@@ -1740,7 +1784,6 @@ begin
     Result := Copy(FParts.UserInfo, 1, P - 1)
   else
     Result := FParts.UserInfo;
-  Result := TGpPercent.Decode(Result);
 end;
 
 function TGpUrl.GetPassword: string;
@@ -1749,7 +1792,7 @@ var
 begin
   P := Pos(':', FParts.UserInfo);
   if P > 0 then
-    Result := TGpPercent.Decode(Copy(FParts.UserInfo, P + 1, MaxInt))
+    Result := Copy(FParts.UserInfo, P + 1, MaxInt)
   else
     Result := '';
 end;

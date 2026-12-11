@@ -40,6 +40,45 @@ implementation
 const
   ACE_PREFIX = 'xn--';
 
+  { UTS #46 mathematical alphanumeric symbol mapping (U+1D400..U+1D7FF),
+    index = CP - $1D400, 0 = no mapping (kept as-is for IDNA). Generated from
+    unicode.org IdnaMappingTable.txt. }
+  GpMathMap: array[0..1061] of Byte = (
+      97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,
+      103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,
+      109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,0,105,106,107,108,109,110,111,112,113,114,
+      115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,
+      121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,0,99,100,
+      0,0,103,0,0,106,107,0,0,110,111,112,113,0,115,116,117,118,119,120,121,122,97,98,99,100,0,102,0,104,105,106,
+      107,108,109,110,0,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,
+      113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,
+      119,120,121,122,97,98,0,100,101,102,103,0,0,106,107,108,109,110,111,112,113,0,115,116,117,118,119,120,121,0,97,98,
+      99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,0,100,101,102,103,0,
+      105,106,107,108,109,0,111,0,0,0,115,116,117,118,119,120,121,0,97,98,99,100,101,102,103,104,105,106,107,108,109,110,
+      111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,
+      117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,
+      97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,
+      103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,
+      109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,
+      115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,
+      121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,
+      101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,
+      107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,
+      113,114,115,116,117,118,119,120,121,122,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,
+      54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57
+    );
+
 function IsCombiningMark(const C: Char): Boolean;
 var
   Cat: TGpUnicodeCategory;
@@ -48,6 +87,55 @@ begin
   Result := (Cat = TGpUnicodeCategory.ucNonSpacingMark) or
             (Cat = TGpUnicodeCategory.ucCombiningMark) or
             (Cat = TGpUnicodeCategory.ucEnclosingMark);
+end;
+
+{ UTS #46 (Unicode IDNA Compatibility Processing) domain-to-ASCII mapping,
+  applied to the whole host before label splitting. Nontransitional: U+00DF
+  (sharp s) stays as-is and is PUNYCODE-encoded rather than mapped to "ss".
+  Mapping:
+    - U+00AD / U+200B / U+2060 / U+FEFF: ignored code points, removed.
+    - U+3002: ideographic full stop -> alternate dot '.'.
+    - U+FF01..U+FF5E: fullwidth -> halfwidth (incl. U+FF0E fullwidth dot -> '.').
+    - everything else: copied, then upper->lower case folded (simple; ß stays ß). }
+function MapUtss46(const AText: UnicodeString): UnicodeString;
+var
+  I: Integer;
+  CP: Cardinal;
+  Mapped: Byte;
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(AText) do
+  begin
+    CP := Ord(AText[I]);
+    if (CP >= $D800) and (CP <= $DBFF) and (I < Length(AText)) then
+    begin
+      CP := $10000 + ((CP - $D800) shl 10) + (Ord(AText[I + 1]) - $DC00);
+      Inc(I);  { consume the low surrogate too }
+    end;
+    case CP of
+      $00AD, $200B, $2060, $FEFF:   { UTS #46 ignored code points (removed) }
+        ;
+      $3002:                        { ideographic full stop -> alternate dot }
+        Result := Result + '.';
+      $FF01..$FF5E:                 { fullwidth -> halfwidth (incl. U+FF0E dot) }
+        Result := Result + Char(CP - $FEE0);
+      $1D400..$1D7FF:               { mathematical alphanumeric -> ASCII }
+        begin
+          Mapped := GpMathMap[CP - $1D400];
+          if Mapped <> 0 then
+            Result := Result + Char(Mapped)
+          else
+            Result := Result + TGpUnicode.CodePointToString(CP);
+        end;
+      else
+        Result := Result + TGpUnicode.CodePointToString(CP);
+    end;
+    Inc(I);
+  end;
+  { Case fold: uppercase -> lowercase. Simple folding keeps U+00DF (ß) unchanged. }
+  for I := 1 to Length(Result) do
+    Result[I] := TGpUnicode.ToLower(Result[I]);
 end;
 
 function IsVirama(const C: Char): Boolean;
@@ -455,13 +543,13 @@ end;
 class function TGpIdna.ToAscii(const ALabel: UnicodeString; out AError: TGpIdnaError): UnicodeString;
 var
   Labels: TArray<UnicodeString>;
+  Mapped: UnicodeString;
   I: Integer;
   ULabel: UnicodeString;
   OutLabel: UnicodeString;
   CodePoints: TArray<Cardinal>;
   PResult: string;
   J: Integer;
-  K: Integer;
   CP: Cardinal;
   PError: TGpPunycodeError;
   IsAscii: Boolean;
@@ -469,7 +557,18 @@ begin
   AError := gieNone;
   Result := '';
 
-  if not SplitLabels(ALabel, Labels) then
+  { UTS #46 domain-to-ASCII mapping (fullwidth/alternate dots, ignored code
+    points, case folding) is applied to the whole host before label splitting,
+    so mapped dots (U+3002, U+FF0E) become label separators. }
+  Mapped := MapUtss46(ALabel);
+  if Length(Mapped) = 0 then
+  begin
+    { UTS #46 removed everything (e.g. a soft-hyphen-only label) - invalid. }
+    AError := gieInvalidLabel;
+    Exit;
+  end;
+
+  if not SplitLabels(Mapped, Labels) then
   begin
     AError := gieInvalidLabel;
     Exit;
@@ -480,7 +579,13 @@ begin
   begin
     ULabel := Labels[I];
 
-    { Check if label is all ASCII }
+    if Length(ULabel) = 0 then
+    begin
+      AError := gieInvalidLabel;
+      Exit;
+    end;
+
+    { Check if label is all ASCII (already case-folded by MapUtss46). }
     IsAscii := True;
     for J := 1 to Length(ULabel) do
     begin
@@ -494,10 +599,10 @@ begin
 
     if IsAscii then
     begin
-      { ASCII label - pass through (but validate LDH) }
-      for K := 1 to Length(ULabel) do
+      { ASCII label - LDH validate (already case-folded). }
+      for J := 1 to Length(ULabel) do
       begin
-        CP := Ord(ULabel[K]);
+        CP := Ord(ULabel[J]);
         if not (((CP >= $0030) and (CP <= $0039)) or
                 ((CP >= $0041) and (CP <= $005A)) or
                 ((CP >= $0061) and (CP <= $007A)) or
@@ -507,11 +612,11 @@ begin
           Exit;
         end;
       end;
-      OutLabel := LowerCase(ULabel);
+      OutLabel := ULabel;
     end
     else
     begin
-      { Non-ASCII label - full IDNA processing }
+      { Non-ASCII label - full IDNA2008 processing. }
       if not ValidateLabel(ULabel, AError) then
         Exit;
 
