@@ -11,6 +11,8 @@ program GpCancellationTests;
 
 uses
   System.SysUtils,
+  System.Classes,
+  System.SyncObjs,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -19,6 +21,29 @@ begin
   begin
     Writeln('FAIL ', Name);
     Halt(1);
+  end;
+end;
+
+procedure TestCancelFromBackground;
+var
+  Cancellation: TGpCancellation;
+  Done: TEvent;
+begin
+  Cancellation := TGpCancellation.Create;
+  Done := TEvent.Create(nil, True, False, '');
+  try
+    Check(not Cancellation.IsCancelled, 'background cancellation initially false');
+    TThread.CreateAnonymousThread(
+      procedure
+      begin
+        Cancellation.Cancel;
+        Done.SetEvent;
+      end).Start;
+    Check(Done.WaitFor(5000) = wrSignaled, 'background cancellation signaled');
+    Check(Cancellation.IsCancelled, 'background cancellation observed');
+  finally
+    Done.Free;
+    Cancellation.Free;
   end;
 end;
 
@@ -50,6 +75,8 @@ begin
   finally
     C.Free;
   end;
+
+  TestCancelFromBackground;
 
   Writeln('PASS');
 end.

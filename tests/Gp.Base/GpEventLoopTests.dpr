@@ -130,6 +130,17 @@ begin
     Loop.RunUntilIdle;
     Check(Log.Joined = 'timer,micro-from-timer,', 'timer then microtask');
 
+    // RunDueTimers runs due timers only, not pending FIFO macrotasks.
+    Log.Items := nil;
+    Loop.PostTask(procedure begin Log.Add('macro-pending'); end);
+    Loop.SetTimeout(procedure begin Log.Add('timer-due'); end, 0);
+    Loop.RunDueTimers;
+    Check(Log.Joined = 'timer-due,', 'RunDueTimers excludes pending macrotasks');
+    Check(Loop.PendingTaskCount = 1, 'RunDueTimers leaves pending macrotask');
+    Check(Loop.PendingTimerCount = 0, 'RunDueTimers drains due timer');
+    Loop.RunUntilIdle;
+    Check(Pos('macro-pending,', Log.Joined) > 0, 'pending macrotask runs later');
+
     // no exception crosses callback boundary; later callbacks still run
     Log.Items := nil;
     Loop.PostTask(procedure begin raise Exception.Create('boom'); end);

@@ -17,6 +17,20 @@ uses
   Gp.Base;
 
 type
+  IGpPromiseCancellation = interface
+    procedure Cancel;
+    function IsCancelled: Boolean;
+  end;
+
+  TGpPromiseCancellation = class(TInterfacedObject, IGpPromiseCancellation)
+  strict private
+    FCancelled: Integer;
+  public
+    constructor Create;
+    procedure Cancel;
+    function IsCancelled: Boolean;
+  end;
+
   { Asynchronous result resolving to TGpResult<T, TGpError>.
     Continuations run on the UI thread via TThread.Queue; no exception crosses. }
   TGpPromise<T> = class
@@ -27,6 +41,7 @@ type
     FResolved: Boolean;
     FResult: TGpResult<T, TGpError>;
     FContinuations: TList<TContinuation>;
+    FCancellation: IGpPromiseCancellation;
     procedure QueueContinuation(const AContinuation: TContinuation;
       const AResult: TGpResult<T, TGpError>);
   public
@@ -38,6 +53,7 @@ type
     procedure Complete(const AResult: TGpResult<T, TGpError>);
     procedure Resolve(const AValue: T);
     procedure Reject(const AError: TGpError);
+    function Cancellation: IGpPromiseCancellation;
     { Runs AContinuation on the UI thread once resolved. }
     procedure &Then(const AContinuation: TContinuation);
     function IsResolved: Boolean;
@@ -56,18 +72,43 @@ type
 
 implementation
 
+constructor TGpPromiseCancellation.Create;
+begin
+  inherited Create;
+  FCancelled := 0;
+end;
+
+procedure TGpPromiseCancellation.Cancel;
+begin
+  TInterlocked.Exchange(FCancelled, 1);
+end;
+
+function TGpPromiseCancellation.IsCancelled: Boolean;
+begin
+  Result := TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0;
+end;
+
 constructor TGpPromise<T>.Create;
 begin
   inherited Create;
   FCriticalSection := TCriticalSection.Create;
   FResolved := False;
   FContinuations := TList<TContinuation>.Create;
+  FCancellation := TGpPromiseCancellation.Create;
 end;
 
 destructor TGpPromise<T>.Destroy;
 begin
+  FCancellation.Cancel;
+  FCriticalSection.Enter;
+  try
+    FContinuations.Clear;
+  finally
+    FCriticalSection.Leave;
+  end;
   FCriticalSection.Free;
   FContinuations.Free;
+  FCancellation := nil;
   inherited Destroy;
 end;
 
@@ -85,10 +126,15 @@ end;
 
 procedure TGpPromise<T>.QueueContinuation(const AContinuation: TContinuation;
   const AResult: TGpResult<T, TGpError>);
+var
+  Cancellation: IGpPromiseCancellation;
 begin
+  Cancellation := FCancellation;
   TThread.Queue(nil,
     procedure
     begin
+      if Cancellation.IsCancelled then
+        Exit;
       try
         AContinuation(AResult);   // no exception crosses async/UI boundary
       except
@@ -101,6 +147,8 @@ var
   Snapshot: TArray<TContinuation>;
   I: Integer;
 begin
+  if FCancellation.IsCancelled then
+    Exit;
   FCriticalSection.Enter;
   try
     if FResolved then
@@ -126,6 +174,11 @@ end;
 procedure TGpPromise<T>.Reject(const AError: TGpError);
 begin
   Complete(TGpResult<T, TGpError>.Err(AError));
+end;
+
+function TGpPromise<T>.Cancellation: IGpPromiseCancellation;
+begin
+  Result := FCancellation;
 end;
 
 procedure TGpPromise<T>.&Then(const AContinuation: TContinuation);
@@ -194,14 +247,18 @@ end;
 class function TGpTask.Run<T>(const AWork: TGpTryFunc<T>): TGpPromise<T>;
 var
   Promise: TGpPromise<T>;
+  Cancellation: IGpPromiseCancellation;
 begin
   Promise := TGpPromise<T>.Create;
+  Cancellation := Promise.Cancellation;
   Result := Promise;
   TThread.CreateAnonymousThread(
     procedure
     var
       R: TGpResult<T, TGpError>;
     begin
+      if Cancellation.IsCancelled then
+        Exit;
       try
         R := TGpResult<T, TGpError>.Ok(AWork());
       except
@@ -210,7 +267,16 @@ begin
             TGpError.Create(GpStatusError, E.ClassName + ': ' + E.Message));
       end;
       try
-        Promise.Complete(R);   // no exception crosses thread
+        TThread.Queue(nil,
+          procedure
+          begin
+            if Cancellation.IsCancelled then
+              Exit;
+            try
+              Promise.Complete(R);   // no exception crosses thread
+            except
+            end;
+          end);
       except
       end;
     end).Start;

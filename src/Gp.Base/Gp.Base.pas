@@ -122,7 +122,7 @@ type
     Shared; cancellation is one-way (no reset). }
   TGpCancellation = class
   strict private
-    FCancelled: Boolean;
+    FCancelled: Integer;
   public
     constructor Create;
     procedure Cancel;
@@ -200,7 +200,7 @@ type
 implementation
 
 uses
-  System.SysUtils;
+  System.SysUtils, System.SyncObjs;
 
 class function TGpError.Create(const ACode: TGpStatus; const AMessage: string): TGpError;
 begin
@@ -402,17 +402,17 @@ end;
 constructor TGpCancellation.Create;
 begin
   inherited Create;
-  FCancelled := False;
+  FCancelled := 0;
 end;
 
 procedure TGpCancellation.Cancel;
 begin
-  FCancelled := True;
+  TInterlocked.Exchange(FCancelled, 1);
 end;
 
 function TGpCancellation.IsCancelled: Boolean;
 begin
-  Result := FCancelled;
+  Result := TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0;
 end;
 
 class operator TGpSubscription.Initialize(out Dest: TGpSubscription);

@@ -38,6 +38,7 @@ type
     FNextSeq: UInt64;
     procedure DrainMicrotasks;
     function RunNextTask: Boolean;
+    function RunNextTimer: Boolean;
     procedure Invoke(const ATask: TTask);
   public
     constructor Create;
@@ -76,6 +77,9 @@ end;
 
 destructor TGpEventLoop.Destroy;
 begin
+  FTasks.Clear;
+  FMicrotasks.Clear;
+  FTimers.Clear;
   FTasks.Free;
   FMicrotasks.Free;
   FTimers.Free;
@@ -144,14 +148,8 @@ end;
 
 function TGpEventLoop.RunNextTask: Boolean;
 var
-  I, BestIdx: Integer;
-  BestDue: UInt64;
-  BestSeq: UInt64;
-  T: TTimer;
-  Cb: TTask;
   Task: TTask;
 begin
-  // due timers after explicit macrotasks? macrotask first (FIFO), then due timer
   if FTasks.Count > 0 then
   begin
     Task := FTasks[0];
@@ -160,7 +158,20 @@ begin
     Exit(True);
   end;
 
+  Result := RunNextTimer;
+end;
+
+function TGpEventLoop.RunNextTimer: Boolean;
+var
+  I, BestIdx: Integer;
+  BestDue: UInt64;
+  BestSeq: UInt64;
+  T: TTimer;
+  Cb: TTask;
+begin
   BestIdx := -1;
+  BestDue := 0;
+  BestSeq := 0;
   for I := 0 to FTimers.Count - 1 do
   begin
     if FTimers[I].Cancelled then
@@ -191,7 +202,7 @@ end;
 
 procedure TGpEventLoop.RunDueTimers;
 begin
-  while RunNextTask do
+  while RunNextTimer do
     DrainMicrotasks;
   DrainMicrotasks;
 end;
