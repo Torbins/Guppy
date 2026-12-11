@@ -194,7 +194,15 @@ function IsHexChar(C: Char): Boolean; forward;
 
 function HexValue(C: Char): Integer; forward;
 
-procedure ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts); forward;
+function ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts): Boolean; forward;
+
+function CleanUrlInput(const S: string): string;
+begin
+  Result := S;
+  Result := StringReplace(Result, #9, '', [rfReplaceAll]);
+  Result := StringReplace(Result, #10, '', [rfReplaceAll]);
+  Result := StringReplace(Result, #13, '', [rfReplaceAll]);
+end;
 
 procedure TGpUrlParts.Clear;
 begin
@@ -276,6 +284,393 @@ begin
     Result := Ord(C) - Ord('a') + 10
   else
     Result := -1;
+end;
+
+type
+  TGpIpv4ParseResult = (gpIpv4NotIpv4, gpIpv4Valid, gpIpv4Invalid);
+
+function IsDecimalChar(C: Char): Boolean;
+begin
+  Result := (C >= '0') and (C <= '9');
+end;
+
+function AllDecimal(const S: string): Boolean;
+var
+  C: Char;
+begin
+  Result := S <> '';
+  if not Result then
+    Exit;
+  for C in S do
+    if not IsDecimalChar(C) then
+      Exit(False);
+end;
+
+function PartEndsInNumber(const S: string): Boolean;
+var
+  Rest: string;
+  C: Char;
+begin
+  Result := False;
+  if S = '' then
+    Exit;
+  if (Length(S) >= 2) and (S[1] = '0') and ((S[2] = 'x') or (S[2] = 'X')) then
+  begin
+    Rest := Copy(S, 3, MaxInt);
+    if Rest = '' then
+      Exit(True);
+    for C in Rest do
+      if HexValue(C) < 0 then
+        Exit;
+    Result := True;
+  end
+  else
+    Result := AllDecimal(S);
+end;
+
+function ParseIpv4NumberDigits(const S: string; const ABase: Integer; out AValue: UInt64): Boolean;
+var
+  C: Char;
+  Digit: Integer;
+begin
+  Result := False;
+  AValue := 0;
+  if S = '' then
+    Exit;
+  for C in S do
+  begin
+    if IsDecimalChar(C) then
+      Digit := Ord(C) - Ord('0')
+    else
+      Digit := HexValue(C);
+    if (Digit < 0) or (Digit >= ABase) then
+      Exit;
+    if AValue > (High(UInt64) - UInt64(Digit)) div UInt64(ABase) then
+      Exit;
+    AValue := AValue * UInt64(ABase) + UInt64(Digit);
+  end;
+  Result := True;
+end;
+
+function ParseIpv4Host(const AHost: string; out ANormalized: string): TGpIpv4ParseResult;
+var
+  H, Piece, Digits, TrailingDotHost: string;
+  Pieces: TArray<string>;
+  Values: TArray<UInt64>;
+  I, NumParts: Integer;
+  Base: Integer;
+  Value, Address, LastMax: UInt64;
+  PartsToCheck: TArray<string>;
+  LastPart: string;
+  B0, B1, B2, B3: UInt64;
+begin
+  Result := gpIpv4NotIpv4;
+  ANormalized := '';
+  H := LowerCase(AHost);
+  if H = '' then
+    Exit;
+
+  TrailingDotHost := H;
+  if TrailingDotHost.EndsWith('.') then
+    TrailingDotHost := Copy(TrailingDotHost, 1, Length(TrailingDotHost) - 1);
+  if TrailingDotHost = '' then
+    Exit;
+
+  PartsToCheck := TrailingDotHost.Split(['.']);
+  if Length(PartsToCheck) = 0 then
+    Exit;
+  LastPart := PartsToCheck[High(PartsToCheck)];
+  if not PartEndsInNumber(LastPart) then
+    Exit;
+
+  Result := gpIpv4Invalid;
+  Pieces := TrailingDotHost.Split(['.']);
+  NumParts := Length(Pieces);
+  if (NumParts = 0) or (NumParts > 4) then
+    Exit;
+
+  SetLength(Values, NumParts);
+  for I := 0 to NumParts - 1 do
+  begin
+    Piece := Pieces[I];
+    if Piece = '' then
+      Exit;
+    Digits := Piece;
+    Base := 10;
+    if (Length(Digits) >= 2) and (Digits[1] = '0') and ((Digits[2] = 'x') or (Digits[2] = 'X')) then
+    begin
+      Base := 16;
+      Digits := Copy(Digits, 3, MaxInt);
+      if Digits = '' then
+        Value := 0
+      else if not ParseIpv4NumberDigits(Digits, Base, Value) then
+        Exit;
+    end
+    else if (Length(Digits) > 1) and (Digits[1] = '0') then
+    begin
+      Base := 8;
+      Digits := Copy(Digits, 2, MaxInt);
+      if Digits = '' then
+        Value := 0
+      else if not ParseIpv4NumberDigits(Digits, Base, Value) then
+        Exit;
+    end
+    else if not ParseIpv4NumberDigits(Digits, Base, Value) then
+      Exit;
+    Values[I] := Value;
+  end;
+
+  for I := 0 to NumParts - 2 do
+    if Values[I] > 255 then
+      Exit;
+  LastMax := (UInt64(1) shl (8 * (5 - NumParts))) - 1;
+  if Values[NumParts - 1] > LastMax then
+    Exit;
+
+  Address := Values[NumParts - 1];
+  for I := 0 to NumParts - 2 do
+    Address := Address + Values[I] * (UInt64(1) shl (8 * (3 - I)));
+
+  B0 := (Address shr 24) and $FF;
+  B1 := (Address shr 16) and $FF;
+  B2 := (Address shr 8) and $FF;
+  B3 := Address and $FF;
+  ANormalized := IntToStr(B0) + '.' + IntToStr(B1) + '.' + IntToStr(B2) + '.' + IntToStr(B3);
+  Result := gpIpv4Valid;
+end;
+
+function ParseIpv6Group(const S: string; out AValue: Word): Boolean;
+var
+  C: Char;
+  Digit: Integer;
+  N: Integer;
+begin
+  Result := False;
+  AValue := 0;
+  N := Length(S);
+  if (N = 0) or (N > 4) then
+    Exit;
+  for C in S do
+  begin
+    Digit := HexValue(C);
+    if Digit < 0 then
+      Exit;
+    AValue := Word((AValue * 16) + Digit);
+  end;
+  Result := True;
+end;
+
+function ParseStrictIpv4ForIpv6(const S: string; out AValue: Cardinal): Boolean;
+var
+  Pieces: TArray<string>;
+  Piece: string;
+  I: Integer;
+  N: Cardinal;
+  Value: UInt64;
+begin
+  Result := False;
+  AValue := 0;
+  Pieces := S.Split(['.']);
+  if Length(Pieces) <> 4 then
+    Exit;
+  N := 0;
+  for I := 0 to 3 do
+  begin
+    Piece := Pieces[I];
+    if (Piece = '') or (Length(Piece) > 3) or not AllDecimal(Piece) then
+      Exit;
+    if (Length(Piece) > 1) and (Piece[1] = '0') then
+      Exit;
+    if not ParseIpv4NumberDigits(Piece, 10, Value) or (Value > 255) then
+      Exit;
+    N := N * Cardinal(256) + Cardinal(Value);
+  end;
+  AValue := Cardinal(N);
+  Result := True;
+end;
+
+procedure AppendWord(var AValues: TArray<Word>; const AValue: Word);
+var
+  OldLen: Integer;
+begin
+  OldLen := Length(AValues);
+  SetLength(AValues, OldLen + 1);
+  AValues[OldLen] := AValue;
+end;
+
+function ParseIpv6Segment(const S: string; out AValues: TArray<Word>): Boolean;
+var
+  Pieces: TArray<string>;
+  Piece: string;
+  I, LastIdx, P: Integer;
+  Group: Word;
+  Ipv4: Cardinal;
+begin
+  Result := False;
+  AValues := nil;
+  if S = '' then
+    Exit(True);
+  Pieces := S.Split([':']);
+  LastIdx := High(Pieces);
+  for I := 0 to LastIdx do
+  begin
+    Piece := Pieces[I];
+    if Piece = '' then
+      Exit;
+    P := Pos('.', Piece);
+    if P > 0 then
+    begin
+      if I <> LastIdx then
+        Exit;
+      if not ParseStrictIpv4ForIpv6(Piece, Ipv4) then
+        Exit;
+      AppendWord(AValues, Word(Ipv4 shr 16));
+      AppendWord(AValues, Word(Ipv4 and $FFFF));
+    end
+    else
+    begin
+      if not ParseIpv6Group(Piece, Group) then
+        Exit;
+      AppendWord(AValues, Group);
+    end;
+  end;
+  Result := True;
+end;
+
+function Ipv6ToString(const AGroups: TArray<Word>): string;
+var
+  I, BestStart, BestLen, RunStart, RunLen: Integer;
+  SB: TStringBuilder;
+  NeedColon: Boolean;
+  HexPart: string;
+begin
+  BestStart := -1;
+  BestLen := 0;
+  I := 0;
+  while I < 8 do
+  begin
+    if AGroups[I] = 0 then
+    begin
+      RunStart := I;
+      RunLen := 0;
+      while (I < 8) and (AGroups[I] = 0) do
+      begin
+        Inc(I);
+        Inc(RunLen);
+      end;
+      if (RunLen >= 2) and (RunLen > BestLen) then
+      begin
+        BestStart := RunStart;
+        BestLen := RunLen;
+      end;
+    end
+    else
+      Inc(I);
+  end;
+
+  SB := TStringBuilder.Create;
+  try
+    NeedColon := False;
+    I := 0;
+    while I < 8 do
+    begin
+      if (BestStart >= 0) and (I = BestStart) then
+      begin
+        SB.Append('::');
+        Inc(I, BestLen);
+        NeedColon := False;
+        if I >= 8 then
+          Break;
+      end
+      else
+      begin
+        if NeedColon then
+          SB.Append(':');
+        HexPart := LowerCase(IntToHex(AGroups[I], 1));
+        SB.Append(HexPart);
+        NeedColon := True;
+        Inc(I);
+      end;
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function TryNormalizeIPv6(const AInput: string; out ANormalized: string): Boolean;
+var
+  S, HeadStr, TailStr: string;
+  Head, Tail, Full: TArray<Word>;
+  DoubleColonPos, Total, I, OutPos: Integer;
+  HasCompression: Boolean;
+begin
+  Result := False;
+  ANormalized := '';
+  S := AInput;
+  if S = '' then
+    Exit;
+
+  DoubleColonPos := Pos('::', S);
+  HasCompression := DoubleColonPos > 0;
+  if HasCompression then
+  begin
+    HeadStr := Copy(S, 1, DoubleColonPos - 1);
+    TailStr := Copy(S, DoubleColonPos + 2, MaxInt);
+    if Pos('::', TailStr) > 0 then
+      Exit;
+    if not ParseIpv6Segment(HeadStr, Head) then
+      Exit;
+    if not ParseIpv6Segment(TailStr, Tail) then
+      Exit;
+    Total := Length(Head) + Length(Tail);
+    if Total > 7 then
+      Exit;
+    SetLength(Full, 8);
+    OutPos := 0;
+    for I := 0 to High(Head) do
+    begin
+      Full[OutPos] := Head[I];
+      Inc(OutPos);
+    end;
+    for I := 0 to 8 - Total - 1 do
+    begin
+      Full[OutPos] := 0;
+      Inc(OutPos);
+    end;
+    for I := 0 to High(Tail) do
+    begin
+      Full[OutPos] := Tail[I];
+      Inc(OutPos);
+    end;
+  end
+  else
+  begin
+    if not ParseIpv6Segment(S, Full) then
+      Exit;
+    if Length(Full) <> 8 then
+      Exit;
+  end;
+
+  ANormalized := Ipv6ToString(Full);
+  Result := True;
+end;
+
+function ContainsForbiddenHostCodePoint(const S: string): Boolean;
+var
+  C: Char;
+  N: Integer;
+begin
+  Result := True;
+  for C in S do
+  begin
+    N := Ord(C);
+    if (N <= $1F) or (N = $7F) or (C = ' ') or (C = '#') or (C = '/') or
+       (C = '<') or (C = '>') or (C = '?') or (C = '@') or (C = '[') or
+       (C = '\') or (C = ']') or (C = '^') or (C = '|') then
+      Exit;
+  end;
+  Result := False;
 end;
 
 class function TGpPercent.Encode(const S: string): string;
@@ -834,7 +1229,7 @@ var
   SchemeFound, ValidAuthority: Boolean;
 begin
   AReference.Clear;
-  S := AInput;
+  S := CleanUrlInput(AInput);
   SchemeFound := False;
   Scheme := '';
   Rest := S;
@@ -885,12 +1280,14 @@ begin
     P := Pos('/', Copy(BeforeFrag, 3, MaxInt));
     if P > 0 then
     begin
-      ParseAuthority(Copy(BeforeFrag, 3, P - 1), AReference);
+      if not ParseAuthority(Copy(BeforeFrag, 3, P - 1), AReference) then
+        Exit(False);
       AReference.Path := Copy(BeforeFrag, P + 2, MaxInt);
     end
     else
     begin
-      ParseAuthority(Copy(BeforeFrag, 3, MaxInt), AReference);
+      if not ParseAuthority(Copy(BeforeFrag, 3, MaxInt), AReference) then
+        Exit(False);
       AReference.Path := '';
     end;
   end
@@ -900,22 +1297,29 @@ begin
     AReference.Path := BeforeFrag;
   end;
   if AReference.HasAuthority and (AReference.Path = '') then
-    AReference.Path := '/';
+  begin
+    if (AReference.Host <> '') or
+       (TGpUrl.SchemeKindFor(AReference.Scheme) in
+         [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) then
+      AReference.Path := '/';
+  end;
   ValidAuthority := True;
-  if AReference.HasAuthority and AReference.Host.StartsWith('[') and not AReference.Host.EndsWith(']') then
-    ValidAuthority := False;
   AReference.IsValid := ValidAuthority;
   Result := ValidAuthority;
 end;
 
-procedure ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts);
+function ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts): Boolean;
 var
-  Auth, UserInfo, HostPort, Host, PortStr: string;
+  Auth, UserInfo, HostPort, Host, PortStr, NormalizedHost, Ipv6Host: string;
   P, BracketEnd: Integer;
-  PortValue: Integer;
+  PortValue: UInt64;
+  PortNumber: Integer;
+  Ipv4Result: TGpIpv4ParseResult;
+  HasUserInfo: Boolean;
 begin
   Auth := AAuthority;
   P := LastDelimiter('@', Auth);
+  HasUserInfo := P > 0;
   if P > 0 then
   begin
     UserInfo := Copy(Auth, 1, P - 1);
@@ -927,21 +1331,21 @@ begin
     HostPort := Auth;
   end;
   AReference.UserInfo := UserInfo;
+
   if HostPort.StartsWith('[') then
   begin
     BracketEnd := Pos(']', HostPort);
-    if BracketEnd > 0 then
+    if BracketEnd = 0 then
+      Exit(False);
+    if not TryNormalizeIPv6(Copy(HostPort, 2, BracketEnd - 2), Ipv6Host) then
+      Exit(False);
+    Host := '[' + Ipv6Host + ']';
+    PortStr := '';
+    if Length(HostPort) > BracketEnd then
     begin
-      Host := Copy(HostPort, 1, BracketEnd);
-      PortStr := '';
-      if Length(HostPort) > BracketEnd then
-        if HostPort[BracketEnd + 1] = ':' then
-          PortStr := Copy(HostPort, BracketEnd + 2, MaxInt);
-    end
-    else
-    begin
-      Host := HostPort;
-      PortStr := '';
+      if HostPort[BracketEnd + 1] <> ':' then
+        Exit(False);
+      PortStr := Copy(HostPort, BracketEnd + 2, MaxInt);
     end;
   end
   else
@@ -957,18 +1361,57 @@ begin
       Host := HostPort;
       PortStr := '';
     end;
+    if Host = '' then
+    begin
+      if (TGpUrl.SchemeKindFor(AReference.Scheme) in
+           [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) or
+         HasUserInfo or (P > 0) or (PortStr <> '') then
+        Exit(False);
+    end
+    else
+    begin
+      if ContainsForbiddenHostCodePoint(Host) or (Pos(':', Host) > 0) then
+        Exit(False);
+      if (Pos('%', Host) > 0) and
+         (TGpUrl.SchemeKindFor(AReference.Scheme) in
+           [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) then
+      begin
+        var PercentDecodedHost: string;
+        if not TGpPercent.TryDecode(Host, PercentDecodedHost) then
+          Exit(False);
+        if ContainsForbiddenHostCodePoint(PercentDecodedHost) then
+          Exit(False);
+        Host := PercentDecodedHost;
+      end;
+      Host := LowerCase(Host);
+      Ipv4Result := ParseIpv4Host(Host, NormalizedHost);
+      if Ipv4Result = gpIpv4Invalid then
+        Exit(False);
+      if Ipv4Result = gpIpv4Valid then
+        Host := NormalizedHost;
+    end;
   end;
-  AReference.Host := LowerCase(Host);
-  if (PortStr <> '') and TryStrToInt(PortStr, PortValue) then
+
+  if PortStr <> '' then
   begin
+    if not AllDecimal(PortStr) then
+      Exit(False);
+    if not ParseIpv4NumberDigits(PortStr, 10, PortValue) then
+      Exit(False);
+    if PortValue > 65535 then
+      Exit(False);
+    PortNumber := Integer(PortValue);
     AReference.HasPort := True;
-    AReference.Port := PortValue;
+    AReference.Port := PortNumber;
   end
   else
   begin
     AReference.HasPort := False;
     AReference.Port := -1;
   end;
+
+  AReference.Host := Host;
+  Result := True;
 end;
 
 class function TGpUrl.TryParse(const AInput: string; out AUrl: TGpUrl): Boolean;
@@ -1142,7 +1585,8 @@ begin
   AResolved.FParts := ABase.FParts;
   AResolved.FParts.HasFragment := AReference.HasFragment;
   AResolved.FParts.Fragment := AReference.Fragment;
-  if not AReference.HasQuery and not AReference.HasFragment and (AReference.Path = '') and (AReference.Opaque = '') then
+  if not AReference.HasQuery and not AReference.HasFragment and not AReference.HasAuthority and
+     (AReference.Path = '') and (AReference.Opaque = '') then
   begin
     if not ABase.CannotBeABase then
       Exit(True);

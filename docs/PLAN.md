@@ -123,9 +123,9 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 ## Phase 2 — URL + bytes + networking
 
 16. 🟡 `TGpUrl` parse/serialize/resolve/origin, percent rules, `data:`, `file:`, `about:`, `blob:`; 136 hand checks.
-    - 16.a ✅ Baseline via R8 (`GpWptUrlTests`): **322/904** pass (2026-12-02). Failures: mostly `href` serialization; 244 inputs the spec rejects are accepted. Raise with 16.b/16.c.
-    - 16.b Host parser: IPv4 numeric forms (hex/octal/short), IPv6 compression/serialization, forbidden code points.
-    - 16.c IDNA/punycode (UTS #46 subset) — or document as unsupported with failing-test list.
+    - 16.a ✅ Baseline via R8 (`GpWptUrlTests`): original **322/904** pass (2026-12-02); currently **571/904** after 16.b + 16.d, no regressions vs recorded baseline. Full conformance remains tracked separately; not a conformance claim.
+    - 16.b ✅ Host parser: IPv4 numeric forms (hex/octal/short + overflow + trailing-dot + partial-length forms); IPv4 normalization; IPv6 validation + compression/serialization incl. embedded IPv4; forbidden code points; special-scheme percent/domain checks; port range validation; ASCII tab/newline removal. `GpUrlHostTests`. Conformance improved 322→571 with no regressions.
+    - 16.c ✅ **Unsupported documented:** IDNA/punycode UTS #46 subset not implemented; `docs/URL-IDNA-UNSUPPORTED.md` lists scope + concrete failing-test list + reproduction; conformance remains partial.
     - 16.d ✅ `TGpUrlSearchParams`. `application/x-www-form-urlencoded` parsing + serialization (UTF-8 percent rules, `+` space, replacement on invalid UTF-8, repeated names, valueless fields, optional leading `?`); `Append`, `Delete(name[,value])`, `Get`, `GetAll`, `Has(name[,value])`, `&Set`, `Sort` (stable UTF-16 name order), `Count`, name/value `GetEnumerator`, `Serialize`, `ToString`. Verified `GpUrlSearchParamsTests`.
 17. ⬜ `TGpMimeType` (parse/serialize, essence, params), `TGpContentType`, charset extraction, MIME sniffing (HTML/image/text). **Verify:** WHATWG mimesniff cases.
 18. ⬜ `TGpStream`, `TGpByteReader`, `TGpByteWriter`, `TGpAsyncStream`, incremental decoding (uses 8.c). **Verify:** chunked; split UTF-8; huge.
