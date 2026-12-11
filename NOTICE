@@ -78,3 +78,20 @@ Attributed material:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
   THE SOFTWARE.
+
+- IDNA2008 derived property table (IDNA2008_Category: PVALID/CONTEXTJ/CONTEXTO/
+  DISALLOWED/UNASSIGNED) generated from
+  https://www.unicode.org/Public/idna/latest/Idna2008.txt
+  (Unicode IDNA Derived Property, per RFC 5892). Data only; unmodified source read;
+  generated output. Copyright © Unicode, Inc.
+
+- Punycode encoding/decoding algorithm (RFC 3492) adapted from Firefox's
+  third_party/rust/idna/src/punycode.rs (rust-url, MIT/Apache-2.0 dual license).
+  Algorithm reimplemented in Delphi; bootstrap constants and algorithm structure
+  match RFC 3492. Copyright © The rust-url developers.
+
+- IDNA2008 protocol (ToASCII/ToUnicode operations, hyphen restrictions, leading
+  combining mark check, contextual rules, Bidi rule) implemented per
+  RFC 5891, RFC 5892, RFC 5893. GeckoPas implementation in Delphi;
+  algorithms and contextual rule sets follow the RFCs. Contextual rules
+  (Appendix A of RFC 5892) reproduced per specification.

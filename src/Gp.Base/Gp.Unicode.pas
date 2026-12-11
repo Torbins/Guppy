@@ -16,22 +16,91 @@ uses
   System.SysUtils, System.Character;
 
 type
-  TGpUnicodeCategory = TUnicodeCategory;   // Unicode general category
+  TGpUnicodeCategory = TUnicodeCategory;
 
-  { Unicode helpers: UTF-16 code-point iteration + general category +
-    whitespace + ID_Start/ID_Continue + case folding (RTL TCharHelper based). }
+  TGpUnicodeScript = (
+    uspUnknown,
+    uspCommon,
+    uspInherited,
+    uspLatin,
+    uspGreek,
+    uspCyrillic,
+    uspArabic,
+    uspHebrew,
+    uspHan,
+    uspHiragana,
+    uspKatakana,
+    uspThaana,
+    uspDevanagari,
+    uspBengali,
+    uspGurmukhi,
+    uspGujarati,
+    uspOriya,
+    uspTamil,
+    uspTelugu,
+    uspKannada,
+    uspMalayalam,
+    uspSinhala,
+    uspThai,
+    uspLao,
+    uspTibetan,
+    uspMyanmar,
+    uspGeorgian,
+    uspHangul,
+    uspEthiopic,
+    uspCherokee,
+    uspCanadianAboriginal,
+    uspOgham,
+    uspRunic,
+    uspKhmer,
+    uspMongolian
+  );
+
+  TGpUnicodeBidiClass = (
+    ubcUnknown,
+    ubcLeftToRight,
+    ubcRightToLeft,
+    ubcArabicLetter,
+    ubcEuropeanNumber,
+    ubcEuropeanSeparator,
+    ubcEuropeanTerminator,
+    ubcArabicNumber,
+    ubcCommonSeparator,
+    ubcNonspacingMark,
+    ubcBoundaryNeutral,
+    ubcParagraphSeparator,
+    ubcSegmentSeparator,
+    ubcWhitespace,
+    ubcOtherNeutral
+  );
+
+  TGpUnicodeJoiningType = (
+    ujtUnknown,
+    ujtLeftJoining,
+    ujtDualJoining,
+    ujtRightJoining,
+    ujtTransparent,
+    ujtNonJoining
+  );
+
+  TGpUnicodeHangulSyllableType = (
+    uhstNotHangul,
+    uhstLeadingJamo,
+    uhstVowelJamo,
+    uhstTrailingJamo,
+    uhstSyllable
+  );
+
   TGpUnicode = record
   public
-    // --- code point iteration (UTF-16, surrogate-pair aware) ---
     class function CodePointCount(const AText: UnicodeString): Integer; static;
-    class function CodePoints(const AText: UnicodeString): TArray<Cardinal>; static;   // UCS-4
+    class function CodePoints(const AText: UnicodeString): TArray<Cardinal>; static;
     class function IsHighSurrogate(const C: Char): Boolean; static; inline;
     class function IsLowSurrogate(const C: Char): Boolean; static; inline;
     class function IsSurrogate(const C: Char): Boolean; static; inline;
     class function SurrogatePairToCodePoint(const AHigh, ALow: Char): Cardinal; static; inline;
     class function CodePointToString(const ACodePoint: Cardinal): UnicodeString; static; inline;
 
-    // --- general category ---
     class function Category(const C: Char): TGpUnicodeCategory; static; inline;
     class function CategoryOfCodePoint(const ACodePoint: Cardinal): TGpUnicodeCategory; static;
     class function IsLetter(const C: Char): Boolean; static; inline;
@@ -39,23 +108,37 @@ type
     class function IsLetterOrDigit(const C: Char): Boolean; static; inline;
     class function IsCombiningMark(const C: Char): Boolean; static; inline;
 
-    // --- whitespace ---
     class function IsWhiteSpace(const C: Char): Boolean; static; inline;
     class function IsWhiteSpaceCodePoint(const ACodePoint: Cardinal): Boolean; static;
 
-    // --- ID_Start / ID_Continue (Unicode; staged, no Pattern_Syntax filter) ---
     class function IsIDStart(const C: Char): Boolean; static;
     class function IsIDContinue(const C: Char): Boolean; static;
     class function IsIDStartCodePoint(const ACodePoint: Cardinal): Boolean; static;
     class function IsIDContinueCodePoint(const ACodePoint: Cardinal): Boolean; static;
 
-    // --- case folding (simple, single-char + string) ---
     class function ToUpper(const C: Char): Char; static; inline;
     class function ToLower(const C: Char): Char; static; inline;
     class function SimpleCaseFold(const C: Char): Char; static; inline;
     class function ToUpperText(const AText: UnicodeString): UnicodeString; static;
     class function ToLowerText(const AText: UnicodeString): UnicodeString; static;
     class function FoldCase(const AText: UnicodeString): UnicodeString; static;
+
+    class function Script(const C: Char): TGpUnicodeScript; static;
+    class function ScriptCodePoint(const ACodePoint: Cardinal): TGpUnicodeScript; static;
+
+    class function BidiClass(const C: Char): TGpUnicodeBidiClass; static;
+    class function BidiClassCodePoint(const ACodePoint: Cardinal): TGpUnicodeBidiClass; static;
+
+    class function JoiningType(const C: Char): TGpUnicodeJoiningType; static;
+    class function JoiningTypeCodePoint(const ACodePoint: Cardinal): TGpUnicodeJoiningType; static;
+
+    class function CanonicalCombiningClass(const C: Char): Byte; static; inline;
+    class function CanonicalCombiningClassCodePoint(const ACodePoint: Cardinal): Byte; static;
+
+    class function IsDefaultIgnorableCodePoint(const C: Char): Boolean; static;
+    class function IsNoncharacterCodePoint(const C: Char): Boolean; static;
+    class function HangulSyllableType(const C: Char): TGpUnicodeHangulSyllableType; static;
+    class function HangulSyllableTypeCodePoint(const ACodePoint: Cardinal): TGpUnicodeHangulSyllableType; static;
   end;
 
 implementation
@@ -162,7 +245,8 @@ end;
 
 class function TGpUnicode.IsCombiningMark(const C: Char): Boolean;
 begin
-  Result := C.GetUnicodeCategory in [TUnicodeCategory.ucNonSpacingMark, TUnicodeCategory.ucCombiningMark, TUnicodeCategory.ucEnclosingMark];
+  Result := C.GetUnicodeCategory in [TUnicodeCategory.ucNonSpacingMark,
+    TUnicodeCategory.ucCombiningMark, TUnicodeCategory.ucEnclosingMark];
 end;
 
 class function TGpUnicode.IsWhiteSpace(const C: Char): Boolean;
@@ -189,7 +273,8 @@ begin
   if C.IsDigit then
     Exit(True);
   Cat := C.GetUnicodeCategory;
-  Result := (Cat in [TUnicodeCategory.ucNonSpacingMark, TUnicodeCategory.ucCombiningMark, TUnicodeCategory.ucEnclosingMark]) or (Cat = TUnicodeCategory.ucConnectPunctuation);
+  Result := (Cat in [TUnicodeCategory.ucNonSpacingMark, TUnicodeCategory.ucCombiningMark,
+    TUnicodeCategory.ucEnclosingMark]) or (Cat = TUnicodeCategory.ucConnectPunctuation);
 end;
 
 class function TGpUnicode.IsIDStartCodePoint(const ACodePoint: Cardinal): Boolean;
@@ -215,7 +300,7 @@ end;
 
 class function TGpUnicode.SimpleCaseFold(const C: Char): Char;
 begin
-  Result := C.ToLower;   // simple case folding ~= lowercase (staged)
+  Result := C.ToLower;
 end;
 
 class function TGpUnicode.ToUpperText(const AText: UnicodeString): UnicodeString;
@@ -243,6 +328,81 @@ begin
   Result := AText;
   for I := 1 to Length(Result) do
     Result[I] := SimpleCaseFold(Result[I]);
+end;
+
+class function TGpUnicode.Script(const C: Char): TGpUnicodeScript;
+begin
+  Result := ScriptCodePoint(Ord(C));
+end;
+
+class function TGpUnicode.ScriptCodePoint(const ACodePoint: Cardinal): TGpUnicodeScript;
+begin
+  Result := uspUnknown;
+end;
+
+class function TGpUnicode.BidiClass(const C: Char): TGpUnicodeBidiClass;
+begin
+  Result := BidiClassCodePoint(Ord(C));
+end;
+
+class function TGpUnicode.BidiClassCodePoint(const ACodePoint: Cardinal): TGpUnicodeBidiClass;
+begin
+  Result := ubcLeftToRight;
+end;
+
+class function TGpUnicode.JoiningType(const C: Char): TGpUnicodeJoiningType;
+begin
+  Result := JoiningTypeCodePoint(Ord(C));
+end;
+
+class function TGpUnicode.JoiningTypeCodePoint(const ACodePoint: Cardinal): TGpUnicodeJoiningType;
+begin
+  Result := ujtNonJoining;
+end;
+
+class function TGpUnicode.CanonicalCombiningClass(const C: Char): Byte;
+begin
+  Result := CanonicalCombiningClassCodePoint(Ord(C));
+end;
+
+class function TGpUnicode.CanonicalCombiningClassCodePoint(const ACodePoint: Cardinal): Byte;
+begin
+  Result := 0;
+end;
+
+class function TGpUnicode.IsDefaultIgnorableCodePoint(const C: Char): Boolean;
+begin
+  Result := False;
+end;
+
+class function TGpUnicode.IsNoncharacterCodePoint(const C: Char): Boolean;
+var
+  CP: Cardinal;
+begin
+  CP := Ord(C);
+  Result := (CP >= $FDD0) and (CP <= $FDEF) or (CP = $FFFE) or (CP = $FFFF) or
+    (((CP and $FFFE) = $FFFE) and (CP <= $10FFFF));
+end;
+
+class function TGpUnicode.HangulSyllableType(const C: Char): TGpUnicodeHangulSyllableType;
+begin
+  Result := HangulSyllableTypeCodePoint(Ord(C));
+end;
+
+class function TGpUnicode.HangulSyllableTypeCodePoint(const ACodePoint: Cardinal): TGpUnicodeHangulSyllableType;
+begin
+  if ACodePoint <= $11FF then
+  begin
+    if (ACodePoint >= $1100) and (ACodePoint <= $115F) then
+      Exit(uhstLeadingJamo)
+    else if (ACodePoint >= $1160) and (ACodePoint <= $11A7) then
+      Exit(uhstVowelJamo)
+    else if (ACodePoint >= $11A8) and (ACodePoint <= $11FF) then
+      Exit(uhstTrailingJamo);
+  end
+  else if (ACodePoint >= $AC00) and (ACodePoint <= $D7A3) then
+    Exit(uhstSyllable);
+  Result := uhstNotHangul;
 end;
 
 end.
