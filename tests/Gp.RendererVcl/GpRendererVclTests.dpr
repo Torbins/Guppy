@@ -29,6 +29,10 @@ uses
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
