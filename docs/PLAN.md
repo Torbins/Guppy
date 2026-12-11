@@ -81,15 +81,23 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 10.a ✅ `TGpOrderedMap` (insertion order; needed by JS property order + CSS declarations). `Add`/`AddOrSetValue`/`Remove`/`Clear`/`TryGetValue`/`Keys`/`Values` + insertion-order `KeyOrder`/`ValueOrder` + `Items[Key]`; update-in-place keeps order, remove drops, re-add appends. Verified `GpOrderedMapTests`.
     - 10.b ✅ `TGpDeque`, `TGpRing`. `TGpDeque<T>`: wrapped-array double-ended queue with O(1) Push/Pop at both ends, `Items` logical indexing, for-in, `ToArray`, `Clear`; elements handed out by value, refs released on pop/clear/destroy so managed types are not leaked. `TGpRing<T>`: fixed-capacity circular buffer that overwrites the oldest when full. Verified `GpCollectionsTests`.
     - 10.c ✅ `TGpArena` + `TGpPool` + `TGpAlloc`. `TGpAlloc.Block` is the single allowed core raw-memory primitive (no other `src/` unit may call `GetMem`/`FreeMem`/`ReallocMem`, enforced by `tools/check-style.ps1`). `TGpArena` is a bump-pointer region allocator handing out zero-initialized blocks released together on `Clear`/`Destroy`; `TGpPool<T: class, constructor>` pools class instances (nodes/boxes) via `Acquire`/`Release`. Verified `GpCollectionsTests`.
-    - 10.d ✅ `TGpTree` — abstract tree-node base class in `Gp.Collections`. The concrete
-      subclass owns parent/child storage and implements `GetParent`/`SetParent`/
-      `GetChildCount`/`GetChild`; all navigation (root, depth, sibling index, strict
-      ancestor tests, child traversal via `ForEachChild`, subtree search via `Find`)
-      is shared in the base. Ownership of children is left to the concrete subclass.
-      `TGpEventTarget` (and thus `TGpNode`) inherits `TGpTree`, so the DOM node tree
-      uses `TGpTree` for shared navigation. DOM nodes and layout boxes remain bespoke
-      storage-wise but reuse `TGpTree` algorithms. Verified `GpCollectionsTests` under
-      default, SafeMM footer, and SafeMM header modes; all 249 test runs pass.
+    - 10.d ✅ `TGpTree` — abstract tree-node base class in `Gp.Collections`.
+      Base owns insertion-ordered children recursively; `FParent` is non-owning.
+      Attached children transfer ownership between parents without being freed;
+      `BaseRemoveChild*` detaches without freeing; `BaseClear`/`Destroy` free children
+      still attached. Base child insertion/removal + navigation (`BaseChild*`,
+      `BaseParent`, `BaseRoot`, `BaseDepth`, `BaseSiblingIndex`, `BaseHasChildren`,
+      `BaseIsLeaf`, `BaseIsAncestorOf`, `BaseIsDescendantOf`, `BaseForEachChild`,
+      `BaseFind`) use `TGpTree`; navigation is `strict protected`, with concrete
+      subclasses exposing chosen public typed wrappers. `TGpEventTarget` (and thus
+      `TGpNode`), `TGpHtmlNode`, `TGpStyledTree`, and `TGpBox` inherit `TGpTree`.
+      `TGpStyledTree` + `TGpBox` are classes, not recursive records; `TGpNode` +
+      `TGpHtmlNode` reuse base child storage/lifetime.
+      `TGpEventTarget` leaves base children unused. Typed `Find` uses a
+      `TPredicate<TGpTree>` adapter wrapping a derived-type predicate.
+      Verified `tools/run-tests.ps1`: full repository run 249/249 incl. packages,
+      checks, DOM/HTML, layout/render, renderers, and SafeMM modes; `GpCollectionsTests`
+      3/3 after adding typed `Find`; DOM mutation tests 6/6 after destruction check.
     - 10.e ✅ Leak tests for every container (deque, ring, arena, pool added to `GpCollectionsTests`; `ReportMemoryLeaksOnShutdown` enforced by R3). Verified leak-free by `tools/run-tests.ps1`.
 11. 🟡 `TGpIntegerHelper`, `TGpDoubleHelper`, `TGpBooleanHelper`, `TGpPointerHelper`, `TGpGuidHelper`, `TGpTBytesHelper`, `TGpStringHelper`.
     - 11.a **Conflict check:** `TGpStringHelper = record helper for string` hides SysUtils `TStringHelper` in any unit that uses `Gp.Types` (only one helper per type is active). Test that `S.ToUpper`, `S.Split`, etc. still compile in such a unit, or rename to free functions.

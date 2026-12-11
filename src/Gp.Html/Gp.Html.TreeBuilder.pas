@@ -14,30 +14,30 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Generics.Collections,
-  Gp.Html.Tokenizer;
+  Gp.Collections, Gp.Html.Tokenizer;
 
 type
   TGpHtmlNodeEnumerator = class;
 
   TGpHtmlNodeKind = (gpHtmlDocument, gpHtmlElement, gpHtmlText, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlDocumentFragment);
 
-  TGpHtmlNode = class
+  TGpHtmlNode = class(TGpTree)
   private
     FKind: TGpHtmlNodeKind;
     FName: string;
     FData: string;
     FAttributes: TArray<TGpHtmlAttribute>;
-    FChildren: TArray<TGpHtmlNode>;
-    FParent: TGpHtmlNode;
     FSelfClosing: Boolean;
     FNamespaceURI: string;
     function GetChildCount: Integer; inline;
     function GetChild(Index: Integer): TGpHtmlNode; inline;
+    function GetChildrenSnapshot: TArray<TGpHtmlNode>;
+    function GetParentNode: TGpHtmlNode; inline;
     function GetTextContent: string;
   public
     constructor Create(const AKind: TGpHtmlNodeKind; const AName: string = ''; const AData: string = '');
-    destructor Destroy; override;
     function AppendChild(ANode: TGpHtmlNode): TGpHtmlNode;
+    function InsertChildAt(ANode: TGpHtmlNode; AIndex: Integer): TGpHtmlNode;
     function RemoveChild(ANode: TGpHtmlNode): TGpHtmlNode;
     procedure Clear;
     function FindAttribute(const AName: string; out AValue: string): Boolean;
@@ -50,8 +50,8 @@ type
     property NamespaceURI: string read FNamespaceURI;
     property Data: string read FData;
     property Attributes: TArray<TGpHtmlAttribute> read FAttributes;
-    property Children: TArray<TGpHtmlNode> read FChildren;
-    property Parent: TGpHtmlNode read FParent;
+    property Children: TArray<TGpHtmlNode> read GetChildrenSnapshot;
+    property Parent: TGpHtmlNode read GetParentNode;
     property ChildCount: Integer read GetChildCount;
     property Child[Index: Integer]: TGpHtmlNode read GetChild; default;
     property TextContent: string read GetTextContent;
@@ -302,56 +302,42 @@ begin
   FName := AName;
   FData := AData;
   FAttributes := nil;
-  FChildren := nil;
-  FParent := nil;
   FSelfClosing := False;
   FNamespaceURI := '';
   if FKind = gpHtmlElement then
     FNamespaceURI := HtmlNS;
 end;
 
-destructor TGpHtmlNode.Destroy;
-begin
-  Clear;
-  inherited Destroy;
-end;
-
 procedure TGpHtmlNode.Clear;
 begin
-  for var C in FChildren do
-    C.Free;
-  FChildren := nil;
+  BaseClear;
 end;
 
 function TGpHtmlNode.AppendChild(ANode: TGpHtmlNode): TGpHtmlNode;
 begin
   if ANode = nil then
     Exit(nil);
-  if ANode.FParent <> nil then
-    ANode.FParent.RemoveChild(ANode);
-  SetLength(FChildren, Length(FChildren) + 1);
-  FChildren[High(FChildren)] := ANode;
-  ANode.FParent := Self;
+  BaseAddChild(ANode);
+  Result := ANode;
+end;
+
+function TGpHtmlNode.InsertChildAt(ANode: TGpHtmlNode; AIndex: Integer): TGpHtmlNode;
+begin
+  if ANode = nil then
+    Exit(nil);
+  BaseInsertChildAt(ANode, AIndex);
   Result := ANode;
 end;
 
 function TGpHtmlNode.RemoveChild(ANode: TGpHtmlNode): TGpHtmlNode;
 var
-  I, K, N: Integer;
+  I: Integer;
 begin
   Result := nil;
-  N := Length(FChildren);
-  for I := 0 to N - 1 do
-    if FChildren[I] = ANode then
-    begin
-      Result := FChildren[I];
-      for K := I to N - 2 do
-        FChildren[K] := FChildren[K + 1];
-      SetLength(FChildren, N - 1);
-      if Result <> nil then
-        Result.FParent := nil;
-      Exit;
-    end;
+  I := BaseChildIndex(ANode);
+  if I < 0 then
+    Exit;
+  Result := BaseRemoveChildAt(I) as TGpHtmlNode;
 end;
 
 function TGpHtmlNode.FindAttribute(const AName: string; out AValue: string): Boolean;
@@ -375,44 +361,61 @@ end;
 
 function TGpHtmlNode.GetChildCount: Integer;
 begin
-  Result := Length(FChildren);
+  Result := BaseChildCount;
 end;
 
 function TGpHtmlNode.GetChild(Index: Integer): TGpHtmlNode;
 begin
-  Result := FChildren[Index];
+  Result := BaseChild(Index) as TGpHtmlNode;
+end;
+
+function TGpHtmlNode.GetChildrenSnapshot: TArray<TGpHtmlNode>;
+var
+  I, N: Integer;
+begin
+  N := BaseChildCount;
+  SetLength(Result, N);
+  for I := 0 to N - 1 do
+    Result[I] := BaseChild(I) as TGpHtmlNode;
+end;
+
+function TGpHtmlNode.GetParentNode: TGpHtmlNode;
+begin
+  Result := BaseParent as TGpHtmlNode;
 end;
 
 function TGpHtmlNode.FirstChild: TGpHtmlNode;
 begin
-  if Length(FChildren) = 0 then
+  if BaseChildCount = 0 then
     Result := nil
   else
-    Result := FChildren[0];
+    Result := BaseChild(0) as TGpHtmlNode;
 end;
 
 function TGpHtmlNode.LastChild: TGpHtmlNode;
 begin
-  if Length(FChildren) = 0 then
+  if BaseChildCount = 0 then
     Result := nil
   else
-    Result := FChildren[High(FChildren)];
+    Result := BaseChild(BaseChildCount - 1) as TGpHtmlNode;
 end;
 
 function TGpHtmlNode.GetEnumerator: TGpHtmlNodeEnumerator;
 begin
-  Result := TGpHtmlNodeEnumerator.Create(FChildren);
+  Result := TGpHtmlNodeEnumerator.Create(GetChildrenSnapshot);
 end;
 
 function TGpHtmlNode.GetTextContent: string;
+var
+  I: Integer;
 begin
   Result := '';
   if FKind = gpHtmlText then
     Exit(FData);
   if FKind = TGpHtmlNodeKind.gpHtmlCData then
     Exit(FData);
-  for var C in FChildren do
-    Result := Result + C.TextContent;
+  for I := 0 to BaseChildCount - 1 do
+    Result := Result + (BaseChild(I) as TGpHtmlNode).TextContent;
 end;
 
 constructor TGpHtmlNodeEnumerator.Create(const ANodes: TArray<TGpHtmlNode>);
@@ -499,9 +502,9 @@ begin
   try
     ContextRoot := FindFirstNamed(Built, 'template');
     if ContextRoot <> nil then
-      while ContextRoot.FChildren <> nil do
+      while ContextRoot.ChildCount > 0 do
       begin
-        var C := ContextRoot.FChildren[0];
+        var C := ContextRoot.Child[0];
         ContextRoot.RemoveChild(C);
         Result.AppendChild(C);
       end;
@@ -604,21 +607,16 @@ begin
       begin
         // Re-dispatch can close the synthetic select and insert output into its
         // parent. Return in-context and re-dispatched output in document order.
-        if ContextRoot.FParent <> nil then
+        if ContextRoot.Parent <> nil then
         begin
-          var ParentChildren: TArray<TGpHtmlNode>;
-          var ContextParent := ContextRoot.FParent;
-          for var I := 0 to High(ContextParent.FChildren) do
-          begin
-            SetLength(ParentChildren, Length(ParentChildren) + 1);
-            ParentChildren[High(ParentChildren)] := ContextParent.FChildren[I];
-          end;
+          var ContextParent := ContextRoot.Parent;
+          var ParentChildren := ContextParent.Children;
           for var C in ParentChildren do
             if C = ContextRoot then
             begin
-              while ContextRoot.FChildren <> nil do
+              while ContextRoot.ChildCount > 0 do
               begin
-                var InnerChild := ContextRoot.FChildren[0];
+                var InnerChild := ContextRoot.Child[0];
                 ContextRoot.RemoveChild(InnerChild);
                 Result.AppendChild(InnerChild);
               end;
@@ -627,9 +625,9 @@ begin
               Result.AppendChild(C);
         end
         else
-          while ContextRoot.FChildren <> nil do
+          while ContextRoot.ChildCount > 0 do
           begin
-            var InnerChild := ContextRoot.FChildren[0];
+            var InnerChild := ContextRoot.Child[0];
             ContextRoot.RemoveChild(InnerChild);
             Result.AppendChild(InnerChild);
           end;
@@ -641,12 +639,12 @@ begin
         var TableRoot := FindFirstNamed(Built, 'table');
         if TableRoot <> nil then
         begin
-          var TableParent := TableRoot.FParent;
+          var TableParent := TableRoot.Parent;
           if TableParent <> nil then
           begin
             var TablePos := -1;
-            for var I := 0 to High(TableParent.FChildren) do
-              if TableParent.FChildren[I] = TableRoot then
+            for var I := 0 to TableParent.ChildCount - 1 do
+              if TableParent.Child[I] = TableRoot then
               begin
                 TablePos := I;
                 Break;
@@ -657,16 +655,16 @@ begin
               for var I := 0 to TablePos - 1 do
               begin
                 SetLength(Fostered, Length(Fostered) + 1);
-                Fostered[High(Fostered)] := TableParent.FChildren[I];
+                Fostered[High(Fostered)] := TableParent.Child[I];
               end;
               for var C in Fostered do
                 Result.AppendChild(C);
             end;
           end;
         end;
-        while ContextRoot.FChildren <> nil do
+        while ContextRoot.ChildCount > 0 do
         begin
-          var C := ContextRoot.FChildren[0];
+          var C := ContextRoot.Child[0];
           ContextRoot.RemoveChild(C);
           Result.AppendChild(C);
         end;
@@ -763,9 +761,9 @@ begin
   try
     ContextRoot := FindFirstNamed(Built, ContextName);
     if ContextRoot <> nil then
-      while ContextRoot.FChildren <> nil do
+      while ContextRoot.ChildCount > 0 do
       begin
-        var C := ContextRoot.FChildren[0];
+        var C := ContextRoot.Child[0];
         ContextRoot.RemoveChild(C);
         Result.AppendChild(C);
       end;
@@ -857,9 +855,9 @@ begin
     try
       ContextRoot := FindFirstNamed(Document, 'div');
       if ContextRoot <> nil then
-        while ContextRoot.FChildren <> nil do
+        while ContextRoot.ChildCount > 0 do
         begin
-          Child := ContextRoot.FChildren[0];
+          Child := ContextRoot.Child[0];
           ContextRoot.RemoveChild(Child);
           Result.AppendChild(Child);
         end;
@@ -939,9 +937,9 @@ begin
     // PLAN 24.a: move parsed children out of the synthetic context into the result
     if ContextRoot <> nil then
     begin
-      while ContextRoot.FChildren <> nil do
+      while ContextRoot.ChildCount > 0 do
       begin
-        var C := ContextRoot.FChildren[0];   // move in original order
+        var C := ContextRoot.Child[0];   // move in original order
         ContextRoot.RemoveChild(C);
         Document.AppendChild(C);
       end;
@@ -1550,8 +1548,8 @@ var
 
   procedure RemoveFromParent(const ANode: TGpHtmlNode);
   begin
-    if (ANode <> nil) and (ANode.FParent <> nil) then
-      ANode.FParent.RemoveChild(ANode);
+    if (ANode <> nil) and (ANode.Parent <> nil) then
+      ANode.Parent.RemoveChild(ANode);
   end;
 
   procedure InsertNodeAtLocation(const AParent: TGpHtmlNode; const ANode: TGpHtmlNode);
@@ -1792,8 +1790,8 @@ var
       FormattingClone := CloneElementForAdoption(FormattingElt);
       // WHATWG step 24-26: move furthestBlock's children into the new formatting clone,
       // then append it to furthestBlock; replace formattingElement in list/stack.
-      while Length(FurthestBlock.FChildren) > 0 do
-        FormattingClone.AppendChild(FurthestBlock.FChildren[0]);
+      while FurthestBlock.ChildCount > 0 do
+        FormattingClone.AppendChild(FurthestBlock.Child[0]);
       FurthestBlock.AppendChild(FormattingClone);
 
       if FormattingEltListPos >= 0 then
@@ -2031,21 +2029,21 @@ var
     Table: TGpHtmlNode;
     Parent: TGpHtmlNode;
     Prev: TGpHtmlNode;
-    I, J: Integer;
+    I: Integer;
   begin
     Table := FindTableInStack;
     if Table = nil then Exit;
-    Parent := Table.FParent;
+    Parent := Table.Parent;
     if Parent = nil then Exit;
 
     // Text nodes: merge with the previous sibling if it is text directly before the table
     if ANode.Kind = TGpHtmlNodeKind.gpHtmlText then
     begin
       Prev := nil;
-      for I := 0 to Length(Parent.FChildren) - 1 do
-        if Parent.FChildren[I] = Table then
+      for I := 0 to Parent.ChildCount - 1 do
+        if Parent.Child[I] = Table then
         begin
-          if I > 0 then Prev := Parent.FChildren[I - 1];
+          if I > 0 then Prev := Parent.Child[I - 1];
           Break;
         end;
       if (Prev <> nil) and (Prev.Kind = TGpHtmlNodeKind.gpHtmlText) then
@@ -2057,16 +2055,10 @@ var
     end;
 
     // Insert ANode before Table in Parent's children
-    if ANode.FParent <> nil then
-      ANode.FParent.RemoveChild(ANode);
-    for I := 0 to Length(Parent.FChildren) - 1 do
-      if Parent.FChildren[I] = Table then
+    for I := 0 to Parent.ChildCount - 1 do
+      if Parent.Child[I] = Table then
       begin
-        SetLength(Parent.FChildren, Length(Parent.FChildren) + 1);
-        for J := High(Parent.FChildren) downto I + 1 do
-          Parent.FChildren[J] := Parent.FChildren[J - 1];
-        Parent.FChildren[I] := ANode;
-        ANode.FParent := Parent;
+        Parent.InsertChildAt(ANode, I);
         Break;
       end;
   end;
@@ -2116,10 +2108,10 @@ var
     Result := nil;
     Table := FindTableInStack;
     if Table = nil then Exit;
-    for I := Length(Table.FChildren) - 1 downto 0 do
-      if SameText(Table.FChildren[I].Name, AName) then
+    for I := Table.ChildCount - 1 downto 0 do
+      if SameText(Table.Child[I].Name, AName) then
       begin
-        Result := Table.FChildren[I];
+        Result := Table.Child[I];
         Exit;
       end;
   end;

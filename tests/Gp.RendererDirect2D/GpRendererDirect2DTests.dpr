@@ -38,6 +38,18 @@ begin
   if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
 end;
 
+function BuildBox(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   // existing VCL Direct2D bindings used; check availability honestly
@@ -59,8 +71,9 @@ begin
     '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
     '.a { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; background-color: red; }');
   var Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  var Box: TGpBox;
   try
-    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    Box := BuildBox(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Box, 800, 0, 0);
     var DL := TGpRender.BuildDisplayList(Box);
     var Bmp := TBitmap.Create;
@@ -68,7 +81,7 @@ begin
       Check(TGpRendererDirect2D.RenderToBitmap(DL, 100, 100, TGpRgba.Create(255, 255, 255), Bmp), 'RenderToBitmap true');
       Check((Bmp.Width = 100) and (Bmp.Height = 100), 'bitmap size');
     finally Bmp.Free; end;
-  finally Sheet.Free; Doc.Free; end;
+  finally Box.Free; Sheet.Free; Doc.Free; end;
 
   Writeln('GpRendererDirect2DTests PASS');
 end.

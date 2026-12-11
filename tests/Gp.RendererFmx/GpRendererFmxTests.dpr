@@ -39,6 +39,18 @@ begin
   if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
 end;
 
+function BuildBox(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+end;
+
 function Red(C: TAlphaColor): Byte; begin Result := C and $FF; end;
 function Green(C: TAlphaColor): Byte; begin Result := (C shr 8) and $FF; end;
 function Blue(C: TAlphaColor): Byte; begin Result := (C shr 16) and $FF; end;
@@ -59,8 +71,9 @@ begin
     '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
     '.a { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; background-color: red; }');
   var Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  var Box: TGpBox;
   try
-    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    Box := BuildBox(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Box, 800, 0, 0);
     var DL := TGpRender.BuildDisplayList(Box);
 
@@ -91,7 +104,7 @@ begin
       Check((Red(PixelAt(EmptyBmp, 0, 0)) = 0) and (Green(PixelAt(EmptyBmp, 0, 0)) = 0) and (Blue(PixelAt(EmptyBmp, 0, 0)) = 0), 'empty list clear');
     finally EmptyBmp.Free; end;
     Check(not TGpRendererFmx.RenderToBitmap(Default(TGpDisplayList), 4, 4, TGpRgba.Create(0, 0, 0), nil), 'nil bitmap false');
-  finally Sheet.Free; Doc.Free; end;
+  finally Box.Free; Sheet.Free; Doc.Free; end;
 
   Writeln('GpRendererFmxTests PASS');
 end.

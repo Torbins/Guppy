@@ -198,8 +198,6 @@ type
     FKind: TGpNodeKind;
     FName: string;
     FData: string;
-    FParent: TGpNode;
-    FChildren: TArray<TGpNode>;
     FOwnerDocument: TGpDocument;
     FChildrenCollection: TGpHTMLCollection;
     FChildNodes: TGpChildNodes;
@@ -209,8 +207,7 @@ type
     FLocalName: string;
     FDestroying: Boolean;
     procedure SetData(const AValue: string);
-    function GetChildCount: Integer; override;
-    function GetChild(Index: Integer): TGpTree; override;
+    function GetChildCount: Integer;
     function GetChildNode(Index: Integer): TGpNode; inline;
     function GetTextContent: string;
     procedure SetTextContent(const AValue: string);
@@ -219,8 +216,7 @@ type
     function GetPreviousSibling: TGpNode;
     function GetNextSibling: TGpNode;
     function GetParentElement: TGpElement;
-    function GetParent: TGpTree; override;
-    procedure SetParent(const AParent: TGpTree); override;
+    function GetParentNode: TGpNode; inline;
     function GetOwnerDocument: TGpDocument;
     function GetInnerHTML: string;
     function GetOuterHTML: string;
@@ -247,7 +243,7 @@ type
     property Prefix: string read FPrefix;
     property LocalName: string read FLocalName;
     property Data: string read FData write SetData;
-    property Parent: TGpNode read FParent;
+    property Parent: TGpNode read GetParentNode;
     property ChildNodes: TGpChildNodes read FChildNodes; // live NodeList
     property Children: TGpHTMLCollection read FChildrenCollection; // live HTMLCollection (elements only)
     property ChildCount: Integer read GetChildCount;
@@ -261,6 +257,15 @@ type
     property InnerHTML: string read GetInnerHTML write SetInnerHTML;
     property OuterHTML: string read GetOuterHTML;
     property OwnerDocument: TGpDocument read GetOwnerDocument;
+    function Root: TGpNode;
+    function Depth: Integer;
+    function SiblingIndex: Integer;
+    function HasChildren: Boolean; inline;
+    function IsLeaf: Boolean; inline;
+    function IsAncestorOf(const ADescendant: TGpNode): Boolean;
+    function IsDescendantOf(const AAncestor: TGpNode): Boolean;
+    procedure ForEachChild(const AVisitor: TProc<TGpNode>);
+    function Find(const APredicate: TPredicate<TGpNode>): TGpNode;
     function Contains(ANode: TGpNode): Boolean;
     function IsSameNode(ANode: TGpNode): Boolean; inline;
     function IsEqualNode(ANode: TGpNode): Boolean;
@@ -635,8 +640,8 @@ begin
   Result := ANode;
   if Result = nil then
     Exit;
-  while Result.FParent <> nil do
-    Result := Result.FParent;
+  while Result.Parent <> nil do
+    Result := Result.Parent;
 end;
 
 function RootOwnerDocument(ANode: TGpNode): TGpDocument;
@@ -664,7 +669,7 @@ begin
   if ANode = nil then
     Exit;
   ANode.FOwnerDocument := ADocument;
-  for C in ANode.FChildren do
+  for C in ANode.ChildNodes do
     SetOwnerDocumentRecursive(C, ADocument);
   if ANode is TGpTemplateElement then
     SetOwnerDocumentRecursive(TGpTemplateElement(ANode).FContent, ADocument);
@@ -832,15 +837,28 @@ begin
   EmitMutation(R);
 end;
 
+function NodeChildrenSnapshot(const ANode: TGpNode): TGpNodeList;
+var
+  I, N: Integer;
+begin
+  Result := nil;
+  if ANode = nil then
+    Exit;
+  N := ANode.ChildCount;
+  SetLength(Result, N);
+  for I := 0 to N - 1 do
+    Result[I] := ANode.Child[I];
+end;
+
 function PrevSiblingOf(ANode: TGpNode): TGpNode;
 var
   Sibs: TGpNodeList;
   I: Integer;
 begin
   Result := nil;
-  if ANode.FParent = nil then
+  if ANode.Parent = nil then
     Exit;
-  Sibs := ANode.FParent.FChildren;
+  Sibs := NodeChildrenSnapshot(ANode.Parent);
   for I := 0 to High(Sibs) do
     if Sibs[I] = ANode then
     begin
@@ -982,7 +1000,7 @@ begin
   if FNode = nil then
     Result := 0
   else
-    Result := System.Length(FNode.FChildren);
+    Result := FNode.ChildCount;
 end;
 
 function TGpChildNodes.GetItem(Index: Integer): TGpNode;
@@ -990,9 +1008,9 @@ begin
   Result := nil;
   if FNode = nil then
     Exit;
-  if (Index < 0) or (Index >= System.Length(FNode.FChildren)) then
+  if (Index < 0) or (Index >= FNode.ChildCount) then
     Exit;
-  Result := FNode.FChildren[Index];
+  Result := FNode.Child[Index];
 end;
 
 function TGpChildNodes.Item(Index: Integer): TGpNode;
@@ -1001,13 +1019,8 @@ begin
 end;
 
 function TGpChildNodes.GetEnumerator: TGpNodeListEnumerator;
-var
-  Snapshot: TGpNodeList;
 begin
-  Snapshot := nil;
-  if FNode <> nil then
-    Snapshot := Copy(FNode.FChildren);
-  Result := TGpNodeListEnumerator.Create(Snapshot);
+  Result := TGpNodeListEnumerator.Create(NodeChildrenSnapshot(FNode));
 end;
 
 constructor TGpHTMLCollection.CreateChildren(ARoot: TGpNode);
@@ -1044,17 +1057,17 @@ begin
     Exit;
   case FMode of
     gpHTMLCollectChildren:
-      for C in FRoot.FChildren do
+      for C in FRoot.ChildNodes do
         if C.Kind = gpNodeElement then
         begin
           SetLength(Result, System.Length(Result) + 1);
           Result[High(Result)] := TGpElement(C);
         end;
     gpHTMLCollectByTagName:
-      for C in FRoot.FChildren do
+      for C in FRoot.ChildNodes do
         CollectByTag(C, FFilter, Result);
     gpHTMLCollectByClassName:
-      for C in FRoot.FChildren do
+      for C in FRoot.ChildNodes do
         CollectByClass(C, FFilter, Result);
   end;
 end;
@@ -1120,8 +1133,6 @@ begin
   FKind := AKind;
   FName := AName;
   FData := AData;
-  FParent := nil;
-  FChildren := nil;
   FOwnerDocument := nil;
   FAttributes := nil;
   FNamespaceURI := '';
@@ -1144,30 +1155,17 @@ begin
   inherited Destroy;
 end;
 
-function TGpNode.GetParent: TGpTree;
+function TGpNode.GetParentNode: TGpNode;
 begin
-  Result := TGpTree(FParent);
-end;
-
-procedure TGpNode.SetParent(const AParent: TGpTree);
-begin
-  FParent := TGpNode(AParent);
+  Result := BaseParent as TGpNode;
 end;
 
 procedure TGpNode.Clear;
-var
-  OldChildren: TGpNodeList;
-  C: TGpNode;
 begin
-  OldChildren := FChildren;
-  FChildren := nil;
-  if Length(OldChildren) = 0 then
+  if BaseChildCount = 0 then
     Exit;
   BumpMutation;
-  for C in OldChildren do
-    C.SetParent(nil);
-  for C in OldChildren do
-    C.Free;
+  BaseClear;
 end;
 
 function TGpNode.AppendChild(ANode: TGpNode): TGpNode;
@@ -1176,15 +1174,13 @@ var
 begin
   if ANode = nil then
     Exit(nil);
-  if ANode.FParent <> nil then
-    ANode.FParent.RemoveChild(ANode);
-  if Length(FChildren) = 0 then
+  if ANode.Parent <> nil then
+    ANode.Parent.RemoveChild(ANode);
+  if BaseChildCount = 0 then
     Prev := nil
   else
-    Prev := FChildren[High(FChildren)];
-  SetLength(FChildren, Length(FChildren) + 1);
-  FChildren[High(FChildren)] := ANode;
-  ANode.SetParent(Self);
+    Prev := BaseChild(BaseChildCount - 1) as TGpNode;
+  BaseAddChild(ANode);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
   Result := ANode;
@@ -1193,31 +1189,23 @@ end;
 
 function TGpNode.RemoveChild(ANode: TGpNode): TGpNode;
 var
-  I, K, N: Integer;
+  I: Integer;
   Prev, Next: TGpNode;
 begin
   Result := nil;
-  N := Length(FChildren);
-  for I := 0 to N - 1 do
-    if FChildren[I] = ANode then
-    begin
-      Result := FChildren[I];
-      if I > 0 then
-        Prev := FChildren[I - 1]
-      else
-        Prev := nil;
-      for K := I to N - 2 do
-        FChildren[K] := FChildren[K + 1];
-      SetLength(FChildren, N - 1);
-      if I <= High(FChildren) then
-        Next := FChildren[I]
-      else
-        Next := nil;
-      if Result <> nil then
-        Result.SetParent(nil);
-      EmitChildList(Self, nil, Result, Prev, Next);
-      Exit;
-    end;
+  I := BaseChildIndex(ANode);
+  if I < 0 then
+    Exit;
+  if I > 0 then
+    Prev := BaseChild(I - 1) as TGpNode
+  else
+    Prev := nil;
+  if I + 1 < BaseChildCount then
+    Next := BaseChild(I + 1) as TGpNode
+  else
+    Next := nil;
+  Result := BaseRemoveChildAt(I) as TGpNode;
+  EmitChildList(Self, nil, Result, Prev, Next);
 end;
 
 // ---------- mutation ----------
@@ -1231,7 +1219,7 @@ end;
 
 function TGpNode.InsertBefore(ANode, ARef: TGpNode): TGpNode;
 var
-  I, K, N: Integer;
+  I: Integer;
 begin
   if ANode = nil then
     Exit(nil);
@@ -1240,35 +1228,17 @@ begin
   if ARef = nil then
     Exit(AppendChild(ANode));
   // find ref position
-  N := Length(FChildren);
-  I := -1;
-  for K := 0 to N - 1 do
-    if FChildren[K] = ARef then
-    begin
-      I := K;
-      Break;
-    end;
+  I := BaseChildIndex(ARef);
   if I < 0 then
     Exit(AppendChild(ANode)); // ref not a child -> append (DOM would raise; staged tolerant)
   // re-parent
-  if ANode.FParent <> nil then
-    ANode.FParent.RemoveChild(ANode);
+  if ANode.Parent <> nil then
+    ANode.Parent.RemoveChild(ANode);
   // recompute I after removal (removal may have shifted indices, incl. removing ANode before ARef)
-  N := Length(FChildren);
-  I := -1;
-  for K := 0 to N - 1 do
-    if FChildren[K] = ARef then
-    begin
-      I := K;
-      Break;
-    end;
+  I := BaseChildIndex(ARef);
   if I < 0 then
     Exit(AppendChild(ANode));
-  SetLength(FChildren, N + 1);
-  for K := N - 1 downto I do
-    FChildren[K + 1] := FChildren[K];
-  FChildren[I] := ANode;
-  ANode.SetParent(Self);
+  BaseInsertChildAt(ANode, I);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
   Result := ANode;
@@ -1277,63 +1247,40 @@ end;
 
 function TGpNode.ReplaceChild(ANew, AOld: TGpNode): TGpNode;
 var
-  I, K, N: Integer;
+  I: Integer;
+  OldPrev, OldNext: TGpNode;
 begin
   Result := nil;
   if (ANew = nil) or (AOld = nil) then
     Exit;
   if ANew = AOld then
     Exit(AOld);
-  N := Length(FChildren);
-  I := -1;
-  for K := 0 to N - 1 do
-    if FChildren[K] = AOld then
-    begin
-      I := K;
-      Break;
-    end;
+  I := BaseChildIndex(AOld);
   if I < 0 then
     Exit; // not a child
   // re-parent new node
-  if ANew.FParent <> nil then
-    ANew.FParent.RemoveChild(ANew);
+  if ANew.Parent <> nil then
+    ANew.Parent.RemoveChild(ANew);
   // recompute I after removal
-  N := Length(FChildren);
-  I := -1;
-  for K := 0 to N - 1 do
-    if FChildren[K] = AOld then
-    begin
-      I := K;
-      Break;
-    end;
+  I := BaseChildIndex(AOld);
   if I < 0 then
   begin
     AppendChild(ANew);
     Exit(AOld);
   end;
   // remove old
-  var OldPrev: TGpNode;
   if I > 0 then
-    OldPrev := FChildren[I - 1]
+    OldPrev := BaseChild(I - 1) as TGpNode
   else
     OldPrev := nil;
-  for K := I to N - 2 do
-    FChildren[K] := FChildren[K + 1];
-  SetLength(FChildren, N - 1);
-  var OldNext: TGpNode;
-  if I <= High(FChildren) then
-    OldNext := FChildren[I]
+  BaseRemoveChildAt(I);
+  if I < BaseChildCount then
+    OldNext := BaseChild(I) as TGpNode
   else
     OldNext := nil;
-  AOld.SetParent(nil);
   EmitChildList(Self, nil, AOld, OldPrev, OldNext); // removal before insertion
   // insert new at I
-  N := Length(FChildren);
-  SetLength(FChildren, N + 1);
-  for K := N - 1 downto I do
-    FChildren[K + 1] := FChildren[K];
-  FChildren[I] := ANew;
-  ANew.SetParent(Self);
+  BaseInsertChildAt(ANew, I);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANew, RootOwnerDocument(Self));
   Result := AOld;
@@ -1342,15 +1289,15 @@ end;
 
 function TGpNode.Remove: TGpNode;
 begin
-  if FParent <> nil then
-    FParent.RemoveChild(Self);
+  if Parent <> nil then
+    Parent.RemoveChild(Self);
   Result := Self;
 end;
 
 procedure TGpNode.ReplaceWith(ANode: TGpNode);
 begin
-  if FParent <> nil then
-    FParent.ReplaceChild(ANode, Self);
+  if Parent <> nil then
+    Parent.ReplaceChild(ANode, Self);
 end;
 
 procedure TGpNode.Append(ANode: TGpNode);
@@ -1445,13 +1392,13 @@ begin
   ChildHTML := '';
   RawParent := (N.Kind = gpNodeElement) and IsHTMLSerializationNamespace(N.NamespaceURI) and
     IsRawTextSerialization(N.Name);
-  for C in N.FChildren do
+  for C in N.ChildNodes do
     ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
   // PLAN 24.b: <template> serializes its Content fragment
   if N is TGpTemplateElement then
   begin
     ChildHTML := '';
-    for C in TGpTemplateElement(N).Content.FChildren do
+    for C in TGpTemplateElement(N).Content.ChildNodes do
       ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
   end;
   if AChildrenOnly then
@@ -1533,9 +1480,9 @@ var
   I: Integer;
 begin
   Result := nil;
-  if N.FParent = nil then
+  if N.Parent = nil then
     Exit;
-  Sibs := N.FParent.FChildren;
+  Sibs := NodeChildrenSnapshot(N.Parent);
   for I := 0 to High(Sibs) do
     if Sibs[I] = N then
     begin
@@ -1566,9 +1513,9 @@ begin
     Pos := LowerCase(Trim(APosition));
     if Pos = 'beforebegin' then
     begin
-      if FParent = nil then
+      if Parent = nil then
         Exit;
-      MoveFrag(FParent, Self);
+      MoveFrag(Parent, Self);
     end
     else if Pos = 'afterbegin' then
       MoveFrag(Self, FirstChild)
@@ -1576,9 +1523,9 @@ begin
       MoveFrag(Self, nil)
     else if Pos = 'afterend' then
     begin
-      if FParent = nil then
+      if Parent = nil then
         Exit;
-      MoveFrag(FParent, NextSiblingOf(Self));
+      MoveFrag(Parent, NextSiblingOf(Self));
     end;
   finally
     Frag.Free;
@@ -1620,59 +1567,120 @@ begin
   if Result is TGpTemplateElement then
     TGpTemplateElement(Result).FContent.FOwnerDocument := FOwnerDocument;
   if ADeep then
-    for var C in FChildren do
+    for var C in ChildNodes do
       Result.AppendChild(C.Clone(True));
   // PLAN 24.b: <template> clones its Content fragment separately
   if ADeep and (Self is TGpTemplateElement) and (Result is TGpTemplateElement) then
-    for var C in TGpTemplateElement(Self).Content.FChildren do
+    for var C in TGpTemplateElement(Self).Content.ChildNodes do
       TGpTemplateElement(Result).Content.AppendChild(C.Clone(True));
+end;
+
+function TGpNode.Root: TGpNode;
+begin
+  Result := BaseRoot as TGpNode;
+end;
+
+function TGpNode.Depth: Integer;
+begin
+  Result := BaseDepth;
+end;
+
+function TGpNode.SiblingIndex: Integer;
+begin
+  Result := BaseSiblingIndex;
+end;
+
+function TGpNode.HasChildren: Boolean;
+begin
+  Result := BaseHasChildren;
+end;
+
+function TGpNode.IsLeaf: Boolean;
+begin
+  Result := BaseIsLeaf;
+end;
+
+function TGpNode.IsAncestorOf(const ADescendant: TGpNode): Boolean;
+begin
+  Result := BaseIsAncestorOf(ADescendant);
+end;
+
+function TGpNode.IsDescendantOf(const AAncestor: TGpNode): Boolean;
+begin
+  Result := BaseIsDescendantOf(AAncestor);
+end;
+
+procedure TGpNode.ForEachChild(const AVisitor: TProc<TGpNode>);
+var
+  LWrapped: TProc<TGpTree>;
+begin
+  if not Assigned(AVisitor) then
+    Exit;
+  LWrapped :=
+    procedure(ANode: TGpTree)
+    begin
+      AVisitor(ANode as TGpNode);
+    end;
+  BaseForEachChild(LWrapped);
+end;
+
+function TGpNode.Find(const APredicate: TPredicate<TGpNode>): TGpNode;
+var
+  LWrapped: TPredicate<TGpTree>;
+begin
+  Result := nil;
+  if not Assigned(APredicate) then
+    Exit;
+  LWrapped :=
+    function(ANode: TGpTree): Boolean
+    begin
+      Result := APredicate(ANode as TGpNode);
+    end;
+  Result := BaseFind(LWrapped) as TGpNode;
 end;
 
 function TGpNode.GetChildCount: Integer;
 begin
-  Result := Length(FChildren);
-end;
-
-function TGpNode.GetChild(Index: Integer): TGpTree;
-begin
-  Result := TGpTree(FChildren[Index]);
+  Result := BaseChildCount;
 end;
 
 function TGpNode.GetChildNode(Index: Integer): TGpNode;
 begin
-  Result := FChildren[Index];
+  Result := BaseChild(Index) as TGpNode;
 end;
 
 function TGpNode.GetFirstChild: TGpNode;
 begin
-  if Length(FChildren) = 0 then
+  if BaseChildCount = 0 then
     Result := nil
   else
-    Result := FChildren[0];
+    Result := BaseChild(0) as TGpNode;
 end;
 
 function TGpNode.GetLastChild: TGpNode;
 begin
-  if Length(FChildren) = 0 then
+  if BaseChildCount = 0 then
     Result := nil
   else
-    Result := FChildren[High(FChildren)];
+    Result := BaseChild(BaseChildCount - 1) as TGpNode;
 end;
 
 function TGpNode.GetTextContent: string;
+var
+  I: Integer;
 begin
   Result := '';
   if FKind = gpNodeText then
     Exit(FData);
   if FKind = gpNodeCData then
     Exit(FData);
-  for var C in FChildren do
-    Result := Result + C.TextContent;
+  for I := 0 to BaseChildCount - 1 do
+    Result := Result + (BaseChild(I) as TGpNode).TextContent;
 end;
 
 function TGpNode.ParentEventTarget: TGpEventTarget;
 begin
-  Result := FParent;
+  Result := Parent;
 end;
 
 function TGpNode.GetPreviousSibling: TGpNode;
@@ -1688,8 +1696,8 @@ end;
 function TGpNode.GetParentElement: TGpElement;
 begin
   Result := nil;
-  if (FParent <> nil) and (FParent.Kind = gpNodeElement) then
-    Result := TGpElement(FParent);
+  if (Parent <> nil) and (Parent.Kind = gpNodeElement) then
+    Result := TGpElement(Parent);
 end;
 
 function TGpNode.GetOwnerDocument: TGpDocument;
@@ -1755,10 +1763,10 @@ begin
       if not AttrNameValueMatch(A, ANode.FAttributes) then
         Exit;
   end;
-  if Length(FChildren) <> Length(ANode.FChildren) then
+  if ChildCount <> ANode.ChildCount then
     Exit;
-  for I := 0 to Length(FChildren) - 1 do
-    if not FChildren[I].IsEqualNode(ANode.FChildren[I]) then
+  for I := 0 to ChildCount - 1 do
+    if not Child[I].IsEqualNode(ANode.Child[I]) then
       Exit;
   if Self is TGpTemplateElement then
   begin
@@ -1776,7 +1784,7 @@ begin
     Exit;
   SetLength(AList, Length(AList) + 1);
   AList[High(AList)] := ANode;
-  for var C in ANode.FChildren do
+  for var C in ANode.ChildNodes do
     CollectTreeOrder(C, AList);
 end;
 
@@ -1830,9 +1838,9 @@ var
   Current, Previous, Removed: TGpNode;
 begin
   I := 0;
-  while I < Length(FChildren) do
+  while I < ChildCount do
   begin
-    Current := FChildren[I];
+    Current := Child[I];
     if Current.Kind = gpNodeText then
     begin
       if Current.FData = '' then
@@ -1842,9 +1850,9 @@ begin
           Removed.Free;
         Continue;
       end;
-      if (I > 0) and (FChildren[I - 1].Kind = gpNodeText) then
+      if (I > 0) and (Child[I - 1].Kind = gpNodeText) then
       begin
-        Previous := FChildren[I - 1];
+        Previous := Child[I - 1];
         Previous.SetData(Previous.FData + Current.FData);
         Removed := RemoveChild(Current);
         if Removed <> nil then
@@ -1865,7 +1873,7 @@ end;
 
 function TGpNode.GetEnumerator: TGpNodeListEnumerator;
 begin
-  Result := TGpNodeListEnumerator.Create(FChildren);
+  Result := TGpNodeListEnumerator.Create(NodeChildrenSnapshot(Self));
 end;
 
 constructor TGpNodeListEnumerator.Create(const ANodes: TGpNodeList);
@@ -2300,7 +2308,7 @@ begin
   if IsCharacterDataNode(ANode) then
     Result := Length(ANode.FData)
   else
-    Result := Length(ANode.FChildren);
+    Result := ANode.ChildCount;
 end;
 
 function ClampRangeOffset(ANode: TGpNode; AOffset: Integer): Integer;
@@ -2314,15 +2322,11 @@ begin
 end;
 
 function NodeChildIndex(ANode: TGpNode): Integer;
-var
-  I: Integer;
 begin
   Result := -1;
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Exit;
-  for I := 0 to High(ANode.FParent.FChildren) do
-    if ANode.FParent.FChildren[I] = ANode then
-      Exit(I);
+  Result := ANode.SiblingIndex;
 end;
 
 function NodeChildAt(ANode: TGpNode; AIndex: Integer): TGpNode;
@@ -2330,25 +2334,25 @@ begin
   Result := nil;
   if ANode = nil then
     Exit;
-  if (AIndex < 0) or (AIndex >= Length(ANode.FChildren)) then
+  if (AIndex < 0) or (AIndex >= ANode.ChildCount) then
     Exit;
-  Result := ANode.FChildren[AIndex];
+  Result := ANode.Child[AIndex];
 end;
 
 function NodeStartPoint(ANode: TGpNode): TGpRangePoint;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Result := MakePoint(ANode, 0)
   else
-    Result := MakePoint(ANode.FParent, NodeChildIndex(ANode));
+    Result := MakePoint(ANode.Parent, NodeChildIndex(ANode));
 end;
 
 function NodeEndPoint(ANode: TGpNode): TGpRangePoint;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Result := MakePoint(ANode, 0)
   else
-    Result := MakePoint(ANode.FParent, NodeChildIndex(ANode) + 1);
+    Result := MakePoint(ANode.Parent, NodeChildIndex(ANode) + 1);
 end;
 
 function ChildOnPath(AContainer, ADescendant: TGpNode): TGpNode;
@@ -2361,9 +2365,9 @@ begin
   N := ADescendant;
   while N <> nil do
   begin
-    if N.FParent = AContainer then
+    if N.Parent = AContainer then
       Exit(N);
-    N := N.FParent;
+    N := N.Parent;
   end;
 end;
 
@@ -2461,7 +2465,7 @@ var
 begin
   if (OriginalParent = nil) or (ClonedParent = nil) then
     Exit;
-  Snapshot := Copy(OriginalParent.FChildren);
+  Snapshot := NodeChildrenSnapshot(OriginalParent);
   for C in Snapshot do
     CloneNodeInto(ARange, C, ClonedParent);
 end;
@@ -2561,7 +2565,7 @@ begin
   begin
     SetLength(Ancestors, Length(Ancestors) + 1);
     Ancestors[High(Ancestors)] := N;
-    N := N.FParent;
+    N := N.Parent;
   end;
   N := FEnd.Node;
   while N <> nil do
@@ -2569,7 +2573,7 @@ begin
     for A in Ancestors do
       if A = N then
         Exit(A);
-    N := N.FParent;
+    N := N.Parent;
   end;
 end;
 
@@ -2617,61 +2621,61 @@ procedure TGpRange.SetStartBefore(ANode: TGpNode);
 var
   Idx: Integer;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Exit;
   Idx := NodeChildIndex(ANode);
   if Idx < 0 then
     Exit;
-  SetStartInternal(ANode.FParent, Idx);
+  SetStartInternal(ANode.Parent, Idx);
 end;
 
 procedure TGpRange.SetStartAfter(ANode: TGpNode);
 var
   Idx: Integer;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Exit;
   Idx := NodeChildIndex(ANode);
   if Idx < 0 then
     Exit;
-  SetStartInternal(ANode.FParent, Idx + 1);
+  SetStartInternal(ANode.Parent, Idx + 1);
 end;
 
 procedure TGpRange.SetEndBefore(ANode: TGpNode);
 var
   Idx: Integer;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Exit;
   Idx := NodeChildIndex(ANode);
   if Idx < 0 then
     Exit;
-  SetEndInternal(ANode.FParent, Idx);
+  SetEndInternal(ANode.Parent, Idx);
 end;
 
 procedure TGpRange.SetEndAfter(ANode: TGpNode);
 var
   Idx: Integer;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Exit;
   Idx := NodeChildIndex(ANode);
   if Idx < 0 then
     Exit;
-  SetEndInternal(ANode.FParent, Idx + 1);
+  SetEndInternal(ANode.Parent, Idx + 1);
 end;
 
 procedure TGpRange.SelectNode(ANode: TGpNode);
 var
   Idx: Integer;
 begin
-  if (ANode = nil) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Parent = nil) then
     Exit;
   Idx := NodeChildIndex(ANode);
   if Idx < 0 then
     Exit;
-  SetStartInternal(ANode.FParent, Idx);
-  SetEndInternal(ANode.FParent, Idx + 1);
+  SetStartInternal(ANode.Parent, Idx);
+  SetEndInternal(ANode.Parent, Idx + 1);
 end;
 
 procedure TGpRange.SelectNodeContents(ANode: TGpNode);
@@ -2764,9 +2768,9 @@ begin
     end;
     RemovedCount := EndOffset - StartOffset;
     for I := 1 to RemovedCount do
-      if StartOffset < Length(N.FChildren) then
+      if StartOffset < N.ChildCount then
       begin
-        Removed := N.FChildren[StartOffset];
+        Removed := N.Child[StartOffset];
         if N.RemoveChild(Removed) <> nil then
           Removed.Free;
       end;
@@ -2792,7 +2796,7 @@ begin
     Exit;
   if NodeFullyContained(ARange, N) then
   begin
-    Parent := N.FParent;
+    Parent := N.Parent;
     if Parent <> nil then
     begin
       Removed := Parent.RemoveChild(N);
@@ -2836,7 +2840,7 @@ var
 begin
   if N = nil then
     Exit;
-  Snapshot := Copy(N.FChildren);
+  Snapshot := NodeChildrenSnapshot(N);
   for C in Snapshot do
     DeleteNodeIfSelected(ARange, C);
 end;
@@ -2855,9 +2859,9 @@ var
   OriginalData, Prefix, Suffix: string;
 begin
   Result := nil;
-  if (ANode = nil) or (ANode.Kind <> gpNodeText) or (ANode.FParent = nil) then
+  if (ANode = nil) or (ANode.Kind <> gpNodeText) or (ANode.Parent = nil) then
     Exit;
-  Parent := ANode.FParent;
+  Parent := ANode.Parent;
   OriginalData := ANode.FData;
   Prefix := Copy(OriginalData, 1, AOffset);
   Suffix := Copy(OriginalData, AOffset + 1, MaxInt);
@@ -2880,9 +2884,9 @@ begin
     Exit;
   if FStart.Node.Kind = gpNodeText then
   begin
-    if FStart.Node.FParent = nil then
+    if FStart.Node.Parent = nil then
       Exit;
-    Parent := FStart.Node.FParent;
+    Parent := FStart.Node.Parent;
     if FStart.Offset = 0 then
       ARef := FStart.Node
     else if FStart.Offset >= Length(FStart.Node.FData) then
@@ -2921,7 +2925,7 @@ begin
   try
     ANode.Clear;
     InsertNode(ANode);
-    if ANode.FParent <> nil then
+    if ANode.Parent <> nil then
       InsertFragmentBefore(ANode, Frag, nil)
     else if FStart.Node <> nil then
     begin

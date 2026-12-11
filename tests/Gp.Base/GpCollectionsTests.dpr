@@ -33,19 +33,23 @@ type
   end;
 
   TGpTreeTestNode = class(TGpTree)
-  private
-    FParent: TGpTree;
-    FChildren: TGpList<TGpTree>;
-  protected
-    function GetParent: TGpTree; override;
-    procedure SetParent(const AParent: TGpTree); override;
-    function GetChildCount: Integer; override;
-    function GetChild(Index: Integer): TGpTree; override;
   public
     procedure AddChild(const AChild: TGpTree);
     procedure RemoveChild(const AChild: TGpTree);
-    constructor Create; override;
-    destructor Destroy; override;
+    function Parent: TGpTree;
+    function ChildCount: Integer;
+    function GetChild(Index: Integer): TGpTree;
+    property Child[Index: Integer]: TGpTree read GetChild; default;
+    function Root: TGpTree;
+    function Depth: Integer;
+    function SiblingIndex: Integer;
+    function HasChildren: Boolean;
+    function IsLeaf: Boolean;
+    function IsAncestorOf(const ADescendant: TGpTree): Boolean;
+    function IsDescendantOf(const AAncestor: TGpTree): Boolean;
+    procedure ForEachChild(const AVisitor: TProc<TGpTree>);
+    function Find(const APredicate: TPredicate<TGpTree>): TGpTree;
+    function FindTyped(const APredicate: TPredicate<TGpTreeTestNode>): TGpTreeTestNode;
   end;
 
 var
@@ -80,58 +84,89 @@ var
   Guid: TGUID;
   D: Double;
 
-constructor TGpTreeTestNode.Create;
+procedure TGpTreeTestNode.AddChild(const AChild: TGpTree);
 begin
-  inherited Create;
-  FParent := nil;
-  FChildren := TGpList<TGpTree>.Create;
+  BaseAddChild(AChild);
 end;
 
-destructor TGpTreeTestNode.Destroy;
+procedure TGpTreeTestNode.RemoveChild(const AChild: TGpTree);
 begin
-  FChildren.Free;
-  inherited Destroy;
+  BaseRemoveChild(AChild);
 end;
 
-function TGpTreeTestNode.GetParent: TGpTree;
+function TGpTreeTestNode.Parent: TGpTree;
 begin
-  Result := FParent;
+  Result := BaseParent;
 end;
 
-procedure TGpTreeTestNode.SetParent(const AParent: TGpTree);
+function TGpTreeTestNode.ChildCount: Integer;
 begin
-  FParent := AParent;
-end;
-
-function TGpTreeTestNode.GetChildCount: Integer;
-begin
-  Result := FChildren.Count;
+  Result := BaseChildCount;
 end;
 
 function TGpTreeTestNode.GetChild(Index: Integer): TGpTree;
 begin
-  Result := FChildren.Items[Index];
+  Result := BaseChild(Index);
 end;
 
-procedure TGpTreeTestNode.AddChild(const AChild: TGpTree);
+function TGpTreeTestNode.Root: TGpTree;
 begin
-  if AChild.GetParent <> nil then
-    TGpTreeTestNode(AChild.GetParent).RemoveChild(AChild);
-  FChildren.Add(AChild);
-  AChild.SetParent(Self);
+  Result := BaseRoot;
 end;
 
-procedure TGpTreeTestNode.RemoveChild(const AChild: TGpTree);
+function TGpTreeTestNode.Depth: Integer;
+begin
+  Result := BaseDepth;
+end;
+
+function TGpTreeTestNode.SiblingIndex: Integer;
+begin
+  Result := BaseSiblingIndex;
+end;
+
+function TGpTreeTestNode.HasChildren: Boolean;
+begin
+  Result := BaseHasChildren;
+end;
+
+function TGpTreeTestNode.IsLeaf: Boolean;
+begin
+  Result := BaseIsLeaf;
+end;
+
+function TGpTreeTestNode.IsAncestorOf(const ADescendant: TGpTree): Boolean;
+begin
+  Result := BaseIsAncestorOf(ADescendant);
+end;
+
+function TGpTreeTestNode.IsDescendantOf(const AAncestor: TGpTree): Boolean;
+begin
+  Result := BaseIsDescendantOf(AAncestor);
+end;
+
+procedure TGpTreeTestNode.ForEachChild(const AVisitor: TProc<TGpTree>);
+begin
+  BaseForEachChild(AVisitor);
+end;
+
+function TGpTreeTestNode.Find(const APredicate: TPredicate<TGpTree>): TGpTree;
+begin
+  Result := BaseFind(APredicate);
+end;
+
+function TGpTreeTestNode.FindTyped(const APredicate: TPredicate<TGpTreeTestNode>): TGpTreeTestNode;
 var
-  I: Integer;
+  LWrapped: TPredicate<TGpTree>;
 begin
-  for I := 0 to FChildren.Count - 1 do
-    if FChildren.Items[I] = AChild then
+  Result := nil;
+  if not Assigned(APredicate) then
+    Exit;
+  LWrapped :=
+    function(ANode: TGpTree): Boolean
     begin
-      FChildren.Delete(I);
-      AChild.SetParent(nil);
-      Exit;
+      Result := APredicate(ANode as TGpTreeTestNode);
     end;
+  Result := BaseFind(LWrapped) as TGpTreeTestNode;
 end;
 
 begin
@@ -428,7 +463,7 @@ begin
     Tree.ForEachChild(
       procedure(ANode: TGpTree)
       begin
-        Inc(Sum, ANode.SiblingIndex);
+        Inc(Sum, TGpTreeTestNode(ANode).SiblingIndex);
       end);
     Check(Sum = 3, 'tree for each child');
 
@@ -450,6 +485,11 @@ begin
         Result := False;
       end);
     Check(Found = nil, 'tree find not found');
+    Check(Tree.FindTyped(
+      function(ANode: TGpTreeTestNode): Boolean
+      begin
+        Result := ANode = Grandchild;
+      end) = Grandchild, 'tree find typed wrapper');
 
     Tree.RemoveChild(Child2);
     Check(Tree.ChildCount = 2, 'tree child count after remove');
@@ -458,11 +498,8 @@ begin
     Check(Tree.Child[0] = Child1, 'tree first child after remove');
     Check(Tree.Child[Tree.ChildCount - 1] = Child3, 'tree last child after remove');
 
-    { Free descendants before ancestors; the base class does not auto-free
-      children, so the test frees them explicitly to stay leak-free. }
-    Grandchild.Free;
-    Child1.Free;
-    Child3.Free;
+    { Detached children are caller-owned; attached children are freed
+      recursively by the base class. }
     Child2.Free;
   finally
     Tree.Free;

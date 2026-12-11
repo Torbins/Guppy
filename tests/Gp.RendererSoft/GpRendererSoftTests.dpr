@@ -38,6 +38,18 @@ begin
   if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
 end;
 
+function BuildBox(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+end;
+
 var
   C: TGpRgba;
 
@@ -83,8 +95,9 @@ begin
     '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
     '.a { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0; background-color: red; }');
   var Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  var Box: TGpBox;
   try
-    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    Box := BuildBox(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Box, 800, 0, 0);
     var DL := TGpRender.BuildDisplayList(Box);
     var RCanvas := TGpRendererSoft.Render(DL, 800, 600, TGpRgba.Create(255, 255, 255));
@@ -95,7 +108,7 @@ begin
     var PpmOut := TGpRendererSoft.RenderPPM(DL, 800, 600, TGpRgba.Create(255, 255, 255));
     Check(Copy(PpmOut, 1, 2) = 'P6', 'RenderPPM P6');
     Check(Length(PpmOut) = Length('P6' + #10 + '800 600' + #10 + '255' + #10) + 800 * 600 * 3, 'RenderPPM size');
-  finally Sheet.Free; Doc.Free; end;
+  finally Box.Free; Sheet.Free; Doc.Free; end;
 
   // ---- PNG output (RGB8 non-interlaced; Vcl.Imaging.pngimage TPngImage backend) ----
   Check(TGpPngImage.PngImageClass = TGpVclPngImage, 'VCL PNG backend registered');

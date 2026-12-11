@@ -316,44 +316,42 @@ type
   end;
 
   { Abstract base class for tree nodes (DOM elements, layout boxes, etc.).
-    The concrete subclass owns the storage of its parent/child links and
-    implements GetChildCount/GetChild/AddChild/RemoveChild. All navigation
-    (siblings, root, depth, ancestor tests, child traversal, search) is shared
-    here, so bespoke tree types do not reimplement it.
 
-    Ownership: the base class does NOT free its children on Destroy; the
-    concrete subclass decides when children are destroyed. }
-  { Abstract base class for tree nodes (DOM elements, layout boxes, etc.).
-    The concrete subclass owns the storage of its parent/child links and
-    implements GetParent/SetParent/GetChildCount/GetChild. All navigation
-    (root, depth, ancestor tests, child traversal, search) is shared here.
-
-    Ownership: the base class does NOT free its children on Destroy; the
-    concrete subclass decides when children are destroyed. }
+    Children are stored in insertion order. FParent is non-owning.
+    An attached child is owned by its parent, recursively.
+    Removing a child detaches it without freeing it. Clearing or destroying a
+    node frees children that are still attached. Attaching a child removes it
+    from any previous parent without freeing it. }
   TGpTree = class abstract
-  private
-    function GetSiblingIndex: Integer;
+  strict private
+    FParent: TGpTree;
+    FChildren: TArray<TGpTree>;
+    procedure BaseFreeChildren;
+  strict protected
+    { Navigation: shared by every subclass; concrete subclasses expose
+      appropriately typed public wrappers. Internal operations use TGpTree. }
+    function BaseParent: TGpTree; inline;
+    function BaseChildCount: Integer; inline;
+    function BaseChild(Index: Integer): TGpTree; inline;
+    function BaseRoot: TGpTree;
+    function BaseDepth: Integer;
+    function BaseSiblingIndex: Integer;
+    function BaseHasChildren: Boolean; inline;
+    function BaseIsLeaf: Boolean; inline;
+    function BaseIsAncestorOf(const ADescendant: TGpTree): Boolean;
+    function BaseIsDescendantOf(const AAncestor: TGpTree): Boolean;
+    procedure BaseForEachChild(const AVisitor: TProc<TGpTree>);
+    function BaseFind(const APredicate: TPredicate<TGpTree>): TGpTree;
+    { Child mutation + lifetime. }
+    function BaseChildIndex(const AChild: TGpTree): Integer;
+    function BaseAddChild(const AChild: TGpTree): Integer;
+    function BaseInsertChildAt(const AChild: TGpTree; AIndex: Integer): Integer;
+    function BaseRemoveChildAt(AIndex: Integer): TGpTree;
+    function BaseRemoveChild(const AChild: TGpTree): Boolean;
+    procedure BaseClear; // free children still attached
   public
     constructor Create; virtual;
     destructor Destroy; override;
-    { Structure: implemented by the concrete subclass. }
-    function GetParent: TGpTree; virtual; abstract;
-    procedure SetParent(const AParent: TGpTree); virtual; abstract;
-    function GetChildCount: Integer; virtual; abstract;
-    function GetChild(Index: Integer): TGpTree; virtual; abstract;
-    { Navigation: shared by every subclass. }
-    property Parent: TGpTree read GetParent;
-    property ChildCount: Integer read GetChildCount;
-    property Child[Index: Integer]: TGpTree read GetChild; default;
-    function Root: TGpTree;
-    function Depth: Integer;
-    function SiblingIndex: Integer;
-    function HasChildren: Boolean; inline;
-    function IsLeaf: Boolean; inline;
-    function IsAncestorOf(const ADescendant: TGpTree): Boolean;
-    function IsDescendantOf(const AAncestor: TGpTree): Boolean;
-    procedure ForEachChild(const AVisitor: TProc<TGpTree>);
-    function Find(const APredicate: TPredicate<TGpTree>): TGpTree;
   end;
 
   TGpSpanEnumerator<T> = class;
@@ -998,75 +996,77 @@ end;
 constructor TGpTree.Create;
 begin
   inherited Create;
+  FParent := nil;
+  FChildren := nil;
 end;
 
 destructor TGpTree.Destroy;
 begin
-  { Ownership policy is left to the concrete subclass: children are not
-    automatically freed here. }
+  BaseFreeChildren;
   inherited Destroy;
 end;
 
-function TGpTree.GetSiblingIndex: Integer;
-var
-  LParent: TGpTree;
-  I: Integer;
+function TGpTree.BaseParent: TGpTree;
 begin
-  Result := -1;
-  LParent := GetParent;
-  if LParent = nil then
-    Exit;
-  for I := 0 to LParent.GetChildCount - 1 do
-    if LParent.GetChild(I) = Self then
-    begin
-      Result := I;
-      Exit;
-    end;
+  Result := FParent;
 end;
 
-function TGpTree.Root: TGpTree;
+function TGpTree.BaseChildCount: Integer;
+begin
+  Result := Length(FChildren);
+end;
+
+function TGpTree.BaseChild(Index: Integer): TGpTree;
+begin
+  Result := FChildren[Index];
+end;
+
+function TGpTree.BaseRoot: TGpTree;
 begin
   Result := Self;
-  while Result.GetParent <> nil do
-    Result := Result.GetParent;
+  while Result.FParent <> nil do
+    Result := Result.FParent;
 end;
 
-function TGpTree.Depth: Integer;
+function TGpTree.BaseDepth: Integer;
 var
   LNode: TGpTree;
 begin
   Result := 0;
-  LNode := GetParent;
+  LNode := FParent;
   while LNode <> nil do
   begin
     Inc(Result);
-    LNode := LNode.GetParent;
+    LNode := LNode.FParent;
   end;
 end;
 
-function TGpTree.HasChildren: Boolean;
+function TGpTree.BaseSiblingIndex: Integer;
 begin
-  Result := GetChildCount > 0;
+  Result := -1;
+  if FParent = nil then
+    Exit;
+  Result := FParent.BaseChildIndex(Self);
 end;
 
-function TGpTree.IsLeaf: Boolean;
+function TGpTree.BaseHasChildren: Boolean;
 begin
-  Result := GetChildCount = 0;
+  Result := BaseChildCount > 0;
 end;
 
-function TGpTree.SiblingIndex: Integer;
+function TGpTree.BaseIsLeaf: Boolean;
 begin
-  Result := GetSiblingIndex;
+  Result := BaseChildCount = 0;
 end;
 
-function TGpTree.IsAncestorOf(const ADescendant: TGpTree): Boolean;
+function TGpTree.BaseIsAncestorOf(const ADescendant: TGpTree): Boolean;
 var
   LNode: TGpTree;
 begin
   Result := False;
   if ADescendant = nil then
     Exit;
-  LNode := ADescendant.GetParent;
+  LNode := ADescendant.FParent;
   while LNode <> nil do
   begin
     if LNode = Self then
@@ -1074,26 +1074,26 @@ begin
       Result := True;
       Exit;
     end;
-    LNode := LNode.GetParent;
+    LNode := LNode.FParent;
   end;
 end;
 
-function TGpTree.IsDescendantOf(const AAncestor: TGpTree): Boolean;
+function TGpTree.BaseIsDescendantOf(const AAncestor: TGpTree): Boolean;
 begin
-  Result := (AAncestor <> nil) and AAncestor.IsAncestorOf(Self);
+  Result := (AAncestor <> nil) and AAncestor.BaseIsAncestorOf(Self);
 end;
 
-procedure TGpTree.ForEachChild(const AVisitor: TProc<TGpTree>);
+procedure TGpTree.BaseForEachChild(const AVisitor: TProc<TGpTree>);
 var
   I: Integer;
 begin
   if not Assigned(AVisitor) then
     Exit;
-  for I := 0 to GetChildCount - 1 do
-    AVisitor(GetChild(I));
+  for I := 0 to BaseChildCount - 1 do
+    AVisitor(BaseChild(I));
 end;
 
-function TGpTree.Find(const APredicate: TPredicate<TGpTree>): TGpTree;
+function TGpTree.BaseFind(const APredicate: TPredicate<TGpTree>): TGpTree;
 var
   I: Integer;
 begin
@@ -1105,12 +1105,101 @@ begin
     Result := Self;
     Exit;
   end;
-  for I := 0 to GetChildCount - 1 do
+  for I := 0 to BaseChildCount - 1 do
   begin
-    Result := GetChild(I).Find(APredicate);
+    Result := BaseChild(I).BaseFind(APredicate);
     if Result <> nil then
       Exit;
   end;
+end;
+
+function TGpTree.BaseChildIndex(const AChild: TGpTree): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  if AChild = nil then
+    Exit;
+  for I := 0 to BaseChildCount - 1 do
+    if BaseChild(I) = AChild then
+    begin
+      Result := I;
+      Exit;
+    end;
+end;
+
+function TGpTree.BaseAddChild(const AChild: TGpTree): Integer;
+begin
+  Result := BaseInsertChildAt(AChild, BaseChildCount);
+end;
+
+function TGpTree.BaseInsertChildAt(const AChild: TGpTree; AIndex: Integer): Integer;
+var
+  K, N: Integer;
+begin
+  Result := -1;
+  if (AChild = nil) or (AChild = Self) then
+    Exit;
+  if AChild.FParent <> nil then
+    AChild.FParent.BaseRemoveChild(AChild);
+  N := BaseChildCount;
+  if AIndex < 0 then
+    AIndex := 0;
+  if AIndex > N then
+    AIndex := N;
+  SetLength(FChildren, N + 1);
+  for K := N - 1 downto AIndex do
+    FChildren[K + 1] := FChildren[K];
+  FChildren[AIndex] := AChild;
+  AChild.FParent := Self;
+  Result := AIndex;
+end;
+
+function TGpTree.BaseRemoveChildAt(AIndex: Integer): TGpTree;
+var
+  K, N: Integer;
+begin
+  Result := nil;
+  N := BaseChildCount;
+  if (AIndex < 0) or (AIndex >= N) then
+    Exit;
+  Result := FChildren[AIndex];
+  for K := AIndex to N - 2 do
+    FChildren[K] := FChildren[K + 1];
+  SetLength(FChildren, N - 1);
+  Result.FParent := nil;
+end;
+
+function TGpTree.BaseRemoveChild(const AChild: TGpTree): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  I := BaseChildIndex(AChild);
+  if I < 0 then
+    Exit;
+  BaseRemoveChildAt(I);
+  Result := True;
+end;
+
+procedure TGpTree.BaseClear;
+begin
+  BaseFreeChildren;
+end;
+
+procedure TGpTree.BaseFreeChildren;
+var
+  C: TGpTree;
+  OldChildren: TArray<TGpTree>;
+begin
+  if BaseChildCount = 0 then
+    Exit;
+  OldChildren := FChildren;
+  FChildren := nil;
+  for C in OldChildren do
+    C.FParent := nil;
+  for C in OldChildren do
+    C.Free;
 end;
 
 { TGpAlloc }

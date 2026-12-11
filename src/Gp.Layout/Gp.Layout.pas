@@ -17,21 +17,19 @@ unit Gp.Layout;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Types, Gp.Dom, Gp.Css, Gp.Style;
+  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Types, Gp.Collections, Gp.Dom, Gp.Css, Gp.Style;
 
 type
-  TGpStyledTree = record
+  TGpStyledTree = class(TGpTree)
   private
     FElement: TGpElement;
     FStyle: TGpComputedStyle;
-    FChildren: TArray<TGpStyledTree>;
   public
     class function Build(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
       const AMediaContext: TGpMediaContext): TGpStyledTree; static;
     class function BuildDefault(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpStyledTree; static;
     property Element: TGpElement read FElement;
     property Style: TGpComputedStyle read FStyle;
-    property Children: TArray<TGpStyledTree> read FChildren;
     function ChildCount: Integer; inline;
     function Child(Index: Integer): TGpStyledTree; inline;
   end;
@@ -41,19 +39,17 @@ type
   TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
   // staged box tree scaffolding; no geometry/layout/paint yet
-  TGpBox = record
+  TGpBox = class(TGpTree)
   private
     FKind: TGpBoxKind;
     FElement: TGpElement;
     FStyle: TGpComputedStyle;
-    FChildren: TArray<TGpBox>;
     FRect: TGpLayoutRect;
   public
     class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
     property Kind: TGpBoxKind read FKind;
     property Element: TGpElement read FElement;
     property Style: TGpComputedStyle read FStyle;
-    property Children: TArray<TGpBox> read FChildren;
     property Rect: TGpLayoutRect read FRect;
     function ChildCount: Integer; inline;
     function Child(Index: Integer): TGpBox; inline;
@@ -92,9 +88,10 @@ var
   N: TGpNode;
   I: Integer;
   ChildEl: TGpElement;
+  ChildTree: TGpStyledTree;
 begin
+  Result := TGpStyledTree.Create;
   Result.FElement := AElement;
-  Result.FChildren := nil;
   if AElement = nil then
   begin
     Result.FStyle := TGpComputedStyle.Create(nil);
@@ -107,8 +104,8 @@ begin
     if N.Kind <> gpNodeElement then
       Continue;
     ChildEl := TGpElement(N);
-    SetLength(Result.FChildren, Length(Result.FChildren) + 1);
-    Result.FChildren[High(Result.FChildren)] := TGpStyledTree.Build(ChildEl, ASheets, AMediaContext);
+    ChildTree := TGpStyledTree.Build(ChildEl, ASheets, AMediaContext);
+    Result.BaseAddChild(ChildTree);
   end;
 end;
 
@@ -119,12 +116,12 @@ end;
 
 function TGpStyledTree.ChildCount: Integer;
 begin
-  Result := Length(FChildren);
+  Result := BaseChildCount;
 end;
 
 function TGpStyledTree.Child(Index: Integer): TGpStyledTree;
 begin
-  Result := FChildren[Index];
+  Result := BaseChild(Index) as TGpStyledTree;
 end;
 
 function BoxKindForDisplay(const Display: string): TGpBoxKind;
@@ -145,30 +142,32 @@ var
   I: Integer;
   ChildBox: TGpBox;
 begin
+  Result := TGpBox.Create;
   Result.FElement := ATree.Element;
   Result.FStyle := ATree.Style;
-  Result.FChildren := nil;
   Result.FKind := BoxKindForDisplay(ATree.Style.GetPropertyValue('display'));
   if Result.FKind = gpBoxNone then
     Exit; // display:none -> no box, no children
   for I := 0 to ATree.ChildCount - 1 do
   begin
     ChildBox := TGpBox.BuildFrom(ATree.Child(I));
-    if ChildBox.FKind = gpBoxNone then
-      Continue; // prune display:none subtree
-    SetLength(Result.FChildren, Length(Result.FChildren) + 1);
-    Result.FChildren[High(Result.FChildren)] := ChildBox;
+    if ChildBox.Kind = gpBoxNone then
+    begin
+      ChildBox.Free; // prune display:none subtree
+      Continue;
+    end;
+    Result.BaseAddChild(ChildBox);
   end;
 end;
 
 function TGpBox.ChildCount: Integer;
 begin
-  Result := Length(FChildren);
+  Result := BaseChildCount;
 end;
 
 function TGpBox.Child(Index: Integer): TGpBox;
 begin
-  Result := FChildren[Index];
+  Result := BaseChild(Index) as TGpBox;
 end;
 
 // TGpLayoutRect = TGpRectF (Gp.Types); constructor inherited from TGpRectF.Create
@@ -245,14 +244,18 @@ end;
 function TryNextBlockMarginTop(const ABox: TGpBox; const FromIndex: Integer; out AMarginTop: Double): Boolean;
 var
   J: Integer;
+  ChildBox: TGpBox;
 begin
   AMarginTop := 0;
   for J := FromIndex + 1 to ABox.ChildCount - 1 do
-    if ABox.FChildren[J].FKind = gpBoxBlock then
+  begin
+    ChildBox := ABox.Child(J);
+    if ChildBox.Kind = gpBoxBlock then
     begin
-      AMarginTop := PxVal(ABox.FChildren[J].FStyle, 'margin-top', 0);
+      AMarginTop := PxVal(ChildBox.Style, 'margin-top', 0);
       Exit(True);
     end;
+  end;
   Result := False;
 end;
 
@@ -266,6 +269,7 @@ var
   OuterW, CurY, H: Double;
   I: Integer;
   ChildR: TGpLayoutRect;
+  ChildBox: TGpBox;
   WidthDecl: Boolean;
   HeightDecl: Double;
   ChildBottom, MBi, NextMT: Double;
@@ -278,7 +282,7 @@ var
   OffX, OffY, BaseLeft, BaseTop, RW: Double;
   RUnshifted: TGpLayoutRect;
 begin
-  S := ABox.FStyle;
+  S := ABox.Style;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
   MT := PxVal(S, 'margin-top', 0); MB := PxVal(S, 'margin-bottom', 0);
   PL := PxVal(S, 'padding-left', 0); PR := PxVal(S, 'padding-right', 0);
@@ -337,11 +341,12 @@ begin
   //   only between adjacent block siblings; no collapsing with parent/first/last-child; no clearance.
   for I := 0 to ABox.ChildCount - 1 do
   begin
-    if ABox.FChildren[I].FKind <> gpBoxBlock then
+    ChildBox := ABox.Child(I);
+    if ChildBox.Kind <> gpBoxBlock then
       Continue;
-    ChildR := TGpLayout.LayoutBlock(ABox.FChildren[I], ContentW, ContentX, CurY);
+    ChildR := TGpLayout.LayoutBlock(ChildBox, ContentW, ContentX, CurY);
     ChildBottom := ChildR.Top + ChildR.Height;
-    MBi := PxVal(ABox.FChildren[I].FStyle, 'margin-bottom', 0);
+    MBi := PxVal(ChildBox.Style, 'margin-bottom', 0);
     HasNextBlock := TryNextBlockMarginTop(ABox, I, NextMT);
     if HasNextBlock then
       // space = collapsed - NextMT; child itself adds NextMT inside LayoutBlock

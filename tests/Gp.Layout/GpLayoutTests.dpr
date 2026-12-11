@@ -32,6 +32,25 @@ begin
 end;
 
 var
+  GBuiltBoxes: TArray<TGpBox>;
+
+function BuildBoxTracked(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+  N: Integer;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+  N := Length(GBuiltBoxes);
+  SetLength(GBuiltBoxes, N + 1);
+  GBuiltBoxes[N] := Result;
+end;
+
+var
   Doc: TGpDocument;
   Sheet: TGpCssStyleSheet;
   Sheets: TArray<TGpCssStyleSheet>;
@@ -61,6 +80,7 @@ begin
     // leaf has no element children
     Check(Tree.Child(1).ChildCount = 0, 'leaf empty');
   finally
+    Tree.Free;
     Sheet.Free;
     Doc.Free;
   end;
@@ -70,7 +90,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<body><p>hi<span>s</span></p><span class="hide">gone</span><div>d</div></body>');
   try
-    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), Sheets));
+    var Box := BuildBoxTracked(Doc.QuerySelector('body'), Sheets);
     Check(Box.ChildCount = 2, 'box children (display:none pruned)');
     Check(Box.Child(0).Kind = gpBoxBlock, 'p block');
     Check(Box.Child(0).ChildCount = 1, 'span child');
@@ -87,8 +107,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<body><p>a</p><p>b</p></body>');
   try
-    var Root := TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), Sheets);
-    var Box := TGpBox.BuildFrom(Root);
+    var Box := BuildBoxTracked(Doc.QuerySelector('body'), Sheets);
     var R := TGpLayout.LayoutBlock(Box, 800, 0, 0);
     Check(Box.Kind = gpBoxBlock, 'root block');
     // two <p> blocks stacked; width fills containing; p has no own height
@@ -103,7 +122,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<body><div>x</div></body>');
   try
-    var B2 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('div'), Sheets));
+    var B2 := BuildBoxTracked(Doc.QuerySelector('div'), Sheets);
     var R2 := TGpLayout.LayoutBlock(B2, 800, 0, 0);
     // left = margin 10 + border 2; top = margin 10 + border 2; width = content 100 + padding 10; height = content 50 + padding 10 + border 4
     Check(Abs(R2.Left - 12) < 0.01, 'left margin+border');
@@ -124,7 +143,7 @@ begin
       Check(TGpStyle.ComputedStyle(Doc.QuerySelector('span'), UASheets).GetPropertyValue('display') = 'inline', 'UA span inline');
       Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), UASheets).GetPropertyValue('margin-top') = '8px', 'UA body margin');
       // styled tree + box tree with UA now stack blocks without manual display
-      var BoxUA := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), UASheets));
+      var BoxUA := BuildBoxTracked(Doc.QuerySelector('body'), UASheets);
       Check(BoxUA.Kind = gpBoxBlock, 'UA body box block');
       Check(BoxUA.ChildCount = 3, 'UA p+h1 blocks + span');
     finally Doc.Free; end;
@@ -150,7 +169,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Bc := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bc := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     var Rc := TGpLayout.LayoutBlock(Bc, 800, 0, 0);
     Check(Bc.ChildCount = 2, 'collapse two children');
     var C0 := Bc.Child(0).Rect; var C1 := Bc.Child(1).Rect;
@@ -170,7 +189,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Bm := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bm := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bm, 800, 0, 0);
     var M0 := Bm.Child(0).Rect; var M1 := Bm.Child(1).Rect;
     Check(Abs((M1.Top - M0.Top - M0.Height) - 30) < 0.01, 'larger next top margin wins'); // max(10,30)=30
@@ -184,7 +203,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Bn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bn := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bn, 800, 0, 0);
     var N0 := Bn.Child(0).Rect; var N1 := Bn.Child(1).Rect;
     Check(Abs((N1.Top - N0.Top - N0.Height) - 5) < 0.01, 'mixed positive+negative collapse'); // maxPos10 + minNeg-5 = 5
@@ -198,7 +217,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Bnn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bnn := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bnn, 800, 0, 0);
     var NN0 := Bnn.Child(0).Rect; var NN1 := Bnn.Child(1).Rect;
     Check(Abs((NN1.Top - NN0.Top - NN0.Height) + 10) < 0.01, 'both-negative collapse to most negative'); // -10 not -15
@@ -213,7 +232,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bx := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bx := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bx, 800, 0, 0);
     var X0 := Bx.Child(0).Rect;
     Check(Abs(X0.Width - 200) < 0.01, 'max-width clamps'); // 500 -> 200
@@ -225,7 +244,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bmn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bmn := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bmn, 800, 0, 0);
     var N0 := Bmn.Child(0).Rect;
     Check(Abs(N0.Width - 200) < 0.01, 'min-width forces'); // 50 -> 200
@@ -237,7 +256,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bmx := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bmx := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bmx, 800, 0, 0);
     Check(Abs(Bmx.Child(0).Rect.Width - 200) < 0.01, 'min-width wins over max-width');
   finally Sheet.Free; Doc.Free; end;
@@ -247,7 +266,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bnn := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bnn := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bnn, 800, 0, 0);
     var NN0 := Bnn.Child(0).Rect;
     Check(Abs(NN0.Width - 300) < 0.01, 'max-width none no clamp');
@@ -264,7 +283,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bc0 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bc0 := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bc0, 800, 0, 0);
     var CB0 := Bc0.Child(0).Rect;
     // repo rect semantics: width=content+padding (no border); height=content+padding+border
@@ -277,7 +296,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var BbBox1 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var BbBox1 := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(BbBox1, 800, 0, 0);
     var BbRect1 := BbBox1.Child(0).Rect;
     Check(Abs(BbRect1.Width - 100) < 0.01, 'border-box width includes padding+border'); // total 100
@@ -291,7 +310,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var BbBox2 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var BbBox2 := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(BbBox2, 800, 0, 0);
     var BbRect2 := BbBox2.Child(0).Rect;
     Check(Abs(BbRect2.Height - 50) < 0.01, 'border-box auto width + declared height'); // height total 50
@@ -306,7 +325,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bac := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bac := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bac, 800, 0, 0);
     var AC := Bac.Child(0).Rect;
     Check(Abs(AC.Left - 350) < 0.01, 'both auto margins center'); // (800-100)/2
@@ -318,7 +337,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bal := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bal := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bal, 800, 0, 0);
     Check(Abs(Bal.Child(0).Rect.Left - 700) < 0.01, 'margin-left auto pushes right'); // 800-100
   finally Sheet.Free; Doc.Free; end;
@@ -328,7 +347,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bar := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bar := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bar, 800, 0, 0);
     Check(Abs(Bar.Child(0).Rect.Left - 0) < 0.01, 'margin-right auto pushes left / no shift');
   finally Sheet.Free; Doc.Free; end;
@@ -338,7 +357,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Baa := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Baa := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Baa, 800, 0, 0);
     var AA := Baa.Child(0).Rect;
     Check(Abs(AA.Left - 0) < 0.01, 'auto margins no-op when width auto');
@@ -355,7 +374,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Br := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Br := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Br, 800, 0, 0);
     var RA := Br.Child(0).Rect; var RB := Br.Child(1).Rect;
     Check(Abs(RA.Left - 5) < 0.01, 'relative left shifts own rect');
@@ -369,7 +388,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Brb := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Brb := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Brb, 800, 0, 0);
     var RB0 := Brb.Child(0).Rect;
     Check(Abs(RB0.Left + 5) < 0.01, 'relative right shifts left');
@@ -380,7 +399,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var Bs := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bs := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bs, 800, 0, 0);
     var S0 := Bs.Child(0).Rect;
     Check(Abs(S0.Left - 0) < 0.01, 'position static no shift left');
@@ -393,7 +412,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bp := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bp := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bp, 800, 0, 0);
     Check(Abs(Bp.Child(0).Rect.Width - 400) < 0.01, 'width 50% of containing'); // 800 * 0.5
   finally Sheet.Free; Doc.Free; end;
@@ -403,10 +422,14 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   try
-    var Bp1 := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Bp1 := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Bp1, 800, 0, 0);
     Check(Abs(Bp1.Child(0).Rect.Width - 800) < 0.01, 'width 100% of containing');
   finally Sheet.Free; Doc.Free; end;
+
+  for var BuiltBox in GBuiltBoxes do
+    BuiltBox.Free;
+  GBuiltBoxes := nil;
 
   Writeln('GpLayoutTests PASS');
 end.

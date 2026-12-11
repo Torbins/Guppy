@@ -33,6 +33,25 @@ begin
 end;
 
 var
+  GBuiltBoxes: TArray<TGpBox>;
+
+function BuildBoxTracked(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+  N: Integer;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+  N := Length(GBuiltBoxes);
+  SetLength(GBuiltBoxes, N + 1);
+  GBuiltBoxes[N] := Result;
+end;
+
+var
   Doc: TGpDocument;
   Sheet: TGpCssStyleSheet;
   Sheets: TArray<TGpCssStyleSheet>;
@@ -46,7 +65,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><span class="gone">x</span><p>b</p></div>');
   try
-    var Box := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var Box := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(Box, 800, 0, 0);
 
     var DL := TGpRender.BuildDisplayList(Box);
@@ -70,7 +89,7 @@ begin
     Check(Abs(Rects[1].Left - DL.Item(1).Rect.Left) < 0.01, 'collect rect matches item');
 
     // empty box -> empty display list
-    var Empty := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), nil));
+    var Empty := BuildBoxTracked(Doc.QuerySelector('#root'), nil);
     TGpLayout.LayoutBlock(Empty, 800, 0, 0);
     Check(TGpRender.BuildDisplayList(Empty).Count >= 1, 'nonempty root');
   finally
@@ -85,7 +104,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var BgBox := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var BgBox := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(BgBox, 800, 0, 0);
     var BgDL := TGpRender.BuildDisplayList(BgBox);
     var FoundRed := False;
@@ -119,7 +138,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div><div class="b">b</div></div>');
   try
-    var BdBox := TGpBox.BuildFrom(TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets));
+    var BdBox := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
     TGpLayout.LayoutBlock(BdBox, 800, 0, 0);
     var BdDL := TGpRender.BuildDisplayList(BdBox);
     var FoundBorder := False;
@@ -136,6 +155,10 @@ begin
     Check(BdCount = 1, 'one border (2px solid red child only)');
     Check(Length(TGpRender.CollectRects(BdBox)) = 3, 'CollectRects excludes border items');
   finally Sheet.Free; Doc.Free; end;
+
+  for var BuiltBox in GBuiltBoxes do
+    BuiltBox.Free;
+  GBuiltBoxes := nil;
 
   Writeln('GpRenderTests PASS');
 end.
