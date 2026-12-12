@@ -14,80 +14,24 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Generics.Collections,
-  Gp.Collections, Gp.Html.Tokenizer;
+  Gp.Collections, Gp.Html.Tokenizer, Gp.Dom;
 
 type
-  TGpHtmlNodeEnumerator = class;
-
-  TGpHtmlNodeKind = (gpHtmlDocument, gpHtmlElement, gpHtmlText, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlDocumentFragment, gpHtmlProcessingInstruction);
-
-  TGpHtmlNode = class(TGpTree)
-  private
-    FKind: TGpHtmlNodeKind;
-    FName: string;
-    FData: string;
-    FAttributes: TArray<TGpHtmlAttribute>;
-    FSelfClosing: Boolean;
-    FNamespaceURI: string;
-    FPublicId: string;
-    FSystemId: string;
-    FHasPublicId: Boolean;
-    FHasSystemId: Boolean;
-    function GetChildCount: Integer; inline;
-    function GetChild(Index: Integer): TGpHtmlNode; inline;
-    function GetChildrenSnapshot: TArray<TGpHtmlNode>;
-    function GetParentNode: TGpHtmlNode; inline;
-    function GetTextContent: string;
-  public
-    constructor Create(const AKind: TGpHtmlNodeKind; const AName: string = ''; const AData: string = '');
-    function AppendChild(ANode: TGpHtmlNode): TGpHtmlNode;
-    function InsertChildAt(ANode: TGpHtmlNode; AIndex: Integer): TGpHtmlNode;
-    function RemoveChild(ANode: TGpHtmlNode): TGpHtmlNode;
-    procedure Clear;
-    function FindAttribute(const AName: string; out AValue: string): Boolean;
-    function HasAttribute(const AName: string): Boolean; inline;
-    function FirstChild: TGpHtmlNode; inline;
-    function LastChild: TGpHtmlNode; inline;
-    function GetEnumerator: TGpHtmlNodeEnumerator;
-    property Kind: TGpHtmlNodeKind read FKind;
-    property Name: string read FName;
-    property NamespaceURI: string read FNamespaceURI;
-    property Data: string read FData;
-    property Attributes: TArray<TGpHtmlAttribute> read FAttributes;
-    property Children: TArray<TGpHtmlNode> read GetChildrenSnapshot;
-    property Parent: TGpHtmlNode read GetParentNode;
-    property ChildCount: Integer read GetChildCount;
-    property Child[Index: Integer]: TGpHtmlNode read GetChild; default;
-    property TextContent: string read GetTextContent;
-    property SelfClosing: Boolean read FSelfClosing;
-    // gpHtmlDoctype only: identifiers from the doctype token.
-    property PublicId: string read FPublicId;
-    property SystemId: string read FSystemId;
-    property HasPublicId: Boolean read FHasPublicId;
-    property HasSystemId: Boolean read FHasSystemId;
-  end;
-
-  TGpHtmlNodeEnumerator = class(TEnumerator<TGpHtmlNode>)
-  private
-    FNodes: TArray<TGpHtmlNode>;
-    FIndex: Integer;
-  public
-    constructor Create(const ANodes: TArray<TGpHtmlNode>);
-    function DoMoveNext: Boolean; override;
-    function DoGetCurrent: TGpHtmlNode; override;
-  end;
-
+  // PLAN 23.g: the builder constructs Gp.Dom nodes directly (no separate
+  // intermediate tree / conversion copy). Build returns a finished
+  // TGpDocument; BuildFragment returns a TGpDocumentFragment whose
+  // children are the fragment children in document order.
   TGpHtmlTreeBuilder = record
   public
     // PLAN 23.b: document tree construction with WHATWG insertion modes
     // (staged subset); implied <html>/<head>/<body>; implied end tags.
-    class function Build(const ASource: string): TGpHtmlNode; static;
-    class function BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpHtmlNode; static;
+    class function Build(const ASource: string): TGpDocument; static;
+    class function BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpDocument; static;
     // Context-sensitive HTML fragment parsing (24.a): raw-text initial states;
     // in-table / in-select / in-template + in-body insertion modes; synthetic
     // context scaffolding is removed and children are returned in document order.
     class function BuildFragment(const ASource: string; const AContextTagName: string = '';
-      const AContextNamespaceURI: string = ''; const AContextEncoding: string = ''): TGpHtmlNode; static;
+      const AContextNamespaceURI: string = ''; const AContextEncoding: string = ''): TGpDocumentFragment; static;
   end;
 
 implementation
@@ -292,176 +236,117 @@ begin
     (Name = 'track') or (Name = 'wbr');
 end;
 
-function NewDoctypeNode(const AToken: TGpHtmlToken): TGpHtmlNode;
+function NewDoctypeNode(const AToken: TGpHtmlToken): TGpDocumentType;
 begin
-  Result := TGpHtmlNode.Create(gpHtmlDoctype, AToken.Name, AToken.Data);
-  Result.FPublicId := AToken.PublicId;
-  Result.FSystemId := AToken.SystemId;
-  Result.FHasPublicId := AToken.HasPublicId;
-  Result.FHasSystemId := AToken.HasSystemId;
+  Result := TGpDocumentType.Create(AToken.Name, AToken.Data);
+  Result.PublicId := AToken.PublicId;
+  Result.SystemId := AToken.SystemId;
+  Result.HasPublicId := AToken.HasPublicId;
+  Result.HasSystemId := AToken.HasSystemId;
 end;
 
 { Comment-node creation shared with processing-instruction tokens:
   insertion modes handle PI tokens like comments, at the same location. }
-function NewCommentOrPiNode(const AToken: TGpHtmlToken): TGpHtmlNode;
+function NewCommentOrPiNode(const AToken: TGpHtmlToken): TGpNode;
 begin
   if AToken.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction then
-    Result := TGpHtmlNode.Create(gpHtmlProcessingInstruction, AToken.Name, AToken.Data)
+    Result := TGpProcessingInstruction.Create(AToken.Name, AToken.Data)
   else
-    Result := TGpHtmlNode.Create(gpHtmlComment, '', AToken.Data);
+    Result := TGpComment.Create(AToken.Data);
 end;
 
-function FindFirstNamed(const ANode: TGpHtmlNode; const AName: string): TGpHtmlNode;
+{ Effective parent for tree-builder insertions: children of a template
+  element live in its content fragment, not in its child list. }
+function EffParent(const AParent: TGpNode): TGpNode;
+begin
+  Result := AParent;
+  if AParent is TGpTemplateElement then
+    Result := TGpTemplateElement(AParent).Content;
+end;
+
+function AppendNode(const AParent, AChild: TGpNode): TGpNode;
+begin
+  Result := EffParent(AParent).AppendChild(AChild);
+end;
+
+function InsertNodeAt(const AParent, AChild: TGpNode; AIndex: Integer): TGpNode;
+var
+  P: TGpNode;
+begin
+  P := EffParent(AParent);
+  if (AIndex >= 0) and (AIndex < P.ChildCount) then
+    Result := P.InsertBefore(AChild, P.Child[AIndex])
+  else
+    Result := P.AppendChild(AChild);
+end;
+
+{ Snapshot of a node's effective children (template contents included). }
+function EffectiveChildren(const ANode: TGpNode): TArray<TGpNode>;
+begin
+  Result := nil;
+  if ANode is TGpTemplateElement then
+  begin
+    for var C in TGpTemplateElement(ANode).Content.ChildNodes do
+      Result := Result + [C];
+  end
+  else
+    for var C in ANode.ChildNodes do
+      Result := Result + [C];
+end;
+
+function FindFirstNamed(const ANode: TGpNode; const AName: string): TGpNode;
 begin
   Result := nil;
   if ANode = nil then Exit;
-  if (ANode.Kind = gpHtmlElement) and SameText(ANode.Name, AName) then Exit(ANode);
-  for var C in ANode do
+  if (ANode.Kind = gpNodeElement) and SameText(ANode.Name, AName) then Exit(ANode);
+  for var C in EffectiveChildren(ANode) do
   begin
     Result := FindFirstNamed(C, AName);
     if Result <> nil then Exit;
   end;
 end;
 
-constructor TGpHtmlNode.Create(const AKind: TGpHtmlNodeKind; const AName: string; const AData: string);
+function NewElement(const AName: string; const ANamespaceURI: string = HtmlNS): TGpElement;
 begin
-  inherited Create;
-  FKind := AKind;
-  FName := AName;
-  FData := AData;
-  FAttributes := nil;
-  FSelfClosing := False;
-  FNamespaceURI := '';
-  if FKind = gpHtmlElement then
-    FNamespaceURI := HtmlNS;
+  if (ANamespaceURI = HtmlNS) and SameText(AName, 'template') then
+  begin
+    Result := TGpTemplateElement.Create;
+    Result.NamespaceURI := HtmlNS;
+  end
+  else
+    Result := TGpElement.Create(AName, ANamespaceURI);
 end;
 
-procedure TGpHtmlNode.Clear;
-begin
-  BaseClear;
-end;
-
-function TGpHtmlNode.AppendChild(ANode: TGpHtmlNode): TGpHtmlNode;
-begin
-  if ANode = nil then
-    Exit(nil);
-  BaseAddChild(ANode);
-  Result := ANode;
-end;
-
-function TGpHtmlNode.InsertChildAt(ANode: TGpHtmlNode; AIndex: Integer): TGpHtmlNode;
-begin
-  if ANode = nil then
-    Exit(nil);
-  BaseInsertChildAt(ANode, AIndex);
-  Result := ANode;
-end;
-
-function TGpHtmlNode.RemoveChild(ANode: TGpHtmlNode): TGpHtmlNode;
+{ Token attributes -> Dom attribute records (the rules the former
+  TGpDocument.FromNode conversion applied). }
+function ConvertAttrs(const AAttrs: TArray<TGpHtmlAttribute>;
+  const AElementNS: string): TArray<TGpAttr>;
 var
   I: Integer;
 begin
-  Result := nil;
-  I := BaseChildIndex(ANode);
-  if I < 0 then
-    Exit;
-  Result := BaseRemoveChildAt(I) as TGpHtmlNode;
+  SetLength(Result, Length(AAttrs));
+  for I := 0 to High(AAttrs) do
+  begin
+    Result[I].Value := AAttrs[I].Value;
+    Result[I].HasValue := AAttrs[I].HasValue;
+    Result[I].NamespaceURI := AAttrs[I].NamespaceURI;
+    Result[I].Prefix := AAttrs[I].Prefix;
+    Result[I].LocalName := AAttrs[I].LocalName;
+    if (AAttrs[I].NamespaceURI = '') and
+       ((AElementNS = HtmlNS) or (AElementNS = '')) then
+      Result[I].Name := LowerCase(AAttrs[I].Name)
+    else
+      Result[I].Name := AAttrs[I].Name;
+    if Result[I].LocalName = '' then
+      Result[I].LocalName := Result[I].Name;
+  end;
 end;
 
-function TGpHtmlNode.FindAttribute(const AName: string; out AValue: string): Boolean;
+function NewElementWithAttrs(const AName: string; const ANamespaceURI: string;
+  const AAttrs: TArray<TGpHtmlAttribute>): TGpElement;
 begin
-  AValue := '';
-  for var A in FAttributes do
-    if SameText(A.Name, AName) then
-    begin
-      AValue := A.Value;
-      Exit(True);
-    end;
-  Result := False;
-end;
-
-function TGpHtmlNode.HasAttribute(const AName: string): Boolean;
-var
-  Dummy: string;
-begin
-  Result := FindAttribute(AName, Dummy);
-end;
-
-function TGpHtmlNode.GetChildCount: Integer;
-begin
-  Result := BaseChildCount;
-end;
-
-function TGpHtmlNode.GetChild(Index: Integer): TGpHtmlNode;
-begin
-  Result := BaseChild(Index) as TGpHtmlNode;
-end;
-
-function TGpHtmlNode.GetChildrenSnapshot: TArray<TGpHtmlNode>;
-var
-  I, N: Integer;
-begin
-  N := BaseChildCount;
-  SetLength(Result, N);
-  for I := 0 to N - 1 do
-    Result[I] := BaseChild(I) as TGpHtmlNode;
-end;
-
-function TGpHtmlNode.GetParentNode: TGpHtmlNode;
-begin
-  Result := BaseParent as TGpHtmlNode;
-end;
-
-function TGpHtmlNode.FirstChild: TGpHtmlNode;
-begin
-  if BaseChildCount = 0 then
-    Result := nil
-  else
-    Result := BaseChild(0) as TGpHtmlNode;
-end;
-
-function TGpHtmlNode.LastChild: TGpHtmlNode;
-begin
-  if BaseChildCount = 0 then
-    Result := nil
-  else
-    Result := BaseChild(BaseChildCount - 1) as TGpHtmlNode;
-end;
-
-function TGpHtmlNode.GetEnumerator: TGpHtmlNodeEnumerator;
-begin
-  Result := TGpHtmlNodeEnumerator.Create(GetChildrenSnapshot);
-end;
-
-function TGpHtmlNode.GetTextContent: string;
-var
-  I: Integer;
-begin
-  Result := '';
-  if FKind = gpHtmlText then
-    Exit(FData);
-  if FKind = TGpHtmlNodeKind.gpHtmlCData then
-    Exit(FData);
-  for I := 0 to BaseChildCount - 1 do
-    Result := Result + (BaseChild(I) as TGpHtmlNode).TextContent;
-end;
-
-constructor TGpHtmlNodeEnumerator.Create(const ANodes: TArray<TGpHtmlNode>);
-begin
-  inherited Create;
-  FNodes := ANodes;
-  FIndex := -1;
-end;
-
-function TGpHtmlNodeEnumerator.DoMoveNext: Boolean;
-begin
-  Inc(FIndex);
-  Result := FIndex < Length(FNodes);
-end;
-
-function TGpHtmlNodeEnumerator.DoGetCurrent: TGpHtmlNode;
-begin
-  Result := FNodes[FIndex];
+  Result := NewElement(AName, ANamespaceURI);
+  Result.AssignAttributes(ConvertAttrs(AAttrs, ANamespaceURI));
 end;
 
 function IsRawTextFragmentContext(const AName: string): Boolean; inline;
@@ -486,11 +371,11 @@ begin
   end;
 end;
 
-function BuildFragmentTemplate(const ASource: string): TGpHtmlNode;
+function BuildFragmentTemplate(const ASource: string): TGpDocumentFragment;
 var
   SourceTokens: TArray<TGpHtmlToken>;
   Tokens: TArray<TGpHtmlToken>;
-  Built, ContextRoot: TGpHtmlNode;
+  Built, ContextRoot: TGpNode;
   EOFToken: TGpHtmlToken;
   TemplateDepth: Integer;
 
@@ -501,7 +386,7 @@ var
   end;
 
 begin
-  Result := TGpHtmlNode.Create(gpHtmlDocument);
+  Result := TGpDocumentFragment.Create;
   SourceTokens := TokenizeSource(ASource);
   TemplateDepth := 0;
 
@@ -537,21 +422,20 @@ begin
   try
     ContextRoot := FindFirstNamed(Built, 'template');
     if ContextRoot <> nil then
-      while ContextRoot.ChildCount > 0 do
+      for var C in EffectiveChildren(ContextRoot) do
       begin
-        var C := ContextRoot.Child[0];
-        ContextRoot.RemoveChild(C);
-        Result.AppendChild(C);
+        C.Parent.RemoveChild(C);
+        AppendNode(Result, C);
       end;
   finally
     Built.Free;
   end;
 end;
 
-function BuildFragmentFull(const ASource, APrefix, ASuffix, AContextTagName: string): TGpHtmlNode;
+function BuildFragmentFull(const ASource, APrefix, ASuffix, AContextTagName: string): TGpDocumentFragment;
 var
-  Built: TGpHtmlNode;
-  ContextRoot: TGpHtmlNode;
+  Built: TGpNode;
+  ContextRoot: TGpNode;
   PrefixTokens, SourceTokens, FilteredSourceTokens, SuffixTokens, Tokens: TArray<TGpHtmlToken>;
   EOFToken: TGpHtmlToken;
   ProtectedNames: TArray<string>;
@@ -599,7 +483,7 @@ var
   end;
 
 begin
-  Result := TGpHtmlNode.Create(gpHtmlDocument);
+  Result := TGpDocumentFragment.Create;
   PrefixTokens := TokenizeSource(APrefix);
   SourceTokens := TokenizeSource(ASource);
   SuffixTokens := TokenizeSource(ASuffix);
@@ -660,18 +544,18 @@ begin
               begin
                 var InnerChild := ContextRoot.Child[0];
                 ContextRoot.RemoveChild(InnerChild);
-                Result.AppendChild(InnerChild);
+                AppendNode(Result, InnerChild);
               end;
             end
             else
-              Result.AppendChild(C);
+              AppendNode(Result, C);
         end
         else
           while ContextRoot.ChildCount > 0 do
           begin
             var InnerChild := ContextRoot.Child[0];
             ContextRoot.RemoveChild(InnerChild);
-            Result.AppendChild(InnerChild);
+            AppendNode(Result, InnerChild);
           end;
       end
       else
@@ -679,7 +563,7 @@ begin
         // Foster-parented table output can be inserted before the synthetic
         // table, rather than inside ContextRoot. It precedes ContextRoot's output.
         // (Only when the scaffolding actually contained a table element.)
-        var TableRoot: TGpHtmlNode := nil;
+        var TableRoot: TGpNode := nil;
         if ProtectedIndex('table') >= 0 then
           TableRoot := FindFirstNamed(Built, 'table');
         if TableRoot <> nil then
@@ -696,14 +580,14 @@ begin
               end;
             if TablePos > 0 then
             begin
-              var Fostered: TArray<TGpHtmlNode>;
+              var Fostered: TArray<TGpNode>;
               for var I := 0 to TablePos - 1 do
               begin
                 SetLength(Fostered, Length(Fostered) + 1);
                 Fostered[High(Fostered)] := TableParent.Child[I];
               end;
               for var C in Fostered do
-                Result.AppendChild(C);
+                AppendNode(Result, C);
             end;
           end;
         end;
@@ -711,7 +595,7 @@ begin
         begin
           var C := ContextRoot.Child[0];
           ContextRoot.RemoveChild(C);
-          Result.AppendChild(C);
+          AppendNode(Result, C);
         end;
       end;
     end;
@@ -771,12 +655,12 @@ begin
 end;
 
 function BuildFragmentForeign(const ASource, AContextTagName, AContextNamespaceURI,
-  AContextEncoding: string): TGpHtmlNode;
+  AContextEncoding: string): TGpDocumentFragment;
 var
-  Built, ContextRoot: TGpHtmlNode;
+  Built, ContextRoot: TGpNode;
   ContextName, Prefix, Suffix, RootName, SyntheticSource, ContextAttributes, EscapedEncoding: string;
 begin
-  Result := TGpHtmlNode.Create(gpHtmlDocument);
+  Result := TGpDocumentFragment.Create;
   ContextName := LowerCase(AContextTagName);
   if AContextNamespaceURI = MathMLNS then
     RootName := 'math'
@@ -810,7 +694,7 @@ begin
       begin
         var C := ContextRoot.Child[0];
         ContextRoot.RemoveChild(C);
-        Result.AppendChild(C);
+        AppendNode(Result, C);
       end;
   finally
     Built.Free;
@@ -818,15 +702,16 @@ begin
 end;
 
 class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string; const AContextTagName: string;
-  const AContextNamespaceURI: string; const AContextEncoding: string): TGpHtmlNode;
+  const AContextNamespaceURI: string; const AContextEncoding: string): TGpDocumentFragment;
 var
   Tokens: TArray<TGpHtmlToken>;
-  Document, ContextRoot: TGpHtmlNode;
-  Stack: TList;
+  Document: TGpDocumentFragment;
+  ContextRoot: TGpNode;
+  Stack: TList<TGpNode>;
 
-  Current: TGpHtmlNode;
+  Current: TGpNode;
   J, TopMatch, FragBase: Integer;
-  Element, Child: TGpHtmlNode;
+  Element, Child: TGpNode;
   SyntheticTokens: TArray<TGpHtmlToken>;
   DivDepth: Integer;
   ContextName: string;
@@ -873,7 +758,7 @@ begin
   begin
     // In-body fragment contexts share the document insertion-mode machinery.
     // A synthetic <div> supplies the context; its children are returned, not it.
-    Result := TGpHtmlNode.Create(gpHtmlDocument);
+    Result := TGpDocumentFragment.Create;
     SyntheticTokens := nil;
     DivDepth := 0;
     AddSynthetic(TGpHtmlToken.StartTag('div', nil, False));
@@ -904,23 +789,23 @@ begin
     EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
     AddSynthetic(EOFToken);
 
-    Document := BuildTokens(SyntheticTokens);
+    var BuiltDoc := BuildTokens(SyntheticTokens);
     try
-      ContextRoot := FindFirstNamed(Document, 'div');
+      ContextRoot := FindFirstNamed(BuiltDoc, 'div');
       if ContextRoot <> nil then
         while ContextRoot.ChildCount > 0 do
         begin
           Child := ContextRoot.Child[0];
           ContextRoot.RemoveChild(Child);
-          Result.AppendChild(Child);
+          AppendNode(Result, Child);
         end;
     finally
-      Document.Free;
+      BuiltDoc.Free;
     end;
     Exit;
   end;
-  Document := TGpHtmlNode.Create(gpHtmlDocument);
-  Stack := TList.Create;
+  Document := TGpDocumentFragment.Create;
+  Stack := TList<TGpNode>.Create;
   ContextRoot := nil;
   FragBase := 0;
   try
@@ -928,44 +813,41 @@ begin
     // PLAN 24.a: synthetic context element (not part of output); children go inside it
     if AContextTagName <> '' then
     begin
-      ContextRoot := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlElement, LowerCase(AContextTagName));
+      ContextRoot := NewElement(LowerCase(AContextTagName));
       Stack.Add(ContextRoot);
       FragBase := 1;
     end;
     for var T in Tokens do
     begin
-      Current := TGpHtmlNode(Stack[Stack.Count - 1]);
+      Current := Stack[Stack.Count - 1];
       case T.Kind of
         gpHtmlEOF:
           Break;
         TGpHtmlTokenKind.gpHtmlDoctype:
           begin
             Child := NewDoctypeNode(T);
-            Document.AppendChild(Child);
+            AppendNode(Document, Child);
           end;
         TGpHtmlTokenKind.gpHtmlText:
           begin
-            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlText, '',
-              StringReplace(T.Data, #0, '', [rfReplaceAll]));
-            Current.AppendChild(Child);
+            Child := TGpText.Create(StringReplace(T.Data, #0, '', [rfReplaceAll]));
+            AppendNode(Current, Child);
           end;
         TGpHtmlTokenKind.gpHtmlComment, TGpHtmlTokenKind.gpHtmlProcessingInstruction:
           begin
             Child := NewCommentOrPiNode(T);
-            Current.AppendChild(Child);
+            AppendNode(Current, Child);
           end;
         TGpHtmlTokenKind.gpHtmlCData:
           begin
-            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlCData, '', T.Data);
-            Current.AppendChild(Child);
+            Child := TGpCData.Create(T.Data);
+            AppendNode(Current, Child);
           end;
         gpHtmlStartTag:
           begin
-            Element := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlElement, T.Name);
-            Element.FAttributes := T.Attributes;
-            Element.FSelfClosing := T.SelfClosing or IsVoidElement(T.Name);
-            Current.AppendChild(Element);
-            if not Element.FSelfClosing then
+            Element := NewElementWithAttrs(T.Name, HtmlNS, T.Attributes);
+            AppendNode(Current, Element);
+            if not (T.SelfClosing or IsVoidElement(T.Name)) then
               Stack.Add(Element);
           end;
         gpHtmlEndTag:
@@ -975,7 +857,7 @@ begin
             TopMatch := -1;
             // search only within context (not past ContextRoot at index FragBase)
             for J := Stack.Count - 1 downto FragBase + 1 do
-              if SameText(TGpHtmlNode(Stack[J]).Name, T.Name) then
+              if SameText(Stack[J].Name, T.Name) then
               begin
                 TopMatch := J;
                 Break;
@@ -995,7 +877,7 @@ begin
       begin
         var C := ContextRoot.Child[0];   // move in original order
         ContextRoot.RemoveChild(C);
-        Document.AppendChild(C);
+        AppendNode(Document, C);
       end;
     end;
     Result := Document;
@@ -1103,17 +985,19 @@ begin
     not SameText(Name, 'script') and not SameText(Name, 'template');
 end;
 
-class function TGpHtmlTreeBuilder.Build(const ASource: string): TGpHtmlNode;
+class function TGpHtmlTreeBuilder.Build(const ASource: string): TGpDocument;
 begin
   Result := BuildTokens(TokenizeSource(ASource));
 end;
 
-class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpHtmlNode;
+class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpDocument;
 var
   Tokens: TArray<TGpHtmlToken>;
-  Document, Html, Head, Body, Element, Child, Match: TGpHtmlNode;
-  Stack: TList;
-  Formatting: TList;   // PLAN 23.c
+  Document: TGpDocument;
+  Html, Head, Body, Element: TGpElement;
+  Child, Match: TGpNode;
+  Stack: TList<TGpNode>;
+  Formatting: TList<TGpNode>;   // PLAN 23.c
   Mode: TGpHtmlInsertionMode;
   TemplateModes: TList<TGpHtmlInsertionMode>;  // PLAN 23.e: mode saved per open <template> level
   FramesetOk: Boolean;   // WHATWG frameset-ok flag (initially "ok")
@@ -1123,9 +1007,9 @@ var
   Reprocess: Boolean;
 
 
-  function Top: TGpHtmlNode;
+  function Top: TGpNode;
   begin
-    if Stack.Count = 0 then Result := Document else Result := TGpHtmlNode(Stack[Stack.Count - 1]);
+    if Stack.Count = 0 then Result := Document else Result := Stack[Stack.Count - 1];
   end;
 
   procedure Pop;
@@ -1137,7 +1021,7 @@ var
   begin
     for var J := Stack.Count - 1 downto 0 do
     begin
-      var N := TGpHtmlNode(Stack[J]);
+      var N := Stack[J];
       if N.Name = AName then Exit(True);
       if (N.Name = 'applet') or (N.Name = 'caption') or (N.Name = 'html') or
          (N.Name = 'table') or (N.Name = 'td') or (N.Name = 'th') or (N.Name = 'marquee') or
@@ -1152,7 +1036,7 @@ var
   begin
     for var J := Stack.Count - 1 downto 0 do
     begin
-      var N := TGpHtmlNode(Stack[J]);
+      var N := Stack[J];
       if N.Name = 'ruby' then Exit(True);
       if (N.Name = 'applet') or (N.Name = 'caption') or (N.Name = 'html') or
          (N.Name = 'table') or (N.Name = 'td') or (N.Name = 'th') or
@@ -1191,9 +1075,9 @@ var
   begin
     Match := nil;
     for var K := Stack.Count - 1 downto 0 do
-      if TGpHtmlNode(Stack[K]).Name = AName then
+      if Stack[K].Name = AName then
       begin
-        Match := TGpHtmlNode(Stack[K]);
+        Match := Stack[K];
         Break;
       end;
     if Match <> nil then
@@ -1205,47 +1089,36 @@ var
 
   procedure InsertElement(const AName: string; const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean);
   begin
-    Element := TGpHtmlNode.Create(gpHtmlElement, AName);
-    Element.FAttributes := Copy(AAttrs, 0, Length(AAttrs));
-    for var I := 0 to High(Element.FAttributes) do
-      if Element.FAttributes[I].LocalName = '' then
-        Element.FAttributes[I].LocalName := Element.FAttributes[I].Name;
-    Element.FSelfClosing := ASelfClosing or IsVoidElement(AName);
-    Top.AppendChild(Element);
-    if not Element.FSelfClosing then
+    Element := NewElementWithAttrs(AName, HtmlNS, AAttrs);
+    AppendNode(Top, Element);
+    if not (ASelfClosing or IsVoidElement(AName)) then
       Stack.Add(Element);
   end;
 
   // HTML tree-construction dispatcher: choose HTML vs foreign insertion.
-  function IsMathMLTextIntegrationPoint(const ANode: TGpHtmlNode): Boolean;
+  function IsMathMLTextIntegrationPoint(const ANode: TGpNode): Boolean;
   begin
-    Result := (ANode <> nil) and (ANode.FNamespaceURI = MathMLNS) and
+    Result := (ANode <> nil) and (ANode.NamespaceURI = MathMLNS) and
       ((ANode.Name = 'mi') or (ANode.Name = 'mo') or (ANode.Name = 'mn') or
        (ANode.Name = 'ms') or (ANode.Name = 'mtext'));
   end;
 
-  function FindAttributeValue(const ANode: TGpHtmlNode; const AName: string; out AValue: string): Boolean;
+  function FindAttributeValue(const ANode: TGpNode; const AName: string; out AValue: string): Boolean;
   begin
     AValue := '';
-    if ANode = nil then Exit(False);
-    for var A in ANode.FAttributes do
-      if A.Name = AName then
-      begin
-        AValue := A.Value;
-        Exit(True);
-      end;
-    Result := False;
+    if (ANode = nil) or not (ANode is TGpElement) then Exit(False);
+    Result := TGpElement(ANode).GetAttribute(AName, AValue);
   end;
 
-  function IsHtmlIntegrationPoint(const ANode: TGpHtmlNode): Boolean;
+  function IsHtmlIntegrationPoint(const ANode: TGpNode): Boolean;
   var
     Encoding: string;
   begin
     Result := False;
     if ANode = nil then Exit;
-    if ANode.FNamespaceURI = SvgNS then
+    if ANode.NamespaceURI = SvgNS then
       Exit((ANode.Name = 'foreignObject') or (ANode.Name = 'desc') or (ANode.Name = 'title'));
-    if ANode.FNamespaceURI <> MathMLNS then Exit;
+    if ANode.NamespaceURI <> MathMLNS then Exit;
     if ANode.Name = 'annotation-xml' then
     begin
       if FindAttributeValue(ANode, 'encoding', Encoding) then
@@ -1255,12 +1128,12 @@ var
 
   function ShouldProcessInHTML(const AT: TGpHtmlToken): Boolean;
   var
-    CurrentNode: TGpHtmlNode;
+    CurrentNode: TGpNode;
   begin
     Result := True;
     if Stack.Count = 0 then Exit;
-    CurrentNode := TGpHtmlNode(Stack[Stack.Count - 1]);
-    if (CurrentNode = nil) or (CurrentNode.FNamespaceURI = HtmlNS) then Exit;
+    CurrentNode := Stack[Stack.Count - 1];
+    if (CurrentNode = nil) or (CurrentNode.NamespaceURI = HtmlNS) then Exit;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlEOF then Exit;
 
     if IsMathMLTextIntegrationPoint(CurrentNode) then
@@ -1273,7 +1146,7 @@ var
         Exit;
     end;
 
-    if (CurrentNode.FNamespaceURI = MathMLNS) and (CurrentNode.Name = 'annotation-xml') and
+    if (CurrentNode.NamespaceURI = MathMLNS) and (CurrentNode.Name = 'annotation-xml') and
        (AT.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (AT.Name = 'svg') then
       Exit;
 
@@ -1312,17 +1185,17 @@ var
 
   procedure PopForeignContentToHtml;
   var
-    CurrentNode: TGpHtmlNode;
+    CurrentNode: TGpNode;
   begin
     while Stack.Count > 0 do
     begin
-      CurrentNode := TGpHtmlNode(Stack[Stack.Count - 1]);
+      CurrentNode := Stack[Stack.Count - 1];
       if CurrentNode = nil then
       begin
         Pop;
         Continue;
       end;
-      if (CurrentNode.FNamespaceURI = HtmlNS) or IsMathMLTextIntegrationPoint(CurrentNode) or
+      if (CurrentNode.NamespaceURI = HtmlNS) or IsMathMLTextIntegrationPoint(CurrentNode) or
          IsHtmlIntegrationPoint(CurrentNode) then
         Break;
       Pop;
@@ -1337,7 +1210,7 @@ var
   function ProcForeignContent(const AT: TGpHtmlToken): Boolean; // True: reprocess in HTML
   var
     J: Integer;
-    CurrentNode, Node: TGpHtmlNode;
+    CurrentNode, Node: TGpNode;
     CurrentNamespace, EndName: string;
     Data: string;
   begin
@@ -1349,7 +1222,7 @@ var
           InsertText(Data);
         end;
       TGpHtmlTokenKind.gpHtmlComment, TGpHtmlTokenKind.gpHtmlProcessingInstruction:
-        Top.AppendChild(NewCommentOrPiNode(AT));
+        AppendNode(Top, NewCommentOrPiNode(AT));
       TGpHtmlTokenKind.gpHtmlDoctype:
         ; // ignored in foreign content
       TGpHtmlTokenKind.gpHtmlCData:
@@ -1361,8 +1234,8 @@ var
             PopForeignContentToHtml;
             Exit(True);
           end;
-          CurrentNode := TGpHtmlNode(Stack[Stack.Count - 1]);
-          CurrentNamespace := CurrentNode.FNamespaceURI;
+          CurrentNode := Stack[Stack.Count - 1];
+          CurrentNamespace := CurrentNode.NamespaceURI;
           InsertForeignElement(CurrentNamespace, AT.Name, AT.Attributes, AT.SelfClosing);
         end;
       TGpHtmlTokenKind.gpHtmlEndTag:
@@ -1371,13 +1244,13 @@ var
           J := Stack.Count - 1;
           while J >= 0 do
           begin
-            Node := TGpHtmlNode(Stack[J]);
+            Node := Stack[J];
             if LowerCase(Node.Name) = EndName then
             begin
               while Stack.Count - 1 >= J do Pop;
               Exit;
             end;
-            if Node.FNamespaceURI = HtmlNS then
+            if Node.NamespaceURI = HtmlNS then
               Exit(True); // reprocess in HTML insertion mode
             Dec(J);
           end;
@@ -1388,15 +1261,15 @@ var
   procedure InsertText(const AData: string);
   begin
     if AData = '' then Exit;
-    Top.AppendChild(TGpHtmlNode.Create(gpHtmlText, '', AData));
+    AppendNode(Top, TGpText.Create(AData));
   end;
 
   procedure EnsureHtml;
   begin
     if Html = nil then
     begin
-      Html := TGpHtmlNode.Create(gpHtmlElement, 'html');
-      Document.AppendChild(Html);
+      Html := NewElement('html');
+      AppendNode(Document, Html);
       Stack.Add(Html);
     end;
   end;
@@ -1405,8 +1278,8 @@ var
   begin
     if Head = nil then
     begin
-      Head := TGpHtmlNode.Create(gpHtmlElement, 'head');
-      Html.AppendChild(Head);
+      Head := NewElement('head');
+      AppendNode(Html, Head);
     end;
   end;
 
@@ -1414,8 +1287,8 @@ var
   begin
     if Body = nil then
     begin
-      Body := TGpHtmlNode.Create(gpHtmlElement, 'body');
-      Html.AppendChild(Body);
+      Body := NewElement('body');
+      AppendNode(Html, Body);
     end;
   end;
 
@@ -1425,25 +1298,24 @@ var
     Stack.Add(Html);
   end;
 
-  procedure MergeAttributes(const Target: TGpHtmlNode; const AAttrs: TArray<TGpHtmlAttribute>);
+  procedure MergeAttributes(const Target: TGpElement; const AAttrs: TArray<TGpHtmlAttribute>);
   var
-    K2: Integer;
+    Existing: TArray<TGpAttr>;
   begin
-    for var A in AAttrs do
+    Existing := Target.Attributes;
+    for var A in ConvertAttrs(AAttrs, Target.NamespaceURI) do
     begin
       var Found := False;
-      for K2 := 0 to Length(Target.FAttributes) - 1 do
-        if Target.FAttributes[K2].Name = A.Name then
+      for var E in Existing do
+        if E.Name = A.Name then
         begin
           Found := True;
           Break;
         end;
       if not Found then
-      begin
-        SetLength(Target.FAttributes, Length(Target.FAttributes) + 1);
-        Target.FAttributes[High(Target.FAttributes)] := A;
-      end;
+        Existing := Existing + [A];
     end;
+    Target.AssignAttributes(Existing);
   end;
 
   procedure CloseHead;
@@ -1467,7 +1339,7 @@ var
   end;
 
   // ---------- PLAN 23.c: active formatting + adoption agency ----------
-  procedure FosterParentNode(const ANode: TGpHtmlNode); forward;
+  procedure FosterParentNode(const ANode: TGpNode); forward;
 
   procedure InsertForeignElement(const ANamespaceURI, AName: string;
     const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean;
@@ -1478,15 +1350,13 @@ var
     LocalName := AName;
     if ANamespaceURI = SvgNS then
       LocalName := AdjustSvgTagName(LocalName);
-    Element := TGpHtmlNode.Create(gpHtmlElement, LocalName);
-    Element.FNamespaceURI := ANamespaceURI;
-    Element.FAttributes := PrepareForeignAttributes(ANamespaceURI, AAttrs);
-    Element.FSelfClosing := ASelfClosing;
+    Element := NewElementWithAttrs(LocalName, ANamespaceURI,
+      PrepareForeignAttributes(ANamespaceURI, AAttrs));
     if AFosterParent then
       FosterParentNode(Element)
     else
-      Top.AppendChild(Element);
-    if not Element.FSelfClosing then
+      AppendNode(Top, Element);
+    if not ASelfClosing then
       Stack.Add(Element);
   end;
 
@@ -1537,17 +1407,17 @@ var
       (AName = 'thead') or (AName = 'tr');
   end;
 
-  function FindInStack(const ANode: TGpHtmlNode): Integer;
+  function FindInStack(const ANode: TGpNode): Integer;
   var
     J: Integer;
   begin
     Result := -1;
     for J := Stack.Count - 1 downto 0 do
-      if TGpHtmlNode(Stack[J]) = ANode then
+      if Stack[J] = ANode then
         Exit(J);
   end;
 
-  function FindInFormattingList(const ANode: TGpHtmlNode): Integer;
+  function FindInFormattingList(const ANode: TGpNode): Integer;
   var
     J: Integer;
   begin
@@ -1561,12 +1431,12 @@ var
   function FindFormattingBeforeMarker(const AName: string): Integer;
   var
     J: Integer;
-    Node: TGpHtmlNode;
+    Node: TGpNode;
   begin
     Result := -1;
     for J := Formatting.Count - 1 downto 0 do
     begin
-      Node := TGpHtmlNode(Formatting[J]);
+      Node := Formatting[J];
       if Node = nil then Exit;
       if Node.Name = AName then
         Exit(J);
@@ -1582,7 +1452,7 @@ var
   begin
     while Formatting.Count > 0 do
     begin
-      var Node := TGpHtmlNode(Formatting[Formatting.Count - 1]);
+      var Node := Formatting[Formatting.Count - 1];
       Formatting.Delete(Formatting.Count - 1);
       if Node = nil then Exit;
     end;
@@ -1594,7 +1464,7 @@ var
   begin
     Result := -1;
     for J := Stack.Count - 1 downto 0 do
-      if TGpHtmlNode(Stack[J]).Name = 'template' then
+      if Stack[J].Name = 'template' then
         Exit(J);
   end;
 
@@ -1605,8 +1475,8 @@ var
     Result := False;
     for J := Stack.Count - 1 downto 0 do
     begin
-      if TGpHtmlNode(Stack[J]).Name = 'template' then Break;
-      if TGpHtmlNode(Stack[J]).Name = AName then Exit(True);
+      if Stack[J].Name = 'template' then Break;
+      if Stack[J].Name = AName then Exit(True);
     end;
   end;
 
@@ -1647,32 +1517,29 @@ var
     HasTableInScopeRoot := False;
     for J := Stack.Count - 1 downto 0 do
     begin
-      if TGpHtmlNode(Stack[J]).Name = 'table' then
+      if Stack[J].Name = 'table' then
       begin
         HasTableInScopeRoot := True;
         Break;
       end;
-      if TGpHtmlNode(Stack[J]).Name = 'template' then Break;
+      if Stack[J].Name = 'template' then Break;
     end;
     if not HasTableInScopeRoot then Exit;
     while (Stack.Count > 0) and (Top.Name <> 'table') do Pop;
   end;
 
-  function CloneElementForAdoption(const Src: TGpHtmlNode): TGpHtmlNode;
+  function CloneElementForAdoption(const Src: TGpNode): TGpNode;
   begin
-    Result := TGpHtmlNode.Create(Src.Kind, Src.Name, Src.Data);
-    Result.FAttributes := Copy(Src.FAttributes, 0, Length(Src.FAttributes));
-    Result.FSelfClosing := Src.FSelfClosing;
-    Result.FNamespaceURI := Src.FNamespaceURI;
+    Result := Src.Clone(False);
   end;
 
-  procedure RemoveFromParent(const ANode: TGpHtmlNode);
+  procedure RemoveFromParent(const ANode: TGpNode);
   begin
     if (ANode <> nil) and (ANode.Parent <> nil) then
       ANode.Parent.RemoveChild(ANode);
   end;
 
-  procedure InsertNodeAtLocation(const AParent: TGpHtmlNode; const ANode: TGpHtmlNode);
+  procedure InsertNodeAtLocation(const AParent: TGpNode; const ANode: TGpNode);
   var
     J: Integer;
     HasTable: Boolean;
@@ -1680,12 +1547,12 @@ var
     if ANode = nil then Exit;
     if not IsFosterParentingParent(AParent.Name) then
     begin
-      AParent.AppendChild(ANode);
+      AppendNode(AParent, ANode);
       Exit;
     end;
     HasTable := False;
     for J := Stack.Count - 1 downto 0 do
-      if TGpHtmlNode(Stack[J]).Name = 'table' then
+      if Stack[J].Name = 'table' then
       begin
         HasTable := True;
         Break;
@@ -1693,15 +1560,15 @@ var
     if HasTable then
       FosterParentNode(ANode)
     else
-      AParent.AppendChild(ANode);
+      AppendNode(AParent, ANode);
   end;
 
-  function AttributesEqual(const A, B: TGpHtmlAttribute): Boolean;
+  function AttributesEqual(const A, B: TGpAttr): Boolean;
   begin
     Result := (A.Name = B.Name) and (A.Value = B.Value) and (A.HasValue = B.HasValue);
   end;
 
-  function AttributeListsEqual(const A, B: TArray<TGpHtmlAttribute>): Boolean;
+  function AttributeListsEqual(const A, B: TArray<TGpAttr>): Boolean;
   var
     I, J: Integer;
     Found: Boolean;
@@ -1725,15 +1592,16 @@ var
   procedure MaybeForgetEarlierDuplicateFormattingElement(const AName: string; const AAttributes: TArray<TGpHtmlAttribute>);
   var
     Candidate, Count, J: Integer;
-    Node: TGpHtmlNode;
+    Node: TGpNode;
   begin
     Candidate := -1;
     Count := 0;
     for J := Formatting.Count - 1 downto 0 do
     begin
-      Node := TGpHtmlNode(Formatting[J]);
+      Node := Formatting[J];
       if Node = nil then Break;
-      if (Node.Name = AName) and AttributeListsEqual(Node.FAttributes, AAttributes) then
+      if (Node.Name = AName) and AttributeListsEqual(TGpElement(Node).Attributes,
+         ConvertAttrs(AAttributes, Node.NamespaceURI)) then
       begin
         Candidate := J;
         Inc(Count);
@@ -1745,10 +1613,10 @@ var
   procedure ReconstructActiveFormatting;
   var
     EntryPos, LastPos: Integer;
-    Entry, MostRecent, Current, NewNode: TGpHtmlNode;
+    Entry, MostRecent, Current, NewNode: TGpNode;
   begin
     if Formatting.Count = 0 then Exit;
-    MostRecent := TGpHtmlNode(Formatting[Formatting.Count - 1]);
+    MostRecent := Formatting[Formatting.Count - 1];
     if (MostRecent = nil) or (FindInStack(MostRecent) >= 0) then Exit;
 
     EntryPos := Formatting.Count - 1;
@@ -1758,13 +1626,13 @@ var
       Dec(EntryPos);
       if EntryPos = -1 then Break;
       if Formatting[EntryPos] = nil then Break;
-      if FindInStack(TGpHtmlNode(Formatting[EntryPos])) >= 0 then Break;
+      if FindInStack(Formatting[EntryPos]) >= 0 then Break;
     end;
 
     while EntryPos < LastPos do
     begin
       Inc(EntryPos);
-      Entry := TGpHtmlNode(Formatting[EntryPos]);
+      Entry := Formatting[EntryPos];
       if Entry = nil then Continue;
       Current := Top;
       NewNode := CloneElementForAdoption(Entry);
@@ -1777,11 +1645,11 @@ var
   procedure AnyOtherEndTag(const AName: string);
   var
     J: Integer;
-    Node: TGpHtmlNode;
+    Node: TGpNode;
   begin
     for J := Stack.Count - 1 downto 0 do
     begin
-      Node := TGpHtmlNode(Stack[J]);
+      Node := Stack[J];
       if Node.Name = AName then
       begin
         GenerateImpliedEndTags(AName);
@@ -1797,8 +1665,8 @@ var
     J, InnerLoopCounter, OuterLoopCounter: Integer;
     FormattingEltListPos, FormattingEltStackPos, FurthestBlockPos: Integer;
     NodeListPos, NodePos, Bookmark: Integer;
-    FormattingElt, FurthestBlock, CommonAncestor: TGpHtmlNode;
-    Node, LastNode, CloneNode, FormattingClone: TGpHtmlNode;
+    FormattingElt, FurthestBlock, CommonAncestor: TGpNode;
+    Node, LastNode, CloneNode, FormattingClone: TGpNode;
     ScopeOk: Boolean;
   begin
     Result := True;
@@ -1824,7 +1692,7 @@ var
         Exit;
       end;
 
-      FormattingElt := TGpHtmlNode(Formatting[FormattingEltListPos]);
+      FormattingElt := Formatting[FormattingEltListPos];
       FormattingEltStackPos := FindInStack(FormattingElt);
       if FormattingEltStackPos < 0 then
       begin
@@ -1834,7 +1702,7 @@ var
 
       ScopeOk := True;
       for J := Stack.Count - 1 downto FormattingEltStackPos + 1 do
-        if IsScopeBoundary(TGpHtmlNode(Stack[J]).Name) then
+        if IsScopeBoundary(Stack[J].Name) then
         begin
           ScopeOk := False;
           Break;
@@ -1844,7 +1712,7 @@ var
       FurthestBlockPos := FormattingEltStackPos + 1;
       while FurthestBlockPos <= Stack.Count - 1 do
       begin
-        if IsSpecialElement(TGpHtmlNode(Stack[FurthestBlockPos]).Name) then Break;
+        if IsSpecialElement(Stack[FurthestBlockPos].Name) then Break;
         Inc(FurthestBlockPos);
       end;
 
@@ -1855,11 +1723,11 @@ var
         Exit;
       end;
 
-      FurthestBlock := TGpHtmlNode(Stack[FurthestBlockPos]);
+      FurthestBlock := Stack[FurthestBlockPos];
       if FormattingEltStackPos = 0 then
         CommonAncestor := nil
       else
-        CommonAncestor := TGpHtmlNode(Stack[FormattingEltStackPos - 1]);
+        CommonAncestor := Stack[FormattingEltStackPos - 1];
       Bookmark := FormattingEltListPos;
 
       NodePos := FurthestBlockPos;
@@ -1873,7 +1741,7 @@ var
         if NodePos = FormattingEltStackPos then Break;
         if (NodePos < 0) or (NodePos >= Stack.Count) then Break;
 
-        Node := TGpHtmlNode(Stack[NodePos]);
+        Node := Stack[NodePos];
         NodeListPos := FindInFormattingList(Node);
 
         if (InnerLoopCounter > 3) and (NodeListPos <> -1) then
@@ -1898,7 +1766,7 @@ var
         Formatting[NodeListPos] := CloneNode;
         Stack[NodePos] := CloneNode;
         Node := CloneNode;
-        Node.AppendChild(LastNode);   // moves LastNode under the replacement clone
+        AppendNode(Node, LastNode);   // moves LastNode under the replacement clone
         LastNode := Node;
       end;
 
@@ -1911,8 +1779,8 @@ var
       // WHATWG step 24-26: move furthestBlock's children into the new formatting clone,
       // then append it to furthestBlock; replace formattingElement in list/stack.
       while FurthestBlock.ChildCount > 0 do
-        FormattingClone.AppendChild(FurthestBlock.Child[0]);
-      FurthestBlock.AppendChild(FormattingClone);
+        AppendNode(FormattingClone, FurthestBlock.Child[0]);
+      AppendNode(FurthestBlock, FormattingClone);
 
       if FormattingEltListPos >= 0 then
         Formatting.Delete(FormattingEltListPos);
@@ -1929,7 +1797,7 @@ var
   end;
 
   procedure ProcInTable(const AT: TGpHtmlToken); forward;
-  function FindTableInStack: TGpHtmlNode; forward;
+  function FindTableInStack: TGpNode; forward;
 
   procedure ProcInBody(const AT: TGpHtmlToken);
   begin
@@ -2019,7 +1887,7 @@ var
       N2 := Stack.Count - 1;
       while N2 >= 0 do
       begin
-        var Nn := TGpHtmlNode(Stack[N2]).Name;
+        var Nn := Stack[N2].Name;
         if Nn = 'li' then begin while Stack.Count - 1 >= N2 do Pop; Break; end;
         if IsVoidElement(Nn) then Break;
         Dec(N2);
@@ -2033,7 +1901,7 @@ var
       N2 := Stack.Count - 1;
       while N2 >= 0 do
       begin
-        var Nn := TGpHtmlNode(Stack[N2]).Name;
+        var Nn := Stack[N2].Name;
         if (Nn = 'dt') or (Nn = 'dd') then begin while Stack.Count - 1 >= N2 do Pop; Break; end;
         if IsVoidElement(Nn) then Break;
         Dec(N2);
@@ -2072,7 +1940,7 @@ var
       // second stack element is not the body), or with a template open.
       if not FramesetOk then Exit;
       if FindTemplateInStack >= 0 then Exit;
-      if (Stack.Count < 2) or (TGpHtmlNode(Stack[1]).Name <> 'body') then Exit;
+      if (Stack.Count < 2) or (Stack[1].Name <> 'body') then Exit;
       if Body = nil then Exit;
       if Body.Parent <> nil then
         Body.Parent.RemoveChild(Body);
@@ -2131,7 +1999,7 @@ var
       if FindFormattingBeforeMarker('a') >= 0 then
       begin
         var ActiveAPos := FindFormattingBeforeMarker('a');
-        var ActiveA := TGpHtmlNode(Formatting[ActiveAPos]);
+        var ActiveA := Formatting[ActiveAPos];
         AdoptionAgency('a');
         var StackPos := FindInStack(ActiveA);
         if StackPos >= 0 then Stack.Delete(StackPos);
@@ -2204,30 +2072,30 @@ var
     Result := False;
     for J := Stack.Count - 1 downto 0 do
     begin
-      N := TGpHtmlNode(Stack[J]).Name;
+      N := Stack[J].Name;
       if N = AName then Exit(True);
       if (N = 'html') or (N = 'table') or (N = 'template') then Exit;
     end;
   end;
 
-  function FindTableInStack: TGpHtmlNode;
+  function FindTableInStack: TGpNode;
   var
     I: Integer;
   begin
     Result := nil;
     for I := Stack.Count - 1 downto 0 do
-      if SameText(TGpHtmlNode(Stack[I]).Name, 'table') then
+      if SameText(Stack[I].Name, 'table') then
       begin
-        Result := TGpHtmlNode(Stack[I]);
+        Result := Stack[I];
         Exit;
       end;
   end;
 
-  procedure FosterParentNode(const ANode: TGpHtmlNode);
+  procedure FosterParentNode(const ANode: TGpNode);
   var
-    Table: TGpHtmlNode;
-    Parent: TGpHtmlNode;
-    Prev: TGpHtmlNode;
+    Table: TGpNode;
+    Parent: TGpNode;
+    Prev: TGpNode;
     I: Integer;
   begin
     Table := FindTableInStack;
@@ -2235,18 +2103,18 @@ var
     begin
       // No table open (e.g. table modes inside template contents): the
       // adjusted insertion location is inside the current node.
-      Top.AppendChild(ANode);
+      AppendNode(Top, ANode);
       Exit;
     end;
     Parent := Table.Parent;
     if Parent = nil then
     begin
-      Top.AppendChild(ANode);
+      AppendNode(Top, ANode);
       Exit;
     end;
 
     // Text nodes: merge with the previous sibling if it is text directly before the table
-    if ANode.Kind = TGpHtmlNodeKind.gpHtmlText then
+    if ANode.Kind = gpNodeText then
     begin
       Prev := nil;
       for I := 0 to Parent.ChildCount - 1 do
@@ -2255,9 +2123,9 @@ var
           if I > 0 then Prev := Parent.Child[I - 1];
           Break;
         end;
-      if (Prev <> nil) and (Prev.Kind = TGpHtmlNodeKind.gpHtmlText) then
+      if (Prev <> nil) and (Prev.Kind = gpNodeText) then
       begin
-        Prev.FData := Prev.FData + ANode.FData;
+        Prev.Data := Prev.Data + ANode.Data;
         ANode.Free;
         Exit;
       end;
@@ -2267,7 +2135,7 @@ var
     for I := 0 to Parent.ChildCount - 1 do
       if Parent.Child[I] = Table then
       begin
-        Parent.InsertChildAt(ANode, I);
+        InsertNodeAt(Parent, ANode, I);
         Break;
       end;
   end;
@@ -2280,7 +2148,7 @@ var
   begin
     while Stack.Count > 0 do
     begin
-      N := TGpHtmlNode(Stack[Stack.Count - 1]).Name;
+      N := Stack[Stack.Count - 1].Name;
       if SameText(N, 'table') then Break;
       Pop;
     end;
@@ -2293,7 +2161,7 @@ var
     while Stack.Count > 0 do
     begin
       Pop;
-      if (Stack.Count > 0) and SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'table') then
+      if (Stack.Count > 0) and SameText(Stack[Stack.Count - 1].Name, 'table') then
       begin
         Pop;   // pop the table itself
         Break;
@@ -2310,10 +2178,10 @@ var
     Mode := gpHtmlImAfterBody;
   end;
 
-  function CurrentTableChild(const AName: string): TGpHtmlNode;
+  function CurrentTableChild(const AName: string): TGpNode;
   // Find the last child of the current table with the given name, or nil.
   var
-    Table: TGpHtmlNode;
+    Table: TGpNode;
     I: Integer;
   begin
     Result := nil;
@@ -2334,12 +2202,12 @@ var
       if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
       else
-        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+        FosterParentNode(TGpText.Create(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2375,7 +2243,7 @@ var
     if LName = 'col' then
     begin
       ClearStackBackToTable;
-      if (Stack.Count = 0) or not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'colgroup') then
+      if (Stack.Count = 0) or not SameText(Stack[Stack.Count - 1].Name, 'colgroup') then
         InsertElement('colgroup', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInColumnGroup;
@@ -2391,9 +2259,9 @@ var
     if LName = 'tr' then
     begin
       ClearStackBackToTable;
-      if (Stack.Count = 0) or (not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tbody') and
-        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'thead') and
-        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tfoot')) then
+      if (Stack.Count = 0) or (not SameText(Stack[Stack.Count - 1].Name, 'tbody') and
+        not SameText(Stack[Stack.Count - 1].Name, 'thead') and
+        not SameText(Stack[Stack.Count - 1].Name, 'tfoot')) then
         InsertElement('tbody', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInRow;
@@ -2402,11 +2270,11 @@ var
     if IsCellElement(LName) then
     begin
       ClearStackBackToTable;
-      if (Stack.Count = 0) or (not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tbody') and
-        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'thead') and
-        not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tfoot')) then
+      if (Stack.Count = 0) or (not SameText(Stack[Stack.Count - 1].Name, 'tbody') and
+        not SameText(Stack[Stack.Count - 1].Name, 'thead') and
+        not SameText(Stack[Stack.Count - 1].Name, 'tfoot')) then
         InsertElement('tbody', nil, False);
-      if not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tr') then
+      if not SameText(Stack[Stack.Count - 1].Name, 'tr') then
         InsertElement('tr', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       InsertMarker;
@@ -2425,18 +2293,16 @@ var
     begin
       // In-table form: inserted into the table, then immediately popped
       // (it stays in the tree but is not open; no form pointer staged).
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'form');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
-      Top.AppendChild(Element);
+      Element := NewElement('form');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
+      AppendNode(Top, Element);
       Exit;
     end;
     if LName = 'select' then
     begin
       // Foster parent select before the table, push onto stack, switch to in-select-in-table
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
+      Element := NewElement('select');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
       FosterParentNode(Element);
       Stack.Add(Element);
       Mode := gpHtmlImInSelectInTable;
@@ -2470,7 +2336,7 @@ var
       if FindFormattingBeforeMarker('a') >= 0 then
       begin
         var ActiveAPos := FindFormattingBeforeMarker('a');
-        var ActiveA := TGpHtmlNode(Formatting[ActiveAPos]);
+        var ActiveA := Formatting[ActiveAPos];
         AdoptionAgency('a');
         var StackPos := FindInStack(ActiveA);
         if StackPos >= 0 then Stack.Delete(StackPos);
@@ -2478,9 +2344,8 @@ var
         if FmtPos >= 0 then Formatting.Delete(FmtPos);
       end;
       ReconstructActiveFormatting;
-      Element := TGpHtmlNode.Create(gpHtmlElement, LName);
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := AT.SelfClosing;
+      Element := NewElement(LName);
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
       FosterParentNode(Element);
       Stack.Add(Element);
       if not AT.SelfClosing then Formatting.Add(Element);
@@ -2491,9 +2356,8 @@ var
     // subsequent content lands inside the foster-parented element
     if IsFosterParentingElement(LName) then
     begin
-      Element := TGpHtmlNode.Create(gpHtmlElement, LName);
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := AT.SelfClosing;
+      Element := NewElement(LName);
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
       FosterParentNode(Element);
       Stack.Add(Element);
       if (LName = 'applet') or (LName = 'marquee') or (LName = 'object') then
@@ -2511,12 +2375,12 @@ var
       if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
       else
-        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+        FosterParentNode(TGpText.Create(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2556,7 +2420,7 @@ var
     if IsCellElement(LName) then
     begin
       // <td>/<th> directly in table body: create implicit tr
-      if not SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'tr') then
+      if not SameText(Stack[Stack.Count - 1].Name, 'tr') then
         InsertElement('tr', nil, False);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       InsertMarker;
@@ -2578,9 +2442,8 @@ var
     if LName = 'select' then
     begin
       // Foster parent select before the table
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
+      Element := NewElement('select');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
       FosterParentNode(Element);
       Stack.Add(Element);
       Mode := gpHtmlImInSelectInTable;
@@ -2622,12 +2485,12 @@ var
         InsertText(AT.Data);
       end
       else
-        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+        FosterParentNode(TGpText.Create(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2673,7 +2536,7 @@ var
       // Table structure element in row: close row, close table body, reprocess in table
       PopUntil('tr');
       // Pop the table body element if present, to get back to <table> context
-      if (Stack.Count > 0) and IsTableBodyElement(TGpHtmlNode(Stack[Stack.Count - 1]).Name) then
+      if (Stack.Count > 0) and IsTableBodyElement(Stack[Stack.Count - 1].Name) then
         Pop;
       Mode := gpHtmlImInTable;
       Reprocess := True;
@@ -2687,9 +2550,8 @@ var
     if LName = 'select' then
     begin
       // Foster parent select before the table
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
+      Element := NewElement('select');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
       FosterParentNode(Element);
       Stack.Add(Element);
       Mode := gpHtmlImInSelectInTable;
@@ -2728,12 +2590,12 @@ var
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlCData then
     begin
-      Top.AppendChild(TGpHtmlNode.Create(gpHtmlCData, '', AT.Data));
+      AppendNode(Top, TGpCData.Create(AT.Data));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2800,10 +2662,9 @@ var
     if LName = 'select' then
     begin
       // <select> inside a cell is inserted directly into the cell
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
-      Top.AppendChild(Element);
+      Element := NewElement('select');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
+      AppendNode(Top, Element);
       Stack.Add(Element);
       Mode := gpHtmlImInSelectInTable;
       Exit;
@@ -2838,7 +2699,7 @@ var
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2903,7 +2764,7 @@ var
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2943,10 +2804,9 @@ var
     end;
     if LName = 'select' then
     begin
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
-      Top.AppendChild(Element);
+      Element := NewElement('select');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
+      AppendNode(Top, Element);
       Stack.Add(Element);
       Mode := gpHtmlImInSelectInTable;
       Exit;
@@ -2961,12 +2821,12 @@ var
       if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
       else
-        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+        FosterParentNode(TGpText.Create(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -3015,12 +2875,12 @@ var
       if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
       else
-        FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
+        FosterParentNode(TGpText.Create(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -3051,7 +2911,7 @@ var
     while Stack.Count > 0 do
     begin
       Pop;
-      if SameText(TGpHtmlNode(Stack[Stack.Count - 1]).Name, 'col') then Break;
+      if SameText(Stack[Stack.Count - 1].Name, 'col') then Break;
     end;
     Mode := gpHtmlImInColumnGroup;
     Reprocess := True;
@@ -3064,7 +2924,7 @@ var
   begin
     for I := Stack.Count - 1 downto 0 do
     begin
-      Name := TGpHtmlNode(Stack[I]).Name;
+      Name := Stack[I].Name;
       if (Name = 'td') or (Name = 'th') then
       begin Mode := gpHtmlImInCell; Exit; end;
       if Name = 'tr' then
@@ -3106,7 +2966,7 @@ var
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
@@ -3118,7 +2978,7 @@ var
         if LName = 'optgroup' then
         begin
           if (Stack.Count > 0) and (Top.Name = 'option') and
-             (Stack.Count > 1) and (TGpHtmlNode(Stack[Stack.Count - 2]).Name = 'optgroup') then
+             (Stack.Count > 1) and (Stack[Stack.Count - 2].Name = 'optgroup') then
             Pop;
           if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
           Exit;
@@ -3245,10 +3105,9 @@ var
     begin
       // Nested select: close current select, then insert new one
       PopUntil('select');
-      Element := TGpHtmlNode.Create(gpHtmlElement, 'select');
-      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
-      Element.FSelfClosing := False;
-      Top.AppendChild(Element);
+      Element := NewElement('select');
+      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
+      AppendNode(Top, Element);
       Stack.Add(Element);
       Exit;
     end;
@@ -3272,7 +3131,7 @@ var
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
@@ -3320,7 +3179,7 @@ var
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(NewCommentOrPiNode(AT));
+      AppendNode(Top, NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
@@ -3339,9 +3198,9 @@ var
 
 begin
   Tokens := ATokens;
-  Document := TGpHtmlNode.Create(gpHtmlDocument);
-  Stack := TList.Create;
-  Formatting := TList.Create;   // PLAN 23.c
+  Document := TGpDocument.Create;
+  Stack := TList<TGpNode>.Create;
+  Formatting := TList<TGpNode>.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;
   TemplateModes := TList<TGpHtmlInsertionMode>.Create;
   FramesetOk := True;
@@ -3428,13 +3287,13 @@ begin
               if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then
               begin
                 Child := NewDoctypeNode(T);
-                Document.AppendChild(Child);
+                AppendNode(Document, Child);
                 Mode := gpHtmlImBeforeHtml;
                 Break;
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
               Mode := gpHtmlImBeforeHtml;
@@ -3448,7 +3307,7 @@ begin
               EnsureHtml;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
               // `<html>` token itself is consumed (attrs ignored, staged)
@@ -3468,7 +3327,7 @@ begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Top, NewCommentOrPiNode(T));
                 Break;
               end;
               if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Break;
@@ -3507,7 +3366,7 @@ begin
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Top, NewCommentOrPiNode(T));
                 Break;
               end;
               if T.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
@@ -3565,7 +3424,7 @@ begin
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Top, NewCommentOrPiNode(T));
                 Break;
               end;
               if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Break;
@@ -3615,12 +3474,12 @@ begin
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Top, NewCommentOrPiNode(T));
                 Break;
               end;
               if T.Kind = TGpHtmlTokenKind.gpHtmlCData then
               begin
-                Top.AppendChild(TGpHtmlNode.Create(gpHtmlCData, '', T.Data));
+                AppendNode(Top, TGpCData.Create(T.Data));
                 Break;
               end;
               ProcInBody(T);
@@ -3634,9 +3493,9 @@ begin
               begin
                 // Spec: inserted given the html element (not the Document).
                 if Html <> nil then
-                  Html.AppendChild(NewCommentOrPiNode(T))
+                  AppendNode(Html, NewCommentOrPiNode(T))
                 else
-                  Document.AppendChild(NewCommentOrPiNode(T));
+                  AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
               // anything else: reprocess in body (staged)
@@ -3678,7 +3537,7 @@ begin
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
               Mode := gpHtmlImAfterBody;
@@ -3696,7 +3555,7 @@ begin
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(NewCommentOrPiNode(T));
+                AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'noframes') then
@@ -3719,6 +3578,7 @@ begin
     EnsureHtml; EnsureHead;
     if FindFirstNamed(Document, 'frameset') = nil then
       EnsureBody;
+    Document.FinishParsing;
     Result := Document;
   except
     Document.Free;

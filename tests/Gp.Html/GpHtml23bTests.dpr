@@ -20,6 +20,9 @@ uses
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -31,7 +34,7 @@ begin
   end;
 end;
 
-function FindFirst(const Root: TGpHtmlNode; const Kind: TGpHtmlNodeKind; const Name: string): TGpHtmlNode;
+function FindFirst(const Root: TGpNode; const Kind: TGpNodeKind; const Name: string): TGpNode;
 begin
   Result := nil;
   if Root = nil then Exit;
@@ -43,29 +46,29 @@ begin
   end;
 end;
 
-function El(const Root: TGpHtmlNode; const Name: string): TGpHtmlNode;
+function El(const Root: TGpNode; const Name: string): TGpNode;
 begin
-  Result := FindFirst(Root, TGpHtmlNodeKind.gpHtmlElement, Name);
+  Result := FindFirst(Root, gpNodeElement, Name);
 end;
 
-function DescendantNamed(const N: TGpHtmlNode; const Name: string): TGpHtmlNode;
+function DescendantNamed(const N: TGpNode; const Name: string): TGpNode;
 begin
   Result := nil;
   if N = nil then Exit;
   for var C in N do
   begin
-    if (C.Kind = TGpHtmlNodeKind.gpHtmlElement) and SameText(C.Name, Name) then Exit(C);
+    if (C.Kind = gpNodeElement) and SameText(C.Name, Name) then Exit(C);
     Result := DescendantNamed(C, Name);
     if Result <> nil then Exit;
   end;
 end;
 
-function ChildElementCount(const N: TGpHtmlNode): Integer;
+function ChildElementCount(const N: TGpNode): Integer;
 begin
   Result := 0;
   if N = nil then Exit;
   for var C in N do
-    if C.Kind = TGpHtmlNodeKind.gpHtmlElement then Inc(Result);
+    if C.Kind = gpNodeElement then Inc(Result);
 end;
 
 begin
@@ -88,11 +91,11 @@ begin
   // ---- explicit skeleton, attrs merged, not duplicated ----
   Doc := TGpHtmlTreeBuilder.Build('<!DOCTYPE html><html lang="en"><head><title>T</title></head><body class="c"><p>x</p></body></html>');
   try
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlDoctype, '') <> nil, 'doctype');
+    Check(FindFirst(Doc, gpNodeDocumentType, '') <> nil, 'doctype');
     Check(ChildElementCount(El(Doc, 'html')) = 2, 'html has head+body only');
     var V: string;
-    Check(El(Doc, 'html').FindAttribute('lang', V) and (V = 'en'), 'html attr');
-    Check(El(Doc, 'body').FindAttribute('class', V) and (V = 'c'), 'body attr');
+    Check(TGpElement(El(Doc, 'html')).GetAttribute('lang', V) and (V = 'en'), 'html attr');
+    Check(TGpElement(El(Doc, 'body')).GetAttribute('class', V) and (V = 'c'), 'body attr');
     Check(El(Doc, 'head').TextContent = 'T', 'title in head');
     Check(El(El(Doc, 'head'), 'title') <> nil, 'title in head elem');
     Check(El(El(Doc, 'body'), 'title') = nil, 'title not in body');
@@ -121,10 +124,10 @@ begin
     Check(ChildElementCount(El(Doc, 'html')) = 2, 'single body');
     var NoNestedBody := True;
     for var C in El(Doc, 'body') do
-      if (C.Kind = TGpHtmlNodeKind.gpHtmlElement) and SameText(C.Name, 'body') then NoNestedBody := False;
+      if (C.Kind = gpNodeElement) and SameText(C.Name, 'body') then NoNestedBody := False;
     Check(NoNestedBody, 'no nested body');
     var V: string;
-    Check(El(Doc, 'body').FindAttribute('class', V) and (V = 'k'), 'body attr merged');
+    Check(TGpElement(El(Doc, 'body')).GetAttribute('class', V) and (V = 'k'), 'body attr merged');
   finally
     Doc.Free;
   end;
@@ -181,9 +184,9 @@ begin
   // ---- comments / CDATA ----
   Doc := TGpHtmlTreeBuilder.Build('<body><!--c--><![CDATA[x]]></body>');
   try
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlComment, '') <> nil, 'comment');
+    Check(FindFirst(Doc, gpNodeComment, '') <> nil, 'comment');
     // In HTML content <![CDATA[...]]> is a bogus comment, not a CDATA node.
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlCData, '') = nil, 'cdata in html is comment');
+    Check(FindFirst(Doc, gpNodeCData, '') = nil, 'cdata in html is comment');
   finally
     Doc.Free;
   end;

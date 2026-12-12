@@ -19,6 +19,9 @@ uses
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -32,7 +35,7 @@ end;
 
 function FragText(const Src, Ctx: string): string;
 var
-  D: TGpHtmlNode;
+  D: TGpNode;
 begin
   D := TGpHtmlTreeBuilder.BuildFragment(Src, Ctx);
   try
@@ -44,13 +47,13 @@ end;
 
 function FragHas(const Src, Ctx, ChildName: string): Boolean;
 var
-  D, R: TGpHtmlNode;
+  D, R: TGpNode;
 begin
   D := TGpHtmlTreeBuilder.BuildFragment(Src, Ctx);
   try
     Result := False;
     for var C in D do
-      if (C.Kind = TGpHtmlNodeKind.gpHtmlElement) and SameText(C.Name, ChildName) then Exit(True);
+      if (C.Kind = gpNodeElement) and SameText(C.Name, ChildName) then Exit(True);
   finally
     D.Free;
   end;
@@ -100,9 +103,9 @@ begin
   D := TGpHtmlTreeBuilder.BuildFragment('<option>1<option>2', 'select');
   try
     Check(D.ChildCount = 2, 'in-select option count');
-    Check((D.ChildCount >= 1) and (D[0].Name = 'option') and (D[0].TextContent = '1'), 'in-select first option');
-    Check((D.ChildCount >= 2) and (D[1].Name = 'option') and (D[1].TextContent = '2'), 'in-select implied option close');
-    Check(D[0].ChildCount = 1, 'in-select no nested option');
+    Check((D.ChildCount >= 1) and (D.Child[0].Name = 'option') and (D.Child[0].TextContent = '1'), 'in-select first option');
+    Check((D.ChildCount >= 2) and (D.Child[1].Name = 'option') and (D.Child[1].TextContent = '2'), 'in-select implied option close');
+    Check(D.Child[0].ChildCount = 1, 'in-select no nested option');
   finally
     D.Free;
   end;

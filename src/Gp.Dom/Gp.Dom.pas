@@ -13,8 +13,7 @@ unit Gp.Dom;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Collections, Gp.Events,
-  Gp.Html.TreeBuilder;
+  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Collections, Gp.Events;
 
 const
   GP_FILTER_ACCEPT = 1;
@@ -240,9 +239,9 @@ type
     function Clone(const ADeep: Boolean = True): TGpNode;
     property Kind: TGpNodeKind read FKind;
     property Name: string read FName;
-    property NamespaceURI: string read FNamespaceURI;
-    property Prefix: string read FPrefix;
-    property LocalName: string read FLocalName;
+    property NamespaceURI: string read FNamespaceURI write FNamespaceURI;
+    property Prefix: string read FPrefix write FPrefix;
+    property LocalName: string read FLocalName write FLocalName;
     property Data: string read FData write SetData;
     property Parent: TGpNode read GetParentNode;
     property ChildNodes: TGpChildNodes read FChildNodes; // live NodeList
@@ -443,8 +442,14 @@ type
     function GetClassName: string;
     function GetAttributes: TArray<TGpAttr>;
   public
-    constructor Create(const ATagName: string);
+    constructor Create(const ATagName: string); overload;
+    // Parser-facing: tag name kept as given (no lower-casing), explicit
+    // namespace/prefix/local name split on ':'.
+    constructor Create(const ATagName: string; const ANamespaceURI: string); overload;
     destructor Destroy; override;
+    { Bulk attribute assignment for the HTML parser: replaces the whole
+      attribute list (records copied). }
+    procedure AssignAttributes(const AAttrs: TArray<TGpAttr>);
     function HasAttribute(const AName: string): Boolean;
     function GetAttribute(const AName: string; out AValue: string): Boolean;
     function GetAttributeOrDefault(const AName, ADefault: string): string;
@@ -512,7 +517,6 @@ type
     constructor Create;
     class function Parse(const AHtml: string): TGpDocument; static;
     class function FromHtml(const AHtml: string): TGpDocument; static; inline;
-    class function FromNode(const ANode: TGpHtmlNode): TGpDocument; static;
     function GetElementById(const AId: string): TGpElement;
     function QuerySelector(const ASelector: string): TGpElement;
     function QuerySelectorAll(const ASelector: string): TGpElementList;
@@ -528,6 +532,9 @@ type
     function CreateRange: TGpRange;
     function CreateNodeIterator(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpNodeIterator;
     function CreateTreeWalker(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpTreeWalker;
+    { Parser-facing: called by the tree builder when parsing finishes to
+      resolve DocumentElement/Title from the built tree. }
+    procedure FinishParsing;
     property DocumentElement: TGpElement read FDocumentElement;
     property Title: string read FTitle;
   end;
@@ -543,7 +550,8 @@ type
 implementation
 
 uses
-  Gp.Css; // selector engine; Gp.Css interface uses Gp.Dom (implementation-level cycle)
+  Gp.Css, // selector engine; Gp.Css interface uses Gp.Dom (implementation-level cycle)
+  Gp.Html.TreeBuilder; // direct Dom building for Parse/fragment parsing (PLAN 23.g)
 
 // ---------- mutation observation ----------
 
@@ -1471,7 +1479,7 @@ end;
 
 procedure TGpNode.SetInnerHTML(const AValue: string);
 var
-  Frag: TGpDocument;
+  Frag: TGpDocumentFragment;
   ContextTagName, ContextEncoding: string;
   Target: TGpNode;
 begin
@@ -1489,8 +1497,8 @@ begin
     TGpTemplateElement(Self).FContent.Clear;
     Target := TGpTemplateElement(Self).FContent;
   end;
-  Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(
-    AValue, ContextTagName, FNamespaceURI, ContextEncoding));
+  Frag := TGpHtmlTreeBuilder.BuildFragment(
+    AValue, ContextTagName, FNamespaceURI, ContextEncoding);
   try
     while Frag.FirstChild <> nil do
       Target.AppendChild(Frag.FirstChild); // re-parent out of Frag
@@ -1519,7 +1527,7 @@ end;
 
 procedure TGpNode.InsertAdjacentHTML(const APosition, AHTML: string);
 var
-  Frag: TGpDocument;
+  Frag: TGpDocumentFragment;
   Pos: string;
 
   procedure MoveFrag(ATarget: TGpNode; ARef: TGpNode);
@@ -1531,9 +1539,9 @@ var
 begin
   if (FNamespaceURI = 'http://www.w3.org/2000/svg') or
      (FNamespaceURI = 'http://www.w3.org/1998/Math/MathML') then
-    Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AHTML, FName, FNamespaceURI))
+    Frag := TGpHtmlTreeBuilder.BuildFragment(AHTML, FName, FNamespaceURI)
   else
-    Frag := TGpDocument.FromNode(TGpHtmlTreeBuilder.BuildFragment(AHTML));
+    Frag := TGpHtmlTreeBuilder.BuildFragment(AHTML);
   try
     Pos := LowerCase(Trim(APosition));
     if Pos = 'beforebegin' then
@@ -3109,6 +3117,20 @@ begin
   FShadowRoot := nil;
 end;
 
+constructor TGpElement.Create(const ATagName: string; const ANamespaceURI: string);
+begin
+  inherited Create(gpNodeElement, ATagName);
+  FStyleDecl := TGpCSSStyleDeclaration.Create(Self);
+  FShadowRoot := nil;
+  FNamespaceURI := ANamespaceURI;
+  SplitQualifiedName(ATagName, FPrefix, FLocalName);
+end;
+
+procedure TGpElement.AssignAttributes(const AAttrs: TArray<TGpAttr>);
+begin
+  FAttributes := Copy(AAttrs, 0, Length(AAttrs));
+end;
+
 destructor TGpElement.Destroy;
 begin
   FStyleDecl.Free;
@@ -3650,6 +3672,18 @@ begin
   FTitle := '';
 end;
 
+procedure TGpDocument.FinishParsing;
+var
+  TitleEl: TGpElement;
+begin
+  FDocumentElement := TGpDom.QuerySelector(Self, 'html');
+  TitleEl := TGpDom.QuerySelector(Self, 'title');
+  if TitleEl <> nil then
+    FTitle := TitleEl.TextContent
+  else
+    FTitle := '';
+end;
+
 class function TGpDocument.Parse(const AHtml: string): TGpDocument;
 begin
   Result := FromHtml(AHtml);
@@ -3657,91 +3691,7 @@ end;
 
 class function TGpDocument.FromHtml(const AHtml: string): TGpDocument;
 begin
-  Result := FromNode(TGpHtmlTreeBuilder.Build(AHtml));
-end;
-
-class function TGpDocument.FromNode(const ANode: TGpHtmlNode): TGpDocument;
-var
-  Doc: TGpDocument;
-  TitleEl: TGpElement;
-
-  function Convert(N: TGpHtmlNode): TGpNode;
-  begin
-    case N.Kind of
-      gpHtmlDocument:
-        Result := Doc;
-      gpHtmlElement:
-        begin
-          if SameText(N.Name, 'template') and IsHTMLSerializationNamespace(N.NamespaceURI) then
-            Result := TGpTemplateElement.Create
-          else
-            Result := TGpElement.Create(N.Name);
-          Result.FName := N.Name;
-          Result.FNamespaceURI := N.NamespaceURI;
-          Result.FPrefix := '';
-          Result.FLocalName := N.Name;
-          for var A in N.Attributes do
-          begin
-            SetLength(Result.FAttributes, Length(Result.FAttributes) + 1);
-            if (A.NamespaceURI = '') and IsHTMLSerializationNamespace(N.NamespaceURI) then
-              Result.FAttributes[High(Result.FAttributes)].Name := LowerCase(A.Name)
-            else
-              Result.FAttributes[High(Result.FAttributes)].Name := A.Name;
-            Result.FAttributes[High(Result.FAttributes)].Value := A.Value;
-            Result.FAttributes[High(Result.FAttributes)].HasValue := A.HasValue;
-            Result.FAttributes[High(Result.FAttributes)].NamespaceURI := A.NamespaceURI;
-            Result.FAttributes[High(Result.FAttributes)].Prefix := A.Prefix;
-            Result.FAttributes[High(Result.FAttributes)].LocalName := A.LocalName;
-            if Result.FAttributes[High(Result.FAttributes)].LocalName = '' then
-              Result.FAttributes[High(Result.FAttributes)].LocalName := Result.FAttributes[High(Result.FAttributes)].Name;
-          end;
-        end;
-      gpHtmlText:
-        Result := TGpText.Create(N.Data);
-      gpHtmlComment:
-        Result := TGpComment.Create(N.Data);
-      gpHtmlDoctype:
-        begin
-          Result := TGpDocumentType.Create(N.Name, N.Data);
-          TGpDocumentType(Result).FPublicId := N.PublicId;
-          TGpDocumentType(Result).FSystemId := N.SystemId;
-          TGpDocumentType(Result).FHasPublicId := N.HasPublicId;
-          TGpDocumentType(Result).FHasSystemId := N.HasSystemId;
-        end;
-      gpHtmlCData:
-        Result := TGpCData.Create(N.Data);
-      gpHtmlProcessingInstruction:
-        Result := TGpProcessingInstruction.Create(N.Name, N.Data);
-      gpHtmlDocumentFragment:
-        Result := TGpDocumentFragment.Create;
-    else
-      Result := TGpNode.Create(gpNodeElement, N.Name, N.Data);
-    end;
-    for var C in N.Children do
-      if N.Kind = gpHtmlDocument then
-        Doc.AppendChild(Convert(C))
-      else if Result is TGpTemplateElement then
-        TGpTemplateElement(Result).FContent.AppendChild(Convert(C))
-      else
-        Result.AppendChild(Convert(C));
-  end;
-
-begin
-  Doc := TGpDocument.Create;
-  if ANode <> nil then
-  begin
-    if ANode.Kind = gpHtmlDocument then
-      Convert(ANode)
-    else
-      Doc.AppendChild(Convert(ANode));
-  end;
-  Doc.FDocumentElement := TGpDom.QuerySelector(Doc, 'html');
-  TitleEl := TGpDom.QuerySelector(Doc, 'title');
-  if TitleEl <> nil then
-    Doc.FTitle := TitleEl.TextContent;
-  if (ANode <> nil) and (ANode.Kind = gpHtmlDocument) then
-    ANode.Free;
-  Result := Doc;
+  Result := TGpHtmlTreeBuilder.Build(AHtml);
 end;
 
 function TGpDocument.GetElementById(const AId: string): TGpElement;

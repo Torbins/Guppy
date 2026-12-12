@@ -20,6 +20,9 @@ uses
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -31,25 +34,25 @@ begin
   end;
 end;
 
-function BodyHtml(const Doc: TGpHtmlNode): string;
+function BodyHtml(const Doc: TGpNode): string;
 var
-  B: TGpHtmlNode;
+  B: TGpNode;
 begin
   Result := '';
   for var C in Doc do
-    if (C.Kind = TGpHtmlNodeKind.gpHtmlElement) and (C.Name = 'html') then
+    if (C.Kind = gpNodeElement) and (C.Name = 'html') then
       for var D in C do
-        if (D.Kind = TGpHtmlNodeKind.gpHtmlElement) and (D.Name = 'body') then B := D;
+        if (D.Kind = gpNodeElement) and (D.Name = 'body') then B := D;
   if B = nil then Exit;
   // shallow dump: tag + text
   for var C in B do
   begin
-    if C.Kind = TGpHtmlNodeKind.gpHtmlText then Result := Result + C.Data
-    else if C.Kind = TGpHtmlNodeKind.gpHtmlElement then Result := Result + '<' + C.Name + '>' + C.TextContent;
+    if C.Kind = gpNodeText then Result := Result + C.Data
+    else if C.Kind = gpNodeElement then Result := Result + '<' + C.Name + '>' + C.TextContent;
   end;
 end;
 
-function FindFirst(const Root: TGpHtmlNode; const Kind: TGpHtmlNodeKind; const Name: string): TGpHtmlNode;
+function FindFirst(const Root: TGpNode; const Kind: TGpNodeKind; const Name: string): TGpNode;
 begin
   Result := nil;
   if Root = nil then Exit;
@@ -67,9 +70,9 @@ begin
   // well-formed formatting
   var Doc := TGpHtmlTreeBuilder.Build('<body><b>bold<i>both</i></b></body>');
   try
-    var B := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'b');
+    var B := FindFirst(Doc, gpNodeElement, 'b');
     Check((B <> nil) and (B.TextContent = 'boldboth'), 'well-formed b');
-    Check(FindFirst(B, TGpHtmlNodeKind.gpHtmlElement, 'i') <> nil, 'i inside b');
+    Check(FindFirst(B, gpNodeElement, 'i') <> nil, 'i inside b');
   finally
     Doc.Free;
   end;
@@ -77,7 +80,7 @@ begin
   // active formatting element list populated; matching end tag handled
   Doc := TGpHtmlTreeBuilder.Build('<body><b>x<i>y</i></b></body>');
   try
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'b') <> nil, 'b present');
+    Check(FindFirst(Doc, gpNodeElement, 'b') <> nil, 'b present');
   finally
     Doc.Free;
   end;
@@ -85,7 +88,7 @@ begin
   // mismatched formatting end tag tolerated (no crash, content preserved)
   Doc := TGpHtmlTreeBuilder.Build('<body><b>1<i>2</b>3</i></body>');
   try
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'b').TextContent = '12', 'b closed by </b>');
+    Check(FindFirst(Doc, gpNodeElement, 'b').TextContent = '12', 'b closed by </b>');
     // text "3" not lost
     var Whole := '';
     for var C in Doc do Whole := Whole + C.TextContent;
@@ -97,7 +100,7 @@ begin
   // `</X>` for formatting not open is ignored
   Doc := TGpHtmlTreeBuilder.Build('<body>a</b>c</body>');
   try
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body').TextContent = 'ac', 'orphan </b> ignored');
+    Check(FindFirst(Doc, gpNodeElement, 'body').TextContent = 'ac', 'orphan </b> ignored');
   finally
     Doc.Free;
   end;
@@ -106,9 +109,9 @@ begin
   // is rearranged instead of merely popping the formatting element.
   Doc := TGpHtmlTreeBuilder.Build('<body><b>1<i>2<p>3</b>4</body>');
   try
-    var P := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'p');
+    var P := FindFirst(Doc, gpNodeElement, 'p');
     Check(P <> nil, 'furthest block p present');
-    var PB := FindFirst(P, TGpHtmlNodeKind.gpHtmlElement, 'b');
+    var PB := FindFirst(P, gpNodeElement, 'b');
     Check(PB <> nil, 'formatting clone inside furthest block');
     Check((PB <> nil) and (PB.TextContent = '3'), 'formatting element moved around furthest block');
     Check(P.TextContent = '34', 'furthest block contents preserved');
@@ -119,8 +122,8 @@ begin
   // Reconstruction: popped formatting elements are reopened for later content.
   Doc := TGpHtmlTreeBuilder.Build('<body><p><b>1</p>2</body>');
   try
-    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
-    var P := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'p');
+    var Body := FindFirst(Doc, gpNodeElement, 'body');
+    var P := FindFirst(Doc, gpNodeElement, 'p');
     Check((P <> nil) and (P.TextContent = '1'), 'formatting inside first block');
     Check(Body.TextContent.EndsWith('2'), 'formatting reconstructed for later text');
   finally
@@ -130,8 +133,8 @@ begin
   // `<a>`-in-`<a>`: opening a nested anchor first runs adoption agency for `a`.
   Doc := TGpHtmlTreeBuilder.Build('<body><a>1<a>2</a></body>');
   try
-    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
-    var FirstA := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'a');
+    var Body := FindFirst(Doc, gpNodeElement, 'body');
+    var FirstA := FindFirst(Doc, gpNodeElement, 'a');
     Check((FirstA <> nil) and (FirstA.TextContent = '1'), 'nested a closed first anchor');
     Check(Body.TextContent = '12', 'nested a contents preserved');
   finally
@@ -143,9 +146,9 @@ begin
   // for adoption agency (it is only added by "button scope").
   Doc := TGpHtmlTreeBuilder.Build('<body><a>1<button>2</a>3</button></body>');
   try
-    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
-    var FirstA := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'a');
-    var Button := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'button');
+    var Body := FindFirst(Doc, gpNodeElement, 'body');
+    var FirstA := FindFirst(Doc, gpNodeElement, 'a');
+    var Button := FindFirst(Doc, gpNodeElement, 'button');
     Check((FirstA <> nil) and (FirstA.TextContent = '1'), 'anchor before button closed');
     Check((Button <> nil) and (Button.TextContent = '23'), 'button contents preserved');
     Check(Body.TextContent = '123', 'button-in-anchor contents preserved');
@@ -157,9 +160,9 @@ begin
   // and active formatting is reconstructed at the foster-parent location.
   Doc := TGpHtmlTreeBuilder.Build('<table><a>1<td>2</td>3</table>');
   try
-    var Body := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'body');
-    var FirstA := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'a');
-    var Cell := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'td');
+    var Body := FindFirst(Doc, gpNodeElement, 'body');
+    var FirstA := FindFirst(Doc, gpNodeElement, 'a');
+    var Cell := FindFirst(Doc, gpNodeElement, 'td');
     Check((FirstA <> nil) and (FirstA.TextContent = '1'), 'anchor before cell preserved');
     Check((Cell <> nil) and (Cell.TextContent = '2'), 'cell contents preserved');
     Check(Body.TextContent = '132', 'cell adoption contents preserved');
@@ -169,16 +172,16 @@ begin
 
   // Full in-body `div` fragment parsing: adoption agency re-parents `<aside>`
   // out of `<fooc>`, then reconstructs `<b>` inside it.
-  Doc := TGpHtmlTreeBuilder.BuildFragment('<b><em><foo><foob><fooc><aside></b></em>', 'div');
+  var Frag := TGpHtmlTreeBuilder.BuildFragment('<b><em><foo><foob><fooc><aside></b></em>', 'div');
   try
-    var FoC := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'fooc');
-    var Aside := FindFirst(Doc, TGpHtmlNodeKind.gpHtmlElement, 'aside');
+    var FoC := FindFirst(Frag, gpNodeElement, 'fooc');
+    var Aside := FindFirst(Frag, gpNodeElement, 'aside');
     Check(FoC <> nil, 'fooc preserved in fragment');
-    Check((FoC <> nil) and (FindFirst(FoC, TGpHtmlNodeKind.gpHtmlElement, 'aside') = nil), 'aside re-parented out');
+    Check((FoC <> nil) and (FindFirst(FoC, gpNodeElement, 'aside') = nil), 'aside re-parented out');
     Check(Aside <> nil, 'aside inserted');
-    Check((Aside <> nil) and (FindFirst(Aside, TGpHtmlNodeKind.gpHtmlElement, 'b') <> nil), 'formatting reconstructed inside aside');
+    Check((Aside <> nil) and (FindFirst(Aside, gpNodeElement, 'b') <> nil), 'formatting reconstructed inside aside');
   finally
-    Doc.Free;
+    Frag.Free;
   end;
 
   Writeln('GpHtml23cTests PASS');

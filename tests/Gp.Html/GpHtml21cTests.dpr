@@ -21,6 +21,9 @@ uses
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -54,12 +57,12 @@ begin
           Exit(A.Value);
 end;
 
-function FindFirst(const Root: TGpHtmlNode; const Kind: TGpHtmlNodeKind; const Name: string): TGpHtmlNode;
+function FindFirst(const Root: TGpNode; const Kind: TGpNodeKind; const Name: string): TGpNode;
 begin
   Result := nil;
   if Root = nil then Exit;
   if (Root.Kind = Kind) and ((Name = '') or SameText(Root.Name, Name)) then Exit(Root);
-  // (Kind is TGpHtmlNodeKind here)
+  // (Kind is TGpNodeKind here)
   for var C in Root do
   begin
     Result := FindFirst(C, Kind, Name);
@@ -138,18 +141,18 @@ begin
   // ---- tree builder does not re-decode ----
   var Doc := TGpHtmlTreeBuilder.Build('<p title="&amp;amp;">&amp;amp;</p><style>a&amp;b</style><script>x&amp;y</script><title>&amp;amp;</title><plaintext>&amp;');
   try
-    var P := FindFirst(Doc, gpHtmlElement, 'p');
+    var P := FindFirst(Doc, gpNodeElement, 'p');
     Check(P <> nil, 'p');
     var V: string;
-    Check(P.FindAttribute('title', V) and (V = '&amp;'), 'tree attr no re-decode');
+    Check(TGpElement(P).GetAttribute('title', V) and (V = '&amp;'), 'tree attr no re-decode');
     Check(P.TextContent = '&amp;', 'tree text no re-decode');
-    var Style := FindFirst(Doc, gpHtmlElement, 'style');
+    var Style := FindFirst(Doc, gpNodeElement, 'style');
     Check((Style <> nil) and (Style.TextContent = 'a&amp;b'), 'tree rawtext no decode');
-    var Script := FindFirst(Doc, gpHtmlElement, 'script');
+    var Script := FindFirst(Doc, gpNodeElement, 'script');
     Check((Script <> nil) and (Script.TextContent = 'x&amp;y'), 'tree script no decode');
-    var Title := FindFirst(Doc, gpHtmlElement, 'title');
+    var Title := FindFirst(Doc, gpNodeElement, 'title');
     Check((Title <> nil) and (Title.TextContent = '&amp;'), 'tree rcdata once');
-    var Pt := FindFirst(Doc, gpHtmlElement, 'plaintext');
+    var Pt := FindFirst(Doc, gpNodeElement, 'plaintext');
     Check((Pt <> nil) and (Pt.TextContent = '&amp;'), 'tree plaintext no decode');
   finally
     Doc.Free;
