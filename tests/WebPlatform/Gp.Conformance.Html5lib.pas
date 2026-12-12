@@ -495,11 +495,30 @@ begin
         gpHtmlComment:
           W.Token('Comment ' + Q(T.Data));
         gpHtmlDoctype:
-          W.Token('DOCTYPE ' + Q(T.Name) + ' null null no-quirks');
+          begin
+            var Line := 'DOCTYPE ';
+            if T.Name = '' then
+              Line := Line + 'null'
+            else
+              Line := Line + Q(T.Name);
+            if T.HasPublicId then
+              Line := Line + ' ' + Q(T.PublicId)
+            else
+              Line := Line + ' null';
+            if T.HasSystemId then
+              Line := Line + ' ' + Q(T.SystemId)
+            else
+              Line := Line + ' null';
+            if T.ForceQuirks then
+              Line := Line + ' quirks'
+            else
+              Line := Line + ' no-quirks';
+            W.Token(Line);
+          end;
         gpHtmlCData:
           W.Token('CDATA ' + Q(T.Data)); // never equal to html5lib output in HTML content
         gpHtmlProcessingInstruction:
-          W.Token('ProcessingInstruction ' + Q(T.Data));
+          W.Token('ProcessingInstruction ' + Q(T.Name));
         gpHtmlError:
           ;
         gpHtmlEOF:

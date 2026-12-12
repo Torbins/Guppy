@@ -92,7 +92,11 @@ begin
   Tokens := TGpHtmlTokenizer.Tokenize('<!DOCTYPE html><?xml version="1.0"?><![CDATA[x<y]]>');
   Check(Tokens[0].Kind = gpHtmlDoctype, 'doctype kind');
   Check(HasToken(Tokens, gpHtmlProcessingInstruction, ''), 'processing instruction');
-  Check(HasToken(Tokens, gpHtmlCData, ''), 'cdata');
+  var CDataComment := '';
+  for var T in Tokens do
+    if T.Kind = gpHtmlComment then
+      CDataComment := T.Data;
+  Check(CDataComment = '[CDATA[x<y]]', 'cdata in html content is bogus comment');
 
   Tokens := TGpHtmlTokenizer.Tokenize('<DIV CLASS="a" data-X=1 DISABLED></DIV>');
   Check(HasToken(Tokens, gpHtmlStartTag, 'div'), 'tag lowercase');

@@ -39,6 +39,8 @@ type
     Source: string;
     PublicId: string;      // gpHtmlDoctype: PUBLIC identifier
     SystemId: string;      // gpHtmlDoctype: SYSTEM identifier
+    HasPublicId: Boolean;  // gpHtmlDoctype: PUBLIC identifier was present
+    HasSystemId: Boolean;  // gpHtmlDoctype: SYSTEM identifier was present
     ForceQuirks: Boolean;  // gpHtmlDoctype: force-quirks flag
     class operator Initialize(out Dest: TGpHtmlToken);
     class operator Finalize(var Dest: TGpHtmlToken);
@@ -54,14 +56,26 @@ type
     gpHtmlStatePlaintext, gpHtmlStateCDataSection
   );
 
+  { Non-fatal parse error (PLAN 21.d). Offset is 1-based into the normalized
+    input (CRLF/CR already folded to LF); Line/Column are 1-based. }
+  TGpHtmlParseError = record
+    Code: string;
+    Offset: Integer;
+    Line: Integer;
+    Column: Integer;
+  end;
+
   TGpHtmlTokenizer = record
   private
     FSource: string;
     FState: TGpHtmlTokenizerState;
     FAppropriateEndTag: string;
+    FErrors: TArray<TGpHtmlParseError>;
   public
     class operator Initialize(out Dest: TGpHtmlTokenizer);
     class function Tokenize(const ASource: string): TArray<TGpHtmlToken>; static;
+    { Same as Tokenize but also returns the non-fatal parse errors. }
+    class function TokenizeWithErrors(const ASource: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>; static;
     { Chunk-safe input + explicit content-model selection. Feed accumulates
       complete chunks; EOF emits the accumulated source and the EOF token. }
     procedure Reset;
@@ -71,6 +85,7 @@ type
     function EOF: TArray<TGpHtmlToken>;
     property State: TGpHtmlTokenizerState read FState;
     property AppropriateEndTag: string read FAppropriateEndTag;
+    property Errors: TArray<TGpHtmlParseError> read FErrors;
   end;
 
 implementation
@@ -124,6 +139,8 @@ begin
   Dest.Source := '';
   Dest.PublicId := '';
   Dest.SystemId := '';
+  Dest.HasPublicId := False;
+  Dest.HasSystemId := False;
   Dest.ForceQuirks := False;
 end;
 
@@ -141,6 +158,8 @@ begin
   Dest.Source := Src.Source;
   Dest.PublicId := Src.PublicId;
   Dest.SystemId := Src.SystemId;
+  Dest.HasPublicId := Src.HasPublicId;
+  Dest.HasSystemId := Src.HasSystemId;
   Dest.ForceQuirks := Src.ForceQuirks;
 end;
 
@@ -164,92 +183,19 @@ begin
   Result.Name := AName;
 end;
 
-procedure ParseDoctype(const AData: string; out AName, APublicId, ASystemId: string; out AForceQuirks: Boolean);
-var
-  S: string;
-  P, N, Start: Integer;
-
-  procedure SkipSpace;
-  begin
-    while (P <= N) and IsSpace(S[P]) do
-      Inc(P);
-  end;
-
-  function ReadQuotedOrWord: string;
-  var
-    Q: Char;
-    QStart: Integer;
-  begin
-    SkipSpace;
-    if P > N then
-      Exit('');
-    if (S[P] = '''') or (S[P] = '"') then
-    begin
-      Q := S[P];
-      Inc(P);
-      QStart := P;
-      while (P <= N) and (S[P] <> Q) do
-        Inc(P);
-      Result := Copy(S, QStart, P - QStart);
-      if P <= N then
-        Inc(P);
-    end
-    else
-    begin
-      QStart := P;
-      while (P <= N) and not IsSpace(S[P]) do
-        Inc(P);
-      Result := Copy(S, QStart, P - QStart);
-    end;
-  end;
-
+function NewToken: TGpHtmlToken;
 begin
-  S := AData;
-  N := Length(S);
-  P := 1;
-  AName := '';
-  APublicId := '';
-  ASystemId := '';
-  AForceQuirks := False;
-
-  SkipSpace;
-  Start := P;
-  while (P <= N) and not IsSpace(S[P]) do
-    Inc(P);
-  AName := LowerCase(Copy(S, Start, P - Start));
-  if AName = '' then
-    AForceQuirks := True;
-
-  SkipSpace;
-  if P <= N then
-  begin
-    var KWStart := P;
-    while (P <= N) and not IsSpace(S[P]) do
-      Inc(P);
-    var KW := Copy(S, KWStart, P - KWStart);
-    if SameText(KW, 'PUBLIC') then
-    begin
-      APublicId := ReadQuotedOrWord;
-      if APublicId = '' then
-        AForceQuirks := True;
-      // system id optional after public id
-      SkipSpace;
-      if (P <= N) and ((S[P] = '''') or (S[P] = '"')) then
-      begin
-        ASystemId := ReadQuotedOrWord;
-        if ASystemId = '' then
-          AForceQuirks := True;
-      end;
-    end
-    else if SameText(KW, 'SYSTEM') then
-    begin
-      ASystemId := ReadQuotedOrWord;
-      if ASystemId = '' then
-        AForceQuirks := True;
-    end
-    else
-      AForceQuirks := True;   // unexpected keyword
-  end;
+  Result.Kind := gpHtmlText;
+  Result.Name := '';
+  Result.Data := '';
+  Result.Attributes := nil;
+  Result.SelfClosing := False;
+  Result.Source := '';
+  Result.PublicId := '';
+  Result.SystemId := '';
+  Result.HasPublicId := False;
+  Result.HasSystemId := False;
+  Result.ForceQuirks := False;
 end;
 
 function StartsWith(const S: string; const Prefix: string; Pos: Integer): Boolean; inline;
@@ -269,11 +215,19 @@ begin
   Dest.FSource := '';
   Dest.FState := gpHtmlStateData;
   Dest.FAppropriateEndTag := '';
+  Dest.FErrors := nil;
+end;
+
+function NormalizeNewlines(const S: string): string; inline;
+begin
+  // WHATWG input stream preprocessing: CRLF and CR become LF.
+  Result := StringReplace(S, #13#10, #10, [rfReplaceAll]);
+  Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
 end;
 
 function NormalizeInput(const S: string): string; inline;
 begin
-  Result := StringReplace(S, #0, #$FFFD, [rfReplaceAll]);   // WHATWG input preprocessing
+  Result := StringReplace(NormalizeNewlines(S), #0, #$FFFD, [rfReplaceAll]);
 end;
 
 procedure AddToken(var Tokens: TArray<TGpHtmlToken>; const Token: TGpHtmlToken);
@@ -367,7 +321,9 @@ var
 
   function IsDelim(Pos: Integer): Boolean;
   begin
-    Result := (Pos > L) or IsSpace(S[Pos]) or (S[Pos] = '/') or (S[Pos] = '>');
+    // A name ending exactly at EOF is not an appropriate end tag: the
+    // `</script` sequence is then ordinary script text (WHATWG EOF rule).
+    Result := (Pos <= L) and (IsSpace(S[Pos]) or (S[Pos] = '/') or (S[Pos] = '>'));
   end;
 
   function ScriptEndAt(APos: Integer): Boolean;
@@ -510,6 +466,8 @@ begin
           // stay
         else if C = '<' then
           State := ssDoubleEscLt
+        else if C = '>' then
+          State := ssData          // `-->` leaves the double-escaped state
         else
           State := ssDoubleEscaped;
       ssDoubleEscLt:
@@ -557,8 +515,10 @@ begin
       AddToken(Tokens, T);
 end;
 
+function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>; forward;
+
 function TokenizeInitialState(const ASource: string; const AInitialState: TGpHtmlTokenizerState;
-  const AAppropriateEndTag: string): TArray<TGpHtmlToken>;
+  const AAppropriateEndTag: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
 var
   S, Content, Remainder, AppropriateEndTag: string;
   L, MatchingStart, GtPos: Integer;
@@ -566,16 +526,16 @@ var
   Token: TGpHtmlToken;
 begin
   Result := nil;
-  if (AInitialState = gpHtmlStateRcdata) or (AInitialState = gpHtmlStateRawText) or
-     (AInitialState = gpHtmlStateScriptData) or (AInitialState = gpHtmlStatePlaintext) then
-    S := NormalizeInput(ASource)
-  else
-    S := ASource;
+  AErrors := nil;
   if AInitialState = gpHtmlStateData then
   begin
-    Result := TGpHtmlTokenizer.Tokenize(S);
+    Result := TokenizeData(ASource, AErrors);
     Exit;
   end;
+  if AInitialState = gpHtmlStateCDataSection then
+    S := NormalizeNewlines(ASource)   // CDATA emits NULL as-is
+  else
+    S := NormalizeInput(ASource);
 
   if AInitialState = gpHtmlStatePlaintext then
   begin
@@ -674,315 +634,1264 @@ begin
   AddToken(Result, Token);
 end;
 
-function ReadName(const S: string; var I: Integer; const L: Integer): string;
-var
-  Start: Integer;
+function IsAsciiAlpha(C: Char): Boolean; inline;
 begin
-  Start := I;
-  while (I <= L) and IsNameChar(S[I]) do
-    Inc(I);
-  Result := LowerCase(Copy(S, Start, I - Start));
+  Result := ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z'));
 end;
 
-function ParseAttributes(const S: string; var I: Integer; const L: Integer; out SelfClosing: Boolean): TArray<TGpHtmlAttribute>;
-var
-  AttrName, AttrValue, Quote: string;
-  HasValue: Boolean;
+type
+  TDataTokenizerState = (
+    dsData, dsTagOpen, dsEndTagOpen, dsTagName, dsBeforeAttrName, dsAttrName,
+    dsAfterAttrName, dsBeforeAttrValue, dsAttrValueDouble, dsAttrValueSingle,
+    dsAttrValueUnquoted, dsAfterAttrValueQuoted, dsSelfClosingStartTag,
+    dsMarkupDeclarationOpen, dsBogusComment,
+    dsCommentStart, dsCommentStartDash, dsComment, dsCommentLessThan,
+    dsCommentLessThanBang, dsCommentLessThanBangDash, dsCommentLessThanBangDashDash,
+    dsCommentEndDash, dsCommentEnd, dsCommentEndBang,
+    dsDoctype, dsBeforeDoctypeName, dsDoctypeName, dsAfterDoctypeName,
+    dsAfterDoctypePublicKeyword, dsBeforeDoctypePublicId, dsDoctypePublicIdDouble,
+    dsDoctypePublicIdSingle, dsAfterDoctypePublicId, dsBetweenDoctypePublicAndSystemIds,
+    dsAfterDoctypeSystemKeyword, dsBeforeDoctypeSystemId, dsDoctypeSystemIdDouble,
+    dsDoctypeSystemIdSingle, dsAfterDoctypeSystemId, dsBogusDoctype,
+    dsPiTarget, dsPiBeforeData, dsPiData
+  );
+
+  { WHATWG tokenizer state machine for the Data content model. Content-model
+    states (RCDATA/RAWTEXT/script/PLAINTEXT) stay in TokenizeInitialState. }
+  TDataTokenizer = class
+  private
+    FS: string;
+    FL, FI: Integer;
+    FState: TDataTokenizerState;
+    FTokens: TArray<TGpHtmlToken>;
+    FErrors: TArray<TGpHtmlParseError>;
+    FText: string;
+    FToken: TGpHtmlToken;
+    FAttrs: TArray<TGpHtmlAttribute>;
+    FTagName, FAttrName, FAttrValue: string;
+    FAttrHasValue, FAttrActive, FSelfClosing, FIsEndTag: Boolean;
+    FForeignDepth: Integer;
+    procedure AddError(const ACode: string; AOffset: Integer);
+    procedure Emit(const AToken: TGpHtmlToken);
+    procedure FlushText;
+    procedure BeginTag(const AEndTag: Boolean);
+    procedure BeginAttr;
+    procedure CommitAttr;
+    procedure EmitTag;
+    procedure EmitComment;
+    procedure EmitDoctype;
+    procedure EmitPI;
+    procedure AfterStartTag;
+    function MatchesAt(const AText: string; const AOffset: Integer): Boolean;
+    procedure HandleEOF;
+    procedure Run;
+  public
+    constructor Create(const AInput: string);
+    function Execute: TArray<TGpHtmlToken>;
+    property Errors: TArray<TGpHtmlParseError> read FErrors;
+  end;
+
+constructor TDataTokenizer.Create(const AInput: string);
 begin
-  Result := nil;
-  SelfClosing := False;
-  while I <= L do
+  inherited Create;
+  FS := NormalizeNewlines(AInput);
+  FL := Length(FS);
+  FI := 1;
+  FState := dsData;
+  FTokens := nil;
+  FErrors := nil;
+  FText := '';
+  FToken := NewToken;
+  FAttrs := nil;
+  FTagName := '';
+  FAttrName := '';
+  FAttrValue := '';
+  FAttrHasValue := False;
+  FAttrActive := False;
+  FSelfClosing := False;
+  FIsEndTag := False;
+  FForeignDepth := 0;
+end;
+
+procedure TDataTokenizer.AddError(const ACode: string; AOffset: Integer);
+var
+  I, Line, Col: Integer;
+begin
+  if AOffset < 1 then
+    AOffset := 1;
+  if AOffset > FL + 1 then
+    AOffset := FL + 1;
+  Line := 1;
+  Col := 1;
+  for I := 1 to AOffset - 1 do
+    if FS[I] = #10 then
+    begin
+      Inc(Line);
+      Col := 1;
+    end
+    else
+      Inc(Col);
+  SetLength(FErrors, Length(FErrors) + 1);
+  FErrors[High(FErrors)].Code := ACode;
+  FErrors[High(FErrors)].Offset := AOffset;
+  FErrors[High(FErrors)].Line := Line;
+  FErrors[High(FErrors)].Column := Col;
+end;
+
+procedure TDataTokenizer.Emit(const AToken: TGpHtmlToken);
+begin
+  SetLength(FTokens, Length(FTokens) + 1);
+  FTokens[High(FTokens)] := AToken;
+end;
+
+procedure TDataTokenizer.FlushText;
+begin
+  if FText <> '' then
   begin
-    while (I <= L) and IsSpace(S[I]) do
-      Inc(I);
-    if I > L then
-      Break;
-    if S[I] = '>' then
+    Emit(TGpHtmlToken.Text(TGpHtmlEntities.DecodeText(FText)));
+    FText := '';
+  end;
+end;
+
+procedure TDataTokenizer.BeginTag(const AEndTag: Boolean);
+begin
+  FToken := NewToken;
+  FIsEndTag := AEndTag;
+  FTagName := '';
+  FAttrs := nil;
+  FAttrActive := False;
+  FSelfClosing := False;
+end;
+
+procedure TDataTokenizer.BeginAttr;
+begin
+  FAttrActive := True;
+  FAttrName := '';
+  FAttrValue := '';
+  FAttrHasValue := False;
+end;
+
+procedure TDataTokenizer.CommitAttr;
+begin
+  if FAttrActive then
+  begin
+    AddAttribute(FAttrs, FAttrName, TGpHtmlEntities.DecodeAttribute(FAttrValue), FAttrHasValue);
+    FAttrActive := False;
+  end;
+end;
+
+procedure TDataTokenizer.AfterStartTag;
+var
+  CloseAt: Integer;
+  Content: string;
+begin
+  if SameText(FTagName, 'plaintext') then
+  begin
+    if FI <= FL then
+      Emit(TGpHtmlToken.Text(Copy(FS, FI, FL - FI + 1)));
+    FI := FL + 1;
+    Exit;
+  end;
+  if SameText(FTagName, 'script') then
+  begin
+    CloseAt := FindScriptEnd(FS, FI, FL);
+    if CloseAt > FI then
+      Emit(TGpHtmlToken.Text(Copy(FS, FI, CloseAt - FI)));
+    FI := CloseAt;
+    Exit;
+  end;
+  if IsRawTextName(FTagName) or ((FForeignDepth = 0) and IsRcdataName(FTagName)) then
+  begin
+    CloseAt := FindClosingTag(FS, FI, FL, FTagName);
+    if CloseAt > FI then
     begin
-      Inc(I);
-      Break;
+      Content := Copy(FS, FI, CloseAt - FI);
+      if IsRcdataName(FTagName) then
+        Content := TGpHtmlEntities.DecodeText(Content);
+      Emit(TGpHtmlToken.Text(Content));
     end;
-    if (S[I] = '/') and (I + 1 <= L) and (S[I + 1] = '>') then
+    FI := CloseAt;
+  end;
+end;
+
+procedure TDataTokenizer.EmitTag;
+begin
+  CommitAttr;
+  if FIsEndTag then
+  begin
+    FToken.Kind := gpHtmlEndTag;
+    FToken.Attributes := nil;
+  end
+  else
+  begin
+    FToken.Kind := gpHtmlStartTag;
+    FToken.Attributes := FAttrs;
+  end;
+  FToken.Name := FTagName;
+  FToken.SelfClosing := FSelfClosing;
+  Emit(FToken);
+  if (FTagName = 'svg') or (FTagName = 'math') then
+  begin
+    if FIsEndTag then
     begin
-      SelfClosing := True;
-      Inc(I, 2);
-      Break;
-    end;
-    if S[I] = '/' then
-    begin
-      Inc(I);
-      Continue;
-    end;
-    AttrName := ReadName(S, I, L);
-    if AttrName = '' then
-    begin
-      Inc(I);
-      Continue;
-    end;
-    while (I <= L) and IsSpace(S[I]) do
-      Inc(I);
-    HasValue := False;
-    AttrValue := '';
-    if (I <= L) and (S[I] = '=') then
-    begin
-      HasValue := True;
-      Inc(I);
-      while (I <= L) and IsSpace(S[I]) do
-        Inc(I);
-      if I <= L then
+      if FForeignDepth > 0 then
+        Dec(FForeignDepth);
+    end
+    else if not FSelfClosing then
+      Inc(FForeignDepth);
+  end;
+  if (not FIsEndTag) and (not FSelfClosing) then
+    AfterStartTag;
+  FState := dsData;
+end;
+
+procedure TDataTokenizer.EmitComment;
+begin
+  FToken.Kind := gpHtmlComment;
+  Emit(FToken);
+  FState := dsData;
+end;
+
+procedure TDataTokenizer.EmitDoctype;
+begin
+  FToken.Kind := gpHtmlDoctype;
+  Emit(FToken);
+  FState := dsData;
+end;
+
+procedure TDataTokenizer.EmitPI;
+begin
+  FToken.Kind := gpHtmlProcessingInstruction;
+  Emit(FToken);
+  FState := dsData;
+end;
+
+function TDataTokenizer.MatchesAt(const AText: string; const AOffset: Integer): Boolean;
+begin
+  Result := (AOffset >= 1) and (AOffset + Length(AText) - 1 <= FL) and
+    SameText(Copy(FS, AOffset, Length(AText)), AText);
+end;
+
+procedure TDataTokenizer.HandleEOF;
+var
+  Token: TGpHtmlToken;
+begin
+  case FState of
+    dsData:
+      FlushText;
+    dsTagOpen:
       begin
-        if (S[I] = '''') or (S[I] = '"') then
+        AddError('eof-before-tag-name', FI);
+        FText := FText + '<';
+        FlushText;
+      end;
+    dsEndTagOpen:
+      begin
+        AddError('eof-before-tag-name', FI);
+        FText := FText + '</';
+        FlushText;
+      end;
+    dsTagName, dsBeforeAttrName, dsAttrName, dsAfterAttrName, dsBeforeAttrValue,
+    dsAttrValueDouble, dsAttrValueSingle, dsAttrValueUnquoted, dsAfterAttrValueQuoted,
+    dsSelfClosingStartTag:
+      AddError('eof-in-tag', FI);
+    dsMarkupDeclarationOpen:
+      begin
+        AddError('incorrectly-opened-comment', FI);
+        FToken := NewToken;
+        FToken.Kind := gpHtmlComment;
+        Emit(FToken);
+      end;
+    dsBogusComment:
+      EmitComment;
+    dsCommentStart, dsCommentStartDash, dsComment, dsCommentLessThan,
+    dsCommentLessThanBang, dsCommentLessThanBangDash, dsCommentLessThanBangDashDash,
+    dsCommentEndDash, dsCommentEnd, dsCommentEndBang:
+      begin
+        AddError('eof-in-comment', FI);
+        EmitComment;
+      end;
+    dsDoctype, dsBeforeDoctypeName, dsDoctypeName, dsAfterDoctypeName,
+    dsAfterDoctypePublicKeyword, dsBeforeDoctypePublicId, dsDoctypePublicIdDouble,
+    dsDoctypePublicIdSingle, dsAfterDoctypePublicId, dsBetweenDoctypePublicAndSystemIds,
+    dsAfterDoctypeSystemKeyword, dsBeforeDoctypeSystemId, dsDoctypeSystemIdDouble,
+    dsDoctypeSystemIdSingle, dsAfterDoctypeSystemId:
+      begin
+        AddError('eof-in-doctype', FI);
+        FToken.ForceQuirks := True;
+        EmitDoctype;
+      end;
+    dsBogusDoctype:
+      EmitDoctype;
+    dsPiTarget, dsPiBeforeData, dsPiData:
+      AddError('eof-in-processing-instruction', FI);
+  end;
+  Token := NewToken;
+  Token.Kind := gpHtmlEOF;
+  Emit(Token);
+end;
+
+procedure TDataTokenizer.Run;
+var
+  C: Char;
+  Reconsume: Boolean;
+  ClosePos: Integer;
+  T: TGpHtmlToken;
+begin
+  while True do
+  begin
+    if FI > FL then
+    begin
+      HandleEOF;
+      Break;
+    end;
+    C := FS[FI];
+    Reconsume := False;
+    case FState of
+      dsData:
+        if C = '<' then
         begin
-          Quote := S[I];
-          Inc(I);
-          var ValueStart := I;
-          while (I <= L) and (S[I] <> Quote[1]) do
-            Inc(I);
-          AttrValue := Copy(S, ValueStart, I - ValueStart);
-          if I <= L then
-            Inc(I);
+          FlushText;
+          FState := dsTagOpen;
+        end
+        else if C = #0 then
+        begin
+          // Data state emits the NULL as-is (unlike RCDATA/RAWTEXT/comments).
+          AddError('unexpected-null-character', FI);
+          FText := FText + C;
+        end
+        else
+          FText := FText + C;
+
+      dsTagOpen:
+        if C = '!' then
+          FState := dsMarkupDeclarationOpen
+        else if C = '/' then
+          FState := dsEndTagOpen
+        else if C = '?' then
+        begin
+          if (FI + 1 > FL) or IsAsciiAlpha(FS[FI + 1]) then
+          begin
+            FToken := NewToken;
+            FState := dsPiTarget;
+          end
+          else
+          begin
+            FToken := NewToken;
+            FToken.Kind := gpHtmlComment;
+            FToken.Data := '?';
+            FState := dsBogusComment;
+          end;
+        end
+        else if IsAsciiAlpha(C) then
+        begin
+          BeginTag(False);
+          FState := dsTagName;
+          Reconsume := True;
         end
         else
         begin
-          var ValueStart := I;
-          while (I <= L) and not IsSpace(S[I]) and (S[I] <> '>') and not ((S[I] = '/') and (I + 1 <= L) and (S[I + 1] = '>')) do
-            Inc(I);
-          AttrValue := Copy(S, ValueStart, I - ValueStart);
+          AddError('invalid-first-character-of-tag-name', FI);
+          FText := FText + '<';
+          FState := dsData;
+          Reconsume := True;
         end;
-      end;
+
+      dsEndTagOpen:
+        if IsAsciiAlpha(C) then
+        begin
+          BeginTag(True);
+          FState := dsTagName;
+          Reconsume := True;
+        end
+        else if C = '>' then
+        begin
+          AddError('missing-end-tag-name', FI);
+          FState := dsData;
+        end
+        else
+        begin
+          AddError('invalid-first-character-of-tag-name', FI);
+          FToken := NewToken;
+          FToken.Kind := gpHtmlComment;
+          FState := dsBogusComment;
+          Reconsume := True;
+        end;
+
+      dsTagName:
+        if IsSpace(C) then
+          FState := dsBeforeAttrName
+        else if C = '/' then
+          FState := dsSelfClosingStartTag
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FTagName := FTagName + GpHtmlReplacementChar;
+        end
+        else if (C >= 'A') and (C <= 'Z') then
+          FTagName := FTagName + Char(Ord(C) + 32)
+        else
+          FTagName := FTagName + C;
+
+      dsBeforeAttrName:
+        if IsSpace(C) then
+          // skip
+        else if C = '/' then
+          FState := dsSelfClosingStartTag
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else if C = '=' then
+        begin
+          AddError('unexpected-equals-sign-before-attribute-name', FI);
+          CommitAttr;
+          BeginAttr;
+          FAttrName := '=';
+          FState := dsAttrName;
+        end
+        else
+        begin
+          CommitAttr;
+          BeginAttr;
+          FState := dsAttrName;
+          Reconsume := True;
+        end;
+
+      dsAttrName:
+        if IsSpace(C) or (C = '/') or (C = '>') then
+        begin
+          CommitAttr;
+          if IsSpace(C) then
+            FState := dsAfterAttrName
+          else if C = '/' then
+            FState := dsSelfClosingStartTag
+          else
+          begin
+            Inc(FI);
+            EmitTag;
+            Continue;
+          end;
+        end
+        else if C = '=' then
+        begin
+          FAttrHasValue := True;
+          FState := dsBeforeAttrValue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FAttrName := FAttrName + GpHtmlReplacementChar;
+        end
+        else if (C >= 'A') and (C <= 'Z') then
+          FAttrName := FAttrName + Char(Ord(C) + 32)
+        else
+          FAttrName := FAttrName + C;
+
+      dsAfterAttrName:
+        if IsSpace(C) then
+          // skip
+        else if C = '/' then
+          FState := dsSelfClosingStartTag
+        else if C = '=' then
+        begin
+          FAttrHasValue := True;
+          FState := dsBeforeAttrValue;
+        end
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else
+        begin
+          CommitAttr;
+          BeginAttr;
+          FState := dsAttrName;
+          Reconsume := True;
+        end;
+
+      dsBeforeAttrValue:
+        if IsSpace(C) then
+          // skip
+        else if C = '"' then
+          FState := dsAttrValueDouble
+        else if C = '''' then
+          FState := dsAttrValueSingle
+        else if C = '>' then
+        begin
+          AddError('missing-attribute-value', FI);
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else
+        begin
+          FState := dsAttrValueUnquoted;
+          Reconsume := True;
+        end;
+
+      dsAttrValueDouble:
+        if C = '"' then
+          FState := dsAfterAttrValueQuoted
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FAttrValue := FAttrValue + GpHtmlReplacementChar;
+        end
+        else
+          FAttrValue := FAttrValue + C;
+
+      dsAttrValueSingle:
+        if C = '''' then
+          FState := dsAfterAttrValueQuoted
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FAttrValue := FAttrValue + GpHtmlReplacementChar;
+        end
+        else
+          FAttrValue := FAttrValue + C;
+
+      dsAttrValueUnquoted:
+        if IsSpace(C) then
+        begin
+          CommitAttr;
+          FState := dsBeforeAttrName;
+        end
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FAttrValue := FAttrValue + GpHtmlReplacementChar;
+        end
+        else if (C = '"') or (C = '''') or (C = '<') or (C = '=') or (C = '`') then
+        begin
+          AddError('unexpected-character-in-unquoted-attribute-value', FI);
+          FAttrValue := FAttrValue + C;
+        end
+        else
+          FAttrValue := FAttrValue + C;
+
+      dsAfterAttrValueQuoted:
+        if IsSpace(C) then
+          FState := dsBeforeAttrName
+        else if C = '/' then
+          FState := dsSelfClosingStartTag
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else
+        begin
+          AddError('missing-whitespace-between-attributes', FI);
+          FState := dsBeforeAttrName;
+          Reconsume := True;
+        end;
+
+      dsSelfClosingStartTag:
+        if C = '>' then
+        begin
+          FSelfClosing := True;
+          Inc(FI);
+          EmitTag;
+          Continue;
+        end
+        else
+        begin
+          AddError('unexpected-solidus-in-tag', FI);
+          FState := dsBeforeAttrName;
+          Reconsume := True;
+        end;
+
+      dsMarkupDeclarationOpen:
+        if (FI + 1 <= FL) and (FS[FI] = '-') and (FS[FI + 1] = '-') then
+        begin
+          Inc(FI, 2);
+          FToken := NewToken;
+          FToken.Kind := gpHtmlComment;
+          FState := dsCommentStart;
+          Continue;
+        end
+        else if MatchesAt('DOCTYPE', FI) then
+        begin
+          Inc(FI, 7);
+          FToken := NewToken;
+          FToken.Kind := gpHtmlDoctype;
+          FState := dsDoctype;
+          Continue;
+        end
+        else if MatchesAt('[CDATA[', FI) then
+        begin
+          if FForeignDepth > 0 then
+          begin
+            Inc(FI, 7);
+            ClosePos := Pos(']]>', FS, FI);
+            T := NewToken;
+            T.Kind := gpHtmlCData;
+            if ClosePos = 0 then
+            begin
+              T.Data := Copy(FS, FI, FL - FI + 1);
+              FI := FL + 1;
+            end
+            else
+            begin
+              T.Data := Copy(FS, FI, ClosePos - FI);
+              FI := ClosePos + 3;
+            end;
+            Emit(T);
+            FState := dsData;
+          end
+          else
+          begin
+            AddError('cdata-in-html-content', FI);
+            FToken := NewToken;
+            FToken.Kind := gpHtmlComment;
+            FState := dsBogusComment;
+          end;
+          Continue;
+        end
+        else
+        begin
+          AddError('incorrectly-opened-comment', FI);
+          FToken := NewToken;
+          FToken.Kind := gpHtmlComment;
+          FState := dsBogusComment;
+          Continue;
+        end;
+
+      dsBogusComment:
+        if C = '>' then
+        begin
+          Inc(FI);
+          EmitComment;
+          Continue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.Data := FToken.Data + GpHtmlReplacementChar;
+        end
+        else
+          FToken.Data := FToken.Data + C;
+
+      dsCommentStart:
+        if C = '-' then
+          FState := dsCommentStartDash
+        else if C = '>' then
+        begin
+          AddError('abrupt-closing-of-empty-comment', FI);
+          Inc(FI);
+          EmitComment;
+          Continue;
+        end
+        else
+        begin
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsCommentStartDash:
+        if C = '-' then
+          FState := dsCommentEnd
+        else if C = '>' then
+        begin
+          AddError('abrupt-closing-of-empty-comment', FI);
+          Inc(FI);
+          EmitComment;
+          Continue;
+        end
+        else
+        begin
+          FToken.Data := FToken.Data + '-';
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsComment:
+        if C = '<' then
+        begin
+          FToken.Data := FToken.Data + '<';
+          FState := dsCommentLessThan;
+        end
+        else if C = '-' then
+          FState := dsCommentEndDash
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.Data := FToken.Data + GpHtmlReplacementChar;
+        end
+        else
+          FToken.Data := FToken.Data + C;
+
+      dsCommentLessThan:
+        if C = '!' then
+        begin
+          FToken.Data := FToken.Data + '!';
+          FState := dsCommentLessThanBang;
+        end
+        else if C = '<' then
+          FToken.Data := FToken.Data + '<'
+        else
+        begin
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsCommentLessThanBang:
+        if C = '-' then
+          FState := dsCommentLessThanBangDash
+        else
+        begin
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsCommentLessThanBangDash:
+        if C = '-' then
+          FState := dsCommentLessThanBangDashDash
+        else
+        begin
+          FState := dsCommentEndDash;
+          Reconsume := True;
+        end;
+
+      dsCommentLessThanBangDashDash:
+        if C = '>' then
+        begin
+          FState := dsCommentEnd;
+          Reconsume := True;
+        end
+        else
+        begin
+          AddError('nested-comment', FI);
+          FState := dsCommentEnd;
+          Reconsume := True;
+        end;
+
+      dsCommentEndDash:
+        if C = '-' then
+          FState := dsCommentEnd
+        else
+        begin
+          FToken.Data := FToken.Data + '-';
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsCommentEnd:
+        if C = '>' then
+        begin
+          Inc(FI);
+          EmitComment;
+          Continue;
+        end
+        else if C = '!' then
+          FState := dsCommentEndBang
+        else if C = '-' then
+          FToken.Data := FToken.Data + '-'
+        else
+        begin
+          FToken.Data := FToken.Data + '--';
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsCommentEndBang:
+        if C = '-' then
+        begin
+          FToken.Data := FToken.Data + '--!';
+          FState := dsCommentEndDash;
+        end
+        else if C = '>' then
+        begin
+          AddError('incorrectly-closed-comment', FI);
+          Inc(FI);
+          EmitComment;
+          Continue;
+        end
+        else
+        begin
+          FToken.Data := FToken.Data + '--!';
+          FState := dsComment;
+          Reconsume := True;
+        end;
+
+      dsDoctype:
+        if IsSpace(C) then
+          FState := dsBeforeDoctypeName
+        else if C = '>' then
+        begin
+          AddError('missing-doctype-name', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+        begin
+          AddError('missing-whitespace-before-doctype-name', FI);
+          FState := dsBeforeDoctypeName;
+          Reconsume := True;
+        end;
+
+      dsBeforeDoctypeName:
+        if IsSpace(C) then
+          // skip
+        else if C = '>' then
+        begin
+          AddError('missing-doctype-name', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.Name := GpHtmlReplacementChar;
+          FState := dsDoctypeName;
+        end
+        else
+        begin
+          if (C >= 'A') and (C <= 'Z') then
+            FToken.Name := Char(Ord(C) + 32)
+          else
+            FToken.Name := C;
+          FState := dsDoctypeName;
+        end;
+
+      dsDoctypeName:
+        if IsSpace(C) then
+          FState := dsAfterDoctypeName
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.Name := FToken.Name + GpHtmlReplacementChar;
+        end
+        else if (C >= 'A') and (C <= 'Z') then
+          FToken.Name := FToken.Name + Char(Ord(C) + 32)
+        else
+          FToken.Name := FToken.Name + C;
+
+      dsAfterDoctypeName:
+        if IsSpace(C) then
+          // skip
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else if MatchesAt('PUBLIC', FI) then
+        begin
+          Inc(FI, 6);
+          FState := dsAfterDoctypePublicKeyword;
+          Continue;
+        end
+        else if MatchesAt('SYSTEM', FI) then
+        begin
+          Inc(FI, 6);
+          FState := dsAfterDoctypeSystemKeyword;
+          Continue;
+        end
+        else
+        begin
+          AddError('invalid-character-sequence-after-doctype-name', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsAfterDoctypePublicKeyword:
+        if IsSpace(C) then
+          FState := dsBeforeDoctypePublicId
+        else if C = '"' then
+        begin
+          AddError('missing-whitespace-after-doctype-public-keyword', FI);
+          FToken.HasPublicId := True;
+          FState := dsDoctypePublicIdDouble;
+        end
+        else if C = '''' then
+        begin
+          AddError('missing-whitespace-after-doctype-public-keyword', FI);
+          FToken.HasPublicId := True;
+          FState := dsDoctypePublicIdSingle;
+        end
+        else if C = '>' then
+        begin
+          AddError('missing-doctype-public-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+        begin
+          AddError('missing-quote-before-doctype-public-identifier', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsBeforeDoctypePublicId:
+        if IsSpace(C) then
+          // skip
+        else if C = '"' then
+        begin
+          FToken.HasPublicId := True;
+          FState := dsDoctypePublicIdDouble;
+        end
+        else if C = '''' then
+        begin
+          FToken.HasPublicId := True;
+          FState := dsDoctypePublicIdSingle;
+        end
+        else if C = '>' then
+        begin
+          AddError('missing-doctype-public-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+        begin
+          AddError('missing-quote-before-doctype-public-identifier', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsDoctypePublicIdDouble:
+        if C = '"' then
+          FState := dsAfterDoctypePublicId
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.PublicId := FToken.PublicId + GpHtmlReplacementChar;
+        end
+        else if C = '>' then
+        begin
+          AddError('abrupt-doctype-public-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+          FToken.PublicId := FToken.PublicId + C;
+
+      dsDoctypePublicIdSingle:
+        if C = '''' then
+          FState := dsAfterDoctypePublicId
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.PublicId := FToken.PublicId + GpHtmlReplacementChar;
+        end
+        else if C = '>' then
+        begin
+          AddError('abrupt-doctype-public-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+          FToken.PublicId := FToken.PublicId + C;
+
+      dsAfterDoctypePublicId:
+        if IsSpace(C) then
+          FState := dsBetweenDoctypePublicAndSystemIds
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else if C = '"' then
+        begin
+          AddError('missing-whitespace-between-doctype-public-and-system-identifiers', FI);
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdDouble;
+        end
+        else if C = '''' then
+        begin
+          AddError('missing-whitespace-between-doctype-public-and-system-identifiers', FI);
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdSingle;
+        end
+        else
+        begin
+          AddError('missing-quote-before-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsBetweenDoctypePublicAndSystemIds:
+        if IsSpace(C) then
+          // skip
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else if C = '"' then
+        begin
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdDouble;
+        end
+        else if C = '''' then
+        begin
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdSingle;
+        end
+        else
+        begin
+          AddError('missing-quote-before-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsAfterDoctypeSystemKeyword:
+        if IsSpace(C) then
+          FState := dsBeforeDoctypeSystemId
+        else if C = '"' then
+        begin
+          AddError('missing-whitespace-after-doctype-system-keyword', FI);
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdDouble;
+        end
+        else if C = '''' then
+        begin
+          AddError('missing-whitespace-after-doctype-system-keyword', FI);
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdSingle;
+        end
+        else if C = '>' then
+        begin
+          AddError('missing-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+        begin
+          AddError('missing-quote-before-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsBeforeDoctypeSystemId:
+        if IsSpace(C) then
+          // skip
+        else if C = '"' then
+        begin
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdDouble;
+        end
+        else if C = '''' then
+        begin
+          FToken.HasSystemId := True;
+          FState := dsDoctypeSystemIdSingle;
+        end
+        else if C = '>' then
+        begin
+          AddError('missing-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+        begin
+          AddError('missing-quote-before-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsDoctypeSystemIdDouble:
+        if C = '"' then
+          FState := dsAfterDoctypeSystemId
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.SystemId := FToken.SystemId + GpHtmlReplacementChar;
+        end
+        else if C = '>' then
+        begin
+          AddError('abrupt-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+          FToken.SystemId := FToken.SystemId + C;
+
+      dsDoctypeSystemIdSingle:
+        if C = '''' then
+          FState := dsAfterDoctypeSystemId
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.SystemId := FToken.SystemId + GpHtmlReplacementChar;
+        end
+        else if C = '>' then
+        begin
+          AddError('abrupt-doctype-system-identifier', FI);
+          FToken.ForceQuirks := True;
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+          FToken.SystemId := FToken.SystemId + C;
+
+      dsAfterDoctypeSystemId:
+        if IsSpace(C) then
+          // skip
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else
+        begin
+          AddError('unexpected-character-after-doctype-system-identifier', FI);
+          FState := dsBogusDoctype;
+          Reconsume := True;
+        end;
+
+      dsBogusDoctype:
+        if C = '>' then
+        begin
+          Inc(FI);
+          EmitDoctype;
+          Continue;
+        end
+        else if C = #0 then
+          AddError('unexpected-null-character', FI);
+
+      dsPiTarget:
+        if IsSpace(C) then
+          FState := dsPiBeforeData
+        else if (C = '>') or (C = '?') then
+        begin
+          FState := dsPiData;
+          Reconsume := True;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.Name := FToken.Name + GpHtmlReplacementChar;
+        end
+        else
+          FToken.Name := FToken.Name + C;
+
+      dsPiBeforeData:
+        if IsSpace(C) then
+          // skip
+        else
+        begin
+          FState := dsPiData;
+          Reconsume := True;
+        end;
+
+      dsPiData:
+        if (C = '?') and (FI + 1 <= FL) and (FS[FI + 1] = '>') then
+        begin
+          Inc(FI, 2);
+          EmitPI;
+          Continue;
+        end
+        else if C = '>' then
+        begin
+          Inc(FI);
+          EmitPI;
+          Continue;
+        end
+        else if C = #0 then
+        begin
+          AddError('unexpected-null-character', FI);
+          FToken.Data := FToken.Data + GpHtmlReplacementChar;
+        end
+        else
+          FToken.Data := FToken.Data + C;
     end;
-    // character references in attribute values (WHATWG attribute context rules)
-    AddAttribute(Result, AttrName, TGpHtmlEntities.DecodeAttribute(AttrValue), HasValue);
+    if not Reconsume then
+      Inc(FI);
+  end;
+end;
+
+function TDataTokenizer.Execute: TArray<TGpHtmlToken>;
+begin
+  Run;
+  Result := FTokens;
+end;
+
+function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
+var
+  Tokenizer: TDataTokenizer;
+begin
+  AErrors := nil;
+  Tokenizer := TDataTokenizer.Create(AInput);
+  try
+    Result := Tokenizer.Execute;
+    AErrors := Tokenizer.Errors;
+  finally
+    Tokenizer.Free;
   end;
 end;
 
 class function TGpHtmlTokenizer.Tokenize(const ASource: string): TArray<TGpHtmlToken>;
 var
-  S: string;
-  L, I, StartPos, ClosePos, NameStart, ForeignDepth: Integer;
-  Name, Data: string;
-  SelfClosing: Boolean;
-  Attrs: TArray<TGpHtmlAttribute>;
-  Token: TGpHtmlToken;
+  Errors: TArray<TGpHtmlParseError>;
 begin
-  Result := nil;
-  S := ASource;
-  L := Length(S);
-  I := 1;
-  ForeignDepth := 0;
-  while I <= L do
-  begin
-    if S[I] <> '<' then
-    begin
-      StartPos := I;
-      while (I <= L) and (S[I] <> '<') do
-        Inc(I);
-      AddText(Result, S, StartPos, I);
-      Continue;
-    end;
-
-    if StartsWith(S, '<!--', I) then
-    begin
-      if (I + 4 <= L) and (S[I + 4] = '>') then
-      begin
-        Token.Kind := gpHtmlComment;
-        Token.Data := '';
-        Token.Source := Copy(S, I, 5);
-        AddToken(Result, Token);
-        I := I + 5;
-        Continue;
-      end;
-      if (I + 5 <= L) and (S[I + 4] = '-') and (S[I + 5] = '>') then
-      begin
-        Token.Kind := gpHtmlComment;
-        Token.Data := '';
-        Token.Source := Copy(S, I, 6);
-        AddToken(Result, Token);
-        I := I + 6;
-        Continue;
-      end;
-      StartPos := I + 4;
-      ClosePos := Pos('-->', S, StartPos);
-      if ClosePos = 0 then
-        ClosePos := L + 1;
-      Token := TGpHtmlToken.Text('');
-      Token.Kind := gpHtmlComment;
-      Token.Data := Copy(S, StartPos, ClosePos - StartPos);
-      Token.Source := Copy(S, I, (ClosePos + 3) - I);
-      AddToken(Result, Token);
-      I := ClosePos + 3;
-      Continue;
-    end;
-
-    if StartsWith(S, '<![CDATA[', I) then
-    begin
-      StartPos := I + 9;
-      ClosePos := Pos(']]>', S, StartPos);
-      if ClosePos = 0 then
-        ClosePos := L + 1;
-      Token.Kind := gpHtmlCData;
-      Token.Data := Copy(S, StartPos, ClosePos - StartPos);
-      Token.Source := Copy(S, I, (ClosePos + 3) - I);
-      AddToken(Result, Token);
-      I := ClosePos + 3;
-      Continue;
-    end;
-
-    if StartsWith(S, '<!DOCTYPE', I) or StartsWith(S, '<!doctype', I) then
-    begin
-      StartPos := I;
-      ClosePos := Pos('>', S, I + 9);
-      if ClosePos = 0 then
-        ClosePos := L;
-      Data := Copy(S, I + 9, ClosePos - (I + 9));
-      Token.Kind := gpHtmlDoctype;
-      Token.Data := Trim(Data);
-      ParseDoctype(Data, Name, Token.PublicId, Token.SystemId, Token.ForceQuirks);
-      Token.Name := Name;   // lowercased
-      Token.Source := Copy(S, I, ClosePos - I + 1);
-      AddToken(Result, Token);
-      I := ClosePos + 1;
-      Continue;
-    end;
-
-    if StartsWith(S, '<!', I) then
-    begin
-      ClosePos := Pos('>', S, I + 2);
-      if ClosePos = 0 then
-        ClosePos := L;
-      Token.Kind := gpHtmlComment;   // bogus comment (not doctype/CDATA/markup declaration)
-      Token.Data := Copy(S, I + 2, ClosePos - (I + 2));
-      Token.Source := Copy(S, I, ClosePos - I + 1);
-      AddToken(Result, Token);
-      I := ClosePos + 1;
-      Continue;
-    end;
-
-    if StartsWith(S, '<?', I) then
-    begin
-      ClosePos := Pos('>', S, I + 2);
-      if ClosePos = 0 then
-        ClosePos := L;
-      Token.Kind := gpHtmlProcessingInstruction;
-      Token.Data := Copy(S, I + 2, ClosePos - (I + 2));
-      Token.Source := Copy(S, I, ClosePos - I + 1);
-      AddToken(Result, Token);
-      I := ClosePos + 1;
-      Continue;
-    end;
-
-    if (I + 2 <= L) and StartsWith(S, '</', I) and (S[I + 2] = '>') then
-    begin
-      I := I + 3;   // </> produces no token
-      Continue;
-    end;
-
-    if StartsWith(S, '</', I) then
-    begin
-      NameStart := I + 2;
-      while (NameStart <= L) and IsSpace(S[NameStart]) do
-        Inc(NameStart);
-      var NamePos := NameStart;
-      Name := ReadName(S, NamePos, L);
-      ClosePos := Pos('>', S, NamePos);
-      if ClosePos = 0 then
-        ClosePos := L + 1;
-      Token.Kind := gpHtmlEndTag;
-      Token.Name := Name;
-      Token.Source := Copy(S, I, ClosePos - I + 1);
-      AddToken(Result, Token);
-      I := ClosePos + 1;
-      if (ForeignDepth > 0) and ((Name = 'svg') or (Name = 'math')) then
-        Dec(ForeignDepth);
-      Continue;
-    end;
-
-    if (I + 1 <= L) and IsNameStart(S[I + 1]) then
-    begin
-      var NamePos := I + 1;
-      Name := ReadName(S, NamePos, L);
-      Attrs := ParseAttributes(S, NamePos, L, SelfClosing);
-      Token.Kind := gpHtmlStartTag;
-      Token.Name := Name;
-      Token.Attributes := Attrs;
-      Token.SelfClosing := SelfClosing;
-      Token.Source := '';
-      AddToken(Result, Token);
-      I := NamePos;
-      if not SelfClosing and ((Name = 'svg') or (Name = 'math')) then
-        Inc(ForeignDepth);
-
-      // HTML5 content-model states: raw text / script / plaintext
-      if not SelfClosing then
-      begin
-        if SameText(Name, 'plaintext') then
-        begin
-          // everything to EOF is character data
-          Token.Kind := gpHtmlText;
-          Token.Name := '';
-          Token.Data := Copy(S, I, L - I + 1);
-          Token.Attributes := nil;
-          Token.SelfClosing := False;
-          Token.Source := '';
-          AddToken(Result, Token);
-          I := L + 1;
-          Continue;
-        end;
-
-        if SameText(Name, 'script') then
-        begin
-          // script data (+ escaped/double-escaped) until matching </script>
-          var CloseAt := FindScriptEnd(S, I, L);
-          Token.Kind := gpHtmlText;
-          Token.Name := '';
-          Token.Data := Copy(S, I, CloseAt - I);
-          Token.Attributes := nil;
-          Token.SelfClosing := False;
-          Token.Source := '';
-          AddToken(Result, Token);
-          I := CloseAt;
-          Continue;
-        end;
-
-        if IsRawTextName(Name) or ((ForeignDepth = 0) and IsRcdataName(Name)) then
-        begin
-          var CloseAt := FindClosingTag(S, I, L, Name);
-          Token.Kind := gpHtmlText;
-          Token.Name := '';
-          if IsRcdataName(Name) then
-            Token.Data := TGpHtmlEntities.DecodeText(Copy(S, I, CloseAt - I))   // RCDATA: character refs
-          else
-            Token.Data := Copy(S, I, CloseAt - I);   // RAWTEXT: no character refs
-          Token.Attributes := nil;
-          Token.SelfClosing := False;
-          Token.Source := '';
-          AddToken(Result, Token);
-          I := CloseAt;
-          Continue;
-        end;
-      end;
-
-      Continue;
-    end;
-
-    AddText(Result, S, I, I + 1);
-    Inc(I);
-  end;
-
-  Token.Kind := gpHtmlEOF;
-  Token.Name := '';
-  Token.Data := '';
-  Token.Attributes := nil;
-  Token.SelfClosing := False;
-  Token.Source := '';
-  AddToken(Result, Token);
+  Result := TokenizeData(ASource, Errors);
 end;
 
+class function TGpHtmlTokenizer.TokenizeWithErrors(const ASource: string;
+  out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
+begin
+  Result := TokenizeData(ASource, AErrors);
+end;
 procedure TGpHtmlTokenizer.Reset;
 begin
   FSource := '';
   FState := gpHtmlStateData;
   FAppropriateEndTag := '';
+  FErrors := nil;
 end;
 
 procedure TGpHtmlTokenizer.SetState(const AState: TGpHtmlTokenizerState);
@@ -1003,7 +1912,7 @@ end;
 
 function TGpHtmlTokenizer.EOF: TArray<TGpHtmlToken>;
 begin
-  Result := TokenizeInitialState(FSource, FState, FAppropriateEndTag);
+  Result := TokenizeInitialState(FSource, FState, FAppropriateEndTag, FErrors);
 end;
 
 end.

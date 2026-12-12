@@ -43,6 +43,7 @@ domjs#13@Script-data	Dash at end of script HTML comment
 domjs#14@Script-data	</script> in script HTML comment
 domjs#15@Script-data	</script> in script HTML comment - double escaped
 domjs#16@Script-data	</script> in script HTML comment - double escaped with nested <script>
+domjs#17@Script-data	</script> in script HTML comment - double escaped with abrupt end
 domjs#18@Script-data	Incomplete start tag in script HTML comment double escaped
 domjs#19@Script-data	Unclosed start tag in script HTML comment double escaped
 domjs#20@Script-data	Incomplete end tag in script HTML comment double escaped
@@ -69,6 +70,9 @@ domjs#29@RCDATA	bad endtag (trailing solidus)
 domjs#29@RAWTEXT	bad endtag (trailing solidus)
 domjs#29@Script-data	bad endtag (trailing solidus)
 domjs#30@Data	Non BMP-charref in attribute
+domjs#31@Data	--!NUL in comment 
+domjs#32@Data	space EOF after doctype 
+domjs#33@Data	CDATA in HTML content
 domjs#34@CDATA-section	CDATA content
 domjs#35@CDATA-section	CDATA followed by HTML content
 domjs#36@CDATA-section	CDATA with extra bracket
@@ -4715,6 +4719,7 @@ pendingSpecChanges#1@Data	<!---- >
 test1#1@Data	Correct Doctype lowercase
 test1#2@Data	Correct Doctype uppercase
 test1#3@Data	Correct Doctype mixed case
+test1#4@Data	Correct Doctype case with EOF
 test1#5@Data	Truncated doctype start
 test1#6@Data	Doctype in error
 test1#7@Data	Single Start Tag
@@ -4733,6 +4738,8 @@ test1#19@Data	Comment, Central dash no space
 test1#20@Data	Comment, two central dashes
 test1#21@Data	Comment, central less-than bang
 test1#22@Data	Unfinished comment
+test1#23@Data	Unfinished comment after start of nested comment
+test1#24@Data	Start of a comment
 test1#25@Data	Short comment
 test1#26@Data	Short comment two
 test1#27@Data	Short comment three
@@ -4778,8 +4785,21 @@ test1#66@Data	Unquoted attribute ending in ampersand
 test1#67@Data	Unquoted attribute at end of tag with final character of &, with tag followed by characters
 test1#68@Data	plaintext element
 test1#69@Data	Open angled bracket in unquoted attribute value state
+test2#1@Data	DOCTYPE without name
 test2#2@Data	DOCTYPE without space before name
 test2#3@Data	Incorrect DOCTYPE without a space before name
+test2#4@Data	DOCTYPE with publicId
+test2#5@Data	DOCTYPE with EOF after PUBLIC
+test2#6@Data	DOCTYPE with EOF after PUBLIC '
+test2#7@Data	DOCTYPE with EOF after PUBLIC 'x
+test2#8@Data	DOCTYPE with systemId
+test2#9@Data	DOCTYPE with single-quoted systemId
+test2#10@Data	DOCTYPE with publicId and systemId
+test2#11@Data	DOCTYPE with > in double-quoted publicId
+test2#12@Data	DOCTYPE with > in single-quoted publicId
+test2#13@Data	DOCTYPE with > in double-quoted systemId
+test2#14@Data	DOCTYPE with > in single-quoted systemId
+test2#15@Data	Incomplete doctype
 test2#16@Data	Numeric entity representing the NUL character
 test2#17@Data	Hexadecimal entity representing the NUL character
 test2#18@Data	Numeric entity representing a codepoint after 1114111 (U+10FFFF)
@@ -4788,18 +4808,25 @@ test2#20@Data	Hexadecimal entity pair representing a surrogate pair
 test2#21@Data	Hexadecimal entity with mixed uppercase and lowercase
 test2#22@Data	Entity without a name
 test2#23@Data	Unescaped ampersand in attribute value
+test2#24@Data	StartTag containing <
 test2#25@Data	Non-void element containing trailing /
 test2#26@Data	Void element with permitted slash
 test2#27@Data	Void element with permitted slash (with attribute)
 test2#28@Data	StartTag containing /
 test2#29@Data	Double-quoted attribute value
+test2#30@Data	Unescaped </
+test2#31@Data	Illegal end tag name
 test2#32@Data	Processing instruction
+test2#33@Data	A processing instruction delimited by ?> doesn't contain the delimiting ?
+test2#34@Data	A processing instruction's data delimited by ?> contains the correct amount of ?
 test2#35@Data	Unescaped <
 test2#36@Data	Null Byte Replacement
 test2#37@Data	Comment with dash
 test2#38@Data	Entity + newline
 test2#39@Data	Start tag with no attributes but space before the greater-than sign
 test2#40@Data	Empty attribute followed by uppercase attribute
+test2#41@Data	Double-quote after attribute name
+test2#42@Data	Single-quote after attribute name
 test2#43@Data	Empty end tag with following characters
 test2#44@Data	Empty end tag with following tag
 test2#45@Data	Empty end tag with following comment
@@ -4835,11 +4862,11 @@ test3#9@RAWTEXT	\\u000C
 test3#9@Script-data	\\u000C
 test3#10@CDATA-section	\\u000C
 test3#11@Data	 
-test3#11@PLAINTEXT
-test3#11@RCDATA
-test3#11@RAWTEXT
-test3#11@Script-data
-test3#12@CDATA-section
+test3#11@PLAINTEXT	 
+test3#11@RCDATA	 
+test3#11@RAWTEXT	 
+test3#11@Script-data	 
+test3#12@CDATA-section	 
 test3#13@Data	!
 test3#13@PLAINTEXT	!
 test3#13@RCDATA	!
@@ -5016,12 +5043,26 @@ test3#73@Data	<\\u000B
 test3#74@Data	<\\u000C
 test3#75@Data	< 
 test3#76@Data	<!
+test3#77@Data	<!\\u0000
+test3#78@Data	<!\\u0009
+test3#79@Data	<!\\u000A
+test3#80@Data	<!\\u000B
+test3#81@Data	<!\\u000C
+test3#82@Data	<! 
+test3#83@Data	<! \\u0000
+test3#84@Data	<!!
+test3#85@Data	<!"
+test3#86@Data	<!&
+test3#87@Data	<!'
+test3#88@Data	<!-
 test3#89@Data	<!--
+test3#90@Data	<!--\\u0000
 test3#91@Data	<!--\\u0009
 test3#92@Data	<!--\\u000A
 test3#93@Data	<!--\\u000B
 test3#94@Data	<!--\\u000C
 test3#95@Data	<!-- 
+test3#96@Data	<!-- \\u0000
 test3#97@Data	<!-- \\u0009
 test3#98@Data	<!-- \\u000A
 test3#99@Data	<!-- \\u000B
@@ -5032,6 +5073,8 @@ test3#103@Data	<!-- "
 test3#104@Data	<!-- &
 test3#105@Data	<!-- '
 test3#106@Data	<!-- ,
+test3#107@Data	<!-- -
+test3#108@Data	<!-- -\\u0000
 test3#109@Data	<!-- -\\u0009
 test3#110@Data	<!-- -\\u000A
 test3#111@Data	<!-- -\\u000B
@@ -5042,6 +5085,7 @@ test3#115@Data	<!-- -"
 test3#116@Data	<!-- -&
 test3#117@Data	<!-- -'
 test3#118@Data	<!-- -,
+test3#119@Data	<!-- --
 test3#120@Data	<!-- -.
 test3#121@Data	<!-- -/
 test3#122@Data	<!-- -0
@@ -5089,6 +5133,8 @@ test3#163@Data	<!--"
 test3#164@Data	<!--&
 test3#165@Data	<!--'
 test3#166@Data	<!--,
+test3#167@Data	<!---
+test3#168@Data	<!---\\u0000
 test3#169@Data	<!---\\u0009
 test3#170@Data	<!---\\u000A
 test3#171@Data	<!---\\u000B
@@ -5099,23 +5145,36 @@ test3#175@Data	<!---"
 test3#176@Data	<!---&
 test3#177@Data	<!---'
 test3#178@Data	<!---,
+test3#179@Data	<!----
+test3#180@Data	<!----\\u0000
 test3#181@Data	<!----\\u0009
 test3#182@Data	<!----\\u000A
 test3#183@Data	<!----\\u000B
 test3#184@Data	<!----\\u000C
 test3#185@Data	<!---- 
+test3#186@Data	<!---- -
+test3#187@Data	<!---- --
 test3#188@Data	<!---- -->
 test3#189@Data	<!----  -->
 test3#190@Data	<!---- a-->
+test3#191@Data	<!----!
+test3#192@Data	<!----!>
 test3#193@Data	<!----! >
 test3#194@Data	<!----!LF>
+test3#195@Data	<!----!CR>
+test3#196@Data	<!----!CRLF>
 test3#197@Data	<!----!a
+test3#198@Data	<!----!a-
+test3#199@Data	<!----!a--
 test3#200@Data	<!----!a-->
+test3#201@Data	<!----!-
+test3#202@Data	<!----!--
 test3#203@Data	<!----!-->
 test3#204@Data	<!----"
 test3#205@Data	<!----&
 test3#206@Data	<!----'
 test3#207@Data	<!----,
+test3#208@Data	<!-----
 test3#209@Data	<!----.
 test3#210@Data	<!----/
 test3#211@Data	<!----0
@@ -5177,31 +5236,944 @@ test3#266@Data	<!--y
 test3#267@Data	<!--z
 test3#268@Data	<!--{
 test3#269@Data	<!--\\uDBC0\\uDC00
+test3#270@Data	<!/
+test3#271@Data	<!0
+test3#272@Data	<!1
+test3#273@Data	<!9
+test3#274@Data	<!<
+test3#275@Data	<!=
 test3#276@Data	<!>
+test3#277@Data	<!?
+test3#278@Data	<!@
+test3#279@Data	<!A
+test3#280@Data	<!B
+test3#281@Data	<!DOCTYPE
+test3#282@Data	<!DOCTYPE\\u0000
+test3#283@Data	<!DOCTYPE\\u0008
+test3#284@Data	<!DOCTYPE\\u0009
+test3#285@Data	<!DOCTYPE\\u000A
+test3#286@Data	<!DOCTYPE\\u000B
+test3#287@Data	<!DOCTYPE\\u000C
+test3#288@Data	<!DOCTYPE\\u000D
+test3#289@Data	<!DOCTYPE\\u001F
+test3#290@Data	<!DOCTYPE 
+test3#291@Data	<!DOCTYPE \\u0000
+test3#292@Data	<!DOCTYPE \\u0008
+test3#293@Data	<!DOCTYPE \\u0009
+test3#294@Data	<!DOCTYPE \\u000A
+test3#295@Data	<!DOCTYPE \\u000B
+test3#296@Data	<!DOCTYPE \\u000C
+test3#297@Data	<!DOCTYPE \\u000D
+test3#298@Data	<!DOCTYPE \\u001F
+test3#299@Data	<!DOCTYPE  
+test3#300@Data	<!DOCTYPE !
+test3#301@Data	<!DOCTYPE "
+test3#302@Data	<!DOCTYPE &
+test3#303@Data	<!DOCTYPE '
+test3#304@Data	<!DOCTYPE -
+test3#305@Data	<!DOCTYPE /
+test3#306@Data	<!DOCTYPE 0
+test3#307@Data	<!DOCTYPE 1
+test3#308@Data	<!DOCTYPE 9
+test3#309@Data	<!DOCTYPE <
+test3#310@Data	<!DOCTYPE =
+test3#311@Data	<!DOCTYPE >
+test3#312@Data	<!DOCTYPE ?
+test3#313@Data	<!DOCTYPE @
+test3#314@Data	<!DOCTYPE A
+test3#315@Data	<!DOCTYPE B
+test3#316@Data	<!DOCTYPE Y
+test3#317@Data	<!DOCTYPE Z
+test3#318@Data	<!DOCTYPE [
+test3#319@Data	<!DOCTYPE `
+test3#320@Data	<!DOCTYPE a
+test3#321@Data	<!DOCTYPE a\\u0000
+test3#322@Data	<!DOCTYPE a\\u0008
+test3#323@Data	<!DOCTYPE a\\u0009
+test3#324@Data	<!DOCTYPE a\\u000A
+test3#325@Data	<!DOCTYPE a\\u000B
+test3#326@Data	<!DOCTYPE a\\u000C
+test3#327@Data	<!DOCTYPE a\\u000D
+test3#328@Data	<!DOCTYPE a\\u001F
+test3#329@Data	<!DOCTYPE a 
+test3#330@Data	<!DOCTYPE a \\u0000
+test3#331@Data	<!DOCTYPE a \\u0008
+test3#332@Data	<!DOCTYPE a \\u0009
+test3#333@Data	<!DOCTYPE a \\u000A
+test3#334@Data	<!DOCTYPE a \\u000B
+test3#335@Data	<!DOCTYPE a \\u000C
+test3#336@Data	<!DOCTYPE a \\u000D
+test3#337@Data	<!DOCTYPE a \\u001F
+test3#338@Data	<!DOCTYPE a  
+test3#339@Data	<!DOCTYPE a !
+test3#340@Data	<!DOCTYPE a "
+test3#341@Data	<!DOCTYPE a &
+test3#342@Data	<!DOCTYPE a '
+test3#343@Data	<!DOCTYPE a -
+test3#344@Data	<!DOCTYPE a /
+test3#345@Data	<!DOCTYPE a 0
+test3#346@Data	<!DOCTYPE a 1
+test3#347@Data	<!DOCTYPE a 9
+test3#348@Data	<!DOCTYPE a <
+test3#349@Data	<!DOCTYPE a =
 test3#350@Data	<!DOCTYPE a >
+test3#351@Data	<!DOCTYPE a ?
+test3#352@Data	<!DOCTYPE a @
+test3#353@Data	<!DOCTYPE a A
+test3#354@Data	<!DOCTYPE a B
+test3#355@Data	<!DOCTYPE a PUBLIC
+test3#356@Data	<!DOCTYPE a PUBLIC\\u0000
+test3#357@Data	<!DOCTYPE a PUBLIC\\u0008
+test3#358@Data	<!DOCTYPE a PUBLIC\\u0009
+test3#359@Data	<!DOCTYPE a PUBLIC\\u000A
+test3#360@Data	<!DOCTYPE a PUBLIC\\u000B
+test3#361@Data	<!DOCTYPE a PUBLIC\\u000C
+test3#362@Data	<!DOCTYPE a PUBLIC\\u000D
+test3#363@Data	<!DOCTYPE a PUBLIC\\u001F
+test3#364@Data	<!DOCTYPE a PUBLIC 
+test3#365@Data	<!DOCTYPE a PUBLIC!
+test3#366@Data	<!DOCTYPE a PUBLIC"
+test3#367@Data	<!DOCTYPE a PUBLIC"\\u0000
+test3#368@Data	<!DOCTYPE a PUBLIC"\\u0009
+test3#369@Data	<!DOCTYPE a PUBLIC"\\u000A
+test3#370@Data	<!DOCTYPE a PUBLIC"\\u000B
+test3#371@Data	<!DOCTYPE a PUBLIC"\\u000C
+test3#372@Data	<!DOCTYPE a PUBLIC" 
+test3#373@Data	<!DOCTYPE a PUBLIC"!
+test3#374@Data	<!DOCTYPE a PUBLIC""
+test3#375@Data	<!DOCTYPE a PUBLIC""\\u0000
+test3#376@Data	<!DOCTYPE a PUBLIC"" \\u0000
+test3#377@Data	<!DOCTYPE a PUBLIC"#
+test3#378@Data	<!DOCTYPE a PUBLIC"&
+test3#379@Data	<!DOCTYPE a PUBLIC"'
+test3#380@Data	<!DOCTYPE a PUBLIC"-
+test3#381@Data	<!DOCTYPE a PUBLIC"/
+test3#382@Data	<!DOCTYPE a PUBLIC"0
+test3#383@Data	<!DOCTYPE a PUBLIC"1
+test3#384@Data	<!DOCTYPE a PUBLIC"9
+test3#385@Data	<!DOCTYPE a PUBLIC"<
+test3#386@Data	<!DOCTYPE a PUBLIC"=
+test3#387@Data	<!DOCTYPE a PUBLIC">
+test3#388@Data	<!DOCTYPE a PUBLIC"?
+test3#389@Data	<!DOCTYPE a PUBLIC"@
+test3#390@Data	<!DOCTYPE a PUBLIC"A
+test3#391@Data	<!DOCTYPE a PUBLIC"B
+test3#392@Data	<!DOCTYPE a PUBLIC"Y
+test3#393@Data	<!DOCTYPE a PUBLIC"Z
+test3#394@Data	<!DOCTYPE a PUBLIC"`
+test3#395@Data	<!DOCTYPE a PUBLIC"a
+test3#396@Data	<!DOCTYPE a PUBLIC"b
+test3#397@Data	<!DOCTYPE a PUBLIC"y
+test3#398@Data	<!DOCTYPE a PUBLIC"z
+test3#399@Data	<!DOCTYPE a PUBLIC"{
+test3#400@Data	<!DOCTYPE a PUBLIC"\\uDBC0\\uDC00
+test3#401@Data	<!DOCTYPE a PUBLIC#
+test3#402@Data	<!DOCTYPE a PUBLIC&
+test3#403@Data	<!DOCTYPE a PUBLIC'
+test3#404@Data	<!DOCTYPE a PUBLIC'\\u0000
+test3#405@Data	<!DOCTYPE a PUBLIC'\\u0009
+test3#406@Data	<!DOCTYPE a PUBLIC'\\u000A
+test3#407@Data	<!DOCTYPE a PUBLIC'\\u000B
+test3#408@Data	<!DOCTYPE a PUBLIC'\\u000C
+test3#409@Data	<!DOCTYPE a PUBLIC' 
+test3#410@Data	<!DOCTYPE a PUBLIC'!
+test3#411@Data	<!DOCTYPE a PUBLIC'"
+test3#412@Data	<!DOCTYPE a PUBLIC'&
+test3#413@Data	<!DOCTYPE a PUBLIC''
+test3#414@Data	<!DOCTYPE a PUBLIC''\\u0000
+test3#415@Data	<!DOCTYPE a PUBLIC''\\u0008
+test3#416@Data	<!DOCTYPE a PUBLIC''\\u0009
+test3#417@Data	<!DOCTYPE a PUBLIC''\\u000A
+test3#418@Data	<!DOCTYPE a PUBLIC''\\u000B
+test3#419@Data	<!DOCTYPE a PUBLIC''\\u000C
+test3#420@Data	<!DOCTYPE a PUBLIC''\\u000D
+test3#421@Data	<!DOCTYPE a PUBLIC''\\u001F
+test3#422@Data	<!DOCTYPE a PUBLIC'' 
+test3#423@Data	<!DOCTYPE a PUBLIC''!
+test3#424@Data	<!DOCTYPE a PUBLIC''"
+test3#425@Data	<!DOCTYPE a PUBLIC''#
+test3#426@Data	<!DOCTYPE a PUBLIC''&
+test3#427@Data	<!DOCTYPE a PUBLIC'''
+test3#428@Data	<!DOCTYPE a PUBLIC''''\\u0000
+test3#429@Data	<!DOCTYPE a PUBLIC''''x\\u0000
+test3#430@Data	<!DOCTYPE a PUBLIC'''' \\u0000
+test3#431@Data	<!DOCTYPE a PUBLIC'''' x\\u0000
+test3#432@Data	<!DOCTYPE a PUBLIC''(
+test3#433@Data	<!DOCTYPE a PUBLIC''-
+test3#434@Data	<!DOCTYPE a PUBLIC''/
+test3#435@Data	<!DOCTYPE a PUBLIC''0
+test3#436@Data	<!DOCTYPE a PUBLIC''1
+test3#437@Data	<!DOCTYPE a PUBLIC''9
+test3#438@Data	<!DOCTYPE a PUBLIC''<
+test3#439@Data	<!DOCTYPE a PUBLIC''=
+test3#440@Data	<!DOCTYPE a PUBLIC''>
+test3#441@Data	<!DOCTYPE a PUBLIC''?
+test3#442@Data	<!DOCTYPE a PUBLIC''@
+test3#443@Data	<!DOCTYPE a PUBLIC''A
+test3#444@Data	<!DOCTYPE a PUBLIC''B
+test3#445@Data	<!DOCTYPE a PUBLIC''Y
+test3#446@Data	<!DOCTYPE a PUBLIC''Z
+test3#447@Data	<!DOCTYPE a PUBLIC''`
+test3#448@Data	<!DOCTYPE a PUBLIC''a
+test3#449@Data	<!DOCTYPE a PUBLIC''b
+test3#450@Data	<!DOCTYPE a PUBLIC''y
+test3#451@Data	<!DOCTYPE a PUBLIC''z
+test3#452@Data	<!DOCTYPE a PUBLIC''{
+test3#453@Data	<!DOCTYPE a PUBLIC''\\uDBC0\\uDC00
+test3#454@Data	<!DOCTYPE a PUBLIC'(
+test3#455@Data	<!DOCTYPE a PUBLIC'-
+test3#456@Data	<!DOCTYPE a PUBLIC'/
+test3#457@Data	<!DOCTYPE a PUBLIC'0
+test3#458@Data	<!DOCTYPE a PUBLIC'1
+test3#459@Data	<!DOCTYPE a PUBLIC'9
+test3#460@Data	<!DOCTYPE a PUBLIC'<
+test3#461@Data	<!DOCTYPE a PUBLIC'=
+test3#462@Data	<!DOCTYPE a PUBLIC'>
+test3#463@Data	<!DOCTYPE a PUBLIC'?
+test3#464@Data	<!DOCTYPE a PUBLIC'@
+test3#465@Data	<!DOCTYPE a PUBLIC'A
+test3#466@Data	<!DOCTYPE a PUBLIC'B
+test3#467@Data	<!DOCTYPE a PUBLIC'Y
+test3#468@Data	<!DOCTYPE a PUBLIC'Z
+test3#469@Data	<!DOCTYPE a PUBLIC'`
+test3#470@Data	<!DOCTYPE a PUBLIC'a
+test3#471@Data	<!DOCTYPE a PUBLIC'b
+test3#472@Data	<!DOCTYPE a PUBLIC'y
+test3#473@Data	<!DOCTYPE a PUBLIC'z
+test3#474@Data	<!DOCTYPE a PUBLIC'{
+test3#475@Data	<!DOCTYPE a PUBLIC'\\uDBC0\\uDC00
+test3#476@Data	<!DOCTYPE a PUBLIC(
+test3#477@Data	<!DOCTYPE a PUBLIC-
+test3#478@Data	<!DOCTYPE a PUBLIC/
+test3#479@Data	<!DOCTYPE a PUBLIC0
+test3#480@Data	<!DOCTYPE a PUBLIC1
+test3#481@Data	<!DOCTYPE a PUBLIC9
+test3#482@Data	<!DOCTYPE a PUBLIC<
+test3#483@Data	<!DOCTYPE a PUBLIC=
+test3#484@Data	<!DOCTYPE a PUBLIC>
+test3#485@Data	<!DOCTYPE a PUBLIC?
+test3#486@Data	<!DOCTYPE a PUBLIC@
+test3#487@Data	<!DOCTYPE a PUBLICA
+test3#488@Data	<!DOCTYPE a PUBLICB
+test3#489@Data	<!DOCTYPE a PUBLICY
+test3#490@Data	<!DOCTYPE a PUBLICZ
+test3#491@Data	<!DOCTYPE a PUBLIC`
+test3#492@Data	<!DOCTYPE a PUBLICa
+test3#493@Data	<!DOCTYPE a PUBLICb
+test3#494@Data	<!DOCTYPE a PUBLICy
+test3#495@Data	<!DOCTYPE a PUBLICz
+test3#496@Data	<!DOCTYPE a PUBLIC{
+test3#497@Data	<!DOCTYPE a PUBLIC\\uDBC0\\uDC00
+test3#498@Data	<!DOCTYPE a SYSTEM
+test3#499@Data	<!DOCTYPE a SYSTEM\\u0000
+test3#500@Data	<!DOCTYPE a SYSTEM \\u0000
+test3#501@Data	<!DOCTYPE a SYSTEM x\\u0000
+test3#502@Data	<!DOCTYPE a SYSTEM\\u0008
+test3#503@Data	<!DOCTYPE a SYSTEM\\u0009
+test3#504@Data	<!DOCTYPE a SYSTEM\\u000A
+test3#505@Data	<!DOCTYPE a SYSTEM\\u000B
+test3#506@Data	<!DOCTYPE a SYSTEM\\u000C
+test3#507@Data	<!DOCTYPE a SYSTEM\\u000D
+test3#508@Data	<!DOCTYPE a SYSTEM\\u001F
+test3#509@Data	<!DOCTYPE a SYSTEM 
+test3#510@Data	<!DOCTYPE a SYSTEM!
+test3#511@Data	<!DOCTYPE a SYSTEM"
+test3#512@Data	<!DOCTYPE a SYSTEM"\\u0000
+test3#513@Data	<!DOCTYPE a SYSTEM"\\u0009
+test3#514@Data	<!DOCTYPE a SYSTEM"\\u000A
+test3#515@Data	<!DOCTYPE a SYSTEM"\\u000B
+test3#516@Data	<!DOCTYPE a SYSTEM"\\u000C
+test3#517@Data	<!DOCTYPE a SYSTEM" 
+test3#518@Data	<!DOCTYPE a SYSTEM"!
+test3#519@Data	<!DOCTYPE a SYSTEM""
+test3#520@Data	<!DOCTYPE a SYSTEM"#
+test3#521@Data	<!DOCTYPE a SYSTEM"&
+test3#522@Data	<!DOCTYPE a SYSTEM"'
+test3#523@Data	<!DOCTYPE a SYSTEM"-
+test3#524@Data	<!DOCTYPE a SYSTEM"/
+test3#525@Data	<!DOCTYPE a SYSTEM"0
+test3#526@Data	<!DOCTYPE a SYSTEM"1
+test3#527@Data	<!DOCTYPE a SYSTEM"9
+test3#528@Data	<!DOCTYPE a SYSTEM"<
+test3#529@Data	<!DOCTYPE a SYSTEM"=
+test3#530@Data	<!DOCTYPE a SYSTEM">
+test3#531@Data	<!DOCTYPE a SYSTEM"?
+test3#532@Data	<!DOCTYPE a SYSTEM"@
+test3#533@Data	<!DOCTYPE a SYSTEM"A
+test3#534@Data	<!DOCTYPE a SYSTEM"B
+test3#535@Data	<!DOCTYPE a SYSTEM"Y
+test3#536@Data	<!DOCTYPE a SYSTEM"Z
+test3#537@Data	<!DOCTYPE a SYSTEM"`
+test3#538@Data	<!DOCTYPE a SYSTEM"a
+test3#539@Data	<!DOCTYPE a SYSTEM"b
+test3#540@Data	<!DOCTYPE a SYSTEM"y
+test3#541@Data	<!DOCTYPE a SYSTEM"z
+test3#542@Data	<!DOCTYPE a SYSTEM"{
+test3#543@Data	<!DOCTYPE a SYSTEM"\\uDBC0\\uDC00
+test3#544@Data	<!DOCTYPE a SYSTEM#
+test3#545@Data	<!DOCTYPE a SYSTEM&
+test3#546@Data	<!DOCTYPE a SYSTEM'
+test3#547@Data	<!DOCTYPE a SYSTEM'\\u0000
+test3#548@Data	<!DOCTYPE a SYSTEM'\\u0009
+test3#549@Data	<!DOCTYPE a SYSTEM'\\u000A
+test3#550@Data	<!DOCTYPE a SYSTEM'\\u000B
+test3#551@Data	<!DOCTYPE a SYSTEM'\\u000C
+test3#552@Data	<!DOCTYPE a SYSTEM' 
+test3#553@Data	<!DOCTYPE a SYSTEM'!
+test3#554@Data	<!DOCTYPE a SYSTEM'"
+test3#555@Data	<!DOCTYPE a SYSTEM'&
+test3#556@Data	<!DOCTYPE a SYSTEM''
+test3#557@Data	<!DOCTYPE a SYSTEM''\\u0000
+test3#558@Data	<!DOCTYPE a SYSTEM''\\u0008
+test3#559@Data	<!DOCTYPE a SYSTEM''\\u0009
+test3#560@Data	<!DOCTYPE a SYSTEM''\\u000A
+test3#561@Data	<!DOCTYPE a SYSTEM''\\u000B
+test3#562@Data	<!DOCTYPE a SYSTEM''\\u000C
+test3#563@Data	<!DOCTYPE a SYSTEM''\\u000D
+test3#564@Data	<!DOCTYPE a SYSTEM''\\u001F
+test3#565@Data	<!DOCTYPE a SYSTEM'' 
+test3#566@Data	<!DOCTYPE a SYSTEM'' \\u0000
+test3#567@Data	<!DOCTYPE a SYSTEM'' x\\u0000
+test3#568@Data	<!DOCTYPE a SYSTEM''!
+test3#569@Data	<!DOCTYPE a SYSTEM''"
+test3#570@Data	<!DOCTYPE a SYSTEM''&
+test3#571@Data	<!DOCTYPE a SYSTEM'''
+test3#572@Data	<!DOCTYPE a SYSTEM''-
+test3#573@Data	<!DOCTYPE a SYSTEM''/
+test3#574@Data	<!DOCTYPE a SYSTEM''0
+test3#575@Data	<!DOCTYPE a SYSTEM''1
+test3#576@Data	<!DOCTYPE a SYSTEM''9
+test3#577@Data	<!DOCTYPE a SYSTEM''<
+test3#578@Data	<!DOCTYPE a SYSTEM''=
+test3#579@Data	<!DOCTYPE a SYSTEM''>
+test3#580@Data	<!DOCTYPE a SYSTEM''?
+test3#581@Data	<!DOCTYPE a SYSTEM''@
+test3#582@Data	<!DOCTYPE a SYSTEM''A
+test3#583@Data	<!DOCTYPE a SYSTEM''B
+test3#584@Data	<!DOCTYPE a SYSTEM''Y
+test3#585@Data	<!DOCTYPE a SYSTEM''Z
+test3#586@Data	<!DOCTYPE a SYSTEM''`
+test3#587@Data	<!DOCTYPE a SYSTEM''a
+test3#588@Data	<!DOCTYPE a SYSTEM''b
+test3#589@Data	<!DOCTYPE a SYSTEM''y
+test3#590@Data	<!DOCTYPE a SYSTEM''z
+test3#591@Data	<!DOCTYPE a SYSTEM''{
+test3#592@Data	<!DOCTYPE a SYSTEM''\\uDBC0\\uDC00
+test3#593@Data	<!DOCTYPE a SYSTEM'(
+test3#594@Data	<!DOCTYPE a SYSTEM'-
+test3#595@Data	<!DOCTYPE a SYSTEM'/
+test3#596@Data	<!DOCTYPE a SYSTEM'0
+test3#597@Data	<!DOCTYPE a SYSTEM'1
+test3#598@Data	<!DOCTYPE a SYSTEM'9
+test3#599@Data	<!DOCTYPE a SYSTEM'<
+test3#600@Data	<!DOCTYPE a SYSTEM'=
+test3#601@Data	<!DOCTYPE a SYSTEM'>
+test3#602@Data	<!DOCTYPE a SYSTEM'?
+test3#603@Data	<!DOCTYPE a SYSTEM'@
+test3#604@Data	<!DOCTYPE a SYSTEM'A
+test3#605@Data	<!DOCTYPE a SYSTEM'B
+test3#606@Data	<!DOCTYPE a SYSTEM'Y
+test3#607@Data	<!DOCTYPE a SYSTEM'Z
+test3#608@Data	<!DOCTYPE a SYSTEM'`
+test3#609@Data	<!DOCTYPE a SYSTEM'a
+test3#610@Data	<!DOCTYPE a SYSTEM'b
+test3#611@Data	<!DOCTYPE a SYSTEM'y
+test3#612@Data	<!DOCTYPE a SYSTEM'z
+test3#613@Data	<!DOCTYPE a SYSTEM'{
+test3#614@Data	<!DOCTYPE a SYSTEM'\\uDBC0\\uDC00
+test3#615@Data	<!DOCTYPE a SYSTEM(
+test3#616@Data	<!DOCTYPE a SYSTEM-
+test3#617@Data	<!DOCTYPE a SYSTEM/
+test3#618@Data	<!DOCTYPE a SYSTEM0
+test3#619@Data	<!DOCTYPE a SYSTEM1
+test3#620@Data	<!DOCTYPE a SYSTEM9
+test3#621@Data	<!DOCTYPE a SYSTEM<
+test3#622@Data	<!DOCTYPE a SYSTEM=
+test3#623@Data	<!DOCTYPE a SYSTEM>
+test3#624@Data	<!DOCTYPE a SYSTEM?
+test3#625@Data	<!DOCTYPE a SYSTEM@
+test3#626@Data	<!DOCTYPE a SYSTEMA
+test3#627@Data	<!DOCTYPE a SYSTEMB
+test3#628@Data	<!DOCTYPE a SYSTEMY
+test3#629@Data	<!DOCTYPE a SYSTEMZ
+test3#630@Data	<!DOCTYPE a SYSTEM`
+test3#631@Data	<!DOCTYPE a SYSTEMa
+test3#632@Data	<!DOCTYPE a SYSTEMb
+test3#633@Data	<!DOCTYPE a SYSTEMy
+test3#634@Data	<!DOCTYPE a SYSTEMz
+test3#635@Data	<!DOCTYPE a SYSTEM{
+test3#636@Data	<!DOCTYPE a SYSTEM\\uDBC0\\uDC00
+test3#637@Data	<!DOCTYPE a Y
+test3#638@Data	<!DOCTYPE a Z
+test3#639@Data	<!DOCTYPE a `
+test3#640@Data	<!DOCTYPE a a
+test3#641@Data	<!DOCTYPE a a\\u0000
+test3#642@Data	<!DOCTYPE a a\\u0009
+test3#643@Data	<!DOCTYPE a a\\u000A
+test3#644@Data	<!DOCTYPE a a\\u000B
+test3#645@Data	<!DOCTYPE a a\\u000C
+test3#646@Data	<!DOCTYPE a a 
+test3#647@Data	<!DOCTYPE a a!
+test3#648@Data	<!DOCTYPE a a"
+test3#649@Data	<!DOCTYPE a a&
+test3#650@Data	<!DOCTYPE a a'
+test3#651@Data	<!DOCTYPE a a-
+test3#652@Data	<!DOCTYPE a a/
+test3#653@Data	<!DOCTYPE a a0
+test3#654@Data	<!DOCTYPE a a1
+test3#655@Data	<!DOCTYPE a a9
+test3#656@Data	<!DOCTYPE a a<
+test3#657@Data	<!DOCTYPE a a=
+test3#658@Data	<!DOCTYPE a a>
+test3#659@Data	<!DOCTYPE a a?
+test3#660@Data	<!DOCTYPE a a@
+test3#661@Data	<!DOCTYPE a aA
+test3#662@Data	<!DOCTYPE a aB
+test3#663@Data	<!DOCTYPE a aY
+test3#664@Data	<!DOCTYPE a aZ
+test3#665@Data	<!DOCTYPE a a`
+test3#666@Data	<!DOCTYPE a aa
+test3#667@Data	<!DOCTYPE a ab
+test3#668@Data	<!DOCTYPE a ay
+test3#669@Data	<!DOCTYPE a az
+test3#670@Data	<!DOCTYPE a a{
+test3#671@Data	<!DOCTYPE a a\\uDBC0\\uDC00
+test3#672@Data	<!DOCTYPE a b
+test3#673@Data	<!DOCTYPE a y
+test3#674@Data	<!DOCTYPE a z
+test3#675@Data	<!DOCTYPE a {
+test3#676@Data	<!DOCTYPE a \\uDBC0\\uDC00
+test3#677@Data	<!DOCTYPE a!
+test3#678@Data	<!DOCTYPE a"
+test3#679@Data	<!DOCTYPE a&
+test3#680@Data	<!DOCTYPE a'
+test3#681@Data	<!DOCTYPE a-
+test3#682@Data	<!DOCTYPE a/
+test3#683@Data	<!DOCTYPE a0
+test3#684@Data	<!DOCTYPE a1
+test3#685@Data	<!DOCTYPE a9
+test3#686@Data	<!DOCTYPE a<
+test3#687@Data	<!DOCTYPE a=
 test3#688@Data	<!DOCTYPE a>
+test3#689@Data	<!DOCTYPE a?
+test3#690@Data	<!DOCTYPE a@
+test3#691@Data	<!DOCTYPE aA
+test3#692@Data	<!DOCTYPE aB
+test3#693@Data	<!DOCTYPE aY
+test3#694@Data	<!DOCTYPE aZ
+test3#695@Data	<!DOCTYPE a[
+test3#696@Data	<!DOCTYPE a`
+test3#697@Data	<!DOCTYPE aa
+test3#698@Data	<!DOCTYPE ab
+test3#699@Data	<!DOCTYPE ay
+test3#700@Data	<!DOCTYPE az
+test3#701@Data	<!DOCTYPE a{
+test3#702@Data	<!DOCTYPE a\\uDBC0\\uDC00
+test3#703@Data	<!DOCTYPE b
+test3#704@Data	<!DOCTYPE y
+test3#705@Data	<!DOCTYPE z
+test3#706@Data	<!DOCTYPE {
+test3#707@Data	<!DOCTYPE \\uDBC0\\uDC00
+test3#708@Data	<!DOCTYPE!
+test3#709@Data	<!DOCTYPE"
+test3#710@Data	<!DOCTYPE&
+test3#711@Data	<!DOCTYPE'
+test3#712@Data	<!DOCTYPE-
+test3#713@Data	<!DOCTYPE/
+test3#714@Data	<!DOCTYPE0
+test3#715@Data	<!DOCTYPE1
+test3#716@Data	<!DOCTYPE9
+test3#717@Data	<!DOCTYPE<
+test3#718@Data	<!DOCTYPE=
+test3#719@Data	<!DOCTYPE>
+test3#720@Data	<!DOCTYPE?
+test3#721@Data	<!DOCTYPE@
+test3#722@Data	<!DOCTYPEA
+test3#723@Data	<!DOCTYPEB
+test3#724@Data	<!DOCTYPEY
+test3#725@Data	<!DOCTYPEZ
+test3#726@Data	<!DOCTYPE`
+test3#727@Data	<!DOCTYPEa
+test3#728@Data	<!DOCTYPEa\\u0000
+test3#729@Data	<!DOCTYPEa\\u0008
+test3#730@Data	<!DOCTYPEa\\u0009
+test3#731@Data	<!DOCTYPEa\\u000A
+test3#732@Data	<!DOCTYPEa\\u000B
+test3#733@Data	<!DOCTYPEa\\u000C
+test3#734@Data	<!DOCTYPEa\\u000D
+test3#735@Data	<!DOCTYPEa\\u001F
+test3#736@Data	<!DOCTYPEa 
+test3#737@Data	<!DOCTYPEa \\u0000
+test3#738@Data	<!DOCTYPEa \\u0008
+test3#739@Data	<!DOCTYPEa \\u0009
+test3#740@Data	<!DOCTYPEa \\u000A
+test3#741@Data	<!DOCTYPEa \\u000B
+test3#742@Data	<!DOCTYPEa \\u000C
+test3#743@Data	<!DOCTYPEa \\u000D
+test3#744@Data	<!DOCTYPEa \\u001F
+test3#745@Data	<!DOCTYPEa  
+test3#746@Data	<!DOCTYPEa !
+test3#747@Data	<!DOCTYPEa "
+test3#748@Data	<!DOCTYPEa &
+test3#749@Data	<!DOCTYPEa '
+test3#750@Data	<!DOCTYPEa -
+test3#751@Data	<!DOCTYPEa /
+test3#752@Data	<!DOCTYPEa 0
+test3#753@Data	<!DOCTYPEa 1
+test3#754@Data	<!DOCTYPEa 9
+test3#755@Data	<!DOCTYPEa <
+test3#756@Data	<!DOCTYPEa =
 test3#757@Data	<!DOCTYPEa >
+test3#758@Data	<!DOCTYPEa ?
+test3#759@Data	<!DOCTYPEa @
+test3#760@Data	<!DOCTYPEa A
+test3#761@Data	<!DOCTYPEa B
+test3#762@Data	<!DOCTYPEa PUBLIC
+test3#763@Data	<!DOCTYPEa PUBLIC\\u0000
+test3#764@Data	<!DOCTYPEa PUBLIC\\u0008
+test3#765@Data	<!DOCTYPEa PUBLIC\\u0009
+test3#766@Data	<!DOCTYPEa PUBLIC\\u000A
+test3#767@Data	<!DOCTYPEa PUBLIC\\u000B
+test3#768@Data	<!DOCTYPEa PUBLIC\\u000C
+test3#769@Data	<!DOCTYPEa PUBLIC\\u000D
+test3#770@Data	<!DOCTYPEa PUBLIC\\u001F
+test3#771@Data	<!DOCTYPEa PUBLIC 
+test3#772@Data	<!DOCTYPEa PUBLIC!
+test3#773@Data	<!DOCTYPEa PUBLIC"
+test3#774@Data	<!DOCTYPEa PUBLIC"\\u0000
+test3#775@Data	<!DOCTYPEa PUBLIC"\\u0009
+test3#776@Data	<!DOCTYPEa PUBLIC"\\u000A
+test3#777@Data	<!DOCTYPEa PUBLIC"\\u000B
+test3#778@Data	<!DOCTYPEa PUBLIC"\\u000C
+test3#779@Data	<!DOCTYPEa PUBLIC" 
+test3#780@Data	<!DOCTYPEa PUBLIC"!
+test3#781@Data	<!DOCTYPEa PUBLIC""
+test3#782@Data	<!DOCTYPEa PUBLIC"#
+test3#783@Data	<!DOCTYPEa PUBLIC"&
+test3#784@Data	<!DOCTYPEa PUBLIC"'
+test3#785@Data	<!DOCTYPEa PUBLIC"-
+test3#786@Data	<!DOCTYPEa PUBLIC"/
+test3#787@Data	<!DOCTYPEa PUBLIC"0
+test3#788@Data	<!DOCTYPEa PUBLIC"1
+test3#789@Data	<!DOCTYPEa PUBLIC"9
+test3#790@Data	<!DOCTYPEa PUBLIC"<
+test3#791@Data	<!DOCTYPEa PUBLIC"=
+test3#792@Data	<!DOCTYPEa PUBLIC">
+test3#793@Data	<!DOCTYPEa PUBLIC"?
+test3#794@Data	<!DOCTYPEa PUBLIC"@
+test3#795@Data	<!DOCTYPEa PUBLIC"A
+test3#796@Data	<!DOCTYPEa PUBLIC"B
+test3#797@Data	<!DOCTYPEa PUBLIC"Y
+test3#798@Data	<!DOCTYPEa PUBLIC"Z
+test3#799@Data	<!DOCTYPEa PUBLIC"`
+test3#800@Data	<!DOCTYPEa PUBLIC"a
+test3#801@Data	<!DOCTYPEa PUBLIC"b
+test3#802@Data	<!DOCTYPEa PUBLIC"y
+test3#803@Data	<!DOCTYPEa PUBLIC"z
+test3#804@Data	<!DOCTYPEa PUBLIC"{
+test3#805@Data	<!DOCTYPEa PUBLIC"\\uDBC0\\uDC00
+test3#806@Data	<!DOCTYPEa PUBLIC#
+test3#807@Data	<!DOCTYPEa PUBLIC&
+test3#808@Data	<!DOCTYPEa PUBLIC'
+test3#809@Data	<!DOCTYPEa PUBLIC'\\u0000
+test3#810@Data	<!DOCTYPEa PUBLIC'\\u0009
+test3#811@Data	<!DOCTYPEa PUBLIC'\\u000A
+test3#812@Data	<!DOCTYPEa PUBLIC'\\u000B
+test3#813@Data	<!DOCTYPEa PUBLIC'\\u000C
+test3#814@Data	<!DOCTYPEa PUBLIC' 
+test3#815@Data	<!DOCTYPEa PUBLIC'!
+test3#816@Data	<!DOCTYPEa PUBLIC'"
+test3#817@Data	<!DOCTYPEa PUBLIC'&
+test3#818@Data	<!DOCTYPEa PUBLIC''
+test3#819@Data	<!DOCTYPEa PUBLIC''\\u0000
+test3#820@Data	<!DOCTYPEa PUBLIC''\\u0008
+test3#821@Data	<!DOCTYPEa PUBLIC''\\u0009
+test3#822@Data	<!DOCTYPEa PUBLIC''\\u000A
+test3#823@Data	<!DOCTYPEa PUBLIC''\\u000B
+test3#824@Data	<!DOCTYPEa PUBLIC''\\u000C
+test3#825@Data	<!DOCTYPEa PUBLIC''\\u000D
+test3#826@Data	<!DOCTYPEa PUBLIC''\\u001F
+test3#827@Data	<!DOCTYPEa PUBLIC'' 
+test3#828@Data	<!DOCTYPEa PUBLIC''!
+test3#829@Data	<!DOCTYPEa PUBLIC''"
+test3#830@Data	<!DOCTYPEa PUBLIC''#
+test3#831@Data	<!DOCTYPEa PUBLIC''&
+test3#832@Data	<!DOCTYPEa PUBLIC'''
+test3#833@Data	<!DOCTYPEa PUBLIC''(
+test3#834@Data	<!DOCTYPEa PUBLIC''-
+test3#835@Data	<!DOCTYPEa PUBLIC''/
+test3#836@Data	<!DOCTYPEa PUBLIC''0
+test3#837@Data	<!DOCTYPEa PUBLIC''1
+test3#838@Data	<!DOCTYPEa PUBLIC''9
+test3#839@Data	<!DOCTYPEa PUBLIC''<
+test3#840@Data	<!DOCTYPEa PUBLIC''=
+test3#841@Data	<!DOCTYPEa PUBLIC''>
+test3#842@Data	<!DOCTYPEa PUBLIC''?
+test3#843@Data	<!DOCTYPEa PUBLIC''@
+test3#844@Data	<!DOCTYPEa PUBLIC''A
+test3#845@Data	<!DOCTYPEa PUBLIC''B
+test3#846@Data	<!DOCTYPEa PUBLIC''Y
+test3#847@Data	<!DOCTYPEa PUBLIC''Z
+test3#848@Data	<!DOCTYPEa PUBLIC''`
+test3#849@Data	<!DOCTYPEa PUBLIC''a
+test3#850@Data	<!DOCTYPEa PUBLIC''b
+test3#851@Data	<!DOCTYPEa PUBLIC''y
+test3#852@Data	<!DOCTYPEa PUBLIC''z
+test3#853@Data	<!DOCTYPEa PUBLIC''{
+test3#854@Data	<!DOCTYPEa PUBLIC''\\uDBC0\\uDC00
+test3#855@Data	<!DOCTYPEa PUBLIC'(
+test3#856@Data	<!DOCTYPEa PUBLIC'-
+test3#857@Data	<!DOCTYPEa PUBLIC'/
+test3#858@Data	<!DOCTYPEa PUBLIC'0
+test3#859@Data	<!DOCTYPEa PUBLIC'1
+test3#860@Data	<!DOCTYPEa PUBLIC'9
+test3#861@Data	<!DOCTYPEa PUBLIC'<
+test3#862@Data	<!DOCTYPEa PUBLIC'=
+test3#863@Data	<!DOCTYPEa PUBLIC'>
+test3#864@Data	<!DOCTYPEa PUBLIC'?
+test3#865@Data	<!DOCTYPEa PUBLIC'@
+test3#866@Data	<!DOCTYPEa PUBLIC'A
+test3#867@Data	<!DOCTYPEa PUBLIC'B
+test3#868@Data	<!DOCTYPEa PUBLIC'Y
+test3#869@Data	<!DOCTYPEa PUBLIC'Z
+test3#870@Data	<!DOCTYPEa PUBLIC'`
+test3#871@Data	<!DOCTYPEa PUBLIC'a
+test3#872@Data	<!DOCTYPEa PUBLIC'b
+test3#873@Data	<!DOCTYPEa PUBLIC'y
+test3#874@Data	<!DOCTYPEa PUBLIC'z
+test3#875@Data	<!DOCTYPEa PUBLIC'{
+test3#876@Data	<!DOCTYPEa PUBLIC'\\uDBC0\\uDC00
+test3#877@Data	<!DOCTYPEa PUBLIC(
+test3#878@Data	<!DOCTYPEa PUBLIC-
+test3#879@Data	<!DOCTYPEa PUBLIC/
+test3#880@Data	<!DOCTYPEa PUBLIC0
+test3#881@Data	<!DOCTYPEa PUBLIC1
+test3#882@Data	<!DOCTYPEa PUBLIC9
+test3#883@Data	<!DOCTYPEa PUBLIC<
+test3#884@Data	<!DOCTYPEa PUBLIC=
+test3#885@Data	<!DOCTYPEa PUBLIC>
+test3#886@Data	<!DOCTYPEa PUBLIC?
+test3#887@Data	<!DOCTYPEa PUBLIC@
+test3#888@Data	<!DOCTYPEa PUBLICA
+test3#889@Data	<!DOCTYPEa PUBLICB
+test3#890@Data	<!DOCTYPEa PUBLICY
+test3#891@Data	<!DOCTYPEa PUBLICZ
+test3#892@Data	<!DOCTYPEa PUBLIC`
+test3#893@Data	<!DOCTYPEa PUBLICa
+test3#894@Data	<!DOCTYPEa PUBLICb
+test3#895@Data	<!DOCTYPEa PUBLICy
+test3#896@Data	<!DOCTYPEa PUBLICz
+test3#897@Data	<!DOCTYPEa PUBLIC{
+test3#898@Data	<!DOCTYPEa PUBLIC\\uDBC0\\uDC00
+test3#899@Data	<!DOCTYPEa SYSTEM
+test3#900@Data	<!DOCTYPEa SYSTEM\\u0000
+test3#901@Data	<!DOCTYPEa SYSTEM\\u0008
+test3#902@Data	<!DOCTYPEa SYSTEM\\u0009
+test3#903@Data	<!DOCTYPEa SYSTEM\\u000A
+test3#904@Data	<!DOCTYPEa SYSTEM\\u000B
+test3#905@Data	<!DOCTYPEa SYSTEM\\u000C
+test3#906@Data	<!DOCTYPEa SYSTEM\\u000D
+test3#907@Data	<!DOCTYPEa SYSTEM\\u001F
+test3#908@Data	<!DOCTYPEa SYSTEM 
+test3#909@Data	<!DOCTYPEa SYSTEM!
+test3#910@Data	<!DOCTYPEa SYSTEM"
+test3#911@Data	<!DOCTYPEa SYSTEM"\\u0000
+test3#912@Data	<!DOCTYPEa SYSTEM"\\u0009
+test3#913@Data	<!DOCTYPEa SYSTEM"\\u000A
+test3#914@Data	<!DOCTYPEa SYSTEM"\\u000B
+test3#915@Data	<!DOCTYPEa SYSTEM"\\u000C
+test3#916@Data	<!DOCTYPEa SYSTEM" 
+test3#917@Data	<!DOCTYPEa SYSTEM"!
+test3#918@Data	<!DOCTYPEa SYSTEM""
+test3#919@Data	<!DOCTYPEa SYSTEM"#
+test3#920@Data	<!DOCTYPEa SYSTEM"&
+test3#921@Data	<!DOCTYPEa SYSTEM"'
+test3#922@Data	<!DOCTYPEa SYSTEM"-
+test3#923@Data	<!DOCTYPEa SYSTEM"/
+test3#924@Data	<!DOCTYPEa SYSTEM"0
+test3#925@Data	<!DOCTYPEa SYSTEM"1
+test3#926@Data	<!DOCTYPEa SYSTEM"9
+test3#927@Data	<!DOCTYPEa SYSTEM"<
+test3#928@Data	<!DOCTYPEa SYSTEM"=
+test3#929@Data	<!DOCTYPEa SYSTEM">
+test3#930@Data	<!DOCTYPEa SYSTEM"?
+test3#931@Data	<!DOCTYPEa SYSTEM"@
+test3#932@Data	<!DOCTYPEa SYSTEM"A
+test3#933@Data	<!DOCTYPEa SYSTEM"B
+test3#934@Data	<!DOCTYPEa SYSTEM"Y
+test3#935@Data	<!DOCTYPEa SYSTEM"Z
+test3#936@Data	<!DOCTYPEa SYSTEM"`
+test3#937@Data	<!DOCTYPEa SYSTEM"a
+test3#938@Data	<!DOCTYPEa SYSTEM"b
+test3#939@Data	<!DOCTYPEa SYSTEM"y
+test3#940@Data	<!DOCTYPEa SYSTEM"z
+test3#941@Data	<!DOCTYPEa SYSTEM"{
+test3#942@Data	<!DOCTYPEa SYSTEM"\\uDBC0\\uDC00
+test3#943@Data	<!DOCTYPEa SYSTEM#
+test3#944@Data	<!DOCTYPEa SYSTEM&
+test3#945@Data	<!DOCTYPEa SYSTEM'
+test3#946@Data	<!DOCTYPEa SYSTEM'\\u0000
+test3#947@Data	<!DOCTYPEa SYSTEM'\\u0009
+test3#948@Data	<!DOCTYPEa SYSTEM'\\u000A
+test3#949@Data	<!DOCTYPEa SYSTEM'\\u000B
+test3#950@Data	<!DOCTYPEa SYSTEM'\\u000C
+test3#951@Data	<!DOCTYPEa SYSTEM' 
+test3#952@Data	<!DOCTYPEa SYSTEM'!
+test3#953@Data	<!DOCTYPEa SYSTEM'"
+test3#954@Data	<!DOCTYPEa SYSTEM'&
+test3#955@Data	<!DOCTYPEa SYSTEM''
+test3#956@Data	<!DOCTYPEa SYSTEM''\\u0000
+test3#957@Data	<!DOCTYPEa SYSTEM''\\u0008
+test3#958@Data	<!DOCTYPEa SYSTEM''\\u0009
+test3#959@Data	<!DOCTYPEa SYSTEM''\\u000A
+test3#960@Data	<!DOCTYPEa SYSTEM''\\u000B
+test3#961@Data	<!DOCTYPEa SYSTEM''\\u000C
+test3#962@Data	<!DOCTYPEa SYSTEM''\\u000D
+test3#963@Data	<!DOCTYPEa SYSTEM''\\u001F
+test3#964@Data	<!DOCTYPEa SYSTEM'' 
+test3#965@Data	<!DOCTYPEa SYSTEM''!
+test3#966@Data	<!DOCTYPEa SYSTEM''"
+test3#967@Data	<!DOCTYPEa SYSTEM''&
+test3#968@Data	<!DOCTYPEa SYSTEM'''
+test3#969@Data	<!DOCTYPEa SYSTEM''-
+test3#970@Data	<!DOCTYPEa SYSTEM''/
+test3#971@Data	<!DOCTYPEa SYSTEM''0
+test3#972@Data	<!DOCTYPEa SYSTEM''1
+test3#973@Data	<!DOCTYPEa SYSTEM''9
+test3#974@Data	<!DOCTYPEa SYSTEM''<
+test3#975@Data	<!DOCTYPEa SYSTEM''=
+test3#976@Data	<!DOCTYPEa SYSTEM''>
+test3#977@Data	<!DOCTYPEa SYSTEM''?
+test3#978@Data	<!DOCTYPEa SYSTEM''@
+test3#979@Data	<!DOCTYPEa SYSTEM''A
+test3#980@Data	<!DOCTYPEa SYSTEM''B
+test3#981@Data	<!DOCTYPEa SYSTEM''Y
+test3#982@Data	<!DOCTYPEa SYSTEM''Z
+test3#983@Data	<!DOCTYPEa SYSTEM''`
+test3#984@Data	<!DOCTYPEa SYSTEM''a
+test3#985@Data	<!DOCTYPEa SYSTEM''b
+test3#986@Data	<!DOCTYPEa SYSTEM''y
+test3#987@Data	<!DOCTYPEa SYSTEM''z
+test3#988@Data	<!DOCTYPEa SYSTEM''{
+test3#989@Data	<!DOCTYPEa SYSTEM''\\uDBC0\\uDC00
+test3#990@Data	<!DOCTYPEa SYSTEM'(
+test3#991@Data	<!DOCTYPEa SYSTEM'-
+test3#992@Data	<!DOCTYPEa SYSTEM'/
+test3#993@Data	<!DOCTYPEa SYSTEM'0
+test3#994@Data	<!DOCTYPEa SYSTEM'1
+test3#995@Data	<!DOCTYPEa SYSTEM'9
+test3#996@Data	<!DOCTYPEa SYSTEM'<
+test3#997@Data	<!DOCTYPEa SYSTEM'=
+test3#998@Data	<!DOCTYPEa SYSTEM'>
+test3#999@Data	<!DOCTYPEa SYSTEM'?
+test3#1000@Data	<!DOCTYPEa SYSTEM'@
+test3#1001@Data	<!DOCTYPEa SYSTEM'A
+test3#1002@Data	<!DOCTYPEa SYSTEM'B
+test3#1003@Data	<!DOCTYPEa SYSTEM'Y
+test3#1004@Data	<!DOCTYPEa SYSTEM'Z
+test3#1005@Data	<!DOCTYPEa SYSTEM'`
+test3#1006@Data	<!DOCTYPEa SYSTEM'a
+test3#1007@Data	<!DOCTYPEa SYSTEM'b
+test3#1008@Data	<!DOCTYPEa SYSTEM'y
+test3#1009@Data	<!DOCTYPEa SYSTEM'z
+test3#1010@Data	<!DOCTYPEa SYSTEM'{
+test3#1011@Data	<!DOCTYPEa SYSTEM'\\uDBC0\\uDC00
+test3#1012@Data	<!DOCTYPEa SYSTEM(
+test3#1013@Data	<!DOCTYPEa SYSTEM-
+test3#1014@Data	<!DOCTYPEa SYSTEM/
+test3#1015@Data	<!DOCTYPEa SYSTEM0
+test3#1016@Data	<!DOCTYPEa SYSTEM1
+test3#1017@Data	<!DOCTYPEa SYSTEM9
+test3#1018@Data	<!DOCTYPEa SYSTEM<
+test3#1019@Data	<!DOCTYPEa SYSTEM=
+test3#1020@Data	<!DOCTYPEa SYSTEM>
+test3#1021@Data	<!DOCTYPEa SYSTEM?
+test3#1022@Data	<!DOCTYPEa SYSTEM@
+test3#1023@Data	<!DOCTYPEa SYSTEMA
+test3#1024@Data	<!DOCTYPEa SYSTEMB
+test3#1025@Data	<!DOCTYPEa SYSTEMY
+test3#1026@Data	<!DOCTYPEa SYSTEMZ
+test3#1027@Data	<!DOCTYPEa SYSTEM`
+test3#1028@Data	<!DOCTYPEa SYSTEMa
+test3#1029@Data	<!DOCTYPEa SYSTEMb
+test3#1030@Data	<!DOCTYPEa SYSTEMy
+test3#1031@Data	<!DOCTYPEa SYSTEMz
+test3#1032@Data	<!DOCTYPEa SYSTEM{
+test3#1033@Data	<!DOCTYPEa SYSTEM\\uDBC0\\uDC00
+test3#1034@Data	<!DOCTYPEa Y
+test3#1035@Data	<!DOCTYPEa Z
+test3#1036@Data	<!DOCTYPEa `
+test3#1037@Data	<!DOCTYPEa a
+test3#1038@Data	<!DOCTYPEa a\\u0000
+test3#1039@Data	<!DOCTYPEa a\\u0009
+test3#1040@Data	<!DOCTYPEa a\\u000A
+test3#1041@Data	<!DOCTYPEa a\\u000B
+test3#1042@Data	<!DOCTYPEa a\\u000C
+test3#1043@Data	<!DOCTYPEa a 
+test3#1044@Data	<!DOCTYPEa a!
+test3#1045@Data	<!DOCTYPEa a"
+test3#1046@Data	<!DOCTYPEa a&
+test3#1047@Data	<!DOCTYPEa a'
+test3#1048@Data	<!DOCTYPEa a-
+test3#1049@Data	<!DOCTYPEa a/
+test3#1050@Data	<!DOCTYPEa a0
+test3#1051@Data	<!DOCTYPEa a1
+test3#1052@Data	<!DOCTYPEa a9
+test3#1053@Data	<!DOCTYPEa a<
+test3#1054@Data	<!DOCTYPEa a=
+test3#1055@Data	<!DOCTYPEa a>
+test3#1056@Data	<!DOCTYPEa a?
+test3#1057@Data	<!DOCTYPEa a@
+test3#1058@Data	<!DOCTYPEa aA
+test3#1059@Data	<!DOCTYPEa aB
+test3#1060@Data	<!DOCTYPEa aY
+test3#1061@Data	<!DOCTYPEa aZ
+test3#1062@Data	<!DOCTYPEa a`
+test3#1063@Data	<!DOCTYPEa aa
+test3#1064@Data	<!DOCTYPEa ab
+test3#1065@Data	<!DOCTYPEa ay
+test3#1066@Data	<!DOCTYPEa az
+test3#1067@Data	<!DOCTYPEa a{
+test3#1068@Data	<!DOCTYPEa a\\uDBC0\\uDC00
+test3#1069@Data	<!DOCTYPEa b
+test3#1070@Data	<!DOCTYPEa y
+test3#1071@Data	<!DOCTYPEa z
+test3#1072@Data	<!DOCTYPEa {
+test3#1073@Data	<!DOCTYPEa \\uDBC0\\uDC00
+test3#1074@Data	<!DOCTYPEa!
+test3#1075@Data	<!DOCTYPEa"
+test3#1076@Data	<!DOCTYPEa&
+test3#1077@Data	<!DOCTYPEa'
+test3#1078@Data	<!DOCTYPEa-
+test3#1079@Data	<!DOCTYPEa/
+test3#1080@Data	<!DOCTYPEa0
+test3#1081@Data	<!DOCTYPEa1
+test3#1082@Data	<!DOCTYPEa9
+test3#1083@Data	<!DOCTYPEa<
+test3#1084@Data	<!DOCTYPEa=
 test3#1085@Data	<!DOCTYPEa>
+test3#1086@Data	<!DOCTYPEa?
+test3#1087@Data	<!DOCTYPEa@
+test3#1088@Data	<!DOCTYPEaA
+test3#1089@Data	<!DOCTYPEaB
+test3#1090@Data	<!DOCTYPEaY
+test3#1091@Data	<!DOCTYPEaZ
+test3#1092@Data	<!DOCTYPEa[
+test3#1093@Data	<!DOCTYPEa`
+test3#1094@Data	<!DOCTYPEaa
+test3#1095@Data	<!DOCTYPEab
+test3#1096@Data	<!DOCTYPEay
+test3#1097@Data	<!DOCTYPEaz
+test3#1098@Data	<!DOCTYPEa{
+test3#1099@Data	<!DOCTYPEa\\uDBC0\\uDC00
+test3#1100@Data	<!DOCTYPEb
+test3#1101@Data	<!DOCTYPEy
+test3#1102@Data	<!DOCTYPEz
+test3#1103@Data	<!DOCTYPE{
+test3#1104@Data	<!DOCTYPE\\uDBC0\\uDC00
+test3#1105@Data	<!Y
+test3#1106@Data	<!Z
+test3#1107@Data	<!`
+test3#1108@Data	<!a
+test3#1109@Data	<!b
+test3#1110@Data	<!y
+test3#1111@Data	<!z
+test3#1112@Data	<!{
+test3#1113@Data	<!\\uDBC0\\uDC00
 test3#1114@Data	<"
 test3#1115@Data	<&
 test3#1116@Data	<'
 test3#1117@Data	<-
 test3#1118@Data	<.
+test3#1119@Data	</
+test3#1120@Data	</\\u0000
+test3#1121@Data	</\\u0009
+test3#1122@Data	</\\u000A
+test3#1123@Data	</\\u000B
+test3#1124@Data	</\\u000C
+test3#1125@Data	</ 
+test3#1126@Data	</ \\u0000
+test3#1127@Data	</!
+test3#1128@Data	</"
+test3#1129@Data	</&
+test3#1130@Data	</'
+test3#1131@Data	</-
+test3#1132@Data	<//
+test3#1133@Data	</0
+test3#1134@Data	</1
+test3#1135@Data	</9
+test3#1136@Data	</<
+test3#1137@Data	</=
 test3#1138@Data	</>
+test3#1139@Data	</?
+test3#1140@Data	</@
 test3#1141@Data	</A>
 test3#1142@Data	</B>
 test3#1143@Data	</Y>
 test3#1144@Data	</Z>
+test3#1145@Data	</[
+test3#1146@Data	</`
 test3#1147@Data	</a>
 test3#1148@Data	</b>
 test3#1149@Data	</y>
 test3#1150@Data	</z>
+test3#1151@Data	</{
+test3#1152@Data	</\\uDBC0\\uDC00
 test3#1153@Data	<0
 test3#1154@Data	<1
 test3#1155@Data	<9
 test3#1156@Data	<<
 test3#1157@Data	<=
 test3#1158@Data	<>
+test3#1159@Data	<?
+test3#1160@Data	<?a
+test3#1161@Data	<?b
+test3#1162@Data	<?y
+test3#1163@Data	<?z
+test3#1164@Data	<?A
+test3#1165@Data	<?B
+test3#1166@Data	<?Y
+test3#1167@Data	<?Z
+test3#1168@Data	<?a a
+test3#1169@Data	<?b b
+test3#1170@Data	<?y y
+test3#1171@Data	<?z z
+test3#1172@Data	<?A A
+test3#1173@Data	<?B B
+test3#1174@Data	<?Y Y
+test3#1175@Data	<?Z Z?
+test3#1176@Data	<?a a?
+test3#1177@Data	<?b b?
+test3#1178@Data	<?y y?
+test3#1179@Data	<?z z?
+test3#1180@Data	<?A A?
+test3#1181@Data	<?B B?
+test3#1182@Data	<?Y Y?
+test3#1183@Data	<?Z Z?
+test3#1184@Data	<?\\u0000
+test3#1185@Data	<?\\u0009
+test3#1186@Data	<?\\u000A
+test3#1187@Data	<?\\u000B
+test3#1188@Data	<?\\u000C
+test3#1189@Data	<? 
+test3#1190@Data	<? \\u0000
+test3#1191@Data	<?!
+test3#1192@Data	<?"
+test3#1193@Data	<?&
+test3#1194@Data	<?'
+test3#1195@Data	<?-
+test3#1196@Data	<?/
+test3#1197@Data	<?0
+test3#1198@Data	<?1
+test3#1199@Data	<?9
+test3#1200@Data	<?<
+test3#1201@Data	<?=
+test3#1202@Data	<?>
+test3#1203@Data	<??
+test3#1204@Data	<?@
+test3#1205@Data	<?`
+test3#1206@Data	<?{
+test3#1207@Data	<?\\uDBC0\\uDC00
 test3#1208@Data	<@
 test3#1209@Data	<A>
 test3#1210@Data	<B>
@@ -5210,62 +6182,110 @@ test3#1212@Data	<Z>
 test3#1213@Data	<[
 test3#1214@Data	<`
 test3#1215@Data	<a>
+test3#1216@Data	<a\\u0000>
+test3#1217@Data	<a\\u0008>
 test3#1218@Data	<a\\u0009>
 test3#1219@Data	<a\\u000A>
+test3#1220@Data	<a\\u000B>
 test3#1221@Data	<a\\u000C>
 test3#1222@Data	<a\\u000D>
+test3#1223@Data	<a\\u001F>
 test3#1224@Data	<a >
+test3#1225@Data	<a \\u0000>
+test3#1226@Data	<a \\u0008>
 test3#1227@Data	<a \\u0009>
 test3#1228@Data	<a \\u000A>
+test3#1229@Data	<a \\u000B>
 test3#1230@Data	<a \\u000C>
 test3#1231@Data	<a \\u000D>
+test3#1232@Data	<a \\u001F>
 test3#1233@Data	<a  >
+test3#1234@Data	<a !>
+test3#1235@Data	<a ">
+test3#1236@Data	<a #>
+test3#1237@Data	<a &>
+test3#1238@Data	<a '>
+test3#1239@Data	<a (>
 test3#1240@Data	<a ->
 test3#1241@Data	<a .>
 test3#1242@Data	<a />
 test3#1243@Data	<a 0>
 test3#1244@Data	<a 1>
 test3#1245@Data	<a 9>
+test3#1246@Data	<a <>
+test3#1247@Data	<a =>
 test3#1248@Data	<a >
+test3#1249@Data	<a ?>
+test3#1250@Data	<a @>
 test3#1251@Data	<a A>
 test3#1252@Data	<a B>
 test3#1253@Data	<a Y>
 test3#1254@Data	<a Z>
+test3#1255@Data	<a [>
+test3#1256@Data	<a `>
 test3#1257@Data	<a a>
+test3#1258@Data	<a a\\u0000>
+test3#1259@Data	<a a\\u0008>
 test3#1260@Data	<a a\\u0009>
 test3#1261@Data	<a a\\u000A>
+test3#1262@Data	<a a\\u000B>
 test3#1263@Data	<a a\\u000C>
 test3#1264@Data	<a a\\u000D>
+test3#1265@Data	<a a\\u001F>
 test3#1266@Data	<a a >
+test3#1267@Data	<a a \\u0000>
+test3#1268@Data	<a a \\u0008>
 test3#1269@Data	<a a \\u0009>
 test3#1270@Data	<a a \\u000A>
+test3#1271@Data	<a a \\u000B>
 test3#1272@Data	<a a \\u000C>
 test3#1273@Data	<a a \\u000D>
+test3#1274@Data	<a a \\u001F>
 test3#1275@Data	<a a  >
+test3#1276@Data	<a a !>
+test3#1277@Data	<a a ">
+test3#1278@Data	<a a #>
+test3#1279@Data	<a a &>
+test3#1280@Data	<a a '>
+test3#1281@Data	<a a (>
 test3#1282@Data	<a a ->
 test3#1283@Data	<a a .>
 test3#1284@Data	<a a />
 test3#1285@Data	<a a 0>
 test3#1286@Data	<a a 1>
 test3#1287@Data	<a a 9>
+test3#1288@Data	<a a <>
 test3#1289@Data	<a a =>
 test3#1290@Data	<a a >
+test3#1291@Data	<a a ?>
+test3#1292@Data	<a a @>
 test3#1293@Data	<a a A>
 test3#1294@Data	<a a B>
 test3#1295@Data	<a a Y>
 test3#1296@Data	<a a Z>
+test3#1297@Data	<a a [>
+test3#1298@Data	<a a `>
 test3#1299@Data	<a a a>
 test3#1300@Data	<a a b>
 test3#1301@Data	<a a y>
 test3#1302@Data	<a a z>
+test3#1303@Data	<a a {>
 test3#1304@Data	<a a \\uDBC0\\uDC00>
+test3#1305@Data	<a a!>
+test3#1306@Data	<a a">
+test3#1307@Data	<a a#>
+test3#1308@Data	<a a&>
+test3#1309@Data	<a a'>
+test3#1310@Data	<a a(>
 test3#1311@Data	<a a->
 test3#1312@Data	<a a.>
 test3#1313@Data	<a a/>
 test3#1314@Data	<a a0>
 test3#1315@Data	<a a1>
 test3#1316@Data	<a a9>
+test3#1317@Data	<a a<>
 test3#1318@Data	<a a=>
+test3#1319@Data	<a a=\\u0000>
 test3#1320@Data	<a a=\\u0008>
 test3#1321@Data	<a a=\\u0009>
 test3#1322@Data	<a a=\\u000A>
@@ -5276,6 +6296,7 @@ test3#1326@Data	<a a=\\u001F>
 test3#1327@Data	<a a= >
 test3#1328@Data	<a a=!>
 test3#1329@Data	<a a="">
+test3#1330@Data	<a a="\\u0000">
 test3#1331@Data	<a a="\\u0009">
 test3#1332@Data	<a a="\\u000A">
 test3#1333@Data	<a a="\\u000B">
@@ -5312,6 +6333,7 @@ test3#1363@Data	<a a=#>
 test3#1364@Data	<a a=%>
 test3#1365@Data	<a a=&>
 test3#1366@Data	<a a=''>
+test3#1367@Data	<a a='\\u0000'>
 test3#1368@Data	<a a='\\u0009'>
 test3#1369@Data	<a a='\\u000A'>
 test3#1370@Data	<a a='\\u000B'>
@@ -5322,26 +6344,40 @@ test3#1374@Data	<a a='"'>
 test3#1375@Data	<a a='%'>
 test3#1376@Data	<a a='&'>
 test3#1377@Data	<a a=''>
+test3#1378@Data	<a a=''\\u0000>
+test3#1379@Data	<a a=''\\u0008>
 test3#1380@Data	<a a=''\\u0009>
 test3#1381@Data	<a a=''\\u000A>
+test3#1382@Data	<a a=''\\u000B>
 test3#1383@Data	<a a=''\\u000C>
 test3#1384@Data	<a a=''\\u000D>
+test3#1385@Data	<a a=''\\u001F>
 test3#1386@Data	<a a='' >
+test3#1387@Data	<a a=''!>
+test3#1388@Data	<a a=''">
+test3#1389@Data	<a a=''&>
+test3#1390@Data	<a a='''>
 test3#1391@Data	<a a=''->
 test3#1392@Data	<a a=''.>
 test3#1393@Data	<a a=''/>
 test3#1394@Data	<a a=''0>
 test3#1395@Data	<a a=''1>
 test3#1396@Data	<a a=''9>
+test3#1397@Data	<a a=''<>
+test3#1398@Data	<a a=''=>
 test3#1399@Data	<a a=''>
+test3#1400@Data	<a a=''?>
+test3#1401@Data	<a a=''@>
 test3#1402@Data	<a a=''A>
 test3#1403@Data	<a a=''B>
 test3#1404@Data	<a a=''Y>
 test3#1405@Data	<a a=''Z>
+test3#1406@Data	<a a=''`>
 test3#1407@Data	<a a=''a>
 test3#1408@Data	<a a=''b>
 test3#1409@Data	<a a=''y>
 test3#1410@Data	<a a=''z>
+test3#1411@Data	<a a=''{>
 test3#1412@Data	<a a=''\\uDBC0\\uDC00>
 test3#1413@Data	<a a='('>
 test3#1414@Data	<a a='-'>
@@ -5367,6 +6403,7 @@ test3#1433@Data	<a a='{'>
 test3#1434@Data	<a a='\\uDBC0\\uDC00'>
 test3#1435@Data	<a a=(>
 test3#1436@Data	<a a=->
+test3#1437@Data	<a a=/>
 test3#1438@Data	<a a=0>
 test3#1439@Data	<a a=1>
 test3#1440@Data	<a a=9>
@@ -5381,6 +6418,7 @@ test3#1448@Data	<a a=Y>
 test3#1449@Data	<a a=Z>
 test3#1450@Data	<a a=`>
 test3#1451@Data	<a a=a>
+test3#1452@Data	<a a=a\\u0000>
 test3#1453@Data	<a a=a\\u0008>
 test3#1454@Data	<a a=a\\u0009>
 test3#1455@Data	<a a=a\\u000A>
@@ -5397,6 +6435,7 @@ test3#1465@Data	<a a=a&>
 test3#1466@Data	<a a=a'>
 test3#1467@Data	<a a=a(>
 test3#1468@Data	<a a=a->
+test3#1469@Data	<a a=a/>
 test3#1470@Data	<a a=a0>
 test3#1471@Data	<a a=a1>
 test3#1472@Data	<a a=a9>
@@ -5422,58 +6461,88 @@ test3#1491@Data	<a a=z>
 test3#1492@Data	<a a={>
 test3#1493@Data	<a a=\\uDBC0\\uDC00>
 test3#1494@Data	<a a>
+test3#1495@Data	<a a?>
+test3#1496@Data	<a a@>
 test3#1497@Data	<a aA>
 test3#1498@Data	<a aB>
 test3#1499@Data	<a aY>
 test3#1500@Data	<a aZ>
+test3#1501@Data	<a a[>
+test3#1502@Data	<a a`>
 test3#1503@Data	<a aa>
 test3#1504@Data	<a ab>
 test3#1505@Data	<a ay>
 test3#1506@Data	<a az>
+test3#1507@Data	<a a{>
 test3#1508@Data	<a a\\uDBC0\\uDC00>
 test3#1509@Data	<a b>
 test3#1510@Data	<a y>
 test3#1511@Data	<a z>
+test3#1512@Data	<a {>
 test3#1513@Data	<a \\uDBC0\\uDC00>
+test3#1514@Data	<a!>
+test3#1515@Data	<a">
+test3#1516@Data	<a&>
+test3#1517@Data	<a'>
 test3#1518@Data	<a->
 test3#1519@Data	<a.>
 test3#1520@Data	<a/>
+test3#1521@Data	<a/\\u0000>
 test3#1522@Data	<a/\\u0009>
 test3#1523@Data	<a/\\u000A>
+test3#1524@Data	<a/\\u000B>
 test3#1525@Data	<a/\\u000C>
 test3#1526@Data	<a/ >
+test3#1527@Data	<a/!>
+test3#1528@Data	<a/">
+test3#1529@Data	<a/&>
+test3#1530@Data	<a/'>
 test3#1531@Data	<a/->
 test3#1532@Data	<a//>
 test3#1533@Data	<a/0>
 test3#1534@Data	<a/1>
 test3#1535@Data	<a/9>
+test3#1536@Data	<a/<>
+test3#1537@Data	<a/=>
 test3#1538@Data	<a/>
+test3#1539@Data	<a/?>
+test3#1540@Data	<a/@>
 test3#1541@Data	<a/A>
 test3#1542@Data	<a/B>
 test3#1543@Data	<a/Y>
 test3#1544@Data	<a/Z>
+test3#1545@Data	<a/`>
 test3#1546@Data	<a/a>
 test3#1547@Data	<a/b>
 test3#1548@Data	<a/y>
 test3#1549@Data	<a/z>
+test3#1550@Data	<a/{>
 test3#1551@Data	<a/\\uDBC0\\uDC00>
 test3#1552@Data	<a0>
 test3#1553@Data	<a1>
 test3#1554@Data	<a9>
+test3#1555@Data	<a<>
+test3#1556@Data	<a=>
 test3#1557@Data	<a>
+test3#1558@Data	<a?>
+test3#1559@Data	<a@>
 test3#1560@Data	<aA>
 test3#1561@Data	<aB>
 test3#1562@Data	<aY>
 test3#1563@Data	<aZ>
+test3#1564@Data	<a[>
+test3#1565@Data	<a`>
 test3#1566@Data	<aa>
 test3#1567@Data	<ab>
 test3#1568@Data	<ay>
 test3#1569@Data	<az>
+test3#1570@Data	<a{>
 test3#1571@Data	<a\\uDBC0\\uDC00>
 test3#1572@Data	<b>
 test3#1573@Data	<y>
 test3#1574@Data	<z>
 test3#1575@Data	<{
+test3#1576@Data	<\\uDBC0\\uDC00
 test3#1577@Data	=
 test3#1577@PLAINTEXT	=
 test3#1577@RCDATA	=
@@ -5564,20 +6633,32 @@ test3#1605@RCDATA	\\uDBC0\\uDC00
 test3#1605@RAWTEXT	\\uDBC0\\uDC00
 test3#1605@Script-data	\\uDBC0\\uDC00
 test3#1606@CDATA-section	\\uDBC0\\uDC00
+test4#1@Data	< in attribute name
 test4#2@Data	< in unquoted attribute value
 test4#3@Data	= in unquoted attribute value
+test4#4@Data	= attribute
+test4#5@Data	== attribute
+test4#6@Data	=== attribute
+test4#7@Data	==== attribute
 test4#8@Data	" after ampersand in double-quoted attribute value
 test4#9@Data	' after ampersand in double-quoted attribute value
 test4#10@Data	' after ampersand in single-quoted attribute value
 test4#11@Data	" after ampersand in single-quoted attribute value
 test4#12@Data	Text after bogus character reference
 test4#13@Data	Text after hex character reference
+test4#14@Data	Attribute name starting with "
+test4#15@Data	Attribute name starting with '
+test4#16@Data	Attribute name containing "
+test4#17@Data	Attribute name containing '
 test4#18@Data	Unquoted attribute value containing '
 test4#19@Data	Unquoted attribute value containing "
 test4#20@Data	Double-quoted attribute value not followed by whitespace
 test4#21@Data	Single-quoted attribute value not followed by whitespace
 test4#22@Data	Quoted attribute followed by permitted /
 test4#23@Data	Quoted attribute followed by non-permitted /
+test4#24@Data	CR EOF after doctype name
+test4#25@Data	CR EOF in tag name
+test4#26@Data	Slash EOF in tag name
 test4#27@Data	Zero hex numeric entity
 test4#28@Data	Zero decimal numeric entity
 test4#29@Data	Zero-prefixed hex numeric entity
@@ -5598,16 +6679,45 @@ test4#43@Data	Surrogate code point edge cases
 test4#44@Data	Uppercase start tag name
 test4#45@Data	Uppercase end tag name
 test4#46@Data	Uppercase attribute name
+test4#47@Data	Tag/attribute name case edge values
 test4#48@Data	Duplicate different-case attributes
 test4#49@Data	Uppercase close tag attributes
 test4#50@Data	Duplicate close tag attributes
 test4#51@Data	Permitted slash
 test4#52@Data	Non-permitted slash
 test4#53@Data	Permitted slash but in close tag
+test4#54@Data	Doctype public case-sensitivity (1)
+test4#55@Data	Doctype public case-sensitivity (2)
+test4#56@Data	Doctype system case-sensitivity (1)
+test4#57@Data	Doctype system case-sensitivity (2)
 test4#58@Data	U+0000 in lookahead region after non-matching character
+test4#59@Data	U+0000 in lookahead region
+test4#60@Data	U+0080 in lookahead region
+test4#61@Data	U+FDD1 in lookahead region
+test4#62@Data	U+1FFFF in lookahead region
+test4#63@Data	CR followed by non-LF
+test4#64@Data	CR at EOF
 test4#65@Data	LF at EOF
+test4#66@Data	CR LF
+test4#67@Data	CR CR
 test4#68@Data	LF LF
+test4#69@Data	LF CR
+test4#70@Data	text CR CR CR text
+test4#71@Data	Doctype publik
+test4#72@Data	Doctype publi
+test4#73@Data	Doctype sistem
+test4#74@Data	Doctype sys
+test4#75@Data	Doctype html x>text
 test4#76@Data	Grave accent in unquoted attribute
+test4#77@Data	EOF in tag name state 
+test4#78@Data	EOF in before attribute name state
+test4#79@Data	EOF in attribute name state
+test4#80@Data	EOF in after attribute name state
+test4#81@Data	EOF in before attribute value state
+test4#82@Data	EOF in attribute value (double quoted) state
+test4#83@Data	EOF in attribute value (single quoted) state
+test4#84@Data	EOF in attribute value (unquoted) state
+test4#85@Data	EOF in after attribute value state
 unicodeChars#1@Data	Invalid Unicode character U+0001
 unicodeChars#2@Data	Invalid Unicode character U+0002
 unicodeChars#3@Data	Invalid Unicode character U+0003
@@ -5935,3 +7045,4 @@ unicodeCharsProblematic#1@Data	Invalid Unicode character U+DFFF
 unicodeCharsProblematic#2@Data	Invalid Unicode character U+D800
 unicodeCharsProblematic#3@Data	Invalid Unicode character U+DFFF with valid preceding character
 unicodeCharsProblematic#4@Data	Invalid Unicode character U+D800 with valid following character
+unicodeCharsProblematic#5@Data	CR followed by U+0000

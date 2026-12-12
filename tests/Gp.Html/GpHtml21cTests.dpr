@@ -113,12 +113,22 @@ begin
   // ---- PLAINTEXT: raw ----
   Check(AllText('<plaintext>&amp;</plaintext>') = '&amp;</plaintext>', 'plaintext raw');
 
-  // ---- CDATA: raw, separate token kind ----
-  var CDataSeen := '';
+  // ---- CDATA in HTML content is a bogus comment; the CDATA-section state is raw ----
+  var CDataComment := '';
   for var T in TGpHtmlTokenizer.Tokenize('<![CDATA[&amp;]]>') do
-    if T.Kind = TGpHtmlTokenKind.gpHtmlCData then
-      CDataSeen := T.Data;
-  Check(CDataSeen = '&amp;', 'cdata raw');
+    if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+      CDataComment := T.Data;
+  Check(CDataComment = '[CDATA[&amp;]]', 'cdata in html is comment');
+
+  var CDataLevel: TGpHtmlTokenizer;
+  CDataLevel.Reset;
+  CDataLevel.SetState(gpHtmlStateCDataSection);
+  CDataLevel.Feed('&amp;]]>');
+  var CDataSeen := '';
+  for var T in CDataLevel.EOF do
+    if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+      CDataSeen := CDataSeen + T.Data;
+  Check(CDataSeen = '&amp;', 'cdata section raw');
 
   // ---- tree builder does not re-decode ----
   var Doc := TGpHtmlTreeBuilder.Build('<p title="&amp;amp;">&amp;amp;</p><style>a&amp;b</style><script>x&amp;y</script><title>&amp;amp;</title><plaintext>&amp;');

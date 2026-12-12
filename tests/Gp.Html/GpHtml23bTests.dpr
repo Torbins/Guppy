@@ -182,7 +182,8 @@ begin
   Doc := TGpHtmlTreeBuilder.Build('<body><!--c--><![CDATA[x]]></body>');
   try
     Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlComment, '') <> nil, 'comment');
-    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlCData, '') <> nil, 'cdata');
+    // In HTML content <![CDATA[...]]> is a bogus comment, not a CDATA node.
+    Check(FindFirst(Doc, TGpHtmlNodeKind.gpHtmlCData, '') = nil, 'cdata in html is comment');
   finally
     Doc.Free;
   end;

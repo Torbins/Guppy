@@ -68,15 +68,15 @@ begin
     Doc.Free;
   end;
 
-  // ---- CDATA parsed from HTML ----
-  Doc := TGpDocument.Parse('<body><![CDATA[some <raw> & data]]></body>');
+  // ---- CDATA in HTML content is a bogus comment (HTML has no CDATA there) ----
+  Doc := TGpDocument.Parse('<body><![CDATA[some raw & data]]></body>');
   try
     N := Doc.QuerySelector('body');
-    Check(N.ChildCount = 1, 'cdata child');
-    Check(N.FirstChild is TGpCData, 'parsed CDATA is TGpCData');
-    Check(N.FirstChild.Kind = gpNodeCData, 'parsed kind');
-    Check(N.FirstChild.Data = 'some <raw> & data', 'parsed CDATA data');
-    Check(N.TextContent = 'some <raw> & data', 'parsed textContent');
+    Check(N.ChildCount = 1, 'cdata-in-html child');
+    Check(N.FirstChild is TGpComment, 'cdata-in-html is comment');
+    Check(N.FirstChild.Kind = gpNodeComment, 'cdata-in-html kind');
+    Check(N.FirstChild.Data = '[CDATA[some raw & data]]', 'cdata-in-html data');
+    Check(N.TextContent = '', 'cdata-in-html textContent');
   finally
     Doc.Free;
   end;

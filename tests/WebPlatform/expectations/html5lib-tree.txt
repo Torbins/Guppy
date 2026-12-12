@@ -70,10 +70,12 @@ blocks#46	<!doctype html><summary><p>foo</summary>bar
 blocks#47	<!doctype html><p>foo<ul>bar<p>baz
 blocks#48	<!doctype html><ul><p>foo</ul>bar
 comments01#1	FOO<!-- BAR -->BAZ
+comments01#2	FOO<!-- BAR --!>BAZ
 comments01#3	FOO<!-- BAR --! >BAZ
 comments01#4	FOO<!-- BAR --!\n>BAZ
 comments01#5	FOO<!-- BAR --   >BAZ
 comments01#6	FOO<!-- BAR -- <QUX> -- MUX -->BAZ
+comments01#7	FOO<!-- BAR -- <QUX> -- MUX --!>BAZ
 comments01#8	FOO<!-- BAR -- <QUX> -- MUX -- >BAZ
 comments01#9	FOO<!---->BAZ
 comments01#10	FOO<!--->BAZ
@@ -228,7 +230,10 @@ entities02#23	<div>ZZ&prod;_id=23</div>
 entities02#24	<div>ZZ&pound=23</div>
 entities02#25	<div>ZZ&prod=23</div>
 entities02#26	<div>ZZ&AElig=</div>
+html5test-com#1	<div<div>
+html5test-com#2	<div foo<bar=''>
 html5test-com#3	<div foo=`bar`>
+html5test-com#4	<div \\"foo=''>
 html5test-com#5	<a href='\\nbar'></a>
 html5test-com#6	<!DOCTYPE html>
 html5test-com#7	&lang;&rang;
@@ -237,6 +242,7 @@ html5test-com#9	&ImaginaryI;
 html5test-com#10	&Kopf;
 html5test-com#11	&notinva;
 html5test-com#13	<!--foo--bar-->
+html5test-com#20	<![CDATA[x]]>
 html5test-com#21	<textarea><!--</textarea>--></textarea>
 html5test-com#22	<textarea><!--</textarea>-->
 html5test-com#23	<style><!--</style>--></style>
@@ -285,12 +291,28 @@ noscript01#13	<head><noscript><head class="foo"><!--foo--></noscript>
 noscript01#16	<head><noscript><p><!--foo--></noscript>
 noscript01#18	<head><noscript>
 plain-text-unsafe#1	FOO&#x000D;ZOO
+plain-text-unsafe#12	<body><!\u0000>
+plain-text-unsafe#13	<body><!\u0000filler\u0000text>
+processing-instructions#72	<body><?1st-place>
+processing-instructions#73	<body><?2-factor>
+processing-instructions#74	<body><?99-problems>
+processing-instructions#75	<body><?\u0665-star>
+processing-instructions#76	<body><?-prefix>
+processing-instructions#77	<body><?--internal>
+processing-instructions#78	<body><?-data->
+processing-instructions#79	<body><?-100>
+processing-instructions#80	<body><?\u00B7middle-dot>
+processing-instructions#81	<body><?\u0375greek-numeral>
+processing-instructions#82	<body><?\u0301accent-start>
+processing-instructions#87	<body><?100%>
+processing-instructions#97	<body><?\uD83D\uDE80-launch>
 processing-instructions#101	<body><?start
 processing-instructions#102	<body><?start?
 processing-instructions#103	<body><?start 
 processing-instructions#104	<body><?start data
 processing-instructions#105	<body><?start ? ?
 processing-instructions#106	<body><?
+processing-instructions#107	<body><? 
 processing-instructions#112	<script><?something></script>
 processing-instructions#113	<style><?something></style>
 processing-instructions#121	<body><textarea><?something></textarea>
@@ -306,6 +328,7 @@ scriptdata01#3	FOO<script></script >BAR
 scriptdata01#4	FOO<script></script/>BAR
 scriptdata01#5	FOO<script></script/ >BAR
 scriptdata01#6	FOO<script type="text/plain"></scriptx>BAR
+scriptdata01#7	FOO<script></script foo=">" dd>BAR
 scriptdata01#8	FOO<script>'<'</script>BAR
 scriptdata01#9	FOO<script>'<!'</script>BAR
 scriptdata01#10	FOO<script>'<!-'</script>BAR
@@ -317,6 +340,7 @@ scriptdata01#15	FOO<script>'<!-- <sCrIpt'</script>BAR
 scriptdata01#16	FOO<script type="text/plain">'<!-- <sCrIpt>'</script>BAR
 scriptdata01#17	FOO<script type="text/plain">'<!-- <sCrIpt> -'</script>BAR
 scriptdata01#18	FOO<script type="text/plain">'<!-- <sCrIpt> --'</script>BAR
+scriptdata01#19	FOO<script>'<!-- <sCrIpt> -->'</script>BAR
 scriptdata01#20	FOO<script type="text/plain">'<!-- <sCrIpt> --!>'</script>BAR
 scriptdata01#21	FOO<script type="text/plain">'<!-- <sCrIpt> -- >'</script>BAR
 scriptdata01#22	FOO<script type="text/plain">'<!-- <sCrIpt '</script>BAR
@@ -424,10 +448,17 @@ tests1#29	<p><hr></p>
 tests1#32	<a X>0<b>1<a Y>2
 tests1#33	<!-----><font><div>hello<table>excite!<b>me!<th><i>please!</tr><!--X-->
 tests1#36	<
+tests1#37	<#
+tests1#38	</
+tests1#39	</#
 tests1#40	<?
+tests1#41	<?#
 tests1#42	<!
+tests1#43	<!#
 tests1#45	<!COMMENT>
+tests1#46	</ COMMENT >
 tests1#48	<!COM--MENT>
+tests1#49	</ COM--MENT >
 tests1#50	<!DOCTYPE html><style> EOF
 tests1#52	<b><p></b>TEST
 tests1#53	<p id=a><b><p id=b></b>TEST
@@ -493,12 +524,14 @@ tests16#6	<!doctype html><script></SC
 tests16#7	<!doctype html><script></SCR
 tests16#8	<!doctype html><script></SCRI
 tests16#9	<!doctype html><script></SCRIP
+tests16#10	<!doctype html><script></SCRIPT
 tests16#11	<!doctype html><script></SCRIPT 
 tests16#12	<!doctype html><script></s
 tests16#13	<!doctype html><script></sc
 tests16#14	<!doctype html><script></scr
 tests16#15	<!doctype html><script></scri
 tests16#16	<!doctype html><script></scrip
+tests16#17	<!doctype html><script></script
 tests16#18	<!doctype html><script></script 
 tests16#19	<!doctype html><script><!
 tests16#20	<!doctype html><script><!a
@@ -509,6 +542,7 @@ tests16#24	<!doctype html><script><!--a
 tests16#25	<!doctype html><script><!--<
 tests16#26	<!doctype html><script><!--<a
 tests16#27	<!doctype html><script><!--</
+tests16#28	<!doctype html><script><!--</script
 tests16#29	<!doctype html><script><!--</script 
 tests16#30	<!doctype html><script><!--<s
 tests16#31	<!doctype html><script><!--<script
@@ -525,6 +559,7 @@ tests16#41	<!doctype html><script><!--<script </script/
 tests16#42	<!doctype html><script><!--<script </script <
 tests16#43	<!doctype html><script><!--<script </script <a
 tests16#44	<!doctype html><script><!--<script </script </
+tests16#45	<!doctype html><script><!--<script </script </script
 tests16#46	<!doctype html><script><!--<script </script </script 
 tests16#47	<!doctype html><script><!--<script </script </script/
 tests16#48	<!doctype html><script><!--<script </script </script>
@@ -538,6 +573,11 @@ tests16#55	<!doctype html><script><!--<script -->
 tests16#56	<!doctype html><script><!--<script --><
 tests16#57	<!doctype html><script><!--<script --></
 tests16#58	<!doctype html><script><!--<script --></script
+tests16#59	<!doctype html><script><!--<script --></script 
+tests16#60	<!doctype html><script><!--<script --></script/
+tests16#61	<!doctype html><script><!--<script --></script>
+tests16#62	<!doctype html><script><!--<script><\\/script>--></script>
+tests16#63	<!doctype html><script><!--<script></scr'+'ipt>--></script>
 tests16#64	<!doctype html><script><!--<script></script><script></script></script>
 tests16#65	<!doctype html><script><!--<script></script><script></script>--><!--</script>
 tests16#66	<!doctype html><script><!--<script></script><script></script>-- ></script>
@@ -580,12 +620,14 @@ tests16#105	<script></SC
 tests16#106	<script></SCR
 tests16#107	<script></SCRI
 tests16#108	<script></SCRIP
+tests16#109	<script></SCRIPT
 tests16#110	<script></SCRIPT 
 tests16#111	<script></s
 tests16#112	<script></sc
 tests16#113	<script></scr
 tests16#114	<script></scri
 tests16#115	<script></scrip
+tests16#116	<script></script
 tests16#117	<script></script 
 tests16#118	<script><!
 tests16#119	<script><!a
@@ -596,6 +638,7 @@ tests16#123	<script><!--a
 tests16#124	<script><!--<
 tests16#125	<script><!--<a
 tests16#126	<script><!--</
+tests16#127	<script><!--</script
 tests16#128	<script><!--</script 
 tests16#129	<script><!--<s
 tests16#130	<script><!--<script
@@ -612,6 +655,7 @@ tests16#140	<script><!--<script </script/
 tests16#141	<script><!--<script </script <
 tests16#142	<script><!--<script </script <a
 tests16#143	<script><!--<script </script </
+tests16#144	<script><!--<script </script </script
 tests16#145	<script><!--<script </script </script 
 tests16#146	<script><!--<script </script </script/
 tests16#147	<script><!--<script </script </script>
@@ -623,6 +667,11 @@ tests16#152	<script><!--<script -->
 tests16#153	<script><!--<script --><
 tests16#154	<script><!--<script --></
 tests16#155	<script><!--<script --></script
+tests16#156	<script><!--<script --></script 
+tests16#157	<script><!--<script --></script/
+tests16#158	<script><!--<script --></script>
+tests16#159	<script><!--<script><\\/script>--></script>
+tests16#160	<script><!--<script></scr'+'ipt>--></script>
 tests16#161	<script><!--<script></script><script></script></script>
 tests16#162	<script><!--<script></script><script></script>--><!--</script>
 tests16#163	<script><!--<script></script><script></script>-- ></script>
@@ -712,6 +761,7 @@ tests2#15	<!DOCTYPE html><table><tr>TEST
 tests2#16	<!DOCTYPE html><body t1=1><body t2=2><body t3=3 t4=4>
 tests2#17	</b test
 tests2#18	<!DOCTYPE html></b test<b &=&amp>X
+tests2#19	<!doctypehtml><scrIPt type=text/x-foobar;baz>X</SCRipt
 tests2#20	&
 tests2#21	&#
 tests2#22	&#X
@@ -793,6 +843,7 @@ tests20#44	<!doctype html><p><figcaption>
 tests20#45	<!doctype html><p><summary>
 tests20#51	<option><span><option>
 tests20#52	<option><option>
+tests21#3	<div><![CDATA[foo]]>
 tests22#1	<a><b><big><em><strong><div>X</a>
 tests22#2	<a><b><div id=1><div id=2><div id=3><div id=4><div id=5><div id=6><div id=7><...
 tests22#3	<a><b><div id=1><div id=2><div id=3><div id=4><div id=5><div id=6><div id=7><...
@@ -831,6 +882,7 @@ tests25#23	<!DOCTYPE html><body><param>A
 tests25#24	<!DOCTYPE html><body><source>A
 tests25#25	<!DOCTYPE html><body><track>A
 tests25#26	<!DOCTYPE html><body><wbr>A
+tests26#10	<p><code x</code></p>\n
 tests26#15	<!DOCTYPE html><body><div><!/div>a
 tests26#16	<button><p><button>
 tests3#4	<head></head><!-- -->x<style></style><!-- --><script></script>
@@ -964,12 +1016,14 @@ void-in-phrasing#13	<!DOCTYPE html><body><strong><br>text</strong>
 webkit01#1	Test
 webkit01#2	<div></div>
 webkit01#3	<div>Test</div>
+webkit01#4	<di
 webkit01#5	<div>Hello</div>\n<script>\nconsole.log("PASS");\n</script>\n<div>Bye</div>
 webkit01#6	<div foo="bar">Hello</div>
 webkit01#7	<div>Hello</div>\n<script>\nconsole.log("FOO<span>BAR</span>BAZ");\n</script>\n<d...
 webkit01#8	<foo bar="baz"></foo><potato quack="duck"></potato>
 webkit01#9	<foo bar="baz"><potato quack="duck"></potato></foo>
 webkit01#10	<foo></foo bar="baz"><potato></potato quack="duck">
+webkit01#11	</ tttt>
 webkit01#12	<div FOO ><img><img></div>
 webkit01#14	<rdar://problem/6869687>
 webkit01#16	&lt;
@@ -992,8 +1046,11 @@ webkit01#37	<kbd><table></kbd><col><select><tr>
 webkit01#39	<a><li><style></style><title></title></a>
 webkit01#40	<font></p><p><meta><title></title></font>
 webkit01#41	<a><center><title></title><a>
+webkit01#45	<img <="" FAIL>
+webkit02#1	<foo bar=qux/>
 webkit02#3	<p id="status"><noscript><strong>A</strong></noscript><span>B</span></p>
 webkit02#4	<div><sarcasm><div></div></sarcasm></div>
+webkit02#5	<html><body><img src="" border="0" alt="><div>A</div></body></html>
 webkit02#7	<table><td></thead>A
 webkit02#8	<table><td></tfoot>A
 webkit02#9	<table><thead><td></tbody>A
@@ -1006,6 +1063,7 @@ webkit02#15	<b><em><foo><foo><foo><aside></b>
 webkit02#16	<b><em><foo><foo><foo><aside></b></em>
 webkit02#17	<b><em><foo><foo><foo><foo><foo><foo><foo><foo><foo><foo><aside></b></em>
 webkit02#18	<b><em><foo><foob><foob><foob><foob><fooc><fooc><fooc><fooc><food><aside></b>...
+webkit02#19	<option><XH<optgroup></optgroup>
 webkit02#22	</foreignObject><plaintext><div>foo</div>
 webkit02#26	<select><hr>
 webkit02#27	<select><option><hr>
