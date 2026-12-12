@@ -45,6 +45,10 @@ Imported so far (PLAN R8), unmodified, data only, in `tests/WebPlatform/data/` (
 
 Expectation files in `tests/WebPlatform/expectations/` are GeckoPas-generated (list of test keys GeckoPas passes); MPL-2.0.
 
+Imported so far (PLAN 26.a), unmodified reference data in `webidl/` (provenance in `webidl/README.md`, mapping in `webidl/MAPPING.md`):
+
+- Firefox `dom/webidl` HTML element interfaces (`HTMLElement`, `HTMLAnchorElement`, `HTMLHyperlinkElementUtils`, `HTMLImageElement`, `HTMLInputElement`, `HTMLButtonElement`, `HTMLTextAreaElement`, `HTMLOptionElement`, `HTMLSelectElement`, `HTMLDocument`, `HTMLBaseElement`, `HTMLFormElement`) @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6` — **MPL-2.0** (per-file headers preserved).
+
 ## NOTICE
 
 `NOTICE` exists. Third-party material incorporated: conformance test data, WHATWG Encoding tables, attributed source tables, and any material listed in `NOTICE`. No third-party runtime artifact is shipped. When adapted material is committed, add component, source URL/path, version, license, modifications, attribution.

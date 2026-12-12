@@ -349,13 +349,9 @@ end;
 
 function NewElement(const AName: string; const ANamespaceURI: string = HtmlNS): TGpElement;
 begin
-  if (ANamespaceURI = HtmlNS) and SameText(AName, 'template') then
-  begin
-    Result := TGpTemplateElement.Create;
-    Result.NamespaceURI := HtmlNS;
-  end
-  else
-    Result := TGpElement.Create(AName, ANamespaceURI);
+  // Tag factory (26.b): HTML-namespace template/input/a/img/... dispatch
+  // to their TGpHTML* subclasses; foreign content stays plain TGpElement.
+  Result := TGpElement.CreateForTag(AName, ANamespaceURI);
 end;
 
 { Token attributes -> Dom attribute records (the rules the former
@@ -4218,6 +4214,7 @@ begin
   Tokens := ATokens;
   Document := TGpDocument.Create;
   Document.ScriptingEnabled := AScriptingEnabled;
+  Document.ReadyState := gpReadyLoading;
   Stack := TList<TGpNode>.Create;
   Formatting := TList<TGpNode>.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;
@@ -4797,6 +4794,7 @@ begin
       EnsureBody;
     // <selectedcontent> children mirror the selected option's children.
     MirrorSelectedContent(Document);
+    Document.ReadyState := gpReadyComplete;
     Document.FinishParsing;
     Result := Document;
   except

@@ -469,15 +469,29 @@ type
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
     function GetId: string;
+    procedure SetId(const AValue: string);
     function GetClassNameAttr: string;
+    procedure SetClassNameAttr(const AValue: string);
     function GetTagName: string;
     function GetShadowRoot: TGpShadowRoot;
     function GetAttributes: TArray<TGpAttr>;
+    function GetHidden: Boolean;
+    procedure SetHidden(const AValue: Boolean);
+    function GetTitle: string;
+    procedure SetTitle(const AValue: string);
+    function GetLang: string;
+    procedure SetLang(const AValue: string);
+    function GetDir: string;
+    procedure SetDir(const AValue: string);
   public
     constructor Create(const ATagName: string); overload;
     // Parser-facing: tag name kept as given (no lower-casing), explicit
     // namespace/prefix/local name split on ':'.
     constructor Create(const ATagName: string; const ANamespaceURI: string); overload;
+    // Element factory (26.b): HTML-namespace known tags dispatch to their
+    // TGpHTML* subclass; other tags/namespaces yield a plain TGpElement.
+    class function CreateForTag(const ATagName: string;
+      const ANamespaceURI: string = ''): TGpElement; static;
     destructor Destroy; override;
     { Bulk attribute assignment for the HTML parser: replaces the whole
       attribute list (records copied). }
@@ -506,10 +520,16 @@ type
     function GetElementsByTagName(const ATagName: string): TGpHTMLCollection;
     function GetElementsByClassName(const AClassName: string): TGpHTMLCollection;
     property TagName: string read GetTagName;
-    property Id: string read GetId;
+    // Reflected attributes (26.b; HTMLElement-level reflection staged onto
+    // TGpElement — see webidl/MAPPING.md).
+    property Id: string read GetId write SetId;
     // The `class` attribute value. Named ClassNameAttr (not ClassName) so it
     // does not hide TObject.ClassName (25.h).
-    property ClassNameAttr: string read GetClassNameAttr;
+    property ClassNameAttr: string read GetClassNameAttr write SetClassNameAttr;
+    property Hidden: Boolean read GetHidden write SetHidden;
+    property Title: string read GetTitle write SetTitle;
+    property Lang: string read GetLang write SetLang;
+    property Dir: string read GetDir write SetDir;
     property Attributes: TArray<TGpAttr> read GetAttributes;
     function AttributesNamedMap: TGpNamedNodeMap; // `attributes` name taken; returns snapshot map
     property Style: TGpCSSStyleDeclaration read FStyleDecl; // CSSOM CSSStyleDeclaration (staged)
@@ -522,7 +542,133 @@ type
     procedure AssignSlotNodes(const ANodes: TArray<TGpNode>); // manual slot assignment
   end;
 
-  // CSSStyleDeclaration (Phase 3 step 29, staged minimal): bound to an element's
+    // Tag-specific element interfaces (26.b), created by CreateForTag for
+  // HTML-namespace elements. Reflected attributes not listed here (form,
+  // validity, files, ...) are staged — see webidl/MAPPING.md.
+  TGpHTMLAnchorElement = class(TGpElement)
+  private
+    function GetHref: string;
+    procedure SetHref(const AValue: string);
+    function GetAnchorText: string;
+    procedure SetAnchorText(const AValue: string);
+  public
+    property Href: string read GetHref write SetHref; // resolved against the document base URL
+    property Text: string read GetAnchorText write SetAnchorText;
+  end;
+
+  TGpHTMLImageElement = class(TGpElement)
+  private
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetAlt: string;
+    procedure SetAlt(const AValue: string);
+  public
+    property Src: string read GetSrc write SetSrc; // resolved against the document base URL
+    property Alt: string read GetAlt write SetAlt;
+  end;
+
+  TGpHTMLInputElement = class(TGpElement)
+  private
+    FValue: string;
+    FValueDirty: Boolean;
+    FChecked: Boolean;
+    FCheckedDirty: Boolean;
+    function GetInputType: string;
+    procedure SetInputType(const AValue: string);
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetChecked: Boolean;
+    procedure SetChecked(const AValue: Boolean);
+    function GetDefaultValue: string;
+    procedure SetDefaultValue(const AValue: string);
+    function GetDefaultChecked: Boolean;
+    procedure SetDefaultChecked(const AValue: Boolean);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetReadOnly: Boolean;
+    procedure SetReadOnly(const AValue: Boolean);
+  public
+    property &Type: string read GetInputType write SetInputType;
+    property Value: string read GetValue write SetValue;
+    property DefaultValue: string read GetDefaultValue write SetDefaultValue;
+    property Checked: Boolean read GetChecked write SetChecked;
+    property DefaultChecked: Boolean read GetDefaultChecked write SetDefaultChecked;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property ReadOnly: Boolean read GetReadOnly write SetReadOnly;
+  end;
+
+  TGpHTMLButtonElement = class(TGpElement)
+  private
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetButtonType: string;
+    procedure SetButtonType(const AValue: string);
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+  public
+    property &Type: string read GetButtonType write SetButtonType;
+    property Value: string read GetValue write SetValue;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+  end;
+
+  TGpHTMLTextAreaElement = class(TGpElement)
+  private
+    FValue: string;
+    FValueDirty: Boolean;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetDefaultValue: string;
+    procedure SetDefaultValue(const AValue: string);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetReadOnly: Boolean;
+    procedure SetReadOnly(const AValue: Boolean);
+  public
+    property Value: string read GetValue write SetValue;
+    property DefaultValue: string read GetDefaultValue write SetDefaultValue;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property ReadOnly: Boolean read GetReadOnly write SetReadOnly;
+  end;
+
+  TGpHTMLOptionElement = class(TGpElement)
+  private
+    FSelected: Boolean;
+    FSelectedDirty: Boolean;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetSelected: Boolean;
+    procedure SetSelected(const AValue: Boolean);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetText: string;
+    procedure SetText(const AValue: string);
+    function GetLabel: string;
+    procedure SetLabel(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+    property Selected: Boolean read GetSelected write SetSelected;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property Text: string read GetText write SetText;
+    property &Label: string read GetLabel write SetLabel;
+  end;
+
+  TGpHTMLSelectElement = class(TGpElement)
+  private
+    FSelectionSet: Boolean; // value/selectedIndex set explicitly (suppresses first-option default)
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetSelectedIndex: Integer;
+    procedure SetSelectedIndex(const AValue: Integer);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+  public
+    property Value: string read GetValue write SetValue;
+    property SelectedIndex: Integer read GetSelectedIndex write SetSelectedIndex;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    function Options: TGpHTMLCollection; // caller-owned; HTMLOptionsCollection staged as HTMLCollection
+  end;
+
+// CSSStyleDeclaration (Phase 3 step 29, staged minimal): bound to an element's
   // `style` attribute. No computed values, no shorthand expansion/normalization,
   // no cascaded-style read; reads inline `style` only. SetProperty/RemoveProperty
   // emit `attributes` mutation (via element.SetAttribute/RemoveAttribute).
@@ -550,12 +696,21 @@ type
 
   TGpDocumentMode = (gpDocNoQuirks, gpDocLimitedQuirks, gpDocQuirks);
 
+  TGpReadyState = (gpReadyLoading, gpReadyInteractive, gpReadyComplete);
+
   TGpDocument = class(TGpNode)
   private
-    FDocumentElement: TGpElement;
-    FTitle: string;
     FScriptingEnabled: Boolean;
     FMode: TGpDocumentMode;
+    FReadyState: TGpReadyState;
+    FURL: string;
+    function GetDocumentElement: TGpElement;
+    function GetHead: TGpElement;
+    function GetBody: TGpElement;
+    procedure SetBody(const AValue: TGpElement);
+    function GetTitle: string;
+    procedure SetTitle(const AValue: string);
+    function GetBaseURI: string;
   public
     constructor Create;
     class function Parse(const AHtml: string): TGpDocument; overload; static;
@@ -576,11 +731,16 @@ type
     function CreateRange: TGpRange;
     function CreateNodeIterator(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpNodeIterator;
     function CreateTreeWalker(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpTreeWalker;
-    { Parser-facing: called by the tree builder when parsing finishes to
-      resolve DocumentElement/Title from the built tree. }
+    { Parser-facing: called by the tree builder when parsing finishes.
+      DocumentElement/Title/Head/Body are computed live, so this is a no-op. }
     procedure FinishParsing;
-    property DocumentElement: TGpElement read FDocumentElement;
-    property Title: string read FTitle;
+    property DocumentElement: TGpElement read GetDocumentElement;
+    property Head: TGpElement read GetHead;
+    property Body: TGpElement read GetBody write SetBody;
+    property Title: string read GetTitle write SetTitle;
+    property ReadyState: TGpReadyState read FReadyState write FReadyState;
+    property URL: string read FURL write FURL;
+    property BaseURI: string read GetBaseURI;
     // Whether scripting is enabled for this document (set by the parser;
     // drives <noscript> parsing/serialization). False for a fresh document.
     property ScriptingEnabled: Boolean read FScriptingEnabled write FScriptingEnabled;
@@ -601,7 +761,8 @@ implementation
 
 uses
   Gp.Css, // selector engine; Gp.Css interface uses Gp.Dom (implementation-level cycle)
-  Gp.Html.TreeBuilder; // direct Dom building for Parse/fragment parsing (PLAN 23.g)
+  Gp.Html.TreeBuilder, // direct Dom building for Parse/fragment parsing (PLAN 23.g)
+  Gp.Url; // URL resolution for reflected href/src and document baseURI (26.b/26.c)
 
 // ---------- mutation observation ----------
 
@@ -2154,11 +2315,11 @@ begin
   case FKind of
     gpNodeElement:
       begin
-        // PLAN 24.b: <template> clones into a TGpTemplateElement + its Content
-        if (FName = 'template') and IsHTMLSerializationNamespace(FNamespaceURI) then
-          Result := TGpTemplateElement.Create
-        else
-          Result := TGpElement.Create(FName);
+        // Clone through the tag factory (26.b): template and the TGpHTML*
+        // subclasses keep their class; per-instance form state (dirty
+        // value/checked/selectedness) resets to attribute defaults, as in
+        // the spec's clone steps. Namespace/prefix/local name copied below.
+        Result := TGpElement.CreateForTag(FName, FNamespaceURI);
         Result.FName := FName;
         Result.FAttributes := Copy(FAttributes);
       end;
@@ -3762,6 +3923,48 @@ begin
   SplitQualifiedName(ATagName, FPrefix, FLocalName);
 end;
 
+class function TGpElement.CreateForTag(const ATagName: string;
+  const ANamespaceURI: string): TGpElement;
+var
+  LowerName: string;
+  IsHTML: Boolean;
+begin
+  IsHTML := (ANamespaceURI = '') or (ANamespaceURI = 'http://www.w3.org/1999/xhtml');
+  LowerName := LowerCase(ATagName);
+  Result := nil;
+  if IsHTML then
+  begin
+    if LowerName = 'template' then
+      Result := TGpTemplateElement.Create
+    else if LowerName = 'a' then
+      Result := TGpHTMLAnchorElement.Create(ATagName)
+    else if LowerName = 'img' then
+      Result := TGpHTMLImageElement.Create(ATagName)
+    else if LowerName = 'input' then
+      Result := TGpHTMLInputElement.Create(ATagName)
+    else if LowerName = 'button' then
+      Result := TGpHTMLButtonElement.Create(ATagName)
+    else if LowerName = 'textarea' then
+      Result := TGpHTMLTextAreaElement.Create(ATagName)
+    else if LowerName = 'option' then
+      Result := TGpHTMLOptionElement.Create(ATagName)
+    else if LowerName = 'select' then
+      Result := TGpHTMLSelectElement.Create(ATagName);
+  end;
+  if Result = nil then
+  begin
+    if IsHTML and (ANamespaceURI = '') then
+      Result := TGpElement.Create(ATagName)
+    else
+      Result := TGpElement.Create(ATagName, ANamespaceURI);
+    Exit;
+  end;
+  // Dispatched subclasses are built through the single-argument constructor
+  // (lowercased name, empty namespace); restore the explicit namespace.
+  if ANamespaceURI <> '' then
+    Result.FNamespaceURI := ANamespaceURI;
+end;
+
 procedure TGpElement.AssignAttributes(const AAttrs: TArray<TGpAttr>);
 begin
   FAttributes := Copy(AAttrs, 0, Length(AAttrs));
@@ -4045,14 +4248,76 @@ begin
   Result := GetAttributeOrDefault('id', '');
 end;
 
+procedure TGpElement.SetId(const AValue: string);
+begin
+  SetAttribute('id', AValue);
+end;
+
 function TGpElement.GetClassNameAttr: string;
 begin
   Result := GetAttributeOrDefault('class', '');
 end;
 
+procedure TGpElement.SetClassNameAttr(const AValue: string);
+begin
+  SetAttribute('class', AValue);
+end;
+
 function TGpElement.GetTagName: string;
 begin
   Result := FName;
+end;
+
+function TGpElement.GetHidden: Boolean;
+begin
+  // Boolean reflection staged: any present value reads True (the spec's
+  // "until-found" state is not distinguished).
+  Result := HasAttribute('hidden');
+end;
+
+procedure TGpElement.SetHidden(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('hidden', '')
+  else
+    RemoveAttribute('hidden');
+end;
+
+function TGpElement.GetTitle: string;
+begin
+  Result := GetAttributeOrDefault('title', '');
+end;
+
+procedure TGpElement.SetTitle(const AValue: string);
+begin
+  SetAttribute('title', AValue);
+end;
+
+function TGpElement.GetLang: string;
+begin
+  Result := GetAttributeOrDefault('lang', '');
+end;
+
+procedure TGpElement.SetLang(const AValue: string);
+begin
+  SetAttribute('lang', AValue);
+end;
+
+function TGpElement.GetDir: string;
+var
+  Raw: string;
+begin
+  // Enumerated reflection: invalid/missing values read as ''.
+  Raw := AsciiLowerStr(GetAttributeOrDefault('dir', ''));
+  if (Raw = 'ltr') or (Raw = 'rtl') or (Raw = 'auto') then
+    Result := Raw
+  else
+    Result := '';
+end;
+
+procedure TGpElement.SetDir(const AValue: string);
+begin
+  SetAttribute('dir', AValue);
 end;
 
 function TGpElement.GetAttributes: TArray<TGpAttr>;
@@ -4063,6 +4328,444 @@ end;
 function TGpElement.AttributesNamedMap: TGpNamedNodeMap;
 begin
   Result := TGpNamedNodeMap.Create(FAttributes);
+end;
+
+// ---------- tag-specific element interfaces (26.b) ----------
+
+// Reflected URL attributes (href/src): the serialized parsed URL resolved
+// against the document base URL; the raw attribute value when resolution
+// fails; '' when the attribute is absent.
+function ResolvedURLAttr(const AElement: TGpElement; const AAttr: string): string;
+var
+  Doc: TGpDocument;
+  Base: TGpUrl;
+  Resolved: TGpUrl;
+begin
+  if not AElement.HasAttribute(AAttr) then
+    Exit('');
+  Result := AElement.GetAttributeOrDefault(AAttr, '');
+  Doc := AElement.OwnerDocument;
+  if Doc = nil then
+    Exit;
+  if not TGpUrl.TryParse(Doc.BaseURI, Base) then
+    Exit;
+  if TGpUrl.TryResolve(Base, Result, Resolved) then
+    Result := Resolved.Serialize;
+end;
+
+procedure SetReflectedURLAttr(const AElement: TGpElement; const AAttr, AValue: string);
+begin
+  AElement.SetAttribute(AAttr, AValue);
+end;
+
+function TGpHTMLAnchorElement.GetHref: string;
+begin
+  Result := ResolvedURLAttr(Self, 'href');
+end;
+
+procedure TGpHTMLAnchorElement.SetHref(const AValue: string);
+begin
+  SetReflectedURLAttr(Self, 'href', AValue);
+end;
+
+function TGpHTMLAnchorElement.GetAnchorText: string;
+begin
+  Result := TextContent;
+end;
+
+procedure TGpHTMLAnchorElement.SetAnchorText(const AValue: string);
+begin
+  TextContent := AValue;
+end;
+
+function TGpHTMLImageElement.GetSrc: string;
+begin
+  Result := ResolvedURLAttr(Self, 'src');
+end;
+
+procedure TGpHTMLImageElement.SetSrc(const AValue: string);
+begin
+  SetReflectedURLAttr(Self, 'src', AValue);
+end;
+
+function TGpHTMLImageElement.GetAlt: string;
+begin
+  Result := GetAttributeOrDefault('alt', '');
+end;
+
+procedure TGpHTMLImageElement.SetAlt(const AValue: string);
+begin
+  SetAttribute('alt', AValue);
+end;
+
+function IsKnownInputType(const AName: string): Boolean;
+const
+  Known: array[0..21] of string = ('hidden', 'text', 'search', 'tel', 'url', 'email',
+    'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number', 'range',
+    'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button');
+begin
+  for var T in Known do
+    if T = AName then
+      Exit(True);
+  Result := False;
+end;
+
+function SanitizeInputValue(const AType, AValue: string): string;
+var
+  Dummy: Double;
+begin
+  // Staged sanitization: only the number type is validated (valid
+  // floating-point or ''); other types pass through unchanged.
+  if AType = 'number' then
+  begin
+    if (AValue <> '') and not TryStrToFloat(AValue, Dummy) then
+      Exit('');
+  end;
+  Result := AValue;
+end;
+
+function TGpHTMLInputElement.GetInputType: string;
+var
+  Raw: string;
+begin
+  Raw := AsciiLowerStr(GetAttributeOrDefault('type', 'text'));
+  if IsKnownInputType(Raw) then
+    Result := Raw
+  else
+    Result := 'text';
+end;
+
+procedure TGpHTMLInputElement.SetInputType(const AValue: string);
+begin
+  SetAttribute('type', AValue);
+end;
+
+function TGpHTMLInputElement.GetValue: string;
+begin
+  if GetInputType = 'file' then
+    Exit('');
+  if FValueDirty then
+    Exit(SanitizeInputValue(GetInputType, FValue));
+  Result := SanitizeInputValue(GetInputType, GetAttributeOrDefault('value', ''));
+end;
+
+procedure TGpHTMLInputElement.SetValue(const AValue: string);
+begin
+  if GetInputType = 'file' then
+  begin
+    // Only the empty string is assignable for file inputs (staged).
+    if AValue <> '' then
+      Exit;
+    FValue := '';
+    FValueDirty := True;
+    Exit;
+  end;
+  FValue := AValue;
+  FValueDirty := True;
+end;
+
+function TGpHTMLInputElement.GetDefaultValue: string;
+begin
+  Result := GetAttributeOrDefault('value', '');
+end;
+
+procedure TGpHTMLInputElement.SetDefaultValue(const AValue: string);
+begin
+  SetAttribute('value', AValue);
+end;
+
+function TGpHTMLInputElement.GetChecked: Boolean;
+begin
+  if FCheckedDirty then
+    Exit(FChecked);
+  Result := HasAttribute('checked');
+end;
+
+procedure TGpHTMLInputElement.SetChecked(const AValue: Boolean);
+begin
+  FChecked := AValue;
+  FCheckedDirty := True;
+end;
+
+function TGpHTMLInputElement.GetDefaultChecked: Boolean;
+begin
+  Result := HasAttribute('checked');
+end;
+
+procedure TGpHTMLInputElement.SetDefaultChecked(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('checked', '')
+  else
+    RemoveAttribute('checked');
+end;
+
+function TGpHTMLInputElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLInputElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLInputElement.GetReadOnly: Boolean;
+begin
+  Result := HasAttribute('readonly');
+end;
+
+procedure TGpHTMLInputElement.SetReadOnly(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('readonly', '')
+  else
+    RemoveAttribute('readonly');
+end;
+
+function TGpHTMLButtonElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLButtonElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLButtonElement.GetButtonType: string;
+var
+  Raw: string;
+begin
+  Raw := AsciiLowerStr(GetAttributeOrDefault('type', 'submit'));
+  if (Raw = 'submit') or (Raw = 'reset') or (Raw = 'button') then
+    Result := Raw
+  else
+    Result := 'submit';
+end;
+
+procedure TGpHTMLButtonElement.SetButtonType(const AValue: string);
+begin
+  SetAttribute('type', AValue);
+end;
+
+function TGpHTMLButtonElement.GetValue: string;
+begin
+  Result := GetAttributeOrDefault('value', '');
+end;
+
+procedure TGpHTMLButtonElement.SetValue(const AValue: string);
+begin
+  SetAttribute('value', AValue);
+end;
+
+function TGpHTMLTextAreaElement.GetValue: string;
+begin
+  if FValueDirty then
+    Exit(FValue);
+  Result := TextContent;
+end;
+
+procedure TGpHTMLTextAreaElement.SetValue(const AValue: string);
+begin
+  FValue := AValue;
+  FValueDirty := True;
+end;
+
+function TGpHTMLTextAreaElement.GetDefaultValue: string;
+begin
+  Result := TextContent;
+end;
+
+procedure TGpHTMLTextAreaElement.SetDefaultValue(const AValue: string);
+begin
+  TextContent := AValue;
+end;
+
+function TGpHTMLTextAreaElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLTextAreaElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLTextAreaElement.GetReadOnly: Boolean;
+begin
+  Result := HasAttribute('readonly');
+end;
+
+procedure TGpHTMLTextAreaElement.SetReadOnly(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('readonly', '')
+  else
+    RemoveAttribute('readonly');
+end;
+
+function TGpHTMLOptionElement.GetValue: string;
+begin
+  if HasAttribute('value') then
+    Exit(GetAttributeOrDefault('value', ''));
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOptionElement.SetValue(const AValue: string);
+begin
+  SetAttribute('value', AValue);
+end;
+
+function TGpHTMLOptionElement.GetSelected: Boolean;
+begin
+  if FSelectedDirty then
+    Exit(FSelected);
+  Result := HasAttribute('selected');
+end;
+
+procedure TGpHTMLOptionElement.SetSelected(const AValue: Boolean);
+begin
+  FSelected := AValue;
+  FSelectedDirty := True;
+end;
+
+function TGpHTMLOptionElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLOptionElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLOptionElement.GetText: string;
+begin
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOptionElement.SetText(const AValue: string);
+begin
+  TextContent := AValue;
+end;
+
+function TGpHTMLOptionElement.GetLabel: string;
+begin
+  if HasAttribute('label') then
+    Exit(GetAttributeOrDefault('label', ''));
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOptionElement.SetLabel(const AValue: string);
+begin
+  SetAttribute('label', AValue);
+end;
+
+procedure CollectOptionElements(const ARoot: TGpNode; var AList: TArray<TGpHTMLOptionElement>);
+begin
+  if ARoot = nil then
+    Exit;
+  for var C in ARoot.ChildNodes do
+  begin
+    if (C is TGpHTMLOptionElement) then
+    begin
+      SetLength(AList, Length(AList) + 1);
+      AList[High(AList)] := TGpHTMLOptionElement(C);
+    end;
+    CollectOptionElements(C, AList);
+  end;
+end;
+
+function TGpHTMLSelectElement.GetValue: string;
+var
+  Options: TArray<TGpHTMLOptionElement>;
+  Idx: Integer;
+begin
+  Idx := GetSelectedIndex;
+  if Idx < 0 then
+    Exit('');
+  CollectOptionElements(Self, Options);
+  if Idx < Length(Options) then
+    Result := Options[Idx].Value
+  else
+    Result := '';
+end;
+
+procedure TGpHTMLSelectElement.SetValue(const AValue: string);
+var
+  Options: TArray<TGpHTMLOptionElement>;
+  Matched: Boolean;
+begin
+  FSelectionSet := True;
+  CollectOptionElements(Self, Options);
+  Matched := False;
+  for var O in Options do
+  begin
+    if (not Matched) and (O.Value = AValue) then
+    begin
+      O.Selected := True;
+      Matched := True;
+    end
+    else
+      O.Selected := False;
+  end;
+end;
+
+function TGpHTMLSelectElement.GetSelectedIndex: Integer;
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  CollectOptionElements(Self, Options);
+  for var I := 0 to High(Options) do
+    if Options[I].Selected then
+      Exit(I);
+  // Single-selects default to the first option when none is selected
+  // (the parser sets its selectedness; staged here at read time, unless a
+  // selection was explicitly set to none).
+  if (Length(Options) > 0) and not HasAttribute('multiple') and not FSelectionSet then
+    Exit(0);
+  Result := -1;
+end;
+
+procedure TGpHTMLSelectElement.SetSelectedIndex(const AValue: Integer);
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  FSelectionSet := True;
+  CollectOptionElements(Self, Options);
+  for var I := 0 to High(Options) do
+    Options[I].Selected := (I = AValue);
+end;
+
+function TGpHTMLSelectElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLSelectElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLSelectElement.Options: TGpHTMLCollection;
+begin
+  Result := GetElementsByTagName('option');
 end;
 
 constructor TGpNamedNodeMap.Create(const AItems: TArray<TGpAttr>);
@@ -4414,25 +5117,184 @@ begin
   Result := TGpHTMLCollection.CreateByClassName(Self, AClassName);
 end;
 
+function IsHTMLDocElement(N: TGpNode; const AName: string): Boolean;
+begin
+  Result := (N <> nil) and (N.Kind = gpNodeElement) and
+    ((N.NamespaceURI = '') or (N.NamespaceURI = 'http://www.w3.org/1999/xhtml')) and
+    SameText(N.Name, AName);
+end;
+
+function FirstChildElementNamed(const AParent: TGpNode; const AName: string): TGpElement;
+begin
+  Result := nil;
+  if AParent = nil then
+    Exit;
+  for var C in AParent.ChildNodes do
+    if IsHTMLDocElement(C, AName) then
+      Exit(TGpElement(C));
+end;
+
+function FindFirstTitleElement(const ANode: TGpNode): TGpElement;
+begin
+  Result := nil;
+  if ANode = nil then
+    Exit;
+  for var C in ANode.ChildNodes do
+  begin
+    if IsHTMLDocElement(C, 'title') then
+      Exit(TGpElement(C));
+    Result := FindFirstTitleElement(C);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
+function FindBaseHrefElement(const ANode: TGpNode): TGpElement;
+begin
+  Result := nil;
+  if ANode = nil then
+    Exit;
+  for var C in ANode.ChildNodes do
+  begin
+    if IsHTMLDocElement(C, 'base') and TGpElement(C).HasAttribute('href') then
+      Exit(TGpElement(C));
+    Result := FindBaseHrefElement(C);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
+function StripCollapseWhitespace(const S: string): string;
+var
+  I: Integer;
+  InWS: Boolean;
+begin
+  Result := '';
+  InWS := True; // suppress leading whitespace
+  for I := 1 to Length(S) do
+    if S[I] in [#9, #10, #12, #13, ' '] then
+    begin
+      if not InWS then
+        Result := Result + ' ';
+      InWS := True;
+    end
+    else
+    begin
+      Result := Result + S[I];
+      InWS := False;
+    end;
+  if (Length(Result) > 0) and (Result[Length(Result)] = ' ') then
+    SetLength(Result, Length(Result) - 1);
+end;
+
 constructor TGpDocument.Create;
 begin
   inherited Create(gpNodeDocument);
-  FDocumentElement := nil;
-  FTitle := '';
   FScriptingEnabled := False;
   FMode := gpDocNoQuirks;
+  FReadyState := gpReadyComplete;
+  FURL := 'about:blank';
 end;
 
 procedure TGpDocument.FinishParsing;
+begin
+  // DocumentElement/Title/Head/Body are computed live (26.c); nothing to cache.
+end;
+
+function TGpDocument.GetDocumentElement: TGpElement;
+begin
+  Result := nil;
+  for var C in ChildNodes do
+    if C.Kind = gpNodeElement then
+      Exit(TGpElement(C));
+end;
+
+function TGpDocument.GetHead: TGpElement;
+var
+  DocEl: TGpElement;
+begin
+  Result := nil;
+  DocEl := GetDocumentElement;
+  if DocEl <> nil then
+    Result := FirstChildElementNamed(DocEl, 'head');
+end;
+
+function TGpDocument.GetBody: TGpElement;
+var
+  DocEl: TGpElement;
+begin
+  Result := nil;
+  DocEl := GetDocumentElement;
+  if DocEl = nil then
+    Exit;
+  for var C in DocEl.ChildNodes do
+    if IsHTMLDocElement(C, 'body') or IsHTMLDocElement(C, 'frameset') then
+      Exit(TGpElement(C));
+end;
+
+procedure TGpDocument.SetBody(const AValue: TGpElement);
+var
+  Current: TGpElement;
+  DocEl: TGpElement;
+begin
+  // Staged: the spec throws unless the value is a body/frameset element.
+  if AValue = nil then
+    Exit;
+  if not (IsHTMLDocElement(AValue, 'body') or IsHTMLDocElement(AValue, 'frameset')) then
+    Exit;
+  Current := GetBody;
+  if AValue = Current then
+    Exit;
+  if Current <> nil then
+  begin
+    if Current.Parent <> nil then
+      Current.Parent.ReplaceChild(AValue, Current);
+    Exit;
+  end;
+  DocEl := GetDocumentElement;
+  if DocEl <> nil then
+    DocEl.AppendChild(AValue);
+end;
+
+function TGpDocument.GetTitle: string;
 var
   TitleEl: TGpElement;
 begin
-  FDocumentElement := TGpDom.QuerySelector(Self, 'html');
-  TitleEl := TGpDom.QuerySelector(Self, 'title');
-  if TitleEl <> nil then
-    FTitle := TitleEl.TextContent
-  else
-    FTitle := '';
+  TitleEl := FindFirstTitleElement(Self);
+  if TitleEl = nil then
+    Exit('');
+  Result := StripCollapseWhitespace(TitleEl.TextContent);
+end;
+
+procedure TGpDocument.SetTitle(const AValue: string);
+var
+  TitleEl, HeadEl: TGpElement;
+begin
+  TitleEl := FindFirstTitleElement(Self);
+  if TitleEl = nil then
+  begin
+    HeadEl := GetHead;
+    if HeadEl = nil then
+      Exit; // nowhere to put the title: ignored (spec)
+    TitleEl := TGpElement.CreateForTag('title', 'http://www.w3.org/1999/xhtml');
+    TitleEl.FOwnerDocument := Self;
+    HeadEl.AppendChild(TitleEl);
+  end;
+  TitleEl.TextContent := AValue;
+end;
+
+function TGpDocument.GetBaseURI: string;
+var
+  BaseEl: TGpElement;
+  Base, Resolved: TGpUrl;
+begin
+  Result := FURL;
+  BaseEl := FindBaseHrefElement(Self);
+  if BaseEl = nil then
+    Exit;
+  if TGpUrl.TryParse(FURL, Base) and
+     TGpUrl.TryResolve(Base, BaseEl.GetAttributeOrDefault('href', ''), Resolved) then
+    Result := Resolved.Serialize;
 end;
 
 class function TGpDocument.Parse(const AHtml: string): TGpDocument;
@@ -4477,7 +5339,7 @@ end;
 
 function TGpDocument.CreateElement(const ATagName: string): TGpElement;
 begin
-  Result := TGpElement.Create(ATagName);
+  Result := TGpElement.CreateForTag(ATagName, '');
   Result.FOwnerDocument := Self;
   if Result is TGpTemplateElement then
     TGpTemplateElement(Result).FContent.FOwnerDocument := Self;
@@ -4485,10 +5347,13 @@ end;
 
 function TGpDocument.CreateElementNS(const ANamespaceURI, AQualifiedName: string): TGpElement;
 begin
-  Result := CreateElement(AQualifiedName);
-  Result.FName := AQualifiedName; // TGpElement lower-cases; restore source case
+  Result := TGpElement.CreateForTag(AQualifiedName, ANamespaceURI);
+  Result.FName := AQualifiedName; // single-arg factory path lower-cases; restore source case
   Result.FNamespaceURI := ANamespaceURI;
   SplitQualifiedName(AQualifiedName, Result.FPrefix, Result.FLocalName);
+  Result.FOwnerDocument := Self;
+  if Result is TGpTemplateElement then
+    TGpTemplateElement(Result).FContent.FOwnerDocument := Self;
 end;
 
 function TGpDocument.CreateTextNode(const AData: string): TGpText;
