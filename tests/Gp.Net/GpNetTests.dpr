@@ -178,6 +178,19 @@ begin
       TGpUrl.TryParse('http://example.com/', Url);
       CheckStr(CookieJar.Get(Url), 'session=abc123', 'cookie jar get matching');
 
+      TGpUrl.TryParse('http://sub.example.com/', Url);
+      CheckStr(CookieJar.Get(Url), 'session=abc123', 'cookie jar get matching subdomain');
+
+      { Same name + domain + path replaces the existing cookie. }
+      var C1Replacement: TGpCookie;
+      C1Replacement := C1;
+      C1Replacement.Value := 'updated';
+      CookieJar.Add(C1Replacement);
+      CheckInt(CookieJar.Count, 1, 'cookie jar replacement keeps count');
+      CheckStr(CookieJar.Get(Url), 'session=updated', 'cookie jar replacement value');
+      C1Replacement.Value := 'abc123';
+      CookieJar.Add(C1Replacement);
+
       TGpUrl.TryParse('http://other.com/', Url);
       CheckStr(CookieJar.Get(Url), '', 'cookie jar get non-matching domain');
 

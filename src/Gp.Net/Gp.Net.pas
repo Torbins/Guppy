@@ -174,7 +174,7 @@ type
 implementation
 
 uses
-  System.IOUtils,
+  System.DateUtils, System.IOUtils,
   Gp.TextEncoding;
 
 { TGpNetError }
@@ -200,6 +200,63 @@ begin
     if (C >= 'A') and (C <= 'Z') then
       Result[I] := Char(Ord(C) + 32);
   end;
+end;
+
+function MonthFromName(const S: string): Integer;
+const
+  CMonthNames: array[1..12] of string = (
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec');
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 1 to 12 do
+    if SameText(CMonthNames[I], S) then
+      Exit(I);
+end;
+
+function TryParseHttpDate(const S: string; out ADate: TDateTime): Boolean;
+var
+  Cleaned: string;
+  Parts: TArray<string>;
+  TimeParts: TArray<string>;
+  Day, Month, Year, Hour, Minute, Second: Integer;
+  UtcDate: TDateTime;
+begin
+  Result := False;
+  Cleaned := StringReplace(S, ',', ' ', [rfReplaceAll]);
+  Cleaned := StringReplace(Cleaned, '-', ' ', [rfReplaceAll]);
+  Parts := Cleaned.Split([' '], TStringSplitOptions.ExcludeEmpty);
+  if Length(Parts) < 5 then
+    Exit;
+  if not TryStrToInt(Parts[1], Day) then
+    Exit;
+  Month := MonthFromName(Parts[2]);
+  if Month = 0 then
+    Exit;
+  if not TryStrToInt(Parts[3], Year) then
+    Exit;
+  if Length(Parts[3]) = 2 then
+  begin
+    if Year <= 68 then
+      Year := Year + 2000
+    else
+      Year := Year + 1900;
+  end;
+  TimeParts := Parts[4].Split([':']);
+  if Length(TimeParts) < 3 then
+    Exit;
+  if not TryStrToInt(TimeParts[0], Hour) then
+    Exit;
+  if not TryStrToInt(TimeParts[1], Minute) then
+    Exit;
+  if not TryStrToInt(TimeParts[2], Second) then
+    Exit;
+  if not TryEncodeDateTime(Year, Month, Day, Hour, Minute, Second, 0, UtcDate) then
+    Exit;
+  ADate := TTimeZone.Local.ToLocalTime(UtcDate);
+  Result := True;
 end;
 
 { TGpHeaders }
@@ -341,7 +398,7 @@ function TGpCookieJar.MatchesDomain(const ACookieDomain, AUrlHost: string): Bool
 var
   CDomain: string;
   LHost: string;
-  Tail: string;
+  PrefixLen: Integer;
 begin
   CDomain := ACookieDomain;
   LHost := LowerAscii(AUrlHost);
@@ -356,13 +413,28 @@ begin
   { URL host must be longer than cookie domain for a suffix match. }
   if Length(LHost) <= Length(CDomain) then
     Exit(False);
-  Tail := Copy(LHost, 1, Length(LHost) - Length(CDomain) - 1);
-  Result := (Tail <> '') and (Tail[Length(Tail)] = '.') and
-    (Copy(LHost, Length(LHost) - Length(CDomain) + 1, Length(CDomain)) = CDomain);
+  PrefixLen := Length(LHost) - Length(CDomain);
+  Result := (PrefixLen > 0) and (LHost[PrefixLen] = '.') and
+    (Copy(LHost, PrefixLen + 1, Length(CDomain)) = CDomain);
 end;
 
 procedure TGpCookieJar.Add(const ACookie: TGpCookie);
+var
+  I: Integer;
+  SameCookie: Boolean;
 begin
+  for I := 0 to Length(FCookies) - 1 do
+  begin
+    SameCookie :=
+      (FCookies[I].Name = ACookie.Name) and
+      (LowerAscii(FCookies[I].Domain) = LowerAscii(ACookie.Domain)) and
+      (FCookies[I].Path = ACookie.Path);
+    if SameCookie then
+    begin
+      FCookies[I] := ACookie;
+      Exit;
+    end;
+  end;
   SetLength(FCookies, Length(FCookies) + 1);
   FCookies[High(FCookies)] := ACookie;
 end;
@@ -383,6 +455,8 @@ begin
       if C.Expires < ANow then
         Continue;
     end;
+    if C.Secure and not AUrl.IsHttps then
+      Continue;
     if not MatchesDomain(C.Domain, AUrl.HostName) then
       Continue;
     { Path match: cookie path is a prefix of the URL path. }
@@ -495,6 +569,7 @@ var
   Location: string;
   NewUrl: TGpUrl;
   Req: TGpRequest;
+  IsRedirect: Boolean;
 begin
   Result := Default(TGpResult<TGpResponse, TGpNetError>);
   if not ARequest.Url.IsValid then
@@ -536,20 +611,28 @@ begin
 
     if not Resp.IsOk then
       Exit(Resp);
+    if (Cancellation <> nil) and Cancellation.IsCancelled then
+      Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+        TGpNetError.Create(GpNetCancelled, 'Request cancelled')));
 
     StatusCode := Resp.Value.StatusCode;
 
     { Follow redirects. }
-    if ((StatusCode = 301) or (StatusCode = 302) or (StatusCode = 303) or
-        (StatusCode = 307) or (StatusCode = 308)) and
-       (Redirects < FMaxRedirects) then
+    IsRedirect :=
+      (StatusCode = 301) or (StatusCode = 302) or (StatusCode = 303) or
+      (StatusCode = 307) or (StatusCode = 308);
+    if IsRedirect then
     begin
       Location := Resp.Value.Headers.Get('Location');
       if Location = '' then
         Break;  // redirect without Location; return the 3xx response
-      NewUrl := Url.Resolve(Location);
+      if not TGpUrl.TryResolve(Url, Location, NewUrl) then
+        Break;
       if not NewUrl.IsValid then
         Break;
+      if Redirects >= FMaxRedirects then
+        Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetTooManyRedirects, 'Too many redirects')));
       { 303 (and 301/302 from POST historically) switch to GET without body;
         307/308 keep method and body. }
       if (StatusCode = 303) or
@@ -565,10 +648,6 @@ begin
 
     Break;
   end;
-
-  if Redirects >= FMaxRedirects then
-    Exit(TGpResult<TGpResponse, TGpNetError>.Err(
-      TGpNetError.Create(GpNetTooManyRedirects, 'Too many redirects')));
 
   Result := Resp;
 end;
@@ -621,17 +700,25 @@ begin
   if Path = '' then
     Exit(TGpResult<TGpResponse, TGpNetError>.Err(
       TGpNetError.Create(GpNetInvalidUrl, 'file: URL has no path')));
-  if not TFile.Exists(Path) then
-    Exit(TGpResult<TGpResponse, TGpNetError>.Err(
-      TGpNetError.Create(GpNetConnectionFailed, 'file not found: ' + Path)));
-  Reply := Default(TGpResponse);
-  Reply.StatusCode := 200;
-  Reply.StatusText := 'OK';
-  Reply.Url := AUrl;
-  Reply.Headers := Default(TGpHeaders);
-  Reply.Headers.Add('Content-Length', IntToStr(TFile.GetSize(Path)));
-  Reply.Body := TFile.ReadAllBytes(Path);
-  Result := TGpResult<TGpResponse, TGpNetError>.Ok(Reply);
+
+  try
+    if not TFile.Exists(Path) then
+      Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+        TGpNetError.Create(GpNetConnectionFailed, 'file not found: ' + Path)));
+
+    Reply := Default(TGpResponse);
+    Reply.StatusCode := 200;
+    Reply.StatusText := 'OK';
+    Reply.Url := AUrl;
+    Reply.Headers := Default(TGpHeaders);
+    Reply.Body := TFile.ReadAllBytes(Path);
+    Reply.Headers.Add('Content-Length', IntToStr(Length(Reply.Body)));
+    Result := TGpResult<TGpResponse, TGpNetError>.Ok(Reply);
+  except
+    on E: Exception do
+      Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+        TGpNetError.Create(GpNetConnectionFailed, E.Message)));
+  end;
 end;
 
 { ---------- scheme: http:/https: (via sink) ---------- }
@@ -647,44 +734,107 @@ begin
   if FCookieJar.Get(Req.Url) <> '' then
     Req.Headers.Add('Cookie', FCookieJar.Get(Req.Url));
 
-  Result := FSink.Send(Req, ARequest.Cancellation);
+  try
+    Result := FSink.Send(Req, ARequest.Cancellation);
+  except
+    on E: Exception do
+      Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+        TGpNetError.Create(GpNetConnectionFailed, E.Message)));
+  end;
   if not Result.IsOk then
     Exit;
 
-  { Store Set-Cookie cookies from the response (minimal parsing). }
+  { Store Set-Cookie cookies from the response. }
   StoreSetCookies(Result.Value);
 end;
 
 procedure TGpHttpClient.StoreSetCookies(const AResponse: TGpResponse);
 var
   Header: string;
-  Name, Value, Rest: string;
-  EqPos, SemiPos: Integer;
+  Parts: TArray<string>;
+  FirstPart, AttrPart, AttrName, AttrValue: string;
+  EqPos, I: Integer;
   Cookie: TGpCookie;
+  MaxAge: Int64;
+  HasMaxAge: Boolean;
+  ExpiresText: string;
+  RequestHost: string;
 begin
   for Header in AResponse.Headers.GetAll('Set-Cookie') do
   begin
-    Cookie := Default(TGpCookie);
-    EqPos := Pos('=', Header);
+    Parts := Header.Split([';']);
+    if Length(Parts) = 0 then
+      Continue;
+    FirstPart := Trim(Parts[0]);
+    EqPos := Pos('=', FirstPart);
     if EqPos <= 0 then
       Continue;
-    Name := Copy(Header, 1, EqPos - 1);
-    Rest := Copy(Header, EqPos + 1, Length(Header) - EqPos);
-    SemiPos := Pos(';', Rest);
-    if SemiPos > 0 then
-    begin
-      Value := Copy(Rest, 1, SemiPos - 1);
-      { attributes are ignored for now (staged subset) }
-    end
-    else
-      Value := Rest;
-    Cookie.Name := Name;
-    Cookie.Value := Value;
-    Cookie.Domain := '';
+
+    Cookie := Default(TGpCookie);
+    Cookie.Name := Trim(Copy(FirstPart, 1, EqPos - 1));
+    Cookie.Value := Trim(Copy(FirstPart, EqPos + 1, Length(FirstPart) - EqPos));
+    if Cookie.Name = '' then
+      Continue;
+
+    RequestHost := AResponse.Url.HostName;
+    Cookie.Domain := RequestHost;
     Cookie.Path := '/';
     Cookie.Expires := 0;
     Cookie.HttpOnly := False;
     Cookie.Secure := False;
+    HasMaxAge := False;
+    ExpiresText := '';
+
+    for I := 1 to Length(Parts) - 1 do
+    begin
+      AttrPart := Trim(Parts[I]);
+      AttrName := AttrPart;
+      AttrValue := '';
+      EqPos := Pos('=', AttrPart);
+      if EqPos > 0 then
+      begin
+        AttrName := Trim(Copy(AttrPart, 1, EqPos - 1));
+        AttrValue := Trim(Copy(AttrPart, EqPos + 1, Length(AttrPart) - EqPos));
+      end;
+      AttrName := LowerAscii(AttrName);
+
+      if AttrName = 'domain' then
+      begin
+        if AttrValue <> '' then
+        begin
+          if AttrValue[1] = '.' then
+            AttrValue := Copy(AttrValue, 2, Length(AttrValue) - 1);
+          if AttrValue <> '' then
+            Cookie.Domain := LowerAscii(AttrValue);
+        end;
+      end
+      else if AttrName = 'path' then
+      begin
+        if (AttrValue <> '') and (AttrValue[1] = '/') then
+          Cookie.Path := AttrValue;
+      end
+      else if AttrName = 'expires' then
+        ExpiresText := AttrValue
+      else if AttrName = 'max-age' then
+      begin
+        if TryStrToInt64(AttrValue, MaxAge) then
+        begin
+          HasMaxAge := True;
+          if MaxAge <= 0 then
+            Cookie.Expires := EncodeDate(2000, 1, 1)
+          else
+            Cookie.Expires := Now + (MaxAge / SecsPerDay);
+        end;
+      end
+      else if AttrName = 'secure' then
+        Cookie.Secure := True
+      else if AttrName = 'httponly' then
+        Cookie.HttpOnly := True;
+    end;
+
+    if (not HasMaxAge) and (ExpiresText <> '') then
+      TryParseHttpDate(ExpiresText, Cookie.Expires);
+
     FCookieJar.Add(Cookie);
   end;
 end;

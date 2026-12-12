@@ -13,7 +13,7 @@
 - No `xul.dll`, `mozglue.dll`, `nss3.dll`, `gkcodecs.dll`, `lgpllibs.dll`, `omni.ja`, XPCOM, SpiderMonkey, `JSContext`, `jsval`, Gecko runtime, C++ shim.
 - No external JavaScript engine.
 - No LLVM runtime for pure-Pascal `Gp.Js`; LLVM is optional.
-- `System.Net.HttpClient` (Delphi RTL) — default `http:`/`https:` transport for `Gp.Net` (step 19). On Windows this is implemented on top of WinHTTP; no external DLL is required. An alternative WinHTTP (`Winapi.WinHTTP`) sink may be substituted behind `IGpHttpSink` without changing `TGpHttpClient`.
+- `System.Net.HttpClient` (Delphi RTL) — default `http:`/`https:` transport for `Gp.Net` (step 19). On Windows this is implemented on top of WinHTTP; no external DLL is required. An alternative WinHTTP (`Winapi.WinHTTP`) sink may be substituted behind `IGpHttpSink` without changing `TGpHttpClient`. Concrete `TGpHttpSinkHttpClient.ValidateServerCertificateCallback` passes through server-certificate validation; no external TLS package is added.
 
 ## Optional source-built LLVM 24 JIT
 
