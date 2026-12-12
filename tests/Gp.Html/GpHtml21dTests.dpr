@@ -72,6 +72,59 @@ begin
       Inc(Result);
 end;
 
+{ One-shot instance tokenization from a non-Data initial state. }
+procedure TokenizeInitial(const AInput: string; const AState: TGpHtmlTokenizerState;
+  const ATag: string; out ATokens: TArray<TGpHtmlToken>; out AErrors: TArray<TGpHtmlParseError>);
+var
+  Tz: TGpHtmlTokenizer;
+begin
+  Tz.Reset;
+  Tz.SetState(AState);
+  Tz.SetAppropriateEndTag(ATag);
+  ATokens := Tz.Feed(AInput);
+  for var T in Tz.EOF do
+  begin
+    SetLength(ATokens, Length(ATokens) + 1);
+    ATokens[High(ATokens)] := T;
+  end;
+  AErrors := Tz.Errors;
+end;
+
+function StreamedInitialErrors(const AInput: string; const AState: TGpHtmlTokenizerState;
+  const ATag: string; const ASize: Integer): TArray<TGpHtmlParseError>;
+var
+  Tz: TGpHtmlTokenizer;
+  P: Integer;
+begin
+  Tz.Reset;
+  Tz.SetState(AState);
+  Tz.SetAppropriateEndTag(ATag);
+  if ASize <= 0 then
+    Tz.Feed(AInput)
+  else
+  begin
+    P := 1;
+    while P <= Length(AInput) do
+    begin
+      Tz.Feed(Copy(AInput, P, ASize));
+      Inc(P, ASize);
+    end;
+  end;
+  Tz.EOF;
+  Result := Tz.Errors;
+end;
+
+function SameErrors(const A, B: TArray<TGpHtmlParseError>): Boolean;
+begin
+  Result := Length(A) = Length(B);
+  if not Result then
+    Exit;
+  for var I := 0 to High(A) do
+    if (A[I].Code <> B[I].Code) or (A[I].Offset <> B[I].Offset) or
+       (A[I].Line <> B[I].Line) or (A[I].Column <> B[I].Column) then
+      Exit(False);
+end;
+
 var
   Tokens: TArray<TGpHtmlToken>;
   Errors: TArray<TGpHtmlParseError>;
@@ -280,6 +333,167 @@ begin
   Check(HasError(Stream.Errors, 'eof-in-tag'), 'stream errors');
   Stream.Reset;
   Check(Length(Stream.Errors) = 0, 'reset clears errors');
+
+  // ---- non-Data initial states: EOF errors ----
+  TokenizeInitial('foo', gpHtmlStateCDataSection, '', Tokens, Errors);
+  Check(AllText(Tokens) = 'foo', 'cdata eof text');
+  E := Error(Errors, 'eof-in-cdata');
+  Check((E.Offset = 4) and (E.Line = 1) and (E.Column = 4), 'eof-in-cdata position');
+  TokenizeInitial('', gpHtmlStateCDataSection, '', Tokens, Errors);
+  E := Error(Errors, 'eof-in-cdata');
+  Check((E.Offset = 1) and (E.Column = 1), 'eof-in-cdata empty input');
+  TokenizeInitial('a' + #10 + 'b', gpHtmlStateCDataSection, '', Tokens, Errors);
+  E := Error(Errors, 'eof-in-cdata');
+  Check((E.Offset = 4) and (E.Line = 2) and (E.Column = 2), 'eof-in-cdata line 2');
+  TokenizeInitial('foo]]>bar', gpHtmlStateCDataSection, '', Tokens, Errors);
+  Check(AllText(Tokens) = 'foobar', 'cdata closed text + remainder');
+  Check(Length(Errors) = 0, 'cdata closed: no eof error');
+  TokenizeInitial(#$000B, gpHtmlStateCDataSection, '', Tokens, Errors);
+  Check((Length(Errors) = 2) and (Errors[0].Code = 'control-character-in-input-stream') and
+    (Errors[1].Code = 'eof-in-cdata'), 'cdata control then eof');
+  TokenizeInitial(#0 + ']]>x', gpHtmlStateCDataSection, '', Tokens, Errors);
+  Check(AllText(Tokens) = #0 + 'x', 'cdata nul kept as-is');
+  Check(Length(Errors) = 0, 'cdata nul: no error');
+
+  TokenizeInitial('foo</title ', gpHtmlStateRcdata, 'title', Tokens, Errors);
+  Check(AllText(Tokens) = 'foo', 'rcdata eof-in-tag text');
+  Check(CountOf(Tokens, gpHtmlEndTag) = 0, 'rcdata eof-in-tag: no end tag');
+  E := Error(Errors, 'eof-in-tag');
+  Check((E.Offset = 12) and (E.Column = 12), 'rcdata eof-in-tag position');
+  TokenizeInitial('foo</xmp/', gpHtmlStateRawText, 'xmp', Tokens, Errors);
+  E := Error(Errors, 'eof-in-tag');
+  Check((E.Offset = 10) and (E.Column = 10), 'rawtext eof-in-tag position');
+  Check(CountOf(Tokens, gpHtmlEndTag) = 0, 'rawtext eof-in-tag: no end tag');
+  TokenizeInitial('foo</xmp', gpHtmlStateRawText, 'xmp', Tokens, Errors);
+  Check(AllText(Tokens) = 'foo</xmp', 'rawtext unterminated name is text');
+  Check(Length(Errors) = 0, 'rawtext unterminated name: no error');
+
+  TokenizeInitial('<!--test', gpHtmlStateScriptData, 'script', Tokens, Errors);
+  Check(AllText(Tokens) = '<!--test', 'script escaped eof text');
+  E := Error(Errors, 'eof-in-script-html-comment-like-text');
+  Check((E.Offset = 9) and (E.Column = 9), 'script escaped eof position');
+  TokenizeInitial('<!--<script>', gpHtmlStateScriptData, 'script', Tokens, Errors);
+  Check(HasError(Errors, 'eof-in-script-html-comment-like-text'), 'script double-escaped eof');
+  TokenizeInitial('<!--<script>--', gpHtmlStateScriptData, 'script', Tokens, Errors);
+  E := Error(Errors, 'eof-in-script-html-comment-like-text');
+  Check((E.Offset = 15) and (E.Column = 15), 'script double-escaped dash-dash eof position');
+  TokenizeInitial('<!--<scr', gpHtmlStateScriptData, 'script', Tokens, Errors);
+  Check(HasError(Errors, 'eof-in-script-html-comment-like-text'), 'script double-escape-start eof');
+  TokenizeInitial('abc', gpHtmlStateScriptData, 'script', Tokens, Errors);
+  Check(Length(Errors) = 0, 'script data plain eof: no error');
+  TokenizeInitial('<!-', gpHtmlStateScriptData, 'script', Tokens, Errors);
+  Check(AllText(Tokens) = '<!-', 'script escape-start eof text');
+  Check(Length(Errors) = 0, 'script escape-start eof: no error');
+
+  // ---- non-Data initial states: NUL / input-stream errors ----
+  TokenizeInitial(#0, gpHtmlStateRcdata, '', Tokens, Errors);
+  Check(AllText(Tokens) = GpHtmlReplacementChar, 'rcdata nul replaced');
+  E := Error(Errors, 'unexpected-null-character');
+  Check((E.Offset = 1) and (E.Column = 1), 'rcdata nul position');
+  TokenizeInitial('a' + #0 + 'b', gpHtmlStateRawText, '', Tokens, Errors);
+  Check(AllText(Tokens) = 'a' + GpHtmlReplacementChar + 'b', 'rawtext nul replaced');
+  Check(HasError(Errors, 'unexpected-null-character'), 'rawtext nul error');
+  TokenizeInitial('<!--a' + #0 + '-->', gpHtmlStateScriptData, '', Tokens, Errors);
+  Check(AllText(Tokens) = '<!--a' + GpHtmlReplacementChar + '-->', 'script nul replaced');
+  E := Error(Errors, 'unexpected-null-character');
+  Check((E.Offset = 6) and (E.Column = 6), 'script nul position');
+  TokenizeInitial(#0, gpHtmlStatePlaintext, '', Tokens, Errors);
+  Check(AllText(Tokens) = GpHtmlReplacementChar, 'plaintext nul replaced');
+  Check(HasError(Errors, 'unexpected-null-character'), 'plaintext nul error');
+  TokenizeInitial(#$000B, gpHtmlStateRcdata, '', Tokens, Errors);
+  Check(AllText(Tokens) = #$000B, 'rcdata control kept');
+  Check(HasError(Errors, 'control-character-in-input-stream'), 'rcdata control error');
+  TokenizeInitial(#$000B, gpHtmlStatePlaintext, '', Tokens, Errors);
+  Check(HasError(Errors, 'control-character-in-input-stream'), 'plaintext control error');
+  TokenizeInitial(#$FFFE, gpHtmlStateRcdata, '', Tokens, Errors);
+  Check(AllText(Tokens) = #$FFFE, 'rcdata noncharacter kept');
+  Check(HasError(Errors, 'noncharacter-in-input-stream'), 'rcdata noncharacter error');
+  TokenizeInitial(#$D800, gpHtmlStateRawText, '', Tokens, Errors);
+  Check(HasError(Errors, 'surrogate-in-input-stream'), 'rawtext lone surrogate error');
+  TokenizeInitial(#$D83F#$DFFE, gpHtmlStateScriptData, '', Tokens, Errors);
+  Check((Length(Errors) = 1) and (Errors[0].Code = 'noncharacter-in-input-stream') and
+    (Errors[0].Offset = 1), 'script astral noncharacter single error');
+
+  // ---- non-Data initial states: character-reference errors (RCDATA only) ----
+  TokenizeInitial('&NotEqualTild;', gpHtmlStateRcdata, '', Tokens, Errors);
+  E := Error(Errors, 'unknown-named-character-reference');
+  Check((E.Offset = 14) and (E.Column = 14), 'rcdata unknown named reference');
+  TokenizeInitial('&#0;', gpHtmlStateRcdata, '', Tokens, Errors);
+  Check(HasError(Errors, 'null-character-reference'), 'rcdata null reference');
+  Check(AllText(Tokens) = GpHtmlReplacementChar, 'rcdata null reference text');
+  TokenizeInitial('&bogus;', gpHtmlStateRawText, '', Tokens, Errors);
+  Check((Length(Errors) = 0) and (AllText(Tokens) = '&bogus;'), 'rawtext no reference errors');
+  TokenizeInitial('&#0;', gpHtmlStateScriptData, '', Tokens, Errors);
+  Check(Length(Errors) = 0, 'script no reference errors');
+
+  // ---- non-Data initial states: end-tag and remainder errors ----
+  TokenizeInitial('foo<!--></xmp><!-->baz</xmp>', gpHtmlStateRcdata, 'xmp', Tokens, Errors);
+  Check(CountOf(Tokens, gpHtmlEndTag) = 2, 'rcdata remainder end tags');
+  E := Error(Errors, 'abrupt-closing-of-empty-comment');
+  Check((E.Offset = 19) and (E.Column = 19), 'remainder abrupt comment position');
+  TokenizeInitial('x</title a="b">y', gpHtmlStateRcdata, 'title', Tokens, Errors);
+  Check(CountOf(Tokens, gpHtmlEndTag) = 1, 'rcdata end tag with attributes token');
+  E := Error(Errors, 'end-tag-with-attributes');
+  Check((E.Offset = 15) and (E.Column = 15), 'rcdata end-tag-with-attributes position');
+  TokenizeInitial('x</title/>y', gpHtmlStateRcdata, 'title', Tokens, Errors);
+  E := Error(Errors, 'end-tag-with-trailing-solidus');
+  Check((E.Offset = 10) and (E.Column = 10), 'rcdata end-tag-with-trailing-solidus position');
+  TokenizeInitial('a</xmp b=">">c', gpHtmlStateRcdata, 'xmp', Tokens, Errors);
+  Check(AllText(Tokens) = 'ac', 'quoted > in end tag: text around it');
+  Check(CountOf(Tokens, gpHtmlEndTag) = 1, 'quoted > in end tag: one end tag');
+  E := Error(Errors, 'end-tag-with-attributes');
+  Check((E.Offset = 13) and (E.Column = 13), 'quoted > in end tag: error at real >');
+  TokenizeInitial('foo]]>&#0;', gpHtmlStateCDataSection, '', Tokens, Errors);
+  E := Error(Errors, 'null-character-reference');
+  Check((E.Offset = 11) and (E.Column = 11), 'cdata remainder reference position');
+
+  // ---- embedded raw content in the Data state ----
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<script><!--test', Errors);
+  E := Error(Errors, 'eof-in-script-html-comment-like-text');
+  Check((E.Offset = 17) and (E.Column = 17), 'embedded script escaped eof');
+  Check(AllText(Tokens) = '<!--test', 'embedded script escaped eof text');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<title>a' + #0 + 'b</title>', Errors);
+  Check(AllText(Tokens) = 'a' + GpHtmlReplacementChar + 'b', 'embedded rcdata nul replaced');
+  E := Error(Errors, 'unexpected-null-character');
+  Check((E.Offset = 9) and (E.Column = 9), 'embedded rcdata nul position');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<script>x' + #0 + 'y</script>', Errors);
+  Check(AllText(Tokens) = 'x' + GpHtmlReplacementChar + 'y', 'embedded script nul replaced');
+  Check(HasError(Errors, 'unexpected-null-character'), 'embedded script nul error');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<style>a' + #0 + 'b</style>', Errors);
+  Check(AllText(Tokens) = 'a' + GpHtmlReplacementChar + 'b', 'embedded rawtext nul replaced');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<plaintext>a' + #0 + 'b', Errors);
+  Check(AllText(Tokens) = 'a' + GpHtmlReplacementChar + 'b', 'embedded plaintext nul replaced');
+  E := Error(Errors, 'unexpected-null-character');
+  Check((E.Offset = 13) and (E.Column = 13), 'embedded plaintext nul position');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<title>foo</title ', Errors);
+  Check(CountOf(Tokens, gpHtmlEndTag) = 0, 'embedded rcdata eof-in-tag: no end tag');
+  E := Error(Errors, 'eof-in-tag');
+  Check((E.Offset = 19) and (E.Column = 19), 'embedded rcdata eof-in-tag position');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<svg><![CDATA[foo', Errors);
+  E := Error(Errors, 'eof-in-cdata');
+  Check((E.Offset = 18) and (E.Column = 18), 'foreign cdata eof position');
+
+  // ---- non-Data error positions survive 1-char chunking ----
+  var InitialErrCorpus: TArray<TArray<string>> := [
+    ['a' + #0 + '&#0;</title >x', 'title'],
+    ['<!--<script>' + #0, 'script'],
+    ['foo', 'cdata'],
+    [#$000B + ']]>&#0;', 'cdata'],
+    ['a</xmp b=">"><!-->', 'xmp']
+  ];
+  var InitialCorpusStates: TArray<TGpHtmlTokenizerState> := [
+    gpHtmlStateRcdata, gpHtmlStateScriptData, gpHtmlStateCDataSection,
+    gpHtmlStateCDataSection, gpHtmlStateRcdata];
+  for var CI := 0 to High(InitialErrCorpus) do
+  begin
+    var Src := InitialErrCorpus[CI][0];
+    var Tag := InitialErrCorpus[CI][1];
+    if Tag = 'cdata' then
+      Tag := '';
+    Check(SameErrors(StreamedInitialErrors(Src, InitialCorpusStates[CI], Tag, 0),
+      StreamedInitialErrors(Src, InitialCorpusStates[CI], Tag, 1)),
+      'initial-state streamed errors equal one-shot');
+  end;
 
   Writeln('GpHtml21dTests PASS');
 end.

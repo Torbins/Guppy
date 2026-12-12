@@ -102,12 +102,20 @@ doctype01#20	<!DOCTYPE potato pUbLIc >Hello
 doctype01#21	<!DOCTYPE potato pUbLIcgoof>Hello
 doctype01#22	<!DOCTYPE potato PUBLIC goof>Hello
 doctype01#28	<!DOCTYPE ...>Hello
+domjs-unsafe#4	<script>a='\u0000'</script>
+domjs-unsafe#5	<script type="data"><!--\u0000</script>
+domjs-unsafe#6	<script type="data"><!--foo\u0000</script>
+domjs-unsafe#7	<script type="data"><!-- foo-\u0000</script>
+domjs-unsafe#8	<script type="data"><!-- foo--\u0000</script>
 domjs-unsafe#9	<script type="data"><!-- foo-
 domjs-unsafe#10	<script type="data"><!-- foo-<</script>
 domjs-unsafe#11	<script type="data"><!-- foo-<S
 domjs-unsafe#12	<script type="data"><!-- foo-</SCRIPT>
 domjs-unsafe#13	<script type="data"><!--<p></script>
 domjs-unsafe#14	<script type="data"><!--<script></script></script>
+domjs-unsafe#15	<script type="data"><!--<script>\u0000</script></script>
+domjs-unsafe#16	<script type="data"><!--<script>-\u0000</script></script>
+domjs-unsafe#17	<script type="data"><!--<script>--\u0000</script></script>
 domjs-unsafe#18	<script type="data"><!--<script>---</script></script>
 domjs-unsafe#19	<script type="data"><!--<script></scrip></SCRIPT></script>
 domjs-unsafe#20	<script type="data"><!--<script></scrip </SCRIPT></script>
@@ -291,8 +299,15 @@ noscript01#13	<head><noscript><head class="foo"><!--foo--></noscript>
 noscript01#16	<head><noscript><p><!--foo--></noscript>
 noscript01#18	<head><noscript>
 plain-text-unsafe#1	FOO&#x000D;ZOO
+plain-text-unsafe#10	<plaintext>\u0000filler\u0000text\u0000
 plain-text-unsafe#12	<body><!\u0000>
 plain-text-unsafe#13	<body><!\u0000filler\u0000text>
+plain-text-unsafe#47	\u0000filler\u0000text
+plain-text-unsafe#48	\u0000filler\u0000text
+plain-text-unsafe#49	\u0000filler\u0000text
+plain-text-unsafe#50	\u0000filler\u0000text
+plain-text-unsafe#51	\u0000filler\u0000text
+plain-text-unsafe#52	\u0000filler\u0000text
 processing-instructions#72	<body><?1st-place>
 processing-instructions#73	<body><?2-factor>
 processing-instructions#74	<body><?99-problems>

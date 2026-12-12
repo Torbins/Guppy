@@ -247,9 +247,9 @@ begin
   Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
 end;
 
-function NormalizeInput(const S: string): string; inline;
+function ReplaceNullChars(const S: string): string; inline;
 begin
-  Result := StringReplace(NormalizeNewlines(S), #0, #$FFFD, [rfReplaceAll]);
+  Result := StringReplace(S, #0, GpHtmlReplacementChar, [rfReplaceAll]);
 end;
 
 { WHATWG input-stream / character-reference error classifications. }
@@ -263,6 +263,106 @@ begin
   { Control other than ASCII whitespace and U+0000 (states report NULL). }
   Result := (Cp <> 0) and ((Cp <= $1F) or ((Cp >= $7F) and (Cp <= $9F))) and
     (Cp <> $09) and (Cp <> $0A) and (Cp <> $0C) and (Cp <> $0D);
+end;
+
+function MakeParseErrorFor(const S: string; const ACode: string; AOffset: Integer): TGpHtmlParseError;
+var
+  I, Line, Col: Integer;
+begin
+  if AOffset < 1 then
+    AOffset := 1;
+  if AOffset > Length(S) + 1 then
+    AOffset := Length(S) + 1;
+  Line := 1;
+  Col := 1;
+  for I := 1 to AOffset - 1 do
+    if S[I] = #10 then
+    begin
+      Inc(Line);
+      Col := 1;
+    end
+    else
+      Inc(Col);
+  Result.Code := ACode;
+  Result.Offset := AOffset;
+  Result.Line := Line;
+  Result.Column := Col;
+end;
+
+procedure AddParseErrorTo(var AErrors: TArray<TGpHtmlParseError>; const S: string;
+  const ACode: string; AOffset: Integer);
+begin
+  SetLength(AErrors, Length(AErrors) + 1);
+  AErrors[High(AErrors)] := MakeParseErrorFor(S, ACode, AOffset);
+end;
+
+{ Input-stream errors (and, for the content-model states, NUL) over
+  S[AFrom..ATo], surrogate-pair aware, in position order. CDATA passes
+  AReportNull=False: the CDATA section state emits NULL as-is. }
+procedure ScanContentErrors(const S: string; AFrom, ATo: Integer; AReportNull: Boolean;
+  var AErrors: TArray<TGpHtmlParseError>);
+var
+  P: Integer;
+  C: Char;
+  Cp: Cardinal;
+begin
+  P := AFrom;
+  while P <= ATo do
+  begin
+    C := S[P];
+    if AReportNull and (C = #0) then
+      AddParseErrorTo(AErrors, S, 'unexpected-null-character', P)
+    else if (Ord(C) >= $D800) and (Ord(C) <= $DBFF) then
+    begin
+      if (P < ATo) and (Ord(S[P + 1]) >= $DC00) and (Ord(S[P + 1]) <= $DFFF) then
+      begin
+        Cp := $10000 + ((Cardinal(Ord(C) - $D800) shl 10) + Cardinal(Ord(S[P + 1]) - $DC00));
+        if HtmlIsNoncharacterCp(Cp) then
+          AddParseErrorTo(AErrors, S, 'noncharacter-in-input-stream', P);
+        Inc(P, 2);
+        Continue;
+      end;
+      AddParseErrorTo(AErrors, S, 'surrogate-in-input-stream', P);
+    end
+    else if (Ord(C) >= $DC00) and (Ord(C) <= $DFFF) then
+      AddParseErrorTo(AErrors, S, 'surrogate-in-input-stream', P)
+    else
+    begin
+      Cp := Cardinal(Ord(C));
+      if HtmlIsNoncharacterCp(Cp) then
+        AddParseErrorTo(AErrors, S, 'noncharacter-in-input-stream', P)
+      else if HtmlIsInputControlCp(Cp) then
+        AddParseErrorTo(AErrors, S, 'control-character-in-input-stream', P);
+    end;
+    Inc(P);
+  end;
+end;
+
+{ Stable merge of two offset-sorted error lists; AFirst wins ties (the
+  input was checked before the state processed the character). }
+function MergeParseErrors(const AFirst, ASecond: TArray<TGpHtmlParseError>): TArray<TGpHtmlParseError>;
+var
+  I, J, N: Integer;
+begin
+  SetLength(Result, Length(AFirst) + Length(ASecond));
+  I := 0;
+  J := 0;
+  N := 0;
+  while (I < Length(AFirst)) or (J < Length(ASecond)) do
+  begin
+    if (J >= Length(ASecond)) or ((I < Length(AFirst)) and (AFirst[I].Offset <= ASecond[J].Offset)) then
+    begin
+      Result[N] := AFirst[I];
+      Inc(I);
+    end
+    else
+    begin
+      Result[N] := ASecond[J];
+      Inc(J);
+    end;
+    Inc(N);
+  end;
+  SetLength(Result, N);
 end;
 
 
@@ -327,11 +427,113 @@ begin
   Result := L + 1;
 end;
 
+{ Index of the '>' that closes the tag starting at AStart ('<'), following
+  the WHATWG tag states so a '>' inside a quoted attribute value does not
+  end the tag. ANameLen is the length of the end-tag name already matched
+  at AStart+2. Returns 0 when the input ends before the tag closes. }
+function FindTagEnd(const S: string; const AStart, ANameLen, L: Integer): Integer;
+type
+  TTagScanState = (
+    tsBeforeAttrName, tsAttrName, tsAfterAttrName, tsBeforeAttrValue,
+    tsAttrValueDouble, tsAttrValueSingle, tsAttrValueUnquoted,
+    tsAfterAttrValueQuoted, tsSelfClosingStartTag);
+var
+  P: Integer;
+  State: TTagScanState;
+  C: Char;
+  Reconsume: Boolean;
+begin
+  Result := 0;
+  State := tsBeforeAttrName;
+  P := AStart + 2 + ANameLen;
+  while P <= L do
+  begin
+    C := S[P];
+    Reconsume := False;
+    case State of
+      tsBeforeAttrName:
+        if IsSpace(C) then
+          // skip
+        else if C = '/' then
+          State := tsSelfClosingStartTag
+        else if C = '>' then
+          Exit(P)
+        else
+          State := tsAttrName;
+      tsAttrName:
+        if IsSpace(C) then
+          State := tsAfterAttrName
+        else if C = '/' then
+          State := tsSelfClosingStartTag
+        else if C = '>' then
+          Exit(P)
+        else if C = '=' then
+          State := tsBeforeAttrValue;
+      tsAfterAttrName:
+        if IsSpace(C) then
+          // skip
+        else if C = '/' then
+          State := tsSelfClosingStartTag
+        else if C = '=' then
+          State := tsBeforeAttrValue
+        else if C = '>' then
+          Exit(P)
+        else
+          State := tsAttrName;
+      tsBeforeAttrValue:
+        if IsSpace(C) then
+          // skip
+        else if C = '"' then
+          State := tsAttrValueDouble
+        else if C = '''' then
+          State := tsAttrValueSingle
+        else if C = '>' then
+          Exit(P)
+        else
+          State := tsAttrValueUnquoted;
+      tsAttrValueDouble:
+        if C = '"' then
+          State := tsAfterAttrValueQuoted;
+      tsAttrValueSingle:
+        if C = '''' then
+          State := tsAfterAttrValueQuoted;
+      tsAttrValueUnquoted:
+        if IsSpace(C) then
+          State := tsBeforeAttrName
+        else if C = '>' then
+          Exit(P);
+      tsAfterAttrValueQuoted:
+        if IsSpace(C) then
+          State := tsBeforeAttrName
+        else if C = '/' then
+          State := tsSelfClosingStartTag
+        else if C = '>' then
+          Exit(P)
+        else
+        begin
+          State := tsBeforeAttrName;
+          Reconsume := True;
+        end;
+      tsSelfClosingStartTag:
+        if C = '>' then
+          Exit(P)
+        else
+        begin
+          State := tsBeforeAttrName;
+          Reconsume := True;
+        end;
+    end;
+    if not Reconsume then
+      Inc(P);
+  end;
+end;
+
 // WHATWG script data: find `</script` closing tag honoring script data
 // escaped (`<!--` ... `-->`) and script data double escaped (`<script` ...
 // `</script>`) states. Returns index of '<' of the appropriate end tag, or L+1.
 // Content itself is emitted verbatim; only the end is located.
-function FindScriptEnd(const S: string; const AStart, L: Integer; const ATagName: string = 'script'): Integer;
+function FindScriptEndCore(const S: string; const AStart, L: Integer; const ATagName: string;
+  out AEofEscaped: Boolean): Integer;
 type
   TScriptState = (
     ssData, ssLt, ssEndTagOpen, ssEscStart, ssEscStartDash, ssEscaped,
@@ -374,6 +576,7 @@ var
   end;
 
 begin
+  AEofEscaped := False;
   P := AStart;
   State := ssData;
   Temp := '';
@@ -537,30 +740,53 @@ begin
     if not Reconsume then
       Inc(P);
   end;
+  { EOF in the escaped states is eof-in-script-html-comment-like-text.
+    The transient less-than / end-tag-open / double-escape-start states
+    reconsume EOF in their parent escaped state, so they count too; the
+    escape-start states reconsume in the plain script data state. }
+  AEofEscaped := State in [ssEscaped, ssEscDash, ssEscDashDash, ssEscLt,
+    ssEscEndTagOpen, ssDoubleEscStart, ssDoubleEscaped, ssDoubleEscDash,
+    ssDoubleEscDashDash, ssDoubleEscLt, ssDoubleEscEnd];
   Result := L + 1;
 end;
 
-procedure AppendTokenized(var Tokens: TArray<TGpHtmlToken>; const ASource: string);
+function FindScriptEnd(const S: string; const AStart, L: Integer; const ATagName: string = 'script'): Integer;
 var
-  SubTokens: TArray<TGpHtmlToken>;
+  Ignored: Boolean;
 begin
-  if ASource = '' then Exit;
-  SubTokens := TGpHtmlTokenizer.Tokenize(ASource);
-  for var T in SubTokens do
-    if T.Kind <> gpHtmlEOF then
-      AddToken(Tokens, T);
+  Result := FindScriptEndCore(S, AStart, L, ATagName, Ignored);
 end;
 
 function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>;
   const AForeignDepth: Integer = 0): TArray<TGpHtmlToken>; forward;
 
+{ Tokenize S[ASegmentStart..] from the Data state (an appropriate end tag
+  and/or the remainder after a content state), appending its non-EOF
+  tokens and its errors re-based onto S positions. }
+procedure AppendDataSegment(var Tokens: TArray<TGpHtmlToken>;
+  var AErrors: TArray<TGpHtmlParseError>; const S: string; const ASegmentStart: Integer);
+var
+  SubTokens: TArray<TGpHtmlToken>;
+  SegErrors: TArray<TGpHtmlParseError>;
+begin
+  if ASegmentStart > Length(S) then
+    Exit;
+  SubTokens := TokenizeData(Copy(S, ASegmentStart, Length(S)), SegErrors, 0);
+  for var E in SegErrors do
+    AddParseErrorTo(AErrors, S, E.Code, ASegmentStart - 1 + E.Offset);
+  for var T in SubTokens do
+    if T.Kind <> gpHtmlEOF then
+      AddToken(Tokens, T);
+end;
+
 function TokenizeInitialState(const ASource: string; const AInitialState: TGpHtmlTokenizerState;
   const AAppropriateEndTag: string; const AForeignDepth: Integer; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
 var
-  S, Content, Remainder, AppropriateEndTag: string;
-  L, MatchingStart, GtPos: Integer;
-  MatchingComplete: Boolean;
+  S, Content, AppropriateEndTag: string;
+  L, MatchingStart, ContentEnd: Integer;
   Token: TGpHtmlToken;
+  ScanErrs, CharErrs: TArray<TGpHtmlParseError>;
+  ScriptEofEscaped: Boolean;
 begin
   Result := nil;
   AErrors := nil;
@@ -569,24 +795,19 @@ begin
     Result := TokenizeData(ASource, AErrors, AForeignDepth);
     Exit;
   end;
-  if AInitialState = gpHtmlStateCDataSection then
-    S := NormalizeNewlines(ASource)   // CDATA emits NULL as-is
-  else
-    S := NormalizeInput(ASource);
+  { Newline normalization only: NULL is handled per state below (replaced
+    with U+FFFD + unexpected-null-character outside CDATA), so error
+    offsets keep pointing at the original NULL positions. }
+  S := NormalizeNewlines(ASource);
+  L := Length(S);
 
   if AInitialState = gpHtmlStatePlaintext then
   begin
+    ScanContentErrors(S, 1, L, True, AErrors);
     if S <> '' then
-    begin
-      Token := TGpHtmlToken.Text(S);
-      AddToken(Result, Token);
-    end;
+      AddToken(Result, TGpHtmlToken.Text(ReplaceNullChars(S)));
+    Token := NewToken;
     Token.Kind := gpHtmlEOF;
-    Token.Name := '';
-    Token.Data := '';
-    Token.Attributes := nil;
-    Token.SelfClosing := False;
-    Token.Source := '';
     AddToken(Result, Token);
     Exit;
   end;
@@ -597,77 +818,71 @@ begin
     if MatchingStart = 0 then
     begin
       Content := S;
-      Remainder := '';
+      ScanContentErrors(S, 1, L, False, AErrors);
+      AddParseErrorTo(AErrors, S, 'eof-in-cdata', L + 1);
     end
     else
     begin
       Content := Copy(S, 1, MatchingStart - 1);
-      Remainder := Copy(S, MatchingStart + 3, Length(S));
+      ScanContentErrors(S, 1, MatchingStart - 1, False, AErrors);
     end;
     if Content <> '' then
       AddToken(Result, TGpHtmlToken.Text(Content));
-    AppendTokenized(Result, Remainder);
+    if MatchingStart > 0 then
+      AppendDataSegment(Result, AErrors, S, MatchingStart + 3);
+    Token := NewToken;
     Token.Kind := gpHtmlEOF;
-    Token.Name := '';
-    Token.Data := '';
-    Token.Attributes := nil;
-    Token.SelfClosing := False;
-    Token.Source := '';
     AddToken(Result, Token);
     Exit;
   end;
 
-  L := Length(S);
   AppropriateEndTag := LowerCase(AAppropriateEndTag);
   MatchingStart := L + 1;
-  if (AppropriateEndTag <> '') and (L > 0) then
+  ScriptEofEscaped := False;
+  if L > 0 then
   begin
     if AInitialState = gpHtmlStateScriptData then
-      MatchingStart := FindScriptEnd(S, 1, L, AppropriateEndTag)
-    else
+      MatchingStart := FindScriptEndCore(S, 1, L, AppropriateEndTag, ScriptEofEscaped)
+    else if AppropriateEndTag <> '' then
       MatchingStart := FindClosingTag(S, 1, L, AppropriateEndTag);
   end;
 
-  GtPos := 0;
-  MatchingComplete := MatchingStart <= L;
-  if MatchingComplete then
-  begin
-    GtPos := Pos('>', S, MatchingStart + 2 + Length(AppropriateEndTag));
-    if GtPos = 0 then
-      MatchingComplete := False;
-  end;
   if MatchingStart <= L then
-    Content := Copy(S, 1, MatchingStart - 1)
+    ContentEnd := MatchingStart - 1
   else
-    Content := S;
+    ContentEnd := L;
+  Content := Copy(S, 1, ContentEnd);
 
-  if Content <> '' then
+  ScanErrs := nil;
+  if ContentEnd >= 1 then
+    ScanContentErrors(S, 1, ContentEnd, True, ScanErrs);
+  if (AInitialState = gpHtmlStateRcdata) and (Content <> '') then
   begin
-    Token := TGpHtmlToken.Text(Content);
-    if AInitialState = gpHtmlStateRcdata then
-      Token.Data := TGpHtmlEntities.DecodeText(Content);   // RCDATA character refs
-    AddToken(Result, Token);
-  end;
+    CharErrs := nil;
+    Content := TGpHtmlEntities.DecodeWithErrors(Content, gpHtmlEntityText,
+      procedure(const ACode: string; const AOffset: Integer)
+      begin
+        SetLength(CharErrs, Length(CharErrs) + 1);
+        CharErrs[High(CharErrs)] := MakeParseErrorFor(S, ACode, AOffset);
+      end);
+    AErrors := MergeParseErrors(ScanErrs, CharErrs);
+  end
+  else
+    AErrors := ScanErrs;
 
-  if MatchingComplete then
-  begin
-    Token.Kind := gpHtmlEndTag;
-    Token.Name := AppropriateEndTag;
-    Token.Data := '';
-    Token.Attributes := nil;
-    Token.SelfClosing := False;
-    Token.Source := '';
-    AddToken(Result, Token);
-    Remainder := Copy(S, GtPos + 1, Length(S));
-    AppendTokenized(Result, Remainder);
-  end;
+  if Copy(S, 1, ContentEnd) <> '' then
+    AddToken(Result, TGpHtmlToken.Text(ReplaceNullChars(Content)));
 
+  if MatchingStart <= L then
+    { The Data tokenizer parses the appropriate end tag (including its
+      attributes, a trailing solidus, and an unterminated eof-in-tag)
+      and the remainder, with errors. }
+    AppendDataSegment(Result, AErrors, S, MatchingStart)
+  else if (AInitialState = gpHtmlStateScriptData) and ScriptEofEscaped then
+    AddParseErrorTo(AErrors, S, 'eof-in-script-html-comment-like-text', L + 1);
+
+  Token := NewToken;
   Token.Kind := gpHtmlEOF;
-  Token.Name := '';
-  Token.Data := '';
-  Token.Attributes := nil;
-  Token.SelfClosing := False;
-  Token.Source := '';
   AddToken(Result, Token);
 end;
 
@@ -724,7 +939,7 @@ type
     function MakeError(const ACode: string; AOffset: Integer): TGpHtmlParseError;
     procedure AddError(const ACode: string; AOffset: Integer);
     procedure CheckInputChar(const APos: Integer);
-    procedure ReportInputRange(const AFrom, ATo: Integer);
+    procedure ReportInputRange(const AFrom, ATo: Integer; const AReportNull: Boolean = False);
     { Merge collected errors into FErrors from AFrom, ordered by offset. }
     procedure MergeCollectedErrors(const AFrom: Integer; const ANew: TArray<TGpHtmlParseError>);
     procedure Emit(const AToken: TGpHtmlToken);
@@ -914,12 +1129,16 @@ begin
     AddError(Code, APos);
 end;
 
-procedure TDataTokenizer.ReportInputRange(const AFrom, ATo: Integer);
+procedure TDataTokenizer.ReportInputRange(const AFrom, ATo: Integer; const AReportNull: Boolean = False);
 var
   P: Integer;
 begin
   for P := AFrom to ATo do
+  begin
+    if AReportNull and (FS[P] = #0) then
+      AddError('unexpected-null-character', P);
     CheckInputChar(P);
+  end;
 end;
 
 procedure TDataTokenizer.MergeCollectedErrors(const AFrom: Integer; const ANew: TArray<TGpHtmlParseError>);
@@ -1050,6 +1269,7 @@ var
   CloseAt, ContentStart, EntryErrCount, RangeEnd: Integer;
   Content: string;
   ScanErrs: TArray<TGpHtmlParseError>;
+  ScriptEofEscaped: Boolean;
 begin
   if SameText(FTagName, 'plaintext') then
   begin
@@ -1061,16 +1281,16 @@ begin
       FI := FL + 1;
       Exit;
     end;
-    ReportInputRange(FI, FL);
+    ReportInputRange(FI, FL, True);
     if FI <= FL then
-      Emit(TGpHtmlToken.Text(Copy(FS, FI, FL - FI + 1)));
+      Emit(TGpHtmlToken.Text(ReplaceNullChars(Copy(FS, FI, FL - FI + 1))));
     FI := FL + 1;
     Exit;
   end;
   if SameText(FTagName, 'script') then
   begin
     ContentStart := FI;
-    CloseAt := FindScriptEnd(FS, FI, FL);
+    CloseAt := FindScriptEndCore(FS, FI, FL, 'script', ScriptEofEscaped);
     if FStreaming and (CloseAt > FL) then
     begin
       FIncomplete := True;
@@ -1080,10 +1300,12 @@ begin
     RangeEnd := CloseAt - 1;
     if RangeEnd > FL then
       RangeEnd := FL;
-    ReportInputRange(ContentStart, RangeEnd);
+    ReportInputRange(ContentStart, RangeEnd, True);
     if CloseAt > FI then
-      Emit(TGpHtmlToken.Text(Copy(FS, FI, CloseAt - FI)));
+      Emit(TGpHtmlToken.Text(ReplaceNullChars(Copy(FS, FI, CloseAt - FI))));
     FI := CloseAt;
+    if (CloseAt > FL) and ScriptEofEscaped then
+      AddError('eof-in-script-html-comment-like-text', FL + 1);
     if FStreaming and (CloseAt <= FL) then
     begin
       { The end tag is fully delimited; resume the construct snapshot
@@ -1108,7 +1330,7 @@ begin
     RangeEnd := CloseAt - 1;
     if RangeEnd > FL then
       RangeEnd := FL;
-    ReportInputRange(ContentStart, RangeEnd);
+    ReportInputRange(ContentStart, RangeEnd, True);
     if CloseAt > FI then
     begin
       Content := Copy(FS, FI, CloseAt - FI);
@@ -1123,7 +1345,7 @@ begin
           end);
         MergeCollectedErrors(EntryErrCount, ScanErrs);
       end;
-      Emit(TGpHtmlToken.Text(Content));
+      Emit(TGpHtmlToken.Text(ReplaceNullChars(Content)));
     end;
     FI := CloseAt;
     if FStreaming and (CloseAt <= FL) then
@@ -1653,6 +1875,7 @@ begin
               T.Kind := gpHtmlCData;
               if ClosePos = 0 then
               begin
+                AddError('eof-in-cdata', FL + 1);
                 T.Data := Copy(FS, FI, FL - FI + 1);
                 FI := FL + 1;
               end
@@ -2419,7 +2642,7 @@ begin
       M := FindClosingTag(FSource, 1, L, FAppropriateEndTag);
     if M > L then
       Exit;
-    GtPos := Pos('>', FSource, M + 2 + Length(FAppropriateEndTag));
+    GtPos := FindTagEnd(FSource, M, Length(FAppropriateEndTag), L);
     if GtPos = 0 then
       Exit;
     Cut := GtPos;
