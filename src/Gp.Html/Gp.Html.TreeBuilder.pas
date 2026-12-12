@@ -33,7 +33,8 @@ type
     // in-table / in-select / in-template + in-body insertion modes; synthetic
     // context scaffolding is removed and children are returned in document order.
     class function BuildFragment(const ASource: string; const AContextTagName: string = '';
-      const AContextNamespaceURI: string = ''; const AContextEncoding: string = ''): TGpDocumentFragment; static;
+      const AContextNamespaceURI: string = ''; const AContextEncoding: string = '';
+      const AScriptingEnabled: Boolean = False): TGpDocumentFragment; static;
   end;
 
 implementation
@@ -389,13 +390,14 @@ begin
   Result.AssignAttributes(ConvertAttrs(AAttrs, ANamespaceURI));
 end;
 
-function IsRawTextFragmentContext(const AName: string): Boolean; inline;
+function IsRawTextFragmentContext(const AName: string; const AScriptingEnabled: Boolean = False): Boolean; inline;
 begin
   Result :=
     (AName = 'title') or (AName = 'textarea') or
     (AName = 'style') or (AName = 'xmp') or (AName = 'iframe') or
     (AName = 'noembed') or (AName = 'noframes') or
-    (AName = 'script') or (AName = 'plaintext');
+    (AName = 'script') or (AName = 'plaintext') or
+    (AScriptingEnabled and (AName = 'noscript'));
 end;
 
 function TokenizeSource(const ASource: string; const AScriptingEnabled: Boolean = False): TArray<TGpHtmlToken>;
@@ -415,7 +417,7 @@ end;
 function IsWhitespaceOnly(const S: string): Boolean; forward;
 function WhitespaceCharsOnly(const S: string): string; forward;
 
-function BuildFragmentTemplate(const ASource: string): TGpDocumentFragment;
+function BuildFragmentTemplate(const ASource: string; const AScriptingEnabled: Boolean = False): TGpDocumentFragment;
 var
   SourceTokens: TArray<TGpHtmlToken>;
   Tokens: TArray<TGpHtmlToken>;
@@ -431,7 +433,7 @@ var
 
 begin
   Result := TGpDocumentFragment.Create;
-  SourceTokens := TokenizeSource(ASource);
+  SourceTokens := TokenizeSource(ASource, AScriptingEnabled);
   TemplateDepth := 0;
 
   AddToken(TGpHtmlToken.StartTag('body', nil, False));
@@ -462,7 +464,7 @@ begin
   EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
   AddToken(EOFToken);
 
-  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens, True);
+  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens, True, '', '', AScriptingEnabled);
   try
     ContextRoot := FindFirstNamedNS(Built, 'template', HtmlNS);
     if ContextRoot <> nil then
@@ -476,7 +478,8 @@ begin
   end;
 end;
 
-function BuildFragmentFull(const ASource, APrefix, ASuffix, AContextTagName: string): TGpDocumentFragment;
+function BuildFragmentFull(const ASource, APrefix, ASuffix, AContextTagName: string;
+  const AScriptingEnabled: Boolean = False): TGpDocumentFragment;
 var
   Built: TGpNode;
   ContextRoot: TGpNode;
@@ -582,7 +585,7 @@ var
 begin
   Result := TGpDocumentFragment.Create;
   PrefixTokens := TokenizeSource(APrefix);
-  SourceTokens := TokenizeSource(ASource);
+  SourceTokens := TokenizeSource(ASource, AScriptingEnabled);
   SuffixTokens := TokenizeSource(ASuffix);
   FilteredSourceTokens := nil;
   TableDepth := 0;
@@ -656,7 +659,7 @@ begin
   EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
   AddToken(EOFToken);
 
-  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens, True);
+  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens, True, '', '', AScriptingEnabled);
   try
     ContextRoot := FindFirstNamedNS(Built, AContextTagName, HtmlNS);
     if ContextRoot <> nil then
@@ -760,7 +763,8 @@ begin
   end;
 end;
 
-function TokenizeFragmentSource(const ASource: string; const AContextTagName: string): TArray<TGpHtmlToken>;
+function TokenizeFragmentSource(const ASource: string; const AContextTagName: string;
+  const AScriptingEnabled: Boolean = False): TArray<TGpHtmlToken>;
 var
   ContextName, Synthetic: string;
   Wrapped: TArray<TGpHtmlToken>;
@@ -776,8 +780,8 @@ var
 begin
   Result := nil;
   ContextName := LowerCase(AContextTagName);
-  if not IsRawTextFragmentContext(ContextName) then
-    Exit(TokenizeSource(ASource));
+  if not IsRawTextFragmentContext(ContextName, AScriptingEnabled) then
+    Exit(TokenizeSource(ASource, AScriptingEnabled));
 
   // Reuse the tokenizer's content-model states by supplying the real context
   // start tag. The synthetic start/end tags are removed from the returned tokens.
@@ -785,7 +789,7 @@ begin
   if ContextName <> 'plaintext' then
     Synthetic := Synthetic + '</' + ContextName + '>';
 
-  Wrapped := TokenizeSource(Synthetic);
+  Wrapped := TokenizeSource(Synthetic, AScriptingEnabled);
   I := 0;
   while I < Length(Wrapped) do
   begin
@@ -829,7 +833,7 @@ begin
 end;
 
 function BuildFragmentForeign(const ASource, AContextTagName, AContextNamespaceURI,
-  AContextEncoding: string): TGpDocumentFragment;
+  AContextEncoding: string; const AScriptingEnabled: Boolean = False): TGpDocumentFragment;
 var
   Built, ContextRoot: TGpNode;
   ContextName, Prefix, Suffix, RootName, ContextAttributes, EscapedEncoding: string;
@@ -878,7 +882,7 @@ begin
   // elements (they are not in the fragment stack in the spec algorithm).
   var CtxDepthF := 0;
   var RootDepthF := 0;
-  for var T in TokenizeSource(ASource) do
+  for var T in TokenizeSource(ASource, AScriptingEnabled) do
   begin
     if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
     if T.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
@@ -910,7 +914,7 @@ begin
   AllTokens[High(AllTokens)] := EofTok;
   var FragNS := SvgNS;
   if AContextNamespaceURI = MathMLNS then FragNS := MathMLNS;
-  Built := TGpHtmlTreeBuilder.BuildTokens(AllTokens, True, RootName, FragNS);
+  Built := TGpHtmlTreeBuilder.BuildTokens(AllTokens, True, RootName, FragNS, AScriptingEnabled);
   try
     ContextRoot := FindFirstNamedNS(Built, ContextName, AContextNamespaceURI);
     if ContextRoot <> nil then
@@ -955,7 +959,8 @@ begin
 end;
 
 class function TGpHtmlTreeBuilder.BuildFragment(const ASource: string; const AContextTagName: string;
-  const AContextNamespaceURI: string; const AContextEncoding: string): TGpDocumentFragment;
+  const AContextNamespaceURI: string; const AContextEncoding: string;
+  const AScriptingEnabled: Boolean): TGpDocumentFragment;
 var
   Tokens: TArray<TGpHtmlToken>;
   Document: TGpDocumentFragment;
@@ -980,34 +985,34 @@ begin
   ContextName := LowerCase(AContextTagName);
 
   if (AContextNamespaceURI = SvgNS) or (AContextNamespaceURI = MathMLNS) then
-    Exit(BuildFragmentForeign(ASource, ContextName, AContextNamespaceURI, AContextEncoding));
+    Exit(BuildFragmentForeign(ASource, ContextName, AContextNamespaceURI, AContextEncoding, AScriptingEnabled));
 
   // Fragment contexts handled by the full insertion-mode machinery. Synthetic
   // ancestors/context tags are removed; only their parsed children are returned.
   if ContextName = 'select' then
-    Exit(BuildFragmentFull(ASource, '<select>', '</select>', 'select'));
+    Exit(BuildFragmentFull(ASource, '<select>', '</select>', 'select', AScriptingEnabled));
   if ContextName = 'template' then
-    Exit(BuildFragmentTemplate(ASource));
+    Exit(BuildFragmentTemplate(ASource, AScriptingEnabled));
   if ContextName = 'table' then
-    Exit(BuildFragmentFull(ASource, '<table>', '</table>', 'table'));
+    Exit(BuildFragmentFull(ASource, '<table>', '</table>', 'table', AScriptingEnabled));
   if ContextName = 'caption' then
-    Exit(BuildFragmentFull(ASource, '<table><caption>', '</caption></table>', 'caption'));
+    Exit(BuildFragmentFull(ASource, '<table><caption>', '</caption></table>', 'caption', AScriptingEnabled));
   if ContextName = 'colgroup' then
-    Exit(BuildFragmentFull(ASource, '<table><colgroup>', '</colgroup></table>', 'colgroup'));
+    Exit(BuildFragmentFull(ASource, '<table><colgroup>', '</colgroup></table>', 'colgroup', AScriptingEnabled));
   if (ContextName = 'tbody') or (ContextName = 'thead') or (ContextName = 'tfoot') then
-    Exit(BuildFragmentFull(ASource, '<table><' + ContextName + '>', '</' + ContextName + '></table>', ContextName));
+    Exit(BuildFragmentFull(ASource, '<table><' + ContextName + '>', '</' + ContextName + '></table>', ContextName, AScriptingEnabled));
   if ContextName = 'tr' then
-    Exit(BuildFragmentFull(ASource, '<table><tbody><tr>', '</tr></tbody></table>', 'tr'));
+    Exit(BuildFragmentFull(ASource, '<table><tbody><tr>', '</tr></tbody></table>', 'tr', AScriptingEnabled));
   if ContextName = 'td' then
-    Exit(BuildFragmentFull(ASource, '<table><tbody><tr><td>', '</td></tr></tbody></table>', 'td'));
+    Exit(BuildFragmentFull(ASource, '<table><tbody><tr><td>', '</td></tr></tbody></table>', 'td', AScriptingEnabled));
   if ContextName = 'th' then
-    Exit(BuildFragmentFull(ASource, '<table><tbody><tr><th>', '</th></tr></tbody></table>', 'th'));
+    Exit(BuildFragmentFull(ASource, '<table><tbody><tr><th>', '</th></tr></tbody></table>', 'th', AScriptingEnabled));
   // body/head/html contexts need the real insertion-mode machinery (the
   // simple loop below would materialize the source's own body/html tags).
   if (ContextName = 'body') or (ContextName = 'head') or (ContextName = 'html') then
-    Exit(BuildFragmentFull(ASource, '<' + ContextName + '>', '</' + ContextName + '>', ContextName));
+    Exit(BuildFragmentFull(ASource, '<' + ContextName + '>', '</' + ContextName + '>', ContextName, AScriptingEnabled));
 
-  Tokens := TokenizeFragmentSource(ASource, AContextTagName);
+  Tokens := TokenizeFragmentSource(ASource, AContextTagName, AScriptingEnabled);
   if ContextName = 'div' then
   begin
     // In-body fragment contexts share the document insertion-mode machinery.
@@ -1045,7 +1050,7 @@ begin
     EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
     AddSynthetic(EOFToken);
 
-    var BuiltDoc := BuildTokens(SyntheticTokens, True);
+    var BuiltDoc := BuildTokens(SyntheticTokens, True, '', '', AScriptingEnabled);
     try
       ContextRoot := FindFirstNamedNS(BuiltDoc, 'div', HtmlNS);
       if ContextRoot <> nil then
@@ -4187,6 +4192,7 @@ var
 begin
   Tokens := ATokens;
   Document := TGpDocument.Create;
+  Document.ScriptingEnabled := AScriptingEnabled;
   Stack := TList<TGpNode>.Create;
   Formatting := TList<TGpNode>.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;

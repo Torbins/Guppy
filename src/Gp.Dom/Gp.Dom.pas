@@ -221,6 +221,7 @@ type
     function GetInnerHTML: string;
     function GetOuterHTML: string;
     procedure SetInnerHTML(const AValue: string);
+    procedure SetOuterHTML(const AValue: string);
   public
     constructor Create(const AKind: TGpNodeKind; const AName: string = ''; const AData: string = '');
     destructor Destroy; override;
@@ -255,7 +256,7 @@ type
     property ParentElement: TGpElement read GetParentElement;
     property TextContent: string read GetTextContent write SetTextContent;
     property InnerHTML: string read GetInnerHTML write SetInnerHTML;
-    property OuterHTML: string read GetOuterHTML;
+    property OuterHTML: string read GetOuterHTML write SetOuterHTML;
     property OwnerDocument: TGpDocument read GetOwnerDocument;
     function Root: TGpNode;
     function Depth: Integer;
@@ -360,6 +361,7 @@ type
     procedure SetEnd(ANode: TGpNode; AOffset: Integer);
     function CloneRange: TGpRange;
     function CloneContents: TGpDocumentFragment;
+    function CreateContextualFragment(const AHTML: string): TGpDocumentFragment;
     function ExtractContents: TGpDocumentFragment;
     procedure DeleteContents;
     procedure InsertNode(ANode: TGpNode);
@@ -403,6 +405,11 @@ type
   // from tree queries. Serialization/clone of `Content` is staged-minimal.
 
   TGpDocumentFragment = class(TGpNode)
+  private
+    // Parser context element for fragment parsing targeted at this fragment
+    // (template element for template contents, host element for a shadow
+    // root); nil for a hostless fragment. Non-owning.
+    FContextElement: TGpNode;
   public
     constructor Create;
   end;
@@ -513,6 +520,7 @@ type
   private
     FDocumentElement: TGpElement;
     FTitle: string;
+    FScriptingEnabled: Boolean;
   public
     constructor Create;
     class function Parse(const AHtml: string): TGpDocument; overload; static;
@@ -538,6 +546,9 @@ type
     procedure FinishParsing;
     property DocumentElement: TGpElement read FDocumentElement;
     property Title: string read FTitle;
+    // Whether scripting is enabled for this document (set by the parser;
+    // drives <noscript> parsing/serialization). False for a fresh document.
+    property ScriptingEnabled: Boolean read FScriptingEnabled write FScriptingEnabled;
   end;
 
   TGpDom = record
@@ -1367,22 +1378,30 @@ end;
 
 function EscapeTextHTML(const S: string): string;
 begin
+  // WHATWG "escaping a string": &, U+00A0, <, > (& first so the entities
+  // introduced by the later replacements are not re-escaped).
   Result := S;
   Result := StringReplace(Result, '&', '&amp;', [rfReplaceAll]);
+  Result := StringReplace(Result, #$00A0, '&nbsp;', [rfReplaceAll]);
   Result := StringReplace(Result, '<', '&lt;', [rfReplaceAll]);
   Result := StringReplace(Result, '>', '&gt;', [rfReplaceAll]);
 end;
 
 function EscapeAttrHTML(const S: string): string;
 begin
+  // Attribute mode additionally escapes '"' (but not < or >).
   Result := S;
   Result := StringReplace(Result, '&', '&amp;', [rfReplaceAll]);
+  Result := StringReplace(Result, #$00A0, '&nbsp;', [rfReplaceAll]);
   Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
 end;
 
-function IsVoidElement(const TagName: string): Boolean;
+// Serialization-only void list: the void elements plus basefont, bgsound,
+// frame and keygen serialize with no end tag (and no children) — WHATWG
+// "serializes as void". HTML namespace only (checked by the caller).
+function SerializesAsVoid(const TagName: string): Boolean;
 const
-  Voids: array[0..13] of string = ('area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr');
+  Voids: array[0..17] of string = ('area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr');
 var
   I: Integer;
 begin
@@ -1398,14 +1417,70 @@ begin
   Result := (ANamespaceURI = '') or (ANamespaceURI = 'http://www.w3.org/1999/xhtml');
 end;
 
-// PLAN 24.c: raw-text elements are not escaped in serialization
+function NodeScriptingEnabled(N: TGpNode): Boolean;
+var
+  Doc: TGpDocument;
+begin
+  Result := False;
+  if N = nil then
+    Exit;
+  Doc := N.OwnerDocument;
+  if Doc <> nil then
+    Result := Doc.ScriptingEnabled;
+end;
+
+// PLAN 24.c: raw-text elements are not escaped in serialization. <noscript>
+// is raw only when scripting is enabled for the node (handled by the caller).
 function IsRawTextSerialization(const TagName: string): Boolean;
 const
-  Raw: array[0..7] of string = ('script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext');
+  Raw: array[0..6] of string = ('script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext');
 begin
   for var I := Low(Raw) to High(Raw) do
     if Raw[I] = LowerCase(TagName) then Exit(True);
   Result := False;
+end;
+
+function SerializedTagName(N: TGpNode): string;
+begin
+  // HTML/MathML/SVG elements serialize by local name; other namespaces by
+  // qualified name.
+  if (N.NamespaceURI = 'http://www.w3.org/1999/xhtml') or
+     (N.NamespaceURI = 'http://www.w3.org/2000/svg') or
+     (N.NamespaceURI = 'http://www.w3.org/1998/Math/MathML') then
+  begin
+    if N.LocalName <> '' then
+      Exit(N.LocalName);
+  end;
+  if N.Name <> '' then
+    Exit(N.Name);
+  Result := N.LocalName;
+end;
+
+function SerializedAttrName(const A: TGpAttr): string;
+var
+  Local: string;
+begin
+  Local := A.LocalName;
+  if Local = '' then
+    Local := A.Name;
+  if A.NamespaceURI = '' then
+    Exit(A.Name);
+  if A.NamespaceURI = 'http://www.w3.org/XML/1998/namespace' then
+    Exit('xml:' + Local);
+  if A.NamespaceURI = 'http://www.w3.org/2000/xmlns/' then
+  begin
+    if Local = 'xmlns' then
+      Exit('xmlns');
+    Exit('xmlns:' + Local);
+  end;
+  if A.NamespaceURI = 'http://www.w3.org/1999/xlink' then
+    Exit('xlink:' + Local);
+  // Any other namespace: the qualified name.
+  if A.Prefix <> '' then
+    Exit(A.Prefix + ':' + Local);
+  if A.Name <> '' then
+    Exit(A.Name);
+  Result := Local;
 end;
 
 function SerializeNodeHTML(N: TGpNode; const AChildrenOnly: Boolean; const ARawTextParent: Boolean = False): string;
@@ -1419,10 +1494,17 @@ begin
   if N = nil then
     Exit;
   SkipEscape := ARawTextParent;   // inside raw-text element
+  // The serialization algorithm returns the empty string for a node that
+  // serializes as void (innerHTML of a void element, even with children
+  // appended programmatically).
+  if AChildrenOnly and (N.Kind = gpNodeElement) and
+     IsHTMLSerializationNamespace(N.NamespaceURI) and SerializesAsVoid(N.Name) then
+    Exit('');
   // children first
   ChildHTML := '';
   RawParent := (N.Kind = gpNodeElement) and IsHTMLSerializationNamespace(N.NamespaceURI) and
-    IsRawTextSerialization(N.Name);
+    (IsRawTextSerialization(N.Name) or
+     (SameText(N.Name, 'noscript') and NodeScriptingEnabled(N)));
   for C in N.ChildNodes do
     ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
   // PLAN 24.b: <template> serializes its Content fragment
@@ -1435,14 +1517,13 @@ begin
   if AChildrenOnly then
     Exit(ChildHTML);
   case N.Kind of
-    gpNodeText:
-      // PLAN 24.c: raw-text children not escaped
+    gpNodeText, gpNodeCData:
+      // A CDATASection is a Text node for HTML serialization: escaped like
+      // text (raw inside a raw-text parent), never wrapped in <![CDATA[..]]>.
       if SkipEscape then
         Exit(N.Data)
       else
         Exit(EscapeTextHTML(N.Data));
-    gpNodeCData:
-      Exit('<![CDATA[' + N.Data + ']]>');
     gpNodeProcessingInstruction:
       Exit('<?' + N.Name + ' ' + N.Data + '?>');
     gpNodeComment:
@@ -1453,19 +1534,16 @@ begin
     gpNodeDocument, gpNodeDocumentFragment:
       Exit(ChildHTML); // no own tag
   end;
-  // element
-  Result := '<' + N.Name;
+  // element: attributes always serialize as name="value" (a valueless
+  // attribute has the empty-string value in the DOM)
+  Result := '<' + SerializedTagName(N);
   if N.Kind = gpNodeElement then
     for A in N.FAttributes do
-    begin
-      Result := Result + ' ' + A.Name;
-      if A.HasValue then
-        Result := Result + '="' + EscapeAttrHTML(A.Value) + '"';
-    end;
+      Result := Result + ' ' + SerializedAttrName(A) + '="' + EscapeAttrHTML(A.Value) + '"';
   Result := Result + '>';
-  if IsHTMLSerializationNamespace(N.NamespaceURI) and IsVoidElement(N.Name) then
-    Exit; // void: no end tag, no children
-  Result := Result + ChildHTML + '</' + N.Name + '>';
+  if IsHTMLSerializationNamespace(N.NamespaceURI) and SerializesAsVoid(N.Name) then
+    Exit; // serializes as void: no end tag, no children
+  Result := Result + ChildHTML + '</' + SerializedTagName(N) + '>';
 end;
 
 function TGpNode.GetInnerHTML: string;
@@ -1478,28 +1556,84 @@ begin
   Result := SerializeNodeHTML(Self, False);
 end;
 
+// Fragment-parsing context taken from an element (tag name, namespace and,
+// for a MathML annotation-xml element, its encoding attribute).
+procedure FragmentContextFor(AElement: TGpNode;
+  out ATagName, ANamespaceURI, AContextEncoding: string);
+begin
+  ATagName := '';
+  ANamespaceURI := '';
+  AContextEncoding := '';
+  if AElement = nil then
+    Exit;
+  ATagName := AElement.Name;
+  ANamespaceURI := AElement.NamespaceURI;
+  if (AElement.Kind = gpNodeElement) and
+     (ANamespaceURI = 'http://www.w3.org/1998/Math/MathML') and
+     SameText(ATagName, 'annotation-xml') then
+    AContextEncoding := TGpElement(AElement).GetAttributeOrDefault('encoding', '');
+end;
+
+function IsHtmlElementNode(N: TGpNode): Boolean;
+begin
+  Result := (N <> nil) and (N.Kind = gpNodeElement) and
+    IsHTMLSerializationNamespace(N.NamespaceURI) and SameText(N.Name, 'html');
+end;
+
+// ASCII case-insensitive exact match (no trimming), for insertAdjacentHTML
+// position values.
+function AsciiPositionMatch(const AValue, AExpected: string): Boolean;
+var
+  I: Integer;
+  C, D: Char;
+begin
+  if Length(AValue) <> Length(AExpected) then
+    Exit(False);
+  for I := 1 to Length(AValue) do
+  begin
+    C := AValue[I];
+    D := AExpected[I];
+    if (C >= 'a') and (C <= 'z') then C := Chr(Ord(C) - 32);
+    if (D >= 'a') and (D <= 'z') then D := Chr(Ord(D) - 32);
+    if C <> D then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
 procedure TGpNode.SetInnerHTML(const AValue: string);
 var
   Frag: TGpDocumentFragment;
-  ContextTagName, ContextEncoding: string;
-  Target: TGpNode;
+  ContextTagName, ContextNamespaceURI, ContextEncoding: string;
+  Target, ContextElement: TGpNode;
+  Scripting: Boolean;
 begin
-  Clear;
+  // innerHTML is defined on elements (a template element's contents are the
+  // target) and on fragments with a context element (template contents,
+  // shadow roots). Other node kinds have no innerHTML setter: staged no-op
+  // instead of building children under e.g. a text node.
   Target := Self;
-  ContextTagName := '';
-  ContextEncoding := '';
+  ContextElement := nil;
   if Kind = gpNodeElement then
-    ContextTagName := FName;
-  if (Kind = gpNodeElement) and (FNamespaceURI = 'http://www.w3.org/1998/Math/MathML') and
-     (ContextTagName = 'annotation-xml') then
-    ContextEncoding := TGpElement(Self).GetAttributeOrDefault('encoding', '');
-  if Self is TGpTemplateElement then
   begin
-    TGpTemplateElement(Self).FContent.Clear;
-    Target := TGpTemplateElement(Self).FContent;
-  end;
+    ContextElement := Self;
+    if Self is TGpTemplateElement then
+      Target := TGpTemplateElement(Self).FContent;
+  end
+  else if Kind = gpNodeDocumentFragment then
+    ContextElement := TGpDocumentFragment(Self).FContextElement
+  else
+    Exit;
+  FragmentContextFor(ContextElement, ContextTagName, ContextNamespaceURI, ContextEncoding);
+  if ContextElement <> nil then
+    Scripting := NodeScriptingEnabled(ContextElement)
+  else
+    Scripting := NodeScriptingEnabled(Self);
+  Clear;
+  if Target <> Self then
+    Target.Clear;
   Frag := TGpHtmlTreeBuilder.BuildFragment(
-    AValue, ContextTagName, FNamespaceURI, ContextEncoding);
+    AValue, ContextTagName, ContextNamespaceURI, ContextEncoding, Scripting);
   try
     while Frag.FirstChild <> nil do
       Target.AppendChild(Frag.FirstChild); // re-parent out of Frag
@@ -1529,7 +1663,9 @@ end;
 procedure TGpNode.InsertAdjacentHTML(const APosition, AHTML: string);
 var
   Frag: TGpDocumentFragment;
-  Pos: string;
+  ContextNode, InsertParent, InsertRef: TGpNode;
+  ContextTagName, ContextNamespaceURI, ContextEncoding: string;
+  Scripting: Boolean;
 
   procedure MoveFrag(ATarget: TGpNode; ARef: TGpNode);
   begin
@@ -1538,29 +1674,88 @@ var
   end;
 
 begin
-  if (FNamespaceURI = 'http://www.w3.org/2000/svg') or
-     (FNamespaceURI = 'http://www.w3.org/1998/Math/MathML') then
-    Frag := TGpHtmlTreeBuilder.BuildFragment(AHTML, FName, FNamespaceURI)
+  // The fragment is parsed with the context element the position dictates:
+  // the parent for beforebegin/afterend, this element for
+  // afterbegin/beforeend. A context that is not an element (or is the html
+  // element) becomes a synthetic body element for parsing; insertion still
+  // happens at the requested location. Invalid positions, a missing or
+  // Document parent are staged no-ops (the spec throws; this engine does not
+  // throw across this boundary, cf. Range).
+  InsertRef := nil;
+  if AsciiPositionMatch(APosition, 'beforebegin') or
+     AsciiPositionMatch(APosition, 'afterend') then
+  begin
+    ContextNode := Parent;
+    if (ContextNode = nil) or (ContextNode.Kind = gpNodeDocument) then
+      Exit;
+    InsertParent := ContextNode;
+    if AsciiPositionMatch(APosition, 'beforebegin') then
+      InsertRef := Self
+    else
+      InsertRef := NextSiblingOf(Self);
+  end
+  else if AsciiPositionMatch(APosition, 'afterbegin') or
+          AsciiPositionMatch(APosition, 'beforeend') then
+  begin
+    if Kind <> gpNodeElement then
+      Exit;
+    ContextNode := Self;
+    InsertParent := Self;
+    if AsciiPositionMatch(APosition, 'afterbegin') then
+      InsertRef := FirstChild;
+  end
   else
-    Frag := TGpHtmlTreeBuilder.BuildFragment(AHTML);
+    Exit;
+  if (ContextNode.Kind = gpNodeElement) and not IsHtmlElementNode(ContextNode) then
+  begin
+    FragmentContextFor(ContextNode, ContextTagName, ContextNamespaceURI, ContextEncoding);
+    Scripting := NodeScriptingEnabled(ContextNode);
+  end
+  else
+  begin
+    ContextTagName := 'body';
+    ContextNamespaceURI := 'http://www.w3.org/1999/xhtml';
+    ContextEncoding := '';
+    Scripting := NodeScriptingEnabled(Self);
+  end;
+  Frag := TGpHtmlTreeBuilder.BuildFragment(
+    AHTML, ContextTagName, ContextNamespaceURI, ContextEncoding, Scripting);
   try
-    Pos := LowerCase(Trim(APosition));
-    if Pos = 'beforebegin' then
-    begin
-      if Parent = nil then
-        Exit;
-      MoveFrag(Parent, Self);
-    end
-    else if Pos = 'afterbegin' then
-      MoveFrag(Self, FirstChild)
-    else if Pos = 'beforeend' then
-      MoveFrag(Self, nil)
-    else if Pos = 'afterend' then
-    begin
-      if Parent = nil then
-        Exit;
-      MoveFrag(Parent, NextSiblingOf(Self));
-    end;
+    MoveFrag(InsertParent, InsertRef);
+  finally
+    Frag.Free;
+  end;
+end;
+
+procedure TGpNode.SetOuterHTML(const AValue: string);
+var
+  Frag: TGpDocumentFragment;
+  ParentNode: TGpNode;
+  ContextTagName, ContextNamespaceURI, ContextEncoding: string;
+begin
+  // Replace this node with the parsed fragment, parsed in the context of
+  // this node's parent (a synthetic body element when the parent is a
+  // fragment). No parent, or a Document parent, is a staged no-op (the spec
+  // returns / throws NoModificationAllowedError respectively). The replaced
+  // node is detached, not freed (engine ownership convention).
+  ParentNode := Parent;
+  if (ParentNode = nil) or (ParentNode.Kind = gpNodeDocument) then
+    Exit;
+  if ParentNode.Kind = gpNodeElement then
+  begin
+    FragmentContextFor(ParentNode, ContextTagName, ContextNamespaceURI, ContextEncoding);
+    Frag := TGpHtmlTreeBuilder.BuildFragment(AValue, ContextTagName,
+      ContextNamespaceURI, ContextEncoding, NodeScriptingEnabled(ParentNode));
+  end
+  else
+  begin
+    Frag := TGpHtmlTreeBuilder.BuildFragment(AValue, 'body',
+      'http://www.w3.org/1999/xhtml', '', NodeScriptingEnabled(Self));
+  end;
+  try
+    while Frag.FirstChild <> nil do
+      ParentNode.InsertBefore(Frag.FirstChild, Self);
+    ParentNode.RemoveChild(Self);
   finally
     Frag.Free;
   end;
@@ -2774,6 +2969,44 @@ begin
   Result := Frag;
 end;
 
+function TGpRange.CreateContextualFragment(const AHTML: string): TGpDocumentFragment;
+var
+  SrcNode, ContextElement, ParentNode: TGpNode;
+  ContextTagName, ContextNamespaceURI, ContextEncoding: string;
+begin
+  // Parsed with the range's start node as context: the start node itself if
+  // it is an element, its parent element for character-data nodes, and a
+  // synthetic body element when neither applies (or the context is <html>).
+  SrcNode := FStart.Node;
+  ContextElement := nil;
+  if SrcNode <> nil then
+  begin
+    if SrcNode.Kind = gpNodeElement then
+      ContextElement := SrcNode
+    else if SrcNode.Kind in [gpNodeText, gpNodeComment, gpNodeCData] then
+    begin
+      ParentNode := SrcNode.Parent;
+      if (ParentNode <> nil) and (ParentNode.Kind = gpNodeElement) then
+        ContextElement := ParentNode;
+    end;
+  end;
+  if (ContextElement = nil) or IsHtmlElementNode(ContextElement) then
+  begin
+    ContextTagName := 'body';
+    ContextNamespaceURI := 'http://www.w3.org/1999/xhtml';
+    ContextEncoding := '';
+  end
+  else
+    FragmentContextFor(ContextElement, ContextTagName, ContextNamespaceURI, ContextEncoding);
+  if ContextElement <> nil then
+    Result := TGpHtmlTreeBuilder.BuildFragment(AHTML, ContextTagName,
+      ContextNamespaceURI, ContextEncoding, NodeScriptingEnabled(ContextElement))
+  else
+    Result := TGpHtmlTreeBuilder.BuildFragment(AHTML, ContextTagName,
+      ContextNamespaceURI, ContextEncoding, NodeScriptingEnabled(SrcNode));
+  Result.FOwnerDocument := FOwnerDocument;
+end;
+
 procedure DeleteChildrenOf(ARange: TGpRange; N: TGpNode); forward;
 
 procedure DeleteNodeIfSelected(ARange: TGpRange; N: TGpNode); forward;
@@ -3072,12 +3305,14 @@ end;
 constructor TGpDocumentFragment.Create;
 begin
   inherited Create(gpNodeDocumentFragment);
+  FContextElement := nil;
 end;
 
 constructor TGpTemplateElement.Create;
 begin
   inherited Create('template');
   FContent := TGpDocumentFragment.Create;
+  FContent.FContextElement := Self;
 end;
 
 destructor TGpTemplateElement.Destroy;
@@ -3142,7 +3377,10 @@ end;
 function TGpElement.AttachShadow: TGpShadowRoot;
 begin
   if FShadowRoot = nil then
+  begin
     FShadowRoot := TGpShadowRoot.Create;
+    FShadowRoot.FContextElement := Self;
+  end;
   Result := FShadowRoot;
 end;
 
@@ -3671,6 +3909,7 @@ begin
   inherited Create(gpNodeDocument);
   FDocumentElement := nil;
   FTitle := '';
+  FScriptingEnabled := False;
 end;
 
 procedure TGpDocument.FinishParsing;

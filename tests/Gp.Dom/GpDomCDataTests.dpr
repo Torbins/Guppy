@@ -49,7 +49,9 @@ begin
     Check(CD.Parent = Doc, 'parent');
 
     // ---- serialization ----
-    Check(CD.OuterHTML = '<![CDATA[raw <b> & text]]>', 'CDATA serialization');
+    // HTML serialization: a CDATASection is a Text node (escaped), never
+    // wrapped in <![CDATA[..]]> (WPT serializing-cdata-in-html-document).
+    Check(CD.OuterHTML = 'raw &lt;b&gt; &amp; text', 'CDATA serialization');
 
     // ---- characterData-style mutation via Data setter ----
     CD.Data := 'changed';
