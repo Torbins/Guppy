@@ -450,8 +450,12 @@ var
   Tokenizer: TGpHtmlTokenizer;
 begin
   Tokenizer.Reset;
-  Tokenizer.Feed(ASource);
-  Result := Tokenizer.EOF;
+  Result := Tokenizer.Feed(ASource);
+  for var T in Tokenizer.EOF do
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := T;
+  end;
 end;
 
 function BuildFragmentTemplate(const ASource: string): TGpHtmlNode;

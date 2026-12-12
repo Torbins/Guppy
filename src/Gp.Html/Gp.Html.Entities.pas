@@ -20,6 +20,9 @@ const
 
 type
   TGpHtmlEntityContext = (gpHtmlEntityText, gpHtmlEntityAttribute);
+  { Character-reference error callback for DecodeWithErrors: AOffset is
+    1-based into the source string being decoded. }
+  TGpHtmlEntityErrorProc = reference to procedure(const ACode: string; const AOffset: Integer);
 
   TGpHtmlEntity = record
     Name: string;
@@ -34,7 +37,16 @@ type
     class function DecodeText(const ASource: string): string; static;
     class function DecodeAttribute(const ASource: string): string; static;
     class function Decode(const ASource: string; const AContext: TGpHtmlEntityContext): string; overload; static;
+    { Decode and report WHATWG character-reference errors (missing
+      semicolon, unknown name, numeric range/control/noncharacter/
+      surrogate/null, absence of digits) through AOnError, if assigned. }
+    class function DecodeWithErrors(const ASource: string; const AContext: TGpHtmlEntityContext;
+      const AOnError: TGpHtmlEntityErrorProc): string; static;
     class function TryDecodeNamed(const AName: string; out AValue: string): Boolean; static;
+    { Allocation-free table probe: is S[AStart .. AStart+ALen) (+ ';' when
+      ASemi) a named entity? Equivalent to TryDecodeNamed on that slice. }
+    class function TryDecodeNamedSpan(const S: string; const AStart, ALen: Integer;
+      const ASemi: Boolean): Boolean; static;
     class function TryDecodeNumeric(const AEntity: string; out AValue: string): Boolean; static;
   end;
 
@@ -144,19 +156,49 @@ end;
 
 class function TGpHtmlEntities.TryDecodeNamed(const AName: string; out AValue: string): Boolean;
 var
-  Name: string;
+  P: ^TGpHtmlEntity;
 begin
-  Name := AName;
-  for var E in GpHtmlNamedEntities do
-    if E.Name = Name then
+  { Index/pointer walk: no per-entry managed record copies. }
+  for var I := 0 to High(GpHtmlNamedEntities) do
+  begin
+    P := @GpHtmlNamedEntities[I];
+    if P^.Name = AName then
     begin
-      AValue := CodePointString(E.CodePoint);
-      if E.CodePoint2 <> 0 then
-        AValue := AValue + CodePointString(E.CodePoint2);
+      AValue := CodePointString(P^.CodePoint);
+      if P^.CodePoint2 <> 0 then
+        AValue := AValue + CodePointString(P^.CodePoint2);
       Exit(True);
     end;
+  end;
   AValue := '';
   Result := False;
+end;
+
+class function TGpHtmlEntities.TryDecodeNamedSpan(const S: string; const AStart, ALen: Integer;
+  const ASemi: Boolean): Boolean;
+var
+  WantLen, I: Integer;
+  P: ^TGpHtmlEntity;
+begin
+  Result := False;
+  WantLen := ALen + Ord(ASemi);
+  for var N := 0 to High(GpHtmlNamedEntities) do
+  begin
+    P := @GpHtmlNamedEntities[N];
+    if Length(P^.Name) <> WantLen then
+      Continue;
+    if ASemi and (P^.Name[WantLen] <> ';') then
+      Continue;
+    var Match := True;
+    for I := 1 to ALen do
+      if P^.Name[I] <> S[AStart + I - 1] then
+      begin
+        Match := False;
+        Break;
+      end;
+    if Match then
+      Exit(True);
+  end;
 end;
 
 class function TGpHtmlEntities.TryDecodeNumeric(const AEntity: string; out AValue: string): Boolean;
@@ -243,28 +285,49 @@ begin
 end;
 
 class function TGpHtmlEntities.Decode(const ASource: string; const AContext: TGpHtmlEntityContext): string;
+begin
+  Result := DecodeWithErrors(ASource, AContext, nil);
+end;
+
+function IsNoncharacterCp(Cp: Cardinal): Boolean; inline;
+begin
+  Result := ((Cp >= $FDD0) and (Cp <= $FDEF)) or ((Cp and $FFFE) = $FFFE);
+end;
+
+function IsCharRefControlCp(Cp: Cardinal): Boolean; inline;
+begin
+  Result := (Cp = $0D) or
+    (((Cp <= $1F) or ((Cp >= $7F) and (Cp <= $9F))) and
+    (Cp <> $09) and (Cp <> $0A) and (Cp <> $0C));
+end;
+
+class function TGpHtmlEntities.DecodeWithErrors(const ASource: string; const AContext: TGpHtmlEntityContext;
+  const AOnError: TGpHtmlEntityErrorProc): string;
 var
   S: string;
   L, I, Start, NameEnd: Integer;
   Name, Value: string;
   HasSemi, AllowNoSemi: Boolean;
   C: Char;
+  Cp: Cardinal;
+  SB: TStringBuilder;
 begin
   S := ASource;
   L := Length(S);
-  Result := '';
+  SB := TStringBuilder.Create;
+  try
   I := 1;
   while I <= L do
   begin
     if S[I] <> '&' then
     begin
-      Result := Result + S[I];
+      SB.Append(S[I]);
       Inc(I);
       Continue;
     end;
     if I + 1 > L then
     begin
-      Result := Result + '&';
+      SB.Append('&');
       Break;
     end;
     if S[I + 1] = '#' then
@@ -292,14 +355,53 @@ begin
       Name := Copy(S, I + 1, NameEnd - (I + 1));
       if HasSemi then
         Name := Name + ';';
+      if Assigned(AOnError) then
+      begin
+        if NameEnd = DigitStart then
+          AOnError('absence-of-digits-in-numeric-character-reference', DigitStart)
+        else
+        begin
+          var ErrOff := NameEnd + Ord(HasSemi);
+          if not HasSemi then
+            AOnError('missing-semicolon-after-character-reference', ErrOff);
+          Cp := 0;
+          for var D := DigitStart to NameEnd - 1 do
+          begin
+            if IsHexDigit then
+            begin
+              if Cp > (Cardinal($10FFFF + 1) div 16) then
+                Cp := $110000
+              else
+                Cp := Cp * 16 + Cardinal(HexValue(S[D]));
+            end
+            else
+            begin
+              if Cp > (Cardinal($10FFFF + 1) div 10) then
+                Cp := $110000
+              else
+                Cp := Cp * 10 + Cardinal(Ord(S[D]) - Ord('0'));
+            end;
+          end;
+          if Cp = 0 then
+            AOnError('null-character-reference', ErrOff)
+          else if Cp > $10FFFF then
+            AOnError('character-reference-outside-unicode-range', ErrOff)
+          else if (Cp >= $D800) and (Cp <= $DFFF) then
+            AOnError('surrogate-character-reference', ErrOff)
+          else if IsNoncharacterCp(Cp) then
+            AOnError('noncharacter-character-reference', ErrOff)
+          else if IsCharRefControlCp(Cp) then
+            AOnError('control-character-reference', ErrOff);
+        end;
+      end;
       if TryDecodeNumeric(Name, Value) then
       begin
-        Result := Result + Value;
+        SB.Append(Value);
         I := NameEnd + Ord(HasSemi);
       end
       else
       begin
-        Result := Result + '&';
+        SB.Append('&');
         Inc(I);
       end;
       Continue;
@@ -311,7 +413,7 @@ begin
       Inc(NameEnd);
     if NameEnd = Start then
     begin
-      Result := Result + '&';
+      SB.Append('&');
       Inc(I);
       Continue;
     end;
@@ -323,17 +425,18 @@ begin
     var NameLen := NameEnd - Start;
     var MatchLen := 0;
     var MatchSemi := False;
+    var SawMatch := False;
     for var K := NameLen downto 1 do
     begin
-      var Prefix := Copy(S, Start, K);
-      if HasSemi and (K = NameLen) and TryDecodeNamed(Prefix + ';', Value) then
+      if HasSemi and (K = NameLen) and TryDecodeNamedSpan(S, Start, K, True) then
       begin
         MatchLen := K;
         MatchSemi := True;
         Break;
       end;
-      if TryDecodeNamed(Prefix, Value) then
+      if TryDecodeNamedSpan(S, Start, K, False) then
       begin
+        SawMatch := True;
         // attribute historical rule: last matched char not `;`, next input `=`/alnum
         AllowNoSemi := not ((AContext = gpHtmlEntityAttribute) and
           ((K < NameLen) or ((NameEnd <= L) and IsAlphaNum(S[NameEnd])) or
@@ -346,9 +449,19 @@ begin
         end;
       end;
     end;
+    if Assigned(AOnError) then
+    begin
+      if MatchLen > 0 then
+      begin
+        if not MatchSemi then
+          AOnError('missing-semicolon-after-character-reference', Start + MatchLen);
+      end
+      else if HasSemi and not SawMatch then
+        AOnError('unknown-named-character-reference', NameEnd);
+    end;
     if MatchLen = 0 then
     begin
-      Result := Result + '&';
+      SB.Append('&');
       Inc(I);
       Continue;
     end;
@@ -357,8 +470,12 @@ begin
       TryDecodeNamed(Copy(S, Start, MatchLen) + ';', Value)
     else
       TryDecodeNamed(Copy(S, Start, MatchLen), Value);
-    Result := Result + Value;
+    SB.Append(Value);
     I := Start + MatchLen + Ord(MatchSemi);
+  end;
+  Result := SB.ToString;
+  finally
+    SB.Free;
   end;
 end;
 

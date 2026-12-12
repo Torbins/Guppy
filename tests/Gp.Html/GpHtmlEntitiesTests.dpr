@@ -90,6 +90,13 @@ begin
   Check(TGpHtmlEntities.DecodeAttribute('&amp=1') = '&amp=1', 'attribute amp no semicolon equals');
   Check(TGpHtmlEntities.DecodeAttribute('&amp ') = '& ', 'attribute amp no semicolon space');
 
+  // TryDecodeNamedSpan: allocation-free probe used by Decode and the
+  // tokenizer's character-reference error scan.
+  Check(TGpHtmlEntities.TryDecodeNamedSpan('&amp;', 2, 3, True), 'span amp semi');
+  Check(TGpHtmlEntities.TryDecodeNamedSpan('&amp', 2, 3, False), 'span amp legacy');
+  Check(TGpHtmlEntities.TryDecodeNamedSpan('xnotin;', 2, 5, True), 'span notin semi');
+  Check(not TGpHtmlEntities.TryDecodeNamedSpan('&ampx', 2, 4, False), 'span ampx no match');
+  Check(TGpHtmlEntities.TryDecodeNamedSpan('&amp;', 2, 3, False), 'span amp legacy key ignoring following semi');
   Check(TGpHtmlEntities.TryDecode('amp;', V) and (V = '&'), 'TryDecode named');
   Check(TGpHtmlEntities.TryDecode('&#65;', V) and (V = 'A'), 'TryDecode numeric');
   Check(not TGpHtmlEntities.TryDecode('bogus;', V), 'TryDecode unknown');

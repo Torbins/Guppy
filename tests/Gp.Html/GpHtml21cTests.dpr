@@ -123,9 +123,14 @@ begin
   var CDataLevel: TGpHtmlTokenizer;
   CDataLevel.Reset;
   CDataLevel.SetState(gpHtmlStateCDataSection);
-  CDataLevel.Feed('&amp;]]>');
-  var CDataSeen := '';
+  var CDataToks := CDataLevel.Feed('&amp;]]>');
   for var T in CDataLevel.EOF do
+  begin
+    SetLength(CDataToks, Length(CDataToks) + 1);
+    CDataToks[High(CDataToks)] := T;
+  end;
+  var CDataSeen := '';
+  for var T in CDataToks do
     if T.Kind = TGpHtmlTokenKind.gpHtmlText then
       CDataSeen := CDataSeen + T.Data;
   Check(CDataSeen = '&amp;', 'cdata section raw');

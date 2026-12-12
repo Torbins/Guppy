@@ -107,6 +107,9 @@ try {
   #   2. safemm-footer - SafeMM memory manager, footer guard mode (protects writes past block end)
   #   3. safemm-header - SafeMM memory manager, header guard mode (protects reads/writes before block start)
   # Any new failure under SafeMM is a likely hidden memory bug revealed by the guard pages.
+  # SafeMM is also slow in proportion to small-allocation churn (see docs/PROGRESS.md
+  # "SafeMM cost"): a SafeMM timeout may just mean the test needs -TimeoutSec more
+  # time or its hot path needs fewer small allocations.
   $tests = git ls-files --cached --others --exclude-standard -- 'tests/*.dpr' | Sort-Object -Unique | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_) -like $Filter }
   $testPasses = @(
     @{ Name = 'default';     SafeMM = $false; SafeMMHeader = $false },

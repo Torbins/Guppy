@@ -128,8 +128,13 @@ begin
       Tokenizer.Reset;
       Tokenizer.SetState(MapState(State));
       Tokenizer.SetAppropriateEndTag(LastStartTag);
-      Tokenizer.Feed(Input);
-      Got := TGpHtml5lib.CanonicalEngine(Tokenizer.EOF);
+      var AllTokens := Tokenizer.Feed(Input);
+      for var Tok in Tokenizer.EOF do
+      begin
+        SetLength(AllTokens, Length(AllTokens) + 1);
+        AllTokens[High(AllTokens)] := Tok;
+      end;
+      Got := TGpHtml5lib.CanonicalEngine(AllTokens);
     except
       on E: Exception do
       begin

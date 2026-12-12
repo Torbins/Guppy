@@ -67,17 +67,34 @@ type
 
   TGpHtmlTokenizer = record
   private
-    FSource: string;
+    FSource: string;   { buffered input not yet emitted as tokens }
     FState: TGpHtmlTokenizerState;
     FAppropriateEndTag: string;
     FErrors: TArray<TGpHtmlParseError>;
+    FForeignDepth: Integer;   { svg/math nesting for buffered Data input }
+    FBaseOffset: Integer;     { normalized chars emitted before FSource }
+    FBaseLine: Integer;       { 1-based line of the first buffered char }
+    FBaseColumn: Integer;     { 1-based column of the first buffered char }
+    FEofSeen: Boolean;
+    procedure AppendErrorsAdjusted(const AErrors: TArray<TGpHtmlParseError>);
+    procedure AdvanceBase(const ARawPrefix: string);
+    function ExtractDataPartial: TArray<TGpHtmlToken>;
+    { RCDATA/RAWTEXT/script-data/CDATA-section: emits through the matching
+      end tag (or ]]>), then switches the remainder to the Data state. }
+    function ExtractContentPartial: TArray<TGpHtmlToken>;
   public
     class operator Initialize(out Dest: TGpHtmlTokenizer);
     class function Tokenize(const ASource: string): TArray<TGpHtmlToken>; static;
     { Same as Tokenize but also returns the non-fatal parse errors. }
     class function TokenizeWithErrors(const ASource: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>; static;
-    { Chunk-safe input + explicit content-model selection. Feed accumulates
-      complete chunks; EOF emits the accumulated source and the EOF token. }
+    { Chunk-safe input + explicit content-model selection (PLAN 21.b).
+      Feed returns every token completed by the chunk so far: a token is
+      emitted only once no later chunk can change it, so a trailing text
+      run or partial tag/comment/doctype is held in the buffer. EOF flushes
+      the held remainder plus the EOF token. Concatenating all Feed results
+      and the EOF result yields exactly Tokenize of the whole input for
+      the current state. Feed after EOF returns nil; call Reset to reuse.
+      Errors accumulates across Feed/EOF with global positions. }
     procedure Reset;
     procedure SetState(const AState: TGpHtmlTokenizerState);
     procedure SetAppropriateEndTag(const ATagName: string);
@@ -216,6 +233,11 @@ begin
   Dest.FState := gpHtmlStateData;
   Dest.FAppropriateEndTag := '';
   Dest.FErrors := nil;
+  Dest.FForeignDepth := 0;
+  Dest.FBaseOffset := 0;
+  Dest.FBaseLine := 1;
+  Dest.FBaseColumn := 1;
+  Dest.FEofSeen := False;
 end;
 
 function NormalizeNewlines(const S: string): string; inline;
@@ -229,6 +251,20 @@ function NormalizeInput(const S: string): string; inline;
 begin
   Result := StringReplace(NormalizeNewlines(S), #0, #$FFFD, [rfReplaceAll]);
 end;
+
+{ WHATWG input-stream / character-reference error classifications. }
+function HtmlIsNoncharacterCp(Cp: Cardinal): Boolean; inline;
+begin
+  Result := ((Cp >= $FDD0) and (Cp <= $FDEF)) or ((Cp and $FFFE) = $FFFE);
+end;
+
+function HtmlIsInputControlCp(Cp: Cardinal): Boolean; inline;
+begin
+  { Control other than ASCII whitespace and U+0000 (states report NULL). }
+  Result := (Cp <> 0) and ((Cp <= $1F) or ((Cp >= $7F) and (Cp <= $9F))) and
+    (Cp <> $09) and (Cp <> $0A) and (Cp <> $0C) and (Cp <> $0D);
+end;
+
 
 procedure AddToken(var Tokens: TArray<TGpHtmlToken>; const Token: TGpHtmlToken);
 begin
@@ -515,10 +551,11 @@ begin
       AddToken(Tokens, T);
 end;
 
-function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>; forward;
+function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>;
+  const AForeignDepth: Integer = 0): TArray<TGpHtmlToken>; forward;
 
 function TokenizeInitialState(const ASource: string; const AInitialState: TGpHtmlTokenizerState;
-  const AAppropriateEndTag: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
+  const AAppropriateEndTag: string; const AForeignDepth: Integer; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
 var
   S, Content, Remainder, AppropriateEndTag: string;
   L, MatchingStart, GtPos: Integer;
@@ -529,7 +566,7 @@ begin
   AErrors := nil;
   if AInitialState = gpHtmlStateData then
   begin
-    Result := TokenizeData(ASource, AErrors);
+    Result := TokenizeData(ASource, AErrors, AForeignDepth);
     Exit;
   end;
   if AInitialState = gpHtmlStateCDataSection then
@@ -662,21 +699,40 @@ type
   private
     FS: string;
     FL, FI: Integer;
+    FLraw: Integer;
+    FNormToRaw: TArray<Integer>;   { normalized pos (1-based) -> raw pos }
     FState: TDataTokenizerState;
     FTokens: TArray<TGpHtmlToken>;
     FErrors: TArray<TGpHtmlParseError>;
-    FText: string;
+    FText: TStringBuilder;         { pending text run (amortized appends) }
+    FTextErrCount: Integer;        { error count when the pending text run began }
     FToken: TGpHtmlToken;
     FAttrs: TArray<TGpHtmlAttribute>;
     FTagName, FAttrName, FAttrValue: string;
     FAttrHasValue, FAttrActive, FSelfClosing, FIsEndTag: Boolean;
+    FAttrValueStart: Integer;      { normalized pos of FAttrValue[1] }
+    FAttrErrCount: Integer;        { error count when the attr value began }
+    FCheckedPos: Integer;          { last position input-checked }
     FForeignDepth: Integer;
+    FStreaming: Boolean;
+    FIncomplete: Boolean;          { raw segment / CDATA needs more input }
+    FConstructNormStart: Integer;  { '<' of the token under construction }
+    FConstructTokenCount: Integer;
+    FConstructErrCount: Integer;
+    FPiErrOffset: Integer;         { first space after PI target (EOF error pos) }
+    FRetainedNormStart: Integer;   { normalized pos to re-tokenize from }
+    function MakeError(const ACode: string; AOffset: Integer): TGpHtmlParseError;
     procedure AddError(const ACode: string; AOffset: Integer);
+    procedure CheckInputChar(const APos: Integer);
+    procedure ReportInputRange(const AFrom, ATo: Integer);
+    { Merge collected errors into FErrors from AFrom, ordered by offset. }
+    procedure MergeCollectedErrors(const AFrom: Integer; const ANew: TArray<TGpHtmlParseError>);
     procedure Emit(const AToken: TGpHtmlToken);
     procedure FlushText;
     procedure BeginTag(const AEndTag: Boolean);
     procedure BeginAttr;
     procedure CommitAttr;
+    function IsDuplicateAttr: Boolean;
     procedure EmitTag;
     procedure EmitComment;
     procedure EmitDoctype;
@@ -684,23 +740,71 @@ type
     procedure AfterStartTag;
     function MatchesAt(const AText: string; const AOffset: Integer): Boolean;
     procedure HandleEOF;
+    procedure FinishPartial;
     procedure Run;
   public
-    constructor Create(const AInput: string);
+    constructor Create(const AInput: string; const AForeignDepth: Integer = 0;
+      const AStreaming: Boolean = False);
+    destructor Destroy; override;
     function Execute: TArray<TGpHtmlToken>;
     property Errors: TArray<TGpHtmlParseError> read FErrors;
+    property ForeignDepth: Integer read FForeignDepth;
+    { 1-based raw position where re-tokenization must resume (streaming). }
+    function RetainedRawStart: Integer;
   end;
 
-constructor TDataTokenizer.Create(const AInput: string);
+constructor TDataTokenizer.Create(const AInput: string; const AForeignDepth: Integer = 0;
+  const AStreaming: Boolean = False);
+var
+  I, NormLen, NormPos: Integer;
+  C: Char;
 begin
   inherited Create;
-  FS := NormalizeNewlines(AInput);
-  FL := Length(FS);
+  { Normalize CRLF/CR to LF in one pre-sized pass, remembering the raw
+    position of each normalized character so a streaming cut maps back
+    to raw input. }
+  FLraw := Length(AInput);
+  NormLen := 0;
+  I := 1;
+  while I <= FLraw do
+  begin
+    Inc(NormLen);
+    if (AInput[I] = #13) and (I < FLraw) and (AInput[I + 1] = #10) then
+      Inc(I);
+    Inc(I);
+  end;
+  SetLength(FS, NormLen);
+  if AStreaming then
+    SetLength(FNormToRaw, FLraw + 2);
+  NormPos := 0;
+  I := 1;
+  while I <= FLraw do
+  begin
+    C := AInput[I];
+    Inc(NormPos);
+    if C = #13 then
+    begin
+      FS[NormPos] := #10;
+      if AStreaming then
+        FNormToRaw[NormPos - 1] := I;
+      if (I < FLraw) and (AInput[I + 1] = #10) then
+        Inc(I);
+    end
+    else
+    begin
+      FS[NormPos] := C;
+      if AStreaming then
+        FNormToRaw[NormPos - 1] := I;
+    end;
+    Inc(I);
+  end;
+  FL := NormLen;
   FI := 1;
   FState := dsData;
   FTokens := nil;
   FErrors := nil;
-  FText := '';
+  FText := TStringBuilder.Create;
+  FTextErrCount := 0;
   FToken := NewToken;
   FAttrs := nil;
   FTagName := '';
@@ -708,12 +812,36 @@ begin
   FAttrValue := '';
   FAttrHasValue := False;
   FAttrActive := False;
+  FAttrValueStart := 0;
+  FAttrErrCount := 0;
+  FCheckedPos := 0;
   FSelfClosing := False;
   FIsEndTag := False;
-  FForeignDepth := 0;
+  FForeignDepth := AForeignDepth;
+  FStreaming := AStreaming;
+  FIncomplete := False;
+  FConstructNormStart := 1;
+  FConstructTokenCount := 0;
+  FConstructErrCount := 0;
+  FPiErrOffset := 0;
+  FRetainedNormStart := FL + 1;
 end;
 
-procedure TDataTokenizer.AddError(const ACode: string; AOffset: Integer);
+destructor TDataTokenizer.Destroy;
+begin
+  FText.Free;
+  inherited Destroy;
+end;
+
+function TDataTokenizer.RetainedRawStart: Integer;
+begin
+  if FRetainedNormStart > FL then
+    Result := FLraw + 1
+  else
+    Result := FNormToRaw[FRetainedNormStart - 1];
+end;
+
+function TDataTokenizer.MakeError(const ACode: string; AOffset: Integer): TGpHtmlParseError;
 var
   I, Line, Col: Integer;
 begin
@@ -731,11 +859,106 @@ begin
     end
     else
       Inc(Col);
+  Result.Code := ACode;
+  Result.Offset := AOffset;
+  Result.Line := Line;
+  Result.Column := Col;
+end;
+
+procedure TDataTokenizer.AddError(const ACode: string; AOffset: Integer);
+begin
   SetLength(FErrors, Length(FErrors) + 1);
-  FErrors[High(FErrors)].Code := ACode;
-  FErrors[High(FErrors)].Offset := AOffset;
-  FErrors[High(FErrors)].Line := Line;
-  FErrors[High(FErrors)].Column := Col;
+  FErrors[High(FErrors)] := MakeError(ACode, AOffset);
+end;
+
+procedure TDataTokenizer.CheckInputChar(const APos: Integer);
+var
+  C: Char;
+  Cp: Cardinal;
+  Code: string;
+begin
+  if (APos < 1) or (APos > FL) or (APos <= FCheckedPos) then
+    Exit;
+  C := FS[APos];
+  Code := '';
+  if (Ord(C) >= $D800) and (Ord(C) <= $DBFF) then
+  begin
+    if (APos < FL) and (Ord(FS[APos + 1]) >= $DC00) and (Ord(FS[APos + 1]) <= $DFFF) then
+    begin
+      Cp := $10000 + ((Cardinal(Ord(C) - $D800) shl 10) + Cardinal(Ord(FS[APos + 1]) - $DC00));
+      FCheckedPos := APos + 1;
+      if HtmlIsNoncharacterCp(Cp) then
+        Code := 'noncharacter-in-input-stream';
+    end
+    else
+    begin
+      FCheckedPos := APos;
+      Code := 'surrogate-in-input-stream';
+    end;
+  end
+  else if (Ord(C) >= $DC00) and (Ord(C) <= $DFFF) then
+  begin
+    FCheckedPos := APos;
+    Code := 'surrogate-in-input-stream';
+  end
+  else
+  begin
+    FCheckedPos := APos;
+    Cp := Cardinal(Ord(C));
+    if HtmlIsNoncharacterCp(Cp) then
+      Code := 'noncharacter-in-input-stream'
+    else if HtmlIsInputControlCp(Cp) then
+      Code := 'control-character-in-input-stream';
+  end;
+  if Code <> '' then
+    AddError(Code, APos);
+end;
+
+procedure TDataTokenizer.ReportInputRange(const AFrom, ATo: Integer);
+var
+  P: Integer;
+begin
+  for P := AFrom to ATo do
+    CheckInputChar(P);
+end;
+
+procedure TDataTokenizer.MergeCollectedErrors(const AFrom: Integer; const ANew: TArray<TGpHtmlParseError>);
+var
+  FromIdx, I, J, N: Integer;
+  Merged: TArray<TGpHtmlParseError>;
+begin
+  if Length(ANew) = 0 then
+    Exit;
+  FromIdx := AFrom;
+  if FromIdx < 0 then
+    FromIdx := 0;
+  if FromIdx > Length(FErrors) then
+    FromIdx := Length(FErrors);
+  SetLength(Merged, Length(FErrors) + Length(ANew));
+  N := 0;
+  for I := 0 to FromIdx - 1 do
+  begin
+    Merged[N] := FErrors[I];
+    Inc(N);
+  end;
+  I := FromIdx;
+  J := 0;
+  while (I < Length(FErrors)) or (J < Length(ANew)) do
+  begin
+    if (J >= Length(ANew)) or ((I < Length(FErrors)) and (FErrors[I].Offset <= ANew[J].Offset)) then
+    begin
+      Merged[N] := FErrors[I];
+      Inc(I);
+    end
+    else
+    begin
+      Merged[N] := ANew[J];
+      Inc(J);
+    end;
+    Inc(N);
+  end;
+  SetLength(Merged, N);
+  FErrors := Merged;
 end;
 
 procedure TDataTokenizer.Emit(const AToken: TGpHtmlToken);
@@ -745,11 +968,23 @@ begin
 end;
 
 procedure TDataTokenizer.FlushText;
+var
+  ScanErrs: TArray<TGpHtmlParseError>;
+  TextStr: string;
 begin
-  if FText <> '' then
+  if FText.Length > 0 then
   begin
-    Emit(TGpHtmlToken.Text(TGpHtmlEntities.DecodeText(FText)));
-    FText := '';
+    TextStr := FText.ToString;
+    var StartPos := FI - FText.Length;
+    var Decoded := TGpHtmlEntities.DecodeWithErrors(TextStr, gpHtmlEntityText,
+      procedure(const ACode: string; const AOffset: Integer)
+      begin
+        SetLength(ScanErrs, Length(ScanErrs) + 1);
+        ScanErrs[High(ScanErrs)] := MakeError(ACode, StartPos + AOffset - 1);
+      end);
+    MergeCollectedErrors(FTextErrCount, ScanErrs);
+    Emit(TGpHtmlToken.Text(Decoded));
+    FText.Clear;
   end;
 end;
 
@@ -772,21 +1007,61 @@ begin
 end;
 
 procedure TDataTokenizer.CommitAttr;
+var
+  ScanErrs: TArray<TGpHtmlParseError>;
+  DecodedValue: string;
 begin
   if FAttrActive then
   begin
-    AddAttribute(FAttrs, FAttrName, TGpHtmlEntities.DecodeAttribute(FAttrValue), FAttrHasValue);
+    DecodedValue := FAttrValue;
+    if FAttrHasValue then
+    begin
+      var StartPos := FAttrValueStart;
+      DecodedValue := TGpHtmlEntities.DecodeWithErrors(FAttrValue, gpHtmlEntityAttribute,
+        procedure(const ACode: string; const AOffset: Integer)
+        begin
+          SetLength(ScanErrs, Length(ScanErrs) + 1);
+          ScanErrs[High(ScanErrs)] := MakeError(ACode, StartPos + AOffset - 1);
+        end);
+      MergeCollectedErrors(FAttrErrCount, ScanErrs);
+    end;
+    AddAttribute(FAttrs, FAttrName, DecodedValue, FAttrHasValue);
     FAttrActive := False;
   end;
 end;
 
+{ Spec duplicate check at the end of the attribute name state: the
+  pending (not yet committed) name against committed attributes. }
+function TDataTokenizer.IsDuplicateAttr: Boolean;
+var
+  LName: string;
+begin
+  Result := False;
+  if not FAttrActive then
+    Exit;
+  LName := LowerCase(FAttrName);
+  for var Existing in FAttrs do
+    if Existing.Name = LName then
+      Exit(True);
+end;
+
 procedure TDataTokenizer.AfterStartTag;
 var
-  CloseAt: Integer;
+  CloseAt, ContentStart, EntryErrCount, RangeEnd: Integer;
   Content: string;
+  ScanErrs: TArray<TGpHtmlParseError>;
 begin
   if SameText(FTagName, 'plaintext') then
   begin
+    { Streaming: PLAINTEXT never ends inside a run, so hold the whole
+      construct (start tag included) for the EOF tokenization. }
+    if FStreaming then
+    begin
+      FIncomplete := True;
+      FI := FL + 1;
+      Exit;
+    end;
+    ReportInputRange(FI, FL);
     if FI <= FL then
       Emit(TGpHtmlToken.Text(Copy(FS, FI, FL - FI + 1)));
     FI := FL + 1;
@@ -794,29 +1069,83 @@ begin
   end;
   if SameText(FTagName, 'script') then
   begin
+    ContentStart := FI;
     CloseAt := FindScriptEnd(FS, FI, FL);
+    if FStreaming and (CloseAt > FL) then
+    begin
+      FIncomplete := True;
+      FI := FL + 1;
+      Exit;
+    end;
+    RangeEnd := CloseAt - 1;
+    if RangeEnd > FL then
+      RangeEnd := FL;
+    ReportInputRange(ContentStart, RangeEnd);
     if CloseAt > FI then
       Emit(TGpHtmlToken.Text(Copy(FS, FI, CloseAt - FI)));
     FI := CloseAt;
+    if FStreaming and (CloseAt <= FL) then
+    begin
+      { The end tag is fully delimited; resume the construct snapshot
+        at its '<' so a partial end tag is retained, not the content. }
+      FConstructNormStart := CloseAt;
+      FConstructTokenCount := Length(FTokens);
+      FConstructErrCount := Length(FErrors);
+    end;
     Exit;
   end;
   if IsRawTextName(FTagName) or ((FForeignDepth = 0) and IsRcdataName(FTagName)) then
   begin
+    ContentStart := FI;
+    EntryErrCount := Length(FErrors);
     CloseAt := FindClosingTag(FS, FI, FL, FTagName);
+    if FStreaming and (CloseAt > FL) then
+    begin
+      FIncomplete := True;
+      FI := FL + 1;
+      Exit;
+    end;
+    RangeEnd := CloseAt - 1;
+    if RangeEnd > FL then
+      RangeEnd := FL;
+    ReportInputRange(ContentStart, RangeEnd);
     if CloseAt > FI then
     begin
       Content := Copy(FS, FI, CloseAt - FI);
       if IsRcdataName(FTagName) then
-        Content := TGpHtmlEntities.DecodeText(Content);
+      begin
+        var StartPos := ContentStart;
+        Content := TGpHtmlEntities.DecodeWithErrors(Content, gpHtmlEntityText,
+          procedure(const ACode: string; const AOffset: Integer)
+          begin
+            SetLength(ScanErrs, Length(ScanErrs) + 1);
+            ScanErrs[High(ScanErrs)] := MakeError(ACode, StartPos + AOffset - 1);
+          end);
+        MergeCollectedErrors(EntryErrCount, ScanErrs);
+      end;
       Emit(TGpHtmlToken.Text(Content));
     end;
     FI := CloseAt;
+    if FStreaming and (CloseAt <= FL) then
+    begin
+      FConstructNormStart := CloseAt;
+      FConstructTokenCount := Length(FTokens);
+      FConstructErrCount := Length(FErrors);
+    end;
   end;
 end;
 
 procedure TDataTokenizer.EmitTag;
 begin
   CommitAttr;
+  if FIsEndTag then
+  begin
+    { Callers Inc(FI) past '>' before EmitTag, so FI - 1 is its column. }
+    if Length(FAttrs) > 0 then
+      AddError('end-tag-with-attributes', FI - 1);
+    if FSelfClosing then
+      AddError('end-tag-with-trailing-solidus', FI - 1);
+  end;
   if FIsEndTag then
   begin
     FToken.Kind := gpHtmlEndTag;
@@ -882,13 +1211,13 @@ begin
     dsTagOpen:
       begin
         AddError('eof-before-tag-name', FI);
-        FText := FText + '<';
+        FText.Append('<');
         FlushText;
       end;
     dsEndTagOpen:
       begin
         AddError('eof-before-tag-name', FI);
-        FText := FText + '</';
+        FText.Append('</');
         FlushText;
       end;
     dsTagName, dsBeforeAttrName, dsAttrName, dsAfterAttrName, dsBeforeAttrValue,
@@ -924,11 +1253,43 @@ begin
     dsBogusDoctype:
       EmitDoctype;
     dsPiTarget, dsPiBeforeData, dsPiData:
-      AddError('eof-in-processing-instruction', FI);
+      if FPiErrOffset > 0 then
+        AddError('eof-in-processing-instruction', FPiErrOffset)
+      else
+        AddError('eof-in-processing-instruction', FI);
   end;
   Token := NewToken;
   Token.Kind := gpHtmlEOF;
   Emit(Token);
+end;
+
+{ Streaming end of buffer (not EOF): drop the token under construction
+  and every error it produced, and remember where to resume. A pending
+  text run is retained whole, so text tokens stay maximal. }
+procedure TDataTokenizer.FinishPartial;
+begin
+  if FIncomplete then
+  begin
+    FRetainedNormStart := FConstructNormStart;
+    SetLength(FTokens, FConstructTokenCount);
+    SetLength(FErrors, FConstructErrCount);
+  end
+  else if FState = dsData then
+  begin
+    if FText.Length = 0 then
+      FRetainedNormStart := FI
+    else
+    begin
+      FRetainedNormStart := FI - FText.Length;
+      SetLength(FErrors, FTextErrCount);
+    end;
+  end
+  else
+  begin
+    FRetainedNormStart := FConstructNormStart;
+    SetLength(FTokens, FConstructTokenCount);
+    SetLength(FErrors, FConstructErrCount);
+  end;
 end;
 
 procedure TDataTokenizer.Run;
@@ -940,11 +1301,17 @@ var
 begin
   while True do
   begin
+    if FIncomplete then
+      Break;
     if FI > FL then
     begin
-      HandleEOF;
+      if not FStreaming then
+        HandleEOF;
       Break;
     end;
+    if (FState = dsData) and (FText.Length = 0) then
+      FTextErrCount := Length(FErrors);
+    CheckInputChar(FI);
     C := FS[FI];
     Reconsume := False;
     case FState of
@@ -952,16 +1319,19 @@ begin
         if C = '<' then
         begin
           FlushText;
+          FConstructNormStart := FI;
+          FConstructTokenCount := Length(FTokens);
+          FConstructErrCount := Length(FErrors);
           FState := dsTagOpen;
         end
         else if C = #0 then
         begin
           // Data state emits the NULL as-is (unlike RCDATA/RAWTEXT/comments).
           AddError('unexpected-null-character', FI);
-          FText := FText + C;
+          FText.Append(C);
         end
         else
-          FText := FText + C;
+          FText.Append(C);
 
       dsTagOpen:
         if C = '!' then
@@ -973,10 +1343,13 @@ begin
           if (FI + 1 > FL) or IsAsciiAlpha(FS[FI + 1]) then
           begin
             FToken := NewToken;
+            FPiErrOffset := 0;
             FState := dsPiTarget;
           end
           else
           begin
+            CheckInputChar(FI + 1);
+            AddError('invalid-first-character-of-processing-instruction-target', FI + 1);
             FToken := NewToken;
             FToken.Kind := gpHtmlComment;
             FToken.Data := '?';
@@ -991,8 +1364,9 @@ begin
         end
         else
         begin
+          FTextErrCount := FConstructErrCount;
           AddError('invalid-first-character-of-tag-name', FI);
-          FText := FText + '<';
+          FText.Append('<');
           FState := dsData;
           Reconsume := True;
         end;
@@ -1069,7 +1443,12 @@ begin
       dsAttrName:
         if IsSpace(C) or (C = '/') or (C = '>') then
         begin
-          CommitAttr;
+          if IsDuplicateAttr then
+            AddError('duplicate-attribute', FI);
+          { Do not commit yet: a following '=' in dsAfterAttrName must
+            still attach its value to this attribute. Commit happens at
+            the next attribute, at '/'/' shortcuts via EmitTag, or here
+            indirectly when EmitTag runs for '>'. }
           if IsSpace(C) then
             FState := dsAfterAttrName
           else if C = '/' then
@@ -1083,6 +1462,8 @@ begin
         end
         else if C = '=' then
         begin
+          if IsDuplicateAttr then
+            AddError('duplicate-attribute', FI);
           FAttrHasValue := True;
           FState := dsBeforeAttrValue;
         end
@@ -1094,7 +1475,11 @@ begin
         else if (C >= 'A') and (C <= 'Z') then
           FAttrName := FAttrName + Char(Ord(C) + 32)
         else
+        begin
+          if (C = '"') or (C = '''') or (C = '<') then
+            AddError('unexpected-character-in-attribute-name', FI);
           FAttrName := FAttrName + C;
+        end;
 
       dsAfterAttrName:
         if IsSpace(C) then
@@ -1124,9 +1509,17 @@ begin
         if IsSpace(C) then
           // skip
         else if C = '"' then
+        begin
+          FAttrValueStart := FI + 1;
+          FAttrErrCount := Length(FErrors);
           FState := dsAttrValueDouble
+        end
         else if C = '''' then
+        begin
+          FAttrValueStart := FI + 1;
+          FAttrErrCount := Length(FErrors);
           FState := dsAttrValueSingle
+        end
         else if C = '>' then
         begin
           AddError('missing-attribute-value', FI);
@@ -1136,6 +1529,8 @@ begin
         end
         else
         begin
+          FAttrValueStart := FI;
+          FAttrErrCount := Length(FErrors);
           FState := dsAttrValueUnquoted;
           Reconsume := True;
         end;
@@ -1243,24 +1638,36 @@ begin
           begin
             Inc(FI, 7);
             ClosePos := Pos(']]>', FS, FI);
-            T := NewToken;
-            T.Kind := gpHtmlCData;
-            if ClosePos = 0 then
+            if (ClosePos = 0) and FStreaming then
             begin
-              T.Data := Copy(FS, FI, FL - FI + 1);
+              FIncomplete := True;
               FI := FL + 1;
             end
             else
             begin
-              T.Data := Copy(FS, FI, ClosePos - FI);
-              FI := ClosePos + 3;
+              if ClosePos = 0 then
+                ReportInputRange(FI, FL)
+              else
+                ReportInputRange(FI, ClosePos - 1);
+              T := NewToken;
+              T.Kind := gpHtmlCData;
+              if ClosePos = 0 then
+              begin
+                T.Data := Copy(FS, FI, FL - FI + 1);
+                FI := FL + 1;
+              end
+              else
+              begin
+                T.Data := Copy(FS, FI, ClosePos - FI);
+                FI := ClosePos + 3;
+              end;
+              Emit(T);
             end;
-            Emit(T);
             FState := dsData;
           end
           else
           begin
-            AddError('cdata-in-html-content', FI);
+            AddError('cdata-in-html-content', FI + 6);
             FToken := NewToken;
             FToken.Kind := gpHtmlComment;
             FState := dsBogusComment;
@@ -1805,7 +2212,11 @@ begin
 
       dsPiTarget:
         if IsSpace(C) then
+        begin
+          if FPiErrOffset = 0 then
+            FPiErrOffset := FI;
           FState := dsPiBeforeData
+        end
         else if (C = '>') or (C = '?') then
         begin
           FState := dsPiData;
@@ -1857,18 +2268,42 @@ end;
 function TDataTokenizer.Execute: TArray<TGpHtmlToken>;
 begin
   Run;
+  if FStreaming then
+    FinishPartial;
   Result := FTokens;
 end;
 
-function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>): TArray<TGpHtmlToken>;
+function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>;
+  const AForeignDepth: Integer = 0): TArray<TGpHtmlToken>;
 var
   Tokenizer: TDataTokenizer;
 begin
   AErrors := nil;
-  Tokenizer := TDataTokenizer.Create(AInput);
+  Tokenizer := TDataTokenizer.Create(AInput, AForeignDepth);
   try
     Result := Tokenizer.Execute;
     AErrors := Tokenizer.Errors;
+  finally
+    Tokenizer.Free;
+  end;
+end;
+
+{ Streaming Data tokenization: tokens completed by AInput, errors from
+  those tokens only, the raw resume position, and the foreign depth at
+  the resume point. }
+function TokenizeDataPartial(const AInput: string; const AForeignDepth: Integer;
+  out AErrors: TArray<TGpHtmlParseError>; out ARetainedRawStart: Integer;
+  out AForeignDepthOut: Integer): TArray<TGpHtmlToken>;
+var
+  Tokenizer: TDataTokenizer;
+begin
+  AErrors := nil;
+  Tokenizer := TDataTokenizer.Create(AInput, AForeignDepth, True);
+  try
+    Result := Tokenizer.Execute;
+    AErrors := Tokenizer.Errors;
+    ARetainedRawStart := Tokenizer.RetainedRawStart;
+    AForeignDepthOut := Tokenizer.ForeignDepth;
   finally
     Tokenizer.Free;
   end;
@@ -1892,6 +2327,11 @@ begin
   FState := gpHtmlStateData;
   FAppropriateEndTag := '';
   FErrors := nil;
+  FForeignDepth := 0;
+  FBaseOffset := 0;
+  FBaseLine := 1;
+  FBaseColumn := 1;
+  FEofSeen := False;
 end;
 
 procedure TGpHtmlTokenizer.SetState(const AState: TGpHtmlTokenizerState);
@@ -1904,15 +2344,150 @@ begin
   FAppropriateEndTag := LowerCase(ATagName);
 end;
 
-function TGpHtmlTokenizer.Feed(const AChunk: string): TArray<TGpHtmlToken>;
+procedure TGpHtmlTokenizer.AppendErrorsAdjusted(const AErrors: TArray<TGpHtmlParseError>);
+var
+  E: TGpHtmlParseError;
 begin
+  for var Item in AErrors do
+  begin
+    E := Item;
+    Inc(E.Offset, FBaseOffset);
+    if E.Line <= 1 then
+    begin
+      E.Line := FBaseLine;
+      Inc(E.Column, FBaseColumn - 1);
+    end
+    else
+      Inc(E.Line, FBaseLine - 1);
+    SetLength(FErrors, Length(FErrors) + 1);
+    FErrors[High(FErrors)] := E;
+  end;
+end;
+
+procedure TGpHtmlTokenizer.AdvanceBase(const ARawPrefix: string);
+var
+  Normalized: string;
+begin
+  Normalized := NormalizeNewlines(ARawPrefix);
+  Inc(FBaseOffset, Length(Normalized));
+  for var C in Normalized do
+    if C = #10 then
+    begin
+      Inc(FBaseLine);
+      FBaseColumn := 1;
+    end
+    else
+      Inc(FBaseColumn);
+end;
+
+function TGpHtmlTokenizer.ExtractDataPartial: TArray<TGpHtmlToken>;
+var
+  SegErrors: TArray<TGpHtmlParseError>;
+  RetainedStart, NewDepth: Integer;
+begin
+  Result := TokenizeDataPartial(FSource, FForeignDepth, SegErrors, RetainedStart, NewDepth);
+  AppendErrorsAdjusted(SegErrors);
+  AdvanceBase(Copy(FSource, 1, RetainedStart - 1));
+  FSource := Copy(FSource, RetainedStart, Length(FSource));
+  FForeignDepth := NewDepth;
+end;
+
+function TGpHtmlTokenizer.ExtractContentPartial: TArray<TGpHtmlToken>;
+var
+  SegErrors: TArray<TGpHtmlParseError>;
+  L, M, GtPos, Cut: Integer;
+  Prefix: string;
+begin
+  Result := nil;
+  L := Length(FSource);
+  if L = 0 then
+    Exit;
+  if FState = gpHtmlStateCDataSection then
+  begin
+    M := Pos(']]>', FSource, 1);
+    if M = 0 then
+      Exit;
+    Cut := M + 2;
+  end
+  else
+  begin
+    if FAppropriateEndTag = '' then
+      Exit;
+    if FState = gpHtmlStateScriptData then
+      M := FindScriptEnd(FSource, 1, L, FAppropriateEndTag)
+    else
+      M := FindClosingTag(FSource, 1, L, FAppropriateEndTag);
+    if M > L then
+      Exit;
+    GtPos := Pos('>', FSource, M + 2 + Length(FAppropriateEndTag));
+    if GtPos = 0 then
+      Exit;
+    Cut := GtPos;
+  end;
+  Prefix := Copy(FSource, 1, Cut);
+  Result := TokenizeInitialState(Prefix, FState, FAppropriateEndTag, 0, SegErrors);
+  AppendErrorsAdjusted(SegErrors);
+  if (Length(Result) > 0) and (Result[High(Result)].Kind = gpHtmlEOF) then
+    SetLength(Result, Length(Result) - 1);
+  AdvanceBase(Prefix);
+  FSource := Copy(FSource, Cut + 1, Length(FSource));
+  FState := gpHtmlStateData;
+  FAppropriateEndTag := '';
+  FForeignDepth := 0;
+end;
+
+function TGpHtmlTokenizer.Feed(const AChunk: string): TArray<TGpHtmlToken>;
+var
+  Seg: TArray<TGpHtmlToken>;
+  StartLen, StartCount: Integer;
+begin
+  Result := nil;
+  if FEofSeen then
+    Exit;   { terminal; Reset to reuse }
   FSource := FSource + AChunk;
-  Result := nil;   // output is emitted at EOF; chunk boundaries are transparent
+  while True do
+  begin
+    StartLen := Length(FSource);
+    StartCount := Length(Result);
+    case FState of
+      gpHtmlStateData:
+        Seg := ExtractDataPartial;
+      gpHtmlStatePlaintext:
+        Seg := nil;   { PLAINTEXT text completes only at EOF }
+    else
+      Seg := ExtractContentPartial;
+    end;
+    for var T in Seg do
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := T;
+    end;
+    if (Length(FSource) = StartLen) and (Length(Result) = StartCount) then
+      Break;   { nothing safe to emit yet }
+    if Length(FSource) = 0 then
+      Break;
+    { Loop again: a content state may have handed the remainder to Data. }
+  end;
 end;
 
 function TGpHtmlTokenizer.EOF: TArray<TGpHtmlToken>;
+var
+  SegErrors: TArray<TGpHtmlParseError>;
+  Token: TGpHtmlToken;
 begin
-  Result := TokenizeInitialState(FSource, FState, FAppropriateEndTag, FErrors);
+  if FEofSeen then
+  begin
+    Token := NewToken;
+    Token.Kind := gpHtmlEOF;
+    SetLength(Result, 1);
+    Result[0] := Token;
+    Exit;
+  end;
+  Result := TokenizeInitialState(FSource, FState, FAppropriateEndTag, FForeignDepth, SegErrors);
+  AppendErrorsAdjusted(SegErrors);
+  AdvanceBase(FSource);
+  FSource := '';
+  FEofSeen := True;
 end;
 
 end.
