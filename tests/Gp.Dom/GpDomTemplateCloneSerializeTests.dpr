@@ -24,6 +24,7 @@ uses
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
   Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
   Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',

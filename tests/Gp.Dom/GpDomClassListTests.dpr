@@ -12,6 +12,7 @@ program GpDomClassListTests;
 uses
   System.SysUtils,
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
@@ -45,7 +46,7 @@ begin
 
     // initial
     Check(E.ClassNameAttr = 'a b', 'initial class');
-    Check(E.ClassName = 'TGpElement', 'TObject.ClassName not hidden (25.h)');
+    Check(E.ClassName = 'TGpHTMLParagraphElement', 'TObject.ClassName not hidden (25.h)');
     Check(E.TagName = 'p', 'TagName via getter');
     Check(E.HasClass('a'), 'has a');
     Check(E.HasClass('b'), 'has b');

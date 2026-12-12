@@ -1,44 +1,143 @@
-# WebIDL → Delphi mapping (PLAN step 26.a, hand-written)
+# WebIDL → Delphi mapping (PLAN step 26.a/26.d, hand-written)
 
-Selected `.webidl` files are copied **unmodified** from the Firefox checkout
-`firefox/dom/webidl` @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6` (MPL-2.0
-headers preserved in each file; see `NOTICE`). They are reference data only —
-nothing is generated from them at build time (the hand-written mapping below
-is the 26.a deliverable; a generator can replace it later). No Gecko code is
-linked; the Pascal classes below are original GeckoPas implementations.
+All HTML element `.webidl` files are copied **unmodified** from the Firefox
+checkout `firefox/dom/webidl` @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6`
+(MPL-2.0 headers preserved in each file; see `NOTICE`). Collection
+interfaces (`HTMLAllCollection`, `HTMLCollection`,
+`HTMLFormControlsCollection`, `HTMLOptionsCollection`) are not imported —
+they are not elements. The files are reference data only; nothing is
+generated from them at build time (this hand-written mapping is the 26.a
+deliverable; a generator can replace it later). No Gecko code is linked;
+the Pascal classes below are original GeckoPas implementations.
+
+**Presence completeness (26.f):** every attribute/method declared in the
+imported WebIDL files exists on its Delphi class — `GpWebIdlConformanceTests`
+enforces this by parsing the files at runtime and checking RTTI presence
+(absence is an error; there is no implemented/staged member classification).
+Where a member has no real behavior yet it is a stub returning a default
+(nil/`''`/`False`/0/empty collection); the table's last column therefore
+describes *behavior* gaps, not missing members. Name exceptions: WebIDL
+`name` attributes are satisfied by the inherited tag-name property
+(semantics staged), slot `assign` is `AssignSlotNodes`, input `getStep` is
+`GetStepAsDouble`, and select/datalist `options` is the `Options()` function.
+
+## Layout
+
+- `TGpElement` and the document classes live in `src/Gp.Dom/Gp.Dom.pas`.
+- Every `TGpHTML*Element` class lives in `src/Gp.Dom/Gp.Dom.HtmlElements.pas`
+  (unit `Gp.Dom.HtmlElements`, interface uses `Gp.Dom`; `Gp.Dom`'s
+  implementation uses it for the factory — the same cycle pattern as
+  `Gp.Css`). `TGpTemplateElement` stays in `Gp.Dom` (step 24);
+  `TGpHTMLTemplateElement` is a type alias for it.
+- `TGpElement.CreateForTag(ATagName, ANamespaceURI)` is the single factory
+  entry point, used by `TGpDocument.CreateElement`/`CreateElementNS`,
+  `TGpNode.Clone`, and the HTML parser. Dispatch itself lives in
+  `GpCreateHtmlElementForTag` (`Gp.Dom.HtmlElements`).
 
 ## Interface mapping
 
-| WebIDL interface (imported file) | Delphi class | Factory tag(s) | Implemented now | Staged |
+Reflected-attribute shorthand: **S** = DOMString reflection, **B** =
+boolean (presence) reflection, **L** = long/integer reflection,
+**U** = URL reflection (serialized URL resolved against the document base
+URL, raw value on parse failure, `''` when absent), **E** = enumerated
+(sanitized getter). Attributes not listed are staged (see last column).
+
+| WebIDL interface | Delphi class | Factory tag(s) | Implemented reflections | Staged (examples) |
 |---|---|---|---|---|
-| `Element` (DOM spec, not imported) | `TGpElement` (`src/Gp.Dom/Gp.Dom.pas`) | all other elements | `id`, `className` (as `ClassNameAttr`, 25.h), attributes, selectors, shadow/slots | `getElementsByTagNameNS`, namespace validation |
-| `HTMLElement` (`HTMLElement.webidl`) | staged onto `TGpElement` (no separate class) | HTML-namespace elements without a specific interface | reflected `title`, `lang`, `dir` (enumerated), `hidden` (boolean; the `until-found` state is not distinguished), `innerText` not mapped | `translate`, `tabIndex`, `accessKey`, `contentEditable`, `draggable`, `spellcheck`, `dataset` (29.a), `style` is `TGpCSSStyleDeclaration` (29) |
-| `HTMLAnchorElement` + `HTMLHyperlinkElementUtils` | `TGpHTMLAnchorElement` | `a` | `href` (serialized URL resolved against the document base URL; raw value on parse failure; `''` when absent), `text` | `coords`, `charset`, `name`, `rev`, `shape`, `relList`, `target`, `download`, `ping`, `referrerPolicy`, URL components (`protocol`/`host`/`pathname`/…) |
-| `HTMLImageElement` | `TGpHTMLImageElement` | `img` | `src` (resolved like `href`), `alt` | `crossOrigin`, `referrerPolicy`, `sizes`, `srcset`, `useMap`, `isMap`, dimensions, `complete`/`naturalWidth`… |
-| `HTMLInputElement` | `TGpHTMLInputElement` | `input` | `type` (sanitized enumerator, missing/invalid → `text`), `value`/`defaultValue` (dirty-value tracking; file inputs read `''`), `checked`/`defaultChecked` (dirty-checkedness), `disabled`, `readOnly` | radio-group unchecking, full per-type value sanitization (only `number` validated), `accept`, `alt`, `autocomplete`, `form`, `files`, `formAction`…, `indeterminate`, `maxLength`/`minLength`, `multiple`, `name` (use `GetAttribute('name')` — `TGpNode.Name` is the tag name), `pattern`, `placeholder`, `size`, `step`, validity state |
-| `HTMLButtonElement` | `TGpHTMLButtonElement` | `button` | `type` (missing/invalid → `submit`), `value`, `disabled` | `name`, `form`, `formAction`…, `popovertarget` |
-| `HTMLTextAreaElement` | `TGpHTMLTextAreaElement` | `textarea` | `value`/`defaultValue` (content), `disabled`, `readOnly` | `cols`/`rows`, `maxLength`, `name`, `placeholder`, selection API |
-| `HTMLOptionElement` | `TGpHTMLOptionElement` | `option` | `value` (attribute, else text), `text`, `label` (attribute, else text), `selected` (selectedness with dirty tracking), `disabled` | `index`, `form` |
-| `HTMLSelectElement` | `TGpHTMLSelectElement` | `select` | `value`, `selectedIndex` (single-select defaults to the first option until explicitly set), `disabled`, `options` (as caller-owned `TGpHTMLCollection` of descendant `option`s) | `multiple`, `name`, `size`, `form`, `required`, named getters, `add`/`remove` |
-| `HTMLFormElement` | — (reference only, no class yet) | `form` (plain `TGpElement`) | — | whole interface (later step) |
-| `HTMLBaseElement` | — (no class; feeds `TGpDocument.BaseURI`) | `base` (plain) | document base URL from the first `base[href]` in tree order | `target` |
-| `HTMLDocument` | `TGpDocument` | document | `title` (live; whitespace collapsed; setter creates the element in `head`, ignored when there is no head), `head`, `body` (setter replaces/appends for `body`/`frameset` values), `documentElement` (live), `readyState` (`loading` during parse, `complete` after), `URL` (default `about:blank`), `baseURI` | `images`/`links`/`forms`/`embeds` collections, `styleSheets` (29.d), `cookie`, `domain`, `doctype` (node exists), `anchors`, `applets`, `referrer`, `lastModified`, `compatMode` (derivable from `Mode`), scripting flags beyond `ScriptingEnabled` |
+| `Element` (DOM spec, not imported) | `TGpElement` | fallback for foreign/other | `id` S, `className` S (as `ClassNameAttr`), attributes, selectors, shadow/slots | `getElementsByTagNameNS`, namespace validation |
+| `HTMLElement` | staged onto `TGpElement` (no separate class — see below) | HTML elements without a specific interface | `title` S, `lang` S, `dir` E, `hidden` B | `translate`, `tabIndex`, `accessKey`, `contentEditable`, `draggable`, `spellcheck`, `dataset` (29.a), `innerText` |
+| `HTMLAnchorElement` (+`HTMLHyperlinkElementUtils`) | `TGpHTMLAnchorElement` | `a` | `href` U, `text`, `download` S, `ping` S, `rel` S, `referrerPolicy` S | `coords`, `charset`, `name`, `rev`, `shape`, `relList`, URL components |
+| `HTMLAreaElement` | `TGpHTMLAreaElement` | `area` | `href` U, `alt`/`coords`/`shape`/`download`/`ping`/`rel`/`referrerPolicy` S, `noHref` B | `target`, `relList` |
+| `HTMLAudioElement` | `TGpHTMLAudioElement` (via `TGpHTMLMediaElement`) | `audio` | media set below | playback, `srcObject`, tracks |
+| `HTMLBaseElement` | `TGpHTMLBaseElement` | `base` | `href` S (literal), `target` S | — |
+| `HTMLBodyElement` | `TGpHTMLBodyElement` | `body` | `background`/`bgColor`/`text`/`link`/`vLink`/`aLink` S | margins |
+| `HTMLBRElement` | `TGpHTMLBRElement` | `br` | `clear` S | editor padding probes |
+| `HTMLButtonElement` | `TGpHTMLButtonElement` | `button` | `type` E (default `submit`), `value` S, `disabled` B, `formAction`/`formEnctype`/`formMethod`/`formTarget` S, `formNoValidate` B | `form`, `name`, validity, `labels` |
+| `HTMLCanvasElement` | `TGpHTMLCanvasElement` | `canvas` | `width` L (default 300), `height` L (default 150) | 2d/webgl contexts, `toDataURL` |
+| `HTMLDataElement` | `TGpHTMLDataElement` | `data` | `value` S | — |
+| `HTMLDataListElement` | `TGpHTMLDataListElement` | `datalist` | `options` (live `TGpHTMLCollection` of descendant `option`s) | `HTMLOptionsCollection` type |
+| `HTMLDetailsElement` | `TGpHTMLDetailsElement` | `details` | `open` B | `name` exclusivity |
+| `HTMLDialogElement` | `TGpHTMLDialogElement` | `dialog` | `open` B, `returnValue` S, `closedBy` S | `show`/`showModal`/`close`, top layer |
+| `HTMLDirectoryElement` | `TGpHTMLDirectoryElement` | `dir` | `compact` B | — |
+| `HTMLDivElement` | `TGpHTMLDivElement` | `div` | `align` S | — |
+| `HTMLDListElement` | `TGpHTMLDListElement` | `dl` | `compact` B | — |
+| `HTMLEmbedElement` | `TGpHTMLEmbedElement` | `embed` | `src` U, `type`/`width`/`height`/`align` S | `name` |
+| `HTMLFieldSetElement` | `TGpHTMLFieldSetElement` | `fieldset` | `disabled` B | `form`, `elements`, `type`, `name` |
+| `HTMLFontElement` | `TGpHTMLFontElement` | `font` | shell (Firefox WebIDL declares no attributes) | `color`/`face`/`size` content attributes read via `GetAttribute` |
+| `HTMLFormElement` | `TGpHTMLFormElement` | `form` | `action` U, `method` E (default `get`), `enctype`/`encoding` E, `acceptCharset`/`autocomplete`/`target`/`rel` S, `noValidate` B | `elements`, `length`, `submit`/`reset`/`requestSubmit`, `name` |
+| `HTMLFrameElement` | `TGpHTMLFrameElement` | `frame` | `src` U, `name` via attribute, `scrolling`/`frameBorder`/`longDesc`/`marginHeight`/`marginWidth` S, `noResize` B | `contentDocument`/`contentWindow` |
+| `HTMLFrameSetElement` | `TGpHTMLFrameSetElement` | `frameset` | `cols`/`rows` S | — |
+| `HTMLHeadElement` | `TGpHTMLHeadElement` | `head` | shell | — |
+| `HTMLHeadingElement` | `TGpHTMLHeadingElement` | `h1`–`h6`, `hgroup` | `align` S | — |
+| `HTMLHRElement` | `TGpHTMLHRElement` | `hr` | `align`/`color`/`size`/`width` S, `noShade` B | — |
+| `HTMLHtmlElement` | `TGpHTMLHtmlElement` | `html` | `manifest` S | — |
+| `HTMLIFrameElement` | `TGpHTMLIFrameElement` | `iframe` | `src` U, `srcdoc`/`name` S, `sandbox`/`allow`/`loading`/`referrerPolicy`/`align`/`scrolling`/`frameBorder`/`longDesc`/`marginHeight`/`marginWidth`/`width`/`height` S, `allowFullscreen` B | `contentDocument`/`contentWindow`, `featurePolicy` |
+| `HTMLImageElement` | `TGpHTMLImageElement` | `img` | `src` U, `alt`/`srcset`/`crossOrigin`/`useMap`/`referrerPolicy`/`decoding`/`loading`/`fetchPriority`/`align`/`longDesc`/`sizes`/`lowSrc` S, `isMap` B, `width`/`height` L | `naturalWidth`, `complete`, `currentSrc`, `name` |
+| `HTMLInputElement` | `TGpHTMLInputElement` | `input` | `type` E (default/invalid `text`), `value`/`defaultValue` (dirty tracking; `file` reads `''`), `checked`/`defaultChecked` (dirty), `disabled`/`readOnly`/`multiple`/`required` B, `accept`/`alt`/`autocomplete`/`dirname`/`max`/`min`/`pattern`/`placeholder`/`step`/`src`/`align`/`usemap` S, `maxLength`/`minLength` L (-1), `size` L (20), `width`/`height` L | radio groups, full per-type value sanitization (only `number`/`file` handled), `form`, `files`, `indeterminate`, selection API, validity, `name` |
+| `HTMLLabelElement` | `TGpHTMLLabelElement` | `label` | `htmlFor` S (`for` attribute) | `control`, `form` |
+| `HTMLLegendElement` | `TGpHTMLLegendElement` | `legend` | `align` S | `form` |
+| `HTMLLIElement` | `TGpHTMLLIElement` | `li` | `value` L, `type` S | — |
+| `HTMLLinkElement` | `TGpHTMLLinkElement` | `link` | `href` U, `rel`/`media`/`hreflang`/`type`/`referrerPolicy`/`imageSrcset`/`imageSizes`/`fetchPriority`/`charset`/`rev`/`target`/`integrity`/`as`/`crossOrigin` S, `disabled` B | `relList`, `blocking`, `sheet` |
+| `HTMLMapElement` | `TGpHTMLMapElement` | `map` | shell (`name` conflicts with `TGpNode.Name`; use `GetAttribute`) | `areas` |
+| `HTMLMarqueeElement` | `TGpHTMLMarqueeElement` | `marquee` | shell | animation attrs |
+| `HTMLMediaElement` | `TGpHTMLMediaElement` (base of audio/video) | — | `src` U, `crossOrigin`/`preload` S, `loop`/`controls`/`autoplay`/`muted`/`defaultMuted` B | playback state, tracks, `srcObject` |
+| `HTMLMenuElement` | `TGpHTMLMenuElement` | `menu` | `type` S, `compact` B | — |
+| `HTMLMetaElement` | `TGpHTMLMetaElement` | `meta` | `httpEquiv` S (`http-equiv`), `content`/`media`/`scheme` S | `name` |
+| `HTMLMeterElement` | `TGpHTMLMeterElement` | `meter` | `value`/`min`/`max`/`low`/`high`/`optimum` D (spec defaults/clamps staged-light) | `labels` |
+| `HTMLModElement` | `TGpHTMLModElement` | `del`, `ins` | `cite` S (literal), `dateTime` S | — |
+| `HTMLObjectElement` | `TGpHTMLObjectElement` | `object` | `data` U, `type`/`useMap`/`width`/`height`/`align`/`archive`/`code`/`standby`/`codebase`/`codetype`/`border` S, `declare` B, `hspace`/`vspace` L | `form`, `contentDocument`, validity, `name` |
+| `HTMLOListElement` | `TGpHTMLOListElement` | `ol` | `reversed` B, `start` L (default 1), `type` S, `compact` B | — |
+| `HTMLOptGroupElement` | `TGpHTMLOptGroupElement` | `optgroup` | `disabled` B, `label` S | `renderedLabel` |
+| `HTMLOptionElement` | `TGpHTMLOptionElement` | `option` | `value` S (else text), `text`, `label` S (else text), `selected` (dirty selectedness), `defaultSelected` B, `disabled` B | `index`, `form` |
+| `HTMLOutputElement` | `TGpHTMLOutputElement` | `output` | `value` (dirty, else text), `defaultValue` (text content) | `htmlFor`, `form`, `name`, `type`, validity |
+| `HTMLParagraphElement` | `TGpHTMLParagraphElement` | `p` | `align` S | — |
+| `HTMLParamElement` | `TGpHTMLParamElement` | `param` | `value`/`type`/`valueType` S | `name` |
+| `HTMLPictureElement` | `TGpHTMLPictureElement` | `picture` | shell | — |
+| `HTMLPreElement` | `TGpHTMLPreElement` | `pre` | `width` L | — |
+| `HTMLProgressElement` | `TGpHTMLProgressElement` | `progress` | `value` D, `max` D (default 1), `position` (computed) | `labels` |
+| `HTMLQuoteElement` | `TGpHTMLQuoteElement` | `blockquote`, `q` | `cite` S (literal) | — |
+| `HTMLScriptElement` | `TGpHTMLScriptElement` | `script` | `src` U, `type`/`charset`/`crossOrigin`/`referrerPolicy`/`fetchPriority`/`event`/`htmlFor`/`integrity` S, `async`/`defer`/`noModule` B, `text` | `blocking`, execution |
+| `HTMLSelectElement` | `TGpHTMLSelectElement` | `select` | `value`, `selectedIndex` (first-option default until explicitly set), `multiple`/`required`/`disabled` B, `size` L, `type` read-only (`select-one`/`select-multiple`), `autocomplete` S, `options` (live `TGpHTMLCollection`) | `form`, `selectedOptions`, `length`, validity, `name` |
+| `HTMLSelectedContentElement` | `TGpHTMLSelectedContentElement` | `selectedcontent` | shell (parser mirroring from step 23) | live update |
+| `HTMLSlotElement` | `TGpHTMLSlotElement` | `slot` | `name` S (as `SlotName`); assignment APIs inherited from `TGpElement` | `assign()` is `AssignSlotNodes` |
+| `HTMLSourceElement` | `TGpHTMLSourceElement` | `source` | `src` U, `type`/`srcset`/`sizes`/`media` S, `width`/`height` L | — |
+| `HTMLSpanElement` | `TGpHTMLSpanElement` | `span` | shell | — |
+| `HTMLStyleElement` | `TGpHTMLStyleElement` | `style` | `media`/`type` S, `disabled` B | `sheet` |
+| `HTMLTableElement` | `TGpHTMLTableElement` | `table` | `caption` get/set, `align`/`border`/`frame`/`rules`/`summary`/`width`/`bgColor`/`cellPadding`/`cellSpacing` S | `rows`/`tBodies`/`tHead`/`tFoot` collections |
+| `HTMLTableCaptionElement` | `TGpHTMLTableCaptionElement` | `caption` | `align` S | — |
+| `HTMLTableCellElement` | `TGpHTMLTableCellElement` | `td`, `th` | `colSpan`/`rowSpan` L (default 1), `headers`/`abbr`/`scope`/`align`/`axis`/`height`/`width`/`char`/`charoff`/`valign`/`bgcolor` S, `noWrap` B | `cellIndex` |
+| `HTMLTableColElement` | `TGpHTMLTableColElement` | `col` | `span` L (default 1), `align`/`char`/`charoff`/`valign`/`width` S | — |
+| `HTMLTableRowElement` | `TGpHTMLTableRowElement` | `tr` | `align`/`char`/`charoff`/`valign`/`bgcolor` S | `cells`, `rowIndex` |
+| `HTMLTableSectionElement` | `TGpHTMLTableSectionElement` | `tbody`, `thead`, `tfoot` | `align`/`char`/`charoff`/`valign` S | `rows` |
+| `HTMLTemplateElement` | `TGpHTMLTemplateElement` = alias of `TGpTemplateElement` | `template` | step 24: `content`, clone/serialization | declarative shadow (25.f staged list) |
+| `HTMLTextAreaElement` | `TGpHTMLTextAreaElement` | `textarea` | `value`/`defaultValue` (dirty/content), `disabled`/`readOnly`/`required` B, `cols` L (20), `rows` L (2), `maxLength`/`minLength` L (-1), `wrap` E (`soft`/`hard`), `placeholder`/`autocomplete`/`dirname` S | selection API, `form`, `name` |
+| `HTMLTimeElement` | `TGpHTMLTimeElement` | `time` | `dateTime` S | — |
+| `HTMLTitleElement` | `TGpHTMLTitleElement` | `title` | `text` | — |
+| `HTMLTrackElement` | `TGpHTMLTrackElement` | `track` | `kind` E (default `subtitles`), `src` U, `srclang`/`label` S, `default` B | `track`, `readyState` |
+| `HTMLUListElement` | `TGpHTMLUListElement` | `ul` | `type` S, `compact` B | — |
+| `HTMLUnknownElement` | `TGpHTMLUnknownElement` | unknown HTML names (no `-`, not known-plain) | shell | — |
+| `HTMLVideoElement` | `TGpHTMLVideoElement` (via media) | `video` | media set + `poster` U, `width`/`height` L | `videoWidth`…, playback |
+| `HTMLDocument` | `TGpDocument` | document | `title`/`head`/`body`/`documentElement` (live), `readyState`, `URL`, `baseURI` | collections (`images`…), `styleSheets` (29.d), `cookie`, `domain` |
 
-`TGpTemplateElement` (step 24) is the pre-existing `template` interface and
-is produced by the same factory.
+D = double reflection (invariant `.` formatting; defaults per class as
+implemented). Numeric long reflections parse leniently (trim + integer or
+the stated default) — spec integer-parsing rules are staged.
 
-## Factory
+## Factory rules
 
-`TGpElement.CreateForTag(ATagName, ANamespaceURI)` is the single dispatch
-point used by `TGpDocument.CreateElement`/`CreateElementNS`, by
-`TGpNode.Clone`, and by the HTML parser (`Gp.Html.TreeBuilder.NewElement`).
-HTML-namespace (`''` for engine-created elements, or the XHTML namespace)
-tags `a`, `img`, `input`, `button`, `textarea`, `option`, `select`,
-`template` dispatch to their classes above; every other tag/namespace
-yields a plain `TGpElement`. Foreign-content (SVG/MathML) elements are
-never dispatched. Clone preserves the class; per-instance form state
-(dirty value/checked/selectedness) resets to the attributes, matching the
-spec's clone steps.
+- HTML namespace (`''` for engine-created elements, or the XHTML
+  namespace) + known tag → subclass above. Foreign content (SVG/MathML)
+  always yields plain `TGpElement`.
+- Hyphenated names (custom-element-like) and known plain tags
+  (`search`, `acronym`, `applet`, `basefont`, `bgsound`, `big`, `blink`,
+  `center`, `command`, `content`, `element`, `isindex`, `keygen`,
+  `listing`, `menuitem`, `multicol`, `nextid`, `nobr`, `noembed`,
+  `noframes`, `plaintext`, `rb`, `rtc`, `shadow`, `spacer`, `strike`,
+  `tt`, `xmp`) → plain `TGpElement` (the `HTMLElement` surrogate).
+- Any other HTML name → `TGpHTMLUnknownElement` (including `image`;
+  the parser rewrites `<image>` to `<img>` before the factory).
+- Clone preserves the class via the same factory; per-instance form
+  state (dirty value/checked/selectedness) resets to attributes.
 
 ## Why there is no `TGpHTMLElement` class
 
@@ -46,7 +145,7 @@ The engine has one element class (`TGpElement`) for all elements; HTML
 elements without a specific interface are already `TGpElement` instances
 from the parser and factory. `HTMLElement`-level reflection therefore
 lives on `TGpElement` (documented staged mapping), and tag-specific
-interfaces subclass `TGpElement` directly. A separate `TGpHTMLElement`
-layer would force every HTML element through a second class for no
-behavioral gain; revisit if JS bindings (step 46) need the exact prototype
-chain.
+interfaces subclass `TGpElement` directly (audio/video via
+`TGpHTMLMediaElement`). A separate `TGpHTMLElement` layer would force
+every HTML element through a second class for no behavioral gain;
+revisit if JS bindings (step 46) need the exact prototype chain.

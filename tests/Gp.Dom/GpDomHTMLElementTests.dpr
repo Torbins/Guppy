@@ -32,7 +32,8 @@ uses
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
-  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas';
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -42,6 +43,10 @@ begin
     Halt(1);
   end;
 end;
+
+const
+  Tags: array[0..57] of string = ('area', 'audio', 'base', 'body', 'br', 'canvas', 'caption', 'col', 'data', 'datalist', 'del', 'details', 'dialog', 'dir', 'dl', 'embed', 'fieldset', 'font', 'form', 'frame', 'frameset', 'h1', 'head', 'hr', 'html', 'iframe', 'ins', 'label', 'legend', 'li', 'link', 'map', 'marquee', 'menu', 'meta', 'meter', 'object', 'ol', 'optgroup', 'output', 'param', 'picture', 'pre', 'progress', 'q', 'script', 'selectedcontent', 'slot', 'source', 'span', 'style', 'table', 'tbody', 'td', 'time', 'title', 'track', 'video');
+  Classes26: array[0..57] of string = ('TGpHTMLAreaElement', 'TGpHTMLAudioElement', 'TGpHTMLBaseElement', 'TGpHTMLBodyElement', 'TGpHTMLBRElement', 'TGpHTMLCanvasElement', 'TGpHTMLTableCaptionElement', 'TGpHTMLTableColElement', 'TGpHTMLDataElement', 'TGpHTMLDataListElement', 'TGpHTMLModElement', 'TGpHTMLDetailsElement', 'TGpHTMLDialogElement', 'TGpHTMLDirectoryElement', 'TGpHTMLDListElement', 'TGpHTMLEmbedElement', 'TGpHTMLFieldSetElement', 'TGpHTMLFontElement', 'TGpHTMLFormElement', 'TGpHTMLFrameElement', 'TGpHTMLFrameSetElement', 'TGpHTMLHeadingElement', 'TGpHTMLHeadElement', 'TGpHTMLHRElement', 'TGpHTMLHtmlElement', 'TGpHTMLIFrameElement', 'TGpHTMLModElement', 'TGpHTMLLabelElement', 'TGpHTMLLegendElement', 'TGpHTMLLIElement', 'TGpHTMLLinkElement', 'TGpHTMLMapElement', 'TGpHTMLMarqueeElement', 'TGpHTMLMenuElement', 'TGpHTMLMetaElement', 'TGpHTMLMeterElement', 'TGpHTMLObjectElement', 'TGpHTMLOListElement', 'TGpHTMLOptGroupElement', 'TGpHTMLOutputElement', 'TGpHTMLParamElement', 'TGpHTMLPictureElement', 'TGpHTMLPreElement', 'TGpHTMLProgressElement', 'TGpHTMLQuoteElement', 'TGpHTMLScriptElement', 'TGpHTMLSelectedContentElement', 'TGpHTMLSlotElement', 'TGpHTMLSourceElement', 'TGpHTMLSpanElement', 'TGpHTMLStyleElement', 'TGpHTMLTableElement', 'TGpHTMLTableSectionElement', 'TGpHTMLTableCellElement', 'TGpHTMLTimeElement', 'TGpHTMLTitleElement', 'TGpHTMLTrackElement', 'TGpHTMLVideoElement');
 
 var
   Doc: TGpDocument;
@@ -78,7 +83,7 @@ begin
     Check(F8 is TGpHTMLOptionElement, 'factory option');
     F8.Free;
     var F9 := Doc.CreateElement('div');
-    Check(F9.ClassName = 'TGpElement', 'factory div plain');
+    Check(F9.ClassName = 'TGpHTMLDivElement', 'factory div dispatched');
     F9.Free;
     var F10 := Doc.CreateElement('INPUT');
     Check(F10.ClassName = 'TGpHTMLInputElement', 'factory case-insensitive tag');
@@ -292,6 +297,87 @@ begin
     Check(Doc.Body <> nil, 'frameset document body');
     Check(Doc.Body.Name = 'frameset', 'frameset is body');
     Check(Doc.ReadyState = gpReadyComplete, 'parsed readyState complete');
+  finally Doc.Free; end;
+
+  // ---- 26.d factory table: every element with its own WebIDL file ----
+  Doc := TGpDocument.Create;
+  try
+    for var I := 0 to High(Tags) do
+    begin
+      var Made := Doc.CreateElement(Tags[I]);
+      Check(Made.ClassName = Classes26[I], 'factory 26.d ' + Tags[I] + ' -> ' + Classes26[I]);
+      Made.Free;
+    end;
+    var Unknown := Doc.CreateElement('foobar');
+    Check(Unknown.ClassName = 'TGpHTMLUnknownElement', 'factory unknown element');
+    Unknown.Free;
+    var Custom := Doc.CreateElement('my-el');
+    Check(Custom.ClassName = 'TGpElement', 'factory hyphenated plain');
+    Custom.Free;
+    var Search := Doc.CreateElement('search');
+    Check(Search.ClassName = 'TGpElement', 'factory search plain (HTMLElement)');
+    Search.Free;
+  finally Doc.Free; end;
+
+  // ---- 26.d reflected attributes on the new classes ----
+  Doc := TGpDocument.Parse('<html><head><base href="https://cdn.example.com/a/"></head><body>' +
+    '<canvas id=cv></canvas><details id=dt open><summary>s</summary></details>' +
+    '<dialog id=dg></dialog><ol id=ol><li id=li1 value="5">x</li></ol>' +
+    '<progress id=pr value="50" max="200"></progress><meter id=me value="0.5"></meter>' +
+    '<script id=sc src="app.js" async></script><style id=st media="print"></style>' +
+    '<time id=tm datetime="2026-12-13"></time><track id=tr kind="bogus">' +
+    '<link id=lk href="s.css"><table id=tb><tr><td id=cell>c</td></tr></table>' +
+    '<div id=host><span>light</span></div></body></html>');
+  try
+    Doc.URL := 'https://example.com/dir/page.html';
+    var Canvas := TGpHTMLCanvasElement(Doc.GetElementById('cv'));
+    Check(Canvas.Width = 300, 'canvas default width');
+    Check(Canvas.Height = 150, 'canvas default height');
+    Canvas.Width := 640;
+    Check(Canvas.GetAttributeOrDefault('width', '') = '640', 'canvas width set');
+    Check(TGpHTMLDetailsElement(Doc.GetElementById('dt')).Open, 'details open attr');
+    var Dlg := TGpHTMLDialogElement(Doc.GetElementById('dg'));
+    Check(not Dlg.Open, 'dialog closed default');
+    Dlg.ReturnValue := 'ok';
+    Check(Dlg.GetAttributeOrDefault('returnvalue', '') = 'ok', 'dialog returnValue');
+    Check(TGpHTMLOListElement(Doc.GetElementById('ol')).Start = 1, 'ol start default');
+    Check(TGpHTMLLIElement(Doc.GetElementById('li1')).Value = 5, 'li value');
+    var Prog := TGpHTMLProgressElement(Doc.GetElementById('pr'));
+    Check(Abs(Prog.Position - 0.25) < 0.000000001, 'progress position');
+    Check(Prog.Max = 200, 'progress max');
+    var Meter := TGpHTMLMeterElement(Doc.GetElementById('me'));
+    Check(Abs(Meter.Value - 0.5) < 0.000000001, 'meter value');
+    Check(Meter.Max = 1, 'meter max default');
+    var Script := TGpHTMLScriptElement(Doc.GetElementById('sc'));
+    Check(Script.Async, 'script async attr');
+    Check(Script.Src = 'https://cdn.example.com/a/app.js', 'script src resolved against base');
+    var StyleEl := TGpHTMLStyleElement(Doc.GetElementById('st'));
+    Check(StyleEl.Media = 'print', 'style media');
+    Check(TGpHTMLTimeElement(Doc.GetElementById('tm')).DateTime = '2026-12-13', 'time dateTime');
+    Check(TGpHTMLTrackElement(Doc.GetElementById('tr')).Kind = 'subtitles', 'track kind sanitized');
+    Check(TGpHTMLLinkElement(Doc.GetElementById('lk')).Href = 'https://cdn.example.com/a/s.css',
+      'link href resolved');
+    var Cell := TGpHTMLTableCellElement(Doc.GetElementById('cell'));
+    Check(Cell.ColSpan = 1, 'td colspan default');
+    Cell.ColSpan := 3;
+    Check(Cell.ColSpan = 3, 'td colspan set');
+    // table caption get/set
+    var Table := TGpHTMLTableElement(Doc.GetElementById('tb'));
+    Check(Table.Caption = nil, 'table caption absent');
+    var Cap := TGpHTMLTableCaptionElement(Doc.CreateElement('caption'));
+    Cap.TextContent := 'cap';
+    Table.Caption := Cap;
+    Check(Table.Caption = Cap, 'table caption set');
+    // slot class + assignment still works through the subclass
+    var HostEl := Doc.GetElementById('host');
+    var SR := HostEl.AttachShadow;
+    SR.InnerHTML := '<slot></slot>';
+    var SlotEl := TGpHTMLSlotElement(SR.Child[0]);
+    Check(SlotEl.ClassName = 'TGpHTMLSlotElement', 'slot element class');
+    Check(Length(SlotEl.AssignedNodes()) = 1, 'slot subclass assigned nodes');
+    SlotEl.SlotName := 'named';
+    Check(SlotEl.GetAttributeOrDefault('name', '') = 'named', 'slot name reflects');
+    Check(Length(SlotEl.AssignedNodes()) = 0, 'slot renamed unassigns default light child');
   finally Doc.Free; end;
 
   Writeln('GpDomHTMLElementTests PASS');

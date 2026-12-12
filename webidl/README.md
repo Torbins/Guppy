@@ -2,22 +2,19 @@
 
 Do not link Gecko WebIDL output. Reference `firefox/dom/webidl`, `firefox/dom/chrome-webidl`, `firefox/dom/bindings`. Design `TGpDom`, `TGpHTMLElement`, `TGpJs*` Pascal APIs. Preserve MPL-2.0 + third-party notices if copying WebIDL data. No `nsI*`.
 
-## Imported files (PLAN 26.a)
+## Imported files (PLAN 26.a/26.d)
 
-Selected `.webidl` files copied **unmodified** from `firefox/dom/webidl`
-@ `46b47ff24af5662c33b8651a14f683c6eb03b1f6` (Firefox checkout rev, same as
-the tree-construction conformance data). Each file keeps its upstream
-MPL-2.0 header; attribution is recorded in `NOTICE`.
+All HTML element `.webidl` files copied **unmodified** from
+`firefox/dom/webidl` @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6`
+(Firefox checkout rev, same as the tree-construction conformance data):
+every `HTML*Element.webidl` plus `HTMLMediaElement.webidl`,
+`HTMLHyperlinkElementUtils.webidl`, and `HTMLDocument.webidl` (73 files).
+Collection interfaces (`HTMLAllCollection`, `HTMLCollection`,
+`HTMLFormControlsCollection`, `HTMLOptionsCollection`) are not imported —
+they are not elements and have no classes yet. Each file keeps its
+upstream MPL-2.0 header; attribution is recorded in `NOTICE`.
 
-- `HTMLElement.webidl` — `TGpElement` reflected attributes (`title`/`lang`/`dir`/`hidden`)
-- `HTMLAnchorElement.webidl`, `HTMLHyperlinkElementUtils.webidl` — `TGpHTMLAnchorElement.href`
-- `HTMLImageElement.webidl` — `TGpHTMLImageElement.src`/`alt`
-- `HTMLInputElement.webidl` — `TGpHTMLInputElement`
-- `HTMLButtonElement.webidl` — `TGpHTMLButtonElement`
-- `HTMLTextAreaElement.webidl` — `TGpHTMLTextAreaElement`
-- `HTMLOptionElement.webidl`, `HTMLSelectElement.webidl` — option/select reflection
-- `HTMLDocument.webidl` — `TGpDocument` (`title`/`head`/`body`/…)
-- `HTMLBaseElement.webidl` — document base URL (`baseURI`)
-- `HTMLFormElement.webidl` — reference only (no class yet)
-
-Interface → Delphi class mapping (implemented vs staged): `MAPPING.md`.
+Interface → Delphi class mapping (implemented vs staged per attribute):
+`MAPPING.md`. Classes live in `src/Gp.Dom/Gp.Dom.HtmlElements.pas`
+(unit `Gp.Dom.HtmlElements`); `TGpElement`/`TGpDocument` stay in
+`src/Gp.Dom/Gp.Dom.pas`.

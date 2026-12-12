@@ -1,0 +1,6475 @@
+﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Dom.HtmlElements;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils, Gp.Dom, Gp.Events;
+
+type
+
+    // Tag-specific element interfaces (26.b), created by CreateForTag for
+  // HTML-namespace elements. Reflected attributes not listed here (form,
+  // validity, files, ...) are staged — see webidl/MAPPING.md.
+  TGpHTMLOptGroupElement = class;
+
+  TGpHTMLTableSectionElement = class;
+
+  TGpHTMLAnchorElement = class(TGpElement)
+  private
+    function GetHref: string;
+    procedure SetHref(const AValue: string);
+    function GetAnchorText: string;
+    procedure SetAnchorText(const AValue: string);
+    function GetDownload: string;
+    procedure SetDownload(const AValue: string);
+    function GetPing: string;
+    procedure SetPing(const AValue: string);
+    function GetRel: string;
+    procedure SetRel(const AValue: string);
+    function GetReferrerPolicy: string;
+    procedure SetReferrerPolicy(const AValue: string);
+  public
+    property Href: string read GetHref write SetHref; // resolved against the document base URL
+    property Text: string read GetAnchorText write SetAnchorText;
+    property Download: string read GetDownload write SetDownload;
+    property Ping: string read GetPing write SetPing;
+    property Rel: string read GetRel write SetRel;
+    property ReferrerPolicy: string read GetReferrerPolicy write SetReferrerPolicy;
+    function GetRelList: TObject;
+    property RelList: TObject read GetRelList;
+    function GetCoords: string;
+    procedure SetCoords(const AValue: string);
+    property Coords: string read GetCoords write SetCoords;
+    function GetCharset: string;
+    procedure SetCharset(const AValue: string);
+    property Charset: string read GetCharset write SetCharset;
+    function GetRev: string;
+    procedure SetRev(const AValue: string);
+    property Rev: string read GetRev write SetRev;
+    function GetShape: string;
+    procedure SetShape(const AValue: string);
+    property Shape: string read GetShape write SetShape;
+    function GetTarget: string;
+    procedure SetTarget(const AValue: string);
+    property Target: string read GetTarget write SetTarget;
+  end;
+
+  TGpHTMLImageElement = class(TGpElement)
+  private
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetAlt: string;
+    procedure SetAlt(const AValue: string);
+    function GetSrcset: string;
+    procedure SetSrcset(const AValue: string);
+    function GetCrossOrigin: string;
+    procedure SetCrossOrigin(const AValue: string);
+    function GetUseMap: string;
+    procedure SetUseMap(const AValue: string);
+    function GetReferrerPolicy: string;
+    procedure SetReferrerPolicy(const AValue: string);
+    function GetIsMap: Boolean;
+    procedure SetIsMap(const AValue: Boolean);
+    function GetWidth: Integer;
+    procedure SetWidth(const AValue: Integer);
+    function GetHeight: Integer;
+    procedure SetHeight(const AValue: Integer);
+    function GetDecoding: string;
+    procedure SetDecoding(const AValue: string);
+    function GetLoading: string;
+    procedure SetLoading(const AValue: string);
+    function GetFetchPriority: string;
+    procedure SetFetchPriority(const AValue: string);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetLongDesc: string;
+    procedure SetLongDesc(const AValue: string);
+    function GetSizes: string;
+    procedure SetSizes(const AValue: string);
+    function GetLowSrc: string;
+    procedure SetLowSrc(const AValue: string);
+  public
+    property Src: string read GetSrc write SetSrc; // resolved against the document base URL
+    property Alt: string read GetAlt write SetAlt;
+    property Srcset: string read GetSrcset write SetSrcset;
+    property CrossOrigin: string read GetCrossOrigin write SetCrossOrigin;
+    property UseMap: string read GetUseMap write SetUseMap;
+    property ReferrerPolicy: string read GetReferrerPolicy write SetReferrerPolicy;
+    property IsMap: Boolean read GetIsMap write SetIsMap;
+    property Width: Integer read GetWidth write SetWidth;
+    property Height: Integer read GetHeight write SetHeight;
+    property Decoding: string read GetDecoding write SetDecoding;
+    property Loading: string read GetLoading write SetLoading;
+    property FetchPriority: string read GetFetchPriority write SetFetchPriority;
+    property Align: string read GetAlign write SetAlign;
+    property LongDesc: string read GetLongDesc write SetLongDesc;
+    property Sizes: string read GetSizes write SetSizes;
+    property LowSrc: string read GetLowSrc write SetLowSrc;
+    function GetNaturalWidth: Integer;
+    property NaturalWidth: Integer read GetNaturalWidth;
+    function GetNaturalHeight: Integer;
+    property NaturalHeight: Integer read GetNaturalHeight;
+    function GetComplete: Boolean;
+    property Complete: Boolean read GetComplete;
+    function GetHspace: Integer;
+    procedure SetHspace(const AValue: Integer);
+    property Hspace: Integer read GetHspace write SetHspace;
+    function GetVspace: Integer;
+    procedure SetVspace(const AValue: Integer);
+    property Vspace: Integer read GetVspace write SetVspace;
+    function GetBorder: string;
+    procedure SetBorder(const AValue: string);
+    property Border: string read GetBorder write SetBorder;
+    function GetCurrentSrc: string;
+    property CurrentSrc: string read GetCurrentSrc;
+    function GetX: Integer;
+    property X: Integer read GetX;
+    function GetY: Integer;
+    property Y: Integer read GetY;
+    function Decode: TObject;
+    function RecognizeCurrentImageText: TObject;
+  end;
+
+  TGpHTMLInputElement = class(TGpElement)
+  private
+    FFiles: TObject;
+    FValueAsDate: TObject;
+    FValue: string;
+    FValueDirty: Boolean;
+    FChecked: Boolean;
+    FCheckedDirty: Boolean;
+    function GetInputType: string;
+    procedure SetInputType(const AValue: string);
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetChecked: Boolean;
+    procedure SetChecked(const AValue: Boolean);
+    function GetDefaultValue: string;
+    procedure SetDefaultValue(const AValue: string);
+    function GetDefaultChecked: Boolean;
+    procedure SetDefaultChecked(const AValue: Boolean);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetReadOnly: Boolean;
+    procedure SetReadOnly(const AValue: Boolean);
+    function GetAccept: string;
+    procedure SetAccept(const AValue: string);
+    function GetAlt: string;
+    procedure SetAlt(const AValue: string);
+    function GetAutoComplete: string;
+    procedure SetAutoComplete(const AValue: string);
+    function GetDirName: string;
+    procedure SetDirName(const AValue: string);
+    function GetMax: string;
+    procedure SetMax(const AValue: string);
+    function GetMin: string;
+    procedure SetMin(const AValue: string);
+    function GetPattern: string;
+    procedure SetPattern(const AValue: string);
+    function GetPlaceholder: string;
+    procedure SetPlaceholder(const AValue: string);
+    function GetStep: string;
+    procedure SetStep(const AValue: string);
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetUseMap: string;
+    procedure SetUseMap(const AValue: string);
+    function GetMultiple: Boolean;
+    procedure SetMultiple(const AValue: Boolean);
+    function GetRequired: Boolean;
+    procedure SetRequired(const AValue: Boolean);
+    function GetMaxLength: Integer;
+    procedure SetMaxLength(const AValue: Integer);
+    function GetMinLength: Integer;
+    procedure SetMinLength(const AValue: Integer);
+    function GetSize: Integer;
+    procedure SetSize(const AValue: Integer);
+    function GetWidth: Integer;
+    procedure SetWidth(const AValue: Integer);
+    function GetHeight: Integer;
+    procedure SetHeight(const AValue: Integer);
+  public
+    property &Type: string read GetInputType write SetInputType;
+    property Value: string read GetValue write SetValue;
+    property DefaultValue: string read GetDefaultValue write SetDefaultValue;
+    property Checked: Boolean read GetChecked write SetChecked;
+    property DefaultChecked: Boolean read GetDefaultChecked write SetDefaultChecked;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property ReadOnly: Boolean read GetReadOnly write SetReadOnly;
+    property Accept: string read GetAccept write SetAccept;
+    property Alt: string read GetAlt write SetAlt;
+    property AutoComplete: string read GetAutoComplete write SetAutoComplete;
+    property DirName: string read GetDirName write SetDirName;
+    property Max: string read GetMax write SetMax;
+    property Min: string read GetMin write SetMin;
+    property Pattern: string read GetPattern write SetPattern;
+    property Placeholder: string read GetPlaceholder write SetPlaceholder;
+    property Step: string read GetStep write SetStep;
+    property Src: string read GetSrc write SetSrc;
+    property Align: string read GetAlign write SetAlign;
+    property UseMap: string read GetUseMap write SetUseMap;
+    property Multiple: Boolean read GetMultiple write SetMultiple;
+    property Required: Boolean read GetRequired write SetRequired;
+    property MaxLength: Integer read GetMaxLength write SetMaxLength;
+    property MinLength: Integer read GetMinLength write SetMinLength;
+    property Size: Integer read GetSize write SetSize;
+    property Width: Integer read GetWidth write SetWidth;
+    property Height: Integer read GetHeight write SetHeight;
+    function GetAlpha: Boolean;
+    procedure SetAlpha(const AValue: Boolean);
+    property Alpha: Boolean read GetAlpha write SetAlpha;
+    function GetCapture: string;
+    procedure SetCapture(const AValue: string);
+    property Capture: string read GetCapture write SetCapture;
+    function GetColorSpace: string;
+    procedure SetColorSpace(const AValue: string);
+    property ColorSpace: string read GetColorSpace write SetColorSpace;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetFiles: TObject;
+    procedure SetFiles(const AValue: TObject);
+    property Files: TObject read GetFiles write SetFiles;
+    function GetFormAction: string;
+    procedure SetFormAction(const AValue: string);
+    property FormAction: string read GetFormAction write SetFormAction;
+    function GetFormEnctype: string;
+    procedure SetFormEnctype(const AValue: string);
+    property FormEnctype: string read GetFormEnctype write SetFormEnctype;
+    function GetFormMethod: string;
+    procedure SetFormMethod(const AValue: string);
+    property FormMethod: string read GetFormMethod write SetFormMethod;
+    function GetFormNoValidate: Boolean;
+    procedure SetFormNoValidate(const AValue: Boolean);
+    property FormNoValidate: Boolean read GetFormNoValidate write SetFormNoValidate;
+    function GetFormTarget: string;
+    procedure SetFormTarget(const AValue: string);
+    property FormTarget: string read GetFormTarget write SetFormTarget;
+    function GetIndeterminate: Boolean;
+    procedure SetIndeterminate(const AValue: Boolean);
+    property Indeterminate: Boolean read GetIndeterminate write SetIndeterminate;
+    function GetList: TGpElement;
+    property List: TGpElement read GetList;
+    function GetValueAsDate: TObject;
+    procedure SetValueAsDate(const AValue: TObject);
+    property ValueAsDate: TObject read GetValueAsDate write SetValueAsDate;
+    function GetValueAsNumber: Double;
+    procedure SetValueAsNumber(const AValue: Double);
+    property ValueAsNumber: Double read GetValueAsNumber write SetValueAsNumber;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+    function GetSelectionStart: Integer;
+    procedure SetSelectionStart(const AValue: Integer);
+    property SelectionStart: Integer read GetSelectionStart write SetSelectionStart;
+    function GetSelectionEnd: Integer;
+    procedure SetSelectionEnd(const AValue: Integer);
+    property SelectionEnd: Integer read GetSelectionEnd write SetSelectionEnd;
+    function GetSelectionDirection: string;
+    procedure SetSelectionDirection(const AValue: string);
+    property SelectionDirection: string read GetSelectionDirection write SetSelectionDirection;
+    function GetControllers: TObject;
+    property Controllers: TObject read GetControllers;
+    function GetTextLength: Integer;
+    property TextLength: Integer read GetTextLength;
+    function GetHasBeenTypePassword: Boolean;
+    property HasBeenTypePassword: Boolean read GetHasBeenTypePassword;
+    function GetPreviewValue: string;
+    procedure SetPreviewValue(const AValue: string);
+    property PreviewValue: string read GetPreviewValue write SetPreviewValue;
+    function GetAutofillState: string;
+    procedure SetAutofillState(const AValue: string);
+    property AutofillState: string read GetAutofillState write SetAutofillState;
+    function GetLastInteractiveValue: string;
+    property LastInteractiveValue: string read GetLastInteractiveValue;
+    function GetRevealPassword: Boolean;
+    procedure SetRevealPassword(const AValue: Boolean);
+    property RevealPassword: Boolean read GetRevealPassword write SetRevealPassword;
+    function GetWebkitEntries: TGpNodeList;
+    property WebkitEntries: TGpNodeList read GetWebkitEntries;
+    function GetWebkitdirectory: Boolean;
+    procedure SetWebkitdirectory(const AValue: Boolean);
+    property Webkitdirectory: Boolean read GetWebkitdirectory write SetWebkitdirectory;
+    function GetDateTimeBoxElement: TGpElement;
+    property DateTimeBoxElement: TGpElement read GetDateTimeBoxElement;
+    function GetEyeDropper: Boolean;
+    procedure SetEyeDropper(const AValue: Boolean);
+    property EyeDropper: Boolean read GetEyeDropper write SetEyeDropper;
+    procedure StepUp(AN: Integer = 1);
+    procedure StepDown(AN: Integer = 1);
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+    procedure Select;
+    procedure SetRangeText(AReplacement: string); overload;
+    procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil); overload;
+    procedure SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
+    procedure ShowPicker;
+    function MozGetFileNameArray: TArray<string>;
+    procedure MozSetFileNameArray(AFileNames: TArray<string>);
+    procedure MozSetFileArray(AFiles: TGpNodeList);
+    procedure MozSetDirectory(ADirectoryPath: string);
+    procedure MozSetDndFilesAndDirectories(AList: TGpNodeList);
+    function GetFilesAndDirectories: TObject;
+    function MozIsTextField(AAExcludePassword: Boolean): Boolean;
+    function GetAutocompleteInfo: TObject;
+    function GetDateTimeInputBoxValue: TObject;
+    function GetMinimum: Double;
+    function GetMaximum: Double;
+    procedure OpenDateTimePicker(AInitialValue: TObject = nil);
+    procedure CloseDateTimePicker;
+    procedure SetOpenState(AAIsOpen: Boolean);
+    procedure SetFocusState(AAIsFocused: Boolean);
+    procedure UpdateValidityState;
+    function GetStepBase: Double;
+    function GetStepAsDouble: Double; // WebIDL getStep(); name differs from the Step property accessor
+    function GetColor: TObject;
+    procedure SetUserInputColor(AAColor: TObject);
+  end;
+
+  TGpHTMLButtonElement = class(TGpElement)
+  private
+    FCommandForElement: TGpElement;
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetButtonType: string;
+    procedure SetButtonType(const AValue: string);
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetFormAction: string;
+    procedure SetFormAction(const AValue: string);
+    function GetFormEnctype: string;
+    procedure SetFormEnctype(const AValue: string);
+    function GetFormMethod: string;
+    procedure SetFormMethod(const AValue: string);
+    function GetFormNoValidate: Boolean;
+    procedure SetFormNoValidate(const AValue: Boolean);
+    function GetFormTarget: string;
+    procedure SetFormTarget(const AValue: string);
+  public
+    property &Type: string read GetButtonType write SetButtonType;
+    property Value: string read GetValue write SetValue;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property FormAction: string read GetFormAction write SetFormAction;
+    property FormEnctype: string read GetFormEnctype write SetFormEnctype;
+    property FormMethod: string read GetFormMethod write SetFormMethod;
+    property FormNoValidate: Boolean read GetFormNoValidate write SetFormNoValidate;
+    property FormTarget: string read GetFormTarget write SetFormTarget;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+    function GetCommandForElement: TGpElement;
+    procedure SetCommandForElement(const AValue: TGpElement);
+    property CommandForElement: TGpElement read GetCommandForElement write SetCommandForElement;
+    function GetCommand: string;
+    procedure SetCommand(const AValue: string);
+    property Command: string read GetCommand write SetCommand;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+  end;
+
+  TGpHTMLTextAreaElement = class(TGpElement)
+  private
+    FValue: string;
+    FValueDirty: Boolean;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetDefaultValue: string;
+    procedure SetDefaultValue(const AValue: string);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetReadOnly: Boolean;
+    procedure SetReadOnly(const AValue: Boolean);
+    function GetCols: Integer;
+    procedure SetCols(const AValue: Integer);
+    function GetRows: Integer;
+    procedure SetRows(const AValue: Integer);
+    function GetMaxLength: Integer;
+    procedure SetMaxLength(const AValue: Integer);
+    function GetMinLength: Integer;
+    procedure SetMinLength(const AValue: Integer);
+    function GetWrap: string;
+    procedure SetWrap(const AValue: string);
+    function GetPlaceholder: string;
+    procedure SetPlaceholder(const AValue: string);
+    function GetRequired: Boolean;
+    procedure SetRequired(const AValue: Boolean);
+    function GetAutoComplete: string;
+    procedure SetAutoComplete(const AValue: string);
+    function GetDirName: string;
+    procedure SetDirName(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+    property DefaultValue: string read GetDefaultValue write SetDefaultValue;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property ReadOnly: Boolean read GetReadOnly write SetReadOnly;
+    property Cols: Integer read GetCols write SetCols;
+    property Rows: Integer read GetRows write SetRows;
+    property MaxLength: Integer read GetMaxLength write SetMaxLength;
+    property MinLength: Integer read GetMinLength write SetMinLength;
+    property Wrap: string read GetWrap write SetWrap;
+    property Placeholder: string read GetPlaceholder write SetPlaceholder;
+    property Required: Boolean read GetRequired write SetRequired;
+    property AutoComplete: string read GetAutoComplete write SetAutoComplete;
+    property DirName: string read GetDirName write SetDirName;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetType: string;
+    property &Type: string read GetType;
+    function GetTextLength: Integer;
+    property TextLength: Integer read GetTextLength;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+    function GetSelectionStart: Integer;
+    procedure SetSelectionStart(const AValue: Integer);
+    property SelectionStart: Integer read GetSelectionStart write SetSelectionStart;
+    function GetSelectionEnd: Integer;
+    procedure SetSelectionEnd(const AValue: Integer);
+    property SelectionEnd: Integer read GetSelectionEnd write SetSelectionEnd;
+    function GetSelectionDirection: string;
+    procedure SetSelectionDirection(const AValue: string);
+    property SelectionDirection: string read GetSelectionDirection write SetSelectionDirection;
+    function GetControllers: TObject;
+    property Controllers: TObject read GetControllers;
+    function GetPreviewValue: string;
+    procedure SetPreviewValue(const AValue: string);
+    property PreviewValue: string read GetPreviewValue write SetPreviewValue;
+    function GetAutofillState: string;
+    procedure SetAutofillState(const AValue: string);
+    property AutofillState: string read GetAutofillState write SetAutofillState;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+    procedure Select;
+    procedure SetRangeText(AReplacement: string); overload;
+    procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil); overload;
+    procedure SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
+    function GetAutocompleteInfo: TObject;
+  end;
+
+  TGpHTMLOptionElement = class(TGpElement)
+  private
+    FSelected: Boolean;
+    FSelectedDirty: Boolean;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetSelected: Boolean;
+    procedure SetSelected(const AValue: Boolean);
+    function GetDefaultSelected: Boolean;
+    procedure SetDefaultSelected(const AValue: Boolean);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetText: string;
+    procedure SetText(const AValue: string);
+    function GetLabel: string;
+    procedure SetLabel(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+    property Selected: Boolean read GetSelected write SetSelected;
+    property DefaultSelected: Boolean read GetDefaultSelected write SetDefaultSelected;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property Text: string read GetText write SetText;
+    property &Label: string read GetLabel write SetLabel;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetRenderedLabel: string;
+    property RenderedLabel: string read GetRenderedLabel;
+    function GetIndex: Integer;
+  public
+    property Index: Integer read GetIndex;
+  end;
+
+  TGpHTMLSelectElement = class(TGpElement)
+  private
+    FSelectionSet: Boolean; // value/selectedIndex set explicitly (suppresses first-option default)
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetSelectedIndex: Integer;
+    procedure SetSelectedIndex(const AValue: Integer);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetMultiple: Boolean;
+    procedure SetMultiple(const AValue: Boolean);
+    function GetRequired: Boolean;
+    procedure SetRequired(const AValue: Boolean);
+    function GetSize: Integer;
+    procedure SetSize(const AValue: Integer);
+    function GetSelectType: string;
+    function GetAutoComplete: string;
+    procedure SetAutoComplete(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+    property SelectedIndex: Integer read GetSelectedIndex write SetSelectedIndex;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property Multiple: Boolean read GetMultiple write SetMultiple;
+    property Required: Boolean read GetRequired write SetRequired;
+    property Size: Integer read GetSize write SetSize;
+    property &Type: string read GetSelectType;
+    property AutoComplete: string read GetAutoComplete write SetAutoComplete;
+    function Options: TGpHTMLCollection; // caller-owned; HTMLOptionsCollection staged as HTMLCollection
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetSelectedOptions: TGpHTMLCollection;
+    property SelectedOptions: TGpHTMLCollection read GetSelectedOptions;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+    function GetIsCombobox: Boolean;
+    property IsCombobox: Boolean read GetIsCombobox;
+    function GetOpenInParentProcess: Boolean;
+    procedure SetOpenInParentProcess(const AValue: Boolean);
+    property OpenInParentProcess: Boolean read GetOpenInParentProcess write SetOpenInParentProcess;
+    function GetPreviewValue: string;
+    procedure SetPreviewValue(const AValue: string);
+    property PreviewValue: string read GetPreviewValue write SetPreviewValue;
+    function GetAutofillState: string;
+    procedure SetAutofillState(const AValue: string);
+    property AutofillState: string read GetAutofillState write SetAutofillState;
+    function NamedItem(AName: string): TGpHTMLOptionElement;
+    procedure Add(AElement: TObject; ABefore: TObject = nil);
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+    procedure ShowPicker;
+    procedure UserFinishedInteracting(AChanged: Boolean);
+    function GetListItems(AGroup: TGpHTMLOptGroupElement = nil): TGpElementList;
+    function GetAutocompleteInfo: TObject;
+    function GetLength: Integer;
+    procedure SetLength(const AValue: Integer);
+  public
+    property Length: Integer read GetLength write SetLength;
+  end;
+
+  // Remaining HTML element interfaces (26.d), one class per element with
+  // its own .webidl file (see webidl/MAPPING.md for implemented vs staged
+  // attributes). Classes without listed properties are shells: the class
+  // identity (factory/clone/`is` checks) is the deliverable; behavior such
+  // as media playback, canvas rendering, table collections and form
+  // submission is staged.
+  TGpHTMLAreaElement = class(TGpElement)
+  private
+    function GetHref: string;
+    procedure SetHref(const AValue: string);
+    function GetAlt: string;
+    procedure SetAlt(const AValue: string);
+    function GetCoords: string;
+    procedure SetCoords(const AValue: string);
+    function GetShape: string;
+    procedure SetShape(const AValue: string);
+    function GetDownload: string;
+    procedure SetDownload(const AValue: string);
+    function GetPing: string;
+    procedure SetPing(const AValue: string);
+    function GetRel: string;
+    procedure SetRel(const AValue: string);
+    function GetReferrerPolicy: string;
+    procedure SetReferrerPolicy(const AValue: string);
+    function GetNoHref: Boolean;
+    procedure SetNoHref(const AValue: Boolean);
+  public
+    property Href: string read GetHref write SetHref;
+    property Alt: string read GetAlt write SetAlt;
+    property Coords: string read GetCoords write SetCoords;
+    property Shape: string read GetShape write SetShape;
+    property Download: string read GetDownload write SetDownload;
+    property Ping: string read GetPing write SetPing;
+    property Rel: string read GetRel write SetRel;
+    property ReferrerPolicy: string read GetReferrerPolicy write SetReferrerPolicy;
+    property NoHref: Boolean read GetNoHref write SetNoHref;
+    function GetRelList: TObject;
+    property RelList: TObject read GetRelList;
+    function GetTarget: string;
+    procedure SetTarget(const AValue: string);
+    property Target: string read GetTarget write SetTarget;
+  end;
+
+  TGpHTMLMediaElement = class(TGpElement)
+  private
+    FSrcObject: TObject;
+    FOnencrypted: TGpEventListener;
+    FOnwaitingforkey: TGpEventListener;
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetCrossOrigin: string;
+    procedure SetCrossOrigin(const AValue: string);
+    function GetPreload: string;
+    procedure SetPreload(const AValue: string);
+    function GetLoop: Boolean;
+    procedure SetLoop(const AValue: Boolean);
+    function GetControls: Boolean;
+    procedure SetControls(const AValue: Boolean);
+    function GetAutoPlay: Boolean;
+    procedure SetAutoPlay(const AValue: Boolean);
+    function GetMuted: Boolean;
+    procedure SetMuted(const AValue: Boolean);
+  public
+    property Src: string read GetSrc write SetSrc;
+    property CrossOrigin: string read GetCrossOrigin write SetCrossOrigin;
+    property Preload: string read GetPreload write SetPreload;
+    property Loop: Boolean read GetLoop write SetLoop;
+    property Controls: Boolean read GetControls write SetControls;
+    property AutoPlay: Boolean read GetAutoPlay write SetAutoPlay;
+    property Muted: Boolean read GetMuted write SetMuted;
+    property DefaultMuted: Boolean read GetMuted write SetMuted;
+    function GetError: TObject;
+    property Error: TObject read GetError;
+    function GetCurrentSrc: string;
+    property CurrentSrc: string read GetCurrentSrc;
+    function GetNetworkState: Integer;
+    property NetworkState: Integer read GetNetworkState;
+    function GetBuffered: TObject;
+    property Buffered: TObject read GetBuffered;
+    function GetReadyState: Integer;
+    property ReadyState: Integer read GetReadyState;
+    function GetSeeking: Boolean;
+    property Seeking: Boolean read GetSeeking;
+    function GetCurrentTime: Double;
+    procedure SetCurrentTime(const AValue: Double);
+    property CurrentTime: Double read GetCurrentTime write SetCurrentTime;
+    function GetDuration: Double;
+    property Duration: Double read GetDuration;
+    function GetIsEncrypted: Boolean;
+    property IsEncrypted: Boolean read GetIsEncrypted;
+    function GetPaused: Boolean;
+    property Paused: Boolean read GetPaused;
+    function GetDefaultPlaybackRate: Double;
+    procedure SetDefaultPlaybackRate(const AValue: Double);
+    property DefaultPlaybackRate: Double read GetDefaultPlaybackRate write SetDefaultPlaybackRate;
+    function GetPlaybackRate: Double;
+    procedure SetPlaybackRate(const AValue: Double);
+    property PlaybackRate: Double read GetPlaybackRate write SetPlaybackRate;
+    function GetPlayed: TObject;
+    property Played: TObject read GetPlayed;
+    function GetSeekable: TObject;
+    property Seekable: TObject read GetSeekable;
+    function GetEnded: Boolean;
+    property Ended: Boolean read GetEnded;
+    function GetVolume: Double;
+    procedure SetVolume(const AValue: Double);
+    property Volume: Double read GetVolume write SetVolume;
+    function GetLoading: string;
+    procedure SetLoading(const AValue: string);
+    property Loading: string read GetLoading write SetLoading;
+    function GetAudioTracks: TObject;
+    property AudioTracks: TObject read GetAudioTracks;
+    function GetVideoTracks: TObject;
+    property VideoTracks: TObject read GetVideoTracks;
+    function GetTextTracks: TObject;
+    property TextTracks: TObject read GetTextTracks;
+    function GetMozMediaSourceObject: TObject;
+    property MozMediaSourceObject: TObject read GetMozMediaSourceObject;
+    function GetSrcObject: TObject;
+    procedure SetSrcObject(const AValue: TObject);
+    property SrcObject: TObject read GetSrcObject write SetSrcObject;
+    function GetPreservesPitch: Boolean;
+    procedure SetPreservesPitch(const AValue: Boolean);
+    property PreservesPitch: Boolean read GetPreservesPitch write SetPreservesPitch;
+    function GetMozFragmentEnd: Double;
+    property MozFragmentEnd: Double read GetMozFragmentEnd;
+    function GetMediaKeys: TObject;
+    property MediaKeys: TObject read GetMediaKeys;
+    function GetOnencrypted: TGpEventListener;
+    procedure SetOnencrypted(const AValue: TGpEventListener);
+    property Onencrypted: TGpEventListener read GetOnencrypted write SetOnencrypted;
+    function GetOnwaitingforkey: TGpEventListener;
+    procedure SetOnwaitingforkey(const AValue: TGpEventListener);
+    property Onwaitingforkey: TGpEventListener read GetOnwaitingforkey write SetOnwaitingforkey;
+    function GetComputedVolume: Double;
+    property ComputedVolume: Double read GetComputedVolume;
+    function GetComputedMuted: Boolean;
+    property ComputedMuted: Boolean read GetComputedMuted;
+    function GetIsSuspendedByInactiveDocOrDocShell: Boolean;
+    property IsSuspendedByInactiveDocOrDocShell: Boolean read GetIsSuspendedByInactiveDocOrDocShell;
+    function GetIsInViewPort: Boolean;
+    property IsInViewPort: Boolean read GetIsInViewPort;
+    function GetMutedReasons: Integer;
+    property MutedReasons: Integer read GetMutedReasons;
+    function GetIsVideoDecodingSuspended: Boolean;
+    property IsVideoDecodingSuspended: Boolean read GetIsVideoDecodingSuspended;
+    function GetTotalVideoPlayTime: Double;
+    property TotalVideoPlayTime: Double read GetTotalVideoPlayTime;
+    function GetTotalVideoHDRPlayTime: Double;
+    property TotalVideoHDRPlayTime: Double read GetTotalVideoHDRPlayTime;
+    function GetVisiblePlayTime: Double;
+    property VisiblePlayTime: Double read GetVisiblePlayTime;
+    function GetInvisiblePlayTime: Double;
+    property InvisiblePlayTime: Double read GetInvisiblePlayTime;
+    function GetTotalAudioPlayTime: Double;
+    property TotalAudioPlayTime: Double read GetTotalAudioPlayTime;
+    function GetAudiblePlayTime: Double;
+    property AudiblePlayTime: Double read GetAudiblePlayTime;
+    function GetInaudiblePlayTime: Double;
+    property InaudiblePlayTime: Double read GetInaudiblePlayTime;
+    function GetMutedPlayTime: Double;
+    property MutedPlayTime: Double read GetMutedPlayTime;
+    function GetSinkId: string;
+    property SinkId: string read GetSinkId;
+    function GetAllowedToPlay: Boolean;
+    property AllowedToPlay: Boolean read GetAllowedToPlay;
+    function GetMozAudioCaptured: Boolean;
+    property MozAudioCaptured: Boolean read GetMozAudioCaptured;
+    procedure Load;
+    function CanPlayType(AType: string): string;
+    procedure FastSeek(ATime: Double);
+    procedure UpdateCueDisplay;
+    function Play: TObject;
+    procedure Pause;
+    function AddTextTrack(AKind: TObject; ALabel: string = ''; ALanguage: string = ''): TObject;
+    function MozRequestDebugInfo: TObject;
+    procedure MozEnableDebugLog;
+    function MozRequestDebugLog: TObject;
+    function MozGetMetadata: TObject;
+    function SetMediaKeys(AMediaKeys: TObject): TObject;
+    function SeekToNextFrame: TObject;
+    procedure SetVisible(AAVisible: Boolean);
+    function HasSuspendTaint: Boolean;
+    procedure SetFormatDiagnosticsReportForMimeType(AMimeType: string; AError: TObject);
+    procedure SetDecodeError(AError: string);
+    procedure SetAudioSinkFailedStartup;
+    function SetSinkId(ASinkId: string): TObject;
+    function CaptureStream: TObject;
+    function MozCaptureStream: TObject;
+    function MozCaptureStreamUntilEnded: TObject;
+  end;
+
+  TGpHTMLAudioElement = class(TGpHTMLMediaElement);
+
+  TGpHTMLVideoElement = class(TGpHTMLMediaElement)
+  private
+    FOnenterpictureinpicture: TGpEventListener;
+    FOnleavepictureinpicture: TGpEventListener;
+    function GetPoster: string;
+    procedure SetPoster(const AValue: string);
+    function GetWidth: Integer;
+    procedure SetWidth(const AValue: Integer);
+    function GetHeight: Integer;
+    procedure SetHeight(const AValue: Integer);
+  public
+    property Poster: string read GetPoster write SetPoster;
+    property Width: Integer read GetWidth write SetWidth;
+    property Height: Integer read GetHeight write SetHeight;
+    function GetVideoWidth: Integer;
+    property VideoWidth: Integer read GetVideoWidth;
+    function GetVideoHeight: Integer;
+    property VideoHeight: Integer read GetVideoHeight;
+    function GetMozParsedFrames: Integer;
+    property MozParsedFrames: Integer read GetMozParsedFrames;
+    function GetMozDecodedFrames: Integer;
+    property MozDecodedFrames: Integer read GetMozDecodedFrames;
+    function GetMozPresentedFrames: Integer;
+    property MozPresentedFrames: Integer read GetMozPresentedFrames;
+    function GetMozPaintedFrames: Integer;
+    property MozPaintedFrames: Integer read GetMozPaintedFrames;
+    function GetMozFrameDelay: Double;
+    property MozFrameDelay: Double read GetMozFrameDelay;
+    function GetMozHasAudio: Boolean;
+    property MozHasAudio: Boolean read GetMozHasAudio;
+    function GetIsCloningElementVisually: Boolean;
+    property IsCloningElementVisually: Boolean read GetIsCloningElementVisually;
+    function GetOnenterpictureinpicture: TGpEventListener;
+    procedure SetOnenterpictureinpicture(const AValue: TGpEventListener);
+    property Onenterpictureinpicture: TGpEventListener read GetOnenterpictureinpicture write SetOnenterpictureinpicture;
+    function GetOnleavepictureinpicture: TGpEventListener;
+    procedure SetOnleavepictureinpicture(const AValue: TGpEventListener);
+    property Onleavepictureinpicture: TGpEventListener read GetOnleavepictureinpicture write SetOnleavepictureinpicture;
+    function GetDisablePictureInPicture: Boolean;
+    procedure SetDisablePictureInPicture(const AValue: Boolean);
+    property DisablePictureInPicture: Boolean read GetDisablePictureInPicture write SetDisablePictureInPicture;
+    function CloneElementVisually(ATarget: TGpHTMLVideoElement): TObject;
+    procedure StopCloningElementVisually;
+    function GetVideoPlaybackQuality: TObject;
+    function RequestPictureInPicture: TObject;
+    function RequestVideoFrameCallback(ACallback: TObject): Integer;
+    procedure CancelVideoFrameCallback(AHandle: Integer);
+  end;
+
+  TGpHTMLBaseElement = class(TGpElement)
+  private
+    function GetHref: string;
+    procedure SetHref(const AValue: string);
+    function GetTarget: string;
+    procedure SetTarget(const AValue: string);
+  public
+    property Href: string read GetHref write SetHref; // literal reflection (not resolved)
+    property Target: string read GetTarget write SetTarget;
+  end;
+
+  TGpHTMLBodyElement = class(TGpElement)
+  private
+    function GetBackground: string;
+    procedure SetBackground(const AValue: string);
+    function GetBgColor: string;
+    procedure SetBgColor(const AValue: string);
+    function GetText: string;
+    procedure SetText(const AValue: string);
+    function GetLink: string;
+    procedure SetLink(const AValue: string);
+    function GetVLink: string;
+    procedure SetVLink(const AValue: string);
+    function GetALink: string;
+    procedure SetALink(const AValue: string);
+  public
+    property Background: string read GetBackground write SetBackground;
+    property BgColor: string read GetBgColor write SetBgColor;
+    property Text: string read GetText write SetText;
+    property Link: string read GetLink write SetLink;
+    property VLink: string read GetVLink write SetVLink;
+    property ALink: string read GetALink write SetALink;
+  end;
+
+  TGpHTMLBRElement = class(TGpElement)
+  private
+    function GetClear: string;
+    procedure SetClear(const AValue: string);
+  public
+    property Clear: string read GetClear write SetClear;
+    function GetIsPaddingForEmptyEditor: Boolean;
+    property IsPaddingForEmptyEditor: Boolean read GetIsPaddingForEmptyEditor;
+    function GetIsPaddingForEmptyLastLine: Boolean;
+    property IsPaddingForEmptyLastLine: Boolean read GetIsPaddingForEmptyLastLine;
+  end;
+
+  TGpHTMLCanvasElement = class(TGpElement)
+  private
+    FMozPrintCallback: TObject;
+    function GetWidth: Integer;
+    procedure SetWidth(const AValue: Integer);
+    function GetHeight: Integer;
+    procedure SetHeight(const AValue: Integer);
+  public
+    property Width: Integer read GetWidth write SetWidth;
+    property Height: Integer read GetHeight write SetHeight;
+    function GetMozOpaque: Boolean;
+    procedure SetMozOpaque(const AValue: Boolean);
+    property MozOpaque: Boolean read GetMozOpaque write SetMozOpaque;
+    function GetMozPrintCallback: TObject;
+    procedure SetMozPrintCallback(const AValue: TObject);
+    property MozPrintCallback: TObject read GetMozPrintCallback write SetMozPrintCallback;
+    function GetContext(AContextId: string; AContextOptions: TObject = nil): TObject;
+    function ToDataURL(AType: string = ''; AEncoderOptions: TObject = nil): string;
+    procedure ToBlob(ACallback: TObject; AType: string = ''; AEncoderOptions: TObject = nil);
+    function CaptureStream(AFrameRate: Double = 0): TObject;
+    procedure PrintToPDF(ACanvases: TGpNodeList; AStream: TObject);
+    function TransferControlToOffscreen: TObject;
+  end;
+
+  TGpHTMLDataElement = class(TGpElement)
+  private
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+  end;
+
+  TGpHTMLDataListElement = class(TGpElement)
+  public
+    function Options: TGpHTMLCollection; // caller-owned; staged as HTMLCollection
+  end;
+
+  TGpHTMLDetailsElement = class(TGpElement)
+  private
+    function GetOpen: Boolean;
+    procedure SetOpen(const AValue: Boolean);
+  public
+    property Open: Boolean read GetOpen write SetOpen;
+  end;
+
+  TGpHTMLDialogElement = class(TGpElement)
+  private
+    function GetOpen: Boolean;
+    procedure SetOpen(const AValue: Boolean);
+    function GetReturnValue: string;
+    procedure SetReturnValue(const AValue: string);
+    function GetClosedBy: string;
+    procedure SetClosedBy(const AValue: string);
+  public
+    property Open: Boolean read GetOpen write SetOpen;
+    property ReturnValue: string read GetReturnValue write SetReturnValue;
+    property ClosedBy: string read GetClosedBy write SetClosedBy;
+    procedure Show;
+    procedure ShowModal;
+    procedure Close(AReturnValue: string = '');
+    procedure RequestClose(AReturnValue: string = '');
+  end;
+
+  TGpHTMLDirectoryElement = class(TGpElement)
+  private
+    function GetCompact: Boolean;
+    procedure SetCompact(const AValue: Boolean);
+  public
+    property Compact: Boolean read GetCompact write SetCompact;
+  end;
+
+  TGpHTMLDivElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+  end;
+
+  TGpHTMLDListElement = class(TGpElement)
+  private
+    function GetCompact: Boolean;
+    procedure SetCompact(const AValue: Boolean);
+  public
+    property Compact: Boolean read GetCompact write SetCompact;
+  end;
+
+  TGpHTMLEmbedElement = class(TGpElement)
+  private
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+    function GetHeight: string;
+    procedure SetHeight(const AValue: string);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+  public
+    property Src: string read GetSrc write SetSrc;
+    property &Type: string read GetType write SetType;
+    property Width: string read GetWidth write SetWidth;
+    property Height: string read GetHeight write SetHeight;
+    property Align: string read GetAlign write SetAlign;
+    function GetSVGDocument: TGpDocument;
+  end;
+
+  TGpHTMLFieldSetElement = class(TGpElement)
+  private
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+  public
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetType: string;
+    property &Type: string read GetType;
+    function GetElements: TGpHTMLCollection;
+    property Elements: TGpHTMLCollection read GetElements;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+  end;
+
+  TGpHTMLFontElement = class(TGpElement)
+  public
+    function GetColor: string;
+    procedure SetColor(const AValue: string);
+    property Color: string read GetColor write SetColor;
+    function GetFace: string;
+    procedure SetFace(const AValue: string);
+    property Face: string read GetFace write SetFace;
+    function GetSize: string;
+    procedure SetSize(const AValue: string);
+    property Size: string read GetSize write SetSize;
+  end;
+
+  TGpHTMLFormElement = class(TGpElement)
+  private
+    function GetAcceptCharset: string;
+    procedure SetAcceptCharset(const AValue: string);
+    function GetAction: string;
+    procedure SetAction(const AValue: string);
+    function GetAutoComplete: string;
+    procedure SetAutoComplete(const AValue: string);
+    function GetEnctype: string;
+    procedure SetEnctype(const AValue: string);
+    function GetEncoding: string;
+    procedure SetEncoding(const AValue: string);
+    function GetMethod: string;
+    procedure SetMethod(const AValue: string);
+    function GetNoValidate: Boolean;
+    procedure SetNoValidate(const AValue: Boolean);
+    function GetTarget: string;
+    procedure SetTarget(const AValue: string);
+    function GetRel: string;
+    procedure SetRel(const AValue: string);
+  public
+    property AcceptCharset: string read GetAcceptCharset write SetAcceptCharset;
+    property Action: string read GetAction write SetAction;
+    property AutoComplete: string read GetAutoComplete write SetAutoComplete;
+    property Enctype: string read GetEnctype write SetEnctype;
+    property Encoding: string read GetEncoding write SetEncoding;
+    property Method: string read GetMethod write SetMethod;
+    property NoValidate: Boolean read GetNoValidate write SetNoValidate;
+    property Target: string read GetTarget write SetTarget;
+    property Rel: string read GetRel write SetRel;
+    function GetRelList: TObject;
+    property RelList: TObject read GetRelList;
+    function GetElements: TObject;
+    property Elements: TObject read GetElements;
+    function GetLength: Integer;
+    property Length: Integer read GetLength;
+    procedure Submit;
+    procedure RequestSubmit(ASubmitter: TGpElement = nil);
+    procedure Reset;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+  end;
+
+  TGpHTMLFrameElement = class(TGpElement)
+  private
+    function GetScrolling: string;
+    procedure SetScrolling(const AValue: string);
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetFrameBorder: string;
+    procedure SetFrameBorder(const AValue: string);
+    function GetLongDesc: string;
+    procedure SetLongDesc(const AValue: string);
+    function GetNoResize: Boolean;
+    procedure SetNoResize(const AValue: Boolean);
+    function GetMarginHeight: string;
+    procedure SetMarginHeight(const AValue: string);
+    function GetMarginWidth: string;
+    procedure SetMarginWidth(const AValue: string);
+  public
+    property Scrolling: string read GetScrolling write SetScrolling;
+    property Src: string read GetSrc write SetSrc;
+    property FrameBorder: string read GetFrameBorder write SetFrameBorder;
+    property LongDesc: string read GetLongDesc write SetLongDesc;
+    property NoResize: Boolean read GetNoResize write SetNoResize;
+    property MarginHeight: string read GetMarginHeight write SetMarginHeight;
+    property MarginWidth: string read GetMarginWidth write SetMarginWidth;
+    function GetContentDocument: TGpDocument;
+    property ContentDocument: TGpDocument read GetContentDocument;
+    function GetContentWindow: TObject;
+    property ContentWindow: TObject read GetContentWindow;
+  end;
+
+  TGpHTMLFrameSetElement = class(TGpElement)
+  private
+    function GetCols: string;
+    procedure SetCols(const AValue: string);
+    function GetRows: string;
+    procedure SetRows(const AValue: string);
+  public
+    property Cols: string read GetCols write SetCols;
+    property Rows: string read GetRows write SetRows;
+  end;
+
+  TGpHTMLHeadElement = class(TGpElement);
+
+  TGpHTMLHeadingElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+  end;
+
+  TGpHTMLHRElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetColor: string;
+    procedure SetColor(const AValue: string);
+    function GetNoShade: Boolean;
+    procedure SetNoShade(const AValue: Boolean);
+    function GetSize: string;
+    procedure SetSize(const AValue: string);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+    property Color: string read GetColor write SetColor;
+    property NoShade: Boolean read GetNoShade write SetNoShade;
+    property Size: string read GetSize write SetSize;
+    property Width: string read GetWidth write SetWidth;
+  end;
+
+  TGpHTMLHtmlElement = class(TGpElement)
+  private
+    function GetVersion: string;
+    procedure SetVersion(const AValue: string);
+  public
+    property Version: string read GetVersion write SetVersion;
+  end;
+
+  TGpHTMLIFrameElement = class(TGpElement)
+  private
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetSrcDoc: string;
+    procedure SetSrcDoc(const AValue: string);
+    function GetAllowFullscreen: Boolean;
+    procedure SetAllowFullscreen(const AValue: Boolean);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+    function GetHeight: string;
+    procedure SetHeight(const AValue: string);
+    function GetReferrerPolicy: string;
+    procedure SetReferrerPolicy(const AValue: string);
+    function GetLoading: string;
+    procedure SetLoading(const AValue: string);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetScrolling: string;
+    procedure SetScrolling(const AValue: string);
+    function GetFrameBorder: string;
+    procedure SetFrameBorder(const AValue: string);
+    function GetLongDesc: string;
+    procedure SetLongDesc(const AValue: string);
+    function GetMarginHeight: string;
+    procedure SetMarginHeight(const AValue: string);
+    function GetMarginWidth: string;
+    procedure SetMarginWidth(const AValue: string);
+    function GetSandbox: string;
+    procedure SetSandbox(const AValue: string);
+    function GetAllow: string;
+    procedure SetAllow(const AValue: string);
+  public
+    property Src: string read GetSrc write SetSrc;
+    property SrcDoc: string read GetSrcDoc write SetSrcDoc;
+    property AllowFullscreen: Boolean read GetAllowFullscreen write SetAllowFullscreen;
+    property Width: string read GetWidth write SetWidth;
+    property Height: string read GetHeight write SetHeight;
+    property ReferrerPolicy: string read GetReferrerPolicy write SetReferrerPolicy;
+    property Loading: string read GetLoading write SetLoading;
+    property Align: string read GetAlign write SetAlign;
+    property Scrolling: string read GetScrolling write SetScrolling;
+    property FrameBorder: string read GetFrameBorder write SetFrameBorder;
+    property LongDesc: string read GetLongDesc write SetLongDesc;
+    property MarginHeight: string read GetMarginHeight write SetMarginHeight;
+    property MarginWidth: string read GetMarginWidth write SetMarginWidth;
+    property Sandbox: string read GetSandbox write SetSandbox;
+    property Allow: string read GetAllow write SetAllow;
+    function GetContentDocument: TGpDocument;
+    property ContentDocument: TGpDocument read GetContentDocument;
+    function GetContentWindow: TObject;
+    property ContentWindow: TObject read GetContentWindow;
+    function GetFeaturePolicy: TObject;
+    property FeaturePolicy: TObject read GetFeaturePolicy;
+    function GetSVGDocument: TGpDocument;
+  end;
+
+  TGpHTMLLabelElement = class(TGpElement)
+  private
+    function GetHtmlFor: string;
+    procedure SetHtmlFor(const AValue: string);
+  public
+    property HtmlFor: string read GetHtmlFor write SetHtmlFor;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetControl: TGpElement;
+    property Control: TGpElement read GetControl;
+  end;
+
+  TGpHTMLLegendElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+  end;
+
+  TGpHTMLLIElement = class(TGpElement)
+  private
+    function GetValue: Integer;
+    procedure SetValue(const AValue: Integer);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+  public
+    property Value: Integer read GetValue write SetValue;
+    property &Type: string read GetType write SetType;
+  end;
+
+  TGpHTMLLinkElement = class(TGpElement)
+  private
+    function GetHref: string;
+    procedure SetHref(const AValue: string);
+    function GetCrossOrigin: string;
+    procedure SetCrossOrigin(const AValue: string);
+    function GetRel: string;
+    procedure SetRel(const AValue: string);
+    function GetMedia: string;
+    procedure SetMedia(const AValue: string);
+    function GetHrefLang: string;
+    procedure SetHrefLang(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetReferrerPolicy: string;
+    procedure SetReferrerPolicy(const AValue: string);
+    function GetImageSrcset: string;
+    procedure SetImageSrcset(const AValue: string);
+    function GetImageSizes: string;
+    procedure SetImageSizes(const AValue: string);
+    function GetFetchPriority: string;
+    procedure SetFetchPriority(const AValue: string);
+    function GetCharset: string;
+    procedure SetCharset(const AValue: string);
+    function GetRev: string;
+    procedure SetRev(const AValue: string);
+    function GetTarget: string;
+    procedure SetTarget(const AValue: string);
+    function GetIntegrity: string;
+    procedure SetIntegrity(const AValue: string);
+    function GetAs: string;
+    procedure SetAs(const AValue: string);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+  public
+    property Href: string read GetHref write SetHref;
+    property CrossOrigin: string read GetCrossOrigin write SetCrossOrigin;
+    property Rel: string read GetRel write SetRel;
+    property Media: string read GetMedia write SetMedia;
+    property HrefLang: string read GetHrefLang write SetHrefLang;
+    property &Type: string read GetType write SetType;
+    property ReferrerPolicy: string read GetReferrerPolicy write SetReferrerPolicy;
+    property ImageSrcset: string read GetImageSrcset write SetImageSrcset;
+    property ImageSizes: string read GetImageSizes write SetImageSizes;
+    property FetchPriority: string read GetFetchPriority write SetFetchPriority;
+    property Charset: string read GetCharset write SetCharset;
+    property Rev: string read GetRev write SetRev;
+    property Target: string read GetTarget write SetTarget;
+    property Integrity: string read GetIntegrity write SetIntegrity;
+    property &As: string read GetAs write SetAs;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    function GetRelList: TObject;
+    property RelList: TObject read GetRelList;
+    function GetSizes: TObject;
+    property Sizes: TObject read GetSizes;
+    function GetBlocking: TObject;
+    property Blocking: TObject read GetBlocking;
+  end;
+
+  TGpHTMLMapElement = class(TGpElement)
+  public
+    function GetAreas: TGpHTMLCollection;
+    property Areas: TGpHTMLCollection read GetAreas;
+  end;
+
+  TGpHTMLMarqueeElement = class(TGpElement)
+  public
+    function GetBehavior: string;
+    procedure SetBehavior(const AValue: string);
+    property Behavior: string read GetBehavior write SetBehavior;
+    function GetBgColor: string;
+    procedure SetBgColor(const AValue: string);
+    property BgColor: string read GetBgColor write SetBgColor;
+    function GetDirection: string;
+    procedure SetDirection(const AValue: string);
+    property Direction: string read GetDirection write SetDirection;
+    function GetHeight: string;
+    procedure SetHeight(const AValue: string);
+    property Height: string read GetHeight write SetHeight;
+    function GetHspace: Integer;
+    procedure SetHspace(const AValue: Integer);
+    property Hspace: Integer read GetHspace write SetHspace;
+    function GetLoop: Integer;
+    procedure SetLoop(const AValue: Integer);
+    property Loop: Integer read GetLoop write SetLoop;
+    function GetScrollAmount: Integer;
+    procedure SetScrollAmount(const AValue: Integer);
+    property ScrollAmount: Integer read GetScrollAmount write SetScrollAmount;
+    function GetScrollDelay: Integer;
+    procedure SetScrollDelay(const AValue: Integer);
+    property ScrollDelay: Integer read GetScrollDelay write SetScrollDelay;
+    function GetTrueSpeed: Boolean;
+    procedure SetTrueSpeed(const AValue: Boolean);
+    property TrueSpeed: Boolean read GetTrueSpeed write SetTrueSpeed;
+    function GetVspace: Integer;
+    procedure SetVspace(const AValue: Integer);
+    property Vspace: Integer read GetVspace write SetVspace;
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+    property Width: string read GetWidth write SetWidth;
+    procedure Start;
+    procedure Stop;
+  end;
+
+  TGpHTMLMenuElement = class(TGpElement)
+  private
+    function GetCompact: Boolean;
+    procedure SetCompact(const AValue: Boolean);
+  public
+    property Compact: Boolean read GetCompact write SetCompact;
+  end;
+
+  TGpHTMLMetaElement = class(TGpElement)
+  private
+    function GetHttpEquiv: string;
+    procedure SetHttpEquiv(const AValue: string);
+    function GetContent: string;
+    procedure SetContent(const AValue: string);
+    function GetMedia: string;
+    procedure SetMedia(const AValue: string);
+    function GetScheme: string;
+    procedure SetScheme(const AValue: string);
+  public
+    property HttpEquiv: string read GetHttpEquiv write SetHttpEquiv;
+    property Content: string read GetContent write SetContent;
+    property Media: string read GetMedia write SetMedia;
+    property Scheme: string read GetScheme write SetScheme;
+  end;
+
+  TGpHTMLMeterElement = class(TGpElement)
+  private
+    function GetValue: Double;
+    procedure SetValue(const AValue: Double);
+    function GetMin: Double;
+    procedure SetMin(const AValue: Double);
+    function GetMax: Double;
+    procedure SetMax(const AValue: Double);
+    function GetLow: Double;
+    procedure SetLow(const AValue: Double);
+    function GetHigh: Double;
+    procedure SetHigh(const AValue: Double);
+    function GetOptimum: Double;
+    procedure SetOptimum(const AValue: Double);
+  public
+    property Value: Double read GetValue write SetValue;
+    property Min: Double read GetMin write SetMin;
+    property Max: Double read GetMax write SetMax;
+    property Low: Double read GetLow write SetLow;
+    property High: Double read GetHigh write SetHigh;
+    property Optimum: Double read GetOptimum write SetOptimum;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+  end;
+
+  TGpHTMLModElement = class(TGpElement)
+  private
+    function GetCite: string;
+    procedure SetCite(const AValue: string);
+    function GetDateTime: string;
+    procedure SetDateTime(const AValue: string);
+  public
+    property Cite: string read GetCite write SetCite;
+    property DateTime: string read GetDateTime write SetDateTime;
+  end;
+
+  TGpHTMLObjectElement = class(TGpElement)
+  private
+    function GetData: string;
+    procedure SetData(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetUseMap: string;
+    procedure SetUseMap(const AValue: string);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+    function GetHeight: string;
+    procedure SetHeight(const AValue: string);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetArchive: string;
+    procedure SetArchive(const AValue: string);
+    function GetCode: string;
+    procedure SetCode(const AValue: string);
+    function GetDeclare: Boolean;
+    procedure SetDeclare(const AValue: Boolean);
+    function GetHSpace: Integer;
+    procedure SetHSpace(const AValue: Integer);
+    function GetVSpace: Integer;
+    procedure SetVSpace(const AValue: Integer);
+    function GetStandby: string;
+    procedure SetStandby(const AValue: string);
+    function GetCodeBase: string;
+    procedure SetCodeBase(const AValue: string);
+    function GetCodeType: string;
+    procedure SetCodeType(const AValue: string);
+    function GetBorder: string;
+    procedure SetBorder(const AValue: string);
+  public
+    property Data: string read GetData write SetData;
+    property &Type: string read GetType write SetType;
+    property UseMap: string read GetUseMap write SetUseMap;
+    property Width: string read GetWidth write SetWidth;
+    property Height: string read GetHeight write SetHeight;
+    property Align: string read GetAlign write SetAlign;
+    property Archive: string read GetArchive write SetArchive;
+    property Code: string read GetCode write SetCode;
+    property Declare: Boolean read GetDeclare write SetDeclare;
+    property HSpace: Integer read GetHSpace write SetHSpace;
+    property VSpace: Integer read GetVSpace write SetVSpace;
+    property Standby: string read GetStandby write SetStandby;
+    property CodeBase: string read GetCodeBase write SetCodeBase;
+    property CodeType: string read GetCodeType write SetCodeType;
+    property Border: string read GetBorder write SetBorder;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetContentDocument: TGpDocument;
+    property ContentDocument: TGpDocument read GetContentDocument;
+    function GetContentWindow: TObject;
+    property ContentWindow: TObject read GetContentWindow;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+    function GetSVGDocument: TGpDocument;
+  end;
+
+  TGpHTMLOListElement = class(TGpElement)
+  private
+    function GetReversed: Boolean;
+    procedure SetReversed(const AValue: Boolean);
+    function GetStart: Integer;
+    procedure SetStart(const AValue: Integer);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetCompact: Boolean;
+    procedure SetCompact(const AValue: Boolean);
+  public
+    property Reversed: Boolean read GetReversed write SetReversed;
+    property Start: Integer read GetStart write SetStart;
+    property &Type: string read GetType write SetType;
+    property Compact: Boolean read GetCompact write SetCompact;
+  end;
+
+  TGpHTMLOptGroupElement = class(TGpElement)
+  private
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+    function GetLabel: string;
+    procedure SetLabel(const AValue: string);
+  public
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    property &Label: string read GetLabel write SetLabel;
+    function GetRenderedLabel: string;
+    property RenderedLabel: string read GetRenderedLabel;
+  end;
+
+  TGpHTMLOutputElement = class(TGpElement)
+  private
+    FValue: string;
+    FValueDirty: Boolean;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetDefaultValue: string;
+    procedure SetDefaultValue(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+    property DefaultValue: string read GetDefaultValue write SetDefaultValue;
+    function GetHtmlFor: TObject;
+    property HtmlFor: TObject read GetHtmlFor;
+    function GetForm: TGpElement;
+    property Form: TGpElement read GetForm;
+    function GetType: string;
+    property &Type: string read GetType;
+    function GetWillValidate: Boolean;
+    property WillValidate: Boolean read GetWillValidate;
+    function GetValidity: TObject;
+    property Validity: TObject read GetValidity;
+    function GetValidationMessage: string;
+    property ValidationMessage: string read GetValidationMessage;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    procedure SetCustomValidity(AError: string);
+  end;
+
+  TGpHTMLParagraphElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+  end;
+
+  TGpHTMLParamElement = class(TGpElement)
+  private
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetValueType: string;
+    procedure SetValueType(const AValue: string);
+  public
+    property Value: string read GetValue write SetValue;
+    property &Type: string read GetType write SetType;
+    property ValueType: string read GetValueType write SetValueType;
+  end;
+
+  TGpHTMLPictureElement = class(TGpElement);
+
+  TGpHTMLPreElement = class(TGpElement)
+  private
+    function GetWidth: Integer;
+    procedure SetWidth(const AValue: Integer);
+  public
+    property Width: Integer read GetWidth write SetWidth;
+  end;
+
+  TGpHTMLProgressElement = class(TGpElement)
+  private
+    function GetValue: Double;
+    procedure SetValue(const AValue: Double);
+    function GetMax: Double;
+    procedure SetMax(const AValue: Double);
+    function GetPosition: Double;
+  public
+    property Value: Double read GetValue write SetValue;
+    property Max: Double read GetMax write SetMax;
+    property Position: Double read GetPosition;
+    function GetLabels: TGpNodeList;
+    property Labels: TGpNodeList read GetLabels;
+  end;
+
+  TGpHTMLQuoteElement = class(TGpElement)
+  private
+    function GetCite: string;
+    procedure SetCite(const AValue: string);
+  public
+    property Cite: string read GetCite write SetCite;
+  end;
+
+  TGpHTMLScriptElement = class(TGpElement)
+  private
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetNoModule: Boolean;
+    procedure SetNoModule(const AValue: Boolean);
+    function GetCharset: string;
+    procedure SetCharset(const AValue: string);
+    function GetAsync: Boolean;
+    procedure SetAsync(const AValue: Boolean);
+    function GetDefer: Boolean;
+    procedure SetDefer(const AValue: Boolean);
+    function GetCrossOrigin: string;
+    procedure SetCrossOrigin(const AValue: string);
+    function GetReferrerPolicy: string;
+    procedure SetReferrerPolicy(const AValue: string);
+    function GetText: string;
+    procedure SetText(const AValue: string);
+    function GetFetchPriority: string;
+    procedure SetFetchPriority(const AValue: string);
+    function GetEvent: string;
+    procedure SetEvent(const AValue: string);
+    function GetHtmlFor: string;
+    procedure SetHtmlFor(const AValue: string);
+    function GetIntegrity: string;
+    procedure SetIntegrity(const AValue: string);
+  public
+    property Src: string read GetSrc write SetSrc;
+    property &Type: string read GetType write SetType;
+    property NoModule: Boolean read GetNoModule write SetNoModule;
+    property Charset: string read GetCharset write SetCharset;
+    property Async: Boolean read GetAsync write SetAsync;
+    property Defer: Boolean read GetDefer write SetDefer;
+    property CrossOrigin: string read GetCrossOrigin write SetCrossOrigin;
+    property ReferrerPolicy: string read GetReferrerPolicy write SetReferrerPolicy;
+    property Text: string read GetText write SetText;
+    property FetchPriority: string read GetFetchPriority write SetFetchPriority;
+    property Event: string read GetEvent write SetEvent;
+    property HtmlFor: string read GetHtmlFor write SetHtmlFor;
+    property Integrity: string read GetIntegrity write SetIntegrity;
+    function GetBlocking: TObject;
+    property Blocking: TObject read GetBlocking;
+    function GetInnerText: string;
+    procedure SetInnerText(const AValue: string);
+    property InnerText: string read GetInnerText write SetInnerText;
+    function Supports(AType: string): Boolean;
+  end;
+
+  TGpHTMLSelectedContentElement = class(TGpElement);
+
+  TGpHTMLSlotElement = class(TGpElement)
+  private
+    function GetSlotName: string;
+    procedure SetSlotName(const AValue: string);
+  public
+    property SlotName: string read GetSlotName write SetSlotName;
+  end;
+
+  TGpHTMLSourceElement = class(TGpElement)
+  private
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetSrcset: string;
+    procedure SetSrcset(const AValue: string);
+    function GetSizes: string;
+    procedure SetSizes(const AValue: string);
+    function GetMedia: string;
+    procedure SetMedia(const AValue: string);
+    function GetWidth: Integer;
+    procedure SetWidth(const AValue: Integer);
+    function GetHeight: Integer;
+    procedure SetHeight(const AValue: Integer);
+  public
+    property Src: string read GetSrc write SetSrc;
+    property &Type: string read GetType write SetType;
+    property Srcset: string read GetSrcset write SetSrcset;
+    property Sizes: string read GetSizes write SetSizes;
+    property Media: string read GetMedia write SetMedia;
+    property Width: Integer read GetWidth write SetWidth;
+    property Height: Integer read GetHeight write SetHeight;
+  end;
+
+  TGpHTMLSpanElement = class(TGpElement);
+
+  TGpHTMLStyleElement = class(TGpElement)
+  private
+    function GetMedia: string;
+    procedure SetMedia(const AValue: string);
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetDisabled: Boolean;
+    procedure SetDisabled(const AValue: Boolean);
+  public
+    property Media: string read GetMedia write SetMedia;
+    property &Type: string read GetType write SetType;
+    property Disabled: Boolean read GetDisabled write SetDisabled;
+    function GetBlocking: TObject;
+    property Blocking: TObject read GetBlocking;
+    procedure SetDevtoolsAsTriggeringPrincipal;
+  end;
+
+  TGpHTMLTableCaptionElement = class;
+
+
+  TGpHTMLTableElement = class(TGpElement)
+  private
+    FTHead: TGpHTMLTableSectionElement;
+    FTFoot: TGpHTMLTableSectionElement;
+    function GetCaption: TGpHTMLTableCaptionElement;
+    procedure SetCaption(const AValue: TGpHTMLTableCaptionElement);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetBorder: string;
+    procedure SetBorder(const AValue: string);
+    function GetFrame: string;
+    procedure SetFrame(const AValue: string);
+    function GetRules: string;
+    procedure SetRules(const AValue: string);
+    function GetSummary: string;
+    procedure SetSummary(const AValue: string);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+    function GetBgColor: string;
+    procedure SetBgColor(const AValue: string);
+    function GetCellPadding: string;
+    procedure SetCellPadding(const AValue: string);
+    function GetCellSpacing: string;
+    procedure SetCellSpacing(const AValue: string);
+  public
+    property Caption: TGpHTMLTableCaptionElement read GetCaption write SetCaption;
+    property Align: string read GetAlign write SetAlign;
+    property Border: string read GetBorder write SetBorder;
+    property Frame: string read GetFrame write SetFrame;
+    property Rules: string read GetRules write SetRules;
+    property Summary: string read GetSummary write SetSummary;
+    property Width: string read GetWidth write SetWidth;
+    property BgColor: string read GetBgColor write SetBgColor;
+    property CellPadding: string read GetCellPadding write SetCellPadding;
+    property CellSpacing: string read GetCellSpacing write SetCellSpacing;
+    function GetTHead: TGpHTMLTableSectionElement;
+    procedure SetTHead(const AValue: TGpHTMLTableSectionElement);
+    property THead: TGpHTMLTableSectionElement read GetTHead write SetTHead;
+    function GetTFoot: TGpHTMLTableSectionElement;
+    procedure SetTFoot(const AValue: TGpHTMLTableSectionElement);
+    property TFoot: TGpHTMLTableSectionElement read GetTFoot write SetTFoot;
+    function GetTBodies: TGpHTMLCollection;
+    property TBodies: TGpHTMLCollection read GetTBodies;
+    function GetRows: TGpHTMLCollection;
+    property Rows: TGpHTMLCollection read GetRows;
+    function CreateCaption: TGpElement;
+    procedure DeleteCaption;
+    function CreateTHead: TGpElement;
+    procedure DeleteTHead;
+    function CreateTFoot: TGpElement;
+    procedure DeleteTFoot;
+    function CreateTBody: TGpElement;
+    function InsertRow(AIndex: Integer = -1): TGpElement;
+    procedure DeleteRow(AIndex: Integer);
+  end;
+
+  TGpHTMLTableCaptionElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+  end;
+
+  TGpHTMLTableCellElement = class(TGpElement)
+  private
+    function GetColSpan: Integer;
+    procedure SetColSpan(const AValue: Integer);
+    function GetRowSpan: Integer;
+    procedure SetRowSpan(const AValue: Integer);
+    function GetHeaders: string;
+    procedure SetHeaders(const AValue: string);
+    function GetAbbr: string;
+    procedure SetAbbr(const AValue: string);
+    function GetScope: string;
+    procedure SetScope(const AValue: string);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetAxis: string;
+    procedure SetAxis(const AValue: string);
+    function GetHeight: string;
+    procedure SetHeight(const AValue: string);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+    function GetCh: string;
+    procedure SetCh(const AValue: string);
+    function GetChOff: string;
+    procedure SetChOff(const AValue: string);
+    function GetVAlign: string;
+    procedure SetVAlign(const AValue: string);
+    function GetBgColor: string;
+    procedure SetBgColor(const AValue: string);
+    function GetNoWrap: Boolean;
+    procedure SetNoWrap(const AValue: Boolean);
+  public
+    property ColSpan: Integer read GetColSpan write SetColSpan;
+    property RowSpan: Integer read GetRowSpan write SetRowSpan;
+    property Headers: string read GetHeaders write SetHeaders;
+    property Abbr: string read GetAbbr write SetAbbr;
+    property Scope: string read GetScope write SetScope;
+    property Align: string read GetAlign write SetAlign;
+    property Axis: string read GetAxis write SetAxis;
+    property Height: string read GetHeight write SetHeight;
+    property Width: string read GetWidth write SetWidth;
+    property Ch: string read GetCh write SetCh;
+    property ChOff: string read GetChOff write SetChOff;
+    property VAlign: string read GetVAlign write SetVAlign;
+    property BgColor: string read GetBgColor write SetBgColor;
+    property NoWrap: Boolean read GetNoWrap write SetNoWrap;
+    function GetCellIndex: Integer;
+  public
+    property CellIndex: Integer read GetCellIndex;
+  end;
+
+  TGpHTMLTableColElement = class(TGpElement)
+  private
+    function GetSpan: Integer;
+    procedure SetSpan(const AValue: Integer);
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetCh: string;
+    procedure SetCh(const AValue: string);
+    function GetChOff: string;
+    procedure SetChOff(const AValue: string);
+    function GetVAlign: string;
+    procedure SetVAlign(const AValue: string);
+    function GetWidth: string;
+    procedure SetWidth(const AValue: string);
+  public
+    property Span: Integer read GetSpan write SetSpan;
+    property Align: string read GetAlign write SetAlign;
+    property Ch: string read GetCh write SetCh;
+    property ChOff: string read GetChOff write SetChOff;
+    property VAlign: string read GetVAlign write SetVAlign;
+    property Width: string read GetWidth write SetWidth;
+  end;
+
+  TGpHTMLTableRowElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetCh: string;
+    procedure SetCh(const AValue: string);
+    function GetChOff: string;
+    procedure SetChOff(const AValue: string);
+    function GetVAlign: string;
+    procedure SetVAlign(const AValue: string);
+    function GetBgColor: string;
+    procedure SetBgColor(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+    property Ch: string read GetCh write SetCh;
+    property ChOff: string read GetChOff write SetChOff;
+    property VAlign: string read GetVAlign write SetVAlign;
+    property BgColor: string read GetBgColor write SetBgColor;
+    function GetCells: TGpHTMLCollection;
+    property Cells: TGpHTMLCollection read GetCells;
+    function InsertCell(AIndex: Integer = -1): TGpElement;
+    procedure DeleteCell(AIndex: Integer);
+    function GetRowIndex: Integer;
+    function GetSectionRowIndex: Integer;
+  public
+    property RowIndex: Integer read GetRowIndex;
+    property SectionRowIndex: Integer read GetSectionRowIndex;
+  end;
+
+  TGpHTMLTableSectionElement = class(TGpElement)
+  private
+    function GetAlign: string;
+    procedure SetAlign(const AValue: string);
+    function GetCh: string;
+    procedure SetCh(const AValue: string);
+    function GetChOff: string;
+    procedure SetChOff(const AValue: string);
+    function GetVAlign: string;
+    procedure SetVAlign(const AValue: string);
+  public
+    property Align: string read GetAlign write SetAlign;
+    property Ch: string read GetCh write SetCh;
+    property ChOff: string read GetChOff write SetChOff;
+    property VAlign: string read GetVAlign write SetVAlign;
+    function GetRows: TGpHTMLCollection;
+    property Rows: TGpHTMLCollection read GetRows;
+    function InsertRow(AIndex: Integer = -1): TGpElement;
+    procedure DeleteRow(AIndex: Integer);
+  end;
+
+  TGpHTMLTimeElement = class(TGpElement)
+  private
+    function GetDateTime: string;
+    procedure SetDateTime(const AValue: string);
+  public
+    property DateTime: string read GetDateTime write SetDateTime;
+  end;
+
+  TGpHTMLTitleElement = class(TGpElement)
+  private
+    function GetText: string;
+    procedure SetText(const AValue: string);
+  public
+    property Text: string read GetText write SetText;
+  end;
+
+  TGpHTMLTrackElement = class(TGpElement)
+  private
+    function GetKind: string;
+    procedure SetKind(const AValue: string);
+    function GetSrc: string;
+    procedure SetSrc(const AValue: string);
+    function GetSrcLang: string;
+    procedure SetSrcLang(const AValue: string);
+    function GetLabel: string;
+    procedure SetLabel(const AValue: string);
+    function GetDefault: Boolean;
+    procedure SetDefault(const AValue: Boolean);
+  public
+    property Kind: string read GetKind write SetKind;
+    property Src: string read GetSrc write SetSrc;
+    property SrcLang: string read GetSrcLang write SetSrcLang;
+    property &Label: string read GetLabel write SetLabel;
+    property &Default: Boolean read GetDefault write SetDefault;
+    function GetReadyState: Integer;
+    property ReadyState: Integer read GetReadyState;
+    function GetTrack: TObject;
+    property Track: TObject read GetTrack;
+  end;
+
+  TGpHTMLUListElement = class(TGpElement)
+  private
+    function GetType: string;
+    procedure SetType(const AValue: string);
+    function GetCompact: Boolean;
+    procedure SetCompact(const AValue: Boolean);
+  public
+    property &Type: string read GetType write SetType;
+    property Compact: Boolean read GetCompact write SetCompact;
+  end;
+
+  TGpHTMLUnknownElement = class(TGpElement);
+
+  // WebIDL HTMLTemplateElement maps onto the existing TGpTemplateElement
+  // (step 24); the alias keeps the WebIDL name available.
+  TGpHTMLTemplateElement = TGpTemplateElement;
+
+// Tag factory (26.b/26.d): creates the TGpHTML* subclass instance for an
+// HTML-namespace tag name, or nil when no specific class applies (the
+// caller falls back to a plain TGpElement). Never returns nil for a known
+// HTML tag name without a hyphen (unknown elements included).
+function GpCreateHtmlElementForTag(const ATagName: string;
+  const ANamespaceURI: string = ''): TGpElement;
+
+implementation
+
+uses
+  Gp.Url; // resolved href/src reflection
+
+function HtmlAsciiLower(const S: string): string;
+var
+  I: Integer;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+    if (Result[I] >= 'A') and (Result[I] <= 'Z') then
+      Result[I] := Chr(Ord(Result[I]) + 32);
+end;
+
+function ReflectString(const AElement: TGpElement; const AAttr: string): string;
+begin
+  Result := AElement.GetAttributeOrDefault(AAttr, '');
+end;
+
+procedure ReflectSetString(const AElement: TGpElement; const AAttr, AValue: string);
+begin
+  AElement.SetAttribute(AAttr, AValue);
+end;
+
+function ReflectBoolAttr(const AElement: TGpElement; const AAttr: string): Boolean;
+begin
+  Result := AElement.HasAttribute(AAttr);
+end;
+
+procedure ReflectSetBoolAttr(const AElement: TGpElement; const AAttr: string; const AValue: Boolean);
+begin
+  if AValue then
+    AElement.SetAttribute(AAttr, '')
+  else
+    AElement.RemoveAttribute(AAttr);
+end;
+
+function ReflectLongAttr(const AElement: TGpElement; const AAttr: string;
+  const ADefault: Integer): Integer;
+var
+  Raw: string;
+begin
+  Raw := Trim(AElement.GetAttributeOrDefault(AAttr, ''));
+  if (Raw = '') or not TryStrToInt(Raw, Result) then
+    Result := ADefault;
+end;
+
+procedure ReflectSetLongAttr(const AElement: TGpElement; const AAttr: string;
+  const AValue: Integer);
+begin
+  AElement.SetAttribute(AAttr, IntToStr(AValue));
+end;
+
+function InvariantFloatSettings: TFormatSettings;
+begin
+  Result := Default(TFormatSettings);
+  Result.DecimalSeparator := '.';
+  Result.ThousandSeparator := #0;
+  Result.ListSeparator := ',';
+end;
+
+function ReflectDoubleAttr(const AElement: TGpElement; const AAttr: string;
+  const ADefault: Double): Double;
+var
+  Raw: string;
+begin
+  Raw := Trim(AElement.GetAttributeOrDefault(AAttr, ''));
+  if (Raw = '') or not TryStrToFloat(Raw, Result, InvariantFloatSettings) then
+    Result := ADefault;
+end;
+
+procedure ReflectSetDoubleAttr(const AElement: TGpElement; const AAttr: string;
+  const AValue: Double);
+begin
+  AElement.SetAttribute(AAttr, FloatToStr(AValue, InvariantFloatSettings));
+end;
+
+// Reflected URL attributes (href/src): the serialized parsed URL resolved
+// against the document base URL; the raw attribute value when resolution
+// fails; '' when the attribute is absent.
+function ResolvedURLAttr(const AElement: TGpElement; const AAttr: string): string;
+var
+  Doc: TGpDocument;
+  Base: TGpUrl;
+  Resolved: TGpUrl;
+begin
+  if not AElement.HasAttribute(AAttr) then
+    Exit('');
+  Result := AElement.GetAttributeOrDefault(AAttr, '');
+  Doc := AElement.OwnerDocument;
+  if Doc = nil then
+    Exit;
+  if not TGpUrl.TryParse(Doc.BaseURI, Base) then
+    Exit;
+  if TGpUrl.TryResolve(Base, Result, Resolved) then
+    Result := Resolved.Serialize;
+end;
+
+procedure SetReflectedURLAttr(const AElement: TGpElement; const AAttr, AValue: string);
+begin
+  AElement.SetAttribute(AAttr, AValue);
+end;
+
+function TGpHTMLAnchorElement.GetHref: string;
+begin
+  Result := ResolvedURLAttr(Self, 'href');
+end;
+
+procedure TGpHTMLAnchorElement.SetHref(const AValue: string);
+begin
+  SetReflectedURLAttr(Self, 'href', AValue);
+end;
+
+function TGpHTMLAnchorElement.GetAnchorText: string;
+begin
+  Result := TextContent;
+end;
+
+procedure TGpHTMLAnchorElement.SetAnchorText(const AValue: string);
+begin
+  TextContent := AValue;
+end;
+
+function TGpHTMLImageElement.GetSrc: string;
+begin
+  Result := ResolvedURLAttr(Self, 'src');
+end;
+
+procedure TGpHTMLImageElement.SetSrc(const AValue: string);
+begin
+  SetReflectedURLAttr(Self, 'src', AValue);
+end;
+
+function TGpHTMLImageElement.GetAlt: string;
+begin
+  Result := GetAttributeOrDefault('alt', '');
+end;
+
+procedure TGpHTMLImageElement.SetAlt(const AValue: string);
+begin
+  SetAttribute('alt', AValue);
+end;
+
+function IsKnownInputType(const AName: string): Boolean;
+const
+  Known: array[0..21] of string = ('hidden', 'text', 'search', 'tel', 'url', 'email',
+    'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number', 'range',
+    'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button');
+begin
+  for var T in Known do
+    if T = AName then
+      Exit(True);
+  Result := False;
+end;
+
+function SanitizeInputValue(const AType, AValue: string): string;
+var
+  Dummy: Double;
+begin
+  // Staged sanitization: only the number type is validated (valid
+  // floating-point or ''); other types pass through unchanged.
+  if AType = 'number' then
+  begin
+    if (AValue <> '') and not TryStrToFloat(AValue, Dummy) then
+      Exit('');
+  end;
+  Result := AValue;
+end;
+
+function TGpHTMLInputElement.GetInputType: string;
+var
+  Raw: string;
+begin
+  Raw := HtmlAsciiLower(GetAttributeOrDefault('type', 'text'));
+  if IsKnownInputType(Raw) then
+    Result := Raw
+  else
+    Result := 'text';
+end;
+
+procedure TGpHTMLInputElement.SetInputType(const AValue: string);
+begin
+  SetAttribute('type', AValue);
+end;
+
+function TGpHTMLInputElement.GetValue: string;
+begin
+  if GetInputType = 'file' then
+    Exit('');
+  if FValueDirty then
+    Exit(SanitizeInputValue(GetInputType, FValue));
+  Result := SanitizeInputValue(GetInputType, GetAttributeOrDefault('value', ''));
+end;
+
+procedure TGpHTMLInputElement.SetValue(const AValue: string);
+begin
+  if GetInputType = 'file' then
+  begin
+    // Only the empty string is assignable for file inputs (staged).
+    if AValue <> '' then
+      Exit;
+    FValue := '';
+    FValueDirty := True;
+    Exit;
+  end;
+  FValue := AValue;
+  FValueDirty := True;
+end;
+
+function TGpHTMLInputElement.GetDefaultValue: string;
+begin
+  Result := GetAttributeOrDefault('value', '');
+end;
+
+procedure TGpHTMLInputElement.SetDefaultValue(const AValue: string);
+begin
+  SetAttribute('value', AValue);
+end;
+
+function TGpHTMLInputElement.GetChecked: Boolean;
+begin
+  if FCheckedDirty then
+    Exit(FChecked);
+  Result := HasAttribute('checked');
+end;
+
+procedure TGpHTMLInputElement.SetChecked(const AValue: Boolean);
+begin
+  FChecked := AValue;
+  FCheckedDirty := True;
+end;
+
+function TGpHTMLInputElement.GetDefaultChecked: Boolean;
+begin
+  Result := HasAttribute('checked');
+end;
+
+procedure TGpHTMLInputElement.SetDefaultChecked(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('checked', '')
+  else
+    RemoveAttribute('checked');
+end;
+
+function TGpHTMLInputElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLInputElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLInputElement.GetReadOnly: Boolean;
+begin
+  Result := HasAttribute('readonly');
+end;
+
+procedure TGpHTMLInputElement.SetReadOnly(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('readonly', '')
+  else
+    RemoveAttribute('readonly');
+end;
+
+function TGpHTMLButtonElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLButtonElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLButtonElement.GetButtonType: string;
+var
+  Raw: string;
+begin
+  Raw := HtmlAsciiLower(GetAttributeOrDefault('type', 'submit'));
+  if (Raw = 'submit') or (Raw = 'reset') or (Raw = 'button') then
+    Result := Raw
+  else
+    Result := 'submit';
+end;
+
+procedure TGpHTMLButtonElement.SetButtonType(const AValue: string);
+begin
+  SetAttribute('type', AValue);
+end;
+
+function TGpHTMLButtonElement.GetValue: string;
+begin
+  Result := GetAttributeOrDefault('value', '');
+end;
+
+procedure TGpHTMLButtonElement.SetValue(const AValue: string);
+begin
+  SetAttribute('value', AValue);
+end;
+
+function TGpHTMLTextAreaElement.GetValue: string;
+begin
+  if FValueDirty then
+    Exit(FValue);
+  Result := TextContent;
+end;
+
+procedure TGpHTMLTextAreaElement.SetValue(const AValue: string);
+begin
+  FValue := AValue;
+  FValueDirty := True;
+end;
+
+function TGpHTMLTextAreaElement.GetDefaultValue: string;
+begin
+  Result := TextContent;
+end;
+
+procedure TGpHTMLTextAreaElement.SetDefaultValue(const AValue: string);
+begin
+  TextContent := AValue;
+end;
+
+function TGpHTMLTextAreaElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLTextAreaElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLTextAreaElement.GetReadOnly: Boolean;
+begin
+  Result := HasAttribute('readonly');
+end;
+
+procedure TGpHTMLTextAreaElement.SetReadOnly(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('readonly', '')
+  else
+    RemoveAttribute('readonly');
+end;
+
+function TGpHTMLOptionElement.GetValue: string;
+begin
+  if HasAttribute('value') then
+    Exit(GetAttributeOrDefault('value', ''));
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOptionElement.SetValue(const AValue: string);
+begin
+  SetAttribute('value', AValue);
+end;
+
+function TGpHTMLOptionElement.GetSelected: Boolean;
+begin
+  if FSelectedDirty then
+    Exit(FSelected);
+  Result := HasAttribute('selected');
+end;
+
+procedure TGpHTMLOptionElement.SetSelected(const AValue: Boolean);
+begin
+  FSelected := AValue;
+  FSelectedDirty := True;
+end;
+
+function TGpHTMLOptionElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLOptionElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLOptionElement.GetText: string;
+begin
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOptionElement.SetText(const AValue: string);
+begin
+  TextContent := AValue;
+end;
+
+function TGpHTMLOptionElement.GetLabel: string;
+begin
+  if HasAttribute('label') then
+    Exit(GetAttributeOrDefault('label', ''));
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOptionElement.SetLabel(const AValue: string);
+begin
+  SetAttribute('label', AValue);
+end;
+
+procedure CollectOptionElements(const ARoot: TGpNode; var AList: TArray<TGpHTMLOptionElement>);
+begin
+  if ARoot = nil then
+    Exit;
+  for var C in ARoot.ChildNodes do
+  begin
+    if (C is TGpHTMLOptionElement) then
+    begin
+      SetLength(AList, Length(AList) + 1);
+      AList[High(AList)] := TGpHTMLOptionElement(C);
+    end;
+    CollectOptionElements(C, AList);
+  end;
+end;
+
+function TGpHTMLSelectElement.GetValue: string;
+var
+  Options: TArray<TGpHTMLOptionElement>;
+  Idx: Integer;
+begin
+  Idx := GetSelectedIndex;
+  if Idx < 0 then
+    Exit('');
+  CollectOptionElements(Self, Options);
+  if Idx < System.Length(Options) then
+    Result := Options[Idx].Value
+  else
+    Result := '';
+end;
+
+procedure TGpHTMLSelectElement.SetValue(const AValue: string);
+var
+  Options: TArray<TGpHTMLOptionElement>;
+  Matched: Boolean;
+begin
+  FSelectionSet := True;
+  CollectOptionElements(Self, Options);
+  Matched := False;
+  for var O in Options do
+  begin
+    if (not Matched) and (O.Value = AValue) then
+    begin
+      O.Selected := True;
+      Matched := True;
+    end
+    else
+      O.Selected := False;
+  end;
+end;
+
+function TGpHTMLSelectElement.GetSelectedIndex: Integer;
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  CollectOptionElements(Self, Options);
+  for var I := 0 to High(Options) do
+    if Options[I].Selected then
+      Exit(I);
+  // Single-selects default to the first option when none is selected
+  // (the parser sets its selectedness; staged here at read time, unless a
+  // selection was explicitly set to none).
+  if (System.Length(Options) > 0) and not HasAttribute('multiple') and not FSelectionSet then
+    Exit(0);
+  Result := -1;
+end;
+
+procedure TGpHTMLSelectElement.SetSelectedIndex(const AValue: Integer);
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  FSelectionSet := True;
+  CollectOptionElements(Self, Options);
+  for var I := 0 to High(Options) do
+    Options[I].Selected := (I = AValue);
+end;
+
+function TGpHTMLSelectElement.GetDisabled: Boolean;
+begin
+  Result := HasAttribute('disabled');
+end;
+
+procedure TGpHTMLSelectElement.SetDisabled(const AValue: Boolean);
+begin
+  if AValue then
+    SetAttribute('disabled', '')
+  else
+    RemoveAttribute('disabled');
+end;
+
+function TGpHTMLSelectElement.Options: TGpHTMLCollection;
+begin
+  Result := GetElementsByTagName('option');
+end;
+
+// ---- moved-class expansion reflections (26.d) ----
+
+function TGpHTMLAnchorElement.GetDownload: string;
+begin Result := ReflectString(Self, 'download'); end;
+
+procedure TGpHTMLAnchorElement.SetDownload(const AValue: string);
+begin ReflectSetString(Self, 'download', AValue); end;
+
+function TGpHTMLAnchorElement.GetPing: string;
+begin Result := ReflectString(Self, 'ping'); end;
+
+procedure TGpHTMLAnchorElement.SetPing(const AValue: string);
+begin ReflectSetString(Self, 'ping', AValue); end;
+
+function TGpHTMLAnchorElement.GetRel: string;
+begin Result := ReflectString(Self, 'rel'); end;
+
+procedure TGpHTMLAnchorElement.SetRel(const AValue: string);
+begin ReflectSetString(Self, 'rel', AValue); end;
+
+function TGpHTMLAnchorElement.GetReferrerPolicy: string;
+begin Result := ReflectString(Self, 'referrerpolicy'); end;
+
+procedure TGpHTMLAnchorElement.SetReferrerPolicy(const AValue: string);
+begin ReflectSetString(Self, 'referrerpolicy', AValue); end;
+
+function TGpHTMLImageElement.GetSrcset: string;
+begin Result := ReflectString(Self, 'srcset'); end;
+
+procedure TGpHTMLImageElement.SetSrcset(const AValue: string);
+begin ReflectSetString(Self, 'srcset', AValue); end;
+
+function TGpHTMLImageElement.GetCrossOrigin: string;
+begin Result := ReflectString(Self, 'crossorigin'); end;
+
+procedure TGpHTMLImageElement.SetCrossOrigin(const AValue: string);
+begin ReflectSetString(Self, 'crossorigin', AValue); end;
+
+function TGpHTMLImageElement.GetUseMap: string;
+begin Result := ReflectString(Self, 'usemap'); end;
+
+procedure TGpHTMLImageElement.SetUseMap(const AValue: string);
+begin ReflectSetString(Self, 'usemap', AValue); end;
+
+function TGpHTMLImageElement.GetReferrerPolicy: string;
+begin Result := ReflectString(Self, 'referrerpolicy'); end;
+
+procedure TGpHTMLImageElement.SetReferrerPolicy(const AValue: string);
+begin ReflectSetString(Self, 'referrerpolicy', AValue); end;
+
+function TGpHTMLImageElement.GetIsMap: Boolean;
+begin Result := ReflectBoolAttr(Self, 'ismap'); end;
+
+procedure TGpHTMLImageElement.SetIsMap(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'ismap', AValue); end;
+
+function TGpHTMLImageElement.GetWidth: Integer;
+begin Result := ReflectLongAttr(Self, 'width', 0); end;
+
+procedure TGpHTMLImageElement.SetWidth(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'width', AValue); end;
+
+function TGpHTMLImageElement.GetHeight: Integer;
+begin Result := ReflectLongAttr(Self, 'height', 0); end;
+
+procedure TGpHTMLImageElement.SetHeight(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'height', AValue); end;
+
+function TGpHTMLImageElement.GetDecoding: string;
+begin Result := ReflectString(Self, 'decoding'); end;
+
+procedure TGpHTMLImageElement.SetDecoding(const AValue: string);
+begin ReflectSetString(Self, 'decoding', AValue); end;
+
+function TGpHTMLImageElement.GetLoading: string;
+begin Result := ReflectString(Self, 'loading'); end;
+
+procedure TGpHTMLImageElement.SetLoading(const AValue: string);
+begin ReflectSetString(Self, 'loading', AValue); end;
+
+function TGpHTMLImageElement.GetFetchPriority: string;
+begin Result := ReflectString(Self, 'fetchpriority'); end;
+
+procedure TGpHTMLImageElement.SetFetchPriority(const AValue: string);
+begin ReflectSetString(Self, 'fetchpriority', AValue); end;
+
+function TGpHTMLImageElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLImageElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLImageElement.GetLongDesc: string;
+begin Result := ReflectString(Self, 'longdesc'); end;
+
+procedure TGpHTMLImageElement.SetLongDesc(const AValue: string);
+begin ReflectSetString(Self, 'longdesc', AValue); end;
+
+function TGpHTMLImageElement.GetSizes: string;
+begin Result := ReflectString(Self, 'sizes'); end;
+
+procedure TGpHTMLImageElement.SetSizes(const AValue: string);
+begin ReflectSetString(Self, 'sizes', AValue); end;
+
+function TGpHTMLImageElement.GetLowSrc: string;
+begin Result := ReflectString(Self, 'lowsrc'); end;
+
+procedure TGpHTMLImageElement.SetLowSrc(const AValue: string);
+begin ReflectSetString(Self, 'lowsrc', AValue); end;
+
+function TGpHTMLInputElement.GetAccept: string;
+begin Result := ReflectString(Self, 'accept'); end;
+
+procedure TGpHTMLInputElement.SetAccept(const AValue: string);
+begin ReflectSetString(Self, 'accept', AValue); end;
+
+function TGpHTMLInputElement.GetAlt: string;
+begin Result := ReflectString(Self, 'alt'); end;
+
+procedure TGpHTMLInputElement.SetAlt(const AValue: string);
+begin ReflectSetString(Self, 'alt', AValue); end;
+
+function TGpHTMLInputElement.GetAutoComplete: string;
+begin Result := ReflectString(Self, 'autocomplete'); end;
+
+procedure TGpHTMLInputElement.SetAutoComplete(const AValue: string);
+begin ReflectSetString(Self, 'autocomplete', AValue); end;
+
+function TGpHTMLInputElement.GetDirName: string;
+begin Result := ReflectString(Self, 'dirname'); end;
+
+procedure TGpHTMLInputElement.SetDirName(const AValue: string);
+begin ReflectSetString(Self, 'dirname', AValue); end;
+
+function TGpHTMLInputElement.GetMax: string;
+begin Result := ReflectString(Self, 'max'); end;
+
+procedure TGpHTMLInputElement.SetMax(const AValue: string);
+begin ReflectSetString(Self, 'max', AValue); end;
+
+function TGpHTMLInputElement.GetMin: string;
+begin Result := ReflectString(Self, 'min'); end;
+
+procedure TGpHTMLInputElement.SetMin(const AValue: string);
+begin ReflectSetString(Self, 'min', AValue); end;
+
+function TGpHTMLInputElement.GetPattern: string;
+begin Result := ReflectString(Self, 'pattern'); end;
+
+procedure TGpHTMLInputElement.SetPattern(const AValue: string);
+begin ReflectSetString(Self, 'pattern', AValue); end;
+
+function TGpHTMLInputElement.GetPlaceholder: string;
+begin Result := ReflectString(Self, 'placeholder'); end;
+
+procedure TGpHTMLInputElement.SetPlaceholder(const AValue: string);
+begin ReflectSetString(Self, 'placeholder', AValue); end;
+
+function TGpHTMLInputElement.GetStep: string;
+begin Result := ReflectString(Self, 'step'); end;
+
+procedure TGpHTMLInputElement.SetStep(const AValue: string);
+begin ReflectSetString(Self, 'step', AValue); end;
+
+function TGpHTMLInputElement.GetSrc: string;
+begin Result := ReflectString(Self, 'src'); end;
+
+procedure TGpHTMLInputElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLInputElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLInputElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLInputElement.GetUseMap: string;
+begin Result := ReflectString(Self, 'usemap'); end;
+
+procedure TGpHTMLInputElement.SetUseMap(const AValue: string);
+begin ReflectSetString(Self, 'usemap', AValue); end;
+
+function TGpHTMLInputElement.GetMultiple: Boolean;
+begin Result := ReflectBoolAttr(Self, 'multiple'); end;
+
+procedure TGpHTMLInputElement.SetMultiple(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'multiple', AValue); end;
+
+function TGpHTMLInputElement.GetRequired: Boolean;
+begin Result := ReflectBoolAttr(Self, 'required'); end;
+
+procedure TGpHTMLInputElement.SetRequired(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'required', AValue); end;
+
+function TGpHTMLInputElement.GetMaxLength: Integer;
+begin Result := ReflectLongAttr(Self, 'maxlength', -1); end;
+
+procedure TGpHTMLInputElement.SetMaxLength(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'maxlength', AValue); end;
+
+function TGpHTMLInputElement.GetMinLength: Integer;
+begin Result := ReflectLongAttr(Self, 'minlength', -1); end;
+
+procedure TGpHTMLInputElement.SetMinLength(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'minlength', AValue); end;
+
+function TGpHTMLInputElement.GetSize: Integer;
+begin Result := ReflectLongAttr(Self, 'size', 20); end;
+
+procedure TGpHTMLInputElement.SetSize(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'size', AValue); end;
+
+function TGpHTMLInputElement.GetWidth: Integer;
+begin Result := ReflectLongAttr(Self, 'width', 0); end;
+
+procedure TGpHTMLInputElement.SetWidth(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'width', AValue); end;
+
+function TGpHTMLInputElement.GetHeight: Integer;
+begin Result := ReflectLongAttr(Self, 'height', 0); end;
+
+procedure TGpHTMLInputElement.SetHeight(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'height', AValue); end;
+
+function TGpHTMLButtonElement.GetFormAction: string;
+begin Result := ReflectString(Self, 'formaction'); end;
+
+procedure TGpHTMLButtonElement.SetFormAction(const AValue: string);
+begin ReflectSetString(Self, 'formaction', AValue); end;
+
+function TGpHTMLButtonElement.GetFormEnctype: string;
+begin Result := ReflectString(Self, 'formenctype'); end;
+
+procedure TGpHTMLButtonElement.SetFormEnctype(const AValue: string);
+begin ReflectSetString(Self, 'formenctype', AValue); end;
+
+function TGpHTMLButtonElement.GetFormMethod: string;
+begin Result := ReflectString(Self, 'formmethod'); end;
+
+procedure TGpHTMLButtonElement.SetFormMethod(const AValue: string);
+begin ReflectSetString(Self, 'formmethod', AValue); end;
+
+function TGpHTMLButtonElement.GetFormNoValidate: Boolean;
+begin Result := ReflectBoolAttr(Self, 'formnovalidate'); end;
+
+procedure TGpHTMLButtonElement.SetFormNoValidate(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'formnovalidate', AValue); end;
+
+function TGpHTMLButtonElement.GetFormTarget: string;
+begin Result := ReflectString(Self, 'formtarget'); end;
+
+procedure TGpHTMLButtonElement.SetFormTarget(const AValue: string);
+begin ReflectSetString(Self, 'formtarget', AValue); end;
+
+function TGpHTMLTextAreaElement.GetCols: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'cols', 20);
+  if Result <= 0 then Result := 20;
+end;
+
+procedure TGpHTMLTextAreaElement.SetCols(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'cols', AValue); end;
+
+function TGpHTMLTextAreaElement.GetRows: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'rows', 2);
+  if Result <= 0 then Result := 2;
+end;
+
+procedure TGpHTMLTextAreaElement.SetRows(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'rows', AValue); end;
+
+function TGpHTMLTextAreaElement.GetMaxLength: Integer;
+begin Result := ReflectLongAttr(Self, 'maxlength', -1); end;
+
+procedure TGpHTMLTextAreaElement.SetMaxLength(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'maxlength', AValue); end;
+
+function TGpHTMLTextAreaElement.GetMinLength: Integer;
+begin Result := ReflectLongAttr(Self, 'minlength', -1); end;
+
+procedure TGpHTMLTextAreaElement.SetMinLength(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'minlength', AValue); end;
+
+function TGpHTMLTextAreaElement.GetWrap: string;
+var
+  Raw: string;
+begin
+  Raw := HtmlAsciiLower(ReflectString(Self, 'wrap'));
+  if (Raw = 'hard') or (Raw = 'soft') then
+    Result := Raw
+  else
+    Result := 'soft';
+end;
+
+procedure TGpHTMLTextAreaElement.SetWrap(const AValue: string);
+begin ReflectSetString(Self, 'wrap', AValue); end;
+
+function TGpHTMLTextAreaElement.GetPlaceholder: string;
+begin Result := ReflectString(Self, 'placeholder'); end;
+
+procedure TGpHTMLTextAreaElement.SetPlaceholder(const AValue: string);
+begin ReflectSetString(Self, 'placeholder', AValue); end;
+
+function TGpHTMLTextAreaElement.GetRequired: Boolean;
+begin Result := ReflectBoolAttr(Self, 'required'); end;
+
+procedure TGpHTMLTextAreaElement.SetRequired(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'required', AValue); end;
+
+function TGpHTMLTextAreaElement.GetAutoComplete: string;
+begin Result := ReflectString(Self, 'autocomplete'); end;
+
+procedure TGpHTMLTextAreaElement.SetAutoComplete(const AValue: string);
+begin ReflectSetString(Self, 'autocomplete', AValue); end;
+
+function TGpHTMLTextAreaElement.GetDirName: string;
+begin Result := ReflectString(Self, 'dirname'); end;
+
+procedure TGpHTMLTextAreaElement.SetDirName(const AValue: string);
+begin ReflectSetString(Self, 'dirname', AValue); end;
+
+function TGpHTMLOptionElement.GetDefaultSelected: Boolean;
+begin Result := HasAttribute('selected'); end;
+
+procedure TGpHTMLOptionElement.SetDefaultSelected(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'selected', AValue); end;
+
+function TGpHTMLSelectElement.GetMultiple: Boolean;
+begin Result := ReflectBoolAttr(Self, 'multiple'); end;
+
+procedure TGpHTMLSelectElement.SetMultiple(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'multiple', AValue); end;
+
+function TGpHTMLSelectElement.GetRequired: Boolean;
+begin Result := ReflectBoolAttr(Self, 'required'); end;
+
+procedure TGpHTMLSelectElement.SetRequired(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'required', AValue); end;
+
+function TGpHTMLSelectElement.GetSize: Integer;
+begin Result := ReflectLongAttr(Self, 'size', 0); end;
+
+procedure TGpHTMLSelectElement.SetSize(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'size', AValue); end;
+
+function TGpHTMLSelectElement.GetSelectType: string;
+begin
+  if HasAttribute('multiple') then
+    Result := 'select-multiple'
+  else
+    Result := 'select-one';
+end;
+
+function TGpHTMLSelectElement.GetAutoComplete: string;
+begin Result := ReflectString(Self, 'autocomplete'); end;
+
+procedure TGpHTMLSelectElement.SetAutoComplete(const AValue: string);
+begin ReflectSetString(Self, 'autocomplete', AValue); end;
+
+// ---- remaining element implementations (26.d) ----
+
+function TGpHTMLAreaElement.GetHref: string;
+begin Result := ResolvedURLAttr(Self, 'href'); end;
+
+procedure TGpHTMLAreaElement.SetHref(const AValue: string);
+begin ReflectSetString(Self, 'href', AValue); end;
+
+function TGpHTMLAreaElement.GetAlt: string;
+begin Result := ReflectString(Self, 'alt'); end;
+
+procedure TGpHTMLAreaElement.SetAlt(const AValue: string);
+begin ReflectSetString(Self, 'alt', AValue); end;
+
+function TGpHTMLAreaElement.GetCoords: string;
+begin Result := ReflectString(Self, 'coords'); end;
+
+procedure TGpHTMLAreaElement.SetCoords(const AValue: string);
+begin ReflectSetString(Self, 'coords', AValue); end;
+
+function TGpHTMLAreaElement.GetShape: string;
+begin Result := ReflectString(Self, 'shape'); end;
+
+procedure TGpHTMLAreaElement.SetShape(const AValue: string);
+begin ReflectSetString(Self, 'shape', AValue); end;
+
+function TGpHTMLAreaElement.GetDownload: string;
+begin Result := ReflectString(Self, 'download'); end;
+
+procedure TGpHTMLAreaElement.SetDownload(const AValue: string);
+begin ReflectSetString(Self, 'download', AValue); end;
+
+function TGpHTMLAreaElement.GetPing: string;
+begin Result := ReflectString(Self, 'ping'); end;
+
+procedure TGpHTMLAreaElement.SetPing(const AValue: string);
+begin ReflectSetString(Self, 'ping', AValue); end;
+
+function TGpHTMLAreaElement.GetRel: string;
+begin Result := ReflectString(Self, 'rel'); end;
+
+procedure TGpHTMLAreaElement.SetRel(const AValue: string);
+begin ReflectSetString(Self, 'rel', AValue); end;
+
+function TGpHTMLAreaElement.GetReferrerPolicy: string;
+begin Result := ReflectString(Self, 'referrerpolicy'); end;
+
+procedure TGpHTMLAreaElement.SetReferrerPolicy(const AValue: string);
+begin ReflectSetString(Self, 'referrerpolicy', AValue); end;
+
+function TGpHTMLAreaElement.GetNoHref: Boolean;
+begin Result := ReflectBoolAttr(Self, 'nohref'); end;
+
+procedure TGpHTMLAreaElement.SetNoHref(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'nohref', AValue); end;
+
+function TGpHTMLMediaElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLMediaElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLMediaElement.GetCrossOrigin: string;
+begin Result := ReflectString(Self, 'crossorigin'); end;
+
+procedure TGpHTMLMediaElement.SetCrossOrigin(const AValue: string);
+begin ReflectSetString(Self, 'crossorigin', AValue); end;
+
+function TGpHTMLMediaElement.GetPreload: string;
+begin Result := ReflectString(Self, 'preload'); end;
+
+procedure TGpHTMLMediaElement.SetPreload(const AValue: string);
+begin ReflectSetString(Self, 'preload', AValue); end;
+
+function TGpHTMLMediaElement.GetLoop: Boolean;
+begin Result := ReflectBoolAttr(Self, 'loop'); end;
+
+procedure TGpHTMLMediaElement.SetLoop(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'loop', AValue); end;
+
+function TGpHTMLMediaElement.GetControls: Boolean;
+begin Result := ReflectBoolAttr(Self, 'controls'); end;
+
+procedure TGpHTMLMediaElement.SetControls(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'controls', AValue); end;
+
+function TGpHTMLMediaElement.GetAutoPlay: Boolean;
+begin Result := ReflectBoolAttr(Self, 'autoplay'); end;
+
+procedure TGpHTMLMediaElement.SetAutoPlay(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'autoplay', AValue); end;
+
+function TGpHTMLMediaElement.GetMuted: Boolean;
+begin Result := ReflectBoolAttr(Self, 'muted'); end;
+
+procedure TGpHTMLMediaElement.SetMuted(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'muted', AValue); end;
+
+function TGpHTMLVideoElement.GetPoster: string;
+begin Result := ResolvedURLAttr(Self, 'poster'); end;
+
+procedure TGpHTMLVideoElement.SetPoster(const AValue: string);
+begin ReflectSetString(Self, 'poster', AValue); end;
+
+function TGpHTMLVideoElement.GetWidth: Integer;
+begin Result := ReflectLongAttr(Self, 'width', 0); end;
+
+procedure TGpHTMLVideoElement.SetWidth(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'width', AValue); end;
+
+function TGpHTMLVideoElement.GetHeight: Integer;
+begin Result := ReflectLongAttr(Self, 'height', 0); end;
+
+procedure TGpHTMLVideoElement.SetHeight(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'height', AValue); end;
+
+function TGpHTMLBaseElement.GetHref: string;
+begin Result := ReflectString(Self, 'href'); end;
+
+procedure TGpHTMLBaseElement.SetHref(const AValue: string);
+begin ReflectSetString(Self, 'href', AValue); end;
+
+function TGpHTMLBaseElement.GetTarget: string;
+begin Result := ReflectString(Self, 'target'); end;
+
+procedure TGpHTMLBaseElement.SetTarget(const AValue: string);
+begin ReflectSetString(Self, 'target', AValue); end;
+
+function TGpHTMLBodyElement.GetBackground: string;
+begin Result := ReflectString(Self, 'background'); end;
+
+procedure TGpHTMLBodyElement.SetBackground(const AValue: string);
+begin ReflectSetString(Self, 'background', AValue); end;
+
+function TGpHTMLBodyElement.GetBgColor: string;
+begin Result := ReflectString(Self, 'bgcolor'); end;
+
+procedure TGpHTMLBodyElement.SetBgColor(const AValue: string);
+begin ReflectSetString(Self, 'bgcolor', AValue); end;
+
+function TGpHTMLBodyElement.GetText: string;
+begin Result := ReflectString(Self, 'text'); end;
+
+procedure TGpHTMLBodyElement.SetText(const AValue: string);
+begin ReflectSetString(Self, 'text', AValue); end;
+
+function TGpHTMLBodyElement.GetLink: string;
+begin Result := ReflectString(Self, 'link'); end;
+
+procedure TGpHTMLBodyElement.SetLink(const AValue: string);
+begin ReflectSetString(Self, 'link', AValue); end;
+
+function TGpHTMLBodyElement.GetVLink: string;
+begin Result := ReflectString(Self, 'vlink'); end;
+
+procedure TGpHTMLBodyElement.SetVLink(const AValue: string);
+begin ReflectSetString(Self, 'vlink', AValue); end;
+
+function TGpHTMLBodyElement.GetALink: string;
+begin Result := ReflectString(Self, 'alink'); end;
+
+procedure TGpHTMLBodyElement.SetALink(const AValue: string);
+begin ReflectSetString(Self, 'alink', AValue); end;
+
+function TGpHTMLBRElement.GetClear: string;
+begin Result := ReflectString(Self, 'clear'); end;
+
+procedure TGpHTMLBRElement.SetClear(const AValue: string);
+begin ReflectSetString(Self, 'clear', AValue); end;
+
+function TGpHTMLCanvasElement.GetWidth: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'width', 300);
+  if Result < 0 then Result := 300;
+end;
+
+procedure TGpHTMLCanvasElement.SetWidth(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'width', AValue); end;
+
+function TGpHTMLCanvasElement.GetHeight: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'height', 150);
+  if Result < 0 then Result := 150;
+end;
+
+procedure TGpHTMLCanvasElement.SetHeight(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'height', AValue); end;
+
+function TGpHTMLDataElement.GetValue: string;
+begin Result := ReflectString(Self, 'value'); end;
+
+procedure TGpHTMLDataElement.SetValue(const AValue: string);
+begin ReflectSetString(Self, 'value', AValue); end;
+
+function TGpHTMLDataListElement.Options: TGpHTMLCollection;
+begin
+  Result := GetElementsByTagName('option');
+end;
+
+function TGpHTMLDetailsElement.GetOpen: Boolean;
+begin Result := ReflectBoolAttr(Self, 'open'); end;
+
+procedure TGpHTMLDetailsElement.SetOpen(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'open', AValue); end;
+
+function TGpHTMLDialogElement.GetOpen: Boolean;
+begin Result := ReflectBoolAttr(Self, 'open'); end;
+
+procedure TGpHTMLDialogElement.SetOpen(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'open', AValue); end;
+
+function TGpHTMLDialogElement.GetReturnValue: string;
+begin Result := ReflectString(Self, 'returnvalue'); end;
+
+procedure TGpHTMLDialogElement.SetReturnValue(const AValue: string);
+begin ReflectSetString(Self, 'returnvalue', AValue); end;
+
+function TGpHTMLDialogElement.GetClosedBy: string;
+begin Result := ReflectString(Self, 'closedby'); end;
+
+procedure TGpHTMLDialogElement.SetClosedBy(const AValue: string);
+begin ReflectSetString(Self, 'closedby', AValue); end;
+
+function TGpHTMLDirectoryElement.GetCompact: Boolean;
+begin Result := ReflectBoolAttr(Self, 'compact'); end;
+
+procedure TGpHTMLDirectoryElement.SetCompact(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'compact', AValue); end;
+
+function TGpHTMLDivElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLDivElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLDListElement.GetCompact: Boolean;
+begin Result := ReflectBoolAttr(Self, 'compact'); end;
+
+procedure TGpHTMLDListElement.SetCompact(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'compact', AValue); end;
+
+function TGpHTMLEmbedElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLEmbedElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLEmbedElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLEmbedElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLEmbedElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLEmbedElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLEmbedElement.GetHeight: string;
+begin Result := ReflectString(Self, 'height'); end;
+
+procedure TGpHTMLEmbedElement.SetHeight(const AValue: string);
+begin ReflectSetString(Self, 'height', AValue); end;
+
+function TGpHTMLEmbedElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLEmbedElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLFieldSetElement.GetDisabled: Boolean;
+begin Result := ReflectBoolAttr(Self, 'disabled'); end;
+
+procedure TGpHTMLFieldSetElement.SetDisabled(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'disabled', AValue); end;
+
+function TGpHTMLFormElement.GetAcceptCharset: string;
+begin Result := ReflectString(Self, 'accept-charset'); end;
+
+procedure TGpHTMLFormElement.SetAcceptCharset(const AValue: string);
+begin ReflectSetString(Self, 'accept-charset', AValue); end;
+
+function TGpHTMLFormElement.GetAction: string;
+begin Result := ResolvedURLAttr(Self, 'action'); end;
+
+procedure TGpHTMLFormElement.SetAction(const AValue: string);
+begin ReflectSetString(Self, 'action', AValue); end;
+
+function TGpHTMLFormElement.GetAutoComplete: string;
+begin Result := ReflectString(Self, 'autocomplete'); end;
+
+procedure TGpHTMLFormElement.SetAutoComplete(const AValue: string);
+begin ReflectSetString(Self, 'autocomplete', AValue); end;
+
+function TGpHTMLFormElement.GetEnctype: string;
+var
+  Raw: string;
+begin
+  Raw := HtmlAsciiLower(ReflectString(Self, 'enctype'));
+  if (Raw = 'application/x-www-form-urlencoded') or (Raw = 'multipart/form-data') or
+     (Raw = 'text/plain') then
+    Result := Raw
+  else
+    Result := 'application/x-www-form-urlencoded';
+end;
+
+procedure TGpHTMLFormElement.SetEnctype(const AValue: string);
+begin ReflectSetString(Self, 'enctype', AValue); end;
+
+function TGpHTMLFormElement.GetEncoding: string;
+begin Result := GetEnctype; end;
+
+procedure TGpHTMLFormElement.SetEncoding(const AValue: string);
+begin SetEnctype(AValue); end;
+
+function TGpHTMLFormElement.GetMethod: string;
+var
+  Raw: string;
+begin
+  Raw := HtmlAsciiLower(ReflectString(Self, 'method'));
+  if (Raw = 'get') or (Raw = 'post') or (Raw = 'dialog') then
+    Result := Raw
+  else
+    Result := 'get';
+end;
+
+procedure TGpHTMLFormElement.SetMethod(const AValue: string);
+begin ReflectSetString(Self, 'method', AValue); end;
+
+function TGpHTMLFormElement.GetNoValidate: Boolean;
+begin Result := ReflectBoolAttr(Self, 'novalidate'); end;
+
+procedure TGpHTMLFormElement.SetNoValidate(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'novalidate', AValue); end;
+
+function TGpHTMLFormElement.GetTarget: string;
+begin Result := ReflectString(Self, 'target'); end;
+
+procedure TGpHTMLFormElement.SetTarget(const AValue: string);
+begin ReflectSetString(Self, 'target', AValue); end;
+
+function TGpHTMLFormElement.GetRel: string;
+begin Result := ReflectString(Self, 'rel'); end;
+
+procedure TGpHTMLFormElement.SetRel(const AValue: string);
+begin ReflectSetString(Self, 'rel', AValue); end;
+
+function TGpHTMLFrameElement.GetScrolling: string;
+begin Result := ReflectString(Self, 'scrolling'); end;
+
+procedure TGpHTMLFrameElement.SetScrolling(const AValue: string);
+begin ReflectSetString(Self, 'scrolling', AValue); end;
+
+function TGpHTMLFrameElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLFrameElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLFrameElement.GetFrameBorder: string;
+begin Result := ReflectString(Self, 'frameborder'); end;
+
+procedure TGpHTMLFrameElement.SetFrameBorder(const AValue: string);
+begin ReflectSetString(Self, 'frameborder', AValue); end;
+
+function TGpHTMLFrameElement.GetLongDesc: string;
+begin Result := ReflectString(Self, 'longdesc'); end;
+
+procedure TGpHTMLFrameElement.SetLongDesc(const AValue: string);
+begin ReflectSetString(Self, 'longdesc', AValue); end;
+
+function TGpHTMLFrameElement.GetNoResize: Boolean;
+begin Result := ReflectBoolAttr(Self, 'noresize'); end;
+
+procedure TGpHTMLFrameElement.SetNoResize(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'noresize', AValue); end;
+
+function TGpHTMLFrameElement.GetMarginHeight: string;
+begin Result := ReflectString(Self, 'marginheight'); end;
+
+procedure TGpHTMLFrameElement.SetMarginHeight(const AValue: string);
+begin ReflectSetString(Self, 'marginheight', AValue); end;
+
+function TGpHTMLFrameElement.GetMarginWidth: string;
+begin Result := ReflectString(Self, 'marginwidth'); end;
+
+procedure TGpHTMLFrameElement.SetMarginWidth(const AValue: string);
+begin ReflectSetString(Self, 'marginwidth', AValue); end;
+
+function TGpHTMLFrameSetElement.GetCols: string;
+begin Result := ReflectString(Self, 'cols'); end;
+
+procedure TGpHTMLFrameSetElement.SetCols(const AValue: string);
+begin ReflectSetString(Self, 'cols', AValue); end;
+
+function TGpHTMLFrameSetElement.GetRows: string;
+begin Result := ReflectString(Self, 'rows'); end;
+
+procedure TGpHTMLFrameSetElement.SetRows(const AValue: string);
+begin ReflectSetString(Self, 'rows', AValue); end;
+
+function TGpHTMLHeadingElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLHeadingElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLHRElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLHRElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLHRElement.GetColor: string;
+begin Result := ReflectString(Self, 'color'); end;
+
+procedure TGpHTMLHRElement.SetColor(const AValue: string);
+begin ReflectSetString(Self, 'color', AValue); end;
+
+function TGpHTMLHRElement.GetNoShade: Boolean;
+begin Result := ReflectBoolAttr(Self, 'noshade'); end;
+
+procedure TGpHTMLHRElement.SetNoShade(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'noshade', AValue); end;
+
+function TGpHTMLHRElement.GetSize: string;
+begin Result := ReflectString(Self, 'size'); end;
+
+procedure TGpHTMLHRElement.SetSize(const AValue: string);
+begin ReflectSetString(Self, 'size', AValue); end;
+
+function TGpHTMLHRElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLHRElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLHtmlElement.GetVersion: string;
+begin Result := ReflectString(Self, 'version'); end;
+
+procedure TGpHTMLHtmlElement.SetVersion(const AValue: string);
+begin ReflectSetString(Self, 'version', AValue); end;
+
+function TGpHTMLIFrameElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLIFrameElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLIFrameElement.GetSrcDoc: string;
+begin Result := ReflectString(Self, 'srcdoc'); end;
+
+procedure TGpHTMLIFrameElement.SetSrcDoc(const AValue: string);
+begin ReflectSetString(Self, 'srcdoc', AValue); end;
+
+function TGpHTMLIFrameElement.GetAllowFullscreen: Boolean;
+begin Result := ReflectBoolAttr(Self, 'allowfullscreen'); end;
+
+procedure TGpHTMLIFrameElement.SetAllowFullscreen(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'allowfullscreen', AValue); end;
+
+function TGpHTMLIFrameElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLIFrameElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLIFrameElement.GetHeight: string;
+begin Result := ReflectString(Self, 'height'); end;
+
+procedure TGpHTMLIFrameElement.SetHeight(const AValue: string);
+begin ReflectSetString(Self, 'height', AValue); end;
+
+function TGpHTMLIFrameElement.GetReferrerPolicy: string;
+begin Result := ReflectString(Self, 'referrerpolicy'); end;
+
+procedure TGpHTMLIFrameElement.SetReferrerPolicy(const AValue: string);
+begin ReflectSetString(Self, 'referrerpolicy', AValue); end;
+
+function TGpHTMLIFrameElement.GetLoading: string;
+begin Result := ReflectString(Self, 'loading'); end;
+
+procedure TGpHTMLIFrameElement.SetLoading(const AValue: string);
+begin ReflectSetString(Self, 'loading', AValue); end;
+
+function TGpHTMLIFrameElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLIFrameElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLIFrameElement.GetScrolling: string;
+begin Result := ReflectString(Self, 'scrolling'); end;
+
+procedure TGpHTMLIFrameElement.SetScrolling(const AValue: string);
+begin ReflectSetString(Self, 'scrolling', AValue); end;
+
+function TGpHTMLIFrameElement.GetFrameBorder: string;
+begin Result := ReflectString(Self, 'frameborder'); end;
+
+procedure TGpHTMLIFrameElement.SetFrameBorder(const AValue: string);
+begin ReflectSetString(Self, 'frameborder', AValue); end;
+
+function TGpHTMLIFrameElement.GetLongDesc: string;
+begin Result := ReflectString(Self, 'longdesc'); end;
+
+procedure TGpHTMLIFrameElement.SetLongDesc(const AValue: string);
+begin ReflectSetString(Self, 'longdesc', AValue); end;
+
+function TGpHTMLIFrameElement.GetMarginHeight: string;
+begin Result := ReflectString(Self, 'marginheight'); end;
+
+procedure TGpHTMLIFrameElement.SetMarginHeight(const AValue: string);
+begin ReflectSetString(Self, 'marginheight', AValue); end;
+
+function TGpHTMLIFrameElement.GetMarginWidth: string;
+begin Result := ReflectString(Self, 'marginwidth'); end;
+
+procedure TGpHTMLIFrameElement.SetMarginWidth(const AValue: string);
+begin ReflectSetString(Self, 'marginwidth', AValue); end;
+
+function TGpHTMLIFrameElement.GetSandbox: string;
+begin Result := ReflectString(Self, 'sandbox'); end;
+
+procedure TGpHTMLIFrameElement.SetSandbox(const AValue: string);
+begin ReflectSetString(Self, 'sandbox', AValue); end;
+
+function TGpHTMLIFrameElement.GetAllow: string;
+begin Result := ReflectString(Self, 'allow'); end;
+
+procedure TGpHTMLIFrameElement.SetAllow(const AValue: string);
+begin ReflectSetString(Self, 'allow', AValue); end;
+
+function TGpHTMLLabelElement.GetHtmlFor: string;
+begin Result := ReflectString(Self, 'for'); end;
+
+procedure TGpHTMLLabelElement.SetHtmlFor(const AValue: string);
+begin ReflectSetString(Self, 'for', AValue); end;
+
+function TGpHTMLLegendElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLLegendElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLLIElement.GetValue: Integer;
+begin Result := ReflectLongAttr(Self, 'value', 0); end;
+
+procedure TGpHTMLLIElement.SetValue(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'value', AValue); end;
+
+function TGpHTMLLIElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLLIElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLLinkElement.GetHref: string;
+begin Result := ResolvedURLAttr(Self, 'href'); end;
+
+procedure TGpHTMLLinkElement.SetHref(const AValue: string);
+begin ReflectSetString(Self, 'href', AValue); end;
+
+function TGpHTMLLinkElement.GetCrossOrigin: string;
+begin Result := ReflectString(Self, 'crossorigin'); end;
+
+procedure TGpHTMLLinkElement.SetCrossOrigin(const AValue: string);
+begin ReflectSetString(Self, 'crossorigin', AValue); end;
+
+function TGpHTMLLinkElement.GetRel: string;
+begin Result := ReflectString(Self, 'rel'); end;
+
+procedure TGpHTMLLinkElement.SetRel(const AValue: string);
+begin ReflectSetString(Self, 'rel', AValue); end;
+
+function TGpHTMLLinkElement.GetMedia: string;
+begin Result := ReflectString(Self, 'media'); end;
+
+procedure TGpHTMLLinkElement.SetMedia(const AValue: string);
+begin ReflectSetString(Self, 'media', AValue); end;
+
+function TGpHTMLLinkElement.GetHrefLang: string;
+begin Result := ReflectString(Self, 'hreflang'); end;
+
+procedure TGpHTMLLinkElement.SetHrefLang(const AValue: string);
+begin ReflectSetString(Self, 'hreflang', AValue); end;
+
+function TGpHTMLLinkElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLLinkElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLLinkElement.GetReferrerPolicy: string;
+begin Result := ReflectString(Self, 'referrerpolicy'); end;
+
+procedure TGpHTMLLinkElement.SetReferrerPolicy(const AValue: string);
+begin ReflectSetString(Self, 'referrerpolicy', AValue); end;
+
+function TGpHTMLLinkElement.GetImageSrcset: string;
+begin Result := ReflectString(Self, 'imagesrcset'); end;
+
+procedure TGpHTMLLinkElement.SetImageSrcset(const AValue: string);
+begin ReflectSetString(Self, 'imagesrcset', AValue); end;
+
+function TGpHTMLLinkElement.GetImageSizes: string;
+begin Result := ReflectString(Self, 'imagesizes'); end;
+
+procedure TGpHTMLLinkElement.SetImageSizes(const AValue: string);
+begin ReflectSetString(Self, 'imagesizes', AValue); end;
+
+function TGpHTMLLinkElement.GetFetchPriority: string;
+begin Result := ReflectString(Self, 'fetchpriority'); end;
+
+procedure TGpHTMLLinkElement.SetFetchPriority(const AValue: string);
+begin ReflectSetString(Self, 'fetchpriority', AValue); end;
+
+function TGpHTMLLinkElement.GetCharset: string;
+begin Result := ReflectString(Self, 'charset'); end;
+
+procedure TGpHTMLLinkElement.SetCharset(const AValue: string);
+begin ReflectSetString(Self, 'charset', AValue); end;
+
+function TGpHTMLLinkElement.GetRev: string;
+begin Result := ReflectString(Self, 'rev'); end;
+
+procedure TGpHTMLLinkElement.SetRev(const AValue: string);
+begin ReflectSetString(Self, 'rev', AValue); end;
+
+function TGpHTMLLinkElement.GetTarget: string;
+begin Result := ReflectString(Self, 'target'); end;
+
+procedure TGpHTMLLinkElement.SetTarget(const AValue: string);
+begin ReflectSetString(Self, 'target', AValue); end;
+
+function TGpHTMLLinkElement.GetIntegrity: string;
+begin Result := ReflectString(Self, 'integrity'); end;
+
+procedure TGpHTMLLinkElement.SetIntegrity(const AValue: string);
+begin ReflectSetString(Self, 'integrity', AValue); end;
+
+function TGpHTMLLinkElement.GetAs: string;
+begin Result := ReflectString(Self, 'as'); end;
+
+procedure TGpHTMLLinkElement.SetAs(const AValue: string);
+begin ReflectSetString(Self, 'as', AValue); end;
+
+function TGpHTMLLinkElement.GetDisabled: Boolean;
+begin Result := ReflectBoolAttr(Self, 'disabled'); end;
+
+procedure TGpHTMLLinkElement.SetDisabled(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'disabled', AValue); end;
+
+function TGpHTMLMenuElement.GetCompact: Boolean;
+begin Result := ReflectBoolAttr(Self, 'compact'); end;
+
+procedure TGpHTMLMenuElement.SetCompact(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'compact', AValue); end;
+
+function TGpHTMLMetaElement.GetHttpEquiv: string;
+begin Result := ReflectString(Self, 'http-equiv'); end;
+
+procedure TGpHTMLMetaElement.SetHttpEquiv(const AValue: string);
+begin ReflectSetString(Self, 'http-equiv', AValue); end;
+
+function TGpHTMLMetaElement.GetContent: string;
+begin Result := ReflectString(Self, 'content'); end;
+
+procedure TGpHTMLMetaElement.SetContent(const AValue: string);
+begin ReflectSetString(Self, 'content', AValue); end;
+
+function TGpHTMLMetaElement.GetMedia: string;
+begin Result := ReflectString(Self, 'media'); end;
+
+procedure TGpHTMLMetaElement.SetMedia(const AValue: string);
+begin ReflectSetString(Self, 'media', AValue); end;
+
+function TGpHTMLMetaElement.GetScheme: string;
+begin Result := ReflectString(Self, 'scheme'); end;
+
+procedure TGpHTMLMetaElement.SetScheme(const AValue: string);
+begin ReflectSetString(Self, 'scheme', AValue); end;
+
+function TGpHTMLMeterElement.GetValue: Double;
+var
+  MN, MX: Double;
+begin
+  MN := GetMin;
+  MX := GetMax;
+  Result := ReflectDoubleAttr(Self, 'value', 0);
+  if Result < MN then Result := MN;
+  if Result > MX then Result := MX;
+end;
+
+procedure TGpHTMLMeterElement.SetValue(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'value', AValue); end;
+
+function TGpHTMLMeterElement.GetMin: Double;
+begin Result := ReflectDoubleAttr(Self, 'min', 0); end;
+
+procedure TGpHTMLMeterElement.SetMin(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'min', AValue); end;
+
+function TGpHTMLMeterElement.GetMax: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'max', 1);
+  if Result < GetMin then Result := GetMin;
+end;
+
+procedure TGpHTMLMeterElement.SetMax(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'max', AValue); end;
+
+function TGpHTMLMeterElement.GetLow: Double;
+begin Result := ReflectDoubleAttr(Self, 'low', GetMin); end;
+
+procedure TGpHTMLMeterElement.SetLow(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'low', AValue); end;
+
+function TGpHTMLMeterElement.GetHigh: Double;
+begin Result := ReflectDoubleAttr(Self, 'high', GetMax); end;
+
+procedure TGpHTMLMeterElement.SetHigh(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'high', AValue); end;
+
+function TGpHTMLMeterElement.GetOptimum: Double;
+begin Result := ReflectDoubleAttr(Self, 'optimum', (GetMin + GetMax) / 2); end;
+
+procedure TGpHTMLMeterElement.SetOptimum(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'optimum', AValue); end;
+
+function TGpHTMLModElement.GetCite: string;
+begin Result := ReflectString(Self, 'cite'); end;
+
+procedure TGpHTMLModElement.SetCite(const AValue: string);
+begin ReflectSetString(Self, 'cite', AValue); end;
+
+function TGpHTMLModElement.GetDateTime: string;
+begin Result := ReflectString(Self, 'datetime'); end;
+
+procedure TGpHTMLModElement.SetDateTime(const AValue: string);
+begin ReflectSetString(Self, 'datetime', AValue); end;
+
+function TGpHTMLObjectElement.GetData: string;
+begin Result := ResolvedURLAttr(Self, 'data'); end;
+
+procedure TGpHTMLObjectElement.SetData(const AValue: string);
+begin ReflectSetString(Self, 'data', AValue); end;
+
+function TGpHTMLObjectElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLObjectElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLObjectElement.GetUseMap: string;
+begin Result := ReflectString(Self, 'usemap'); end;
+
+procedure TGpHTMLObjectElement.SetUseMap(const AValue: string);
+begin ReflectSetString(Self, 'usemap', AValue); end;
+
+function TGpHTMLObjectElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLObjectElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLObjectElement.GetHeight: string;
+begin Result := ReflectString(Self, 'height'); end;
+
+procedure TGpHTMLObjectElement.SetHeight(const AValue: string);
+begin ReflectSetString(Self, 'height', AValue); end;
+
+function TGpHTMLObjectElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLObjectElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLObjectElement.GetArchive: string;
+begin Result := ReflectString(Self, 'archive'); end;
+
+procedure TGpHTMLObjectElement.SetArchive(const AValue: string);
+begin ReflectSetString(Self, 'archive', AValue); end;
+
+function TGpHTMLObjectElement.GetCode: string;
+begin Result := ReflectString(Self, 'code'); end;
+
+procedure TGpHTMLObjectElement.SetCode(const AValue: string);
+begin ReflectSetString(Self, 'code', AValue); end;
+
+function TGpHTMLObjectElement.GetDeclare: Boolean;
+begin Result := ReflectBoolAttr(Self, 'declare'); end;
+
+procedure TGpHTMLObjectElement.SetDeclare(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'declare', AValue); end;
+
+function TGpHTMLObjectElement.GetHSpace: Integer;
+begin Result := ReflectLongAttr(Self, 'hspace', 0); end;
+
+procedure TGpHTMLObjectElement.SetHSpace(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'hspace', AValue); end;
+
+function TGpHTMLObjectElement.GetVSpace: Integer;
+begin Result := ReflectLongAttr(Self, 'vspace', 0); end;
+
+procedure TGpHTMLObjectElement.SetVSpace(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'vspace', AValue); end;
+
+function TGpHTMLObjectElement.GetStandby: string;
+begin Result := ReflectString(Self, 'standby'); end;
+
+procedure TGpHTMLObjectElement.SetStandby(const AValue: string);
+begin ReflectSetString(Self, 'standby', AValue); end;
+
+function TGpHTMLObjectElement.GetCodeBase: string;
+begin Result := ReflectString(Self, 'codebase'); end;
+
+procedure TGpHTMLObjectElement.SetCodeBase(const AValue: string);
+begin ReflectSetString(Self, 'codebase', AValue); end;
+
+function TGpHTMLObjectElement.GetCodeType: string;
+begin Result := ReflectString(Self, 'codetype'); end;
+
+procedure TGpHTMLObjectElement.SetCodeType(const AValue: string);
+begin ReflectSetString(Self, 'codetype', AValue); end;
+
+function TGpHTMLObjectElement.GetBorder: string;
+begin Result := ReflectString(Self, 'border'); end;
+
+procedure TGpHTMLObjectElement.SetBorder(const AValue: string);
+begin ReflectSetString(Self, 'border', AValue); end;
+
+function TGpHTMLOListElement.GetReversed: Boolean;
+begin Result := ReflectBoolAttr(Self, 'reversed'); end;
+
+procedure TGpHTMLOListElement.SetReversed(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'reversed', AValue); end;
+
+function TGpHTMLOListElement.GetStart: Integer;
+begin Result := ReflectLongAttr(Self, 'start', 1); end;
+
+procedure TGpHTMLOListElement.SetStart(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'start', AValue); end;
+
+function TGpHTMLOListElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLOListElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLOListElement.GetCompact: Boolean;
+begin Result := ReflectBoolAttr(Self, 'compact'); end;
+
+procedure TGpHTMLOListElement.SetCompact(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'compact', AValue); end;
+
+function TGpHTMLOptGroupElement.GetDisabled: Boolean;
+begin Result := ReflectBoolAttr(Self, 'disabled'); end;
+
+procedure TGpHTMLOptGroupElement.SetDisabled(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'disabled', AValue); end;
+
+function TGpHTMLOptGroupElement.GetLabel: string;
+begin Result := ReflectString(Self, 'label'); end;
+
+procedure TGpHTMLOptGroupElement.SetLabel(const AValue: string);
+begin ReflectSetString(Self, 'label', AValue); end;
+
+function TGpHTMLOutputElement.GetValue: string;
+begin
+  if FValueDirty then
+    Exit(FValue);
+  Result := TextContent;
+end;
+
+procedure TGpHTMLOutputElement.SetValue(const AValue: string);
+begin
+  FValue := AValue;
+  FValueDirty := True;
+end;
+
+function TGpHTMLOutputElement.GetDefaultValue: string;
+begin Result := TextContent; end;
+
+procedure TGpHTMLOutputElement.SetDefaultValue(const AValue: string);
+begin TextContent := AValue; end;
+
+function TGpHTMLParagraphElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLParagraphElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLParamElement.GetValue: string;
+begin Result := ReflectString(Self, 'value'); end;
+
+procedure TGpHTMLParamElement.SetValue(const AValue: string);
+begin ReflectSetString(Self, 'value', AValue); end;
+
+function TGpHTMLParamElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLParamElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLParamElement.GetValueType: string;
+begin Result := ReflectString(Self, 'valuetype'); end;
+
+procedure TGpHTMLParamElement.SetValueType(const AValue: string);
+begin ReflectSetString(Self, 'valuetype', AValue); end;
+
+function TGpHTMLPreElement.GetWidth: Integer;
+begin Result := ReflectLongAttr(Self, 'width', 0); end;
+
+procedure TGpHTMLPreElement.SetWidth(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'width', AValue); end;
+
+function TGpHTMLProgressElement.GetValue: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'value', 0);
+  if Result < 0 then Result := 0;
+  if Result > GetMax then Result := GetMax;
+end;
+
+procedure TGpHTMLProgressElement.SetValue(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'value', AValue); end;
+
+function TGpHTMLProgressElement.GetMax: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'max', 1);
+  if Result <= 0 then Result := 1;
+end;
+
+procedure TGpHTMLProgressElement.SetMax(const AValue: Double);
+begin ReflectSetDoubleAttr(Self, 'max', AValue); end;
+
+function TGpHTMLProgressElement.GetPosition: Double;
+var
+  M: Double;
+begin
+  M := GetMax;
+  if M = 0 then
+    Exit(-1);
+  Result := GetValue / M;
+end;
+
+function TGpHTMLQuoteElement.GetCite: string;
+begin Result := ReflectString(Self, 'cite'); end;
+
+procedure TGpHTMLQuoteElement.SetCite(const AValue: string);
+begin ReflectSetString(Self, 'cite', AValue); end;
+
+function TGpHTMLScriptElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLScriptElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLScriptElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLScriptElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLScriptElement.GetNoModule: Boolean;
+begin Result := ReflectBoolAttr(Self, 'nomodule'); end;
+
+procedure TGpHTMLScriptElement.SetNoModule(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'nomodule', AValue); end;
+
+function TGpHTMLScriptElement.GetCharset: string;
+begin Result := ReflectString(Self, 'charset'); end;
+
+procedure TGpHTMLScriptElement.SetCharset(const AValue: string);
+begin ReflectSetString(Self, 'charset', AValue); end;
+
+function TGpHTMLScriptElement.GetAsync: Boolean;
+begin Result := ReflectBoolAttr(Self, 'async'); end;
+
+procedure TGpHTMLScriptElement.SetAsync(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'async', AValue); end;
+
+function TGpHTMLScriptElement.GetDefer: Boolean;
+begin Result := ReflectBoolAttr(Self, 'defer'); end;
+
+procedure TGpHTMLScriptElement.SetDefer(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'defer', AValue); end;
+
+function TGpHTMLScriptElement.GetCrossOrigin: string;
+begin Result := ReflectString(Self, 'crossorigin'); end;
+
+procedure TGpHTMLScriptElement.SetCrossOrigin(const AValue: string);
+begin ReflectSetString(Self, 'crossorigin', AValue); end;
+
+function TGpHTMLScriptElement.GetReferrerPolicy: string;
+begin Result := ReflectString(Self, 'referrerpolicy'); end;
+
+procedure TGpHTMLScriptElement.SetReferrerPolicy(const AValue: string);
+begin ReflectSetString(Self, 'referrerpolicy', AValue); end;
+
+function TGpHTMLScriptElement.GetText: string;
+begin Result := TextContent; end;
+
+procedure TGpHTMLScriptElement.SetText(const AValue: string);
+begin TextContent := AValue; end;
+
+function TGpHTMLScriptElement.GetFetchPriority: string;
+begin Result := ReflectString(Self, 'fetchpriority'); end;
+
+procedure TGpHTMLScriptElement.SetFetchPriority(const AValue: string);
+begin ReflectSetString(Self, 'fetchpriority', AValue); end;
+
+function TGpHTMLScriptElement.GetEvent: string;
+begin Result := ReflectString(Self, 'event'); end;
+
+procedure TGpHTMLScriptElement.SetEvent(const AValue: string);
+begin ReflectSetString(Self, 'event', AValue); end;
+
+function TGpHTMLScriptElement.GetHtmlFor: string;
+begin Result := ReflectString(Self, 'for'); end;
+
+procedure TGpHTMLScriptElement.SetHtmlFor(const AValue: string);
+begin ReflectSetString(Self, 'for', AValue); end;
+
+function TGpHTMLScriptElement.GetIntegrity: string;
+begin Result := ReflectString(Self, 'integrity'); end;
+
+procedure TGpHTMLScriptElement.SetIntegrity(const AValue: string);
+begin ReflectSetString(Self, 'integrity', AValue); end;
+
+function TGpHTMLSlotElement.GetSlotName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLSlotElement.SetSlotName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLSourceElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLSourceElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLSourceElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLSourceElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLSourceElement.GetSrcset: string;
+begin Result := ReflectString(Self, 'srcset'); end;
+
+procedure TGpHTMLSourceElement.SetSrcset(const AValue: string);
+begin ReflectSetString(Self, 'srcset', AValue); end;
+
+function TGpHTMLSourceElement.GetSizes: string;
+begin Result := ReflectString(Self, 'sizes'); end;
+
+procedure TGpHTMLSourceElement.SetSizes(const AValue: string);
+begin ReflectSetString(Self, 'sizes', AValue); end;
+
+function TGpHTMLSourceElement.GetMedia: string;
+begin Result := ReflectString(Self, 'media'); end;
+
+procedure TGpHTMLSourceElement.SetMedia(const AValue: string);
+begin ReflectSetString(Self, 'media', AValue); end;
+
+function TGpHTMLSourceElement.GetWidth: Integer;
+begin Result := ReflectLongAttr(Self, 'width', 0); end;
+
+procedure TGpHTMLSourceElement.SetWidth(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'width', AValue); end;
+
+function TGpHTMLSourceElement.GetHeight: Integer;
+begin Result := ReflectLongAttr(Self, 'height', 0); end;
+
+procedure TGpHTMLSourceElement.SetHeight(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'height', AValue); end;
+
+function TGpHTMLStyleElement.GetMedia: string;
+begin Result := ReflectString(Self, 'media'); end;
+
+procedure TGpHTMLStyleElement.SetMedia(const AValue: string);
+begin ReflectSetString(Self, 'media', AValue); end;
+
+function TGpHTMLStyleElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLStyleElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLStyleElement.GetDisabled: Boolean;
+begin Result := ReflectBoolAttr(Self, 'disabled'); end;
+
+procedure TGpHTMLStyleElement.SetDisabled(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'disabled', AValue); end;
+
+function TGpHTMLTableElement.GetCaption: TGpHTMLTableCaptionElement;
+begin
+  Result := nil;
+  for var C in ChildNodes do
+    if (C.Kind = gpNodeElement) and SameText(C.Name, 'caption') and
+       ((C.NamespaceURI = '') or (C.NamespaceURI = 'http://www.w3.org/1999/xhtml')) then
+      Exit(TGpHTMLTableCaptionElement(C));
+end;
+
+procedure TGpHTMLTableElement.SetCaption(const AValue: TGpHTMLTableCaptionElement);
+var
+  Current: TGpHTMLTableCaptionElement;
+begin
+  Current := GetCaption;
+  if AValue = Current then
+    Exit;
+  if AValue = nil then
+  begin
+    if Current <> nil then
+      Current.Remove; // detached, caller-owned (engine convention)
+    Exit;
+  end;
+  if Current <> nil then
+    ReplaceChild(AValue, Current)
+  else
+    InsertBefore(AValue, FirstChild);
+end;
+
+function TGpHTMLTableElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLTableElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLTableElement.GetBorder: string;
+begin Result := ReflectString(Self, 'border'); end;
+
+procedure TGpHTMLTableElement.SetBorder(const AValue: string);
+begin ReflectSetString(Self, 'border', AValue); end;
+
+function TGpHTMLTableElement.GetFrame: string;
+begin Result := ReflectString(Self, 'frame'); end;
+
+procedure TGpHTMLTableElement.SetFrame(const AValue: string);
+begin ReflectSetString(Self, 'frame', AValue); end;
+
+function TGpHTMLTableElement.GetRules: string;
+begin Result := ReflectString(Self, 'rules'); end;
+
+procedure TGpHTMLTableElement.SetRules(const AValue: string);
+begin ReflectSetString(Self, 'rules', AValue); end;
+
+function TGpHTMLTableElement.GetSummary: string;
+begin Result := ReflectString(Self, 'summary'); end;
+
+procedure TGpHTMLTableElement.SetSummary(const AValue: string);
+begin ReflectSetString(Self, 'summary', AValue); end;
+
+function TGpHTMLTableElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLTableElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLTableElement.GetBgColor: string;
+begin Result := ReflectString(Self, 'bgcolor'); end;
+
+procedure TGpHTMLTableElement.SetBgColor(const AValue: string);
+begin ReflectSetString(Self, 'bgcolor', AValue); end;
+
+function TGpHTMLTableElement.GetCellPadding: string;
+begin Result := ReflectString(Self, 'cellpadding'); end;
+
+procedure TGpHTMLTableElement.SetCellPadding(const AValue: string);
+begin ReflectSetString(Self, 'cellpadding', AValue); end;
+
+function TGpHTMLTableElement.GetCellSpacing: string;
+begin Result := ReflectString(Self, 'cellspacing'); end;
+
+procedure TGpHTMLTableElement.SetCellSpacing(const AValue: string);
+begin ReflectSetString(Self, 'cellspacing', AValue); end;
+
+function TGpHTMLTableCaptionElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLTableCaptionElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLTableCellElement.GetColSpan: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'colspan', 1);
+  if Result < 1 then Result := 1;
+end;
+
+procedure TGpHTMLTableCellElement.SetColSpan(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'colspan', AValue); end;
+
+function TGpHTMLTableCellElement.GetRowSpan: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'rowspan', 1);
+  if Result < 1 then Result := 1;
+end;
+
+procedure TGpHTMLTableCellElement.SetRowSpan(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'rowspan', AValue); end;
+
+function TGpHTMLTableCellElement.GetHeaders: string;
+begin Result := ReflectString(Self, 'headers'); end;
+
+procedure TGpHTMLTableCellElement.SetHeaders(const AValue: string);
+begin ReflectSetString(Self, 'headers', AValue); end;
+
+function TGpHTMLTableCellElement.GetAbbr: string;
+begin Result := ReflectString(Self, 'abbr'); end;
+
+procedure TGpHTMLTableCellElement.SetAbbr(const AValue: string);
+begin ReflectSetString(Self, 'abbr', AValue); end;
+
+function TGpHTMLTableCellElement.GetScope: string;
+begin Result := ReflectString(Self, 'scope'); end;
+
+procedure TGpHTMLTableCellElement.SetScope(const AValue: string);
+begin ReflectSetString(Self, 'scope', AValue); end;
+
+function TGpHTMLTableCellElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLTableCellElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLTableCellElement.GetAxis: string;
+begin Result := ReflectString(Self, 'axis'); end;
+
+procedure TGpHTMLTableCellElement.SetAxis(const AValue: string);
+begin ReflectSetString(Self, 'axis', AValue); end;
+
+function TGpHTMLTableCellElement.GetHeight: string;
+begin Result := ReflectString(Self, 'height'); end;
+
+procedure TGpHTMLTableCellElement.SetHeight(const AValue: string);
+begin ReflectSetString(Self, 'height', AValue); end;
+
+function TGpHTMLTableCellElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLTableCellElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLTableCellElement.GetCh: string;
+begin Result := ReflectString(Self, 'char'); end;
+
+procedure TGpHTMLTableCellElement.SetCh(const AValue: string);
+begin ReflectSetString(Self, 'char', AValue); end;
+
+function TGpHTMLTableCellElement.GetChOff: string;
+begin Result := ReflectString(Self, 'charoff'); end;
+
+procedure TGpHTMLTableCellElement.SetChOff(const AValue: string);
+begin ReflectSetString(Self, 'charoff', AValue); end;
+
+function TGpHTMLTableCellElement.GetVAlign: string;
+begin Result := ReflectString(Self, 'valign'); end;
+
+procedure TGpHTMLTableCellElement.SetVAlign(const AValue: string);
+begin ReflectSetString(Self, 'valign', AValue); end;
+
+function TGpHTMLTableCellElement.GetBgColor: string;
+begin Result := ReflectString(Self, 'bgcolor'); end;
+
+procedure TGpHTMLTableCellElement.SetBgColor(const AValue: string);
+begin ReflectSetString(Self, 'bgcolor', AValue); end;
+
+function TGpHTMLTableCellElement.GetNoWrap: Boolean;
+begin Result := ReflectBoolAttr(Self, 'nowrap'); end;
+
+procedure TGpHTMLTableCellElement.SetNoWrap(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'nowrap', AValue); end;
+
+function TGpHTMLTableColElement.GetSpan: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'span', 1);
+  if Result < 1 then Result := 1;
+end;
+
+procedure TGpHTMLTableColElement.SetSpan(const AValue: Integer);
+begin ReflectSetLongAttr(Self, 'span', AValue); end;
+
+function TGpHTMLTableColElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLTableColElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLTableColElement.GetCh: string;
+begin Result := ReflectString(Self, 'char'); end;
+
+procedure TGpHTMLTableColElement.SetCh(const AValue: string);
+begin ReflectSetString(Self, 'char', AValue); end;
+
+function TGpHTMLTableColElement.GetChOff: string;
+begin Result := ReflectString(Self, 'charoff'); end;
+
+procedure TGpHTMLTableColElement.SetChOff(const AValue: string);
+begin ReflectSetString(Self, 'charoff', AValue); end;
+
+function TGpHTMLTableColElement.GetVAlign: string;
+begin Result := ReflectString(Self, 'valign'); end;
+
+procedure TGpHTMLTableColElement.SetVAlign(const AValue: string);
+begin ReflectSetString(Self, 'valign', AValue); end;
+
+function TGpHTMLTableColElement.GetWidth: string;
+begin Result := ReflectString(Self, 'width'); end;
+
+procedure TGpHTMLTableColElement.SetWidth(const AValue: string);
+begin ReflectSetString(Self, 'width', AValue); end;
+
+function TGpHTMLTableRowElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLTableRowElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLTableRowElement.GetCh: string;
+begin Result := ReflectString(Self, 'char'); end;
+
+procedure TGpHTMLTableRowElement.SetCh(const AValue: string);
+begin ReflectSetString(Self, 'char', AValue); end;
+
+function TGpHTMLTableRowElement.GetChOff: string;
+begin Result := ReflectString(Self, 'charoff'); end;
+
+procedure TGpHTMLTableRowElement.SetChOff(const AValue: string);
+begin ReflectSetString(Self, 'charoff', AValue); end;
+
+function TGpHTMLTableRowElement.GetVAlign: string;
+begin Result := ReflectString(Self, 'valign'); end;
+
+procedure TGpHTMLTableRowElement.SetVAlign(const AValue: string);
+begin ReflectSetString(Self, 'valign', AValue); end;
+
+function TGpHTMLTableRowElement.GetBgColor: string;
+begin Result := ReflectString(Self, 'bgcolor'); end;
+
+procedure TGpHTMLTableRowElement.SetBgColor(const AValue: string);
+begin ReflectSetString(Self, 'bgcolor', AValue); end;
+
+function TGpHTMLTableSectionElement.GetAlign: string;
+begin Result := ReflectString(Self, 'align'); end;
+
+procedure TGpHTMLTableSectionElement.SetAlign(const AValue: string);
+begin ReflectSetString(Self, 'align', AValue); end;
+
+function TGpHTMLTableSectionElement.GetCh: string;
+begin Result := ReflectString(Self, 'char'); end;
+
+procedure TGpHTMLTableSectionElement.SetCh(const AValue: string);
+begin ReflectSetString(Self, 'char', AValue); end;
+
+function TGpHTMLTableSectionElement.GetChOff: string;
+begin Result := ReflectString(Self, 'charoff'); end;
+
+procedure TGpHTMLTableSectionElement.SetChOff(const AValue: string);
+begin ReflectSetString(Self, 'charoff', AValue); end;
+
+function TGpHTMLTableSectionElement.GetVAlign: string;
+begin Result := ReflectString(Self, 'valign'); end;
+
+procedure TGpHTMLTableSectionElement.SetVAlign(const AValue: string);
+begin ReflectSetString(Self, 'valign', AValue); end;
+
+function TGpHTMLTimeElement.GetDateTime: string;
+begin Result := ReflectString(Self, 'datetime'); end;
+
+procedure TGpHTMLTimeElement.SetDateTime(const AValue: string);
+begin ReflectSetString(Self, 'datetime', AValue); end;
+
+function TGpHTMLTitleElement.GetText: string;
+begin Result := TextContent; end;
+
+procedure TGpHTMLTitleElement.SetText(const AValue: string);
+begin TextContent := AValue; end;
+
+function TGpHTMLTrackElement.GetKind: string;
+var
+  Raw: string;
+begin
+  Raw := HtmlAsciiLower(ReflectString(Self, 'kind'));
+  if (Raw = 'subtitles') or (Raw = 'captions') or (Raw = 'descriptions') or
+     (Raw = 'chapters') or (Raw = 'metadata') then
+    Result := Raw
+  else
+    Result := 'subtitles';
+end;
+
+procedure TGpHTMLTrackElement.SetKind(const AValue: string);
+begin ReflectSetString(Self, 'kind', AValue); end;
+
+function TGpHTMLTrackElement.GetSrc: string;
+begin Result := ResolvedURLAttr(Self, 'src'); end;
+
+procedure TGpHTMLTrackElement.SetSrc(const AValue: string);
+begin ReflectSetString(Self, 'src', AValue); end;
+
+function TGpHTMLTrackElement.GetSrcLang: string;
+begin Result := ReflectString(Self, 'srclang'); end;
+
+procedure TGpHTMLTrackElement.SetSrcLang(const AValue: string);
+begin ReflectSetString(Self, 'srclang', AValue); end;
+
+function TGpHTMLTrackElement.GetLabel: string;
+begin Result := ReflectString(Self, 'label'); end;
+
+procedure TGpHTMLTrackElement.SetLabel(const AValue: string);
+begin ReflectSetString(Self, 'label', AValue); end;
+
+function TGpHTMLTrackElement.GetDefault: Boolean;
+begin Result := ReflectBoolAttr(Self, 'default'); end;
+
+procedure TGpHTMLTrackElement.SetDefault(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'default', AValue); end;
+
+function TGpHTMLUListElement.GetType: string;
+begin Result := ReflectString(Self, 'type'); end;
+
+procedure TGpHTMLUListElement.SetType(const AValue: string);
+begin ReflectSetString(Self, 'type', AValue); end;
+
+function TGpHTMLUListElement.GetCompact: Boolean;
+begin Result := ReflectBoolAttr(Self, 'compact'); end;
+
+procedure TGpHTMLUListElement.SetCompact(const AValue: Boolean);
+begin ReflectSetBoolAttr(Self, 'compact', AValue); end;
+
+function TGpHTMLAnchorElement.GetRelList: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLAnchorElement.GetCoords: string;
+begin
+  Result := ReflectString(Self, 'coords');
+end;
+
+procedure TGpHTMLAnchorElement.SetCoords(const AValue: string);
+begin
+  ReflectSetString(Self, 'coords', AValue);
+end;
+
+function TGpHTMLAnchorElement.GetCharset: string;
+begin
+  Result := ReflectString(Self, 'charset');
+end;
+
+procedure TGpHTMLAnchorElement.SetCharset(const AValue: string);
+begin
+  ReflectSetString(Self, 'charset', AValue);
+end;
+
+function TGpHTMLAnchorElement.GetRev: string;
+begin
+  Result := ReflectString(Self, 'rev');
+end;
+
+procedure TGpHTMLAnchorElement.SetRev(const AValue: string);
+begin
+  ReflectSetString(Self, 'rev', AValue);
+end;
+
+function TGpHTMLAnchorElement.GetShape: string;
+begin
+  Result := ReflectString(Self, 'shape');
+end;
+
+procedure TGpHTMLAnchorElement.SetShape(const AValue: string);
+begin
+  ReflectSetString(Self, 'shape', AValue);
+end;
+
+function TGpHTMLAnchorElement.GetTarget: string;
+begin
+  Result := ReflectString(Self, 'target');
+end;
+
+procedure TGpHTMLAnchorElement.SetTarget(const AValue: string);
+begin
+  ReflectSetString(Self, 'target', AValue);
+end;
+
+function TGpHTMLAreaElement.GetRelList: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLAreaElement.GetTarget: string;
+begin
+  Result := ReflectString(Self, 'target');
+end;
+
+procedure TGpHTMLAreaElement.SetTarget(const AValue: string);
+begin
+  ReflectSetString(Self, 'target', AValue);
+end;
+
+function TGpHTMLBRElement.GetIsPaddingForEmptyEditor: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'ispaddingforemptyeditor');
+end;
+
+function TGpHTMLBRElement.GetIsPaddingForEmptyLastLine: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'ispaddingforemptylastline');
+end;
+
+function TGpHTMLButtonElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLButtonElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLButtonElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLButtonElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLButtonElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLButtonElement.GetCommandForElement: TGpElement;
+begin
+  Result := FCommandForElement;
+end;
+
+procedure TGpHTMLButtonElement.SetCommandForElement(const AValue: TGpElement);
+begin
+  FCommandForElement := AValue;
+end;
+
+function TGpHTMLButtonElement.GetCommand: string;
+begin
+  Result := ReflectString(Self, 'command');
+end;
+
+procedure TGpHTMLButtonElement.SetCommand(const AValue: string);
+begin
+  ReflectSetString(Self, 'command', AValue);
+end;
+
+function TGpHTMLButtonElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLButtonElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLButtonElement.SetCustomValidity(AError: string);
+begin
+end;
+
+function TGpHTMLCanvasElement.GetMozOpaque: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'mozopaque');
+end;
+
+procedure TGpHTMLCanvasElement.SetMozOpaque(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'mozopaque', AValue);
+end;
+
+function TGpHTMLCanvasElement.GetMozPrintCallback: TObject;
+begin
+  Result := FMozPrintCallback;
+end;
+
+procedure TGpHTMLCanvasElement.SetMozPrintCallback(const AValue: TObject);
+begin
+  FMozPrintCallback := AValue;
+end;
+
+function TGpHTMLCanvasElement.GetContext(AContextId: string; AContextOptions: TObject = nil): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLCanvasElement.ToDataURL(AType: string = ''; AEncoderOptions: TObject = nil): string;
+begin
+  Result := '';
+end;
+
+procedure TGpHTMLCanvasElement.ToBlob(ACallback: TObject; AType: string = ''; AEncoderOptions: TObject = nil);
+begin
+end;
+
+function TGpHTMLCanvasElement.CaptureStream(AFrameRate: Double = 0): TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLCanvasElement.PrintToPDF(ACanvases: TGpNodeList; AStream: TObject);
+begin
+end;
+
+function TGpHTMLCanvasElement.TransferControlToOffscreen: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLDialogElement.Show;
+begin
+  Open := True;
+end;
+
+procedure TGpHTMLDialogElement.ShowModal;
+begin
+  // Top-layer behavior staged; presence/open state only.
+  Open := True;
+end;
+
+procedure TGpHTMLDialogElement.Close(AReturnValue: string = '');
+begin
+  if AReturnValue <> '' then
+    ReturnValue := AReturnValue;
+  Open := False;
+end;
+
+procedure TGpHTMLDialogElement.RequestClose(AReturnValue: string = '');
+begin
+end;
+
+function TGpHTMLEmbedElement.GetSVGDocument: TGpDocument;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLFieldSetElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLFieldSetElement.GetType: string;
+begin
+  Result := ReflectString(Self, 'type');
+end;
+
+function TGpHTMLFieldSetElement.GetElements: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, '');
+end;
+
+function TGpHTMLFieldSetElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLFieldSetElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLFieldSetElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLFieldSetElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLFieldSetElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLFieldSetElement.SetCustomValidity(AError: string);
+begin
+end;
+
+function TGpHTMLFontElement.GetColor: string;
+begin
+  Result := ReflectString(Self, 'color');
+end;
+
+procedure TGpHTMLFontElement.SetColor(const AValue: string);
+begin
+  ReflectSetString(Self, 'color', AValue);
+end;
+
+function TGpHTMLFontElement.GetFace: string;
+begin
+  Result := ReflectString(Self, 'face');
+end;
+
+procedure TGpHTMLFontElement.SetFace(const AValue: string);
+begin
+  ReflectSetString(Self, 'face', AValue);
+end;
+
+function TGpHTMLFontElement.GetSize: string;
+begin
+  Result := ReflectString(Self, 'size');
+end;
+
+procedure TGpHTMLFontElement.SetSize(const AValue: string);
+begin
+  ReflectSetString(Self, 'size', AValue);
+end;
+
+function TGpHTMLFormElement.GetRelList: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLFormElement.GetElements: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLFormElement.GetLength: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'length', 0);
+end;
+
+procedure TGpHTMLFormElement.Submit;
+begin
+end;
+
+procedure TGpHTMLFormElement.RequestSubmit(ASubmitter: TGpElement = nil);
+begin
+end;
+
+procedure TGpHTMLFormElement.Reset;
+begin
+end;
+
+function TGpHTMLFormElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLFormElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLFrameElement.GetContentDocument: TGpDocument;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLFrameElement.GetContentWindow: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLIFrameElement.GetContentDocument: TGpDocument;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLIFrameElement.GetContentWindow: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLIFrameElement.GetFeaturePolicy: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLIFrameElement.GetSVGDocument: TGpDocument;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLImageElement.GetNaturalWidth: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'naturalwidth', 0);
+end;
+
+function TGpHTMLImageElement.GetNaturalHeight: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'naturalheight', 0);
+end;
+
+function TGpHTMLImageElement.GetComplete: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'complete');
+end;
+
+function TGpHTMLImageElement.GetHspace: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'hspace', 0);
+end;
+
+procedure TGpHTMLImageElement.SetHspace(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'hspace', AValue);
+end;
+
+function TGpHTMLImageElement.GetVspace: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'vspace', 0);
+end;
+
+procedure TGpHTMLImageElement.SetVspace(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'vspace', AValue);
+end;
+
+function TGpHTMLImageElement.GetBorder: string;
+begin
+  Result := ReflectString(Self, 'border');
+end;
+
+procedure TGpHTMLImageElement.SetBorder(const AValue: string);
+begin
+  ReflectSetString(Self, 'border', AValue);
+end;
+
+function TGpHTMLImageElement.GetCurrentSrc: string;
+begin
+  Result := ReflectString(Self, 'currentsrc');
+end;
+
+function TGpHTMLImageElement.GetX: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'x', 0);
+end;
+
+function TGpHTMLImageElement.GetY: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'y', 0);
+end;
+
+function TGpHTMLImageElement.Decode: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLImageElement.RecognizeCurrentImageText: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetAlpha: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'alpha');
+end;
+
+procedure TGpHTMLInputElement.SetAlpha(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'alpha', AValue);
+end;
+
+function TGpHTMLInputElement.GetCapture: string;
+begin
+  Result := ReflectString(Self, 'capture');
+end;
+
+procedure TGpHTMLInputElement.SetCapture(const AValue: string);
+begin
+  ReflectSetString(Self, 'capture', AValue);
+end;
+
+function TGpHTMLInputElement.GetColorSpace: string;
+begin
+  Result := ReflectString(Self, 'colorspace');
+end;
+
+procedure TGpHTMLInputElement.SetColorSpace(const AValue: string);
+begin
+  ReflectSetString(Self, 'colorspace', AValue);
+end;
+
+function TGpHTMLInputElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetFiles: TObject;
+begin
+  Result := FFiles;
+end;
+
+procedure TGpHTMLInputElement.SetFiles(const AValue: TObject);
+begin
+  FFiles := AValue;
+end;
+
+function TGpHTMLInputElement.GetFormAction: string;
+begin
+  Result := ReflectString(Self, 'formaction');
+end;
+
+procedure TGpHTMLInputElement.SetFormAction(const AValue: string);
+begin
+  ReflectSetString(Self, 'formaction', AValue);
+end;
+
+function TGpHTMLInputElement.GetFormEnctype: string;
+begin
+  Result := ReflectString(Self, 'formenctype');
+end;
+
+procedure TGpHTMLInputElement.SetFormEnctype(const AValue: string);
+begin
+  ReflectSetString(Self, 'formenctype', AValue);
+end;
+
+function TGpHTMLInputElement.GetFormMethod: string;
+begin
+  Result := ReflectString(Self, 'formmethod');
+end;
+
+procedure TGpHTMLInputElement.SetFormMethod(const AValue: string);
+begin
+  ReflectSetString(Self, 'formmethod', AValue);
+end;
+
+function TGpHTMLInputElement.GetFormNoValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'formnovalidate');
+end;
+
+procedure TGpHTMLInputElement.SetFormNoValidate(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'formnovalidate', AValue);
+end;
+
+function TGpHTMLInputElement.GetFormTarget: string;
+begin
+  Result := ReflectString(Self, 'formtarget');
+end;
+
+procedure TGpHTMLInputElement.SetFormTarget(const AValue: string);
+begin
+  ReflectSetString(Self, 'formtarget', AValue);
+end;
+
+function TGpHTMLInputElement.GetIndeterminate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'indeterminate');
+end;
+
+procedure TGpHTMLInputElement.SetIndeterminate(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'indeterminate', AValue);
+end;
+
+function TGpHTMLInputElement.GetList: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetValueAsDate: TObject;
+begin
+  Result := FValueAsDate;
+end;
+
+procedure TGpHTMLInputElement.SetValueAsDate(const AValue: TObject);
+begin
+  FValueAsDate := AValue;
+end;
+
+function TGpHTMLInputElement.GetValueAsNumber: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'valueasnumber', 0);
+end;
+
+procedure TGpHTMLInputElement.SetValueAsNumber(const AValue: Double);
+begin
+  ReflectSetDoubleAttr(Self, 'valueasnumber', AValue);
+end;
+
+function TGpHTMLInputElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLInputElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLInputElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetSelectionStart: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'selectionstart', 0);
+end;
+
+procedure TGpHTMLInputElement.SetSelectionStart(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'selectionstart', AValue);
+end;
+
+function TGpHTMLInputElement.GetSelectionEnd: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'selectionend', 0);
+end;
+
+procedure TGpHTMLInputElement.SetSelectionEnd(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'selectionend', AValue);
+end;
+
+function TGpHTMLInputElement.GetSelectionDirection: string;
+begin
+  Result := ReflectString(Self, 'selectiondirection');
+end;
+
+procedure TGpHTMLInputElement.SetSelectionDirection(const AValue: string);
+begin
+  ReflectSetString(Self, 'selectiondirection', AValue);
+end;
+
+function TGpHTMLInputElement.GetControllers: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetTextLength: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'textlength', 0);
+end;
+
+function TGpHTMLInputElement.GetHasBeenTypePassword: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'hasbeentypepassword');
+end;
+
+function TGpHTMLInputElement.GetPreviewValue: string;
+begin
+  Result := ReflectString(Self, 'previewvalue');
+end;
+
+procedure TGpHTMLInputElement.SetPreviewValue(const AValue: string);
+begin
+  ReflectSetString(Self, 'previewvalue', AValue);
+end;
+
+function TGpHTMLInputElement.GetAutofillState: string;
+begin
+  Result := ReflectString(Self, 'autofillstate');
+end;
+
+procedure TGpHTMLInputElement.SetAutofillState(const AValue: string);
+begin
+  ReflectSetString(Self, 'autofillstate', AValue);
+end;
+
+function TGpHTMLInputElement.GetLastInteractiveValue: string;
+begin
+  Result := ReflectString(Self, 'lastinteractivevalue');
+end;
+
+function TGpHTMLInputElement.GetRevealPassword: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'revealpassword');
+end;
+
+procedure TGpHTMLInputElement.SetRevealPassword(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'revealpassword', AValue);
+end;
+
+function TGpHTMLInputElement.GetWebkitEntries: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetWebkitdirectory: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'webkitdirectory');
+end;
+
+procedure TGpHTMLInputElement.SetWebkitdirectory(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'webkitdirectory', AValue);
+end;
+
+function TGpHTMLInputElement.GetDateTimeBoxElement: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetEyeDropper: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'eyedropper');
+end;
+
+procedure TGpHTMLInputElement.SetEyeDropper(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'eyedropper', AValue);
+end;
+
+procedure TGpHTMLInputElement.StepUp(AN: Integer = 1);
+begin
+end;
+
+procedure TGpHTMLInputElement.StepDown(AN: Integer = 1);
+begin
+end;
+
+function TGpHTMLInputElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLInputElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLInputElement.SetCustomValidity(AError: string);
+begin
+end;
+
+procedure TGpHTMLInputElement.Select;
+begin
+end;
+
+procedure TGpHTMLInputElement.SetRangeText(AReplacement: string);
+begin
+end;
+
+procedure TGpHTMLInputElement.SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil);
+begin
+end;
+
+procedure TGpHTMLInputElement.SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
+begin
+end;
+
+procedure TGpHTMLInputElement.ShowPicker;
+begin
+end;
+
+function TGpHTMLInputElement.MozGetFileNameArray: TArray<string>;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLInputElement.MozSetFileNameArray(AFileNames: TArray<string>);
+begin
+end;
+
+procedure TGpHTMLInputElement.MozSetFileArray(AFiles: TGpNodeList);
+begin
+end;
+
+procedure TGpHTMLInputElement.MozSetDirectory(ADirectoryPath: string);
+begin
+end;
+
+procedure TGpHTMLInputElement.MozSetDndFilesAndDirectories(AList: TGpNodeList);
+begin
+end;
+
+function TGpHTMLInputElement.GetFilesAndDirectories: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.MozIsTextField(AAExcludePassword: Boolean): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpHTMLInputElement.GetAutocompleteInfo: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetDateTimeInputBoxValue: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLInputElement.GetMinimum: Double;
+begin
+  Result := 0;
+end;
+
+function TGpHTMLInputElement.GetMaximum: Double;
+begin
+  Result := 0;
+end;
+
+procedure TGpHTMLInputElement.OpenDateTimePicker(AInitialValue: TObject = nil);
+begin
+end;
+
+procedure TGpHTMLInputElement.CloseDateTimePicker;
+begin
+end;
+
+procedure TGpHTMLInputElement.SetOpenState(AAIsOpen: Boolean);
+begin
+end;
+
+procedure TGpHTMLInputElement.SetFocusState(AAIsFocused: Boolean);
+begin
+end;
+
+procedure TGpHTMLInputElement.UpdateValidityState;
+begin
+end;
+
+function TGpHTMLInputElement.GetStepBase: Double;
+begin
+  Result := 0;
+end;
+
+function TGpHTMLInputElement.GetStepAsDouble: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'step', 1);
+end;
+
+function TGpHTMLInputElement.GetColor: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLInputElement.SetUserInputColor(AAColor: TObject);
+begin
+end;
+
+function TGpHTMLLabelElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLLabelElement.GetControl: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLLegendElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLLinkElement.GetRelList: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLLinkElement.GetSizes: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLLinkElement.GetBlocking: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMapElement.GetAreas: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, 'area');
+end;
+
+function TGpHTMLMarqueeElement.GetBehavior: string;
+begin
+  Result := ReflectString(Self, 'behavior');
+end;
+
+procedure TGpHTMLMarqueeElement.SetBehavior(const AValue: string);
+begin
+  ReflectSetString(Self, 'behavior', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetBgColor: string;
+begin
+  Result := ReflectString(Self, 'bgcolor');
+end;
+
+procedure TGpHTMLMarqueeElement.SetBgColor(const AValue: string);
+begin
+  ReflectSetString(Self, 'bgcolor', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetDirection: string;
+begin
+  Result := ReflectString(Self, 'direction');
+end;
+
+procedure TGpHTMLMarqueeElement.SetDirection(const AValue: string);
+begin
+  ReflectSetString(Self, 'direction', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetHeight: string;
+begin
+  Result := ReflectString(Self, 'height');
+end;
+
+procedure TGpHTMLMarqueeElement.SetHeight(const AValue: string);
+begin
+  ReflectSetString(Self, 'height', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetHspace: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'hspace', 0);
+end;
+
+procedure TGpHTMLMarqueeElement.SetHspace(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'hspace', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetLoop: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'loop', 0);
+end;
+
+procedure TGpHTMLMarqueeElement.SetLoop(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'loop', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetScrollAmount: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'scrollamount', 0);
+end;
+
+procedure TGpHTMLMarqueeElement.SetScrollAmount(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'scrollamount', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetScrollDelay: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'scrolldelay', 0);
+end;
+
+procedure TGpHTMLMarqueeElement.SetScrollDelay(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'scrolldelay', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetTrueSpeed: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'truespeed');
+end;
+
+procedure TGpHTMLMarqueeElement.SetTrueSpeed(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'truespeed', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetVspace: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'vspace', 0);
+end;
+
+procedure TGpHTMLMarqueeElement.SetVspace(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'vspace', AValue);
+end;
+
+function TGpHTMLMarqueeElement.GetWidth: string;
+begin
+  Result := ReflectString(Self, 'width');
+end;
+
+procedure TGpHTMLMarqueeElement.SetWidth(const AValue: string);
+begin
+  ReflectSetString(Self, 'width', AValue);
+end;
+
+procedure TGpHTMLMarqueeElement.Start;
+begin
+end;
+
+procedure TGpHTMLMarqueeElement.Stop;
+begin
+end;
+
+function TGpHTMLMediaElement.GetError: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetCurrentSrc: string;
+begin
+  Result := ResolvedURLAttr(Self, 'src');
+end;
+
+function TGpHTMLMediaElement.GetNetworkState: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'networkstate', 0);
+end;
+
+function TGpHTMLMediaElement.GetBuffered: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetReadyState: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'readystate', 0);
+end;
+
+function TGpHTMLMediaElement.GetSeeking: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'seeking');
+end;
+
+function TGpHTMLMediaElement.GetCurrentTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'currenttime', 0);
+end;
+
+procedure TGpHTMLMediaElement.SetCurrentTime(const AValue: Double);
+begin
+  ReflectSetDoubleAttr(Self, 'currenttime', AValue);
+end;
+
+function TGpHTMLMediaElement.GetDuration: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'duration', 0);
+end;
+
+function TGpHTMLMediaElement.GetIsEncrypted: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'isencrypted');
+end;
+
+function TGpHTMLMediaElement.GetPaused: Boolean;
+begin
+  // Playback is staged: media is always paused.
+  Result := True;
+end;
+
+function TGpHTMLMediaElement.GetDefaultPlaybackRate: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'defaultplaybackrate', 1);
+end;
+
+procedure TGpHTMLMediaElement.SetDefaultPlaybackRate(const AValue: Double);
+begin
+  ReflectSetDoubleAttr(Self, 'defaultplaybackrate', AValue);
+end;
+
+function TGpHTMLMediaElement.GetPlaybackRate: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'playbackrate', 1);
+end;
+
+procedure TGpHTMLMediaElement.SetPlaybackRate(const AValue: Double);
+begin
+  ReflectSetDoubleAttr(Self, 'playbackrate', AValue);
+end;
+
+function TGpHTMLMediaElement.GetPlayed: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetSeekable: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetEnded: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'ended');
+end;
+
+function TGpHTMLMediaElement.GetVolume: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'volume', 1);
+end;
+
+procedure TGpHTMLMediaElement.SetVolume(const AValue: Double);
+begin
+  ReflectSetDoubleAttr(Self, 'volume', AValue);
+end;
+
+function TGpHTMLMediaElement.GetLoading: string;
+begin
+  Result := ReflectString(Self, 'loading');
+end;
+
+procedure TGpHTMLMediaElement.SetLoading(const AValue: string);
+begin
+  ReflectSetString(Self, 'loading', AValue);
+end;
+
+function TGpHTMLMediaElement.GetAudioTracks: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetVideoTracks: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetTextTracks: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetMozMediaSourceObject: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetSrcObject: TObject;
+begin
+  Result := FSrcObject;
+end;
+
+procedure TGpHTMLMediaElement.SetSrcObject(const AValue: TObject);
+begin
+  FSrcObject := AValue;
+end;
+
+function TGpHTMLMediaElement.GetPreservesPitch: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'preservespitch');
+end;
+
+procedure TGpHTMLMediaElement.SetPreservesPitch(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'preservespitch', AValue);
+end;
+
+function TGpHTMLMediaElement.GetMozFragmentEnd: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'mozfragmentend', 0);
+end;
+
+function TGpHTMLMediaElement.GetMediaKeys: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.GetOnencrypted: TGpEventListener;
+begin
+  Result := FOnencrypted;
+end;
+
+procedure TGpHTMLMediaElement.SetOnencrypted(const AValue: TGpEventListener);
+begin
+  FOnencrypted := AValue;
+end;
+
+function TGpHTMLMediaElement.GetOnwaitingforkey: TGpEventListener;
+begin
+  Result := FOnwaitingforkey;
+end;
+
+procedure TGpHTMLMediaElement.SetOnwaitingforkey(const AValue: TGpEventListener);
+begin
+  FOnwaitingforkey := AValue;
+end;
+
+function TGpHTMLMediaElement.GetComputedVolume: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'computedvolume', 1);
+end;
+
+function TGpHTMLMediaElement.GetComputedMuted: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'computedmuted');
+end;
+
+function TGpHTMLMediaElement.GetIsSuspendedByInactiveDocOrDocShell: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'issuspendedbyinactivedocordocshell');
+end;
+
+function TGpHTMLMediaElement.GetIsInViewPort: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'isinviewport');
+end;
+
+function TGpHTMLMediaElement.GetMutedReasons: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'mutedreasons', 0);
+end;
+
+function TGpHTMLMediaElement.GetIsVideoDecodingSuspended: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'isvideodecodingsuspended');
+end;
+
+function TGpHTMLMediaElement.GetTotalVideoPlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'totalvideoplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetTotalVideoHDRPlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'totalvideohdrplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetVisiblePlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'visibleplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetInvisiblePlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'invisibleplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetTotalAudioPlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'totalaudioplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetAudiblePlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'audibleplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetInaudiblePlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'inaudibleplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetMutedPlayTime: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'mutedplaytime', 0);
+end;
+
+function TGpHTMLMediaElement.GetSinkId: string;
+begin
+  Result := ReflectString(Self, 'sinkid');
+end;
+
+function TGpHTMLMediaElement.GetAllowedToPlay: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'allowedtoplay');
+end;
+
+function TGpHTMLMediaElement.GetMozAudioCaptured: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'mozaudiocaptured');
+end;
+
+procedure TGpHTMLMediaElement.Load;
+begin
+end;
+
+function TGpHTMLMediaElement.CanPlayType(AType: string): string;
+begin
+  Result := '';
+end;
+
+procedure TGpHTMLMediaElement.FastSeek(ATime: Double);
+begin
+end;
+
+procedure TGpHTMLMediaElement.UpdateCueDisplay;
+begin
+end;
+
+function TGpHTMLMediaElement.Play: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLMediaElement.Pause;
+begin
+end;
+
+function TGpHTMLMediaElement.AddTextTrack(AKind: TObject; ALabel: string = ''; ALanguage: string = ''): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.MozRequestDebugInfo: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLMediaElement.MozEnableDebugLog;
+begin
+end;
+
+function TGpHTMLMediaElement.MozRequestDebugLog: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.MozGetMetadata: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.SetMediaKeys(AMediaKeys: TObject): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.SeekToNextFrame: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLMediaElement.SetVisible(AAVisible: Boolean);
+begin
+end;
+
+function TGpHTMLMediaElement.HasSuspendTaint: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TGpHTMLMediaElement.SetFormatDiagnosticsReportForMimeType(AMimeType: string; AError: TObject);
+begin
+end;
+
+procedure TGpHTMLMediaElement.SetDecodeError(AError: string);
+begin
+end;
+
+procedure TGpHTMLMediaElement.SetAudioSinkFailedStartup;
+begin
+end;
+
+function TGpHTMLMediaElement.SetSinkId(ASinkId: string): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.CaptureStream: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.MozCaptureStream: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMediaElement.MozCaptureStreamUntilEnded: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLMeterElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLObjectElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLObjectElement.GetContentDocument: TGpDocument;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLObjectElement.GetContentWindow: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLObjectElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLObjectElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLObjectElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLObjectElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLObjectElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLObjectElement.SetCustomValidity(AError: string);
+begin
+end;
+
+function TGpHTMLObjectElement.GetSVGDocument: TGpDocument;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLOptGroupElement.GetRenderedLabel: string;
+begin
+  Result := ReflectString(Self, 'renderedlabel');
+end;
+
+function TGpHTMLOptionElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLOptionElement.GetRenderedLabel: string;
+begin
+  Result := ReflectString(Self, 'renderedlabel');
+end;
+
+function TGpHTMLOutputElement.GetHtmlFor: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLOutputElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLOutputElement.GetType: string;
+begin
+  Result := ReflectString(Self, 'type');
+  if Result = '' then
+    Result := 'text';
+end;
+
+function TGpHTMLOutputElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLOutputElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLOutputElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLOutputElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLOutputElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLOutputElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLOutputElement.SetCustomValidity(AError: string);
+begin
+end;
+
+function TGpHTMLProgressElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLScriptElement.GetBlocking: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLScriptElement.GetInnerText: string;
+begin
+  Result := ReflectString(Self, 'innertext');
+end;
+
+procedure TGpHTMLScriptElement.SetInnerText(const AValue: string);
+begin
+  ReflectSetString(Self, 'innertext', AValue);
+end;
+
+function TGpHTMLScriptElement.Supports(AType: string): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpHTMLSelectElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLSelectElement.GetSelectedOptions: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, '');
+end;
+
+function TGpHTMLSelectElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLSelectElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLSelectElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLSelectElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLSelectElement.GetIsCombobox: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'iscombobox');
+end;
+
+function TGpHTMLSelectElement.GetOpenInParentProcess: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'openinparentprocess');
+end;
+
+procedure TGpHTMLSelectElement.SetOpenInParentProcess(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'openinparentprocess', AValue);
+end;
+
+function TGpHTMLSelectElement.GetPreviewValue: string;
+begin
+  Result := ReflectString(Self, 'previewvalue');
+end;
+
+procedure TGpHTMLSelectElement.SetPreviewValue(const AValue: string);
+begin
+  ReflectSetString(Self, 'previewvalue', AValue);
+end;
+
+function TGpHTMLSelectElement.GetAutofillState: string;
+begin
+  Result := ReflectString(Self, 'autofillstate');
+end;
+
+procedure TGpHTMLSelectElement.SetAutofillState(const AValue: string);
+begin
+  ReflectSetString(Self, 'autofillstate', AValue);
+end;
+
+function TGpHTMLSelectElement.NamedItem(AName: string): TGpHTMLOptionElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLSelectElement.Add(AElement: TObject; ABefore: TObject = nil);
+begin
+end;
+
+function TGpHTMLSelectElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLSelectElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLSelectElement.SetCustomValidity(AError: string);
+begin
+end;
+
+procedure TGpHTMLSelectElement.ShowPicker;
+begin
+end;
+
+procedure TGpHTMLSelectElement.UserFinishedInteracting(AChanged: Boolean);
+begin
+end;
+
+function TGpHTMLSelectElement.GetListItems(AGroup: TGpHTMLOptGroupElement = nil): TGpElementList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLSelectElement.GetAutocompleteInfo: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLStyleElement.GetBlocking: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLStyleElement.SetDevtoolsAsTriggeringPrincipal;
+begin
+end;
+
+function TGpHTMLTableElement.GetTHead: TGpHTMLTableSectionElement;
+begin
+  Result := FTHead;
+end;
+
+procedure TGpHTMLTableElement.SetTHead(const AValue: TGpHTMLTableSectionElement);
+begin
+  FTHead := AValue;
+end;
+
+function TGpHTMLTableElement.GetTFoot: TGpHTMLTableSectionElement;
+begin
+  Result := FTFoot;
+end;
+
+procedure TGpHTMLTableElement.SetTFoot(const AValue: TGpHTMLTableSectionElement);
+begin
+  FTFoot := AValue;
+end;
+
+function TGpHTMLTableElement.GetTBodies: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, '');
+end;
+
+function TGpHTMLTableElement.GetRows: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, 'tr');
+end;
+
+function TGpHTMLTableElement.CreateCaption: TGpElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLTableElement.DeleteCaption;
+begin
+end;
+
+function TGpHTMLTableElement.CreateTHead: TGpElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLTableElement.DeleteTHead;
+begin
+end;
+
+function TGpHTMLTableElement.CreateTFoot: TGpElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLTableElement.DeleteTFoot;
+begin
+end;
+
+function TGpHTMLTableElement.CreateTBody: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLTableElement.InsertRow(AIndex: Integer = -1): TGpElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLTableElement.DeleteRow(AIndex: Integer);
+begin
+end;
+
+function TGpHTMLTableRowElement.GetCells: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, '');
+end;
+
+function TGpHTMLTableRowElement.InsertCell(AIndex: Integer = -1): TGpElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLTableRowElement.DeleteCell(AIndex: Integer);
+begin
+end;
+
+function TGpHTMLTableSectionElement.GetRows: TGpHTMLCollection;
+begin
+  Result := TGpHTMLCollection.CreateByTagName(Self, 'tr');
+end;
+
+function TGpHTMLTableSectionElement.InsertRow(AIndex: Integer = -1): TGpElement;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLTableSectionElement.DeleteRow(AIndex: Integer);
+begin
+end;
+
+function TGpHTMLTextAreaElement.GetForm: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLTextAreaElement.GetType: string;
+begin
+  Result := ReflectString(Self, 'type');
+end;
+
+function TGpHTMLTextAreaElement.GetTextLength: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'textlength', 0);
+end;
+
+function TGpHTMLTextAreaElement.GetWillValidate: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'willvalidate');
+end;
+
+function TGpHTMLTextAreaElement.GetValidity: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLTextAreaElement.GetValidationMessage: string;
+begin
+  Result := ReflectString(Self, 'validationmessage');
+end;
+
+function TGpHTMLTextAreaElement.GetLabels: TGpNodeList;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLTextAreaElement.GetSelectionStart: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'selectionstart', 0);
+end;
+
+procedure TGpHTMLTextAreaElement.SetSelectionStart(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'selectionstart', AValue);
+end;
+
+function TGpHTMLTextAreaElement.GetSelectionEnd: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'selectionend', 0);
+end;
+
+procedure TGpHTMLTextAreaElement.SetSelectionEnd(const AValue: Integer);
+begin
+  ReflectSetLongAttr(Self, 'selectionend', AValue);
+end;
+
+function TGpHTMLTextAreaElement.GetSelectionDirection: string;
+begin
+  Result := ReflectString(Self, 'selectiondirection');
+end;
+
+procedure TGpHTMLTextAreaElement.SetSelectionDirection(const AValue: string);
+begin
+  ReflectSetString(Self, 'selectiondirection', AValue);
+end;
+
+function TGpHTMLTextAreaElement.GetControllers: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLTextAreaElement.GetPreviewValue: string;
+begin
+  Result := ReflectString(Self, 'previewvalue');
+end;
+
+procedure TGpHTMLTextAreaElement.SetPreviewValue(const AValue: string);
+begin
+  ReflectSetString(Self, 'previewvalue', AValue);
+end;
+
+function TGpHTMLTextAreaElement.GetAutofillState: string;
+begin
+  Result := ReflectString(Self, 'autofillstate');
+end;
+
+procedure TGpHTMLTextAreaElement.SetAutofillState(const AValue: string);
+begin
+  ReflectSetString(Self, 'autofillstate', AValue);
+end;
+
+function TGpHTMLTextAreaElement.CheckValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpHTMLTextAreaElement.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TGpHTMLTextAreaElement.SetCustomValidity(AError: string);
+begin
+end;
+
+procedure TGpHTMLTextAreaElement.Select;
+begin
+end;
+
+procedure TGpHTMLTextAreaElement.SetRangeText(AReplacement: string);
+begin
+end;
+
+procedure TGpHTMLTextAreaElement.SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil);
+begin
+end;
+
+procedure TGpHTMLTextAreaElement.SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
+begin
+end;
+
+function TGpHTMLTextAreaElement.GetAutocompleteInfo: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLTrackElement.GetReadyState: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'readystate', 0);
+end;
+
+function TGpHTMLTrackElement.GetTrack: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLVideoElement.GetVideoWidth: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'videowidth', 0);
+end;
+
+function TGpHTMLVideoElement.GetVideoHeight: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'videoheight', 0);
+end;
+
+function TGpHTMLVideoElement.GetMozParsedFrames: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'mozparsedframes', 0);
+end;
+
+function TGpHTMLVideoElement.GetMozDecodedFrames: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'mozdecodedframes', 0);
+end;
+
+function TGpHTMLVideoElement.GetMozPresentedFrames: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'mozpresentedframes', 0);
+end;
+
+function TGpHTMLVideoElement.GetMozPaintedFrames: Integer;
+begin
+  Result := ReflectLongAttr(Self, 'mozpaintedframes', 0);
+end;
+
+function TGpHTMLVideoElement.GetMozFrameDelay: Double;
+begin
+  Result := ReflectDoubleAttr(Self, 'mozframedelay', 0);
+end;
+
+function TGpHTMLVideoElement.GetMozHasAudio: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'mozhasaudio');
+end;
+
+function TGpHTMLVideoElement.GetIsCloningElementVisually: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'iscloningelementvisually');
+end;
+
+function TGpHTMLVideoElement.GetOnenterpictureinpicture: TGpEventListener;
+begin
+  Result := FOnenterpictureinpicture;
+end;
+
+procedure TGpHTMLVideoElement.SetOnenterpictureinpicture(const AValue: TGpEventListener);
+begin
+  FOnenterpictureinpicture := AValue;
+end;
+
+function TGpHTMLVideoElement.GetOnleavepictureinpicture: TGpEventListener;
+begin
+  Result := FOnleavepictureinpicture;
+end;
+
+procedure TGpHTMLVideoElement.SetOnleavepictureinpicture(const AValue: TGpEventListener);
+begin
+  FOnleavepictureinpicture := AValue;
+end;
+
+function TGpHTMLVideoElement.GetDisablePictureInPicture: Boolean;
+begin
+  Result := ReflectBoolAttr(Self, 'disablepictureinpicture');
+end;
+
+procedure TGpHTMLVideoElement.SetDisablePictureInPicture(const AValue: Boolean);
+begin
+  ReflectSetBoolAttr(Self, 'disablepictureinpicture', AValue);
+end;
+
+function TGpHTMLVideoElement.CloneElementVisually(ATarget: TGpHTMLVideoElement): TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpHTMLVideoElement.StopCloningElementVisually;
+begin
+end;
+
+function TGpHTMLVideoElement.GetVideoPlaybackQuality: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLVideoElement.RequestPictureInPicture: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLVideoElement.RequestVideoFrameCallback(ACallback: TObject): Integer;
+begin
+  Result := 0;
+end;
+
+procedure TGpHTMLVideoElement.CancelVideoFrameCallback(AHandle: Integer);
+begin
+end;
+
+// ---- hand-written computed members (26.f) ----
+
+function TGpHTMLOptionElement.GetIndex: Integer;
+var
+  Sel: TGpNode;
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  Result := -1;
+  Sel := Parent;
+  while (Sel <> nil) and not (Sel is TGpHTMLSelectElement) do
+    Sel := Sel.Parent;
+  if Sel = nil then
+    Exit;
+  CollectOptionElements(Sel, Options);
+  for var I := 0 to High(Options) do
+    if Options[I] = Self then
+      Exit(I);
+end;
+
+function TGpHTMLSelectElement.GetLength: Integer;
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  CollectOptionElements(Self, Options);
+  Result := System.Length(Options);
+end;
+
+procedure TGpHTMLSelectElement.SetLength(const AValue: Integer);
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  // Staged: truncating only (growth by creating anonymous options is not
+  // implemented). Excess options are detached and freed (engine-internal
+  // nodes created by the parser for this select).
+  if AValue < 0 then
+    Exit;
+  CollectOptionElements(Self, Options);
+  for var I := High(Options) downto AValue do
+  begin
+    Options[I].Remove;
+    Options[I].Free;
+  end;
+  FSelectionSet := True;
+end;
+
+function TGpHTMLTableCellElement.GetCellIndex: Integer;
+var
+  P: TGpNode;
+begin
+  Result := -1;
+  P := Parent;
+  if P = nil then
+    Exit;
+  Result := 0;
+  for var C in P.ChildNodes do
+  begin
+    if C = Self then
+      Exit;
+    if (C.Kind = gpNodeElement) and
+       ((C.NamespaceURI = '') or (C.NamespaceURI = 'http://www.w3.org/1999/xhtml')) and
+       (SameText(C.Name, 'td') or SameText(C.Name, 'th')) then
+      Inc(Result);
+  end;
+  Result := -1;
+end;
+
+procedure CollectRowElements(const ARoot: TGpNode; var AList: TArray<TGpHTMLTableRowElement>);
+begin
+  if ARoot = nil then
+    Exit;
+  for var C in ARoot.ChildNodes do
+  begin
+    if C is TGpHTMLTableRowElement then
+    begin
+      SetLength(AList, Length(AList) + 1);
+      AList[High(AList)] := TGpHTMLTableRowElement(C);
+    end;
+    CollectRowElements(C, AList);
+  end;
+end;
+
+function RowIndexWithin(const ASelf: TGpHTMLTableRowElement; const AScope: TGpNode): Integer;
+var
+  Rows: TArray<TGpHTMLTableRowElement>;
+begin
+  Result := -1;
+  if AScope = nil then
+    Exit;
+  CollectRowElements(AScope, Rows);
+  for var I := 0 to High(Rows) do
+    if Rows[I] = ASelf then
+      Exit(I);
+end;
+
+function IsHtmlNamedNode(const N: TGpNode; const AName: string): Boolean;
+begin
+  Result := (N <> nil) and (N.Kind = gpNodeElement) and
+    ((N.NamespaceURI = '') or (N.NamespaceURI = 'http://www.w3.org/1999/xhtml')) and
+    SameText(N.Name, AName);
+end;
+
+function TGpHTMLTableRowElement.GetRowIndex: Integer;
+var
+  Anc: TGpNode;
+begin
+  Result := -1;
+  Anc := Parent;
+  while (Anc <> nil) and not IsHtmlNamedNode(Anc, 'table') do
+    Anc := Anc.Parent;
+  if Anc <> nil then
+    Result := RowIndexWithin(Self, Anc);
+end;
+
+function TGpHTMLTableRowElement.GetSectionRowIndex: Integer;
+var
+  Anc: TGpNode;
+begin
+  Result := -1;
+  Anc := Parent;
+  while (Anc <> nil) and not (IsHtmlNamedNode(Anc, 'tbody') or
+        IsHtmlNamedNode(Anc, 'thead') or IsHtmlNamedNode(Anc, 'tfoot')) do
+    Anc := Anc.Parent;
+  if Anc <> nil then
+    Result := RowIndexWithin(Self, Anc)
+  else
+    Result := GetRowIndex;
+end;
+
+function IsKnownPlainHtmlTag(const ALowerName: string): Boolean;
+const
+  // Known HTML elements without their own interface in this engine
+  // (HTMLElement in browsers): the factory leaves them to the plain
+  // TGpElement fallback instead of HTMLUnknownElement.
+  Plain: array[0..27] of string = ('search', 'acronym', 'applet', 'basefont',
+    'bgsound', 'big', 'blink', 'center', 'command', 'content', 'isindex',
+    'keygen', 'listing', 'menuitem', 'multicol', 'nextid', 'nobr', 'noembed',
+    'noframes', 'plaintext', 'rb', 'rtc', 'shadow', 'spacer', 'strike', 'tt',
+    'xmp', 'element');
+begin
+  // 'image' is deliberately absent: createElement('image') yields an
+  // HTMLUnknownElement in browsers (the parser rewrites <image> to <img>).
+  for var T in Plain do
+    if T = ALowerName then
+      Exit(True);
+  Result := False;
+end;
+
+function GpCreateHtmlElementForTag(const ATagName: string;
+  const ANamespaceURI: string): TGpElement;
+var
+  LowerName: string;
+  IsHTML: Boolean;
+begin
+  Result := nil;
+  IsHTML := (ANamespaceURI = '') or (ANamespaceURI = 'http://www.w3.org/1999/xhtml');
+  if not IsHTML then
+    Exit;
+  LowerName := LowerCase(ATagName);
+  if LowerName = 'template' then
+    Result := TGpTemplateElement.Create
+  else if LowerName = 'a' then
+    Result := TGpHTMLAnchorElement.Create(ATagName)
+  else if LowerName = 'area' then
+    Result := TGpHTMLAreaElement.Create(ATagName)
+  else if LowerName = 'audio' then
+    Result := TGpHTMLAudioElement.Create(ATagName)
+  else if LowerName = 'base' then
+    Result := TGpHTMLBaseElement.Create(ATagName)
+  else if LowerName = 'body' then
+    Result := TGpHTMLBodyElement.Create(ATagName)
+  else if LowerName = 'br' then
+    Result := TGpHTMLBRElement.Create(ATagName)
+  else if LowerName = 'button' then
+    Result := TGpHTMLButtonElement.Create(ATagName)
+  else if LowerName = 'canvas' then
+    Result := TGpHTMLCanvasElement.Create(ATagName)
+  else if LowerName = 'caption' then
+    Result := TGpHTMLTableCaptionElement.Create(ATagName)
+  else if LowerName = 'col' then
+    Result := TGpHTMLTableColElement.Create(ATagName)
+  else if LowerName = 'data' then
+    Result := TGpHTMLDataElement.Create(ATagName)
+  else if LowerName = 'datalist' then
+    Result := TGpHTMLDataListElement.Create(ATagName)
+  else if (LowerName = 'del') or (LowerName = 'ins') then
+    Result := TGpHTMLModElement.Create(ATagName)
+  else if LowerName = 'details' then
+    Result := TGpHTMLDetailsElement.Create(ATagName)
+  else if LowerName = 'dialog' then
+    Result := TGpHTMLDialogElement.Create(ATagName)
+  else if LowerName = 'dir' then
+    Result := TGpHTMLDirectoryElement.Create(ATagName)
+  else if LowerName = 'div' then
+    Result := TGpHTMLDivElement.Create(ATagName)
+  else if LowerName = 'dl' then
+    Result := TGpHTMLDListElement.Create(ATagName)
+  else if LowerName = 'embed' then
+    Result := TGpHTMLEmbedElement.Create(ATagName)
+  else if LowerName = 'fieldset' then
+    Result := TGpHTMLFieldSetElement.Create(ATagName)
+  else if LowerName = 'font' then
+    Result := TGpHTMLFontElement.Create(ATagName)
+  else if LowerName = 'form' then
+    Result := TGpHTMLFormElement.Create(ATagName)
+  else if LowerName = 'frame' then
+    Result := TGpHTMLFrameElement.Create(ATagName)
+  else if LowerName = 'frameset' then
+    Result := TGpHTMLFrameSetElement.Create(ATagName)
+  else if (LowerName = 'h1') or (LowerName = 'h2') or (LowerName = 'h3') or
+          (LowerName = 'h4') or (LowerName = 'h5') or (LowerName = 'h6') or
+          (LowerName = 'hgroup') then
+    Result := TGpHTMLHeadingElement.Create(ATagName)
+  else if LowerName = 'head' then
+    Result := TGpHTMLHeadElement.Create(ATagName)
+  else if LowerName = 'hr' then
+    Result := TGpHTMLHRElement.Create(ATagName)
+  else if LowerName = 'html' then
+    Result := TGpHTMLHtmlElement.Create(ATagName)
+  else if LowerName = 'iframe' then
+    Result := TGpHTMLIFrameElement.Create(ATagName)
+  else if LowerName = 'img' then
+    Result := TGpHTMLImageElement.Create(ATagName)
+  else if LowerName = 'input' then
+    Result := TGpHTMLInputElement.Create(ATagName)
+  else if LowerName = 'label' then
+    Result := TGpHTMLLabelElement.Create(ATagName)
+  else if LowerName = 'legend' then
+    Result := TGpHTMLLegendElement.Create(ATagName)
+  else if LowerName = 'li' then
+    Result := TGpHTMLLIElement.Create(ATagName)
+  else if LowerName = 'link' then
+    Result := TGpHTMLLinkElement.Create(ATagName)
+  else if LowerName = 'map' then
+    Result := TGpHTMLMapElement.Create(ATagName)
+  else if LowerName = 'marquee' then
+    Result := TGpHTMLMarqueeElement.Create(ATagName)
+  else if LowerName = 'menu' then
+    Result := TGpHTMLMenuElement.Create(ATagName)
+  else if LowerName = 'meta' then
+    Result := TGpHTMLMetaElement.Create(ATagName)
+  else if LowerName = 'meter' then
+    Result := TGpHTMLMeterElement.Create(ATagName)
+  else if LowerName = 'object' then
+    Result := TGpHTMLObjectElement.Create(ATagName)
+  else if LowerName = 'ol' then
+    Result := TGpHTMLOListElement.Create(ATagName)
+  else if LowerName = 'optgroup' then
+    Result := TGpHTMLOptGroupElement.Create(ATagName)
+  else if LowerName = 'option' then
+    Result := TGpHTMLOptionElement.Create(ATagName)
+  else if LowerName = 'output' then
+    Result := TGpHTMLOutputElement.Create(ATagName)
+  else if LowerName = 'p' then
+    Result := TGpHTMLParagraphElement.Create(ATagName)
+  else if LowerName = 'param' then
+    Result := TGpHTMLParamElement.Create(ATagName)
+  else if LowerName = 'picture' then
+    Result := TGpHTMLPictureElement.Create(ATagName)
+  else if LowerName = 'pre' then
+    Result := TGpHTMLPreElement.Create(ATagName)
+  else if LowerName = 'progress' then
+    Result := TGpHTMLProgressElement.Create(ATagName)
+  else if (LowerName = 'blockquote') or (LowerName = 'q') then
+    Result := TGpHTMLQuoteElement.Create(ATagName)
+  else if LowerName = 'script' then
+    Result := TGpHTMLScriptElement.Create(ATagName)
+  else if LowerName = 'select' then
+    Result := TGpHTMLSelectElement.Create(ATagName)
+  else if LowerName = 'selectedcontent' then
+    Result := TGpHTMLSelectedContentElement.Create(ATagName)
+  else if LowerName = 'slot' then
+    Result := TGpHTMLSlotElement.Create(ATagName)
+  else if LowerName = 'source' then
+    Result := TGpHTMLSourceElement.Create(ATagName)
+  else if LowerName = 'span' then
+    Result := TGpHTMLSpanElement.Create(ATagName)
+  else if LowerName = 'style' then
+    Result := TGpHTMLStyleElement.Create(ATagName)
+  else if LowerName = 'table' then
+    Result := TGpHTMLTableElement.Create(ATagName)
+  else if (LowerName = 'tbody') or (LowerName = 'thead') or (LowerName = 'tfoot') then
+    Result := TGpHTMLTableSectionElement.Create(ATagName)
+  else if (LowerName = 'td') or (LowerName = 'th') then
+    Result := TGpHTMLTableCellElement.Create(ATagName)
+  else if LowerName = 'textarea' then
+    Result := TGpHTMLTextAreaElement.Create(ATagName)
+  else if LowerName = 'time' then
+    Result := TGpHTMLTimeElement.Create(ATagName)
+  else if LowerName = 'title' then
+    Result := TGpHTMLTitleElement.Create(ATagName)
+  else if LowerName = 'tr' then
+    Result := TGpHTMLTableRowElement.Create(ATagName)
+  else if LowerName = 'track' then
+    Result := TGpHTMLTrackElement.Create(ATagName)
+  else if LowerName = 'ul' then
+    Result := TGpHTMLUListElement.Create(ATagName)
+  else if LowerName = 'video' then
+    Result := TGpHTMLVideoElement.Create(ATagName)
+  else if (Pos('-', LowerName) = 0) and not IsKnownPlainHtmlTag(LowerName) then
+    Result := TGpHTMLUnknownElement.Create(ATagName);
+  if Result = nil then
+    Exit;
+  // Dispatched subclasses are built through the single-argument constructor
+  // (lowercased name, empty namespace); restore the explicit namespace.
+  if ANamespaceURI <> '' then
+    Result.NamespaceURI := ANamespaceURI;
+end;
+
+end.

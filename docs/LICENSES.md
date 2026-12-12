@@ -47,7 +47,7 @@ Expectation files in `tests/WebPlatform/expectations/` are GeckoPas-generated (l
 
 Imported so far (PLAN 26.a), unmodified reference data in `webidl/` (provenance in `webidl/README.md`, mapping in `webidl/MAPPING.md`):
 
-- Firefox `dom/webidl` HTML element interfaces (`HTMLElement`, `HTMLAnchorElement`, `HTMLHyperlinkElementUtils`, `HTMLImageElement`, `HTMLInputElement`, `HTMLButtonElement`, `HTMLTextAreaElement`, `HTMLOptionElement`, `HTMLSelectElement`, `HTMLDocument`, `HTMLBaseElement`, `HTMLFormElement`) @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6` — **MPL-2.0** (per-file headers preserved).
+- Firefox `dom/webidl` HTML element interfaces (all `HTML*Element.webidl` plus `HTMLMediaElement`, `HTMLHyperlinkElementUtils`, `HTMLDocument` — 73 files; collection interfaces excluded) @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6` — **MPL-2.0** (per-file headers preserved).
 
 ## NOTICE
 
