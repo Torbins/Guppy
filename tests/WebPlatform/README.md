@@ -16,7 +16,7 @@ Shared code: `Gp.Conformance.pas` (results, expectations, report, CLI), `Gp.Conf
 - An expectations file lists the keys of cases GeckoPas currently passes. A run **fails (exit 1) only if an expected pass no longer passes**. New passes are reported; record them with `--update` in the same commit as the engine change.
 - Keys: `url#<n>` (n-th test object in `urltestdata.json`), `<file>#<n>` (n-th case in a `.dat` file), `<file>#<n>@<State>` (n-th tokenizer test, per initial state, e.g. `test1#5@Data`). Stable while the data is unchanged; re-importing data means regenerating expectations.
 - Output never starts with `FAIL` (that marks a broken test for `tools/run-tests.ps1`); non-passing cases print as `[fail]` / `[skip]` with `--verbose`.
-- Skips are explicit and reasoned (e.g. `#script-on`: no scripting; SVG/MathML fragment contexts: no namespaces).
+- Skips are explicit and reasoned (e.g. `scripted_*` cases: they expect inline script execution during parsing, which the engine does not perform; other `#script-on` cases run with scripting enabled for `<noscript>` RAWTEXT).
 - Data is imported unmodified with provenance and licenses: `data/README.md`, `NOTICE`, `docs/LICENSES.md`.
 
 ## Usage
@@ -39,4 +39,4 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 | html5lib tree construction | 39 | 1853 | 81 | 1973 | 2026-12-02 |
 | html5lib tokenizer | 5935 | 1111 | 0 | 7046 | 2026-12-10 |
 
-URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree failures: remaining insertion-mode, formatting, namespace, and serialization-adjacent cases; no conformance claim. Tokenizer failures: remaining original Data-state cases + `domjs#17`; `namedEntities` is clean; no initial-state skips.
+URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree construction (2026-12-12): 1967 pass / 0 fail / 6 skip of 1973 — the skips are `scripted_*` cases requiring inline script execution; no full-conformance claim beyond the html5lib tree suite. Tokenizer failures: none in the current suite (7046/7046); `namedEntities` is clean; no initial-state skips.

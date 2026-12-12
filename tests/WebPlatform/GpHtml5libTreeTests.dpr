@@ -10,7 +10,7 @@ program GpHtml5libTreeTests;
 //   document cases : TGpDocument.Parse(data), dump document children
 //   fragment cases : InnerHTML on a context element from CreateElement (stand-in
 //                    for the spec fragment algorithm, PLAN 24.a), dump its children
-//   skipped        : #script-on (no scripting), svg/math fragment contexts (no namespaces)
+//   skipped        : #script-on (the engine parses with scripting disabled)
 // Parse errors are not compared (engine reports none).
 
 {$APPTYPE CONSOLE}
@@ -68,7 +68,10 @@ var
 begin
   if not C.HasFragment then
   begin
-    Doc := TGpDocument.Parse(C.Data);
+    if C.Script = gpScriptOn then
+      Doc := TGpDocument.Parse(C.Data, True)
+    else
+      Doc := TGpDocument.Parse(C.Data);
     try
       Result := TGpHtml5lib.DumpChildren(Doc);
     finally
@@ -78,7 +81,12 @@ begin
   end;
   Doc := TGpDocument.Parse('');
   try
-    Ctx := Doc.CreateElement(C.FragmentContext); // detached: caller-owned
+    if C.FragmentContext.StartsWith('svg ') then
+      Ctx := Doc.CreateElementNS('http://www.w3.org/2000/svg', Copy(C.FragmentContext, 5, MaxInt))
+    else if C.FragmentContext.StartsWith('math ') then
+      Ctx := Doc.CreateElementNS('http://www.w3.org/1998/Math/MathML', Copy(C.FragmentContext, 6, MaxInt))
+    else
+      Ctx := Doc.CreateElement(C.FragmentContext); // detached: caller-owned
     try
       Ctx.InnerHTML := C.Data;
       if Ctx is TGpTemplateElement then
@@ -102,16 +110,14 @@ begin
   begin
     Key := Name + '#' + IntToStr(C.Index);
     Desc := Shorten(C.Data);
-    if C.Script = gpScriptOn then
+    if (C.Script = gpScriptOn) and Name.StartsWith('scripted_') then
     begin
-      Conf.AddResult(Key, Desc, gpConfSkip, 'scripting not supported');
+      // These cases expect inline script execution to mutate the DOM
+      // during parsing, which the engine does not do.
+      Conf.AddResult(Key, Desc, gpConfSkip, 'script execution not supported');
       Continue;
     end;
-    if C.HasFragment and (C.FragmentContext.StartsWith('svg ') or C.FragmentContext.StartsWith('math ')) then
-    begin
-      Conf.AddResult(Key, Desc, gpConfSkip, 'foreign fragment context (no namespaces): ' + C.FragmentContext);
-      Continue;
-    end;
+    // Foreign (SVG/MathML) fragment contexts run through namespaces (PLAN 23.f).
     try
       Got := RunEngine(C);
     except

@@ -72,6 +72,7 @@ type
     FAppropriateEndTag: string;
     FErrors: TArray<TGpHtmlParseError>;
     FForeignDepth: Integer;   { svg/math nesting for buffered Data input }
+    FScriptingEnabled: Boolean; { scripting on: <noscript> is RAWTEXT }
     FBaseOffset: Integer;     { normalized chars emitted before FSource }
     FBaseLine: Integer;       { 1-based line of the first buffered char }
     FBaseColumn: Integer;     { 1-based column of the first buffered char }
@@ -96,6 +97,7 @@ type
       the current state. Feed after EOF returns nil; call Reset to reuse.
       Errors accumulates across Feed/EOF with global positions. }
     procedure Reset;
+    procedure SetScriptingEnabled(const AValue: Boolean);
     procedure SetState(const AState: TGpHtmlTokenizerState);
     procedure SetAppropriateEndTag(const ATagName: string);
     function Feed(const AChunk: string): TArray<TGpHtmlToken>;
@@ -103,6 +105,7 @@ type
     property State: TGpHtmlTokenizerState read FState;
     property AppropriateEndTag: string read FAppropriateEndTag;
     property Errors: TArray<TGpHtmlParseError> read FErrors;
+    property ScriptingEnabled: Boolean read FScriptingEnabled write SetScriptingEnabled;
   end;
 
 implementation
@@ -234,6 +237,7 @@ begin
   Dest.FAppropriateEndTag := '';
   Dest.FErrors := nil;
   Dest.FForeignDepth := 0;
+  Dest.FScriptingEnabled := False;
   Dest.FBaseOffset := 0;
   Dest.FBaseLine := 1;
   Dest.FBaseColumn := 1;
@@ -758,7 +762,7 @@ begin
 end;
 
 function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>;
-  const AForeignDepth: Integer = 0): TArray<TGpHtmlToken>; forward;
+  const AForeignDepth: Integer = 0; const AScriptingEnabled: Boolean = False): TArray<TGpHtmlToken>; forward;
 
 { Tokenize S[ASegmentStart..] from the Data state (an appropriate end tag
   and/or the remainder after a content state), appending its non-EOF
@@ -929,6 +933,7 @@ type
     FAttrErrCount: Integer;        { error count when the attr value began }
     FCheckedPos: Integer;          { last position input-checked }
     FForeignDepth: Integer;
+    FScriptingEnabled: Boolean;
     FStreaming: Boolean;
     FIncomplete: Boolean;          { raw segment / CDATA needs more input }
     FConstructNormStart: Integer;  { '<' of the token under construction }
@@ -959,7 +964,7 @@ type
     procedure Run;
   public
     constructor Create(const AInput: string; const AForeignDepth: Integer = 0;
-      const AStreaming: Boolean = False);
+      const AStreaming: Boolean = False; const AScriptingEnabled: Boolean = False);
     destructor Destroy; override;
     function Execute: TArray<TGpHtmlToken>;
     property Errors: TArray<TGpHtmlParseError> read FErrors;
@@ -969,7 +974,7 @@ type
   end;
 
 constructor TDataTokenizer.Create(const AInput: string; const AForeignDepth: Integer = 0;
-  const AStreaming: Boolean = False);
+  const AStreaming: Boolean = False; const AScriptingEnabled: Boolean = False);
 var
   I, NormLen, NormPos: Integer;
   C: Char;
@@ -1033,6 +1038,7 @@ begin
   FSelfClosing := False;
   FIsEndTag := False;
   FForeignDepth := AForeignDepth;
+  FScriptingEnabled := AScriptingEnabled;
   FStreaming := AStreaming;
   FIncomplete := False;
   FConstructNormStart := 1;
@@ -1316,7 +1322,8 @@ begin
     end;
     Exit;
   end;
-  if IsRawTextName(FTagName) or ((FForeignDepth = 0) and IsRcdataName(FTagName)) then
+  if IsRawTextName(FTagName) or ((FForeignDepth = 0) and IsRcdataName(FTagName)) or
+     (FScriptingEnabled and (FForeignDepth = 0) and SameText(FTagName, 'noscript')) then
   begin
     ContentStart := FI;
     EntryErrCount := Length(FErrors);
@@ -2515,12 +2522,12 @@ begin
 end;
 
 function TokenizeData(const AInput: string; out AErrors: TArray<TGpHtmlParseError>;
-  const AForeignDepth: Integer = 0): TArray<TGpHtmlToken>;
+  const AForeignDepth: Integer = 0; const AScriptingEnabled: Boolean = False): TArray<TGpHtmlToken>;
 var
   Tokenizer: TDataTokenizer;
 begin
   AErrors := nil;
-  Tokenizer := TDataTokenizer.Create(AInput, AForeignDepth);
+  Tokenizer := TDataTokenizer.Create(AInput, AForeignDepth, False, AScriptingEnabled);
   try
     Result := Tokenizer.Execute;
     AErrors := Tokenizer.Errors;
@@ -2534,12 +2541,12 @@ end;
   the resume point. }
 function TokenizeDataPartial(const AInput: string; const AForeignDepth: Integer;
   out AErrors: TArray<TGpHtmlParseError>; out ARetainedRawStart: Integer;
-  out AForeignDepthOut: Integer): TArray<TGpHtmlToken>;
+  out AForeignDepthOut: Integer; const AScriptingEnabled: Boolean = False): TArray<TGpHtmlToken>;
 var
   Tokenizer: TDataTokenizer;
 begin
   AErrors := nil;
-  Tokenizer := TDataTokenizer.Create(AInput, AForeignDepth, True);
+  Tokenizer := TDataTokenizer.Create(AInput, AForeignDepth, True, AScriptingEnabled);
   try
     Result := Tokenizer.Execute;
     AErrors := Tokenizer.Errors;
@@ -2573,6 +2580,11 @@ begin
   FBaseLine := 1;
   FBaseColumn := 1;
   FEofSeen := False;
+end;
+
+procedure TGpHtmlTokenizer.SetScriptingEnabled(const AValue: Boolean);
+begin
+  FScriptingEnabled := AValue;
 end;
 
 procedure TGpHtmlTokenizer.SetState(const AState: TGpHtmlTokenizerState);
@@ -2626,7 +2638,7 @@ var
   SegErrors: TArray<TGpHtmlParseError>;
   RetainedStart, NewDepth: Integer;
 begin
-  Result := TokenizeDataPartial(FSource, FForeignDepth, SegErrors, RetainedStart, NewDepth);
+  Result := TokenizeDataPartial(FSource, FForeignDepth, SegErrors, RetainedStart, NewDepth, FScriptingEnabled);
   AppendErrorsAdjusted(SegErrors);
   AdvanceBase(Copy(FSource, 1, RetainedStart - 1));
   FSource := Copy(FSource, RetainedStart, Length(FSource));

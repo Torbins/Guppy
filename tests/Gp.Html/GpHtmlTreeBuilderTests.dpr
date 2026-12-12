@@ -195,5 +195,86 @@ begin
     Doc.Free;
   end;
 
+  // Quirks mode (no DOCTYPE): a <table> start tag does not close an open <p>.
+  Doc := TGpHtmlTreeBuilder.Build('<p><table></table>');
+  try
+    var QP := FindFirst(Doc, gpNodeElement, 'p');
+    Check((QP <> nil) and (FindFirst(QP, gpNodeElement, 'table') <> nil),
+      'quirks: table inside p');
+  finally
+    Doc.Free;
+  end;
+
+  // No-quirks (<!DOCTYPE html>): a <table> start tag closes an open <p>.
+  Doc := TGpHtmlTreeBuilder.Build('<!DOCTYPE html><p><table></table>');
+  try
+    var NP := FindFirst(Doc, gpNodeElement, 'p');
+    Check((NP <> nil) and (FindFirst(NP, gpNodeElement, 'table') = nil),
+      'no-quirks: table after p');
+  finally
+    Doc.Free;
+  end;
+
+  // Scripting enabled: <noscript> content is raw text (in head and body).
+  Doc := TGpHtmlTreeBuilder.Build('<p><noscript><strong>A</strong></noscript>', True);
+  try
+    var NS := FindFirst(Doc, gpNodeElement, 'noscript');
+    Check((NS <> nil) and (NS.TextContent = '<strong>A</strong>'),
+      'scripting on: noscript content is text');
+    Check(FindFirst(Doc, gpNodeElement, 'strong') = nil,
+      'scripting on: no strong element from noscript content');
+  finally
+    Doc.Free;
+  end;
+
+  // Scripting disabled (default): <noscript> in head uses the in-head
+  // noscript insertion mode; markup inside is parsed as elements.
+  Doc := TGpHtmlTreeBuilder.Build('<head><noscript><link></noscript>');
+  try
+    var NS2 := FindFirst(Doc, gpNodeElement, 'noscript');
+    Check((NS2 <> nil) and (FindFirst(NS2, gpNodeElement, 'link') <> nil),
+      'scripting off: link element inside head noscript');
+  finally
+    Doc.Free;
+  end;
+
+  // <selectedcontent> mirrors the selected option's children.
+  Doc := TGpHtmlTreeBuilder.Build(
+    '<select><button><selectedcontent></button><option>X<option selected>Y');
+  try
+    var SC := FindFirst(Doc, gpNodeElement, 'selectedcontent');
+    Check((SC <> nil) and (SC.TextContent = 'Y'), 'selectedcontent mirrors selected option');
+  finally
+    Doc.Free;
+  end;
+
+  // nobr is a formatting element but not in the special category:
+  // adoption agency for </b> moves the nobr element out of <b>.
+  Doc := TGpHtmlTreeBuilder.Build('<b>1<nobr></b><i><nobr>2</i>');
+  try
+    var BodyEl2 := FindFirst(Doc, gpNodeElement, 'body');
+    Check((BodyEl2.ChildCount = 3) and (BodyEl2.Child[0].Name = 'b') and
+          (BodyEl2.Child[1].Name = 'nobr') and (BodyEl2.Child[2].Name = 'i'),
+      'nobr adoption: body children are b, nobr, i');
+  finally
+    Doc.Free;
+  end;
+
+  // Foreign fragment parsing via InnerHTML on an SVG element.
+  Doc := TGpDocument.Parse('');
+  try
+    var PathEl := TGpDocument(Doc).CreateElementNS('http://www.w3.org/2000/svg', 'path');
+    try
+      PathEl.InnerHTML := '<g>x</g>';
+      Check((PathEl.ChildCount = 1) and (PathEl.Child[0].NamespaceURI =
+        'http://www.w3.org/2000/svg'), 'svg fragment: g element in svg namespace');
+      Check(PathEl.Child[0].TextContent = 'x', 'svg fragment: text inside g');
+    finally
+      PathEl.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpHtmlTreeBuilderTests PASS');
 end.

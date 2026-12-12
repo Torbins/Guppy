@@ -515,7 +515,8 @@ type
     FTitle: string;
   public
     constructor Create;
-    class function Parse(const AHtml: string): TGpDocument; static;
+    class function Parse(const AHtml: string): TGpDocument; overload; static;
+    class function Parse(const AHtml: string; const AScriptingEnabled: Boolean): TGpDocument; overload; static;
     class function FromHtml(const AHtml: string): TGpDocument; static; inline;
     function GetElementById(const AId: string): TGpElement;
     function QuerySelector(const ASelector: string): TGpElement;
@@ -3687,6 +3688,11 @@ end;
 class function TGpDocument.Parse(const AHtml: string): TGpDocument;
 begin
   Result := FromHtml(AHtml);
+end;
+
+class function TGpDocument.Parse(const AHtml: string; const AScriptingEnabled: Boolean): TGpDocument;
+begin
+  Result := TGpHtmlTreeBuilder.Build(AHtml, AScriptingEnabled);
 end;
 
 class function TGpDocument.FromHtml(const AHtml: string): TGpDocument;

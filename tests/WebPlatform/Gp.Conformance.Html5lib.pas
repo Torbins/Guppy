@@ -214,13 +214,13 @@ begin
         else
           DumpLine(SB, ADepth, '<' + TGpElement(ANode).TagName + '>');
         Attrs := TGpElement(ANode).Attributes;
-        // html5lib dumps attributes sorted by (namespace, local name)
+        // html5lib dumps attributes sorted by local name
         TArray.Sort<TGpAttr>(Attrs, TDelegatedComparer<TGpAttr>.Construct(
           function(const A, B: TGpAttr): Integer
           begin
-            Result := CompareStr(A.NamespaceURI, B.NamespaceURI);
+            Result := CompareStr(A.LocalName, B.LocalName);
             if Result = 0 then
-              Result := CompareStr(A.LocalName, B.LocalName);
+              Result := CompareStr(A.NamespaceURI, B.NamespaceURI);
             if Result = 0 then
               Result := CompareStr(A.Name, B.Name);
           end));

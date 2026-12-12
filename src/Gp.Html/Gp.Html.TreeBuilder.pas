@@ -25,8 +25,10 @@ type
   public
     // PLAN 23.b: document tree construction with WHATWG insertion modes
     // (staged subset); implied <html>/<head>/<body>; implied end tags.
-    class function Build(const ASource: string): TGpDocument; static;
-    class function BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpDocument; static;
+    class function Build(const ASource: string; const AScriptingEnabled: Boolean = False): TGpDocument; static;
+    class function BuildTokens(const ATokens: TArray<TGpHtmlToken>; const AIsFragment: Boolean = False;
+      const AFragRootName: string = ''; const AFragRootNS: string = '';
+      const AScriptingEnabled: Boolean = False): TGpDocument; static;
     // Context-sensitive HTML fragment parsing (24.a): raw-text initial states;
     // in-table / in-select / in-template + in-body insertion modes; synthetic
     // context scaffolding is removed and children are returned in document order.
@@ -280,6 +282,27 @@ begin
     Result := P.AppendChild(AChild);
 end;
 
+{ WHATWG "insert a character": append to the preceding text node when the
+  adjusted insertion location is at the end of a node whose last child is
+  text, instead of creating a new text node. }
+procedure AppendTextTo(const AParent: TGpNode; const AData: string);
+var
+  P, Last: TGpNode;
+begin
+  if AData = '' then Exit;
+  P := EffParent(AParent);
+  if P.ChildCount > 0 then
+  begin
+    Last := P.Child[P.ChildCount - 1];
+    if Last.Kind = gpNodeText then
+    begin
+      Last.Data := Last.Data + AData;
+      Exit;
+    end;
+  end;
+  P.AppendChild(TGpText.Create(AData));
+end;
+
 { Snapshot of a node's effective children (template contents included). }
 function EffectiveChildren(const ANode: TGpNode): TArray<TGpNode>;
 begin
@@ -302,6 +325,23 @@ begin
   for var C in EffectiveChildren(ANode) do
   begin
     Result := FindFirstNamed(C, AName);
+    if Result <> nil then Exit;
+  end;
+end;
+
+{ Namespace-aware search (fragment context roots are synthetic elements in a
+  known namespace; a foreign element with the same local name must not match). }
+function FindFirstNamedNS(const ANode: TGpNode; const AName: string;
+  const ANamespaceURI: string): TGpNode;
+begin
+  Result := nil;
+  if ANode = nil then Exit;
+  if (ANode.Kind = gpNodeElement) and SameText(ANode.Name, AName) and
+     ((ANode.NamespaceURI = ANamespaceURI) or (ANode.NamespaceURI = '')) then
+    Exit(ANode);
+  for var C in EffectiveChildren(ANode) do
+  begin
+    Result := FindFirstNamedNS(C, AName, ANamespaceURI);
     if Result <> nil then Exit;
   end;
 end;
@@ -358,11 +398,12 @@ begin
     (AName = 'script') or (AName = 'plaintext');
 end;
 
-function TokenizeSource(const ASource: string): TArray<TGpHtmlToken>;
+function TokenizeSource(const ASource: string; const AScriptingEnabled: Boolean = False): TArray<TGpHtmlToken>;
 var
   Tokenizer: TGpHtmlTokenizer;
 begin
   Tokenizer.Reset;
+  Tokenizer.ScriptingEnabled := AScriptingEnabled;
   Result := Tokenizer.Feed(ASource);
   for var T in Tokenizer.EOF do
   begin
@@ -370,6 +411,9 @@ begin
     Result[High(Result)] := T;
   end;
 end;
+
+function IsWhitespaceOnly(const S: string): Boolean; forward;
+function WhitespaceCharsOnly(const S: string): string; forward;
 
 function BuildFragmentTemplate(const ASource: string): TGpDocumentFragment;
 var
@@ -418,9 +462,9 @@ begin
   EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
   AddToken(EOFToken);
 
-  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens);
+  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens, True);
   try
-    ContextRoot := FindFirstNamed(Built, 'template');
+    ContextRoot := FindFirstNamedNS(Built, 'template', HtmlNS);
     if ContextRoot <> nil then
       for var C in EffectiveChildren(ContextRoot) do
       begin
@@ -440,11 +484,64 @@ var
   EOFToken: TGpHtmlToken;
   ProtectedNames: TArray<string>;
   ProtectedDepths: TArray<Integer>;
+  TableDepth: Integer;
+  SelectDepth: Integer;
+  ForeignDepth: Integer;
+  TemplateDepth: Integer;
 
   procedure AddFiltered(const AToken: TGpHtmlToken);
   begin
+    if (AToken.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(AToken.Name, 'table') then
+      Inc(TableDepth)
+    else if (AToken.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(AToken.Name, 'table') and
+            (TableDepth > 0) then
+      Dec(TableDepth);
+    if (AToken.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and
+       (SameText(AToken.Name, 'svg') or SameText(AToken.Name, 'math')) then
+      Inc(ForeignDepth)
+    else if (AToken.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and
+            (SameText(AToken.Name, 'svg') or SameText(AToken.Name, 'math')) and
+            (ForeignDepth > 0) then
+      Dec(ForeignDepth);
+    if (AToken.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(AToken.Name, 'select') then
+      Inc(SelectDepth)
+    else if (AToken.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(AToken.Name, 'select') and
+            (SelectDepth > 0) then
+      Dec(SelectDepth);
+    if (AToken.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(AToken.Name, 'template') then
+      Inc(TemplateDepth)
+    else if (AToken.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(AToken.Name, 'template') and
+            (TemplateDepth > 0) then
+      Dec(TemplateDepth);
     SetLength(FilteredSourceTokens, Length(FilteredSourceTokens) + 1);
     FilteredSourceTokens[High(FilteredSourceTokens)] := AToken;
+  end;
+
+  // Table-structure start tags that the real fragment insertion mode would
+  // ignore at the top level (the scope element they check for is not in the
+  // fragment stack) are dropped by the caller when not inside a real nested
+  // table opened by the source.
+  function DropFragmentStructureStart(const ACtx, AName: string): Boolean;
+  var
+    Ctx, Nm: string;
+  begin
+    Ctx := LowerCase(ACtx);
+    Nm := LowerCase(AName);
+    Result := False;
+    if (Ctx = 'tbody') or (Ctx = 'thead') or (Ctx = 'tfoot') then
+      Result := (Nm = 'caption') or (Nm = 'col') or (Nm = 'colgroup') or
+        (Nm = 'tbody') or (Nm = 'thead') or (Nm = 'tfoot');
+    if Ctx = 'tr' then
+      Result := (Nm = 'caption') or (Nm = 'col') or (Nm = 'colgroup') or
+        (Nm = 'tbody') or (Nm = 'thead') or (Nm = 'tfoot') or (Nm = 'tr');
+    if (Ctx = 'td') or (Ctx = 'th') or (Ctx = 'caption') then
+      Result := (Nm = 'caption') or (Nm = 'col') or (Nm = 'colgroup') or
+        (Nm = 'tbody') or (Nm = 'thead') or (Nm = 'tfoot') or (Nm = 'tr') or
+        (Nm = 'td') or (Nm = 'th');
+    if Ctx = 'colgroup' then
+      Result := (Nm = 'caption') or (Nm = 'colgroup') or (Nm = 'tbody') or
+        (Nm = 'thead') or (Nm = 'tfoot') or (Nm = 'tr') or (Nm = 'td') or
+        (Nm = 'th') or (Nm = 'table');
   end;
 
   function ProtectedIndex(const AName: string): Integer;
@@ -488,16 +585,51 @@ begin
   SourceTokens := TokenizeSource(ASource);
   SuffixTokens := TokenizeSource(ASuffix);
   FilteredSourceTokens := nil;
+  TableDepth := 0;
+  SelectDepth := 0;
+  ForeignDepth := 0;
+  TemplateDepth := 0;
   for var P in PrefixTokens do
     if P.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
       AddProtectedName(P.Name);
   for var T in SourceTokens do
   begin
     if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
-    // Fragment case: a source <frameset> start tag is ignored.
-    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(T.Name, 'frameset') then
+    // Fragment case: a source <frameset> start tag is ignored (except in
+    // an html fragment context, where it is parsed as in a document).
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(T.Name, 'frameset') and
+       not SameText(AContextTagName, 'html') then
       Continue;
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (TableDepth = 0) and
+       (ForeignDepth = 0) and DropFragmentStructureStart(AContextTagName, T.Name) then
+      Continue;
+    // In a select fragment context, input (and a nested select start) is
+    // ignored when no source-opened select is in scope.
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(AContextTagName, 'select') and
+       (SelectDepth = 0) and (SameText(T.Name, 'input') or
+       SameText(T.Name, 'select')) then
+      Continue;
+    // In a colgroup fragment context only <col>/<template> starts and
+    // whitespace characters have an effect at the top level.
+    if SameText(AContextTagName, 'colgroup') and (TableDepth = 0) and
+       (ForeignDepth = 0) and (TemplateDepth = 0) then
+    begin
+      if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and not SameText(T.Name, 'col') and
+         not SameText(T.Name, 'template') then
+        Continue;
+      if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+      begin
+        if IsWhitespaceOnly(T.Data) then
+          AddFiltered(T)
+        else
+          AddFiltered(TGpHtmlToken.Text(WhitespaceCharsOnly(T.Data)));
+        Continue;
+      end;
+    end;
     var PI := ProtectedIndex(T.Name);
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (PI >= 0) and
+       SameText(T.Name, 'body') and (ProtectedDepths[PI] = 0) then
+      Continue;   // a source <body> start is ignored in fragment contexts
     if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (PI >= 0) and
        SameText(AContextTagName, 'table') and SameText(T.Name, 'table') and
        (ProtectedDepths[PI] = 0) then
@@ -524,9 +656,9 @@ begin
   EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
   AddToken(EOFToken);
 
-  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens);
+  Built := TGpHtmlTreeBuilder.BuildTokens(Tokens, True);
   try
-    ContextRoot := FindFirstNamed(Built, AContextTagName);
+    ContextRoot := FindFirstNamedNS(Built, AContextTagName, HtmlNS);
     if ContextRoot <> nil then
     begin
       if SameText(AContextTagName, 'select') then
@@ -564,8 +696,9 @@ begin
         // table, rather than inside ContextRoot. It precedes ContextRoot's output.
         // (Only when the scaffolding actually contained a table element.)
         var TableRoot: TGpNode := nil;
+        var AfterTable: TArray<TGpNode>;
         if ProtectedIndex('table') >= 0 then
-          TableRoot := FindFirstNamed(Built, 'table');
+          TableRoot := FindFirstNamedNS(Built, 'table', HtmlNS);
         if TableRoot <> nil then
         begin
           var TableParent := TableRoot.Parent;
@@ -589,14 +722,37 @@ begin
               for var C in Fostered do
                 AppendNode(Result, C);
             end;
+            if TablePos >= 0 then
+              for var I := TablePos + 1 to TableParent.ChildCount - 1 do
+              begin
+                SetLength(AfterTable, Length(AfterTable) + 1);
+                AfterTable[High(AfterTable)] := TableParent.Child[I];
+              end;
           end;
         end;
-        while ContextRoot.ChildCount > 0 do
+        if SameText(AContextTagName, 'html') then
         begin
-          var C := ContextRoot.Child[0];
-          ContextRoot.RemoveChild(C);
+          // The html context root holds head/body (synthesized at EOF) plus
+          // other nodes; the fragment result is head, body, then the rest.
+          var SnapHtml := EffectiveChildren(ContextRoot);
+          for var Pass := 0 to 1 do
+            for var C in SnapHtml do
+              if ((Pass = 0) = ((C.Name = 'head') or (C.Name = 'body'))) and
+                 (C.Parent = ContextRoot) then
+              begin
+                C.Parent.RemoveChild(C);
+                AppendNode(Result, C);
+              end;
+        end
+        else
+          while ContextRoot.ChildCount > 0 do
+          begin
+            var C := ContextRoot.Child[0];
+            ContextRoot.RemoveChild(C);
+            AppendNode(Result, C);
+          end;
+        for var C in AfterTable do
           AppendNode(Result, C);
-        end;
       end;
     end;
   finally
@@ -641,10 +797,28 @@ begin
     Inc(I);
   end;
 
+  // Index of the synthetic suffix end tag (the last matching end tag).
+  var LastCtxEnd := -1;
+  for var K := 0 to High(Wrapped) do
+    if (Wrapped[K].Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(Wrapped[K].Name, ContextName) then
+      LastCtxEnd := K;
+
   while I < Length(Wrapped) do
   begin
     if Wrapped[I].Kind = TGpHtmlTokenKind.gpHtmlEOF then Break;
-    if (Wrapped[I].Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(Wrapped[I].Name, ContextName) then Break;
+    if (Wrapped[I].Kind = TGpHtmlTokenKind.gpHtmlEndTag) and SameText(Wrapped[I].Name, ContextName) then
+    begin
+      if I >= LastCtxEnd then Break;
+      // In a script fragment, a matching end tag before the synthetic
+      // suffix is content, not the end of the fragment.
+      if ContextName = 'script' then
+      begin
+        AddToken(TGpHtmlToken.Text('</' + LowerCase(Wrapped[I].Name) + '>'));
+        Inc(I);
+        Continue;
+      end;
+      Break;
+    end;
     AddToken(Wrapped[I]);
     Inc(I);
   end;
@@ -658,7 +832,19 @@ function BuildFragmentForeign(const ASource, AContextTagName, AContextNamespaceU
   AContextEncoding: string): TGpDocumentFragment;
 var
   Built, ContextRoot: TGpNode;
-  ContextName, Prefix, Suffix, RootName, SyntheticSource, ContextAttributes, EscapedEncoding: string;
+  ContextName, Prefix, Suffix, RootName, ContextAttributes, EscapedEncoding: string;
+  AllTokens: TArray<TGpHtmlToken>;
+
+  procedure AppendToks(const APart: TArray<TGpHtmlToken>);
+  begin
+    for var T in APart do
+      if T.Kind <> TGpHtmlTokenKind.gpHtmlEOF then
+      begin
+        SetLength(AllTokens, Length(AllTokens) + 1);
+        AllTokens[High(AllTokens)] := T;
+      end;
+  end;
+
 begin
   Result := TGpDocumentFragment.Create;
   ContextName := LowerCase(AContextTagName);
@@ -685,17 +871,84 @@ begin
     Prefix := '<' + RootName + '><' + ContextName + ContextAttributes + '>';
     Suffix := '</' + ContextName + '></' + RootName + '>';
   end;
-  SyntheticSource := '<body>' + Prefix + ASource + Suffix + '</body>';
-  Built := TGpHtmlTreeBuilder.BuildTokens(TokenizeSource(SyntheticSource));
+  // Tokenize prefix/source/suffix separately so tokenizer content states
+  // (e.g. plaintext) cannot swallow the synthetic suffix markup.
+  AppendToks(TokenizeSource('<body>' + Prefix));
+  // Drop source end tags that would close only the synthetic context/root
+  // elements (they are not in the fragment stack in the spec algorithm).
+  var CtxDepthF := 0;
+  var RootDepthF := 0;
+  for var T in TokenizeSource(ASource) do
+  begin
+    if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+    if T.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if SameText(T.Name, ContextName) then Inc(CtxDepthF);
+      if SameText(T.Name, RootName) then Inc(RootDepthF);
+      AppendToks([T]);
+      Continue;
+    end;
+    if T.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+    begin
+      if SameText(T.Name, ContextName) then
+      begin
+        if CtxDepthF = 0 then Continue;
+        Dec(CtxDepthF);
+      end;
+      if SameText(T.Name, RootName) then
+      begin
+        if RootDepthF = 0 then Continue;
+        Dec(RootDepthF);
+      end;
+    end;
+    AppendToks([T]);
+  end;
+  AppendToks(TokenizeSource(Suffix + '</body>'));
+  var EofTok := TGpHtmlToken.Text('');
+  EofTok.Kind := TGpHtmlTokenKind.gpHtmlEOF;
+  SetLength(AllTokens, Length(AllTokens) + 1);
+  AllTokens[High(AllTokens)] := EofTok;
+  var FragNS := SvgNS;
+  if AContextNamespaceURI = MathMLNS then FragNS := MathMLNS;
+  Built := TGpHtmlTreeBuilder.BuildTokens(AllTokens, True, RootName, FragNS);
   try
-    ContextRoot := FindFirstNamed(Built, ContextName);
+    ContextRoot := FindFirstNamedNS(Built, ContextName, AContextNamespaceURI);
     if ContextRoot <> nil then
+    begin
       while ContextRoot.ChildCount > 0 do
       begin
         var C := ContextRoot.Child[0];
         ContextRoot.RemoveChild(C);
         AppendNode(Result, C);
       end;
+      // Siblings following the context element and its foreign ancestors
+      // (after a matching end tag or a breakout) are also fragment output.
+      var Node := ContextRoot;
+      while Node.Parent <> nil do
+      begin
+        var ParentNode := Node.Parent;
+        var NodePos := -1;
+        for var I := 0 to ParentNode.ChildCount - 1 do
+          if ParentNode.Child[I] = Node then
+          begin
+            NodePos := I;
+            Break;
+          end;
+        if NodePos >= 0 then
+        begin
+          var After: TArray<TGpNode>;
+          for var I := NodePos + 1 to ParentNode.ChildCount - 1 do
+          begin
+            SetLength(After, Length(After) + 1);
+            After[High(After)] := ParentNode.Child[I];
+          end;
+          for var C in After do
+            AppendNode(Result, C);
+        end;
+        if SameText(ParentNode.Name, 'body') and (ParentNode.NamespaceURI = HtmlNS) then Break;
+        Node := ParentNode;
+      end;
+    end;
   finally
     Built.Free;
   end;
@@ -715,6 +968,7 @@ var
   SyntheticTokens: TArray<TGpHtmlToken>;
   DivDepth: Integer;
   ContextName: string;
+  SkipLF: Boolean;
 
   procedure AddSynthetic(const AToken: TGpHtmlToken);
   begin
@@ -769,6 +1023,8 @@ begin
       // in-body frameset rules require a body element second on the stack).
       if (Tok.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Tok.Name, 'frameset') then
         Continue;
+      if (Tok.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Tok.Name, 'body') then
+        Continue;   // ignored in in-body fragment parsing
       if (Tok.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Tok.Name, 'div') then
       begin
         AddSynthetic(Tok);
@@ -789,9 +1045,9 @@ begin
     EOFToken.Kind := TGpHtmlTokenKind.gpHtmlEOF;
     AddSynthetic(EOFToken);
 
-    var BuiltDoc := BuildTokens(SyntheticTokens);
+    var BuiltDoc := BuildTokens(SyntheticTokens, True);
     try
-      ContextRoot := FindFirstNamed(BuiltDoc, 'div');
+      ContextRoot := FindFirstNamedNS(BuiltDoc, 'div', HtmlNS);
       if ContextRoot <> nil then
         while ContextRoot.ChildCount > 0 do
         begin
@@ -817,9 +1073,17 @@ begin
       Stack.Add(ContextRoot);
       FragBase := 1;
     end;
+    SkipLF := False;
     for var T in Tokens do
     begin
       Current := Stack[Stack.Count - 1];
+      var CurText := T.Data;
+      if SkipLF then
+      begin
+        SkipLF := False;
+        if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and (Length(CurText) > 0) and (CurText[1] = #10) then
+          CurText := Copy(CurText, 2, MaxInt);
+      end;
       case T.Kind of
         gpHtmlEOF:
           Break;
@@ -830,8 +1094,7 @@ begin
           end;
         TGpHtmlTokenKind.gpHtmlText:
           begin
-            Child := TGpText.Create(StringReplace(T.Data, #0, '', [rfReplaceAll]));
-            AppendNode(Current, Child);
+            AppendTextTo(Current, StringReplace(CurText, #0, '', [rfReplaceAll]));
           end;
         TGpHtmlTokenKind.gpHtmlComment, TGpHtmlTokenKind.gpHtmlProcessingInstruction:
           begin
@@ -845,9 +1108,26 @@ begin
           end;
         gpHtmlStartTag:
           begin
-            Element := NewElementWithAttrs(T.Name, HtmlNS, T.Attributes);
+            var EName := T.Name;
+            // In-body insertion mode ignores table-structure, frame and
+            // head start tags (the contexts reaching this loop are in-body).
+            if SameText(EName, 'caption') or SameText(EName, 'col') or
+               SameText(EName, 'colgroup') or SameText(EName, 'body') or
+               SameText(EName, 'html') or
+               (SameText(EName, 'frame') and not SameText(ContextName, 'frameset')) or
+               SameText(EName, 'head') or SameText(EName, 'tbody') or
+               SameText(EName, 'td') or SameText(EName, 'tfoot') or
+               SameText(EName, 'th') or SameText(EName, 'thead') or
+               SameText(EName, 'tr') then
+              Continue;
+            if SameText(EName, 'image') then EName := 'img';
+            if SameText(EName, 'pre') or SameText(EName, 'listing') or
+               SameText(EName, 'textarea') then
+              SkipLF := True;
+            Element := NewElementWithAttrs(EName, HtmlNS, T.Attributes);
             AppendNode(Current, Element);
-            if not (T.SelfClosing or IsVoidElement(T.Name)) then
+            if not (IsVoidElement(EName) or SameText(EName, 'keygen') or
+                    SameText(EName, 'basefont') or SameText(EName, 'bgsound')) then
               Stack.Add(Element);
           end;
         gpHtmlEndTag:
@@ -910,7 +1190,9 @@ type
     gpHtmlImInSelect,
     gpHtmlImInSelectInTable, gpHtmlImInSelectInTableBody, gpHtmlImInSelectInRow, gpHtmlImInSelectInCell,
     // PLAN 23.e: <template> insertion mode
-    gpHtmlImInTemplate
+    gpHtmlImInTemplate,
+    // Scripting-disabled <noscript> in head
+    gpHtmlImInHeadNoscript
   );
 
 function IsHeadContentElement(const Name: string): Boolean;
@@ -926,6 +1208,25 @@ begin
     if (C <> ' ') and (C <> #9) and (C <> #10) and (C <> #13) and (C <> #12) then
       Exit(False);
   Result := True;
+end;
+
+function WhitespaceCharsOnly(const S: string): string;
+begin
+  Result := '';
+  for var C in S do
+    if (C = ' ') or (C = #9) or (C = #10) or (C = #13) or (C = #12) then
+      Result := Result + C;
+end;
+
+function LeadingWhitespace(const S: string): string;
+var
+  I: Integer;
+begin
+  I := 1;
+  while (I <= Length(S)) and ((S[I] = ' ') or (S[I] = #9) or (S[I] = #10) or
+    (S[I] = #13) or (S[I] = #12)) do
+    Inc(I);
+  Result := Copy(S, 1, I - 1);
 end;
 
 function IsBlockCloseP(const Name: string): Boolean;
@@ -944,6 +1245,90 @@ end;
 function IsPEndName(const Name: string): Boolean;
 begin
   Result := IsBlockCloseP(Name);
+end;
+
+// WHATWG initial insertion mode: a DOCTYPE token matching these conditions
+// sets quirks mode (compared ASCII case-insensitively).
+function IsQuirksDoctype(const AToken: TGpHtmlToken): Boolean;
+const
+  QuirksPublicExact: array[0..2] of string = (
+    '-//w3o//dtd w3 html strict 3.0//en//',
+    '-/w3c/dtd html 4.0 transitional/en',
+    'html');
+  QuirksPublicPrefixes: array[0..54] of string = (
+    '+//silmaril//dtd html pro v0r11 19970101//',
+    '-//as//dtd html 3.0 aswedit + extensions//',
+    '-//advasoft ltd//dtd html 3.0 aswedit + extensions//',
+    '-//ietf//dtd html 2.0 level 1//',
+    '-//ietf//dtd html 2.0 level 2//',
+    '-//ietf//dtd html 2.0 strict level 1//',
+    '-//ietf//dtd html 2.0 strict level 2//',
+    '-//ietf//dtd html 2.0 strict//',
+    '-//ietf//dtd html 2.0//',
+    '-//ietf//dtd html 2.1e//',
+    '-//ietf//dtd html 3.0//',
+    '-//ietf//dtd html 3.2 final//',
+    '-//ietf//dtd html 3.2//',
+    '-//ietf//dtd html 3//',
+    '-//ietf//dtd html level 0//',
+    '-//ietf//dtd html level 1//',
+    '-//ietf//dtd html level 2//',
+    '-//ietf//dtd html level 3//',
+    '-//ietf//dtd html strict level 0//',
+    '-//ietf//dtd html strict level 1//',
+    '-//ietf//dtd html strict level 2//',
+    '-//ietf//dtd html strict level 3//',
+    '-//ietf//dtd html strict//',
+    '-//ietf//dtd html//',
+    '-//metrius//dtd metrius presentational//',
+    '-//microsoft//dtd internet explorer 2.0 html strict//',
+    '-//microsoft//dtd internet explorer 2.0 html//',
+    '-//microsoft//dtd internet explorer 2.0 tables//',
+    '-//microsoft//dtd internet explorer 3.0 html strict//',
+    '-//microsoft//dtd internet explorer 3.0 html//',
+    '-//microsoft//dtd internet explorer 3.0 tables//',
+    '-//netscape comm. corp.//dtd html//',
+    '-//netscape comm. corp.//dtd strict html//',
+    '-//o''reilly and associates//dtd html 2.0//',
+    '-//o''reilly and associates//dtd html extended 1.0//',
+    '-//o''reilly and associates//dtd html extended relaxed 1.0//',
+    '-//sq//dtd html 2.0 hotmetal + extensions//',
+    '-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//',
+    '-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//',
+    '-//spyglass//dtd html 2.0 extended//',
+    '-//sun microsystems corp.//dtd hotjava html//',
+    '-//sun microsystems corp.//dtd hotjava strict html//',
+    '-//w3c//dtd html 3 1995-03-24//',
+    '-//w3c//dtd html 3.2 draft//',
+    '-//w3c//dtd html 3.2 final//',
+    '-//w3c//dtd html 3.2//',
+    '-//w3c//dtd html 3.2s draft//',
+    '-//w3c//dtd html 4.0 frameset//',
+    '-//w3c//dtd html 4.0 transitional//',
+    '-//w3c//dtd html experimental 19960712//',
+    '-//w3c//dtd html experimental 970421//',
+    '-//w3c//dtd w3 html//',
+    '-//w3o//dtd w3 html 3.0//',
+    '-//webtechs//dtd mozilla html 2.0//',
+    '-//webtechs//dtd mozilla html//'
+  );
+var
+  Pub: string;
+begin
+  Result := False;
+  if AToken.ForceQuirks then Exit(True);
+  if LowerCase(AToken.Name) <> 'html' then Exit(True);
+  Pub := LowerCase(AToken.PublicId);
+  if SameText(AToken.SystemId, 'http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd') then
+    Exit(True);
+  for var Exact in QuirksPublicExact do
+    if Pub = Exact then Exit(True);
+  for var Prefix in QuirksPublicPrefixes do
+    if Pub.StartsWith(Prefix) then Exit(True);
+  if AToken.SystemId = '' then
+    if Pub.StartsWith('-//w3c//dtd html 4.01 frameset//') or
+       Pub.StartsWith('-//w3c//dtd html 4.01 transitional//') then
+      Exit(True);
 end;
 
 // ---------- PLAN 23.d: table structure helpers ----------
@@ -985,12 +1370,13 @@ begin
     not SameText(Name, 'script') and not SameText(Name, 'template');
 end;
 
-class function TGpHtmlTreeBuilder.Build(const ASource: string): TGpDocument;
+class function TGpHtmlTreeBuilder.Build(const ASource: string; const AScriptingEnabled: Boolean): TGpDocument;
 begin
-  Result := BuildTokens(TokenizeSource(ASource));
+  Result := BuildTokens(TokenizeSource(ASource, AScriptingEnabled), False, '', '', AScriptingEnabled);
 end;
 
-class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>): TGpDocument;
+class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>; const AIsFragment: Boolean;
+  const AFragRootName: string; const AFragRootNS: string; const AScriptingEnabled: Boolean): TGpDocument;
 var
   Tokens: TArray<TGpHtmlToken>;
   Document: TGpDocument;
@@ -1001,6 +1387,11 @@ var
   Mode: TGpHtmlInsertionMode;
   TemplateModes: TList<TGpHtmlInsertionMode>;  // PLAN 23.e: mode saved per open <template> level
   FramesetOk: Boolean;   // WHATWG frameset-ok flag (initially "ok")
+  SkipNextLF: Boolean;   // ignore a leading LF after <pre>/<listing>/<textarea>
+  IsQuirks: Boolean;     // Document mode (quirks suppresses the p/table rule)
+  FormPointer: TGpNode;  // WHATWG form element pointer (non-owning)
+  FosterParent: Boolean; // foster-parenting flag for in-body processing in table modes
+  AfterHeadReturn: Boolean; // rawtext element opened from after-head; restore mode on its end tag
   TokIdx, N2: Integer;
   LName: string;
   T: TGpHtmlToken;
@@ -1017,15 +1408,75 @@ var
     if Stack.Count > 0 then Stack.Delete(Stack.Count - 1);
   end;
 
+  // WHATWG scope markers: the default-scope element list (HTML applet,
+  // caption, html, table, td, th, marquee, object, select, template; MathML
+  // mi/mo/mn/ms/mtext/annotation-xml; SVG foreignObject/desc/title), plus
+  // button for button scope.
+  function IsScopeMarker(const ANode: TGpNode; const AButton: Boolean): Boolean;
+  begin
+    if ANode.NamespaceURI = MathMLNS then
+      Exit((ANode.Name = 'mi') or (ANode.Name = 'mo') or (ANode.Name = 'mn') or
+        (ANode.Name = 'ms') or (ANode.Name = 'mtext') or (ANode.Name = 'annotation-xml'));
+    if ANode.NamespaceURI = SvgNS then
+      Exit((ANode.Name = 'foreignObject') or (ANode.Name = 'desc') or (ANode.Name = 'title'));
+    if AButton and (ANode.Name = 'button') then Exit(True);
+    Result := (ANode.Name = 'applet') or (ANode.Name = 'caption') or
+      (ANode.Name = 'html') or (ANode.Name = 'table') or (ANode.Name = 'td') or
+      (ANode.Name = 'th') or (ANode.Name = 'marquee') or (ANode.Name = 'object') or
+      (ANode.Name = 'select') or (ANode.Name = 'template');
+  end;
+
+  function IsHtmlNodeNamed(const ANode: TGpNode; const AName: string): Boolean;
+  begin
+    Result := (ANode.Name = AName) and
+      ((ANode.NamespaceURI = HtmlNS) or (ANode.NamespaceURI = ''));
+  end;
+
+  // Button scope.
   function HasInScope(const AName: string): Boolean;
   begin
     for var J := Stack.Count - 1 downto 0 do
     begin
       var N := Stack[J];
-      if N.Name = AName then Exit(True);
-      if (N.Name = 'applet') or (N.Name = 'caption') or (N.Name = 'html') or
-         (N.Name = 'table') or (N.Name = 'td') or (N.Name = 'th') or (N.Name = 'marquee') or
-         (N.Name = 'object') or (N.Name = 'button') then
+      if IsHtmlNodeNamed(N, AName) then Exit(True);
+      if IsScopeMarker(N, True) then Exit(False);
+    end;
+    Result := False;
+  end;
+
+  // Default scope (no button marker); used by most end-tag rules.
+  function HasInDefaultScope(const AName: string): Boolean;
+  begin
+    for var J := Stack.Count - 1 downto 0 do
+    begin
+      var N := Stack[J];
+      if IsHtmlNodeNamed(N, AName) then Exit(True);
+      if IsScopeMarker(N, False) then Exit(False);
+    end;
+    Result := False;
+  end;
+
+  // Default-scope search for a specific element (form end-tag rule).
+  function HasNodeInDefaultScope(const ANode: TGpNode): Boolean;
+  begin
+    for var J := Stack.Count - 1 downto 0 do
+    begin
+      var N := Stack[J];
+      if N = ANode then Exit(True);
+      if IsScopeMarker(N, False) then Exit(False);
+    end;
+    Result := False;
+  end;
+
+  // List-item scope: default scope markers plus ol/ul (for </li>).
+  function HasInListItemScope(const AName: string): Boolean;
+  begin
+    for var J := Stack.Count - 1 downto 0 do
+    begin
+      var N := Stack[J];
+      if IsHtmlNodeNamed(N, AName) then Exit(True);
+      if IsScopeMarker(N, False) or IsHtmlNodeNamed(N, 'ol') or
+         IsHtmlNodeNamed(N, 'ul') then
         Exit(False);
     end;
     Result := False;
@@ -1087,11 +1538,23 @@ var
     end;
   end;
 
-  procedure InsertElement(const AName: string; const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean);
+  procedure FosterParentNode(const ANode: TGpNode); forward;
+  function FindTableInStack: TGpNode; forward;
+
+  // Insert an HTML element and push it on the stack. The token's
+  // self-closing flag is ignored for HTML elements (it is acknowledged
+  // only for void and foreign elements); APopImmediately is for the
+  // insert-and-pop rules (basefont/bgsound/link/meta/keygen).
+  procedure InsertElement(const AName: string; const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean;
+    const APopImmediately: Boolean = False);
   begin
     Element := NewElementWithAttrs(AName, HtmlNS, AAttrs);
-    AppendNode(Top, Element);
-    if not (ASelfClosing or IsVoidElement(AName)) then
+    if FosterParent and ((Top.Name = 'table') or (Top.Name = 'tbody') or
+       (Top.Name = 'thead') or (Top.Name = 'tfoot') or (Top.Name = 'tr')) then
+      FosterParentNode(Element)
+    else
+      AppendNode(Top, Element);
+    if not IsVoidElement(AName) and not APopImmediately then
       Stack.Add(Element);
   end;
 
@@ -1142,7 +1605,7 @@ var
       begin
         if (AT.Name <> 'mglyph') and (AT.Name <> 'malignmark') then Exit;
       end
-      else if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+      else if (AT.Kind = TGpHtmlTokenKind.gpHtmlText) or (AT.Kind = TGpHtmlTokenKind.gpHtmlCData) then
         Exit;
     end;
 
@@ -1151,7 +1614,8 @@ var
       Exit;
 
     if IsHtmlIntegrationPoint(CurrentNode) then
-      if (AT.Kind = TGpHtmlTokenKind.gpHtmlStartTag) or (AT.Kind = TGpHtmlTokenKind.gpHtmlText) then
+      if (AT.Kind = TGpHtmlTokenKind.gpHtmlStartTag) or (AT.Kind = TGpHtmlTokenKind.gpHtmlText) or
+         (AT.Kind = TGpHtmlTokenKind.gpHtmlCData) then
         Exit;
 
     Result := False;
@@ -1183,6 +1647,15 @@ var
           Exit(True);
   end;
 
+  // The synthetic root element of a foreign fragment (the context element
+  // is not in the fragment stack in the spec algorithm; it acts as the
+  // adjusted current node, so breakouts/end tags stop there).
+  function IsFragRootNode(const ANode: TGpNode): Boolean;
+  begin
+    Result := (AFragRootName <> '') and (ANode <> nil) and
+      SameText(ANode.Name, AFragRootName) and (ANode.NamespaceURI = AFragRootNS);
+  end;
+
   procedure PopForeignContentToHtml;
   var
     CurrentNode: TGpNode;
@@ -1196,7 +1669,7 @@ var
         Continue;
       end;
       if (CurrentNode.NamespaceURI = HtmlNS) or IsMathMLTextIntegrationPoint(CurrentNode) or
-         IsHtmlIntegrationPoint(CurrentNode) then
+         IsHtmlIntegrationPoint(CurrentNode) or IsFragRootNode(CurrentNode) then
         Break;
       Pop;
     end;
@@ -1218,7 +1691,27 @@ var
     case AT.Kind of
       TGpHtmlTokenKind.gpHtmlText:
         begin
+          // Non-whitespace foreign text clears the frameset-ok flag.
+          for var Ch in AT.Data do
+            if (Ch <> ' ') and (Ch <> #9) and (Ch <> #10) and (Ch <> #13) and
+               (Ch <> #12) and (Ch <> #0) then
+              FramesetOk := False;
           Data := StringReplace(AT.Data, #0, #$FFFD, [rfReplaceAll]);
+          // A <plaintext> element in foreign content does not switch the
+          // tokenizer to the plaintext state: a following </plaintext> in
+          // the text closes it (tokenizer limitation workaround).
+          if Top.Name = 'plaintext' then
+          begin
+            var PlainPos := Pos('</plaintext>', LowerCase(Data));
+            if PlainPos > 0 then
+            begin
+              InsertText(Copy(Data, 1, PlainPos - 1));
+              Pop;
+              var Rest := Copy(Data, PlainPos + Length('</plaintext>'), MaxInt);
+              if Rest <> '' then InsertText(Rest);
+              Exit;
+            end;
+          end;
           InsertText(Data);
         end;
       TGpHtmlTokenKind.gpHtmlComment, TGpHtmlTokenKind.gpHtmlProcessingInstruction:
@@ -1226,7 +1719,13 @@ var
       TGpHtmlTokenKind.gpHtmlDoctype:
         ; // ignored in foreign content
       TGpHtmlTokenKind.gpHtmlCData:
-        InsertText(StringReplace(AT.Data, #0, #$FFFD, [rfReplaceAll]));
+        begin
+          for var Ch in AT.Data do
+            if (Ch <> ' ') and (Ch <> #9) and (Ch <> #10) and (Ch <> #13) and
+               (Ch <> #12) and (Ch <> #0) then
+              FramesetOk := False;
+          InsertText(StringReplace(AT.Data, #0, #$FFFD, [rfReplaceAll]));
+        end;
       TGpHtmlTokenKind.gpHtmlStartTag:
         begin
           if IsForeignBreakoutStartTag(AT) then
@@ -1241,18 +1740,37 @@ var
       TGpHtmlTokenKind.gpHtmlEndTag:
         begin
           EndName := LowerCase(AT.Name);
+          if (EndName = 'br') or (EndName = 'p') then
+          begin
+            // Pop until the last integration point / HTML element, then
+            // reprocess in the HTML insertion mode.
+            J := Stack.Count - 1;
+            while J >= 0 do
+            begin
+              Node := Stack[J];
+              if (Node.NamespaceURI = HtmlNS) or IsMathMLTextIntegrationPoint(Node) or
+                 IsHtmlIntegrationPoint(Node) or IsFragRootNode(Node) then
+                Break;
+              Dec(J);
+            end;
+            if J < 0 then Exit;
+            while (Stack.Count > 0) and (Top <> Node) do Pop;
+            Exit(True);
+          end;
+          // Any other end tag: scan down without popping; a foreign match
+          // pops to it, an HTML element means reprocess in HTML content.
           J := Stack.Count - 1;
-          while J >= 0 do
+          while J > 0 do
           begin
             Node := Stack[J];
-            if LowerCase(Node.Name) = EndName then
+            if (LowerCase(Node.Name) = EndName) and (Node.NamespaceURI <> HtmlNS) then
             begin
               while Stack.Count - 1 >= J do Pop;
               Exit;
             end;
-            if Node.NamespaceURI = HtmlNS then
-              Exit(True); // reprocess in HTML insertion mode
             Dec(J);
+            if Stack[J].NamespaceURI = HtmlNS then
+              Exit(True); // reprocess in HTML insertion mode (no popping)
           end;
         end;
     end;
@@ -1260,8 +1778,7 @@ var
 
   procedure InsertText(const AData: string);
   begin
-    if AData = '' then Exit;
-    AppendNode(Top, TGpText.Create(AData));
+    AppendTextTo(Top, AData);
   end;
 
   procedure EnsureHtml;
@@ -1332,14 +1849,7 @@ var
     Mode := gpHtmlImInBody;
   end;
 
-  procedure CloseBody;
-  begin
-    while Stack.Count > 1 do Pop;   // trim to <html>
-    Mode := gpHtmlImAfterBody;
-  end;
-
   // ---------- PLAN 23.c: active formatting + adoption agency ----------
-  procedure FosterParentNode(const ANode: TGpNode); forward;
 
   procedure InsertForeignElement(const ANamespaceURI, AName: string;
     const AAttrs: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean;
@@ -1384,7 +1894,7 @@ var
       (AName = 'html') or (AName = 'iframe') or (AName = 'img') or (AName = 'input') or
       (AName = 'keygen') or (AName = 'li') or (AName = 'link') or (AName = 'listing') or
       (AName = 'main') or (AName = 'marquee') or (AName = 'menu') or (AName = 'meta') or
-      (AName = 'nav') or (AName = 'nobr') or (AName = 'noembed') or (AName = 'noframes') or
+      (AName = 'nav') or (AName = 'noembed') or (AName = 'noframes') or
       (AName = 'noscript') or (AName = 'object') or (AName = 'ol') or (AName = 'p') or
       (AName = 'param') or (AName = 'plaintext') or (AName = 'pre') or (AName = 'script') or
       (AName = 'search') or (AName = 'section') or (AName = 'select') or (AName = 'source') or
@@ -1394,11 +1904,16 @@ var
       (AName = 'track') or (AName = 'ul') or (AName = 'wbr') or (AName = 'xmp');
   end;
 
-  function IsScopeBoundary(const AName: string): Boolean;
+  // Special category, namespace-aware: the HTML list plus MathML
+  // mi/mo/mn/ms/mtext/annotation-xml and SVG foreignObject/desc/title.
+  function IsSpecialNode(const ANode: TGpNode): Boolean;
   begin
-    Result := (AName = 'applet') or (AName = 'caption') or (AName = 'html') or
-      (AName = 'table') or (AName = 'td') or (AName = 'th') or (AName = 'marquee') or
-      (AName = 'object') or (AName = 'select') or (AName = 'template');
+    if ANode.NamespaceURI = MathMLNS then
+      Exit((ANode.Name = 'mi') or (ANode.Name = 'mo') or (ANode.Name = 'mn') or
+        (ANode.Name = 'ms') or (ANode.Name = 'mtext') or (ANode.Name = 'annotation-xml'));
+    if ANode.NamespaceURI = SvgNS then
+      Exit((ANode.Name = 'foreignObject') or (ANode.Name = 'desc') or (ANode.Name = 'title'));
+    Result := IsSpecialElement(ANode.Name);
   end;
 
   function IsFosterParentingParent(const AName: string): Boolean;
@@ -1486,6 +2001,7 @@ var
   // switch to "in template".
   procedure EnterTemplate(const AToken: TGpHtmlToken);
   begin
+    FramesetOk := False;
     TemplateModes.Add(Mode);
     InsertElement('template', AToken.Attributes, AToken.SelfClosing);
     InsertMarker;
@@ -1656,7 +2172,7 @@ var
         while Stack.Count - 1 >= J do Pop;
         Exit;
       end;
-      if IsSpecialElement(Node.Name) then Exit;
+      if IsSpecialNode(Node) then Exit;
     end;
   end;
 
@@ -1665,6 +2181,7 @@ var
     J, InnerLoopCounter, OuterLoopCounter: Integer;
     FormattingEltListPos, FormattingEltStackPos, FurthestBlockPos: Integer;
     NodeListPos, NodePos, Bookmark: Integer;
+    BookmarkMoved: Boolean;
     FormattingElt, FurthestBlock, CommonAncestor: TGpNode;
     Node, LastNode, CloneNode, FormattingClone: TGpNode;
     ScopeOk: Boolean;
@@ -1702,7 +2219,7 @@ var
 
       ScopeOk := True;
       for J := Stack.Count - 1 downto FormattingEltStackPos + 1 do
-        if IsScopeBoundary(Stack[J].Name) then
+        if IsScopeMarker(Stack[J], False) then
         begin
           ScopeOk := False;
           Break;
@@ -1712,7 +2229,7 @@ var
       FurthestBlockPos := FormattingEltStackPos + 1;
       while FurthestBlockPos <= Stack.Count - 1 do
       begin
-        if IsSpecialElement(Stack[FurthestBlockPos].Name) then Break;
+        if IsSpecialNode(Stack[FurthestBlockPos]) then Break;
         Inc(FurthestBlockPos);
       end;
 
@@ -1729,6 +2246,7 @@ var
       else
         CommonAncestor := Stack[FormattingEltStackPos - 1];
       Bookmark := FormattingEltListPos;
+      BookmarkMoved := False;
 
       NodePos := FurthestBlockPos;
       LastNode := FurthestBlock;
@@ -1759,8 +2277,11 @@ var
           Continue;
         end;
 
-        if NodePos = FurthestBlockPos then
+        if not BookmarkMoved then
+        begin
           Bookmark := NodeListPos + 1;
+          BookmarkMoved := True;
+        end;
 
         CloneNode := CloneElementForAdoption(Node);
         Formatting[NodeListPos] := CloneNode;
@@ -1797,7 +2318,7 @@ var
   end;
 
   procedure ProcInTable(const AT: TGpHtmlToken); forward;
-  function FindTableInStack: TGpNode; forward;
+  procedure CloseTable; forward;
 
   procedure ProcInBody(const AT: TGpHtmlToken);
   begin
@@ -1814,15 +2335,88 @@ var
       // end tags (mismatch tolerance)
       if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
       begin
+        if LName = 'body' then
+        begin
+          if HasInDefaultScope('body') then Mode := gpHtmlImAfterBody;
+          Exit;
+        end;
+        if LName = 'html' then
+        begin
+          if HasInDefaultScope('body') then
+          begin
+            Mode := gpHtmlImAfterBody;
+            Reprocess := True;
+          end;
+          Exit;
+        end;
         if LName = 'p' then
         begin
           if HasInScope('p') then CloseP
           else begin InsertElement('p', nil, False); CloseP; end;
           Exit;
         end;
-        if (LName = 'li') or (LName = 'dt') or (LName = 'dd') or (LName = 'option') or (LName = 'button') then
+        if LName = 'li' then
         begin
-          PopUntil(LName);
+          if HasInListItemScope('li') then
+          begin
+            GenerateImpliedEndTags('li');
+            PopUntil('li');
+          end;
+          Exit;
+        end;
+        if (LName = 'dt') or (LName = 'dd') then
+        begin
+          if HasInDefaultScope(LName) then
+          begin
+            GenerateImpliedEndTags(LName);
+            PopUntil(LName);
+          end;
+          Exit;
+        end;
+        if LName = 'option' then
+        begin
+          if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+          Exit;
+        end;
+        if LName = 'optgroup' then
+        begin
+          if (Stack.Count > 0) and (Top.Name = 'option') and
+             (Stack.Count > 1) and (Stack[Stack.Count - 2].Name = 'optgroup') then
+            Pop;
+          if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+          Exit;
+        end;
+        if LName = 'button' then
+        begin
+          if HasInScope('button') then
+          begin
+            GenerateImpliedEndTags('');
+            PopUntil('button');
+          end;
+          Exit;
+        end;
+        if (LName = 'h1') or (LName = 'h2') or (LName = 'h3') or
+           (LName = 'h4') or (LName = 'h5') or (LName = 'h6') then
+        begin
+          // Heading end tag: if any heading is in scope, generate implied
+          // end tags and pop elements until an h1-h6 element has been popped.
+          var AnyHeading := False;
+          for var HN in Stack do
+            if (HN.Name = 'h1') or (HN.Name = 'h2') or (HN.Name = 'h3') or
+               (HN.Name = 'h4') or (HN.Name = 'h5') or (HN.Name = 'h6') then
+              AnyHeading := True;
+          if AnyHeading and (HasInDefaultScope('h1') or HasInDefaultScope('h2') or HasInDefaultScope('h3') or
+             HasInDefaultScope('h4') or HasInDefaultScope('h5') or HasInDefaultScope('h6')) then
+          begin
+            GenerateImpliedEndTags('');
+            while Stack.Count > 0 do
+            begin
+              var Popped := Top.Name;
+              Pop;
+              if (Popped = 'h1') or (Popped = 'h2') or (Popped = 'h3') or
+                 (Popped = 'h4') or (Popped = 'h5') or (Popped = 'h6') then Break;
+            end;
+          end;
           Exit;
         end;
         if LName = 'br' then
@@ -1834,7 +2428,7 @@ var
         if IsVoidElement(LName) then Exit;   // ignore `</x>` for voids
         if (LName = 'applet') or (LName = 'marquee') or (LName = 'object') then
         begin
-          if HasInScope(LName) then
+          if HasInDefaultScope(LName) then
           begin
             GenerateImpliedEndTags('');
             PopUntil(LName);
@@ -1847,11 +2441,60 @@ var
           if not AdoptionAgency(LName) then AnyOtherEndTag(LName);   // PLAN 23.c
           Exit;
         end;
-        PopUntil(LName);
+        if LName = 'form' then
+        begin
+          if FindTemplateInStack >= 0 then
+          begin
+            if HasInDefaultScope('form') then
+            begin
+              GenerateImpliedEndTags('');
+              PopUntil('form');
+            end;
+          end
+          else
+          begin
+            var FormNode := FormPointer;
+            FormPointer := nil;
+            if (FormNode <> nil) and HasNodeInDefaultScope(FormNode) then
+            begin
+              GenerateImpliedEndTags('');
+              var FormPos := FindInStack(FormNode);
+              if FormPos >= 0 then Stack.Delete(FormPos);
+            end;
+          end;
+          Exit;
+        end;
+        if LName = 'table' then
+        begin
+          CloseTable;
+          Exit;
+        end;
+        if (LName = 'address') or (LName = 'article') or (LName = 'aside') or
+           (LName = 'blockquote') or (LName = 'center') or (LName = 'details') or
+           (LName = 'dialog') or (LName = 'dir') or (LName = 'div') or
+           (LName = 'dl') or (LName = 'fieldset') or (LName = 'figcaption') or
+           (LName = 'figure') or (LName = 'footer') or (LName = 'header') or
+           (LName = 'hgroup') or (LName = 'listing') or (LName = 'main') or
+           (LName = 'menu') or (LName = 'nav') or (LName = 'ol') or
+           (LName = 'pre') or (LName = 'search') or (LName = 'section') or
+           (LName = 'summary') or (LName = 'ul') or (LName = 'form') then
+        begin
+          if HasInDefaultScope(LName) then
+          begin
+            GenerateImpliedEndTags('');
+            PopUntil(LName);
+          end;
+          Exit;
+        end;
+        // Any other end tag: scan down; a special-category element stops
+        // the scan (the token is ignored).
+        AnyOtherEndTag(LName);
       end;
       Exit;
     end;
     // start tags
+    // In-body rule: an <image> start tag is changed to <img> and reprocessed.
+    if LName = 'image' then LName := 'img';
     // Frameset-ok triggers for the start tags named in the in-body rules.
     if (LName = 'pre') or (LName = 'listing') or (LName = 'li') or
        (LName = 'dd') or (LName = 'dt') or (LName = 'button') or
@@ -1871,9 +2514,15 @@ var
       if not IsHiddenInput then
         FramesetOk := False;
     end;
-    if ((LName = 'td') or (LName = 'th')) and (FindTableInStack <> nil) then
+    // In-body rule: table-structure start tags are ignored when no table is
+    // open; with a table open (foster-parented content) they are handled by
+    // the in-table rules. <frame>/<head> starts are always ignored here.
+    if (LName = 'frame') or (LName = 'head') then Exit;
+    if (LName = 'caption') or (LName = 'col') or (LName = 'colgroup') or
+       (LName = 'tbody') or (LName = 'td') or (LName = 'tfoot') or
+       (LName = 'th') or (LName = 'thead') or (LName = 'tr') then
     begin
-      ProcInTable(AT);
+      if FindTableInStack <> nil then ProcInTable(AT);
       Exit;
     end;
     if LName = 'p' then
@@ -1884,12 +2533,14 @@ var
     end;
     if LName = 'li' then
     begin
+      // Scan down: an earlier <li> is closed, but the scan stops at the
+      // first special-category element (address/div/p/search/ul/...).
       N2 := Stack.Count - 1;
       while N2 >= 0 do
       begin
         var Nn := Stack[N2].Name;
         if Nn = 'li' then begin while Stack.Count - 1 >= N2 do Pop; Break; end;
-        if IsVoidElement(Nn) then Break;
+        if IsSpecialNode(Stack[N2]) and (Nn <> 'address') and (Nn <> 'div') and (Nn <> 'p') then Break;
         Dec(N2);
       end;
       if HasInScope('p') then CloseP;
@@ -1903,7 +2554,7 @@ var
       begin
         var Nn := Stack[N2].Name;
         if (Nn = 'dt') or (Nn = 'dd') then begin while Stack.Count - 1 >= N2 do Pop; Break; end;
-        if IsVoidElement(Nn) then Break;
+        if IsSpecialNode(Stack[N2]) and (Nn <> 'address') and (Nn <> 'div') and (Nn <> 'p') then Break;
         Dec(N2);
       end;
       if HasInScope('p') then CloseP;
@@ -1913,6 +2564,14 @@ var
     if LName = 'option' then
     begin
       if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'optgroup' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      ReconstructActiveFormatting;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
@@ -1927,11 +2586,31 @@ var
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
-    if IsBlockCloseP(LName) and HasInScope('p') then CloseP;
+    if LName = 'form' then
+    begin
+      if (FormPointer <> nil) and (FindTemplateInStack < 0) then Exit;
+      if HasInScope('p') then CloseP;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      if FindTemplateInStack < 0 then FormPointer := Element;
+      Exit;
+    end;
+    // A <table> start tag closes an open <p> only when not in quirks mode.
+    if IsBlockCloseP(LName) and HasInScope('p') and
+       not ((LName = 'table') and IsQuirks) then CloseP;
     if LName = 'plaintext' then
     begin
       if HasInScope('p') then CloseP;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'body' then
+    begin
+      // Reached only on reprocess paths (the global shortcut handles the
+      // common case): ignored unless the second element is the body.
+      if (Stack.Count < 2) or not IsHtmlNodeNamed(Stack[1], 'body') or
+         (FindTemplateInStack >= 0) then Exit;
+      FramesetOk := False;
+      MergeAttributes(TGpElement(Stack[1]), AT.Attributes);
       Exit;
     end;
     if LName = 'frameset' then
@@ -1944,6 +2623,7 @@ var
       if Body = nil then Exit;
       if Body.Parent <> nil then
         Body.Parent.RemoveChild(Body);
+      FormPointer := nil;   // the freed subtree may contain the form element
       Body.Free;
       Body := nil;
       ResetStackToHtml;
@@ -2008,7 +2688,7 @@ var
       end;
       ReconstructActiveFormatting;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      if not AT.SelfClosing then Formatting.Add(Element);
+      Formatting.Add(Element);
       Exit;
     end;
     if LName = 'nobr' then
@@ -2020,7 +2700,7 @@ var
         ReconstructActiveFormatting;
       end;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      if not AT.SelfClosing then Formatting.Add(Element);
+      Formatting.Add(Element);
       Exit;
     end;
     if IsFormattingElement(LName) then
@@ -2029,7 +2709,7 @@ var
       if (LName <> 'a') and (LName <> 'nobr') then
         MaybeForgetEarlierDuplicateFormattingElement(LName, AT.Attributes);
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      if not AT.SelfClosing then Formatting.Add(Element);   // PLAN 23.c
+      Formatting.Add(Element);   // PLAN 23.c
       Exit;
     end;
     if LName = 'select' then
@@ -2053,11 +2733,31 @@ var
       InsertMarker;
       Exit;
     end;
+    // Head-content elements are processed by the in-head rules in body:
+    // base/basefont/bgsound/link/meta are inserted and popped at once;
+    // script/style/title/noframes use the generic raw-text/RCDATA
+    // algorithm (inserted and left open for their end tag).
+    if (LName = 'base') or (LName = 'basefont') or (LName = 'bgsound') or
+       (LName = 'link') or (LName = 'meta') then
+    begin
+      InsertElement(LName, AT.Attributes, True, True);
+      Exit;
+    end;
     if (LName = 'br') or (LName = 'img') or (LName = 'hr') or (LName = 'input') or
        (LName = 'embed') or (LName = 'area') or (LName = 'wbr') or (LName = 'keygen') or
        (LName = 'param') or (LName = 'source') or (LName = 'track') then
       ReconstructActiveFormatting;
-    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    if (LName = 'pre') or (LName = 'listing') or (LName = 'textarea') then
+      SkipNextLF := True;
+    // Ordinary elements (span, menuitem, unknown elements, ...) reconstruct
+    // the active formatting elements before insertion; block-level and
+    // raw-text elements reaching here do not.
+    if (LName = 'xmp') or (not IsBlockCloseP(LName) and not (LName = 'iframe') and
+       not (LName = 'textarea') and not (LName = 'script') and not (LName = 'style') and
+       not (LName = 'title') and not (LName = 'noframes') and
+       not (AScriptingEnabled and (LName = 'noscript'))) then
+      ReconstructActiveFormatting;
+    InsertElement(LName, AT.Attributes, AT.SelfClosing, LName = 'keygen');
   end;
 
   // ---------- PLAN 23.d: table insertion modes + foster parenting ----------
@@ -2067,14 +2767,15 @@ var
   function HasInTableScope(const AName: string): Boolean;
   var
     J: Integer;
-    N: string;
+    N: TGpNode;
   begin
     Result := False;
     for J := Stack.Count - 1 downto 0 do
     begin
-      N := Stack[J].Name;
-      if N = AName then Exit(True);
-      if (N = 'html') or (N = 'table') or (N = 'template') then Exit;
+      N := Stack[J];
+      if IsHtmlNodeNamed(N, AName) then Exit(True);
+      if IsHtmlNodeNamed(N, 'html') or IsHtmlNodeNamed(N, 'table') or
+         IsHtmlNodeNamed(N, 'template') then Exit;
     end;
   end;
 
@@ -2098,6 +2799,17 @@ var
     Prev: TGpNode;
     I: Integer;
   begin
+    // If the last template is above the last table on the stack, the
+    // adjusted insertion location is inside the template contents.
+    for var J := Stack.Count - 1 downto 0 do
+    begin
+      if Stack[J].Name = 'template' then
+      begin
+        AppendNode(Stack[J], ANode);
+        Exit;
+      end;
+      if Stack[J].Name = 'table' then Break;
+    end;
     Table := FindTableInStack;
     if Table = nil then
     begin
@@ -2160,22 +2872,19 @@ var
     if FindTableInStack = nil then Exit;
     while Stack.Count > 0 do
     begin
+      var IsTable := SameText(Top.Name, 'table');
       Pop;
-      if (Stack.Count > 0) and SameText(Stack[Stack.Count - 1].Name, 'table') then
-      begin
-        Pop;   // pop the table itself
-        Break;
-      end;
+      if IsTable then Break;
     end;
-    // After the loop the popped table is no longer on the stack; the node above
-    // it (if any) is the new top. If the stack is empty, Top returns Document.
   end;
+
+  procedure ResetInsertionMode; forward;
 
   procedure CloseTable;
   begin
     if not HasInTableScope('table') then Exit;
     PopUntilTable;
-    Mode := gpHtmlImAfterBody;
+    ResetInsertionMode;
   end;
 
   function CurrentTableChild(const AName: string): TGpNode;
@@ -2195,14 +2904,34 @@ var
       end;
   end;
 
+  // Non-whitespace character data in a table context: reconstruct active
+  // formatting elements, then insert at the adjusted location.
+  procedure InsertTableText(const AData: string);
+  begin
+    ReconstructActiveFormatting;
+    if IsFosterParentingParent(Top.Name) then
+      FosterParentNode(TGpText.Create(AData))
+    else
+      InsertText(AData);
+  end;
+
   procedure ProcInTable(const AT: TGpHtmlToken);
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
-      if IsWhitespaceOnly(AT.Data) then
+      // Character tokens go into the current node when it is not a table
+      // context element (e.g. text of a <style>/<script> in the table).
+      if not IsFosterParentingParent(Top.Name) then
+      begin
+        if not ((Top.Name = 'style') or (Top.Name = 'script') or (Top.Name = 'title') or
+           (Top.Name = 'noframes')) then
+          ReconstructActiveFormatting;
+        InsertText(AT.Data);
+      end
+      else if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
       else
-        FosterParentNode(TGpText.Create(AT.Data));
+        InsertTableText(AT.Data);
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -2214,12 +2943,22 @@ var
     begin
       if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
       begin
+        if (LName = 'style') or (LName = 'script') then
+        begin
+          PopUntil(LName);
+          Exit;
+        end;
         if LName = 'table' then
         begin
           CloseTable;
           Exit;
         end;
-        // Mismatched end tags in table context are ignored
+        if (LName = 'body') or (LName = 'html') or IsTableStructureElement(LName) then
+          Exit;   // ignored in table
+        // Any other end tag: process as in body with foster parenting.
+        FosterParent := True;
+        ProcInBody(AT);
+        FosterParent := False;
         Exit;
       end;
       Exit;
@@ -2291,19 +3030,25 @@ var
     end;
     if LName = 'form' then
     begin
-      // In-table form: inserted into the table, then immediately popped
-      // (it stays in the tree but is not open; no form pointer staged).
+      // In-table form: ignored when the form pointer is set; otherwise
+      // inserted into the table, set as the form pointer, and popped.
+      if (FormPointer <> nil) and (FindTemplateInStack < 0) then Exit;
       Element := NewElement('form');
       Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
       AppendNode(Top, Element);
+      if FindTemplateInStack < 0 then FormPointer := Element;
       Exit;
     end;
     if LName = 'select' then
     begin
-      // Foster parent select before the table, push onto stack, switch to in-select-in-table
+      // Foster parent select before the table (unless the current node is
+      // not a table-context element), push onto stack, switch mode.
       Element := NewElement('select');
       Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
-      FosterParentNode(Element);
+      if IsFosterParentingParent(Top.Name) then
+        FosterParentNode(Element)
+      else
+        AppendNode(Top, Element);
       Stack.Add(Element);
       Mode := gpHtmlImInSelectInTable;
       Exit;
@@ -2321,14 +3066,14 @@ var
     end;
     if LName = 'svg' then
     begin
-      InsertForeignElement(SvgNS, LName, AT.Attributes, AT.SelfClosing, True);
-      Mode := gpHtmlImInBody;
+      InsertForeignElement(SvgNS, LName, AT.Attributes, AT.SelfClosing,
+        IsFosterParentingParent(Top.Name));
       Exit;
     end;
     if LName = 'math' then
     begin
-      InsertForeignElement(MathMLNS, LName, AT.Attributes, AT.SelfClosing, True);
-      Mode := gpHtmlImInBody;
+      InsertForeignElement(MathMLNS, LName, AT.Attributes, AT.SelfClosing,
+        IsFosterParentingParent(Top.Name));
       Exit;
     end;
     if LName = 'a' then
@@ -2346,23 +3091,41 @@ var
       ReconstructActiveFormatting;
       Element := NewElement(LName);
       Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
-      FosterParentNode(Element);
+      if IsFosterParentingParent(Top.Name) then
+        FosterParentNode(Element)
+      else
+        AppendNode(Top, Element);
       Stack.Add(Element);
-      if not AT.SelfClosing then Formatting.Add(Element);
-      Mode := gpHtmlImInBody;
+      Formatting.Add(Element);
       Exit;
     end;
-    // Anything else: foster parent, push onto stack, switch to in-body so
-    // subsequent content lands inside the foster-parented element
+    if LName = 'frameset' then
+    begin
+      // Process as in body (the in-body frameset rule decides).
+      ProcInBody(AT);
+      Exit;
+    end;
+    if LName = 'input' then
+    begin
+      // Hidden inputs are inserted into the table; other inputs are
+      // foster-parented by the anything-else rule below.
+      var IsHidden := False;
+      for var A in AT.Attributes do
+        if SameText(A.Name, 'type') and SameText(A.Value, 'hidden') then
+          IsHidden := True;
+      if IsHidden then
+      begin
+        InsertElement(LName, AT.Attributes, True);
+        Exit;
+      end;
+    end;
+    // Anything else: process as in body with foster parenting (the mode
+    // stays "in table"; insertion goes to the adjusted location).
     if IsFosterParentingElement(LName) then
     begin
-      Element := NewElement(LName);
-      Element.AssignAttributes(ConvertAttrs(AT.Attributes, HtmlNS));
-      FosterParentNode(Element);
-      Stack.Add(Element);
-      if (LName = 'applet') or (LName = 'marquee') or (LName = 'object') then
-        InsertMarker;
-      Mode := gpHtmlImInBody;
+      FosterParent := True;
+      ProcInBody(AT);
+      FosterParent := False;
       Exit;
     end;
   end;
@@ -2371,11 +3134,17 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
-      // Text directly in tbody/thead/tfoot (not in a cell) is foster-parented
-      if IsWhitespaceOnly(AT.Data) then
+      if not IsFosterParentingParent(Top.Name) then
+      begin
+        if not ((Top.Name = 'style') or (Top.Name = 'script') or (Top.Name = 'title') or
+           (Top.Name = 'noframes')) then
+          ReconstructActiveFormatting;
+        InsertText(AT.Data);
+      end
+      else if IsWhitespaceOnly(AT.Data) then
         InsertText(AT.Data)
       else
-        FosterParentNode(TGpText.Create(AT.Data));
+        InsertTableText(AT.Data);
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -2387,6 +3156,11 @@ var
     begin
       if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
       begin
+        if (LName = 'style') or (LName = 'script') then
+        begin
+          PopUntil(LName);
+          Exit;
+        end;
         if IsTableBodyElement(LName) then
         begin
           PopUntil(LName);
@@ -2398,27 +3172,55 @@ var
           CloseTable;
           Exit;
         end;
-        Exit; // ignore mismatched end tags
+        // Anything else: process as in table.
+        ProcInTable(AT);
+        Exit;
       end;
       Exit;
     end;
     // start tags
     if LName = 'tr' then
     begin
+      while Stack.Count > 0 do
+      begin
+        var CtxName3 := Top.Name;
+        if (CtxName3 = 'tbody') or (CtxName3 = 'thead') or (CtxName3 = 'tfoot') or
+           (CtxName3 = 'template') or (CtxName3 = 'html') then
+          Break;
+        Pop;
+      end;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInRow;
       Exit;
     end;
     if IsTableBodyElement(LName) then
     begin
-      // Nested tbody/thead/tfoot closes the current one
-      PopUntil(LName);
-      Mode := gpHtmlImInTable;
-      Reprocess := True;
+      // Only if a table-body element is in table scope: pop it, reprocess
+      // in table. Otherwise the token is ignored (e.g. in template contents
+      // with no table-body element open).
+      if HasInTableScope('tbody') or HasInTableScope('thead') or HasInTableScope('tfoot') then
+      begin
+        while Stack.Count > 0 do
+        begin
+          var PoppedBody := Top.Name;
+          Pop;
+          if IsTableBodyElement(PoppedBody) then Break;
+        end;
+        Mode := gpHtmlImInTable;
+        Reprocess := True;
+      end;
       Exit;
     end;
     if IsCellElement(LName) then
     begin
+      while Stack.Count > 0 do
+      begin
+        var CtxName2 := Top.Name;
+        if (CtxName2 = 'tbody') or (CtxName2 = 'thead') or (CtxName2 = 'tfoot') or
+           (CtxName2 = 'template') or (CtxName2 = 'html') then
+          Break;
+        Pop;
+      end;
       // <td>/<th> directly in table body: create implicit tr
       if not SameText(Stack[Stack.Count - 1].Name, 'tr') then
         InsertElement('tr', nil, False);
@@ -2429,14 +3231,15 @@ var
     end;
     if IsTableStructureElement(LName) then
     begin
-      // Table structure element in table body: close body, reprocess in table
-      Mode := gpHtmlImInTable;
-      Reprocess := True;
-      Exit;
-    end;
-    if LName = 'table' then
-    begin
-      CloseTable;
+      // Table structure element in table body: only when a table-body
+      // element is in scope (or a nested table start) switch to in-table
+      // and reprocess; otherwise ignore the token.
+      if (LName = 'table') or HasInTableScope('tbody') or
+         HasInTableScope('thead') or HasInTableScope('tfoot') then
+      begin
+        Mode := gpHtmlImInTable;
+        Reprocess := True;
+      end;
       Exit;
     end;
     if LName = 'select' then
@@ -2464,10 +3267,15 @@ var
       ProcInTable(AT);
       Exit;
     end;
+    if (LName = 'form') or (LName = 'frameset') then
+    begin
+      ProcInTable(AT);
+      Exit;
+    end;
     if IsFosterParentingElement(LName) then
     begin
-      // Process as in body: insert into current context
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      // Process as in table (which fosters and delegates to in-body).
+      ProcInTable(AT);
       Exit;
     end;
   end;
@@ -2476,16 +3284,17 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
-      // Text directly in tr (not in a cell) is foster-parented
-      if IsWhitespaceOnly(AT.Data) then
-        InsertText(AT.Data)
-      else if FindFormattingBeforeMarker('a') >= 0 then
+      if not IsFosterParentingParent(Top.Name) then
       begin
-        ReconstructActiveFormatting;
+        if not ((Top.Name = 'style') or (Top.Name = 'script') or (Top.Name = 'title') or
+           (Top.Name = 'noframes')) then
+          ReconstructActiveFormatting;
         InsertText(AT.Data);
       end
+      else if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
       else
-        FosterParentNode(TGpText.Create(AT.Data));
+        InsertTableText(AT.Data);
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -2497,6 +3306,11 @@ var
     begin
       if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
       begin
+        if (LName = 'style') or (LName = 'script') then
+        begin
+          PopUntil(LName);
+          Exit;
+        end;
         if LName = 'tr' then
         begin
           if HasInTableScope('tr') then
@@ -2511,6 +3325,8 @@ var
           CloseTable;
           Exit;
         end;
+        // Anything else: process as in table.
+        ProcInTable(AT);
         Exit;
       end;
       Exit;
@@ -2518,6 +3334,15 @@ var
     // start tags
     if IsCellElement(LName) then
     begin
+      while Stack.Count > 0 do
+      begin
+        var CtxName := Top.Name;
+        if (CtxName = 'table') or (CtxName = 'tbody') or (CtxName = 'thead') or
+           (CtxName = 'tfoot') or (CtxName = 'tr') or (CtxName = 'template') or
+           (CtxName = 'html') then
+          Break;
+        Pop;
+      end;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       InsertMarker;
       Mode := gpHtmlImInCell;
@@ -2525,19 +3350,17 @@ var
     end;
     if LName = 'tr' then
     begin
-      // New tr closes the previous tr
+      if not HasInTableScope('tr') then Exit;
       PopUntil('tr');
-      InsertElement('tr', nil, False);
-      Mode := gpHtmlImInRow;
+      Mode := gpHtmlImInTableBody;
+      Reprocess := True;
       Exit;
     end;
     if IsTableStructureElement(LName) then
     begin
-      // Table structure element in row: close row, close table body, reprocess in table
+      if not HasInTableScope('tr') then Exit;
       PopUntil('tr');
-      // Pop the table body element if present, to get back to <table> context
-      if (Stack.Count > 0) and IsTableBodyElement(Stack[Stack.Count - 1].Name) then
-        Pop;
+      ClearStackBackToTable;
       Mode := gpHtmlImInTable;
       Reprocess := True;
       Exit;
@@ -2572,10 +3395,15 @@ var
       ProcInTable(AT);
       Exit;
     end;
+    if (LName = 'form') or (LName = 'frameset') then
+    begin
+      ProcInTable(AT);
+      Exit;
+    end;
     if IsFosterParentingElement(LName) then
     begin
-      // Process as in body: insert into current context
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      // Process as in table (which fosters and delegates to in-body).
+      ProcInTable(AT);
       Exit;
     end;
   end;
@@ -2602,11 +3430,25 @@ var
     begin
       if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
       begin
-        if IsCellElement(LName) then
+        if IsCellElement(LName) or (LName = 'tr') or IsTableBodyElement(LName) or
+           (LName = 'caption') or (LName = 'colgroup') or (LName = 'col') or
+           (LName = 'body') or (LName = 'html') or (LName = 'table') then
         begin
-          PopUntil(LName);
-          ClearActiveFormattingToMarker;
-          Mode := gpHtmlImInRow;
+          // Close the cell and reprocess the token in row mode.
+          if HasInTableScope(LName) then
+          begin
+            GenerateImpliedEndTags('');
+            while Stack.Count > 0 do
+            begin
+              var PoppedCell := Top;
+              Pop;
+              if (((PoppedCell.Name = 'td') or (PoppedCell.Name = 'th')) and
+                 ((PoppedCell.NamespaceURI = HtmlNS) or (PoppedCell.NamespaceURI = ''))) then Break;
+            end;
+            ClearActiveFormattingToMarker;
+            Mode := gpHtmlImInRow;
+            Reprocess := True;
+          end;
           Exit;
         end;
         if LName = 'table' then
@@ -2635,28 +3477,49 @@ var
       Exit;
     end;
     // start tags
+    var CellIsForeign := False;
+    for var Ci := Stack.Count - 1 downto 0 do
+      if (Stack[Ci].Name = 'td') or (Stack[Ci].Name = 'th') then
+      begin
+        CellIsForeign := Stack[Ci].NamespaceURI <> HtmlNS;
+        Break;
+      end;
     if IsCellElement(LName) then
     begin
-      // New cell closes the previous cell
-      PopUntil(LName);
+      // A new cell start tag closes the current cell, then reprocesses
+      // in row mode. (A foreign <td> is not a cell: ignore the token.)
+      if CellIsForeign then Exit;
+      GenerateImpliedEndTags('');
+      while Stack.Count > 0 do
+      begin
+        var PoppedStart := Top;
+        Pop;
+        if (((PoppedStart.Name = 'td') or (PoppedStart.Name = 'th')) and
+           ((PoppedStart.NamespaceURI = HtmlNS) or (PoppedStart.NamespaceURI = ''))) then Break;
+      end;
       ClearActiveFormattingToMarker;
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      InsertMarker;
-      Mode := gpHtmlImInCell;
-      Exit;
-    end;
-    if IsTableStructureElement(LName) then
-    begin
-      // Table structure element in cell: close cell, reprocess in row
-      PopUntil(LName);
-      // We popped the cell. Now we're in row context. Reprocess in row mode.
       Mode := gpHtmlImInRow;
       Reprocess := True;
       Exit;
     end;
-    if LName = 'table' then
+    if IsTableStructureElement(LName) and (LName <> 'table') then
     begin
-      CloseTable;
+      // Table structure element in cell: close cell, reprocess in row.
+      if CellIsForeign then Exit;
+      if HasInTableScope('td') or HasInTableScope('th') then
+      begin
+        GenerateImpliedEndTags('');
+        while Stack.Count > 0 do
+        begin
+          var PoppedStart2 := Top;
+          Pop;
+          if (((PoppedStart2.Name = 'td') or (PoppedStart2.Name = 'th')) and
+             ((PoppedStart2.NamespaceURI = HtmlNS) or (PoppedStart2.NamespaceURI = ''))) then Break;
+        end;
+        ClearActiveFormattingToMarker;
+        Mode := gpHtmlImInRow;
+        Reprocess := True;
+      end;
       Exit;
     end;
     if LName = 'select' then
@@ -2818,10 +3681,22 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
-      if IsWhitespaceOnly(AT.Data) then
+      if (Top.Name = 'style') or (Top.Name = 'script') or (Top.Name = 'title') or
+         (Top.Name = 'noframes') then
         InsertText(AT.Data)
-      else
-        FosterParentNode(TGpText.Create(AT.Data));
+      else if IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data)
+      else if Top.Name = 'colgroup' then
+      begin
+        var LeadCg := LeadingWhitespace(AT.Data);
+        if LeadCg <> '' then InsertText(LeadCg);
+        Pop;
+        Mode := gpHtmlImInTable;
+        var CgTok := AT;
+        CgTok.Data := Copy(AT.Data, Length(LeadCg) + 1, MaxInt);
+        if CgTok.Data <> '' then ProcInTable(CgTok);
+      end;
+      // otherwise (e.g. template contents with no colgroup open): ignore
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -2863,9 +3738,14 @@ var
       EnterTemplate(AT);
       Exit;
     end;
-    // Anything else: close colgroup, reprocess in table
-    Mode := gpHtmlImInTable;
-    Reprocess := True;
+    // Anything else: only if the current node is a colgroup element do we
+    // pop it and reprocess in table; otherwise ignore the token.
+    if Top.Name = 'colgroup' then
+    begin
+      Pop;
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+    end;
   end;
 
   procedure ProcInColumn(const AT: TGpHtmlToken);
@@ -2961,6 +3841,7 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
+      ReconstructActiveFormatting;
       InsertText(AT.Data);
       Exit;
     end;
@@ -2998,6 +3879,11 @@ var
           PopUntil('script');
           Exit;
         end;
+        if IsFormattingElement(LName) then
+        begin
+          if not AdoptionAgency(LName) then AnyOtherEndTag(LName);
+          Exit;
+        end;
         PopUntil(LName);
       end;
       Exit;
@@ -3006,6 +3892,7 @@ var
     if LName = 'option' then
     begin
       if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      ReconstructActiveFormatting;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
@@ -3013,6 +3900,7 @@ var
     begin
       if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
       if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+      ReconstructActiveFormatting;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
@@ -3050,7 +3938,10 @@ var
       ProcInBody(AT);
       Exit;
     end;
-    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    // Table-structure start tags are ignored in select.
+    if IsTableStructureElement(LName) then Exit;
+    InsertElement(LName, AT.Attributes, AT.SelfClosing, LName = 'keygen');
+    if IsFormattingElement(LName) then Formatting.Add(Element);
   end;
 
   procedure ProcInSelectInTable(const AT: TGpHtmlToken);
@@ -3062,12 +3953,38 @@ var
       if LName = 'select' then
       begin
         PopUntil('select');
-        Mode := gpHtmlImInTable;
+        ResetInsertionMode;
         Exit;
       end;
-      if LName = 'table' then
+      if LName = 'script' then
       begin
-        CloseTable;
+        PopUntil('script');
+        Exit;
+      end;
+      if LName = 'option' then
+      begin
+        if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+        Exit;
+      end;
+      if LName = 'optgroup' then
+      begin
+        if (Stack.Count > 0) and (Top.Name = 'option') and
+           (Stack.Count > 1) and (Stack[Stack.Count - 2].Name = 'optgroup') then
+          Pop;
+        if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+        Exit;
+      end;
+      if IsFormattingElement(LName) then
+      begin
+        if not AdoptionAgency(LName) then AnyOtherEndTag(LName);
+        Exit;
+      end;
+      if IsTableStructureElement(LName) then
+      begin
+        // Table-related end tag: pop the select, reset the mode, reprocess.
+        PopUntil('select');
+        ResetInsertionMode;
+        Reprocess := True;
         Exit;
       end;
       Exit;
@@ -3076,7 +3993,10 @@ var
     begin
       // Text, etc.: process as in body (into select)
       if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+      begin
+        ReconstructActiveFormatting;
         InsertText(AT.Data);
+      end;
       Exit;
     end;
     // start tags
@@ -3085,19 +4005,12 @@ var
       EnterTemplate(AT);
       Exit;
     end;
-    if LName = 'table' then
-    begin
-      // New table: close select and table, insert new table after old one
-      PopUntilTable;
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      Mode := gpHtmlImInTable;
-      Exit;
-    end;
     if IsTableStructureElement(LName) then
     begin
-      // Table structure element: pop down to table (keep table), reprocess in table mode
-      PopToTableKeep;
-      Mode := gpHtmlImInTable;
+      // Table-related start tag (including <table>): pop the select, reset
+      // the insertion mode from the remaining stack, and reprocess.
+      PopUntil('select');
+      ResetInsertionMode;
       Reprocess := True;
       Exit;
     end;
@@ -3116,8 +4029,36 @@ var
       ProcInBody(AT);
       Exit;
     end;
+    if LName = 'option' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'optgroup' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+      ReconstructActiveFormatting;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'hr' then
+    begin
+      if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
+      if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'script' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
     // Anything else: process as in body (into select, which is the current top)
-    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    InsertElement(LName, AT.Attributes, AT.SelfClosing, LName = 'keygen');
+    if IsFormattingElement(LName) then Formatting.Add(Element);
   end;
 
   procedure ProcInFrameset(const AT: TGpHtmlToken);
@@ -3125,8 +4066,10 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
-      if (Top.Name = 'noframes') or IsWhitespaceOnly(AT.Data) then
-        InsertText(AT.Data);
+      if Top.Name = 'noframes' then
+        InsertText(AT.Data)
+      else
+        InsertText(WhitespaceCharsOnly(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -3173,8 +4116,10 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
-      if (Top.Name = 'noframes') or IsWhitespaceOnly(AT.Data) then
-        InsertText(AT.Data);
+      if Top.Name = 'noframes' then
+        InsertText(AT.Data)
+      else
+        InsertText(WhitespaceCharsOnly(AT.Data));
       Exit;
     end;
     if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -3196,6 +4141,49 @@ var
     // anything else: ignore
   end;
 
+  // Replace a <selectedcontent> element's children with clones of the
+  // selected option's children (first option with a selected attribute,
+  // otherwise the first option) in its ancestor <select>.
+  procedure MirrorSelectedContent(const ANode: TGpNode);
+
+    function FindOption(const N: TGpNode; const AWantSelected: Boolean): TGpNode;
+    begin
+      Result := nil;
+      if (N.Kind = gpNodeElement) and IsHtmlNodeNamed(N, 'option') then
+      begin
+        if not AWantSelected then Exit(N);
+        if TGpElement(N).HasAttribute('selected') then Exit(N);
+      end;
+      for var C in EffectiveChildren(N) do
+      begin
+        Result := FindOption(C, AWantSelected);
+        if Result <> nil then Exit;
+      end;
+    end;
+
+  var
+    Sel, Opt: TGpNode;
+  begin
+    if (ANode.Kind = gpNodeElement) and IsHtmlNodeNamed(ANode, 'selectedcontent') then
+    begin
+      Sel := ANode.Parent;
+      while (Sel <> nil) and not IsHtmlNodeNamed(Sel, 'select') do Sel := Sel.Parent;
+      if Sel <> nil then
+      begin
+        Opt := FindOption(Sel, True);
+        if Opt = nil then Opt := FindOption(Sel, False);
+        if Opt <> nil then
+        begin
+          ANode.Clear;
+          for var C in EffectiveChildren(Opt) do
+            AppendNode(ANode, C.Clone(True));
+        end;
+      end;
+    end;
+    for var C in EffectiveChildren(ANode) do
+      MirrorSelectedContent(C);
+  end;
+
 begin
   Tokens := ATokens;
   Document := TGpDocument.Create;
@@ -3204,6 +4192,11 @@ begin
   Mode := gpHtmlImInitial;
   TemplateModes := TList<TGpHtmlInsertionMode>.Create;
   FramesetOk := True;
+  SkipNextLF := False;
+  IsQuirks := False;
+  FormPointer := nil;
+  FosterParent := False;
+  AfterHeadReturn := False;
   Html := nil; Head := nil; Body := nil;
   try
     TokIdx := 0;
@@ -3220,30 +4213,36 @@ begin
          (Pos(#0, T.Data) > 0) then
         T.Data := StringReplace(T.Data, #0, '', [rfReplaceAll]);
 
+      // Ignore a leading LF immediately after a <pre>, <listing> or
+      // <textarea> start tag (the flag is consumed by the next token).
+      if SkipNextLF then
+      begin
+        SkipNextLF := False;
+        if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and (Length(T.Data) > 0) and (T.Data[1] = #10) then
+        begin
+          T.Data := Copy(T.Data, 2, MaxInt);
+          if T.Data = '' then Continue;
+        end;
+      end;
+
       // ---- global handling independent of mode ----
       // `<html>` start tag merges attributes onto the existing <html>
+      // (ignored inside template contents).
       if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then
       begin
+        if FindTemplateInStack >= 0 then Continue;
         if Mode = gpHtmlImInitial then Mode := gpHtmlImBeforeHtml;
         if Mode = gpHtmlImBeforeHtml then begin EnsureHtml; Mode := gpHtmlImBeforeHead; end;
         EnsureHtml;
         MergeAttributes(Html, T.Attributes);
         Continue;
       end;
-      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'html') then
-      begin
-        if Mode = gpHtmlImInBody then CloseBody;
-        if Mode = gpHtmlImAfterBody then Mode := gpHtmlImAfterAfterBody;
-        Continue;
-      end;
-      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'head') then
-      begin
-        if Mode = gpHtmlImInHead then CloseHead;
-        Continue;
-      end;
-      // `<body>` start tag: close head, enter body, merge attributes; never re-insert
+      // `<body>` start tag: close head, enter body, merge attributes; never
+      // re-insert (ignored inside template contents).
       if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'body') then
       begin
+        if FindTemplateInStack >= 0 then Continue;
+        FramesetOk := False;
         if Mode = gpHtmlImInitial then Mode := gpHtmlImBeforeHtml;
         EnsureHtml;
         if Mode <> gpHtmlImInBody then
@@ -3255,15 +4254,30 @@ begin
         MergeAttributes(Body, T.Attributes);   // first-wins; merge onto <body>
         Continue;
       end;
-      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'body') then
-      begin
-        if Mode = gpHtmlImInBody then CloseBody;
-        Continue;
-      end;
+      // `</html>`, `</body>` and `</head>` go through the insertion-mode
+      // machinery (initial/before-html/before-head/in-head/after-head all
+      // have distinct rules for them).
 
       if not ShouldProcessInHTML(T) then
         if not ProcForeignContent(T) then
           Continue; // outer
+
+      // A CDATA token processed in HTML content (integration point or HTML
+      // current node) is a bogus comment, except at an integration-point
+      // foreign element itself, where it is character data (U+0000 dropped).
+      if (T.Kind = TGpHtmlTokenKind.gpHtmlCData) and ShouldProcessInHTML(T) then
+      begin
+        if (Top <> nil) and (Top.NamespaceURI <> HtmlNS) and (Top.NamespaceURI <> '') then
+        begin
+          T.Kind := TGpHtmlTokenKind.gpHtmlText;
+          T.Data := StringReplace(T.Data, #0, '', [rfReplaceAll]);
+        end
+        else
+        begin
+          T.Kind := TGpHtmlTokenKind.gpHtmlComment;
+          T.Data := '[CDATA[' + T.Data + ']]';
+        end;
+      end;
 
       // `</template>` is processed by the "in head" rules from whichever
       // insertion mode the template contents switched to.
@@ -3288,6 +4302,8 @@ begin
               begin
                 Child := NewDoctypeNode(T);
                 AppendNode(Document, Child);
+                if not AIsFragment then
+                  IsQuirks := IsQuirksDoctype(T);
                 Mode := gpHtmlImBeforeHtml;
                 Break;
               end;
@@ -3296,6 +4312,8 @@ begin
                 AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
+              if not AIsFragment then
+                IsQuirks := True;   // initial "anything else" sets quirks mode
               Mode := gpHtmlImBeforeHtml;
               Reprocess := True;
             end;
@@ -3304,12 +4322,12 @@ begin
           gpHtmlImBeforeHtml:
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;
-              EnsureHtml;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
                 AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
+              EnsureHtml;
               // `<html>` token itself is consumed (attrs ignored, staged)
               if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then
               begin
@@ -3325,6 +4343,13 @@ begin
           gpHtmlImBeforeHead:
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+              begin
+                // Leading whitespace is ignored in this mode (tokens are
+                // processed per character by the spec).
+                T.Data := Copy(T.Data, Length(LeadingWhitespace(T.Data)) + 1, MaxInt);
+                if T.Data = '' then Break;
+              end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
                 AppendNode(Top, NewCommentOrPiNode(T));
@@ -3363,6 +4388,14 @@ begin
                   InsertText(T.Data);
                   Break;
                 end;
+                // Mixed token: leading whitespace goes into the head element,
+                // the remainder is reprocessed after closing the head.
+                var LeadWs := LeadingWhitespace(T.Data);
+                if LeadWs <> '' then
+                begin
+                  InsertText(LeadWs);
+                  T.Data := Copy(T.Data, Length(LeadWs) + 1, MaxInt);
+                end;
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
@@ -3374,7 +4407,7 @@ begin
                 if (LName = 'base') or (LName = 'basefont') or (LName = 'bgsound') or
                    (LName = 'link') or (LName = 'meta') then
                 begin
-                  InsertElement(LName, T.Attributes, T.SelfClosing);
+                  InsertElement(LName, T.Attributes, T.SelfClosing, True);
                   Break;
                 end;
                 if LName = 'template' then
@@ -3382,8 +4415,15 @@ begin
                   EnterTemplate(T);
                   Break;
                 end;
+                if LName = 'noscript' then
+                begin
+                  InsertElement(LName, T.Attributes, T.SelfClosing);
+                  if not AScriptingEnabled then
+                    Mode := gpHtmlImInHeadNoscript;
+                  Break;
+                end;
                 if (LName = 'title') or (LName = 'style') or (LName = 'script') or
-                   (LName = 'noscript') or (LName = 'noframes') then
+                   (LName = 'noframes') then
                 begin
                   InsertElement(LName, T.Attributes, T.SelfClosing);
                   Break;
@@ -3396,6 +4436,13 @@ begin
                    (LName = 'noscript') or (LName = 'noframes') or (LName = 'template') then
                 begin
                   PopUntil(LName);
+                  if AfterHeadReturn and (LName <> 'template') then
+                  begin
+                    AfterHeadReturn := False;
+                    Mode := gpHtmlImAfterHead;
+                    var Hp3 := FindInStack(Head);
+                    if Hp3 >= 0 then Stack.Delete(Hp3);
+                  end;
                   Break;
                 end;
                 if LName = 'head' then
@@ -3414,6 +4461,75 @@ begin
               Reprocess := True;
             end;
 
+          // ---- in head noscript (scripting disabled) ----
+          gpHtmlImInHeadNoscript:
+            begin
+              if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+              begin
+                if (Top.Name = 'style') or (Top.Name = 'script') or (Top.Name = 'title') or
+                   (Top.Name = 'noframes') or IsWhitespaceOnly(T.Data) then
+                begin
+                  InsertText(T.Data);
+                  Break;
+                end;
+                var LeadNs := LeadingWhitespace(T.Data);
+                if LeadNs <> '' then
+                begin
+                  InsertText(LeadNs);
+                  T.Data := Copy(T.Data, Length(LeadNs) + 1, MaxInt);
+                end;
+                Pop;
+                Mode := gpHtmlImInHead;
+                Reprocess := True;
+              end;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
+              begin
+                AppendNode(Top, NewCommentOrPiNode(T));
+                Break;
+              end;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Break;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'noscript') then
+              begin
+                PopUntil('noscript');
+                Mode := gpHtmlImInHead;
+                Break;
+              end;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
+              begin
+                if (LName = 'basefont') or (LName = 'bgsound') or
+                   (LName = 'link') or (LName = 'meta') then
+                begin
+                  InsertElement(LName, T.Attributes, T.SelfClosing, True);
+                  Break;
+                end;
+                if (LName = 'style') or (LName = 'noframes') then
+                begin
+                  InsertElement(LName, T.Attributes, T.SelfClosing);
+                  Break;
+                end;
+                if (LName = 'head') or (LName = 'noscript') then Break;
+              end;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
+              begin
+                if ((LName = 'style') or (LName = 'script') or (LName = 'title') or
+                    (LName = 'noframes')) and (Top.Name = LName) then
+                begin
+                  Pop;
+                  Break;
+                end;
+                if LName <> 'br' then Break;   // any other end tag: ignore
+              end;
+              // anything else (incl. </br>): pop the noscript element,
+              // switch to in-head, and reprocess. (Text tokens that reach
+              // here were already handled and reprocessed above.)
+              if T.Kind <> TGpHtmlTokenKind.gpHtmlText then
+              begin
+                Pop;
+                Mode := gpHtmlImInHead;
+                Reprocess := True;
+              end;
+            end;
+
           // ---- after head ----
           gpHtmlImAfterHead:
             begin
@@ -3421,6 +4537,17 @@ begin
               begin
                 InsertText(T.Data);
                 Break;
+              end;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+              begin
+                // Mixed token: leading whitespace is inserted here, the
+                // remainder is reprocessed in body below.
+                var LeadWs2 := LeadingWhitespace(T.Data);
+                if LeadWs2 <> '' then
+                begin
+                  InsertText(LeadWs2);
+                  T.Data := Copy(T.Data, Length(LeadWs2) + 1, MaxInt);
+                end;
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
@@ -3445,11 +4572,24 @@ begin
                 if Head = nil then EnsureHead;
                 if FindInStack(Head) < 0 then Stack.Add(Head);
                 if LName = 'template' then
-                  EnterTemplate(T)
+                begin
+                  EnterTemplate(T);
+                  // Spec: remove the head element from the stack again.
+                  var HeadPos := FindInStack(Head);
+                  if HeadPos >= 0 then Stack.Delete(HeadPos);
+                end
+                else if (LName = 'base') or (LName = 'basefont') or (LName = 'bgsound') or
+                        (LName = 'link') or (LName = 'meta') then
+                begin
+                  InsertElement(LName, T.Attributes, T.SelfClosing, True);
+                  var Hp4 := FindInStack(Head);
+                  if Hp4 >= 0 then Stack.Delete(Hp4);
+                end
                 else
                 begin
                   InsertElement(LName, T.Attributes, T.SelfClosing);
                   Mode := gpHtmlImInHead;
+                  AfterHeadReturn := True;
                 end;
                 Break;
               end;
@@ -3464,7 +4604,8 @@ begin
                 EnterBody;
                 Break;
               end;
-              // reprocess in body
+              // reprocess in body (implied body: frameset-ok becomes "ok")
+              FramesetOk := True;
               EnterBody;
               Reprocess := True;
             end;
@@ -3488,7 +4629,14 @@ begin
           // ---- after body ----
           gpHtmlImAfterBody:
             begin
-              if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;   // ignore ws after body
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then
+              begin
+                // Whitespace after </body> is processed as in body, but the
+                // insertion mode stays "after body".
+                ReconstructActiveFormatting;
+                InsertText(T.Data);
+                Break;
+              end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
                 // Spec: inserted given the html element (not the Document).
@@ -3498,10 +4646,14 @@ begin
                   AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
-              // anything else: reprocess in body (staged)
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'html') then
+              begin
+                Mode := gpHtmlImAfterAfterBody;
+                Break;
+              end;
+              // anything else: parse error, switch back to in-body and
+              // reprocess (the stack is unchanged).
               Mode := gpHtmlImInBody;
-              EnsureBody;
-              if (Stack.Count = 0) or (Top <> Body) then Stack.Add(Body);
               Reprocess := True;
             end;
 
@@ -3540,7 +4692,13 @@ begin
                 AppendNode(Document, NewCommentOrPiNode(T));
                 Break;
               end;
-              Mode := gpHtmlImAfterBody;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then
+              begin
+                ReconstructActiveFormatting;
+                InsertText(T.Data);
+                Break;
+              end;
+              Mode := gpHtmlImInBody;
               Reprocess := True;
             end;
 
@@ -3549,8 +4707,10 @@ begin
             begin
               if T.Kind = TGpHtmlTokenKind.gpHtmlText then
               begin
-                if (Top.Name = 'noframes') or IsWhitespaceOnly(T.Data) then
-                  InsertText(T.Data);
+                if Top.Name = 'noframes' then
+                  InsertText(T.Data)
+                else
+                  InsertText(WhitespaceCharsOnly(T.Data));
                 Break;
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
@@ -3576,8 +4736,10 @@ begin
 
     while Stack.Count > 0 do Pop;
     EnsureHtml; EnsureHead;
-    if FindFirstNamed(Document, 'frameset') = nil then
+    if FindFirstNamedNS(Document, 'frameset', HtmlNS) = nil then
       EnsureBody;
+    // <selectedcontent> children mirror the selected option's children.
+    MirrorSelectedContent(Document);
     Document.FinishParsing;
     Result := Document;
   except
