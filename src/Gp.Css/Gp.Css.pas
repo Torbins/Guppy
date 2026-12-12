@@ -1993,6 +1993,41 @@ begin
     if Peek = gpCssColon then
     begin
       Inc(FPos);
+      if Peek = gpCssFunction then
+      begin
+        // functional pseudo-element: only ::slotted(<compound>) is supported
+        PseudoName := AsciiLower(CurTok.Value);
+        if PseudoName <> 'slotted' then
+        begin
+          FValid := False;
+          Exit;
+        end;
+        Inc(FPos);
+        Depth := 1;
+        ArgToks := nil;
+        while FPos < Length(FToks) do
+        begin
+          if FToks[FPos].Kind = gpCssOpenParen then
+            Inc(Depth)
+          else if FToks[FPos].Kind = gpCssCloseParen then
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+              Break;
+          end;
+          SetLength(ArgToks, Length(ArgToks) + 1);
+          ArgToks[High(ArgToks)] := FToks[FPos];
+          Inc(FPos);
+        end;
+        if FPos < Length(FToks) then
+          Inc(FPos); // past ')'
+        TrimWsEnds(ArgToks);
+        Simple.Kind := gpCssSimplePseudoElement;
+        Simple.Name := PseudoName;
+        Simple.Arg := TGpCss.SerializeTokens(ArgToks);
+        Result := True;
+        Exit;
+      end;
       if Peek <> gpCssIdent then
       begin
         FValid := False;
@@ -2223,6 +2258,22 @@ end;
 
 // ---------- specificity of parsed selectors ----------
 
+function BestArgSpecificity(const AArg: string): TGpCssSpecificity;
+var
+  Nested: TGpCssSelectorList;
+  I: Integer;
+  Cur: TGpCssSpecificity;
+begin
+  Result := TGpCssSpecificity.Create(0, 0, 0);
+  Nested := TGpCss.ParseSelectorList(AArg);
+  for I := 0 to High(Nested) do
+  begin
+    Cur := TGpCss.SpecificityOf(Nested[I]);
+    if Cur.Compare(Result) > 0 then
+      Result := Cur;
+  end;
+end;
+
 function SpecificityOfSimple(const S: TGpCssSimpleSelector): TGpCssSpecificity;
 var
   Nested: TGpCssSelectorList;
@@ -2236,12 +2287,37 @@ begin
       Result.A := 1;
     gpCssSimpleClass, gpCssSimpleAttr:
       Result.B := 1;
-    gpCssSimpleType, gpCssSimplePseudoElement:
+    gpCssSimpleType:
       Result.C := 1;
+    gpCssSimplePseudoElement:
+      begin
+        Result.C := 1;
+        if S.Name = 'slotted' then
+        begin
+          // ::slotted(<compound>): pseudo-element plus argument specificity
+          var ArgSpec := BestArgSpecificity(S.Arg);
+          Result.A := Result.A + ArgSpec.A;
+          Result.B := Result.B + ArgSpec.B;
+          Result.C := Result.C + ArgSpec.C;
+        end;
+      end;
     gpCssSimplePseudoClass:
       begin
         if S.Name = 'where' then
           Exit; // :where adds nothing
+        if (S.Name = 'host') or (S.Name = 'host-context') then
+        begin
+          // :host / :host-context(<compound>): pseudo-class plus argument
+          Result.B := 1;
+          if S.Arg <> '' then
+          begin
+            var ArgSpec2 := BestArgSpecificity(S.Arg);
+            Result.A := Result.A + ArgSpec2.A;
+            Result.B := Result.B + ArgSpec2.B;
+            Result.C := Result.C + ArgSpec2.C;
+          end;
+          Exit;
+        end;
         if (S.Name = 'not') or (S.Name = 'is') or (S.Name = 'has') then
         begin
           // add specificity of most specific argument
@@ -2300,14 +2376,32 @@ begin
   Result := AsciiLower(E.TagName);
 end;
 
+// Quirks mode: #id and .class selectors match ASCII case-insensitively for
+// HTML-namespace elements (Selectors spec). getElementById stays exact.
+function QuirksInsensitiveMatch(const E: TGpElement): Boolean;
+var
+  Doc: TGpDocument;
+begin
+  Doc := E.OwnerDocument;
+  Result := (Doc <> nil) and (Doc.Mode = gpDocQuirks) and
+    ((E.NamespaceURI = '') or (E.NamespaceURI = 'http://www.w3.org/1999/xhtml'));
+end;
+
 function HasClassToken(const E: TGpElement; const AName: string): Boolean;
 var
   Cls: TArray<string>;
   I: Integer;
+  Insensitive: Boolean;
 begin
   Cls := E.ClassList;
+  Insensitive := QuirksInsensitiveMatch(E);
   for I := 0 to High(Cls) do
-    if Cls[I] = AName then
+    if Insensitive then
+    begin
+      if AsciiEq(Cls[I], AName) then
+        Exit(True);
+    end
+    else if Cls[I] = AName then
       Exit(True);
   Result := False;
 end;
@@ -2624,6 +2718,41 @@ begin
   end;
 end;
 
+// Matches a functional-pseudo argument that must be a single compound
+// selector (:host(...), :host-context(...), ::slotted(...)).
+function MatchArgCompound(const E: TGpElement; const AArg: string): Boolean;
+var
+  Nested: TGpCssSelectorList;
+begin
+  Result := False;
+  if AArg = '' then
+    Exit;
+  Nested := TGpCss.ParseSelectorList(AArg);
+  if Length(Nested) <> 1 then
+    Exit;
+  if Length(Nested[0].Compounds) <> 1 then
+    Exit;
+  if Nested[0].Compounds[0].Combinator <> gpCssCombNone then
+    Exit;
+  Result := TGpCss.MatchesList(E, Nested);
+end;
+
+function MatchHostContext(const E: TGpElement; const AArg: string): Boolean;
+var
+  N: TGpNode;
+begin
+  Result := False;
+  if AArg = '' then
+    Exit;
+  N := E;
+  while N <> nil do
+  begin
+    if (N.Kind = gpNodeElement) and MatchArgCompound(TGpElement(N), AArg) then
+      Exit(True);
+    N := N.Parent;
+  end;
+end;
+
 function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector): Boolean;
 var
   AttrVal, WantVal: string;
@@ -2640,11 +2769,17 @@ begin
     gpCssSimpleType:
       Result := AsciiEq(ElementTag(E), S.Name);
     gpCssSimpleId:
-      Result := E.Id = S.Name; // CSS ids are case-sensitive
+      if QuirksInsensitiveMatch(E) then
+        Result := AsciiEq(E.Id, S.Name)
+      else
+        Result := E.Id = S.Name; // CSS ids are case-sensitive (except quirks)
     gpCssSimpleClass:
       Result := HasClassToken(E, S.Name);
     gpCssSimplePseudoElement:
-      Result := False; // no generated content staged
+      if S.Name = 'slotted' then
+        Result := E.HasAssignedSlot and MatchArgCompound(E, S.Arg)
+      else
+        Result := False; // no generated content staged
     gpCssSimpleAttr:
       begin
         if not E.HasAttribute(S.AttrName) then
@@ -2719,6 +2854,10 @@ begin
           Result := TGpCss.MatchesList(E, Nested)
         else if S.Name = 'has' then
           Result := MatchHas(E, S.Arg)
+        else if S.Name = 'host' then
+          Result := E.HasShadowRoot and ((S.Arg = '') or MatchArgCompound(E, S.Arg))
+        else if S.Name = 'host-context' then
+          Result := E.HasShadowRoot and MatchHostContext(E, S.Arg)
         else
           Result := False; // unknown / dynamic pseudo-class: not matched
       end;

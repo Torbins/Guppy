@@ -1336,6 +1336,31 @@ begin
       Exit(True);
 end;
 
+// WHATWG initial insertion mode: limited-quirks conditions (ASCII
+// case-insensitive). Only reached when not quirks.
+function IsLimitedQuirksDoctype(const AToken: TGpHtmlToken): Boolean;
+var
+  Pub: string;
+begin
+  Pub := LowerCase(AToken.PublicId);
+  Result :=
+    Pub.StartsWith('-//w3c//dtd xhtml 1.0 frameset//') or
+    Pub.StartsWith('-//w3c//dtd xhtml 1.0 transitional//') or
+    ((AToken.SystemId <> '') and
+     (Pub.StartsWith('-//w3c//dtd html 4.01 frameset//') or
+      Pub.StartsWith('-//w3c//dtd html 4.01 transitional//')));
+end;
+
+function DocumentModeForDoctype(const AToken: TGpHtmlToken): TGpDocumentMode;
+begin
+  if IsQuirksDoctype(AToken) then
+    Result := gpDocQuirks
+  else if IsLimitedQuirksDoctype(AToken) then
+    Result := gpDocLimitedQuirks
+  else
+    Result := gpDocNoQuirks;
+end;
+
 // ---------- PLAN 23.d: table structure helpers ----------
 
 function IsTableContextElement(const Name: string): Boolean; inline;
@@ -4237,7 +4262,16 @@ begin
       if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then
       begin
         if FindTemplateInStack >= 0 then Continue;
-        if Mode = gpHtmlImInitial then Mode := gpHtmlImBeforeHtml;
+        if Mode = gpHtmlImInitial then
+        begin
+          // initial "anything else" (incl. <html>) sets quirks mode
+          if not AIsFragment then
+          begin
+            IsQuirks := True;
+            Document.Mode := gpDocQuirks;
+          end;
+          Mode := gpHtmlImBeforeHtml;
+        end;
         if Mode = gpHtmlImBeforeHtml then begin EnsureHtml; Mode := gpHtmlImBeforeHead; end;
         EnsureHtml;
         MergeAttributes(Html, T.Attributes);
@@ -4249,7 +4283,16 @@ begin
       begin
         if FindTemplateInStack >= 0 then Continue;
         FramesetOk := False;
-        if Mode = gpHtmlImInitial then Mode := gpHtmlImBeforeHtml;
+        if Mode = gpHtmlImInitial then
+        begin
+          // initial "anything else" (incl. <body>) sets quirks mode
+          if not AIsFragment then
+          begin
+            IsQuirks := True;
+            Document.Mode := gpDocQuirks;
+          end;
+          Mode := gpHtmlImBeforeHtml;
+        end;
         EnsureHtml;
         if Mode <> gpHtmlImInBody then
         begin
@@ -4309,7 +4352,10 @@ begin
                 Child := NewDoctypeNode(T);
                 AppendNode(Document, Child);
                 if not AIsFragment then
+                begin
                   IsQuirks := IsQuirksDoctype(T);
+                  Document.Mode := DocumentModeForDoctype(T);
+                end;
                 Mode := gpHtmlImBeforeHtml;
                 Break;
               end;
@@ -4319,7 +4365,10 @@ begin
                 Break;
               end;
               if not AIsFragment then
+              begin
                 IsQuirks := True;   // initial "anything else" sets quirks mode
+                Document.Mode := gpDocQuirks;
+              end;
               Mode := gpHtmlImBeforeHtml;
               Reprocess := True;
             end;
@@ -4741,6 +4790,8 @@ begin
     end;
 
     while Stack.Count > 0 do Pop;
+    if (not AIsFragment) and (Mode = gpHtmlImInitial) then
+      Document.Mode := gpDocQuirks; // EOF in initial mode: anything-else
     EnsureHtml; EnsureHead;
     if FindFirstNamedNS(Document, 'frameset', HtmlNS) = nil then
       EnsureBody;

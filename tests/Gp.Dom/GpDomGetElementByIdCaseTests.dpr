@@ -55,5 +55,46 @@ begin
     Doc.Free;
   end;
 
+  // ---- 25.g audit: document mode + quirks CSS matching ----
+  // No DOCTYPE = quirks mode: CSS #id/.class are ASCII case-insensitive,
+  // getElementById stays exact.
+  Doc := TGpDocument.Parse('<body><div id="foo" class="Bar"></div></body>');
+  try
+    Check(Doc.Mode = gpDocQuirks, 'no doctype is quirks');
+    Check(Doc.GetElementById('FOO') = nil, 'quirks getElementById exact');
+    Check(Doc.QuerySelector('div').Matches('#FOO'), 'quirks #id selector insensitive');
+    Check(Doc.QuerySelector('div').Matches('.bar'), 'quirks .class selector insensitive');
+    Check(Doc.QuerySelector('div').Matches('.Bar'), 'quirks .class exact still matches');
+    Check(Doc.GetElementById('') = nil, 'getElementById empty is nil');
+  finally
+    Doc.Free;
+  end;
+
+  Doc := TGpDocument.Parse('<!DOCTYPE html><body><div id="foo" class="Bar"></div></body>');
+  try
+    Check(Doc.Mode = gpDocNoQuirks, 'doctype html is no-quirks');
+    Check(not Doc.QuerySelector('div').Matches('#FOO'), 'no-quirks #id sensitive');
+    Check(not Doc.QuerySelector('div').Matches('.bar'), 'no-quirks .class sensitive');
+  finally
+    Doc.Free;
+  end;
+
+  Doc := TGpDocument.Parse('<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" ' +
+    '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><body><div id="foo"></div></body>');
+  try
+    Check(Doc.Mode = gpDocLimitedQuirks, 'xhtml transitional is limited-quirks');
+    Check(not Doc.QuerySelector('div').Matches('#FOO'), 'limited-quirks #id sensitive');
+  finally
+    Doc.Free;
+  end;
+
+  Doc := TGpDocument.Parse('<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"><body><div id="foo"></div></body>');
+  try
+    Check(Doc.Mode = gpDocQuirks, 'html 4.01 transitional without system is quirks');
+    Check(Doc.QuerySelector('div').Matches('#FOO'), 'quirks doctype #id insensitive');
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpDomGetElementByIdCaseTests PASS');
 end.

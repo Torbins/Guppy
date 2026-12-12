@@ -36,47 +36,49 @@ begin
     E := Doc.GetElementById('x');
 
     // initial
-    Check(E.ClassName = 'a b', 'initial class');
+    Check(E.ClassNameAttr = 'a b', 'initial class');
+    Check(E.ClassName = 'TGpElement', 'TObject.ClassName not hidden (25.h)');
+    Check(E.TagName = 'p', 'TagName via getter');
     Check(E.HasClass('a'), 'has a');
     Check(E.HasClass('b'), 'has b');
     Check(not E.HasClass('c'), 'no c');
 
     // AddClass
     E.AddClass('c');
-    Check(E.ClassName = 'a b c', 'add c');
+    Check(E.ClassNameAttr = 'a b c', 'add c');
     E.AddClass('c'); // duplicate ignored
-    Check(E.ClassName = 'a b c', 'add duplicate no-op');
+    Check(E.ClassNameAttr = 'a b c', 'add duplicate no-op');
     E.AddClass(''); // empty ignored
-    Check(E.ClassName = 'a b c', 'add empty no-op');
+    Check(E.ClassNameAttr = 'a b c', 'add empty no-op');
 
     // RemoveClass
     E.RemoveClass('b');
-    Check(E.ClassName = 'a c', 'remove b');
+    Check(E.ClassNameAttr = 'a c', 'remove b');
     E.RemoveClass('nope'); // absent no-op
-    Check(E.ClassName = 'a c', 'remove absent no-op');
+    Check(E.ClassNameAttr = 'a c', 'remove absent no-op');
 
     // ToggleClass
     Check(E.ToggleClass('c') = False, 'toggle off returns false');
-    Check(E.ClassName = 'a', 'toggle removes');
+    Check(E.ClassNameAttr = 'a', 'toggle removes');
     Check(E.ToggleClass('d') = True, 'toggle on returns true');
-    Check(E.ClassName = 'a d', 'toggle adds');
+    Check(E.ClassNameAttr = 'a d', 'toggle adds');
 
     // RemoveClass removing last -> attribute removed
     E.RemoveClass('a');
     E.RemoveClass('d');
-    Check(E.ClassName = '', 'all removed');
+    Check(E.ClassNameAttr = '', 'all removed');
     Check(not E.HasAttribute('class'), 'class attribute removed when empty');
 
     // ReplaceClass
     E.SetAttribute('class', 'a b c');
     Check(E.ReplaceClass('b', 'B') = True, 'replace present');
-    Check(E.ClassName = 'a B c', 'replaced');
+    Check(E.ClassNameAttr = 'a B c', 'replaced');
     Check(E.ReplaceClass('zz', 'q') = False, 'replace absent returns false');
-    Check(E.ClassName = 'a B c', 'replace absent no-op');
+    Check(E.ClassNameAttr = 'a B c', 'replace absent no-op');
     // replace causing duplicate collapses
     E.SetAttribute('class', 'a b a');
     E.ReplaceClass('b', 'a');
-    Check(E.ClassName = 'a', 'duplicate collapse');
+    Check(E.ClassNameAttr = 'a', 'duplicate collapse');
   finally
     Doc.Free;
   end;

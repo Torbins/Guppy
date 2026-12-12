@@ -202,5 +202,44 @@ begin
     Doc.Free;
   end;
 
+  // ---- 25.b audit: multi-token class names + tag-name case rules ----
+  Doc := TGpDocument.Parse('<body><div id=a class="x y"></div><div id=b class="x"></div><span id=c class="y x"></span></body>');
+  try
+    Coll := Doc.GetElementsByClassName('x y');
+    try
+      Check(Coll.Length = 2, 'GetElementsByClassName two tokens');
+    finally Coll.Free; end;
+    Coll := Doc.GetElementsByClassName('  y   x ');
+    try
+      Check(Coll.Length = 2, 'GetElementsByClassName tokens whitespace-trimmed');
+    finally Coll.Free; end;
+    Coll := Doc.GetElementsByClassName('');
+    try
+      Check(Coll.Length = 0, 'GetElementsByClassName empty');
+    finally Coll.Free; end;
+    Coll := Doc.GetElementsByClassName('x z');
+    try
+      Check(Coll.Length = 0, 'GetElementsByClassName missing token');
+    finally Coll.Free; end;
+  finally Doc.Free; end;
+
+  Doc := TGpDocument.Parse('<body><DIV id=a></DIV><svg><rect id=r></rect><foreignObject id=f></foreignObject></svg></body>');
+  try
+    Coll := Doc.GetElementsByTagName('DIV');
+    try Check(Coll.Length = 1, 'GetElementsByTagName HTML name case-insensitive'); finally Coll.Free; end;
+    Coll := Doc.GetElementsByTagName('div');
+    try Check(Coll.Length = 1, 'GetElementsByTagName HTML lowercase'); finally Coll.Free; end;
+    Coll := Doc.GetElementsByTagName('RECT');
+    try Check(Coll.Length = 0, 'GetElementsByTagName foreign name exact'); finally Coll.Free; end;
+    Coll := Doc.GetElementsByTagName('rect');
+    try Check(Coll.Length = 1, 'GetElementsByTagName foreign lowercase'); finally Coll.Free; end;
+    Coll := Doc.GetElementsByTagName('foreignObject');
+    try Check(Coll.Length = 1, 'GetElementsByTagName foreignObject exact'); finally Coll.Free; end;
+    Coll := Doc.GetElementsByTagName('foreignobject');
+    try Check(Coll.Length = 0, 'GetElementsByTagName foreignObject case matters'); finally Coll.Free; end;
+    Coll := Doc.GetElementsByTagName('*');
+    try Check(Coll.Length >= 5, 'GetElementsByTagName *'); finally Coll.Free; end;
+  finally Doc.Free; end;
+
   Writeln('GpDomHTMLCollectionTests PASS');
 end.

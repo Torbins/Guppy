@@ -48,7 +48,7 @@ begin
     Check(DivEl <> nil, 'GetElementById');
     Check(DivEl.TagName = 'div', 'TagName');
     Check(DivEl.Id = 'root', 'Id');
-    Check(DivEl.ClassName = 'a b c', 'ClassName');
+    Check(DivEl.ClassNameAttr = 'a b c', 'ClassNameAttr');
     Check(DivEl.HasClass('a'), 'HasClass a');
     Check(DivEl.HasClass('c'), 'HasClass c');
     Check(not DivEl.HasClass('z'), 'not HasClass');
