@@ -127,6 +127,8 @@ var
   OtherUrl: TGpUrl;
   Cancel: TGpCancellation;
   CancelThread: TThread;
+  StreamText: string;
+  StreamChunks: Integer;
 begin
   BaseUrl := TrimTrailingSlash(ABaseUrlRaw);
   SinkObj := TGpHttpSinkHttpClient.Create;
@@ -166,6 +168,28 @@ begin
     R := Client.Get(BaseUrl + '/redirect');
     Check(R.IsOk, AName + ' MaxRedirects=1 ok');
     Client.MaxRedirects := CDefaultMaxRedirects;
+
+    { Streaming send against the real transport: chunks concatenate to
+      the full body and the returned response is fully populated. }
+    Check(TGpUrl.TryParse(BaseUrl + '/stream', Url), AName + ' stream URL parses');
+    Req := TGpRequest.GetUrl(Url);
+    StreamText := '';
+    StreamChunks := 0;
+    R := Client.SendStreaming(Req,
+      procedure(const AChunk: TBytes)
+      begin
+        Inc(StreamChunks);
+        StreamText := StreamText + TEncoding.UTF8.GetString(AChunk);
+      end);
+    Check(R.IsOk, AName + ' streaming ok');
+    if R.IsOk then
+    begin
+      CheckStr(StreamText, 'part1-part2-part3', AName + ' streamed body');
+      CheckStr(BodyText(R.Value), 'part1-part2-part3', AName + ' streaming response body');
+      Check(StreamChunks >= 1, AName + ' streaming chunks delivered');
+    end
+    else
+      Writeln('  ', R.Error.Code, ': ', R.Error.Message);
 
     { Request method, headers, body. }
     Check(TGpUrl.TryParse(BaseUrl + '/echo', Url), AName + ' POST URL parses');

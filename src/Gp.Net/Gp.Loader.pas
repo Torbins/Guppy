@@ -118,6 +118,8 @@ type
     FSinkFactory: TGpLoaderSinkFactory;
     FCookieJar: TGpCookieJar;
     FCache: TGpCache;
+    FCookiesEnabled: Boolean;
+    FCookieAcceptProc: TGpCookieAcceptProc;
     FBlobs: TDictionary<string, TGpLoaderBlobEntry>;
     FBlobLock: TCriticalSection;
     function CreateClient: TGpHttpClient;
@@ -139,11 +141,16 @@ type
     { Synchronous load. ACancellation is not owned. }
     function Load(const AUrl: string; const ACancellation: TGpCancellation = nil): TGpLoadResult;
     { Load with chunk delivery: AOnChunk (if assigned) receives the body
-      in order, in slices of AChunkSize bytes (<=0 = single slice), before
-      the result is returned; file: bodies are read and delivered
-      incrementally. Chunks already delivered stay delivered if a later
-      error (too large, cancelled) fails the load. The returned resource
-      still carries the whole Body. }
+      in order, in slices of AChunkSize bytes (<=0 = transport slices as
+      they arrive), before the result is returned. file: bodies are read
+      and delivered incrementally; http(s)/data: go through
+      TGpHttpClient.SendStreaming when the sink supports it (chunks
+      delivered as downloaded, with the size cap and cancellation
+      cancelling the inner token between chunks), otherwise the fetched
+      body is sliced after the fact. Chunks already delivered stay
+      delivered if a later error (too large, cancelled) fails the load.
+      AOnChunk must not raise. The returned resource still carries the
+      whole Body. }
     function LoadChunked(const AUrl: string; const ACancellation: TGpCancellation = nil;
       const AOnChunk: TGpLoadChunkProc = nil; const AChunkSize: Integer = 65536): TGpLoadResult;
     { Registers an in-memory blob and returns its blob: URL for Load.
@@ -156,6 +163,12 @@ type
       (sequential loads and LoadMany workers alike). Thread-safe. }
     property CookieJar: TGpCookieJar read FCookieJar;
     property Cache: TGpCache read FCache;
+    { When True (default), clients use the shared jar; when False, each
+      client gets a throwaway jar, so no cookies are sent or persisted. }
+    property CookiesEnabled: Boolean read FCookiesEnabled write FCookiesEnabled;
+    { Optional per-cookie accept policy copied to every client
+      (nil = accept all). }
+    property CookieAcceptProc: TGpCookieAcceptProc read FCookieAcceptProc write FCookieAcceptProc;
     { Maximum redirects followed per load (applied to each client). }
     property MaxRedirects: Integer read FMaxRedirects write FMaxRedirects;
     { Parallel load of AUrls; results are in input order. One worker per
@@ -649,7 +662,39 @@ begin
   else if Ext = '.m3u8' then
     Result := TGpMimeType.Parse('application/vnd.apple.mpegurl')
   else if (Ext = '.exe') or (Ext = '.dll') then
-    Result := TGpMimeType.Parse('application/vnd.microsoft.portable-executable');
+    Result := TGpMimeType.Parse('application/vnd.microsoft.portable-executable')
+  else if (Ext = '.tif') or (Ext = '.tiff') then
+    Result := TGpMimeType.Parse('image/tiff')
+  else if Ext = '.cur' then
+    Result := TGpMimeType.Parse('image/x-icon')
+  else if (Ext = '.mpg') or (Ext = '.mpeg') then
+    Result := TGpMimeType.Parse('video/mpeg')
+  else if Ext = '.mov' then
+    Result := TGpMimeType.Parse('video/quicktime')
+  else if Ext = '.avi' then
+    Result := TGpMimeType.Parse('video/x-msvideo')
+  else if Ext = '.mkv' then
+    Result := TGpMimeType.Parse('video/x-matroska')
+  else if Ext = '.doc' then
+    Result := TGpMimeType.Parse('application/msword')
+  else if Ext = '.docx' then
+    Result := TGpMimeType.Parse('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+  else if Ext = '.xls' then
+    Result := TGpMimeType.Parse('application/vnd.ms-excel')
+  else if Ext = '.xlsx' then
+    Result := TGpMimeType.Parse('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  else if Ext = '.ppt' then
+    Result := TGpMimeType.Parse('application/vnd.ms-powerpoint')
+  else if Ext = '.pptx' then
+    Result := TGpMimeType.Parse('application/vnd.openxmlformats-officedocument.presentationml.presentation')
+  else if Ext = '.odt' then
+    Result := TGpMimeType.Parse('application/vnd.oasis.opendocument.text')
+  else if Ext = '.ods' then
+    Result := TGpMimeType.Parse('application/vnd.oasis.opendocument.spreadsheet')
+  else if Ext = '.odp' then
+    Result := TGpMimeType.Parse('application/vnd.oasis.opendocument.presentation')
+  else if Ext = '.epub' then
+    Result := TGpMimeType.Parse('application/epub+zip');
 end;
 
 function GpDefaultCharsetForMime(const AMime: TGpMimeType): string;
@@ -759,6 +804,8 @@ begin
   FSinkFactory := ASinkFactory;
   FCookieJar := TGpCookieJar.Create;
   FCache := TGpCache.Create;
+  FCookiesEnabled := True;
+  FCookieAcceptProc := nil;
   FBlobs := TDictionary<string, TGpLoaderBlobEntry>.Create;
   FBlobLock := TCriticalSection.Create;
 end;
@@ -785,8 +832,12 @@ begin
       Sink := TGpHttpSinkHttpClient.Create;
     if Sink <> nil then
     begin
-      Result := TGpHttpClient.Create(Sink, FCookieJar, FCache);
+      if FCookiesEnabled then
+        Result := TGpHttpClient.Create(Sink, FCookieJar, FCache)
+      else
+        Result := TGpHttpClient.Create(Sink, nil, FCache);
       Result.MaxRedirects := FMaxRedirects;
+      Result.CookieAcceptProc := FCookieAcceptProc;
     end;
   except
     Result := nil;
@@ -1258,6 +1309,78 @@ begin
 
   Request := TGpRequest.GetUrl(Url);
   Request.TimeoutMs := FTimeoutMs;
+  if Assigned(AOnChunk) then
+  begin
+    { Streaming delivery through an inner cancellation token: the size
+      cap and the caller's token both cancel it, and the transport
+      observes it between chunks. Transport chunks are re-sliced to
+      AChunkSize (when > 0) before reaching the caller's callback. }
+    var Inner := TGpCancellation.Create;
+    var Pending: TBytes := nil;
+    var StreamTotal: Int64 := 0;
+    var CapExceeded := False;
+    var StreamProc: TGpNetChunkProc := procedure(const AChunk: TBytes)
+      begin
+        Inc(StreamTotal, Length(AChunk));
+        if (FMaxResourceBytes > 0) and (StreamTotal > FMaxResourceBytes) then
+        begin
+          CapExceeded := True;
+          Inner.Cancel;
+          Exit;
+        end;
+        if (ACancellation <> nil) and ACancellation.IsCancelled then
+        begin
+          Inner.Cancel;
+          Exit;
+        end;
+        if AChunkSize > 0 then
+        begin
+          var OldLen := Length(Pending);
+          SetLength(Pending, OldLen + Length(AChunk));
+          if Length(AChunk) > 0 then
+            Move(AChunk[0], Pending[OldLen], Length(AChunk));
+          while Length(Pending) >= AChunkSize do
+          begin
+            if (ACancellation <> nil) and ACancellation.IsCancelled then
+            begin
+              Inner.Cancel;
+              Exit;
+            end;
+            AOnChunk(Copy(Pending, 0, AChunkSize));
+            if Length(Pending) > AChunkSize then
+              Move(Pending[AChunkSize], Pending[0], Length(Pending) - AChunkSize);
+            SetLength(Pending, Length(Pending) - AChunkSize);
+          end;
+        end
+        else
+          AOnChunk(AChunk);
+      end;
+    try
+      Request.Cancellation := Inner;
+      Sent := AClient.SendStreaming(Request, StreamProc);
+    finally
+      StreamProc := nil;
+      Inner.Free;
+    end;
+    if CapExceeded then
+      Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadTooLarge,
+        Format('Resource exceeds %d bytes', [FMaxResourceBytes]))));
+    if not Sent.IsOk then
+      Exit(TGpLoadResult.Err(MapNetError(Sent.Error)));
+    if (ACancellation <> nil) and ACancellation.IsCancelled then
+      Exit(TGpLoadResult.Err(
+        TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
+    Result := BuildResource(Url, Sent.Value, Source);
+    if Result.IsOk and (Length(Pending) > 0) then
+    begin
+      if (ACancellation <> nil) and ACancellation.IsCancelled then
+        Exit(TGpLoadResult.Err(
+          TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
+      AOnChunk(Copy(Pending, 0, Length(Pending)));
+    end;
+    Exit(Result);
+  end;
+
   Request.Cancellation := ACancellation;
   Sent := AClient.Send(Request);
   if not Sent.IsOk then
@@ -1266,13 +1389,6 @@ begin
     Exit(TGpLoadResult.Err(
       TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
   Result := BuildResource(Url, Sent.Value, Source);
-
-  { Chunk delivery for data:/http(s): sources (file: delivers during
-    its read; blob: delivered in its branch above). }
-  if Result.IsOk and Assigned(AOnChunk) and
-     not DeliverBody(Result.Value.Body, ACancellation, AUrl, AOnChunk, AChunkSize) then
-    Exit(TGpLoadResult.Err(
-      TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
 end;
 
 function TGpLoader.Load(const AUrl: string;

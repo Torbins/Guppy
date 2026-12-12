@@ -151,6 +151,24 @@ type
       : TGpResult<TGpResponse, TGpNetError>;
   end;
 
+  { Body chunk delivery for streaming sends. }
+  TGpNetChunkProc = reference to procedure(const AChunk: TBytes);
+
+  { Optional streaming transport. SendStreaming invokes AOnChunk with body
+    chunks in order as received and returns the response with an empty Body
+    (the body is conveyed by the callback). Redirect responses must drain
+    their body WITHOUT invoking AOnChunk. Sinks that do not implement this
+    interface are used whole-response by TGpHttpClient.SendStreaming. }
+  IGpHttpStreamSink = interface
+    ['{7E3A9C1D-4B2F-4A6E-9C5D-1F8E2B6A3D70}']
+    function SendStreaming(const ARequest: TGpRequest; const ACancellation: TGpCancellation;
+      const AOnChunk: TGpNetChunkProc): TGpResult<TGpResponse, TGpNetError>;
+  end;
+
+  { Cookie accept policy: return False to reject a parsed Set-Cookie. }
+  TGpCookieAcceptProc = reference to function(const ACookie: TGpCookie;
+    const AUrl: TGpUrl): Boolean;
+
   { HTTP client: scheme dispatch (data:, file:, http:, https:), redirect
     following, timeout, cancellation, cookies, cache. Not Gecko netwerk. }
   TGpHttpClient = class
@@ -161,9 +179,15 @@ type
     FOwnsCookieJar: Boolean;
     FOwnsCache: Boolean;
     FMaxRedirects: Integer;
-    function SendHttp(const ARequest: TGpRequest): TGpResult<TGpResponse, TGpNetError>;
-    function SendData(const AUrl: TGpUrl): TGpResult<TGpResponse, TGpNetError>;
-    function SendFile(const AUrl: TGpUrl): TGpResult<TGpResponse, TGpNetError>;
+    FCookieAcceptProc: TGpCookieAcceptProc;
+    function SendCore(const ARequest: TGpRequest; const AOnChunk: TGpNetChunkProc)
+      : TGpResult<TGpResponse, TGpNetError>;
+    function SendHttp(const ARequest: TGpRequest; const AOnChunk: TGpNetChunkProc)
+      : TGpResult<TGpResponse, TGpNetError>;
+    function SendData(const AUrl: TGpUrl; const AOnChunk: TGpNetChunkProc)
+      : TGpResult<TGpResponse, TGpNetError>;
+    function SendFile(const AUrl: TGpUrl; const ACancellation: TGpCancellation;
+      const AOnChunk: TGpNetChunkProc): TGpResult<TGpResponse, TGpNetError>;
     procedure StoreSetCookies(const AResponse: TGpResponse);
   public
     constructor Create(const ASink: IGpHttpSink); overload;
@@ -176,7 +200,14 @@ type
     property CookieJar: TGpCookieJar read FCookieJar;
     property Cache: TGpCache read FCache;
     property MaxRedirects: Integer read FMaxRedirects write FMaxRedirects;
+    { Optional cookie accept policy (nil = accept all). Must not raise. }
+    property CookieAcceptProc: TGpCookieAcceptProc read FCookieAcceptProc write FCookieAcceptProc;
     function Send(const ARequest: TGpRequest): TGpResult<TGpResponse, TGpNetError>;
+    { Like Send, but AOnChunk (if assigned) receives the final response
+      body in chunks as they are obtained (redirect hop bodies are not
+      delivered). The returned response Body is still fully populated. }
+    function SendStreaming(const ARequest: TGpRequest; const AOnChunk: TGpNetChunkProc)
+      : TGpResult<TGpResponse, TGpNetError>;
     function Get(const AUrl: string): TGpResult<TGpResponse, TGpNetError>; overload;
     function GetUrl(const AUrl: TGpUrl): TGpResult<TGpResponse, TGpNetError>; overload;
   end;
@@ -686,8 +717,31 @@ begin
   end;
 end;
 
-function TGpHttpClient.Send(const ARequest: TGpRequest): TGpResult<TGpResponse,
-  TGpNetError>;
+function IsRedirectStatus(const AStatusCode: Integer): Boolean; inline;
+begin
+  Result := (AStatusCode = 301) or (AStatusCode = 302) or (AStatusCode = 303) or
+    (AStatusCode = 307) or (AStatusCode = 308);
+end;
+
+procedure DeliverSlices(const ABody: TBytes; const AOnChunk: TGpNetChunkProc);
+var
+  Offset, N: Integer;
+begin
+  if not Assigned(AOnChunk) then
+    Exit;
+  Offset := 0;
+  while Offset < Length(ABody) do
+  begin
+    N := Length(ABody) - Offset;
+    if N > 65536 then
+      N := 65536;
+    AOnChunk(Copy(ABody, Offset, N));
+    Inc(Offset, N);
+  end;
+end;
+
+function TGpHttpClient.SendCore(const ARequest: TGpRequest;
+  const AOnChunk: TGpNetChunkProc): TGpResult<TGpResponse, TGpNetError>;
 var
   Url: TGpUrl;
   Redirects: Integer;
@@ -730,11 +784,11 @@ begin
     Req.Cancellation := Cancellation;
 
     if Url.IsData then
-      Resp := SendData(Url)
+      Resp := SendData(Url, AOnChunk)
     else if Url.IsFile then
-      Resp := SendFile(Url)
+      Resp := SendFile(Url, Cancellation, AOnChunk)
     else if Url.IsHttp or Url.IsHttps then
-      Resp := SendHttp(Req)
+      Resp := SendHttp(Req, AOnChunk)
     else
       Exit(TGpResult<TGpResponse, TGpNetError>.Err(
         TGpNetError.Create(GpNetUnsupportedScheme,
@@ -749,9 +803,7 @@ begin
     StatusCode := Resp.Value.StatusCode;
 
     { Follow redirects. }
-    IsRedirect :=
-      (StatusCode = 301) or (StatusCode = 302) or (StatusCode = 303) or
-      (StatusCode = 307) or (StatusCode = 308);
+    IsRedirect := IsRedirectStatus(StatusCode);
     if IsRedirect then
     begin
       Location := Resp.Value.Headers.Get('Location');
@@ -783,6 +835,17 @@ begin
   Result := Resp;
 end;
 
+function TGpHttpClient.Send(const ARequest: TGpRequest): TGpResult<TGpResponse, TGpNetError>;
+begin
+  Result := SendCore(ARequest, nil);
+end;
+
+function TGpHttpClient.SendStreaming(const ARequest: TGpRequest;
+  const AOnChunk: TGpNetChunkProc): TGpResult<TGpResponse, TGpNetError>;
+begin
+  Result := SendCore(ARequest, AOnChunk);
+end;
+
 function TGpHttpClient.Get(const AUrl: string): TGpResult<TGpResponse, TGpNetError>;
 begin
   Result := Send(TGpRequest.Get(AUrl));
@@ -795,8 +858,8 @@ end;
 
 { ---------- scheme: data: ---------- }
 
-function TGpHttpClient.SendData(const AUrl: TGpUrl): TGpResult<TGpResponse,
-  TGpNetError>;
+function TGpHttpClient.SendData(const AUrl: TGpUrl; const AOnChunk: TGpNetChunkProc)
+  : TGpResult<TGpResponse, TGpNetError>;
 var
   MimeType: string;
   Data: TBytes;
@@ -815,16 +878,20 @@ begin
   Reply.Headers.Add('Content-Type', MimeType);
   Reply.Headers.Add('Content-Length', IntToStr(Length(Data)));
   Reply.Body := Copy(Data, 0, Length(Data));
+  DeliverSlices(Reply.Body, AOnChunk);
   Result := TGpResult<TGpResponse, TGpNetError>.Ok(Reply);
 end;
 
 { ---------- scheme: file: ---------- }
 
-function TGpHttpClient.SendFile(const AUrl: TGpUrl): TGpResult<TGpResponse,
-  TGpNetError>;
+function TGpHttpClient.SendFile(const AUrl: TGpUrl; const ACancellation: TGpCancellation;
+  const AOnChunk: TGpNetChunkProc): TGpResult<TGpResponse, TGpNetError>;
 var
   Path: string;
   Reply: TGpResponse;
+  Stream: TFileStream;
+  Buffer, Body: TBytes;
+  N, Total: Integer;
 begin
   Result := Default(TGpResult<TGpResponse, TGpNetError>);
   Path := AUrl.FilePath;
@@ -842,7 +909,36 @@ begin
     Reply.StatusText := 'OK';
     Reply.Url := AUrl;
     Reply.Headers := Default(TGpHeaders);
-    Reply.Body := TFile.ReadAllBytes(Path);
+    if Assigned(AOnChunk) then
+    begin
+      Stream := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+      try
+        SetLength(Buffer, 65536);
+        if Stream.Size > 0 then
+          SetLength(Body, Integer(Stream.Size));
+        Total := 0;
+        while True do
+        begin
+          if (ACancellation <> nil) and ACancellation.IsCancelled then
+            Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+              TGpNetError.Create(GpNetCancelled, 'Request cancelled')));
+          N := Stream.Read(Buffer[0], Length(Buffer));
+          if N = 0 then
+            Break;
+          if Total + N > Length(Body) then
+            SetLength(Body, Total + N);
+          Move(Buffer[0], Body[Total], N);
+          Inc(Total, N);
+          AOnChunk(Copy(Buffer, 0, N));
+        end;
+        SetLength(Body, Total);
+      finally
+        Stream.Free;
+      end;
+      Reply.Body := Body;
+    end
+    else
+      Reply.Body := TFile.ReadAllBytes(Path);
     Reply.Headers.Add('Content-Length', IntToStr(Length(Reply.Body)));
     Result := TGpResult<TGpResponse, TGpNetError>.Ok(Reply);
   except
@@ -854,40 +950,84 @@ end;
 
 { ---------- scheme: http:/https: (via sink) ---------- }
 
-function TGpHttpClient.SendHttp(const ARequest: TGpRequest): TGpResult<TGpResponse,
-  TGpNetError>;
+function TGpHttpClient.SendHttp(const ARequest: TGpRequest; const AOnChunk: TGpNetChunkProc)
+  : TGpResult<TGpResponse, TGpNetError>;
 var
   Req: TGpRequest;
   Cached: TGpOption<TGpResponse>;
   Expires: TDateTime;
+  ReqCC: string;
+  StreamSink: IGpHttpStreamSink;
+  Accum: TBytes;
 begin
   Result := Default(TGpResult<TGpResponse, TGpNetError>);
   Req := ARequest;
-  { Cache lookup for GET (unless the request says no-cache). }
-  if (Req.Method = hmGet) and
-     (Pos('no-cache', LowerAscii(Req.Headers.Get('Cache-Control'))) = 0) then
+  ReqCC := LowerAscii(Req.Headers.Get('Cache-Control'));
+  { Cache lookup for GET (skipped for Authorization / no-store / no-cache). }
+  if (Req.Method = hmGet) and (Req.Headers.Get('Authorization') = '') and
+     (Pos('no-cache', ReqCC) = 0) and (Pos('no-store', ReqCC) = 0) then
   begin
     Cached := FCache.Get(Req.Url);
     if Cached.IsSome then
+    begin
+      DeliverSlices(Cached.Value.Body, AOnChunk);
       Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Cached.Value));
+    end;
   end;
   { Attach cookies from the jar. }
   if FCookieJar.Get(Req.Url) <> '' then
     Req.Headers.Add('Cookie', FCookieJar.Get(Req.Url));
 
-  try
-    Result := FSink.Send(Req, ARequest.Cancellation);
-  except
-    on E: Exception do
-      Exit(TGpResult<TGpResponse, TGpNetError>.Err(
-        TGpNetError.Create(GpNetConnectionFailed, E.Message)));
+  if Assigned(AOnChunk) and Supports(FSink, IGpHttpStreamSink, StreamSink) then
+  begin
+    Accum := nil;
+    try
+      Result := StreamSink.SendStreaming(Req, ARequest.Cancellation,
+        procedure(const AChunk: TBytes)
+        var
+          OldLen: Integer;
+        begin
+          OldLen := Length(Accum);
+          SetLength(Accum, OldLen + Length(AChunk));
+          if Length(AChunk) > 0 then
+            Move(AChunk[0], Accum[OldLen], Length(AChunk));
+          AOnChunk(AChunk);
+        end);
+    except
+      on E: Exception do
+        Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetConnectionFailed, E.Message)));
+    end;
+    if not Result.IsOk then
+      Exit;
+    var StreamedResp := Result.Value;
+    StreamedResp.Body := Accum;
+    Result := TGpResult<TGpResponse, TGpNetError>.Ok(StreamedResp);
+  end
+  else
+  begin
+    try
+      Result := FSink.Send(Req, ARequest.Cancellation);
+    except
+      on E: Exception do
+        Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetConnectionFailed, E.Message)));
+    end;
+    if not Result.IsOk then
+      Exit;
+    { Whole-response fallback: replay slices for non-redirect responses. }
+    if Assigned(AOnChunk) and not IsRedirectStatus(Result.Value.StatusCode) then
+      DeliverSlices(Result.Value.Body, AOnChunk);
   end;
-  if not Result.IsOk then
-    Exit;
 
   { Store Set-Cookie cookies from the response. }
   StoreSetCookies(Result.Value);
+  { Cache only plain, variant-free GET 200 responses: no Authorization
+    request, no Vary / Set-Cookie / no-store response, no no-store request. }
   if (Req.Method = hmGet) and (Result.Value.StatusCode = 200) and
+     (Req.Headers.Get('Authorization') = '') and (Pos('no-store', ReqCC) = 0) and
+     (Result.Value.Headers.Get('Vary') = '') and
+     (Length(Result.Value.Headers.GetAll('Set-Cookie')) = 0) and
      CacheExpiryFor(Result.Value, Expires) then
     FCache.Put(Req.Url, Result.Value, Expires);
 end;
@@ -979,6 +1119,8 @@ begin
     if (not HasMaxAge) and (ExpiresText <> '') then
       TryParseHttpDate(ExpiresText, Cookie.Expires);
 
+    if Assigned(FCookieAcceptProc) and not FCookieAcceptProc(Cookie, AResponse.Url) then
+      Continue;
     FCookieJar.Add(Cookie);
   end;
 end;

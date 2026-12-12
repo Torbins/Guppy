@@ -49,6 +49,7 @@ type
     BodyText: string;
     BodyBytes: TBytes;
     SetCookie: string;
+    VaryValue: string;
     CacheMaxAge: Integer;
     CacheControlRaw: string;
     RedirectTo: string;
@@ -65,13 +66,20 @@ type
     property Instances: Integer read FInstances;
   end;
 
-  TGpMockSink = class(TInterfacedObject, IGpHttpSink)
+  TGpMockSink = class(TInterfacedObject, IGpHttpSink, IGpHttpStreamSink)
   strict private
     FShared: TGpMockShared;
+    function PreSend(const ACancellation: TGpCancellation;
+      out AResult: TGpResult<TGpResponse, TGpNetError>): Boolean;
+    function MakeResponse(const ARequest: TGpRequest; out AResponse: TGpResponse;
+      out ABody: TBytes): Boolean;
   public
     constructor Create(const AShared: TGpMockShared);
     function Send(const ARequest: TGpRequest;
       const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+    function SendStreaming(const ARequest: TGpRequest;
+      const ACancellation: TGpCancellation; const AOnChunk: TGpNetChunkProc)
+      : TGpResult<TGpResponse, TGpNetError>;
   end;
 
   TCancelAfterDelay = class(TThread)
@@ -152,64 +160,140 @@ begin
   FShared := AShared;
 end;
 
+function TGpMockSink.PreSend(const ACancellation: TGpCancellation;
+  out AResult: TGpResult<TGpResponse, TGpNetError>): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := False;
+  AResult := Default(TGpResult<TGpResponse, TGpNetError>);
+  if FShared.Mode = mmBlock then
+  begin
+    Tries := 0;
+    while True do
+    begin
+      if (ACancellation <> nil) and ACancellation.IsCancelled then
+      begin
+        AResult := TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetCancelled, 'mock cancelled'));
+        Exit(True);
+      end;
+      Inc(Tries);
+      if Tries > 2000 then
+      begin
+        AResult := TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetTimeout, 'mock block limit'));
+        Exit(True);
+      end;
+      Sleep(2);
+    end;
+  end;
+  if FShared.DelayMs > 0 then
+    Sleep(FShared.DelayMs);
+  if FShared.Mode = mmNetError then
+  begin
+    AResult := TGpResult<TGpResponse, TGpNetError>.Err(
+      TGpNetError.Create(FShared.NetCode, 'mock net error'));
+    Exit(True);
+  end;
+end;
+
+function TGpMockSink.MakeResponse(const ARequest: TGpRequest;
+  out AResponse: TGpResponse; out ABody: TBytes): Boolean;
+begin
+  AResponse := Default(TGpResponse);
+  AResponse.StatusCode := 200;
+  AResponse.StatusText := 'OK';
+  AResponse.Url := ARequest.Url;
+  AResponse.Headers := Default(TGpHeaders);
+  ABody := nil;
+  Result := False;
+  if (FShared.RedirectTo <> '') and (Pos('/redir', ARequest.Url.Serialize) > 0) then
+  begin
+    AResponse.StatusCode := 302;
+    AResponse.StatusText := 'Found';
+    AResponse.Headers.Add('Location', FShared.RedirectTo);
+    Exit(True);
+  end;
+  if FShared.ContentType <> '' then
+    AResponse.Headers.Add('Content-Type', FShared.ContentType);
+  if FShared.SetCookie <> '' then
+    AResponse.Headers.Add('Set-Cookie', FShared.SetCookie);
+  if FShared.VaryValue <> '' then
+    AResponse.Headers.Add('Vary', FShared.VaryValue);
+  if FShared.CacheControlRaw <> '' then
+    AResponse.Headers.Add('Cache-Control', FShared.CacheControlRaw)
+  else if FShared.CacheMaxAge > 0 then
+    AResponse.Headers.Add('Cache-Control', 'max-age=' + IntToStr(FShared.CacheMaxAge));
+  if FShared.StatusCode <> 0 then
+    AResponse.StatusCode := FShared.StatusCode;
+  if Length(FShared.BodyBytes) > 0 then
+    ABody := Copy(FShared.BodyBytes)
+  else
+    ABody := TEncoding.UTF8.GetBytes(FShared.BodyText);
+  AResponse.Headers.Add('Content-Length', IntToStr(Length(ABody)));
+end;
+
 function TGpMockSink.Send(const ARequest: TGpRequest;
   const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
 var
   Response: TGpResponse;
-  Tries: Integer;
+  ABody: TBytes;
+  Pre: TGpResult<TGpResponse, TGpNetError>;
 begin
   FShared.BeginCall;
   FShared.NoteRequest(ARequest);
   try
-    if FShared.Mode = mmBlock then
+    if PreSend(ACancellation, Pre) then
     begin
-      Tries := 0;
-      while True do
-      begin
-        if (ACancellation <> nil) and ACancellation.IsCancelled then
-          Exit(TGpResult<TGpResponse, TGpNetError>.Err(
-            TGpNetError.Create(GpNetCancelled, 'mock cancelled')));
-        Inc(Tries);
-        if Tries > 2000 then
-          Exit(TGpResult<TGpResponse, TGpNetError>.Err(
-            TGpNetError.Create(GpNetTimeout, 'mock block limit')));
-        Sleep(2);
-      end;
+      Result := Pre;
+      Exit;
     end;
-    if FShared.DelayMs > 0 then
-      Sleep(FShared.DelayMs);
-    if FShared.Mode = mmNetError then
-      Exit(TGpResult<TGpResponse, TGpNetError>.Err(
-        TGpNetError.Create(FShared.NetCode, 'mock net error')));
 
-    Response := Default(TGpResponse);
-    Response.StatusCode := 200;
-    Response.StatusText := 'OK';
-    Response.Url := ARequest.Url;
-    Response.Headers := Default(TGpHeaders);
-    if (FShared.RedirectTo <> '') and (Pos('/redir', ARequest.Url.Serialize) > 0) then
+    MakeResponse(ARequest, Response, ABody);
+    Response.Body := ABody;
+    Result := TGpResult<TGpResponse, TGpNetError>.Ok(Response);
+  finally
+    FShared.EndCall;
+  end;
+end;
+
+function TGpMockSink.SendStreaming(const ARequest: TGpRequest;
+  const ACancellation: TGpCancellation; const AOnChunk: TGpNetChunkProc)
+  : TGpResult<TGpResponse, TGpNetError>;
+var
+  Response: TGpResponse;
+  ABody: TBytes;
+  Pre: TGpResult<TGpResponse, TGpNetError>;
+  Offset, N: Integer;
+begin
+  FShared.BeginCall;
+  FShared.NoteRequest(ARequest);
+  try
+    if PreSend(ACancellation, Pre) then
     begin
-      Response.StatusCode := 302;
-      Response.StatusText := 'Found';
-      Response.Headers.Add('Location', FShared.RedirectTo);
+      Result := Pre;
+      Exit;
+    end;
+    if MakeResponse(ARequest, Response, ABody) then
+    begin
+      { Redirect: drain silently, no chunks (streaming contract). }
       Result := TGpResult<TGpResponse, TGpNetError>.Ok(Response);
       Exit;
     end;
-    if FShared.ContentType <> '' then
-      Response.Headers.Add('Content-Type', FShared.ContentType);
-    if FShared.SetCookie <> '' then
-      Response.Headers.Add('Set-Cookie', FShared.SetCookie);
-    if FShared.CacheControlRaw <> '' then
-      Response.Headers.Add('Cache-Control', FShared.CacheControlRaw)
-    else if FShared.CacheMaxAge > 0 then
-      Response.Headers.Add('Cache-Control', 'max-age=' + IntToStr(FShared.CacheMaxAge));
-    if FShared.StatusCode <> 0 then
-      Response.StatusCode := FShared.StatusCode;
-    if Length(FShared.BodyBytes) > 0 then
-      Response.Body := Copy(FShared.BodyBytes)
-    else
-      Response.Body := TEncoding.UTF8.GetBytes(FShared.BodyText);
-    Response.Headers.Add('Content-Length', IntToStr(Length(Response.Body)));
+    Offset := 0;
+    while Offset < Length(ABody) do
+    begin
+      if (ACancellation <> nil) and ACancellation.IsCancelled then
+        Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetCancelled, 'mock cancelled')));
+      N := Length(ABody) - Offset;
+      if N > 7 then
+        N := 7;
+      if Assigned(AOnChunk) then
+        AOnChunk(Copy(ABody, Offset, N));
+      Inc(Offset, N);
+    end;
     Result := TGpResult<TGpResponse, TGpNetError>.Ok(Response);
   finally
     FShared.EndCall;
@@ -390,6 +474,17 @@ begin
         'utf-8', 'json default charset');
       CheckStr(GpDefaultCharsetForMime(TGpMimeType.Parse('image/png')),
         '', 'image default charset');
+
+      { Extension MIME table (expanded subset). }
+      CheckStr(GpMimeTypeForPath('a.csv').Serialize, 'text/csv', 'ext csv');
+      CheckStr(GpMimeTypeForPath('a.md').Serialize, 'text/markdown', 'ext md');
+      CheckStr(GpMimeTypeForPath('a.yaml').Serialize, 'application/yaml', 'ext yaml');
+      CheckStr(GpMimeTypeForPath('a.zip').Serialize, 'application/zip', 'ext zip');
+      CheckStr(GpMimeTypeForPath('a.docx').Serialize,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'ext docx');
+      CheckStr(GpMimeTypeForPath('a.epub').Serialize, 'application/epub+zip', 'ext epub');
+      CheckStr(GpMimeTypeForPath('a.mkv').Serialize, 'video/x-matroska', 'ext mkv');
+      Check(not GpMimeTypeForPath('a.zzzunknown').IsValid, 'ext unknown invalid');
 
       { ---------- http via mock sink ---------- }
       R := Loader.Load('http://example.test/a');
@@ -836,6 +931,33 @@ begin
         Check(Loader.CookieJar.Count >= 1, 'parallel cookie stored');
         Shared.SetCookie := '';
 
+        { Cookie accept policy: rejected cookies are not stored. }
+        Loader.CookieJar.Clear;
+        Loader.CookieAcceptProc := function(const ACookie: TGpCookie; const AUrl: TGpUrl): Boolean
+          begin
+            Result := ACookie.Name <> 'blocked';
+          end;
+        Shared.SetCookie := 'blocked=1; Path=/';
+        R := Loader.Load('http://example.test/policy1');
+        Check(R.IsOk, 'cookie policy load');
+        CheckInt(Loader.CookieJar.Count, 0, 'rejected cookie not stored');
+        Shared.SetCookie := 'allowed=1; Path=/';
+        R := Loader.Load('http://example.test/policy2');
+        Check(R.IsOk, 'cookie policy allowed load');
+        Check(Loader.CookieJar.Count >= 1, 'allowed cookie stored');
+        Loader.CookieAcceptProc := nil;
+        Loader.CookieJar.Clear;
+        { Cookies disabled: nothing persists between loads. }
+        Loader.CookiesEnabled := False;
+        Shared.SetCookie := 'off=1; Path=/';
+        R := Loader.Load('http://example.test/policy3');
+        Check(R.IsOk, 'cookies disabled load');
+        CheckInt(Loader.CookieJar.Count, 0, 'disabled cookies not stored');
+        Shared.SetCookie := '';
+        R := Loader.Load('http://example.test/policy4');
+        Check(R.IsOk and (Shared.LastCookieHeader = ''), 'disabled cookies not sent');
+        Loader.CookiesEnabled := True;
+
         { ---------- shared cache ---------- }
         Shared.CacheMaxAge := 60;
         Shared.BodyText := 'cached-body';
@@ -860,6 +982,27 @@ begin
         R := Loader.Load('http://example.test/cacheme');
         Check(R.IsOk, 'cache after clear load');
         CheckInt(Shared.Calls, CallsAfterNoStore1 + 2, 'cleared cache misses');
+        { Vary responses are never cached (conservative correctness). }
+        Shared.CacheMaxAge := 60;
+        Shared.VaryValue := 'Accept-Language';
+        R := Loader.Load('http://example.test/varyme');
+        Check(R.IsOk, 'vary first load');
+        var CallsAfterVary1 := Shared.Calls;
+        R := Loader.Load('http://example.test/varyme');
+        Check(R.IsOk, 'vary second load');
+        CheckInt(Shared.Calls, CallsAfterVary1 + 1, 'vary response not cached');
+        Shared.VaryValue := '';
+        { Set-Cookie responses are not cached (but the cookie is stored). }
+        Shared.SetCookie := 'vc=1; Path=/';
+        R := Loader.Load('http://example.test/cookcache');
+        Check(R.IsOk, 'cookcache first load');
+        var CallsAfterCook1 := Shared.Calls;
+        R := Loader.Load('http://example.test/cookcache');
+        Check(R.IsOk, 'cookcache second load');
+        CheckInt(Shared.Calls, CallsAfterCook1 + 1, 'set-cookie response not cached');
+        Shared.SetCookie := '';
+        Shared.CacheMaxAge := 0;
+        Loader.CookieJar.Clear;
 
         { ---------- redirects and loader redirect policy ---------- }
         Shared.RedirectTo := '/final';
@@ -928,6 +1071,65 @@ begin
           end, 3);
         Check(R.IsOk, 'chunked http ok');
         CheckStr(TEncoding.UTF8.GetString(ChunkAccum), 'mock body', 'chunked http content');
+        { Sink streaming engaged: with AChunkSize=0 the caller sees the
+          transport slices themselves (mock delivers 7-byte slices). }
+        ChunkAccum := nil;
+        ChunkCount := 0;
+        R := Loader.LoadChunked('http://example.test/streamed', nil,
+          procedure(const AChunk: TBytes)
+          begin
+            Inc(ChunkCount);
+            var OldLenS := Length(ChunkAccum);
+            SetLength(ChunkAccum, OldLenS + Length(AChunk));
+            Move(AChunk[0], ChunkAccum[OldLenS], Length(AChunk));
+          end, 0);
+        Check(R.IsOk, 'streamed http ok');
+        CheckInt(ChunkCount, 2, 'streamed transport slices');
+        CheckStr(TEncoding.UTF8.GetString(ChunkAccum), 'mock body', 'streamed http content');
+        { Cancellation mid-stream (user cancels inside first chunk). }
+        ChunkCancel := TGpCancellation.Create;
+        try
+          ChunkCount := 0;
+          R := Loader.LoadChunked('http://example.test/streamed', ChunkCancel,
+            procedure(const AChunk: TBytes)
+            begin
+              Inc(ChunkCount);
+              ChunkCancel.Cancel;
+            end, 0);
+          CheckInt(R.Error.Code, GpLoadCancelled, 'streamed cancel code');
+          CheckInt(ChunkCount, 1, 'streamed stopped at cancel');
+        finally
+          ChunkCancel.Free;
+        end;
+        { Size cap during streaming: first 7-byte slice already exceeds it,
+          nothing reaches the caller's callback. }
+        Loader.MaxResourceBytes := 4;
+        ChunkCount := 0;
+        R := Loader.LoadChunked('http://example.test/streamed', nil,
+          procedure(const AChunk: TBytes)
+          begin
+            Inc(ChunkCount);
+          end, 0);
+        CheckInt(R.Error.Code, GpLoadTooLarge, 'streamed cap code');
+        CheckInt(ChunkCount, 0, 'streamed cap delivers nothing');
+        Loader.MaxResourceBytes := CDefaultLoadMaxResourceBytes;
+        { Redirect hop bodies are not delivered when streaming. }
+        Shared.BodyText := 'final-body';
+        Shared.RedirectTo := '/final';
+        ChunkAccum := nil;
+        ChunkCount := 0;
+        R := Loader.LoadChunked('http://example.test/redir', nil,
+          procedure(const AChunk: TBytes)
+          begin
+            Inc(ChunkCount);
+            var OldLenR := Length(ChunkAccum);
+            SetLength(ChunkAccum, OldLenR + Length(AChunk));
+            Move(AChunk[0], ChunkAccum[OldLenR], Length(AChunk));
+          end, 3);
+        Check(R.IsOk, 'streamed redirect ok');
+        CheckStr(TEncoding.UTF8.GetString(ChunkAccum), 'final-body', 'streamed redirect body only');
+        Shared.RedirectTo := '';
+        Shared.BodyText := 'mock body';
         { Cancellation during delivery stops with GpLoadCancelled. }
         ChunkCancel := TGpCancellation.Create;
         try

@@ -75,6 +75,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif self.path == "/echo-cookie":
             self._send(200, self.headers.get("Cookie", ""))
+        elif self.path == "/stream":
+            self.send_response(200, "OK")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            for part in (b"part1-", b"part2-", b"part3"):
+                self.wfile.write(part)
+                self.wfile.flush()
+                time.sleep(0.25)
         else:
             self._send(404, "unknown " + self.path, status="Not Found")
 

@@ -21,16 +21,20 @@ uses
 
 type
   { Default http:/https: transport for TGpHttpClient. }
-  TGpHttpSinkHttpClient = class(TInterfacedObject, IGpHttpSink)
+  TGpHttpSinkHttpClient = class(TInterfacedObject, IGpHttpSink, IGpHttpStreamSink)
   strict private
     FClient: THTTPClient;
     function GetValidateServerCertificateCallback: TValidateCertificateCallback;
     procedure SetValidateServerCertificateCallback(const AValue: TValidateCertificateCallback);
+    function ExecuteCore(const ARequest: TGpRequest; const ACancellation: TGpCancellation;
+      const AStream: TStream; out AContentBody: TBytes): TGpResult<TGpResponse, TGpNetError>;
   public
     constructor Create;
     destructor Destroy; override;
     function Send(const ARequest: TGpRequest; const ACancellation: TGpCancellation)
       : TGpResult<TGpResponse, TGpNetError>;
+    function SendStreaming(const ARequest: TGpRequest; const ACancellation: TGpCancellation;
+      const AOnChunk: TGpNetChunkProc): TGpResult<TGpResponse, TGpNetError>;
     property ValidateServerCertificateCallback: TValidateCertificateCallback
       read GetValidateServerCertificateCallback write SetValidateServerCertificateCallback;
   end;
@@ -53,7 +57,95 @@ type
 implementation
 
 uses
+  System.Generics.Collections,
   Gp.TextEncoding;
+
+type
+  { Write-only capture stream: THTTPClient writes the response body here
+    incrementally during Execute. Each Write is stored as one chunk;
+    a cancelled token aborts the download by raising. }
+  TGpForwardingStream = class(TStream)
+  strict private
+    FCancellation: TGpCancellation;
+    FChunks: TList<TBytes>;
+    FTotal: Int64;
+  public
+    constructor Create(const ACancellation: TGpCancellation);
+    destructor Destroy; override;
+    function Write(const ABuffer; ACount: Longint): Longint; override;
+    function Write(const ABuffer; ACount: NativeInt): NativeInt; override;
+    function Read(var ABuffer; ACount: Longint): Longint; override;
+    function Read(var ABuffer; ACount: NativeInt): NativeInt; override;
+    function Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64; override;
+    procedure SetSize(const ANewSize: Int64); override;
+    property Chunks: TList<TBytes> read FChunks;
+    property Total: Int64 read FTotal;
+  end;
+
+constructor TGpForwardingStream.Create(const ACancellation: TGpCancellation);
+begin
+  inherited Create;
+  FCancellation := ACancellation;
+  FChunks := TList<TBytes>.Create;
+  FTotal := 0;
+end;
+
+destructor TGpForwardingStream.Destroy;
+begin
+  FChunks.Free;
+  inherited;
+end;
+
+function TGpForwardingStream.Write(const ABuffer; ACount: Longint): Longint;
+var
+  Chunk: TBytes;
+begin
+  if (FCancellation <> nil) and FCancellation.IsCancelled then
+    raise Exception.Create('Request cancelled');
+  SetLength(Chunk, ACount);
+  if ACount > 0 then
+    Move(ABuffer, Chunk[0], ACount);
+  FChunks.Add(Chunk);
+  Inc(FTotal, ACount);
+  Result := ACount;
+end;
+
+function TGpForwardingStream.Write(const ABuffer; ACount: NativeInt): NativeInt;
+begin
+  Result := Write(ABuffer, Longint(ACount));
+end;
+
+function TGpForwardingStream.Read(var ABuffer; ACount: Longint): Longint;
+begin
+  raise EStreamError.Create('TGpForwardingStream is write-only');
+end;
+
+function TGpForwardingStream.Read(var ABuffer; ACount: NativeInt): NativeInt;
+begin
+  raise EStreamError.Create('TGpForwardingStream is write-only');
+end;
+
+function TGpForwardingStream.Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64;
+var
+  Target: Int64;
+begin
+  case AOrigin of
+    soBeginning: Target := AOffset;
+    soCurrent: Target := FTotal + AOffset;
+    soEnd: Target := FTotal + AOffset;
+  else
+    Target := FTotal;
+  end;
+  if Target <> FTotal then
+    raise EStreamError.Create('TGpForwardingStream is sequential write-only');
+  Result := FTotal;
+end;
+
+procedure TGpForwardingStream.SetSize(const ANewSize: Int64);
+begin
+  if ANewSize <> FTotal then
+    raise EStreamError.Create('TGpForwardingStream is sequential write-only');
+end;
 
 const
   CDefaultConnectTimeoutMs = 10000;
@@ -200,21 +292,21 @@ begin
   FClient.ValidateServerCertificateCallback := AValue;
 end;
 
-function TGpHttpSinkHttpClient.Send(const ARequest: TGpRequest;
-  const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+function TGpHttpSinkHttpClient.ExecuteCore(const ARequest: TGpRequest;
+  const ACancellation: TGpCancellation; const AStream: TStream;
+  out AContentBody: TBytes): TGpResult<TGpResponse, TGpNetError>;
 var
   Req: IHTTPRequest;
   Resp: IHTTPResponse;
   RequestStream: TBytesStream;
-  ResponseStream: TMemoryStream;
   Monitor: TCancellationMonitor;
   I: Integer;
   H: TGpHeader;
   Reply: TGpResponse;
 begin
   Result := Default(TGpResult<TGpResponse, TGpNetError>);
+  AContentBody := nil;
   RequestStream := nil;
-  ResponseStream := TMemoryStream.Create;
   Monitor := nil;
   try
     try
@@ -259,7 +351,7 @@ begin
         Monitor.Start;
       end;
 
-      Resp := FClient.Execute(Req, ResponseStream);
+      Resp := FClient.Execute(Req, AStream);
     except
       on E: Exception do
       begin
@@ -298,9 +390,9 @@ begin
     { Delphi moves Set-Cookie response headers into Resp.Cookies. }
     for I := 0 to Resp.Cookies.Count - 1 do
       Reply.Headers.Add('Set-Cookie', Resp.Cookies[I].GetServerCookie);
-    Reply.Body := ReadStreamToBytes(ResponseStream);
-    if Length(Reply.Body) = 0 then
-      Reply.Body := ReadStreamToBytes(Resp.ContentStream);
+    { Body bytes go to AStream; capture any ContentStream fallback here
+      (the caller decides which source wins, as Send historically did). }
+    AContentBody := ReadStreamToBytes(Resp.ContentStream);
 
     Result := TGpResult<TGpResponse, TGpNetError>.Ok(Reply);
   finally
@@ -311,7 +403,75 @@ begin
       Monitor.Free;
     end;
     RequestStream.Free;
+  end;
+end;
+
+function TGpHttpSinkHttpClient.Send(const ARequest: TGpRequest;
+  const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+var
+  ResponseStream: TMemoryStream;
+  ContentBody: TBytes;
+begin
+  Result := Default(TGpResult<TGpResponse, TGpNetError>);
+  ResponseStream := TMemoryStream.Create;
+  try
+    Result := ExecuteCore(ARequest, ACancellation, ResponseStream, ContentBody);
+    if Result.IsOk then
+    begin
+      var Reply := Result.Value;
+      Reply.Body := ReadStreamToBytes(ResponseStream);
+      if Length(Reply.Body) = 0 then
+        Reply.Body := ContentBody;
+      Result := TGpResult<TGpResponse, TGpNetError>.Ok(Reply);
+    end;
+  finally
     ResponseStream.Free;
+  end;
+end;
+
+function TGpHttpSinkHttpClient.SendStreaming(const ARequest: TGpRequest;
+  const ACancellation: TGpCancellation; const AOnChunk: TGpNetChunkProc)
+  : TGpResult<TGpResponse, TGpNetError>;
+var
+  Forwarding: TGpForwardingStream;
+  ContentBody: TBytes;
+  Chunk: TBytes;
+  IsRedirect: Boolean;
+begin
+  Result := Default(TGpResult<TGpResponse, TGpNetError>);
+  Forwarding := TGpForwardingStream.Create(ACancellation);
+  try
+    Result := ExecuteCore(ARequest, ACancellation, Forwarding, ContentBody);
+    if not Result.IsOk then
+      Exit;
+    { The synchronous transport only reveals the status after the body
+      download, so chunks are captured per hop and replayed here only
+      for non-redirect responses (redirect bodies are drained silently,
+      per the IGpHttpStreamSink contract). Cancellation is still prompt
+      during download: the forwarding stream and the monitor abort it. }
+    IsRedirect := (Result.Value.StatusCode = 301) or (Result.Value.StatusCode = 302) or
+      (Result.Value.StatusCode = 303) or (Result.Value.StatusCode = 307) or
+      (Result.Value.StatusCode = 308);
+    if IsRedirect then
+      Exit;
+    if Assigned(AOnChunk) then
+    begin
+      if Forwarding.Total = 0 then
+      begin
+        if Length(ContentBody) > 0 then
+          AOnChunk(ContentBody);
+      end
+      else
+        for Chunk in Forwarding.Chunks do
+        begin
+          if (ACancellation <> nil) and ACancellation.IsCancelled then
+            Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+              TGpNetError.Create(GpNetCancelled, 'Request cancelled')));
+          AOnChunk(Chunk);
+        end;
+    end;
+  finally
+    Forwarding.Free;
   end;
 end;
 
