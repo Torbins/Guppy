@@ -3,10 +3,12 @@
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
 // Gp.Loader - resource loader (plan step 20).
-// Fetches data:, file:, http: and https: resources into TGpResource.
-// http(s)/data: go through Gp.Net (IGpHttpSink factory, one client per load or
-// worker); file: is read directly only when the path passes the file policy
-// (absolute drive path, no UNC/device/ADS/traversal segments, under a root).
+// Fetches data:, file:, http:, https:, about:blank and blob: resources into
+// TGpResource. http(s)/data: go through Gp.Net (IGpHttpSink factory, one client
+// per load or worker, sharing this loader's cookie jar/cache and redirect
+// limit); file: is read directly only when the path passes the file policy
+// (absolute drive path, no UNC/device/ADS/traversal segments, under a root,
+// and its symlink/junction-resolved final path still under a resolved root).
 // LoadMany runs loads on worker threads. Not Gecko docshell/netwerk.
 
 unit Gp.Loader;
@@ -20,7 +22,7 @@ unit Gp.Loader;
 interface
 
 uses
-  System.SysUtils,
+  System.SysUtils, System.Generics.Collections, System.SyncObjs,
   Gp.Base, Gp.Url, Gp.Net, Gp.MimeType;
 
 const
@@ -49,7 +51,12 @@ const
   CDefaultLoadMaxParallel = 4;
 
 type
-  TGpResourceSource = (grsData, grsFile, grsNetwork);
+  TGpResourceSource = (grsData, grsFile, grsNetwork, grsAbout, grsBlob);
+
+  { Chunk delivery callback for LoadChunked. Chunks arrive in body order;
+    for file: they are read incrementally, for other sources they are
+    slices of the fetched body (transport stays whole-response). }
+  TGpLoadChunkProc = reference to procedure(const AChunk: TBytes);
 
   TGpLoadError = record
     Code: Integer;
@@ -72,8 +79,9 @@ type
     Headers: TGpHeaders;       { response headers as received }
     Body: TBytes;
     function Essence: string;
-    { Charset parameter, else the default charset for this MIME type ('' when the
-      type is not textual). }
+    { Resolved charset: BOM, else Content-Type parameter, else HTML meta /
+      XML declaration prescan (first 1024 bytes), else the MIME default
+      ('' when the type is not textual). }
     function Charset: string;
     { Decodes Body with the resolved charset (replacement mode, BOM aware). }
     function TryDecodeText(out AText: string): Boolean;
@@ -91,6 +99,12 @@ type
     (sinks and clients are not shared between worker threads). }
   TGpLoaderSinkFactory = reference to function: IGpHttpSink;
 
+  { One registered blob: (loader-internal store entry). }
+  TGpLoaderBlobEntry = record
+    Body: TBytes;
+    MimeType: string;
+  end;
+
   { Single-threaded configuration object; LoadMany may run loads concurrently,
     so do not mutate a loader while its loads are in flight. }
   TGpLoader = class
@@ -98,13 +112,24 @@ type
     FTimeoutMs: Integer;
     FMaxResourceBytes: Integer;
     FMaxParallel: Integer;
+    FMaxRedirects: Integer;
     FFileMode: TGpFileAccessMode;
     FFileRoots: TArray<string>;
     FSinkFactory: TGpLoaderSinkFactory;
+    FCookieJar: TGpCookieJar;
+    FCache: TGpCache;
+    FBlobs: TDictionary<string, TGpLoaderBlobEntry>;
+    FBlobLock: TCriticalSection;
     function CreateClient: TGpHttpClient;
     function LoadOne(const AUrl: string; const ACancellation: TGpCancellation;
-      const AClient: TGpHttpClient): TGpLoadResult;
-    function LoadFile(const AUrl: TGpUrl; const ACancellation: TGpCancellation): TGpLoadResult;
+      const AClient: TGpHttpClient; const AOnChunk: TGpLoadChunkProc = nil;
+      const AChunkSize: Integer = 0): TGpLoadResult;
+    function LoadFile(const AUrl: TGpUrl; const ACancellation: TGpCancellation;
+      const AOnChunk: TGpLoadChunkProc = nil; const AChunkSize: Integer = 0): TGpLoadResult;
+    function LoadBlob(const AUrl: string; const ARequested: TGpUrl): TGpLoadResult;
+    { Delivers ABody in slices; False when cancelled mid-delivery. }
+    function DeliverBody(const ABody: TBytes; const ACancellation: TGpCancellation;
+      const AUrl: string; const AOnChunk: TGpLoadChunkProc; const AChunkSize: Integer): Boolean;
     function BuildResource(const ARequested: TGpUrl; const AResponse: TGpResponse;
       const ASource: TGpResourceSource): TGpLoadResult;
     function MapNetError(const AError: TGpNetError): TGpLoadError;
@@ -113,6 +138,26 @@ type
     destructor Destroy; override;
     { Synchronous load. ACancellation is not owned. }
     function Load(const AUrl: string; const ACancellation: TGpCancellation = nil): TGpLoadResult;
+    { Load with chunk delivery: AOnChunk (if assigned) receives the body
+      in order, in slices of AChunkSize bytes (<=0 = single slice), before
+      the result is returned; file: bodies are read and delivered
+      incrementally. Chunks already delivered stay delivered if a later
+      error (too large, cancelled) fails the load. The returned resource
+      still carries the whole Body. }
+    function LoadChunked(const AUrl: string; const ACancellation: TGpCancellation = nil;
+      const AOnChunk: TGpLoadChunkProc = nil; const AChunkSize: Integer = 65536): TGpLoadResult;
+    { Registers an in-memory blob and returns its blob: URL for Load.
+      The body is copied. An unparseable AMimeType is treated as absent
+      (sniffed on load). }
+    function CreateBlob(const ABody: TBytes; const AMimeType: string = ''): string;
+    { Removes a blob URL created by CreateBlob; False when unknown. }
+    function RevokeBlob(const AUrl: string): Boolean;
+    { Shared cookie jar / cache used by every client this loader creates
+      (sequential loads and LoadMany workers alike). Thread-safe. }
+    property CookieJar: TGpCookieJar read FCookieJar;
+    property Cache: TGpCache read FCache;
+    { Maximum redirects followed per load (applied to each client). }
+    property MaxRedirects: Integer read FMaxRedirects write FMaxRedirects;
     { Parallel load of AUrls; results are in input order. One worker per
       concurrent load (AMaxParallel 0 = MaxParallel, clamped to length).
       Cancellation is cooperative: workers observe ACancellation and return
@@ -129,8 +174,11 @@ type
     function AllowFile(const APath: string): Boolean;
     function FileRoots: TArray<string>;
     { Lexical file: safety checks (absolute drive path, no UNC/device/ADS path,
-      no '..' segment, no control characters). }
+      no '..' segment, no trailing dot/space segment, no control characters). }
     class function IsSafeFilePath(const APath: string): Boolean; static;
+    { Final on-disk path with symlinks/junctions resolved (\\?\ stripped);
+      '' when the path does not exist or cannot be resolved. }
+    class function CanonicalPath(const APath: string): string; static;
     property TimeoutMs: Integer read FTimeoutMs write FTimeoutMs;
     property MaxResourceBytes: Integer read FMaxResourceBytes write FMaxResourceBytes;
     property MaxParallel: Integer read FMaxParallel write FMaxParallel;
@@ -148,8 +196,8 @@ type
 implementation
 
 uses
-  System.Classes, System.Generics.Collections,
-  System.IOUtils, System.SyncObjs,
+  System.Classes,
+  System.IOUtils, Winapi.Windows,
   Gp.TextEncoding,
   Gp.Net.Sink.HttpClient;
 
@@ -235,6 +283,218 @@ begin
   Result.HttpStatus := 0;
 end;
 
+{ ---------- charset prescan helpers ---------- }
+
+function PrescanByte(const B: TBytes; const I: Integer): Integer; inline;
+begin
+  if (I >= 0) and (I < Length(B)) then
+    Result := B[I]
+  else
+    Result := -1;
+end;
+
+function PrescanIsSpace(V: Integer): Boolean; inline;
+begin
+  Result := (V = 9) or (V = 10) or (V = 12) or (V = 13) or (V = 32);
+end;
+
+function PrescanMatchCI(const B: TBytes; const APos, ALimit: Integer; const ALiteral: string): Boolean;
+var
+  K, V: Integer;
+begin
+  Result := False;
+  for K := 0 to Length(ALiteral) - 1 do
+  begin
+    V := PrescanByte(B, APos + K);
+    if (V < 0) or (APos + K >= ALimit) then
+      Exit;
+    if (V >= Ord('A')) and (V <= Ord('Z')) then
+      Inc(V, 32);
+    if V <> Ord(ALiteral[K + 1]) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function PrescanBytesToString(const B: TBytes; const AStart, ALen: Integer): string;
+var
+  I: Integer;
+begin
+  if ALen <= 0 then
+    Exit('');
+  SetLength(Result, ALen);
+  for I := 0 to ALen - 1 do
+    Result[I + 1] := Char(PrescanByte(B, AStart + I));
+end;
+
+function PrescanLabel(const ALabel: string): string;
+var
+  Enc: TGpTextEncoding;
+begin
+  Result := '';
+  if TGpTextEncoding.FromNameWhatwg(ALabel, Enc) then
+    Result := LowerCase(Trim(ALabel));
+end;
+
+{ First attribute AName (ASCII case-insensitive) of the tag whose
+  attributes start at AFrom; parsing stops at '>' or ALimit. }
+function PrescanTagAttr(const B: TBytes; AFrom, ALimit: Integer;
+  const AName: string; out AValue: string): Boolean;
+var
+  P, NameStart, VStart, Quote: Integer;
+  AttrName: string;
+begin
+  Result := False;
+  AValue := '';
+  P := AFrom;
+  while P < ALimit do
+  begin
+    while (P < ALimit) and (PrescanIsSpace(PrescanByte(B, P)) or (PrescanByte(B, P) = Ord('/'))) do
+      Inc(P);
+    if (P >= ALimit) or (PrescanByte(B, P) = Ord('>')) then
+      Exit;
+    NameStart := P;
+    while (P < ALimit) and not PrescanIsSpace(PrescanByte(B, P)) and
+      (PrescanByte(B, P) <> Ord('=')) and (PrescanByte(B, P) <> Ord('/')) and
+      (PrescanByte(B, P) <> Ord('>')) do
+      Inc(P);
+    AttrName := LowerCase(PrescanBytesToString(B, NameStart, P - NameStart));
+    while (P < ALimit) and PrescanIsSpace(PrescanByte(B, P)) do
+      Inc(P);
+    var Value := '';
+    if (P < ALimit) and (PrescanByte(B, P) = Ord('=')) then
+    begin
+      Inc(P);
+      while (P < ALimit) and PrescanIsSpace(PrescanByte(B, P)) do
+        Inc(P);
+      if (P < ALimit) and ((PrescanByte(B, P) = Ord('"')) or (PrescanByte(B, P) = Ord(''''))) then
+      begin
+        Quote := PrescanByte(B, P);
+        Inc(P);
+        VStart := P;
+        while (P < ALimit) and (PrescanByte(B, P) <> Quote) do
+          Inc(P);
+        Value := PrescanBytesToString(B, VStart, P - VStart);
+        if P < ALimit then
+          Inc(P);
+      end
+      else
+      begin
+        VStart := P;
+        while (P < ALimit) and not PrescanIsSpace(PrescanByte(B, P)) and
+          (PrescanByte(B, P) <> Ord('>')) do
+          Inc(P);
+        Value := PrescanBytesToString(B, VStart, P - VStart);
+      end;
+    end;
+    if AttrName = AName then
+    begin
+      AValue := Value;
+      Exit(True);
+    end;
+  end;
+end;
+
+function PrescanHtmlCharset(const B: TBytes): string;
+var
+  Limit, I, P, ClosePos: Integer;
+  V, Next: string;
+begin
+  Result := '';
+  Limit := Length(B);
+  if Limit > 1024 then
+    Limit := 1024;
+  I := 0;
+  while I < Limit do
+  begin
+    if PrescanByte(B, I) <> Ord('<') then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    if PrescanMatchCI(B, I, Limit, '<!--') then
+    begin
+      ClosePos := -1;
+      P := I + 4;
+      while P + 2 < Limit do
+      begin
+        if PrescanMatchCI(B, P, Limit, '-->') then
+        begin
+          ClosePos := P;
+          Break;
+        end;
+        Inc(P);
+      end;
+      if ClosePos < 0 then
+        Exit;
+      I := ClosePos + 3;
+      Continue;
+    end;
+    Next := '';
+    if I + 1 < Limit then
+      Next := Char(PrescanByte(B, I + 1));
+    if (Next = '!') or (Next = '/') or (Next = '?') then
+    begin
+      Inc(I);
+      while (I < Limit) and (PrescanByte(B, I) <> Ord('>')) do
+        Inc(I);
+      Inc(I);
+      Continue;
+    end;
+    if PrescanMatchCI(B, I + 1, Limit, 'meta') and (I + 5 < Limit) and
+       (PrescanIsSpace(PrescanByte(B, I + 5)) or (PrescanByte(B, I + 5) = Ord('/'))) then
+    begin
+      if PrescanTagAttr(B, I + 5, Limit, 'charset', V) then
+      begin
+        Result := PrescanLabel(V);
+        if Result <> '' then
+          Exit;
+      end;
+      if PrescanTagAttr(B, I + 5, Limit, 'http-equiv', V) and SameText(Trim(V), 'content-type') and
+         PrescanTagAttr(B, I + 5, Limit, 'content', V) then
+      begin
+        var Lower := LowerCase(V);
+        var At := Pos('charset', Lower);
+        if At > 0 then
+        begin
+          var Rest := Copy(V, At + Length('charset'), MaxInt);
+          Rest := TrimLeft(Rest);
+          if Rest.StartsWith('=') then
+          begin
+            Rest := TrimLeft(Copy(Rest, 2, MaxInt));
+            var EndPos := 1;
+            while (EndPos <= Length(Rest)) and not (Rest[EndPos] in [';', ' ', #9, #10, #13, '"', '''']) do
+              Inc(EndPos);
+            Result := PrescanLabel(Copy(Rest, 1, EndPos - 1));
+            if Result <> '' then
+              Exit;
+          end;
+        end;
+      end;
+      Inc(I);
+      while (I < Limit) and (PrescanByte(B, I) <> Ord('>')) do
+        Inc(I);
+      Inc(I);
+      Continue;
+    end;
+    Inc(I);
+  end;
+end;
+
+function PrescanXmlCharset(const B: TBytes): string;
+var
+  Limit: Integer;
+  V: string;
+begin
+  Result := '';
+  Limit := Length(B);
+  if Limit > 1024 then
+    Limit := 1024;
+  if PrescanMatchCI(B, 0, Limit, '<?xml') and
+     PrescanTagAttr(B, 5, Limit, 'encoding', V) then
+    Result := PrescanLabel(V);
+end;
+
 { ---------- TGpResource ---------- }
 
 function TGpResource.Essence: string;
@@ -243,10 +503,31 @@ begin
 end;
 
 function TGpResource.Charset: string;
+var
+  Enc: TGpTextEncoding;
+  BomLen: Integer;
 begin
+  { BOM wins (TryDecodeText decodes by BOM); then the Content-Type
+    charset parameter; then HTML meta / XML declaration prescan;
+    then the MIME default. }
+  if TGpTextEncoding.DetectBom(Body, Enc, BomLen) then
+    Exit(Enc.EncodingName);
   Result := MimeType.Charset;
-  if Result = '' then
-    Result := GpDefaultCharsetForMime(MimeType);
+  if Result <> '' then
+    Exit;
+  if IsHtmlMime(MimeType) then
+  begin
+    Result := PrescanHtmlCharset(Body);
+    if Result <> '' then
+      Exit;
+  end;
+  if IsXmlMimeType(MimeType) then
+  begin
+    Result := PrescanXmlCharset(Body);
+    if Result <> '' then
+      Exit;
+  end;
+  Result := GpDefaultCharsetForMime(MimeType);
 end;
 
 function TGpResource.TryDecodeText(out AText: string): Boolean;
@@ -328,7 +609,47 @@ begin
   else if Ext = '.mp4' then
     Result := TGpMimeType.Parse('video/mp4')
   else if Ext = '.webm' then
-    Result := TGpMimeType.Parse('video/webm');
+    Result := TGpMimeType.Parse('video/webm')
+  else if Ext = '.xhtml' then
+    Result := TGpMimeType.Parse('application/xhtml+xml')
+  else if Ext = '.csv' then
+    Result := TGpMimeType.Parse('text/csv')
+  else if Ext = '.md' then
+    Result := TGpMimeType.Parse('text/markdown')
+  else if Ext = '.ics' then
+    Result := TGpMimeType.Parse('text/calendar')
+  else if Ext = '.vcf' then
+    Result := TGpMimeType.Parse('text/vcard')
+  else if Ext = '.rtf' then
+    Result := TGpMimeType.Parse('application/rtf')
+  else if Ext = '.yaml' then
+    Result := TGpMimeType.Parse('application/yaml')
+  else if Ext = '.yml' then
+    Result := TGpMimeType.Parse('application/yaml')
+  else if Ext = '.webmanifest' then
+    Result := TGpMimeType.Parse('application/manifest+json')
+  else if Ext = '.jsonld' then
+    Result := TGpMimeType.Parse('application/ld+json')
+  else if Ext = '.zip' then
+    Result := TGpMimeType.Parse('application/zip')
+  else if Ext = '.gz' then
+    Result := TGpMimeType.Parse('application/gzip')
+  else if Ext = '.tar' then
+    Result := TGpMimeType.Parse('application/x-tar')
+  else if Ext = '.rar' then
+    Result := TGpMimeType.Parse('application/vnd.rar')
+  else if Ext = '.7z' then
+    Result := TGpMimeType.Parse('application/x-7z-compressed')
+  else if Ext = '.eot' then
+    Result := TGpMimeType.Parse('application/vnd.ms-fontobject')
+  else if Ext = '.flac' then
+    Result := TGpMimeType.Parse('audio/flac')
+  else if Ext = '.ogg' then
+    Result := TGpMimeType.Parse('audio/ogg')
+  else if Ext = '.m3u8' then
+    Result := TGpMimeType.Parse('application/vnd.apple.mpegurl')
+  else if (Ext = '.exe') or (Ext = '.dll') then
+    Result := TGpMimeType.Parse('application/vnd.microsoft.portable-executable');
 end;
 
 function GpDefaultCharsetForMime(const AMime: TGpMimeType): string;
@@ -433,13 +754,22 @@ begin
   FTimeoutMs := CDefaultLoadTimeoutMs;
   FMaxResourceBytes := CDefaultLoadMaxResourceBytes;
   FMaxParallel := CDefaultLoadMaxParallel;
+  FMaxRedirects := CDefaultMaxRedirects;
   FFileMode := gpFileAccessDeny;
   FSinkFactory := ASinkFactory;
+  FCookieJar := TGpCookieJar.Create;
+  FCache := TGpCache.Create;
+  FBlobs := TDictionary<string, TGpLoaderBlobEntry>.Create;
+  FBlobLock := TCriticalSection.Create;
 end;
 
 destructor TGpLoader.Destroy;
 begin
   FSinkFactory := nil;
+  FBlobLock.Free;
+  FBlobs.Free;
+  FCache.Free;
+  FCookieJar.Free;
   inherited;
 end;
 
@@ -454,9 +784,44 @@ begin
     else
       Sink := TGpHttpSinkHttpClient.Create;
     if Sink <> nil then
-      Result := TGpHttpClient.Create(Sink);
+    begin
+      Result := TGpHttpClient.Create(Sink, FCookieJar, FCache);
+      Result.MaxRedirects := FMaxRedirects;
+    end;
   except
     Result := nil;
+  end;
+end;
+
+function TGpLoader.CreateBlob(const ABody: TBytes; const AMimeType: string): string;
+var
+  Key: string;
+  Entry: TGpLoaderBlobEntry;
+  Mime: TGpMimeType;
+begin
+  Result := 'blob:loader/' + GuidToString(TGUID.NewGuid);
+  Key := LowerCase(Result);
+  Entry.Body := Copy(ABody, 0, Length(ABody));
+  Entry.MimeType := '';
+  if (AMimeType <> '') and TGpMimeType.TryParse(AMimeType, Mime) then
+    Entry.MimeType := Mime.Serialize;
+  FBlobLock.Acquire;
+  try
+    FBlobs.Add(Key, Entry);
+  finally
+    FBlobLock.Release;
+  end;
+end;
+
+function TGpLoader.RevokeBlob(const AUrl: string): Boolean;
+begin
+  FBlobLock.Acquire;
+  try
+    Result := FBlobs.ContainsKey(LowerCase(AUrl));
+    if Result then
+      FBlobs.Remove(LowerCase(AUrl));
+  finally
+    FBlobLock.Release;
   end;
 end;
 
@@ -485,13 +850,53 @@ begin
   for I := 3 to N do
     if P[I] = ':' then
       Exit;
-  { No traversal segments (TFile.ReadAllBytes would resolve them). }
+  { No traversal segments (TFile.ReadAllBytes would resolve them). A
+    segment ending in '.' or ' ' is also rejected: Win32 file-open trims
+    trailing dots/spaces per component, so '.. ' would traverse. }
   for Segment in P.Split(['\', '/']) do
-    if Segment = '..' then
+    if (Segment = '..') or
+       ((Segment <> '') and ((Segment[Length(Segment)] = '.') or (Segment[Length(Segment)] = ' '))) then
       Exit;
   if HasReservedDeviceSegment(P) then
     Exit;
   Result := True;
+end;
+
+class function TGpLoader.CanonicalPath(const APath: string): string;
+var
+  Handle: THandle;
+  Needed, Got: DWORD;
+  Buf: TArray<Char>;
+begin
+  Result := '';
+  if APath = '' then
+    Exit;
+  Handle := CreateFileW(PChar(APath), 0,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    Needed := GetFinalPathNameByHandleW(Handle, nil, 0, 0);
+    if Needed = 0 then
+      Exit;
+    SetLength(Buf, Needed + 1);
+    Got := GetFinalPathNameByHandleW(Handle, PChar(Buf), Length(Buf), 0);
+    if Got = 0 then
+      Exit;
+    SetLength(Buf, Got);
+    Result := string.Create(Buf);
+  finally
+    CloseHandle(Handle);
+  end;
+  { Strip the extended-length prefix: \\?\C:\... or \\?\UNC\host\share\... }
+  if (Length(Result) >= 4) and (Copy(Result, 1, 4) = '\\?\') then
+  begin
+    if (Length(Result) >= 8) and SameText(Copy(Result, 5, 4), 'UNC\') then
+      Result := '\\' + Copy(Result, 9, MaxInt)
+    else
+      Result := Copy(Result, 5, MaxInt);
+  end;
 end;
 
 function TGpLoader.AddFileRoot(const APath: string): Boolean;
@@ -534,7 +939,7 @@ end;
 
 function TGpLoader.FileRoots: TArray<string>;
 begin
-  Result := FFileRoots;
+  Result := Copy(FFileRoots);
 end;
 
 function TGpLoader.AllowFile(const APath: string): Boolean;
@@ -625,12 +1030,44 @@ begin
   Result := TGpLoadResult.Ok(Resource);
 end;
 
-function TGpLoader.LoadFile(const AUrl: TGpUrl;
-  const ACancellation: TGpCancellation): TGpLoadResult;
+function TGpLoader.LoadBlob(const AUrl: string; const ARequested: TGpUrl): TGpLoadResult;
 var
-  Path: string;
-  Size: Int64;
-  Data: TBytes;
+  Entry: TGpLoaderBlobEntry;
+  BodyCopy: TBytes;
+  Response: TGpResponse;
+begin
+  Result := Default(TGpLoadResult);
+  FBlobLock.Acquire;
+  try
+    if not FBlobs.TryGetValue(LowerCase(AUrl), Entry) then
+      Exit(TGpLoadResult.Err(
+        TGpLoadError.Create(GpLoadNotFound, 'Blob not found: ' + AUrl)));
+    BodyCopy := Copy(Entry.Body, 0, Length(Entry.Body));
+  finally
+    FBlobLock.Release;
+  end;
+  Response := Default(TGpResponse);
+  Response.StatusCode := 200;
+  Response.StatusText := 'OK';
+  Response.Url := ARequested;
+  Response.Body := BodyCopy;
+  Response.Headers := Default(TGpHeaders);
+  if Entry.MimeType <> '' then
+    Response.Headers.Add('Content-Type', Entry.MimeType);
+  Response.Headers.Add('Content-Length', IntToStr(Length(BodyCopy)));
+  Result := BuildResource(ARequested, Response, grsBlob);
+end;
+
+function TGpLoader.LoadFile(const AUrl: TGpUrl;
+  const ACancellation: TGpCancellation; const AOnChunk: TGpLoadChunkProc;
+  const AChunkSize: Integer): TGpLoadResult;
+var
+  Path, Canonical, Root, CanonRoot: string;
+  CanonicalOk: Boolean;
+  Data, Buffer: TBytes;
+  Stream: TFileStream;
+  ReadBufSize, N: Integer;
+  Total: Int64;
   Response: TGpResponse;
   Mime: TGpMimeType;
   E: TGpLoadError;
@@ -653,14 +1090,63 @@ begin
     if not TFile.Exists(Path) then
       Exit(TGpLoadResult.Err(
         TGpLoadError.Create(GpLoadNotFound, 'File not found: ' + Path)));
-    Size := TFile.GetSize(Path);
-    if (FMaxResourceBytes > 0) and (Size > FMaxResourceBytes) then
-      Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadTooLarge,
-        Format('File exceeds %d bytes: %s', [FMaxResourceBytes, Path]))));
-    if (ACancellation <> nil) and ACancellation.IsCancelled then
-      Exit(TGpLoadResult.Err(
-        TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + Path)));
-    Data := TFile.ReadAllBytes(Path);
+
+    { Symlink/junction escapes: the resolved final path must stay under
+      a resolved root (fail closed when it cannot be resolved). }
+    Canonical := CanonicalPath(Path);
+    CanonicalOk := False;
+    if Canonical <> '' then
+      for Root in FFileRoots do
+      begin
+        CanonRoot := CanonicalPath(Root);
+        if (CanonRoot <> '') and
+           (SameText(Canonical, CanonRoot) or
+            ((Length(Canonical) > Length(CanonRoot)) and
+             SameText(Copy(Canonical, 1, Length(CanonRoot)), CanonRoot) and
+             CharInSet(Canonical[Length(CanonRoot) + 1], ['\', '/']))) then
+        begin
+          CanonicalOk := True;
+          Break;
+        end;
+      end;
+    if not CanonicalOk then
+      Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadForbidden,
+        'File resolves outside allowed roots: ' + Path)));
+
+    ReadBufSize := AChunkSize;
+    if ReadBufSize <= 0 then
+      ReadBufSize := 262144;
+    Stream := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+    try
+      if (FMaxResourceBytes > 0) and (Stream.Size > FMaxResourceBytes) then
+        Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadTooLarge,
+          Format('File exceeds %d bytes: %s', [FMaxResourceBytes, Path]))));
+      SetLength(Buffer, ReadBufSize);
+      if Stream.Size > 0 then
+        SetLength(Data, Integer(Stream.Size));
+      Total := 0;
+      while True do
+      begin
+        if (ACancellation <> nil) and ACancellation.IsCancelled then
+          Exit(TGpLoadResult.Err(
+            TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + Path)));
+        N := Stream.Read(Buffer[0], ReadBufSize);
+        if N = 0 then
+          Break;
+        Inc(Total, N);
+        if (FMaxResourceBytes > 0) and (Total > FMaxResourceBytes) then
+          Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadTooLarge,
+            Format('File exceeds %d bytes: %s', [FMaxResourceBytes, Path]))));
+        if Total > Length(Data) then
+          SetLength(Data, Integer(Total));
+        Move(Buffer[0], Data[Total - N], N);
+        if Assigned(AOnChunk) then
+          AOnChunk(Copy(Buffer, 0, N));
+      end;
+      SetLength(Data, Integer(Total));
+    finally
+      Stream.Free;
+    end;
   except
     on Ex: Exception do
       Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadError, Ex.Message)));
@@ -683,14 +1169,40 @@ begin
   Result := BuildResource(AUrl, Response, grsFile);
 end;
 
+function TGpLoader.DeliverBody(const ABody: TBytes; const ACancellation: TGpCancellation;
+  const AUrl: string; const AOnChunk: TGpLoadChunkProc; const AChunkSize: Integer): Boolean;
+var
+  SliceSize, Offset, N: Integer;
+begin
+  Result := True;
+  if not Assigned(AOnChunk) or (Length(ABody) = 0) then
+    Exit;
+  SliceSize := AChunkSize;
+  if SliceSize <= 0 then
+    SliceSize := Length(ABody);
+  Offset := 0;
+  while Offset < Length(ABody) do
+  begin
+    if (ACancellation <> nil) and ACancellation.IsCancelled then
+      Exit(False);
+    N := SliceSize;
+    if Offset + N > Length(ABody) then
+      N := Length(ABody) - Offset;
+    AOnChunk(Copy(ABody, Offset, N));
+    Inc(Offset, N);
+  end;
+end;
+
 function TGpLoader.LoadOne(const AUrl: string;
   const ACancellation: TGpCancellation;
-  const AClient: TGpHttpClient): TGpLoadResult;
+  const AClient: TGpHttpClient; const AOnChunk: TGpLoadChunkProc;
+  const AChunkSize: Integer): TGpLoadResult;
 var
   Url: TGpUrl;
   Source: TGpResourceSource;
   Request: TGpRequest;
   Sent: TGpResult<TGpResponse, TGpNetError>;
+  Response: TGpResponse;
 begin
   Result := Default(TGpLoadResult);
   if (ACancellation <> nil) and ACancellation.IsCancelled then
@@ -704,13 +1216,39 @@ begin
       TGpLoadError.Create(GpLoadInvalidUrl, 'Invalid URL: ' + AUrl)));
 
   if Url.IsFile then
-    Exit(LoadFile(Url, ACancellation));
+    Exit(LoadFile(Url, ACancellation, AOnChunk, AChunkSize));
 
   if Url.IsData then
     Source := grsData
   else if Url.IsHttp or Url.IsHttps then
     Source := grsNetwork
+  else if Url.IsAbout then
+  begin
+    if not (SameText(Url.Path, 'blank') or SameText(Url.Opaque, 'blank')) then
+      Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadUnsupportedScheme,
+        'Unsupported about: URL: ' + AUrl)));
+    Response := Default(TGpResponse);
+    Response.StatusCode := 200;
+    Response.StatusText := 'OK';
+    Response.Url := Url;
+    Response.Headers := Default(TGpHeaders);
+    Response.Headers.Add('Content-Type', 'text/html');
+    Response.Headers.Add('Content-Length', '0');
+    Result := BuildResource(Url, Response, grsAbout);
+    Exit(Result);
+  end
+  else if Url.SchemeKind = gpUrlSchemeBlob then
+  begin
+    Result := LoadBlob(AUrl, Url);
+    if Result.IsOk and Assigned(AOnChunk) and
+       not DeliverBody(Result.Value.Body, ACancellation, AUrl, AOnChunk, AChunkSize) then
+      Exit(TGpLoadResult.Err(
+        TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
+    Exit(Result);
+  end
   else
+    { Includes javascript: — a navigational scheme, not a fetchable
+      resource (navigation policy belongs to the browsing context). }
     Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadUnsupportedScheme,
       'Unsupported scheme: ' + Url.Scheme)));
 
@@ -728,6 +1266,13 @@ begin
     Exit(TGpLoadResult.Err(
       TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
   Result := BuildResource(Url, Sent.Value, Source);
+
+  { Chunk delivery for data:/http(s): sources (file: delivers during
+    its read; blob: delivered in its branch above). }
+  if Result.IsOk and Assigned(AOnChunk) and
+     not DeliverBody(Result.Value.Body, ACancellation, AUrl, AOnChunk, AChunkSize) then
+    Exit(TGpLoadResult.Err(
+      TGpLoadError.Create(GpLoadCancelled, 'Load cancelled: ' + AUrl)));
 end;
 
 function TGpLoader.Load(const AUrl: string;
@@ -738,6 +1283,20 @@ begin
   Client := CreateClient;
   try
     Result := LoadOne(AUrl, ACancellation, Client);
+  finally
+    Client.Free;
+  end;
+end;
+
+function TGpLoader.LoadChunked(const AUrl: string;
+  const ACancellation: TGpCancellation; const AOnChunk: TGpLoadChunkProc;
+  const AChunkSize: Integer): TGpLoadResult;
+var
+  Client: TGpHttpClient;
+begin
+  Client := CreateClient;
+  try
+    Result := LoadOne(AUrl, ACancellation, Client, AOnChunk, AChunkSize);
   finally
     Client.Free;
   end;

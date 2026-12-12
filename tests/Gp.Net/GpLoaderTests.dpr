@@ -14,7 +14,7 @@ program GpLoaderTests;
 
 uses
   System.SysUtils, System.Classes, System.Diagnostics, System.IOUtils,
-  System.Generics.Collections, System.SyncObjs,
+  System.Generics.Collections, System.SyncObjs, Winapi.Windows,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
@@ -39,6 +39,7 @@ type
     FActive: Integer;
     FMaxActive: Integer;
     FInstances: Integer;
+    FLock: TCriticalSection;
   public
     Mode: TGpMockMode;
     DelayMs: Integer;
@@ -47,10 +48,18 @@ type
     ContentType: string;
     BodyText: string;
     BodyBytes: TBytes;
+    SetCookie: string;
+    CacheMaxAge: Integer;
+    CacheControlRaw: string;
+    RedirectTo: string;
+    LastCookieHeader: string;
+    constructor Create;
+    destructor Destroy; override;
     procedure ResetStats;
     procedure NoteInstance;
     procedure BeginCall;
     procedure EndCall;
+    procedure NoteRequest(const ARequest: TGpRequest);
     property Calls: Integer read FCalls;
     property MaxActive: Integer read FMaxActive;
     property Instances: Integer read FInstances;
@@ -75,12 +84,40 @@ type
     constructor Create(const ACancellation: TGpCancellation; const ADelayMs: Integer);
   end;
 
+constructor TGpMockShared.Create;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+end;
+
+destructor TGpMockShared.Destroy;
+begin
+  FLock.Free;
+  inherited;
+end;
+
 procedure TGpMockShared.ResetStats;
 begin
   FCalls := 0;
   FActive := 0;
   FMaxActive := 0;
   FInstances := 0;
+  FLock.Acquire;
+  try
+    LastCookieHeader := '';
+  finally
+    FLock.Release;
+  end;
+end;
+
+procedure TGpMockShared.NoteRequest(const ARequest: TGpRequest);
+begin
+  FLock.Acquire;
+  try
+    LastCookieHeader := ARequest.Headers.Get('Cookie');
+  finally
+    FLock.Release;
+  end;
 end;
 
 procedure TGpMockShared.NoteInstance;
@@ -122,6 +159,7 @@ var
   Tries: Integer;
 begin
   FShared.BeginCall;
+  FShared.NoteRequest(ARequest);
   try
     if FShared.Mode = mmBlock then
     begin
@@ -149,8 +187,22 @@ begin
     Response.StatusText := 'OK';
     Response.Url := ARequest.Url;
     Response.Headers := Default(TGpHeaders);
+    if (FShared.RedirectTo <> '') and (Pos('/redir', ARequest.Url.Serialize) > 0) then
+    begin
+      Response.StatusCode := 302;
+      Response.StatusText := 'Found';
+      Response.Headers.Add('Location', FShared.RedirectTo);
+      Result := TGpResult<TGpResponse, TGpNetError>.Ok(Response);
+      Exit;
+    end;
     if FShared.ContentType <> '' then
       Response.Headers.Add('Content-Type', FShared.ContentType);
+    if FShared.SetCookie <> '' then
+      Response.Headers.Add('Set-Cookie', FShared.SetCookie);
+    if FShared.CacheControlRaw <> '' then
+      Response.Headers.Add('Cache-Control', FShared.CacheControlRaw)
+    else if FShared.CacheMaxAge > 0 then
+      Response.Headers.Add('Cache-Control', 'max-age=' + IntToStr(FShared.CacheMaxAge));
     if FShared.StatusCode <> 0 then
       Response.StatusCode := FShared.StatusCode;
     if Length(FShared.BodyBytes) > 0 then
@@ -220,6 +272,60 @@ begin
       Exit(False);
 end;
 
+function RunCmd(const ACmdLine: string): Boolean;
+var
+  SI: STARTUPINFOW;
+  PI: PROCESS_INFORMATION;
+  ExitCode: DWORD;
+begin
+  Result := False;
+  ZeroMemory(@SI, SizeOf(SI));
+  SI.cb := SizeOf(SI);
+  if not CreateProcessW(nil, PChar(ACmdLine), nil, nil, False, 0, nil, nil, SI, PI) then
+    Exit;
+  WaitForSingleObject(PI.hProcess, 10000);
+  GetExitCodeProcess(PI.hProcess, ExitCode);
+  CloseHandle(PI.hThread);
+  CloseHandle(PI.hProcess);
+  Result := ExitCode = 0;
+end;
+
+function MakeJunction(const ALink, ATarget: string): Boolean;
+begin
+  Result := RunCmd('cmd.exe /c mklink /J "' + ALink + '" "' + ATarget + '"') and
+    TDirectory.Exists(ALink);
+end;
+
+procedure CleanTestDirs(const ARoot, AOutside: string);
+var
+  Link: string;
+begin
+  { Unlink junctions first (cmd rmdir removes the link only): recursive
+    delete would follow them into their targets. Best-effort: a cleanup
+    failure must not abort the test. }
+  for Link in [ARoot + '\linkout', ARoot + '\linkin'] do
+  begin
+    { Unconditional: a broken junction reports Exists=False but still
+      occupies the link path. }
+    RunCmd('cmd.exe /c rmdir "' + Link + '"');
+    try
+      if TDirectory.Exists(Link) then
+        TDirectory.Delete(Link, False);
+    except
+    end;
+  end;
+  try
+    if TDirectory.Exists(ARoot) then
+      TDirectory.Delete(ARoot, True);
+  except
+  end;
+  try
+    if TDirectory.Exists(AOutside) then
+      TDirectory.Delete(AOutside, True);
+  except
+  end;
+end;
+
 var
   Shared: TGpMockShared;
   SinkFactory: TGpLoaderSinkFactory;
@@ -236,6 +342,11 @@ var
   Watch: TStopwatch;
   I: Integer;
   AllOk: Boolean;
+  ChunkAccum: TBytes;
+  ChunkCount: Integer;
+  RootsCopy: TArray<string>;
+  BlobUrl: string;
+  ChunkCancel: TGpCancellation;
 begin
   ReportMemoryLeaksOnShutdown := True;
 
@@ -393,10 +504,7 @@ begin
       { ---------- file: policy ---------- }
       RootDir := TPath.Combine(TPath.GetTempPath, 'GpLoaderTests-root');
       OutsideDir := TPath.Combine(TPath.GetTempPath, 'GpLoaderTests-outside');
-      if TDirectory.Exists(RootDir) then
-        TDirectory.Delete(RootDir, True);
-      if TDirectory.Exists(OutsideDir) then
-        TDirectory.Delete(OutsideDir, True);
+      CleanTestDirs(RootDir, OutsideDir);
       TDirectory.CreateDirectory(RootDir);
       TDirectory.CreateDirectory(OutsideDir);
       try
@@ -491,6 +599,44 @@ begin
         Check(not TGpLoader.IsSafeFilePath(HtmlPath + ':stream'), 'safe path ads');
         Check(not TGpLoader.IsSafeFilePath('C:'), 'safe path bare drive');
 
+        { Trailing dot/space segments: Win32 trims them per component, so
+          '.. ' would traverse even though GetFullPath keeps it under
+          the root. Both spellings must be forbidden. }
+        R := Loader.Load(FileUrl(RootDir + '\.. \GpLoaderTests-outside\secret.txt'));
+        Check(not R.IsOk, 'file dotdot-space traversal denied');
+        CheckInt(R.Error.Code, GpLoadForbidden, 'file dotdot-space code');
+        R := Loader.Load(FileUrl(RootDir + '\...\GpLoaderTests-outside\secret.txt'));
+        Check(not R.IsOk, 'file dotdotdot traversal denied');
+        CheckInt(R.Error.Code, GpLoadForbidden, 'file dotdotdot code');
+        Check(not TGpLoader.IsSafeFilePath(RootDir + '\.. \x.txt'), 'safe path dotdot-space');
+        Check(not TGpLoader.IsSafeFilePath(RootDir + '\file.txt.'), 'safe path trailing dot');
+        Check(not TGpLoader.IsSafeFilePath(RootDir + '\file.txt '), 'safe path trailing space');
+        Check(not TGpLoader.IsSafeFilePath(RootDir + '\.\file.txt'), 'safe path dot segment');
+
+        { Canonical (symlink/junction-resolved) paths. }
+        CheckStr(TGpLoader.CanonicalPath(RootDir + '\missing-xyz.txt'), '', 'canonical missing empty');
+        Check(TGpLoader.CanonicalPath(HtmlPath) <> '', 'canonical existing resolves');
+        Check(MakeJunction(TPath.Combine(RootDir, 'linkout'), OutsideDir), 'junction out created');
+        R := Loader.Load(FileUrl(TPath.Combine(RootDir, 'linkout\secret.txt')));
+        Check(not R.IsOk, 'junction escape denied');
+        CheckInt(R.Error.Code, GpLoadForbidden, 'junction escape code');
+        TDirectory.CreateDirectory(TPath.Combine(RootDir, 'in-sub'));
+        TFile.WriteAllText(TPath.Combine(RootDir, 'in-sub\inner.txt'), 'inner');
+        Check(MakeJunction(TPath.Combine(RootDir, 'linkin'), TPath.Combine(RootDir, 'in-sub')), 'junction in created');
+        R := Loader.Load(FileUrl(TPath.Combine(RootDir, 'linkin\inner.txt')));
+        Check(R.IsOk, 'junction inside root allowed');
+        if R.IsOk then
+        begin
+          Check(R.Value.TryDecodeText(Text), 'junction inside decode');
+          CheckStr(Text, 'inner', 'junction inside text');
+        end;
+
+        { FileRoots returns a copy: mutating it must not affect the loader. }
+        RootsCopy := Loader.FileRoots;
+        Check(Length(RootsCopy) > 0, 'file roots copy present');
+        RootsCopy[0] := 'X:\bogus';
+        Check(not SameText(Loader.FileRoots[0], 'X:\bogus'), 'file roots copy isolated');
+
         { ---------- parallel ---------- }
         Shared.ResetStats;
         Shared.Mode := mmOk;
@@ -570,11 +716,243 @@ begin
         finally
           PreCancelled.Free;
         end;
+
+        { ---------- about: / blob: / javascript: / invalid ---------- }
+        Shared.Mode := mmOk;
+        Shared.DelayMs := 0;
+        Shared.ContentType := 'text/plain';
+        Shared.BodyText := 'mock body';
+        Shared.SetCookie := '';
+        Shared.CacheMaxAge := 0;
+        Shared.CacheControlRaw := '';
+        Shared.RedirectTo := '';
+        Shared.BodyBytes := nil;
+        R := Loader.Load('about:blank');
+        Check(R.IsOk, 'about blank ok');
+        if R.IsOk then
+        begin
+          CheckInt(Ord(R.Value.Source), Ord(grsAbout), 'about blank source');
+          CheckStr(R.Value.Essence, 'text/html', 'about blank mime');
+          CheckInt(Length(R.Value.Body), 0, 'about blank empty');
+          Check(R.Value.IsHtml, 'about blank is html');
+        end;
+        R := Loader.Load('about:config');
+        CheckInt(R.Error.Code, GpLoadUnsupportedScheme, 'about config unsupported');
+        R := Loader.Load('javascript:alert(1)');
+        CheckInt(R.Error.Code, GpLoadUnsupportedScheme, 'javascript unsupported');
+        R := Loader.Load('');
+        CheckInt(R.Error.Code, GpLoadInvalidUrl, 'empty url invalid');
+        R := Loader.Load('data:text/plain');
+        CheckInt(R.Error.Code, GpLoadProtocolError, 'malformed data url protocol error');
+
+        BlobUrl := Loader.CreateBlob(TEncoding.UTF8.GetBytes('blobby'), 'text/plain');
+        Check(BlobUrl <> '', 'blob url created');
+        R := Loader.Load(BlobUrl);
+        Check(R.IsOk, 'blob load ok');
+        if R.IsOk then
+        begin
+          CheckInt(Ord(R.Value.Source), Ord(grsBlob), 'blob source');
+          CheckStr(R.Value.Essence, 'text/plain', 'blob mime');
+          Check(R.Value.TryDecodeText(Text), 'blob decode');
+          CheckStr(Text, 'blobby', 'blob text');
+        end;
+        Check(Loader.RevokeBlob(BlobUrl), 'blob revoke');
+        R := Loader.Load(BlobUrl);
+        CheckInt(R.Error.Code, GpLoadNotFound, 'revoked blob not found');
+        Check(not Loader.RevokeBlob(BlobUrl), 'revoke unknown blob false');
+        { Blob without a MIME type is sniffed on load. }
+        BlobUrl := Loader.CreateBlob(TBytes.Create(137, 80, 78, 71, 13, 10, 26, 10), '');
+        R := Loader.Load(BlobUrl);
+        Check(R.IsOk and (R.Value.Essence = 'image/png'), 'blob sniffed png');
+        Check(Loader.RevokeBlob(BlobUrl), 'blob sniff revoke');
+
+        { ---------- charset: BOM and prescan ---------- }
+        Shared.ContentType := 'text/html';
+        Shared.BodyBytes := TBytes.Create($EF, $BB, $BF) +
+          TEncoding.UTF8.GetBytes('<meta charset="windows-1252"><p>h' + #$E9 + 'llo</p>');
+        R := Loader.Load('http://example.test/bom');
+        Check(R.IsOk, 'bom load ok');
+        if R.IsOk then
+        begin
+          CheckStr(R.Value.Charset, 'utf-8', 'bom charset wins');
+          Check(R.Value.TryDecodeText(Text), 'bom decode');
+          CheckStr(Text, '<meta charset="windows-1252"><p>h' + #$E9 + 'llo</p>', 'bom text');
+        end;
+        Shared.BodyBytes := TEncoding.UTF8.GetBytes('<meta charset="iso-8859-1"><p>caf') +
+          TBytes.Create($E9) + TEncoding.UTF8.GetBytes('</p>');
+        R := Loader.Load('http://example.test/meta1');
+        Check(R.IsOk, 'meta load ok');
+        if R.IsOk then
+        begin
+          CheckStr(R.Value.Charset, 'iso-8859-1', 'meta charset prescan');
+          Check(R.Value.TryDecodeText(Text), 'meta decode');
+          CheckStr(Text, '<meta charset="iso-8859-1"><p>caf' + #$E9 + '</p>', 'meta text');
+        end;
+        Shared.BodyText := '<!-- <meta charset="iso-8859-1"> --><meta charset="utf-8"><p>x</p>';
+        Shared.BodyBytes := nil;
+        R := Loader.Load('http://example.test/meta2');
+        Check(R.IsOk and (R.Value.Charset = 'utf-8'), 'meta in comment skipped');
+        Shared.BodyText := StringOfChar('a', 1100) + '<meta charset="iso-8859-1">';
+        R := Loader.Load('http://example.test/meta3');
+        Check(R.IsOk and (R.Value.Charset = 'windows-1252'), 'meta beyond 1024 ignored');
+        Shared.ContentType := 'text/html; charset=utf-8';
+        Shared.BodyText := '<meta charset="iso-8859-1"><p>x</p>';
+        R := Loader.Load('http://example.test/meta4');
+        Check(R.IsOk and (R.Value.Charset = 'utf-8'), 'charset param wins over meta');
+        Shared.ContentType := 'application/xml';
+        Shared.BodyBytes := TEncoding.UTF8.GetBytes('<?xml version="1.0" encoding="iso-8859-1"?><x>caf') +
+          TBytes.Create($E9) + TEncoding.UTF8.GetBytes('</x>');
+        R := Loader.Load('http://example.test/xmlmeta');
+        Check(R.IsOk and (R.Value.Charset = 'iso-8859-1'), 'xml encoding prescan');
+        Shared.BodyBytes := nil;
+        Shared.ContentType := 'text/plain';
+        Shared.BodyText := 'mock body';
+
+        { ---------- shared cookies ---------- }
+        Loader.CookieJar.Clear;
+        Shared.SetCookie := 'sid=abc; Path=/';
+        R := Loader.Load('http://example.test/cookie1');
+        Check(R.IsOk, 'cookie first load');
+        Check(Loader.CookieJar.Count >= 1, 'cookie stored in shared jar');
+        Shared.SetCookie := '';
+        R := Loader.Load('http://example.test/cookie2');
+        Check(R.IsOk, 'cookie second load');
+        Check(Pos('sid=abc', Shared.LastCookieHeader) > 0, 'cookie sent on later load');
+        Loader.CookieJar.Clear;
+        R := Loader.Load('http://example.test/cookie3');
+        Check(R.IsOk and (Shared.LastCookieHeader = ''), 'cleared jar sends no cookie');
+        { Parallel workers share the thread-safe jar. }
+        Shared.SetCookie := 'par=1; Path=/';
+        Urls := TArray<string>.Create('http://example.test/par1',
+          'http://example.test/par2', 'http://example.test/par3',
+          'http://example.test/par4', 'http://example.test/par5',
+          'http://example.test/par6');
+        Results := Loader.LoadMany(Urls, nil, 3);
+        AllOk := True;
+        for I := 0 to High(Results) do
+          if not Results[I].IsOk then
+            AllOk := False;
+        Check(AllOk, 'parallel cookie loads ok');
+        Check(Loader.CookieJar.Count >= 1, 'parallel cookie stored');
+        Shared.SetCookie := '';
+
+        { ---------- shared cache ---------- }
+        Shared.CacheMaxAge := 60;
+        Shared.BodyText := 'cached-body';
+        Shared.ResetStats;
+        R := Loader.Load('http://example.test/cacheme');
+        Check(R.IsOk, 'cache first load');
+        CheckInt(Shared.Calls, 1, 'cache first call count');
+        R := Loader.Load('http://example.test/cacheme');
+        Check(R.IsOk, 'cache second load');
+        CheckInt(Shared.Calls, 1, 'cache hit skips sink');
+        Check(Loader.Cache.Count >= 1, 'cache shared count');
+        Shared.CacheControlRaw := 'no-store';
+        Shared.CacheMaxAge := 0;
+        R := Loader.Load('http://example.test/nostore');
+        Check(R.IsOk, 'no-store first');
+        var CallsAfterNoStore1 := Shared.Calls;
+        R := Loader.Load('http://example.test/nostore');
+        Check(R.IsOk, 'no-store second');
+        CheckInt(Shared.Calls, CallsAfterNoStore1 + 1, 'no-store not cached');
+        Shared.CacheControlRaw := '';
+        Loader.Cache.Clear;
+        R := Loader.Load('http://example.test/cacheme');
+        Check(R.IsOk, 'cache after clear load');
+        CheckInt(Shared.Calls, CallsAfterNoStore1 + 2, 'cleared cache misses');
+
+        { ---------- redirects and loader redirect policy ---------- }
+        Shared.RedirectTo := '/final';
+        Shared.BodyText := 'final-body';
+        Shared.CacheMaxAge := 0;
+        R := Loader.Load('http://example.test/redir');
+        Check(R.IsOk, 'redirect load ok');
+        if R.IsOk then
+        begin
+          CheckStr(R.Value.FinalUrl.Serialize, 'http://example.test/final', 'redirect final url');
+          Check(R.Value.TryDecodeText(Text), 'redirect decode');
+          CheckStr(Text, 'final-body', 'redirect body');
+        end;
+        Loader.MaxRedirects := 0;
+        R := Loader.Load('http://example.test/redir');
+        CheckInt(R.Error.Code, GpLoadTooManyRedirects, 'loader max redirects 0');
+        CheckInt(R.Error.NetCode, GpNetTooManyRedirects, 'redirect net code kept');
+        Loader.MaxRedirects := CDefaultMaxRedirects;
+
+        { ---------- oversize over http ---------- }
+        Loader.MaxResourceBytes := 4;
+        R := Loader.Load('http://example.test/big1');
+        CheckInt(R.Error.Code, GpLoadTooLarge, 'http too large');
+        Loader.MaxResourceBytes := CDefaultLoadMaxResourceBytes;
+        Shared.RedirectTo := '';
+
+        { ---------- LoadChunked ---------- }
+        ChunkAccum := nil;
+        ChunkCount := 0;
+        R := Loader.LoadChunked('data:text/plain,' + StringOfChar('a', 1000), nil,
+          procedure(const AChunk: TBytes)
+          begin
+            Inc(ChunkCount);
+            var OldLen := Length(ChunkAccum);
+            SetLength(ChunkAccum, OldLen + Length(AChunk));
+            Move(AChunk[0], ChunkAccum[OldLen], Length(AChunk));
+          end, 100);
+        Check(R.IsOk, 'chunked data ok');
+        CheckInt(ChunkCount, 10, 'chunked data count');
+        CheckInt(Length(ChunkAccum), 1000, 'chunked data length');
+        Check((Length(ChunkAccum) > 0) and (ChunkAccum[0] = Ord('a')) and
+          (ChunkAccum[High(ChunkAccum)] = Ord('a')), 'chunked data content');
+        ChunkAccum := nil;
+        ChunkCount := 0;
+        R := Loader.LoadChunked(FileUrl(HtmlPath), nil,
+          procedure(const AChunk: TBytes)
+          begin
+            Inc(ChunkCount);
+            var OldLenF := Length(ChunkAccum);
+            SetLength(ChunkAccum, OldLenF + Length(AChunk));
+            Move(AChunk[0], ChunkAccum[OldLenF], Length(AChunk));
+          end, 5);
+        Check(R.IsOk, 'chunked file ok');
+        CheckStr(TEncoding.UTF8.GetString(ChunkAccum), '<!DOCTYPE html><p>hi</p>', 'chunked file content');
+        Check(ChunkCount >= 4, 'chunked file slices');
+        Shared.BodyText := 'mock body';
+        ChunkAccum := nil;
+        ChunkCount := 0;
+        R := Loader.LoadChunked('http://example.test/chunkhttp', nil,
+          procedure(const AChunk: TBytes)
+          begin
+            Inc(ChunkCount);
+            var OldLenH := Length(ChunkAccum);
+            SetLength(ChunkAccum, OldLenH + Length(AChunk));
+            Move(AChunk[0], ChunkAccum[OldLenH], Length(AChunk));
+          end, 3);
+        Check(R.IsOk, 'chunked http ok');
+        CheckStr(TEncoding.UTF8.GetString(ChunkAccum), 'mock body', 'chunked http content');
+        { Cancellation during delivery stops with GpLoadCancelled. }
+        ChunkCancel := TGpCancellation.Create;
+        try
+          ChunkCount := 0;
+          R := Loader.LoadChunked('data:text/plain,' + StringOfChar('b', 1000), ChunkCancel,
+            procedure(const AChunk: TBytes)
+            begin
+              Inc(ChunkCount);
+              ChunkCancel.Cancel;
+            end, 10);
+          CheckInt(R.Error.Code, GpLoadCancelled, 'chunked cancel during delivery');
+          CheckInt(ChunkCount, 1, 'chunked stopped at cancel');
+        finally
+          ChunkCancel.Free;
+        end;
+        R := Loader.LoadChunked('data:text/plain,x');
+        Check(R.IsOk, 'chunked without callback ok');
+
+        { ---------- ClearFileRoots ---------- }
+        Loader.ClearFileRoots;
+        CheckInt(Ord(Loader.FileAccessMode), Ord(gpFileAccessDeny), 'clear roots denies');
+        R := Loader.Load(FileUrl(HtmlPath));
+        CheckInt(R.Error.Code, GpLoadForbidden, 'cleared roots forbid file');
       finally
-        if TDirectory.Exists(RootDir) then
-          TDirectory.Delete(RootDir, True);
-        if TDirectory.Exists(OutsideDir) then
-          TDirectory.Delete(OutsideDir, True);
+        CleanTestDirs(RootDir, OutsideDir);
       end;
     finally
       Loader.Free;

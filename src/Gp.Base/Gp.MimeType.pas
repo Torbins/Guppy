@@ -542,22 +542,29 @@ begin
 end;
 
 { HTML sniffing (WHATWG §8.1, staged): check for ASCII-case-insensitive '<!DOCTYPE html'
-  prefix within leading bytes. }
+  after an optional UTF-8 BOM and leading ASCII whitespace. }
 
 function SniffHtml(const ABytes: TBytes): Boolean; overload;
 const
   DOCTYPE_HTML: string = '<!doctype html';
 var
-  L, I: Integer;
+  L, I, P: Integer;
   Ch: Char;
 begin
   Result := False;
   L := Length(ABytes);
-  if L < Length(DOCTYPE_HTML) then
+  P := 0;
+  { Skip a UTF-8 BOM. }
+  if (L >= 3) and (ABytes[0] = $EF) and (ABytes[1] = $BB) and (ABytes[2] = $BF) then
+    P := 3;
+  { Skip leading ASCII whitespace (tab, LF, FF, CR, space). }
+  while (P < L) and (ABytes[P] in [9, 10, 12, 13, 32]) do
+    Inc(P);
+  if L - P < Length(DOCTYPE_HTML) then
     Exit;
   for I := 1 to Length(DOCTYPE_HTML) do
   begin
-    Ch := Char(ABytes[I - 1]);
+    Ch := Char(ABytes[P + I - 1]);
     if (Ch >= 'A') and (Ch <= 'Z') then
       Ch := Char(Ord(Ch) + 32);
     if Ch <> DOCTYPE_HTML[I] then

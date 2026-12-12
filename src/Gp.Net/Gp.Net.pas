@@ -18,7 +18,7 @@ unit Gp.Net;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections,
+  System.SysUtils, System.Classes, System.Generics.Collections, System.SyncObjs,
   Gp.Base, Gp.Url;
 
 const
@@ -107,10 +107,11 @@ type
     Secure: Boolean;
   end;
 
-  { Cookie store; single-threaded, not thread-safe. }
+  { Cookie store; thread-safe (internal lock), shared by Gp.Loader. }
   TGpCookieJar = class
   strict private
     FCookies: TArray<TGpCookie>;
+    FLock: TCriticalSection;
     function MatchesDomain(const ACookieDomain, AUrlHost: string): Boolean;
   public
     constructor Create;
@@ -127,10 +128,12 @@ type
     Expires: TDateTime;
   end;
 
-  { In-memory HTTP cache; single-threaded, not thread-safe. GET responses only. }
+  { In-memory HTTP cache; thread-safe (internal lock), shared by Gp.Loader.
+    GET responses only (enforced by TGpHttpClient). }
   TGpCache = class
   strict private
     FEntries: TArray<TGpCacheEntry>;
+    FLock: TCriticalSection;
   public
     constructor Create;
     destructor Destroy; override;
@@ -155,13 +158,20 @@ type
     FSink: IGpHttpSink;
     FCookieJar: TGpCookieJar;
     FCache: TGpCache;
+    FOwnsCookieJar: Boolean;
+    FOwnsCache: Boolean;
     FMaxRedirects: Integer;
     function SendHttp(const ARequest: TGpRequest): TGpResult<TGpResponse, TGpNetError>;
     function SendData(const AUrl: TGpUrl): TGpResult<TGpResponse, TGpNetError>;
     function SendFile(const AUrl: TGpUrl): TGpResult<TGpResponse, TGpNetError>;
     procedure StoreSetCookies(const AResponse: TGpResponse);
   public
-    constructor Create(const ASink: IGpHttpSink);
+    constructor Create(const ASink: IGpHttpSink); overload;
+    { Borrowed cookie jar/cache (not owned or freed by the client; nil
+      creates an owned instance). Lets Gp.Loader share one jar/cache
+      across loads and parallel workers. }
+    constructor Create(const ASink: IGpHttpSink; const ACookieJar: TGpCookieJar;
+      const ACache: TGpCache); overload;
     destructor Destroy; override;
     property CookieJar: TGpCookieJar read FCookieJar;
     property Cache: TGpCache read FCache;
@@ -174,7 +184,7 @@ type
 implementation
 
 uses
-  System.DateUtils, System.IOUtils,
+  System.DateUtils, System.IOUtils, Winapi.Windows,
   Gp.TextEncoding;
 
 { TGpNetError }
@@ -387,10 +397,12 @@ constructor TGpCookieJar.Create;
 begin
   inherited Create;
   FCookies := nil;
+  FLock := TCriticalSection.Create;
 end;
 
 destructor TGpCookieJar.Destroy;
 begin
+  FLock.Free;
   inherited;
 end;
 
@@ -423,20 +435,25 @@ var
   I: Integer;
   SameCookie: Boolean;
 begin
-  for I := 0 to Length(FCookies) - 1 do
-  begin
-    SameCookie :=
-      (FCookies[I].Name = ACookie.Name) and
-      (LowerAscii(FCookies[I].Domain) = LowerAscii(ACookie.Domain)) and
-      (FCookies[I].Path = ACookie.Path);
-    if SameCookie then
+  FLock.Acquire;
+  try
+    for I := 0 to Length(FCookies) - 1 do
     begin
-      FCookies[I] := ACookie;
-      Exit;
+      SameCookie :=
+        (FCookies[I].Name = ACookie.Name) and
+        (LowerAscii(FCookies[I].Domain) = LowerAscii(ACookie.Domain)) and
+        (FCookies[I].Path = ACookie.Path);
+      if SameCookie then
+      begin
+        FCookies[I] := ACookie;
+        Exit;
+      end;
     end;
+    SetLength(FCookies, Length(FCookies) + 1);
+    FCookies[High(FCookies)] := ACookie;
+  finally
+    FLock.Release;
   end;
-  SetLength(FCookies, Length(FCookies) + 1);
-  FCookies[High(FCookies)] := ACookie;
 end;
 
 function TGpCookieJar.Get(const AUrl: TGpUrl): string;
@@ -448,39 +465,54 @@ begin
   Result := '';
   N := 0;
   ANow := Now;
-  for C in FCookies do
-  begin
-    if C.Expires <> 0 then
+  FLock.Acquire;
+  try
+    for C in FCookies do
     begin
-      if C.Expires < ANow then
+      if C.Expires <> 0 then
+      begin
+        if C.Expires < ANow then
+          Continue;
+      end;
+      if C.Secure and not AUrl.IsHttps then
         Continue;
-    end;
-    if C.Secure and not AUrl.IsHttps then
-      Continue;
-    if not MatchesDomain(C.Domain, AUrl.HostName) then
-      Continue;
-    { Path match: cookie path is a prefix of the URL path. }
-    if (C.Path <> '') then
-    begin
-      if (Length(AUrl.Path) < Length(C.Path)) or
-         (Copy(AUrl.Path, 1, Length(C.Path)) <> C.Path) then
+      if not MatchesDomain(C.Domain, AUrl.HostName) then
         Continue;
+      { Path match: cookie path is a prefix of the URL path. }
+      if (C.Path <> '') then
+      begin
+        if (Length(AUrl.Path) < Length(C.Path)) or
+           (Copy(AUrl.Path, 1, Length(C.Path)) <> C.Path) then
+          Continue;
+      end;
+      if N > 0 then
+        Result := Result + '; ';
+      Result := Result + C.Name + '=' + C.Value;
+      Inc(N);
     end;
-    if N > 0 then
-      Result := Result + '; ';
-    Result := Result + C.Name + '=' + C.Value;
-    Inc(N);
+  finally
+    FLock.Release;
   end;
 end;
 
 function TGpCookieJar.Count: Integer;
 begin
-  Result := Length(FCookies);
+  FLock.Acquire;
+  try
+    Result := Length(FCookies);
+  finally
+    FLock.Release;
+  end;
 end;
 
 procedure TGpCookieJar.Clear;
 begin
-  FCookies := nil;
+  FLock.Acquire;
+  try
+    FCookies := nil;
+  finally
+    FLock.Release;
+  end;
 end;
 
 { TGpCache }
@@ -489,10 +521,12 @@ constructor TGpCache.Create;
 begin
   inherited Create;
   FEntries := nil;
+  FLock := TCriticalSection.Create;
 end;
 
 destructor TGpCache.Destroy;
 begin
+  FLock.Free;
   inherited;
 end;
 
@@ -503,13 +537,18 @@ var
 begin
   Result := TGpOption<TGpResponse>.None;
   ANow := Now;
-  for E in FEntries do
-  begin
-    if LowerAscii(E.Response.Url.Serialize) <> LowerAscii(AUrl.Serialize) then
-      Continue;
-    if (E.Expires <> 0) and (E.Expires < ANow) then
-      Continue;
-    Exit(TGpOption<TGpResponse>.Some(E.Response));
+  FLock.Acquire;
+  try
+    for E in FEntries do
+    begin
+      if LowerAscii(E.Response.Url.Serialize) <> LowerAscii(AUrl.Serialize) then
+        Continue;
+      if (E.Expires <> 0) and (E.Expires < ANow) then
+        Continue;
+      Exit(TGpOption<TGpResponse>.Some(E.Response));
+    end;
+  finally
+    FLock.Release;
   end;
 end;
 
@@ -521,18 +560,33 @@ begin
   E.Response := AResponse;
   E.Response.Url := AUrl;  // key by the URL we were given
   E.Expires := AExpires;
-  SetLength(FEntries, Length(FEntries) + 1);
-  FEntries[High(FEntries)] := E;
+  FLock.Acquire;
+  try
+    SetLength(FEntries, Length(FEntries) + 1);
+    FEntries[High(FEntries)] := E;
+  finally
+    FLock.Release;
+  end;
 end;
 
 function TGpCache.Count: Integer;
 begin
-  Result := Length(FEntries);
+  FLock.Acquire;
+  try
+    Result := Length(FEntries);
+  finally
+    FLock.Release;
+  end;
 end;
 
 procedure TGpCache.Clear;
 begin
-  FEntries := nil;
+  FLock.Acquire;
+  try
+    FEntries := nil;
+  finally
+    FLock.Release;
+  end;
 end;
 
 { TGpHttpClient }
@@ -544,15 +598,92 @@ begin
     raise Exception.Create('Sink must not be nil');
   FSink := ASink;
   FCookieJar := TGpCookieJar.Create;
+  FOwnsCookieJar := True;
   FCache := TGpCache.Create;
+  FOwnsCache := True;
+  FMaxRedirects := CDefaultMaxRedirects;
+end;
+
+constructor TGpHttpClient.Create(const ASink: IGpHttpSink; const ACookieJar: TGpCookieJar;
+  const ACache: TGpCache);
+begin
+  inherited Create;
+  if ASink = nil then
+    raise Exception.Create('Sink must not be nil');
+  FSink := ASink;
+  FCookieJar := ACookieJar;
+  FOwnsCookieJar := ACookieJar = nil;
+  if FCookieJar = nil then
+    FCookieJar := TGpCookieJar.Create;
+  FCache := ACache;
+  FOwnsCache := ACache = nil;
+  if FCache = nil then
+    FCache := TGpCache.Create;
   FMaxRedirects := CDefaultMaxRedirects;
 end;
 
 destructor TGpHttpClient.Destroy;
 begin
-  FCookieJar.Free;
-  FCache.Free;
+  if FOwnsCookieJar then
+    FCookieJar.Free;
+  if FOwnsCache then
+    FCache.Free;
   inherited;
+end;
+
+{ Cache expiry for a GET 200 response: Cache-Control max-age wins over
+  Expires; no-store/no-cache/private suppress caching. }
+function CacheExpiryFor(const AResponse: TGpResponse; out AExpires: TDateTime): Boolean;
+var
+  CC, Token, ExpHeader: string;
+  Parts: TArray<string>;
+  AgeText: string;
+  Age: Int64;
+  Exp: TDateTime;
+begin
+  Result := False;
+  AExpires := 0;
+  CC := LowerAscii(AResponse.Headers.Get('Cache-Control'));
+  if CC <> '' then
+  begin
+    if (Pos('no-store', CC) > 0) or (Pos('no-cache', CC) > 0) or (Pos('private', CC) > 0) then
+      Exit;
+    for var Part in CC.Split([',']) do
+    begin
+      Token := Trim(Part);
+      if Token.StartsWith('max-age=') then
+      begin
+        AgeText := Trim(Copy(Token, Length('max-age=') + 1, MaxInt));
+        if TryStrToInt64(AgeText, Age) then
+        begin
+          if Age <= 0 then
+            Exit;
+          AExpires := Now + (Age / 86400);
+          Exit(True);
+        end;
+      end;
+    end;
+  end;
+  ExpHeader := Trim(AResponse.Headers.Get('Expires'));
+  if ExpHeader <> '' then
+  begin
+    if ExpHeader.EndsWith(' GMT') then
+      ExpHeader := Copy(ExpHeader, 1, Length(ExpHeader) - 4);
+    var FS: TFormatSettings;
+    FS := TFormatSettings.Create('en-US');
+    if TryStrToDateTime(ExpHeader, Exp, FS) then
+    begin
+      { Expires is GMT; convert to local for comparison with Now. }
+      var ST, LocalST: TSystemTime;
+      DateTimeToSystemTime(Exp, ST);
+      if SystemTimeToTzSpecificLocalTime(nil, ST, LocalST) then
+        AExpires := SystemTimeToDateTime(LocalST)
+      else
+        AExpires := Exp;
+      if AExpires > Now then
+        Exit(True);
+    end;
+  end;
 end;
 
 function TGpHttpClient.Send(const ARequest: TGpRequest): TGpResult<TGpResponse,
@@ -727,9 +858,19 @@ function TGpHttpClient.SendHttp(const ARequest: TGpRequest): TGpResult<TGpRespon
   TGpNetError>;
 var
   Req: TGpRequest;
+  Cached: TGpOption<TGpResponse>;
+  Expires: TDateTime;
 begin
   Result := Default(TGpResult<TGpResponse, TGpNetError>);
   Req := ARequest;
+  { Cache lookup for GET (unless the request says no-cache). }
+  if (Req.Method = hmGet) and
+     (Pos('no-cache', LowerAscii(Req.Headers.Get('Cache-Control'))) = 0) then
+  begin
+    Cached := FCache.Get(Req.Url);
+    if Cached.IsSome then
+      Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Cached.Value));
+  end;
   { Attach cookies from the jar. }
   if FCookieJar.Get(Req.Url) <> '' then
     Req.Headers.Add('Cookie', FCookieJar.Get(Req.Url));
@@ -746,6 +887,9 @@ begin
 
   { Store Set-Cookie cookies from the response. }
   StoreSetCookies(Result.Value);
+  if (Req.Method = hmGet) and (Result.Value.StatusCode = 200) and
+     CacheExpiryFor(Result.Value, Expires) then
+    FCache.Put(Req.Url, Result.Value, Expires);
 end;
 
 procedure TGpHttpClient.StoreSetCookies(const AResponse: TGpResponse);

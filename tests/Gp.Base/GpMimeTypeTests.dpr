@@ -160,6 +160,11 @@ begin
     'sniff HTML mixed case');
   Check(not SniffHtml(TBytes.Create(60, 104, 116, 109, 108)), 'sniff <html> not HTML');
   Check(not SniffHtml(TBytes.Create(1, 2, 3)), 'sniff bytes not HTML');
+  Check(SniffHtml(TBytes.Create($EF, $BB, $BF, 60, 33, 68, 79, 67, 84, 89, 80, 69, 32, 104, 116, 109, 108)),
+    'sniff HTML after UTF-8 BOM');
+  Check(SniffHtml(TBytes.Create(32, 9, 10, 60, 33, 68, 79, 67, 84, 89, 80, 69, 32, 104, 116, 109, 108)),
+    'sniff HTML after leading whitespace');
+  Check(not SniffHtml(TBytes.Create($EF, $BB, $BF, 60, 104, 116, 109, 108)), 'sniff BOM <html> not HTML');
 
   { ---------- SniffResponse ---------- }
   CheckStr(SniffResponse('text/html', TBytes.Create(60, 33, 68)), 'text/html',
