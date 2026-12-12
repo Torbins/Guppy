@@ -181,6 +181,9 @@ var
   P: ^TGpHtmlEntity;
 begin
   Result := False;
+  if (AStart < 1) or (ALen < 1) or (AStart > Length(S)) or
+     (ALen > Length(S) - AStart + 1) then
+    Exit;
   WantLen := ALen + Ord(ASemi);
   for var N := 0 to High(GpHtmlNamedEntities) do
   begin
@@ -271,7 +274,10 @@ end;
 class function TGpHtmlEntities.Decode(const AEntity: string): string;
 begin
   if not TryDecode(AEntity, Result) then
-    Result := '&' + AEntity;
+    if AEntity.StartsWith('&') then
+      Result := AEntity
+    else
+      Result := '&' + AEntity;
 end;
 
 class function TGpHtmlEntities.DecodeText(const ASource: string): string;

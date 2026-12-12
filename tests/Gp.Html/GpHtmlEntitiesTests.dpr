@@ -23,6 +23,20 @@ begin
   end;
 end;
 
+{ Error codes collected from DecodeWithErrors as 'code@offset ' in order. }
+function ErrCodes(const ASource: string; const AContext: TGpHtmlEntityContext): string;
+var
+  Acc: string;
+begin
+  Acc := '';
+  TGpHtmlEntities.DecodeWithErrors(ASource, AContext,
+    procedure(const ACode: string; const AOffset: Integer)
+    begin
+      Acc := Acc + ACode + '@' + IntToStr(AOffset) + ' ';
+    end);
+  Result := Acc;
+end;
+
 var
   V: string;
 
@@ -102,6 +116,89 @@ begin
   Check(not TGpHtmlEntities.TryDecode('bogus;', V), 'TryDecode unknown');
   Check(TGpHtmlEntities.Decode('amp;') = '&', 'Decode');
   Check(TGpHtmlEntities.Decode('bogus;') = '&bogus;', 'Decode unknown restores');
+  // Single-entity Decode mirrors TryDecode's optional '&'.
+  Check(TGpHtmlEntities.Decode('&amp;') = '&', 'Decode with amp');
+  Check(TGpHtmlEntities.Decode('&bogus;') = '&bogus;', 'Decode unknown with amp not doubled');
+  Check(TGpHtmlEntities.Decode('&') = '&', 'Decode bare amp');
+
+  // Two-codepoint entities and the longest name in the table.
+  Check(TGpHtmlEntities.DecodeText('&acE;') = string(#$223E#$0333), 'two codepoints acE');
+  Check(TGpHtmlEntities.DecodeText('&NotEqualTilde;') = string(#$2242#$0338), 'two codepoints NotEqualTilde');
+  Check(TGpHtmlEntities.DecodeText('&fjlig;') = 'fj', 'two codepoints fjlig');
+  Check(TGpHtmlEntities.DecodeText('&CounterClockwiseContourIntegral;') = string(#$2233), 'longest name');
+  Check(TGpHtmlEntities.TryDecodeNamed('fjlig;', V) and (V = 'fj'), 'TryDecodeNamed two codepoints');
+  Check(TGpHtmlEntities.DecodeText('&frac12;') = string(#$BD), 'frac12 semi');
+  Check(TGpHtmlEntities.DecodeAttribute('&frac12') = string(#$BD), 'frac12 legacy at end of attribute');
+  Check(TGpHtmlEntities.DecodeAttribute('&frac12=') = '&frac12=', 'frac12 legacy blocked by equals');
+  Check(TGpHtmlEntities.DecodeAttribute('&notin') = '&notin', 'attribute blocks prefix of notin');
+  Check(TGpHtmlEntities.DecodeText('&Amp;') = '&Amp;', 'named matching is case-sensitive');
+
+  // Windows-1252 numeric remap (WHATWG numeric character reference end
+  // state): every mapped C1 code point, plus the unmapped ones stay as-is.
+  var RemapFrom: TArray<Cardinal> := [$80,$82,$83,$84,$85,$86,$87,$88,$89,$8A,$8B,$8C,$8E,$91,$92,$93,$94,$95,$96,$97,$98,$99,$9A,$9B,$9C,$9E,$9F];
+  var RemapTo: TArray<Cardinal> := [$20AC,$201A,$0192,$201E,$2026,$2020,$2021,$02C6,$2030,$0160,$2039,$0152,$017D,$2018,$2019,$201C,$201D,$2022,$2013,$2014,$02DC,$2122,$0161,$203A,$0153,$017E,$0178];
+  for var RI := 0 to High(RemapFrom) do
+    Check(TGpHtmlEntities.DecodeText('&#x' + IntToHex(RemapFrom[RI], 1) + ';') = string(Char(RemapTo[RI])),
+      'windows-1252 remap ' + IntToHex(RemapFrom[RI], 2));
+  for var UCp in [$81, $8D, $8F, $90, $9D] do
+    Check(TGpHtmlEntities.DecodeText('&#x' + IntToHex(UCp, 1) + ';') = string(Char(UCp)),
+      'windows-1252 unmapped ' + IntToHex(UCp, 2));
+  Check(TGpHtmlEntities.DecodeText('&#x10FFFF;') = string(#$DBFF#$DFFF), 'numeric max codepoint');
+  Check(TGpHtmlEntities.DecodeText('&#x1FFFE;') = string(#$D83F#$DFFE), 'astral noncharacter as-is');
+  Check(TGpHtmlEntities.DecodeText('&#xFFFFFFFFFFFFFFFF;') = string(#$FFFD), 'numeric huge hex overflow');
+
+  // Numeric character-reference errors (code + offset convention: the
+  // classification errors point just past the ';', or at the first
+  // non-digit when the semicolon is missing).
+  Check(ErrCodes('&#0;', gpHtmlEntityText) = 'null-character-reference@5 ', 'err null ref');
+  Check(ErrCodes('&#x0;', gpHtmlEntityText) = 'null-character-reference@6 ', 'err null hex ref');
+  Check(ErrCodes('&#xD800;', gpHtmlEntityText) = 'surrogate-character-reference@9 ', 'err surrogate ref');
+  Check(ErrCodes('&#x110000;', gpHtmlEntityText) = 'character-reference-outside-unicode-range@11 ', 'err outside range ref');
+  Check(ErrCodes('&#xFDD0;', gpHtmlEntityText) = 'noncharacter-character-reference@9 ', 'err noncharacter ref');
+  Check(ErrCodes('&#xFFFE;', gpHtmlEntityText) = 'noncharacter-character-reference@9 ', 'err noncharacter FFFE ref');
+  Check(TGpHtmlEntities.DecodeText('&#xFFFE;') = string(#$FFFE), 'noncharacter ref as-is');
+  Check(ErrCodes('&#x1FFFE;', gpHtmlEntityText) = 'noncharacter-character-reference@10 ', 'err astral noncharacter ref');
+  Check(ErrCodes('&#1;', gpHtmlEntityText) = 'control-character-reference@5 ', 'err control ref');
+  Check(ErrCodes('&#13;', gpHtmlEntityText) = 'control-character-reference@6 ', 'err CR ref');
+  Check(ErrCodes('&#x7F;', gpHtmlEntityText) = 'control-character-reference@7 ', 'err DEL ref');
+  Check(ErrCodes('&#9;', gpHtmlEntityText) = '', 'tab ref no error');
+  Check(ErrCodes('&#12;', gpHtmlEntityText) = '', 'FF ref no error');
+  Check(ErrCodes('&#32;', gpHtmlEntityText) = '', 'space ref no error');
+  Check(ErrCodes('&#65', gpHtmlEntityText) = 'missing-semicolon-after-character-reference@5 ', 'err numeric missing semi');
+  Check(ErrCodes('&#x41', gpHtmlEntityText) = 'missing-semicolon-after-character-reference@6 ', 'err hex missing semi');
+  Check(ErrCodes('&#xD800', gpHtmlEntityText) = 'missing-semicolon-after-character-reference@8 surrogate-character-reference@8 ', 'err missing semi before surrogate');
+  Check(ErrCodes('&#;', gpHtmlEntityText) = 'absence-of-digits-in-numeric-character-reference@3 ', 'err decimal no digits');
+  Check(ErrCodes('&#x;', gpHtmlEntityText) = 'absence-of-digits-in-numeric-character-reference@4 ', 'err hex no digits');
+  Check(ErrCodes('&#xZ;', gpHtmlEntityText) = 'absence-of-digits-in-numeric-character-reference@4 ', 'err hex bad digit');
+  Check(TGpHtmlEntities.DecodeText('&#xZ;') = '&#xZ;', 'hex bad digit stays literal');
+
+  // Named character-reference errors.
+  Check(ErrCodes('&bogus;', gpHtmlEntityText) = 'unknown-named-character-reference@7 ', 'err unknown named');
+  Check(ErrCodes('&bogus', gpHtmlEntityText) = '', 'unknown without semi no error');
+  Check(ErrCodes('&Amp;', gpHtmlEntityText) = 'unknown-named-character-reference@5 ', 'err unknown case');
+  Check(ErrCodes('&noti;', gpHtmlEntityText) = 'missing-semicolon-after-character-reference@5 ', 'err named missing semi');
+  Check(ErrCodes('&notin', gpHtmlEntityText) = 'missing-semicolon-after-character-reference@5 ', 'err named prefix missing semi');
+  Check(TGpHtmlEntities.DecodeText('&notin') = string(#$AC) + 'in', 'named prefix decodes not');
+  Check(ErrCodes('&notit;', gpHtmlEntityAttribute) = '', 'attr blocked prefix no error');
+  Check(ErrCodes('&ampersand;', gpHtmlEntityText) = 'missing-semicolon-after-character-reference@5 ', 'err amp prefix missing semi');
+  Check(TGpHtmlEntities.DecodeText('&ampersand;') = '&ersand;', 'amp prefix decodes in text');
+  Check(TGpHtmlEntities.DecodeAttribute('&ampersand;') = '&ampersand;', 'amp prefix stays literal in attribute');
+  Check(ErrCodes('&;', gpHtmlEntityText) = '', 'bare amp semi no error');
+
+  // Direct numeric/named helpers.
+  Check(TGpHtmlEntities.TryDecodeNumeric('#65;', V) and (V = 'A'), 'TryDecodeNumeric semi');
+  Check(TGpHtmlEntities.TryDecodeNumeric('#x41', V) and (V = 'A'), 'TryDecodeNumeric no semi');
+  Check(not TGpHtmlEntities.TryDecodeNumeric('#x', V), 'TryDecodeNumeric no digits');
+  Check(not TGpHtmlEntities.TryDecodeNumeric('#65x', V), 'TryDecodeNumeric trailing junk');
+  Check(TGpHtmlEntities.TryDecodeNumeric('#0;', V) and (V = string(#$FFFD)), 'TryDecodeNumeric zero');
+  Check(TGpHtmlEntities.TryDecodeNumeric('#99999999999999999;', V) and (V = string(#$FFFD)), 'TryDecodeNumeric overflow');
+  Check(TGpHtmlEntities.TryDecode('&amp;', V) and (V = '&'), 'TryDecode with amp');
+
+  // TryDecodeNamedSpan bounds: out-of-range probes are false, not crashes.
+  Check(not TGpHtmlEntities.TryDecodeNamedSpan('&amp;', 10, 3, True), 'span start past end');
+  Check(not TGpHtmlEntities.TryDecodeNamedSpan('&amp;', 2, 100, True), 'span length past end');
+  Check(not TGpHtmlEntities.TryDecodeNamedSpan('&amp;', 0, 3, True), 'span start zero');
+  Check(not TGpHtmlEntities.TryDecodeNamedSpan('&amp;', 2, 0, False), 'span length zero');
 
   Writeln('GpHtmlEntitiesTests PASS');
 end.
