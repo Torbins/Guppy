@@ -1562,7 +1562,7 @@ begin
           FState := dsEndTagOpen
         else if C = '?' then
         begin
-          if (FI + 1 > FL) or IsAsciiAlpha(FS[FI + 1]) then
+          if (FI + 1 > FL) or IsAsciiAlpha(FS[FI + 1]) or (FS[FI + 1] = '_') then
           begin
             FToken := NewToken;
             FPiErrOffset := 0;
@@ -2434,24 +2434,42 @@ begin
           AddError('unexpected-null-character', FI);
 
       dsPiTarget:
-        if IsSpace(C) then
+        if IsSpace(C) or (C = '?') or (C = '>') then
         begin
-          if FPiErrOffset = 0 then
-            FPiErrOffset := FI;
-          FState := dsPiBeforeData
+          // WHATWG PI target state: "xml"/"xml-stylesheet" targets are
+          // disallowed and become a bogus comment (buffer holds '?'+target).
+          if SameText(FToken.Name, 'xml') or SameText(FToken.Name, 'xml-stylesheet') then
+          begin
+            AddError('disallowed-processing-instruction-target', FI);
+            FToken.Kind := gpHtmlComment;
+            FToken.Data := '?' + FToken.Name;
+            FToken.Name := '';
+            FState := dsBogusComment;
+            Reconsume := True;
+          end
+          else if IsSpace(C) then
+          begin
+            if FPiErrOffset = 0 then
+              FPiErrOffset := FI;
+            FState := dsPiBeforeData
+          end
+          else
+          begin
+            FState := dsPiData;
+            Reconsume := True;
+          end;
         end
-        else if (C = '>') or (C = '?') then
-        begin
-          FState := dsPiData;
-          Reconsume := True;
-        end
-        else if C = #0 then
-        begin
-          AddError('unexpected-null-character', FI);
-          FToken.Name := FToken.Name + GpHtmlReplacementChar;
-        end
+        else if IsAsciiAlpha(C) or ((C >= '0') and (C <= '9')) or (C = '-') or (C = '_') then
+          FToken.Name := FToken.Name + C
         else
-          FToken.Name := FToken.Name + C;
+        begin
+          AddError('invalid-processing-instruction-target', FI);
+          FToken.Kind := gpHtmlComment;
+          FToken.Data := '?' + FToken.Name;
+          FToken.Name := '';
+          FState := dsBogusComment;
+          Reconsume := True;
+        end;
 
       dsPiBeforeData:
         if IsSpace(C) then

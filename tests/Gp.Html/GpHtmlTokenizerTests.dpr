@@ -91,12 +91,20 @@ begin
 
   Tokens := TGpHtmlTokenizer.Tokenize('<!DOCTYPE html><?xml version="1.0"?><![CDATA[x<y]]>');
   Check(Tokens[0].Kind = gpHtmlDoctype, 'doctype kind');
-  Check(HasToken(Tokens, gpHtmlProcessingInstruction, ''), 'processing instruction');
+  // WHATWG: an "xml" PI target is disallowed and becomes a bogus comment.
+  Check(not HasToken(Tokens, gpHtmlProcessingInstruction, ''), 'xml target is not a PI token');
+  var XmlComment := '';
+  for var T in Tokens do
+    if (T.Kind = gpHtmlComment) and (T.Data.StartsWith('?xml')) then
+      XmlComment := T.Data;
+  Check(XmlComment = '?xml version="1.0"?', 'xml target is bogus comment');
   var CDataComment := '';
   for var T in Tokens do
     if T.Kind = gpHtmlComment then
       CDataComment := T.Data;
   Check(CDataComment = '[CDATA[x<y]]', 'cdata in html content is bogus comment');
+  Tokens := TGpHtmlTokenizer.Tokenize('<?foo bar?>');
+  Check(HasToken(Tokens, gpHtmlProcessingInstruction, 'foo'), 'processing instruction');
 
   Tokens := TGpHtmlTokenizer.Tokenize('<DIV CLASS="a" data-X=1 DISABLED></DIV>');
   Check(HasToken(Tokens, gpHtmlStartTag, 'div'), 'tag lowercase');

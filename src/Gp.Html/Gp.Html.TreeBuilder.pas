@@ -19,7 +19,7 @@ uses
 type
   TGpHtmlNodeEnumerator = class;
 
-  TGpHtmlNodeKind = (gpHtmlDocument, gpHtmlElement, gpHtmlText, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlDocumentFragment);
+  TGpHtmlNodeKind = (gpHtmlDocument, gpHtmlElement, gpHtmlText, gpHtmlComment, gpHtmlDoctype, gpHtmlCData, gpHtmlDocumentFragment, gpHtmlProcessingInstruction);
 
   TGpHtmlNode = class(TGpTree)
   private
@@ -29,6 +29,10 @@ type
     FAttributes: TArray<TGpHtmlAttribute>;
     FSelfClosing: Boolean;
     FNamespaceURI: string;
+    FPublicId: string;
+    FSystemId: string;
+    FHasPublicId: Boolean;
+    FHasSystemId: Boolean;
     function GetChildCount: Integer; inline;
     function GetChild(Index: Integer): TGpHtmlNode; inline;
     function GetChildrenSnapshot: TArray<TGpHtmlNode>;
@@ -56,6 +60,11 @@ type
     property Child[Index: Integer]: TGpHtmlNode read GetChild; default;
     property TextContent: string read GetTextContent;
     property SelfClosing: Boolean read FSelfClosing;
+    // gpHtmlDoctype only: identifiers from the doctype token.
+    property PublicId: string read FPublicId;
+    property SystemId: string read FSystemId;
+    property HasPublicId: Boolean read FHasPublicId;
+    property HasSystemId: Boolean read FHasSystemId;
   end;
 
   TGpHtmlNodeEnumerator = class(TEnumerator<TGpHtmlNode>)
@@ -283,6 +292,25 @@ begin
     (Name = 'track') or (Name = 'wbr');
 end;
 
+function NewDoctypeNode(const AToken: TGpHtmlToken): TGpHtmlNode;
+begin
+  Result := TGpHtmlNode.Create(gpHtmlDoctype, AToken.Name, AToken.Data);
+  Result.FPublicId := AToken.PublicId;
+  Result.FSystemId := AToken.SystemId;
+  Result.FHasPublicId := AToken.HasPublicId;
+  Result.FHasSystemId := AToken.HasSystemId;
+end;
+
+{ Comment-node creation shared with processing-instruction tokens:
+  insertion modes handle PI tokens like comments, at the same location. }
+function NewCommentOrPiNode(const AToken: TGpHtmlToken): TGpHtmlNode;
+begin
+  if AToken.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction then
+    Result := TGpHtmlNode.Create(gpHtmlProcessingInstruction, AToken.Name, AToken.Data)
+  else
+    Result := TGpHtmlNode.Create(gpHtmlComment, '', AToken.Data);
+end;
+
 function FindFirstNamed(const ANode: TGpHtmlNode; const AName: string): TGpHtmlNode;
 begin
   Result := nil;
@@ -482,6 +510,9 @@ begin
   for var T in SourceTokens do
   begin
     if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+    // Fragment case: a source <frameset> start tag is ignored.
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(T.Name, 'frameset') then
+      Continue;
     if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(T.Name, 'template') then
     begin
       Inc(TemplateDepth);
@@ -579,7 +610,14 @@ begin
   for var T in SourceTokens do
   begin
     if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+    // Fragment case: a source <frameset> start tag is ignored.
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(T.Name, 'frameset') then
+      Continue;
     var PI := ProtectedIndex(T.Name);
+    if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (PI >= 0) and
+       SameText(AContextTagName, 'table') and SameText(T.Name, 'table') and
+       (ProtectedDepths[PI] = 0) then
+      Continue;   // a source <table> in a table fragment context is ignored
     if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (PI >= 0) then
     begin
       Inc(ProtectedDepths[PI]);
@@ -640,7 +678,10 @@ begin
       begin
         // Foster-parented table output can be inserted before the synthetic
         // table, rather than inside ContextRoot. It precedes ContextRoot's output.
-        var TableRoot := FindFirstNamed(Built, 'table');
+        // (Only when the scaffolding actually contained a table element.)
+        var TableRoot: TGpHtmlNode := nil;
+        if ProtectedIndex('table') >= 0 then
+          TableRoot := FindFirstNamed(Built, 'table');
         if TableRoot <> nil then
         begin
           var TableParent := TableRoot.Parent;
@@ -822,6 +863,10 @@ begin
     Exit(BuildFragmentFull(ASource, '<table><tbody><tr><td>', '</td></tr></tbody></table>', 'td'));
   if ContextName = 'th' then
     Exit(BuildFragmentFull(ASource, '<table><tbody><tr><th>', '</th></tr></tbody></table>', 'th'));
+  // body/head/html contexts need the real insertion-mode machinery (the
+  // simple loop below would materialize the source's own body/html tags).
+  if (ContextName = 'body') or (ContextName = 'head') or (ContextName = 'html') then
+    Exit(BuildFragmentFull(ASource, '<' + ContextName + '>', '</' + ContextName + '>', ContextName));
 
   Tokens := TokenizeFragmentSource(ASource, AContextTagName);
   if ContextName = 'div' then
@@ -835,6 +880,10 @@ begin
     for var Tok in Tokens do
     begin
       if Tok.Kind = TGpHtmlTokenKind.gpHtmlEOF then Continue;
+      // Fragment case: a source <frameset> start tag is ignored (the
+      // in-body frameset rules require a body element second on the stack).
+      if (Tok.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Tok.Name, 'frameset') then
+        Continue;
       if (Tok.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and SameText(Tok.Name, 'div') then
       begin
         AddSynthetic(Tok);
@@ -891,17 +940,18 @@ begin
           Break;
         TGpHtmlTokenKind.gpHtmlDoctype:
           begin
-            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlDoctype, T.Name, T.Data);
+            Child := NewDoctypeNode(T);
             Document.AppendChild(Child);
           end;
         TGpHtmlTokenKind.gpHtmlText:
           begin
-            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlText, '', T.Data);
+            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlText, '',
+              StringReplace(T.Data, #0, '', [rfReplaceAll]));
             Current.AppendChild(Child);
           end;
-        TGpHtmlTokenKind.gpHtmlComment:
+        TGpHtmlTokenKind.gpHtmlComment, TGpHtmlTokenKind.gpHtmlProcessingInstruction:
           begin
-            Child := TGpHtmlNode.Create(TGpHtmlNodeKind.gpHtmlComment, '', T.Data);
+            Child := NewCommentOrPiNode(T);
             Current.AppendChild(Child);
           end;
         TGpHtmlTokenKind.gpHtmlCData:
@@ -970,7 +1020,7 @@ type
   TGpHtmlInsertionMode = (
     gpHtmlImInitial, gpHtmlImBeforeHtml, gpHtmlImBeforeHead, gpHtmlImInHead,
     gpHtmlImAfterHead, gpHtmlImInBody, gpHtmlImAfterBody, gpHtmlImAfterAfterBody,
-    gpHtmlImAfterAfterFrameset,
+    gpHtmlImInFrameset, gpHtmlImAfterFrameset, gpHtmlImAfterAfterFrameset,
     // PLAN 23.d: table insertion modes + foster parenting
     gpHtmlImInTable, gpHtmlImInTableBody, gpHtmlImInRow, gpHtmlImInCell,
     gpHtmlImInCaption, gpHtmlImInColumnGroup, gpHtmlImInColumn,
@@ -1065,8 +1115,8 @@ var
   Stack: TList;
   Formatting: TList;   // PLAN 23.c
   Mode: TGpHtmlInsertionMode;
-  TemplateMode: TGpHtmlInsertionMode;   // PLAN 23.e: saved mode before entering <template>
-  TemplateModes: TList<TGpHtmlInsertionMode>;  // PLAN 23.e: nested template mode stack
+  TemplateModes: TList<TGpHtmlInsertionMode>;  // PLAN 23.e: mode saved per open <template> level
+  FramesetOk: Boolean;   // WHATWG frameset-ok flag (initially "ok")
   TokIdx, N2: Integer;
   LName: string;
   T: TGpHtmlToken;
@@ -1092,6 +1142,21 @@ var
       if (N.Name = 'applet') or (N.Name = 'caption') or (N.Name = 'html') or
          (N.Name = 'table') or (N.Name = 'td') or (N.Name = 'th') or (N.Name = 'marquee') or
          (N.Name = 'object') or (N.Name = 'button') then
+        Exit(False);
+    end;
+    Result := False;
+  end;
+
+  // Default-scope search for a ruby element (template is a scope boundary).
+  function HasRubyInScope: Boolean;
+  begin
+    for var J := Stack.Count - 1 downto 0 do
+    begin
+      var N := TGpHtmlNode(Stack[J]);
+      if N.Name = 'ruby' then Exit(True);
+      if (N.Name = 'applet') or (N.Name = 'caption') or (N.Name = 'html') or
+         (N.Name = 'table') or (N.Name = 'td') or (N.Name = 'th') or
+         (N.Name = 'marquee') or (N.Name = 'object') or (N.Name = 'template') then
         Exit(False);
     end;
     Result := False;
@@ -1283,12 +1348,12 @@ var
           Data := StringReplace(AT.Data, #0, #$FFFD, [rfReplaceAll]);
           InsertText(Data);
         end;
-      TGpHtmlTokenKind.gpHtmlComment:
-        Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      TGpHtmlTokenKind.gpHtmlComment, TGpHtmlTokenKind.gpHtmlProcessingInstruction:
+        Top.AppendChild(NewCommentOrPiNode(AT));
       TGpHtmlTokenKind.gpHtmlDoctype:
         ; // ignored in foreign content
       TGpHtmlTokenKind.gpHtmlCData:
-        InsertText(AT.Data);
+        InsertText(StringReplace(AT.Data, #0, #$FFFD, [rfReplaceAll]));
       TGpHtmlTokenKind.gpHtmlStartTag:
         begin
           if IsForeignBreakoutStartTag(AT) then
@@ -1521,6 +1586,57 @@ var
       Formatting.Delete(Formatting.Count - 1);
       if Node = nil then Exit;
     end;
+  end;
+
+  function FindTemplateInStack: Integer;
+  var
+    J: Integer;
+  begin
+    Result := -1;
+    for J := Stack.Count - 1 downto 0 do
+      if TGpHtmlNode(Stack[J]).Name = 'template' then
+        Exit(J);
+  end;
+
+  function ElementInStackAboveTemplate(const AName: string): Boolean;
+  var
+    J: Integer;
+  begin
+    Result := False;
+    for J := Stack.Count - 1 downto 0 do
+    begin
+      if TGpHtmlNode(Stack[J]).Name = 'template' then Break;
+      if TGpHtmlNode(Stack[J]).Name = AName then Exit(True);
+    end;
+  end;
+
+  // WHATWG "in head" template start-tag rules, shared by every insertion
+  // mode that can start a template: save the current mode on the template
+  // mode stack, insert the element with an active-formatting marker, and
+  // switch to "in template".
+  procedure EnterTemplate(const AToken: TGpHtmlToken);
+  begin
+    TemplateModes.Add(Mode);
+    InsertElement('template', AToken.Attributes, AToken.SelfClosing);
+    InsertMarker;
+    Mode := gpHtmlImInTemplate;
+  end;
+
+  // WHATWG "in head" template end-tag rules: pop up to and including the
+  // template element, clear active formatting to its marker, and restore
+  // the mode saved when this template level was entered.
+  procedure CloseTemplate;
+  begin
+    if FindTemplateInStack < 0 then Exit;
+    PopUntil('template');
+    ClearActiveFormattingToMarker;
+    if TemplateModes.Count > 0 then
+    begin
+      Mode := TemplateModes[TemplateModes.Count - 1];
+      TemplateModes.Delete(TemplateModes.Count - 1);
+    end
+    else
+      Mode := gpHtmlImInBody;
   end;
 
   procedure ClearStackBackToTable;
@@ -1819,6 +1935,8 @@ var
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
+      if not IsWhitespaceOnly(AT.Data) then
+        FramesetOk := False;
       ReconstructActiveFormatting;
       InsertText(AT.Data);
       Exit;
@@ -1866,6 +1984,25 @@ var
       Exit;
     end;
     // start tags
+    // Frameset-ok triggers for the start tags named in the in-body rules.
+    if (LName = 'pre') or (LName = 'listing') or (LName = 'li') or
+       (LName = 'dd') or (LName = 'dt') or (LName = 'button') or
+       (LName = 'applet') or (LName = 'marquee') or (LName = 'object') or
+       (LName = 'table') or (LName = 'hr') or (LName = 'br') or
+       (LName = 'embed') or (LName = 'img') or (LName = 'keygen') or
+       (LName = 'wbr') or (LName = 'area') or (LName = 'select') or
+       (LName = 'textarea') or (LName = 'xmp') or (LName = 'iframe') or
+       (LName = 'option') or (LName = 'optgroup') then
+      FramesetOk := False;
+    if LName = 'input' then
+    begin
+      var IsHiddenInput := False;
+      for var A in AT.Attributes do
+        if SameText(A.Name, 'type') and SameText(A.Value, 'hidden') then
+          IsHiddenInput := True;
+      if not IsHiddenInput then
+        FramesetOk := False;
+    end;
     if ((LName = 'td') or (LName = 'th')) and (FindTableInStack <> nil) then
     begin
       ProcInTable(AT);
@@ -1923,6 +2060,51 @@ var
       Exit;
     end;
     if IsBlockCloseP(LName) and HasInScope('p') then CloseP;
+    if LName = 'plaintext' then
+    begin
+      if HasInScope('p') then CloseP;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'frameset' then
+    begin
+      // Spec: ignore when frameset-ok is not ok, in a fragment case (the
+      // second stack element is not the body), or with a template open.
+      if not FramesetOk then Exit;
+      if FindTemplateInStack >= 0 then Exit;
+      if (Stack.Count < 2) or (TGpHtmlNode(Stack[1]).Name <> 'body') then Exit;
+      if Body = nil then Exit;
+      if Body.Parent <> nil then
+        Body.Parent.RemoveChild(Body);
+      Body.Free;
+      Body := nil;
+      ResetStackToHtml;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Mode := gpHtmlImInFrameset;
+      Exit;
+    end;
+    if (LName = 'h1') or (LName = 'h2') or (LName = 'h3') or
+       (LName = 'h4') or (LName = 'h5') or (LName = 'h6') then
+    begin
+      // Spec: after closing p, a current heading element is popped.
+      if (Top.Name = 'h1') or (Top.Name = 'h2') or (Top.Name = 'h3') or
+         (Top.Name = 'h4') or (Top.Name = 'h5') or (Top.Name = 'h6') then
+        Pop;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if (LName = 'rb') or (LName = 'rtc') then
+    begin
+      if HasRubyInScope then GenerateImpliedEndTags('');
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if (LName = 'rp') or (LName = 'rt') then
+    begin
+      if HasRubyInScope then GenerateImpliedEndTags('rtc');
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
     if LName = 'table' then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
@@ -1931,10 +2113,7 @@ var
     end;
     if LName = 'template' then
     begin
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      InsertMarker;
-      TemplateMode := Mode;
-      Mode := gpHtmlImInTemplate;
+      EnterTemplate(AT);
       Exit;
     end;
     if LName = 'svg' then
@@ -2015,6 +2194,22 @@ var
 
   // ---------- PLAN 23.d: table insertion modes + foster parenting ----------
 
+  // WHATWG "table scope": search stops at html, table, or template
+  // elements (the element being searched for counts if met first).
+  function HasInTableScope(const AName: string): Boolean;
+  var
+    J: Integer;
+    N: string;
+  begin
+    Result := False;
+    for J := Stack.Count - 1 downto 0 do
+    begin
+      N := TGpHtmlNode(Stack[J]).Name;
+      if N = AName then Exit(True);
+      if (N = 'html') or (N = 'table') or (N = 'template') then Exit;
+    end;
+  end;
+
   function FindTableInStack: TGpHtmlNode;
   var
     I: Integer;
@@ -2036,9 +2231,19 @@ var
     I: Integer;
   begin
     Table := FindTableInStack;
-    if Table = nil then Exit;
+    if Table = nil then
+    begin
+      // No table open (e.g. table modes inside template contents): the
+      // adjusted insertion location is inside the current node.
+      Top.AppendChild(ANode);
+      Exit;
+    end;
     Parent := Table.Parent;
-    if Parent = nil then Exit;
+    if Parent = nil then
+    begin
+      Top.AppendChild(ANode);
+      Exit;
+    end;
 
     // Text nodes: merge with the previous sibling if it is text directly before the table
     if ANode.Kind = TGpHtmlNodeKind.gpHtmlText then
@@ -2084,6 +2289,7 @@ var
   // Pop from the stack until (and including) the <table> element.
   procedure PopUntilTable;
   begin
+    if FindTableInStack = nil then Exit;
     while Stack.Count > 0 do
     begin
       Pop;
@@ -2099,6 +2305,7 @@ var
 
   procedure CloseTable;
   begin
+    if not HasInTableScope('table') then Exit;
     PopUntilTable;
     Mode := gpHtmlImAfterBody;
   end;
@@ -2130,9 +2337,9 @@ var
         FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2208,9 +2415,20 @@ var
     end;
     if LName = 'table' then
     begin
+      if not HasInTableScope('table') then Exit;
       PopUntilTable;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Mode := gpHtmlImInTable;
+      Exit;
+    end;
+    if LName = 'form' then
+    begin
+      // In-table form: inserted into the table, then immediately popped
+      // (it stays in the tree but is not open; no form pointer staged).
+      Element := TGpHtmlNode.Create(gpHtmlElement, 'form');
+      Element.FAttributes := Copy(AT.Attributes, 0, Length(AT.Attributes));
+      Element.FSelfClosing := False;
+      Top.AppendChild(Element);
       Exit;
     end;
     if LName = 'select' then
@@ -2225,7 +2443,12 @@ var
       Exit;
     end;
     // style / script / template: insert directly into table
-    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    if LName = 'template' then
+    begin
+      EnterTemplate(AT);
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
@@ -2291,9 +2514,9 @@ var
         FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2363,9 +2586,19 @@ var
       Mode := gpHtmlImInSelectInTable;
       Exit;
     end;
-    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    if LName = 'template' then
+    begin
+      EnterTemplate(AT);
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if (LName = 'svg') or (LName = 'math') then
+    begin
+      ProcInTable(AT);
       Exit;
     end;
     if IsFosterParentingElement(LName) then
@@ -2392,9 +2625,9 @@ var
         FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2403,8 +2636,11 @@ var
       begin
         if LName = 'tr' then
         begin
-          PopUntil('tr');
-          Mode := gpHtmlImInTableBody;
+          if HasInTableScope('tr') then
+          begin
+            PopUntil('tr');
+            Mode := gpHtmlImInTableBody;
+          end;
           Exit;
         end;
         if LName = 'table' then
@@ -2459,9 +2695,19 @@ var
       Mode := gpHtmlImInSelectInTable;
       Exit;
     end;
-    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    if LName = 'template' then
+    begin
+      EnterTemplate(AT);
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if (LName = 'svg') or (LName = 'math') then
+    begin
+      ProcInTable(AT);
       Exit;
     end;
     if IsFosterParentingElement(LName) then
@@ -2480,9 +2726,9 @@ var
       InsertText(AT.Data);
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlCData then
@@ -2562,7 +2808,12 @@ var
       Mode := gpHtmlImInSelectInTable;
       Exit;
     end;
-    if (LName = 'style') or (LName = 'script') or (LName = 'template') then
+    if LName = 'template' then
+    begin
+      EnterTemplate(AT);
+      Exit;
+    end;
+    if (LName = 'style') or (LName = 'script') then
     begin
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
@@ -2572,18 +2823,22 @@ var
   end;
 
   procedure ProcInTemplate(const AT: TGpHtmlToken);
-  // PLAN 23.e: <template> insertion mode. Elements go into the template's
-  // content (as children of the template element). Only <template> itself is
-  // allowed to close back out to TemplateMode.
+  // WHATWG "in template" insertion mode: character/comment/PI tokens are
+  // processed as in body (at the template element); head-list start tags
+  // and the template end tag as in head; table-structure start tags switch
+  // the insertion mode to the matching table mode and are reprocessed;
+  // any other start tag switches to "in body" and is reprocessed; any
+  // other end tag is ignored unless it closes an element opened inside
+  // the template contents.
   begin
     if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
     begin
       InsertText(AT.Data);
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2591,41 +2846,51 @@ var
       if AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag then
       begin
         if LName = 'template' then
-        begin
-          PopUntil('template');
-          ClearActiveFormattingToMarker;
-          // Restore the template mode saved when we entered this template level
-          if TemplateModes.Count > 0 then
-          begin
-            TemplateMode := TemplateModes[TemplateModes.Count - 1];
-            TemplateModes.Delete(TemplateModes.Count - 1);
-          end;
-          Mode := TemplateMode;
-          Exit;
-        end;
-        // Other end tags inside template: pop until matching element (like in body)
-        PopUntil(LName);
-        Exit;
+          CloseTemplate
+        else if ElementInStackAboveTemplate(LName) then
+          PopUntil(LName);
       end;
       Exit;
     end;
-    // start tags
     if LName = 'template' then
     begin
-      // Entering a template: save current template mode, switch to template mode
-      TemplateModes.Add(TemplateMode);
-      TemplateMode := Mode;
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
-      InsertMarker;
-      Mode := gpHtmlImInTemplate;
+      EnterTemplate(AT);
       Exit;
     end;
-    if (LName = 'svg') or (LName = 'math') then
+    if (LName = 'base') or (LName = 'basefont') or (LName = 'bgsound') or
+       (LName = 'link') or (LName = 'meta') or (LName = 'noframes') or
+       (LName = 'script') or (LName = 'style') or (LName = 'title') then
     begin
-      ProcInBody(AT);
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
       Exit;
     end;
-    InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    if (LName = 'caption') or (LName = 'colgroup') or
+       (LName = 'tbody') or (LName = 'tfoot') or (LName = 'thead') then
+    begin
+      Mode := gpHtmlImInTable;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'col' then
+    begin
+      Mode := gpHtmlImInColumnGroup;
+      Reprocess := True;
+      Exit;
+    end;
+    if LName = 'tr' then
+    begin
+      Mode := gpHtmlImInTableBody;
+      Reprocess := True;
+      Exit;
+    end;
+    if (LName = 'td') or (LName = 'th') then
+    begin
+      Mode := gpHtmlImInRow;
+      Reprocess := True;
+      Exit;
+    end;
+    Mode := gpHtmlImInBody;
+    Reprocess := True;
   end;
 
   procedure ProcInCaption(const AT: TGpHtmlToken);
@@ -2636,9 +2901,9 @@ var
       InsertText(AT.Data);
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2699,9 +2964,9 @@ var
         FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2735,7 +3000,7 @@ var
     end;
     if LName = 'template' then
     begin
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      EnterTemplate(AT);
       Exit;
     end;
     // Anything else: close colgroup, reprocess in table
@@ -2753,9 +3018,9 @@ var
         FosterParentNode(TGpHtmlNode.Create(gpHtmlText, '', AT.Data));
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      FosterParentNode(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
@@ -2780,7 +3045,7 @@ var
     // Any start tag in column mode: close col, reprocess in column group
     if LName = 'template' then
     begin
-      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      EnterTemplate(AT);
       Exit;
     end;
     while Stack.Count > 0 do
@@ -2816,6 +3081,8 @@ var
       begin Mode := gpHtmlImInTemplate; Exit; end;
       if Name = 'head' then
       begin Mode := gpHtmlImInHead; Exit; end;
+      if Name = 'frameset' then
+      begin Mode := gpHtmlImInFrameset; Exit; end;
       if (Name = 'body') or (Name = 'html') then
       begin Mode := gpHtmlImInBody; Exit; end;
       if I = 0 then
@@ -2837,9 +3104,9 @@ var
       InsertText(AT.Data);
       Exit;
     end;
-    if AT.Kind = TGpHtmlTokenKind.gpHtmlComment then
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
     begin
-      Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', AT.Data));
+      Top.AppendChild(NewCommentOrPiNode(AT));
       Exit;
     end;
     if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
@@ -2908,7 +3175,7 @@ var
     end;
     if LName = 'template' then
     begin
-      ProcInBody(AT);
+      EnterTemplate(AT);
       Exit;
     end;
     if LName = 'hr' then
@@ -2916,6 +3183,11 @@ var
       if (Stack.Count > 0) and (Top.Name = 'option') then Pop;
       if (Stack.Count > 0) and (Top.Name = 'optgroup') then Pop;
       InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if (LName = 'svg') or (LName = 'math') then
+    begin
+      ProcInBody(AT);
       Exit;
     end;
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
@@ -2948,6 +3220,11 @@ var
       Exit;
     end;
     // start tags
+    if LName = 'template' then
+    begin
+      EnterTemplate(AT);
+      Exit;
+    end;
     if LName = 'table' then
     begin
       // New table: close select and table, insert new table after old one
@@ -2975,8 +3252,89 @@ var
       Stack.Add(Element);
       Exit;
     end;
+    if (LName = 'svg') or (LName = 'math') then
+    begin
+      ProcInBody(AT);
+      Exit;
+    end;
     // Anything else: process as in body (into select, which is the current top)
     InsertElement(LName, AT.Attributes, AT.SelfClosing);
+  end;
+
+  procedure ProcInFrameset(const AT: TGpHtmlToken);
+  // WHATWG "in frameset" insertion mode.
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      if (Top.Name = 'noframes') or IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data);
+      Exit;
+    end;
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
+    begin
+      Top.AppendChild(NewCommentOrPiNode(AT));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if (AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'frameset') then
+      begin
+        if Stack.Count <= 1 then Exit;   // current node is the root html element
+        Pop;
+        if (Stack.Count = 0) or (Top.Name <> 'frameset') then
+          Mode := gpHtmlImAfterFrameset;
+      end
+      else if (AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'noframes') then
+        PopUntil('noframes');
+      Exit;
+    end;
+    if LName = 'frameset' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    if LName = 'frame' then
+    begin
+      var BeforeCount := Stack.Count;
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      if Stack.Count > BeforeCount then Pop;
+      Exit;
+    end;
+    if LName = 'noframes' then
+    begin
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+      Exit;
+    end;
+    // anything else: ignore
+  end;
+
+  procedure ProcInAfterFrameset(const AT: TGpHtmlToken);
+  // WHATWG "after frameset" insertion mode.
+  begin
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlText then
+    begin
+      if (Top.Name = 'noframes') or IsWhitespaceOnly(AT.Data) then
+        InsertText(AT.Data);
+      Exit;
+    end;
+    if (AT.Kind = TGpHtmlTokenKind.gpHtmlComment) or (AT.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
+    begin
+      Top.AppendChild(NewCommentOrPiNode(AT));
+      Exit;
+    end;
+    if AT.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Exit;
+    if AT.Kind <> TGpHtmlTokenKind.gpHtmlStartTag then
+    begin
+      if (AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'html') then
+        Mode := gpHtmlImAfterAfterFrameset
+      else if (AT.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'noframes') then
+        PopUntil('noframes');
+      Exit;
+    end;
+    if LName = 'noframes' then
+      InsertElement(LName, AT.Attributes, AT.SelfClosing);
+    // anything else: ignore
   end;
 
 begin
@@ -2985,8 +3343,8 @@ begin
   Stack := TList.Create;
   Formatting := TList.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;
-  TemplateMode := gpHtmlImInitial;
   TemplateModes := TList<TGpHtmlInsertionMode>.Create;
+  FramesetOk := True;
   Html := nil; Head := nil; Body := nil;
   try
     TokIdx := 0;
@@ -2997,8 +3355,13 @@ begin
       if T.Kind = TGpHtmlTokenKind.gpHtmlEOF then Break;
       LName := LowerCase(T.Name);
 
+      // WHATWG tree construction ignores U+0000 character tokens outside
+      // foreign content (where they become U+FFFD, in ProcForeignContent).
+      if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and ShouldProcessInHTML(T) and
+         (Pos(#0, T.Data) > 0) then
+        T.Data := StringReplace(T.Data, #0, '', [rfReplaceAll]);
+
       // ---- global handling independent of mode ----
-      if T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction then Continue;
       // `<html>` start tag merges attributes onto the existing <html>
       if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then
       begin
@@ -3011,6 +3374,7 @@ begin
       if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'html') then
       begin
         if Mode = gpHtmlImInBody then CloseBody;
+        if Mode = gpHtmlImAfterBody then Mode := gpHtmlImAfterAfterBody;
         Continue;
       end;
       if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'head') then
@@ -3042,6 +3406,15 @@ begin
         if not ProcForeignContent(T) then
           Continue; // outer
 
+      // `</template>` is processed by the "in head" rules from whichever
+      // insertion mode the template contents switched to.
+      if ShouldProcessInHTML(T) and (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and
+         (LName = 'template') and (FindTemplateInStack >= 0) then
+      begin
+        CloseTemplate;
+        Continue;
+      end;
+
       // reprocess loop (a token may need re-dispatch after a mode change)
       Reprocess := True;
       while Reprocess do
@@ -3054,14 +3427,14 @@ begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;
               if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then
               begin
-                Child := TGpHtmlNode.Create(gpHtmlDoctype, T.Name, T.Data);
+                Child := NewDoctypeNode(T);
                 Document.AppendChild(Child);
                 Mode := gpHtmlImBeforeHtml;
                 Break;
               end;
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Document.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
               Mode := gpHtmlImBeforeHtml;
@@ -3073,9 +3446,9 @@ begin
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;
               EnsureHtml;
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Document.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
               // `<html>` token itself is consumed (attrs ignored, staged)
@@ -3093,11 +3466,16 @@ begin
           gpHtmlImBeforeHead:
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Top.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Break;
+              // Spec: end tags other than head/body/html/br are ignored here.
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName <> 'head') and
+                 (LName <> 'body') and (LName <> 'html') and (LName <> 'br') then
+                Break;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'html') then Break;
               EnsureHead;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'head') then
@@ -3127,9 +3505,9 @@ begin
                   Break;
                 end;
               end;
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Top.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
               if T.Kind = TGpHtmlTokenKind.gpHtmlStartTag then
@@ -3140,8 +3518,13 @@ begin
                   InsertElement(LName, T.Attributes, T.SelfClosing);
                   Break;
                 end;
+                if LName = 'template' then
+                begin
+                  EnterTemplate(T);
+                  Break;
+                end;
                 if (LName = 'title') or (LName = 'style') or (LName = 'script') or
-                   (LName = 'noscript') or (LName = 'noframes') or (LName = 'template') then
+                   (LName = 'noscript') or (LName = 'noframes') then
                 begin
                   InsertElement(LName, T.Attributes, T.SelfClosing);
                   Break;
@@ -3161,6 +3544,10 @@ begin
                   CloseHead;
                   Break;
                 end;
+                // Spec: any other end tag in head is ignored (body/html/br
+                // fall through to the anything-else reprocess below).
+                if (LName <> 'body') and (LName <> 'html') and (LName <> 'br') then
+                  Break;
               end;
               // anything else: close head, reprocess in after-head -> body
               CloseHead;
@@ -3176,9 +3563,41 @@ begin
                 InsertText(T.Data);
                 Break;
               end;
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Top.AppendChild(NewCommentOrPiNode(T));
+                Break;
+              end;
+              if T.Kind = TGpHtmlTokenKind.gpHtmlDoctype then Break;
+              // Spec: end tags other than body/html/br are ignored here.
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName <> 'body') and
+                 (LName <> 'html') and (LName <> 'br') then
+                Break;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and
+                 ((LName = 'base') or (LName = 'basefont') or (LName = 'bgsound') or
+                  (LName = 'link') or (LName = 'meta') or (LName = 'noframes') or
+                  (LName = 'script') or (LName = 'style') or (LName = 'template') or
+                  (LName = 'title')) then
+              begin
+                // Spec: push the head element pointer element back on the
+                // stack, process as in head, then remove it again (staged:
+                // for non-template elements the mode stays "in head" until
+                // the element's end tag, mirroring the in-head handling).
+                if Head = nil then EnsureHead;
+                if FindInStack(Head) < 0 then Stack.Add(Head);
+                if LName = 'template' then
+                  EnterTemplate(T)
+                else
+                begin
+                  InsertElement(LName, T.Attributes, T.SelfClosing);
+                  Mode := gpHtmlImInHead;
+                end;
+                Break;
+              end;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'frameset') then
+              begin
+                InsertElement(LName, T.Attributes, T.SelfClosing);
+                Mode := gpHtmlImInFrameset;
                 Break;
               end;
               if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'body') then
@@ -3194,9 +3613,9 @@ begin
           // ---- in body ----
           gpHtmlImInBody:
             begin
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Top.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Top.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
               if T.Kind = TGpHtmlTokenKind.gpHtmlCData then
@@ -3211,9 +3630,13 @@ begin
           gpHtmlImAfterBody:
             begin
               if (T.Kind = TGpHtmlTokenKind.gpHtmlText) and IsWhitespaceOnly(T.Data) then Break;   // ignore ws after body
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                // Spec: inserted given the html element (not the Document).
+                if Html <> nil then
+                  Html.AppendChild(NewCommentOrPiNode(T))
+                else
+                  Document.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
               // anything else: reprocess in body (staged)
@@ -3245,24 +3668,57 @@ begin
             ProcInSelectInTable(T);
           gpHtmlImInTemplate:
             ProcInTemplate(T);
+          gpHtmlImInFrameset:
+            ProcInFrameset(T);
+          gpHtmlImAfterFrameset:
+            ProcInAfterFrameset(T);
 
           // ---- after after body ----
-          gpHtmlImAfterAfterBody, gpHtmlImAfterAfterFrameset:
+          gpHtmlImAfterAfterBody:
             begin
-              if T.Kind = TGpHtmlTokenKind.gpHtmlComment then
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
               begin
-                Document.AppendChild(TGpHtmlNode.Create(gpHtmlComment, '', T.Data));
+                Document.AppendChild(NewCommentOrPiNode(T));
                 Break;
               end;
               Mode := gpHtmlImAfterBody;
               Reprocess := True;
+            end;
+
+          // ---- after after frameset ----
+          gpHtmlImAfterAfterFrameset:
+            begin
+              if T.Kind = TGpHtmlTokenKind.gpHtmlText then
+              begin
+                if (Top.Name = 'noframes') or IsWhitespaceOnly(T.Data) then
+                  InsertText(T.Data);
+                Break;
+              end;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlComment) or (T.Kind = TGpHtmlTokenKind.gpHtmlProcessingInstruction) then
+              begin
+                Document.AppendChild(NewCommentOrPiNode(T));
+                Break;
+              end;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlStartTag) and (LName = 'noframes') then
+              begin
+                InsertElement(LName, T.Attributes, T.SelfClosing);
+                Break;
+              end;
+              if (T.Kind = TGpHtmlTokenKind.gpHtmlEndTag) and (LName = 'noframes') then
+              begin
+                PopUntil('noframes');
+                Break;
+              end;
+              // anything else: ignore
             end;
         end;
       end;
     end;
 
     while Stack.Count > 0 do Pop;
-    EnsureHtml; EnsureHead; EnsureBody;
+    EnsureHtml; EnsureHead;
+    if FindFirstNamed(Document, 'frameset') = nil then
+      EnsureBody;
     Result := Document;
   except
     Document.Free;

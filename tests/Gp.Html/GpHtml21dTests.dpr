@@ -495,5 +495,23 @@ begin
       'initial-state streamed errors equal one-shot');
   end;
 
+  // ---- processing-instruction target rules ----
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<?xml version="1.0">', Errors);
+  Check(CountOf(Tokens, gpHtmlProcessingInstruction) = 0, 'xml target: no PI token');
+  Check(FirstOf(Tokens, gpHtmlComment).Data = '?xml version="1.0"', 'xml target bogus comment');
+  E := Error(Errors, 'disallowed-processing-instruction-target');
+  Check((E.Offset = 6) and (E.Column = 6), 'disallowed PI target position');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<?xml-stylesheet?>', Errors);
+  Check(FirstOf(Tokens, gpHtmlComment).Data = '?xml-stylesheet?', 'xml-stylesheet bogus comment');
+  Check(HasError(Errors, 'disallowed-processing-instruction-target'), 'xml-stylesheet disallowed');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<?a$>', Errors);
+  Check(FirstOf(Tokens, gpHtmlComment).Data = '?a$', 'invalid PI target bogus comment');
+  E := Error(Errors, 'invalid-processing-instruction-target');
+  Check((E.Offset = 4) and (E.Column = 4), 'invalid PI target position');
+  Tokens := TGpHtmlTokenizer.TokenizeWithErrors('<?_foo bar?>', Errors);
+  P := FirstOf(Tokens, gpHtmlProcessingInstruction);
+  Check((P.Name = '_foo') and (P.Data = 'bar'), 'underscore PI target');
+  Check(Length(Errors) = 0, 'underscore PI target no errors');
+
   Writeln('GpHtml21dTests PASS');
 end.

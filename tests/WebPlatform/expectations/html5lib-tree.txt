@@ -12,6 +12,7 @@ adoption01#9	<a><b><b><p></a>
 adoption01#10	<p>1<s id="A">2<b id="B">3</p>4</s>5</b>
 adoption01#11	<table><a>1<td>2</td>3</table>
 adoption01#12	<table>A<td>B</td>C</table>
+adoption01#13	<a><svg><tr><input></a>
 adoption01#14	<div><a><b><div><div><div><div><div><div><div><div><div><div></a>
 adoption01#15	<div><a><b><u><i><code><div></a>
 adoption01#16	<b><b><b><b>x</b></b></b></b>y
@@ -80,6 +81,9 @@ comments01#8	FOO<!-- BAR -- <QUX> -- MUX -- >BAZ
 comments01#9	FOO<!---->BAZ
 comments01#10	FOO<!--->BAZ
 comments01#11	FOO<!-->BAZ
+comments01#12	<?xml version="1.0">Hi
+comments01#13	<?xml version="1.0">
+comments01#14	<?xml version
 comments01#15	FOO<!----->BAZ
 comments01#16	<html><!-- comment --><title>Comment before head</title>
 doctype01#1	<!DOCTYPE html>Hello
@@ -95,13 +99,32 @@ doctype01#10	<!DOCTYPE potato sYstEM>Hello
 doctype01#11	<!DOCTYPE potato sYstEM    >Hello
 doctype01#12	<!DOCTYPE   potato       sYstEM  ggg>Hello
 doctype01#13	<!DOCTYPE potato SYSTEM taco  >Hello
+doctype01#14	<!DOCTYPE potato SYSTEM 'taco"'>Hello
+doctype01#15	<!DOCTYPE potato SYSTEM "taco">Hello
+doctype01#16	<!DOCTYPE potato SYSTEM "tai'co">Hello
 doctype01#17	<!DOCTYPE potato SYSTEMtaco "ddd">Hello
 doctype01#18	<!DOCTYPE potato grass SYSTEM taco>Hello
 doctype01#19	<!DOCTYPE potato pUbLIc>Hello
 doctype01#20	<!DOCTYPE potato pUbLIc >Hello
 doctype01#21	<!DOCTYPE potato pUbLIcgoof>Hello
 doctype01#22	<!DOCTYPE potato PUBLIC goof>Hello
+doctype01#23	<!DOCTYPE potato PUBLIC "go'of">Hello
+doctype01#24	<!DOCTYPE potato PUBLIC 'go'of'>Hello
+doctype01#25	<!DOCTYPE potato PUBLIC 'go:hh   of' >Hello
+doctype01#26	<!DOCTYPE potato PUBLIC "W3C-//dfdf" SYSTEM ggg>Hello
+doctype01#27	<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"\n   "http://www.w3.org/TR/ht...
 doctype01#28	<!DOCTYPE ...>Hello
+doctype01#29	<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"\n"http://www.w3...
+doctype01#30	<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN"\n"http://www.w3.org...
+doctype01#32	<!DOCTYPE html PUBLIC\n  "-//WAPFORUM//DTD XHTML Mobile 1.0//EN"\n    "http://w...
+doctype01#33	<!DOCTYPE HTML SYSTEM "http://www.w3.org/DTD/HTML4-strict.dtd"><body><b>Mine!...
+doctype01#34	<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN""http://www.w3.org/TR/html4/...
+doctype01#35	<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"'http://www.w3.org/TR/html4/...
+doctype01#36	<!DOCTYPE HTML PUBLIC"-//W3C//DTD HTML 4.01//EN"'http://www.w3.org/TR/html4/s...
+doctype01#37	<!DOCTYPE HTML PUBLIC'-//W3C//DTD HTML 4.01//EN''http://www.w3.org/TR/html4/s...
+domjs-unsafe#1	<svg><![CDATA[foo\nbar]]>
+domjs-unsafe#2	<svg><![CDATA[foo\rbar]]>
+domjs-unsafe#3	<svg><![CDATA[foo\r\nbar]]>
 domjs-unsafe#4	<script>a='\u0000'</script>
 domjs-unsafe#5	<script type="data"><!--\u0000</script>
 domjs-unsafe#6	<script type="data"><!--foo\u0000</script>
@@ -133,10 +156,20 @@ domjs-unsafe#31	<body></body><!DOCTYPE html>
 domjs-unsafe#32	<table><!DOCTYPE html></table>
 domjs-unsafe#33	<select><!DOCTYPE html></select>
 domjs-unsafe#34	<table><colgroup><!DOCTYPE html></colgroup></table>
+domjs-unsafe#35	<table><colgroup><!--test--></colgroup></table>
 domjs-unsafe#36	<table><colgroup><html></colgroup></table>
 domjs-unsafe#38	<select><!--test--></select>
 domjs-unsafe#39	<select><html></select>
+domjs-unsafe#40	<frameset><html></frameset>
+domjs-unsafe#41	<frameset></frameset><html>
+domjs-unsafe#42	<frameset></frameset><!DOCTYPE html>
 domjs-unsafe#43	<html><body></body></html><!DOCTYPE html>
+domjs-unsafe#44	<svg><!DOCTYPE html></svg>
+domjs-unsafe#45	<svg><font></font></svg>
+domjs-unsafe#46	<svg><font id=foo></font></svg>
+domjs-unsafe#47	<svg><font size=4></font></svg>
+domjs-unsafe#48	<svg><font color=red></font></svg>
+domjs-unsafe#49	<svg><font font=sans></font></svg>
 entities01#1	FOO&gt;BAR
 entities01#2	FOO&gtBAR
 entities01#3	FOO&gt BAR
@@ -238,6 +271,7 @@ entities02#23	<div>ZZ&prod;_id=23</div>
 entities02#24	<div>ZZ&pound=23</div>
 entities02#25	<div>ZZ&prod=23</div>
 entities02#26	<div>ZZ&AElig=</div>
+foreign-fragment#58	<svg><p>
 html5test-com#1	<div<div>
 html5test-com#2	<div foo<bar=''>
 html5test-com#3	<div foo=`bar`>
@@ -249,7 +283,12 @@ html5test-com#8	&apos;
 html5test-com#9	&ImaginaryI;
 html5test-com#10	&Kopf;
 html5test-com#11	&notinva;
+html5test-com#12	<?import namespace="foo" implementation="#bar">
 html5test-com#13	<!--foo--bar-->
+html5test-com#14	<svg><title><![CDATA[x]]>
+html5test-com#15	<svg><foreignobject><![CDATA[x]]>
+html5test-com#17	<math><![CDATA[x]]>
+html5test-com#18	<math><mtext><![CDATA[x]]>
 html5test-com#20	<![CDATA[x]]>
 html5test-com#21	<textarea><!--</textarea>--></textarea>
 html5test-com#22	<textarea><!--</textarea>-->
@@ -258,6 +297,8 @@ html5test-com#24	<style><!--</style>-->
 html5test-com#25	<ul><li>A </li> <li>B</li></ul>
 html5test-com#27	<i>A<b>B<p></i>C</b>D
 html5test-com#28	<div></div>
+html5test-com#29	<svg></svg>
+html5test-com#30	<math></math>
 inbody01#1	<button>1</foo>
 inbody01#2	<foo>1<p>2</foo>
 inbody01#3	<dd>1</foo>
@@ -268,6 +309,10 @@ isindex#3	<form><isindex>
 isindex#4	<!doctype html><isindex>x</isindex>x
 main-element#1	<!doctype html><p>foo<main>bar<p>baz
 main-element#2	<!doctype html><main><p>foo</main>bar
+main-element#3	<!DOCTYPE html>xxx<svg><x><g><a><main><b>
+math#1	<math><tr><td><mo><tr>
+math#7	<math><thead><mo></table>
+math#8	<math><tfoot><mo></table>
 menuitem-element#1	<menuitem>
 menuitem-element#2	</menuitem>
 menuitem-element#3	<!DOCTYPE html><body><menuitem>A
@@ -296,18 +341,126 @@ noscript01#10	<head><noscript><noframes>XXX</noscript></noframes></noscript>
 noscript01#11	<head><noscript><style>XXX</style></noscript>
 noscript01#12	<head><noscript></br><!--foo--></noscript>
 noscript01#13	<head><noscript><head class="foo"><!--foo--></noscript>
+noscript01#15	<head><noscript></p><!--foo--></noscript>
 noscript01#16	<head><noscript><p><!--foo--></noscript>
 noscript01#18	<head><noscript>
+pending-spec-changes-plain-text-unsafe#1	<body><table>\u0000filler\u0000text\u0000
+pending-spec-changes#1	<input type="hidden"><frameset>
+pending-spec-changes#2	<!DOCTYPE html><table><caption><svg>foo</table>bar
+pending-spec-changes#3	<table><tr><td><svg><desc><td></desc><circle>
 plain-text-unsafe#1	FOO&#x000D;ZOO
+plain-text-unsafe#2	<html>\u0000<frameset></frameset>
+plain-text-unsafe#3	<html> \u0000 <frameset></frameset>
+plain-text-unsafe#4	<html>a\u0000a<frameset></frameset>
+plain-text-unsafe#5	<html>\u0000\u0000<frameset></frameset>
+plain-text-unsafe#6	<html>\u0000\n<frameset></frameset>
+plain-text-unsafe#7	<html><select>\u0000
+plain-text-unsafe#8	\u0000
+plain-text-unsafe#9	<body>\u0000
 plain-text-unsafe#10	<plaintext>\u0000filler\u0000text\u0000
+plain-text-unsafe#11	<svg><![CDATA[\u0000filler\u0000text\u0000]]>
 plain-text-unsafe#12	<body><!\u0000>
 plain-text-unsafe#13	<body><!\u0000filler\u0000text>
+plain-text-unsafe#14	<body><svg><foreignObject>\u0000filler\u0000text
+plain-text-unsafe#15	<svg>\u0000filler\u0000text
+plain-text-unsafe#16	<svg>\u0000<frameset>
+plain-text-unsafe#17	<svg>\u0000 <frameset>
+plain-text-unsafe#18	<svg>\u0000a<frameset>
+plain-text-unsafe#19	<svg>\u0000</svg><frameset>
+plain-text-unsafe#20	<svg>\u0000 </svg><frameset>
+plain-text-unsafe#22	<svg><![CDATA[\u0000]]></svg><frameset>
+plain-text-unsafe#23	<svg><foreignObject><![CDATA[\u0000]]></foreignObject></svg><frameset>
+plain-text-unsafe#27	<svg><path></path></svg><frameset>
+plain-text-unsafe#28	<svg><p><frameset>
+plain-text-unsafe#32	<!DOCTYPE html><table><tr><td><math><mtext>\u0000a
+plain-text-unsafe#33	<!DOCTYPE html><table><tr><td><svg><foreignObject>\u0000a
+plain-text-unsafe#34	<!DOCTYPE html><math><mi>a\u0000b
+plain-text-unsafe#35	<!DOCTYPE html><math><mo>a\u0000b
+plain-text-unsafe#36	<!DOCTYPE html><math><mn>a\u0000b
+plain-text-unsafe#37	<!DOCTYPE html><math><ms>a\u0000b
+plain-text-unsafe#38	<!DOCTYPE html><math><mtext>a\u0000b
+plain-text-unsafe#39	<math>\u0000filler\u0000text
+plain-text-unsafe#40	<math><![CDATA[\u0000filler\u0000text\u0000]]>
+plain-text-unsafe#41	<math><annotation-xml>\u0000x
+plain-text-unsafe#42	<math><annotation-xml encoding="text/html">\u0000x
 plain-text-unsafe#47	\u0000filler\u0000text
 plain-text-unsafe#48	\u0000filler\u0000text
 plain-text-unsafe#49	\u0000filler\u0000text
 plain-text-unsafe#50	\u0000filler\u0000text
 plain-text-unsafe#51	\u0000filler\u0000text
 plain-text-unsafe#52	\u0000filler\u0000text
+plain-text-unsafe#53	\u0000filler\u0000text
+processing-instructions#1	<body><?something>
+processing-instructions#2	<body><?something><span>
+processing-instructions#3	<body><?something good>
+processing-instructions#4	<body><?something else is good>
+processing-instructions#5	<body><?one><?two>
+processing-instructions#6	<body><?a$><?b$><?good?>
+processing-instructions#7	<body><?hey there?>
+processing-instructions#8	<body><?hey   there?>
+processing-instructions#9	<body><?hey?there>
+processing-instructions#10	<body><?hey\tthere=1?>
+processing-instructions#11	<body><?hey\nthere=1?>
+processing-instructions#12	<body><?hey\rthere=1?>
+processing-instructions#13	<body><?hey\u000Cthere=1?>
+processing-instructions#14	<body><?something ? >
+processing-instructions#15	<body><?something x >
+processing-instructions#16	<body><?something ?\\t   ??>
+processing-instructions#17	<body><?t d > ?>
+processing-instructions#18	<body><?module-handler>
+processing-instructions#19	<body><?module-handler data>
+processing-instructions#20	<body><?view-port>
+processing-instructions#21	<body><?view-port data>
+processing-instructions#22	<body><?config-v2>
+processing-instructions#23	<body><?config-v2 data>
+processing-instructions#24	<body><?x>
+processing-instructions#25	<body><?x data>
+processing-instructions#26	<body><?zz2op>
+processing-instructions#27	<body><?zz2op data>
+processing-instructions#28	<body><?xla->
+processing-instructions#29	<body><?xla- data>
+processing-instructions#30	<body><?a-b-c>
+processing-instructions#31	<body><?a-b-c data>
+processing-instructions#32	<body><?v-123>
+processing-instructions#33	<body><?v-123 data>
+processing-instructions#34	<body><?a0-b1-c2>
+processing-instructions#35	<body><?a0-b1-c2 data>
+processing-instructions#36	<body><?page-404>
+processing-instructions#37	<body><?page-404 data>
+processing-instructions#38	<body><?r2-d2>
+processing-instructions#39	<body><?r2-d2 data>
+processing-instructions#40	<body><?level-99>
+processing-instructions#41	<body><?level-99 data>
+processing-instructions#42	<body><?UPPERCASE>
+processing-instructions#43	<body><?UPPERCASE data>
+processing-instructions#44	<body><?all-KINDS-of-CaSeS>
+processing-instructions#45	<body><?all-KINDS-of-CaSeS data>
+processing-instructions#46	<body><?user_name>
+processing-instructions#47	<body><?user_name data>
+processing-instructions#48	<body><?S_S-S_S>
+processing-instructions#49	<body><?S_S-S_S data>
+processing-instructions#50	<body><?b_>
+processing-instructions#51	<body><?b_ data>
+processing-instructions#52	<body><?_prefix>
+processing-instructions#53	<body><?_prefix data>
+processing-instructions#54	<body><?_x132>
+processing-instructions#55	<body><?_x132 data>
+processing-instructions#56	<body><?_-_>
+processing-instructions#57	<body><?_-_ data>
+processing-instructions#58	<body><?_>
+processing-instructions#59	<body><?_ data>
+processing-instructions#60	<body><?A---------------->
+processing-instructions#61	<body><?A---------------- data>
+processing-instructions#62	<body><?z0123456789>
+processing-instructions#63	<body><?z0123456789 data>
+processing-instructions#64	<body><?m-0>
+processing-instructions#65	<body><?m-0 data>
+processing-instructions#66	<body><?xml>
+processing-instructions#67	<body><?xml-stylesheet>
+processing-instructions#68	<body><?XML>
+processing-instructions#69	<body><?XML-stylesheet>
+processing-instructions#70	<body><?xML>
+processing-instructions#71	<body><?xml-STYLesheet>
 processing-instructions#72	<body><?1st-place>
 processing-instructions#73	<body><?2-factor>
 processing-instructions#74	<body><?99-problems>
@@ -319,8 +472,24 @@ processing-instructions#79	<body><?-100>
 processing-instructions#80	<body><?\u00B7middle-dot>
 processing-instructions#81	<body><?\u0375greek-numeral>
 processing-instructions#82	<body><?\u0301accent-start>
+processing-instructions#83	<body><?price$value>
+processing-instructions#84	<body><?user@domain>
+processing-instructions#85	<body><?tag#id>
+processing-instructions#86	<body><?a+b>
 processing-instructions#87	<body><?100%>
+processing-instructions#88	<body><?data.v1>
+processing-instructions#89	<body><?namespace:tag>
+processing-instructions#90	<body><?error!code>
+processing-instructions#91	<body><?x=y>
+processing-instructions#92	<body><?a<b>
+processing-instructions#93	<body><?true&false>
+processing-instructions#94	<body><?not|or>
+processing-instructions#95	<body><?lit$123456789>
+processing-instructions#96	<body><?lit$$4x>
 processing-instructions#97	<body><?\uD83D\uDE80-launch>
+processing-instructions#98	<body><?error-\u26A0\uFE0F>
+processing-instructions#99	<body><?fire-\uD83D\uDD25>
+processing-instructions#100	<body><?v1-\u2705>
 processing-instructions#101	<body><?start
 processing-instructions#102	<body><?start?
 processing-instructions#103	<body><?start 
@@ -328,15 +497,45 @@ processing-instructions#104	<body><?start data
 processing-instructions#105	<body><?start ? ?
 processing-instructions#106	<body><?
 processing-instructions#107	<body><? 
+processing-instructions#108	<div><?something></div>
+processing-instructions#109	<div><?something good></div>
+processing-instructions#110	<table><?something></table>
+processing-instructions#111	<table><tr><?something></tr></table>
 processing-instructions#112	<script><?something></script>
 processing-instructions#113	<style><?something></style>
+processing-instructions#114	<?something>
+processing-instructions#115	<head><?something>
+processing-instructions#116	<html><?something><head>
+processing-instructions#117	<html><head></head><?something><body>
+processing-instructions#118	<html><body></body><?something>
+processing-instructions#119	<html><body></body></html><?something>
+processing-instructions#120	<body><template><?something></template>
 processing-instructions#121	<body><textarea><?something></textarea>
 processing-instructions#122	<body><title><?something></title>
+processing-instructions#123	<noscript><?pi>
+processing-instructions#124	<template><?pi>
+quirks01#1	<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN"\n"http://www.w3.org...
+ruby#1	<html><ruby>a<rb>b<rb></ruby></html>
+ruby#2	<html><ruby>a<rb>b<rt></ruby></html>
+ruby#3	<html><ruby>a<rb>b<rtc></ruby></html>
+ruby#4	<html><ruby>a<rb>b<rp></ruby></html>
 ruby#5	<html><ruby>a<rb>b<span></ruby></html>
+ruby#6	<html><ruby>a<rt>b<rb></ruby></html>
+ruby#7	<html><ruby>a<rt>b<rt></ruby></html>
+ruby#8	<html><ruby>a<rt>b<rtc></ruby></html>
+ruby#9	<html><ruby>a<rt>b<rp></ruby></html>
 ruby#10	<html><ruby>a<rt>b<span></ruby></html>
+ruby#11	<html><ruby>a<rtc>b<rb></ruby></html>
+ruby#12	<html><ruby>a<rtc>b<rt>c<rt>d</ruby></html>
+ruby#13	<html><ruby>a<rtc>b<rtc></ruby></html>
 ruby#14	<html><ruby>a<rtc>b<rp></ruby></html>
 ruby#15	<html><ruby>a<rtc>b<span></ruby></html>
+ruby#16	<html><ruby>a<rp>b<rb></ruby></html>
+ruby#17	<html><ruby>a<rp>b<rt></ruby></html>
+ruby#18	<html><ruby>a<rp>b<rtc></ruby></html>
+ruby#19	<html><ruby>a<rp>b<rp></ruby></html>
 ruby#20	<html><ruby>a<rp>b<span></ruby></html>
+ruby#21	<html><ruby><rtc><ruby>a<rb>b<rt></ruby></ruby></html>
 scriptdata01#1	FOO<script>'Hello'</script>BAR
 scriptdata01#2	FOO<script></script>BAR
 scriptdata01#3	FOO<script></script >BAR
@@ -365,8 +564,12 @@ scriptdata01#25	FOO<script type="text/plain">'<!-- <sCrIpt/'</script>BAR</script
 scriptdata01#26	FOO<script><!--<script>-></script>--></script>QUX
 search-element#1	<!doctype html><p>foo<search>bar<p>baz
 search-element#2	<!doctype html><search><p>foo</search>bar
+search-element#3	<!DOCTYPE html>xxx<svg><x><g><a><search><b>
 search-element#4	<!doctype html><a><search>x</a>y
 search-element#5	<!doctype html><a><search>x<p>y<a>z
+svg#1	<svg><tr><td><title><tr>
+svg#7	<svg><thead><title></table>
+svg#8	<svg><tfoot><title></table>
 tables01#1	<table><th>
 tables01#2	<table><td>
 tables01#3	<table><col foo='bar'>
@@ -383,10 +586,15 @@ tables01#13	<table><tr><caption>
 tables01#14	<table><tr></body></caption></col></colgroup></html></td></th><td>foo
 tables01#15	<table><td><tr>
 tables01#16	<table><td><button><td>
+tables01#17	<table><tr><td><svg><desc><td>
 tables01#19	<table>a<!doctype html>
 template#1	<body><template>Hello</template>
+template#2	<template>Hello</template>
 template#3	<template></template><div></div>
+template#4	<html><template>Hello</template>
+template#5	<head><template><div></div></template></head>
 template#6	<div><template><div><span></template><b>
+template#7	<div><template></div>Hello
 template#8	<div></template></div>
 template#9	<table><template></template></table>
 template#10	<table><template></template></div>
@@ -400,19 +608,34 @@ template#17	<table><thead><template></template></thead>
 template#18	<table><tfoot><template></template></tfoot>
 template#19	<select><template></template></select>
 template#20	<select><template><option></option></template></select>
+template#21	<template><option></option></select><option></option></template>
 template#22	<select><template></template><option></select>
 template#23	<select><option><template></template></select>
 template#24	<select><template>
 template#25	<select><option></option><template>
 template#26	<select><option></option><template><option>
+template#27	<table><thead><template><td></template></table>
 template#28	<table><template><thead></template></table>
+template#29	<body><table><template><td></tr><div></template></table>
 template#30	<table><template><thead></template></thead></table>
 template#31	<table><thead><template><tr></template></table>
+template#32	<table><template><tr></template></table>
 template#33	<table><tr><template><td>
+template#34	<table><template><tr><template><td></template></tr></template></table>
+template#35	<table><template><tr><template><td></td></template></tr></template></table>
+template#36	<table><template><td></template>
 template#37	<body><template><td></td></template>
 template#38	<body><template><template><tr></tr></template><td></td></template>
 template#39	<table><colgroup><template><col>
+template#40	<frameset><template><frame></frame></template></frameset>
+template#42	<template><div><frameset><span></span></div><span></span></template>
+template#43	<body><template><div><frameset><span></span></div><span></span></template></b...
+template#44	<head><template></template></head><p><frameset>
+template#45	<template>x</template><p><frameset>
+template#48	<p><template><frameset></template>
+template#49	<template></template>x<frameset>
 template#50	<body><template><script>var i = 1;</script><td></td></template>
+template#53	<body><template><tr></tr><td></td></template>
 template#54	<body><template><td></td></tr><td></td></template>
 template#58	<body><template><td></td></table><td></td></template>
 template#61	<body><template><tr></tr></table><tr></tr></template>
@@ -424,18 +647,48 @@ template#67	<body><template><style></style><td></td></template>
 template#68	<body><template><meta><td></td></template>
 template#69	<body><template><link><td></td></template>
 template#70	<body><table><colgroup><template><col></col></template></colgroup></table></b...
+template#75	<body><template><tr></tr><template></template><td></td></template>
 template#77	<body><template><template><b><template></template></template>text</template>
 template#79	<body><template><col></colgroup>
 template#82	<body><template><col></div>
+template#84	<body><template><i><menu>Foo</i>
+template#86	<body><div><template></div><tr><td>Foo</td></tr></template>
+template#87	<template></figcaption><sub><table></table>
 template#88	<template><template>
+template#89	<template><div>
+template#90	<template><template><div>
+template#91	<template><template><table>
+template#92	<template><template><tbody>
+template#93	<template><template><tr>
+template#94	<template><template><td>
+template#95	<template><template><caption>
+template#96	<template><template><colgroup>
+template#97	<template><template><col>
+template#99	<template><template><table>Foo
 template#101	<template><template><script>var i
 template#102	<template><template><style>var i
+template#103	<template><table></template><body><span>Foo
+template#104	<template><td></template><body><span>Foo
+template#105	<template><object></template><body><span>Foo
+template#106	<template><svg><template>
+template#107	<template><svg><foo><template><foreignObject><div></template><div>
 template#108	<dummy><template><span></dummy>
 template#109	<body><table><tr><td><select><template>Foo</template><caption>A</table>
 template#110	<body></body><template>
+template#111	<head></head><template>
+template#112	<head></head><template>Foo</template>
+template#114	<!DOCTYPE HTML><dummy><table><template><table><template><table><script>
+template#115	<template><a><table><a>
 template#116	<template><form><input name="q"></form><div>second</div></template>
+template#117	<template><table><form></table></template>
 template#118	<table><form></table>
+template#119	<template><form><form><input></template>
 template#120	<form><form>
+template#121	<template><form><template></template><form></template>
+template#122	<template><template><form></template><form></template>
+template#125	<!DOCTYPE HTML><template><tr><td>cell</td></tr></template>
+template#126	<!DOCTYPE HTML><template> <tr> <td>cell</td> </tr> </template>
+template#127	<!DOCTYPE HTML><template><tr><td>cell</td></tr>a</template>
 tests1#1	Test
 tests1#2	<p>One<p>Two
 tests1#3	Line1<br>Line2<br>Line3<br>Line4
@@ -456,8 +709,10 @@ tests1#17	</head>
 tests1#18	</body>
 tests1#19	</html>
 tests1#20	<b><table><td><i></table>
+tests1#22	<h1>Hello<h2>World
 tests1#23	<a><p>X<a>Y</a>Z</p></a>
 tests1#24	<b><button>foo</b>bar
+tests1#27	<script><div></script></div><title><p></title><p><p>
 tests1#28	<!--><div>--<!-->
 tests1#29	<p><hr></p>
 tests1#32	<a X>0<b>1<a Y>2
@@ -470,8 +725,10 @@ tests1#40	<?
 tests1#41	<?#
 tests1#42	<!
 tests1#43	<!#
+tests1#44	<?COMMENT?>
 tests1#45	<!COMMENT>
 tests1#46	</ COMMENT >
+tests1#47	<?COM--MENT?>
 tests1#48	<!COM--MENT>
 tests1#49	</ COM--MENT >
 tests1#50	<!DOCTYPE html><style> EOF
@@ -504,18 +761,86 @@ tests1#82	<wbr><strike><code></strike><code><strike></code>
 tests1#83	<!DOCTYPE html><spacer>foo
 tests1#84	<title><meta></title><link><title><meta></title>
 tests1#85	<style><!--</style><meta><script>--><link></script>
+tests1#86	<head><meta></head><link>
 tests1#88	<body><body><base><link><meta><title><p></title><body><p></body>
 tests1#89	<textarea><p></textarea>
 tests1#91	<a><table><a></table><p><a><div><a>
+tests1#92	<head></p><meta><p>
 tests1#94	<b><table><td></b><i></table>
+tests1#95	<h1><h2>
 tests1#96	<a><p><a></a></p></a>
 tests1#97	<b><button></b></button></b>
 tests1#98	<p><b><div><marquee></p></b></div>
+tests1#99	<script></script></div><title></title><p><p>
 tests1#101	<html><head><title></title><body></body></html>
 tests1#103	<ul><li></li><div><li></div><li><li><div><li><address><li><b><em></b><li></ul>
+tests1#105	<frameset><frame><frameset><frame></frameset><noframes></noframes></frameset>
 tests1#106	<h1><table><td><h3></table><h3></h1>
 tests1#107	<table><colgroup><col><colgroup><col><col><col><colgroup><col><col><thead><tr...
 tests1#110	</strong></b></em></i></u></strike></s></blink></tt></pre></big></small></fon...
+tests1#112	<frameset>
+tests10#1	<!DOCTYPE html><svg></svg>
+tests10#2	<!DOCTYPE html><svg></svg><![CDATA[a]]>
+tests10#3	<!DOCTYPE html><body><svg></svg>
+tests10#4	<!DOCTYPE html><body><select><svg></svg></select>
+tests10#5	<!DOCTYPE html><body><select><option><svg></svg></option></select>
+tests10#6	<!DOCTYPE html><body><table><svg></svg></table>
+tests10#7	<!DOCTYPE html><body><table><svg><g>foo</g></svg></table>
+tests10#8	<!DOCTYPE html><body><table><svg><g>foo</g><g>bar</g></svg></table>
+tests10#9	<!DOCTYPE html><body><table><tbody><svg><g>foo</g><g>bar</g></svg></tbody></t...
+tests10#10	<!DOCTYPE html><body><table><tbody><tr><svg><g>foo</g><g>bar</g></svg></tr></...
+tests10#11	<!DOCTYPE html><body><table><tbody><tr><td><svg><g>foo</g><g>bar</g></svg></t...
+tests10#12	<!DOCTYPE html><body><table><tbody><tr><td><svg><g>foo</g><g>bar</g></svg><p>...
+tests10#13	<!DOCTYPE html><body><table><caption><svg><g>foo</g><g>bar</g></svg><p>baz</c...
+tests10#14	<!DOCTYPE html><body><table><caption><svg><g>foo</g><g>bar</g><p>baz</table><...
+tests10#15	<!DOCTYPE html><body><table><caption><svg><g>foo</g><g>bar</g>baz</table><p>quux
+tests10#17	<!DOCTYPE html><body><table><tr><td><select><svg><g>foo</g><g>bar</g><p>baz</...
+tests10#18	<!DOCTYPE html><body><table><select><svg><g>foo</g><g>bar</g><p>baz</table><p...
+tests10#19	<!DOCTYPE html><body></body></html><svg><g>foo</g><g>bar</g><p>baz
+tests10#20	<!DOCTYPE html><body></body><svg><g>foo</g><g>bar</g><p>baz
+tests10#21	<!DOCTYPE html><frameset><svg><g></g><g></g><p><span>
+tests10#22	<!DOCTYPE html><frameset></frameset><svg><g></g><g></g><p><span>
+tests10#23	<!DOCTYPE html><body xlink:href=foo><svg xlink:href=foo></svg>
+tests10#24	<!DOCTYPE html><body xlink:href=foo xml:lang=en><svg><g xml:lang=en xlink:hre...
+tests10#25	<!DOCTYPE html><body xlink:href=foo xml:lang=en><svg><g xml:lang=en xlink:hre...
+tests10#26	<!DOCTYPE html><body xlink:href=foo xml:lang=en><svg><g xml:lang=en xlink:hre...
+tests10#27	<svg></path>
+tests10#28	<div><svg></div>a
+tests10#29	<div><svg><path></div>a
+tests10#30	<div><svg><path></svg><path>
+tests10#33	<!DOCTYPE html><svg><desc><div><svg><ul>a
+tests10#34	<!DOCTYPE html><svg><desc><svg><ul>a
+tests10#37	<div><svg><path><foreignObject><p></foreignObject><p>
+tests10#38	<math><mi><div><object><div><span></span></div></object></div></mi><mi>
+tests10#39	<math><mi><svg><foreignObject><div><div></div></div></foreignObject></svg></m...
+tests10#40	<svg><script></script><path>
+tests10#42	<math><mi><mglyph>
+tests10#43	<math><mi><malignmark>
+tests10#44	<math><mo><mglyph>
+tests10#45	<math><mo><malignmark>
+tests10#46	<math><mn><mglyph>
+tests10#47	<math><mn><malignmark>
+tests10#48	<math><ms><mglyph>
+tests10#49	<math><ms><malignmark>
+tests10#50	<math><mtext><mglyph>
+tests10#51	<math><mtext><malignmark>
+tests10#52	<math><annotation-xml><svg></svg></annotation-xml><mi>
+tests10#53	<math><annotation-xml><svg><foreignObject><div><math><mi></mi></math><span></...
+tests10#54	<math><annotation-xml><svg><foreignObject><math><mi><svg></svg></mi><mo></mo>...
+tests11#1	<!DOCTYPE html><body><svg attributeName='' attributeType='' baseFrequency='' ...
+tests11#2	<!DOCTYPE html><BODY><SVG ATTRIBUTENAME='' ATTRIBUTETYPE='' BASEFREQUENCY='' ...
+tests11#3	<!DOCTYPE html><body><svg attributename='' attributetype='' basefrequency='' ...
+tests11#4	<!DOCTYPE html><body><math attributeName='' attributeType='' baseFrequency=''...
+tests11#5	<!DOCTYPE html><body><svg contentScriptType='' contentStyleType='' externalRe...
+tests11#6	<!DOCTYPE html><body><svg CONTENTSCRIPTTYPE='' CONTENTSTYLETYPE='' EXTERNALRE...
+tests11#7	<!DOCTYPE html><body><svg contentscripttype='' contentstyletype='' externalre...
+tests11#8	<!DOCTYPE html><body><math contentScriptType='' contentStyleType='' externalR...
+tests11#9	<!DOCTYPE html><body><svg><altGlyph /><altGlyphDef /><altGlyphItem /><animate...
+tests11#10	<!DOCTYPE html><body><svg><altglyph /><altglyphdef /><altglyphitem /><animate...
+tests11#11	<!DOCTYPE html><BODY><SVG><ALTGLYPH /><ALTGLYPHDEF /><ALTGLYPHITEM /><ANIMATE...
+tests11#12	<!DOCTYPE html><body><math><altGlyph /><altGlyphDef /><altGlyphItem /><animat...
+tests11#13	<!DOCTYPE html><body><svg><solidColor /></svg>
+tests12#2	<!DOCTYPE html><body>foo<math><mtext><i>baz</i></mtext><annotation-xml><svg><...
 tests14#1	<!DOCTYPE html><html><body><xyz:abc></xyz:abc>
 tests14#2	<!DOCTYPE html><html><body><xyz:abc></xyz:abc><span></span>
 tests14#3	<!DOCTYPE html><html><html abc:def=gh><xyz:abc></xyz:abc>
@@ -529,6 +854,7 @@ tests15#7	<!doctype html><table> X<meta></table>
 tests15#8	<!doctype html><table> x</table>
 tests15#9	<!doctype html><table> x </table>
 tests15#10	<!doctype html><table><tr> x</table>
+tests15#13	<frame></frame></frame><frameset><frame><frameset><frame></frameset><noframes...
 tests15#14	<!DOCTYPE html><object></html>
 tests16#1	<!doctype html><script>
 tests16#2	<!doctype html><script>a
@@ -719,6 +1045,7 @@ tests16#192	<iframe>...<!--X->...<!--/X->...</iframe>
 tests16#193	<xmp><!--<xmp></xmp>--></xmp>
 tests16#194	<noembed><!--<noembed></noembed>--></noembed>
 tests16#195	<!doctype html><table>\n
+tests16#197	<!doctype html><form><table></form><form></table></form>
 tests17#5	<!doctype html><table><caption><select><tr>
 tests17#13	<!doctype html><table><tr></table>a
 tests18#1	<plaintext></plaintext>
@@ -734,23 +1061,91 @@ tests18#12	<!doctype html><table><caption><plaintext></plaintext>
 tests18#13	<!doctype html><table><colgroup><plaintext></plaintext>
 tests18#14	<!doctype html><select><plaintext></plaintext>X
 tests18#15	<!doctype html><table><select><plaintext>a<caption>b
+tests18#16	<!doctype html><template><plaintext>a</template>b
 tests18#17	<!doctype html><body></body><plaintext></plaintext>
+tests18#18	<!doctype html><frameset><plaintext></plaintext>
+tests18#19	<!doctype html><frameset></frameset><plaintext></plaintext>
 tests18#20	<!doctype html><body></body></html><plaintext></plaintext>
+tests18#21	<!doctype html><frameset></frameset></html><plaintext></plaintext>
+tests18#23	<!doctype html><svg><title><plaintext>a</plaintext>b
 tests18#26	<!doctype html><table><caption><style></script></style>abc
 tests18#27	<!doctype html><table><td><style></script></style>abc
 tests18#28	<!doctype html><select><script></style></script>abc
+tests18#31	<!doctype html><frameset></frameset><noframes>abc
+tests18#32	<!doctype html><frameset></frameset><noframes>abc</noframes><!--abc-->
+tests18#33	<!doctype html><frameset></frameset></html><noframes>abc
 tests18#35	<!doctype html><table><tr></tbody><tfoot>
+tests18#36	<!doctype html><table><td><svg></svg>abc<td>
+tests19#1	<!doctype html><math><mn DefinitionUrl="foo">
+tests19#2	<!doctype html><html></p><!--foo-->
+tests19#3	<!doctype html><head></head></p><!--foo-->
 tests19#4	<!doctype html><body><p><pre>
 tests19#5	<!doctype html><body><p><listing>
+tests19#6	<!doctype html><p><plaintext>
 tests19#7	<!doctype html><p><h1>
 tests19#8	<!doctype html><isindex type="hidden">
+tests19#9	<!doctype html><ruby><p><rp>
 tests19#10	<!doctype html><ruby><div><span><rp>
+tests19#11	<!doctype html><ruby><div><p><rp>
+tests19#12	<!doctype html><ruby><p><rt>
 tests19#13	<!doctype html><ruby><div><span><rt>
+tests19#14	<!doctype html><ruby><div><p><rt>
+tests19#15	<html><ruby>a<rb>b<rt></ruby></html>
+tests19#16	<html><ruby>a<rp>b<rt></ruby></html>
+tests19#17	<html><ruby>a<rt>b<rt></ruby></html>
+tests19#18	<html><ruby>a<rtc>b<rt>c<rb>d</ruby></html>
+tests19#19	<!doctype html><math/><foo>
+tests19#20	<!doctype html><svg/><foo>
+tests19#21	<!doctype html><div></body><!--foo-->
 tests19#23	<!doctype html><p></h3>foo
+tests19#25	<!doctype html><table>abc<!--foo-->
+tests19#26	<!doctype html><table>  <!--foo-->
+tests19#27	<!doctype html><table> b <!--foo-->
 tests19#28	<!doctype html><select><option><option>
 tests19#29	<!doctype html><select><option></optgroup>
 tests19#30	<!doctype html><dd><optgroup><dd>
+tests19#36	<!doctype html><frameset></noframes>
 tests19#37	<!doctype html><html c=d><body></html><html a=b>
+tests19#38	<!doctype html><html c=d><frameset></frameset></html><html a=b>
+tests19#40	<!doctype html><html><frameset></frameset></html>  
+tests19#41	<!doctype html><html><frameset></frameset></html>abc
+tests19#42	<!doctype html><html><frameset></frameset></html><p>
+tests19#43	<!doctype html><html><frameset></frameset></html></p>
+tests19#44	<html><frameset></frameset></html><!doctype html>
+tests19#46	<!doctype html><p><frameset><frame>
+tests19#47	<!doctype html><p>a<frameset>
+tests19#52	<!doctype html><p> <frameset><frame>
+tests19#53	<!doctype html><pre><frameset>
+tests19#54	<!doctype html><listing><frameset>
+tests19#55	<!doctype html><li><frameset>
+tests19#56	<!doctype html><dd><frameset>
+tests19#57	<!doctype html><dt><frameset>
+tests19#58	<!doctype html><button><frameset>
+tests19#59	<!doctype html><applet><frameset>
+tests19#60	<!doctype html><marquee><frameset>
+tests19#61	<!doctype html><object><frameset>
+tests19#63	<!doctype html><area><frameset>
+tests19#64	<!doctype html><basefont><frameset>
+tests19#65	<!doctype html><bgsound><frameset>
+tests19#66	<!doctype html><br><frameset>
+tests19#67	<!doctype html><embed><frameset>
+tests19#68	<!doctype html><img><frameset>
+tests19#69	<!doctype html><input><frameset>
+tests19#70	<!doctype html><keygen><frameset>
+tests19#71	<!doctype html><wbr><frameset>
+tests19#72	<!doctype html><hr><frameset>
+tests19#73	<!doctype html><textarea></textarea><frameset>
+tests19#74	<!doctype html><xmp></xmp><frameset>
+tests19#75	<!doctype html><iframe></iframe><frameset>
+tests19#76	<!doctype html><select></select><frameset>
+tests19#77	<!doctype html><svg></svg><frameset><frame>
+tests19#78	<!doctype html><math></math><frameset><frame>
+tests19#79	<!doctype html><svg><foreignObject><div> <frameset><frame>
+tests19#81	<!doctype html><svg> </svg><frameset><frame>
+tests19#82	<html>aaa<frameset></frameset>
+tests19#84	<!doctype html><div><frameset>
+tests19#86	<!doctype html><p><math></p>a
+tests19#88	<!doctype html><math></html>
 tests19#89	<!doctype html><meta charset="ascii">
 tests19#90	<!doctype html><meta http-equiv="content-type" content="text/html;charset=asc...
 tests19#91	<!doctype html><head><!--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...
@@ -762,11 +1157,14 @@ tests19#102	<!doctype html><a><b></a><basefont>
 tests19#103	<!doctype html><a><b></a><bgsound>
 tests19#104	<!doctype html><figcaption><article></figcaption>a
 tests19#105	<!doctype html><summary><article></summary>a
+tests19#106	<!doctype html><p><a><plaintext>b
 tests19#107	<!DOCTYPE html><div>a<a></div>b<p>c</p>d
 tests2#1	<!DOCTYPE html>Test
 tests2#2	<textarea>test</div>test
 tests2#3	<table><td>
 tests2#4	<table><td>test</tbody></table>
+tests2#6	<!DOCTYPE html><frameset>test
+tests2#9	<!DOCTYPE html><frameset><!DOCTYPE html>
 tests2#10	<!DOCTYPE html><font><p><b>test</font>
 tests2#11	<!DOCTYPE html><dt><div><dd>
 tests2#12	<script></x
@@ -854,11 +1252,46 @@ tests20#38	<!doctype html><p><button><xmp>
 tests20#39	<!doctype html><p><button></p>
 tests20#40	<!doctype html><button><p></button>x
 tests20#41	<!doctype html><address><button></address>a
+tests20#43	<!doctype html><svg>
 tests20#44	<!doctype html><p><figcaption>
 tests20#45	<!doctype html><p><summary>
+tests20#49	<!doctype html><svg><foreignObject><p>
+tests20#50	<!doctype html><svg><title>abc
 tests20#51	<option><span><option>
 tests20#52	<option><option>
+tests20#53	<math><annotation-xml><div>
+tests20#54	<math><annotation-xml encoding="application/svg+xml"><div>
+tests20#55	<math><annotation-xml encoding="application/xhtml+xml"><div>
+tests20#56	<math><annotation-xml encoding="aPPlication/xhtmL+xMl"><div>
+tests20#57	<math><annotation-xml encoding="text/html"><div>
+tests20#58	<math><annotation-xml encoding="Text/htmL"><div>
+tests20#59	<math><annotation-xml encoding=" text/html "><div>
+tests20#60	<math><annotation-xml> </annotation-xml>
+tests20#61	<math><annotation-xml>c</annotation-xml>
+tests20#62	<math><annotation-xml><!--foo-->
+tests20#63	<math><annotation-xml></svg>x
+tests20#64	<math><annotation-xml><svg>x
+tests21#1	<svg><![CDATA[foo]]>
+tests21#2	<math><![CDATA[foo]]>
 tests21#3	<div><![CDATA[foo]]>
+tests21#4	<svg><![CDATA[foo
+tests21#5	<svg><![CDATA[
+tests21#6	<svg><![CDATA[]]>
+tests21#7	<svg><![CDATA[]] >]]>
+tests21#8	<svg><![CDATA[]]
+tests21#9	<svg><![CDATA[]
+tests21#10	<svg><![CDATA[]>a
+tests21#11	<!DOCTYPE html><svg><![CDATA[foo]]]>
+tests21#12	<!DOCTYPE html><svg><![CDATA[foo]]]]>
+tests21#13	<!DOCTYPE html><svg><![CDATA[foo]]]]]>
+tests21#15	<svg><![CDATA[<svg>]]>
+tests21#16	<svg><![CDATA[</svg>a]]>
+tests21#17	<svg><![CDATA[<svg>a
+tests21#18	<svg><![CDATA[</svg>a
+tests21#19	<svg><![CDATA[<svg>]]><path>
+tests21#20	<svg><![CDATA[<svg>]]></path>
+tests21#21	<svg><![CDATA[<svg>]]><!--path-->
+tests21#23	<svg><![CDATA[<!--svg-->]]>
 tests22#1	<a><b><big><em><strong><div>X</a>
 tests22#2	<a><b><div id=1><div id=2><div id=3><div id=4><div id=5><div id=6><div id=7><...
 tests22#3	<a><b><div id=1><div id=2><div id=3><div id=4><div id=5><div id=6><div id=7><...
@@ -898,8 +1331,14 @@ tests25#24	<!DOCTYPE html><body><source>A
 tests25#25	<!DOCTYPE html><body><track>A
 tests25#26	<!DOCTYPE html><body><wbr>A
 tests26#10	<p><code x</code></p>\n
+tests26#11	<!DOCTYPE html><svg><foreignObject><p><i></p>a
+tests26#12	<!DOCTYPE html><table><tr><td><svg><foreignObject><p><i></p>a
+tests26#13	<!DOCTYPE html><math><mtext><p><i></p>a
+tests26#14	<!DOCTYPE html><table><tr><td><math><mtext><p><i></p>a
 tests26#15	<!DOCTYPE html><body><div><!/div>a
 tests26#16	<button><p><button>
+tests3#1	<head></head><style></style>
+tests3#2	<head></head><script></script>
 tests3#4	<head></head><!-- -->x<style></style><!-- --><script></script>
 tests3#9	<!DOCTYPE html><html><head></head><body><pre>x</pre><span>\n</span></body></html>
 tests3#10	<!DOCTYPE html><html><head></head><body><pre>x\ny</pre></body></html>
@@ -917,6 +1356,7 @@ tests4#2	direct textarea content
 tests4#3	textarea content with <em>pseudo</em> <foo>markup
 tests4#4	this is &#x0043;DATA inside a <style> element
 tests4#5	</plaintext>
+tests4#6	setting html's innerHTML
 tests4#7	<title>setting head's innerHTML</title>
 tests4#8	direct <title> content
 tests5#1	<style> <!-- </style>x
@@ -934,6 +1374,10 @@ tests6#3	<!doctype html><title>&amp;</title>
 tests6#4	<!doctype html><title><!--&amp;--></title>
 tests6#5	<!doctype>
 tests6#6	<!---x
+tests6#9	<frameset></frameset>\n<noframes>
+tests6#10	<frameset></frameset>\n<div>
+tests6#11	<frameset></frameset>\n</html>
+tests6#12	<frameset></frameset>\n</div>
 tests6#14	<button><button>
 tests6#15	<table><tr><td></th>
 tests6#16	<table><caption><td>
@@ -948,7 +1392,9 @@ tests6#24	<table><tr><td></body></caption></col></colgroup></html>
 tests6#25	</table></tbody></tfoot></thead></tr><div>
 tests6#26	<table><colgroup>foo
 tests6#28	<table><colgroup></col>
+tests6#29	<frameset><div>
 tests6#30	</frameset><frame>
+tests6#31	<frameset></div>
 tests6#32	</body><div>
 tests6#34	</tr><td>
 tests6#35	</tbody></tfoot></thead><td>
@@ -958,8 +1404,17 @@ tests6#40	<table><tbody></body></caption></col></colgroup></html></td></th></tr>
 tests6#41	<table><tbody></div>
 tests6#43	<table></body></caption></col></colgroup></html></tbody></td></tfoot></th></t...
 tests6#44	</table><tr>
+tests6#45	<body></body></html>
+tests6#46	<html><frameset></frameset></html> 
+tests6#47	<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN"><html></html>
+tests6#48	<param><frameset></frameset>
+tests6#49	<source><frameset></frameset>
+tests6#50	<track><frameset></frameset>
+tests6#51	</html><frameset></frameset>
+tests6#52	</body><frameset></frameset>
 tests7#1	<!doctype html><body><title>X</title>
 tests7#2	<!doctype html><table><title>X</title></table>
+tests7#3	<!doctype html><head></head><title>X</title>
 tests7#4	<!doctype html></head><title>X</title>
 tests7#5	<!doctype html></head><base>X
 tests7#6	<!doctype html></head><basefont>X
@@ -975,6 +1430,7 @@ tests7#24	<!doctype html><table><select>X<tr>
 tests7#25	<!doctype html><select>X</select>
 tests7#26	<!DOCTYPE hTmL><html></html>
 tests7#27	<!DOCTYPE HTML><html></html>
+tests7#28	<body>X</body></body>
 tests7#30	<table><tr><td><code></code> </table>
 tests7#32	A<table><tr> B</tr> B</table>
 tests7#33	A<table><tr> B</tr> </em>C</table>
@@ -982,7 +1438,40 @@ tests7#34	<select><keygen>
 tests8#7	x<table>x
 tests8#9	<b>a<div></div><div></b>y
 tests8#10	<a><div><p></a>
+tests9#1	<!DOCTYPE html><math></math>
+tests9#2	<!DOCTYPE html><body><math></math>
+tests9#3	<!DOCTYPE html><math><mi>
+tests9#4	<!DOCTYPE html><math><annotation-xml><svg><u>
+tests9#5	<!DOCTYPE html><body><select><math></math></select>
+tests9#6	<!DOCTYPE html><body><select><option><math></math></option></select>
+tests9#7	<!DOCTYPE html><body><table><math></math></table>
+tests9#8	<!DOCTYPE html><body><table><math><mi>foo</mi></math></table>
+tests9#9	<!DOCTYPE html><body><table><math><mi>foo</mi><mi>bar</mi></math></table>
+tests9#10	<!DOCTYPE html><body><table><tbody><math><mi>foo</mi><mi>bar</mi></math></tbo...
+tests9#11	<!DOCTYPE html><body><table><tbody><tr><math><mi>foo</mi><mi>bar</mi></math><...
+tests9#12	<!DOCTYPE html><body><table><tbody><tr><td><math><mi>foo</mi><mi>bar</mi></ma...
+tests9#13	<!DOCTYPE html><body><table><tbody><tr><td><math><mi>foo</mi><mi>bar</mi></ma...
+tests9#14	<!DOCTYPE html><body><table><caption><math><mi>foo</mi><mi>bar</mi></math><p>...
+tests9#15	<!DOCTYPE html><body><table><caption><math><mi>foo</mi><mi>bar</mi><p>baz</ta...
+tests9#16	<!DOCTYPE html><body><table><caption><math><mi>foo</mi><mi>bar</mi>baz</table...
+tests9#18	<!DOCTYPE html><body><table><tr><td><select><math><mi>foo</mi><mi>bar</mi><p>...
+tests9#19	<!DOCTYPE html><body><table><select><math><mi>foo</mi><mi>bar</mi><p>baz</tab...
+tests9#20	<!DOCTYPE html><body></body></html><math><mi>foo</mi><mi>bar</mi><p>baz
+tests9#21	<!DOCTYPE html><body></body><math><mi>foo</mi><mi>bar</mi><p>baz
+tests9#22	<!DOCTYPE html><frameset><math><mi></mi><mi></mi><p><span>
+tests9#23	<!DOCTYPE html><frameset></frameset><math><mi></mi><mi></mi><p><span>
+tests9#24	<!DOCTYPE html><body xlink:href=foo><math xlink:href=foo></math>
+tests9#25	<!DOCTYPE html><body xlink:href=foo xml:lang=en><math><mi xml:lang=en xlink:h...
+tests9#26	<!DOCTYPE html><body xlink:href=foo xml:lang=en><math><mi xml:lang=en xlink:h...
+tests9#27	<!DOCTYPE html><body xlink:href=foo xml:lang=en><math><mi xml:lang=en xlink:h...
+tests_innerHTML_1#1	<body><span>
+tests_innerHTML_1#2	<span><body>
 tests_innerHTML_1#3	<span><body>
+tests_innerHTML_1#4	<body><span>
+tests_innerHTML_1#5	<frameset><span>
+tests_innerHTML_1#6	<span><frameset>
+tests_innerHTML_1#7	<span><frameset>
+tests_innerHTML_1#9	<table><tr>
 tests_innerHTML_1#10	</table><tr>
 tests_innerHTML_1#11	<a>
 tests_innerHTML_1#18	<a><th>
@@ -1011,6 +1500,7 @@ tests_innerHTML_1#73	</tr><a>
 tests_innerHTML_1#75	</select><option>
 tests_innerHTML_1#78	<textarea><option>
 tests_innerHTML_1#80	</frameset><frame>
+tests_innerHTML_1#81	
 tricky01#1	<b><p>Bold </b> Not bold</p>\nAlso not bold.
 tricky01#2	<html>\n<font color=red><i>Italic and Red<p>Italic and Red </font> Just italic...
 tricky01#3	<html><body>\n<p><font size="7">First paragraph.</p>\n<p>Second paragraph.</p><...
@@ -1057,11 +1547,21 @@ webkit01#32	<select><option>A<select><option>B<select><option>C<select><option>D
 webkit01#33	<dd><dd><dt><dt><dd><li><li>
 webkit01#34	<div><b></div><div><nobr>a<nobr>
 webkit01#35	<head></head>\n<body></body>
+webkit01#36	<head></head> <style></style>ddd
 webkit01#37	<kbd><table></kbd><col><select><tr>
 webkit01#39	<a><li><style></style><title></title></a>
 webkit01#40	<font></p><p><meta><title></title></font>
 webkit01#41	<a><center><title></title><a>
+webkit01#42	<svg><title><div>
+webkit01#43	<svg><title><rect><div>
+webkit01#44	<svg><title><svg><div>
 webkit01#45	<img <="" FAIL>
+webkit01#47	<svg><em><desc></em>
+webkit01#48	<table><tr><td><svg><desc><td></desc><circle>
+webkit01#49	<svg><tfoot></mi><td>
+webkit01#50	<math><mrow><mrow><mn>1</mn></mrow><mi>a</mi></mrow></math>
+webkit01#51	<!doctype html><input type="hidden"><frameset>
+webkit01#52	<!doctype html><input type="button"><frameset>
 webkit02#1	<foo bar=qux/>
 webkit02#3	<p id="status"><noscript><strong>A</strong></noscript><span>B</span></p>
 webkit02#4	<div><sarcasm><div></div></sarcasm></div>
@@ -1079,7 +1579,11 @@ webkit02#16	<b><em><foo><foo><foo><aside></b></em>
 webkit02#17	<b><em><foo><foo><foo><foo><foo><foo><foo><foo><foo><foo><aside></b></em>
 webkit02#18	<b><em><foo><foob><foob><foob><foob><fooc><fooc><fooc><fooc><food><aside></b>...
 webkit02#19	<option><XH<optgroup></optgroup>
+webkit02#20	<svg><foreignObject><div>foo</div><plaintext></foreignObject></svg><div>bar</...
+webkit02#21	<svg><foreignObject></foreignObject><title></svg>foo
 webkit02#22	</foreignObject><plaintext><div>foo</div>
+webkit02#24	<math definitionurl xlink:title xlink:show>
+webkit02#25	<math DEFINITIONURL>
 webkit02#26	<select><hr>
 webkit02#27	<select><option><hr>
 webkit02#28	<select><optgroup><option><hr>

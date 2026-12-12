@@ -119,5 +119,78 @@ begin
     Doc.Free;
   end;
 
+  // <template> in head: contents go to the template element (in-template mode).
+  Doc := TGpHtmlTreeBuilder.Build('<template>Hello</template>');
+  try
+    var Tpl := FindFirst(Doc, gpHtmlElement, 'template');
+    Check(Tpl <> nil, 'head template exists');
+    Check(Tpl.Parent = FindFirst(Doc, gpHtmlElement, 'head'), 'head template parent');
+    Check(Tpl.TextContent = 'Hello', 'head template content text');
+  finally
+    Doc.Free;
+  end;
+
+  // An end tag inside a template cannot close elements outside it.
+  Doc := TGpHtmlTreeBuilder.Build('<div><template></div>Hello');
+  try
+    var Tpl2 := FindFirst(Doc, gpHtmlElement, 'template');
+    Check(Tpl2 <> nil, 'div template exists');
+    Check(Tpl2.TextContent = 'Hello', 'template-boundary end tag ignored');
+    Check(Tpl2.Parent.Name = 'div', 'template still inside div');
+  finally
+    Doc.Free;
+  end;
+
+  // Frameset document: frameset replaces body, no body element remains.
+  Doc := TGpHtmlTreeBuilder.Build('<frameset><frame></frameset>');
+  try
+    var Fs := FindFirst(Doc, gpHtmlElement, 'frameset');
+    Check(Fs <> nil, 'frameset element exists');
+    Check(Fs.Parent = FindFirst(Doc, gpHtmlElement, 'html'), 'frameset parent is html');
+    Check(FindFirst(Doc, gpHtmlElement, 'frame') <> nil, 'frame element exists');
+    Check(FindFirst(Doc, gpHtmlElement, 'body') = nil, 'no body in frameset document');
+  finally
+    Doc.Free;
+  end;
+
+  // Non-whitespace text makes frameset-ok false: a later <frameset> is ignored.
+  Doc := TGpHtmlTreeBuilder.Build('x<frameset></frameset>');
+  try
+    Check(FindFirst(Doc, gpHtmlElement, 'frameset') = nil, 'frameset after text ignored');
+    Check(FindFirst(Doc, gpHtmlElement, 'body').TextContent = 'x', 'text kept in body');
+  finally
+    Doc.Free;
+  end;
+
+  // Ruby annotations become siblings via implied end tags.
+  Doc := TGpHtmlTreeBuilder.Build('<ruby>a<rb>b<rt>c</ruby>');
+  try
+    var Ruby := FindFirst(Doc, gpHtmlElement, 'ruby');
+    Check(Ruby <> nil, 'ruby exists');
+    Check(Ruby.ChildCount = 3, 'ruby children are siblings');
+    Check((Ruby[0].Kind = gpHtmlText) and (Ruby[1].Name = 'rb') and (Ruby[2].Name = 'rt'),
+      'ruby rb/rt sibling order');
+  finally
+    Doc.Free;
+  end;
+
+  // A heading start tag pops an open heading.
+  Doc := TGpHtmlTreeBuilder.Build('<h1>a<h2>b');
+  try
+    var BodyEl := FindFirst(Doc, gpHtmlElement, 'body');
+    Check((BodyEl.ChildCount = 2) and (BodyEl[0].Name = 'h1') and (BodyEl[1].Name = 'h2'),
+      'headings are siblings');
+  finally
+    Doc.Free;
+  end;
+
+  // U+0000 character tokens are ignored in HTML content.
+  Doc := TGpHtmlTreeBuilder.Build('<body>a' + #0 + 'b');
+  try
+    Check(FindFirst(Doc, gpHtmlElement, 'body').TextContent = 'ab', 'nul ignored in body text');
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpHtmlTreeBuilderTests PASS');
 end.

@@ -36,7 +36,8 @@ type
   TGpHtml5lib = record
     class function ParseTreeTests(const AText: string): TArray<TGpHtml5libTreeCase>; static;
     // html5lib dump of ANode's children ("| " + 2 spaces per depth); lines joined with #10.
-    // Gp.Dom has no namespaces: every element/attribute is dumped without a namespace prefix.
+    // Foreign elements dump as "<svg local>"/"<math local>"; foreign attributes
+    // as "<prefix> <local>"; DOCTYPE dumps public/system ids when present.
     class function DumpChildren(const ANode: TGpNode): string; static;
 
     // ---- tokenizer tests (data/html5lib-tokenizer/FORMAT.md) ----
@@ -206,16 +207,45 @@ begin
   case ANode.Kind of
     gpNodeElement:
       begin
-        DumpLine(SB, ADepth, '<' + TGpElement(ANode).TagName + '>');
+        if TGpElement(ANode).NamespaceURI = 'http://www.w3.org/2000/svg' then
+          DumpLine(SB, ADepth, '<svg ' + TGpElement(ANode).LocalName + '>')
+        else if TGpElement(ANode).NamespaceURI = 'http://www.w3.org/1998/Math/MathML' then
+          DumpLine(SB, ADepth, '<math ' + TGpElement(ANode).LocalName + '>')
+        else
+          DumpLine(SB, ADepth, '<' + TGpElement(ANode).TagName + '>');
         Attrs := TGpElement(ANode).Attributes;
-        // sorted by UTF-16 code unit (ordinal)
+        // html5lib dumps attributes sorted by (namespace, local name)
         TArray.Sort<TGpAttr>(Attrs, TDelegatedComparer<TGpAttr>.Construct(
           function(const A, B: TGpAttr): Integer
           begin
-            Result := CompareStr(A.Name, B.Name);
+            Result := CompareStr(A.NamespaceURI, B.NamespaceURI);
+            if Result = 0 then
+              Result := CompareStr(A.LocalName, B.LocalName);
+            if Result = 0 then
+              Result := CompareStr(A.Name, B.Name);
           end));
         for var A in Attrs do
-          DumpLine(SB, ADepth + 1, A.Name + '="' + A.Value + '"');
+        begin
+          var AttrName := A.Name;
+          if A.NamespaceURI <> '' then
+          begin
+            var AttrPrefix := A.Prefix;
+            if AttrPrefix = '' then
+            begin
+              if A.NamespaceURI = 'http://www.w3.org/1999/xlink' then
+                AttrPrefix := 'xlink'
+              else if A.NamespaceURI = 'http://www.w3.org/XML/1998/namespace' then
+                AttrPrefix := 'xml'
+              else if A.NamespaceURI = 'http://www.w3.org/2000/xmlns/' then
+                AttrPrefix := 'xmlns';
+            end;
+            if AttrPrefix <> '' then
+              AttrName := AttrPrefix + ' ' + A.LocalName
+            else
+              AttrName := A.LocalName;
+          end;
+          DumpLine(SB, ADepth + 1, AttrName + '="' + A.Value + '"');
+        end;
         if ANode is TGpTemplateElement then
         begin
           DumpLine(SB, ADepth + 1, 'content');
@@ -230,12 +260,19 @@ begin
     gpNodeComment:
       DumpLine(SB, ADepth, '<!-- ' + ANode.Data + ' -->');
     gpNodeDocumentType:
-      // Gp.Dom keeps no public/system id: name only (cases with ids will not match)
-      DumpLine(SB, ADepth, '<!DOCTYPE ' + ANode.Name + '>');
+      begin
+        var Dt := TGpDocumentType(ANode);
+        var DtLine := '<!DOCTYPE ' + Dt.Name;
+        if Dt.HasPublicId or Dt.HasSystemId then
+          DtLine := DtLine + ' "' + Dt.PublicId + '" "' + Dt.SystemId + '"';
+        DumpLine(SB, ADepth, DtLine + '>');
+      end;
     gpNodeCData:
       // HTML has no CDATA nodes outside foreign content; dumped as-is so it never
       // masquerades as the spec's bogus comment
       DumpLine(SB, ADepth, '<![CDATA[' + ANode.Data + ']]>');
+    gpNodeProcessingInstruction:
+      DumpLine(SB, ADepth, '<?' + ANode.Name + ' ' + ANode.Data + '?>');
     gpNodeDocument, gpNodeDocumentFragment:
       DumpList(ANode, ADepth, SB);
   end;

@@ -25,6 +25,7 @@ const
   GP_SHOW_ELEMENT = Cardinal(1);
   GP_SHOW_TEXT = Cardinal(4);
   GP_SHOW_CDATA_SECTION = Cardinal(8);
+  GP_SHOW_PROCESSING_INSTRUCTION = Cardinal(64);
   GP_SHOW_COMMENT = Cardinal(128);
   GP_SHOW_DOCUMENT = Cardinal(256);
   GP_SHOW_DOCUMENT_TYPE = Cardinal(512);
@@ -43,7 +44,7 @@ const
   GP_RANGE_END_TO_START = 3;
 
 type
-  TGpNodeKind = (gpNodeDocument, gpNodeElement, gpNodeText, gpNodeComment, gpNodeDocumentType, gpNodeCData, gpNodeDocumentFragment);
+  TGpNodeKind = (gpNodeDocument, gpNodeElement, gpNodeText, gpNodeComment, gpNodeDocumentType, gpNodeCData, gpNodeDocumentFragment, gpNodeProcessingInstruction);
 
   TGpNode = class;
 
@@ -380,8 +381,20 @@ type
   end;
 
   TGpDocumentType = class(TGpNode)
+  private
+    FPublicId: string;
+    FSystemId: string;
+    FHasPublicId: Boolean;
+    FHasSystemId: Boolean;
   public
     constructor Create(const AName: string; const AData: string = '');
+    { Parser presence flags beyond the DOM string values: a PUBLIC/SYSTEM
+      identifier that was present but empty keeps Has*=True (the html5lib
+      tree dump distinguishes that from an absent identifier). }
+    property PublicId: string read FPublicId write FPublicId;
+    property SystemId: string read FSystemId write FSystemId;
+    property HasPublicId: Boolean read FHasPublicId write FHasPublicId;
+    property HasSystemId: Boolean read FHasSystemId write FHasSystemId;
   end;
 
   // `<template>` (Phase 3 step 24, staged): parsed children live in `Content`
@@ -410,6 +423,14 @@ type
   TGpCData = class(TGpNode)
   public
     constructor Create(const AData: string);
+  end;
+
+  TGpProcessingInstruction = class(TGpNode)
+  private
+    function GetTarget: string;
+  public
+    constructor Create(const ATarget: string; const AData: string = '');
+    property Target: string read GetTarget;
   end;
 
   TGpCSSStyleDeclaration = class;
@@ -502,6 +523,7 @@ type
     function CreateTextNode(const AData: string): TGpText;
     function CreateComment(const AData: string): TGpComment;
     function CreateCDATASection(const AData: string): TGpCData;
+    function CreateProcessingInstruction(const ATarget: string; const AData: string = ''): TGpProcessingInstruction;
     function CreateDocumentFragment: TGpDocumentFragment;
     function CreateRange: TGpRange;
     function CreateNodeIterator(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpNodeIterator;
@@ -1328,7 +1350,7 @@ var
 begin
   Old := FData;
   FData := AValue;
-  if not FDestroying and (FKind in [gpNodeText, gpNodeCData, gpNodeComment]) then
+  if not FDestroying and (FKind in [gpNodeText, gpNodeCData, gpNodeComment, gpNodeProcessingInstruction]) then
     EmitCharacterData(Self, Old);
 end;
 
@@ -1412,9 +1434,12 @@ begin
         Exit(EscapeTextHTML(N.Data));
     gpNodeCData:
       Exit('<![CDATA[' + N.Data + ']]>');
+    gpNodeProcessingInstruction:
+      Exit('<?' + N.Name + ' ' + N.Data + '?>');
     gpNodeComment:
       Exit('<!--' + N.Data + '-->');
     gpNodeDocumentType:
+      // WHATWG HTML fragment serialization: only the name is written.
       Exit('<!DOCTYPE ' + N.Name + '>');
     gpNodeDocument, gpNodeDocumentFragment:
       Exit(ChildHTML); // no own tag
@@ -1550,9 +1575,17 @@ begin
     gpNodeComment:
       Result := TGpComment.Create(FData);
     gpNodeDocumentType:
-      Result := TGpDocumentType.Create(FName, FData);
+      begin
+        Result := TGpDocumentType.Create(FName, FData);
+        TGpDocumentType(Result).FPublicId := TGpDocumentType(Self).FPublicId;
+        TGpDocumentType(Result).FSystemId := TGpDocumentType(Self).FSystemId;
+        TGpDocumentType(Result).FHasPublicId := TGpDocumentType(Self).FHasPublicId;
+        TGpDocumentType(Result).FHasSystemId := TGpDocumentType(Self).FHasSystemId;
+      end;
     gpNodeCData:
       Result := TGpCData.Create(FData);
+    gpNodeProcessingInstruction:
+      Result := TGpProcessingInstruction.Create(FName, FData);
     gpNodeDocumentFragment:
       Result := TGpDocumentFragment.Create;
     gpNodeDocument:
@@ -1673,6 +1706,8 @@ begin
   if FKind = gpNodeText then
     Exit(FData);
   if FKind = gpNodeCData then
+    Exit(FData);
+  if FKind = gpNodeProcessingInstruction then
     Exit(FData);
   for I := 0 to BaseChildCount - 1 do
     Result := Result + (BaseChild(I) as TGpNode).TextContent;
@@ -1906,6 +1941,7 @@ begin
     gpNodeCData: Result := GP_SHOW_CDATA_SECTION;
     gpNodeDocument: Result := GP_SHOW_DOCUMENT;
     gpNodeDocumentFragment: Result := GP_SHOW_DOCUMENT_FRAGMENT;
+    gpNodeProcessingInstruction: Result := GP_SHOW_PROCESSING_INSTRUCTION;
   else
     Result := 0;
   end;
@@ -2297,7 +2333,7 @@ end;
 
 function IsCharacterDataNode(ANode: TGpNode): Boolean; inline;
 begin
-  Result := (ANode <> nil) and (ANode.Kind in [gpNodeText, gpNodeCData, gpNodeComment]);
+  Result := (ANode <> nil) and (ANode.Kind in [gpNodeText, gpNodeCData, gpNodeComment, gpNodeProcessingInstruction]);
 end;
 
 function NodeContentLength(ANode: TGpNode): Integer;
@@ -3018,6 +3054,10 @@ end;
 constructor TGpDocumentType.Create(const AName: string; const AData: string);
 begin
   inherited Create(gpNodeDocumentType, AName, AData);
+  FPublicId := '';
+  FSystemId := '';
+  FHasPublicId := False;
+  FHasSystemId := False;
 end;
 
 constructor TGpDocumentFragment.Create;
@@ -3050,6 +3090,16 @@ end;
 constructor TGpCData.Create(const AData: string);
 begin
   inherited Create(gpNodeCData, '', AData);
+end;
+
+constructor TGpProcessingInstruction.Create(const ATarget: string; const AData: string);
+begin
+  inherited Create(gpNodeProcessingInstruction, ATarget, AData);
+end;
+
+function TGpProcessingInstruction.GetTarget: string;
+begin
+  Result := FName;
 end;
 
 constructor TGpElement.Create(const ATagName: string);
@@ -3651,9 +3701,17 @@ var
       gpHtmlComment:
         Result := TGpComment.Create(N.Data);
       gpHtmlDoctype:
-        Result := TGpDocumentType.Create(N.Name, N.Data);
+        begin
+          Result := TGpDocumentType.Create(N.Name, N.Data);
+          TGpDocumentType(Result).FPublicId := N.PublicId;
+          TGpDocumentType(Result).FSystemId := N.SystemId;
+          TGpDocumentType(Result).FHasPublicId := N.HasPublicId;
+          TGpDocumentType(Result).FHasSystemId := N.HasSystemId;
+        end;
       gpHtmlCData:
         Result := TGpCData.Create(N.Data);
+      gpHtmlProcessingInstruction:
+        Result := TGpProcessingInstruction.Create(N.Name, N.Data);
       gpHtmlDocumentFragment:
         Result := TGpDocumentFragment.Create;
     else
@@ -3742,6 +3800,12 @@ end;
 function TGpDocument.CreateCDATASection(const AData: string): TGpCData;
 begin
   Result := TGpCData.Create(AData);
+  Result.FOwnerDocument := Self;
+end;
+
+function TGpDocument.CreateProcessingInstruction(const ATarget: string; const AData: string): TGpProcessingInstruction;
+begin
+  Result := TGpProcessingInstruction.Create(ATarget, AData);
   Result.FOwnerDocument := Self;
 end;
 
