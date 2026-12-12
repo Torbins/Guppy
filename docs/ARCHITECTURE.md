@@ -16,6 +16,7 @@
 Gp.Base ......... strings, encodings, results, collections, spans, arena, tasks, subscriptions
 Gp.Url .......... URL, origin, MIME, data URLs, IDNA later
 Gp.Net .......... HTTP(S), headers, cookies, cache, streams, loader, cancellation
+Gp.Loader ....... TGpLoader/TGpResource, file: policy, parallel loads, error mapping
 Gp.Html ......... HTML5 tokenizer, tree builder, entities, fragments, templates
 Gp.Dom .......... DOM tree, attributes, collections, query, events, mutation, CSSOM hooks
 Gp.Css .......... CSS syntax, values, selectors, cascade, custom props, media/supports, animations
