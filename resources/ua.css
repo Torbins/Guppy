@@ -1,0 +1,340 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* GeckoPas UA stylesheet (PLAN 32.a), adapted from Firefox
+ * layout/style/res/html.css @ 46b47ff (MPL-2.0, see NOTICE).
+ * Adaptations for the staged engine: Gecko-specific constructs dropped
+ * (-moz-* selectors/values, the embedded @font-face payload, the
+ * headingoffset media variants, fullscreen/PiP rules, bidi dir-attr
+ * pseudo-classes); logical properties (margin-block/inset etc.) written
+ * as physical longhands; -moz-fixed/-moz-center/-moz-hyperlink values
+ * replaced by plain keywords; [hidden] included as a UA rule (Gecko
+ * implements it as a presentation attribute; the until-found exception
+ * is staged out). Embedded at build time via ua.rc/ua.res (RCDATA
+ * GECKOPAS_UA_CSS in Gp.Css); rebuild ua.res with brcc32 after editing.
+ */
+
+article,
+aside,
+details,
+div,
+dt,
+figcaption,
+footer,
+form,
+header,
+hgroup,
+html,
+main,
+nav,
+search,
+section,
+summary {
+  display: block;
+}
+
+body {
+  display: block;
+  margin: 8px;
+}
+
+p,
+dl {
+  display: block;
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+dd {
+  display: block;
+  margin-left: 40px;
+}
+
+blockquote,
+figure {
+  display: block;
+  margin-top: 1em;
+  margin-bottom: 1em;
+  margin-left: 40px;
+  margin-right: 40px;
+}
+
+address {
+  display: block;
+  font-style: italic;
+}
+
+center {
+  display: block;
+  text-align: center;
+}
+
+h1 {
+  display: block;
+  font-size: 2em;
+  font-weight: bold;
+  margin-top: 0.67em;
+  margin-bottom: 0.67em;
+}
+
+h2 {
+  display: block;
+  font-size: 1.5em;
+  font-weight: bold;
+  margin-top: 0.83em;
+  margin-bottom: 0.83em;
+}
+
+h3 {
+  display: block;
+  font-size: 1.17em;
+  font-weight: bold;
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+h4 {
+  display: block;
+  font-size: 1em;
+  font-weight: bold;
+  margin-top: 1.33em;
+  margin-bottom: 1.33em;
+}
+
+h5 {
+  display: block;
+  font-size: 0.83em;
+  font-weight: bold;
+  margin-top: 1.67em;
+  margin-bottom: 1.67em;
+}
+
+h6 {
+  display: block;
+  font-size: 0.67em;
+  font-weight: bold;
+  margin-top: 2.33em;
+  margin-bottom: 2.33em;
+}
+
+listing {
+  font-size: medium;
+}
+
+listing,
+xmp,
+pre,
+plaintext {
+  display: block;
+  white-space: pre;
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+tt,
+code,
+kbd,
+pre,
+samp,
+listing,
+xmp,
+plaintext {
+  font-family: monospace;
+}
+
+ul,
+ol,
+menu,
+dir {
+  display: block;
+  margin-top: 1em;
+  margin-bottom: 1em;
+  padding-left: 40px;
+}
+
+li {
+  display: list-item;
+}
+
+hr {
+  display: block;
+  overflow: hidden;
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+  border-top-width: 1px;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+  border-left-width: 1px;
+  border-top-style: inset;
+  border-right-style: inset;
+  border-bottom-style: inset;
+  border-left-style: inset;
+  border-top-color: gray;
+  border-right-color: gray;
+  border-bottom-color: gray;
+  border-left-color: gray;
+}
+
+fieldset {
+  display: block;
+  margin-left: 2px;
+  margin-right: 2px;
+  padding-top: 0.35em;
+  padding-right: 0.625em;
+  padding-bottom: 0.625em;
+  padding-left: 0.625em;
+}
+
+legend {
+  display: block;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+/* tables */
+
+table {
+  display: table;
+  box-sizing: border-box;
+  border-spacing: 2px;
+  border-collapse: separate;
+}
+
+caption {
+  display: table-caption;
+  text-align: center;
+}
+
+col {
+  display: table-column;
+}
+
+colgroup {
+  display: table-column-group;
+}
+
+tbody {
+  display: table-row-group;
+  vertical-align: middle;
+}
+
+thead {
+  display: table-header-group;
+  vertical-align: middle;
+}
+
+tfoot {
+  display: table-footer-group;
+  vertical-align: middle;
+}
+
+tr {
+  display: table-row;
+  vertical-align: inherit;
+}
+
+td {
+  display: table-cell;
+  vertical-align: inherit;
+  padding: 1px;
+}
+
+th {
+  display: table-cell;
+  vertical-align: inherit;
+  font-weight: bold;
+  padding: 1px;
+  text-align: center;
+}
+
+/* inlines */
+
+q::before {
+  content: open-quote;
+}
+
+q::after {
+  content: close-quote;
+}
+
+b,
+strong {
+  font-weight: bolder;
+}
+
+i,
+cite,
+em,
+var,
+dfn {
+  font-style: italic;
+}
+
+u,
+ins {
+  text-decoration-line: underline;
+}
+
+s,
+strike,
+del {
+  text-decoration-line: line-through;
+}
+
+a:any-link {
+  text-decoration-line: underline;
+}
+
+span,
+em,
+strong,
+i,
+b,
+a,
+code,
+small,
+sub,
+sup,
+label {
+  display: inline;
+}
+
+img,
+input,
+button,
+select,
+textarea {
+  display: inline-block;
+}
+
+details > summary:first-of-type {
+  display: list-item;
+}
+
+[hidden] {
+  display: none;
+}
+
+/* hidden elements (WHATWG rendering) */
+
+base,
+basefont,
+datalist,
+head,
+link,
+meta,
+noembed,
+noframes,
+param,
+rp,
+script,
+style,
+template,
+title {
+  display: none;
+}
+
+area {
+  display: none !important;
+}

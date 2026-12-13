@@ -13,7 +13,8 @@ unit Gp.Style;
 //   - `var(--custom-prop, fallback)` custom-property resolution (single-level
 //     chained; no cycle detection beyond a depth cap; invalid->fallback/unset)
 //   - custom properties `--x` (inherited; initial = guaranteed-invalid/empty)
-// `revert-layer` (CSS Cascade 5) resolved by Gp.Css before inheritance.
+// `revert` (32.b, origin rollback) and `revert-layer` (CSS Cascade 5)
+// resolved by Gp.Css before inheritance; `all` expanded there too (32.c).
 // `@media`/`@supports`/`@layer` in cascade via Gp.Css; default media
 // context (screen 1024x768 landscape light); `ComputedStyleCtx` /
 // `ComputedStyleFromCtx` accept `TGpMediaContext`.
@@ -806,14 +807,19 @@ begin
       FinalValue := Props[I].Initial
     else if Declared and (Kw = 'revert') then
     begin
-      // staging: `revert` removes this origin's declaration -> fall back as `unset`
+      // 32.b: literal `revert` is resolved by the Gp.Css cascade (origin
+      // rollback); reaching here with a raw `revert` means it came from a
+      // caller-built base — fall back as `unset` (next-best behavior).
       if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then
         FinalValue := AParentStyle.GetPropertyValue(PKey)
       else
         FinalValue := Props[I].Initial;
     end
-    else if Declared and ((AsciiLower(Trim(ResolvedValue)) = 'unset') or (Kw = 'unset')) then
+    else if Declared and ((AsciiLower(Trim(ResolvedValue)) = 'unset') or (Kw = 'unset') or
+      (AsciiLower(Trim(ResolvedValue)) = 'revert')) then
     begin
+      // final clause: a var()-produced `revert` is invalid per spec
+      // (revert cannot be produced by var()) -> unset behavior (32.b)
       if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then
         FinalValue := AParentStyle.GetPropertyValue(PKey)
       else

@@ -59,18 +59,15 @@ type
   TGpLayout = record
   public
     class function LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect; static;
-    // minimal UA stylesheet; prepend before author sheets (author wins); staged subset.
-    // Shared instance owned by Gp.Layout (created once, freed at unit finalization):
-    // callers must not Free or modify it.
+    // Shared UA-origin stylesheet (32.a): TGpCss.UAStyleSheet (resources/ua.css
+    // embedded as RCDATA), unit-owned singleton — callers must not Free it.
     class function UAStyleSheet: TGpCssStyleSheet; static;
-    // sheets with the shared UA sheet prepended (UA entry is not caller-owned)
+    // sheets with the shared UA sheet prepended (UA entry is not caller-owned;
+    // prepend is only for readability now — origin sorting decides)
     class function WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>; static;
   end;
 
 implementation
-
-var
-  GUAStyleSheet: TGpCssStyleSheet = nil; // see TGpLayout.UAStyleSheet
 
 function DefaultMediaCtx: TGpMediaContext; inline;
 begin
@@ -395,34 +392,8 @@ begin
 end;
 
 class function TGpLayout.UAStyleSheet: TGpCssStyleSheet;
-const
-  UA_CSS =
-    'html,body{display:block;margin:0;padding:0}' +
-    'div,p,section,article,header,footer,main,aside,nav,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,blockquote,pre,figure,figcaption,address,hr,form,fieldset,table{display:block}' +
-    'body{margin:8px}' +
-    'h1{display:block;font-size:2em;font-weight:bold;margin-top:0.67em;margin-bottom:0.67em}' +
-    'h2{display:block;font-size:1.5em;font-weight:bold;margin-top:0.83em;margin-bottom:0.83em}' +
-    'h3{display:block;font-size:1.17em;font-weight:bold;margin-top:1em;margin-bottom:1em}' +
-    'h4{display:block;font-weight:bold;margin-top:1.33em;margin-bottom:1.33em}' +
-    'h5{display:block;font-size:0.83em;font-weight:bold;margin-top:1.67em;margin-bottom:1.67em}' +
-    'h6{display:block;font-size:0.67em;font-weight:bold;margin-top:2.33em;margin-bottom:2.33em}' +
-    'p{margin-top:1em;margin-bottom:1em}' +
-    'ul,ol{margin-top:1em;margin-bottom:1em;padding-left:40px}' +
-    'blockquote{margin-top:1em;margin-bottom:1em;margin-left:40px;margin-right:40px}' +
-    'pre{font-family:monospace;white-space:pre}' +
-    'a{display:inline;text-decoration-line:underline}' +
-    'span,em,strong,i,b,a,code{display:inline}';
-var
-  Sheet: TGpCssStyleSheet;
 begin
-  Result := GUAStyleSheet;
-  if Result <> nil then
-    Exit;
-  Sheet := TGpCss.ParseStyleSheet(UA_CSS);
-  // lock-free lazy init: losing racer frees its copy
-  if TInterlocked.CompareExchange<TGpCssStyleSheet>(GUAStyleSheet, Sheet, nil) <> nil then
-    Sheet.Free;
-  Result := GUAStyleSheet;
+  Result := TGpCss.UAStyleSheet; // 32.a: shared Gp.Css-owned UA sheet
 end;
 
 class function TGpLayout.WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>;
@@ -430,14 +401,9 @@ var
   I: Integer;
 begin
   SetLength(Result, Length(ASheets) + 1);
-  Result[0] := TGpLayout.UAStyleSheet; // UA origin staged: first; author sheets win
+  Result[0] := TGpLayout.UAStyleSheet;
   for I := 0 to High(ASheets) do
     Result[I + 1] := ASheets[I];
 end;
-
-initialization
-
-finalization
-  FreeAndNil(GUAStyleSheet);
 
 end.

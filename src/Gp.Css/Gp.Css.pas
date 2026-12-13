@@ -8,10 +8,14 @@ unit Gp.Css;
 // Reference (algorithms only, no linkage): firefox/layout/style, firefox/servo.
 // CSS Syntax Level 3 tokenization/parsing; Selectors Level 4 subset matching.
 // getComputedStyle here is a *staging* cascade subset, not full CSS computed
-// values: no inheritance, no initial/unset/inherit/revert, no var(),
-// no UA stylesheet, no property normalization, no at-rule context matching.
+// values: no inheritance, no initial/unset/inherit, no var(),
+// no property normalization, no at-rule context matching.
+// Origins (32.a): UA/user/author sheets via TGpCssStyleSheet.Origin with
+// !important reversal; `revert` rolls back to the previous origin (32.b);
+// `all` expands to the supported-property list (32.c, minus
+// direction/unicode-bidi and custom properties).
 // @layer ordering (CSS Cascade 5) is staged: ordered named/anonymous/nested
-// layers + statement ordering + `revert-layer`; no origin reversal.
+// layers + statement ordering + `revert-layer` (layers are per-origin).
 // Unsupported = not supported; invalid selectors never match (no exception).
 
 {$ALIGN 8}
@@ -224,15 +228,22 @@ type
 
   TGpCssImportLoadFunc = reference to function(const AUrl: string): TGpCssImportResult;
 
+  // Cascade origin (32.a). Normal declarations sort UA < user < author;
+  // !important declarations reverse (author < user < UA). The style
+  // attribute is author origin (inline flag breaks same-origin ties).
+  TGpCssOrigin = (gpCssOriginUA, gpCssOriginUser, gpCssOriginAuthor);
+
   TGpCssStyleSheet = class
   private
     FRules: TGpCssRuleList;
     FSource: string;
     FNamespaces: TArray<TGpCssNamespace>; // @namespace declarations (30.b)
+    FOrigin: TGpCssOrigin;
   public
     constructor Create;
     destructor Destroy; override;
     class function Parse(const ASource: string): TGpCssStyleSheet; static;
+    property Origin: TGpCssOrigin read FOrigin write FOrigin;
     property Rules: TGpCssRuleList read FRules;
     // CSSOM alias for Rules (29.d).
     property CssRules: TGpCssRuleList read FRules;
@@ -353,6 +364,9 @@ type
     // never applies. GetComputedStyleCtx above is the APseudo='' form
     // (pseudo-element rules excluded).
     class function GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle; static;
+    // Shared UA-origin stylesheet (32.a): resources/ua.css embedded as
+    // RCDATA; unit-owned singleton, freed at finalization — do not Free.
+    class function UAStyleSheet: TGpCssStyleSheet; static;
   end;
 
 // Bumped by every CSSOM mutation (insert/delete/replaceSync, rule
@@ -362,8 +376,14 @@ function TGpCssMutationSerial: UInt64;
 
 implementation
 
+// UA stylesheet resource (32.a): resources/ua.res (RCDATA GECKOPAS_UA_CSS),
+// rebuilt from resources/ua.css with brcc32 (see resources/ua.rc).
+{$R '..\..\resources\ua.res'}
+
 uses
-  Gp.Url; // @import resolution against the sheet base URL (30.b)
+  Gp.Url, // @import resolution against the sheet base URL (30.b)
+  Winapi.Windows, // RT_RCDATA for the UA sheet resource
+  System.SyncObjs; // TInterlocked for the UA sheet lazy init
 
 var
   GCssMutationSerial: UInt64 = 0;
@@ -379,6 +399,70 @@ begin
 end;
 
 procedure CollectNamespaces(ASheet: TGpCssStyleSheet); forward;
+
+// ---- UA stylesheet singleton (32.a) ----
+
+var
+  GUASheet: TGpCssStyleSheet = nil;
+
+// Minimal fallback if the RCDATA resource is somehow absent (e.g. a
+// build that dropped ua.res): the pre-32.a staged UA subset.
+const
+  GUAStyleSheetFallback =
+    'html,body{display:block;margin:0;padding:0}' +
+    'div,p,section,article,header,footer,main,aside,nav,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,blockquote,pre,figure,figcaption,address,hr,form,fieldset,table{display:block}' +
+    'body{margin:8px}' +
+    'h1{display:block;font-size:2em;font-weight:bold;margin-top:0.67em;margin-bottom:0.67em}' +
+    'h2{display:block;font-size:1.5em;font-weight:bold;margin-top:0.83em;margin-bottom:0.83em}' +
+    'h3{display:block;font-size:1.17em;font-weight:bold;margin-top:1em;margin-bottom:1em}' +
+    'h4{display:block;font-weight:bold;margin-top:1.33em;margin-bottom:1.33em}' +
+    'h5{display:block;font-size:0.83em;font-weight:bold;margin-top:1.67em;margin-bottom:1.67em}' +
+    'h6{display:block;font-size:0.67em;font-weight:bold;margin-top:2.33em;margin-bottom:2.33em}' +
+    'p{margin-top:1em;margin-bottom:1em}' +
+    'ul,ol{margin-top:1em;margin-bottom:1em;padding-left:40px}' +
+    'blockquote{margin-top:1em;margin-bottom:1em;margin-left:40px;margin-right:40px}' +
+    'pre{font-family:monospace;white-space:pre}' +
+    'a{display:inline;text-decoration-line:underline}' +
+    'span,em,strong,i,b,a,code{display:inline}';
+
+function LoadUAResourceText: string;
+var
+  S: TResourceStream;
+  Bytes: TBytes;
+begin
+  Result := '';
+  try
+    S := TResourceStream.Create(HInstance, 'GECKOPAS_UA_CSS', RT_RCDATA);
+    try
+      SetLength(Bytes, S.Size);
+      if Length(Bytes) > 0 then
+        S.ReadBuffer(Bytes[0], Length(Bytes));
+      Result := TEncoding.UTF8.GetString(Bytes);
+    finally
+      S.Free;
+    end;
+  except
+    Result := '';
+  end;
+end;
+
+class function TGpCss.UAStyleSheet: TGpCssStyleSheet;
+var
+  Sheet: TGpCssStyleSheet;
+  Text: string;
+begin
+  Result := GUASheet;
+  if Result <> nil then
+    Exit;
+  Text := LoadUAResourceText;
+  if Text = '' then
+    Text := GUAStyleSheetFallback;
+  Sheet := ParseStyleSheet(Text);
+  Sheet.Origin := gpCssOriginUA;
+  if TInterlocked.CompareExchange<TGpCssStyleSheet>(GUASheet, Sheet, nil) <> nil then
+    Sheet.Free;
+  Result := GUASheet;
+end;
 
 // ---------- character classes ----------
 
@@ -1495,6 +1579,7 @@ begin
   inherited Create;
   FRules := TGpCssRuleList.Create(True);
   FSource := '';
+  FOrigin := gpCssOriginAuthor; // enum zero is UA: set explicitly (32.a)
 end;
 
 destructor TGpCssStyleSheet.Destroy;
@@ -4567,27 +4652,219 @@ begin
   Result := '';
 end;
 
+function AllShorthandPropertyNames: TArray<string>; forward;
+
+// Split a declaration value on top-level whitespace (parens/strings
+// held together) for shorthand expansion (32.a follow-up).
+function SplitValueTopLevelSpace(const S: string): TArray<string>;
+var
+  Depth, I, N: Integer;
+  Cur: string;
+  InStr: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Cur := '';
+  InStr := #0;
+  N := Length(S);
+  I := 1;
+  while I <= N do
+  begin
+    var Ch := S[I];
+    if InStr <> #0 then
+    begin
+      Cur := Cur + Ch;
+      if Ch = InStr then
+        InStr := #0;
+      Inc(I);
+      Continue;
+    end;
+    if (Ch = '"') or (Ch = '''') then
+    begin
+      InStr := Ch;
+      Cur := Cur + Ch;
+      Inc(I);
+      Continue;
+    end;
+    if (Ch = '(') or (Ch = '[') then
+      Inc(Depth)
+    else if (Ch = ')') or (Ch = ']') then
+    begin
+      if Depth > 0 then
+        Dec(Depth);
+    end;
+    if (Depth = 0) and (Ch <= ' ') then
+    begin
+      if Cur <> '' then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Cur;
+        Cur := '';
+      end;
+    end
+    else
+      Cur := Cur + Ch;
+    Inc(I);
+  end;
+  if Cur <> '' then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Cur;
+  end;
+end;
+
+function IsBorderStyleKeyword(const L: string): Boolean;
+begin
+  Result := (L = 'none') or (L = 'hidden') or (L = 'dotted') or (L = 'dashed') or
+    (L = 'solid') or (L = 'double') or (L = 'groove') or (L = 'ridge') or
+    (L = 'inset') or (L = 'outset');
+end;
+
+function IsBorderWidthValue(const L: string): Boolean;
+begin
+  Result := (L = 'thin') or (L = 'medium') or (L = 'thick');
+  if Result then
+    Exit;
+  Result := (L <> '') and ((L[1] >= '0') and (L[1] <= '9') or (L[1] = '.') or (L[1] = '+') or (L[1] = '-'));
+end;
+
+// Expands the staged shorthands (margin/padding, border-width/style/
+// color, overflow, border) into longhand name/value pairs. Returns
+// False for non-shorthands and for invalid component counts (the
+// declaration then stays unexpanded — invalid shorthands are dropped
+// by the caller keeping only the shorthand candidate itself).
+function ExpandStagedShorthand(const APropKey, AValue: string; out ANames, AValues: TArray<string>): Boolean;
+const
+  Sides: array[0..3] of string = ('top', 'right', 'bottom', 'left');
+var
+  Parts: TArray<string>;
+  V: array[0..3] of string;
+  Kind, BW, BSt, BCol: string;
+  I: Integer;
+
+  procedure FourValues;
+  begin
+    case Length(Parts) of
+      1: begin V[0] := Parts[0]; V[1] := Parts[0]; V[2] := Parts[0]; V[3] := Parts[0]; end;
+      2: begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[0]; V[3] := Parts[1]; end;
+      3: begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[2]; V[3] := Parts[1]; end;
+      4: begin V[0] := Parts[0]; V[1] := Parts[1]; V[2] := Parts[2]; V[3] := Parts[3]; end;
+    end;
+  end;
+
+  procedure AddPair(const AName, AVal: string);
+  begin
+    SetLength(ANames, Length(ANames) + 1);
+    SetLength(AValues, Length(AValues) + 1);
+    ANames[High(ANames)] := AName;
+    AValues[High(AValues)] := AVal;
+  end;
+
+begin
+  Result := False;
+  ANames := nil;
+  AValues := nil;
+  Parts := SplitValueTopLevelSpace(Trim(AValue));
+  if (APropKey = 'margin') or (APropKey = 'padding') then
+  begin
+    if (Length(Parts) < 1) or (Length(Parts) > 4) then
+      Exit;
+    FourValues;
+    for I := 0 to 3 do
+      AddPair(APropKey + '-' + Sides[I], V[I]);
+    Result := True;
+  end
+  else if (APropKey = 'border-width') or (APropKey = 'border-style') or (APropKey = 'border-color') then
+  begin
+    if (Length(Parts) < 1) or (Length(Parts) > 4) then
+      Exit;
+    if APropKey = 'border-width' then Kind := 'width'
+    else if APropKey = 'border-style' then Kind := 'style'
+    else Kind := 'color';
+    FourValues;
+    for I := 0 to 3 do
+      AddPair('border-' + Sides[I] + '-' + Kind, V[I]);
+    Result := True;
+  end
+  else if APropKey = 'overflow' then
+  begin
+    if (Length(Parts) < 1) or (Length(Parts) > 2) then
+      Exit;
+    AddPair('overflow-x', Parts[0]);
+    if Length(Parts) = 2 then
+      AddPair('overflow-y', Parts[1])
+    else
+      AddPair('overflow-y', Parts[0]);
+    Result := True;
+  end
+  else if APropKey = 'border' then
+  begin
+    if Length(Parts) = 0 then
+      Exit;
+    BW := 'medium';
+    BSt := 'none';
+    BCol := 'currentcolor';
+    for I := 0 to High(Parts) do
+    begin
+      var LP := AsciiLower(Parts[I]);
+      if IsBorderStyleKeyword(LP) then
+        BSt := Parts[I]
+      else if IsBorderWidthValue(LP) then
+        BW := Parts[I]
+      else
+        BCol := Parts[I];
+    end;
+    for I := 0 to 3 do
+    begin
+      AddPair('border-' + Sides[I] + '-width', BW);
+      AddPair('border-' + Sides[I] + '-style', BSt);
+      AddPair('border-' + Sides[I] + '-color', BCol);
+    end;
+    Result := True;
+  end;
+end;
+
 type
   TGpCssCandidate = record
     PropKey, PropName, Value: string;
     Important, IsInline: Boolean;
+    Origin: TGpCssOrigin;
     Specificity: TGpCssSpecificity;
     Order: Integer;
     Layered: Boolean;    // inside a named/anonymous @layer (not style attribute)
     LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
   end;
 
-function CompareCandidate(const A, B: TGpCssCandidate): Integer;
+// Cascade level (32.a), ascending weakest→strongest: UA normal 0, user
+// normal 1, author normal 2, author !important 3, user !important 4,
+// UA !important 5 (origins reverse within !important).
+function CascadeLevel(const C: TGpCssCandidate): Integer;
 begin
-  // ascending; last applied wins (staging subset: no origin reversal)
-  if A.Important <> B.Important then
-  begin
-    if A.Important then
-      Result := 1
+  if C.Important then
+    case C.Origin of
+      gpCssOriginUA: Result := 5;
+      gpCssOriginUser: Result := 4;
     else
-      Result := -1;
-    Exit;
-  end;
+      Result := 3;
+    end
+  else
+    case C.Origin of
+      gpCssOriginUA: Result := 0;
+      gpCssOriginUser: Result := 1;
+    else
+      Result := 2;
+    end;
+end;
+
+function CompareCandidate(const A, B: TGpCssCandidate): Integer;
+var
+  LevelDiff: Integer;
+begin
+  // ascending; last applied wins
+  LevelDiff := CascadeLevel(A) - CascadeLevel(B);
+  if LevelDiff <> 0 then
+    Exit(LevelDiff);
+  // same origin+importance: style attribute beats sheet rules
   if A.IsInline <> B.IsInline then
   begin
     if A.IsInline then
@@ -4647,6 +4924,7 @@ type
     HasSelectors: Boolean;
     Layered: Boolean;    // inside a named/anonymous @layer
     LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
+    Origin: TGpCssOrigin;
   end;
 
 function IndexOfLayerName(const Names: TArray<string>; const Name: string): Integer;
@@ -4847,7 +5125,7 @@ begin
 end;
 
 procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; const CurrentLayer: string;
-  const AParentText: string;
+  const AParentText: string; const AOrigin: TGpCssOrigin;
   var Flat: TArray<TGpCssFlatRule>; var LayerNames: TArray<string>; var AnonCounter: Integer);
 var
   R: TGpCssRule;
@@ -4856,6 +5134,16 @@ var
   LName, ChildLayer, PreludeName, ResolvedText: string;
   Names: TArray<string>;
   Recurse: Boolean;
+
+  // Layers are per-origin (32.a): registry keys carry the origin prefix.
+  function LayerKeyOf(const AName: string): string;
+  begin
+    if AName = '' then
+      Result := ''
+    else
+      Result := IntToStr(Ord(AOrigin)) + '|' + AName;
+  end;
+
 begin
   if Rules = nil then
     Exit;
@@ -4872,7 +5160,8 @@ begin
       Flat[High(Flat)].Rule := StyleRule;
       Flat[High(Flat)].Decls := nil;
       Flat[High(Flat)].Layered := CurrentLayer <> '';
-      Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, CurrentLayer);
+      Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, LayerKeyOf(CurrentLayer));
+      Flat[High(Flat)].Origin := AOrigin;
       if AParentText <> '' then
       begin
         ResolvedText := ResolveNestedSelectorText(AParentText, ResolvedText);
@@ -4882,7 +5171,7 @@ begin
       else
         Flat[High(Flat)].HasSelectors := False;
       // nested rules resolve against this rule's resolved selector (30.c)
-      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, Flat, LayerNames, AnonCounter);
+      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, Flat, LayerNames, AnonCounter);
       Continue;
     end;
     // at-rule contexts
@@ -4905,7 +5194,7 @@ begin
           PreludeName := '#' + IntToStr(AnonCounter); // anonymous: distinct, unrepeatable
         end;
         ChildLayer := ChildLayerName(CurrentLayer, PreludeName);
-        RegisterLayerPath(LayerNames, ChildLayer);
+        RegisterLayerPath(LayerNames, LayerKeyOf(ChildLayer));
         Recurse := True;
       end
       else
@@ -4913,7 +5202,7 @@ begin
         // statement form `@layer a, b;`: register order only (nested under current layer)
         Names := SplitLayerNames(AR.Prelude);
         for var J := 0 to High(Names) do
-          RegisterLayerPath(LayerNames, ChildLayerName(CurrentLayer, Names[J]));
+          RegisterLayerPath(LayerNames, LayerKeyOf(ChildLayerName(CurrentLayer, Names[J])));
       end;
     end
     else if (LName = 'container') then
@@ -4941,9 +5230,10 @@ begin
         Flat[High(Flat)].HasSelectors := True;
         Flat[High(Flat)].Selectors := TGpCss.ParseSelectorList(AParentText);
         Flat[High(Flat)].Layered := ChildLayer <> '';
-        Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, ChildLayer);
+        Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, LayerKeyOf(ChildLayer));
+        Flat[High(Flat)].Origin := AOrigin;
       end;
-      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, Flat, LayerNames, AnonCounter);
+      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, Flat, LayerNames, AnonCounter);
     end;
   end;
 end;
@@ -4963,13 +5253,28 @@ begin
   Result := AsciiLower(Trim(V)) = 'revert-layer';
 end;
 
-// same cascade layer (origin flag + inline flag + order index)
+// same cascade layer (origin + layered flag + inline flag + order index)
 function LayerExcluded(const Excl: TArray<TGpCssCandidate>; const C: TGpCssCandidate): Boolean;
 var
   E: Integer;
 begin
   for E := 0 to High(Excl) do
-    if (Excl[E].Layered = C.Layered) and (Excl[E].IsInline = C.IsInline) and (Excl[E].LayerOrder = C.LayerOrder) then
+    if (Excl[E].Origin = C.Origin) and (Excl[E].Layered = C.Layered) and (Excl[E].IsInline = C.IsInline) and (Excl[E].LayerOrder = C.LayerOrder) then
+      Exit(True);
+  Result := False;
+end;
+
+function IsRevertKeyword(const V: string): Boolean;
+begin
+  Result := AsciiLower(Trim(V)) = 'revert';
+end;
+
+function OriginExcluded(const ExclOrigins: TArray<TGpCssOrigin>; const AOrigin: TGpCssOrigin): Boolean;
+var
+  E: Integer;
+begin
+  for E := 0 to High(ExclOrigins) do
+    if ExclOrigins[E] = AOrigin then
       Exit(True);
   Result := False;
 end;
@@ -5028,8 +5333,8 @@ var
   Key: string;
   PseudoName: string;
 
-  procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
-    const ALayered: Boolean; const ALayerOrder: Integer);
+  procedure AddCandidateOne(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
+    const ALayered: Boolean; const ALayerOrder: Integer; const AOrigin: TGpCssOrigin);
   begin
     SetLength(Cands, CandCount + 1);
     Cands[CandCount].PropKey := PropKey(AProp);
@@ -5037,11 +5342,47 @@ var
     Cands[CandCount].Value := AValue;
     Cands[CandCount].Important := AImportant;
     Cands[CandCount].IsInline := AInline;
+    Cands[CandCount].Origin := AOrigin;
     Cands[CandCount].Specificity := ASpec;
     Cands[CandCount].Order := AOrder;
     Cands[CandCount].Layered := ALayered;
     Cands[CandCount].LayerOrder := ALayerOrder;
     Inc(CandCount);
+  end;
+
+  // `all` shorthand (32.c): a cascade-keyword value expands to one
+  // candidate per supported property (direction/unicode-bidi and custom
+  // properties excluded by AllShorthandPropertyNames); any other value
+  // (incl. var()) makes the declaration invalid here — dropped.
+  procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
+    const ALayered: Boolean; const ALayerOrder: Integer; const AOrigin: TGpCssOrigin);
+  var
+    Kw: string;
+    AllProps: TArray<string>;
+    PI: Integer;
+  begin
+    if PropKey(AProp) = 'all' then
+    begin
+      Kw := AsciiLower(Trim(AValue));
+      if (Kw <> 'initial') and (Kw <> 'inherit') and (Kw <> 'unset') and
+        (Kw <> 'revert') and (Kw <> 'revert-layer') then
+        Exit;
+      AllProps := AllShorthandPropertyNames;
+      for PI := 0 to High(AllProps) do
+        AddCandidateOne(AllProps[PI], AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerOrder, AOrigin);
+      Exit;
+    end;
+    AddCandidateOne(AProp, AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerOrder, AOrigin);
+    // Staged shorthand expansion (32.a): longhands cascade at the same
+    // priority/order so origin/specificity/order apply per longhand
+    // (the shorthand candidate itself is kept for staged reads).
+    if not IsCustomProperty(AProp) then
+    begin
+      var ExpNames, ExpValues: TArray<string>;
+      if ExpandStagedShorthand(PropKey(AProp), AValue, ExpNames, ExpValues) then
+        for PI := 0 to High(ExpNames) do
+          AddCandidateOne(ExpNames[PI], ExpValues[PI], AImportant, AInline, ASpec, AOrder, ALayered, ALayerOrder, AOrigin);
+    end;
   end;
 
 begin
@@ -5059,7 +5400,7 @@ begin
     Sheet := ASheets[K];
     if Sheet = nil then
       Continue;
-    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Flat, LayerNames, AnonCounter);
+    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Sheet.Origin, Flat, LayerNames, AnonCounter);
   end;
   for I := 0 to High(Flat) do
   begin
@@ -5111,7 +5452,7 @@ begin
         for var D := 0 to High(FlatDecls) do
         begin
           Decl := FlatDecls[D];
-          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order, Flat[I].Layered, Flat[I].LayerOrder);
+          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order, Flat[I].Layered, Flat[I].LayerOrder, Flat[I].Origin);
           Inc(Order);
         end;
         Break; // one match per rule; source order preserved
@@ -5126,7 +5467,7 @@ begin
       InlineDecls := TGpCss.ParseDeclarations(InlineStyle);
       for I := 0 to High(InlineDecls) do
       begin
-        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True, TGpCssSpecificity.Create(1, 0, 0), Order, False, -1);
+        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True, TGpCssSpecificity.Create(1, 0, 0), Order, False, -1, gpCssOriginAuthor);
         Inc(Order);
       end;
     end;
@@ -5144,7 +5485,8 @@ begin
     Cands[J + 1] := Tmp;
   end;
 
-  // highest-priority per property key; `revert-layer` rolls back current layer
+  // highest-priority per property key; `revert-layer` rolls back the
+  // current layer, `revert` (32.b) rolls back the winner's whole origin
   var Keys: TArray<string> := nil;
   for I := 0 to CandCount - 1 do
     if not ContainsStr(Keys, Cands[I].PropKey) then
@@ -5157,11 +5499,13 @@ begin
   begin
     Key := Keys[KI];
     var Excl: TArray<TGpCssCandidate> := nil;
+    var ExclOrigins: TArray<TGpCssOrigin> := nil;
     while True do
     begin
       J := -1;
       for I := CandCount - 1 downto 0 do
-        if (Cands[I].PropKey = Key) and not LayerExcluded(Excl, Cands[I]) then
+        if (Cands[I].PropKey = Key) and not LayerExcluded(Excl, Cands[I]) and
+          not OriginExcluded(ExclOrigins, Cands[I].Origin) then
         begin
           J := I;
           Break;
@@ -5173,6 +5517,24 @@ begin
         // `revert-layer`: remove current layer's declarations for this property
         SetLength(Excl, Length(Excl) + 1);
         Excl[High(Excl)] := Cands[J];
+        Continue;
+      end;
+      if IsRevertKeyword(Cands[J].Value) then
+      begin
+        // `revert` (32.b): roll back to the previous origin — exclude
+        // every candidate from the winner's origin (inline counts as
+        // author) and re-pick; no lower-origin declaration means the
+        // property is undeclared here (inherit/initial in Gp.Style).
+        var RO: TGpCssOrigin := Cands[J].Origin;
+        var Seen := False;
+        for var OI := 0 to High(ExclOrigins) do
+          if ExclOrigins[OI] = RO then
+            Seen := True;
+        if not Seen then
+        begin
+          SetLength(ExclOrigins, Length(ExclOrigins) + 1);
+          ExclOrigins[High(ExclOrigins)] := RO;
+        end;
         Continue;
       end;
       SetLength(ResultItems, Length(ResultItems) + 1);
@@ -5279,13 +5641,14 @@ begin
   Result := 0;
 end;
 
-function IsSupportedPropertyName(const AName: string): Boolean;
 const
-  Props: array[0..163] of string = ('color', 'background', 'background-color', 'background-image', 'background-position', 'background-repeat', 'background-size', 'background-attachment', 'background-clip', 'background-origin', 'display', 'position', 'top', 'right', 'bottom', 'left', 'float', 'clear', 'z-index', 'overflow', 'overflow-x', 'overflow-y', 'visibility', 'opacity', 'clip', 'clip-path', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'box-sizing', 'aspect-ratio', 'margin',
+  GSupportedPropertyNames: array[0..163] of string = ('color', 'background', 'background-color', 'background-image', 'background-position', 'background-repeat', 'background-size', 'background-attachment', 'background-clip', 'background-origin', 'display', 'position', 'top', 'right', 'bottom', 'left', 'float', 'clear', 'z-index', 'overflow', 'overflow-x', 'overflow-y', 'visibility', 'opacity', 'clip', 'clip-path', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'box-sizing', 'aspect-ratio', 'margin',
     'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'border', 'border-width', 'border-style', 'border-color', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-top-width', 'border-top-style', 'border-top-color', 'border-right-width', 'border-right-style', 'border-right-color', 'border-bottom-width', 'border-bottom-style', 'border-bottom-color', 'border-left-width', 'border-left-style',
     'border-left-color', 'border-radius', 'outline', 'outline-width', 'outline-style', 'outline-color', 'outline-offset', 'box-shadow', 'font', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant', 'line-height', 'letter-spacing', 'word-spacing', 'text-align', 'text-decoration', 'text-decoration-line', 'text-decoration-color', 'text-decoration-style', 'text-transform', 'text-indent', 'white-space', 'word-break', 'overflow-wrap', 'vertical-align', 'direction', 'writing-mode', 'list-style',
     'list-style-type', 'list-style-position', 'list-style-image', 'transform', 'transform-origin', 'transition', 'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'animation', 'animation-name', 'animation-duration', 'animation-timing-function', 'animation-delay', 'animation-iteration-count', 'animation-direction', 'animation-fill-mode', 'animation-play-state', 'flex', 'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis', 'order',
     'justify-content', 'align-items', 'align-content', 'align-self', 'gap', 'row-gap', 'column-gap', 'grid', 'grid-template', 'grid-template-columns', 'grid-template-rows', 'grid-area', 'grid-column', 'grid-row', 'cursor', 'pointer-events', 'user-select', 'content', 'counter-increment', 'counter-reset', 'quotes', 'all', 'unicode-bidi', 'text-overflow', 'border-collapse', 'border-spacing', 'caption-side', 'empty-cells', 'table-layout', 'resize', 'box-decoration-break', 'contain', 'will-change', 'filter', 'mix-blend-mode', 'object-fit', 'object-position', 'isolation', 'backdrop-filter', 'appearance', 'scroll-behavior', 'scroll-margin', 'scroll-padding', 'overscroll-behavior');
+
+function IsSupportedPropertyName(const AName: string): Boolean;
 var
   I: Integer;
   Key: string;
@@ -5293,10 +5656,29 @@ begin
   if (Length(AName) >= 2) and (AName[1] = '-') and (AName[2] = '-') then
     Exit(True);
   Key := AsciiLower(Trim(AName));
-  for I := Low(Props) to High(Props) do
-    if Props[I] = Key then
+  for I := Low(GSupportedPropertyNames) to High(GSupportedPropertyNames) do
+    if GSupportedPropertyNames[I] = Key then
       Exit(True);
   Result := False;
+end;
+
+// Properties the `all` shorthand sets (32.c): the supported-property
+// list minus direction/unicode-bidi (spec-excluded) and `all` itself.
+// Custom properties are never set by `all`.
+function AllShorthandPropertyNames: TArray<string>;
+var
+  I: Integer;
+  Name: string;
+begin
+  Result := nil;
+  for I := Low(GSupportedPropertyNames) to High(GSupportedPropertyNames) do
+  begin
+    Name := GSupportedPropertyNames[I];
+    if (Name = 'direction') or (Name = 'unicode-bidi') or (Name = 'all') then
+      Continue;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Name;
+  end;
 end;
 
 class function TGpCss.IsSupportedProperty(const AName: string): Boolean;
@@ -5584,6 +5966,11 @@ begin
       Exit(True);
   Result := False;
 end;
+
+initialization
+
+finalization
+  FreeAndNil(GUASheet);
 
 end.
 

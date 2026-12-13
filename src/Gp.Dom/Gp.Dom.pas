@@ -7556,9 +7556,12 @@ begin
   if ADoc = nil then
     Exit;
   ADoc.EnsureStyleSheets;
-  SetLength(Result, System.Length(ADoc.FCachedSheets));
+  // UA origin first (32.a): document computed style includes the UA
+  // sheet; origin sorting in Gp.Css decides precedence regardless.
+  SetLength(Result, System.Length(ADoc.FCachedSheets) + 1);
+  Result[0] := TGpCss.UAStyleSheet;
   for I := 0 to High(ADoc.FCachedSheets) do
-    Result[I] := TGpCssStyleSheet(ADoc.FCachedSheets[I]);
+    Result[I + 1] := TGpCssStyleSheet(ADoc.FCachedSheets[I]);
 end;
 
 procedure TGpDocument.EnsureStyleSheets;

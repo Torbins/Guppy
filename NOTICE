@@ -124,3 +124,11 @@ Attributed material:
 - src/Gp.Dom/Gp.Dom.Markup.pas (Sanitizer) adapts the algorithm structure
   and built-in safe baseline of Firefox dom/security/sanitizer/Sanitizer.cpp
   (MPL-2.0, Mozilla Foundation and contributors); no code is linked.
+
+- UA stylesheet resources/ua.css (PLAN 32.a), adapted from Firefox checkout
+  @ 46b47ff24af5662c33b8651a14f683c6eb03b1f6
+  `firefox/layout/style/res/html.css` (MPL-2.0, Mozilla Foundation and
+  contributors; header preserved in the file). Adapted subset for the
+  staged property set: Gecko-specific constructs dropped, logical
+  properties written as physical longhands. Embedded as RCDATA via
+  resources/ua.rc/ua.res (rebuild: brcc32 -r ua.rc).
