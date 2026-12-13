@@ -350,6 +350,14 @@ type
     Matches: Boolean;
   end;
 
+  // One @keyframes frame (35.f): offset in 0..1 plus its declarations.
+  TGpCssKeyframe = record
+    Offset: Double;
+    Declarations: TGpCssDeclarationList;
+  end;
+
+  TGpCssKeyframeList = TArray<TGpCssKeyframe>;
+
   TGpCss = record
   public
     // tokenization
@@ -426,6 +434,50 @@ type
     // TGpMediaQueryList).
     class function MatchMedia(const AQuery: string; const AContext: TGpMediaContext): TGpMediaQueryList; static;
 
+    // Container queries (35.c, staged): nearest ancestor whose computed
+    // container-type is size/inline-size is the query container (named
+    // preludes require a container-name match); size features evaluate
+    // against its computed width/height (declared px, else % of the
+    // media context, else the media context size), style() features
+    // against its custom properties. A container rule on the element
+    // whose style is being computed for container detection is skipped
+    // (guarded recursion — container-type/width come from base rules).
+    class function ContainerMatches(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext; const APrelude: string): Boolean; static;
+    // Size of the applicable container for AElement (35.c), for
+    // container-unit (cqw/cqh/...) resolution in Gp.Style. False when
+    // there is no container ancestor.
+    class function ContainerSizeFor(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext; out AWidth, AHeight: Double): Boolean; static;
+
+    // @starting-style cascade (35.f, staged): only rules inside
+    // @starting-style blocks (top-level or nested in a style rule)
+    // contribute; the normal cascade excludes them.
+    class function GetStartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext): TGpCssComputedStyle; static;
+
+    // Transitions/animations sampling (35.f, staged pure engine — no
+    // render clock yet): easing progress for a CSS timing function at
+    // raw progress P (linear/ease*/cubic-bezier()/steps()).
+    class function EasingProgress(const ATimingFunction: string; const AProgress: Double): Double; static;
+    // Interpolates two CSS values at eased progress (numbers, lengths
+    // with equal units, percentages, colors). False when not
+    // interpolable (callers flip discretely at 50%).
+    class function TryInterpolateCssValues(const AFrom, ATo: string; const AProgress: Double; out AResult: string): Boolean; static;
+    // Transition value at AElapsedMs (delay/duration clamp, easing,
+    // discrete flip at 50% for non-interpolable values).
+    class function TransitionValueAt(const AFrom, ATo: string; const AElapsedMs, ADurationMs, ADelayMs: Double;
+      const ATimingFunction: string): string; static;
+    // @keyframes frames for AName collected from all sheets (35.f).
+    class function KeyframesFor(const ASheets: TArray<TGpCssStyleSheet>; const AName: string): TGpCssKeyframeList; static;
+    // Animation value of AProperty at AElapsedMs: surrounding keyframes
+    // for the property, per-segment easing, iteration count/direction
+    // (normal/reverse/alternate/alternate-reverse) applied; '' when no
+    // keyframe declares the property. Fill modes staged to clamp.
+    class function AnimationValueAt(const ASheets: TArray<TGpCssStyleSheet>; const AName, AProperty: string;
+      const AElapsedMs, ADurationMs: Double; const ATimingFunction: string = 'linear';
+      const AIterationCount: Double = 1; const ADirection: string = 'normal'): string; static;
+
     // staged cascade (see unit header for limits)
     class function GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle; static;
     class function GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle; static;
@@ -434,6 +486,9 @@ type
     // never applies. GetComputedStyleCtx above is the APseudo='' form
     // (pseudo-element rules excluded).
     class function GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle; static;
+    // Mode form (35.f): AStartingOnly selects @starting-style rules
+    // instead of the normal cascade.
+    class function GetComputedStyleCtxPseudoMode(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string; const AStartingOnly: Boolean): TGpCssComputedStyle; static;
     // Shared UA-origin stylesheet (32.a): resources/ua.css embedded as
     // RCDATA; unit-owned singleton, freed at finalization — do not Free.
     class function UAStyleSheet: TGpCssStyleSheet; static;
@@ -474,6 +529,10 @@ uses
 
 var
   GCssMutationSerial: UInt64 = 0;
+  // >0 while computing an ancestor's style for container detection
+  // (35.c): @container rules are skipped then, so container-type and
+  // container size come from base (non-container) rules only.
+  GContainerEvalDepth: Integer = 0;
 
 function TGpCssMutationSerial: UInt64;
 begin
@@ -2618,6 +2677,8 @@ begin
   Result := False;
   if Copy(AsciiLower(S), 1, 5) = 'calc(' then
     Exit(True); // staged: calc contents not evaluated (33.b)
+  if (Copy(AsciiLower(S), 1, 7) = 'anchor(') or (Copy(AsciiLower(S), 1, 12) = 'anchor-size(') then
+    Exit(True); // 35.d: anchor() resolves at layout time, not parse time
   if not SplitNumberUnit(S, U) then
     Exit;
   if U = '' then
@@ -2625,7 +2686,8 @@ begin
   Result := (U = 'px') or (U = 'em') or (U = 'rem') or (U = 'ex') or
     (U = 'ch') or (U = 'vw') or (U = 'vh') or (U = 'vmin') or (U = 'vmax') or
     (U = 'cm') or (U = 'mm') or (U = 'in') or (U = 'pt') or (U = 'pc') or (U = 'q') or
-    (U = 'svw') or (U = 'svh') or (U = 'lvw') or (U = 'lvh') or (U = 'dvw') or (U = 'dvh');
+    (U = 'svw') or (U = 'svh') or (U = 'lvw') or (U = 'lvh') or (U = 'dvw') or (U = 'dvh') or
+    (U = 'cqw') or (U = 'cqh') or (U = 'cqi') or (U = 'cqb') or (U = 'cqmin') or (U = 'cqmax');
 end;
 
 function IsColorToken(const S: string): Boolean;
@@ -5379,6 +5441,9 @@ const
   AnimNames: array[0..7] of string = ('animation-name', 'animation-duration',
     'animation-timing-function', 'animation-delay', 'animation-iteration-count',
     'animation-direction', 'animation-fill-mode', 'animation-play-state');
+  ColumnsNames: array[0..1] of string = ('column-width', 'column-count');
+  ContainerNames: array[0..1] of string = ('container-name', 'container-type');
+  ColumnRuleNames: array[0..2] of string = ('column-rule-width', 'column-rule-style', 'column-rule-color');
 
   procedure CopyNames(const AArr: array of string);
   var
@@ -5428,7 +5493,13 @@ begin
   else if APropKey = 'transition' then
     CopyNames(TransNames)
   else if APropKey = 'animation' then
-    CopyNames(AnimNames);
+    CopyNames(AnimNames)
+  else if APropKey = 'columns' then
+    CopyNames(ColumnsNames)
+  else if APropKey = 'container' then
+    CopyNames(ContainerNames)
+  else if APropKey = 'column-rule' then
+    CopyNames(ColumnRuleNames);
 end;
 
 // Expands the staged shorthands (margin/padding, border-width/style/
@@ -6097,6 +6168,89 @@ begin
     AddPair('animation-play-state', AnPlay);
     Result := True;
   end
+  else if APropKey = 'columns' then
+  begin
+    var ColW: string := 'auto';
+    var ColN: string := 'auto';
+    var ColNum: Double;
+    if Length(Parts) = 0 then
+      Exit;
+    for I := 0 to High(Parts) do
+    begin
+      if TryParseDotFloat(Parts[I], ColNum) and (ColNum = Round(ColNum)) and (Pos('.', Parts[I]) = 0) then
+        ColN := Parts[I]
+      else if (AsciiLower(Parts[I]) = 'auto') or IsLengthToken(Parts[I]) then
+      begin
+        if AsciiLower(Parts[I]) = 'auto' then
+        begin
+          // `auto` fills whichever slot is still unset (width first on a lone auto)
+          if ColN <> 'auto' then
+            ColW := 'auto'
+          else if ColW = 'auto' then
+            ColW := 'auto'
+          else
+            ColN := 'auto';
+        end
+        else
+          ColW := Parts[I];
+      end
+      else
+        Exit;
+    end;
+    AddPair('column-width', ColW);
+    AddPair('column-count', ColN);
+    Result := True;
+  end
+  else if APropKey = 'container' then
+  begin
+    var SlashParts := SplitTopLevelChar(Trim(AValue), '/');
+    var CName: string := 'none';
+    var CType: string := 'normal';
+    if Length(SlashParts) = 2 then
+    begin
+      CName := Trim(SlashParts[0]);
+      if CName = '' then
+        CName := 'none';
+      CType := AsciiLower(Trim(SlashParts[1]));
+      if (CType <> 'normal') and (CType <> 'size') and (CType <> 'inline-size') then
+        Exit;
+    end
+    else if Length(SlashParts) = 1 then
+    begin
+      var CTok := AsciiLower(Trim(SlashParts[0]));
+      if (CTok = 'normal') or (CTok = 'size') or (CTok = 'inline-size') then
+        CType := CTok
+      else
+        CName := Trim(SlashParts[0]);
+    end
+    else
+      Exit;
+    AddPair('container-name', CName);
+    AddPair('container-type', CType);
+    Result := True;
+  end
+  else if APropKey = 'column-rule' then
+  begin
+    var CRW: string := 'medium';
+    var CRS: string := 'none';
+    var CRC: string := 'currentcolor';
+    if Length(Parts) = 0 then
+      Exit;
+    for I := 0 to High(Parts) do
+    begin
+      var LCR := AsciiLower(Parts[I]);
+      if IsBorderStyleKeyword(LCR) then
+        CRS := Parts[I]
+      else if IsBorderWidthValue(LCR) then
+        CRW := Parts[I]
+      else
+        CRC := Parts[I];
+    end;
+    AddPair('column-rule-width', CRW);
+    AddPair('column-rule-style', CRS);
+    AddPair('column-rule-color', CRC);
+    Result := True;
+  end
   else if (APropKey = 'border') or (APropKey = 'border-top') or (APropKey = 'border-right') or
     (APropKey = 'border-bottom') or (APropKey = 'border-left') then
   begin
@@ -6275,6 +6429,8 @@ type
     LayerPath: string;   // per-origin dotted layer path ('' when unlayered)
     Origin: TGpCssOrigin;
     ScopeContexts: TArray<TGpCssScopeContext>; // enclosing @scope contexts, outer first
+    ContainerPreludes: TArray<string>; // enclosing @container preludes (35.c), outer first
+    IsStarting: Boolean; // inside @starting-style (35.f): excluded from normal cascade
   end;
 
 function IndexOfLayerName(const Names: TArray<string>; const Name: string): Integer;
@@ -6706,6 +6862,7 @@ end;
 
 procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; const CurrentLayer: string;
   const AParentText: string; const AOrigin: TGpCssOrigin; const AScopeContexts: TArray<TGpCssScopeContext>;
+  const AContainers: TArray<string>; const AInStarting: Boolean;
   var Flat: TArray<TGpCssFlatRule>; var LayerNames: TArray<string>; var AnonCounter: Integer);
 var
   R: TGpCssRule;
@@ -6715,6 +6872,8 @@ var
   Names: TArray<string>;
   Recurse: Boolean;
   CurrContexts: TArray<TGpCssScopeContext>;
+  CurrContainers: TArray<string>;
+  ChildStarting: Boolean;
 
   // Layers are per-origin (32.a): registry keys carry the origin prefix.
   function LayerKeyOf(const AName: string): string;
@@ -6744,6 +6903,8 @@ begin
       Flat[High(Flat)].LayerPath := LayerKeyOf(CurrentLayer);
       Flat[High(Flat)].Origin := AOrigin;
       Flat[High(Flat)].ScopeContexts := AScopeContexts;
+      Flat[High(Flat)].ContainerPreludes := AContainers;
+      Flat[High(Flat)].IsStarting := AInStarting;
       if AParentText <> '' then
       begin
         ResolvedText := ResolveNestedSelectorText(AParentText, ResolvedText);
@@ -6753,7 +6914,7 @@ begin
       else
         Flat[High(Flat)].HasSelectors := False;
       // nested rules resolve against this rule's resolved selector (30.c)
-      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, AScopeContexts, Flat, LayerNames, AnonCounter);
+      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, AScopeContexts, AContainers, AInStarting, Flat, LayerNames, AnonCounter);
       Continue;
     end;
     // at-rule contexts
@@ -6761,6 +6922,8 @@ begin
     LName := AsciiLower(AR.Name);
     ChildLayer := CurrentLayer;
     CurrContexts := AScopeContexts;
+    CurrContainers := AContainers;
+    ChildStarting := AInStarting;
     Recurse := False;
     if (LName = 'scope') then
     begin
@@ -6817,9 +6980,17 @@ begin
     end
     else if (LName = 'container') then
     begin
-      // 30.b/35: container queries evaluate against container context,
-      // which does not exist yet — inner rules never apply (explicit).
-      Recurse := False;
+      // 35.c: collect the prelude; evaluated per element at match time
+      // (the query container depends on the element's ancestors).
+      SetLength(CurrContainers, Length(CurrContainers) + 1);
+      CurrContainers[High(CurrContainers)] := Trim(AR.Prelude);
+      Recurse := AR.HasBlock;
+    end
+    else if (LName = 'starting-style') then
+    begin
+      // 35.f: rules inside are starting-style rules, not normal cascade.
+      ChildStarting := True;
+      Recurse := AR.HasBlock;
     end
     else if (LName = 'page') then
     begin
@@ -6843,8 +7014,10 @@ begin
         Flat[High(Flat)].LayerPath := LayerKeyOf(ChildLayer);
         Flat[High(Flat)].Origin := AOrigin;
         Flat[High(Flat)].ScopeContexts := CurrContexts;
+        Flat[High(Flat)].ContainerPreludes := CurrContainers;
+        Flat[High(Flat)].IsStarting := ChildStarting;
       end;
-      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, CurrContexts, Flat, LayerNames, AnonCounter);
+      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, CurrContexts, CurrContainers, ChildStarting, Flat, LayerNames, AnonCounter);
     end;
   end;
 end;
@@ -6918,12 +7091,228 @@ begin
       end;
 end;
 
+// ---------- container queries (35.c, staged) ----------
+
+procedure ParseContainerPrelude(const APrelude: string; out AName, AQuery: string);
+var
+  S: string;
+  I: Integer;
+begin
+  S := Trim(APrelude);
+  AName := '';
+  AQuery := S;
+  if (S = '') or (S[1] = '(') then
+    Exit;
+  if Copy(AsciiLower(S), 1, 6) = 'style(' then
+    Exit; // style query without a container name
+  I := 1;
+  while (I <= Length(S)) and (S[I] <> ' ') and (S[I] <> #9) and (S[I] <> '(') do
+    Inc(I);
+  AName := Copy(S, 1, I - 1);
+  AQuery := Trim(Copy(S, I, MaxInt));
+end;
+
+function ContainerSizePx(const AStyle: TGpCssComputedStyle; const AProp: string; const AFallback: Double): Double;
+var
+  V, NumStr: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := AFallback;
+  V := Trim(AStyle.GetPropertyValue(AProp));
+  if (V = '') or (AsciiLower(V) = 'auto') or (AsciiLower(V) = 'none') then
+    Exit;
+  if (Length(V) >= 2) and (V[Length(V)] = '%') then
+  begin
+    Val(Trim(Copy(V, 1, Length(V) - 1)), N, Code);
+    if Code = 0 then
+      Result := N * AFallback / 100;
+    Exit;
+  end;
+  NumStr := V;
+  if (Length(V) >= 2) and (Copy(AsciiLower(V), Length(V) - 1, 2) = 'px') then
+    NumStr := Trim(Copy(V, 1, Length(V) - 2));
+  Val(NumStr, N, Code);
+  if Code = 0 then
+    Result := N;
+end;
+
+function FindQueryContainer(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const AName: string;
+  out AStyle: TGpCssComputedStyle; out AWidth, AHeight: Double; out AType: string): Boolean;
+var
+  P: TGpNode;
+  Anc: TGpElement;
+  AncStyle: TGpCssComputedStyle;
+  CType, CNames: string;
+  NameParts: TArray<string>;
+  I: Integer;
+  Matched: Boolean;
+begin
+  Result := False;
+  AStyle := TGpCssComputedStyle.Create(nil);
+  AWidth := 0;
+  AHeight := 0;
+  AType := '';
+  if AElement = nil then
+    Exit;
+  Inc(GContainerEvalDepth);
+  try
+    P := AElement.Parent;
+    while (P <> nil) and (P.Kind = gpNodeElement) do
+    begin
+      Anc := TGpElement(P);
+      AncStyle := TGpCss.GetComputedStyleCtxPseudoMode(Anc, ASheets, AMediaContext, '', False);
+      CType := AsciiLower(Trim(AncStyle.GetPropertyValue('container-type')));
+      if (CType = 'size') or (CType = 'inline-size') then
+      begin
+        Matched := AName = '';
+        if not Matched then
+        begin
+          CNames := Trim(AncStyle.GetPropertyValue('container-name'));
+          NameParts := SplitValueTopLevelSpace(CNames);
+          for I := 0 to High(NameParts) do
+            if NameParts[I] = AName then
+              Matched := True;
+        end;
+        if Matched then
+        begin
+          AStyle := AncStyle;
+          AType := CType;
+          AWidth := ContainerSizePx(AncStyle, 'width', AMediaContext.Width);
+          AHeight := ContainerSizePx(AncStyle, 'height', AMediaContext.Height);
+          Exit(True);
+        end;
+      end;
+      P := P.Parent;
+    end;
+  finally
+    Dec(GContainerEvalDepth);
+  end;
+end;
+
+function EvalContainerPrelude(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const APrelude: string): Boolean;
+var
+  QName, Query, Part, PartLower: string;
+  CStyle: TGpCssComputedStyle;
+  CW, CH: Double;
+  CType: string;
+  Ctx: TGpMediaContext;
+  Alts, AndParts: TArray<string>;
+  AI, PI2: Integer;
+  AltOk: Boolean;
+  Inner, DeclName, DeclValue, Actual: string;
+  Decls: TGpCssDeclarationList;
+  DI: Integer;
+begin
+  Result := False;
+  ParseContainerPrelude(APrelude, QName, Query);
+  if Query = '' then
+    Exit(False);
+  if not FindQueryContainer(AElement, ASheets, AMediaContext, QName, CStyle, CW, CH, CType) then
+    Exit(False);
+  Ctx := AMediaContext;
+  Ctx.Width := CW;
+  Ctx.Height := CH;
+  if Ctx.Orientation = '' then
+  begin
+    if (CW > 0) and (CH > 0) then
+    begin
+      if CW >= CH then
+        Ctx.Orientation := 'landscape'
+      else
+        Ctx.Orientation := 'portrait';
+    end;
+  end;
+  Alts := SplitTopLevelChar(Query, ',');
+  for AI := 0 to High(Alts) do
+  begin
+    AltOk := True;
+    AndParts := SplitTopLevel(Trim(Alts[AI]), 'and');
+    for PI2 := 0 to High(AndParts) do
+    begin
+      Part := Trim(AndParts[PI2]);
+      PartLower := AsciiLower(Part);
+      if Part = '' then
+      begin
+        AltOk := False;
+        Break;
+      end;
+      if (Copy(PartLower, 1, 7) = '(style(') or (Copy(PartLower, 1, 6) = 'style(') then
+      begin
+        // style query (with or without outer parens): declarations
+        // inside style(...) against container's computed custom
+        // properties (staged: exact trimmed value match)
+        var StyleOpen := Pos('style(', PartLower);
+        Inner := Trim(Copy(Part, StyleOpen + 6, MaxInt));
+        // strip the closing paren of style( and of the outer feature paren
+        while (Length(Inner) > 0) and (Inner[Length(Inner)] = ')') do
+          Inner := Trim(Copy(Inner, 1, Length(Inner) - 1));
+        Decls := TGpCss.ParseDeclarations(Inner);
+        for DI := 0 to High(Decls) do
+        begin
+          DeclName := Decls[DI].Name;
+          DeclValue := Trim(Decls[DI].Value);
+          Actual := Trim(CStyle.GetPropertyValue(DeclName));
+          if DeclValue = '' then
+          begin
+            if Actual = '' then
+              AltOk := False;
+          end
+          else if Actual <> DeclValue then
+            AltOk := False;
+        end;
+        if Length(Decls) = 0 then
+          AltOk := False;
+      end
+      else
+      begin
+        if (CType = 'inline-size') and ((Pos('height', PartLower) > 0) or
+          (Pos('aspect-ratio', PartLower) > 0) or (Pos('orientation', PartLower) > 0)) then
+          AltOk := False
+        else if not TGpCss.MediaMatches(Part, Ctx) then
+          AltOk := False;
+      end;
+      if not AltOk then
+        Break;
+    end;
+    if AltOk and (Length(AndParts) > 0) then
+      Exit(True);
+  end;
+end;
+
+class function TGpCss.ContainerMatches(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const APrelude: string): Boolean;
+begin
+  Result := EvalContainerPrelude(AElement, ASheets, AMediaContext, APrelude);
+end;
+
+class function TGpCss.ContainerSizeFor(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; out AWidth, AHeight: Double): Boolean;
+var
+  CStyle: TGpCssComputedStyle;
+  CType: string;
+begin
+  Result := FindQueryContainer(AElement, ASheets, AMediaContext, '', CStyle, AWidth, AHeight, CType);
+end;
+
 class function TGpCss.GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
 begin
   Result := GetComputedStyleCtxPseudo(AElement, ASheets, AMediaContext, '');
 end;
 
 class function TGpCss.GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle;
+begin
+  Result := GetComputedStyleCtxPseudoMode(AElement, ASheets, AMediaContext, APseudo, False);
+end;
+
+class function TGpCss.GetStartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
+begin
+  Result := GetComputedStyleCtxPseudoMode(AElement, ASheets, AMediaContext, '', True);
+end;
+
+class function TGpCss.GetComputedStyleCtxPseudoMode(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string; const AStartingOnly: Boolean): TGpCssComputedStyle;
 var
   Cands: TArray<TGpCssCandidate>;
   CandCount: Integer;
@@ -7028,10 +7417,26 @@ begin
     Sheet := ASheets[K];
     if Sheet = nil then
       Continue;
-    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Sheet.Origin, nil, Flat, LayerNames, AnonCounter);
+    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Sheet.Origin, nil, nil, False, Flat, LayerNames, AnonCounter);
   end;
   for I := 0 to High(Flat) do
   begin
+    // @starting-style rules feed only the starting cascade (35.f);
+    // @container rules evaluate per element (35.c) — while computing a
+    // container ancestor's own style they are skipped (guard).
+    if Flat[I].IsStarting <> AStartingOnly then
+      Continue;
+    if Length(Flat[I].ContainerPreludes) > 0 then
+    begin
+      if GContainerEvalDepth > 0 then
+        Continue;
+      var ContainerOk := True;
+      for var CI := 0 to High(Flat[I].ContainerPreludes) do
+        if not EvalContainerPrelude(AElement, ASheets, AMediaContext, Flat[I].ContainerPreludes[CI]) then
+          ContainerOk := False;
+      if not ContainerOk then
+        Continue;
+    end;
     StyleRule := Flat[I].Rule;
     if (StyleRule <> nil) and StyleRule.InvalidSelector and not Flat[I].HasSelectors then
       Continue;
@@ -7454,19 +7859,19 @@ begin
   Add('outline-style', 'none', gpCssPropKeyword, False, False, False, True, BorderStyleKw);
   Add('outline-color', 'invert', gpCssPropColor, False, True, False, True, 'invert,auto');
   Add('outline-offset', '0', gpCssPropLength, False, True, False, True);
-  Add('flex-grow', '0', gpCssPropNumber, False, True, False, True);
-  Add('flex-shrink', '1', gpCssPropNumber, False, True, False, True);
-  Add('flex-basis', 'auto', gpCssPropLengthPctAuto, False, True, False, True, 'auto,content,min-content,max-content,fit-content');
-  Add('flex-direction', 'row', gpCssPropKeyword, False, False, False, True, 'row,row-reverse,column,column-reverse');
-  Add('flex-wrap', 'nowrap', gpCssPropKeyword, False, False, False, True, 'nowrap,wrap,wrap-reverse');
-  Add('row-gap', 'normal', gpCssPropLengthPct, False, True, False, True, 'normal');
-  Add('column-gap', 'normal', gpCssPropLengthPct, False, True, False, True, 'normal');
-  Add('align-content', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
-  Add('justify-content', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
-  Add('align-items', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
-  Add('justify-items', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
-  Add('align-self', 'auto', gpCssPropKeyword, False, False, False, True, AlignKw + ',auto');
-  Add('justify-self', 'auto', gpCssPropKeyword, False, False, False, True, AlignKw + ',auto');
+  Add('flex-grow', '0', gpCssPropNumber, False, True, True, True);
+  Add('flex-shrink', '1', gpCssPropNumber, False, True, True, True);
+  Add('flex-basis', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto,content,min-content,max-content,fit-content');
+  Add('flex-direction', 'row', gpCssPropKeyword, False, False, True, True, 'row,row-reverse,column,column-reverse');
+  Add('flex-wrap', 'nowrap', gpCssPropKeyword, False, False, True, True, 'nowrap,wrap,wrap-reverse');
+  Add('row-gap', 'normal', gpCssPropLengthPct, False, True, True, True, 'normal');
+  Add('column-gap', 'normal', gpCssPropLengthPct, False, True, True, True, 'normal');
+  Add('align-content', 'normal', gpCssPropKeyword, False, False, True, True, AlignKw);
+  Add('justify-content', 'normal', gpCssPropKeyword, False, False, True, True, AlignKw);
+  Add('align-items', 'normal', gpCssPropKeyword, False, False, True, True, AlignKw);
+  Add('justify-items', 'normal', gpCssPropKeyword, False, False, True, True, AlignKw);
+  Add('align-self', 'auto', gpCssPropKeyword, False, False, True, True, AlignKw + ',auto');
+  Add('justify-self', 'auto', gpCssPropKeyword, False, False, True, True, AlignKw + ',auto');
   Add('text-decoration-thickness', 'auto', gpCssPropLengthPct, False, True, False, True, 'auto,from-font');
   Add('transition-property', 'all', gpCssPropAny, False, False, False, True);
   Add('transition-duration', '0s', gpCssPropTime, False, True, False, True);
@@ -7516,7 +7921,7 @@ begin
   Add('filter', 'none', gpCssPropAny, False, True, False, False);
   Add('box-shadow', 'none', gpCssPropAny, False, True, False, False);
   Add('transform-origin', '50% 50%', gpCssPropAny, False, True, False, False);
-  Add('order', '0', gpCssPropInteger, False, True, False, False);
+  Add('order', '0', gpCssPropInteger, False, True, True, True);
   Add('quotes', 'auto', gpCssPropAny, True, False, False, False);
   Add('counter-increment', 'none', gpCssPropAny, False, False, False, False);
   Add('counter-reset', 'none', gpCssPropAny, False, False, False, False);
@@ -7527,12 +7932,30 @@ begin
   Add('scroll-behavior', 'auto', gpCssPropKeyword, False, False, False, False, 'auto,smooth');
   Add('overscroll-behavior', 'auto', gpCssPropAny, False, False, False, False);
   Add('grid', '', gpCssPropAny, False, False, False, False);
-  Add('grid-template-columns', 'none', gpCssPropAny, False, True, False, False);
-  Add('grid-template-rows', 'none', gpCssPropAny, False, True, False, False);
-  Add('grid-column', 'auto', gpCssPropAny, False, False, False, False);
-  Add('grid-row', 'auto', gpCssPropAny, False, False, False, False);
+  Add('grid-template-columns', 'none', gpCssPropAny, False, True, True, True);
+  Add('grid-template-rows', 'none', gpCssPropAny, False, True, True, True);
+  Add('grid-column', 'auto', gpCssPropAny, False, False, True, True);
+  Add('grid-row', 'auto', gpCssPropAny, False, False, True, True);
   Add('grid-area', 'auto', gpCssPropAny, False, False, False, False);
   Add('grid-template', '', gpCssPropAny, False, False, False, False);
+  Add('grid-auto-flow', 'row', gpCssPropKeyword, False, False, False, True, 'row,column,row dense,column dense,dense');
+  // container queries (35.c)
+  Add('container-type', 'normal', gpCssPropKeyword, False, False, False, True, 'normal,size,inline-size');
+  Add('container-name', 'none', gpCssPropString, False, False, False, True);
+  Add('container', '', gpCssPropAny, False, False, False, False);
+  // anchor positioning (35.d, staged sibling anchors in Gp.Layout)
+  Add('anchor-name', 'none', gpCssPropString, False, False, True, True);
+  Add('position-anchor', 'auto', gpCssPropString, False, False, True, True);
+  Add('anchor-scope', 'none', gpCssPropAny, False, False, False, True);
+  // multi-column (35.e)
+  Add('columns', '', gpCssPropAny, False, False, False, False);
+  Add('column-count', 'auto', gpCssPropInteger, False, False, True, True, 'auto');
+  Add('column-width', 'auto', gpCssPropLength, False, False, True, True, 'auto');
+  Add('column-span', 'none', gpCssPropKeyword, False, False, False, True, 'none,all');
+  Add('column-rule-width', 'medium', gpCssPropLength, False, True, False, True, 'thin,medium,thick');
+  Add('column-rule-style', 'none', gpCssPropKeyword, False, False, False, True, BorderStyleKw);
+  Add('column-rule-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
+  Add('column-rule', '', gpCssPropAny, False, True, False, False);
   GPropertyRegistryCache := Result;
 end;
 
@@ -8300,6 +8723,421 @@ begin
     if MediaQueryMatches(Trim(Queries[I]), AContext) then
       Exit(True);
   Result := False;
+end;
+
+// ---------- transitions / animations sampling (35.f, staged) ----------
+
+function CubicBezierY(const AX1, AY1, AX2, AY2, AX: Double): Double;
+var
+  T, U, Lo, Hi, X: Double;
+  I: Integer;
+
+  function Bez(const P1, P2, TT: Double): Double;
+  begin
+    var UU := 1 - TT;
+    Result := 3 * UU * UU * TT * P1 + 3 * UU * TT * TT * P2 + TT * TT * TT;
+  end;
+
+  function BezXDeriv(const TT: Double): Double;
+  begin
+    var UU := 1 - TT;
+    Result := 3 * UU * UU * AX1 + 6 * UU * TT * (AX2 - AX1) + 3 * TT * TT * (1 - AX2);
+  end;
+
+begin
+  if AX <= 0 then
+    Exit(0);
+  if AX >= 1 then
+    Exit(1);
+  Lo := 0;
+  Hi := 1;
+  T := AX;
+  for I := 1 to 32 do
+  begin
+    X := Bez(AX1, AX2, T);
+    if Abs(X - AX) < 1e-7 then
+      Break;
+    if X < AX then
+      Lo := T
+    else
+      Hi := T;
+    var D := BezXDeriv(T);
+    if Abs(D) > 1e-7 then
+      U := T - (X - AX) / D
+    else
+      U := (Lo + Hi) / 2;
+    if (U <= Lo) or (U >= Hi) then
+      U := (Lo + Hi) / 2;
+    T := U;
+  end;
+  Result := Bez(AY1, AY2, T);
+end;
+
+class function TGpCss.EasingProgress(const ATimingFunction: string; const AProgress: Double): Double;
+var
+  TF, ArgStr: string;
+  Parts: TArray<string>;
+  X1, Y1, X2, Y2, N, P: Double;
+  JumpStart: Boolean;
+begin
+  P := AProgress;
+  if P < 0 then
+    P := 0;
+  if P > 1 then
+    P := 1;
+  TF := AsciiLower(Trim(ATimingFunction));
+  if TF = '' then
+    TF := 'ease';
+  if TF = 'linear' then
+    Exit(P);
+  if TF = 'step-start' then
+    Exit(1);
+  if TF = 'step-end' then
+    Exit(0);
+  if TF = 'ease' then
+    Exit(CubicBezierY(0.25, 0.1, 0.25, 1, P));
+  if TF = 'ease-in' then
+    Exit(CubicBezierY(0.42, 0, 1, 1, P));
+  if TF = 'ease-out' then
+    Exit(CubicBezierY(0, 0, 0.58, 1, P));
+  if TF = 'ease-in-out' then
+    Exit(CubicBezierY(0.42, 0, 0.58, 1, P));
+  if Copy(TF, 1, 13) = 'cubic-bezier(' then
+  begin
+    ArgStr := Trim(Copy(TF, 14, MaxInt));
+    if (Length(ArgStr) > 0) and (ArgStr[Length(ArgStr)] = ')') then
+      ArgStr := Trim(Copy(ArgStr, 1, Length(ArgStr) - 1));
+    Parts := SplitTopLevelChar(ArgStr, ',');
+    if Length(Parts) = 4 then
+    begin
+      if TryParseDotFloat(Parts[0], X1) and TryParseDotFloat(Parts[1], Y1) and
+        TryParseDotFloat(Parts[2], X2) and TryParseDotFloat(Parts[3], Y2) then
+        Exit(CubicBezierY(X1, Y1, X2, Y2, P));
+    end;
+    Exit(P);
+  end;
+  if Copy(TF, 1, 6) = 'steps(' then
+  begin
+    ArgStr := Trim(Copy(TF, 7, MaxInt));
+    if (Length(ArgStr) > 0) and (ArgStr[Length(ArgStr)] = ')') then
+      ArgStr := Trim(Copy(ArgStr, 1, Length(ArgStr) - 1));
+    Parts := SplitTopLevelChar(ArgStr, ',');
+    if (Length(Parts) >= 1) and TryParseDotFloat(Trim(Parts[0]), N) and (N >= 1) then
+    begin
+      JumpStart := (Length(Parts) >= 2) and (AsciiLower(Trim(Parts[1])) = 'jump-start');
+      if JumpStart then
+      begin
+        var StepV := (Trunc(P * N) + 1) / N;
+        if StepV > 1 then
+          StepV := 1;
+        Exit(StepV);
+      end
+      else
+        Exit(Trunc(P * N) / N);
+    end;
+    Exit(P);
+  end;
+  Result := P; // unknown timing function: staged linear
+end;
+
+function FormatAnimNumber(const AValue: Double): string;
+var
+  Fmt: TFormatSettings;
+begin
+  Fmt := TFormatSettings.Create;
+  Fmt.DecimalSeparator := '.';
+  Fmt.ThousandSeparator := #0;
+  Result := FormatFloat('0.######', AValue, Fmt);
+end;
+
+class function TGpCss.TryInterpolateCssValues(const AFrom, ATo: string; const AProgress: Double; out AResult: string): Boolean;
+var
+  F, T: string;
+  UF, UT: string;
+  NF, NT, P: Double;
+  CF, CT: TGpColor;
+begin
+  Result := False;
+  AResult := '';
+  F := Trim(AFrom);
+  T := Trim(ATo);
+  if F = T then
+  begin
+    AResult := F;
+    Exit(True);
+  end;
+  P := AProgress;
+  if P < 0 then
+    P := 0;
+  if P > 1 then
+    P := 1;
+  // colors
+  if TGpColor.TryParseCssColor(F, CF) and TGpColor.TryParseCssColor(T, CT) then
+  begin
+    var R := CF.R + (CT.R - CF.R) * P;
+    var G := CF.G + (CT.G - CF.G) * P;
+    var B := CF.B + (CT.B - CF.B) * P;
+    var A := CF.A + (CT.A - CF.A) * P;
+    var Res := TGpColor.Create(R, G, B, A);
+    AResult := Res.ToCssString;
+    Exit(True);
+  end;
+  // numbers / lengths / percentages with equal units (unitless = same)
+  if SplitNumberUnit(F, UF) and SplitNumberUnit(T, UT) then
+  begin
+    // SplitNumberUnit validated numeric prefixes; re-parse magnitudes
+    var FNumStr, TNumStr: string;
+    var II: Integer;
+    II := 1;
+    if (II <= Length(F)) and ((F[II] = '+') or (F[II] = '-')) then
+      Inc(II);
+    while (II <= Length(F)) and (((F[II] >= '0') and (F[II] <= '9')) or (F[II] = '.')) do
+      Inc(II);
+    FNumStr := Copy(F, 1, II - 1);
+    II := 1;
+    if (II <= Length(T)) and ((T[II] = '+') or (T[II] = '-')) then
+      Inc(II);
+    while (II <= Length(T)) and (((T[II] >= '0') and (T[II] <= '9')) or (T[II] = '.')) do
+      Inc(II);
+    TNumStr := Copy(T, 1, II - 1);
+    if TryParseDotFloat(FNumStr, NF) and TryParseDotFloat(TNumStr, NT) then
+    begin
+      var UnitOut := UF;
+      if (UF <> UT) then
+      begin
+        // bare 0 adopts the other side's unit (spec zero lengths)
+        if (UF = '') and (NF = 0) then
+          UnitOut := UT
+        else if (UT = '') and (NT = 0) then
+          UnitOut := UF
+        else
+          Exit(False);
+      end;
+      AResult := FormatAnimNumber(NF + (NT - NF) * P) + UnitOut;
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+class function TGpCss.TransitionValueAt(const AFrom, ATo: string; const AElapsedMs, ADurationMs, ADelayMs: Double;
+  const ATimingFunction: string): string;
+var
+  P, Eased: Double;
+  Interpolated: string;
+begin
+  if ADurationMs <= 0 then
+    Exit(ATo);
+  P := (AElapsedMs - ADelayMs) / ADurationMs;
+  if P < 0 then
+    P := 0;
+  if P > 1 then
+    P := 1;
+  Eased := EasingProgress(ATimingFunction, P);
+  if TryInterpolateCssValues(AFrom, ATo, Eased, Interpolated) then
+    Result := Interpolated
+  else if Eased < 0.5 then
+    Result := AFrom
+  else
+    Result := ATo;
+end;
+
+procedure CollectKeyframesFromRules(const Rules: TGpCssRuleList; const AName: string; var AList: TGpCssKeyframeList);
+var
+  I, J, K: Integer;
+  R: TGpCssRule;
+  AR: TGpCssAtRule;
+  SR: TGpCssStyleRule;
+  SelParts: TArray<string>;
+  LName, KeyName, Part: string;
+  Off: Double;
+begin
+  if Rules = nil then
+    Exit;
+  for I := 0 to Rules.Count - 1 do
+  begin
+    R := Rules[I];
+    if R = nil then
+      Continue;
+    if R.Kind = gpCssRuleStyle then
+    begin
+      SR := TGpCssStyleRule(R);
+      CollectKeyframesFromRules(SR.NestedRules, AName, AList);
+      Continue;
+    end;
+    AR := TGpCssAtRule(R);
+    LName := AsciiLower(AR.Name);
+    if (LName = 'keyframes') or ((Length(LName) >= 10) and (Copy(LName, Length(LName) - 8, 9) = 'keyframes')) then
+    begin
+      KeyName := UnquoteCssString(Trim(AR.AnimationName));
+      if SameText(KeyName, AName) then
+      begin
+        for J := 0 to AR.NestedRules.Count - 1 do
+        begin
+          if AR.NestedRules[J] = nil then
+            Continue;
+          if AR.NestedRules[J].Kind <> gpCssRuleStyle then
+            Continue;
+          SR := TGpCssStyleRule(AR.NestedRules[J]);
+          SelParts := SplitTopLevelChar(Trim(SR.SelectorText), ',');
+          for K := 0 to High(SelParts) do
+          begin
+            Part := AsciiLower(Trim(SelParts[K]));
+            if Part = 'from' then
+              Off := 0
+            else if Part = 'to' then
+              Off := 1
+            else if (Length(Part) >= 2) and (Part[Length(Part)] = '%') and
+              TryParseDotFloat(Copy(Part, 1, Length(Part) - 1), Off) then
+              Off := Off / 100
+            else
+              Continue;
+            SetLength(AList, Length(AList) + 1);
+            AList[High(AList)].Offset := Off;
+            AList[High(AList)].Declarations := SR.Declarations;
+          end;
+        end;
+      end;
+    end;
+    CollectKeyframesFromRules(AR.NestedRules, AName, AList);
+  end;
+end;
+
+class function TGpCss.KeyframesFor(const ASheets: TArray<TGpCssStyleSheet>; const AName: string): TGpCssKeyframeList;
+var
+  I: Integer;
+begin
+  Result := nil;
+  for I := 0 to High(ASheets) do
+    if ASheets[I] <> nil then
+      CollectKeyframesFromRules(ASheets[I].Rules, Trim(AName), Result);
+end;
+
+class function TGpCss.AnimationValueAt(const ASheets: TArray<TGpCssStyleSheet>; const AName, AProperty: string;
+  const AElapsedMs, ADurationMs: Double; const ATimingFunction: string;
+  const AIterationCount: Double; const ADirection: string): string;
+
+  function FrameValue(const AFrame: TGpCssKeyframe; out AValue: string): Boolean;
+  var
+    DI: Integer;
+    Found: Boolean;
+  begin
+    Found := False;
+    AValue := '';
+    for DI := 0 to High(AFrame.Declarations) do
+      if SameText(AFrame.Declarations[DI].Name, AProperty) then
+      begin
+        AValue := AFrame.Declarations[DI].Value;
+        Found := True;
+      end;
+    Result := Found;
+  end;
+
+var
+  Frames: TGpCssKeyframeList;
+  Offsets: TArray<Double>;
+  Values: TArray<string>;
+  I, J, HiIdx: Integer;
+  Total, Local, EasedSeg, SegP: Double;
+  IterIdx: Integer;
+  Dir: string;
+  V: string;
+  Tmp: string;
+begin
+  Result := '';
+  if ADurationMs <= 0 then
+    Exit;
+  Frames := KeyframesFor(ASheets, AName);
+  if Length(Frames) = 0 then
+    Exit;
+  // property-specific frames in offset order (later frames win ties)
+  for I := 0 to High(Frames) do
+    if FrameValue(Frames[I], V) then
+    begin
+      var IsDup := False;
+      for J := 0 to High(Offsets) do
+        if Abs(Offsets[J] - Frames[I].Offset) < 1e-12 then
+        begin
+          Values[J] := V;
+          IsDup := True;
+        end;
+      if not IsDup then
+      begin
+        SetLength(Offsets, Length(Offsets) + 1);
+        SetLength(Values, Length(Values) + 1);
+        Offsets[High(Offsets)] := Frames[I].Offset;
+        Values[High(Values)] := V;
+      end;
+    end;
+  if Length(Offsets) = 0 then
+    Exit;
+  // insertion sort by offset (small lists)
+  for I := 1 to High(Offsets) do
+  begin
+    var TmpO := Offsets[I];
+    var TmpV := Values[I];
+    J := I - 1;
+    while (J >= 0) and (Offsets[J] > TmpO) do
+    begin
+      Offsets[J + 1] := Offsets[J];
+      Values[J + 1] := Values[J];
+      Dec(J);
+    end;
+    Offsets[J + 1] := TmpO;
+    Values[J + 1] := TmpV;
+  end;
+  // iteration mapping
+  Total := AElapsedMs / ADurationMs;
+  if Total < 0 then
+    Total := 0;
+  if (AIterationCount > 0) and (Total >= AIterationCount) then
+  begin
+    IterIdx := Trunc(AIterationCount);
+    if Frac(AIterationCount) = 0 then
+      Dec(IterIdx);
+    Local := 1;
+    if IterIdx < 0 then
+      IterIdx := 0;
+  end
+  else
+  begin
+    IterIdx := Trunc(Total);
+    Local := Total - IterIdx;
+  end;
+  Dir := AsciiLower(Trim(ADirection));
+  if Dir = 'reverse' then
+    Local := 1 - Local
+  else if Dir = 'alternate' then
+  begin
+    if (IterIdx mod 2) = 1 then
+      Local := 1 - Local;
+  end
+  else if Dir = 'alternate-reverse' then
+  begin
+    if (IterIdx mod 2) = 0 then
+      Local := 1 - Local;
+  end;
+  if Local <= Offsets[0] then
+    Exit(Values[0]);
+  HiIdx := High(Offsets);
+  if Local >= Offsets[HiIdx] then
+    Exit(Values[HiIdx]);
+  for I := 0 to HiIdx - 1 do
+    if (Local >= Offsets[I]) and (Local <= Offsets[I + 1]) then
+    begin
+      if Offsets[I + 1] = Offsets[I] then
+        SegP := 0
+      else
+        SegP := (Local - Offsets[I]) / (Offsets[I + 1] - Offsets[I]);
+      EasedSeg := EasingProgress(ATimingFunction, SegP);
+      if TryInterpolateCssValues(Values[I], Values[I + 1], EasedSeg, Tmp) then
+        Exit(Tmp);
+      if EasedSeg < 0.5 then
+        Exit(Values[I])
+      else
+        Exit(Values[I + 1]);
+    end;
+  Result := Values[HiIdx];
 end;
 
 initialization

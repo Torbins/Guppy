@@ -83,6 +83,10 @@ type
     class function ComputedStyleForPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const APseudo: string): TGpComputedStyle; static;
     class function ComputedStyleForPseudoCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpComputedStyle; static;
     class function ComputedStyleFromCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean; const APseudo: string): TGpComputedStyle; static;
+    // @starting-style values (35.f, staged): the cascaded declarations
+    // from @starting-style rules only (no inheritance/initial filling,
+    // no typed-value resolution) — enough to seed a transition from.
+    class function StartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpComputedStyle; static;
 
     // `var()` resolution against a custom-property provider
     class function ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer = 0): string; static;
@@ -138,6 +142,8 @@ type
     PercentOk: Boolean;
     ViewportW: Double;
     ViewportH: Double;
+    ContainerW: Double; // 35.c container units; 0 = no container
+    ContainerH: Double;
   end;
 
   TGpCssNumber = record
@@ -380,6 +386,26 @@ var
     begin
       if ACtx.ViewportH <= 0 then Failed := True
       else Result.V := Num * ACtx.ViewportH / 100;
+    end
+    else if (UnitStr = 'cqw') or (UnitStr = 'cqi') then
+    begin
+      if ACtx.ContainerW <= 0 then Failed := True
+      else Result.V := Num * ACtx.ContainerW / 100;
+    end
+    else if (UnitStr = 'cqh') or (UnitStr = 'cqb') then
+    begin
+      if ACtx.ContainerH <= 0 then Failed := True
+      else Result.V := Num * ACtx.ContainerH / 100;
+    end
+    else if UnitStr = 'cqmin' then
+    begin
+      if (ACtx.ContainerW <= 0) or (ACtx.ContainerH <= 0) then Failed := True
+      else Result.V := Num * Min(ACtx.ContainerW, ACtx.ContainerH) / 100;
+    end
+    else if UnitStr = 'cqmax' then
+    begin
+      if (ACtx.ContainerW <= 0) or (ACtx.ContainerH <= 0) then Failed := True
+      else Result.V := Num * Max(ACtx.ContainerW, ACtx.ContainerH) / 100;
     end
     else if UnitStr = 'ch' then
       Result.V := Num * ACtx.EmPx * 0.5 // staged approximation (no font metrics)
@@ -1077,6 +1103,26 @@ begin
   Result := ComputedStyleFromCtxPseudo(AElement, ASheets, AMediaContext, OriginStyle, AElement <> nil, APseudo);
 end;
 
+class function TGpStyle.StartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpComputedStyle;
+var
+  Base: TGpCssComputedStyle;
+  Items: TGpStyledPropertyList;
+  I: Integer;
+begin
+  Items := nil;
+  if AElement <> nil then
+  begin
+    Base := TGpCss.GetStartingStyleCtx(AElement, ASheets, AMediaContext);
+    for I := 0 to Base.Count - 1 do
+    begin
+      SetLength(Items, Length(Items) + 1);
+      Items[High(Items)].Name := Base.Items[I].Name;
+      Items[High(Items)].Value := Base.Items[I].Value;
+    end;
+  end;
+  Result := TGpComputedStyle.Create(Items);
+end;
+
 class function TGpStyle.ComputedStyleFromCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean; const APseudo: string): TGpComputedStyle;
 var
   Base: TGpCssComputedStyle;
@@ -1092,6 +1138,9 @@ var
   OwnFontPx: Double;
   ParentFontPx: Double;
   RemPxCache: Double;
+  // container size cache (35.c): computed once per element style
+  ContainerCacheW, ContainerCacheH: Double;
+  ContainerCacheDone: Boolean;
 
   procedure AddItem(const AName, AValue: string);
   begin
@@ -1185,6 +1234,16 @@ var
           Ctx.RemPx := RemBasisPx;
           Ctx.ViewportW := AMediaContext.Width;
           Ctx.ViewportH := AMediaContext.Height;
+          if not ContainerCacheDone then
+          begin
+            ContainerCacheDone := True;
+            ContainerCacheW := 0;
+            ContainerCacheH := 0;
+            if APseudo = '' then
+              TGpCss.ContainerSizeFor(AElement, ASheets, AMediaContext, ContainerCacheW, ContainerCacheH);
+          end;
+          Ctx.ContainerW := ContainerCacheW;
+          Ctx.ContainerH := ContainerCacheH;
           if AName = 'line-height' then
           begin
             Ctx.PercentBasisPx := OwnFontPx;
@@ -1361,6 +1420,9 @@ begin
   end;
   OwnFontPx := ParentFontPx;
   RemPxCache := -1;
+  ContainerCacheDone := False;
+  ContainerCacheW := 0;
+  ContainerCacheH := 0;
   for I := 0 to High(Props) do
   begin
     var PName := Props[I].Name;
