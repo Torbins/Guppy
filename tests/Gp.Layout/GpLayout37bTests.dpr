@@ -1,0 +1,301 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpLayout37bTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+procedure CheckNear(const Actual, Expected: Double; const Name: string);
+begin
+  if Abs(Actual - Expected) > 0.01 then
+  begin
+    Writeln('FAIL ', Name, ' expected ', Expected, ' got ', Actual);
+    Halt(1);
+  end;
+end;
+
+var
+  GBoxes: TArray<TGpBox>;
+
+function BuildBox(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+  N: Integer;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+  N := Length(GBoxes);
+  SetLength(GBoxes, N + 1);
+  GBoxes[N] := Result;
+end;
+
+function LayoutDoc(const AHtml, ACss: string): TGpBox;
+var
+  Doc: TGpDocument;
+  Sheet: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+begin
+  Doc := TGpDocument.Parse(AHtml);
+  Sheet := TGpCss.ParseStyleSheet(ACss);
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  try
+    Result := BuildBox(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(Result, 800, 0, 0);
+  finally
+    Sheet.Free;
+    Doc.Free;
+  end;
+end;
+
+function RenderDoc(const AHtml, ACss: string; out ABox: TGpBox): TGpDisplayList;
+// Builds + lays out + renders while the document is alive (box Element
+// pointers are only dereferenced by the display-list builder).
+var
+  Doc: TGpDocument;
+  Sheet: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+begin
+  Doc := TGpDocument.Parse(AHtml);
+  Sheet := TGpCss.ParseStyleSheet(ACss);
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  try
+    ABox := BuildBox(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(ABox, 800, 0, 0);
+    Result := TGpRender.BuildDisplayList(ABox);
+  finally
+    Sheet.Free;
+    Doc.Free;
+  end;
+end;
+
+procedure CollectByKind(const ABox: TGpBox; const AKind: TGpBoxKind; var AOut: TArray<TGpBox>);
+var
+  I: Integer;
+begin
+  if ABox.Kind = AKind then
+  begin
+    SetLength(AOut, Length(AOut) + 1);
+    AOut[High(AOut)] := ABox;
+  end;
+  for I := 0 to ABox.ChildCount - 1 do
+    CollectByKind(ABox.Child(I), AKind, AOut);
+end;
+
+function FindByTag(const ABox: TGpBox; const ATag: string): TGpBox;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if (ABox.Element <> nil) and (SameText(ABox.Element.LocalName, ATag) or SameText(ABox.Element.TagName, ATag)) then
+    Exit(ABox);
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    Result := FindByTag(ABox.Child(I), ATag);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
+var
+  Root: TGpBox;
+  DL: TGpDisplayList;
+  I, ClipCount: Integer;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+
+  // ---- 37.f absolute in positioned ancestor (CB = padding box) ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="a"></div><div class="b"></div><div class="c"></div></div>',
+    '#root { display: block; position: relative; width: 400px; height: 200px; margin: 0; padding: 0; border: 0; }' +
+    '.a { position: absolute; left: 10px; top: 20px; width: 50px; height: 30px; margin: 0; padding: 0; border: 0; }' +
+    '.b { position: absolute; right: 10px; bottom: 20px; width: 50px; height: 30px; margin: 0; padding: 0; border: 0; }' +
+    '.c { position: absolute; left: 25%; top: 10px; width: 10px; height: 10px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Rect.Left, 10, '37f abs left inset');
+  CheckNear(Root.Child(0).Rect.Top, 20, '37f abs top inset');
+  CheckNear(Root.Child(1).Rect.Left, 340, '37f abs right inset');
+  CheckNear(Root.Child(1).Rect.Top, 150, '37f abs bottom inset');
+  CheckNear(Root.Child(2).Rect.Left, 100, '37f abs percent left of CB');
+
+  // ---- 37.f absolute without positioned ancestor -> initial CB staged viewport ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="a"></div></div>',
+    '#root { display: block; width: 400px; height: 100px; margin: 0; padding: 0; border: 0; }' +
+    '.a { position: absolute; left: 5px; top: 6px; width: 10px; height: 10px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Rect.Left, 5, '37f abs initial CB left');
+  CheckNear(Root.Child(0).Rect.Top, 6, '37f abs initial CB top');
+  CheckNear(Root.Rect.Height, 100, '37f abs does not grow parent');
+
+  // ---- 37.f fixed + sticky (staged) ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="a"></div><div class="s"></div></div>',
+    '#root { display: block; position: relative; width: 400px; height: 200px; margin: 0; padding: 0; border: 0; }' +
+    '.a { position: fixed; left: 7px; top: 8px; width: 10px; height: 10px; margin: 0; padding: 0; border: 0; }' +
+    '.s { position: sticky; top: 5px; height: 12px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Rect.Left, 7, '37f fixed left (viewport)');
+  CheckNear(Root.Child(0).Rect.Top, 8, '37f fixed top (viewport)');
+  CheckNear(Root.Child(1).Rect.Top, 0, '37f sticky stays in flow staged');
+
+  // ---- 37.f z-index stacking order in the display list ----
+  DL := RenderDoc(
+    '<div id="root"><div class="a"></div><div class="b"></div><div class="c"></div><div class="d"></div></div>',
+    '#root { display: block; width: 400px; margin: 0; padding: 0; border: 0; }' +
+    '.a { display: block; position: relative; z-index: 2; height: 40px; margin: 0; padding: 0; border: 0; }' +
+    '.b { display: block; height: 10px; margin: 0; padding: 0; border: 0; }' +
+    '.c { display: block; position: relative; z-index: -1; height: 20px; margin: 0; padding: 0; border: 0; }' +
+    '.d { display: block; position: relative; height: 30px; margin: 0; padding: 0; border: 0; }', Root);
+  // order: root, c(-1), b(normal), d(auto), a(+2) — identified by heights
+  Check(DL.Count = 5, '37f display list count');
+  CheckNear(DL.Item(1).Rect.Height, 20, '37f negative z first');
+  CheckNear(DL.Item(2).Rect.Height, 10, '37f normal flow next');
+  CheckNear(DL.Item(3).Rect.Height, 30, '37f positioned auto next');
+  CheckNear(DL.Item(4).Rect.Height, 40, '37f positive z last');
+
+  // ---- 37.g % heights ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="wrap"><div class="half"></div></div></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; }' +
+    '.wrap { display: block; height: 200px; margin: 0; padding: 0; border: 0; }' +
+    '.half { display: block; height: 50%; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Child(0).Rect.Height, 100, '37g percent height of definite parent');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="wrap"><div class="half"><div class="in"></div></div></div></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; }' +
+    '.wrap { display: block; margin: 0; padding: 0; border: 0; }' +
+    '.half { display: block; height: 50%; margin: 0; padding: 0; border: 0; }' +
+    '.in { display: block; height: 12px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Child(0).Rect.Height, 12, '37g percent height with indefinite parent is auto');
+
+  // ---- 37.g overflow clip + scroll offset ----
+  DL := RenderDoc(
+    '<div id="root"><div class="tall"></div></div>',
+    '#root { display: block; width: 200px; height: 100px; overflow: hidden; margin: 0; padding: 0; border: 0; }' +
+    '.tall { display: block; height: 300px; margin: 0; padding: 0; border: 0; }', Root);
+  CheckNear(Root.Rect.Height, 100, '37g overflow container keeps declared height');
+  CheckNear(Root.Child(0).Rect.Height, 300, '37g overflowing child extends beyond');
+  ClipCount := 0;
+  for I := 0 to DL.Count - 1 do
+    if DL.Item(I).Kind = gpRenderClip then
+      Inc(ClipCount);
+  Check(ClipCount = 1, '37g clip item emitted for overflow hidden');
+
+  Root.ScrollTop := 50;
+  TGpLayout.LayoutBlock(Root, 800, 0, 0);
+  CheckNear(Root.Child(0).Rect.Top, -50, '37g scrollTop shifts content up on relayout');
+
+  // ---- 37.h fixed table layout ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="row"><div class="c1"></div><div class="c2"></div></div><div class="row"><div class="c3"></div></div></div>',
+    '#root { display: table; table-layout: fixed; width: 300px; margin: 0; padding: 0; border: 0; }' +
+    '.row { display: table-row; }' +
+    '.c1 { display: table-cell; width: 100px; height: 10px; margin: 0; padding: 0; border: 0; }' +
+    '.c2 { display: table-cell; height: 30px; margin: 0; padding: 0; border: 0; }' +
+    '.c3 { display: table-cell; height: 5px; margin: 0; padding: 0; border: 0; }');
+  Check(Root.Kind = gpBoxTableWrapper, '37h table wrapper kind');
+  CheckNear(Root.Child(0).Child(0).Rect.Width, 100, '37h fixed first column from first row');
+  CheckNear(Root.Child(0).Child(1).Rect.Width, 200, '37h fixed remaining column gets leftover');
+  CheckNear(Root.Child(0).Child(1).Rect.Left, 100, '37h fixed second column left');
+  CheckNear(Root.Child(1).Rect.Top, 30, '37h row height is max cell height');
+  CheckNear(Root.Rect.Height, 35, '37h table auto height sums rows');
+
+  // ---- 37.h auto table layout (preferred widths from cell content) ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="row"><div class="a"><div class="in50"></div></div><div class="b"><div class="in150"></div></div></div></div>',
+    '#root { display: table; width: 200px; margin: 0; padding: 0; border: 0; }' +
+    '.row { display: table-row; }' +
+    '.a, .b { display: table-cell; margin: 0; padding: 0; border: 0; }' +
+    '.in50 { display: block; width: 50px; height: 10px; } .in150 { display: block; width: 150px; height: 10px; }');
+  CheckNear(Root.Child(0).Child(0).Rect.Width, 50, '37h auto column from preferred width');
+  CheckNear(Root.Child(0).Child(1).Rect.Left, 50, '37h auto second column offset');
+  CheckNear(Root.Child(0).Child(1).Rect.Width, 150, '37h auto second column width');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="row"><div class="wide" colspan="2"></div><div class="sml"></div></div></div>',
+    '#root { display: table; table-layout: fixed; width: 300px; margin: 0; padding: 0; border: 0; }' +
+    '.row { display: table-row; }' +
+    '.wide { display: table-cell; width: 150px; height: 10px; margin: 0; padding: 0; border: 0; }' +
+    '.sml { display: table-cell; height: 10px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Child(0).Rect.Width, 150, '37h colspan cell spans two fixed columns');
+  CheckNear(Root.Child(0).Child(1).Rect.Left, 150, '37h cell after colspan offset');
+  CheckNear(Root.Child(0).Child(1).Rect.Width, 150, '37h remaining column gets leftover');
+
+  // ---- 37.j SVG layout bounds ----
+  Root := LayoutDoc(
+    '<div id="root"><svg width="200" height="100" viewBox="0 0 100 50"><rect x="10" y="5" width="20" height="10" fill="red"/><circle cx="25" cy="25" r="10" fill="blue"/></svg></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; } svg { display: block; }');
+  Check(Root.ChildCount >= 1, '37j svg box present');
+  // shapes identified by kind/order (LayoutDoc frees the document, so
+  // box Element pointers must not be dereferenced here)
+  var Shapes: TArray<TGpBox> := nil;
+  CollectByKind(Root, gpBoxSvgShape, Shapes);
+  Check(Length(Shapes) = 2, '37j two shape boxes');
+  var RectBox := Shapes[0];
+  CheckNear(RectBox.Rect.Left, 20, '37j rect bounds scaled x');
+  CheckNear(RectBox.Rect.Top, 10, '37j rect bounds scaled y');
+  CheckNear(RectBox.Rect.Width, 40, '37j rect bounds scaled w');
+  CheckNear(RectBox.Rect.Height, 20, '37j rect bounds scaled h');
+  var CircBox := Shapes[1];
+  CheckNear(CircBox.Rect.Left, 30, '37j circle bounds left');
+  CheckNear(CircBox.Rect.Top, 30, '37j circle bounds top');
+  CheckNear(CircBox.Rect.Width, 40, '37j circle bounds width');
+
+  Root := LayoutDoc(
+    '<div id="root"><svg width="100" height="50" viewBox="0 0 100 50"><g transform="translate(10,5)"><rect x="0" y="0" width="10" height="10"/></g><path d="M0,0 L30,0 L30,20 Z" fill="none" stroke="black"/></svg></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; } svg { display: block; }');
+  Shapes := nil;
+  CollectByKind(Root, gpBoxSvgShape, Shapes);
+  Check(Length(Shapes) = 3, '37j group, rect, path shape boxes');
+  RectBox := Shapes[1];
+  CheckNear(RectBox.Rect.Left, 10, '37j group translate applied');
+  CheckNear(RectBox.Rect.Top, 5, '37j group translate y');
+  var PathBox := Shapes[2];
+  CheckNear(PathBox.Rect.Width, 30, '37j path bounds width');
+  CheckNear(PathBox.Rect.Height, 20, '37j path bounds height');
+
+  for var BuiltBox in GBoxes do
+    BuiltBox.Free;
+  GBoxes := nil;
+
+  Writeln('GpLayout37bTests PASS');
+end.

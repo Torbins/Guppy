@@ -69,7 +69,9 @@ type
     gpBoxAbsolute,       // position:absolute (geometry staged via 35.d anchor pass / 37.f)
     gpBoxFixed,          // position:fixed (geometry staged like absolute)
     gpBoxRoot,           // root box via TGpBox.BuildRootFrom (flex/grid/table roots keep their kind)
-    gpBoxLine);          // line box (37.b): produced as rects on the containing box, see TGpBox.LineRects
+    gpBoxLine,           // line box (37.b): produced as rects on the containing box, see TGpBox.LineRects
+    gpBoxSvg,            // 37.j: <svg> container
+    gpBoxSvgShape);      // 37.j: SVG shape/group box (bounds in Rect, paint points in SvgPoints)
 
   TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
@@ -81,6 +83,8 @@ type
     FRect: TGpLayoutRect;
     FText: string; // text for inline-text/marker/generated-content boxes, '' otherwise
     FLineRects: TArray<TGpLayoutRect>; // 37.b: line boxes of this box's inline formatting contexts
+    FScrollLeft, FScrollTop: Double; // 37.g scroll offsets (applied at layout time)
+    FSvgPoints: TArray<TGpPointF>; // 37.j transformed paint points for shape boxes
     class function SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>; static;
     class procedure ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
     class function BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
@@ -89,6 +93,7 @@ type
     class function AcquireBox(const APool: TGpPool<TGpBox>): TGpBox; static;
     class procedure ReleaseBox(const APool: TGpPool<TGpBox>; const ABox: TGpBox); static;
     class procedure ResetBox(const ABox: TGpBox); static;
+    function GetParentBox: TGpBox;
   public
     // Builds the box tree (36.a fix-up + 36.b kinds/generated content).
     class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
@@ -110,6 +115,13 @@ type
     // inline-level children (37.b staged: rects, rebuilt every pass).
     function LineCount: Integer; inline;
     function LineRect(Index: Integer): TGpLayoutRect; inline;
+    // 37.g: scroll offsets for overflow scroll containers; set then
+    // re-run layout to apply (children shift by -offset at layout time).
+    property ScrollLeft: Double read FScrollLeft write FScrollLeft;
+    property ScrollTop: Double read FScrollTop write FScrollTop;
+    property ParentBox: TGpBox read GetParentBox;
+    // 37.j: transformed paint points (viewBox + transforms applied)
+    property SvgPoints: TArray<TGpPointF> read FSvgPoints;
     function ChildCount: Integer; inline;
     function Child(Index: Integer): TGpBox; inline;
   end;
@@ -197,6 +209,8 @@ begin
   Result := BaseChild(Index) as TGpStyledTree;
 end;
 
+function ElemTagLower(const AElement: TGpElement): string; forward;
+
 function IsReplacedElement(const AElement: TGpElement): Boolean;
 var
   Tag: string;
@@ -229,6 +243,19 @@ begin
   FloatV := LowerCase(Trim(AStyle.GetPropertyValue('float')));
   if (FloatV = 'left') or (FloatV = 'right') or (FloatV = 'inline-start') or (FloatV = 'inline-end') then
     Exit(gpBoxFloat);
+  // 37.j: SVG root and shapes (namespace-driven)
+  if AElement <> nil then
+  begin
+    var SvgTag := ElemTagLower(AElement);
+    if SvgTag = 'svg' then
+      Exit(gpBoxSvg);
+    if (Pos('svg', LowerCase(AElement.NamespaceURI)) > 0) and
+      ((SvgTag = 'rect') or (SvgTag = 'circle') or (SvgTag = 'ellipse') or (SvgTag = 'line') or
+       (SvgTag = 'polyline') or (SvgTag = 'polygon') or (SvgTag = 'path') or (SvgTag = 'g') or
+       (SvgTag = 'defs') or (SvgTag = 'linearGradient') or (SvgTag = 'radialGradient') or
+       (SvgTag = 'stop') or (SvgTag = 'a') or (SvgTag = 'use') or (SvgTag = 'text')) then
+      Exit(gpBoxSvgShape);
+  end;
   if IsReplacedElement(AElement) then
     Exit(gpBoxReplaced);
   if (D = '') or (D = 'inline') or (D = 'run-in') then
@@ -260,7 +287,7 @@ begin
     (AKind = gpBoxListItem) or (AKind = gpBoxTableWrapper) or (AKind = gpBoxTable) or
     (AKind = gpBoxTableRowGroup) or (AKind = gpBoxTableRow) or (AKind = gpBoxTableCell) or
     (AKind = gpBoxAnonymousBlock) or (AKind = gpBoxFloat) or (AKind = gpBoxAbsolute) or
-    (AKind = gpBoxFixed) or (AKind = gpBoxRoot);
+    (AKind = gpBoxFixed) or (AKind = gpBoxRoot) or (AKind = gpBoxSvg);
 end;
 
 function IsInlineLevelBoxKind(const AKind: TGpBoxKind): Boolean;
@@ -289,6 +316,14 @@ begin
   ABox.FRect := Default(TGpLayoutRect);
   ABox.FText := '';
   ABox.FLineRects := nil;
+  ABox.FScrollLeft := 0;
+  ABox.FScrollTop := 0;
+  ABox.FSvgPoints := nil;
+end;
+
+function TGpBox.GetParentBox: TGpBox;
+begin
+  Result := BaseParent as TGpBox;
 end;
 
 function TGpBox.LineCount: Integer;
@@ -1078,6 +1113,26 @@ begin
   Result := PxVal(AStyle, 'height', -1);
 end;
 
+function HeightValuePx(const AStyle: TGpComputedStyle; const AContainingHeight: Double): Double;
+// 37.g: px heights always; % heights resolve only against a definite
+// containing-block height (otherwise auto/-1, per spec).
+var
+  V: string;
+  Code: Integer;
+  N: Double;
+begin
+  Result := PxVal(AStyle, 'height', -1);
+  if Result >= 0 then
+    Exit;
+  V := Trim(AStyle.GetPropertyValue('height'));
+  if (Length(V) >= 2) and (V[Length(V)] = '%') and (AContainingHeight >= 0) then
+  begin
+    Val(Trim(Copy(V, 1, Length(V) - 1)), N, Code);
+    if Code = 0 then
+      Result := N * AContainingHeight / 100;
+  end;
+end;
+
 function IsEmptyCollapsibleBox(const ABox: TGpBox): Boolean;
 begin
   Result := (ABox.ChildCount = 0) and
@@ -1789,15 +1844,1068 @@ begin
   Result := TotalH;
 end;
 
+// ---------- 37.j SVG layout (staged) ----------
+
+function SvgAttrFloat(const AElement: TGpElement; const AName: string; const ADef: Double): Double;
+var
+  V: string;
+  Code: Integer;
+begin
+  Result := ADef;
+  if (AElement <> nil) and AElement.GetAttribute(AName, V) then
+  begin
+    Val(Trim(V), Result, Code);
+    if Code <> 0 then
+      Result := ADef;
+  end;
+end;
+
+function ParseSvgNumberList(const S: string; const AMax: Integer): TArray<Double>;
+var
+  I, Start: Integer;
+  Cur: string;
+  Code: Integer;
+  N: Double;
+begin
+  Result := nil;
+  I := 1;
+  while I <= Length(S) do
+  begin
+    while (I <= Length(S)) and CharInSet(S[I], [' ', #9, #10, #13, ',']) do
+      Inc(I);
+    if I > Length(S) then
+      Break;
+    Start := I;
+    if (S[I] = '-') or (S[I] = '+') then
+      Inc(I);
+    while (I <= Length(S)) and CharInSet(S[I], ['0'..'9', '.', 'e', 'E']) do
+    begin
+      if ((S[I] = 'e') or (S[I] = 'E')) and (I < Length(S)) and ((S[I + 1] = '-') or (S[I + 1] = '+')) then
+        Inc(I);
+      Inc(I);
+    end;
+    Cur := Copy(S, Start, I - Start);
+    Val(Cur, N, Code);
+    if Code = 0 then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := N;
+      if Length(Result) >= AMax then
+        Break;
+    end;
+  end;
+end;
+
+function ParseSvgTransform(const S: string): TGpMatrix;
+// translate/scale/rotate/skewX/skewY/matrix (37.j staged subset)
+var
+  Rest, Name, ArgStr: string;
+  I, ArgsEnd: Integer;
+  Nums: TArray<Double>;
+  M: TGpMatrix;
+  AngleRad: Double;
+begin
+  Result := TGpMatrix.Identity;
+  Rest := Trim(S);
+  while Rest <> '' do
+  begin
+    I := Pos('(', Rest);
+    if I = 0 then
+      Break;
+    Name := LowerCase(Trim(Copy(Rest, 1, I - 1)));
+    ArgsEnd := Pos(')', Copy(Rest, I, MaxInt));
+    if ArgsEnd = 0 then
+      Break;
+    ArgStr := Copy(Rest, I + 1, ArgsEnd - 2);
+    Nums := ParseSvgNumberList(ArgStr, 6);
+    M := TGpMatrix.Identity;
+    if Name = 'translate' then
+    begin
+      if Length(Nums) >= 1 then
+        M := TGpMatrix.Translation(Nums[0], 0);
+      if Length(Nums) >= 2 then
+        M := TGpMatrix.Translation(Nums[0], Nums[1]);
+    end
+    else if Name = 'scale' then
+    begin
+      if Length(Nums) >= 2 then
+        M := TGpMatrix.Scaling(Nums[0], Nums[1])
+      else if Length(Nums) >= 1 then
+        M := TGpMatrix.Scaling(Nums[0]);
+    end
+    else if Name = 'rotate' then
+    begin
+      if Length(Nums) >= 1 then
+      begin
+        AngleRad := Nums[0] * Pi / 180;
+        if Length(Nums) >= 3 then
+          M := TGpMatrix.Translation(Nums[1], Nums[2]) * TGpMatrix.Rotation(AngleRad) *
+            TGpMatrix.Translation(-Nums[1], -Nums[2])
+        else
+          M := TGpMatrix.Rotation(AngleRad);
+      end;
+    end
+    else if Name = 'skewx' then
+    begin
+      if Length(Nums) >= 1 then
+      begin
+        M := TGpMatrix.Identity;
+        M.C := Tan(Nums[0] * Pi / 180);
+      end;
+    end
+    else if Name = 'skewy' then
+    begin
+      if Length(Nums) >= 1 then
+      begin
+        M := TGpMatrix.Identity;
+        M.B := Tan(Nums[0] * Pi / 180);
+      end;
+    end
+    else if Name = 'matrix' then
+    begin
+      if Length(Nums) >= 6 then
+        M := TGpMatrix.Create(Nums[0], Nums[1], Nums[2], Nums[3], Nums[4], Nums[5]);
+    end;
+    Result := Result * M;
+    Rest := Trim(Copy(Rest, I + ArgsEnd, MaxInt));
+  end;
+end;
+
+procedure AppendSvgSampledPath(const AD: string; var APoints: TArray<TGpPointF>);
+
+  procedure AddPt(const AX, AY: Double);
+  begin
+    SetLength(APoints, Length(APoints) + 1);
+    APoints[High(APoints)] := TGpPointF.Create(AX, AY);
+  end;
+
+  function CubicAt(const P0, P1, P2, P3, T: Double): Double;
+  var
+    U: Double;
+  begin
+    U := 1 - T;
+    Result := U * U * U * P0 + 3 * U * U * T * P1 + 3 * U * T * T * P2 + T * T * T * P3;
+  end;
+
+  function QuadAt(const P0, P1, P2, T: Double): Double;
+  var
+    U: Double;
+  begin
+    U := 1 - T;
+    Result := U * U * P0 + 2 * U * T * P1 + T * T * P2;
+  end;
+
+  procedure SampleCubic(const X1, Y1, X2, Y2, X3, Y3: Double; var CX, CY: Double);
+  var
+    SX, SY: Double;
+    K: Integer;
+  begin
+    SX := CX;
+    SY := CY;
+    for K := 1 to 12 do
+    begin
+      AddPt(CubicAt(SX, X1, X2, X3, K / 12), CubicAt(SY, Y1, Y2, Y3, K / 12));
+    end;
+    CX := X3;
+    CY := Y3;
+  end;
+
+  procedure SampleQuad(const X1, Y1, X2, Y2: Double; var CX, CY: Double);
+  var
+    SX, SY: Double;
+    K: Integer;
+  begin
+    SX := CX;
+    SY := CY;
+    for K := 1 to 8 do
+    begin
+      AddPt(QuadAt(SX, X1, X2, K / 8), QuadAt(SY, Y1, Y2, K / 8));
+    end;
+    CX := X2;
+    CY := Y2;
+  end;
+
+var
+  I: Integer;
+  Cmd: Char;
+  Rel: Boolean;
+  CX, CY, StartX, StartY: Double;
+  PrevCtrlX, PrevCtrlY: Double;
+  HasPrevCtrlCubic, HasPrevCtrlQuad: Boolean;
+  Nums: TArray<Double>;
+  NI: Integer;
+  X1, Y1, X2, Y2, X3, Y3: Double;
+
+  function ReadNums(const ACount: Integer): Boolean;
+  var
+    Start: Integer;
+    Cur: string;
+    Code: Integer;
+    N: Double;
+  begin
+    Result := False;
+    SetLength(Nums, 0);
+    while Length(Nums) < ACount do
+    begin
+      while (I <= Length(AD)) and CharInSet(AD[I], [' ', #9, #10, #13, ',']) do
+        Inc(I);
+      if I > Length(AD) then
+        Exit;
+      if CharInSet(AD[I], ['A'..'Z', 'a'..'z']) then
+        Exit; // next command reached with args missing (malformed)
+      Start := I;
+      if (AD[I] = '-') or (AD[I] = '+') then
+        Inc(I);
+      var SeenDot := False;
+      while (I <= Length(AD)) and CharInSet(AD[I], ['0'..'9', '.', 'e', 'E']) do
+      begin
+        if AD[I] = '.' then
+        begin
+          if SeenDot then
+            Break;
+          SeenDot := True;
+        end;
+        if ((AD[I] = 'e') or (AD[I] = 'E')) and (I < Length(AD)) and ((AD[I + 1] = '-') or (AD[I + 1] = '+')) then
+          Inc(I);
+        Inc(I);
+      end;
+      Cur := Copy(AD, Start, I - Start);
+      Val(Cur, N, Code);
+      if Code <> 0 then
+        Exit;
+      SetLength(Nums, Length(Nums) + 1);
+      Nums[High(Nums)] := N;
+    end;
+    Result := True;
+  end;
+
+  procedure AbsPt(var AX, AY: Double);
+  begin
+    if Rel then
+    begin
+      AX := CX + AX;
+      AY := CY + AY;
+    end;
+  end;
+
+begin
+  I := 1;
+  CX := 0;
+  CY := 0;
+  StartX := 0;
+  StartY := 0;
+  Cmd := 'M';
+  Rel := False;
+  HasPrevCtrlCubic := False;
+  HasPrevCtrlQuad := False;
+  PrevCtrlX := 0;
+  PrevCtrlY := 0;
+  while I <= Length(AD) do
+  begin
+    while (I <= Length(AD)) and CharInSet(AD[I], [' ', #9, #10, #13, ',']) do
+      Inc(I);
+    if I > Length(AD) then
+      Break;
+    if CharInSet(AD[I], ['A'..'Z', 'a'..'z']) then
+    begin
+      Cmd := AD[I];
+      Rel := CharInSet(Cmd, ['a'..'z']);
+      Inc(I);
+      if (Cmd = 'Z') or (Cmd = 'z') then
+      begin
+        AddPt(StartX, StartY);
+        CX := StartX;
+        CY := StartY;
+        HasPrevCtrlCubic := False;
+        HasPrevCtrlQuad := False;
+        Continue;
+      end;
+    end;
+    case Cmd of
+      'm','M':
+        begin
+          if not ReadNums(2) then Break;
+          AbsPt(Nums[0], Nums[1]);
+          CX := Nums[0];
+          CY := Nums[1];
+          StartX := CX;
+          StartY := CY;
+          AddPt(CX, CY);
+          Cmd := 'l'; // implicit lineto after moveto
+          if Rel then
+            Cmd := 'l'
+          else
+            Cmd := 'L';
+          HasPrevCtrlCubic := False;
+          HasPrevCtrlQuad := False;
+        end;
+      'l','L':
+        begin
+          if not ReadNums(2) then Break;
+          AbsPt(Nums[0], Nums[1]);
+          CX := Nums[0];
+          CY := Nums[1];
+          AddPt(CX, CY);
+          HasPrevCtrlCubic := False;
+          HasPrevCtrlQuad := False;
+        end;
+      'h','H':
+        begin
+          if not ReadNums(1) then Break;
+          if Rel then
+            CX := CX + Nums[0]
+          else
+            CX := Nums[0];
+          AddPt(CX, CY);
+          HasPrevCtrlCubic := False;
+          HasPrevCtrlQuad := False;
+        end;
+      'v','V':
+        begin
+          if not ReadNums(1) then Break;
+          if Rel then
+            CY := CY + Nums[0]
+          else
+            CY := Nums[0];
+          AddPt(CX, CY);
+          HasPrevCtrlCubic := False;
+          HasPrevCtrlQuad := False;
+        end;
+      'c','C':
+        begin
+          if not ReadNums(6) then Break;
+          X1 := Nums[0]; Y1 := Nums[1];
+          X2 := Nums[2]; Y2 := Nums[3];
+          X3 := Nums[4]; Y3 := Nums[5];
+          if Rel then
+          begin
+            X1 := CX + X1; Y1 := CY + Y1;
+            X2 := CX + X2; Y2 := CY + Y2;
+            X3 := CX + X3; Y3 := CY + Y3;
+          end;
+          SampleCubic(X1, Y1, X2, Y2, X3, Y3, CX, CY);
+          PrevCtrlX := X2;
+          PrevCtrlY := Y2;
+          HasPrevCtrlCubic := True;
+          HasPrevCtrlQuad := False;
+        end;
+      's','S':
+        begin
+          if not ReadNums(4) then Break;
+          X2 := Nums[0]; Y2 := Nums[1];
+          X3 := Nums[2]; Y3 := Nums[3];
+          if Rel then
+          begin
+            X2 := CX + X2; Y2 := CY + Y2;
+            X3 := CX + X3; Y3 := CY + Y3;
+          end;
+          if HasPrevCtrlCubic then
+            X1 := 2 * CX - PrevCtrlX
+          else
+            X1 := CX;
+          if HasPrevCtrlCubic then
+            Y1 := 2 * CY - PrevCtrlY
+          else
+            Y1 := CY;
+          SampleCubic(X1, Y1, X2, Y2, X3, Y3, CX, CY);
+          PrevCtrlX := X2;
+          PrevCtrlY := Y2;
+          HasPrevCtrlCubic := True;
+          HasPrevCtrlQuad := False;
+        end;
+      'q','Q':
+        begin
+          if not ReadNums(4) then Break;
+          X1 := Nums[0]; Y1 := Nums[1];
+          X2 := Nums[2]; Y2 := Nums[3];
+          if Rel then
+          begin
+            X1 := CX + X1; Y1 := CY + Y1;
+            X2 := CX + X2; Y2 := CY + Y2;
+          end;
+          SampleQuad(X1, Y1, X2, Y2, CX, CY);
+          PrevCtrlX := X1;
+          PrevCtrlY := Y1;
+          HasPrevCtrlQuad := True;
+          HasPrevCtrlCubic := False;
+        end;
+      't','T':
+        begin
+          if not ReadNums(2) then Break;
+          X2 := Nums[0]; Y2 := Nums[1];
+          if Rel then
+          begin
+            X2 := CX + X2;
+            Y2 := CY + Y2;
+          end;
+          if HasPrevCtrlQuad then
+            X1 := 2 * CX - PrevCtrlX
+          else
+            X1 := CX;
+          if HasPrevCtrlQuad then
+            Y1 := 2 * CY - PrevCtrlY
+          else
+            Y1 := CY;
+          SampleQuad(X1, Y1, X2, Y2, CX, CY);
+          PrevCtrlX := X1;
+          PrevCtrlY := Y1;
+          HasPrevCtrlQuad := True;
+          HasPrevCtrlCubic := False;
+        end;
+      'a','A':
+        begin
+          // staged: arc contributes its endpoint only (bulge ignored)
+          if not ReadNums(7) then Break;
+          X1 := Nums[5];
+          Y1 := Nums[6];
+          AbsPt(X1, Y1);
+          CX := X1;
+          CY := Y1;
+          AddPt(CX, CY);
+          HasPrevCtrlCubic := False;
+          HasPrevCtrlQuad := False;
+        end;
+    else
+      Break;
+    end;
+  end;
+end;
+
+function LayoutSvgChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double;
+// 37.j staged: viewBox mapping (preserveAspectRatio meet/none staged),
+// transform accumulation through groups, shape bounds + paint points.
+var
+  ViewBox: array[0..3] of Double;
+  HasVB: Boolean;
+  VBW, VBH, ContentH, SX, SY, OffX, OffY: Double;
+  PAR: string;
+  El: TGpElement;
+
+  procedure WalkShape(const AB: TGpBox; const AAccum: TGpMatrix);
+  var
+    Tag: string;
+    M: TGpMatrix;
+    LocalPts, WorldPts: TArray<TGpPointF>;
+    MinX, MinY, MaxX, MaxY: Double;
+    I: Integer;
+    P: TGpPointF;
+    X, Y, Wd, Ht, CXv, CYv, Rv: Double;
+    Nums: TArray<Double>;
+    DStr: string;
+
+    procedure AddLocal(const AX, AY: Double);
+    begin
+      SetLength(LocalPts, Length(LocalPts) + 1);
+      LocalPts[High(LocalPts)] := TGpPointF.Create(AX, AY);
+    end;
+
+  begin
+    Tag := ElemTagLower(AB.Element);
+    if (Tag = 'defs') or (Tag = 'title') or (Tag = 'desc') or (Tag = 'linearGradient') or
+      (Tag = 'radialGradient') or (Tag = 'stop') then
+      Exit;
+    M := AAccum;
+    if AB.Element <> nil then
+    begin
+      var Tr: string;
+      if AB.Element.GetAttribute('transform', Tr) then
+        M := AAccum * ParseSvgTransform(Tr);
+    end;
+    LocalPts := nil;
+    if AB.Element <> nil then
+    begin
+      if Tag = 'rect' then
+      begin
+        X := SvgAttrFloat(AB.Element, 'x', 0);
+        Y := SvgAttrFloat(AB.Element, 'y', 0);
+        Wd := SvgAttrFloat(AB.Element, 'width', 0);
+        Ht := SvgAttrFloat(AB.Element, 'height', 0);
+        AddLocal(X, Y);
+        AddLocal(X + Wd, Y);
+        AddLocal(X, Y + Ht);
+        AddLocal(X + Wd, Y + Ht);
+      end
+      else if Tag = 'circle' then
+      begin
+        CXv := SvgAttrFloat(AB.Element, 'cx', 0);
+        CYv := SvgAttrFloat(AB.Element, 'cy', 0);
+        Rv := SvgAttrFloat(AB.Element, 'r', 0);
+        AddLocal(CXv - Rv, CYv);
+        AddLocal(CXv + Rv, CYv);
+        AddLocal(CXv, CYv - Rv);
+        AddLocal(CXv, CYv + Rv);
+      end
+      else if Tag = 'ellipse' then
+      begin
+        CXv := SvgAttrFloat(AB.Element, 'cx', 0);
+        CYv := SvgAttrFloat(AB.Element, 'cy', 0);
+        AddLocal(CXv - SvgAttrFloat(AB.Element, 'rx', 0), CYv);
+        AddLocal(CXv + SvgAttrFloat(AB.Element, 'rx', 0), CYv);
+        AddLocal(CXv, CYv - SvgAttrFloat(AB.Element, 'ry', 0));
+        AddLocal(CXv, CYv + SvgAttrFloat(AB.Element, 'ry', 0));
+      end
+      else if Tag = 'line' then
+      begin
+        AddLocal(SvgAttrFloat(AB.Element, 'x1', 0), SvgAttrFloat(AB.Element, 'y1', 0));
+        AddLocal(SvgAttrFloat(AB.Element, 'x2', 0), SvgAttrFloat(AB.Element, 'y2', 0));
+      end
+      else if (Tag = 'polyline') or (Tag = 'polygon') then
+      begin
+        var PtsStr: string;
+        if AB.Element.GetAttribute('points', PtsStr) then
+        begin
+          Nums := ParseSvgNumberList(PtsStr, 100000);
+          for I := 0 to (Length(Nums) div 2) - 1 do
+            AddLocal(Nums[I * 2], Nums[I * 2 + 1]);
+        end;
+      end
+      else if Tag = 'path' then
+      begin
+        if AB.Element.GetAttribute('d', DStr) then
+          AppendSvgSampledPath(DStr, LocalPts);
+      end;
+    end;
+    if Length(LocalPts) > 0 then
+    begin
+      WorldPts := nil;
+      MinX := 0;
+      MinY := 0;
+      MaxX := 0;
+      MaxY := 0;
+      for I := 0 to High(LocalPts) do
+      begin
+        P := M.TransformPoint(LocalPts[I]);
+        P.X := AContentX + OffX + (P.X - ViewBox[0]) * SX;
+        P.Y := AContentY + OffY + (P.Y - ViewBox[1]) * SY;
+        SetLength(WorldPts, Length(WorldPts) + 1);
+        WorldPts[High(WorldPts)] := P;
+        if I = 0 then
+        begin
+          MinX := P.X;
+          MaxX := P.X;
+          MinY := P.Y;
+          MaxY := P.Y;
+        end
+        else
+        begin
+          if P.X < MinX then MinX := P.X;
+          if P.X > MaxX then MaxX := P.X;
+          if P.Y < MinY then MinY := P.Y;
+          if P.Y > MaxY then MaxY := P.Y;
+        end;
+      end;
+      AB.FSvgPoints := WorldPts;
+      AB.FRect := TGpLayoutRect.Create(MinX, MinY, MaxX - MinX, MaxY - MinY);
+    end
+    else
+      AB.FRect := TGpLayoutRect.Create(AContentX, AContentY, 0, 0);
+    for I := 0 to AB.ChildCount - 1 do
+      WalkShape(AB.Child(I), M);
+  end;
+
+var
+  CI: Integer;
+begin
+  Result := 0;
+  El := ABox.Element;
+  ViewBox[0] := 0;
+  ViewBox[1] := 0;
+  ViewBox[2] := AContentW;
+  ViewBox[3] := Max(ADefiniteH, 0);
+  HasVB := False;
+  if El <> nil then
+  begin
+    var VBStr: string;
+    if El.GetAttribute('viewBox', VBStr) then
+    begin
+      var VBNums := ParseSvgNumberList(VBStr, 4);
+      if Length(VBNums) = 4 then
+      begin
+        ViewBox[0] := VBNums[0];
+        ViewBox[1] := VBNums[1];
+        ViewBox[2] := VBNums[2];
+        ViewBox[3] := VBNums[3];
+        HasVB := (ViewBox[2] > 0) and (ViewBox[3] > 0);
+      end;
+    end;
+    if El.GetAttribute('preserveAspectRatio', PAR) then
+      PAR := LowerCase(Trim(PAR))
+    else
+      PAR := '';
+  end;
+  VBW := ViewBox[2];
+  VBH := ViewBox[3];
+  if VBW <= 0 then
+    VBW := 1;
+  if VBH <= 0 then
+    VBH := VBW;
+  ContentH := ADefiniteH;
+  if ContentH < 0 then
+    ContentH := VBH;
+  if HasVB then
+  begin
+    if Pos('none', PAR) > 0 then
+    begin
+      SX := AContentW / VBW;
+      SY := ContentH / VBH;
+      OffX := 0;
+      OffY := 0;
+    end
+    else
+    begin
+      SX := AContentW / VBW;
+      SY := ContentH / VBH;
+      if SY < SX then
+        SX := SY
+      else
+        SY := SX;
+      OffX := 0;
+      OffY := 0;
+      if Pos('xmax', PAR) > 0 then
+        OffX := AContentW - VBW * SX
+      else if Pos('xmid', PAR) > 0 then
+        OffX := (AContentW - VBW * SX) / 2;
+      if Pos('ymax', PAR) > 0 then
+        OffY := ContentH - VBH * SY
+      else if Pos('ymid', PAR) > 0 then
+        OffY := (ContentH - VBH * SY) / 2;
+      // default alignment is xMidYMid when unspecified
+      if PAR = '' then
+      begin
+        OffX := (AContentW - VBW * SX) / 2;
+        OffY := (ContentH - VBH * SY) / 2;
+      end;
+    end;
+  end
+  else
+  begin
+    SX := 1;
+    SY := 1;
+    OffX := 0;
+    OffY := 0;
+    ViewBox[0] := 0;
+    ViewBox[1] := 0;
+  end;
+  for CI := 0 to ABox.ChildCount - 1 do
+    WalkShape(ABox.Child(CI), TGpMatrix.Identity);
+end;
+
+function HEdges(const AStyle: TGpComputedStyle): Double; forward;
+function VEdges(const AStyle: TGpComputedStyle): Double; forward;
+
+function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
+  const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
+  const AIsRoot: Boolean = False; const AContainingHeight: Double = -1): TGpLayoutRect; forward;
+
+// ---------- 37.h tables (staged auto + fixed) ----------
+
+function LayoutTableChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double;
+
+  function CellOuterPrefW(const ACell: TGpBox): Double;
+  var
+    S: TGpComputedStyle;
+    DW: Double;
+    I: Integer;
+    ChildBox: TGpBox;
+    ChildPref, Best: Double;
+  begin
+    S := ACell.Style;
+    DW := WidthPx(S, 'width', AContentW, -1);
+    if DW >= 0 then
+    begin
+      // DW is the declared width (content-box: add edges; border-box: as-is)
+      Result := DW + HEdges(S);
+      if AsciiLower(Trim(S.GetPropertyValue('box-sizing'))) = 'border-box' then
+        Result := DW;
+      Exit;
+    end;
+    Best := 0;
+    for I := 0 to ACell.ChildCount - 1 do
+    begin
+      ChildBox := ACell.Child(I);
+      ChildPref := WidthPx(ChildBox.Style, 'width', AContentW, -1);
+      if ChildPref < 0 then
+      begin
+        if ChildBox.Kind = gpBoxInlineText then
+          ChildPref := Length(ChildBox.FText) * 0.5 * FontSizeOf(ChildBox.Style)
+        else
+          ChildPref := 0;
+      end;
+      ChildPref := ChildPref + HEdges(ChildBox.Style);
+      if ChildPref > Best then
+        Best := ChildPref;
+    end;
+    Result := Best + HEdges(S);
+  end;
+
+var
+  RowCells: TArray<TArray<TGpBox>>;
+  RowBoxes: TArray<TGpBox>;
+  Captions: TArray<TGpBox>;
+  I, J, K: Integer;
+  ChildBox, RowBox: TGpBox;
+  PlainCells: TArray<TGpBox>;
+  ColCount, RowCount: Integer;
+  Placements: TArray<TArray<Integer>>; // per row/cell: col,row,colspan,rowspan flattened via records below
+  CellCol, CellRow, CellColSpan, CellRowSpan: TArray<Integer>;
+  CellFlat: TArray<TGpBox>;
+  Occupied: TArray<TArray<Boolean>>;
+  ColW: TArray<Double>;
+  ColKnown: TArray<Boolean>;
+  BS: Double;
+  FixedLayout: Boolean;
+  AvailCols, SumW: Double;
+  Y: Double;
+  RowH: TArray<Double>;
+  R: TGpLayoutRect;
+  CellW, CellX, CellY, ContentCellW: Double;
+  SpanH: Double;
+
+  procedure EnsureOccupied(const AR, AC: Integer);
+  begin
+    while Length(Occupied) <= AR do
+    begin
+      SetLength(Occupied, Length(Occupied) + 1);
+      SetLength(Occupied[High(Occupied)], 1024);
+    end;
+    if AC >= Length(Occupied[AR]) then
+      SetLength(Occupied[AR], AC + 1);
+  end;
+
+  function CellsFree(const AR, AC, ARSpan, ACSpan: Integer): Boolean;
+  var
+    DI, DJ: Integer;
+  begin
+    Result := True;
+    for DI := AR to AR + ARSpan - 1 do
+    begin
+      if DI >= Length(Occupied) then
+        Break;
+      for DJ := AC to AC + ACSpan - 1 do
+        if (DJ < Length(Occupied[DI])) and Occupied[DI][DJ] then
+          Exit(False);
+    end;
+  end;
+
+  procedure OccupyCells(const AR, AC, ARSpan, ACSpan: Integer);
+  var
+    DI, DJ: Integer;
+  begin
+    EnsureOccupied(AR + ARSpan - 1, AC + ACSpan - 1);
+    for DI := AR to AR + ARSpan - 1 do
+    begin
+      EnsureOccupied(DI, AC + ACSpan - 1);
+      for DJ := AC to AC + ACSpan - 1 do
+        Occupied[DI][DJ] := True;
+    end;
+  end;
+
+  function SpanAttr(const ACell: TGpBox; const AName: string): Integer;
+  var
+    V: string;
+    Code: Integer;
+    N: Double;
+  begin
+    Result := 1;
+    if (ACell.Element <> nil) and ACell.Element.GetAttribute(AName, V) then
+    begin
+      Val(Trim(V), N, Code);
+      if (Code = 0) and (N >= 1) then
+        Result := Trunc(N);
+    end;
+  end;
+
+begin
+  Result := 0;
+  RowCells := nil;
+  RowBoxes := nil;
+  Captions := nil;
+  PlainCells := nil;
+  // collect captions / rows / row groups / bare cells (staged anonymous rows)
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    ChildBox := ABox.Child(I);
+    if (StyleLowerOf(ChildBox.Style, 'display') = 'table-caption') or
+      (ElemTagLower(ChildBox.Element) = 'caption') then
+    begin
+      SetLength(Captions, Length(Captions) + 1);
+      Captions[High(Captions)] := ChildBox;
+      Continue;
+    end;
+    if ChildBox.Kind = gpBoxTableRowGroup then
+    begin
+      for J := 0 to ChildBox.ChildCount - 1 do
+        if ChildBox.Child(J).Kind = gpBoxTableRow then
+        begin
+          RowBox := ChildBox.Child(J);
+          SetLength(RowBoxes, Length(RowBoxes) + 1);
+          RowBoxes[High(RowBoxes)] := RowBox;
+          SetLength(RowCells, Length(RowCells) + 1);
+          RowCells[High(RowCells)] := nil;
+          for K := 0 to RowBox.ChildCount - 1 do
+            if RowBox.Child(K).Kind = gpBoxTableCell then
+            begin
+              SetLength(RowCells[High(RowCells)], Length(RowCells[High(RowCells)]) + 1);
+              RowCells[High(RowCells)][High(RowCells[High(RowCells)])] := RowBox.Child(K);
+            end;
+        end;
+      Continue;
+    end;
+    if ChildBox.Kind = gpBoxTableRow then
+    begin
+      RowBox := ChildBox;
+      SetLength(RowBoxes, Length(RowBoxes) + 1);
+      RowBoxes[High(RowBoxes)] := RowBox;
+      SetLength(RowCells, Length(RowCells) + 1);
+      RowCells[High(RowCells)] := nil;
+      for K := 0 to RowBox.ChildCount - 1 do
+        if RowBox.Child(K).Kind = gpBoxTableCell then
+        begin
+          SetLength(RowCells[High(RowCells)], Length(RowCells[High(RowCells)]) + 1);
+          RowCells[High(RowCells)][High(RowCells[High(RowCells)])] := RowBox.Child(K);
+        end;
+      Continue;
+    end;
+    if ChildBox.Kind = gpBoxTableCell then
+    begin
+      SetLength(PlainCells, Length(PlainCells) + 1);
+      PlainCells[High(PlainCells)] := ChildBox;
+    end;
+  end;
+  if Length(PlainCells) > 0 then
+  begin
+    SetLength(RowBoxes, Length(RowBoxes) + 1);
+    RowBoxes[High(RowBoxes)] := nil; // implicit row without a row box
+    SetLength(RowCells, Length(RowCells) + 1);
+    RowCells[High(RowCells)] := PlainCells;
+  end;
+  BS := PxVal(ABox.Style, 'border-spacing', 0);
+  Y := AContentY;
+  for I := 0 to High(Captions) do
+  begin
+    R := LayoutBoxInternal(Captions[I], AContentW, AContentX, Y, 0, 0, False, False, False, ADefiniteH);
+    Y := R.Top + R.Height + PxVal(Captions[I].Style, 'margin-bottom', 0);
+  end;
+  if Length(RowCells) = 0 then
+  begin
+    Result := Y - AContentY;
+    Exit;
+  end;
+  // placement (left-to-right, first free column per row)
+  CellFlat := nil;
+  CellCol := nil;
+  CellRow := nil;
+  CellColSpan := nil;
+  CellRowSpan := nil;
+  Occupied := nil;
+  ColCount := 0;
+  RowCount := Length(RowCells);
+  for I := 0 to High(RowCells) do
+    for J := 0 to High(RowCells[I]) do
+    begin
+      var Cell := RowCells[I][J];
+      var CS := SpanAttr(Cell, 'colspan');
+      var RS := SpanAttr(Cell, 'rowspan');
+      var CC := 0;
+      while not CellsFree(I, CC, RS, CS) do
+        Inc(CC);
+      SetLength(CellFlat, Length(CellFlat) + 1);
+      CellFlat[High(CellFlat)] := Cell;
+      SetLength(CellCol, Length(CellCol) + 1);
+      CellCol[High(CellCol)] := CC;
+      SetLength(CellRow, Length(CellRow) + 1);
+      CellRow[High(CellRow)] := I;
+      SetLength(CellColSpan, Length(CellColSpan) + 1);
+      CellColSpan[High(CellColSpan)] := CS;
+      SetLength(CellRowSpan, Length(CellRowSpan) + 1);
+      CellRowSpan[High(CellRowSpan)] := RS;
+      OccupyCells(I, CC, RS, CS);
+      if CC + CS > ColCount then
+        ColCount := CC + CS;
+      if I + RS > RowCount then
+        RowCount := I + RS;
+    end;
+  if ColCount = 0 then
+  begin
+    Result := Y - AContentY;
+    Exit;
+  end;
+  SetLength(ColW, ColCount);
+  SetLength(ColKnown, ColCount);
+  FixedLayout := StyleLowerOf(ABox.Style, 'table-layout') = 'fixed';
+  AvailCols := AContentW - BS * (ColCount + 1);
+  if AvailCols < 0 then
+    AvailCols := 0;
+  if FixedLayout then
+  begin
+    // widths from first-row cells only (spec fixed layout)
+    for I := 0 to High(CellFlat) do
+    begin
+      if CellRow[I] <> 0 then
+        Continue;
+      var DW2 := WidthPx(CellFlat[I].Style, 'width', AContentW, -1);
+      if DW2 < 0 then
+        Continue;
+      var OuterW2 := DW2;
+      if AsciiLower(Trim(CellFlat[I].Style.GetPropertyValue('box-sizing'))) <> 'border-box' then
+        OuterW2 := DW2 + HEdges(CellFlat[I].Style);
+      for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
+        if not ColKnown[K] then
+        begin
+          ColW[K] := OuterW2 / CellColSpan[I];
+          ColKnown[K] := True;
+        end;
+    end;
+    SumW := 0;
+    var UnknownCount := 0;
+    for I := 0 to ColCount - 1 do
+    begin
+      if ColKnown[I] then
+        SumW := SumW + ColW[I]
+      else
+        Inc(UnknownCount);
+    end;
+    if UnknownCount > 0 then
+    begin
+      var Share := (AvailCols - SumW) / UnknownCount;
+      if Share < 0 then
+        Share := 0;
+      for I := 0 to ColCount - 1 do
+        if not ColKnown[I] then
+          ColW[I] := Share;
+    end
+    else if SumW > 0 then
+    begin
+      // all specified: scale proportionally to the available width (staged)
+      var Scale := AvailCols / SumW;
+      for I := 0 to ColCount - 1 do
+        ColW[I] := ColW[I] * Scale;
+    end;
+  end
+  else
+  begin
+    for I := 0 to High(CellFlat) do
+    begin
+      var Pref := CellOuterPrefW(CellFlat[I]) / CellColSpan[I];
+      for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
+        if Pref > ColW[K] then
+          ColW[K] := Pref;
+    end;
+    SumW := 0;
+    for I := 0 to ColCount - 1 do
+      SumW := SumW + ColW[I];
+    if (SumW > 0) and (AvailCols > 0) then
+    begin
+      var Scale2 := AvailCols / SumW;
+      for I := 0 to ColCount - 1 do
+        ColW[I] := ColW[I] * Scale2;
+    end
+    else if SumW = 0 then
+      for I := 0 to ColCount - 1 do
+        ColW[I] := AvailCols / ColCount;
+  end;
+  // measure row heights
+  SetLength(RowH, RowCount);
+  for I := 0 to High(CellFlat) do
+  begin
+    CellW := 0;
+    for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
+      CellW := CellW + ColW[K];
+    if CellColSpan[I] > 1 then
+      CellW := CellW + BS * (CellColSpan[I] - 1);
+    CellX := AContentX + BS;
+    for K := 0 to CellCol[I] - 1 do
+      CellX := CellX + ColW[K] + BS;
+    ContentCellW := CellW - HEdges(CellFlat[I].Style);
+    if ContentCellW < 0 then
+      ContentCellW := 0;
+    R := LayoutBoxInternal(CellFlat[I], CellW, CellX, AContentY, ContentCellW, 0, True, False, False, ADefiniteH);
+    var OuterH := R.Height + PxVal(CellFlat[I].Style, 'margin-top', 0) + PxVal(CellFlat[I].Style, 'margin-bottom', 0);
+    var PerRow := OuterH / CellRowSpan[I];
+    for K := CellRow[I] to CellRow[I] + CellRowSpan[I] - 1 do
+      if PerRow > RowH[K] then
+        RowH[K] := PerRow;
+  end;
+  // final placement
+  Y := Y + BS;
+  var RowY: TArray<Double>;
+  SetLength(RowY, RowCount);
+  for I := 0 to RowCount - 1 do
+  begin
+    RowY[I] := Y;
+    Y := Y + RowH[I] + BS;
+  end;
+  for I := 0 to High(CellFlat) do
+  begin
+    CellW := 0;
+    for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
+      CellW := CellW + ColW[K];
+    if CellColSpan[I] > 1 then
+      CellW := CellW + BS * (CellColSpan[I] - 1);
+    SpanH := 0;
+    for K := CellRow[I] to CellRow[I] + CellRowSpan[I] - 1 do
+      SpanH := SpanH + RowH[K] + BS;
+    if CellRowSpan[I] > 0 then
+      SpanH := SpanH - BS;
+    CellX := AContentX + BS;
+    for K := 0 to CellCol[I] - 1 do
+      CellX := CellX + ColW[K] + BS;
+    ContentCellW := CellW - HEdges(CellFlat[I].Style);
+    if ContentCellW < 0 then
+      ContentCellW := 0;
+    var ForcedCellH := SpanH - VEdges(CellFlat[I].Style);
+    if ForcedCellH < 0 then
+      ForcedCellH := 0;
+    var AutoH := DeclaredHeightPx(CellFlat[I].Style) < 0;
+    LayoutBoxInternal(CellFlat[I], CellW, CellX, RowY[CellRow[I]], ContentCellW, ForcedCellH, True, AutoH, False, ADefiniteH);
+  end;
+  for I := 0 to High(RowBoxes) do
+    if RowBoxes[I] <> nil then
+    begin
+      // row box rect over its (possibly spanned) row band
+      var BandTop := RowY[I];
+      var BandH := RowH[I];
+      RowBoxes[I].FRect := TGpLayoutRect.Create(AContentX, BandTop, AContentW, BandH);
+    end;
+  // row-group rects: union of contained row rects
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    ChildBox := ABox.Child(I);
+    if ChildBox.Kind <> gpBoxTableRowGroup then
+      Continue;
+    var MinY2 := 0.0;
+    var MaxY2 := 0.0;
+    var HasAny := False;
+    for J := 0 to ChildBox.ChildCount - 1 do
+    begin
+      var RR2 := ChildBox.Child(J).FRect;
+      if not HasAny then
+      begin
+        MinY2 := RR2.Top;
+        MaxY2 := RR2.Top + RR2.Height;
+        HasAny := True;
+      end
+      else
+      begin
+        if RR2.Top < MinY2 then
+          MinY2 := RR2.Top;
+        if RR2.Top + RR2.Height > MaxY2 then
+          MaxY2 := RR2.Top + RR2.Height;
+      end;
+    end;
+    if HasAny then
+      ChildBox.FRect := TGpLayoutRect.Create(AContentX, MinY2, AContentW, MaxY2 - MinY2);
+  end;
+  Result := Y - AContentY;
+end;
+
 // lay out ABox's children for flex / grid / multi-column containers and
 // return the content height consumed (used when height is auto).
 function LayoutFlexChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double; forward;
 function LayoutGridChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double; forward;
 function LayoutMulticolChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW: Double): Double; forward;
 
-function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
-  const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
-  const AIsRoot: Boolean = False): TGpLayoutRect; forward;
+procedure LayoutAbsPass(const ARoot: TGpBox; const AViewportW: Double); forward;
 
 // 35.d: parses `anchor(<side>[, <length>])` — side lowercased, extra is a
 // px length added after the anchor edge (percentages staged to 0).
@@ -1879,7 +2987,7 @@ end;
 
 function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
   const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
-  const AIsRoot: Boolean = False): TGpLayoutRect;
+  const AIsRoot: Boolean = False; const AContainingHeight: Double = -1): TGpLayoutRect;
 var
   S: TGpComputedStyle;
   ML, MR, MT, MB: Double;
@@ -1974,6 +3082,32 @@ begin
     if BorderBox then
       ContentW := ContentW - PL - PR - BL - BR; // border-box: width = content + padding + border
   end
+  else if ABox.Kind = gpBoxSvg then
+  begin
+    // 37.j: CSS width already handled above; attr, else 300 default
+    var SvgWAttr: string;
+    ContentW := 300;
+    if (ABox.Element <> nil) and ABox.Element.GetAttribute('width', SvgWAttr) then
+    begin
+      SvgWAttr := Trim(SvgWAttr);
+      if (Length(SvgWAttr) >= 2) and (SvgWAttr[Length(SvgWAttr)] = '%') then
+      begin
+        var SvgCode: Integer;
+        var SvgN: Double;
+        Val(Copy(SvgWAttr, 1, Length(SvgWAttr) - 1), SvgN, SvgCode);
+        if SvgCode = 0 then
+          ContentW := SvgN * AContainingWidth / 100;
+      end
+      else
+      begin
+        var SvgCode2: Integer;
+        var SvgN2: Double;
+        Val(SvgWAttr, SvgN2, SvgCode2);
+        if SvgCode2 = 0 then
+          ContentW := SvgN2;
+      end;
+    end;
+  end
   else
     ContentW := AContainingWidth - ML - MR - BL - BR - PL - PR;
   if ContentW < 0 then
@@ -2008,10 +3142,21 @@ begin
 
   ContentX := AX + ML + BL + PL;
   ContentY := AY + MT + BT + PT;
+  // 37.g: scroll containers shift their content by -scroll offset at
+  // layout time (the box's own rect is unaffected).
+  if (ABox.FScrollLeft <> 0) or (ABox.FScrollTop <> 0) then
+  begin
+    var OvV := StyleLowerOf(S, 'overflow');
+    if (OvV = 'scroll') or (OvV = 'auto') or (OvV = 'hidden') or (OvV = 'clip') then
+    begin
+      ContentX := ContentX - ABox.FScrollLeft;
+      ContentY := ContentY - ABox.FScrollTop;
+    end;
+  end;
   CurY := ContentY;
 
   // definite content height (declared px) for flex/grid distribution
-  DefH := PxVal(S, 'height', -1);
+  DefH := HeightValuePx(S, AContainingHeight);
   if ABox.Kind = gpBoxAnonymousBlock then
     DefH := -1;
   if DefH >= 0 then
@@ -2026,13 +3171,19 @@ begin
     var RepW2, RepH2: Double;
     ReplacedContentSize(ABox, AContainingWidth, RepW2, RepH2);
     DefH := RepH2; // 37.c definite replaced height (0 when unknown)
-  end;
+  end
+  else if ABox.Kind = gpBoxSvg then
+    DefH := SvgAttrFloat(ABox.Element, 'height', 150); // 37.j attr or default
 
   KidsH := -1;
   if ABox.Kind = gpBoxFlex then
     KidsH := LayoutFlexChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else if ABox.Kind = gpBoxGrid then
     KidsH := LayoutGridChildren(ABox, ContentX, ContentY, ContentW, DefH)
+  else if ABox.Kind = gpBoxSvg then
+    KidsH := LayoutSvgChildren(ABox, ContentX, ContentY, ContentW, DefH)
+  else if (ABox.Kind = gpBoxTableWrapper) or (ABox.Kind = gpBoxTable) then
+    KidsH := LayoutTableChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else
   begin
    KidsH := LayoutMulticolChildren(ABox, ContentX, ContentY, ContentW); // -1 when not multi-column
@@ -2072,21 +3223,21 @@ begin
       Continue;
     end;
     FlushInlineRun;
-    if StyleLowerOf(ChildBox.Style, 'position') = 'absolute' then
-      Continue; // 35.d: laid in the anchor pass below, out of flow
+    if IsAbsPosBox(ChildBox) then
+      Continue; // 37.f: laid in the root post-pass (LayoutAbsPass), out of flow
     if IsFloatedBox(ChildBox) then
     begin
       var Pend0 := 0.0;
       if HasPending then
         Pend0 := PendingMB;
-      ChildR := LayoutBoxInternal(ChildBox, ContentW, ContentX, CurY + Pend0, 0, 0, False, False);
+      ChildR := LayoutBoxInternal(ChildBox, ContentW, ContentX, CurY + Pend0, 0, 0, False, False, False, DefH);
       FloatOuterW := ChildR.Width + PxVal(ChildBox.Style, 'margin-left', 0) +
         PxVal(ChildBox.Style, 'margin-right', 0);
       if AsciiLower(Trim(ChildBox.Style.GetPropertyValue('box-sizing'))) <> 'border-box' then
         FloatOuterW := FloatOuterW + BorderWidthPx(ChildBox.Style, 'left') + BorderWidthPx(ChildBox.Style, 'right');
       if StyleLowerOf(ChildBox.Style, 'float') = 'right' then
       begin
-        LayoutBoxInternal(ChildBox, ContentW, ContentX + ContentW - FloatOuterW, CurY + Pend0, 0, 0, False, False);
+        LayoutBoxInternal(ChildBox, ContentW, ContentX + ContentW - FloatOuterW, CurY + Pend0, 0, 0, False, False, False, DefH);
         ChildR := ChildBox.Rect;
       end;
       FloatBottom := ChildR.Top + ChildR.Height + PxVal(ChildBox.Style, 'margin-bottom', 0);
@@ -2127,7 +3278,7 @@ begin
         PendingMB := Cmb;
         HasPending := True;
       end;
-      LayoutBoxInternal(ChildBox, AvailW2, AXPass, AYPass, 0, 0, False, False);
+      LayoutBoxInternal(ChildBox, AvailW2, AXPass, AYPass, 0, 0, False, False, False, DefH);
       if not ParentTopColl then
         FirstInflow := False;
       Continue;
@@ -2150,7 +3301,7 @@ begin
       AYPass := CurY - ChildEffMT
     else
       AYPass := CurY + CollapseMargin(Pend, ChildEffMT) - ChildEffMT;
-    ChildR := LayoutBoxInternal(ChildBox, AvailW2, AXPass, AYPass, 0, 0, False, False);
+    ChildR := LayoutBoxInternal(ChildBox, AvailW2, AXPass, AYPass, 0, 0, False, False, False, DefH);
     CurY := ChildR.Top + ChildR.Height;
     PendingMB := EffectiveMarginBottom(ChildBox, DeclaredHeightPx(ChildBox.Style) >= 0);
     HasPending := True;
@@ -2170,62 +3321,11 @@ begin
       KidsH := DeepestFloat - ContentY;
   end;
 
-  // 35.d anchor positioning (staged): position:absolute children are
-  // placed after in-flow siblings, against a sibling anchor box named
-  // by anchor-name / selected by position-anchor. inset values using
-  // anchor(<side>) resolve to that anchor's edge (+ px extra); bare px
-  // insets offset from the container content origin. Without an anchor
-  // sibling the box falls back to the content origin (static fallback;
-  // full absolute positioning is 37.f).
-  for I := 0 to ABox.ChildCount - 1 do
-  begin
-    ChildBox := ABox.Child(I);
-    if not IsBlockLevelBoxKind(ChildBox.Kind) then
-      Continue;
-    if AsciiLower(Trim(ChildBox.Style.GetPropertyValue('position'))) <> 'absolute' then
-      Continue;
-    MeasureR := LayoutBoxInternal(ChildBox, ContentW, ContentX, ContentY, 0, 0, False, False);
-    WantName := Trim(ChildBox.Style.GetPropertyValue('position-anchor'));
-    if SameText(WantName, 'auto') then
-      WantName := '';
-    AnchorFound := False;
-    AnchorRect := TGpLayoutRect.Create(0, 0, 0, 0);
-    for J := 0 to ABox.ChildCount - 1 do
-    begin
-      if J = I then
-        Continue;
-      AnchorName := Trim(ABox.Child(J).Style.GetPropertyValue('anchor-name'));
-      if (AnchorName = '') or SameText(AnchorName, 'none') then
-        Continue;
-      if (WantName <> '') and (AnchorName <> WantName) then
-        Continue;
-      AnchorRect := ABox.Child(J).Rect;
-      AnchorFound := True;
-      Break;
-    end;
-    if not AnchorFound then
-      Continue;
-    AX2 := ContentX;
-    AY2 := ContentY;
-    if ParseAnchorCall(ChildBox.Style.GetPropertyValue('left'), Side, ExtraPx) then
-      AX2 := AnchorCoordX(AnchorRect, Side) + ExtraPx - PxVal(ChildBox.Style, 'margin-left', 0) - BorderWidthPx(ChildBox.Style, 'left')
-    else if ParseAnchorCall(ChildBox.Style.GetPropertyValue('right'), Side, ExtraPx) then
-      AX2 := AnchorCoordX(AnchorRect, Side) + ExtraPx - MeasureR.Width - PxVal(ChildBox.Style, 'margin-left', 0) - BorderWidthPx(ChildBox.Style, 'left')
-    else if Trim(ChildBox.Style.GetPropertyValue('left')) <> '' then
-      AX2 := ContentX + PxVal(ChildBox.Style, 'left', 0);
-    if ParseAnchorCall(ChildBox.Style.GetPropertyValue('top'), Side, ExtraPx) then
-      AY2 := AnchorCoordY(AnchorRect, Side) + ExtraPx - PxVal(ChildBox.Style, 'margin-top', 0) - BorderWidthPx(ChildBox.Style, 'top')
-    else if ParseAnchorCall(ChildBox.Style.GetPropertyValue('bottom'), Side, ExtraPx) then
-      AY2 := AnchorCoordY(AnchorRect, Side) + ExtraPx - MeasureR.Height - PxVal(ChildBox.Style, 'margin-top', 0) - BorderWidthPx(ChildBox.Style, 'top')
-    else if Trim(ChildBox.Style.GetPropertyValue('top')) <> '' then
-      AY2 := ContentY + PxVal(ChildBox.Style, 'top', 0);
-    LayoutBoxInternal(ChildBox, ContentW, AX2, AY2, 0, 0, False, False);
-  end;
     end;
   end;
 
   // height: declared px or content
-  HeightDecl := PxVal(S, 'height', -1);
+  HeightDecl := HeightValuePx(S, AContainingHeight);
   if ABox.Kind = gpBoxAnonymousBlock then
     HeightDecl := -1;
   if AHasForcedH then
@@ -2236,8 +3336,8 @@ begin
     if BorderBox then
       ContentH := ContentH - PT - PB - BT - BB; // border-box: height = content + padding + border
   end
-  else if (ABox.Kind = gpBoxReplaced) and (DefH >= 0) then
-    ContentH := DefH // 37.c replaced definite height
+  else if (((ABox.Kind = gpBoxReplaced) or (ABox.Kind = gpBoxSvg)) and (DefH >= 0)) then
+    ContentH := DefH // 37.c replaced / 37.j svg definite height
   else if KidsH >= 0 then
     ContentH := KidsH
   else
@@ -2274,9 +3374,199 @@ begin
   Result := RUnshifted; // flow uses unshifted normal-flow position
 end;
 
+procedure CollectAbsBoxes(const ABox: TGpBox; var AOut: TArray<TGpBox>);
+var
+  I: Integer;
+begin
+  if IsAbsPosBox(ABox) then
+  begin
+    SetLength(AOut, Length(AOut) + 1);
+    AOut[High(AOut)] := ABox;
+  end;
+  for I := 0 to ABox.ChildCount - 1 do
+    CollectAbsBoxes(ABox.Child(I), AOut);
+end;
+
+function PaddingBoxOf(const ABox: TGpBox): TGpLayoutRect;
+// Containing block of an absolutely positioned descendant: the padding
+// box of ABox from its final rect (repo rect semantics: width excludes
+// borders unless border-box; height always includes borders).
+var
+  R: TGpLayoutRect;
+  BL2, BR2, BT2, BB2, PW, PH: Double;
+begin
+  R := ABox.FRect;
+  BL2 := BorderWidthPx(ABox.Style, 'left');
+  BR2 := BorderWidthPx(ABox.Style, 'right');
+  BT2 := BorderWidthPx(ABox.Style, 'top');
+  BB2 := BorderWidthPx(ABox.Style, 'bottom');
+  PW := R.Width;
+  if AsciiLower(Trim(ABox.Style.GetPropertyValue('box-sizing'))) = 'border-box' then
+    PW := PW - BL2 - BR2;
+  PH := R.Height - BT2 - BB2;
+  if PW < 0 then
+    PW := 0;
+  if PH < 0 then
+    PH := 0;
+  Result := TGpLayoutRect.Create(R.Left + BL2, R.Top + BT2, PW, PH);
+end;
+
+function InsetValuePx(const AValue: string; const ABasis: Double; out AVal: Double): Boolean;
+var
+  V: string;
+  Code: Integer;
+  N: Double;
+begin
+  AVal := 0;
+  Result := False;
+  V := Trim(AValue);
+  if (V = '') or SameText(V, 'auto') then
+    Exit;
+  if (Pos('anchor(', AsciiLower(V)) > 0) then
+    Exit; // handled by anchor resolution, not a plain inset
+  if (Length(V) >= 2) and (V[Length(V)] = '%') then
+  begin
+    Val(Trim(Copy(V, 1, Length(V) - 1)), N, Code);
+    if Code = 0 then
+    begin
+      AVal := N * ABasis / 100;
+      Exit(True);
+    end;
+    Exit;
+  end;
+  if (Length(V) >= 2) and (Copy(AsciiLower(V), Length(V) - 1, 2) = 'px') then
+    V := Trim(Copy(V, 1, Length(V) - 2));
+  Val(V, N, Code);
+  if Code = 0 then
+  begin
+    AVal := N;
+    Exit(True);
+  end;
+end;
+
+procedure LayoutAbsPass(const ARoot: TGpBox; const AViewportW: Double);
+// 37.f: position:absolute/fixed boxes are laid out here, after the
+// in-flow tree has final rects, against their containing block (nearest
+// positioned ancestor's padding box, or the initial containing block =
+// viewport staged as root width x root height). anchor(<side>) insets
+// resolve against the sibling/ancestor anchor box (35.d carried over).
+// Staged: no static-position calculation (missing insets fall back to
+// the containing block origin), fixed uses the staged viewport, sticky
+// stays in flow (scroll-driven offsets are later).
+var
+  AbsBoxes: TArray<TGpBox>;
+  I, J: Integer;
+  B, Anc: TGpBox;
+  CB, Viewport: TGpLayoutRect;
+  MeasureR: TGpLayoutRect;
+  ML2, BL2, MT2, BT2, OuterW, OuterH: Double;
+  LeftV, RightV, TopV, BottomV: Double;
+  HasLeft, HasRight, HasTop, HasBottom: Boolean;
+  Side: string;
+  ExtraPx, AXF, AYF: Double;
+  AnchorBox: TGpBox;
+  WantName, AnchorName: string;
+  ParentBox: TGpBox;
+begin
+  if ARoot = nil then
+    Exit;
+  AbsBoxes := nil;
+  CollectAbsBoxes(ARoot, AbsBoxes);
+  Viewport := TGpLayoutRect.Create(0, 0, AViewportW, ARoot.FRect.Height);
+  for I := 0 to High(AbsBoxes) do
+  begin
+    B := AbsBoxes[I];
+    if StyleLowerOf(B.Style, 'position') = 'fixed' then
+      CB := Viewport
+    else
+    begin
+      CB := Viewport;
+      Anc := B.ParentBox;
+      while Anc <> nil do
+      begin
+        if StyleLowerOf(Anc.Style, 'position') <> 'static' then
+        begin
+          CB := PaddingBoxOf(Anc);
+          Break;
+        end;
+        Anc := Anc.ParentBox;
+      end;
+    end;
+    // anchor box: sibling first (position-anchor name or first named
+    // sibling), then a named ancestor box itself (staged default anchor)
+    AnchorBox := nil;
+    ParentBox := B.ParentBox;
+    WantName := Trim(B.Style.GetPropertyValue('position-anchor'));
+    if SameText(WantName, 'auto') then
+      WantName := '';
+    if ParentBox <> nil then
+      for J := 0 to ParentBox.ChildCount - 1 do
+      begin
+        if ParentBox.Child(J) = B then
+          Continue;
+        AnchorName := Trim(ParentBox.Child(J).Style.GetPropertyValue('anchor-name'));
+        if (AnchorName = '') or SameText(AnchorName, 'none') then
+          Continue;
+        if (WantName <> '') and (AnchorName <> WantName) then
+          Continue;
+        AnchorBox := ParentBox.Child(J);
+        Break;
+      end;
+    if AnchorBox = nil then
+    begin
+      Anc := ParentBox;
+      while Anc <> nil do
+      begin
+        AnchorName := Trim(Anc.Style.GetPropertyValue('anchor-name'));
+        if (AnchorName <> '') and (not SameText(AnchorName, 'none')) and
+          ((WantName = '') or (AnchorName = WantName)) then
+        begin
+          AnchorBox := Anc;
+          Break;
+        end;
+        Anc := Anc.ParentBox;
+      end;
+    end;
+    MeasureR := LayoutBoxInternal(B, CB.Width, CB.Left, CB.Top, 0, 0, False, False, False, CB.Height);
+    ML2 := PxVal(B.Style, 'margin-left', 0);
+    BL2 := BorderWidthPx(B.Style, 'left');
+    MT2 := PxVal(B.Style, 'margin-top', 0);
+    BT2 := BorderWidthPx(B.Style, 'top');
+    OuterW := MeasureR.Width + ML2 + PxVal(B.Style, 'margin-right', 0);
+    if AsciiLower(Trim(B.Style.GetPropertyValue('box-sizing'))) <> 'border-box' then
+      OuterW := OuterW + BL2 + BorderWidthPx(B.Style, 'right');
+    OuterH := MeasureR.Height + MT2 + PxVal(B.Style, 'margin-bottom', 0);
+    HasLeft := InsetValuePx(B.Style.GetPropertyValue('left'), CB.Width, LeftV);
+    HasRight := InsetValuePx(B.Style.GetPropertyValue('right'), CB.Width, RightV);
+    HasTop := InsetValuePx(B.Style.GetPropertyValue('top'), CB.Height, TopV);
+    HasBottom := InsetValuePx(B.Style.GetPropertyValue('bottom'), CB.Height, BottomV);
+    AXF := CB.Left;
+    AYF := CB.Top;
+    if (AnchorBox <> nil) and ParseAnchorCall(B.Style.GetPropertyValue('left'), Side, ExtraPx) then
+      AXF := AnchorCoordX(AnchorBox.FRect, Side) + ExtraPx - ML2 - BL2
+    else if (AnchorBox <> nil) and ParseAnchorCall(B.Style.GetPropertyValue('right'), Side, ExtraPx) then
+      AXF := AnchorCoordX(AnchorBox.FRect, Side) + ExtraPx - OuterW + ML2
+    else if HasLeft then
+      AXF := CB.Left + LeftV
+    else if HasRight then
+      AXF := CB.Left + CB.Width - RightV - OuterW;
+    if (AnchorBox <> nil) and ParseAnchorCall(B.Style.GetPropertyValue('top'), Side, ExtraPx) then
+      AYF := AnchorCoordY(AnchorBox.FRect, Side) + ExtraPx - MT2 - BT2
+    else if (AnchorBox <> nil) and ParseAnchorCall(B.Style.GetPropertyValue('bottom'), Side, ExtraPx) then
+      AYF := AnchorCoordY(AnchorBox.FRect, Side) + ExtraPx - OuterH + MT2
+    else if HasTop then
+      AYF := CB.Top + TopV
+    else if HasBottom then
+      AYF := CB.Top + CB.Height - BottomV - OuterH;
+    if (AXF <> CB.Left) or (AYF <> CB.Top) then
+      LayoutBoxInternal(B, CB.Width, AXF, AYF, 0, 0, False, False, False, CB.Height);
+  end;
+end;
+
 class function TGpLayout.LayoutBlock(var ABox: TGpBox; const AContainingWidth, AX, AY: Double): TGpLayoutRect;
 begin
   Result := LayoutBoxInternal(ABox, AContainingWidth, AX, AY, 0, 0, False, False, True);
+  LayoutAbsPass(ABox, AContainingWidth);
 end;
 
 // ---------- 35.a flex / 35.b grid / 35.e multi-column (staged) ----------
@@ -2396,8 +3686,8 @@ begin
   begin
     // every child box is a flex item (36.b kinds included; text items
     // size 0 main-axis until text layout in 38, staged)
-    if ABox.Child(I).Kind = gpBoxNone then
-      Continue;
+    if (ABox.Child(I).Kind = gpBoxNone) or IsAbsPosBox(ABox.Child(I)) then
+      Continue; // 37.f: abs/fixed children are not flex items
     SetLength(Items, Length(Items) + 1);
     Items[High(Items)] := ABox.Child(I);
   end;
@@ -2583,13 +3873,13 @@ begin
         Idx := LineEnds[LI] - (II - LineStarts[LI]);
       if IsColumn then
       begin
-        R := LayoutBoxInternal(Items[Idx], AContentW, AContentX, AContentY + CursorMain, 0, Basis[Idx], False, True);
+        R := LayoutBoxInternal(Items[Idx], AContentW, AContentX, AContentY + CursorMain, 0, Basis[Idx], False, True, False, ADefiniteH);
         OuterCross := R.Width + PxVal(Items[Idx].Style, 'margin-left', 0) + PxVal(Items[Idx].Style, 'margin-right', 0);
         OuterMain := R.Height + PxVal(Items[Idx].Style, 'margin-top', 0) + PxVal(Items[Idx].Style, 'margin-bottom', 0);
       end
       else
       begin
-        R := LayoutBoxInternal(Items[Idx], Basis[Idx], AContentX + CursorMain, CursorCross, Basis[Idx], 0, True, False);
+        R := LayoutBoxInternal(Items[Idx], Basis[Idx], AContentX + CursorMain, CursorCross, Basis[Idx], 0, True, False, False, ADefiniteH);
         OuterCross := R.Height + PxVal(Items[Idx].Style, 'margin-top', 0) + PxVal(Items[Idx].Style, 'margin-bottom', 0);
         OuterMain := R.Width + PxVal(Items[Idx].Style, 'margin-left', 0) + PxVal(Items[Idx].Style, 'margin-right', 0);
       end;
@@ -2618,7 +3908,7 @@ begin
           DX := AContentW - OuterCross;
         if DX < 0 then
           DX := 0;
-        LayoutBoxInternal(Items[Idx], AContentW, AContentX + DX, AContentY + CursorMain, ForcedW, Basis[Idx], UseForcedW, True);
+        LayoutBoxInternal(Items[Idx], AContentW, AContentX + DX, AContentY + CursorMain, ForcedW, Basis[Idx], UseForcedW, True, False, ADefiniteH);
         if OuterMain > LineH then
           LineH := OuterMain; // reused as max main size on column lines
       end
@@ -2664,7 +3954,7 @@ begin
           if DY < 0 then
             DY := 0;
         end;
-        LayoutBoxInternal(Items[Idx], Basis[Idx], AContentX + CursorMain, CursorCross + DY, Basis[Idx], ForcedH, True, UseForcedH);
+        LayoutBoxInternal(Items[Idx], Basis[Idx], AContentX + CursorMain, CursorCross + DY, Basis[Idx], ForcedH, True, UseForcedH, False, ADefiniteH);
         CursorMain := CursorMain + Basis[Idx] + FlexMainExtra(Items[Idx], IsColumn) + GapMain + Between;
       end;
       AccumH := AccumH + LineH;
@@ -2984,7 +4274,7 @@ begin
   Result := 0;
   Items := nil;
   for I := 0 to ABox.ChildCount - 1 do
-    if ABox.Child(I).Kind <> gpBoxNone then
+    if (ABox.Child(I).Kind <> gpBoxNone) and not IsAbsPosBox(ABox.Child(I)) then
     begin
       SetLength(Items, Length(Items) + 1);
       Items[High(Items)] := ABox.Child(I);
@@ -3148,7 +4438,7 @@ begin
         ForcedW := 0;
       UseForcedW := True;
     end;
-    R := LayoutBoxInternal(Items[I], CellW, AContentX + CellX, AContentY, ForcedW, 0, UseForcedW, False);
+    R := LayoutBoxInternal(Items[I], CellW, AContentX + CellX, AContentY, ForcedW, 0, UseForcedW, False, False, ADefiniteH);
     var OuterH := R.Height + PxVal(Items[I].Style, 'margin-top', 0) + PxVal(Items[I].Style, 'margin-bottom', 0);
     var SpanR := ItemRowSpan[I];
     if SpanR < 1 then
@@ -3235,7 +4525,7 @@ begin
         DX := 0;
       if DY < 0 then
         DY := 0;
-      LayoutBoxInternal(Items[I], CellW, AContentX + CellX + DX, CellY0 + DY, ForcedW2, ForcedH2, UseForcedW2, UseForcedH2);
+      LayoutBoxInternal(Items[I], CellW, AContentX + CellX + DX, CellY0 + DY, ForcedW2, ForcedH2, UseForcedW2, UseForcedH2, False, ADefiniteH);
     end;
     AccumH := AccumH + RowHeights[J];
   end;

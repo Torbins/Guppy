@@ -17,7 +17,7 @@ unit Gp.RendererSoft;
 interface
 
 uses
-  System.SysUtils, Gp.Types, Gp.Color, Gp.Layout, Gp.Render, Gp.PngImage;
+  System.SysUtils, System.Math, Gp.Types, Gp.Color, Gp.Layout, Gp.Render, Gp.PngImage;
 
 type
   TGpCanvas = record
@@ -356,6 +356,194 @@ begin
   Result := FCanvas.ToPNG;
 end;
 
+procedure PaintSvgSegment(var ACanvas: TGpCanvas; const AX0, AY0, AX1, AY1: Double; const AColor: TGpRgba);
+var
+  Steps, S: Integer;
+  DX, DY: Double;
+begin
+  DX := AX1 - AX0;
+  DY := AY1 - AY0;
+  Steps := Round(Max(Abs(DX), Abs(DY)));
+  if Steps < 1 then
+    Steps := 1;
+  for S := 0 to Steps do
+    ACanvas.SetPixel(Round(AX0 + DX * S / Steps), Round(AY0 + DY * S / Steps), AColor);
+end;
+
+function LerpRgba(const A, B: TGpRgba; const AT: Double): TGpRgba;
+var
+  T: Double;
+begin
+  T := AT;
+  if T < 0 then
+    T := 0;
+  if T > 1 then
+    T := 1;
+  Result := TGpRgba.Create(
+    Round(A.R + (B.R - A.R) * T),
+    Round(A.G + (B.G - A.G) * T),
+    Round(A.B + (B.B - A.B) * T),
+    Round(A.A + (B.A - A.A) * T));
+end;
+
+procedure PaintSvgShape(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
+var
+  FillCol, StrokeCol, ColA, ColB: TGpRgba;
+  HasFill, HasStroke, IsGrad: Boolean;
+  R: TGpLayoutRect;
+  X, Y, X0, Y0, X1, Y1: Integer;
+  CX, CY, RX, RY, V: Double;
+  T: Double;
+  I: Integer;
+  Closed: Boolean;
+  Inside: Boolean;
+  MinX, MinY, MaxX, MaxY: Double;
+
+  function ColorAt(const AX: Double): TGpRgba;
+  begin
+    if IsGrad and (R.Width > 0) then
+      Result := LerpRgba(ColA, ColB, (AX - R.Left) / R.Width)
+    else
+      Result := FillCol;
+  end;
+
+begin
+  R := AItem.Rect;
+  IsGrad := Copy(AItem.Color, 1, 5) = 'grad:';
+  HasFill := False;
+  HasStroke := False;
+  FillCol := TGpRgba.Create(0, 0, 0, 255);
+  StrokeCol := FillCol;
+  ColA := FillCol;
+  ColB := FillCol;
+  if IsGrad then
+  begin
+    var Rest := Copy(AItem.Color, 6, MaxInt);
+    var ColonP := Pos(':', Rest);
+    if ColonP > 0 then
+    begin
+      if TGpColor.TryParseCssColorRgba(Trim(Copy(Rest, 1, ColonP - 1)), ColA) and
+        TGpColor.TryParseCssColorRgba(Trim(Copy(Rest, ColonP + 1, MaxInt)), ColB) then
+        HasFill := True;
+    end;
+  end
+  else if (AItem.Color <> '') and (not SameText(AItem.Color, 'none')) then
+    HasFill := TGpColor.TryParseCssColorRgba(AItem.Color, FillCol);
+  if (AItem.StrokeColor <> '') and (not SameText(AItem.StrokeColor, 'none')) then
+    HasStroke := TGpColor.TryParseCssColorRgba(AItem.StrokeColor, StrokeCol);
+  if AItem.Tag = 'rect' then
+  begin
+    if IsGrad and HasFill then
+    begin
+      X0 := Round(R.Left);
+      Y0 := Round(R.Top);
+      X1 := Round(R.Left + R.Width);
+      Y1 := Round(R.Top + R.Height);
+      if X0 < 0 then X0 := 0;
+      if Y0 < 0 then Y0 := 0;
+      if X1 > ACanvas.Width then X1 := ACanvas.Width;
+      if Y1 > ACanvas.Height then Y1 := ACanvas.Height;
+      for Y := Y0 to Y1 - 1 do
+        for X := X0 to X1 - 1 do
+          ACanvas.SetPixel(X, Y, ColorAt(X));
+    end
+    else if HasFill then
+      ACanvas.FillRect(R, FillCol);
+    if HasStroke then
+    begin
+      PaintSvgSegment(ACanvas, R.Left, R.Top, R.Left + R.Width, R.Top, StrokeCol);
+      PaintSvgSegment(ACanvas, R.Left + R.Width, R.Top, R.Left + R.Width, R.Top + R.Height, StrokeCol);
+      PaintSvgSegment(ACanvas, R.Left + R.Width, R.Top + R.Height, R.Left, R.Top + R.Height, StrokeCol);
+      PaintSvgSegment(ACanvas, R.Left, R.Top + R.Height, R.Left, R.Top, StrokeCol);
+    end;
+    Exit;
+  end;
+  if (AItem.Tag = 'circle') or (AItem.Tag = 'ellipse') then
+  begin
+    CX := R.Left + R.Width / 2;
+    CY := R.Top + R.Height / 2;
+    RX := R.Width / 2;
+    RY := R.Height / 2;
+    if (RX <= 0) or (RY <= 0) then
+      Exit;
+    X0 := Round(R.Left);
+    Y0 := Round(R.Top);
+    X1 := Round(R.Left + R.Width);
+    Y1 := Round(R.Top + R.Height);
+    if X0 < 0 then X0 := 0;
+    if Y0 < 0 then Y0 := 0;
+    if X1 > ACanvas.Width then X1 := ACanvas.Width;
+    if Y1 > ACanvas.Height then Y1 := ACanvas.Height;
+    for Y := Y0 to Y1 - 1 do
+      for X := X0 to X1 - 1 do
+      begin
+        V := Sqr((X + 0.5 - CX) / RX) + Sqr((Y + 0.5 - CY) / RY);
+        if HasFill and (V <= 1) then
+          ACanvas.SetPixel(X, Y, ColorAt(X));
+        if HasStroke and (V > 0.85) and (V <= 1.15) then
+          ACanvas.SetPixel(X, Y, StrokeCol);
+      end;
+    Exit;
+  end;
+  // line / polyline / polygon / path: point-list shapes (37.j staged)
+  if Length(AItem.Points) = 0 then
+    Exit;
+  Closed := (AItem.Tag = 'polygon') or
+    ((Length(AItem.Points) >= 2) and (Abs(AItem.Points[0].X - AItem.Points[High(AItem.Points)].X) < 0.001) and
+     (Abs(AItem.Points[0].Y - AItem.Points[High(AItem.Points)].Y) < 0.001));
+  if (HasFill and (AItem.Tag = 'polygon')) or (HasFill and (AItem.Tag = 'path') and Closed) then
+  begin
+    MinX := AItem.Points[0].X;
+    MaxX := MinX;
+    MinY := AItem.Points[0].Y;
+    MaxY := MinY;
+    for I := 1 to High(AItem.Points) do
+    begin
+      if AItem.Points[I].X < MinX then MinX := AItem.Points[I].X;
+      if AItem.Points[I].X > MaxX then MaxX := AItem.Points[I].X;
+      if AItem.Points[I].Y < MinY then MinY := AItem.Points[I].Y;
+      if AItem.Points[I].Y > MaxY then MaxY := AItem.Points[I].Y;
+    end;
+    X0 := Round(MinX);
+    Y0 := Round(MinY);
+    X1 := Round(MaxX);
+    Y1 := Round(MaxY);
+    if X0 < 0 then X0 := 0;
+    if Y0 < 0 then Y0 := 0;
+    if X1 > ACanvas.Width then X1 := ACanvas.Width;
+    if Y1 > ACanvas.Height then Y1 := ACanvas.Height;
+    for Y := Y0 to Y1 - 1 do
+      for X := X0 to X1 - 1 do
+      begin
+        Inside := False;
+        for I := 0 to High(AItem.Points) - 1 do
+        begin
+          var Xi := AItem.Points[I].X;
+          var Yi := AItem.Points[I].Y;
+          var Xj := AItem.Points[I + 1].X;
+          var Yj := AItem.Points[I + 1].Y;
+          if ((Yi > Y) <> (Yj > Y)) and (X < (Xj - Xi) * (Y - Yi) / (Yj - Yi) + Xi) then
+            Inside := not Inside;
+        end;
+        if Inside then
+          ACanvas.SetPixel(X, Y, ColorAt(X));
+      end;
+  end;
+  if HasStroke or ((AItem.Tag = 'line') and (not HasFill)) then
+  begin
+    var SegCol := StrokeCol;
+    if (AItem.Tag = 'line') and not HasStroke then
+      SegCol := FillCol;
+    for I := 1 to High(AItem.Points) do
+      PaintSvgSegment(ACanvas, AItem.Points[I - 1].X, AItem.Points[I - 1].Y,
+        AItem.Points[I].X, AItem.Points[I].Y, SegCol);
+    if Closed and (Length(AItem.Points) >= 2) then
+      PaintSvgSegment(ACanvas, AItem.Points[High(AItem.Points)].X, AItem.Points[High(AItem.Points)].Y,
+        AItem.Points[0].X, AItem.Points[0].Y, SegCol);
+  end;
+  T := 0; // (kept for symmetry; gradient handled per-pixel above)
+end;
+
 class function TGpRendererSoft.Render(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
   const AClear: TGpRgba): TGpCanvas;
 var
@@ -364,12 +552,15 @@ var
   Col: TGpRgba;
 begin
   Result := TGpCanvas.Create(AWidth, AHeight, AClear);
-  // staged paint order: display-list order; background fills only
+  // staged paint order: display-list order (37.f stacking handled in Gp.Render)
   for I := 0 to ADisplayList.Count - 1 do
   begin
     It := ADisplayList.Item(I);
     if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
-      Result.FillRect(It.Rect, Col);
+      Result.FillRect(It.Rect, Col)
+    else if It.Kind = gpRenderSvgShape then
+      PaintSvgShape(Result, It);
+    // gpRenderClip: recorded in the display list; raster clipping is 39.d staged
   end;
 end;
 
