@@ -129,5 +129,39 @@ begin
     Doc.Free;
   end;
 
+  // ---- 30.b: document-level @import via ImportResolver ----
+  var Doc2 := TGpDocument.Create;
+  try
+    Doc2.URL := 'https://example.test/css/main.css';
+    var ImportCalls := 0;
+    Doc2.ImportResolver :=
+      function(const AUrl: string): TGpImportResult
+      begin
+        Inc(ImportCalls);
+        Result.Ok := False;
+        Result.Text := '';
+        if AUrl = 'https://example.test/css/base.css' then
+        begin
+          Result.Ok := True;
+          Result.Text := 'p { margin-top: 7px; }';
+        end;
+      end;
+    var Style2 := Doc2.CreateElement('style');
+    Style2.TextContent := '@import "base.css"; p { color: red; }';
+    Doc2.AppendChild(Style2);
+    var P2 := Doc2.CreateElement('p');
+    Doc2.AppendChild(P2);
+    var CSImp := Doc2.GetComputedStyle(P2);
+    try
+      Check(CSImp.GetPropertyValue('margin-top') = '7px', 'document import applies');
+      Check(CSImp.GetPropertyValue('color') = 'red', 'document import main rule intact');
+      Check(ImportCalls = 1, 'document import loaded once');
+    finally
+      CSImp.Free;
+    end;
+  finally
+    Doc2.Free;
+  end;
+
   Writeln('GpDomCssomTests PASS');
 end.

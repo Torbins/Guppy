@@ -1,4 +1,4 @@
-﻿{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
@@ -30,7 +30,7 @@ type
     gpCssString, gpCssBadString, gpCssUrl, gpCssBadUrl, gpCssNumber,      // Number set; Repr = source representation
     gpCssPercentage,  // Number set; Repr = source representation
     gpCssDimension,   // Number set; UnitName set; Repr = source representation
-    gpCssWhitespace, gpCssCdo, gpCssCdc, gpCssColon, gpCssSemicolon, gpCssComma, gpCssOpenSquare, gpCssCloseSquare, gpCssOpenParen, gpCssCloseParen, gpCssOpenBrace, gpCssCloseBrace, gpCssDelim);
+    gpCssWhitespace, gpCssCdo, gpCssCdc, gpCssColon, gpCssSemicolon, gpCssComma, gpCssOpenSquare, gpCssCloseSquare, gpCssOpenParen, gpCssCloseParen, gpCssOpenBrace, gpCssCloseBrace, gpCssDelim, gpCssUnicodeRange);
 
   TGpCssToken = record
     Kind: TGpCssTokenKind;
@@ -39,6 +39,8 @@ type
     UnitName: string;
     Repr: string;
     Flag: string;
+    RangeStart: Integer; // unicode-range tokens only (30.a)
+    RangeEnd: Integer;
     StartPos: Integer;  // 1-based inclusive in preprocessed source
     EndPos: Integer;    // 1-based exclusive
   end;
@@ -146,6 +148,7 @@ type
     FSelectors: TGpCssSelectorList;
     FDeclarations: TGpCssDeclarationList;
     FInvalidSelector: Boolean;
+    FNestedRules: TGpCssRuleList; // nested style/at rules from CSS Nesting (30.c), owned
     FStyleDecl: TGpCSSStyleDeclaration; // lazily created, owned by the rule (29.d)
     function GetStyle: TGpCSSStyleDeclaration;
     procedure SetSelectorText(const AValue: string);
@@ -156,6 +159,8 @@ type
     property Selectors: TGpCssSelectorList read FSelectors;
     property Declarations: TGpCssDeclarationList read FDeclarations;
     property InvalidSelector: Boolean read FInvalidSelector;
+    // Nested rules inside this rule's block (CSS Nesting, 30.c).
+    property NestedRules: TGpCssRuleList read FNestedRules;
     // CSSOM style object bound to this rule's declarations (29.c/d).
     property Style: TGpCSSStyleDeclaration read GetStyle;
   end;
@@ -189,12 +194,33 @@ type
     property HasBlock: Boolean read FHasBlock;
     property Declarations: TGpCssDeclarationList read FDeclarations;
     property NestedRules: TGpCssRuleList read FNestedRules;
+    // Descriptor lookup for @font-face/@property/@page blocks (30.b):
+    // case-insensitive name match over Declarations, '' when absent.
+    function DescriptorValue(const AName: string): string;
+    // @keyframes animation name (first prelude ident/string), else ''.
+    function AnimationName: string;
+    // @property registered name (prelude custom-property name), else ''.
+    function PropertyRuleName: string;
   end;
+
+  TGpCssNamespace = record
+    Prefix: string; // '' = default namespace
+    Url: string;
+  end;
+
+  // Loads an @import target (already resolved absolute) as CSS text (30.b).
+  TGpCssImportResult = record
+    Ok: Boolean;
+    Text: string;
+  end;
+
+  TGpCssImportLoadFunc = reference to function(const AUrl: string): TGpCssImportResult;
 
   TGpCssStyleSheet = class
   private
     FRules: TGpCssRuleList;
     FSource: string;
+    FNamespaces: TArray<TGpCssNamespace>; // @namespace declarations (30.b)
   public
     constructor Create;
     destructor Destroy; override;
@@ -203,6 +229,9 @@ type
     // CSSOM alias for Rules (29.d).
     property CssRules: TGpCssRuleList read FRules;
     property Source: string read FSource;
+    // @namespace rules preceding other rules (30.b); selector namespace
+    // matching itself is staged (31).
+    property Namespaces: TArray<TGpCssNamespace> read FNamespaces;
     // CSSOM mutation (29.d): parses ARuleText as one rule and inserts it
     // at AIndex (-1 = append); returns the index, or -1 when no rule
     // could be parsed (staged: spec throws SyntaxError).
@@ -262,6 +291,13 @@ type
     // joined by a space (29.c); non-custom names are lowercased.
     class function SerializeDeclarations(const ADecls: TGpCssDeclarationList): string; static;
 
+    // Resolves leading @import rules via ALoadFunc (30.b): cycle-safe,
+    // honors import position validity, and wraps imported rules in
+    // @layer/@supports/@media when the import carries conditions.
+    // Returns True when any import was applied.
+    class function ResolveImports(const ASheet: TGpCssStyleSheet; const ABaseUrl: string;
+      const ALoadFunc: TGpCssImportLoadFunc): Boolean; static;
+
     // selectors
     class function ParseSelectorList(const ASource: string): TGpCssSelectorList; static;
     class function SelectorText(const Sel: TGpCssComplexSelector): string; static; inline;
@@ -270,6 +306,11 @@ type
     class function Matches(const AElement: TGpElement; const ASelectorText: string): Boolean; static;
     class function MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean; static;
     class function MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean; static;
+
+    // Strict An+B microsyntax over the tokenizer (30.a); whitespace/sign
+    // placement follows the spec grammar (signs must touch their digits
+    // or the `n`, whitespace is allowed around the B sign).
+    class function TryParseAnPlusB(const S: string; out A, B: Integer): Boolean; static;
 
     // `@supports` evaluation (staged; known-prop + non-empty value, no full value grammar)
     class function Supports(const ACondition: string): Boolean; static;
@@ -291,6 +332,9 @@ function TGpCssMutationSerial: UInt64;
 
 implementation
 
+uses
+  Gp.Url; // @import resolution against the sheet base URL (30.b)
+
 var
   GCssMutationSerial: UInt64 = 0;
 
@@ -303,6 +347,8 @@ procedure BumpCssSerial;
 begin
   Inc(GCssMutationSerial);
 end;
+
+procedure CollectNamespaces(ASheet: TGpCssStyleSheet); forward;
 
 // ---------- character classes ----------
 
@@ -591,6 +637,12 @@ function TGpCssTokenizer.Next: TGpCssToken;
       end
       else if IsValidEscapeAt(FSrc, FPos) then
         Result := Result + ConsumeEscape(FSrc, FPos)
+      else if (C = '\') and (FPos = Length(FSrc)) then
+      begin
+        // lone backslash at EOF: escaped-codepoint consumption yields U+FFFD
+        Result := Result + #$FFFD;
+        Inc(FPos);
+      end
       else
         Break;
     end;
@@ -617,10 +669,12 @@ function TGpCssTokenizer.Next: TGpCssToken;
     UrlBuf: string;
     C: Char;
     Bad: Boolean;
+    Closed: Boolean;
   begin
     // FPos just past 'url('
     UrlBuf := '';
     Bad := False;
+    Closed := False;
     while (FPos <= Length(FSrc)) and IsWs(FSrc[FPos]) do
       Inc(FPos);
     while FPos <= Length(FSrc) do
@@ -629,6 +683,7 @@ function TGpCssTokenizer.Next: TGpCssToken;
       if C = ')' then
       begin
         Inc(FPos);
+        Closed := True;
         Break;
       end;
       if IsWs(C) then
@@ -640,6 +695,7 @@ function TGpCssTokenizer.Next: TGpCssToken;
         if FSrc[FPos] = ')' then
         begin
           Inc(FPos);
+          Closed := True;
           Break;
         end;
         Bad := True;
@@ -656,6 +712,13 @@ function TGpCssTokenizer.Next: TGpCssToken;
       begin
         if IsValidEscapeAt(FSrc, FPos) then
           UrlBuf := UrlBuf + ConsumeEscape(FSrc, FPos)
+        else if FPos = Length(FSrc) then
+        begin
+          // lone backslash at EOF: escape yields U+FFFD, url stays good
+          UrlBuf := UrlBuf + #$FFFD;
+          Inc(FPos);
+          Break;
+        end
         else
         begin
           Bad := True;
@@ -676,7 +739,10 @@ function TGpCssTokenizer.Next: TGpCssToken;
     Result.Number := 0;
     Result.UnitName := '';
     Result.Repr := '';
-    Result.Flag := '';
+    if (not Closed) and not Bad then
+      Result.Flag := 'eof' // unterminated at EOF (30.a adapter reports eof-in-url)
+    else
+      Result.Flag := '';
     Result.StartPos := AStart;
     Result.EndPos := FPos;
   end;
@@ -803,9 +869,10 @@ begin
   case C of
     '"', '''':
       begin
-        // string token РІР‚вЂќ robust re-implementation (no shared nested state)
+        // string token — robust re-implementation (no shared nested state)
         var StrBuf := '';
         var Bad := False;
+        var Closed := False;
         Inc(FPos); // past quote
         while FPos <= Length(FSrc) do
         begin
@@ -813,6 +880,7 @@ begin
           if Ch = C then
           begin
             Inc(FPos);
+            Closed := True;
             Break;
           end;
           if Ch = #10 then
@@ -824,6 +892,8 @@ begin
           begin
             if FPos + 1 > Length(FSrc) then
             begin
+              // trailing backslash at EOF in a string appends nothing
+              // (eof-in-string is reported via the eof flag)
               Inc(FPos);
               Break;
             end;
@@ -848,7 +918,10 @@ begin
         Result.Number := 0;
         Result.UnitName := '';
         Result.Repr := '';
-        Result.Flag := '';
+        if (not Closed) and not Bad then
+          Result.Flag := 'eof' // unterminated at EOF (30.a adapter reports eof-in-string)
+        else
+          Result.Flag := '';
         Result.StartPos := StartPos;
         Result.EndPos := FPos;
         Exit;
@@ -1055,6 +1128,71 @@ begin
     Result.EndPos := FPos;
     Exit;
   end;
+  // unicode-range: u+<hex/?/>[-<hex>] (CSS Syntax consume a unicode-range token)
+  if ((C = 'u') or (C = 'U')) and (PeekAt(1) = '+') and
+     (IsHexDigit(PeekAt(2)) or (PeekAt(2) = '?')) then
+  begin
+    var SaveUR := FPos;
+    Inc(FPos, 2); // past u+
+    var HexStr := '';
+    var Wild := 0;
+    while (FPos <= Length(FSrc)) and (Length(HexStr) + Wild < 6) and IsHexDigit(Cur) do
+    begin
+      HexStr := HexStr + Cur;
+      Inc(FPos);
+    end;
+    while (FPos <= Length(FSrc)) and (Length(HexStr) + Wild < 6) and (Cur = '?') do
+    begin
+      Inc(Wild);
+      Inc(FPos);
+    end;
+    var URStart, UREnd: Integer;
+    var HasRange := False;
+    if (Wild > 0) then
+    begin
+      // wildcards expand in place: U+4?? = U+0400..U+04FF
+      var PaddedStart := HexStr;
+      var PaddedEnd := HexStr;
+      var Q := 0;
+      for Q := 1 to Wild do
+      begin
+        PaddedStart := PaddedStart + '0';
+        PaddedEnd := PaddedEnd + 'F';
+      end;
+      URStart := StrToIntDef('$' + PaddedStart, 0);
+      UREnd := StrToIntDef('$' + PaddedEnd, 0);
+    end
+    else
+    begin
+      URStart := StrToIntDef('$' + HexStr, 0);
+      UREnd := URStart;
+      if (Cur = '-') and (FPos + 1 <= Length(FSrc)) and IsHexDigit(PeekAt(1)) then
+      begin
+        Inc(FPos); // past '-'
+        var EndHex := '';
+        while (FPos <= Length(FSrc)) and (Length(EndHex) < 6) and IsHexDigit(Cur) do
+        begin
+          EndHex := EndHex + Cur;
+          Inc(FPos);
+        end;
+        UREnd := StrToIntDef('$' + EndHex, 0);
+        HasRange := True;
+      end;
+    end;
+    // The u+<hex/?> pattern alone commits to a unicode-range token;
+    // following name chars tokenize separately (e.g. U+1000000 -> range + number 0).
+    Result.Kind := gpCssUnicodeRange;
+    Result.RangeStart := URStart;
+    Result.RangeEnd := UREnd;
+    Result.Value := '';
+    Result.Number := 0;
+    Result.UnitName := '';
+    Result.Repr := '';
+    Result.Flag := '';
+    Result.StartPos := StartPos;
+    Result.EndPos := FPos;
+    Exit;
+  end;
   // numeric
   if WouldStartNumber(FSrc, FPos) then
   begin
@@ -1216,6 +1354,12 @@ begin
       Result := '}';
     gpCssDelim:
       Result := T.Value;
+    gpCssUnicodeRange:
+      begin
+        Result := 'U+' + IntToHex(T.RangeStart, 1);
+        if T.RangeEnd <> T.RangeStart then
+          Result := Result + '-' + IntToHex(T.RangeEnd, 1);
+      end;
   else
     Result := '';
   end;
@@ -1295,6 +1439,8 @@ begin
   FDeclarations := ADeclarations;
   FSelectors := TGpCss.ParseSelectorList(ASelectorText);
   FInvalidSelector := (Trim(ASelectorText) = '') or (Length(FSelectors) = 0);
+  FNestedRules := TGpCssRuleList.Create(True);
+  FStyleDecl := nil;
 end;
 
 constructor TGpCssAtRule.Create(const AName, APrelude: string);
@@ -1376,12 +1522,14 @@ begin
   Parsed.FRules := nil;
   Parsed.Free;
   FSource := AText;
+  CollectNamespaces(Self);
   BumpCssSerial;
 end;
 
 destructor TGpCssStyleRule.Destroy;
 begin
   FreeAndNil(FStyleDecl);
+  FreeAndNil(FNestedRules);
   inherited Destroy;
 end;
 
@@ -1669,6 +1817,138 @@ begin
   end;
 end;
 
+// Parses a style-rule block's contents (CSS Nesting, 30.c): declarations
+// and nested qualified/at-rules in source order. A segment is a nested
+// rule when a top-level '{' precedes any ';' — except custom-property
+// declarations, whose values may contain {} blocks.
+procedure ParseBlockContents(const Toks: TGpCssTokenList; out ADecls: TGpCssDeclarationList; out ARules: TGpCssRuleList);
+var
+  Pos, N, I, J, Depth, SegStart, BracePos: Integer;
+  IsCustom: Boolean;
+  SegToks, PreludeToks, BlockToks: TGpCssTokenList;
+  SegDecls, SubDecls: TGpCssDeclarationList;
+  SubRules: TGpCssRuleList;
+  AtRule: TGpCssAtRule;
+  HadBlock: Boolean;
+begin
+  ADecls := nil;
+  ARules := TGpCssRuleList.Create(True);
+  N := Length(Toks);
+  Pos := 0;
+  while Pos < N do
+  begin
+    SkipWs(Toks, Pos);
+    if Pos >= N then
+      Break;
+    if Toks[Pos].Kind = gpCssEof then
+      Break;
+    if Toks[Pos].Kind = gpCssCloseBrace then
+      Break;
+    if Toks[Pos].Kind = gpCssSemicolon then
+    begin
+      Inc(Pos);
+      Continue;
+    end;
+    if Toks[Pos].Kind = gpCssAtKeyword then
+    begin
+      var AtName := Toks[Pos].Value;
+      Inc(Pos);
+      PreludeToks := CollectUntil(Toks, Pos, [gpCssSemicolon, gpCssOpenBrace, gpCssCloseBrace]);
+      AtRule := TGpCssAtRule.Create(AtName, '');
+      TrimWsEnds(PreludeToks);
+      AtRule.FPrelude := TGpCss.SerializeTokens(PreludeToks);
+      HadBlock := False;
+      BlockToks := nil;
+      if (Pos < N) and (Toks[Pos].Kind = gpCssOpenBrace) then
+      begin
+        Inc(Pos);
+        BlockToks := CollectBlock(Toks, Pos);
+        HadBlock := True;
+      end
+      else if (Pos < N) and (Toks[Pos].Kind = gpCssSemicolon) then
+        Inc(Pos);
+      if HadBlock then
+      begin
+        AtRule.FHasBlock := True;
+        AtRule.FRawBlock := TGpCss.SerializeTokens(BlockToks);
+        AtRule.FDeclarations := TGpCssParser.ParseDeclarationList(BlockToks);
+        var SubParser := TGpCssParser.Create(BlockToks);
+        try
+          AtRule.FNestedRules.Free;
+          AtRule.FNestedRules := SubParser.ParseRuleList(False, False);
+        finally
+          SubParser.Free;
+        end;
+      end;
+      ARules.Add(AtRule);
+      Continue;
+    end;
+    // lookahead: nested rule (top-level '{' before ';') or declaration?
+    SegStart := Pos;
+    BracePos := -1;
+    Depth := 0;
+    I := Pos;
+    while I < N do
+    begin
+      var K := Toks[I].Kind;
+      if K = gpCssEof then
+        Break;
+      if Depth = 0 then
+      begin
+        if K = gpCssOpenBrace then
+        begin
+          BracePos := I;
+          Break;
+        end;
+        if (K = gpCssSemicolon) or (K = gpCssCloseBrace) then
+          Break;
+      end;
+      if IsBalancingOpener(K) then
+        Inc(Depth)
+      else if (K = gpCssCloseParen) or (K = gpCssCloseSquare) or (K = gpCssCloseBrace) then
+      begin
+        if Depth > 0 then
+          Dec(Depth)
+        else
+          Break;
+      end;
+      Inc(I);
+    end;
+    IsCustom := False;
+    if (Toks[SegStart].Kind = gpCssIdent) and (Length(Toks[SegStart].Value) >= 2) and
+       (Toks[SegStart].Value[1] = '-') and (Toks[SegStart].Value[2] = '-') then
+    begin
+      J := SegStart + 1;
+      while (J < N) and (Toks[J].Kind = gpCssWhitespace) do
+        Inc(J);
+      IsCustom := (J < N) and (Toks[J].Kind = gpCssColon);
+    end;
+    if (BracePos >= 0) and not IsCustom then
+    begin
+      PreludeToks := Copy(Toks, SegStart, BracePos - SegStart);
+      TrimWsEnds(PreludeToks);
+      Pos := BracePos + 1;
+      BlockToks := CollectBlock(Toks, Pos);
+      ParseBlockContents(BlockToks, SubDecls, SubRules);
+      var StyleRule := TGpCssStyleRule.Create(TGpCss.SerializeTokens(PreludeToks), SubDecls);
+      StyleRule.FNestedRules.Free;
+      StyleRule.FNestedRules := SubRules;
+      ARules.Add(StyleRule);
+      Continue;
+    end;
+    // declaration segment
+    SegToks := CollectUntil(Toks, Pos, [gpCssSemicolon, gpCssCloseBrace]);
+    if (Pos < N) and (Toks[Pos].Kind = gpCssSemicolon) then
+      Inc(Pos);
+    SegDecls := TGpCssParser.ParseDeclarationList(SegToks);
+    for var D in SegDecls do
+    begin
+      SetLength(ADecls, Length(ADecls) + 1);
+      ADecls[High(ADecls)] := D;
+    end;
+  end;
+end;
+
 function TGpCssParser.ParseRuleList(const ATopLevel: Boolean; const AStopAtCloseBrace: Boolean): TGpCssRuleList;
 var
   N: Integer;
@@ -1764,8 +2044,13 @@ begin
     BlockToks := CollectBlock(FToks, FPos);
     TrimWsEnds(PreludeToks);
     SelectorText := TGpCss.SerializeTokens(PreludeToks);
-    Decls := ParseDeclarationList(BlockToks);
+    // CSS Nesting (30.c): the block may hold nested rules interleaved
+    // with declarations; nested rules land on the style rule.
+    var Nested: TGpCssRuleList;
+    ParseBlockContents(BlockToks, Decls, Nested);
     StyleRule := TGpCssStyleRule.Create(SelectorText, Decls);
+    StyleRule.FNestedRules.Free;
+    StyleRule.FNestedRules := Nested;
     Result.Add(StyleRule);
   end;
 end;
@@ -1794,6 +2079,7 @@ begin
   Result.FRules.Free;
 
   Result.FRules := TGpCssParser.ParseStyleSheetTokens(Toks);
+  CollectNamespaces(Result);
 end;
 
 class function TGpCss.ParseDeclarations(const ASource: string): TGpCssDeclarationList;
@@ -1835,6 +2121,346 @@ begin
       Result := Result + ' !important';
     Result := Result + ';';
   end;
+end;
+
+// ---------- at-rule descriptors + @namespace + @import (30.b) ----------
+
+function TGpCssAtRule.DescriptorValue(const AName: string): string;
+var
+  D: TGpCssDeclaration;
+begin
+  Result := '';
+  for D in FDeclarations do
+    if AsciiEqCI(D.Name, AName) then
+      Exit(D.Value);
+end;
+
+function FirstPreludeValue(const APrelude: string): string;
+var
+  Toks: TGpCssTokenList;
+  T: TGpCssToken;
+begin
+  Result := '';
+  Toks := TGpCss.Tokenize(APrelude);
+  for T in Toks do
+  begin
+    if T.Kind = gpCssWhitespace then
+      Continue;
+    if (T.Kind = gpCssIdent) or (T.Kind = gpCssString) or (T.Kind = gpCssUrl) then
+      Exit(T.Value);
+    Exit('');
+  end;
+end;
+
+function TGpCssAtRule.AnimationName: string;
+begin
+  Result := FirstPreludeValue(FPrelude);
+end;
+
+function TGpCssAtRule.PropertyRuleName: string;
+begin
+  Result := FirstPreludeValue(FPrelude);
+end;
+
+function ParseNamespacePrelude(const APrelude: string; out ANs: TGpCssNamespace): Boolean;
+var
+  Toks: TGpCssTokenList;
+  T: TGpCssToken;
+  Values: TArray<string>;
+begin
+  Result := False;
+  ANs.Prefix := '';
+  ANs.Url := '';
+  Toks := TGpCss.Tokenize(APrelude);
+  Values := nil;
+  for T in Toks do
+  begin
+    if (T.Kind = gpCssIdent) or (T.Kind = gpCssString) or (T.Kind = gpCssUrl) then
+    begin
+      SetLength(Values, Length(Values) + 1);
+      Values[High(Values)] := T.Value;
+    end;
+  end;
+  if Length(Values) = 1 then
+  begin
+    ANs.Url := Values[0];
+    Result := True;
+  end
+  else if Length(Values) = 2 then
+  begin
+    ANs.Prefix := Values[0];
+    ANs.Url := Values[1];
+    Result := True;
+  end;
+end;
+
+procedure CollectNamespaces(ASheet: TGpCssStyleSheet);
+var
+  I: Integer;
+  AR: TGpCssAtRule;
+  LName: string;
+  Ns: TGpCssNamespace;
+begin
+  ASheet.FNamespaces := nil;
+  for I := 0 to ASheet.FRules.Count - 1 do
+  begin
+    if ASheet.FRules[I].Kind <> gpCssRuleAt then
+      Break;
+    AR := TGpCssAtRule(ASheet.FRules[I]);
+    LName := AsciiLower(AR.Name);
+    if (LName = 'charset') or (LName = 'import') then
+      Continue;
+    if LName <> 'namespace' then
+      Break;
+    if ParseNamespacePrelude(AR.Prelude, Ns) then
+    begin
+      SetLength(ASheet.FNamespaces, Length(ASheet.FNamespaces) + 1);
+      ASheet.FNamespaces[High(ASheet.FNamespaces)] := Ns;
+    end;
+  end;
+end;
+
+function ResolveImportUrl(const ABase, ATarget: string): string;
+var
+  B, U: TGpUrl;
+begin
+  Result := ATarget;
+  if (ABase <> '') and TGpUrl.TryParse(ABase, B) and TGpUrl.TryResolve(B, ATarget, U) then
+    Result := U.Serialize;
+end;
+
+procedure ParseImportPrelude(const APrelude: string; out ATarget, ALayerName, ASupportsCond, AMedia: string;
+  out ALayerPresent, ALayerAnonymous: Boolean);
+var
+  Toks: TGpCssTokenList;
+  I, N, Depth, Start: Integer;
+  ParenToks: TGpCssTokenList;
+begin
+  ATarget := '';
+  ALayerName := '';
+  ASupportsCond := '';
+  AMedia := '';
+  ALayerPresent := False;
+  ALayerAnonymous := False;
+  Toks := TGpCss.Tokenize(APrelude);
+  N := Length(Toks);
+  I := 0;
+  while (I < N) and (Toks[I].Kind = gpCssWhitespace) do
+    Inc(I);
+  if I >= N then
+    Exit;
+  if (Toks[I].Kind = gpCssUrl) or (Toks[I].Kind = gpCssString) then
+  begin
+    ATarget := Toks[I].Value;
+    Inc(I);
+  end
+  else
+    Exit;
+  while I < N do
+  begin
+    while (I < N) and (Toks[I].Kind = gpCssWhitespace) do
+      Inc(I);
+    if I >= N then
+      Break;
+    if (Toks[I].Kind = gpCssIdent) and AsciiEqCI(Toks[I].Value, 'layer') then
+    begin
+      ALayerPresent := True;
+      ALayerAnonymous := True;
+      Inc(I);
+      while (I < N) and (Toks[I].Kind = gpCssWhitespace) do
+        Inc(I);
+      if (I < N) and (Toks[I].Kind = gpCssOpenParen) then
+      begin
+        Inc(I);
+        Depth := 1;
+        ParenToks := nil;
+        while (I < N) and (Depth > 0) do
+        begin
+          if Toks[I].Kind = gpCssOpenParen then
+            Inc(Depth)
+          else if Toks[I].Kind = gpCssCloseParen then
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+            begin
+              Inc(I);
+              Break;
+            end;
+          end;
+          SetLength(ParenToks, Length(ParenToks) + 1);
+          ParenToks[High(ParenToks)] := Toks[I];
+          Inc(I);
+        end;
+        ALayerName := Trim(TGpCss.SerializeTokens(ParenToks));
+        ALayerAnonymous := False;
+      end;
+      Continue;
+    end;
+    if (Toks[I].Kind = gpCssFunction) and AsciiEqCI(Toks[I].Value, 'supports') then
+    begin
+      Inc(I);
+      Depth := 1;
+      ParenToks := nil;
+      while (I < N) and (Depth > 0) do
+      begin
+        if (Toks[I].Kind = gpCssOpenParen) or (Toks[I].Kind = gpCssFunction) then
+          Inc(Depth)
+        else if Toks[I].Kind = gpCssCloseParen then
+        begin
+          Dec(Depth);
+          if Depth = 0 then
+          begin
+            Inc(I);
+            Break;
+          end;
+        end;
+        SetLength(ParenToks, Length(ParenToks) + 1);
+        ParenToks[High(ParenToks)] := Toks[I];
+        Inc(I);
+      end;
+      ASupportsCond := Trim(TGpCss.SerializeTokens(ParenToks));
+      Continue;
+    end;
+    // whatever remains is the media query list
+    Start := I;
+    while I < N do
+      Inc(I);
+    AMedia := Trim(TGpCss.SerializeTokens(Copy(Toks, Start, N - Start)));
+    Break;
+  end;
+end;
+
+function WrapImportRules(ARules: TGpCssRuleList; const ALayerName, ASupportsCond, AMedia: string;
+  ALayerPresent, ALayerAnonymous: Boolean): TGpCssRuleList;
+var
+  AR: TGpCssAtRule;
+
+  function Wrap(const AName, APrelude: string; const AInner: TGpCssRuleList): TGpCssRuleList;
+  begin
+    AR := TGpCssAtRule.Create(AName, APrelude);
+    AR.FHasBlock := True;
+    AR.FNestedRules.Free;
+    AR.FNestedRules := AInner;
+    Result := TGpCssRuleList.Create(True);
+    Result.Add(AR);
+  end;
+
+begin
+  Result := ARules;
+  if AMedia <> '' then
+    Result := Wrap('media', AMedia, Result);
+  if ASupportsCond <> '' then
+    Result := Wrap('supports', '(' + ASupportsCond + ')', Result);
+  if ALayerPresent then
+  begin
+    if ALayerAnonymous then
+      Result := Wrap('layer', '', Result)
+    else
+      Result := Wrap('layer', ALayerName, Result);
+  end;
+end;
+
+function ResolveImportsInto(const ASheet: TGpCssStyleSheet; const ABaseUrl: string;
+  const ALoadFunc: TGpCssImportLoadFunc; var AVisited: TArray<string>): Boolean;
+var
+  I, J: Integer;
+  InPhase: Boolean;
+  R: TGpCssRule;
+  AR: TGpCssAtRule;
+  LName, Target, LayerName, SupportsCond, Media, Resolved, Text: string;
+  LayerPresent, LayerAnonymous, Seen: Boolean;
+  NewRules, Wrapped, BaseList: TGpCssRuleList;
+  Imported: TGpCssStyleSheet;
+  W: TGpCssRule;
+begin
+  Result := False;
+  if (ASheet = nil) or not Assigned(ALoadFunc) then
+    Exit;
+  InPhase := True;
+  NewRules := TGpCssRuleList.Create(True);
+  I := 0;
+  while I < ASheet.FRules.Count do
+  begin
+    R := ASheet.FRules[I];
+    AR := nil;
+    LName := '';
+    if R.Kind = gpCssRuleAt then
+    begin
+      AR := TGpCssAtRule(R);
+      LName := AsciiLower(AR.Name);
+    end;
+    if InPhase and (AR <> nil) and ((LName = 'import') or (LName = 'charset') or
+       (LName = 'namespace') or ((LName = 'layer') and not AR.HasBlock)) then
+    begin
+      if LName = 'import' then
+      begin
+        ParseImportPrelude(AR.Prelude, Target, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+        if Target <> '' then
+        begin
+          Resolved := ResolveImportUrl(ABaseUrl, Target);
+          Seen := False;
+          for J := 0 to High(AVisited) do
+            if AVisited[J] = Resolved then
+            begin
+              Seen := True;
+              Break;
+            end;
+          if not Seen then
+          begin
+            SetLength(AVisited, Length(AVisited) + 1);
+            AVisited[High(AVisited)] := Resolved;
+            var LoadResult := ALoadFunc(Resolved);
+            Text := LoadResult.Text;
+            if LoadResult.Ok then
+            begin
+              Imported := TGpCss.ParseStyleSheet(Text);
+              try
+                ResolveImportsInto(Imported, Resolved, ALoadFunc, AVisited);
+                BaseList := TGpCssRuleList.Create(True);
+                while Imported.FRules.Count > 0 do
+                begin
+                  W := TGpCssRule(Imported.FRules.Extract(Imported.FRules[0]));
+                  BaseList.Add(W);
+                end;
+                Wrapped := WrapImportRules(BaseList, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+                while Wrapped.Count > 0 do
+                begin
+                  W := TGpCssRule(Wrapped.Extract(Wrapped[0]));
+                  NewRules.Add(W);
+                end;
+                Wrapped.Free;
+                Result := True;
+              finally
+                Imported.Free;
+              end;
+            end;
+          end;
+        end;
+        // the @import rule itself is consumed by resolution
+      end
+      else
+        NewRules.Add(TGpCssRule(ASheet.FRules.Extract(R)));
+    end
+    else
+    begin
+      InPhase := False;
+      NewRules.Add(TGpCssRule(ASheet.FRules.Extract(R)));
+    end;
+    Inc(I);
+  end;
+  ASheet.FRules.Free;
+  ASheet.FRules := NewRules;
+  if Result then
+    BumpCssSerial;
+end;
+
+class function TGpCss.ResolveImports(const ASheet: TGpCssStyleSheet; const ABaseUrl: string;
+  const ALoadFunc: TGpCssImportLoadFunc): Boolean;
+var
+  Visited: TArray<string>;
+begin
+  Visited := nil;
+  Result := ResolveImportsInto(ASheet, ABaseUrl, ALoadFunc, Visited);
 end;
 
 // ---------- selector parsing ----------
@@ -1895,102 +2521,230 @@ begin
     Inc(FPos);
 end;
 
-// An+B microsyntax
-function ParseAnPlusB(const S: string; var A, B: Integer): Boolean;
-var
-  T: string;
-  I, N, NumStart, Val: Integer;
-  HaveN: Boolean;
+// An+B microsyntax (strict, token-based; 30.a)
+function IsIntegerRepr(const T: TGpCssToken): Boolean;
 begin
-  T := AsciiLower(Trim(S));
-  // strip 'of selector' suffix (unsupported for matching; parse An+B part only)
-  var OfPos := Pos(' of ', T);
-  if OfPos > 0 then
-    T := Trim(Copy(T, 1, OfPos - 1));
-  if T = 'odd' then
+  Result := (Pos('.', T.Repr) = 0) and (Pos('e', T.Repr) = 0) and (Pos('E', T.Repr) = 0) and
+    (T.Number = Trunc(T.Number));
+end;
+
+class function TGpCss.TryParseAnPlusB(const S: string; out A, B: Integer): Boolean;
+var
+  Toks: TGpCssTokenList;
+  I, N, Sign: Integer;
+
+  procedure SkipWs(var J: Integer);
   begin
+    while (J < N) and (Toks[J].Kind = gpCssWhitespace) do
+      Inc(J);
+  end;
+
+  function AtEnd(J: Integer): Boolean;
+  begin
+    SkipWs(J);
+    Result := J >= N;
+  end;
+
+begin
+  Result := False;
+  A := 0;
+  B := 0;
+  Toks := Tokenize(S);
+  // drop EOF token(s)
+  var M := 0;
+  var K: TGpCssToken;
+  var WithoutEof: TGpCssTokenList := nil;
+  for K in Toks do
+    if K.Kind <> gpCssEof then
+    begin
+      SetLength(WithoutEof, M + 1);
+      WithoutEof[M] := K;
+      Inc(M);
+    end;
+  Toks := WithoutEof;
+  N := Length(Toks);
+  I := 0;
+  SkipWs(I);
+  if I >= N then
+    Exit;
+  // odd / even
+  if (Toks[I].Kind = gpCssIdent) and AsciiEqCI(Toks[I].Value, 'odd') then
+  begin
+    Inc(I);
+    if not AtEnd(I) then
+      Exit;
     A := 2;
     B := 1;
     Exit(True);
   end;
-  if T = 'even' then
+  if (Toks[I].Kind = gpCssIdent) and AsciiEqCI(Toks[I].Value, 'even') then
   begin
+    Inc(I);
+    if not AtEnd(I) then
+      Exit;
     A := 2;
     B := 0;
     Exit(True);
   end;
-  // replace internal whitespace
-  T := StringReplace(T, ' ', '', [rfReplaceAll]);
-  T := StringReplace(T, #9, '', [rfReplaceAll]);
-  T := StringReplace(T, #10, '', [rfReplaceAll]);
-  N := Length(T);
-  if N = 0 then
-    Exit(False);
-  // find 'n'
-  HaveN := False;
-  var NPos := 0;
-  for I := 1 to N do
-    if T[I] = 'n' then
-    begin
-      HaveN := True;
-      NPos := I;
-      Break;
-    end;
-  if not HaveN then
+  // consume the A part
+  if Toks[I].Kind = gpCssNumber then
   begin
-    // pure integer
-    if (T[1] = '+') or (T[1] = '-') then
-      NumStart := 2
-    else
-      NumStart := 1;
-    if NumStart > N then
-      Exit(False);
-    for I := NumStart to N do
-      if not IsDigit(T[I]) then
-        Exit(False);
-    Val := StrToInt(T);
+    if not IsIntegerRepr(Toks[I]) then
+      Exit;
     A := 0;
-    B := Val;
+    B := Round(Toks[I].Number);
+    Inc(I);
+    if not AtEnd(I) then
+      Exit;
     Exit(True);
   end;
-  // a-part before n
-  if NPos = 1 then
-    A := 1
-  else if (NPos = 2) and (T[1] = '-') then
-    A := -1
-  else if (NPos = 2) and (T[1] = '+') then
-    A := 1
-  else
+  // The A part may carry a B suffix glued into the same token
+  // (dimension unit `n-1`, ident `-n-1`): Rest holds that suffix.
+  var Rest: string := '';
+  if Toks[I].Kind = gpCssDimension then
   begin
-    var APart := Copy(T, 1, NPos - 1);
-    if APart = '-' then
-      A := -1
-    else if APart = '+' then
+    var U := LowerCase(Toks[I].UnitName);
+    if (Length(U) < 1) or (U[1] <> 'n') then
+      Exit;
+    if not IsIntegerRepr(Toks[I]) then
+      Exit;
+    A := Round(Toks[I].Number);
+    Rest := Copy(U, 2, MaxInt);
+    Inc(I);
+  end
+  else if Toks[I].Kind = gpCssIdent then
+  begin
+    var V := LowerCase(Toks[I].Value);
+    if V = 'n' then
       A := 1
-    else if TryStrToInt(APart, Val) then
-      A := Val
-    else
-      Exit(False);
-  end;
-  // b-part after n
-  if NPos = N then
-    B := 0
-  else
-  begin
-    var BPart := Copy(T, NPos + 1, N - NPos);
-    if BPart = '' then
-      B := 0
-    else
+    else if V = '-n' then
+      A := -1
+    else if V.StartsWith('n') and (Length(V) > 1) and ((V[2] = '+') or (V[2] = '-')) then
     begin
-      if (BPart[1] <> '+') and (BPart[1] <> '-') then
-        Exit(False);
-      if TryStrToInt(BPart, Val) then
-        B := Val
+      A := 1;
+      Rest := Copy(V, 2, MaxInt);
+    end
+    else if V.StartsWith('-n') and (Length(V) > 2) and ((V[3] = '+') or (V[3] = '-')) then
+    begin
+      A := -1;
+      Rest := Copy(V, 3, MaxInt);
+    end
+    else
+      Exit;
+    Inc(I);
+  end
+  else if (Toks[I].Kind = gpCssDelim) and ((Toks[I].Value = '+') or (Toks[I].Value = '-')) then
+  begin
+    // sign must touch the n (no whitespace token between)
+    if Toks[I].Value = '+' then
+      Sign := 1
+    else
+      Sign := -1;
+    Inc(I);
+    if (I >= N) or (Toks[I].Kind <> gpCssIdent) then
+      Exit;
+    var V2 := LowerCase(Toks[I].Value);
+    if V2 = 'n' then
+      A := Sign
+    else if V2.StartsWith('n') and (Length(V2) > 1) and ((V2[2] = '+') or (V2[2] = '-')) then
+    begin
+      A := Sign;
+      Rest := Copy(V2, 2, MaxInt);
+    end
+    else
+      Exit;
+    Inc(I);
+  end
+  else
+    Exit;
+  // B suffix glued into the A token: [+-]digits, or a lone sign whose
+  // magnitude is the following number token.
+  if Rest <> '' then
+  begin
+    if (Rest = '+') or (Rest = '-') then
+    begin
+      if Rest = '+' then
+        Sign := 1
       else
-        Exit(False);
+        Sign := -1;
+      SkipWs(I);
+      if (I >= N) or (Toks[I].Kind <> gpCssNumber) then
+        Exit;
+      if not IsIntegerRepr(Toks[I]) then
+        Exit;
+      if (Length(Toks[I].Repr) > 0) and ((Toks[I].Repr[1] = '+') or (Toks[I].Repr[1] = '-')) then
+        Exit; // double sign
+      B := Sign * Round(Toks[I].Number);
+      Inc(I);
+      if not AtEnd(I) then
+        Exit;
+      Exit(True);
     end;
+    var DigitsOk := (Length(Rest) >= 2) and ((Rest[1] = '+') or (Rest[1] = '-'));
+    var D := 2;
+    while DigitsOk and (D <= Length(Rest)) do
+    begin
+      if not IsDigit(Rest[D]) then
+        DigitsOk := False;
+      Inc(D);
+    end;
+    if not DigitsOk then
+      Exit;
+    B := StrToIntDef(Rest, 0);
+    if not AtEnd(I) then
+      Exit;
+    Exit(True);
   end;
-  Result := True;
+  // optional B part
+  SkipWs(I);
+  if I >= N then
+  begin
+    B := 0;
+    Exit(True);
+  end;
+  if Toks[I].Kind = gpCssNumber then
+  begin
+    if not IsIntegerRepr(Toks[I]) then
+      Exit;
+    B := Round(Toks[I].Number);
+    Inc(I);
+    if not AtEnd(I) then
+      Exit;
+    Exit(True);
+  end;
+  if (Toks[I].Kind = gpCssDelim) and ((Toks[I].Value = '+') or (Toks[I].Value = '-')) then
+  begin
+    if Toks[I].Value = '+' then
+      Sign := 1
+    else
+      Sign := -1;
+    Inc(I);
+    SkipWs(I);
+    if (I >= N) or (Toks[I].Kind <> gpCssNumber) then
+      Exit;
+    if not IsIntegerRepr(Toks[I]) then
+      Exit;
+    B := Sign * Round(Toks[I].Number);
+    Inc(I);
+    if not AtEnd(I) then
+      Exit;
+    Exit(True);
+  end;
+  Result := False;
+end;
+
+function ParseAnPlusB(const S: string; var A, B: Integer): Boolean;
+var
+  T: string;
+  OfPos: Integer;
+begin
+  // Selector nth arguments may carry a trailing `of <selector>` (31.c
+  // staged: parsed off, matching uses sibling indices only).
+  T := S;
+  OfPos := Pos(' of ', LowerCase(T));
+  if OfPos > 0 then
+    T := Copy(T, 1, OfPos - 1);
+  Result := TGpCss.TryParseAnPlusB(T, A, B);
 end;
 
 function TGpCssSelParser.ParseSimpleSelector(var Simple: TGpCssSimpleSelector): Boolean;
@@ -2167,7 +2921,7 @@ begin
         ArgToks := nil;
         while FPos < Length(FToks) do
         begin
-          if FToks[FPos].Kind = gpCssOpenParen then
+          if (FToks[FPos].Kind = gpCssOpenParen) or (FToks[FPos].Kind = gpCssFunction) then
             Inc(Depth)
           else if FToks[FPos].Kind = gpCssCloseParen then
           begin
@@ -2231,7 +2985,7 @@ begin
       ArgToks := nil;
       while FPos < Length(FToks) do
       begin
-        if FToks[FPos].Kind = gpCssOpenParen then
+        if (FToks[FPos].Kind = gpCssOpenParen) or (FToks[FPos].Kind = gpCssFunction) then
           Inc(Depth)
         else if FToks[FPos].Kind = gpCssCloseParen then
         begin
@@ -3235,7 +3989,10 @@ end;
 
 type
   TGpCssFlatRule = record
-    Rule: TGpCssStyleRule;
+    Rule: TGpCssStyleRule; // nil for synthetic at-rule-declaration entries (30.c)
+    Decls: TGpCssDeclarationList; // assigned only for synthetic entries
+    Selectors: TGpCssSelectorList; // assigned when HasSelectors (nesting-resolved)
+    HasSelectors: Boolean;
     Layered: Boolean;    // inside a named/anonymous @layer
     LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
   end;
@@ -3315,14 +4072,138 @@ begin
     Result := Parent + '.' + Child;
 end;
 
+function SplitSelectorListTop(const S: string): TArray<string>;
+var
+  I, Depth, Start: Integer;
+  C, Quote: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Quote := #0;
+  Start := 1;
+  for I := 1 to Length(S) + 1 do
+  begin
+    C := #0;
+    if I <= Length(S) then
+      C := S[I];
+    if Quote <> #0 then
+    begin
+      if (C = Quote) and (I >= 2) and (S[I - 1] <> '\') then
+        Quote := #0;
+    end
+    else if (C = '"') or (C = '''') then
+      Quote := C
+    else if (C = '(') or (C = '[') then
+      Inc(Depth)
+    else if (C = ')') or (C = ']') then
+    begin
+      if Depth > 0 then
+        Dec(Depth);
+    end;
+    if (I > Length(S)) or ((C = ',') and (Depth = 0) and (Quote = #0)) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Trim(Copy(S, Start, I - Start));
+      Start := I + 1;
+    end;
+  end;
+end;
+
+// CSS Nesting desugaring (30.c): `&` becomes `:is(parent)`, a selector
+// without `&` is a descendant selector, and a leading combinator anchors
+// to the parent the same way.
+function ResolveNestedSelectorText(const AParent, ANested: string): string;
+var
+  Parts: TArray<string>;
+  Part, OutPart, Anchor: string;
+  I, BracketDepth: Integer;
+  C, Quote: Char;
+  HasAmp: Boolean;
+begin
+  Anchor := ':is(' + Trim(AParent) + ')';
+  Parts := SplitSelectorListTop(ANested);
+  Result := '';
+  for Part in Parts do
+  begin
+    if Trim(Part) = '' then
+      Continue;
+    HasAmp := False;
+    BracketDepth := 0;
+    Quote := #0;
+    for I := 1 to Length(Part) do
+    begin
+      C := Part[I];
+      if Quote <> #0 then
+      begin
+        if (C = Quote) and (I >= 2) and (Part[I - 1] <> '\') then
+          Quote := #0;
+      end
+      else if (C = '"') or (C = '''') then
+        Quote := C
+      else if C = '[' then
+        Inc(BracketDepth)
+      else if C = ']' then
+      begin
+        if BracketDepth > 0 then
+          Dec(BracketDepth);
+      end
+      else if (C = '&') and (BracketDepth = 0) then
+        HasAmp := True;
+    end;
+    if HasAmp then
+    begin
+      OutPart := '';
+      BracketDepth := 0;
+      Quote := #0;
+      for I := 1 to Length(Part) do
+      begin
+        C := Part[I];
+        if Quote <> #0 then
+        begin
+          if (C = Quote) and (I >= 2) and (Part[I - 1] <> '\') then
+            Quote := #0;
+          OutPart := OutPart + C;
+        end
+        else if (C = '"') or (C = '''') then
+        begin
+          Quote := C;
+          OutPart := OutPart + C;
+        end
+        else if C = '[' then
+        begin
+          Inc(BracketDepth);
+          OutPart := OutPart + C;
+        end
+        else if C = ']' then
+        begin
+          if BracketDepth > 0 then
+            Dec(BracketDepth);
+          OutPart := OutPart + C;
+        end
+        else if (C = '&') and (BracketDepth = 0) then
+          OutPart := OutPart + Anchor
+        else
+          OutPart := OutPart + C;
+      end;
+    end
+    else
+      OutPart := Anchor + ' ' + Part;
+    if Result <> '' then
+      Result := Result + ', ';
+    Result := Result + OutPart;
+  end;
+end;
+
 procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; const CurrentLayer: string;
+  const AParentText: string;
   var Flat: TArray<TGpCssFlatRule>; var LayerNames: TArray<string>; var AnonCounter: Integer);
 var
   R: TGpCssRule;
   AR: TGpCssAtRule;
   I: Integer;
-  LName, ChildLayer, PreludeName: string;
+  LName, ChildLayer, PreludeName, ResolvedText: string;
   Names: TArray<string>;
+  Recurse: Boolean;
 begin
   if Rules = nil then
     Exit;
@@ -3333,30 +4214,38 @@ begin
       Continue;
     if R.Kind = gpCssRuleStyle then
     begin
+      var StyleRule := TGpCssStyleRule(R);
+      ResolvedText := StyleRule.SelectorText;
       SetLength(Flat, Length(Flat) + 1);
-      Flat[High(Flat)].Rule := TGpCssStyleRule(R);
+      Flat[High(Flat)].Rule := StyleRule;
+      Flat[High(Flat)].Decls := nil;
       Flat[High(Flat)].Layered := CurrentLayer <> '';
       Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, CurrentLayer);
+      if AParentText <> '' then
+      begin
+        ResolvedText := ResolveNestedSelectorText(AParentText, ResolvedText);
+        Flat[High(Flat)].HasSelectors := True;
+        Flat[High(Flat)].Selectors := TGpCss.ParseSelectorList(ResolvedText);
+      end
+      else
+        Flat[High(Flat)].HasSelectors := False;
+      // nested rules resolve against this rule's resolved selector (30.c)
+      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, Flat, LayerNames, AnonCounter);
       Continue;
     end;
-    // at-rule contexts (staging)
+    // at-rule contexts
     AR := TGpCssAtRule(R);
     LName := AsciiLower(AR.Name);
+    ChildLayer := CurrentLayer;
+    Recurse := False;
     if (LName = 'supports') then
-    begin
-      if TGpCss.Supports(AR.Prelude) then
-        AddStyleRules(AR.NestedRules, Ctx, CurrentLayer, Flat, LayerNames, AnonCounter);
-    end
+      Recurse := TGpCss.Supports(AR.Prelude)
     else if (LName = 'media') then
-    begin
-      if TGpCss.MediaMatches(AR.Prelude, Ctx) then
-        AddStyleRules(AR.NestedRules, Ctx, CurrentLayer, Flat, LayerNames, AnonCounter);
-    end
+      Recurse := TGpCss.MediaMatches(AR.Prelude, Ctx)
     else if (LName = 'layer') then
     begin
       if AR.HasBlock then
       begin
-        // block form: named (dotted) or anonymous layer
         PreludeName := NormalizeLayerName(AR.Prelude);
         if PreludeName = '' then
         begin
@@ -3365,7 +4254,7 @@ begin
         end;
         ChildLayer := ChildLayerName(CurrentLayer, PreludeName);
         RegisterLayerPath(LayerNames, ChildLayer);
-        AddStyleRules(AR.NestedRules, Ctx, ChildLayer, Flat, LayerNames, AnonCounter);
+        Recurse := True;
       end
       else
       begin
@@ -3374,8 +4263,36 @@ begin
         for var J := 0 to High(Names) do
           RegisterLayerPath(LayerNames, ChildLayerName(CurrentLayer, Names[J]));
       end;
+    end
+    else if (LName = 'container') then
+    begin
+      // 30.b/35: container queries evaluate against container context,
+      // which does not exist yet — inner rules never apply (explicit).
+      Recurse := False;
+    end
+    else if (LName = 'page') then
+    begin
+      // 30.b: @page is explicitly ignored in the document cascade.
+      Recurse := False;
     end;
-    // other at-rules: no nested cascade staged
+    // other at-rules (@import handled at resolve time, @font-face /
+    // @keyframes / @property descriptors consumed later): no cascade.
+    if Recurse then
+    begin
+      // Declarations directly inside an at-rule nested in a style rule
+      // apply to the parent selector (CSS Nesting).
+      if (AParentText <> '') and AR.HasBlock and (Length(AR.Declarations) > 0) then
+      begin
+        SetLength(Flat, Length(Flat) + 1);
+        Flat[High(Flat)].Rule := nil;
+        Flat[High(Flat)].Decls := AR.Declarations;
+        Flat[High(Flat)].HasSelectors := True;
+        Flat[High(Flat)].Selectors := TGpCss.ParseSelectorList(AParentText);
+        Flat[High(Flat)].Layered := ChildLayer <> '';
+        Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, ChildLayer);
+      end;
+      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, Flat, LayerNames, AnonCounter);
+    end;
   end;
 end;
 
@@ -3455,23 +4372,41 @@ begin
     Sheet := ASheets[K];
     if Sheet = nil then
       Continue;
-    AddStyleRules(Sheet.Rules, AMediaContext, '', Flat, LayerNames, AnonCounter);
+    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Flat, LayerNames, AnonCounter);
   end;
   for I := 0 to High(Flat) do
   begin
     StyleRule := Flat[I].Rule;
-    if StyleRule.InvalidSelector then
+    if (StyleRule <> nil) and StyleRule.InvalidSelector and not Flat[I].HasSelectors then
       Continue;
-    // find specificity of matching selector in list
-    for J := 0 to High(StyleRule.Selectors) do
+    // declarations/selectors: nesting-resolved overrides win when present
+    var FlatDecls: TGpCssDeclarationList;
+    var FlatSelectors: TGpCssSelectorList;
+    if StyleRule = nil then
     begin
-      Sel := StyleRule.Selectors[J];
+      FlatDecls := Flat[I].Decls;
+      FlatSelectors := Flat[I].Selectors;
+    end
+    else if Flat[I].HasSelectors then
+    begin
+      FlatDecls := StyleRule.Declarations;
+      FlatSelectors := Flat[I].Selectors;
+    end
+    else
+    begin
+      FlatDecls := StyleRule.Declarations;
+      FlatSelectors := StyleRule.Selectors;
+    end;
+    // find specificity of matching selector in list
+    for J := 0 to High(FlatSelectors) do
+    begin
+      Sel := FlatSelectors[J];
       if TGpCss.MatchesComplex(AElement, Sel) then
       begin
         Spec := TGpCss.SpecificityOf(Sel);
-        for var D := 0 to High(StyleRule.Declarations) do
+        for var D := 0 to High(FlatDecls) do
         begin
-          Decl := StyleRule.Declarations[D];
+          Decl := FlatDecls[D];
           AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order, Flat[I].Layered, Flat[I].LayerOrder);
           Inc(Order);
         end;

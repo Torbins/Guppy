@@ -7,9 +7,10 @@ Data-driven runs of imported upstream test data against GeckoPas. They report co
 | `GpWptUrlTests` | `data/url/urltestdata.json` (WHATWG URL) | `expectations/url.txt` | 16.a |
 | `GpHtml5libTreeTests` | `data/html5lib-tree/*.dat` (html5lib tree construction) | `expectations/html5lib-tree.txt` | 23.a |
 | `GpHtml5libTokenizerTests` | `data/html5lib-tokenizer/*.test` (html5lib tokenizer) | `expectations/html5lib-tokenizer.txt` | 21.a |
+| `GpCssParsingTests` | `data/css-parsing/*.json` (css-parsing-tests, CSS Syntax 3) | `expectations/css-parsing.txt` | 30.a |
 | `GpConformanceHarnessTests` | — (self-tests of the harness) | — | R8 |
 
-Shared code: `Gp.Conformance.pas` (results, expectations, report, CLI), `Gp.Conformance.Html5lib.pas` (`.dat` reader, `Gp.Dom` → html5lib tree dump, canonical token form for expected output and for `Gp.Html.Tokenizer` output). Test support only, not engine code.
+Shared code: `Gp.Conformance.pas` (results, expectations, report, CLI), `Gp.Conformance.Html5lib.pas` (`.dat` reader, `Gp.Dom` → html5lib tree dump, canonical token form for expected output and for `Gp.Html.Tokenizer` output), `Gp.Conformance.CssParsing.pas` (token → component-value dump + CSS Syntax algorithm walkers over `Gp.Css` tokens). Test support only, not engine code.
 
 ## Rules
 
@@ -38,5 +39,6 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 | WHATWG URL | 322 | 582 | 0 | 904 | 2026-12-02 |
 | html5lib tree construction | 39 | 1853 | 81 | 1973 | 2026-12-02 |
 | html5lib tokenizer | 5935 | 1111 | 0 | 7046 | 2026-12-10 |
+| css-parsing-tests (CSS Syntax 3) | 305 | 0 | 0 | 305 | 2026-12-13 |
 
 URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree construction (2026-12-12): 1967 pass / 0 fail / 6 skip of 1973 — the skips are `scripted_*` cases requiring inline script execution; no full-conformance claim beyond the html5lib tree suite. Tokenizer failures: none in the current suite (7046/7046); `namedEntities` is clean; no initial-state skips.

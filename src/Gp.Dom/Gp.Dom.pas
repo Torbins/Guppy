@@ -863,6 +863,15 @@ type
     property ShadowRootCustomElementRegistry: string read GetShadowRootCustomElementRegistry write SetShadowRootCustomElementRegistry;
   end;
 
+  // @import loader hook (30.b): embedder supplies CSS text for an
+  // already-resolved absolute URL (e.g. backed by Gp.Loader).
+  TGpImportResult = record
+    Ok: Boolean;
+    Text: string;
+  end;
+
+  TGpImportResolver = reference to function(const AUrl: string): TGpImportResult;
+
   TGpDocumentMode = (gpDocNoQuirks, gpDocLimitedQuirks, gpDocQuirks);
 
   TGpReadyState = (gpReadyLoading, gpReadyInteractive, gpReadyComplete);
@@ -881,6 +890,7 @@ type
     FCachedSheetElements: TArray<TGpElement>;
     FCachedSheets: TArray<TObject>;
     FCachedSheetSources: TArray<string>;
+    FImportResolver: TGpImportResolver; // nil = @import unresolved (30.b)
     function GetWindowTarget: TGpEventTarget;
     function GetStyleSheetsList: TGpStyleSheetList;
     procedure EnsureStyleSheets; // rebuilds the <style> sheet cache (29.d)
@@ -917,6 +927,9 @@ type
     // Computed style for AElement via Gp.Style over this document's
     // sheets (29.e); APseudo staged (ignored — pseudo cascade is 31.b).
     function GetComputedStyle(AElement: TGpElement; const APseudo: string = ''): TGpComputedStyleDeclaration;
+    // @import resolver used when (re)building <style> sheets (30.b);
+    // assign before first StyleSheets/computed-style access.
+    property ImportResolver: TGpImportResolver read FImportResolver write FImportResolver;
     { Parser-facing: called by the tree builder when parsing finishes.
       DocumentElement/Title/Head/Body are computed live, so this is a no-op. }
     procedure FinishParsing;
@@ -5160,6 +5173,7 @@ var
   Source: string;
   Sheet: TGpCssStyleSheet;
   Found: Boolean;
+  SourceChanged: Boolean;
 begin
   Collected := nil;
   CollectStyleElements(Self, Collected);
@@ -5170,6 +5184,7 @@ begin
   begin
     Source := E.TextContent;
     Found := False;
+    SourceChanged := False;
     Sheet := nil;
     for I := 0 to High(FCachedSheetElements) do
       if FCachedSheetElements[I] = E then
@@ -5177,11 +5192,28 @@ begin
         Found := True;
         Sheet := TGpCssStyleSheet(FCachedSheets[I]);
         if FCachedSheetSources[I] <> Source then
+        begin
           Sheet.ReplaceSync(Source);
+          SourceChanged := True;
+        end;
         Break;
       end;
     if not Found then
       Sheet := TGpCss.ParseStyleSheet(Source);
+    // Resolve @import (30.b) on creation and after text-driven re-parse.
+    if Assigned(FImportResolver) and (SourceChanged or not Found) then
+    begin
+      var Resolver: TGpImportResolver := FImportResolver;
+      var LoadFunc: TGpCssImportLoadFunc := nil;
+      LoadFunc :=
+        function(const AUrl: string): TGpCssImportResult
+        begin
+          var R := Resolver(AUrl);
+          Result.Ok := R.Ok;
+          Result.Text := R.Text;
+        end;
+      TGpCss.ResolveImports(Sheet, BaseURI, LoadFunc);
+    end;
     SetLength(NewElements, System.Length(NewElements) + 1);
     SetLength(NewSheets, System.Length(NewSheets) + 1);
     SetLength(NewSources, System.Length(NewSources) + 1);

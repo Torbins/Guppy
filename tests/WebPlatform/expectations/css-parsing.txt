@@ -1,0 +1,307 @@
+# Keys of cases GeckoPas is expected to pass (generated with --update).
+# Format: <key><TAB><escaped description>. Only the key is compared.
+component_value_list#1	
+component_value_list#2	/*/*///** /* **/*//* 
+component_value_list#3	red
+component_value_list#4	  \t\t\r\n\nRed 
+component_value_list#5	red/* CDC */-->
+component_value_list#6	red-->/* Not CDC */
+component_value_list#7	\\- red0 -red --red -\\-red\\ blue 0red -0red \u0000red _Red .red r\u00EAd r\\\u00EAd \u007F\u0080\u0081
+component_value_list#8	\\30red \\00030 red \\30\r\nred \\0000000red \\1100000red \\red \\r ed \\.red \\ red \\\nred \\376\\37 6\\000376\\0000376\\
+component_value_list#9	rgba0('a' rgba1(a b rgba2(rgba3('b
+component_value_list#10	rgba0() -rgba() --rgba() -\\-rgba() 0rgba() -0rgba() _rgba() .rgba() rgb\u00E2() \\30rgba() rgba () @rgba() #rgba()
+component_value_list#11	@media0 @-Media @--media @-\\-media @0media @-0media @_media @.media @med\u0130a @\\30 media\\
+component_value_list#12	#red0 #-Red #--red #-\\-red #0red #-0red #_Red #.red #r\u00EAd #\u00EArd #\\.red\\
+component_value_list#13	p[example="\\\nfoo(int x) {\\\n   this.x = x;\\\n}\\\n"]
+component_value_list#14	'' 'Lorem "\u00EEpsum"' 'a\\\nb' 'a\nb 'eof
+component_value_list#15	"" "Lorem '\u00EEpsum'" "a\\\nb" "a\nb "eof
+component_value_list#16	"Lo\\rem \\130 ps\\u m" '\\376\\37 6\\000376\\0000376\\
+component_value_list#17	url( '') url('Lorem "\u00EEpsum"'\n) url('a\\\nb' ) url('a\nb) url('eof
+component_value_list#18	url(
+component_value_list#19	url( \t
+component_value_list#20	url("") url("Lorem '\u00EEpsum'"\n) url("a\\\nb" ) url("a\nb) url("eof
+component_value_list#21	url("Lo\\rem \\130 ps\\u m") url('\\376\\37 6\\000376\\0000376\\
+component_value_list#22	URL(foo) Url(foo) \u00FBrl(foo) url (foo) url\\ (foo) url(\t 'foo' 
+component_value_list#23	url('a' b) url('c' d)
+component_value_list#24	url('a\nb) url('c\n
+component_value_list#25	url() url( \t) url(\n Fo\u00F4\\030\n!\n) url(\na\nb\n) url(a\\ b) url(a(b) url(a\\(b) url(a'b) url(a\\'b) url(a"b) url(a\\"b) url(a\nb) url(a\\\nb) url(a\\a b) url(a\\
+component_value_list#26	url(\u0000!#$%&*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~\u0080\u0081\u009E\u009F\u00A0\u00A1\u00A2
+component_value_list#27	url(\u0001) url(\u0002) url(\u0003) url(\u0004) url(\u0005) url(\u0006) url(\u0007) url(\u0008) url(\u000B) url(\u000E) url(\u000F) url(\u0010) url(\u0011) url(\u0012) url(\u0013) url(\u0014) url(\u0015) url(\u0016) url(\u0017) url(\u0018) url(\u0019) url(\u001A) url(\u001B) url(\u001C) url(\u001D) url(\u001E) url(\u001F) url(\u007F)
+component_value_list#28	12 +34 -45 .67 +.89 -.01 2.3 +45.0 -0.67
+component_value_list#29	12e2 +34e+1 -45E-0 .68e+3 +.79e-1 -.01E2 2.3E+1 +45.0e6 -0.67e0
+component_value_list#30	3. /* Decimal point must have following digits */
+component_value_list#31	3\\65-2 /* Scientific notation E can not be escaped */
+component_value_list#32	3e-2.1 /* Integer exponents only */
+component_value_list#33	12% +34% -45% .67% +.89% -.01% 2.3% +45.0% -0.67%
+component_value_list#34	12e2% +34e+1% -45E-0% .68e+3% +.79e-1% -.01E2% 2.3E+1% +45.0e6% -0.67e0%
+component_value_list#35	12\\% /* Percent sign can not be escaped */
+component_value_list#36	12px +34px -45px .67px +.89px -.01px 2.3px +45.0px -0.67px
+component_value_list#37	12e2px +34e+1px -45E-0px .68e+3px +.79e-1px -.01E2px 2.3E+1px +45.0e6px -0.67e0px
+component_value_list#38	12red0 12.0-red 12--red 12-\\-red 120red 12-0red 12\u0000red 12_Red 12.red 12r\u00EAd
+component_value_list#39	u+1 U+10 U+100 U+1000 U+10000 U+100000 U+1000000
+component_value_list#40	u+? u+1? U+10? U+100? U+1000? U+10000? U+100000?
+component_value_list#41	u+?? U+1?? U+10?? U+100?? U+1000?? U+10000??
+component_value_list#42	u+??? U+1??? U+10??? U+100??? U+1000???
+component_value_list#43	u+???? U+1???? U+10???? U+100????
+component_value_list#44	u+????? U+1????? U+10?????
+component_value_list#45	u+?????? U+1??????
+component_value_list#46	u+1-2 U+100000-2 U+1000000-2 U+10-200000
+component_value_list#47	\u00F9+12 \u00DC+12 u +12 U+ 12 U+12 - 20 U+1?2 U+1?-50
+component_value_list#48	~=|=^=$=*=||<!------> |/**/| ~/**/=
+component_value_list#49	a:not([href^=http\\:],  [href ^=\t'https\\:'\n]) { color: rgba(0%, 100%, 50%); }
+component_value_list#50	@media print { (foo]{bar) }baz
+one_component_value#1	
+one_component_value#2	 
+one_component_value#3	/**/
+one_component_value#4	  /**/\t/* a */\n\n
+one_component_value#5	.
+one_component_value#6	a
+one_component_value#7	/**/ 4px
+one_component_value#8	rgba(100%, 0%, 50%, .5)
+one_component_value#9	 /**/ { foo: bar; @baz [)
+one_component_value#10	.foo
+declaration_list#1	
+declaration_list#2	;; /**/ ; ;
+declaration_list#3	a:b; c:d 42!important;\n
+declaration_list#4	z;a:b
+declaration_list#5	z:x!;a:b
+declaration_list#6	a:b; c+:d
+declaration_list#7	@import 'foo.css'; a:b; @import 'bar.css'
+declaration_list#8	@media screen { div{;}} a:b;; @media print{div{
+declaration_list#9	@ media screen { div{;}} a:b;; @media print{div{
+declaration_list#10	
+blocks_contents#1	;; /**/ ; ;
+blocks_contents#2	a:b; c:d 42!important;\n
+blocks_contents#3	z;a:b
+blocks_contents#4	z:x!;a:b
+blocks_contents#5	a:b; c+:d
+blocks_contents#6	@import 'foo.css'; a:b; @import 'bar.css'
+blocks_contents#7	@media screen { div{;}} a:b;; @media print{div{
+blocks_contents#8	@ media screen { div{;}} a:b;; @media print{div{
+blocks_contents#9	z:x;a b{c:d;;e:f}
+blocks_contents#10	a {c:1}
+blocks_contents#11	a:hover {c:1}
+blocks_contents#12	z:x;a b{c:d}e:f
+blocks_contents#13	
+one_declaration#1	
+one_declaration#2	  /**/\n
+one_declaration#3	 ;
+one_declaration#4	foo
+one_declaration#5	@foo:
+one_declaration#6	#foo:
+one_declaration#7	.foo:
+one_declaration#8	foo*:
+one_declaration#9	foo.. 9000
+one_declaration#10	foo:
+one_declaration#11	foo :
+one_declaration#12	\n/**/ foo: 
+one_declaration#13	foo:;
+one_declaration#14	 /**/ foo /**/ :
+one_declaration#15	foo:;bar:;
+one_declaration#16	foo: 9000  !Important
+one_declaration#17	foo: 9000  ! /**/\t IMPORTant /**/\u000C
+one_declaration#18	foo: 9000  /* Dotted capital I */!\u0130mportant
+one_declaration#19	foo: 9000  !important!
+one_declaration#20	foo: 9000  important
+one_declaration#21	foo:important
+one_rule#1	
+one_rule#2	foo
+one_rule#3	foo 4
+one_rule#4	@foo
+one_rule#5	@foo bar; \t/* comment */
+one_rule#6	 /**/ @foo bar{[(4
+one_rule#7	@foo { bar
+one_rule#8	@foo [ bar
+one_rule#9	 /**/ div > p { color: #aaa;  } /**/ 
+one_rule#10	 /**/ { color: #aaa  
+one_rule#11	 /* CDO/CDC are not special */ <!-- --> {
+one_rule#12	div { color: #aaa; } p{}
+one_rule#13	div {} -->
+one_rule#14	{}a
+rule_list#1	
+rule_list#2	foo
+rule_list#3	foo 4
+rule_list#4	@foo
+rule_list#5	@foo bar; \t/* comment */
+rule_list#6	 /**/ @foo bar{[(4
+rule_list#7	@foo { bar
+rule_list#8	@foo [ bar
+rule_list#9	 /**/ div > p { color: #aaa;  } /**/ 
+rule_list#10	 /**/ { color: #aaa  
+rule_list#11	 /* CDO/CDC are not special */ <!-- --> {
+rule_list#12	div { color: #aaa; } p{}
+rule_list#13	div {} -->
+rule_list#14	{}a
+rule_list#15	{}@a
+stylesheet#1	
+stylesheet#2	foo
+stylesheet#3	foo 4
+stylesheet#4	@foo
+stylesheet#5	@foo bar; \t/* comment */
+stylesheet#6	 /**/ @foo bar{[(4
+stylesheet#7	@foo { bar
+stylesheet#8	@foo [ bar
+stylesheet#9	 /**/ div > p { color: #aaa;  } /**/ 
+stylesheet#10	 /**/ { color: #aaa  
+stylesheet#11	 /* CDO/CDC are ignored between rules */ <!-- --> {
+stylesheet#12	 <!-- --> a<!---->{
+stylesheet#13	div { color: #aaa; } p{}
+stylesheet#14	div {} -->
+stylesheet#15	{}a
+stylesheet#16	{}@a
+An+B#1	
+An+B#2	  \n
+An+B#3	odd
+An+B#4	even
+An+B#5	\u00F6dd
+An+B#6	\u00E9ven
+An+B#7	 /**/\t OdD /**/\n
+An+B#8	 /**/\t EveN /**/\n
+An+B#9	3
+An+B#10	+2 
+An+B#11	 -14 
+An+B#12	+ 2 
+An+B#13	- 14 
+An+B#14	3.1
+An+B#15	3N
+An+B#16	+2N 
+An+B#17	 -14n 
+An+B#18	+ 2N 
+An+B#19	- 14N 
+An+B#20	3.1N
+An+B#21	3 n
+An+B#22	  N
+An+B#23	 +n
+An+B#24	 -n
+An+B#25	+ n
+An+B#26	- n
+An+B#27	3N+1
+An+B#28	+2n+1 
+An+B#29	 -14n+1 
+An+B#30	+ 2N+1 
+An+B#31	- 14n+1 
+An+B#32	3.1n+1
+An+B#33	3 n+1
+An+B#34	  n+1
+An+B#35	 +N+1
+An+B#36	 -n+1
+An+B#37	+ N+1
+An+B#38	- N+1
+An+B#39	3n-1
+An+B#40	+2N-1 
+An+B#41	 -14n-1 
+An+B#42	+ 2N-1 
+An+B#43	- 14N-1 
+An+B#44	3.1n-1
+An+B#45	3 n-1
+An+B#46	3n-1foo
+An+B#47	  n-1
+An+B#48	 +n-1
+An+B#49	 -n-1
+An+B#50	+ n-1
+An+B#51	- n-1
+An+B#52	 +n-1foo
+An+B#53	 -n-1foo
+An+B#54	3N +1
+An+B#55	+2N +1 
+An+B#56	 -14n +1 
+An+B#57	+ 2N +1 
+An+B#58	- 14n +1 
+An+B#59	3.1N +1
+An+B#60	3 n +1
+An+B#61	3n foo
+An+B#62	3n + foo
+An+B#63	  n +1
+An+B#64	 +N +1
+An+B#65	 -n +1
+An+B#66	+ n +1
+An+B#67	- N +1
+An+B#68	3N -1
+An+B#69	+2n -1 
+An+B#70	 -14n -1 
+An+B#71	+ 2n -1 
+An+B#72	- 14N -1 
+An+B#73	3.1N -1
+An+B#74	3 N -1
+An+B#75	  N -1
+An+B#76	 +N -1
+An+B#77	 -n -1
+An+B#78	+ n -1
+An+B#79	- n -1
+An+B#80	3n+ 1
+An+B#81	+2n+ 1 
+An+B#82	 -14n+ 1 
+An+B#83	+ 2n+ 1 
+An+B#84	- 14N+ 1 
+An+B#85	3.1n+ 1
+An+B#86	3 N+ 1
+An+B#87	  N+ 1
+An+B#88	 +N+ 1
+An+B#89	 -N+ 1
+An+B#90	+ n+ 1
+An+B#91	- N+ 1
+An+B#92	3n- 1
+An+B#93	+2N- 1 
+An+B#94	 -14N- 1 
+An+B#95	+ 2N- 1 
+An+B#96	- 14n- 1 
+An+B#97	3.1n- 1
+An+B#98	3 n- 1
+An+B#99	  N- 1
+An+B#100	 +N- 1
+An+B#101	 -n- 1
+An+B#102	+ n- 1
+An+B#103	- N- 1
+An+B#104	3N + 1
+An+B#105	+2N + 1 
+An+B#106	 -14n + 1 
+An+B#107	+ 2n + 1 
+An+B#108	- 14N + 1 
+An+B#109	3.1n + 1
+An+B#110	3 N + 1
+An+B#111	  n + 1
+An+B#112	 +n + 1
+An+B#113	 -N + 1
+An+B#114	+ N + 1
+An+B#115	- N + 1
+An+B#116	3N - 1
+An+B#117	+2n - 1 
+An+B#118	 -14n - 1 
+An+B#119	+ 2N - 1 
+An+B#120	- 14N - 1 
+An+B#121	3.1N - 1
+An+B#122	3 n - 1
+An+B#123	  N - 1
+An+B#124	 +n - 1
+An+B#125	 -n - 1
+An+B#126	+ N - 1
+An+B#127	- N - 1
+An+B#128	2n\u22121
+stylesheet_bytes#1	
+stylesheet_bytes#2	@\u00C3\u00A9
+stylesheet_bytes#3	@\u00C3\u00A9
+stylesheet_bytes#4	@\u0000\u00E9\u0000
+stylesheet_bytes#5	\u00FF\u00FE@\u0000\u00E9\u0000
+stylesheet_bytes#6	\u00FE\u00FF\u0000@\u0000\u00E9
+stylesheet_bytes#7	@\u00E9
+stylesheet_bytes#8	@\u00E9
+stylesheet_bytes#9	@\u00E9
+stylesheet_bytes#10	@\u00C3\u00A9
+stylesheet_bytes#11	\u00EF\u00BB\u00BF @\u00C3\u00A9
+stylesheet_bytes#12	@charset "ISO-8859-5"; @\u00E9
+stylesheet_bytes#13	@Charset "ISO-8859-5"; @\u00E9
+stylesheet_bytes#14	@charset  "ISO-8859-5"; @\u00E9
+stylesheet_bytes#15	@charset 'ISO-8859-5'; @\u00E9
+stylesheet_bytes#16	@charset "ISO-8859-5" ; @\u00E9
+stylesheet_bytes#17	@\u0000c\u0000h\u0000a\u0000r\u0000s\u0000e\u0000t\u0000 \u0000"\u0000U\u0000T\u0000F\u0000-\u00001\u00006\u0000L\u0000E\u0000"\u0000;\u0000@\u0000\u00E9\u0000
+stylesheet_bytes#18	@charset "UTF-16LE"; @\u00C3\u00A9
+stylesheet_bytes#19	\u00EF\u00BB\u00BF @charset "ISO-8859-5"; @\u00E9
+stylesheet_bytes#20	\u00EF\u00BB\u00BF @charset "ISO-8859-5"; @\u00C3\u00A9
+stylesheet_bytes#21	@charset "ISO-8859-5"; @\u00E9
+stylesheet_bytes#22	@charset "ISO-8859-5"; @\u00E9
+stylesheet_bytes#23	@\u00E9
+stylesheet_bytes#24	@\u00E9
+stylesheet_bytes#25	@charset "ISO-8859-5"; @\u00E9
+stylesheet_bytes#26	@charset "kamoulox"; @\u00E9
+stylesheet_bytes#27	@\u00E9
+stylesheet_bytes#28	\u00EF\u00BB\u00BF @\u00C3\u00A9

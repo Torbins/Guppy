@@ -21,3 +21,12 @@ Downloaded 2026-12-03 (approved by the project owner) from upstream html5lib-tes
 | `html5lib-tokenizer/LICENSE-html5lib-tests.txt` | `LICENSE` | license text |
 
 Not imported: `tokenizer/xmlViolation.test` (expects XML-infoset coercion, not browser tokenization).
+
+Downloaded 2026-12-13 from upstream css-parsing-tests, `https://github.com/SimonSapin/css-parsing-tests`, commit `203ce36bffd617db7f118c551e32794561fb273d`:
+
+| Directory | Upstream path | License |
+|---|---|---|
+| `css-parsing/*.json` (10 files: syntax + `An+B`) | repo root `*.json` | CC0 public domain, `css-parsing/LICENSE-css-parsing-tests.txt` |
+| `css-parsing/LICENSE-css-parsing-tests.txt` | `LICENSE` | license text |
+
+Not imported: `color_*.json` (CSS Color syntax; tracked with step 33.b), `generate_color_json.py`.
