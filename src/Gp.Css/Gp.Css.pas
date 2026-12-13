@@ -127,6 +127,7 @@ type
     AttrValue: string;
     AttrCaseInsensitive: Boolean; // [attr=value i]
     NthA, NthB: Integer;      // :nth-*(An+B)
+    NthOf: string;            // :nth-child(An+B of S) selector list (31.c); '' = no `of S`
     Arg: string;              // raw argument for :not/:is/:where/:has etc.
   end;
 
@@ -141,6 +142,13 @@ type
   end;
 
   TGpCssSelectorList = TArray<TGpCssComplexSelector>;
+
+  // Per-element match snapshot for selector invalidation (31.d).
+  // Elements/Matched are parallel arrays (pre-order subtree snapshot).
+  TGpCssInvalidationSnapshot = record
+    Elements: TArray<TGpElement>;
+    Matched: TArray<Boolean>;
+  end;
 
   TGpCssStyleRule = class(TGpCssRule)
   private
@@ -306,6 +314,23 @@ type
     class function Matches(const AElement: TGpElement; const ASelectorText: string): Boolean; static;
     class function MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean; static;
     class function MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean; static;
+    // Scope-aware matching (31.c): AScope is the :scope element (nil =
+    // matches nothing for :scope). The unscoped forms use the element
+    // itself as scope (matches() semantics).
+    class function MatchesScope(const AElement: TGpElement; const ASelectorText: string; const AScope: TGpElement): Boolean; static;
+    class function MatchesComplexScope(const AElement: TGpElement; const Sel: TGpCssComplexSelector; const AScope: TGpElement): Boolean; static;
+    class function MatchesListScope(const AElement: TGpElement; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean; static;
+
+    // Selector invalidation snapshot (31.d): match results for a subtree
+    // at one point in time; see InvalidatedElements.
+    class function SnapshotMatches(const ARoot: TGpElement; const Sels: TGpCssSelectorList): TGpCssInvalidationSnapshot; static;
+    // Elements under ARoot whose any-selector match flipped since the
+    // snapshot (new elements count when they match). Elements removed
+    // from the tree are omitted (they no longer restyle).
+    class function InvalidatedElements(const ASnapshot: TGpCssInvalidationSnapshot; const ARoot: TGpElement; const Sels: TGpCssSelectorList): TArray<TGpElement>; static;
+
+    // '::before' / ':before' / 'Before' -> 'before' (31.b); '' -> ''.
+    class function NormalizePseudoElementName(const APseudo: string): string; static;
 
     // Strict An+B microsyntax over the tokenizer (30.a); whitespace/sign
     // placement follows the spec grammar (signs must touch their digits
@@ -323,6 +348,11 @@ type
     // staged cascade (see unit header for limits)
     class function GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle; static;
     class function GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle; static;
+    // Pseudo-element cascade (31.b): only rules for APseudo apply
+    // ('::before', ':before' and 'before' are equivalent); inline style
+    // never applies. GetComputedStyleCtx above is the APseudo='' form
+    // (pseudo-element rules excluded).
+    class function GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle; static;
   end;
 
 // Bumped by every CSSOM mutation (insert/delete/replaceSync, rule
@@ -2734,17 +2764,50 @@ begin
 end;
 
 function ParseAnPlusB(const S: string; var A, B: Integer): Boolean;
-var
-  T: string;
-  OfPos: Integer;
 begin
-  // Selector nth arguments may carry a trailing `of <selector>` (31.c
-  // staged: parsed off, matching uses sibling indices only).
-  T := S;
-  OfPos := Pos(' of ', LowerCase(T));
-  if OfPos > 0 then
-    T := Copy(T, 1, OfPos - 1);
-  Result := TGpCss.TryParseAnPlusB(T, A, B);
+  Result := TGpCss.TryParseAnPlusB(S, A, B);
+end;
+
+// Splits `:nth-child(An+B of S)` at the top-level `of` keyword (31.c):
+// depth-0, string-aware, whitespace-delimited, case-insensitive.
+function SplitNthOfArg(const S: string; out AAnB, ASel: string): Boolean;
+var
+  Depth, I: Integer;
+  Quote: Char;
+  Lower: string;
+begin
+  Result := False;
+  AAnB := '';
+  ASel := '';
+  Depth := 0;
+  Quote := #0;
+  Lower := AsciiLower(S);
+  for I := 1 to Length(S) do
+  begin
+    var Ch := S[I];
+    if Quote <> #0 then
+    begin
+      if (Ch = Quote) and (S[I - 1] <> '\') then
+        Quote := #0;
+      Continue;
+    end;
+    if (Ch = '"') or (Ch = '''') then
+      Quote := Ch
+    else if (Ch = '(') or (Ch = '[') then
+      Inc(Depth)
+    else if (Ch = ')') or (Ch = ']') then
+    begin
+      if Depth > 0 then
+        Dec(Depth);
+    end
+    else if (Depth = 0) and (I + 2 <= Length(S)) and (Copy(Lower, I, 2) = 'of') and
+      (I > 1) and (S[I - 1] <= ' ') and (S[I + 2] <= ' ') then
+    begin
+      AAnB := Trim(Copy(S, 1, I - 1));
+      ASel := Trim(Copy(S, I + 2, MaxInt));
+      Exit(True);
+    end;
+  end;
 end;
 
 function TGpCssSelParser.ParseSimpleSelector(var Simple: TGpCssSimpleSelector): Boolean;
@@ -3003,11 +3066,27 @@ begin
       Simple.Name := PseudoName;
       TrimWsEnds(ArgToks);
       Simple.Arg := TGpCss.SerializeTokens(ArgToks);
-      // An+B for nth-*
+      // An+B for nth-*; `:nth-child(An+B of S)` keeps S for filtering (31.c),
+      // `of S` on the *-of-type forms is invalid per spec.
       if (PseudoName = 'nth-child') or (PseudoName = 'nth-last-child') or (PseudoName = 'nth-of-type') or (PseudoName = 'nth-last-of-type') then
       begin
         var AA, BB: Integer;
-        if ParseAnPlusB(Simple.Arg, AA, BB) then
+        var AnBPart, OfPart: string;
+        var NthArg := Simple.Arg;
+        if SplitNthOfArg(Simple.Arg, AnBPart, OfPart) then
+        begin
+          if (PseudoName = 'nth-child') or (PseudoName = 'nth-last-child') then
+          begin
+            if OfPart = '' then
+              FValid := False
+            else
+              Simple.NthOf := OfPart;
+          end
+          else
+            FValid := False; // `of S` is only valid on -child forms
+          NthArg := AnBPart;
+        end;
+        if ParseAnPlusB(NthArg, AA, BB) then
         begin
           Simple.NthA := AA;
           Simple.NthB := BB;
@@ -3246,6 +3325,17 @@ begin
           Result := Best;
           Exit;
         end;
+        if ((S.Name = 'nth-child') or (S.Name = 'nth-last-child')) and (S.NthOf <> '') then
+        begin
+          // :nth-child(An+B of S): the pseudo-class plus the most
+          // specific selector in S (Selectors 4).
+          Result.B := 1;
+          var OfSpec := BestArgSpecificity(S.NthOf);
+          Result.A := Result.A + OfSpec.A;
+          Result.B := Result.B + OfSpec.B;
+          Result.C := Result.C + OfSpec.C;
+          Exit;
+        end;
         Result.B := 1; // ordinary pseudo-class
       end;
   end;
@@ -3288,6 +3378,23 @@ end;
 function ElementTag(const E: TGpElement): string; inline;
 begin
   Result := AsciiLower(E.TagName);
+end;
+
+// The document at the top of E's parent chain (nil when detached).
+// Parent-chain objects are owned by the tree, so this never dereferences
+// a possibly-freed OwnerDocument pointer.
+function RootDocumentOf(const E: TGpElement): TGpDocument;
+var
+  N: TGpNode;
+begin
+  Result := nil;
+  N := E;
+  if N = nil then
+    Exit;
+  while N.Parent <> nil do
+    N := N.Parent;
+  if N.Kind = gpNodeDocument then
+    Result := TGpDocument(N);
 end;
 
 // Quirks mode: #id and .class selectors match ASCII case-insensitively for
@@ -3498,9 +3605,291 @@ end;
 
 function SplitTopLevel(const S: string; const Keyword: string): TArray<string>; forward;
 
-// :has(<relative-selector-list>) staged subset:
-// `:has(C)`, `:has(> C)`, `:has(+ C)`, `:has(~ C)`, comma lists; C = complex
-// selector matched against scope-appropriate candidates; no `:scope` anchoring.
+// ---- element state helpers (31.a/31.c) ----
+
+// 0 = Hovered, 1 = Active, 2 = Focused. :hover/:active/:focus-within
+// match an element when it or a descendant carries the state.
+function SelfOrDescendantState(const E: TGpElement; const AKind: Integer): Boolean;
+var
+  C: TGpNode;
+  Flag: Boolean;
+begin
+  Result := False;
+  if E = nil then
+    Exit;
+  case AKind of
+    0: Flag := E.Hovered;
+    1: Flag := E.Active;
+  else
+    Flag := E.Focused;
+  end;
+  if Flag then
+    Exit(True);
+  for C in E.ChildNodes do
+    if (C.Kind = gpNodeElement) and SelfOrDescendantState(TGpElement(C), AKind) then
+      Exit(True);
+end;
+
+function IsLinkElement(const E: TGpElement): Boolean;
+var
+  Tag: string;
+begin
+  Tag := ElementTag(E);
+  Result := ((Tag = 'a') or (Tag = 'area') or (Tag = 'link')) and E.HasAttribute('href');
+end;
+
+function InputTypeAttr(const E: TGpElement): string;
+begin
+  Result := AsciiLower(E.GetAttributeOrDefault('type', ''));
+  if Result = '' then
+    Result := 'text';
+end;
+
+// Elements the :disabled/:enabled pseudo-classes apply to (Selectors 4
+// §13.2 subset): button, input (not hidden), select, textarea, optgroup,
+// option.
+function IsDisabledCandidate(const E: TGpElement): Boolean;
+var
+  Tag: string;
+begin
+  Tag := ElementTag(E);
+  Result := (Tag = 'button') or (Tag = 'select') or (Tag = 'textarea') or
+    (Tag = 'optgroup') or (Tag = 'option') or
+    ((Tag = 'input') and (InputTypeAttr(E) <> 'hidden'));
+end;
+
+function IsInFirstLegendOf(const E, AFieldset: TGpElement): Boolean;
+var
+  C, N: TGpNode;
+  Legend: TGpElement;
+begin
+  Result := False;
+  Legend := nil;
+  for C in AFieldset.ChildNodes do
+    if (C.Kind = gpNodeElement) and (ElementTag(TGpElement(C)) = 'legend') then
+    begin
+      Legend := TGpElement(C);
+      Break;
+    end;
+  if Legend = nil then
+    Exit;
+  N := E;
+  while N <> nil do
+  begin
+    if N = Legend then
+      Exit(True);
+    if N = AFieldset then
+      Exit;
+    N := N.Parent;
+  end;
+end;
+
+function IsDisabledElement(const E: TGpElement): Boolean;
+var
+  P: TGpNode;
+  Tag: string;
+begin
+  Result := False;
+  if E = nil then
+    Exit;
+  if IsDisabledCandidate(E) and E.HasAttribute('disabled') then
+    Exit(True);
+  Tag := ElementTag(E);
+  P := E.Parent;
+  while P <> nil do
+  begin
+    if P.Kind = gpNodeElement then
+    begin
+      var Anc := TGpElement(P);
+      var AncTag := ElementTag(Anc);
+      if (Tag = 'option') and (AncTag = 'optgroup') and Anc.HasAttribute('disabled') then
+        Exit(True);
+      if (AncTag = 'fieldset') and Anc.HasAttribute('disabled') and not IsInFirstLegendOf(E, Anc) then
+        Exit(True);
+    end;
+    P := P.Parent;
+  end;
+end;
+
+// Nearest ancestor-or-self `lang`/`xml:lang` value ('' when none).
+function ElementLanguage(const E: TGpElement): string;
+var
+  N: TGpNode;
+  V: string;
+begin
+  Result := '';
+  N := E;
+  while N <> nil do
+  begin
+    if N.Kind = gpNodeElement then
+    begin
+      var El := TGpElement(N);
+      if El.GetAttribute('lang', V) and (Trim(V) <> '') then
+        Exit(Trim(V));
+      if El.GetAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang', V) and (Trim(V) <> '') then
+        Exit(Trim(V));
+      if El.GetAttribute('xml:lang', V) and (Trim(V) <> '') then
+        Exit(Trim(V));
+    end;
+    N := N.Parent;
+  end;
+end;
+
+function SplitArgList(const S: string): TArray<string>;
+var
+  Depth, I, Start: Integer;
+  Quote: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Quote := #0;
+  Start := 1;
+  for I := 1 to Length(S) + 1 do
+  begin
+    var Ch := #0;
+    if I <= Length(S) then
+      Ch := S[I];
+    if Quote <> #0 then
+    begin
+      if (Ch = Quote) and (I >= 2) and (S[I - 1] <> '\') then
+        Quote := #0;
+    end
+    else if (Ch = '"') or (Ch = '''') then
+      Quote := Ch
+    else if (Ch = '(') or (Ch = '[') then
+      Inc(Depth)
+    else if (Ch = ')') or (Ch = ']') then
+    begin
+      if Depth > 0 then
+        Dec(Depth);
+    end;
+    if (I > Length(S)) or ((Ch = ',') and (Depth = 0) and (Quote = #0)) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Trim(Copy(S, Start, I - Start));
+      Start := I + 1;
+    end;
+  end;
+end;
+
+function StripArgQuotes(const S: string): string;
+begin
+  Result := Trim(S);
+  if (Length(Result) >= 2) and (((Result[1] = '"') and (Result[High(Result)] = '"')) or
+    ((Result[1] = '''') and (Result[High(Result)] = ''''))) then
+    Result := Copy(Result, 2, Length(Result) - 2);
+end;
+
+function FirstStrongDirection(const S: string): string;
+var
+  I: Integer;
+  O: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    O := Ord(S[I]);
+    if ((O >= $0590) and (O <= $08FF)) or ((O >= $FB1D) and (O <= $FDFF)) or
+      ((O >= $FE70) and (O <= $FEFC)) or ((O >= $0700) and (O <= $074F)) then
+      Exit('rtl');
+    if ((O >= Ord('A')) and (O <= Ord('Z'))) or ((O >= Ord('a')) and (O <= Ord('z'))) or
+      ((O >= $00C0) and (O <= $024F)) or ((O >= $0370) and (O <= $167F)) then
+      Exit('ltr');
+  end;
+end;
+
+// Computed directionality for :dir() (31.c): nearest dir attribute
+// (auto = first strong character of the element's text — staged subset
+// without the full bidi algorithm); 'ltr' when nothing says otherwise.
+function ElementDirection(const E: TGpElement): string;
+var
+  N: TGpNode;
+  V: string;
+begin
+  Result := 'ltr';
+  N := E;
+  while N <> nil do
+  begin
+    if N.Kind = gpNodeElement then
+    begin
+      var El := TGpElement(N);
+      if El.GetAttribute('dir', V) then
+      begin
+        V := AsciiLower(Trim(V));
+        if (V = 'ltr') or (V = 'rtl') then
+          Exit(V);
+        if V = 'auto' then
+        begin
+          Result := FirstStrongDirection(El.TextContent);
+          if Result = '' then
+            Result := 'ltr';
+          Exit;
+        end;
+        // invalid dir value: treated as absent here (staged)
+      end;
+    end;
+    N := N.Parent;
+  end;
+end;
+
+// :nth-child(An+B of S) filtered sibling indexing (31.c). Counts only
+// siblings matching S; the element itself must match S.
+function FilteredSiblingIndex(const E: TGpElement; const Sels: TGpCssSelectorList; const AFromEnd: Boolean; out AIndex, ACount: Integer): Boolean;
+var
+  Sibs: TArray<TGpElement>;
+  I, N: Integer;
+begin
+  Result := False;
+  AIndex := 0;
+  ACount := 0;
+  Sibs := ElementSiblings(E);
+  N := 0;
+  if not AFromEnd then
+  begin
+    for I := 0 to High(Sibs) do
+      if TGpCss.MatchesListScope(Sibs[I], Sels, E) then
+      begin
+        Inc(N);
+        Inc(ACount);
+        if Sibs[I] = E then
+        begin
+          AIndex := N;
+          Result := True;
+        end;
+      end;
+  end
+  else
+  begin
+    for I := High(Sibs) downto 0 do
+      if TGpCss.MatchesListScope(Sibs[I], Sels, E) then
+      begin
+        Inc(N);
+        Inc(ACount);
+        if Sibs[I] = E then
+        begin
+          AIndex := N;
+          Result := True;
+        end;
+      end;
+  end;
+end;
+
+// :has(<relative-selector-list>): each relative selector is anchored at
+// the :has element as :scope (31.c): an omitted leading combinator is
+// the descendant combinator, an explicit :scope first compound is used
+// as written.
+function HasScopeSimple(const Sel: TGpCssComplexSelector): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if Length(Sel.Compounds) = 0 then
+    Exit;
+  for I := 0 to High(Sel.Compounds[0].Simples) do
+    if (Sel.Compounds[0].Simples[I].Kind = gpCssSimplePseudoClass) and
+      (Sel.Compounds[0].Simples[I].Name = 'scope') then
+      Exit(True);
+end;
 function NextSiblingElement(const E: TGpElement): TGpElement;
 var
   Sibs: TArray<TGpElement>;
@@ -3569,13 +3958,13 @@ begin
   end;
 end;
 
-function AnyMatches(const Candidates: TArray<TGpElement>; const Sels: TGpCssSelectorList): Boolean;
+function AnyMatches(const Candidates: TArray<TGpElement>; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   for I := 0 to High(Candidates) do
-    if TGpCss.MatchesList(Candidates[I], Sels) then
+    if TGpCss.MatchesListScope(Candidates[I], Sels, AScope) then
       Exit(True);
 end;
 
@@ -3584,10 +3973,14 @@ var
   Rels: TArray<string>;
   Rel, Rest: string;
   Sels: TGpCssSelectorList;
-  I: Integer;
+  Anchored: TGpCssSelectorList;
+  I, J, K: Integer;
   Comb: Char;
+  ExplicitComb: TGpCssCombinator;
   Cands: TArray<TGpElement>;
   One: TArray<TGpElement>;
+  ScopeCompound: TGpCssCompoundSelector;
+  ScopeSimple: TGpCssSimpleSelector;
 begin
   Result := False;
   if E = nil then
@@ -3609,8 +4002,58 @@ begin
     if Rest = '' then
       Continue;
     Sels := TGpCss.ParseSelectorList(Rest);
-    Cands := nil;
+    if Length(Sels) = 0 then
+      Continue;
+    // Anchor each complex selector at E as :scope (31.c): prepend a
+    // `:scope` compound joined by the leading combinator, unless the
+    // selector already starts with a :scope compound.
     case Comb of
+      '>': ExplicitComb := gpCssCombChild;
+      '+': ExplicitComb := gpCssCombNextSibling;
+      '~': ExplicitComb := gpCssCombSubsequentSibling;
+    else
+      ExplicitComb := gpCssCombDescendant;
+    end;
+    Anchored := nil;
+    for J := 0 to High(Sels) do
+    begin
+      SetLength(Anchored, Length(Anchored) + 1);
+      if HasScopeSimple(Sels[J]) or (Length(Sels[J].Compounds) = 0) then
+        Anchored[High(Anchored)] := Sels[J]
+      else
+      begin
+        var Anch := Sels[J];
+        Sels[J].Compounds[0].Combinator := ExplicitComb;
+        ScopeCompound.Combinator := gpCssCombNone;
+        ScopeSimple := Default(TGpCssSimpleSelector);
+        ScopeSimple.Kind := gpCssSimplePseudoClass;
+        ScopeSimple.Name := 'scope';
+        SetLength(ScopeCompound.Simples, 1);
+        ScopeCompound.Simples[0] := ScopeSimple;
+        var NewCompounds: TArray<TGpCssCompoundSelector>;
+        SetLength(NewCompounds, Length(Anch.Compounds) + 1);
+        NewCompounds[0] := ScopeCompound;
+        for K := 0 to High(Anch.Compounds) do
+          NewCompounds[K + 1] := Anch.Compounds[K];
+        Anch.Compounds := NewCompounds;
+        Anchored[High(Anchored)] := Anch;
+      end;
+    end;
+    // Scope-appropriate candidates: matching the anchored selector
+    // against them enforces the anchor by construction. With an explicit
+    // leading :scope compound the candidate relation comes from the
+    // combinator after :scope (`:has(:scope + em)` -> next sibling).
+    var GenComb := Comb;
+    if (Length(Sels) > 0) and HasScopeSimple(Sels[0]) and (Length(Sels[0].Compounds) >= 2) then
+      case Sels[0].Compounds[1].Combinator of
+        gpCssCombChild: GenComb := '>';
+        gpCssCombNextSibling: GenComb := '+';
+        gpCssCombSubsequentSibling: GenComb := '~';
+      else
+        GenComb := ' ';
+      end;
+    Cands := nil;
+    case GenComb of
       '>': Cands := DirectChildElements(E);
       '+':
         begin
@@ -3627,14 +4070,14 @@ begin
     else
       CollectDescendantElements(E, Cands);
     end;
-    if AnyMatches(Cands, Sels) then
+    if AnyMatches(Cands, Anchored, E) then
       Exit(True);
   end;
 end;
 
 // Matches a functional-pseudo argument that must be a single compound
 // selector (:host(...), :host-context(...), ::slotted(...)).
-function MatchArgCompound(const E: TGpElement; const AArg: string): Boolean;
+function MatchArgCompound(const E: TGpElement; const AArg: string; const AScope: TGpElement): Boolean;
 var
   Nested: TGpCssSelectorList;
 begin
@@ -3648,10 +4091,10 @@ begin
     Exit;
   if Nested[0].Compounds[0].Combinator <> gpCssCombNone then
     Exit;
-  Result := TGpCss.MatchesList(E, Nested);
+  Result := TGpCss.MatchesListScope(E, Nested, AScope);
 end;
 
-function MatchHostContext(const E: TGpElement; const AArg: string): Boolean;
+function MatchHostContext(const E: TGpElement; const AArg: string; const AScope: TGpElement): Boolean;
 var
   N: TGpNode;
 begin
@@ -3661,13 +4104,13 @@ begin
   N := E;
   while N <> nil do
   begin
-    if (N.Kind = gpNodeElement) and MatchArgCompound(TGpElement(N), AArg) then
+    if (N.Kind = gpNodeElement) and MatchArgCompound(TGpElement(N), AArg, AScope) then
       Exit(True);
     N := N.Parent;
   end;
 end;
 
-function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector): Boolean;
+function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector; const AScope: TGpElement): Boolean;
 var
   AttrVal, WantVal: string;
   Parts: TArray<string>;
@@ -3691,9 +4134,12 @@ begin
       Result := HasClassToken(E, S.Name);
     gpCssSimplePseudoElement:
       if S.Name = 'slotted' then
-        Result := E.HasAssignedSlot and MatchArgCompound(E, S.Arg)
+        Result := E.HasAssignedSlot and MatchArgCompound(E, S.Arg, AScope)
       else
-        Result := False; // no generated content staged
+        // 31.b: a pseudo-element selector matches its originating
+        // element for query/matches purposes (the cascade filters by
+        // requested pseudo-element instead — see GetComputedStyleCtxPseudo).
+        Result := True;
     gpCssSimpleAttr:
       begin
         if not E.HasAttribute(S.AttrName) then
@@ -3751,9 +4197,27 @@ begin
         else if S.Name = 'only-of-type' then
           Result := SiblingCountOfType(E) = 1
         else if S.Name = 'nth-child' then
-          Result := MatchesNth(SiblingIndex(E), SiblingCount(E), S.NthA, S.NthB)
+        begin
+          if S.NthOf <> '' then
+          begin
+            var Idx, Cnt: Integer;
+            Result := FilteredSiblingIndex(E, TGpCss.ParseSelectorList(S.NthOf), False, Idx, Cnt) and
+              MatchesNth(Idx, Cnt, S.NthA, S.NthB);
+          end
+          else
+            Result := MatchesNth(SiblingIndex(E), SiblingCount(E), S.NthA, S.NthB)
+        end
         else if S.Name = 'nth-last-child' then
-          Result := MatchesNth(SiblingIndexFromEnd(E), SiblingCount(E), S.NthA, S.NthB)
+        begin
+          if S.NthOf <> '' then
+          begin
+            var Idx2, Cnt2: Integer;
+            Result := FilteredSiblingIndex(E, TGpCss.ParseSelectorList(S.NthOf), True, Idx2, Cnt2) and
+              MatchesNth(Idx2, Cnt2, S.NthA, S.NthB);
+          end
+          else
+            Result := MatchesNth(SiblingIndexFromEnd(E), SiblingCount(E), S.NthA, S.NthB)
+        end
         else if S.Name = 'nth-of-type' then
           Result := MatchesNth(SiblingIndexOfType(E), SiblingCountOfType(E), S.NthA, S.NthB)
         else if S.Name = 'nth-last-of-type' then
@@ -3761,24 +4225,130 @@ begin
         else if S.Name = 'not' then
         begin
           Result := True;
-          if TGpCss.MatchesList(E, Nested) then
+          if TGpCss.MatchesListScope(E, Nested, AScope) then
             Result := False;
         end
         else if (S.Name = 'is') or (S.Name = 'where') then
-          Result := TGpCss.MatchesList(E, Nested)
+          Result := TGpCss.MatchesListScope(E, Nested, AScope)
         else if S.Name = 'has' then
           Result := MatchHas(E, S.Arg)
         else if S.Name = 'host' then
-          Result := E.HasShadowRoot and ((S.Arg = '') or MatchArgCompound(E, S.Arg))
+          Result := E.HasShadowRoot and ((S.Arg = '') or MatchArgCompound(E, S.Arg, AScope))
         else if S.Name = 'host-context' then
-          Result := E.HasShadowRoot and MatchHostContext(E, S.Arg)
+          Result := E.HasShadowRoot and MatchHostContext(E, S.Arg, AScope)
+        // ---- element state (31.a) ----
+        else if S.Name = 'scope' then
+          Result := (AScope <> nil) and (E = AScope)
+        else if S.Name = 'hover' then
+          Result := SelfOrDescendantState(E, 0)
+        else if S.Name = 'active' then
+          Result := SelfOrDescendantState(E, 1)
+        else if S.Name = 'focus' then
+          Result := E.Focused
+        else if S.Name = 'focus-visible' then
+          Result := E.Focused and E.FocusVisible
+        else if S.Name = 'focus-within' then
+          Result := SelfOrDescendantState(E, 2)
+        else if S.Name = 'checked' then
+          Result := E.IsChecked
+        else if S.Name = 'disabled' then
+          Result := IsDisabledElement(E)
+        else if S.Name = 'enabled' then
+          Result := IsDisabledCandidate(E) and not IsDisabledElement(E)
+        else if S.Name = 'target' then
+        begin
+          Result := False;
+          var Doc := RootDocumentOf(E);
+          if (Doc <> nil) and (E.Id <> '') then
+          begin
+            var FragPos := Pos('#', Doc.URL);
+            if FragPos > 0 then
+            begin
+              var Frag := TGpPercent.Decode(Copy(Doc.URL, FragPos + 1, MaxInt));
+              Result := Frag <> '';
+              if Result then
+                Result := Frag = E.Id;
+            end;
+          end;
+        end
+        else if S.Name = 'link' then
+          Result := IsLinkElement(E) and not E.Visited
+        else if S.Name = 'visited' then
+          Result := IsLinkElement(E) and E.Visited
+        else if S.Name = 'any-link' then
+          Result := IsLinkElement(E)
+        else if S.Name = 'placeholder-shown' then
+        begin
+          var Tag := ElementTag(E);
+          Result := False;
+          if (Tag = 'textarea') or ((Tag = 'input') and
+            ((InputTypeAttr(E) = 'text') or (InputTypeAttr(E) = 'search') or
+             (InputTypeAttr(E) = 'url') or (InputTypeAttr(E) = 'tel') or
+             (InputTypeAttr(E) = 'email') or (InputTypeAttr(E) = 'password') or
+             (InputTypeAttr(E) = 'number'))) then
+            Result := E.HasAttribute('placeholder') and
+              (E.GetAttributeOrDefault('placeholder', '') <> '') and
+              (E.SelectorValue = '');
+        end
+        else if S.Name = 'required' then
+        begin
+          var Tag2 := ElementTag(E);
+          Result := ((Tag2 = 'input') and (InputTypeAttr(E) <> 'hidden')) or
+            (Tag2 = 'select') or (Tag2 = 'textarea');
+          if Result then
+            Result := E.HasAttribute('required');
+        end
+        else if S.Name = 'optional' then
+        begin
+          var Tag3 := ElementTag(E);
+          Result := ((Tag3 = 'input') and (InputTypeAttr(E) <> 'hidden')) or
+            (Tag3 = 'select') or (Tag3 = 'textarea');
+          if Result then
+            Result := not E.HasAttribute('required');
+        end
+        else if S.Name = 'valid' then
+          Result := E.IsValidityCandidate and E.IsValid
+        else if S.Name = 'invalid' then
+          Result := E.IsValidityCandidate and not E.IsValid
+        // ---- 31.c functional pseudos ----
+        else if S.Name = 'lang' then
+        begin
+          Result := False;
+          var Lang := ElementLanguage(E);
+          if Lang <> '' then
+          begin
+            var Ranges := SplitArgList(S.Arg);
+            for var RI := 0 to High(Ranges) do
+            begin
+              var R := StripArgQuotes(Ranges[RI]);
+              if R = '*' then
+                Exit(True);
+              if (R <> '') and ((AsciiEq(Lang, R)) or
+                (Copy(AsciiLower(Lang), 1, Length(R) + 1) = AsciiLower(R) + '-')) then
+                Exit(True);
+            end;
+          end;
+        end
+        else if S.Name = 'dir' then
+          Result := AsciiEq(ElementDirection(E), StripArgQuotes(S.Arg))
+        else if S.Name = 'defined' then
+        begin
+          // Custom elements (hyphenated, HTML/no namespace) stay
+          // undefined until the registry exists (W2/46); everything else
+          // (known HTML, foreign, unknown plain) is defined.
+          var Local := E.LocalName;
+          if Local = '' then
+            Local := E.TagName;
+          Result := (Pos('-', Local) = 0) or
+            ((E.NamespaceURI <> '') and (E.NamespaceURI <> 'http://www.w3.org/1999/xhtml'));
+        end
         else
-          Result := False; // unknown / dynamic pseudo-class: not matched
+          Result := False; // unknown pseudo-class: not matched
       end;
   end;
 end;
 
-function MatchCompound(const E: TGpElement; const C: TGpCssCompoundSelector): Boolean;
+function MatchCompound(const E: TGpElement; const C: TGpCssCompoundSelector; const AScope: TGpElement): Boolean;
 var
   I: Integer;
 begin
@@ -3786,12 +4356,12 @@ begin
   if E = nil then
     Exit;
   for I := 0 to High(C.Simples) do
-    if not MatchSimple(E, C.Simples[I]) then
+    if not MatchSimple(E, C.Simples[I], AScope) then
       Exit;
   Result := True;
 end;
 
-function MatchComplexFrom(const E: TGpElement; const Sel: TGpCssComplexSelector; const Idx: Integer): Boolean;
+function MatchComplexFrom(const E: TGpElement; const Sel: TGpCssComplexSelector; const Idx: Integer; const AScope: TGpElement): Boolean;
 var
   Comb: TGpCssCombinator;
   ParentEl, Prev: TGpElement;
@@ -3804,7 +4374,7 @@ begin
     Exit;
   if (Idx < 0) or (Idx >= Length(Sel.Compounds)) then
     Exit;
-  if not MatchCompound(E, Sel.Compounds[Idx]) then
+  if not MatchCompound(E, Sel.Compounds[Idx], AScope) then
     Exit;
   if Idx = 0 then
     Exit(True);
@@ -3817,7 +4387,7 @@ begin
           ParentEl := TGpElement(E.Parent);
         if ParentEl = nil then
           Exit;
-        Exit(MatchComplexFrom(ParentEl, Sel, Idx - 1));
+        Exit(MatchComplexFrom(ParentEl, Sel, Idx - 1, AScope));
       end;
     gpCssCombDescendant:
       begin
@@ -3826,7 +4396,7 @@ begin
         begin
           if P.Kind = gpNodeElement then
           begin
-            if MatchComplexFrom(TGpElement(P), Sel, Idx - 1) then
+            if MatchComplexFrom(TGpElement(P), Sel, Idx - 1, AScope) then
               Exit(True);
           end;
           P := P.Parent;
@@ -3837,38 +4407,120 @@ begin
         Prev := PrevSiblingElement(E);
         if Prev = nil then
           Exit;
-        Exit(MatchComplexFrom(Prev, Sel, Idx - 1));
+        Exit(MatchComplexFrom(Prev, Sel, Idx - 1, AScope));
       end;
     gpCssCombSubsequentSibling:
       begin
         Prevs := PrevSiblingElements(E);
         for I := 0 to High(Prevs) do
-          if MatchComplexFrom(Prevs[I], Sel, Idx - 1) then
+          if MatchComplexFrom(Prevs[I], Sel, Idx - 1, AScope) then
             Exit(True);
       end;
   end;
 end;
 
-class function TGpCss.MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean;
+class function TGpCss.MatchesComplexScope(const AElement: TGpElement; const Sel: TGpCssComplexSelector; const AScope: TGpElement): Boolean;
 begin
   if Length(Sel.Compounds) = 0 then
     Exit(False);
-  Result := MatchComplexFrom(AElement, Sel, High(Sel.Compounds));
+  Result := MatchComplexFrom(AElement, Sel, High(Sel.Compounds), AScope);
 end;
 
-class function TGpCss.MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean;
+class function TGpCss.MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean;
+begin
+  Result := MatchesComplexScope(AElement, Sel, AElement);
+end;
+
+class function TGpCss.MatchesListScope(const AElement: TGpElement; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   for I := 0 to High(Sels) do
-    if MatchesComplex(AElement, Sels[I]) then
+    if MatchesComplexScope(AElement, Sels[I], AScope) then
       Exit(True);
+end;
+
+class function TGpCss.MatchesList(const AElement: TGpElement; const Sels: TGpCssSelectorList): Boolean;
+begin
+  Result := MatchesListScope(AElement, Sels, AElement);
+end;
+
+class function TGpCss.MatchesScope(const AElement: TGpElement; const ASelectorText: string; const AScope: TGpElement): Boolean;
+begin
+  Result := MatchesListScope(AElement, ParseSelectorList(ASelectorText), AScope);
 end;
 
 class function TGpCss.Matches(const AElement: TGpElement; const ASelectorText: string): Boolean;
 begin
   Result := MatchesList(AElement, ParseSelectorList(ASelectorText));
+end;
+
+class function TGpCss.NormalizePseudoElementName(const APseudo: string): string;
+begin
+  Result := AsciiLower(Trim(APseudo));
+  if Copy(Result, 1, 2) = '::' then
+    Result := Copy(Result, 3, MaxInt)
+  else if Copy(Result, 1, 1) = ':' then
+    Result := Copy(Result, 2, MaxInt);
+end;
+
+// ---- selector invalidation snapshot (31.d) ----
+// Diff-based by construction: correct for every selector feature
+// (:has, sibling combinators, :nth-*, state pseudos) because it compares
+// actual match results. Cost is a full subtree re-match per check —
+// a static selector analysis can replace it in step 58 if profiling
+// demands; the API (snapshot -> changed set) is what caches consume.
+
+procedure CollectSubtreeElements(const E: TGpElement; var Arr: TArray<TGpElement>);
+var
+  C: TGpNode;
+begin
+  if E = nil then
+    Exit;
+  SetLength(Arr, Length(Arr) + 1);
+  Arr[High(Arr)] := E;
+  for C in E.ChildNodes do
+    if C.Kind = gpNodeElement then
+      CollectSubtreeElements(TGpElement(C), Arr);
+end;
+
+class function TGpCss.SnapshotMatches(const ARoot: TGpElement; const Sels: TGpCssSelectorList): TGpCssInvalidationSnapshot;
+var
+  I: Integer;
+begin
+  Result.Elements := nil;
+  Result.Matched := nil;
+  CollectSubtreeElements(ARoot, Result.Elements);
+  SetLength(Result.Matched, Length(Result.Elements));
+  for I := 0 to High(Result.Elements) do
+    Result.Matched[I] := MatchesListScope(Result.Elements[I], Sels, ARoot);
+end;
+
+class function TGpCss.InvalidatedElements(const ASnapshot: TGpCssInvalidationSnapshot; const ARoot: TGpElement; const Sels: TGpCssSelectorList): TArray<TGpElement>;
+var
+  Current: TArray<TGpElement>;
+  I, J: Integer;
+  WasMatched, NowMatched: Boolean;
+begin
+  Result := nil;
+  CollectSubtreeElements(ARoot, Current);
+  for I := 0 to High(Current) do
+  begin
+    WasMatched := False;
+    for J := 0 to High(ASnapshot.Elements) do
+      if ASnapshot.Elements[J] = Current[I] then
+      begin
+        WasMatched := (J <= High(ASnapshot.Matched)) and ASnapshot.Matched[J];
+        Break;
+      end;
+    NowMatched := MatchesListScope(Current[I], Sels, ARoot);
+    if WasMatched <> NowMatched then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Current[I];
+    end;
+  end;
 end;
 
 // ---------- staged computed style ----------
@@ -4322,7 +4974,40 @@ begin
   Result := False;
 end;
 
+// True when the selector carries a generated pseudo-element (anything
+// except ::slotted, which styles the slotted element itself). AName is
+// that pseudo-element's name when there is exactly one and it sits in
+// the final compound; '@bad' otherwise (misplaced/duplicated).
+function SelectorPseudoElement(const Sel: TGpCssComplexSelector; out AName: string): Boolean;
+var
+  I, J: Integer;
+  Count: Integer;
+begin
+  Result := False;
+  AName := '';
+  Count := 0;
+  for I := 0 to High(Sel.Compounds) do
+    for J := 0 to High(Sel.Compounds[I].Simples) do
+      if (Sel.Compounds[I].Simples[J].Kind = gpCssSimplePseudoElement) and
+        (Sel.Compounds[I].Simples[J].Name <> 'slotted') then
+      begin
+        Result := True;
+        Inc(Count);
+        if I <> High(Sel.Compounds) then
+          AName := '@bad'
+        else if Count = 1 then
+          AName := Sel.Compounds[I].Simples[J].Name
+        else
+          AName := '@bad';
+      end;
+end;
+
 class function TGpCss.GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
+begin
+  Result := GetComputedStyleCtxPseudo(AElement, ASheets, AMediaContext, '');
+end;
+
+class function TGpCss.GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle;
 var
   Cands: TArray<TGpCssCandidate>;
   CandCount: Integer;
@@ -4341,6 +5026,7 @@ var
   // sorted result accumulation
   ResultItems: TGpCssDeclarationList;
   Key: string;
+  PseudoName: string;
 
   procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
     const ALayered: Boolean; const ALayerOrder: Integer);
@@ -4359,6 +5045,7 @@ var
   end;
 
 begin
+  PseudoName := NormalizePseudoElementName(APseudo);
   Cands := nil;
   CandCount := 0;
   Order := 0;
@@ -4401,7 +5088,24 @@ begin
     for J := 0 to High(FlatSelectors) do
     begin
       Sel := FlatSelectors[J];
-      if TGpCss.MatchesComplex(AElement, Sel) then
+      // Pseudo-element filter (31.b): element style (PseudoName='') takes
+      // no generated-pseudo rules; a pseudo style takes only its own, with
+      // the pseudo-element in the final compound. ::slotted rules style
+      // the element itself and are unaffected.
+      var SelPseudo: string;
+      var HasPseudo := SelectorPseudoElement(Sel, SelPseudo);
+      if (HasPseudo and ((SelPseudo = '@bad') or (SelPseudo <> PseudoName))) or
+        ((not HasPseudo) and (PseudoName <> '')) then
+        Continue;
+      // Cascade scoping (31.c): in a document stylesheet :scope is the
+      // document element, not the candidate (matches() uses self).
+      var CascadeScope: TGpElement := nil;
+      var CascadeDoc := RootDocumentOf(AElement);
+      if CascadeDoc <> nil then
+        CascadeScope := CascadeDoc.DocumentElement;
+      if CascadeScope = nil then
+        CascadeScope := AElement;
+      if TGpCss.MatchesComplexScope(AElement, Sel, CascadeScope) then
       begin
         Spec := TGpCss.SpecificityOf(Sel);
         for var D := 0 to High(FlatDecls) do
@@ -4414,9 +5118,9 @@ begin
       end;
     end;
   end;
-  // inline style attribute
+  // inline style attribute (never applies to a pseudo-element, 31.b)
   InlineStyle := '';
-  if AElement <> nil then
+  if (PseudoName = '') and (AElement <> nil) then
     if AElement.GetAttribute('style', InlineStyle) then
     begin
       InlineDecls := TGpCss.ParseDeclarations(InlineStyle);

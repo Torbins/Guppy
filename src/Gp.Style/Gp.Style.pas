@@ -74,6 +74,12 @@ type
     // explicit parent (caller-built), nil = no parent
     class function ComputedStyleFrom(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle; static;
     class function ComputedStyleFromCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle; static;
+    // Pseudo-element computed style (31.b): cascade restricted to
+    // APseudo ('::before' etc.); inherited properties and custom
+    // properties come from the originating element's computed style.
+    class function ComputedStyleForPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const APseudo: string): TGpComputedStyle; static;
+    class function ComputedStyleForPseudoCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpComputedStyle; static;
+    class function ComputedStyleFromCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean; const APseudo: string): TGpComputedStyle; static;
 
     // `var()` resolution against a custom-property provider
     class function ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer = 0): string; static;
@@ -645,6 +651,27 @@ begin
 end;
 
 class function TGpStyle.ComputedStyleFromCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean): TGpComputedStyle;
+begin
+  Result := ComputedStyleFromCtxPseudo(AElement, ASheets, AMediaContext, AParentStyle, AHasParent, '');
+end;
+
+class function TGpStyle.ComputedStyleForPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const APseudo: string): TGpComputedStyle;
+begin
+  Result := ComputedStyleForPseudoCtx(AElement, ASheets, DefaultGpStyleMediaCtx, APseudo);
+end;
+
+class function TGpStyle.ComputedStyleForPseudoCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpComputedStyle;
+var
+  OriginStyle: TGpComputedStyle;
+begin
+  // A pseudo-element inherits from its originating element (31.b).
+  OriginStyle := TGpComputedStyle.Create(nil);
+  if AElement <> nil then
+    OriginStyle := ComputedStyleCtx(AElement, ASheets, AMediaContext);
+  Result := ComputedStyleFromCtxPseudo(AElement, ASheets, AMediaContext, OriginStyle, AElement <> nil, APseudo);
+end;
+
+class function TGpStyle.ComputedStyleFromCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle; const AHasParent: Boolean; const APseudo: string): TGpComputedStyle;
 var
   Base: TGpCssComputedStyle;
   Props: TArray<TGpStylePropInfo>;
@@ -674,7 +701,10 @@ begin
   if AElement = nil then
     Exit(TGpComputedStyle.Create(nil));
 
-  Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
+  if APseudo <> '' then
+    Base := TGpCss.GetComputedStyleCtxPseudo(AElement, ASheets, AMediaContext, APseudo)
+  else
+    Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
   Base := ExpandShorthands(Base);
 
   // ---- custom properties first (inherited; own value else parent; `inherit`/`initial` keywords) ----

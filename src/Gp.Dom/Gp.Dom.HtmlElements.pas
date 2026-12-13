@@ -377,6 +377,11 @@ type
     procedure SetUserInputColor(AAColor: TObject);
     // 28.e: click activation (checkbox/radio toggle, submit request).
     procedure ActivationBehavior(AEvent: TGpEvent); override;
+    // Selector state (31.a).
+    function IsChecked: Boolean; override;
+    function SelectorValue: string; override;
+    function IsValidityCandidate: Boolean; override;
+    function IsValid: Boolean; override;
   end;
 
   TGpHTMLButtonElement = class(TGpElement)
@@ -522,6 +527,10 @@ type
     procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil); overload;
     procedure SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
     function GetAutocompleteInfo: TObject;
+    // Selector state (31.a).
+    function SelectorValue: string; override;
+    function IsValidityCandidate: Boolean; override;
+    function IsValid: Boolean; override;
   end;
 
   TGpHTMLOptionElement = class(TGpElement)
@@ -554,6 +563,9 @@ type
     function GetIndex: Integer;
   public
     property Index: Integer read GetIndex;
+    // Selector state (31.a).
+    function IsChecked: Boolean; override;
+    function SelectorValue: string; override;
   end;
 
   TGpHTMLSelectElement = class(TGpElement)
@@ -615,6 +627,10 @@ type
     procedure SetCustomValidity(AError: string);
     procedure ShowPicker;
     procedure UserFinishedInteracting(AChanged: Boolean);
+    // Selector state (31.a).
+    function SelectorValue: string; override;
+    function IsValidityCandidate: Boolean; override;
+    function IsValid: Boolean; override;
     function GetListItems(AGroup: TGpHTMLOptGroupElement = nil): TGpElementList;
     function GetAutocompleteInfo: TObject;
     function GetLength: Integer;
@@ -2100,7 +2116,8 @@ function GpCreateHtmlElementForTag(const ATagName: string;
 implementation
 
 uses
-  Gp.Url; // resolved href/src reflection
+  Gp.Url, // resolved href/src reflection
+  System.RegularExpressions; // :valid pattern constraint (31.a)
 
 function HtmlAsciiLower(const S: string): string;
 var
@@ -2745,6 +2762,7 @@ begin
   Href := GetHref;
   if Href = '' then
     Exit;
+  Visited := True; // 31.a: activation puts the link in history
   Doc := OwnerDocument;
   if Doc <> nil then
     Doc.PendingNavigationUrl := Href;
@@ -2811,6 +2829,50 @@ begin
   Result := AValue;
 end;
 
+// Minimal validity helpers for :valid/:invalid (31.a). Constraint
+// subset (staged): valueMissing, typeMismatch for email/url, number
+// range (min/max), pattern, minlength/maxlength. Date/time/step and
+// tooLong/tooShort user-edit distinctions are step 51/W13.
+function EmailLooksValid(const V: string): Boolean;
+var
+  AtPos, I: Integer;
+  Domain: string;
+begin
+  Result := False;
+  AtPos := Pos('@', V);
+  if (AtPos <= 1) or (AtPos >= Length(V)) then
+    Exit;
+  if Pos('@', Copy(V, AtPos + 1, MaxInt)) > 0 then
+    Exit;
+  for I := 1 to Length(V) do
+    if V[I] <= ' ' then
+      Exit;
+  Domain := Copy(V, AtPos + 1, MaxInt);
+  if (Domain[1] = '.') or (Domain[High(Domain)] = '.') or (Pos('..', Domain) > 0) then
+    Exit;
+  Result := True;
+end;
+
+function PatternValueMatches(const APattern, V: string): Boolean;
+begin
+  if APattern = '' then
+    Exit(True);
+  try
+    Result := TRegex.IsMatch(V, '^(?:' + APattern + ')$');
+  except
+    Result := True; // invalid pattern is ignored (no constraint)
+  end;
+end;
+
+function LengthConstraintOk(const V: string; AMaxLength, AMinLength: Integer): Boolean;
+begin
+  Result := True;
+  if (AMaxLength >= 0) and (Length(V) > AMaxLength) then
+    Exit(False);
+  if (AMinLength >= 0) and (Length(V) < AMinLength) then
+    Exit(False);
+end;
+
 function TGpHTMLInputElement.GetInputType: string;
 var
   Raw: string;
@@ -2837,7 +2899,10 @@ begin
 end;
 
 procedure TGpHTMLInputElement.SetValue(const AValue: string);
+var
+  OldValue: string;
 begin
+  OldValue := GetValue;
   if GetInputType = 'file' then
   begin
     // Only the empty string is assignable for file inputs (staged).
@@ -2849,6 +2914,8 @@ begin
   end;
   FValue := AValue;
   FValueDirty := True;
+  if OldValue <> GetValue then
+    NotifyStateChanged;
 end;
 
 function TGpHTMLInputElement.GetDefaultValue: string;
@@ -2870,8 +2937,12 @@ end;
 
 procedure TGpHTMLInputElement.SetChecked(const AValue: Boolean);
 begin
+  if (FCheckedDirty and (FChecked = AValue)) or
+    (not FCheckedDirty and (HasAttribute('checked') = AValue)) then
+    Exit;
   FChecked := AValue;
   FCheckedDirty := True;
+  NotifyStateChanged;
 end;
 
 function TGpHTMLInputElement.GetDefaultChecked: Boolean;
@@ -2911,6 +2982,122 @@ begin
     SetAttribute('readonly', '')
   else
     RemoveAttribute('readonly');
+end;
+
+// ---- selector state (31.a) ----
+
+function TGpHTMLInputElement.IsChecked: Boolean;
+var
+  T: string;
+begin
+  T := GetInputType;
+  Result := ((T = 'checkbox') or (T = 'radio')) and GetChecked;
+end;
+
+function TGpHTMLInputElement.SelectorValue: string;
+begin
+  Result := GetValue;
+end;
+
+function TGpHTMLInputElement.IsValidityCandidate: Boolean;
+var
+  T: string;
+begin
+  Result := False;
+  if HasAttribute('disabled') then
+    Exit;
+  T := GetInputType;
+  if (T = 'hidden') or (T = 'submit') or (T = 'reset') or (T = 'button') or (T = 'image') then
+    Exit;
+  if GetReadOnly and ((T = 'text') or (T = 'search') or (T = 'tel') or (T = 'url') or
+    (T = 'email') or (T = 'password') or (T = 'number')) then
+    Exit;
+  Result := True;
+end;
+
+function TGpHTMLInputElement.IsValid: Boolean;
+var
+  T, V: string;
+  Num, Bound: Double;
+  U: TGpUrl;
+begin
+  Result := True;
+  T := GetInputType;
+  V := GetValue;
+  if (T = 'checkbox') or (T = 'radio') then
+    Exit(not GetRequired or GetChecked);
+  if GetRequired and (V = '') then
+    Exit(False);
+  if V = '' then
+    Exit;
+  if (T = 'email') and not EmailLooksValid(V) then
+    Exit(False);
+  if (T = 'url') and not (TGpUrl.TryParseAbsolute(V, U) and (U.Scheme <> '')) then
+    Exit(False);
+  if ((T = 'number') or (T = 'range')) then
+  begin
+    if not TryStrToFloat(V, Num) then
+      Exit(False);
+    if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound) and (Num < Bound) then
+      Exit(False);
+    if TryStrToFloat(GetAttributeOrDefault('max', ''), Bound) and (Num > Bound) then
+      Exit(False);
+  end;
+  if ((T = 'text') or (T = 'search') or (T = 'tel') or (T = 'url') or
+    (T = 'email') or (T = 'password')) and HasAttribute('pattern') and
+    not PatternValueMatches(GetPattern, V) then
+    Exit(False);
+  if not LengthConstraintOk(V, GetMaxLength, GetMinLength) then
+    Exit(False);
+end;
+
+function TGpHTMLTextAreaElement.SelectorValue: string;
+begin
+  Result := GetValue;
+end;
+
+function TGpHTMLTextAreaElement.IsValidityCandidate: Boolean;
+begin
+  Result := not HasAttribute('disabled') and not GetReadOnly;
+end;
+
+function TGpHTMLTextAreaElement.IsValid: Boolean;
+var
+  V: string;
+begin
+  Result := True;
+  V := GetValue;
+  if GetRequired and (V = '') then
+    Exit(False);
+  if V = '' then
+    Exit;
+  Result := LengthConstraintOk(V, GetMaxLength, GetMinLength);
+end;
+
+function TGpHTMLOptionElement.IsChecked: Boolean;
+begin
+  Result := GetSelected;
+end;
+
+function TGpHTMLOptionElement.SelectorValue: string;
+begin
+  Result := GetValue;
+end;
+
+function TGpHTMLSelectElement.SelectorValue: string;
+begin
+  Result := GetValue;
+end;
+
+function TGpHTMLSelectElement.IsValidityCandidate: Boolean;
+begin
+  Result := not HasAttribute('disabled');
+end;
+
+function TGpHTMLSelectElement.IsValid: Boolean;
+begin
+  // valueMissing for a required select with no (non-empty) selection.
+  Result := not GetRequired or (GetValue <> '');
 end;
 
 function TGpHTMLButtonElement.GetDisabled: Boolean;
@@ -2960,9 +3147,14 @@ begin
 end;
 
 procedure TGpHTMLTextAreaElement.SetValue(const AValue: string);
+var
+  OldValue: string;
 begin
+  OldValue := GetValue;
   FValue := AValue;
   FValueDirty := True;
+  if OldValue <> AValue then
+    NotifyStateChanged;
 end;
 
 function TGpHTMLTextAreaElement.GetDefaultValue: string;
@@ -3022,8 +3214,12 @@ end;
 
 procedure TGpHTMLOptionElement.SetSelected(const AValue: Boolean);
 begin
+  if (FSelectedDirty and (FSelected = AValue)) or
+    (not FSelectedDirty and (HasAttribute('selected') = AValue)) then
+    Exit;
   FSelected := AValue;
   FSelectedDirty := True;
+  NotifyStateChanged;
 end;
 
 function TGpHTMLOptionElement.GetDisabled: Boolean;
@@ -5722,12 +5918,13 @@ end;
 
 function TGpHTMLInputElement.CheckValidity: Boolean;
 begin
-  Result := True;
+  // 31.a validity subset (see IsValid); barred controls are valid.
+  Result := (not IsValidityCandidate) or IsValid;
 end;
 
 function TGpHTMLInputElement.ReportValidity: Boolean;
 begin
-  Result := True;
+  Result := CheckValidity; // no interactive reporting UI yet (51)
 end;
 
 procedure TGpHTMLInputElement.SetCustomValidity(AError: string);
@@ -6597,12 +6794,12 @@ end;
 
 function TGpHTMLSelectElement.CheckValidity: Boolean;
 begin
-  Result := True;
+  Result := (not IsValidityCandidate) or IsValid;
 end;
 
 function TGpHTMLSelectElement.ReportValidity: Boolean;
 begin
-  Result := True;
+  Result := CheckValidity; // no interactive reporting UI yet (51)
 end;
 
 procedure TGpHTMLSelectElement.SetCustomValidity(AError: string);
@@ -6827,12 +7024,12 @@ end;
 
 function TGpHTMLTextAreaElement.CheckValidity: Boolean;
 begin
-  Result := True;
+  Result := (not IsValidityCandidate) or IsValid;
 end;
 
 function TGpHTMLTextAreaElement.ReportValidity: Boolean;
 begin
-  Result := True;
+  Result := CheckValidity; // no interactive reporting UI yet (51)
 end;
 
 procedure TGpHTMLTextAreaElement.SetCustomValidity(AError: string);

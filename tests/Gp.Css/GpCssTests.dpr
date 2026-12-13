@@ -285,11 +285,13 @@ begin
     Check(TGpCss.Matches(DivEl, 'DivEl:not(:has(article))'), ':has inside :not');
     Check(not TGpCss.Matches(Span1, 'span:has(article)'), ':has no descendants');
 
-    // pseudo-elements never match real elements
-    Check(not TGpCss.Matches(Span1, 'span::before'), 'pseudo-element no match');
-    Check(not TGpCss.Matches(Span1, 'span:before'), 'legacy pseudo-element no match');
-    // unknown / dynamic pseudo-classes not staged
-    Check(not TGpCss.Matches(Span1, 'span:hover'), 'dynamic pseudo no match');
+    // pseudo-elements match the originating element for query/matches
+    // purposes (31.b; the cascade itself filters per pseudo-element)
+    Check(TGpCss.Matches(Span1, 'span::before'), 'pseudo-element matches originating element');
+    Check(TGpCss.Matches(Span1, 'span:before'), 'legacy pseudo-element matches originating element');
+    Check(Doc.QuerySelector('span::before') = Span1, 'querySelector with pseudo-element returns element');
+    // dynamic pseudo-classes match only with element state set (31.a)
+    Check(not TGpCss.Matches(Span1, 'span:hover'), 'dynamic pseudo no match without state');
     // invalid selector -> no match, no exception
     Check(not TGpCss.Matches(Span1, 'span >'), 'invalid selector');
     Check(not TGpCss.Matches(Span1, '[data-x=]'), 'invalid attr');

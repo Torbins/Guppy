@@ -945,6 +945,16 @@ type
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
     FEditContext: TObject;
+    // Element state for selector matching (31.a). Set by the UA/input
+    // layer (hit testing, focus management) or directly by embedders;
+    // every change bumps the mutation serial and dirties ancestors, so
+    // selector/computed-style caches refresh (no MutationRecord: state
+    // changes are not DOM mutations).
+    FHovered: Boolean;
+    FActive: Boolean;
+    FFocused: Boolean;
+    FFocusVisible: Boolean;
+    FVisited: Boolean; // link visited state (:link/:visited, 31.a)
     function FindAttrIndex(const AQualifiedName: string): Integer;
     function FindAttrIndexNS(const ANamespaceURI, ALocalName: string): Integer;
     function NewOwnedAttr(const AInit: TGpAttrInit): TGpAttr;
@@ -968,6 +978,17 @@ type
     procedure SetLang(const AValue: string);
     function GetDir: string;
     procedure SetDir(const AValue: string);
+    procedure SetHovered(const AValue: Boolean);
+    procedure SetActive(const AValue: Boolean);
+    procedure SetFocused(const AValue: Boolean);
+    procedure SetFocusVisible(const AValue: Boolean);
+    procedure SetVisited(const AValue: Boolean);
+  protected
+    // State-change invalidation for subclass state that selectors read
+    // (input checked/value, option selected, ...): bumps the mutation
+    // serial and dirties this element + ancestors, like the state
+    // property setters. No MutationRecord is emitted.
+    procedure NotifyStateChanged;
   public
     constructor Create(const ATagName: string); overload;
     // Parser-facing: tag name kept as given (no lower-casing), explicit
@@ -1059,7 +1080,10 @@ type
     procedure SetTabIndex(const AValue: Integer);
     property TabIndex: Integer read GetTabIndex write SetTabIndex;
     property AttributeStyleMap: TObject read GetNilObject;
-    procedure Focus; // focus management is 51: staged no-op
+    // Minimal focus state (31.a): sets Focused, clears the previously
+    // focused element in the same tree, and feeds Document.ActiveElement.
+    // Full focus navigation/events/ring heuristics are step 51.
+    procedure Focus;
     procedure Blur;
     // GlobalEventHandlers + TouchEventHandlers + fullscreen handlers (W3).
     property OnAbort: TGpEventHandler index 0 read GetHandlerAt write SetHandlerAt;
@@ -1253,6 +1277,23 @@ type
     procedure RemoveClass(const AClassName: string);
     function ToggleClass(const AClassName: string): Boolean; // returns new presence
     function ReplaceClass(const AOld, ANew: string): Boolean; // False if old absent
+    // ---- element state (31.a): dynamic pseudo-class inputs, set by the
+    // UA/input layer (hit testing + focus management are 51/52) or the
+    // embedder. `:hover`/`:active` match the flagged element and its
+    // ancestors; `:focus-within` the focused element and its ancestors;
+    // `:focus-visible` additionally requires FocusVisible (the UA sets it
+    // from the last input modality — staged: Focus() alone does not).
+    property Hovered: Boolean read FHovered write SetHovered;
+    property Active: Boolean read FActive write SetActive;
+    property Focused: Boolean read FFocused write SetFocused;
+    property FocusVisible: Boolean read FFocusVisible write SetFocusVisible;
+    property Visited: Boolean read FVisited write SetVisited;
+    // Selector-state hooks (31.a). Defaults suit plain elements; the
+    // HTML form-control classes override them from their live state.
+    function IsChecked: Boolean; virtual; // :checked (checkbox/radio input, option)
+    function SelectorValue: string; virtual; // current value (:placeholder-shown, validity)
+    function IsValidityCandidate: Boolean; virtual; // barred from validation -> neither :valid nor :invalid
+    function IsValid: Boolean; virtual; // meaningful only when IsValidityCandidate
     function Matches(const ASelector: string): Boolean;
     function Closest(const ASelector: string): TGpElement; // self or nearest ancestor element
     function QuerySelector(const ASelector: string): TGpElement;    // descendants only
@@ -1400,10 +1441,12 @@ type
   // Read-only computed style (29.e): live snapshot refreshed from
   // Gp.Style when the global mutation serial moved since the last read
   // (27.c invalidation); writes are staged no-ops. Caller-owned; the
-  // element must outlive it.
+  // element must outlive it. FPseudo (31.b) selects the pseudo-element
+  // cascade ('' = the element itself).
   TGpComputedStyleDeclaration = class(TGpCSSStyleDeclaration)
   private
     FDocument: TGpDocument; // non-owning
+    FPseudo: string;
     FCacheText: string;
     FCacheSerial: UInt64;
     FCacheCssSerial: UInt64;
@@ -1413,7 +1456,8 @@ type
     function ReadText: string; override;
     procedure WriteText(const AText: string); override;
   public
-    constructor Create(ADocument: TGpDocument; AElement: TGpElement);
+    constructor Create(ADocument: TGpDocument; AElement: TGpElement; const APseudo: string = '');
+    property PseudoElement: string read FPseudo;
   end;
 
   // Live list of the document's stylesheets (29.d): <style> elements in
@@ -1545,7 +1589,8 @@ type
     // <style> element stylesheets in document order (29.d).
     property StyleSheets: TGpStyleSheetList read GetStyleSheetsList;
     // Computed style for AElement via Gp.Style over this document's
-    // sheets (29.e); APseudo staged (ignored — pseudo cascade is 31.b).
+    // sheets (29.e); APseudo (31.b) accepts '::before' / ':before' /
+    // 'before' (case-insensitive) and returns that pseudo-element's style.
     function GetComputedStyle(AElement: TGpElement; const APseudo: string = ''): TGpComputedStyleDeclaration;
     // @import resolver used when (re)building <style> sheets (30.b);
     // assign before first StyleSheets/computed-style access.
@@ -3043,9 +3088,15 @@ function NextSiblingOf(N: TGpNode): TGpNode; forward;
 // Selectors: single engine in Gp.Css (parse once per call, then match).
 // Invalid selector list -> empty list -> no match (no exception).
 
+function ElementMatchesListScope(const E: TGpElement; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean; inline;
+begin
+  Result := (E <> nil) and (System.Length(Sels) > 0) and TGpCss.MatchesListScope(E, Sels, AScope);
+end;
+
 function ElementMatchesList(const E: TGpElement; const Sels: TGpCssSelectorList): Boolean; inline;
 begin
-  Result := (E <> nil) and (System.Length(Sels) > 0) and TGpCss.MatchesList(E, Sels);
+  // matches() semantics: the scoping root (:scope) is the element itself.
+  Result := ElementMatchesListScope(E, Sels, E);
 end;
 
 function ElementMatches(const E: TGpElement; const Selector: string): Boolean;
@@ -3053,27 +3104,48 @@ begin
   Result := ElementMatchesList(E, TGpCss.ParseSelectorList(Selector));
 end;
 
+// The :scope element for a query rooted at ARoot (31.c): the root itself
+// for elements, the document element for documents, the fragment's
+// context element (template/shadow host) for fragments; nil otherwise
+// (a hostless fragment's :scope cannot be an element here — staged).
+function ScopeElementFor(const ARoot: TGpNode): TGpElement;
+begin
+  Result := nil;
+  if ARoot = nil then
+    Exit;
+  if ARoot.Kind = gpNodeElement then
+    Exit(TGpElement(ARoot));
+  if ARoot.Kind = gpNodeDocument then
+    Exit(TGpDocument(ARoot).DocumentElement);
+  if ARoot.Kind = gpNodeDocumentFragment then
+  begin
+    var Ctx := TGpDocumentFragment(ARoot).FContextElement;
+    if (Ctx <> nil) and (Ctx.Kind = gpNodeElement) then
+      Exit(TGpElement(Ctx));
+  end;
+end;
+
 // pre-order; includes Root itself when it is an element
-procedure CollectMatchesList(const Root: TGpNode; const Sels: TGpCssSelectorList; const Results: TList<TGpElement>);
+procedure CollectMatchesList(const Root: TGpNode; const Sels: TGpCssSelectorList; const Results: TList<TGpElement>; const AScope: TGpElement);
 begin
   if Root = nil then
     Exit;
-  if (Root.Kind = gpNodeElement) and ElementMatchesList(TGpElement(Root), Sels) then
+  if (Root.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(Root), Sels, AScope) then
     Results.Add(TGpElement(Root));
   for var C in Root.ChildNodes do
-    CollectMatchesList(C, Sels, Results);
+    CollectMatchesList(C, Sels, Results, AScope);
 end;
 
-function FirstMatchList(const Root: TGpNode; const Sels: TGpCssSelectorList): TGpElement;
+function FirstMatchList(const Root: TGpNode; const Sels: TGpCssSelectorList; const AScope: TGpElement): TGpElement;
 begin
   Result := nil;
   if Root = nil then
     Exit;
-  if (Root.Kind = gpNodeElement) and ElementMatchesList(TGpElement(Root), Sels) then
+  if (Root.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(Root), Sels, AScope) then
     Exit(TGpElement(Root));
   for var C in Root.ChildNodes do
   begin
-    Result := FirstMatchList(C, Sels);
+    Result := FirstMatchList(C, Sels, AScope);
     if Result <> nil then
       Exit;
   end;
@@ -3084,15 +3156,17 @@ function DescendantMatches(const ARoot: TGpNode; const Selector: string): TGpEle
 var
   Sels: TGpCssSelectorList;
   L: TList<TGpElement>;
+  Scope: TGpElement;
 begin
   Result := nil;
   Sels := TGpCss.ParseSelectorList(Selector);
   if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
+  Scope := ScopeElementFor(ARoot);
   L := TList<TGpElement>.Create;
   try
     for var C in ARoot.ChildNodes do
-      CollectMatchesList(C, Sels, L);
+      CollectMatchesList(C, Sels, L, Scope);
     Result := L.ToArray;
   finally
     L.Free;
@@ -3102,14 +3176,16 @@ end;
 function FirstDescendantMatch(const ARoot: TGpNode; const Selector: string): TGpElement;
 var
   Sels: TGpCssSelectorList;
+  Scope: TGpElement;
 begin
   Result := nil;
   Sels := TGpCss.ParseSelectorList(Selector);
   if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
+  Scope := ScopeElementFor(ARoot);
   for var C in ARoot.ChildNodes do
   begin
-    Result := FirstMatchList(C, Sels);
+    Result := FirstMatchList(C, Sels, Scope);
     if Result <> nil then
       Exit;
   end;
@@ -6730,12 +6806,115 @@ begin
   SetAttribute('tabindex', IntToStr(AValue));
 end;
 
-procedure TGpElement.Focus;
+procedure TGpElement.NotifyStateChanged;
 begin
+  BumpMutation;
+  NotifyDomInvalidation(Self, gpMutationAttributes); // dirty + hooks; no record
+end;
+
+procedure TGpElement.SetHovered(const AValue: Boolean);
+begin
+  if FHovered = AValue then
+    Exit;
+  FHovered := AValue;
+  NotifyStateChanged;
+end;
+
+procedure TGpElement.SetActive(const AValue: Boolean);
+begin
+  if FActive = AValue then
+    Exit;
+  FActive := AValue;
+  NotifyStateChanged;
+end;
+
+procedure TGpElement.SetFocused(const AValue: Boolean);
+begin
+  if FFocused = AValue then
+    Exit;
+  FFocused := AValue;
+  if not AValue then
+    FFocusVisible := False;
+  NotifyStateChanged;
+end;
+
+procedure TGpElement.SetFocusVisible(const AValue: Boolean);
+begin
+  if FFocusVisible = AValue then
+    Exit;
+  FFocusVisible := AValue;
+  NotifyStateChanged;
+end;
+
+procedure TGpElement.SetVisited(const AValue: Boolean);
+begin
+  if FVisited = AValue then
+    Exit;
+  FVisited := AValue;
+  NotifyStateChanged;
+end;
+
+procedure ClearFocusInTree(ARoot: TGpNode);
+var
+  C: TGpNode;
+begin
+  if ARoot = nil then
+    Exit;
+  if ARoot.Kind = gpNodeElement then
+  begin
+    var E := TGpElement(ARoot);
+    if E.FFocused or E.FFocusVisible then
+    begin
+      E.FFocused := False;
+      E.FFocusVisible := False;
+      E.NotifyStateChanged;
+    end;
+  end;
+  for C in ARoot.ChildNodes do
+    ClearFocusInTree(C);
+end;
+
+procedure TGpElement.Focus;
+var
+  Root: TGpNode;
+begin
+  // One focused element per tree (31.a state model; navigation and
+  // focus/blur events are step 51). Document.ActiveElement finds the
+  // focused element by scanning the tree, so no document-side pointer
+  // can dangle when the focused element is freed.
+  Root := Self;
+  while Root.Parent <> nil do
+    Root := Root.Parent;
+  ClearFocusInTree(Root);
+  FFocused := True;
+  NotifyStateChanged;
 end;
 
 procedure TGpElement.Blur;
 begin
+  FFocused := False;
+  FFocusVisible := False;
+  NotifyStateChanged;
+end;
+
+function TGpElement.IsChecked: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpElement.SelectorValue: string;
+begin
+  Result := GetAttributeOrDefault('value', '');
+end;
+
+function TGpElement.IsValidityCandidate: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpElement.IsValid: Boolean;
+begin
+  Result := False;
 end;
 
 destructor TGpElement.Destroy;
@@ -7468,8 +7647,7 @@ end;
 
 function TGpDocument.GetComputedStyle(AElement: TGpElement; const APseudo: string): TGpComputedStyleDeclaration;
 begin
-  // APseudo staged (ignored; pseudo-element cascade is 31.b).
-  Result := TGpComputedStyleDeclaration.Create(Self, AElement);
+  Result := TGpComputedStyleDeclaration.Create(Self, AElement, APseudo);
 end;
 
 constructor TGpStyleSheetList.Create(ADocument: TGpDocument);
@@ -7503,10 +7681,11 @@ begin
   Result := GetItem(AIndex);
 end;
 
-constructor TGpComputedStyleDeclaration.Create(ADocument: TGpDocument; AElement: TGpElement);
+constructor TGpComputedStyleDeclaration.Create(ADocument: TGpDocument; AElement: TGpElement; const APseudo: string);
 begin
   inherited Create(AElement);
   FDocument := ADocument;
+  FPseudo := APseudo;
   FCacheText := '';
   FCacheSerial := 0;
   FCacheValid := False;
@@ -7533,7 +7712,10 @@ begin
     Exit;
   end;
   Sheets := SheetsForDocument(FDocument);
-  Computed := TGpStyle.ComputedStyle(FElement, Sheets);
+  if FPseudo <> '' then
+    Computed := TGpStyle.ComputedStyleForPseudo(FElement, Sheets, FPseudo)
+  else
+    Computed := TGpStyle.ComputedStyle(FElement, Sheets);
   Decls := nil;
   for P in Computed.Items do
   begin
@@ -8667,7 +8849,7 @@ begin
   N := Self;
   while N <> nil do
   begin
-    if (N.Kind = gpNodeElement) and ElementMatchesList(TGpElement(N), Sels) then
+    if (N.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(N), Sels, Self) then
       Exit(TGpElement(N));
     N := N.Parent;
   end;
@@ -9035,7 +9217,7 @@ end;
 // subtree including ARoot itself (ARoot is usually a document/fragment)
 class function TGpDom.QuerySelector(const ARoot: TGpNode; const ASelector: string): TGpElement;
 begin
-  Result := FirstMatchList(ARoot, TGpCss.ParseSelectorList(ASelector));
+  Result := FirstMatchList(ARoot, TGpCss.ParseSelectorList(ASelector), ScopeElementFor(ARoot));
 end;
 
 class function TGpDom.QuerySelectorAll(const ARoot: TGpNode; const ASelector: string): TGpElementList;
@@ -9049,7 +9231,7 @@ begin
     Exit;
   L := TList<TGpElement>.Create;
   try
-    CollectMatchesList(ARoot, Sels, L);
+    CollectMatchesList(ARoot, Sels, L, ScopeElementFor(ARoot));
     Result := L.ToArray;
   finally
     L.Free;
@@ -9249,11 +9431,35 @@ begin
     Result := nil;
 end;
 
+function FindFocusedElement(const ANode: TGpNode): TGpElement;
+var
+  C: TGpNode;
+begin
+  Result := nil;
+  if ANode = nil then
+    Exit;
+  if (ANode.Kind = gpNodeElement) and TGpElement(ANode).FFocused then
+    Exit(TGpElement(ANode));
+  for C in ANode.ChildNodes do
+  begin
+    Result := FindFocusedElement(C);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
 function TGpDocument.GetActiveElement: TGpElement;
 begin
-  Result := Body;
+  // The focused element while it is in this document's tree (31.a);
+  // the body (else the document element) otherwise, as before. Found
+  // by scanning, so a freed focused element can never dangle here.
+  Result := FindFocusedElement(Self);
   if Result = nil then
-    Result := DocumentElement;
+  begin
+    Result := Body;
+    if Result = nil then
+      Result := DocumentElement;
+  end;
 end;
 
 function TGpDocument.GetAdoptedStyleSheets: TArray<TObject>;

@@ -193,7 +193,7 @@ end;
 const
   // Properties inherited from TGpNode/TGpElement/TObject that RTTI reports
   // on every element class (allowed extras in the reverse check).
-  InheritedPropAllowlist: array[0..67] of string = (
+  InheritedPropAllowlist: array[0..72] of string = (
     'classname', 'tagname', 'id', 'classnameattr', 'hidden', 'title', 'lang',
     'dir', 'attributes', 'style', 'shadowroot', 'kind', 'name', 'namespaceuri',
     'prefix', 'localname', 'data', 'parent', 'childnodes', 'children',
@@ -207,7 +207,9 @@ const
     'offsetleft', 'offsetwidth', 'offsetheight', 'internals',
     'isformassociatedcustomelement', 'ontouchstart', 'ontouchend', 'ontouchmove',
     'ontouchcancel', 'autocorrect', 'styledirty', 'layoutdirty',
-    'classlist', 'dataset');
+    'classlist', 'dataset',
+    // element-state model (31.a): UA/input state, not WebIDL members
+    'hovered', 'active', 'focused', 'focusvisible', 'visited');
 
 procedure CheckDocumentRtti(ACtx: TRttiContext);
 var
