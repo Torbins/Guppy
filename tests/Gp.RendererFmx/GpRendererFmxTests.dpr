@@ -60,9 +60,10 @@ begin
   end;
 end;
 
-function Red(C: TAlphaColor): Byte; begin Result := C and $FF; end;
+// TAlphaColor packs $AARRGGBB
+function Red(C: TAlphaColor): Byte; begin Result := (C shr 16) and $FF; end;
 function Green(C: TAlphaColor): Byte; begin Result := (C shr 8) and $FF; end;
-function Blue(C: TAlphaColor): Byte; begin Result := (C shr 16) and $FF; end;
+function Blue(C: TAlphaColor): Byte; begin Result := C and $FF; end;
 
 function PixelAt(const ABmp: FMX.Graphics.TBitmap; const X, Y: Integer): TAlphaColor;
 var

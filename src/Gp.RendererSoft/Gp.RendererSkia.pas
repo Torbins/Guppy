@@ -8,7 +8,9 @@ unit Gp.RendererSkia;
 // Renders a Gp.Render display list onto a System.Skia.ISkCanvas; uses Gp.Color, existing
 // VCL Skia4Delphi bindings (Vcl.Skia / System.Skia, Skia.Package.VCL).
 // FMX also provides Skia (FMX.Skia + Skia.Package.FMX + backend selection).
-// Output only; not engine. Staged: clear color + gpRenderBackground fills only.
+// Output only; not engine. Staged (39.a-c): backgrounds/borders/
+// decorations via fills, text via DrawSimpleText, images via decoded
+// 1x1 fills (slow, staged). Compile-only until 41.a (no runner project).
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -19,7 +21,7 @@ unit Gp.RendererSkia;
 interface
 
 uses
-  Gp.Color, System.SysUtils, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
+  Gp.Color, System.SysUtils, System.Math, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
   TGpRendererSkiaDelphi = record
@@ -36,7 +38,195 @@ implementation
 
 function SkColor(const AColor: TGpRgba): TAlphaColor;
 begin
-  Result := TAlphaColor((AColor.A shl 24) or (AColor.R shl 16) or (AColor.G shl 8) or AColor.B);
+  Result := TAlphaColor((Integer(AColor.A) shl 24) or (AColor.R shl 16) or (AColor.G shl 8) or AColor.B);
+end;
+
+function FirstFamilyName(const AValue: string): string;
+var
+  Comma: Integer;
+  S: string;
+begin
+  S := Trim(AValue);
+  Comma := Pos(',', S);
+  if Comma > 0 then
+    S := Trim(Copy(S, 1, Comma - 1));
+  if (Length(S) >= 2) and ((S[1] = '"') or (S[1] = '''')) and (S[Length(S)] = S[1]) then
+    S := Copy(S, 2, Length(S) - 2);
+  Result := Trim(S);
+end;
+
+procedure SkFillRect(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AX, AY, AW, AH: Single; const AColor: TGpRgba);
+begin
+  if (AW <= 0) or (AH <= 0) then Exit;
+  APaint.Color := SkColor(AColor);
+  ACanvas.DrawRect(TRectF.Create(AX, AY, AX + AW, AY + AH), APaint);
+end;
+
+procedure PaintBorderRunSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AHoriz: Boolean; const AX, AY, ALength, AThickness: Single;
+  const AStyle: string; const AColor: TGpRgba);
+var
+  Pos, DashLen, Step: Single;
+begin
+  if (ALength <= 0) or (AThickness <= 0) then Exit;
+  if (AStyle = 'dotted') or (AStyle = 'dashed') then
+  begin
+    if AStyle = 'dotted' then
+    begin
+      DashLen := AThickness;
+      Step := 2 * AThickness;
+    end
+    else
+    begin
+      DashLen := 3 * AThickness;
+      Step := 5 * AThickness;
+    end;
+    Pos := 0;
+    while Pos < ALength do
+    begin
+      if AHoriz then
+        SkFillRect(ACanvas, APaint, AX + Pos, AY, System.Math.Min(DashLen, ALength - Pos), AThickness, AColor)
+      else
+        SkFillRect(ACanvas, APaint, AX, AY + Pos, AThickness, System.Math.Min(DashLen, ALength - Pos), AColor);
+      Pos := Pos + Step;
+    end;
+    Exit;
+  end;
+  if AHoriz then
+    SkFillRect(ACanvas, APaint, AX, AY, ALength, AThickness, AColor)
+  else
+    SkFillRect(ACanvas, APaint, AX, AY, AThickness, ALength, AColor);
+end;
+
+procedure PaintBorderSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AItem: TGpRenderItem);
+var
+  R: TGpRectF;
+  Col: TGpRgba;
+  WT, WR, WB, WL, I: Integer;
+  StyleV: string;
+begin
+  if Length(AItem.BorderWidths) < 4 then Exit;
+  R := AItem.Rect;
+  WT := Round(AItem.BorderWidths[0]);
+  WR := Round(AItem.BorderWidths[1]);
+  WB := Round(AItem.BorderWidths[2]);
+  WL := Round(AItem.BorderWidths[3]);
+  for I := 0 to 3 do
+  begin
+    if Round(AItem.BorderWidths[I]) <= 0 then Continue;
+    if I < Length(AItem.BorderStyles) then
+      StyleV := AItem.BorderStyles[I]
+    else
+      StyleV := 'solid';
+    if (StyleV = 'none') or (StyleV = '') then Continue;
+    if (I >= Length(AItem.BorderColors)) or
+      (not TGpColor.TryParseCssColorRgba(AItem.BorderColors[I], Col)) then
+      Continue;
+    case I of
+      0:
+        PaintBorderRunSkia(ACanvas, APaint, True, R.Left, R.Top, R.Width, WT, StyleV, Col);
+      1:
+        PaintBorderRunSkia(ACanvas, APaint, False, R.Left + R.Width - WR, R.Top + WT,
+          R.Height - WT - WB, WR, StyleV, Col);
+      2:
+        PaintBorderRunSkia(ACanvas, APaint, True, R.Left, R.Top + R.Height - WB, R.Width, WB, StyleV, Col);
+    else
+      PaintBorderRunSkia(ACanvas, APaint, False, R.Left, R.Top + WT, R.Height - WT - WB, WL, StyleV, Col);
+    end;
+  end;
+end;
+
+procedure PaintTextSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AItem: TGpRenderItem);
+var
+  Col, DecoCol: TGpRgba;
+  Face: string;
+  Typeface: System.Skia.ISkTypeface;
+  Font: System.Skia.ISkFont;
+  Weight: Integer;
+  Slant: System.Skia.TSkFontSlant;
+  Baseline, Y, Thick: Single;
+  I: Integer;
+  Line: string;
+begin
+  if not TGpColor.TryParseCssColorRgba(AItem.Color, Col) then
+    Col := TGpRgba.Create(0, 0, 0, 255);
+  Face := AItem.FaceFamily;
+  if Face = '' then
+    Face := FirstFamilyName(AItem.FontFamily);
+  if Face = '' then
+    Face := 'Arial';
+  Weight := AItem.FontWeightInt;
+  if Weight <= 0 then
+    Weight := 400;
+  if (AItem.FontStyleStr = 'italic') then
+    Slant := System.Skia.TSkFontSlant.Italic
+  else if (AItem.FontStyleStr = 'oblique') then
+    Slant := System.Skia.TSkFontSlant.Oblique
+  else
+    Slant := System.Skia.TSkFontSlant.Upright;
+  Typeface := System.Skia.TSkTypeface.MakeFromName(Face,
+    System.Skia.TSkFontStyle.Create(Weight, 5, Slant));
+  Font := System.Skia.TSkFont.Create(Typeface, AItem.FontSizePx);
+  APaint.Color := SkColor(Col);
+  Baseline := AItem.Rect.Top + AItem.FontSizePx * 0.8;
+  ACanvas.DrawSimpleText(AItem.Text, AItem.Rect.Left, Baseline, Font, APaint);
+  if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
+    Col := DecoCol;
+  Thick := AItem.DecorationThicknessPx;
+  if Thick < 1 then
+    Thick := 1;
+  for I := 0 to High(AItem.DecorationLines) do
+  begin
+    Line := AItem.DecorationLines[I];
+    Y := Baseline;
+    if Line = 'underline' then
+    begin
+      if AItem.UnderlineOffsetPx > 0 then
+        Y := Baseline + AItem.UnderlineOffsetPx
+      else
+        Y := Baseline + AItem.FontSizePx * 0.15;
+    end
+    else if Line = 'overline' then
+      Y := AItem.Rect.Top
+    else if Line = 'line-through' then
+      Y := Baseline - AItem.FontSizePx * 0.2
+    else
+      Continue;
+    PaintBorderRunSkia(ACanvas, APaint, True, AItem.Rect.Left, Y, AItem.Rect.Width, Thick,
+      AItem.DecorationStyle, Col);
+  end;
+end;
+
+procedure PaintImageSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AItem: TGpRenderItem);
+var
+  W, H: Integer;
+  Pixels: TArray<TGpRgba>;
+  X0, Y0, X1, Y1, DX, DY, SX, SY: Integer;
+begin
+  if Length(AItem.ImageBytes) = 0 then Exit;
+  if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
+  if (W <= 0) or (H <= 0) then Exit;
+  X0 := Round(AItem.Rect.Left);
+  Y0 := Round(AItem.Rect.Top);
+  X1 := Round(AItem.Rect.Left + AItem.Rect.Width);
+  Y1 := Round(AItem.Rect.Top + AItem.Rect.Height);
+  if (X1 <= X0) or (Y1 <= Y0) then Exit;
+  for DY := Y0 to Y1 - 1 do
+  begin
+    SY := (DY - Y0) * H div (Y1 - Y0);
+    if SY >= H then SY := H - 1;
+    for DX := X0 to X1 - 1 do
+    begin
+      SX := (DX - X0) * W div (X1 - X0);
+      if SX >= W then SX := W - 1;
+      // staged: one fill per destination pixel
+      SkFillRect(ACanvas, APaint, DX, DY, 1, 1, Pixels[SY * W + SX]);
+    end;
+  end;
 end;
 
 class function TGpRendererSkiaDelphi.RenderToCanvas(const ADisplayList: TGpDisplayList;
@@ -54,7 +244,7 @@ begin
     Paint := System.Skia.TSkPaint.Create;
     Paint.Style := System.Skia.TSkPaintStyle.Fill;
     Paint.AntiAlias := False;
-    // staged paint order: display-list order; background fills only
+    // staged paint order: display-list order (39.a-c kinds added)
     for I := 0 to ADisplayList.Count - 1 do
     begin
       It := ADisplayList.Item(I);
@@ -63,7 +253,14 @@ begin
         Paint.Color := SkColor(Col);
         ACanvas.DrawRect(TRectF.Create(It.Rect.Left, It.Rect.Top,
           It.Rect.Left + It.Rect.Width, It.Rect.Top + It.Rect.Height), Paint);
-      end;
+      end
+      else if It.Kind = gpRenderBorder then
+        PaintBorderSkia(ACanvas, Paint, It)
+      else if It.Kind = gpRenderText then
+        PaintTextSkia(ACanvas, Paint, It)
+      else if It.Kind = gpRenderImage then
+        PaintImageSkia(ACanvas, Paint, It);
+      // gpRenderSvgShape/gpRenderClip: staged out in this sink (39.d)
     end;
     Result := True;
   except
@@ -98,5 +295,66 @@ begin
     Result := False; // no exceptions across boundaries
   end;
 end;
+
+// ---------- 39.c Skia image decoder sink (PNG/JPEG/GIF/WebP...) ----------
+// Linking this unit registers the Skia sink as TGpImageDecoder.Sink.
+// TSkImage.MakeFromEncoded decodes via Skia codecs; pixels are read
+// back as unpremultiplied RGBA8888. First frame only (staged).
+
+type
+  TGpSkiaImageSink = class(TInterfacedObject, IGpImageSink)
+  public
+    function DecodeImage(const ABytes: TBytes; out AWidth, AHeight: Integer;
+      out APixels: TArray<TGpRgba>): Boolean;
+  end;
+
+var
+  // held through an interface ref only (see Gp.Image.Vcl)
+  GSkiaImageSink: IGpImageSink;
+
+function TGpSkiaImageSink.DecodeImage(const ABytes: TBytes; out AWidth, AHeight: Integer;
+  out APixels: TArray<TGpRgba>): Boolean;
+var
+  Img: System.Skia.ISkImage;
+  Info: System.Skia.TSkImageInfo;
+  Raw: TBytes;
+  I: Integer;
+begin
+  AWidth := 0;
+  AHeight := 0;
+  APixels := nil;
+  Result := False;
+  if Length(ABytes) = 0 then Exit;
+  try
+    Img := System.Skia.TSkImage.MakeFromEncoded(ABytes);
+  except
+    Exit; // corrupt/unsupported stream: decode failure (no exception escapes)
+  end;
+  if Img = nil then Exit;
+  if (Img.Width <= 0) or (Img.Height <= 0) then Exit;
+  AWidth := Img.Width;
+  AHeight := Img.Height;
+  SetLength(Raw, AWidth * AHeight * 4);
+  Info := System.Skia.TSkImageInfo.Create(AWidth, AHeight,
+    System.Skia.TSkColorType.RGBA8888, System.Skia.TSkAlphaType.Unpremul);
+  try
+    if not Img.ReadPixels(Info, @Raw[0], NativeUInt(AWidth * 4)) then Exit;
+  except
+    Exit;
+  end;
+  SetLength(APixels, AWidth * AHeight);
+  for I := 0 to High(APixels) do
+    APixels[I] := TGpRgba.Create(Raw[I * 4], Raw[I * 4 + 1], Raw[I * 4 + 2], Raw[I * 4 + 3]);
+  Result := True;
+end;
+
+initialization
+  GSkiaImageSink := TGpSkiaImageSink.Create;
+  TGpImageDecoder.Sink := GSkiaImageSink;
+
+finalization
+  if TGpImageDecoder.Sink is TGpSkiaImageSink then
+    TGpImageDecoder.Sink := nil;
+  GSkiaImageSink := nil;
 
 end.

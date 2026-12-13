@@ -75,6 +75,13 @@ type
 
   TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
+  // 39.b: one placed run of text from the IFC (a word/marker atom);
+  // a text box may fragment across lines, so paint uses fragments.
+  TGpTextFragment = record
+    Rect: TGpLayoutRect;
+    Text: string;
+  end;
+
   TGpBox = class(TGpTree)
   private
     FKind: TGpBoxKind;
@@ -83,6 +90,7 @@ type
     FRect: TGpLayoutRect;
     FText: string; // text for inline-text/marker/generated-content boxes, '' otherwise
     FLineRects: TArray<TGpLayoutRect>; // 37.b: line boxes of this box's inline formatting contexts
+    FTextFragments: TArray<TGpTextFragment>; // 39.b: placed text atoms of this box
     FScrollLeft, FScrollTop: Double; // 37.g scroll offsets (applied at layout time)
     FSvgPoints: TArray<TGpPointF>; // 37.j transformed paint points for shape boxes
     class function SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>; static;
@@ -115,6 +123,10 @@ type
     // inline-level children (37.b staged: rects, rebuilt every pass).
     function LineCount: Integer; inline;
     function LineRect(Index: Integer): TGpLayoutRect; inline;
+    // 39.b: placed text fragments from the most recent IFC layout
+    // (empty when the box never went through LayoutInlineRun)
+    function TextFragmentCount: Integer; inline;
+    function TextFragment(Index: Integer): TGpTextFragment; inline;
     // 37.g: scroll offsets for overflow scroll containers; set then
     // re-run layout to apply (children shift by -offset at layout time).
     property ScrollLeft: Double read FScrollLeft write FScrollLeft;
@@ -316,6 +328,7 @@ begin
   ABox.FRect := Default(TGpLayoutRect);
   ABox.FText := '';
   ABox.FLineRects := nil;
+  ABox.FTextFragments := nil;
   ABox.FScrollLeft := 0;
   ABox.FScrollTop := 0;
   ABox.FSvgPoints := nil;
@@ -334,6 +347,16 @@ end;
 function TGpBox.LineRect(Index: Integer): TGpLayoutRect;
 begin
   Result := FLineRects[Index];
+end;
+
+function TGpBox.TextFragmentCount: Integer;
+begin
+  Result := Length(FTextFragments);
+end;
+
+function TGpBox.TextFragment(Index: Integer): TGpTextFragment;
+begin
+  Result := FTextFragments[Index];
 end;
 
 class function TGpBox.AcquireBox(const APool: TGpPool<TGpBox>): TGpBox;
@@ -1841,6 +1864,32 @@ begin
   end;
   if (Length(Line) > 0) or EndedByBreak then
     FlushLine(False);
+  // 39.b: record one paint fragment per placed text atom on its source
+  // box (words and markers; spaces/breaks/glue atoms paint nothing)
+  SrcList := nil;
+  for I := 0 to High(Atoms) do
+  begin
+    if Atoms[I].Src = nil then
+      Continue;
+    var SeenClear := False;
+    for J := 0 to High(SrcList) do
+      if SrcList[J] = Atoms[I].Src then
+        SeenClear := True;
+    if not SeenClear then
+    begin
+      SetLength(SrcList, Length(SrcList) + 1);
+      SrcList[High(SrcList)] := Atoms[I].Src;
+      Atoms[I].Src.FTextFragments := nil;
+    end;
+    if (not Atoms[I].IsSpace) and (not Atoms[I].IsBreak) and (Atoms[I].Text <> '') then
+    begin
+      var FragIdx := Length(Atoms[I].Src.FTextFragments);
+      SetLength(Atoms[I].Src.FTextFragments, FragIdx + 1);
+      Atoms[I].Src.FTextFragments[FragIdx].Rect :=
+        TGpLayoutRect.Create(Atoms[I].X, Atoms[I].Y, Atoms[I].W, Atoms[I].H);
+      Atoms[I].Src.FTextFragments[FragIdx].Text := Atoms[I].Text;
+    end;
+  end;
   // union rects per source box (inline boxes/text may fragment across lines)
   SrcList := nil;
   for I := 0 to High(Atoms) do

@@ -1,0 +1,289 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpRender39Tests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+{ 39.a/39.b/39.c paint tests: borders, text (WinGDI glyphs + decorations)
+  and images (core PNG decoder + IGpImageSink routing) in TGpRendererSoft. }
+
+uses
+  System.SysUtils,
+  System.Classes,
+  Vcl.Imaging.pngimage,
+  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
+  Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
+
+type
+  TFakeImageSink = class(TInterfacedObject, IGpImageSink)
+  public
+    function DecodeImage(const ABytes: TBytes; out AWidth, AHeight: Integer;
+      out APixels: TArray<TGpRgba>): Boolean;
+  end;
+
+function TFakeImageSink.DecodeImage(const ABytes: TBytes; out AWidth, AHeight: Integer;
+  out APixels: TArray<TGpRgba>): Boolean;
+begin
+  // 1x1 half-transparent green regardless of the (staged JPEG) bytes
+  AWidth := 1;
+  AHeight := 1;
+  SetLength(APixels, 1);
+  APixels[0] := TGpRgba.Create(0, 255, 0, 128);
+  Result := Length(ABytes) > 0;
+end;
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+function RenderHtml(const AHtml, ACss: string; const AW, AH: Integer): TGpCanvas;
+var
+  Doc: TGpDocument;
+  Sheet: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+  Styled: TGpStyledTree;
+  Box: TGpBox;
+begin
+  Doc := TGpDocument.Parse(AHtml);
+  Sheet := TGpCss.ParseStyleSheet('html { margin: 0; padding: 0; } body { margin: 0; padding: 0; } ' + ACss);
+  Sheets := TGpLayout.WithUA(TArray<TGpCssStyleSheet>.Create(Sheet));
+  Box := nil;
+  try
+    Styled := TGpStyledTree.BuildDefault(Doc.DocumentElement, Sheets);
+    try
+      Box := TGpBox.BuildFrom(Styled);
+    finally
+      Styled.Free;
+    end;
+    TGpLayout.LayoutBlock(Box, AW, 0, 0);
+    Result := TGpRendererSoft.Render(TGpRender.BuildDisplayList(Box), AW, AH, TGpRgba.Create(255, 255, 255));
+  finally
+    Box.Free;
+    Sheet.Free;
+    Doc.Free;
+  end;
+end;
+
+function Base64Encode(const ABytes: TBytes): string;
+const
+  Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+var
+  I, V: Integer;
+begin
+  Result := '';
+  I := 0;
+  while I + 3 <= Length(ABytes) do
+  begin
+    V := (Integer(ABytes[I]) shl 16) or (Integer(ABytes[I + 1]) shl 8) or Integer(ABytes[I + 2]);
+    Result := Result + Alphabet[(V shr 18) and 63 + 1] + Alphabet[(V shr 12) and 63 + 1] +
+      Alphabet[(V shr 6) and 63 + 1] + Alphabet[V and 63 + 1];
+    I := I + 3;
+  end;
+  if I + 2 = Length(ABytes) then
+  begin
+    V := (Integer(ABytes[I]) shl 16) or (Integer(ABytes[I + 1]) shl 8);
+    Result := Result + Alphabet[(V shr 18) and 63 + 1] + Alphabet[(V shr 12) and 63 + 1] +
+      Alphabet[(V shr 6) and 63 + 1] + '=';
+  end
+  else if I + 1 = Length(ABytes) then
+  begin
+    V := Integer(ABytes[I]) shl 16;
+    Result := Result + Alphabet[(V shr 18) and 63 + 1] + Alphabet[(V shr 12) and 63 + 1] + '==';
+  end;
+end;
+
+function MakePng22Bytes: TBytes;
+var
+  Png: TGpPngImage;
+  Raw: RawByteString;
+begin
+  Png := TGpPngImage.CreateRgb8(2, 2);
+  try
+    Png.SetPixelRgb(0, 0, 255, 0, 0);
+    Png.SetPixelRgb(1, 0, 0, 255, 0);
+    Png.SetPixelRgb(0, 1, 0, 0, 255);
+    Png.SetPixelRgb(1, 1, 255, 255, 255);
+    Raw := Png.SaveToRawByteString;
+    SetLength(Result, Length(Raw));
+    if Length(Raw) > 0 then
+      Move(Raw[1], Result[0], Length(Raw));
+  finally
+    Png.Free;
+  end;
+end;
+
+// bounding box of pixels matching AKind (0=red, 1=blue, 3=non-white);
+// false when none match. Paint tests stay position-agnostic (staged
+// root offsets from html/body margins are not pixel contracts).
+function ColorBBox(const ACanvas: TGpCanvas; const AW, AH, AKind: Integer;
+  out AMinX, AMinY, AMaxX, AMaxY: Integer): Boolean;
+var
+  X, Y: Integer;
+  Px: TGpRgba;
+  Hit: Boolean;
+begin
+  Result := False;
+  AMinX := AW; AMinY := AH; AMaxX := -1; AMaxY := -1;
+  for Y := 0 to AH - 1 do
+    for X := 0 to AW - 1 do
+    begin
+      Px := ACanvas.Pixel(X, Y);
+      case AKind of
+        0: Hit := (Px.R > 200) and (Px.G < 80) and (Px.B < 80);
+        1: Hit := (Px.B > 200) and (Px.R < 80) and (Px.G < 80);
+      else
+        Hit := (Px.R < 250) or (Px.G < 250) or (Px.B < 250);
+      end;
+      if Hit then
+      begin
+        Result := True;
+        if X < AMinX then AMinX := X;
+        if Y < AMinY then AMinY := Y;
+        if X > AMaxX then AMaxX := X;
+        if Y > AMaxY then AMaxY := Y;
+      end;
+    end;
+end;
+
+function CountDark(const ACanvas: TGpCanvas; const AW, AH: Integer): Integer;
+var
+  X, Y: Integer;
+  Px: TGpRgba;
+begin
+  Result := 0;
+  for Y := 0 to AH - 1 do
+    for X := 0 to AW - 1 do
+    begin
+      Px := ACanvas.Pixel(X, Y);
+      if (Px.R < 128) and (Px.G < 128) and (Px.B < 128) then
+        Inc(Result);
+    end;
+end;
+
+var
+  C: TGpCanvas;
+  Px: TGpRgba;
+  PngBytes: TBytes;
+  DecW, DecH: Integer;
+  DecPixels: TArray<TGpRgba>;
+  Fake: IGpImageSink;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+
+  // ---- 39.a solid border paints all four sides inside the box rect ----
+  C := RenderHtml(
+    '<div id="root"><div class="a"></div></div>',
+    '#root { margin: 0; padding: 0; } .a { width: 20px; height: 10px; margin: 0; padding: 0; border: 2px solid red; }',
+    30, 20);
+  var BX0, BY0, BX1, BY1: Integer;
+  Check(ColorBBox(C, 30, 20, 0, BX0, BY0, BX1, BY1), 'border red pixels present');
+  Check(BX1 - BX0 >= 19, 'border spans box width');
+  Check(BY1 - BY0 >= 9, 'border spans box height');
+  Px := C.Pixel(BX0 + 5, BY0);
+  Check((Px.R > 200) and (Px.G < 80), 'border top row red');
+  Check((C.Pixel(BX0 + 5, BY0 + 2).R > 250) and (C.Pixel(BX0 + 5, BY0 + 2).G > 250),
+    'border interior stays clear below top side');
+  Check((C.Pixel(BX0, BY0 + 5).R > 200) and (C.Pixel(BX0, BY0 + 5).G < 80), 'border left column red');
+  Check((C.Pixel(BX1, BY0 + 5).R > 200) and (C.Pixel(BX1, BY0 + 5).G < 80), 'border right column red');
+  Check((C.Pixel(BX0 + 5, BY1).R > 200) and (C.Pixel(BX0 + 5, BY1).G < 80), 'border bottom row red');
+
+  // ---- 39.a dashed border: dash then gap along the top side ----
+  C := RenderHtml(
+    '<div id="root"><div class="a"></div></div>',
+    '#root { margin: 0; padding: 0; } .a { width: 30px; height: 10px; margin: 0; padding: 0; border: 2px dashed blue; }',
+    40, 20);
+  Check(ColorBBox(C, 40, 20, 1, BX0, BY0, BX1, BY1), 'dashed border blue pixels present');
+  Check((C.Pixel(BX0, BY0).B > 200) and (C.Pixel(BX0, BY0).R < 80), 'dashed top starts with dash');
+  Check(C.Pixel(BX0 + 8, BY0).R > 200, 'dashed top gap after dash');
+
+  // ---- 39.b text glyphs paint (WinGDI) and underline decoration paints ----
+  C := RenderHtml(
+    '<div id="root"><p>Hi</p></div>',
+    '#root { margin: 0; padding: 0; } p { margin: 0; font-size: 20px; color: black; }',
+    60, 40);
+  Check(CountDark(C, 60, 40) > 10, 'text glyphs painted dark pixels');
+
+  C := RenderHtml(
+    '<div id="root"><p><span class="u">U</span></p></div>',
+    '#root { margin: 0; padding: 0; } p { margin: 0; font-size: 20px; color: black; }' +
+    '.u { text-decoration-line: underline; text-decoration-color: red; }',
+    60, 40);
+  var RedBelow := 0;
+  var YI: Integer;
+  for YI := 12 to 39 do
+    for var XI := 0 to 59 do
+    begin
+      Px := C.Pixel(XI, YI);
+      if (Px.R > 180) and (Px.G < 100) and (Px.B < 100) then
+        Inc(RedBelow);
+    end;
+  Check(RedBelow > 3, 'underline decoration painted red below baseline');
+
+  // ---- 39.c core PNG decoder + nearest-neighbour image paint ----
+  PngBytes := MakePng22Bytes;
+  Check(TGpRendererSoft.DecodeImageBytes(PngBytes, DecW, DecH, DecPixels), 'PNG bytes decode');
+  Check((DecW = 2) and (DecH = 2), 'PNG decode dimensions 2x2');
+  Check(DecPixels[0].R = 255, 'PNG decode pixel (0,0) red');
+  Check(DecPixels[1].G = 255, 'PNG decode pixel (1,0) green');
+  Check(DecPixels[2].B = 255, 'PNG decode pixel (0,1) blue');
+
+  C := RenderHtml(
+    '<div id="root"><img src="data:image/png;base64,' + Base64Encode(PngBytes) + '"></div>',
+    '#root { margin: 0; padding: 0; } img { width: 4px; height: 4px; margin: 0; }',
+    10, 30);
+  Check(ColorBBox(C, 10, 30, 3, BX0, BY0, BX1, BY1), 'image pixels present');
+  Check((C.Pixel(BX0, BY0).R > 200) and (C.Pixel(BX0, BY0).G < 80), 'image paint (0,0) red');
+  Check(C.Pixel(BX0 + 3, BY0).G > 200, 'image paint (1,0) green scaled');
+  Check(C.Pixel(BX0, BY0 + 3).B > 200, 'image paint (0,1) blue scaled');
+
+  // ---- 39.c IGpImageSink routing: non-PNG bytes go to the sink, alpha blends ----
+  Fake := TFakeImageSink.Create;
+  TGpImageDecoder.Sink := Fake;
+  try
+    C := RenderHtml(
+      '<div id="root"><img src="data:image/jpeg;base64,/9j/FAKE"></div>',
+      '#root { margin: 0; padding: 0; } img { width: 2px; height: 2px; margin: 0; }',
+      10, 30);
+    Check(ColorBBox(C, 10, 30, 3, BX0, BY0, BX1, BY1), 'sink image pixels present');
+    Px := C.Pixel(BX0, BY0);
+    Check((Px.G > 200) and (Px.R > 90) and (Px.R < 180), 'sink image alpha-blended over white');
+  finally
+    TGpImageDecoder.Sink := nil;
+    Fake := nil;
+  end;
+
+  Writeln('GpRender39Tests PASS');
+end.

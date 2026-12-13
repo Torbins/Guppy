@@ -47,7 +47,8 @@ begin
       begin
         Src := ScanlineRgb(Y);
         for X := 0 to Width - 1 do
-          Data.SetPixel(X, Y, TAlphaColor($FF000000 or Src[X * 3] or (Src[X * 3 + 1] shl 8) or (Src[X * 3 + 2] shl 16)));
+          // TAlphaColor packs $AARRGGBB
+          Data.SetPixel(X, Y, TAlphaColor($FF000000 or (Src[X * 3] shl 16) or (Src[X * 3 + 1] shl 8) or Src[X * 3 + 2]));
       end;
     finally
       Bmp.Unmap(Data);

@@ -23,6 +23,7 @@ requires
 contains
   Gp.PngImage.Vcl in '..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
   Gp.RendererVcl in '..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
-  Gp.RendererDirect2D in '..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas';
+  Gp.RendererDirect2D in '..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
+  Gp.Image.Vcl in '..\src\Gp.RendererSoft\Gp.Image.Vcl.pas';
 
 end.

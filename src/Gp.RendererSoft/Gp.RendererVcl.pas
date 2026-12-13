@@ -5,8 +5,9 @@
 unit Gp.RendererVcl;
 
 // Gp.RendererVcl - optional output-only VCL sink (Phase 5 step 41; no Gecko).
-// Renders a Gp.Render display list with Gp.RendererSoft.TGpRendererSoft,
-// then blits pixels into a Vcl.Graphics.TBitmap. Output only; not engine.
+// Renders a Gp.Render display list with Gp.RendererSoft.TGpRendererSoft
+// (all 39.a-c kinds included via the software renderer), then blits pixels
+// into a Vcl.Graphics.TBitmap. Output only; not engine.
 // Engine units stay VCL-free; only this unit uses VCL.
 
 {$ALIGN 8}

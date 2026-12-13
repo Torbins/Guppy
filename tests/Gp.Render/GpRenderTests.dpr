@@ -79,24 +79,28 @@ begin
     TGpLayout.LayoutBlock(Box, 800, 0, 0);
 
     var DL := TGpRender.BuildDisplayList(Box);
-    // 36.a: root + .a + anonymous block wrapping inline <p>; text boxes
-    // have no paint item yet (39.b); display:none pruned already by TGpBox
-    Check(DL.Count = 4, 'display list count');
+    // 39.b: root + .a + text 'a' + anonymous block wrapping inline <p> +
+    // p + text 'b'; display:none pruned already by TGpBox
+    Check(DL.Count = 6, 'display list count');
     Check(DL.Item(0).Kind = gpRenderBoxRect, 'item kind');
     Check(DL.Item(0).BoxKind = gpBoxBlock, 'root block');
     Check(DL.Item(0).Tag = 'div', 'root tag');
-    // pre-order: root first, then .a, then the anonymous wrapper, then p
+    // pre-order: root, then .a, its text, the anonymous wrapper, then p + text
     Check(DL.Item(1).Tag = 'div', 'child a tag');
     Check(DL.Item(1).BoxKind = gpBoxBlock, 'child a block');
     Check(Abs(DL.Item(1).Rect.Width - 100) < 0.01, 'child rect width');
-    Check(DL.Item(2).BoxKind = gpBoxAnonymousBlock, 'anonymous wrapper kind');
-    Check(DL.Item(3).Tag = 'p', 'p tag');
+    Check(DL.Item(2).Kind = gpRenderText, 'text a kind');
+    Check(DL.Item(2).Text = 'a', 'text a content');
+    Check(DL.Item(3).BoxKind = gpBoxAnonymousBlock, 'anonymous wrapper kind');
+    Check(DL.Item(4).Tag = 'p', 'p tag');
+    Check(DL.Item(5).Kind = gpRenderText, 'text b kind');
+    Check(DL.Item(5).Text = 'b', 'text b content');
     // no display:none item
     Check(DL.Item(1).Tag <> 'span', 'no display:none');
 
-    // CollectRects returns same rects in order, count == display list
+    // CollectRects returns box rects only (text items excluded)
     var Rects := TGpRender.CollectRects(Box);
-    Check(Length(Rects) = DL.Count, 'collect rects count');
+    Check(Length(Rects) = 4, 'collect rects count');
     Check(Abs(Rects[1].Width - 100) < 0.01, 'collect rect value');
     Check(Abs(Rects[1].Left - DL.Item(1).Rect.Left) < 0.01, 'collect rect matches item');
 
@@ -166,6 +170,120 @@ begin
     Check(FoundBorder, 'gpRenderBorder emitted');
     Check(BdCount = 1, 'one border (2px solid red child only)');
     Check(Length(TGpRender.CollectRects(BdBox)) = 3, 'CollectRects excludes border items');
+  finally Sheet.Free; Doc.Free; end;
+
+  // ---- 39.a gpRenderBorder per-side widths/colors/styles + currentColor ----
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    '.a { display: block; width: 100px; height: 50px; margin: 0; padding: 0; color: purple;' +
+    ' border-top: 2px solid red; border-left: 4px dashed blue;' +
+    ' border-bottom: 3px dotted green; border-right: 5px solid; }' +
+    '.b { display: block; width: 50px; height: 50px; margin: 0; padding: 0; border: 0;' +
+    ' border-top: thin solid black; border-bottom: thick hidden red; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><div class="a"></div><div class="b"></div></div>');
+  try
+    var PsBox := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(PsBox, 800, 0, 0);
+    var PsDL := TGpRender.BuildDisplayList(PsBox);
+    var FoundA, FoundB: Boolean;
+    FoundA := False; FoundB := False;
+    var K: Integer;
+    for K := 0 to PsDL.Count - 1 do
+      if PsDL.Item(K).Kind = gpRenderBorder then
+      begin
+        Check(Length(PsDL.Item(K).BorderWidths) = 4, 'border widths per side');
+        Check(Length(PsDL.Item(K).BorderColors) = 4, 'border colors per side');
+        Check(Length(PsDL.Item(K).BorderStyles) = 4, 'border styles per side');
+        if PsDL.Item(K).BorderWidths[0] = 2 then
+        begin
+          FoundA := True;
+          // top,right,bottom,left
+          Check(Abs(PsDL.Item(K).BorderWidths[0] - 2) < 0.01, 'border top width 2');
+          Check(Abs(PsDL.Item(K).BorderWidths[1] - 5) < 0.01, 'border right width 5');
+          Check(Abs(PsDL.Item(K).BorderWidths[2] - 3) < 0.01, 'border bottom width 3');
+          Check(Abs(PsDL.Item(K).BorderWidths[3] - 4) < 0.01, 'border left width 4');
+          Check(PsDL.Item(K).BorderColors[0] = 'red', 'border top color red');
+          Check(PsDL.Item(K).BorderColors[1] = 'purple', 'border right currentColor purple');
+          Check(PsDL.Item(K).BorderColors[2] = 'green', 'border bottom color green');
+          Check(PsDL.Item(K).BorderColors[3] = 'blue', 'border left color blue');
+          Check(PsDL.Item(K).BorderStyles[0] = 'solid', 'border top style solid');
+          Check(PsDL.Item(K).BorderStyles[1] = 'solid', 'border right style solid');
+          Check(PsDL.Item(K).BorderStyles[2] = 'dotted', 'border bottom style dotted');
+          Check(PsDL.Item(K).BorderStyles[3] = 'dashed', 'border left style dashed');
+          Check(PsDL.Item(K).Color = 'blue', 'border Color is left color');
+        end
+        else
+        begin
+          FoundB := True;
+          Check(Abs(PsDL.Item(K).BorderWidths[0] - 1) < 0.01, 'border thin = 1');
+          Check(PsDL.Item(K).BorderWidths[1] = 0, 'border none side width 0');
+          Check(PsDL.Item(K).BorderWidths[2] = 0, 'border hidden side width 0');
+        end;
+      end;
+    Check(FoundA, 'per-side border item for .a');
+    Check(FoundB, 'keyword/hidden border item for .b');
+  finally Sheet.Free; Doc.Free; end;
+
+  // ---- 39.b gpRenderText: shaping, color, font, decoration ----
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    'p { margin: 0; font-size: 20px; color: #123456; }' +
+    '.u { text-decoration-line: underline; text-decoration-color: red; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><p>Hello <span class="u">World</span></p></div>');
+  try
+    var TxBox := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(TxBox, 800, 0, 0);
+    var TxDL := TGpRender.BuildDisplayList(TxBox);
+    var FoundHello, FoundWorld: Boolean;
+    FoundHello := False; FoundWorld := False;
+    var M: Integer;
+    for M := 0 to TxDL.Count - 1 do
+      if TxDL.Item(M).Kind = gpRenderText then
+      begin
+        Check(Length(TxDL.Item(M).Glyphs) = Length(TxDL.Item(M).Text), 'glyph run per code unit');
+        Check(Length(TxDL.Item(M).Advances) = Length(TxDL.Item(M).Text), 'advances per code unit');
+        Check(Abs(TxDL.Item(M).FontSizePx - 20) < 0.01, 'text font-size 20px');
+        Check(TxDL.Item(M).Color = '#123456', 'text color inherited');
+        if TxDL.Item(M).Text = 'Hello' then
+          FoundHello := True;
+        if TxDL.Item(M).Text = 'World' then
+        begin
+          FoundWorld := True;
+          Check(Length(TxDL.Item(M).DecorationLines) = 1, 'underline decoration present');
+          Check(TxDL.Item(M).DecorationLines[0] = 'underline', 'underline line kind');
+          Check(TxDL.Item(M).DecorationColor = 'red', 'decoration color red');
+        end;
+      end;
+    Check(FoundHello, 'text fragment Hello');
+    Check(FoundWorld, 'text fragment World');
+  finally Sheet.Free; Doc.Free; end;
+
+  // ---- 39.c gpRenderImage: data: URI bytes carried on the item ----
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { display: block; margin: 0; padding: 0; border: 0; width: 800px; }' +
+    'img { width: 4px; height: 4px; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  // base64 of the 8-byte PNG signature + 'FAKE' payload (decoder staged);
+  // a real PNG decode is covered by GpRender39Tests
+  Doc := TGpDocument.Parse('<div id="root"><img src="data:image/png;base64,iVBORw0KGgpGQUtF"></div>');
+  try
+    var ImBox := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(ImBox, 800, 0, 0);
+    var ImDL := TGpRender.BuildDisplayList(ImBox);
+    var FoundImage := False;
+    var N2: Integer;
+    for N2 := 0 to ImDL.Count - 1 do
+      if ImDL.Item(N2).Kind = gpRenderImage then
+      begin
+        FoundImage := True;
+        Check(Length(ImDL.Item(N2).ImageBytes) = 12, 'image bytes decoded from data URI');
+        Check(ImDL.Item(N2).ImageBytes[0] = $89, 'image bytes start with PNG magic');
+        Check(Abs(ImDL.Item(N2).Rect.Width - 4) < 0.01, 'image rect width 4');
+        Check(Abs(ImDL.Item(N2).Rect.Height - 4) < 0.01, 'image rect height 4');
+      end;
+    Check(FoundImage, 'gpRenderImage emitted for img');
   finally Sheet.Free; Doc.Free; end;
 
   for var BuiltBox in GBuiltBoxes do
