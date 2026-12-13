@@ -18,3 +18,10 @@ Interface → Delphi class mapping (implemented vs staged per attribute):
 `MAPPING.md`. Classes live in `src/Gp.Dom/Gp.Dom.HtmlElements.pas`
 (unit `Gp.Dom.HtmlElements`); `TGpElement`/`TGpDocument` stay in
 `src/Gp.Dom/Gp.Dom.pas`.
+
+## Coverage of the remaining upstream files (PLAN Phase W)
+
+`COVERAGE.md` classifies all 849 upstream `firefox/dom/webidl` files exactly
+once: imported (above), assigned to a Phase W step, deferred, or excluded as
+Gecko-internal. Files listed there are **not** imported yet; each W step
+imports its own group.

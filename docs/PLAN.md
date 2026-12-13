@@ -199,6 +199,33 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
 
 ---
 
+## Phase W — WebIDL surface beyond HTML elements
+
+Step 26 imported only the 72 HTML-element `.webidl` files. Upstream `firefox/dom/webidl` @ `46b47ff` has **849**; `webidl/COVERAGE.md` classifies every one exactly once (W step, deferred, or excluded Gecko-internal; `firefox/dom/chrome-webidl` excluded whole). Each W step = import its files unmodified (MPL-2.0, `NOTICE`) + `webidl/MAPPING.md` rows + extend `GpWebIdlConformanceTests` to those interfaces (every web-exposed member present; behavior may be a staged stub as in 26.f, owned by the step in brackets). A W step never claims behavior its owning step has not delivered.
+
+- W0 ⬜ Generalize the harness. `webidl/COVERAGE.md` becomes the manifest (interface → Delphi type/unit, W step) and `GpWebIdlConformanceTests` is driven by it instead of the `HTML*Element.webidl` glob. Parser handles `interface mixin` + `includes`, `partial interface`, inheritance, `dictionary` (→ record fields), `enum` (→ Delphi enum/string set), `callback`/`callback interface` (→ anonymous-method types), `namespace`, `typedef`, iterable/maplike/setlike, static members, constants; members gated by `[ChromeOnly]`, `[Func=…]`, `[Pref=…]` that are Gecko-specific are skipped by a documented rule list. A completeness check fails when an upstream file (when `firefox/` exists) is unclassified or classified twice. Negative-verify like 26.f.
+- W1 ⬜ DOM core nodes + collections [25, 26, 27]: `Node`, `Element`, `Document`, `CharacterData`/`Text`/`Comment`/`CDATASection`/`ProcessingInstruction`, `DocumentType`, `DocumentFragment`, `ShadowRoot`, `ParentNode`/`ChildNode`/`NonElementParentNode`/`DocumentOrShadowRoot`, `NodeList`, `HTMLCollection` + form/options/all collections, `RadioNodeList`, `NamedNodeMap`, `DOMTokenList`, `DOMStringMap`, `Range`/`StaticRange`/`AbstractRange`, `NodeIterator`/`TreeWalker`/`NodeFilter`, `DOMImplementation`, `DOMException`, `MutationObserver`, `XMLDocument`. `Attr` conflicts with ADR-0005 (record): either supersede the ADR with a node-object `TGpAttr` or record a named exemption — decide before importing.
+- W2 ⬜ DOM extensions [24, 26, 46]: `CustomElementRegistry`, `ElementInternals`, `ARIAMixin`, `PopoverInvokerElement`, `DOMParser`, `XMLSerializer`, `Sanitizer` (`setHTML`), `LinkStyle`, `GeometryUtils`, `CaretPosition`, `FragmentDirective`.
+- W3 ⬜ Events [28]: `Event`/`EventTarget`/`CustomEvent`/`AbortController`/`AbortSignal` and the existing `TGp*Event` subclasses, plus `CompositionEvent`, `DragEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `HashChangeEvent`, `PopStateEvent`, `BeforeUnloadEvent`, `CloseEvent`, `MessageEvent`, `StorageEvent`, `Touch*`, `ToggleEvent`, `CommandEvent`, `FormDataEvent`, `AnimationEvent`, `TransitionEvent`, `TrackEvent`, `PageReveal/SwapEvent`, `TextEvent`, `KeyEvent` constants.
+- W4 ⬜ CSSOM + fonts [29, 30, 32, 34, 38.d]: `CSSStyleSheet`, `CSSRuleList`, every `CSS*Rule` type the parser produces (style, import, media, supports, layer, container, scope, starting-style, property, keyframes, font-face, page/margin, namespace, nested declarations, …), `CSSStyleDeclaration`, `StyleSheetList`, `MediaList`, `MediaQueryList`(+Event), `CSS` namespace, `CSSPseudoElement`, `FontFace`/`FontFaceSet`.
+- W5 ⬜ CSS Typed OM [33.b, 33.c]: `CSSStyleValue` hierarchy, numeric/math values, transform components, color values, `StylePropertyMap(ReadOnly)`. After 33.b/33.c.
+- W6 ⬜ Geometry, viewport, observers [14.d, 52]: `DOMMatrix`/`DOMPoint`/`DOMRect`/`DOMQuad`/`DOMRectList`, `Screen`, `ScreenOrientation`, `VisualViewport`, `ResizeObserver`, `IntersectionObserver`, `BarProp`.
+- W7 ⬜ Window, navigation, global scope [45, 46, 49]: `Window`, `WindowOrWorkerGlobalScope`, `Location`, `History`, `Navigation` API (+ entries/events), `Navigator` (+ legacy `MimeType`/`Plugin` arrays), `Storage`, `Console`, `Promise`/`Function`/callback typedefs, `AnimationFrameProvider`, `IdleDeadline`, `UserActivation`, `WebTaskScheduling`, `CloseWatcher`, `External`, `ReferrerPolicy`.
+- W8 ⬜ Performance timeline [58]: `Performance`, `PerformanceEntry` family, `PerformanceObserver`.
+- W9 ⬜ Encoding, URL, binary data, crypto [8, 16, 46, 57]: `TextEncoder`/`TextDecoder`, `URL`, `URLSearchParams`, `URLPattern`, `Blob`/`File`/`FileList`/`FileReader(Sync)`, `FormData`, `BufferSource`, `Crypto`/`SubtleCrypto`/`KeyAlgorithm`.
+- W10 ⬜ Fetch + streams [17, 18, 46]: `Headers`, `Request`, `Response`, `Fetch`, WHATWG Streams (readable/writable/transform + controllers/readers/strategies), encoder/decoder and (de)compression streams.
+- W11 ⬜ XHR, WebSocket, EventSource, messaging [17, 46]: `XMLHttpRequest`(+Upload/EventTarget), `WebSocket`, `EventSource`, `MessageChannel`/`MessagePort`, `BroadcastChannel`.
+- W12 ⬜ Web Animations [35]: `Animation`, `KeyframeEffect`, `AnimationTimeline`/`DocumentTimeline`/`ScrollTimeline`/`ViewTimeline`, `CSSAnimation`/`CSSTransition`, `Animatable`, `ViewTransition`.
+- W13 ⬜ Forms, editing, selection, clipboard, drag-drop [39.e, 51]: `ValidityState`, `Selection`, `Highlight`/`HighlightRegistry`, `DataTransfer`(+items), `Clipboard`/`ClipboardEvent`, `EditContext` + text-format/update events.
+- W14 ⬜ Canvas + images [39.c, 40]: `CanvasRenderingContext2D` (incl. `Path2D`, gradients, patterns), `ImageData`, `ImageBitmap`(+RenderingContext), `OffscreenCanvas`(+2D), `ImageDecoder`.
+- W15 ⬜ SVG + MathML DOM [23.f, 37.j]: all `SVG*` element/type interfaces (animated values, lengths, transforms, filter primitives), SMIL `TimeEvent`, `MathMLElement`. The tree builder already creates SVG/MathML-namespace elements; this gives them classes.
+- W16 ⬜ Media support [26 media staging]: `MediaError`, `TimeRanges`, text tracks + `VTTCue`/`VTTRegion`, audio/video track lists, `VideoPlaybackQuality`, `MediaSession`, `MediaCapabilities`, MSE (`MediaSource`/`SourceBuffer`), picture-in-picture.
+- W17 ⬜ Security, permissions, reporting [57]: CSP dictionaries/report, `SecurityPolicyViolationEvent`, `TrustedTypes`, `Permissions`/`PermissionStatus`, `PermissionsPolicy`, `Reporting`.
+- W18 ⬜ (optional) Workers, worklets, storage, service workers [45, 49]: `Worker`/`SharedWorker` + global scopes, worklets, IndexedDB, Cache API, `StorageManager`, `CookieStore`, Web Locks, service workers + push/notifications, File System (entries + access handles).
+- Deferred (in `COVERAGE.md`, no step until an ADR adds one): Web Audio, WebCodecs, media capture/WebRTC, EME, WebGL/WebGPU/WebXR/VR, Gamepad/MIDI/Serial/sensors/geolocation/battery/wake lock, Speech, Payments, WebAuthn/credentials, WebTransport, XPath/XSLT, AOM/experimental.
+
+---
+
 ## Phase 4 — CSS
 
 30. ✅ CSS Syntax 3 tokenizer + stylesheet parser + error recovery done; at-rules interpreted per below.
@@ -245,6 +272,7 @@ R8. ✅ **Conformance data harness** (`tests/WebPlatform`, see its `README.md`):
     - 37.g `overflow` + scroll containers; `%` heights; `auto` height from content.
     - 37.h Tables (auto + fixed layout).
     - 37.i Reftest harness: render HTML → PNG, compare to reference HTML render (pixel diff) — feeds 56.
+    - 37.j SVG layout + paint (inline `<svg>`, basic shapes, paths, transforms, `viewBox`, gradients; filters/masks later) — behavior owner for W15. MathML layout staged after.
 38. ⬜ **Text** (`Gp.Text` empty). Nothing renders text today.
     - 38.a `TGpFont`, `TGpFontFamily`, font matching (family list, weight, style, stretch) over OS font enumeration (sink, documented in `DEPENDENCIES.md`).
     - 38.b UAX #14 line breaking + UAX #29 graphemes/words (pure Pascal tables generated by `tools/`).
@@ -336,5 +364,6 @@ Earlier phases were left with gaps while later phases started. Close the gaps th
 6. **Load path:** 17, 18, 8.c, 19, 20, then 50 with `<script>`/`<style>`/`<link>`.
 7. **Bindings + browser control:** 26, 28.a–28.e, 46, 47, 49, 53.
 8. Remaining CSS (31.a–31.c, 32.a–32.f, 33.a, 35) and layout (37.d–37.h) interleaved by reftest failures.
+9. **WebIDL surface (Phase W):** W0 first; then W1, W3, W4 (classes already exist); W2, W6, W13 alongside 46/51/52; every other W step only after its bracketed owning step. W18 optional; deferred groups need an ADR.
 
 Each commit: R2 runner green from clean build; leak-free; no Gecko linkage; `git status` clean; honest docs.
