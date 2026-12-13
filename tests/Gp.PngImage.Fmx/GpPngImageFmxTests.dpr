@@ -20,6 +20,7 @@ uses
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',

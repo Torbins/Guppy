@@ -13,6 +13,7 @@ uses
   System.SysUtils,
   System.Math,
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',

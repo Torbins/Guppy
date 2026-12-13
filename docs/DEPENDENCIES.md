@@ -14,6 +14,7 @@
 - No external JavaScript engine.
 - No LLVM runtime for pure-Pascal `Gp.Js`; LLVM is optional.
 - `System.Net.HttpClient` (Delphi RTL) — default `http:`/`https:` transport for `Gp.Net` (step 19). On Windows this is implemented on top of WinHTTP; no external DLL is required. An alternative WinHTTP (`Winapi.WinHTTP`) sink may be substituted behind `IGpHttpSink` without changing `TGpHttpClient`. Concrete `TGpHttpSinkHttpClient.ValidateServerCertificateCallback` passes through server-certificate validation; no external TLS package is added.
+- Windows GDI (`Winapi.Windows` + `gdi32.dll` `AddFontMemResourceEx`/`RemoveFontMemResourceEx`) — font enumeration, glyph indices/advances, and memory-font loading for `Gp.Text` (step 38). OS font shaping only; no DirectWrite/HarfBuzz/FreeType is linked. `IGpFontSink` allows substitution; with no sink installed, text measurement falls back to a staged 0.5em estimate.
 
 ## Optional source-built LLVM 24 JIT
 

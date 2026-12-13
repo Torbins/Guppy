@@ -131,6 +131,17 @@ Attributed material:
   Open Source Project, BSD-style license), plus the CSS Color 4 additions
   rebeccapurple and the "grey" spelling aliases. Data only; generated output.
 
+- Unicode line/grapheme break test data in tests/WebPlatform/data/unicode/
+  (LineBreakTest.txt Unicode 15.1 untailored; GraphemeBreakTest.txt Unicode
+  17.0), copied unmodified from the vendored ICU4X data in the Firefox
+  checkout (third_party/rust/icu_segmenter/tests/testdata/). Copyright ©
+  Unicode, Inc. — Unicode License V3; full text in
+  tests/WebPlatform/data/unicode/LICENSE-unicode.txt. Generated break
+  tables in src/Gp.Text/GpTextBreakTables.inc (PLAN 38.b) are produced by
+  tools/gen_text_tables.py from Python unicodedata (Unicode 16) general
+  categories plus explicit Prepend/Extended_Pictographic subsets.
+  Copyright © Unicode, Inc.
+
 - UA stylesheet resources/ua.css (PLAN 32.a), adapted from Firefox checkout
   @ 46b47ff24af5662c33b8651a14f683c6eb03b1f6
   `firefox/layout/style/res/html.css` (MPL-2.0, Mozilla Foundation and

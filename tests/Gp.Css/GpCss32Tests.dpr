@@ -19,6 +19,7 @@ uses
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',

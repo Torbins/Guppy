@@ -43,6 +43,7 @@ Imported so far (PLAN R8), unmodified, data only, in `tests/WebPlatform/data/` (
 - html5lib tree-construction `*.dat` (62 files) — html5lib-tests via web-platform-tests, **MIT** (`html5lib-tree/LICENSE-html5lib.txt`) + WPT **3-Clause BSD**.
 - html5lib tokenizer `*.test` (13 files) — downloaded from upstream html5lib-tests @ `c5495c5`, **MIT** (`html5lib-tokenizer/LICENSE-html5lib-tests.txt`).
 - css-parsing-tests `*.json` (10 files) — downloaded from SimonSapin/css-parsing-tests @ `203ce36`, **CC0** public domain (`css-parsing/LICENSE-css-parsing-tests.txt`).
+- Unicode line/grapheme break test files (`unicode/LineBreakTest.txt` Unicode 15.1 untailored, `unicode/GraphemeBreakTest.txt` Unicode 17.0) — copied unmodified from the vendored ICU4X data in the `firefox/` checkout (`third_party/rust/icu_segmenter/tests/testdata/`); **Unicode License** (© Unicode, Inc.; terms in `unicode/LICENSE-unicode.txt`). Generated break tables in `src/Gp.Text/GpTextBreakTables.inc` derive from Python `unicodedata` (Unicode 16) via `tools/gen_text_tables.py`.
 
 Expectation files in `tests/WebPlatform/expectations/` are GeckoPas-generated (list of test keys GeckoPas passes); MPL-2.0.
 

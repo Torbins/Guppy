@@ -19,7 +19,7 @@ unit Gp.Layout;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Types, Gp.Collections, Gp.Dom, Gp.Css, Gp.Style;
+  System.SysUtils, System.Classes, System.Math, System.SyncObjs, Gp.Types, Gp.Collections, Gp.Dom, Gp.Css, Gp.Style, Gp.Text;
 
 type
   TGpStyledTree = class(TGpTree)
@@ -1543,6 +1543,44 @@ begin
     Result := PxV;
 end;
 
+function MeasureWordWidth(const ABox: TGpBox; const AWord: string; const AFallback: Double): Double;
+// 38.c: when a font sink is installed on the shared text engine, words
+// measure through font matching + glyph advances; otherwise the staged
+// 0.5em fallback applies (existing 37.b behavior).
+var
+  Req: TGpFontRequest;
+  Run: TGpGlyphRun;
+  WStr: string;
+  Code: Integer;
+  N: Double;
+begin
+  Result := AFallback;
+  if (TGpTextEngine.Shared = nil) or (not TGpTextEngine.Shared.HasSink()) then
+    Exit;
+  Req := TGpTextEngine.DefaultRequest;
+  Req.Families := TGpTextEngine.ParseFamilyList(ABox.Style.GetPropertyValue('font-family'));
+  if Length(Req.Families) = 0 then
+    Req.Families := ['sans-serif'];
+  Req.SizePx := FontSizeOf(ABox.Style);
+  WStr := LowerCase(Trim(ABox.Style.GetPropertyValue('font-weight')));
+  if SameText(WStr, 'bold') then
+    Req.Weight := 700
+  else
+  begin
+    Val(WStr, N, Code);
+    if Code = 0 then
+      Req.Weight := Trunc(N);
+  end;
+  var FStyle := LowerCase(Trim(ABox.Style.GetPropertyValue('font-style')));
+  if Pos('italic', FStyle) = 1 then
+    Req.Style := gfsItalic
+  else if Pos('oblique', FStyle) = 1 then
+    Req.Style := gfsOblique;
+  Run := TGpTextEngine.Shared.ShapeText(Req, AWord);
+  if Run.Width > 0 then
+    Result := Run.Width;
+end;
+
 procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAtoms: TArray<TGpInlineAtom>);
 
   procedure AppendAtom(const ASrc: TGpBox; const AText: string; const AW, AH: Double;
@@ -1577,7 +1615,7 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAto
     begin
       if Word <> '' then
       begin
-        AppendAtom(ABox, Word, Length(Word) * CharW, AtomH, False, False);
+        AppendAtom(ABox, Word, MeasureWordWidth(ABox, Word, Length(Word) * CharW), AtomH, False, False);
         Word := '';
       end;
     end;
@@ -1633,7 +1671,7 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAto
     end;
     if AB.Kind = gpBoxMarker then
     begin
-      AppendAtom(AB, AB.FText, Length(AB.FText) * 0.5 * FontSizeOf(AB.Style), LineHeightOf(AB.Style), False, False);
+      AppendAtom(AB, AB.FText, MeasureWordWidth(AB, AB.FText, Length(AB.FText) * 0.5 * FontSizeOf(AB.Style)), LineHeightOf(AB.Style), False, False);
       Exit;
     end;
     if AB.Kind = gpBoxReplaced then

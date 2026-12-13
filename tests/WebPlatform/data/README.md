@@ -30,3 +30,11 @@ Downloaded 2026-12-13 from upstream css-parsing-tests, `https://github.com/Simon
 | `css-parsing/LICENSE-css-parsing-tests.txt` | `LICENSE` | license text |
 
 Not imported: `color_*.json` (CSS Color syntax; tracked with step 33.b), `generate_color_json.py`.
+
+Copied 2026-12-13 from the local `firefox/` checkout (vendored ICU4X test data):
+
+| Directory | Upstream path in `firefox/` | Origin | License |
+|---|---|---|---|
+| `unicode/LineBreakTest.txt` | `third_party/rust/icu_segmenter/tests/testdata/LineBreakTest.txt` | Unicode 15.1 line-break test (untailored LB25) | Unicode License V3, `unicode/LICENSE-unicode.txt` |
+| `unicode/GraphemeBreakTest.txt` | `third_party/rust/icu_segmenter/tests/testdata/GraphemeBreakTest.txt` | Unicode 17.0 grapheme-cluster-break test | Unicode License V3, `unicode/LICENSE-unicode.txt` |
+| `unicode/LICENSE-unicode.txt` | `third_party/rust/icu_segmenter/LICENSE` | license text | Unicode License V3 |
