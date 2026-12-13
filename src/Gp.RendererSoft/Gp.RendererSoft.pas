@@ -40,6 +40,9 @@ type
     function Height: Integer; inline;
     function Pixel(X, Y: Integer): TGpRgba;
     procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
+    // 40.a: source-over alpha blend (clip-aware); alpha 255 = SetPixel
+    procedure BlendPixel(X, Y: Integer; const AColor: TGpRgba);
+    // 40.a: area-coverage anti-aliased fill (fractional edges blend)
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
     // 39.d: push an intersecting clip rect (radius for rounded clips);
     // SetPixel/FillRect are clipped while pushed. PopClip on empty is a no-op.
@@ -64,6 +67,7 @@ type
     property Height: Integer read FHeight;
     function Pixel(X, Y: Integer): TGpRgba;
     procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
+    procedure BlendPixel(X, Y: Integer; const AColor: TGpRgba); // 40.a
     procedure Clear(const AColor: TGpRgba);
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
     procedure CopyFromCanvas(const ACanvas: TGpCanvas);
@@ -89,6 +93,7 @@ type
     procedure Render(const ADisplayList: TGpDisplayList; const AClear: TGpRgba);
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
     procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
+    procedure BlendPixel(X, Y: Integer; const AColor: TGpRgba); // 40.a
     function Pixel(X, Y: Integer): TGpRgba;
     function ToCanvas: TGpCanvas; // copy
     function ToBitmap: TGpBitmap; // owning copy; caller Free
@@ -225,17 +230,79 @@ begin
   Result := not PointInRoundedRect(AX + 0.5, AY + 0.5, Top.Rect, Top.CornerRadius);
 end;
 
+// 40.a proper source-over compositing (premultiplied math, 0..255 scale)
+function BlendedOver(const ASrc, ADst: TGpRgba): TGpRgba;
+var
+  SA, DA, OA: Integer;
+begin
+  SA := ASrc.A;
+  DA := ADst.A;
+  if SA >= 255 then
+    Exit(ASrc);
+  if SA <= 0 then
+    Exit(ADst);
+  OA := SA + DA * (255 - SA) div 255;
+  if OA <= 0 then
+    Exit(TGpRgba.Create(0, 0, 0, 0));
+  Result := TGpRgba.Create(
+    Byte((ASrc.R * SA + ADst.R * DA * (255 - SA) div 255) div OA),
+    Byte((ASrc.G * SA + ADst.G * DA * (255 - SA) div 255) div OA),
+    Byte((ASrc.B * SA + ADst.B * DA * (255 - SA) div 255) div OA),
+    Byte(OA));
+end;
+
+function RectCoverage(const AX, AY: Integer; const ARect: TGpLayoutRect): Double;
+var
+  OW, OH: Double;
+begin
+  OW := Min(AX + 1.0, ARect.Left + ARect.Width) - Max(Double(AX), ARect.Left);
+  OH := Min(AY + 1.0, ARect.Top + ARect.Height) - Max(Double(AY), ARect.Top);
+  if (OW <= 0) or (OH <= 0) then
+    Result := 0
+  else
+    Result := OW * OH;
+end;
+
+procedure TGpCanvas.BlendPixel(X, Y: Integer; const AColor: TGpRgba);
+begin
+  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
+  if AColor.A = 0 then Exit;
+  if IsClipped(X, Y) then Exit;
+  if AColor.A >= 255 then
+  begin
+    FPixels[Y * FWidth + X] := AColor;
+    Exit;
+  end;
+  FPixels[Y * FWidth + X] := BlendedOver(AColor, FPixels[Y * FWidth + X]);
+end;
+
 procedure TGpCanvas.FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
 var
-  X0, Y0, X1, Y1, X, Y: Integer;
+  X0, Y0, X1, Y1, X, Y, EffA: Integer;
+  Cov: Double;
+  Col: TGpRgba;
 begin
-  X0 := Round(ARect.Left); Y0 := Round(ARect.Top);
-  X1 := Round(ARect.Left + ARect.Width); Y1 := Round(ARect.Top + ARect.Height);
+  if (ARect.Width <= 0) or (ARect.Height <= 0) or (AColor.A = 0) then Exit;
+  X0 := Floor(ARect.Left); Y0 := Floor(ARect.Top);
+  X1 := Ceil(ARect.Left + ARect.Width); Y1 := Ceil(ARect.Top + ARect.Height);
   if X0 < 0 then X0 := 0; if Y0 < 0 then Y0 := 0;
   if X1 > FWidth then X1 := FWidth; if Y1 > FHeight then Y1 := FHeight;
   for Y := Y0 to Y1 - 1 do
     for X := X0 to X1 - 1 do
-      SetPixel(X, Y, AColor);
+    begin
+      Cov := RectCoverage(X, Y, ARect);
+      if Cov <= 0 then Continue;
+      EffA := Round(AColor.A * Cov);
+      if EffA <= 0 then Continue;
+      if EffA >= 255 then
+        SetPixel(X, Y, AColor)
+      else
+      begin
+        Col := AColor;
+        Col.A := Byte(EffA);
+        BlendPixel(X, Y, Col);
+      end;
+    end;
 end;
 
 function TGpCanvas.ToPPM: RawByteString;
@@ -328,6 +395,18 @@ begin
   FPixels[Y * FWidth + X] := AColor;
 end;
 
+procedure TGpBitmap.BlendPixel(X, Y: Integer; const AColor: TGpRgba);
+begin
+  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
+  if AColor.A = 0 then Exit;
+  if AColor.A >= 255 then
+  begin
+    FPixels[Y * FWidth + X] := AColor;
+    Exit;
+  end;
+  FPixels[Y * FWidth + X] := BlendedOver(AColor, FPixels[Y * FWidth + X]);
+end;
+
 procedure TGpBitmap.Clear(const AColor: TGpRgba);
 var
   I: Integer;
@@ -337,15 +416,31 @@ end;
 
 procedure TGpBitmap.FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
 var
-  X0, Y0, X1, Y1, X, Y: Integer;
+  X0, Y0, X1, Y1, X, Y, EffA: Integer;
+  Cov: Double;
+  Col: TGpRgba;
 begin
-  X0 := Round(ARect.Left); Y0 := Round(ARect.Top);
-  X1 := Round(ARect.Left + ARect.Width); Y1 := Round(ARect.Top + ARect.Height);
+  if (ARect.Width <= 0) or (ARect.Height <= 0) or (AColor.A = 0) then Exit;
+  X0 := Floor(ARect.Left); Y0 := Floor(ARect.Top);
+  X1 := Ceil(ARect.Left + ARect.Width); Y1 := Ceil(ARect.Top + ARect.Height);
   if X0 < 0 then X0 := 0; if Y0 < 0 then Y0 := 0;
   if X1 > FWidth then X1 := FWidth; if Y1 > FHeight then Y1 := FHeight;
   for Y := Y0 to Y1 - 1 do
     for X := X0 to X1 - 1 do
-      SetPixel(X, Y, AColor);
+    begin
+      Cov := RectCoverage(X, Y, ARect);
+      if Cov <= 0 then Continue;
+      EffA := Round(AColor.A * Cov);
+      if EffA <= 0 then Continue;
+      if EffA >= 255 then
+        SetPixel(X, Y, AColor)
+      else
+      begin
+        Col := AColor;
+        Col.A := Byte(EffA);
+        BlendPixel(X, Y, Col);
+      end;
+    end;
 end;
 
 procedure TGpBitmap.CopyFromCanvas(const ACanvas: TGpCanvas);
@@ -422,6 +517,11 @@ end;
 procedure TGpRenderTarget.SetPixel(X, Y: Integer; const AColor: TGpRgba);
 begin
   FCanvas.SetPixel(X, Y, AColor);
+end;
+
+procedure TGpRenderTarget.BlendPixel(X, Y: Integer; const AColor: TGpRgba);
+begin
+  FCanvas.BlendPixel(X, Y, AColor);
 end;
 
 function TGpRenderTarget.Pixel(X, Y: Integer): TGpRgba;
@@ -608,18 +708,37 @@ begin
     for Y := Y0 to Y1 - 1 do
       for X := X0 to X1 - 1 do
       begin
-        Inside := False;
-        for I := 0 to High(AItem.Points) - 1 do
+        // 40.a: 4x4 supersampled coverage for the polygon fill
+        var CovCount := 0;
+        for var SJ := 0 to 3 do
+          for var SI := 0 to 3 do
+          begin
+            var SXp := X + (SI + 0.5) / 4;
+            var SYp := Y + (SJ + 0.5) / 4;
+            Inside := False;
+            for I := 0 to High(AItem.Points) - 1 do
+            begin
+              var Xi := AItem.Points[I].X;
+              var Yi := AItem.Points[I].Y;
+              var Xj := AItem.Points[I + 1].X;
+              var Yj := AItem.Points[I + 1].Y;
+              if ((Yi > SYp) <> (Yj > SYp)) and (SXp < (Xj - Xi) * (SYp - Yi) / (Yj - Yi) + Xi) then
+                Inside := not Inside;
+            end;
+            if Inside then
+              Inc(CovCount);
+          end;
+        if CovCount > 0 then
         begin
-          var Xi := AItem.Points[I].X;
-          var Yi := AItem.Points[I].Y;
-          var Xj := AItem.Points[I + 1].X;
-          var Yj := AItem.Points[I + 1].Y;
-          if ((Yi > Y) <> (Yj > Y)) and (X < (Xj - Xi) * (Y - Yi) / (Yj - Yi) + Xi) then
-            Inside := not Inside;
+          var FillCol2 := ColorAt(X + 0.5);
+          if CovCount >= 16 then
+            ACanvas.SetPixel(X, Y, FillCol2)
+          else
+          begin
+            FillCol2.A := Byte(Round(FillCol2.A * CovCount / 16));
+            ACanvas.BlendPixel(X, Y, FillCol2);
+          end;
         end;
-        if Inside then
-          ACanvas.SetPixel(X, Y, ColorAt(X));
       end;
   end;
   if HasStroke or ((AItem.Tag = 'line') and (not HasFill)) then
@@ -928,9 +1047,19 @@ begin
       end
       else
         Dist := Sqrt(Sqr(PX - AX0) + Sqr(PY - AY0));
-      if Dist > AThickness / 2 + 0.01 then Continue;
+      if Dist > AThickness / 2 + 0.5 then Continue;
       if (Period > 0) and (Frac(Proj / Period) * Period >= Dash) then Continue;
-      ACanvas.SetPixel(X, Y, AColor);
+      // 40.a distance-coverage anti-aliasing at the stroke edges
+      var Cov := Max(0.0, Min(1.0, AThickness / 2 + 0.5 - Dist));
+      if Cov <= 0 then Continue;
+      if Cov >= 1 then
+        ACanvas.SetPixel(X, Y, AColor)
+      else
+      begin
+        var Scaled := AColor;
+        Scaled.A := Byte(Round(AColor.A * Cov));
+        ACanvas.BlendPixel(X, Y, Scaled);
+      end;
     end;
 end;
 
@@ -1109,22 +1238,8 @@ end;
 // ---------- 39.d filled-rect / shadow / selection painting ----------
 
 procedure BlendPixel(var ACanvas: TGpCanvas; const AX, AY: Integer; const ASrc: TGpRgba);
-var
-  Dst: TGpRgba;
-  A: Integer;
 begin
-  A := ASrc.A;
-  if A = 0 then Exit;
-  if A >= 255 then
-  begin
-    ACanvas.SetPixel(AX, AY, ASrc);
-    Exit;
-  end;
-  Dst := ACanvas.Pixel(AX, AY);
-  ACanvas.SetPixel(AX, AY, TGpRgba.Create(
-    (ASrc.R * A + Dst.R * (255 - A)) div 255,
-    (ASrc.G * A + Dst.G * (255 - A)) div 255,
-    (ASrc.B * A + Dst.B * (255 - A)) div 255, 255));
+  ACanvas.BlendPixel(AX, AY, ASrc); // 40.a: shared source-over (clip-aware)
 end;
 
 // axis-aligned bounds of a rect corners mapped through AItem.Transform
@@ -1153,48 +1268,72 @@ begin
   AY1 := Ceil(MaxY);
 end;
 
-// fill AItem.Rect honoring corner radius + transform (inverse mapping)
+// fill AItem.Rect honoring corner radius + transform (inverse mapping);
+// 40.a: 4x4 supersampled coverage at edges blends partial pixels
 procedure PaintFilledRectItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem;
   const AColor: TGpRgba; const ABlend: Boolean);
 var
   Inv: TGpMatrix;
   HasInv: Boolean;
   AX0, AY0, AX1, AY1, X, Y: Integer;
-  Local: TGpPointF;
+
+  function CoverageAt(const AX, AY: Integer): Double;
+  var
+    I, J, N: Integer;
+    Pt, Local: TGpPointF;
+  begin
+    N := 0;
+    for J := 0 to 3 do
+      for I := 0 to 3 do
+      begin
+        Pt := TGpPointF.Create(AX + (I + 0.5) / 4, AY + (J + 0.5) / 4);
+        if AItem.HasTransform then
+          Local := Inv.TransformPoint(Pt)
+        else
+          Local := Pt;
+        if PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then
+          Inc(N);
+      end;
+    Result := N / 16;
+  end;
+
+var
+  Cov: Double;
+  Scaled: TGpRgba;
 begin
   if (AItem.Rect.Width <= 0) or (AItem.Rect.Height <= 0) then Exit;
+  if (not AItem.HasTransform) and (Length(AItem.CornerRadius) = 0) then
+  begin
+    ACanvas.FillRect(AItem.Rect, AColor); // coverage AA built in
+    Exit;
+  end;
   if AItem.HasTransform then
   begin
     HasInv := AItem.Transform.TryInverse(Inv);
     if not HasInv then Exit;
     TransformedBounds(AItem, AItem.Rect, AX0, AY0, AX1, AY1);
-    for Y := AY0 to AY1 - 1 do
-      for X := AX0 to AX1 - 1 do
-      begin
-        Local := Inv.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5));
-        if PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then
-          if ABlend then
-            BlendPixel(ACanvas, X, Y, AColor)
-          else
-            ACanvas.SetPixel(X, Y, AColor);
-      end;
-  end
-  else if Length(AItem.CornerRadius) > 0 then
-  begin
-    AX0 := Round(AItem.Rect.Left);
-    AY0 := Round(AItem.Rect.Top);
-    AX1 := Round(AItem.Rect.Left + AItem.Rect.Width);
-    AY1 := Round(AItem.Rect.Top + AItem.Rect.Height);
-    for Y := AY0 to AY1 - 1 do
-      for X := AX0 to AX1 - 1 do
-        if PointInRoundedRect(X + 0.5, Y + 0.5, AItem.Rect, AItem.CornerRadius) then
-          if ABlend then
-            BlendPixel(ACanvas, X, Y, AColor)
-          else
-            ACanvas.SetPixel(X, Y, AColor);
   end
   else
-    ACanvas.FillRect(AItem.Rect, AColor);
+  begin
+    AX0 := Floor(AItem.Rect.Left);
+    AY0 := Floor(AItem.Rect.Top);
+    AX1 := Ceil(AItem.Rect.Left + AItem.Rect.Width);
+    AY1 := Ceil(AItem.Rect.Top + AItem.Rect.Height);
+  end;
+  for Y := AY0 to AY1 - 1 do
+    for X := AX0 to AX1 - 1 do
+    begin
+      Cov := CoverageAt(X, Y);
+      if Cov <= 0 then Continue;
+      if (Cov >= 1) and (not ABlend) and (AColor.A >= 255) then
+        ACanvas.SetPixel(X, Y, AColor)
+      else
+      begin
+        Scaled := AColor;
+        Scaled.A := Byte(Round(AColor.A * Cov));
+        BlendPixel(ACanvas, X, Y, Scaled);
+      end;
+    end;
 end;
 
 procedure PaintBoxShadow(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
@@ -1543,7 +1682,36 @@ begin
   end;
 end;
 
-// ---------- 39.c image painting (nearest-neighbour, alpha blend) ----------
+// ---------- 39.c image painting (bilinear when scaled, alpha blend) ----------
+
+// 40.a bilinear sample at fractional source coordinates (clamped edges)
+function BilinearSample(const APixels: TArray<TGpRgba>; const AW, AH: Integer;
+  AX, AY: Double): TGpRgba;
+var
+  X0, Y0, X1, Y1: Integer;
+  FX, FY: Double;
+  C00, C10, C01, C11: TGpRgba;
+begin
+  if (AW <= 0) or (AH <= 0) then
+    Exit(TGpRgba.Create(0, 0, 0, 0));
+  AX := Max(0, Min(AW - 1.001, AX));
+  AY := Max(0, Min(AH - 1.001, AY));
+  X0 := Floor(AX);
+  Y0 := Floor(AY);
+  X1 := Min(X0 + 1, AW - 1);
+  Y1 := Min(Y0 + 1, AH - 1);
+  FX := AX - X0;
+  FY := AY - Y0;
+  C00 := APixels[Y0 * AW + X0];
+  C10 := APixels[Y0 * AW + X1];
+  C01 := APixels[Y1 * AW + X0];
+  C11 := APixels[Y1 * AW + X1];
+  Result := TGpRgba.Create(
+    Byte(Round((C00.R * (1 - FX) + C10.R * FX) * (1 - FY) + (C01.R * (1 - FX) + C11.R * FX) * FY)),
+    Byte(Round((C00.G * (1 - FX) + C10.G * FX) * (1 - FY) + (C01.G * (1 - FX) + C11.G * FX) * FY)),
+    Byte(Round((C00.B * (1 - FX) + C10.B * FX) * (1 - FY) + (C01.B * (1 - FX) + C11.B * FX) * FY)),
+    Byte(Round((C00.A * (1 - FX) + C10.A * FX) * (1 - FY) + (C01.A * (1 - FX) + C11.A * FX) * FY)));
+end;
 
 procedure PaintImageItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
 var
@@ -1568,10 +1736,9 @@ begin
       begin
         var Local := Inv.TransformPoint(TGpPointF.Create(DX + 0.5, DY + 0.5));
         if not PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then Continue;
-        SX := Floor((Local.X - AItem.Rect.Left) / AItem.Rect.Width * W);
-        SY := Floor((Local.Y - AItem.Rect.Top) / AItem.Rect.Height * H);
-        if (SX < 0) or (SX >= W) or (SY < 0) or (SY >= H) then Continue;
-        BlendPixel(ACanvas, DX, DY, Pixels[SY * W + SX]);
+        var FX := (Local.X - AItem.Rect.Left) / AItem.Rect.Width * W - 0.5;
+        var FY := (Local.Y - AItem.Rect.Top) / AItem.Rect.Height * H - 0.5;
+        BlendPixel(ACanvas, DX, DY, BilinearSample(Pixels, W, H, FX, FY));
       end;
     Exit;
   end;
@@ -1589,9 +1756,17 @@ begin
       if (Length(AItem.CornerRadius) = 8) and
         (not PointInRoundedRect(DX + 0.5, DY + 0.5, AItem.Rect, AItem.CornerRadius)) then
         Continue;
-      SX := (DX - X0) * W div (X1 - X0);
-      if SX >= W then SX := W - 1;
-      SrcCol := Pixels[SY * W + SX];
+      if ((X1 - X0) <> W) or ((Y1 - Y0) <> H) then
+        // 40.a bilinear when scaled; nearest at 1:1 (exact pixels)
+        SrcCol := BilinearSample(Pixels, W, H,
+          (DX - X0 + 0.5) * (W / (X1 - X0)) - 0.5,
+          (DY - Y0 + 0.5) * (H / (Y1 - Y0)) - 0.5)
+      else
+      begin
+        SX := (DX - X0) * W div (X1 - X0);
+        if SX >= W then SX := W - 1;
+        SrcCol := Pixels[SY * W + SX];
+      end;
       A := SrcCol.A;
       if A = 0 then Continue;
       if A = 255 then
