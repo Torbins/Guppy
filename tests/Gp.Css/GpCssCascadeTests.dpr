@@ -14,6 +14,7 @@ uses
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',

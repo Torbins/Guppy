@@ -33,6 +33,7 @@ uses
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

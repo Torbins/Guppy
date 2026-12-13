@@ -13,7 +13,8 @@ unit Gp.Dom;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Collections, Gp.Events;
+  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Collections, Gp.Events,
+  Gp.EventLoop; // TGpEventLoop: MutationObserver microtask delivery (27.a)
 
 const
   GP_FILTER_ACCEPT = 1;
@@ -117,11 +118,22 @@ type
     function DoGetCurrent: TGpElement; override;
   end;
 
-  // ---------- mutation observation (Phase 3 step 27; staged) ----------
-  // Synchronous delivery per primitive mutation (no microtask queue); hooks
-  // live on the primitives AppendChild/InsertBefore/RemoveChild/ReplaceChild/
-  // SetAttribute/RemoveAttribute/SetData. Clear is not instrumented (frees
-  // children); removal records only reference detached, not freed, nodes.
+  // ---------- mutation observation (Phase 3 step 27) ----------
+  // Records are queued per observer and delivered from a microtask on the
+  // observer's event loop (13.c; WHATWG "notify mutation observers"), not
+  // synchronously inside the mutating call. Hooks live on the primitives
+  // AppendChild/InsertBefore/RemoveChild/ReplaceChild/Clear/SetAttribute/
+  // RemoveAttribute/SetData (SetInnerHTML/TextContent therefore emit a
+  // Clear record plus per-append records, not one replace-all record).
+  // Lifetime rule (27.b): attached nodes are tree-owned; RemoveChild
+  // detaches and the caller owns the node. Clear frees its children, so
+  // when a Clear record is queued its removed nodes are retained detached
+  // (owned by the pending records) and freed once no pending record
+  // references them (after delivery, disconnect, or observer destruction);
+  // TakeRecords transfers that ownership to the caller. Destroying any
+  // node scrubs it from all pending records, so delivery never touches a
+  // freed node. Records are only valid during the callback (and, for
+  // Clear-removed nodes, until the queue release described above).
 
   TGpMutationType = (gpMutationChildList, gpMutationAttributes, gpMutationCharacterData);
 
@@ -139,7 +151,40 @@ type
 
   TGpMutationObserver = class;
 
+  TGpMutationRecords = TArray<TGpMutationRecord>;
+
+  // Legacy per-record callback (invoked once per record at delivery).
   TGpMutationCallback = reference to procedure(const ARecord: TGpMutationRecord; AObserver: TGpMutationObserver);
+
+  // WHATWG-shaped callback: invoked once per delivery with the full batch.
+  TGpMutationCallbackList = reference to procedure(const ARecords: TGpMutationRecords; AObserver: TGpMutationObserver);
+
+  // Shared state keeping a queued delivery microtask safe after the
+  // observer is freed (the loop queue may outlive the observer). Held via
+  // interface references, so a queued task keeps the state (not the
+  // observer) alive and finds Alive=False once the observer is destroyed.
+  IGpMutationDeliveryState = interface(IInterface)
+    ['{A3F7C1E9-4B2D-4E85-9C31-7D5A2F8B6E04}']
+    function GetObserver: TObject;
+    procedure SetObserver(AObserver: TObject);
+    function GetAlive: Boolean;
+    procedure SetAlive(AValue: Boolean);
+    property Observer: TObject read GetObserver write SetObserver;
+    property Alive: Boolean read GetAlive write SetAlive;
+  end;
+
+  TGpMutationDeliveryState = class(TInterfacedObject, IGpMutationDeliveryState)
+  private
+    FObserver: TObject; // valid only while FAlive
+    FAlive: Boolean;
+    function GetObserver: TObject;
+    procedure SetObserver(AObserver: TObject);
+    function GetAlive: Boolean;
+    procedure SetAlive(AValue: Boolean);
+  public
+    property Observer: TObject read GetObserver write SetObserver;
+    property Alive: Boolean read GetAlive write SetAlive;
+  end;
 
   TGpMutationObserverInit = record
     ChildList: Boolean;           // observe child insertions/removals
@@ -155,13 +200,34 @@ type
   TGpMutationObserver = class
   private
     FCallback: TGpMutationCallback;
+    FCallbackList: TGpMutationCallbackList;
     FTargets: TGpNodeList;
     FInits: TArray<TGpMutationObserverInit>;
+    FQueue: TGpMutationRecords;
+    FEventLoop: TGpEventLoop; // non-owning; nil = GpDefaultEventLoop
+    FDeliveryScheduled: Boolean;
+    FDeliveryState: IGpMutationDeliveryState;
+    function GetPendingRecordCount: Integer; inline;
+    procedure SetupCommon(AEventLoop: TGpEventLoop);
+    procedure QueueRecord(const ARecord: TGpMutationRecord);
+    procedure ScheduleDelivery;
   public
-    constructor Create(ACallback: TGpMutationCallback);
+    // AEventLoop nil uses the shared default loop (GpDefaultEventLoop).
+    constructor Create(ACallback: TGpMutationCallback; AEventLoop: TGpEventLoop = nil); overload;
+    constructor Create(ACallback: TGpMutationCallbackList; AEventLoop: TGpEventLoop = nil); overload;
     destructor Destroy; override;
     procedure Observe(ATarget: TGpNode; const AOptions: TGpMutationObserverInit);
+    // Clears all observations and any pending records (WHATWG disconnect).
     procedure Disconnect;
+    // Returns and clears pending records; a scheduled delivery then finds
+    // an empty queue. Ownership of Clear-retained removed nodes in the
+    // returned records transfers to the caller.
+    function TakeRecords: TGpMutationRecords;
+    // The "notify mutation observers" microtask step for this observer;
+    // also invoked via the event loop. Safe to call with an empty queue.
+    procedure DeliverPendingRecords;
+    property PendingRecordCount: Integer read GetPendingRecordCount;
+    property EventLoop: TGpEventLoop read FEventLoop;
   end;
 
   // Attribute value object (ADR-0005): plain record, not a TGpNode.
@@ -206,6 +272,8 @@ type
     FPrefix: string;
     FLocalName: string;
     FDestroying: Boolean;
+    FStyleDirty: Boolean;  // 27.c: set on this node + ancestors at mutation
+    FLayoutDirty: Boolean;
     procedure SetData(const AValue: string);
     function GetChildCount: Integer;
     function GetChildNode(Index: Integer): TGpNode; inline;
@@ -278,6 +346,14 @@ type
     function CompareDocumentPosition(ANode: TGpNode): Integer;
     procedure Normalize;
     function ParentEventTarget: TGpEventTarget; override;
+    // 27.c dirty bits: set on the mutated node and every ancestor, so a
+    // dirty node means it and its subtree may need restyle/re-layout
+    // (root-down consumers). Cleared by the consumer (Clear*Dirty).
+    property StyleDirty: Boolean read FStyleDirty;
+    property LayoutDirty: Boolean read FLayoutDirty;
+    procedure ClearStyleDirty; inline;
+    procedure ClearLayoutDirty; inline;
+    procedure ClearDirty; inline;
   end;
 
   TGpNodeFilter = reference to function(ANode: TGpNode): Integer;
@@ -727,6 +803,24 @@ type
     class function QuerySelectorAll(const ARoot: TGpNode; const ASelector: string): TGpElementList; static;
   end;
 
+type
+  // Synchronous invalidation hook (27.c): fired at mutation time (unlike
+  // MutationObserver delivery) with the mutated node and record kind.
+  // Style/layout register here to drop caches; polls via TGpNode
+  // StyleDirty/LayoutDirty remain available for lazy consumers.
+  TGpDomInvalidationHook = reference to procedure(ATarget: TGpNode; AKind: TGpMutationType);
+
+// Shared default event loop for observers created without one; created
+// lazily, freed at unit finalization. Pump it to deliver records.
+function GpDefaultEventLoop: TGpEventLoop;
+
+// Global mutation serial (bumped by every DOM mutation; 27.c). Style /
+// layout consumers can key whole-tree caches on it.
+function GpDomMutationSerial: UInt64;
+
+function GpRegisterDomInvalidationHook(AHook: TGpDomInvalidationHook): Integer;
+procedure GpUnregisterDomInvalidationHook(AId: Integer);
+
 implementation
 
 uses
@@ -740,18 +834,97 @@ uses
 var
   GMutationObservers: TArray<TGpMutationObserver> = nil;
   GMutationSerial: UInt64 = 0; // bumped on any mutation; invalidates live-collection snapshots
+  GDefaultEventLoop: TGpEventLoop = nil;
+  // Nodes detached by Clear whose removal records are still pending;
+  // owned by those records and freed when no queue references them (27.b).
+  GRetainedDetached: TGpNodeList = nil;
+  GInvalidationHooks: TArray<TGpDomInvalidationHook> = nil;
+  GInvalidationHookIds: TArray<Integer> = nil;
+  GNextInvalidationHookId: Integer = 0;
+
+procedure RetainDetachedNodes(const AList: TGpNodeList); forward;
+procedure UnretainDetachedNode(ANode: TGpNode); forward;
+procedure ReleaseRetainedDetached; forward;
+procedure ScrubPendingRecordsForNode(ANode: TGpNode); forward;
+procedure NotifyDomInvalidation(ATarget: TGpNode; AKind: TGpMutationType); forward;
 
 procedure BumpMutation; inline;
 begin
   Inc(GMutationSerial);
 end;
 
+function GpDefaultEventLoop: TGpEventLoop;
+begin
+  if GDefaultEventLoop = nil then
+    GDefaultEventLoop := TGpEventLoop.Create;
+  Result := GDefaultEventLoop;
+end;
+
+function GpDomMutationSerial: UInt64;
+begin
+  Result := GMutationSerial;
+end;
+
+function GpRegisterDomInvalidationHook(AHook: TGpDomInvalidationHook): Integer;
+begin
+  Inc(GNextInvalidationHookId);
+  Result := GNextInvalidationHookId;
+  SetLength(GInvalidationHooks, Length(GInvalidationHooks) + 1);
+  SetLength(GInvalidationHookIds, Length(GInvalidationHookIds) + 1);
+  GInvalidationHooks[High(GInvalidationHooks)] := AHook;
+  GInvalidationHookIds[High(GInvalidationHookIds)] := Result;
+end;
+
+procedure GpUnregisterDomInvalidationHook(AId: Integer);
+var
+  I, K: Integer;
+begin
+  for I := 0 to Length(GInvalidationHookIds) - 1 do
+    if GInvalidationHookIds[I] = AId then
+    begin
+      for K := I to Length(GInvalidationHookIds) - 2 do
+      begin
+        GInvalidationHooks[K] := GInvalidationHooks[K + 1];
+        GInvalidationHookIds[K] := GInvalidationHookIds[K + 1];
+      end;
+      SetLength(GInvalidationHooks, Length(GInvalidationHooks) - 1);
+      SetLength(GInvalidationHookIds, Length(GInvalidationHookIds) - 1);
+      Exit;
+    end;
+end;
+
+procedure NotifyDomInvalidation(ATarget: TGpNode; AKind: TGpMutationType);
+var
+  N: TGpNode;
+  Hooks: TArray<TGpDomInvalidationHook>;
+  H: TGpDomInvalidationHook;
+begin
+  N := ATarget;
+  while N <> nil do
+  begin
+    N.FStyleDirty := True;
+    N.FLayoutDirty := True;
+    N := N.Parent;
+  end;
+  if Length(GInvalidationHooks) = 0 then
+    Exit;
+  Hooks := Copy(GInvalidationHooks);
+  for H in Hooks do
+  begin
+    try
+      if Assigned(H) then
+        H(ATarget, AKind);
+    except
+    end; // no exception across the invalidation boundary
+  end;
+end;
+
 // ---------- shadow slots (25.f) ----------
 // Assignment is recomputed on demand (find-a-slot / find-slottables) and
 // refreshed after mutations by comparing each slot's assigned list with its
 // cached list; a change dispatches slotchange synchronously (the spec queues
-// it in a microtask with the other signal slots — staged like the synchronous
-// MutationObserver delivery of step 27).
+// it in a microtask with the signal slots — staged; MutationObserver itself
+// queues on the microtask queue since step 27.a).
 
 var
   GSlotHosts: TArray<TGpElement> = nil; // hosts queued for assignment refresh
@@ -1050,14 +1223,54 @@ begin
   Result.AttributeFilter := nil;
 end;
 
-constructor TGpMutationObserver.Create(ACallback: TGpMutationCallback);
+function TGpMutationDeliveryState.GetObserver: TObject;
+begin
+  Result := FObserver;
+end;
+
+procedure TGpMutationDeliveryState.SetObserver(AObserver: TObject);
+begin
+  FObserver := AObserver;
+end;
+
+function TGpMutationDeliveryState.GetAlive: Boolean;
+begin
+  Result := FAlive;
+end;
+
+procedure TGpMutationDeliveryState.SetAlive(AValue: Boolean);
+begin
+  FAlive := AValue;
+end;
+
+procedure TGpMutationObserver.SetupCommon(AEventLoop: TGpEventLoop);
+begin
+  FTargets := nil;
+  FInits := nil;
+  FQueue := nil;
+  FEventLoop := AEventLoop;
+  FDeliveryScheduled := False;
+  FDeliveryState := TGpMutationDeliveryState.Create;
+  FDeliveryState.Observer := Self;
+  FDeliveryState.Alive := True;
+  SetLength(GMutationObservers, Length(GMutationObservers) + 1);
+  GMutationObservers[High(GMutationObservers)] := Self;
+end;
+
+constructor TGpMutationObserver.Create(ACallback: TGpMutationCallback; AEventLoop: TGpEventLoop);
 begin
   inherited Create;
   FCallback := ACallback;
-  FTargets := nil;
-  FInits := nil;
-  SetLength(GMutationObservers, Length(GMutationObservers) + 1);
-  GMutationObservers[High(GMutationObservers)] := Self;
+  FCallbackList := nil;
+  SetupCommon(AEventLoop);
+end;
+
+constructor TGpMutationObserver.Create(ACallback: TGpMutationCallbackList; AEventLoop: TGpEventLoop);
+begin
+  inherited Create;
+  FCallback := nil;
+  FCallbackList := ACallback;
+  SetupCommon(AEventLoop);
 end;
 
 destructor TGpMutationObserver.Destroy;
@@ -1065,7 +1278,14 @@ var
   I, K: Integer;
 begin
   Disconnect;
+  if FDeliveryState <> nil then
+  begin
+    FDeliveryState.Alive := False;
+    FDeliveryState.Observer := nil;
+  end;
   FCallback := nil;
+  FCallbackList := nil;
+  FDeliveryState := nil;
   for I := High(GMutationObservers) downto 0 do
     if GMutationObservers[I] = Self then
     begin
@@ -1078,10 +1298,85 @@ end;
 
 procedure TGpMutationObserver.Disconnect;
 begin
-  // clears all observations; observer stays registered and can Observe again
-  // (DOM semantic); only Destroy removes it from the global registry
+  // Clears all observations and pending records (WHATWG); observer stays
+  // registered and can Observe again; only Destroy unregisters it.
   FTargets := nil;
   FInits := nil;
+  FQueue := nil;
+  ReleaseRetainedDetached;
+end;
+
+function TGpMutationObserver.GetPendingRecordCount: Integer;
+begin
+  Result := Length(FQueue);
+end;
+
+procedure TGpMutationObserver.QueueRecord(const ARecord: TGpMutationRecord);
+begin
+  SetLength(FQueue, Length(FQueue) + 1);
+  FQueue[High(FQueue)] := ARecord;
+  ScheduleDelivery;
+end;
+
+procedure TGpMutationObserver.ScheduleDelivery;
+var
+  State: IGpMutationDeliveryState;
+  Loop: TGpEventLoop;
+begin
+  if FDeliveryScheduled then
+    Exit;
+  FDeliveryScheduled := True;
+  State := FDeliveryState;
+  Loop := FEventLoop;
+  if Loop = nil then
+    Loop := GpDefaultEventLoop;
+  Loop.QueueMicrotask(
+    procedure
+    begin
+      if State.Alive then
+        TGpMutationObserver(State.Observer).DeliverPendingRecords;
+    end);
+end;
+
+function TGpMutationObserver.TakeRecords: TGpMutationRecords;
+var
+  R: TGpMutationRecord;
+  N: TGpNode;
+begin
+  Result := FQueue;
+  FQueue := nil;
+  // Clear-retained nodes in the returned records are now caller-owned.
+  for R in Result do
+  begin
+    for N in R.AddedNodes do
+      UnretainDetachedNode(N);
+    for N in R.RemovedNodes do
+      UnretainDetachedNode(N);
+  end;
+end;
+
+procedure TGpMutationObserver.DeliverPendingRecords;
+var
+  Records: TGpMutationRecords;
+  R: TGpMutationRecord;
+begin
+  FDeliveryScheduled := False;
+  Records := FQueue;
+  FQueue := nil;
+  if Length(Records) = 0 then
+    Exit;
+  try
+    try
+      if Assigned(FCallbackList) then
+        FCallbackList(Records, Self)
+      else if Assigned(FCallback) then
+        for R in Records do
+          FCallback(R, Self);
+    except
+    end; // no exception crosses the async (microtask) boundary
+  finally
+    ReleaseRetainedDetached;
+  end;
 end;
 
 procedure TGpMutationObserver.Observe(ATarget: TGpNode; const AOptions: TGpMutationObserverInit);
@@ -1201,7 +1496,119 @@ begin
   Result := False;
 end;
 
-procedure EmitMutation(const ARecord: TGpMutationRecord);
+procedure RetainDetachedNodes(const AList: TGpNodeList);
+var
+  N: TGpNode;
+begin
+  for N in AList do
+    if (N <> nil) and not NodeListContains(GRetainedDetached, N) then
+    begin
+      SetLength(GRetainedDetached, Length(GRetainedDetached) + 1);
+      GRetainedDetached[High(GRetainedDetached)] := N;
+    end;
+end;
+
+procedure UnretainDetachedNode(ANode: TGpNode);
+var
+  I, K: Integer;
+begin
+  for I := 0 to Length(GRetainedDetached) - 1 do
+    if GRetainedDetached[I] = ANode then
+    begin
+      for K := I to Length(GRetainedDetached) - 2 do
+        GRetainedDetached[K] := GRetainedDetached[K + 1];
+      SetLength(GRetainedDetached, Length(GRetainedDetached) - 1);
+      Exit;
+    end;
+end;
+
+function NodeReferencedByPendingRecords(ANode: TGpNode): Boolean;
+var
+  O: TGpMutationObserver;
+  R: TGpMutationRecord;
+begin
+  for O in GMutationObservers do
+    for R in O.FQueue do
+    begin
+      if (R.Target = ANode) or (R.PreviousSibling = ANode) or (R.NextSibling = ANode) then
+        Exit(True);
+      if NodeListContains(R.AddedNodes, ANode) or NodeListContains(R.RemovedNodes, ANode) then
+        Exit(True);
+    end;
+  Result := False;
+end;
+
+procedure ReleaseRetainedDetached;
+var
+  N, Found: TGpNode;
+begin
+  // Free one node at a time and rescan: freeing a subtree root also frees
+  // descendants and scrubs the retained list / pending queues.
+  repeat
+    Found := nil;
+    for N in GRetainedDetached do
+      if (N.Parent = nil) and not NodeReferencedByPendingRecords(N) then
+      begin
+        Found := N;
+        Break;
+      end;
+    if Found = nil then
+      Exit;
+    UnretainDetachedNode(Found);
+    Found.Free;
+  until False;
+end;
+
+function FilterNodeList(const AList: TGpNodeList; AExcluded: TGpNode): TGpNodeList;
+var
+  N: TGpNode;
+begin
+  Result := nil;
+  for N in AList do
+    if N <> AExcluded then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := N;
+    end;
+end;
+
+procedure ScrubPendingRecordsForNode(ANode: TGpNode);
+var
+  O: TGpMutationObserver;
+  R, Kept: TGpMutationRecord;
+  NewQueue: TGpMutationRecords;
+begin
+  UnretainDetachedNode(ANode);
+  for O in GMutationObservers do
+  begin
+    if Length(O.FQueue) = 0 then
+      Continue;
+    NewQueue := nil;
+    for R in O.FQueue do
+    begin
+      if R.Target = ANode then
+        Continue; // record about a destroyed target is dropped
+      Kept := R;
+      Kept.AddedNodes := FilterNodeList(R.AddedNodes, ANode);
+      Kept.RemovedNodes := FilterNodeList(R.RemovedNodes, ANode);
+      if Kept.PreviousSibling = ANode then
+        Kept.PreviousSibling := nil;
+      if Kept.NextSibling = ANode then
+        Kept.NextSibling := nil;
+      if (Kept.MutationType = gpMutationChildList) and (Length(Kept.AddedNodes) = 0) and
+         (Length(Kept.RemovedNodes) = 0) and ((Length(R.AddedNodes) > 0) or (Length(R.RemovedNodes) > 0)) then
+        Continue; // childList record emptied by scrubbing
+      SetLength(NewQueue, Length(NewQueue) + 1);
+      NewQueue[High(NewQueue)] := Kept;
+    end;
+    O.FQueue := NewQueue;
+  end;
+end;
+
+// Queues one record copy per matching observer (old-value inclusion is
+// per-observer) and schedules microtask delivery. Returns how many
+// observers queued the record (Clear uses this for its retention rule).
+function QueueMutationRecord(const ARecord: TGpMutationRecord): Integer;
 var
   Snapshot: TArray<TGpMutationObserver>;
   O: TGpMutationObserver;
@@ -1210,9 +1617,9 @@ var
   Emitted: TGpMutationRecord;
   Matched: Boolean;
 begin
+  Result := 0;
   if Length(GMutationObservers) = 0 then
     Exit;
-  // snapshot: callbacks may add/remove observers
   Snapshot := Copy(GMutationObservers);
   for O in Snapshot do
   begin
@@ -1255,39 +1662,51 @@ begin
         Emitted.OldValue := '';
       end;
     end;
-    if Assigned(O.FCallback) then
-      O.FCallback(Emitted, O);
+    O.QueueRecord(Emitted);
+    Inc(Result);
   end;
 end;
 
-procedure EmitChildList(const ATarget, AAdded, ARemoved, APrev, ANext: TGpNode);
+function EmitChildListMulti(const ATarget: TGpNode; const AAdded, ARemoved: TGpNodeList;
+  const APrev, ANext: TGpNode): Integer;
 var
   R: TGpMutationRecord;
 begin
   BumpMutation;
+  Result := 0;
   if ATarget.FDestroying then
     Exit;
   R.MutationType := gpMutationChildList;
   R.Target := ATarget;
-  R.AddedNodes := nil;
-  R.RemovedNodes := nil;
-  if AAdded <> nil then
-  begin
-    SetLength(R.AddedNodes, 1);
-    R.AddedNodes[0] := AAdded;
-  end;
-  if ARemoved <> nil then
-  begin
-    SetLength(R.RemovedNodes, 1);
-    R.RemovedNodes[0] := ARemoved;
-  end;
+  R.AddedNodes := Copy(AAdded);
+  R.RemovedNodes := Copy(ARemoved);
   R.PreviousSibling := APrev;
   R.NextSibling := ANext;
   R.AttributeName := '';
   R.HasOldValue := False;
   R.OldValue := '';
-  EmitMutation(R);
+  Result := QueueMutationRecord(R);
+  NotifyDomInvalidation(ATarget, gpMutationChildList);
   QueueSlotRefreshForTarget(ATarget);
+end;
+
+procedure EmitChildList(const ATarget, AAdded, ARemoved, APrev, ANext: TGpNode);
+var
+  Added, Removed: TGpNodeList;
+begin
+  Added := nil;
+  Removed := nil;
+  if AAdded <> nil then
+  begin
+    SetLength(Added, 1);
+    Added[0] := AAdded;
+  end;
+  if ARemoved <> nil then
+  begin
+    SetLength(Removed, 1);
+    Removed[0] := ARemoved;
+  end;
+  EmitChildListMulti(ATarget, Added, Removed, APrev, ANext);
 end;
 
 procedure EmitAttribute(const ATarget: TGpNode; const AName, AOldValue: string; AHasOldValue: Boolean);
@@ -1306,7 +1725,8 @@ begin
   R.AttributeName := LowerCase(AName);
   R.HasOldValue := AHasOldValue;
   R.OldValue := AOldValue;
-  EmitMutation(R);
+  QueueMutationRecord(R);
+  NotifyDomInvalidation(ATarget, gpMutationAttributes);
   QueueSlotRefreshForTarget(ATarget);
 end;
 
@@ -1326,7 +1746,8 @@ begin
   R.AttributeName := '';
   R.HasOldValue := True;
   R.OldValue := AOldValue;
-  EmitMutation(R);
+  QueueMutationRecord(R);
+  NotifyDomInvalidation(ATarget, gpMutationCharacterData);
 end;
 
 function NodeChildrenSnapshot(const ANode: TGpNode): TGpNodeList;
@@ -1680,16 +2101,35 @@ begin
   FPrefix := '';
   FLocalName := '';
   FDestroying := False;
+  FStyleDirty := True; // fresh nodes have no computed style/layout yet
+  FLayoutDirty := True;
   if FKind = gpNodeElement then
     FLocalName := FName;
   FChildNodes := TGpChildNodes.Create(Self);
   FChildrenCollection := TGpHTMLCollection.CreateChildren(Self);
 end;
 
+procedure TGpNode.ClearStyleDirty;
+begin
+  FStyleDirty := False;
+end;
+
+procedure TGpNode.ClearLayoutDirty;
+begin
+  FLayoutDirty := False;
+end;
+
+procedure TGpNode.ClearDirty;
+begin
+  FStyleDirty := False;
+  FLayoutDirty := False;
+end;
+
 destructor TGpNode.Destroy;
 begin
   FDestroying := True;
   UnregisterObservedTarget(Self);
+  ScrubPendingRecordsForNode(Self);
   Clear;
   FChildNodes.Free;
   FChildrenCollection.Free;
@@ -1702,12 +2142,42 @@ begin
 end;
 
 procedure TGpNode.Clear;
+var
+  Removed: TGpNodeList;
+  C: TGpNode;
+  I, Queued: Integer;
 begin
   if BaseChildCount = 0 then
     Exit;
-  BumpMutation;
-  BaseClear;
-  QueueSlotRefreshForTarget(Self);
+  SetLength(Removed, BaseChildCount);
+  for I := 0 to BaseChildCount - 1 do
+    Removed[I] := BaseChild(I) as TGpNode;
+  while BaseChildCount > 0 do
+    BaseRemoveChildAt(0);
+  if FDestroying then
+  begin
+    // Teardown: free immediately, no records (target is going away).
+    BumpMutation;
+    for C in Removed do
+      C.Free;
+    QueueSlotRefreshForTarget(Self);
+    Exit;
+  end;
+  // One record with all removed children (WHATWG remove-all). If an
+  // observer queued it, the removed nodes are retained detached until
+  // the records leave every queue; otherwise they are freed here (27.b).
+  Queued := EmitChildListMulti(Self, nil, Removed, nil, nil);
+  if Queued = 0 then
+  begin
+    for C in Removed do
+      C.Free;
+  end
+  else
+  begin
+    RetainDetachedNodes(Removed);
+    // An invalidation hook may have disconnected/delivered in between.
+    ReleaseRetainedDetached;
+  end;
 end;
 
 function TGpNode.AppendChild(ANode: TGpNode): TGpNode;
@@ -1722,6 +2192,7 @@ begin
     Prev := nil
   else
     Prev := BaseChild(BaseChildCount - 1) as TGpNode;
+  UnretainDetachedNode(ANode); // re-attachment: the tree owns it again
   BaseAddChild(ANode);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
@@ -1780,6 +2251,7 @@ begin
   I := BaseChildIndex(ARef);
   if I < 0 then
     Exit(AppendChild(ANode));
+  UnretainDetachedNode(ANode); // re-attachment: the tree owns it again
   BaseInsertChildAt(ANode, I);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANode, RootOwnerDocument(Self));
@@ -1822,6 +2294,7 @@ begin
     OldNext := nil;
   EmitChildList(Self, nil, AOld, OldPrev, OldNext); // removal before insertion
   // insert new at I
+  UnretainDetachedNode(ANew); // re-attachment: the tree owns it again
   BaseInsertChildAt(ANew, I);
   if RootOwnerDocument(Self) <> nil then
     SetOwnerDocumentRecursive(ANew, RootOwnerDocument(Self));
@@ -5291,6 +5764,25 @@ begin
     L.Free;
   end;
 end;
+
+initialization
+
+finalization
+  // Free Clear-retained detached nodes still owned by pending records
+  // (observers normally release these earlier via delivery/disconnect).
+  while Length(GRetainedDetached) > 0 do
+  begin
+    var N := GRetainedDetached[0];
+    UnretainDetachedNode(N);
+    if N.Parent = nil then
+      N.Free
+    else
+      ReleaseRetainedDetached; // attached again: tree owns it; drop from list
+  end;
+  GMutationObservers := nil;
+  GInvalidationHooks := nil;
+  GInvalidationHookIds := nil;
+  FreeAndNil(GDefaultEventLoop);
 
 end.
 
