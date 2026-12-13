@@ -21,6 +21,16 @@ describes *behavior* gaps, not missing members. Name exceptions: WebIDL
 (semantics staged), slot `assign` is `AssignSlotNodes`, input `getStep` is
 `GetStepAsDouble`, and select/datalist `options` is the `Options()` function.
 
+**Manifest-driven since W0:** the test now reads `webidl/COVERAGE.md` and
+also resolves `includes` of mixins defined inside imported files, skipping
+only Gecko-specific members (rule list in `COVERAGE.md`). That surfaced 10
+members 26.f had missed, now present: `TGpElement.OffsetParent`/
+`OffsetTop`/`OffsetLeft`/`OffsetWidth`/`OffsetHeight` (ElementOffsetAttributes;
+nil/0 until layout geometry is exposed, 37/52), `OnTouchStart`/`OnTouchEnd`/
+`OnTouchMove`/`OnTouchCancel` (TouchEventHandlers; opaque staged slots until
+JS bindings, 46), and `TGpHTMLSelectElement.Item(index)` (implemented: option
+at index over the select's option list, nil out of range).
+
 ## Layout
 
 - `TGpElement` and the document classes live in `src/Gp.Dom/Gp.Dom.pas`.

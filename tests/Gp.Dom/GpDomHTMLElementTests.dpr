@@ -237,6 +237,9 @@ begin
     try
       Check(Opts.Length = 2, 'select options count');
     finally Opts.Free; end;
+    Check(Sel.Item(1) = Opt2, 'select item(index) returns option (W0)');
+    Check((Sel.Item(2) = nil) and (Sel.Item(-1) = nil), 'select item out of range nil');
+    Check((Sel.OffsetWidth = 0) and (Sel.OffsetParent = nil), 'offset attributes staged');
     Opt2.Text := 'Bee';
     Check(Opt2.TextContent = 'Bee', 'option text setter');
   finally Doc.Free; end;

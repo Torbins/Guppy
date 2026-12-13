@@ -1,23 +1,84 @@
 # WebIDL coverage inventory (PLAN Phase W)
 
 Every `.webidl` file in `firefox/dom/webidl` @ `46b47ff` (849 files) is
-classified here **exactly once**: either already imported (step 26), assigned
-to a Phase W step in `docs/PLAN.md`, deferred, or excluded. W0 turns this
-file into a machine-checked manifest; until then the check is the script in
-`docs/PLAN.md` W0. `firefox/dom/chrome-webidl` (87 files) is excluded as a
-whole: it is Gecko chrome/privileged API, not web-exposed.
+classified here **exactly once**: either imported, assigned to a Phase W step
+in `docs/PLAN.md`, deferred, or excluded. `firefox/dom/chrome-webidl`
+(87 files) is excluded as a whole: it is Gecko chrome/privileged API, not
+web-exposed.
+
+## Manifest format (W0, machine-checked)
+
+This file is the manifest read by `GpWebIdlConformanceTests` (reader:
+`tests/WebPlatform/Gp.Conformance.WebIdl.pas`). Only names inside ```
+blocks count, and only under the headings `## Imported`, `## W<n> …`,
+`## Deferred …`, `## Excluded …` and `## Type map`. The test fails when:
+
+- a name is classified twice, or a code block sits under another heading;
+- the `Imported` list differs from the `.webidl` files present in `webidl/`;
+- `firefox/dom/webidl` is present and a file there is unclassified, or a
+  name here has no upstream file (skipped with a `SKIP` line when the
+  ignored `firefox/` checkout is absent);
+- an imported file does not parse, an imported interface has no Delphi
+  type, or a web-exposed attribute/operation of it (own, partial, or from an
+  imported `includes` mixin) is missing from that type's RTTI.
+
+Delphi type = `TGp` + interface name unless the `Type map` says otherwise.
+Constants, iterable/maplike/setlike declarations and constructors are parsed
+but not RTTI-checkable (Delphi RTTI has no class constants); dictionaries,
+enums, callbacks and typedefs are checked only once the `Type map` maps them
+(from W1 on). `includes` of a mixin whose file is not imported yet is
+printed as a staged include, not a failure — it is owned by that mixin's W
+step.
+
+**Gecko-specific members are skipped** (not required), by this rule list
+(`GpIdlIsGeckoSpecific`): `[ChromeOnly]`; `[Func="…"]` whose value contains
+`Chrome`, `Privilege`, `SystemPrincipal`, `IsSystem`, `Test`, `Extension`,
+`Fuzzing`, `Debugger`, `L10n`, `Glean`, `AddonManager`, `InferenceProcess`,
+`CallerIsTrusted`, `WebCompatAddon` or `PDFJS`; `[Pref="…"]` containing
+`test`. Other `[Func]`/`[Pref]` gates are web features behind a Gecko switch
+and stay required. A skipped member that the Delphi type nevertheless has is
+allowed (the reverse check uses the unfiltered list).
 
 Each W step imports its files **unmodified** (MPL-2.0 headers kept, `NOTICE`
-updated), maps interfaces → Delphi types in `webidl/MAPPING.md`, and extends
-`GpWebIdlConformanceTests` to the new interfaces (presence of every
-web-exposed member; `[ChromeOnly]`/`[Func]`/`[Pref]`-gated Gecko-specific
-members skipped per W0 rules). Behavior stays owned by the step named in
-brackets.
+updated), moves their names into `Imported`, maps interfaces → Delphi types
+in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
+interface), and the test then covers them. Behavior stays owned by the step
+named in brackets.
 
 ## Imported (step 26)
 
-The 72 files in `webidl/`: every `HTML*Element.webidl`, `HTMLMediaElement`,
-`HTMLHyperlinkElementUtils`, `HTMLDocument`.
+```
+HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
+HTMLBaseElement HTMLBodyElement HTMLButtonElement HTMLCanvasElement
+HTMLDListElement HTMLDataElement HTMLDataListElement HTMLDetailsElement
+HTMLDialogElement HTMLDirectoryElement HTMLDivElement HTMLDocument
+HTMLElement HTMLEmbedElement HTMLFieldSetElement HTMLFontElement
+HTMLFormElement HTMLFrameElement HTMLFrameSetElement HTMLHRElement
+HTMLHeadElement HTMLHeadingElement HTMLHtmlElement
+HTMLHyperlinkElementUtils HTMLIFrameElement HTMLImageElement
+HTMLInputElement HTMLLIElement HTMLLabelElement HTMLLegendElement
+HTMLLinkElement HTMLMapElement HTMLMarqueeElement HTMLMediaElement
+HTMLMenuElement HTMLMetaElement HTMLMeterElement HTMLModElement
+HTMLOListElement HTMLObjectElement HTMLOptGroupElement HTMLOptionElement
+HTMLOutputElement HTMLParagraphElement HTMLParamElement HTMLPictureElement
+HTMLPreElement HTMLProgressElement HTMLQuoteElement HTMLScriptElement
+HTMLSelectElement HTMLSelectedContentElement HTMLSlotElement
+HTMLSourceElement HTMLSpanElement HTMLStyleElement HTMLTableCaptionElement
+HTMLTableCellElement HTMLTableColElement HTMLTableElement
+HTMLTableRowElement HTMLTableSectionElement HTMLTemplateElement
+HTMLTextAreaElement HTMLTimeElement HTMLTitleElement HTMLTrackElement
+HTMLUListElement HTMLVideoElement
+```
+
+## Type map
+
+WebIDL definition → Delphi type, where it is not `TGp` + name.
+
+```
+HTMLElement TGpElement
+HTMLDocument TGpDocument
+HTMLTemplateElement TGpTemplateElement
+```
 
 ## W1 — DOM core nodes and collections [25, 26, 27]
 

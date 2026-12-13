@@ -4,22 +4,22 @@
 
 program GpWebIdlConformanceTests;
 
-// PLAN 26.e/f: parse the imported WebIDL files in webidl/ (the file list
-// drives the element list) and check, per element interface, that
-// (a) the factory creates the correct Delphi class, and (b) EVERY
-// attribute/method declared in the WebIDL is present on that class
-// (verified via System.RTTI enumeration — public properties are visible
-// to TRttiType.GetProperties/GetMethods in dcc64 37.0; no published
-// sections needed). Absence of a declared member is a failure; there is
-// no implemented/staged classification table. The only test-side data
-// is exception mapping for names that do not follow the general rules:
-// tag/class derivation (TagForInterface/ExpectedClassName), a few member
-// name mappings (PascalPropName: for -> HtmlFor, http-equiv -> HttpEquiv,
-// accept-charset -> AcceptCharset, slot name -> SlotName, slot assign ->
-// AssignSlotNodes, select/datalist options -> Options() function), the
-// inherited-property allowlist, and the TGpDocument special case
-// (its members are not declared in HTMLDocument.webidl). See
-// webidl/MAPPING.md for intended semantics of each member.
+// PLAN 26.e/f + W0: manifest-driven WebIDL presence conformance.
+// webidl/COVERAGE.md is the manifest (format and rules documented there):
+// it must classify every upstream firefox/dom/webidl file exactly once
+// (checked when the ignored firefox/ checkout exists) and its Imported list
+// must equal the .webidl files in webidl/. Every imported file is parsed
+// with Gp.Conformance.WebIdl; for every interface defined there the Delphi
+// type (TGp + name, or the manifest Type map) must exist and expose, via
+// System.RTTI, every web-exposed attribute and named operation declared on
+// the interface, its partials and its imported includes-mixins. HTML
+// element interfaces additionally check the tag factory class and that no
+// unexpected reflected property exists (reverse check against the
+// unfiltered attribute list of the interface and its ancestors).
+// Test-side exceptions only: tag derivation (TagForInterface), member name
+// mapping (PascalPropName/ExpectedMethodName), the inherited-property
+// allowlist, and the TGpDocument special case (its members are not
+// declared in HTMLDocument.webidl).
 
 {$APPTYPE CONSOLE}
 {$ZEROBASEDSTRINGS OFF}
@@ -30,6 +30,8 @@ uses
   System.SysUtils,
   System.Classes,
   System.RTTI,
+  System.Generics.Collections,
+  Gp.Conformance.WebIdl in '..\WebPlatform\Gp.Conformance.WebIdl.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
@@ -51,6 +53,18 @@ uses
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas';
 
+var
+  SoftFailures: Integer = 0;
+
+procedure SoftCheck(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Inc(SoftFailures);
+  end;
+end;
+
 procedure Check(Condition: Boolean; const Name: string);
 begin
   if not Condition then
@@ -70,227 +84,23 @@ begin
   Result := False;
 end;
 
-function StripComments(const S: string): string;
-var
-  I, N: Integer;
-  State: Integer; // 0 code, 1 block comment, 2 line comment, 3 string
-begin
-  Result := '';
-  State := 0;
-  N := Length(S);
-  I := 1;
-  while I <= N do
-  begin
-    if State = 1 then
-    begin
-      if (S[I] = '*') and (I < N) and (S[I + 1] = '/') then
-      begin
-        State := 0;
-        Inc(I, 2);
-      end
-      else
-      begin
-        if S[I] = #10 then
-          Result := Result + #10
-        else
-          Result := Result + ' ';
-        Inc(I);
-      end;
-    end
-    else if State = 2 then
-    begin
-      if S[I] = #10 then
-      begin
-        State := 0;
-        Result := Result + #10;
-      end;
-      Inc(I);
-    end
-    else if State = 3 then
-    begin
-      Result := Result + S[I];
-      if S[I] = '\' then
-      begin
-        if I < N then
-          Result := Result + S[I + 1];
-        Inc(I, 2);
-      end
-      else
-      begin
-        if S[I] = '"' then
-          State := 0;
-        Inc(I);
-      end;
-    end
-    else if (S[I] = '/') and (I < N) and (S[I + 1] = '*') then
-    begin
-      State := 1;
-      Result := Result + ' ';
-      Inc(I, 2);
-    end
-    else if (S[I] = '/') and (I < N) and (S[I + 1] = '/') then
-    begin
-      State := 2;
-      Inc(I, 2);
-    end
-    else
-    begin
-      if S[I] = '"' then
-        State := 3;
-      Result := Result + S[I];
-      Inc(I);
-    end;
-  end;
-end;
-
 procedure AddNameUnique(var AList: TArray<string>; const AName: string);
-var
-  I: Integer;
 begin
-  for I := 0 to High(AList) do
-    if SameText(AList[I], AName) then
-      Exit;
+  if ContainsName(AList, AName) then
+    Exit;
   SetLength(AList, Length(AList) + 1);
   AList[High(AList)] := AName;
-end;
-
-// Extract attribute and method names of interface AInterfaceName from one
-// WebIDL file (statement-based, mirrors the generator).
-procedure ParseWebIdlFile(const APath, AInterfaceName: string;
-  var AAttrs, AMethods: TArray<string>);
-var
-  SL: TStringList;
-  Text, Body, Stmt: string;
-  I, J, Pos1, BracePos, Depth: Integer;
-  Toks: TArray<string>;
-begin
-  SL := TStringList.Create;
-  try
-    SL.LoadFromFile(APath);
-    Text := StripComments(SL.Text);
-  finally
-    SL.Free;
-  end;
-  I := 1;
-  while I <= Length(Text) do
-  begin
-    Pos1 := Pos('interface', Copy(Text, I));
-    if Pos1 = 0 then
-      Exit;
-    J := I + Pos1 - 1 + Length('interface');
-    // skip optional 'mixin'
-    while (J <= Length(Text)) and (Text[J] in [' ', #9, #10, #13]) do Inc(J);
-    if Copy(Text, J, 5) = 'mixin' then
-    begin
-      Inc(J, 5);
-      while (J <= Length(Text)) and (Text[J] in [' ', #9, #10, #13]) do Inc(J);
-    end;
-    // read candidate name
-    var StartName := J;
-    while (J <= Length(Text)) and (Text[J] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(J);
-    if Copy(Text, StartName, J - StartName) = AInterfaceName then
-    begin
-      BracePos := Pos('{', Copy(Text, J));
-      if BracePos = 0 then
-        Exit;
-      BracePos := J + BracePos - 1;
-      Depth := 0;
-      var K := BracePos;
-      while K <= Length(Text) do
-      begin
-        if Text[K] = '{' then Inc(Depth)
-        else if Text[K] = '}' then
-        begin
-          Dec(Depth);
-          if Depth = 0 then
-            Break;
-        end;
-        Inc(K);
-      end;
-      Body := Copy(Text, BracePos + 1, K - BracePos - 1);
-      // split statements on ';'
-      var Rest := Body;
-      while Rest <> '' do
-      begin
-        var Semi := Pos(';', Rest);
-        if Semi = 0 then
-          Break;
-        Stmt := Trim(Copy(Rest, 1, Semi - 1));
-        Rest := Copy(Rest, Semi + 1);
-        // strip bracket groups
-        var Clean := '';
-        var InBracket := False;
-        for var C in Stmt do
-        begin
-          if C = '[' then InBracket := True
-          else if C = ']' then InBracket := False
-          else if not InBracket then Clean := Clean + C;
-        end;
-        Stmt := Trim(Clean);
-        if Stmt = '' then
-          Continue;
-        Toks := Stmt.Split([' ', #9, #10, #13], TStringSplitOptions.ExcludeEmpty);
-        if Length(Toks) = 0 then
-          Continue;
-        var IsAttr := False;
-        for var T in Toks do
-          if T = 'attribute' then
-            IsAttr := True;
-        if IsAttr then
-        begin
-          var Nm := Toks[High(Toks)];
-          // strip trailing punctuation the split may have kept
-          while (Length(Nm) > 0) and (Nm[Length(Nm)] in [';', ')']) do
-            SetLength(Nm, Length(Nm) - 1);
-          AddNameUnique(AAttrs, Nm);
-        end
-        else if Pos('(', Stmt) > 0 then
-        begin
-          // Parameter list opens at the first '(' outside <> groups
-          // (generic return types like Promise<sequence<...>> contain
-          // their own parentheses).
-          var ParenPos := 0;
-          var AngleDepth := 0;
-          for var CI2 := 1 to Length(Stmt) do
-          begin
-            if Stmt[CI2] = '<' then
-              Inc(AngleDepth)
-            else if Stmt[CI2] = '>' then
-              Dec(AngleDepth)
-            else if (Stmt[CI2] = '(') and (AngleDepth = 0) then
-            begin
-              ParenPos := CI2;
-              Break;
-            end;
-          end;
-          if ParenPos = 0 then
-            Continue;
-          var Head := Trim(Copy(Stmt, 1, ParenPos - 1));
-          var HToks := Head.Split([' ', #9, #10, #13], TStringSplitOptions.ExcludeEmpty);
-          if Length(HToks) > 0 then
-          begin
-            var MName := HToks[High(HToks)];
-            if SameText(MName, 'constructor') or SameText(MName, 'getter') or
-               SameText(MName, 'setter') or SameText(MName, 'legacycaller') or
-               SameText(MName, 'stringifier') or SameText(HToks[0], 'stringifier') or
-               SameText(HToks[0], 'getter') or SameText(HToks[0], 'setter') or
-               SameText(HToks[0], 'legacycaller') or SameText(HToks[0], 'constructor') then
-              Continue;
-            AddNameUnique(AMethods, MName);
-          end;
-        end;
-      end;
-    end;
-    I := J;
-  end;
 end;
 
 function TagForInterface(const AIface: string): string;
 var
   S: string;
 begin
-  // Representative factory tag per interface; default derivation strips
-  // the HTML/Element wrappers and lowercases. '' = no direct tag.
+  // Representative factory tag per HTML element interface; default
+  // derivation strips the HTML/Element wrappers and lowercases.
+  // '' = no direct tag (not an element interface, or abstract).
+  if not (AIface.StartsWith('HTML') and AIface.EndsWith('Element')) then
+    Exit('');
   if SameText(AIface, 'HTMLAnchorElement') then Exit('a')
   else if SameText(AIface, 'HTMLImageElement') then Exit('img')
   else if SameText(AIface, 'HTMLBRElement') then Exit('br')
@@ -309,31 +119,15 @@ begin
   else if SameText(AIface, 'HTMLDirectoryElement') then Exit('dir')
   else if SameText(AIface, 'HTMLParagraphElement') then Exit('p')
   else if SameText(AIface, 'HTMLUnknownElement') then Exit('foobar')
-  else if SameText(AIface, 'HTMLElement') or SameText(AIface, 'HTMLDocument') or
-          SameText(AIface, 'HTMLMediaElement') then Exit('');
-  S := AIface;
-  if Copy(S, 1, 4) = 'HTML' then
-    S := Copy(S, 5);
-  if Copy(S, Length(S) - 6, 7) = 'Element' then
-    S := Copy(S, 1, Length(S) - 7);
+  else if SameText(AIface, 'HTMLElement') or SameText(AIface, 'HTMLMediaElement') then
+    Exit('');
+  S := Copy(AIface, 5, Length(AIface) - 4 - 7);
   Result := LowerCase(S);
-end;
-
-function ExpectedClassName(const AIface: string): string;
-begin
-  if SameText(AIface, 'HTMLTemplateElement') then
-    Result := 'TGpTemplateElement'
-  else if SameText(AIface, 'HTMLDocument') then
-    Result := 'TGpDocument'
-  else if SameText(AIface, 'HTMLElement') then
-    Result := 'TGpElement'
-  else
-    Result := 'TGp' + AIface;
 end;
 
 function PascalPropName(const AWebIdlName, AIface: string): string;
 begin
-  // WebIDL name -> expected Delphi property name (lowercase compare basis)
+  // WebIDL attribute name -> expected Delphi property name (lowercase).
   if SameText(AWebIdlName, 'for') then
     Result := 'htmlfor'
   else if SameText(AWebIdlName, 'http-equiv') then
@@ -346,14 +140,24 @@ begin
     Result := LowerCase(AWebIdlName);
 end;
 
+function ExpectedMethodName(const AWebIdlName: string): string;
+begin
+  // WebIDL slot.assign() is AssignSlotNodes in Delphi; input getStep() is
+  // GetStepAsDouble (GetStep is the Step property accessor).
+  if SameText(AWebIdlName, 'assign') then
+    Result := 'assignslotnodes'
+  else if SameText(AWebIdlName, 'getstep') then
+    Result := 'getstepasdouble'
+  else
+    Result := LowerCase(AWebIdlName);
+end;
+
 function RttiPropNames(AType: TRttiType): TArray<string>;
 var
-  Props: TArray<TRttiProperty>;
   P: TRttiProperty;
 begin
   Result := nil;
-  Props := AType.GetProperties;
-  for P in Props do
+  for P in AType.GetProperties do
   begin
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := LowerCase(P.Name);
@@ -362,12 +166,10 @@ end;
 
 function RttiMethodNames(AType: TRttiType): TArray<string>;
 var
-  Methods: TArray<TRttiMethod>;
   M: TRttiMethod;
 begin
   Result := nil;
-  Methods := AType.GetMethods;
-  for M in Methods do
+  for M in AType.GetMethods do
   begin
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := LowerCase(M.Name);
@@ -376,7 +178,7 @@ end;
 
 const
   // Properties inherited from TGpNode/TGpElement/TObject that RTTI reports
-  // on every element class (allowed extras in the per-interface check).
+  // on every element class (allowed extras in the reverse check).
   InheritedPropAllowlist: array[0..67] of string = (
     'classname', 'tagname', 'id', 'classnameattr', 'hidden', 'title', 'lang',
     'dir', 'attributes', 'style', 'shadowroot', 'kind', 'name', 'namespaceuri',
@@ -393,158 +195,308 @@ const
     'ontouchcancel', 'autocorrect', 'styledirty', 'layoutdirty',
     'classlist', 'dataset');
 
-procedure CheckDocumentRtti;
+procedure CheckDocumentRtti(ACtx: TRttiContext);
 var
-  Ctx: TRttiContext;
   DocProps, Needed: TArray<string>;
   I: Integer;
 begin
   // TGpDocument reflected members come from the HTML/DOM specs, not from
   // Firefox HTMLDocument.webidl (which declares only a named getter).
-  Ctx := TRttiContext.Create;
+  DocProps := RttiPropNames(ACtx.GetType(TGpDocument));
+  Needed := ['title', 'head', 'body', 'documentelement', 'readystate', 'url', 'baseuri'];
+  for I := 0 to High(Needed) do
+    Check(ContainsName(DocProps, Needed[I]), 'TGpDocument RTTI property ' + Needed[I]);
+end;
+
+function LocateDir(const ARel, AProbe: string): string;
+var
+  C: string;
+begin
+  for C in ['..\..\' + ARel, ARel, '..\' + ARel,
+    ExcludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + '\..\..\' + ARel] do
+    if FileExists(C + '\' + AProbe) then
+      Exit(C);
+  Result := '';
+end;
+
+function ListWebIdlNames(const ADir: string): TArray<string>;
+var
+  SR: TSearchRec;
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
   try
-    DocProps := RttiPropNames(Ctx.GetType(TGpDocument));
-    Needed := ['title', 'head', 'body', 'documentelement', 'readystate', 'url', 'baseuri'];
-    for I := 0 to High(Needed) do
-      Check(ContainsName(DocProps, Needed[I]), 'TGpDocument RTTI property ' + Needed[I]);
+    if FindFirst(ADir + '\*.webidl', faAnyFile, SR) = 0 then
+      try
+        repeat
+          SL.Add(ChangeFileExt(SR.Name, ''));
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+    SL.Sort;
+    Result := SL.ToStringArray;
   finally
-    Ctx.Free;
+    SL.Free;
   end;
 end;
 
-function LocateWebIdlDir: string;
 var
-  Candidates: TArray<string>;
-  I: Integer;
+  Manifest: TGpIdlManifest;
+  Defs: TArray<TGpIdlDefinition>;
+
+procedure CheckManifest(const AWebDir: string);
+var
+  Present, Imported, Upstream: TArray<string>;
+  N, UpDir: string;
 begin
-  Candidates := [
-    '..\..\webidl',
-    'webidl',
-    '..\webidl',
-    ExcludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + '..\..\webidl'
-  ];
-  for I := 0 to High(Candidates) do
-    if DirectoryExists(Candidates[I]) and FileExists(Candidates[I] + '\HTMLElement.webidl') then
-      Exit(Candidates[I]);
+  Manifest := GpLoadWebIdlManifest(AWebDir + '\COVERAGE.md');
+  for N in Manifest.Errors do
+    Writeln('  manifest: ', N);
+  Check(Length(Manifest.Errors) = 0, 'manifest COVERAGE.md well-formed');
+  Present := ListWebIdlNames(AWebDir);
+  Imported := Manifest.NamesInGroup('imported');
+  for N in Present do
+    Check(ContainsName(Imported, N), 'manifest lists imported file ' + N);
+  for N in Imported do
+    Check(ContainsName(Present, N), 'imported manifest name has a file in webidl/: ' + N);
+  UpDir := LocateDir('firefox\dom\webidl', 'Node.webidl');
+  if UpDir = '' then
+  begin
+    Writeln('SKIP upstream manifest completeness (firefox/dom/webidl not present)');
+    Exit;
+  end;
+  Upstream := ListWebIdlNames(UpDir);
+  for N in Upstream do
+    Check(Manifest.GroupOf(N) <> '', 'upstream file classified in manifest: ' + N);
+  for var E in Manifest.Entries do
+    Check(ContainsName(Upstream, E.Name), 'manifest name has an upstream file: ' + E.Name);
+  Writeln(Format('manifest: %d upstream files, %d classified, %d imported',
+    [Length(Upstream), Length(Manifest.Entries), Length(Imported)]));
+end;
+
+procedure ParseImported(const AWebDir: string);
+var
+  N, E: string;
+  R: TGpIdlParseResult;
+  D: TGpIdlDefinition;
+begin
+  Defs := nil;
+  for N in Manifest.NamesInGroup('imported') do
+  begin
+    R := GpParseWebIdlFile(AWebDir + '\' + N + '.webidl');
+    for E in R.Errors do
+      Writeln('  ', E);
+    Check(Length(R.Errors) = 0, 'imported file parses: ' + N);
+    for D in R.Definitions do
+    begin
+      SetLength(Defs, Length(Defs) + 1);
+      Defs[High(Defs)] := D;
+    end;
+  end;
+end;
+
+function IsMixinDefined(const AName: string): Boolean;
+var
+  D: TGpIdlDefinition;
+begin
+  for D in Defs do
+    if (D.Kind = gpIdlMixin) and (D.Name = AName) then
+      Exit(True);
+  Result := False;
+end;
+
+function ParentOf(const AIface: string): string;
+var
+  D: TGpIdlDefinition;
+begin
+  for D in Defs do
+    if (D.Kind = gpIdlInterface) and (D.Name = AIface) and not D.IsPartial then
+      Exit(D.Inherits);
   Result := '';
+end;
+
+// Attributes/named operations of AIface: own + partial + imported mixins.
+// AFiltered skips Gecko-specific members. Unresolved includes go to AStaged.
+procedure CollectMembers(const AIface: string; AFiltered: Boolean;
+  var AAttrs, AOps, AStaged: TArray<string>);
+var
+  D: TGpIdlDefinition;
+  Sources: TArray<string>;
+  M: TGpIdlMember;
+  S: string;
+begin
+  Sources := [AIface];
+  for D in Defs do
+    if (D.Kind = gpIdlIncludes) and (D.Name = AIface) then
+    begin
+      if IsMixinDefined(D.Inherits) then
+        AddNameUnique(Sources, D.Inherits)
+      else
+        AddNameUnique(AStaged, AIface + ' includes ' + D.Inherits);
+    end;
+  for S in Sources do
+    for D in Defs do
+      if (D.Name = S) and (D.Kind in [gpIdlInterface, gpIdlMixin]) then
+      begin
+        if AFiltered and GpIdlIsGeckoSpecific(D.ExtAttrs) then
+          Continue;
+        for M in D.Members do
+        begin
+          if AFiltered and GpIdlIsGeckoSpecific(M.ExtAttrs) then
+            Continue;
+          if M.Kind = gpIdlAttribute then
+            AddNameUnique(AAttrs, M.Name)
+          else if (M.Kind = gpIdlOperation) and (M.Name <> '') then
+            AddNameUnique(AOps, M.Name);
+        end;
+      end;
+end;
+
+var
+  TypeIndex: TDictionary<string, TRttiType>;
+  NChecked, NMembers, NNotRtti: Integer;
+  AllStaged: TArray<string>;
+
+procedure BuildTypeIndex(ACtx: TRttiContext);
+var
+  T: TRttiType;
+begin
+  for T in ACtx.GetTypes do
+    if (T is TRttiInstanceType) and T.Name.StartsWith('TGp') and
+      not TypeIndex.ContainsKey(LowerCase(T.Name)) then
+      TypeIndex.Add(LowerCase(T.Name), T);
+end;
+
+procedure CheckInterface(const AIface: string; ADoc: TGpDocument);
+var
+  Attrs, Ops, AllAttrs, AllOps, Dummy: TArray<string>;
+  TypeName, Tag, Anc, A, PN: string;
+  RT: TRttiType;
+  PropNames, MethNames: TArray<string>;
+  El: TGpElement;
+begin
+  Attrs := nil;
+  Ops := nil;
+  CollectMembers(AIface, True, Attrs, Ops, AllStaged);
+  TypeName := Manifest.DelphiTypeFor(AIface);
+  Check(TypeIndex.TryGetValue(LowerCase(TypeName), RT),
+    'Delphi type ' + TypeName + ' exists for interface ' + AIface);
+  PropNames := RttiPropNames(RT);
+  MethNames := RttiMethodNames(RT);
+  for A in Attrs do
+  begin
+    // select/datalist `options` is the Options() function in Delphi.
+    if SameText(A, 'options') and
+      (SameText(AIface, 'HTMLSelectElement') or SameText(AIface, 'HTMLDataListElement')) then
+      SoftCheck(ContainsName(MethNames, 'options'), 'rtti method ' + AIface + '.options')
+    else
+      SoftCheck(ContainsName(PropNames, PascalPropName(A, AIface)), 'rtti property ' + AIface + '.' + A);
+  end;
+  for A in Ops do
+    SoftCheck(ContainsName(MethNames, ExpectedMethodName(A)), 'rtti method ' + AIface + '.' + A);
+  Inc(NChecked);
+  Inc(NMembers, Length(Attrs) + Length(Ops));
+
+  Tag := TagForInterface(AIface);
+  if Tag = '' then
+    Exit;
+  El := ADoc.CreateElement(Tag);
+  try
+    Check(SameText(El.ClassName, RT.Name),
+      'factory ' + Tag + ' -> ' + RT.Name + ' (got ' + El.ClassName + ')');
+  finally
+    El.Free;
+  end;
+  // Reverse check: every RTTI property is declared (unfiltered) on the
+  // interface or an ancestor interface, or is an allowlisted inherited one.
+  AllAttrs := nil;
+  AllOps := nil;
+  Dummy := nil;
+  Anc := AIface;
+  while Anc <> '' do
+  begin
+    CollectMembers(Anc, False, AllAttrs, AllOps, Dummy);
+    Anc := ParentOf(Anc);
+  end;
+  for PN in PropNames do
+  begin
+    var IsMapped := ContainsName(InheritedPropAllowlist, PN);
+    for A in AllAttrs do
+      if SameText(PascalPropName(A, AIface), PN) then
+        IsMapped := True;
+    SoftCheck(IsMapped, 'rtti unexpected property ' + AIface + '.' + PN);
+  end;
+end;
+
+procedure CheckAllInterfaces(ADoc: TGpDocument);
+var
+  D: TGpIdlDefinition;
+  Done: TArray<string>;
+  M: TGpIdlMember;
+  NOther: Integer;
+  S: string;
+begin
+  Done := nil;
+  NOther := 0;
+  NNotRtti := 0;
+  for D in Defs do
+  begin
+    case D.Kind of
+      gpIdlInterface:
+        begin
+          for M in D.Members do
+            if M.Kind in [gpIdlConst, gpIdlConstructor, gpIdlIterable,
+              gpIdlAsyncIterable, gpIdlMaplike, gpIdlSetlike, gpIdlStringifier] then
+              Inc(NNotRtti);
+          if ContainsName(Done, D.Name) then
+            Continue;
+          AddNameUnique(Done, D.Name);
+          if GpIdlIsGeckoSpecific(D.ExtAttrs) then
+            Continue;
+          CheckInterface(D.Name, ADoc);
+        end;
+      gpIdlMixin, gpIdlIncludes:
+        ;
+    else
+      // dictionaries/enums/callbacks/typedefs/namespaces: checked once mapped
+      if Manifest.DelphiTypeFor(D.Name) <> 'TGp' + D.Name then
+        Check(TypeIndex.ContainsKey(LowerCase(Manifest.DelphiTypeFor(D.Name))),
+          'mapped Delphi type for ' + D.Name)
+      else
+        Inc(NOther);
+    end;
+  end;
+  Writeln(Format('interfaces checked: %d, required members: %d, ' +
+    'not RTTI-checkable declarations: %d, unmapped dictionaries/enums/callbacks/typedefs: %d',
+    [NChecked, NMembers, NNotRtti, NOther]));
+  Writeln(Format('staged includes (mixin file not imported): %d', [Length(AllStaged)]));
+  for S in AllStaged do
+    Writeln('  staged: ', S);
 end;
 
 var
   WebDir: string;
   Doc: TGpDocument;
-  Iface, CTag, CCls: string;
-  ParsedAttrs, ParsedMethods: TArray<string>;
-  El: TGpElement;
   Ctx: TRttiContext;
-  RT: TRttiType;
-  PropNames, MethNames: TArray<string>;
-  IsMapped: Boolean;
-  Files: TStringList;
-  SR: TSearchRec;
-  FI: Integer;
+  El: TGpElement;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
-  WebDir := LocateWebIdlDir;
+  WebDir := LocateDir('webidl', 'COVERAGE.md');
   Check(WebDir <> '', 'locate webidl dir');
-  CheckDocumentRtti;
+  CheckManifest(WebDir);
+  ParseImported(WebDir);
   Ctx := TRttiContext.Create;
+  TypeIndex := TDictionary<string, TRttiType>.Create;
   try
-  Doc := TGpDocument.Create;
-  try
-    // The file list drives the case list: every HTML*Element.webidl file
-    // is one interface case (HTMLMediaElement is merged into audio/video
-    // below; HTMLDocument is checked separately in CheckDocumentRtti).
-    Files := TStringList.Create;
+    BuildTypeIndex(Ctx);
+    CheckDocumentRtti(Ctx);
+    Doc := TGpDocument.Create;
     try
-      if FindFirst(WebDir + '\HTML*Element.webidl', faAnyFile, SR) = 0 then
-      begin
-        try
-          repeat
-            Files.Add(SR.Name);
-          until FindNext(SR) <> 0;
-        finally
-          FindClose(SR);
-        end;
-      end;
-      Files.Sort;
-      Check(Files.Count > 50, 'webidl element files enumerated');
-      for FI := 0 to Files.Count - 1 do
-      begin
-        Iface := ChangeFileExt(Files[FI], '');
-        if SameText(Iface, 'HTMLMediaElement') then
-          Continue; // merged into audio/video below
-        ParsedAttrs := nil;
-        ParsedMethods := nil;
-        ParseWebIdlFile(WebDir + '\' + Files[FI], Iface, ParsedAttrs, ParsedMethods);
-        if SameText(Iface, 'HTMLAnchorElement') or SameText(Iface, 'HTMLAreaElement') then
-        begin
-          Check(FileExists(WebDir + '\HTMLHyperlinkElementUtils.webidl'),
-            'webidl hyperlink mixin exists');
-          ParseWebIdlFile(WebDir + '\HTMLHyperlinkElementUtils.webidl',
-            'HTMLHyperlinkElementUtils', ParsedAttrs, ParsedMethods);
-        end;
-        if SameText(Iface, 'HTMLAudioElement') or SameText(Iface, 'HTMLVideoElement') then
-        begin
-          Check(FileExists(WebDir + '\HTMLMediaElement.webidl'),
-            'webidl media interface exists');
-          ParseWebIdlFile(WebDir + '\HTMLMediaElement.webidl',
-            'HTMLMediaElement', ParsedAttrs, ParsedMethods);
-        end;
-        CTag := TagForInterface(Iface);
-        CCls := ExpectedClassName(Iface);
-        El := nil;
-        if CTag <> '' then
-          El := Doc.CreateElement(CTag)
-        else if SameText(Iface, 'HTMLElement') then
-          El := Doc.CreateElement('div');
-        Check(El <> nil, 'factory element for ' + Iface);
-        try
-          if CTag <> '' then
-            Check(SameText(El.ClassName, CCls),
-              'factory ' + CTag + ' -> ' + CCls + ' (got ' + El.ClassName + ')');
-          RT := Ctx.GetType(El.ClassType);
-          PropNames := RttiPropNames(RT);
-          MethNames := RttiMethodNames(RT);
-          // Every WebIDL-declared attribute must be present (absence is
-          // an error — there is no staged classification).
-          for var A in ParsedAttrs do
-          begin
-            if SameText(A, 'options') and
-               (SameText(Iface, 'HTMLSelectElement') or SameText(Iface, 'HTMLDataListElement')) then
-              Check(ContainsName(MethNames, 'options'),
-                'rtti method ' + Iface + '.options');
-            if not SameText(A, 'options') then
-              Check(ContainsName(PropNames, PascalPropName(A, Iface)),
-                'rtti property ' + Iface + '.' + A);
-          end;
-          for var Mth in ParsedMethods do
-          begin
-            // WebIDL slot.assign() is AssignSlotNodes in Delphi;
-            // input getStep() is GetStepAsDouble (GetStep is the Step
-            // property accessor).
-            var ExpectedMethod := LowerCase(Mth);
-            if SameText(Mth, 'assign') then
-              ExpectedMethod := 'assignslotnodes'
-            else if SameText(Mth, 'getstep') then
-              ExpectedMethod := 'getstepasdouble';
-            Check(ContainsName(MethNames, ExpectedMethod),
-              'rtti method ' + Iface + '.' + Mth);
-          end;
-          if (CTag <> '') and not SameText(Iface, 'HTMLElement') then
-            for var PN in PropNames do
-            begin
-              IsMapped := False;
-              for var A in ParsedAttrs do
-                if SameText(PascalPropName(A, Iface), PN) then
-                  IsMapped := True;
-              Check(IsMapped or ContainsName(InheritedPropAllowlist, PN),
-                'rtti unexpected property ' + Iface + '.' + PN);
-            end;
-        finally
-          El.Free;
-        end;
-      end;
+      CheckAllInterfaces(Doc);
+      Check(NChecked > 60, 'imported interfaces enumerated');
+      Check(SoftFailures = 0, IntToStr(SoftFailures) + ' WebIDL member presence failures');
       // Elements without their own WebIDL file / alias tags.
       El := Doc.CreateElement('foobar');
       Check(El.ClassName = 'TGpHTMLUnknownElement', 'factory unknown element');
@@ -556,12 +508,10 @@ begin
       Check(El is TGpHTMLMediaElement, 'audio is media element');
       El.Free;
     finally
-      Files.Free;
+      Doc.Free;
     end;
   finally
-    Doc.Free;
-  end;
-  finally
+    TypeIndex.Free;
     Ctx.Free;
   end;
   Writeln('GpWebIdlConformanceTests PASS');

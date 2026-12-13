@@ -23,5 +23,6 @@ Interface → Delphi class mapping (implemented vs staged per attribute):
 
 `COVERAGE.md` classifies all 849 upstream `firefox/dom/webidl` files exactly
 once: imported (above), assigned to a Phase W step, deferred, or excluded as
-Gecko-internal. Files listed there are **not** imported yet; each W step
-imports its own group.
+Gecko-internal. Files listed outside `Imported` are **not** imported yet;
+each W step imports its own group. Since W0 the file is a machine-checked
+manifest read by `GpWebIdlConformanceTests` (format and rules in the file).

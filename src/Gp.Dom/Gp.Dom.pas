@@ -609,6 +609,7 @@ type
     FStyleDecl: TGpCSSStyleDeclaration;
     FClassListObj: TGpDOMTokenList; // owned; bound to this element (29.b)
     FDatasetObj: TGpDOMStringMap;   // owned; bound to this element (29.a)
+    FOnTouchStart, FOnTouchEnd, FOnTouchMove, FOnTouchCancel: TObject; // non-owning, staged (46)
     FShadowRoot: TGpShadowRoot;
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
@@ -755,6 +756,24 @@ type
     function GetContainerTimingIgnore: Boolean;
     procedure SetContainerTimingIgnore(const AValue: Boolean);
     property ContainerTimingIgnore: Boolean read GetContainerTimingIgnore write SetContainerTimingIgnore;
+    // ElementOffsetAttributes mixin (CSSOM View): staged until layout
+    // geometry is exposed (37/52) — nil/0 for every element.
+    function GetOffsetParent: TGpElement;
+    property OffsetParent: TGpElement read GetOffsetParent;
+    function GetOffsetTop: Integer;
+    property OffsetTop: Integer read GetOffsetTop;
+    function GetOffsetLeft: Integer;
+    property OffsetLeft: Integer read GetOffsetLeft;
+    function GetOffsetWidth: Integer;
+    property OffsetWidth: Integer read GetOffsetWidth;
+    function GetOffsetHeight: Integer;
+    property OffsetHeight: Integer read GetOffsetHeight;
+    // TouchEventHandlers mixin: IDL event-handler attributes need JS
+    // function values (46); staged as opaque nil-holding slots.
+    property OnTouchStart: TObject read FOnTouchStart write FOnTouchStart;
+    property OnTouchEnd: TObject read FOnTouchEnd write FOnTouchEnd;
+    property OnTouchMove: TObject read FOnTouchMove write FOnTouchMove;
+    property OnTouchCancel: TObject read FOnTouchCancel write FOnTouchCancel;
     procedure Click();
     function AttachInternals(): TObject;
     procedure ShowPopover(AOptions: TObject = nil);
@@ -5545,6 +5564,31 @@ end;
 function TGpElement.GetInternals: TObject;
 begin
   Result := nil;
+end;
+
+function TGpElement.GetOffsetParent: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpElement.GetOffsetTop: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpElement.GetOffsetLeft: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpElement.GetOffsetWidth: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpElement.GetOffsetHeight: Integer;
+begin
+  Result := 0;
 end;
 
 function TGpElement.GetIsFormAssociatedCustomElement: Boolean;

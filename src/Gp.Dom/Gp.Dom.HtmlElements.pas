@@ -566,6 +566,7 @@ type
     function GetAutofillState: string;
     procedure SetAutofillState(const AValue: string);
     property AutofillState: string read GetAutofillState write SetAutofillState;
+    function Item(AIndex: Integer): TGpHTMLOptionElement; // nil out of range
     function NamedItem(AName: string): TGpHTMLOptionElement;
     procedure Add(AElement: TObject; ABefore: TObject = nil);
     function CheckValidity: Boolean;
@@ -5928,6 +5929,16 @@ end;
 procedure TGpHTMLSelectElement.SetAutofillState(const AValue: string);
 begin
   ReflectSetString(Self, 'autofillstate', AValue);
+end;
+
+function TGpHTMLSelectElement.Item(AIndex: Integer): TGpHTMLOptionElement;
+var
+  Options: TArray<TGpHTMLOptionElement>;
+begin
+  CollectOptionElements(Self, Options);
+  if (AIndex < 0) or (AIndex >= System.Length(Options)) then
+    Exit(nil);
+  Result := Options[AIndex];
 end;
 
 function TGpHTMLSelectElement.NamedItem(AName: string): TGpHTMLOptionElement;
