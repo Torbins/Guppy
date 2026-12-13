@@ -19,6 +19,7 @@ program GpDomW1Tests;
 uses
   System.SysUtils,
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
@@ -272,8 +273,8 @@ begin
 
     Root.SetHTMLUnsafe('<b>x</b>');
     Check(Root.GetHTML = '<b>x</b>', 'setHTMLUnsafe/getHTML');
-    Root.SetHTML('<i>y</i>');
-    Check(Root.GetHTML = '<b>x</b>', 'setHTML staged no-op (no unsafe fallback)');
+    Root.SetHTML('<i onclick="x">y</i>');
+    Check(Root.GetHTML = '<i>y</i>', 'setHTML sanitizes (W2)');
   finally
     Doc.Free;
   end;
@@ -376,7 +377,12 @@ begin
     finally
       H.Free;
     end;
-    Check(TGpDocument.ParseHTML('<p>q</p>') = nil, 'parseHTML staged nil (no unsafe fallback)');
+    H := TGpDocument.ParseHTML('<p>q</p><script>x</script>');
+    try
+      Check((H.QuerySelector('p') <> nil) and (H.QuerySelector('script') = nil), 'parseHTML sanitizes (W2)');
+    finally
+      H.Free;
+    end;
   finally
     Doc.Free;
   end;
@@ -516,8 +522,8 @@ begin
     SR := Host.AttachShadow;
     SR.SetHTMLUnsafe('<i id=k>k</i>');
     Check((SR.GetHTML = '<i id="k">k</i>') and (SR.GetElementById('k') <> nil), 'shadow setHTMLUnsafe/getHTML');
-    SR.SetHTML('<b>no</b>');
-    Check(SR.GetHTML = '<i id="k">k</i>', 'shadow setHTML staged no-op');
+    SR.SetHTML('<b id=x>no</b>');
+    Check(SR.GetHTML = '<b>no</b>', 'shadow setHTML sanitizes (W2)');
     SR.Clonable := True;
     SR.DelegatesFocus := True;
     Check(SR.Clonable and SR.DelegatesFocus and not SR.Serializable, 'shadow init flags');

@@ -198,3 +198,25 @@ the Attr model (ADR-0007).
 
 Gecko vendor-prefixed `moz*` members are not required (W1 rule in
 `COVERAGE.md`).
+
+## DOM extensions (PLAN W2)
+
+Decisions (2026-12-13): custom elements are presence-only until JS
+bindings (46); the Sanitizer is implemented with the spec's safe default.
+Behavior: `GpDomW2Tests`.
+
+| WebIDL | Delphi type | Real behavior | Staged (presence only) |
+|---|---|---|---|
+| `Sanitizer` | `TGpSanitizer` (`Gp.Dom.Markup`) | safe default config (generated `GpSanitizerDefault.inc`), `TryCreate` (invalid config → False), `get`, all allow/remove/replace modifiers, `setComments`/`setDataAttributes`/`setJavascriptURLs`, `removeUnsafe`; sanitize core with the safe baseline (base/embed/frame/iframe/object/script, SVG script/use, `on*` attributes, javascript: navigation URLs, SVG animation of href) | duplicate-attribute normalisation in modifiers; event handlers recognised by `on` prefix (stricter than the spec's list) |
+| `Element`/`ShadowRoot` `setHTML`, `setHTMLUnsafe`; `Document.parseHTML(Unsafe)` | `TGpElement`, `TGpShadowRoot`, `TGpDocument` | inert detached parse (target's tag as context) → sanitize (safe for setHTML/parseHTML; unsafe only with an explicit sanitizer) → replace children; optional `ASanitizer` (`TGpSanitizer` or nil = default) | declarative shadow roots in parsed markup |
+| `DOMParser` | `TGpDOMParser` (`Gp.Dom.Markup`) | `text/html` | XML MIME types return nil (no XML parser) |
+| `XMLSerializer` | `TGpXMLSerializer` (`Gp.Dom.Markup`) | XML serialization: xmlns on namespace change, prefixed elements/attributes (xml/xlink/declared prefixes), escaping, `<br />` for empty HTML voids, `<x/>` for empty foreign elements | prefix generation for unprefixed namespaced attributes, well-formed flag |
+| `ARIAMixin` | `TGpElement`, `TGpElementInternals` | 44 string reflections (`role`, `aria-*`), 8 element references via IDREF(s) in the node's tree | references to elements without an id are not stored |
+| `ARIANotifyMixin` | `TGpElement`, `TGpDocument` | — | `ariaNotify` no-op (no AT bridge) |
+| `ElementInternals` / `CustomStateSet` | `TGpElementInternals` / `TGpCustomStateSet` | states set; internal ARIA; form value/validity recorded; `shadowRoot` (incl. closed) | `attachInternals` returns nil (custom elements staged); form/labels/validity object (51, W13) |
+| `CustomElementRegistry` | `TGpCustomElementRegistry` | — | all members (presence only) |
+| `CaretPosition` | `TGpCaretPosition` | value object | `getClientRect` (W6); `caretPositionFromPoint` still nil (52) |
+| `FragmentDirective` | `TGpFragmentDirective` | — | members are chrome-only in Gecko |
+| `GeometryUtils` | `TGpNode` | — | `getBoxQuads`/`convert*FromNode` (W6/52) |
+| `LinkStyle` | `TGpHTMLStyleElement`/`TGpHTMLLinkElement`/`TGpProcessingInstruction` | `<style>`.sheet while connected (`TGpDocument.SheetForElement`) | `<link>` (no loading, 17/50), xml-stylesheet PIs |
+| `PopoverInvokerElement` | `TGpHTMLButtonElement`, `TGpHTMLInputElement` | `popoverTargetElement` (IDREF), `popoverTargetAction` (toggle/show/hide) | popover behaviour itself (51) |

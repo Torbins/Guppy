@@ -20,6 +20,7 @@ uses
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',

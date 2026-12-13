@@ -51,6 +51,7 @@ uses
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas';
 
 var
@@ -367,7 +368,9 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..2] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange);
+  LinkedForRtti: array[0..9] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+    TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
+    TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;

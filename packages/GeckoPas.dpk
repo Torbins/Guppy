@@ -35,6 +35,7 @@ contains
   Gp.Html.Entities in '..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.Css in '..\src\Gp.Css\Gp.Css.pas',
   Gp.Style in '..\src\Gp.Style\Gp.Style.pas',

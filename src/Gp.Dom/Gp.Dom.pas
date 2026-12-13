@@ -448,6 +448,12 @@ type
     function GetNextElementSibling: TGpElement;
     property PreviousElementSibling: TGpElement read GetPreviousElementSibling;
     property NextElementSibling: TGpElement read GetNextElementSibling;
+    // ---- GeometryUtils (W2; Text/Element/Document): layout geometry is
+    // W6/52 - no quads yet (empty / nil). ----
+    function GetBoxQuads: TArray<TObject>;
+    function ConvertQuadFromNode(AQuad: TObject; AFrom: TGpNode): TObject;
+    function ConvertRectFromNode(ARect: TObject; AFrom: TGpNode): TObject;
+    function ConvertPointFromNode(APoint: TObject; AFrom: TGpNode): TObject;
   end;
 
   TGpNodeFilter = reference to function(ANode: TGpNode): Integer;
@@ -652,10 +658,12 @@ type
     function ElementFromPoint(AX, AY: Double): TGpElement;
     function ElementsFromPoint(AX, AY: Double): TGpElementList;
     function GetAnimations: TArray<TObject>;
-    // setHTML (sanitizing) is W2: staged no-op. setHTMLUnsafe/getHTML use
-    // the fragment parser/serializer (declarative shadow roots staged).
-    procedure SetHTML(const AHtml: string);
-    procedure SetHTMLUnsafe(const AHtml: string);
+    // W2: ASanitizer is a TGpSanitizer (Gp.Dom.Markup) or nil for the default
+    // one. SetHTML parses into an inert container, sanitizes in safe mode,
+    // then replaces the children; SetHTMLUnsafe sanitizes (unsafe mode) only
+    // when a sanitizer is given. Declarative shadow roots are staged.
+    procedure SetHTML(const AHtml: string; ASanitizer: TObject = nil);
+    procedure SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject = nil);
     function GetHTML: string;
     property Host: TGpElement read GetHost;
     property Mode: TGpShadowRootMode read FMode;
@@ -706,6 +714,10 @@ type
   private
     function GetTarget: string;
   public
+    // LinkStyle (W2): xml-stylesheet processing instructions are not
+    // applied: always nil.
+    function GetSheet: TObject;
+    property Sheet: TObject read GetSheet;
     constructor Create(const ATarget: string; const AData: string = '');
     property Target: string read GetTarget;
   end;
@@ -919,8 +931,9 @@ type
     procedure ScrollBy(AX, AY: Double);
     procedure RequestFullscreen;
     procedure RequestPointerLock;
-    procedure SetHTML(const AHtml: string); // sanitizing parse is W2: staged no-op
-    procedure SetHTMLUnsafe(const AHtml: string);
+    // See TGpShadowRoot.SetHTML (W2).
+    procedure SetHTML(const AHtml: string; ASanitizer: TObject = nil);
+    procedure SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject = nil);
     function GetHTML: string;
     function ComputedStyleMap: TObject;
     // ---- HTMLElement members staged onto TGpElement (W1) ----
@@ -935,6 +948,70 @@ type
     property AttributeStyleMap: TObject read GetNilObject;
     procedure Focus; // focus management is 51: staged no-op
     procedure Blur;
+    // ariaNotify (W2): no assistive-technology bridge yet: no-op.
+    procedure AriaNotify(const AAnnouncement: string);
+    // ---- ARIAMixin (W2): string reflections of role/aria-* (empty string
+    // when absent; setting '' keeps an empty attribute), element
+    // references resolved from IDREF(s) in this node's tree; setting
+    // writes the ids (elements without an id are skipped: staged).
+    function GetAriaAttr(AIndex: Integer): string;
+    procedure SetAriaAttr(AIndex: Integer; const AValue: string);
+    function GetAriaElement(AIndex: Integer): TGpElement;
+    procedure SetAriaElement(AIndex: Integer; const AValue: TGpElement);
+    function GetAriaElements(AIndex: Integer): TGpElementList;
+    procedure SetAriaElements(AIndex: Integer; const AValue: TGpElementList);
+    property Role: string index 0 read GetAriaAttr write SetAriaAttr;
+    property AriaAtomic: string index 1 read GetAriaAttr write SetAriaAttr;
+    property AriaAutoComplete: string index 2 read GetAriaAttr write SetAriaAttr;
+    property AriaBrailleLabel: string index 3 read GetAriaAttr write SetAriaAttr;
+    property AriaBrailleRoleDescription: string index 4 read GetAriaAttr write SetAriaAttr;
+    property AriaBusy: string index 5 read GetAriaAttr write SetAriaAttr;
+    property AriaChecked: string index 6 read GetAriaAttr write SetAriaAttr;
+    property AriaColCount: string index 7 read GetAriaAttr write SetAriaAttr;
+    property AriaColIndex: string index 8 read GetAriaAttr write SetAriaAttr;
+    property AriaColIndexText: string index 9 read GetAriaAttr write SetAriaAttr;
+    property AriaColSpan: string index 10 read GetAriaAttr write SetAriaAttr;
+    property AriaCurrent: string index 11 read GetAriaAttr write SetAriaAttr;
+    property AriaDescription: string index 12 read GetAriaAttr write SetAriaAttr;
+    property AriaDisabled: string index 13 read GetAriaAttr write SetAriaAttr;
+    property AriaExpanded: string index 14 read GetAriaAttr write SetAriaAttr;
+    property AriaHasPopup: string index 15 read GetAriaAttr write SetAriaAttr;
+    property AriaHidden: string index 16 read GetAriaAttr write SetAriaAttr;
+    property AriaInvalid: string index 17 read GetAriaAttr write SetAriaAttr;
+    property AriaKeyShortcuts: string index 18 read GetAriaAttr write SetAriaAttr;
+    property AriaLabel: string index 19 read GetAriaAttr write SetAriaAttr;
+    property AriaLevel: string index 20 read GetAriaAttr write SetAriaAttr;
+    property AriaLive: string index 21 read GetAriaAttr write SetAriaAttr;
+    property AriaModal: string index 22 read GetAriaAttr write SetAriaAttr;
+    property AriaMultiLine: string index 23 read GetAriaAttr write SetAriaAttr;
+    property AriaMultiSelectable: string index 24 read GetAriaAttr write SetAriaAttr;
+    property AriaOrientation: string index 25 read GetAriaAttr write SetAriaAttr;
+    property AriaPlaceholder: string index 26 read GetAriaAttr write SetAriaAttr;
+    property AriaPosInSet: string index 27 read GetAriaAttr write SetAriaAttr;
+    property AriaPressed: string index 28 read GetAriaAttr write SetAriaAttr;
+    property AriaReadOnly: string index 29 read GetAriaAttr write SetAriaAttr;
+    property AriaRelevant: string index 30 read GetAriaAttr write SetAriaAttr;
+    property AriaRequired: string index 31 read GetAriaAttr write SetAriaAttr;
+    property AriaRoleDescription: string index 32 read GetAriaAttr write SetAriaAttr;
+    property AriaRowCount: string index 33 read GetAriaAttr write SetAriaAttr;
+    property AriaRowIndex: string index 34 read GetAriaAttr write SetAriaAttr;
+    property AriaRowIndexText: string index 35 read GetAriaAttr write SetAriaAttr;
+    property AriaRowSpan: string index 36 read GetAriaAttr write SetAriaAttr;
+    property AriaSelected: string index 37 read GetAriaAttr write SetAriaAttr;
+    property AriaSetSize: string index 38 read GetAriaAttr write SetAriaAttr;
+    property AriaSort: string index 39 read GetAriaAttr write SetAriaAttr;
+    property AriaValueMax: string index 40 read GetAriaAttr write SetAriaAttr;
+    property AriaValueMin: string index 41 read GetAriaAttr write SetAriaAttr;
+    property AriaValueNow: string index 42 read GetAriaAttr write SetAriaAttr;
+    property AriaValueText: string index 43 read GetAriaAttr write SetAriaAttr;
+    property AriaActiveDescendantElement: TGpElement index 0 read GetAriaElement write SetAriaElement;
+    property AriaControlsElements: TGpElementList index 1 read GetAriaElements write SetAriaElements;
+    property AriaDescribedByElements: TGpElementList index 2 read GetAriaElements write SetAriaElements;
+    property AriaDetailsElements: TGpElementList index 3 read GetAriaElements write SetAriaElements;
+    property AriaErrorMessageElements: TGpElementList index 4 read GetAriaElements write SetAriaElements;
+    property AriaFlowToElements: TGpElementList index 5 read GetAriaElements write SetAriaElements;
+    property AriaLabelledByElements: TGpElementList index 6 read GetAriaElements write SetAriaElements;
+    property AriaOwnsElements: TGpElementList index 7 read GetAriaElements write SetAriaElements;
     function HasAttribute(const AName: string): Boolean;
     function GetAttribute(const AName: string; out AValue: string): Boolean;
     function GetAttributeOrDefault(const AName, ADefault: string): string;
@@ -1397,8 +1474,11 @@ type
     function AdoptNode(ANode: TGpNode): TGpNode;
     // Caller-owned event of the named legacy interface; nil if unsupported.
     function CreateEvent(const AInterface: string): TGpEvent;
-    class function ParseHTMLUnsafe(const AHtml: string): TGpDocument; static; // caller-owned
-    class function ParseHTML(const AHtml: string): TGpDocument; static; // sanitizer is W2: nil
+    // Caller-owned documents (W2): ParseHTML sanitizes in safe mode with
+    // ASanitizer (a TGpSanitizer) or the default; ParseHTMLUnsafe only when
+    // a sanitizer is given.
+    class function ParseHTMLUnsafe(const AHtml: string; ASanitizer: TObject = nil): TGpDocument; static;
+    class function ParseHTML(const AHtml: string; ASanitizer: TObject = nil): TGpDocument; static;
     // document.open/write/writeln/close outside parser-inserted scripts:
     // open clears the document and buffers; close parses the buffer into
     // it (write without open opens). Script-time writes are 50.
@@ -1428,6 +1508,10 @@ type
     function HasStorageAccess: Boolean;
     procedure RequestStorageAccess;
     function StartViewTransition: TObject;
+    procedure AriaNotify(const AAnnouncement: string); // W2: no-op (no AT bridge)
+    // LinkStyle (W2): the parsed sheet of a connected <style> element of this
+    // document (a TGpCssStyleSheet, document-owned), else nil.
+    function SheetForElement(AElement: TGpElement): TObject;
   end;
 
   // XMLDocument (W1): a Document with content type application/xml.
@@ -1504,6 +1588,156 @@ type
     property HasRequested: Boolean read FHasRequested;
   end;
 
+  // CaretPosition (W2): value object; Document.CaretPositionFromPoint
+  // still returns nil until hit testing (52). GetClientRect: DOMRect is W6.
+  TGpCaretPosition = class
+  private
+    FOffsetNode: TGpNode; // non-owning
+    FOffset: Cardinal;
+  public
+    constructor Create(AOffsetNode: TGpNode; AOffset: Cardinal);
+    function GetClientRect: TObject;
+    property OffsetNode: TGpNode read FOffsetNode;
+    property Offset: Cardinal read FOffset;
+  end;
+
+  // FragmentDirective (W2): web-exposed members are chrome-only in Gecko;
+  // text fragments are navigation work (49).
+  TGpFragmentDirective = class
+  end;
+
+  // CustomElementRegistry (W2): presence only (decision 2026-12-13) - custom
+  // element constructors need JS bindings (46). Define records nothing, Get
+  // returns nil, WhenDefined nil (promises 45), Upgrade/Initialize no-ops.
+  TGpCustomElementRegistry = class
+  public
+    procedure Define(const AName: string; AConstructor: TObject; const AExtends: string = '');
+    function Get(const AName: string): TObject;
+    function GetName(AConstructor: TObject): string;
+    function WhenDefined(const AName: string): TObject;
+    procedure Upgrade(ARoot: TGpNode);
+    procedure Initialize(ARoot: TGpNode);
+  end;
+
+  // CustomStateSet (W2): setlike<DOMString>, insertion-ordered.
+  TGpCustomStateSet = class
+  private
+    FItems: TArray<string>;
+    function GetSize: Integer;
+  public
+    procedure Add(const AState: string);
+    function Delete(const AState: string): Boolean;
+    procedure Clear;
+    function Has(const AState: string): Boolean;
+    function Values: TArray<string>;
+    property Size: Integer read GetSize;
+  end;
+
+  TGpValidityStateFlags = record
+    ValueMissing, TypeMismatch, PatternMismatch, TooLong, TooShort,
+    RangeUnderflow, RangeOverflow, StepMismatch, BadInput, CustomError: Boolean;
+  end;
+
+  // ElementInternals (W2): form-associated custom elements are staged with
+  // custom elements (46), so Element.AttachInternals still returns nil; the
+  // type is usable directly. ARIA values are internal (not attributes);
+  // element references are kept as ids resolved in the element's tree.
+  // Form value/validity are recorded, not acted on (constraint validation
+  // and form submission are 51; ValidityState is W13).
+  TGpElementInternals = class
+  private
+    FElement: TGpElement; // non-owning
+    FStates: TGpCustomStateSet; // owned
+    FAria: array[0..43] of string;
+    FAriaRefIds: array[0..7] of TArray<string>;
+    FFormValue: string;
+    FFormState: string;
+    FFlags: TGpValidityStateFlags;
+    FValidationMessage: string;
+    function GetShadowRoot: TGpShadowRoot;
+    function GetNilElement: TGpElement;
+    function GetFalse: Boolean;
+    function GetNilObject: TObject;
+  public
+    constructor Create(AElement: TGpElement);
+    destructor Destroy; override;
+    property ShadowRoot: TGpShadowRoot read GetShadowRoot; // incl. closed
+    procedure SetFormValue(const AValue: string; const AState: string = '');
+    property FormValue: string read FFormValue;
+    property FormState: string read FFormState;
+    property Form: TGpElement read GetNilElement;
+    procedure SetValidity(const AFlags: TGpValidityStateFlags; const AMessage: string = '';
+      AAnchor: TGpElement = nil);
+    property ValidityFlags: TGpValidityStateFlags read FFlags;
+    property WillValidate: Boolean read GetFalse;
+    property Validity: TObject read GetNilObject;
+    property ValidationMessage: string read FValidationMessage;
+    function CheckValidity: Boolean;
+    function ReportValidity: Boolean;
+    function GetLabels: TGpElementList;
+    property Labels: TGpElementList read GetLabels; // staged: empty
+    property States: TGpCustomStateSet read FStates;
+    // ARIAMixin over internal storage (see TGpElement for the shape).
+    function GetAriaAttr(AIndex: Integer): string;
+    procedure SetAriaAttr(AIndex: Integer; const AValue: string);
+    function GetAriaElement(AIndex: Integer): TGpElement;
+    procedure SetAriaElement(AIndex: Integer; const AValue: TGpElement);
+    function GetAriaElements(AIndex: Integer): TGpElementList;
+    procedure SetAriaElements(AIndex: Integer; const AValue: TGpElementList);
+    property Role: string index 0 read GetAriaAttr write SetAriaAttr;
+    property AriaAtomic: string index 1 read GetAriaAttr write SetAriaAttr;
+    property AriaAutoComplete: string index 2 read GetAriaAttr write SetAriaAttr;
+    property AriaBrailleLabel: string index 3 read GetAriaAttr write SetAriaAttr;
+    property AriaBrailleRoleDescription: string index 4 read GetAriaAttr write SetAriaAttr;
+    property AriaBusy: string index 5 read GetAriaAttr write SetAriaAttr;
+    property AriaChecked: string index 6 read GetAriaAttr write SetAriaAttr;
+    property AriaColCount: string index 7 read GetAriaAttr write SetAriaAttr;
+    property AriaColIndex: string index 8 read GetAriaAttr write SetAriaAttr;
+    property AriaColIndexText: string index 9 read GetAriaAttr write SetAriaAttr;
+    property AriaColSpan: string index 10 read GetAriaAttr write SetAriaAttr;
+    property AriaCurrent: string index 11 read GetAriaAttr write SetAriaAttr;
+    property AriaDescription: string index 12 read GetAriaAttr write SetAriaAttr;
+    property AriaDisabled: string index 13 read GetAriaAttr write SetAriaAttr;
+    property AriaExpanded: string index 14 read GetAriaAttr write SetAriaAttr;
+    property AriaHasPopup: string index 15 read GetAriaAttr write SetAriaAttr;
+    property AriaHidden: string index 16 read GetAriaAttr write SetAriaAttr;
+    property AriaInvalid: string index 17 read GetAriaAttr write SetAriaAttr;
+    property AriaKeyShortcuts: string index 18 read GetAriaAttr write SetAriaAttr;
+    property AriaLabel: string index 19 read GetAriaAttr write SetAriaAttr;
+    property AriaLevel: string index 20 read GetAriaAttr write SetAriaAttr;
+    property AriaLive: string index 21 read GetAriaAttr write SetAriaAttr;
+    property AriaModal: string index 22 read GetAriaAttr write SetAriaAttr;
+    property AriaMultiLine: string index 23 read GetAriaAttr write SetAriaAttr;
+    property AriaMultiSelectable: string index 24 read GetAriaAttr write SetAriaAttr;
+    property AriaOrientation: string index 25 read GetAriaAttr write SetAriaAttr;
+    property AriaPlaceholder: string index 26 read GetAriaAttr write SetAriaAttr;
+    property AriaPosInSet: string index 27 read GetAriaAttr write SetAriaAttr;
+    property AriaPressed: string index 28 read GetAriaAttr write SetAriaAttr;
+    property AriaReadOnly: string index 29 read GetAriaAttr write SetAriaAttr;
+    property AriaRelevant: string index 30 read GetAriaAttr write SetAriaAttr;
+    property AriaRequired: string index 31 read GetAriaAttr write SetAriaAttr;
+    property AriaRoleDescription: string index 32 read GetAriaAttr write SetAriaAttr;
+    property AriaRowCount: string index 33 read GetAriaAttr write SetAriaAttr;
+    property AriaRowIndex: string index 34 read GetAriaAttr write SetAriaAttr;
+    property AriaRowIndexText: string index 35 read GetAriaAttr write SetAriaAttr;
+    property AriaRowSpan: string index 36 read GetAriaAttr write SetAriaAttr;
+    property AriaSelected: string index 37 read GetAriaAttr write SetAriaAttr;
+    property AriaSetSize: string index 38 read GetAriaAttr write SetAriaAttr;
+    property AriaSort: string index 39 read GetAriaAttr write SetAriaAttr;
+    property AriaValueMax: string index 40 read GetAriaAttr write SetAriaAttr;
+    property AriaValueMin: string index 41 read GetAriaAttr write SetAriaAttr;
+    property AriaValueNow: string index 42 read GetAriaAttr write SetAriaAttr;
+    property AriaValueText: string index 43 read GetAriaAttr write SetAriaAttr;
+    property AriaActiveDescendantElement: TGpElement index 0 read GetAriaElement write SetAriaElement;
+    property AriaControlsElements: TGpElementList index 1 read GetAriaElements write SetAriaElements;
+    property AriaDescribedByElements: TGpElementList index 2 read GetAriaElements write SetAriaElements;
+    property AriaDetailsElements: TGpElementList index 3 read GetAriaElements write SetAriaElements;
+    property AriaErrorMessageElements: TGpElementList index 4 read GetAriaElements write SetAriaElements;
+    property AriaFlowToElements: TGpElementList index 5 read GetAriaElements write SetAriaElements;
+    property AriaLabelledByElements: TGpElementList index 6 read GetAriaElements write SetAriaElements;
+    property AriaOwnsElements: TGpElementList index 7 read GetAriaElements write SetAriaElements;
+  end;
+
   TGpDom = record
   public
     class function Parse(const AHtml: string): TGpDocument; static; inline;
@@ -1537,7 +1771,8 @@ uses
   Gp.Style, // computed style for getComputedStyle (29.e)
   Gp.Html.TreeBuilder, // direct Dom building for Parse/fragment parsing (PLAN 23.g)
   Gp.Url, // URL resolution for reflected href/src and document baseURI (26.b/26.c)
-  Gp.Dom.HtmlElements; // TGpHTML* element classes + tag factory (26.d: interface uses Gp.Dom)
+  Gp.Dom.HtmlElements, // TGpHTML* element classes + tag factory (26.d: interface uses Gp.Dom)
+  Gp.Dom.Markup; // Sanitizer for setHTML/parseHTML (W2: interface uses Gp.Dom)
 
 // ---------- mutation observation ----------
 
@@ -3989,6 +4224,46 @@ begin
   Result := FNodes[FIndex];
 end;
 
+// ---------- setHTML / sanitizer glue (W2) ----------
+
+function ResolveSanitizer(ASanitizer: TObject): TGpSanitizer;
+begin
+  if ASanitizer is TGpSanitizer then
+    Result := TGpSanitizer(ASanitizer)
+  else
+    Result := GpDefaultSanitizer;
+end;
+
+// Parses AHtml with AContext's tag as the fragment-parsing context into an
+// inert detached container, sanitizes it with ASanitizer (if any), then
+// replaces ATarget's children (template targets use their contents).
+procedure SetHTMLInto(ATarget: TGpNode; AContext: TGpElement; const AHtml: string;
+  ASanitizer: TGpSanitizer; ASafe: Boolean);
+var
+  T: TGpElement;
+  Src: TGpNode;
+  Nodes: TArray<TGpNode>;
+begin
+  if ATarget is TGpTemplateElement then
+    ATarget := TGpTemplateElement(ATarget).Content;
+  T := TGpElement.CreateForTag(AContext.FName, AContext.FNamespaceURI);
+  try
+    T.FOwnerDocument := AContext.OwnerDocument;
+    T.InnerHTML := AHtml;
+    Src := T;
+    if T is TGpTemplateElement then
+      Src := TGpTemplateElement(T).Content;
+    if ASanitizer <> nil then
+      ASanitizer.Sanitize(Src, ASafe);
+    Nodes := nil;
+    while Src.FirstChild <> nil do
+      Nodes := Nodes + [Src.RemoveChild(Src.FirstChild)];
+    ATarget.ReplaceChildren(Nodes);
+  finally
+    T.Free;
+  end;
+end;
+
 // ---------- Node interface + ParentNode/ChildNode mixins (W1) ----------
 
 const
@@ -6091,14 +6366,17 @@ procedure TGpElement.RequestPointerLock;
 begin
 end;
 
-procedure TGpElement.SetHTML(const AHtml: string);
+procedure TGpElement.SetHTML(const AHtml: string; ASanitizer: TObject);
 begin
-  // Sanitizing parse is W2; never fall back to the unsafe path here.
+  SetHTMLInto(Self, Self, AHtml, ResolveSanitizer(ASanitizer), True);
 end;
 
-procedure TGpElement.SetHTMLUnsafe(const AHtml: string);
+procedure TGpElement.SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject);
 begin
-  InnerHTML := AHtml;
+  if ASanitizer is TGpSanitizer then
+    SetHTMLInto(Self, Self, AHtml, TGpSanitizer(ASanitizer), False)
+  else
+    InnerHTML := AHtml;
 end;
 
 function TGpElement.GetHTML: string;
@@ -6334,14 +6612,21 @@ begin
   Result := nil; // Web Animations is W12
 end;
 
-procedure TGpShadowRoot.SetHTML(const AHtml: string);
+procedure TGpShadowRoot.SetHTML(const AHtml: string; ASanitizer: TObject);
 begin
-  // Sanitizing parse is W2; never fall back to the unsafe path here.
+  if Host <> nil then
+    SetHTMLInto(Self, Host, AHtml, ResolveSanitizer(ASanitizer), True);
 end;
 
-procedure TGpShadowRoot.SetHTMLUnsafe(const AHtml: string);
+procedure TGpShadowRoot.SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject);
 begin
-  InnerHTML := AHtml;
+  if ASanitizer is TGpSanitizer then
+  begin
+    if Host <> nil then
+      SetHTMLInto(Self, Host, AHtml, TGpSanitizer(ASanitizer), False);
+  end
+  else
+    InnerHTML := AHtml;
 end;
 
 function TGpShadowRoot.GetHTML: string;
@@ -8763,14 +9048,17 @@ begin
     Result := nil; // NotSupportedError (staged as nil)
 end;
 
-class function TGpDocument.ParseHTMLUnsafe(const AHtml: string): TGpDocument;
+class function TGpDocument.ParseHTMLUnsafe(const AHtml: string; ASanitizer: TObject): TGpDocument;
 begin
   Result := TGpDocument.Parse(AHtml);
+  if ASanitizer is TGpSanitizer then
+    TGpSanitizer(ASanitizer).Sanitize(Result, False);
 end;
 
-class function TGpDocument.ParseHTML(const AHtml: string): TGpDocument;
+class function TGpDocument.ParseHTML(const AHtml: string; ASanitizer: TObject): TGpDocument;
 begin
-  Result := nil; // sanitizing parse is W2; never fall back to the unsafe path
+  Result := TGpDocument.Parse(AHtml);
+  ResolveSanitizer(ASanitizer).Sanitize(Result, True);
 end;
 
 procedure TGpDocument.Open;
@@ -9071,6 +9359,364 @@ end;
 constructor TGpHTMLAllCollection.CreateAll(ARoot: TGpNode);
 begin
   CreateByPredicate(ARoot, function(E: TGpElement): Boolean begin Result := True; end);
+end;
+
+const
+  // ARIAMixin content attributes (W2), indexed like the properties.
+  GpAriaStringAttrs: array[0..43] of string = (
+    'role',
+    'aria-atomic',
+    'aria-autocomplete',
+    'aria-braillelabel',
+    'aria-brailleroledescription',
+    'aria-busy',
+    'aria-checked',
+    'aria-colcount',
+    'aria-colindex',
+    'aria-colindextext',
+    'aria-colspan',
+    'aria-current',
+    'aria-description',
+    'aria-disabled',
+    'aria-expanded',
+    'aria-haspopup',
+    'aria-hidden',
+    'aria-invalid',
+    'aria-keyshortcuts',
+    'aria-label',
+    'aria-level',
+    'aria-live',
+    'aria-modal',
+    'aria-multiline',
+    'aria-multiselectable',
+    'aria-orientation',
+    'aria-placeholder',
+    'aria-posinset',
+    'aria-pressed',
+    'aria-readonly',
+    'aria-relevant',
+    'aria-required',
+    'aria-roledescription',
+    'aria-rowcount',
+    'aria-rowindex',
+    'aria-rowindextext',
+    'aria-rowspan',
+    'aria-selected',
+    'aria-setsize',
+    'aria-sort',
+    'aria-valuemax',
+    'aria-valuemin',
+    'aria-valuenow',
+    'aria-valuetext'
+  );
+  GpAriaRefAttrs: array[0..7] of string = (
+    'aria-activedescendant',
+    'aria-controls',
+    'aria-describedby',
+    'aria-details',
+    'aria-errormessage',
+    'aria-flowto',
+    'aria-labelledby',
+    'aria-owns'
+  );
+
+// ---------- ARIAMixin / GeometryUtils / W2 classes ----------
+
+function AriaResolveIds(AContext: TGpNode; const AIds: TArray<string>): TGpElementList;
+var
+  Root: TGpNode;
+  E: TGpElement;
+begin
+  Result := nil;
+  Root := AContext.GetRootNode;
+  for var Id in AIds do
+  begin
+    E := FindById(Root, Id);
+    if E <> nil then
+      Result := Result + [E];
+  end;
+end;
+
+function AriaIdsOf(const AElements: TGpElementList): TArray<string>;
+begin
+  Result := nil;
+  for var E in AElements do
+    if (E <> nil) and (E.Id <> '') then
+      Result := Result + [E.Id];
+end;
+
+function TGpElement.GetAriaAttr(AIndex: Integer): string;
+begin
+  Result := GetAttributeOrDefault(GpAriaStringAttrs[AIndex], '');
+end;
+
+procedure TGpElement.SetAriaAttr(AIndex: Integer; const AValue: string);
+begin
+  SetAttribute(GpAriaStringAttrs[AIndex], AValue);
+end;
+
+function TGpElement.GetAriaElement(AIndex: Integer): TGpElement;
+var
+  L: TGpElementList;
+begin
+  L := AriaResolveIds(Self, SplitClassTokens(GetAttributeOrDefault(GpAriaRefAttrs[AIndex], '')));
+  if System.Length(L) > 0 then
+    Result := L[0]
+  else
+    Result := nil;
+end;
+
+procedure TGpElement.SetAriaElement(AIndex: Integer; const AValue: TGpElement);
+begin
+  if AValue = nil then
+    RemoveAttribute(GpAriaRefAttrs[AIndex])
+  else if AValue.Id <> '' then
+    SetAttribute(GpAriaRefAttrs[AIndex], AValue.Id);
+end;
+
+function TGpElement.GetAriaElements(AIndex: Integer): TGpElementList;
+begin
+  Result := AriaResolveIds(Self, SplitClassTokens(GetAttributeOrDefault(GpAriaRefAttrs[AIndex], '')));
+end;
+
+procedure TGpElement.SetAriaElements(AIndex: Integer; const AValue: TGpElementList);
+var
+  Ids: TArray<string>;
+begin
+  Ids := AriaIdsOf(AValue);
+  if System.Length(Ids) = 0 then
+    RemoveAttribute(GpAriaRefAttrs[AIndex])
+  else
+    SetAttribute(GpAriaRefAttrs[AIndex], string.Join(' ', Ids));
+end;
+
+procedure TGpElement.AriaNotify(const AAnnouncement: string);
+begin
+end;
+
+function TGpNode.GetBoxQuads: TArray<TObject>;
+begin
+  Result := nil;
+end;
+
+function TGpNode.ConvertQuadFromNode(AQuad: TObject; AFrom: TGpNode): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNode.ConvertRectFromNode(ARect: TObject; AFrom: TGpNode): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNode.ConvertPointFromNode(APoint: TObject; AFrom: TGpNode): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpProcessingInstruction.GetSheet: TObject;
+begin
+  Result := nil;
+end;
+
+constructor TGpCaretPosition.Create(AOffsetNode: TGpNode; AOffset: Cardinal);
+begin
+  inherited Create;
+  FOffsetNode := AOffsetNode;
+  FOffset := AOffset;
+end;
+
+function TGpCaretPosition.GetClientRect: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpCustomElementRegistry.Define(const AName: string; AConstructor: TObject; const AExtends: string);
+begin
+end;
+
+function TGpCustomElementRegistry.Get(const AName: string): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpCustomElementRegistry.GetName(AConstructor: TObject): string;
+begin
+  Result := '';
+end;
+
+function TGpCustomElementRegistry.WhenDefined(const AName: string): TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpCustomElementRegistry.Upgrade(ARoot: TGpNode);
+begin
+end;
+
+procedure TGpCustomElementRegistry.Initialize(ARoot: TGpNode);
+begin
+end;
+
+function TGpCustomStateSet.GetSize: Integer;
+begin
+  Result := System.Length(FItems);
+end;
+
+procedure TGpCustomStateSet.Add(const AState: string);
+begin
+  if not Has(AState) then
+    FItems := FItems + [AState];
+end;
+
+function TGpCustomStateSet.Delete(const AState: string): Boolean;
+begin
+  for var I := 0 to High(FItems) do
+    if FItems[I] = AState then
+    begin
+      System.Delete(FItems, I, 1);
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+procedure TGpCustomStateSet.Clear;
+begin
+  FItems := nil;
+end;
+
+function TGpCustomStateSet.Has(const AState: string): Boolean;
+begin
+  for var S in FItems do
+    if S = AState then
+      Exit(True);
+  Result := False;
+end;
+
+function TGpCustomStateSet.Values: TArray<string>;
+begin
+  Result := Copy(FItems);
+end;
+
+constructor TGpElementInternals.Create(AElement: TGpElement);
+begin
+  inherited Create;
+  FElement := AElement;
+  FStates := TGpCustomStateSet.Create;
+end;
+
+destructor TGpElementInternals.Destroy;
+begin
+  FStates.Free;
+  inherited Destroy;
+end;
+
+function TGpElementInternals.GetShadowRoot: TGpShadowRoot;
+begin
+  if (FElement <> nil) and FElement.HasShadowRoot then
+    Result := FElement.FShadowRoot
+  else
+    Result := nil;
+end;
+
+function TGpElementInternals.GetNilElement: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpElementInternals.GetFalse: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpElementInternals.GetNilObject: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpElementInternals.SetFormValue(const AValue, AState: string);
+begin
+  FFormValue := AValue;
+  if AState = '' then
+    FFormState := AValue
+  else
+    FFormState := AState;
+end;
+
+procedure TGpElementInternals.SetValidity(const AFlags: TGpValidityStateFlags; const AMessage: string;
+  AAnchor: TGpElement);
+begin
+  FFlags := AFlags;
+  FValidationMessage := AMessage;
+end;
+
+function TGpElementInternals.CheckValidity: Boolean;
+begin
+  Result := True; // not a candidate for constraint validation (WillValidate = False)
+end;
+
+function TGpElementInternals.ReportValidity: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpElementInternals.GetLabels: TGpElementList;
+begin
+  Result := nil;
+end;
+
+function TGpElementInternals.GetAriaAttr(AIndex: Integer): string;
+begin
+  Result := FAria[AIndex];
+end;
+
+procedure TGpElementInternals.SetAriaAttr(AIndex: Integer; const AValue: string);
+begin
+  FAria[AIndex] := AValue;
+end;
+
+function TGpElementInternals.GetAriaElement(AIndex: Integer): TGpElement;
+var
+  L: TGpElementList;
+begin
+  Result := nil;
+  if FElement = nil then
+    Exit;
+  L := AriaResolveIds(FElement, FAriaRefIds[AIndex]);
+  if System.Length(L) > 0 then
+    Result := L[0];
+end;
+
+procedure TGpElementInternals.SetAriaElement(AIndex: Integer; const AValue: TGpElement);
+begin
+  FAriaRefIds[AIndex] := AriaIdsOf([AValue]);
+end;
+
+function TGpElementInternals.GetAriaElements(AIndex: Integer): TGpElementList;
+begin
+  if FElement = nil then
+    Exit(nil);
+  Result := AriaResolveIds(FElement, FAriaRefIds[AIndex]);
+end;
+
+procedure TGpElementInternals.SetAriaElements(AIndex: Integer; const AValue: TGpElementList);
+begin
+  FAriaRefIds[AIndex] := AriaIdsOf(AValue);
+end;
+
+procedure TGpDocument.AriaNotify(const AAnnouncement: string);
+begin
+end;
+
+function TGpDocument.SheetForElement(AElement: TGpElement): TObject;
+begin
+  Result := nil;
+  if AElement = nil then
+    Exit;
+  EnsureStyleSheets;
+  for var I := 0 to High(FCachedSheetElements) do
+    if FCachedSheetElements[I] = AElement then
+      Exit(FCachedSheets[I]);
 end;
 
 initialization

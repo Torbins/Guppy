@@ -47,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (steps 26, W1)
+## Imported (steps 26, W1, W2)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -78,6 +78,9 @@ HTMLOptionsCollection HyperlinkElementUtils MutationObserver NamedNodeMap
 Node NodeFilter NodeIterator NodeList NonElementParentNode ParentNode
 ProcessingInstruction QuotaExceededError RadioNodeList Range ShadowRoot
 StaticRange Text TreeWalker XMLDocument
+ARIAMixin ARIANotifyMixin CaretPosition CustomElementRegistry DOMParser
+ElementInternals FragmentDirective GeometryUtils LinkStyle
+PopoverInvokerElement Sanitizer XMLSerializer
 ```
 
 ## Type map
@@ -103,11 +106,7 @@ Imported in W1 (2026-12-13); its names are in the Imported list.
 
 ## W2 — DOM extensions: custom elements, ARIA, parsing, serialization [24, 26, 46]
 
-```
-ARIAMixin ARIANotifyMixin CaretPosition CustomElementRegistry DOMParser
-ElementInternals FragmentDirective GeometryUtils LinkStyle
-PopoverInvokerElement Sanitizer XMLSerializer
-```
+Imported in W2 (2026-12-13); its names are in the Imported list.
 
 ## W3 — Events [28]
 

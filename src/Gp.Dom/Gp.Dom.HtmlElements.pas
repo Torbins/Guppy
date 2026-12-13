@@ -226,6 +226,15 @@ type
     function GetHeight: Integer;
     procedure SetHeight(const AValue: Integer);
   public
+    // PopoverInvokerElement (W2): target resolved from the `popovertarget`
+    // IDREF in this element's tree; setting writes the target's id (an
+    // element without an id is skipped: staged). Action: toggle/show/hide.
+    function GetPopoverTargetElement: TGpElement;
+    procedure SetPopoverTargetElement(const AValue: TGpElement);
+    property PopoverTargetElement: TGpElement read GetPopoverTargetElement write SetPopoverTargetElement;
+    function GetPopoverTargetAction: string;
+    procedure SetPopoverTargetAction(const AValue: string);
+    property PopoverTargetAction: string read GetPopoverTargetAction write SetPopoverTargetAction;
     property &Type: string read GetInputType write SetInputType;
     property Value: string read GetValue write SetValue;
     property DefaultValue: string read GetDefaultValue write SetDefaultValue;
@@ -390,6 +399,15 @@ type
     function GetFormTarget: string;
     procedure SetFormTarget(const AValue: string);
   public
+    // PopoverInvokerElement (W2): target resolved from the `popovertarget`
+    // IDREF in this element's tree; setting writes the target's id (an
+    // element without an id is skipped: staged). Action: toggle/show/hide.
+    function GetPopoverTargetElement: TGpElement;
+    procedure SetPopoverTargetElement(const AValue: TGpElement);
+    property PopoverTargetElement: TGpElement read GetPopoverTargetElement write SetPopoverTargetElement;
+    function GetPopoverTargetAction: string;
+    procedure SetPopoverTargetAction(const AValue: string);
+    property PopoverTargetAction: string read GetPopoverTargetAction write SetPopoverTargetAction;
     property &Type: string read GetButtonType write SetButtonType;
     property Value: string read GetValue write SetValue;
     property Disabled: Boolean read GetDisabled write SetDisabled;
@@ -1302,6 +1320,9 @@ type
     function GetDisabled: Boolean;
     procedure SetDisabled(const AValue: Boolean);
   public
+    // LinkStyle (W2): external style sheets are not loaded yet (17/50): nil.
+    function GetSheet: TObject;
+    property Sheet: TObject read GetSheet;
     property Href: string read GetHref write SetHref;
     property CrossOrigin: string read GetCrossOrigin write SetCrossOrigin;
     property Rel: string read GetRel write SetRel;
@@ -1710,6 +1731,10 @@ type
     function GetDisabled: Boolean;
     procedure SetDisabled(const AValue: Boolean);
   public
+    // LinkStyle (W2): the parsed sheet (TGpCssStyleSheet, document-owned)
+    // while connected to a document, else nil.
+    function GetSheet: TObject;
+    property Sheet: TObject read GetSheet;
     property Media: string read GetMedia write SetMedia;
     property &Type: string read GetType write SetType;
     property Disabled: Boolean read GetDisabled write SetDisabled;
@@ -2115,6 +2140,100 @@ begin
     Exit;
   if TGpUrl.TryResolve(Base, Result, Resolved) then
     Result := Resolved.Serialize;
+end;
+
+
+// ---------- W2: PopoverInvokerElement, LinkStyle ----------
+
+function PopoverTargetOf(E: TGpElement): TGpElement;
+var
+  Id: string;
+  Root: TGpNode;
+begin
+  Id := E.GetAttributeOrDefault('popovertarget', '');
+  if Id = '' then
+    Exit(nil);
+  Root := E.GetRootNode;
+  if Root is TGpDocument then
+    Result := TGpDocument(Root).GetElementById(Id)
+  else if Root is TGpDocumentFragment then
+    Result := TGpDocumentFragment(Root).GetElementById(Id)
+  else if (Root is TGpElement) and (TGpElement(Root).Id = Id) then
+    Result := TGpElement(Root)
+  else if Root is TGpElement then
+    Result := TGpElement(Root).QuerySelector('[id="' + Id.Replace('"', '\"') + '"]')
+  else
+    Result := nil;
+end;
+
+procedure SetPopoverTargetOf(E: TGpElement; const AValue: TGpElement);
+begin
+  if AValue = nil then
+    E.RemoveAttribute('popovertarget')
+  else if AValue.Id <> '' then
+    E.SetAttribute('popovertarget', AValue.Id);
+end;
+
+function PopoverActionOf(E: TGpElement): string;
+begin
+  Result := LowerCase(E.GetAttributeOrDefault('popovertargetaction', ''));
+  if (Result <> 'show') and (Result <> 'hide') then
+    Result := 'toggle';
+end;
+
+function TGpHTMLButtonElement.GetPopoverTargetElement: TGpElement;
+begin
+  Result := PopoverTargetOf(Self);
+end;
+
+procedure TGpHTMLButtonElement.SetPopoverTargetElement(const AValue: TGpElement);
+begin
+  SetPopoverTargetOf(Self, AValue);
+end;
+
+function TGpHTMLButtonElement.GetPopoverTargetAction: string;
+begin
+  Result := PopoverActionOf(Self);
+end;
+
+procedure TGpHTMLButtonElement.SetPopoverTargetAction(const AValue: string);
+begin
+  SetAttribute('popovertargetaction', AValue);
+end;
+
+function TGpHTMLInputElement.GetPopoverTargetElement: TGpElement;
+begin
+  Result := PopoverTargetOf(Self);
+end;
+
+procedure TGpHTMLInputElement.SetPopoverTargetElement(const AValue: TGpElement);
+begin
+  SetPopoverTargetOf(Self, AValue);
+end;
+
+function TGpHTMLInputElement.GetPopoverTargetAction: string;
+begin
+  Result := PopoverActionOf(Self);
+end;
+
+procedure TGpHTMLInputElement.SetPopoverTargetAction(const AValue: string);
+begin
+  SetAttribute('popovertargetaction', AValue);
+end;
+
+function TGpHTMLLinkElement.GetSheet: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpHTMLStyleElement.GetSheet: TObject;
+var
+  D: TGpDocument;
+begin
+  D := OwnerDocument;
+  if (D = nil) or (GetRootNode <> D) then
+    Exit(nil);
+  Result := D.SheetForElement(Self);
 end;
 
 // ---------- W1: collections, HyperlinkElementUtils ----------
