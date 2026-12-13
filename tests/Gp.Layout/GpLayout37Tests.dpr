@@ -1,0 +1,300 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpLayout37Tests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
+end;
+
+procedure CheckNear(const Actual, Expected: Double; const Name: string);
+begin
+  if Abs(Actual - Expected) > 0.01 then
+  begin
+    Writeln('FAIL ', Name, ' expected ', Expected, ' got ', Actual);
+    Halt(1);
+  end;
+end;
+
+var
+  GBoxes: TArray<TGpBox>;
+
+function BuildBox(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
+var
+  Styled: TGpStyledTree;
+  N: Integer;
+begin
+  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+  finally
+    Styled.Free;
+  end;
+  N := Length(GBoxes);
+  SetLength(GBoxes, N + 1);
+  GBoxes[N] := Result;
+end;
+
+function LayoutDoc(const AHtml, ACss: string): TGpBox;
+var
+  Doc: TGpDocument;
+  Sheet: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+begin
+  Doc := TGpDocument.Parse(AHtml);
+  Sheet := TGpCss.ParseStyleSheet(ACss);
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  try
+    Result := BuildBox(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(Result, 800, 0, 0);
+  finally
+    Sheet.Free;
+    Doc.Free;
+  end;
+end;
+
+procedure CollectByKind(const ABox: TGpBox; const AKind: TGpBoxKind; var AOut: TArray<TGpBox>);
+var
+  I: Integer;
+begin
+  if ABox.Kind = AKind then
+  begin
+    SetLength(AOut, Length(AOut) + 1);
+    AOut[High(AOut)] := ABox;
+  end;
+  for I := 0 to ABox.ChildCount - 1 do
+    CollectByKind(ABox.Child(I), AKind, AOut);
+end;
+
+function Base64EncodeBytes(const ABytes: TBytes): string;
+var
+  Alphabet: string;
+  I, Acc, NBits: Integer;
+begin
+  Alphabet := 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  Result := '';
+  Acc := 0;
+  NBits := 0;
+  for I := 0 to High(ABytes) do
+  begin
+    Acc := (Acc shl 8) or Integer(ABytes[I]);
+    Inc(NBits, 8);
+    while NBits >= 6 do
+    begin
+      Dec(NBits, 6);
+      Result := Result + Alphabet[(Acc shr NBits) and 63 + 1];
+    end;
+  end;
+  if NBits > 0 then
+    Result := Result + Alphabet[((Acc shl (6 - NBits)) and 63) + 1];
+  while (Length(Result) mod 4) <> 0 do
+    Result := Result + '=';
+end;
+
+function PngDataUri(const AW, AH: Integer): string;
+var
+  B: TBytes;
+begin
+  SetLength(B, 33);
+  B[0] := $89; B[1] := Ord('P'); B[2] := Ord('N'); B[3] := Ord('G');
+  B[4] := 13; B[5] := 10; B[6] := 26; B[7] := 10;
+  B[11] := 13; // IHDR length (BE)
+  B[12] := Ord('I'); B[13] := Ord('H'); B[14] := Ord('D'); B[15] := Ord('R');
+  B[16] := Byte(AW shr 24); B[17] := Byte(AW shr 16); B[18] := Byte(AW shr 8); B[19] := Byte(AW);
+  B[20] := Byte(AH shr 24); B[21] := Byte(AH shr 16); B[22] := Byte(AH shr 8); B[23] := Byte(AH);
+  B[24] := 8; B[25] := 6; // bit depth, color type; CRC bytes left zero (parser staged)
+  Result := 'data:image/png;base64,' + Base64EncodeBytes(B);
+end;
+
+var
+  Root: TGpBox;
+  Found: TArray<TGpBox>;
+  Png20x10: string;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+
+  // ---- 37.a parent/first-child + last-child collapsing ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="p"><div class="c"></div></div><div class="next"></div></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; }' +
+    '.p { display: block; margin-top: 10px; margin-bottom: 10px; padding: 0; border: 0; }' +
+    '.c { display: block; margin-top: 30px; margin-bottom: 25px; height: 10px; padding: 0; border: 0; }' +
+    '.next { display: block; margin-top: 5px; height: 10px; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Rect.Top, 30, '37a parent+first-child collapse to max');
+  CheckNear(Root.Child(0).Child(0).Rect.Top, 30, '37a child at collapsed position');
+  CheckNear(Root.Child(0).Rect.Height, 10, '37a parent bottom collapse excludes child margin');
+  CheckNear(Root.Child(1).Rect.Top, 65, '37a next sibling after collapsed bottom margin');
+  CheckNear(Root.Rect.Height, 75, '37a root auto height ends at next bottom');
+
+  // ---- 37.a empty-block self-collapsing ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="a"></div><div class="e"></div><div class="b"></div></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; }' +
+    '.a { display: block; height: 10px; margin: 0 0 10px 0; padding: 0; border: 0; }' +
+    '.e { display: block; margin-top: 20px; margin-bottom: 30px; padding: 0; border: 0; }' +
+    '.b { display: block; height: 10px; margin-top: 15px; padding: 0; border: 0; }');
+  CheckNear(Root.Child(1).Rect.Height, 0, '37a empty block height zero');
+  CheckNear(Root.Child(2).Rect.Top, 40, '37a empty margins collapse into one gap of 30');
+  CheckNear(Root.Rect.Height, 50, '37a empty collapse root height');
+
+  // ---- 37.b line breaking, line-height, text-align ----
+  Root := LayoutDoc(
+    '<div id="root">aaaa bbbb cccc dddd eeee</div>',
+    '#root { display: block; width: 200px; font-size: 20px; margin: 0; padding: 0; border: 0; }');
+  Check(Root.LineCount = 2, '37b wrapped to two lines');
+  CheckNear(Root.LineRect(0).Width, 190, '37b first line width');
+  CheckNear(Root.LineRect(1).Width, 40, '37b second line width');
+  CheckNear(Root.LineRect(0).Height, 24, '37b normal line-height is 1.2em staged');
+  CheckNear(Root.Rect.Height, 48, '37b container height is two lines');
+
+  Root := LayoutDoc(
+    '<div id="root">aaaa bbbb cccc dddd eeee</div>',
+    '#root { display: block; width: 200px; font-size: 20px; text-align: center; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.LineRect(0).Left, 5, '37b centered line offset');
+
+  Root := LayoutDoc(
+    '<div id="root">aaaa bbbb cccc dddd eeee</div>',
+    '#root { display: block; width: 200px; font-size: 20px; white-space: nowrap; margin: 0; padding: 0; border: 0; }');
+  Check(Root.LineCount = 1, '37b nowrap single line');
+
+  Root := LayoutDoc(
+    '<div id="root">aaaa<br>bbbb</div>',
+    '#root { display: block; width: 200px; font-size: 20px; line-height: 30px; margin: 0; padding: 0; border: 0; }');
+  Check(Root.LineCount = 2, '37b br forces second line');
+  CheckNear(Root.LineRect(0).Height, 30, '37b declared line-height');
+
+  // vertical-align: tall replaced atom raises the line; text baseline-aligns to bottom
+  Root := LayoutDoc(
+    '<div id="root">x<img class="i"></div>',
+    '#root { display: block; width: 200px; font-size: 20px; margin: 0; padding: 0; border: 0; }' +
+    '.i { width: 10px; height: 40px; }');
+  CheckNear(Root.LineRect(0).Height, 40, '37b line height from replaced atom');
+  CheckNear(Root.Child(0).Rect.Top, 16, '37b text baseline at line bottom');
+  CheckNear(Root.Child(1).Rect.Top, 0, '37b replaced at line top');
+
+  // ---- 37.c replaced intrinsic size + attrs + CSS override ----
+  Png20x10 := PngDataUri(20, 10);
+  Root := LayoutDoc(
+    '<div id="root"><img class="i" src="' + Png20x10 + '"></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; } .i { display: block; }');
+  CheckNear(Root.Child(0).Rect.Width, 20, '37c intrinsic PNG width');
+  CheckNear(Root.Child(0).Rect.Height, 10, '37c intrinsic PNG height');
+
+  Root := LayoutDoc(
+    '<div id="root"><img class="i" width="40" src="' + Png20x10 + '"></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; } .i { display: block; }');
+  CheckNear(Root.Child(0).Rect.Width, 40, '37c width attr wins over intrinsic');
+  CheckNear(Root.Child(0).Rect.Height, 20, '37c height follows aspect ratio');
+
+  Root := LayoutDoc(
+    '<div id="root"><img class="i" width="40" src="' + Png20x10 + '"></div>',
+    '#root { display: block; margin: 0; padding: 0; border: 0; } .i { display: block; width: 60px; }');
+  CheckNear(Root.Child(0).Rect.Width, 60, '37c CSS width wins over attr');
+  CheckNear(Root.Child(0).Rect.Height, 30, '37c CSS width keeps ratio');
+
+  // ---- 37.d list counters ----
+  Root := LayoutDoc(
+    '<div id="root"><ol start="3"><li class="li">a</li><li class="li">b</li></ol></div>',
+    '#root { display: block; } .li { display: list-item; } ol { list-style-type: decimal; }');
+  Found := nil;
+  CollectByKind(Root, gpBoxMarker, Found);
+  Check((Length(Found) = 2) and (Found[0].Text = '3') and (Found[1].Text = '4'), '37d ol start=3 with decimal type');
+
+  Root := LayoutDoc(
+    '<div id="root"><ol><li class="li">a</li><li class="li" value="10">b</li><li class="li">c</li></ol></div>',
+    '#root { display: block; } .li { display: list-item; } ol { list-style-type: decimal; }');
+  Found := nil;
+  CollectByKind(Root, gpBoxMarker, Found);
+  Check((Length(Found) = 3) and (Found[0].Text = '1') and (Found[1].Text = '10') and (Found[2].Text = '11'), '37d li value resets counter');
+
+  Root := LayoutDoc(
+    '<div id="root"><ol reversed><li class="li">a</li><li class="li">b</li><li class="li">c</li></ol></div>',
+    '#root { display: block; } .li { display: list-item; } ol { list-style-type: decimal; }');
+  Found := nil;
+  CollectByKind(Root, gpBoxMarker, Found);
+  Check((Length(Found) = 3) and (Found[0].Text = '3') and (Found[1].Text = '2') and (Found[2].Text = '1'), '37d reversed counts down from item count');
+
+  Root := LayoutDoc(
+    '<div id="root"><ol class="alpha"><li class="li">a</li><li class="li">b</li></ol><ol class="roman"><li class="li">a</li><li class="li">b</li><li class="li">c</li><li class="li">d</li></ol></div>',
+    '#root { display: block; } .li { display: list-item; } .alpha { list-style-type: lower-alpha; } .roman { list-style-type: upper-roman; }');
+  Found := nil;
+  CollectByKind(Root, gpBoxMarker, Found);
+  Check((Length(Found) = 6) and (Found[0].Text = 'a') and (Found[1].Text = 'b') and (Found[2].Text = 'I') and (Found[5].Text = 'IV'), '37d alpha and roman marker formats');
+
+  // ---- 37.e floats, clear, BFC ----
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div><div class="b"></div></div>',
+    '#root { display: block; width: 400px; margin: 0; padding: 0; border: 0; }' +
+    '.f { display: block; float: left; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +
+    '.b { display: block; height: 10px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Rect.Left, 0, '37e left float at content left');
+  CheckNear(Root.Child(1).Rect.Left, 100, '37e following block narrowed by float band (staged)');
+  CheckNear(Root.Child(1).Rect.Width, 300, '37e following block width narrowed');
+  CheckNear(Root.Rect.Height, 10, '37e non-BFC container ignores float height');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div><div class="b"></div></div>',
+    '#root { display: block; width: 400px; overflow: hidden; margin: 0; padding: 0; border: 0; }' +
+    '.f { display: block; float: left; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +
+    '.b { display: block; height: 10px; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Rect.Height, 50, '37e BFC container includes float height');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div><div class="b"></div></div>',
+    '#root { display: block; width: 400px; margin: 0; padding: 0; border: 0; }' +
+    '.f { display: block; float: right; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +
+    '.b { display: block; height: 10px; clear: right; margin: 0; padding: 0; border: 0; }');
+  CheckNear(Root.Child(0).Rect.Left, 300, '37e right float at content right');
+  CheckNear(Root.Child(1).Rect.Top, 50, '37e clear:right pushes below float');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div>aaaa bbbb cccc dddd eeee ffff gggg hhhh</div>',
+    '#root { display: block; width: 400px; font-size: 20px; margin: 0; padding: 0; border: 0; }' +
+    '.f { display: block; float: left; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }');
+  // text is wrapped in an anonymous block by fix-up; its line boxes are
+  // recorded on that box, narrowed by the float band of the root pass
+  Check(Root.ChildCount = 2, '37e float + anonymous text block');
+  Check(Root.Child(1).LineCount >= 2, '37e inline text beside float wraps');
+  CheckNear(Root.Child(1).LineRect(0).Left, 100, '37e first line narrowed by float band');
+  CheckNear(Root.Child(1).LineRect(1).Left, 100, '37e second line still beside float');
+
+  for var BuiltBox in GBoxes do
+    BuiltBox.Free;
+  GBoxes := nil;
+
+  Writeln('GpLayout37Tests PASS');
+end.
