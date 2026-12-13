@@ -62,6 +62,8 @@ type
     function GetTarget: string;
     procedure SetTarget(const AValue: string);
     property Target: string read GetTarget write SetTarget;
+    // 28.e: click activation navigates (staged sink on the document).
+    procedure ActivationBehavior(AEvent: TGpEvent); override;
   end;
 
   TGpHTMLImageElement = class(TGpElement)
@@ -341,6 +343,8 @@ type
     function GetStepAsDouble: Double; // WebIDL getStep(); name differs from the Step property accessor
     function GetColor: TObject;
     procedure SetUserInputColor(AAColor: TObject);
+    // 28.e: click activation (checkbox/radio toggle, submit request).
+    procedure ActivationBehavior(AEvent: TGpEvent); override;
   end;
 
   TGpHTMLButtonElement = class(TGpElement)
@@ -390,6 +394,8 @@ type
     function CheckValidity: Boolean;
     function ReportValidity: Boolean;
     procedure SetCustomValidity(AError: string);
+    // 28.e: submit-button activation requests form submission.
+    procedure ActivationBehavior(AEvent: TGpEvent); override;
   end;
 
   TGpHTMLTextAreaElement = class(TGpElement)
@@ -2029,9 +2035,77 @@ begin
   AElement.SetAttribute(AAttr, AValue);
 end;
 
+// 28.e helpers: nearest ancestor <form> (form association is otherwise
+// staged; GetForm for input/button uses this) and radio-group uncheck.
+function FormOwnerOf(AElement: TGpElement): TGpElement;
+var
+  N: TGpNode;
+begin
+  Result := nil;
+  if AElement = nil then
+    Exit;
+  N := AElement.Parent;
+  while N <> nil do
+  begin
+    if (N.Kind = gpNodeElement) and SameText(N.Name, 'form') and
+       ((N.NamespaceURI = '') or SameText(N.NamespaceURI, 'http://www.w3.org/1999/xhtml')) then
+      Exit(TGpElement(N));
+    N := N.Parent;
+  end;
+end;
+
+procedure UncheckRadioGroupNamesake(ARoot: TGpNode; AExcept: TGpHTMLInputElement; const AName: string);
+var
+  C: TGpNode;
+begin
+  if ARoot = nil then
+    Exit;
+  for C in ARoot.ChildNodes do
+  begin
+    if (C <> AExcept) and (C is TGpHTMLInputElement) then
+    begin
+      var Other := TGpHTMLInputElement(C);
+      if (Other.&Type = 'radio') and (Other.GetAttributeOrDefault('name', '') = AName) then
+        Other.Checked := False;
+    end;
+    UncheckRadioGroupNamesake(C, AExcept, AName);
+  end;
+end;
+
+procedure UncheckRadioGroup(AInput: TGpHTMLInputElement);
+var
+  Name: string;
+  R: TGpNode;
+begin
+  if AInput = nil then
+    Exit;
+  Name := AInput.GetAttributeOrDefault('name', '');
+  if Name = '' then
+    Exit;
+  R := AInput.Root;
+  UncheckRadioGroupNamesake(R, AInput, Name);
+end;
+
 function TGpHTMLAnchorElement.GetHref: string;
 begin
   Result := ResolvedURLAttr(Self, 'href');
+end;
+
+procedure TGpHTMLAnchorElement.ActivationBehavior(AEvent: TGpEvent);
+var
+  Doc: TGpDocument;
+  Href: string;
+begin
+  // 28.e: follow the link (staged: recorded on the document until
+  // browsing-context navigation exists, step 49).
+  if (AEvent = nil) or (AEvent.&Type <> 'click') then
+    Exit;
+  Href := GetHref;
+  if Href = '' then
+    Exit;
+  Doc := OwnerDocument;
+  if Doc <> nil then
+    Doc.PendingNavigationUrl := Href;
 end;
 
 procedure TGpHTMLAnchorElement.SetHref(const AValue: string);
@@ -4312,7 +4386,21 @@ end;
 
 function TGpHTMLButtonElement.GetForm: TGpElement;
 begin
-  Result := nil;
+  Result := FormOwnerOf(Self);
+end;
+
+procedure TGpHTMLButtonElement.ActivationBehavior(AEvent: TGpEvent);
+var
+  F: TGpElement;
+begin
+  // 28.e: a submit button requests submission of its form owner.
+  if (AEvent = nil) or (AEvent.&Type <> 'click') or Disabled then
+    Exit;
+  if &Type <> 'submit' then
+    Exit;
+  F := FormOwnerOf(Self);
+  if F is TGpHTMLFormElement then
+    TGpHTMLFormElement(F).RequestSubmit(Self);
 end;
 
 function TGpHTMLButtonElement.GetWillValidate: Boolean;
@@ -4534,11 +4622,51 @@ begin
 end;
 
 procedure TGpHTMLFormElement.Submit;
+var
+  Doc: TGpDocument;
+  Target: string;
 begin
+  // Legacy submit(): navigates without firing the submit event (28.e).
+  // Staged: no validation, no data construction; real navigation is 49.
+  Doc := OwnerDocument;
+  if Doc <> nil then
+  begin
+    Target := Action; // resolved absolute, '' when no action attribute resolves
+    if Target = '' then
+      Target := Doc.URL;
+    Doc.PendingNavigationUrl := Target;
+  end;
 end;
 
 procedure TGpHTMLFormElement.RequestSubmit(ASubmitter: TGpElement = nil);
+var
+  Init: TGpSubmitEventInit;
+  Ev: TGpSubmitEvent;
+  Doc: TGpDocument;
+  Target: string;
 begin
+  // 28.e: interactive submission (staged: validation skipped) fires a
+  // cancelable bubbling submit event; unless prevented, navigation is
+  // recorded on the document (real navigation is step 49).
+  Init := TGpSubmitEventInit.Default;
+  Init.Bubbles := True;
+  Init.Cancelable := True;
+  Init.Submitter := ASubmitter;
+  Ev := TGpSubmitEvent.Create('submit', Init);
+  try
+    if not DispatchEvent(Ev) then
+      Exit;
+  finally
+    Ev.Free;
+  end;
+  Doc := OwnerDocument;
+  if Doc <> nil then
+  begin
+    Target := Action;
+    if Target = '' then
+      Target := Doc.URL;
+    Doc.PendingNavigationUrl := Target;
+  end;
 end;
 
 procedure TGpHTMLFormElement.Reset;
@@ -4687,7 +4815,32 @@ end;
 
 function TGpHTMLInputElement.GetForm: TGpElement;
 begin
-  Result := nil;
+  Result := FormOwnerOf(Self);
+end;
+
+procedure TGpHTMLInputElement.ActivationBehavior(AEvent: TGpEvent);
+var
+  T: string;
+  F: TGpElement;
+begin
+  // 28.e activation behavior for click.
+  if (AEvent = nil) or (AEvent.&Type <> 'click') or Disabled then
+    Exit;
+  T := &Type;
+  if T = 'checkbox' then
+    Checked := not Checked
+  else if T = 'radio' then
+  begin
+    Checked := True;
+    UncheckRadioGroup(Self);
+  end
+  else if (T = 'submit') or (T = 'image') then
+  begin
+    F := FormOwnerOf(Self);
+    if F is TGpHTMLFormElement then
+      TGpHTMLFormElement(F).RequestSubmit(Self);
+  end;
+  // reset/button/file etc.: activation staged (no form reset / picker).
 end;
 
 function TGpHTMLInputElement.GetFiles: TObject;

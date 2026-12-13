@@ -346,6 +346,12 @@ type
     function CompareDocumentPosition(ANode: TGpNode): Integer;
     procedure Normalize;
     function ParentEventTarget: TGpEventTarget; override;
+    // 28.c/d: shadow roots cross to their host only for composed events;
+    // documents supply the window event target; target adjustment
+    // retargets shadow-internal targets to their host for outer trees.
+    function ParentEventTargetForEvent(AEvent: TGpEvent): TGpEventTarget; override;
+    function WindowEventTarget: TGpEventTarget; override;
+    function AdjustEventTarget(ATarget: TObject): TObject; override;
     // 27.c dirty bits: set on the mutated node and every ancestor, so a
     // dirty node means it and its subtree may need restyle/re-layout
     // (root-down consumers). Cleared by the consumer (Clear*Dirty).
@@ -750,6 +756,9 @@ type
     FMode: TGpDocumentMode;
     FReadyState: TGpReadyState;
     FURL: string;
+    FWindow: TGpEventTarget; // lazily created window event target (28.d)
+    FPendingNavigationUrl: string; // staged navigation sink (28.e; real navigation is 49)
+    function GetWindowTarget: TGpEventTarget;
     function GetDocumentElement: TGpElement;
     function GetHead: TGpElement;
     function GetBody: TGpElement;
@@ -759,6 +768,7 @@ type
     function GetBaseURI: string;
   public
     constructor Create;
+    destructor Destroy; override;
     class function Parse(const AHtml: string): TGpDocument; overload; static;
     class function Parse(const AHtml: string; const AScriptingEnabled: Boolean): TGpDocument; overload; static;
     class function FromHtml(const AHtml: string): TGpDocument; static; inline;
@@ -793,6 +803,13 @@ type
     // Document mode from the DOCTYPE (set by the parser; drives quirks-mode
     // CSS selector matching). No-quirks for a fresh document.
     property Mode: TGpDocumentMode read FMode write FMode;
+    // Window event target at the top of every dispatch path in this
+    // document (28.d; lazily created, document-owned).
+    property WindowTarget: TGpEventTarget read GetWindowTarget;
+    // Staged navigation sink: activation behavior (anchor click, form
+    // submission) records the resolved URL here until browsing-context
+    // navigation exists (49).
+    property PendingNavigationUrl: string read FPendingNavigationUrl write FPendingNavigationUrl;
   end;
 
   TGpDom = record
@@ -2915,6 +2932,52 @@ begin
   Result := Parent;
 end;
 
+function TGpNode.ParentEventTargetForEvent(AEvent: TGpEvent): TGpEventTarget;
+begin
+  // 28.c: a shadow root's dispatch parent is its host, but only composed
+  // events cross the shadow boundary (path truncates at the shadow root
+  // otherwise). Slottable nodes follow the light tree (staged: no slot
+  // limb in the path).
+  if Self is TGpShadowRoot then
+  begin
+    if (AEvent <> nil) and AEvent.Composed then
+      Result := TGpShadowRoot(Self).Host
+    else
+      Result := nil;
+  end
+  else
+    Result := Parent;
+end;
+
+function TGpNode.WindowEventTarget: TGpEventTarget;
+begin
+  Result := nil;
+  if Kind = gpNodeDocument then
+    Result := TGpDocument(Self).WindowTarget;
+end;
+
+function TGpNode.AdjustEventTarget(ATarget: TObject): TObject;
+var
+  N, R, MyRoot: TGpNode;
+begin
+  // 28.c retargeting: while the target lives in a shadow tree other than
+  // this node's tree, replace it with that tree's host.
+  Result := ATarget;
+  if not (ATarget is TGpNode) then
+    Exit;
+  N := TGpNode(ATarget);
+  MyRoot := Root;
+  while N <> nil do
+  begin
+    R := N.Root;
+    if (R is TGpShadowRoot) and (R <> MyRoot) then
+      N := TGpShadowRoot(R).Host
+    else
+      Break;
+  end;
+  Result := N;
+end;
+
 function TGpNode.GetPreviousSibling: TGpNode;
 begin
   Result := PrevSiblingOf(Self);
@@ -4898,7 +4961,25 @@ begin
 end;
 
 procedure TGpElement.Click();
+var
+  Init: TGpMouseEventInit;
+  Ev: TGpMouseEvent;
 begin
+  // HTMLElement.click(): dispatch a trusted, bubbling, cancelable,
+  // composed click; activation behavior (28.e) follows in DispatchEvent.
+  if FDestroying then
+    Exit;
+  Init := TGpMouseEventInit.Default;
+  Init.Bubbles := True;
+  Init.Cancelable := True;
+  Init.Composed := True;
+  Ev := TGpMouseEvent.Create('click', Init);
+  try
+    Ev.MarkTrusted;
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
 function TGpElement.AttachInternals(): TObject;
@@ -5524,6 +5605,21 @@ begin
   FMode := gpDocNoQuirks;
   FReadyState := gpReadyComplete;
   FURL := 'about:blank';
+  FWindow := nil;
+  FPendingNavigationUrl := '';
+end;
+
+destructor TGpDocument.Destroy;
+begin
+  FreeAndNil(FWindow);
+  inherited Destroy;
+end;
+
+function TGpDocument.GetWindowTarget: TGpEventTarget;
+begin
+  if FWindow = nil then
+    FWindow := TGpWindowEventTarget.Create;
+  Result := FWindow;
 end;
 
 procedure TGpDocument.FinishParsing;
