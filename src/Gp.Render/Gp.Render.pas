@@ -25,7 +25,14 @@ type
     gpRenderClip,      // 37.g: clip rect of an overflow-clipping box (painters may ignore staged)
     gpRenderSvgShape,  // 37.j: SVG shape with Rect=bounds, Points=paint points
     gpRenderText,      // 39.b: Rect=placed fragment, Text/Glyphs/Advances=shaped run
-    gpRenderImage);    // 39.c: Rect=content rect, ImageBytes=data: payload ('' bytes for non-data src)
+    gpRenderImage,     // 39.c: Rect=content rect, ImageBytes=data: payload ('' bytes for non-data src)
+    gpRenderClipEnd,   // 39.d: ends the subtree clipped by the matching gpRenderClip
+    gpRenderOpacityGroup, // 39.d: begin group; Opacity field; matching gpRenderOpacityEnd
+    gpRenderOpacityEnd,   // 39.d: end opacity group
+    gpRenderBoxShadow, // 39.d: Rect=border box; Shadow* fields
+    gpRenderSelection, // 39.e: Rect=highlight rect; Color=highlight color
+    gpRenderCaret,     // 39.e: Rect=caret rect (1-2px wide); Color=caret color
+    gpRenderScrollbar);// 39.e: Rect=track; ThumbRect=thumb; Tag='v'/'h'; Color=track, StrokeColor=thumb
 
   // 39.c image decoder hook: painters consult a registered sink first
   // (embedder/VCL/WIC JPEG/GIF/WebP...), then their built-in decoder.
@@ -79,6 +86,24 @@ type
     ImageBytes: TBytes;   // decoded data: payload; nil for non-data: src
     Src: string;
     ObjectFit: string;    // computed object-fit (painters stage 'fill')
+    // 39.d corner radii (TLh,TLv,TRh,TRv,BRh,BRv,BLh,BLv px, scaled to fit);
+    // background/border/image/shadow/clip/selection items only
+    CornerRadius: TArray<Double>;
+    // 39.d accumulated CSS transform (own + ancestors); identity when
+    // HasTransform is False. Rect stays in untransformed layout space.
+    Transform: TGpMatrix;
+    HasTransform: Boolean;
+    // 39.d opacity group alpha (gpRenderOpacityGroup only; 1 otherwise)
+    Opacity: Double;
+    // 39.d box-shadow (gpRenderBoxShadow only)
+    ShadowColor: string;
+    ShadowOffsetX: Double;
+    ShadowOffsetY: Double;
+    ShadowBlur: Double;
+    ShadowSpread: Double;
+    ShadowInset: Boolean;
+    // 39.e scrollbar thumb (gpRenderScrollbar only)
+    ThumbRect: TGpLayoutRect;
     class function CreateBoxRect(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
       const ATag: string): TGpRenderItem; static;
     class function CreateBackground(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
@@ -97,6 +122,15 @@ type
       const ADecorationThicknessPx, AUnderlineOffsetPx: Double): TGpRenderItem; static;
     class function CreateImage(const ARect: TGpLayoutRect; const ASrc: string;
       const ABytes: TBytes; const AObjectFit: string): TGpRenderItem; static;
+    class function CreateClipEnd: TGpRenderItem; static;
+    class function CreateOpacityGroup(const AAlpha: Double): TGpRenderItem; static;
+    class function CreateOpacityEnd: TGpRenderItem; static;
+    class function CreateBoxShadow(const ARect: TGpLayoutRect; const AColor: string;
+      const AOffsetX, AOffsetY, ABlur, ASpread: Double; const AInset: Boolean): TGpRenderItem; static;
+    class function CreateSelection(const ARect: TGpLayoutRect; const AColor: string): TGpRenderItem; static;
+    class function CreateCaret(const ARect: TGpLayoutRect; const AColor: string): TGpRenderItem; static;
+    class function CreateScrollbar(const ARect, AThumbRect: TGpLayoutRect;
+      const AOrientation, ATrackColor, AThumbColor: string): TGpRenderItem; static;
   end;
 
   TGpDisplayList = record
@@ -113,6 +147,8 @@ type
     // flatten box tree (pre-order) into display list; skip gpBoxNone; no paint
     class function BuildDisplayList(const ABox: TGpBox): TGpDisplayList; static;
     class function CollectRects(const ABox: TGpBox): TArray<TGpLayoutRect>; static;
+    // 39.f deterministic textual dump for snapshot tests (one line per item)
+    class function Dump(const AList: TGpDisplayList): string; static;
   end;
 
 implementation
@@ -160,6 +196,17 @@ begin
   Result.ImageBytes := nil;
   Result.Src := '';
   Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
 class function TGpRenderItem.CreateBackground(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
@@ -191,6 +238,17 @@ begin
   Result.ImageBytes := nil;
   Result.Src := '';
   Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
 class function TGpRenderItem.CreateBorder(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
@@ -223,6 +281,17 @@ begin
   Result.ImageBytes := nil;
   Result.Src := '';
   Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
 class function TGpRenderItem.CreateClip(const ARect: TGpLayoutRect): TGpRenderItem;
@@ -253,6 +322,17 @@ begin
   Result.ImageBytes := nil;
   Result.Src := '';
   Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
 class function TGpRenderItem.CreateSvgShape(const ARect: TGpLayoutRect; const ATag, AFill, AStroke: string;
@@ -284,6 +364,17 @@ begin
   Result.ImageBytes := nil;
   Result.Src := '';
   Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
 class function TGpRenderItem.CreateText(const ARect: TGpLayoutRect; const AText, AColor: string;
@@ -319,6 +410,17 @@ begin
   Result.ImageBytes := nil;
   Result.Src := '';
   Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
 class function TGpRenderItem.CreateImage(const ARect: TGpLayoutRect; const ASrc: string;
@@ -350,6 +452,117 @@ begin
   Result.ImageBytes := ABytes;
   Result.Src := ASrc;
   Result.ObjectFit := AObjectFit;
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
+end;
+
+class function TGpRenderItem.CreateClipEnd: TGpRenderItem;
+begin
+  Result.Kind := gpRenderClipEnd;
+  Result.BoxKind := gpBoxBlock;
+  Result.Rect := Default(TGpLayoutRect);
+  Result.Tag := '';
+  Result.Color := '';
+  Result.StrokeColor := '';
+  Result.Points := nil;
+  Result.BorderWidths := nil;
+  Result.BorderColors := nil;
+  Result.BorderStyles := nil;
+  Result.Text := '';
+  Result.FontSizePx := 0;
+  Result.FontFamily := '';
+  Result.FontWeightInt := 0;
+  Result.FontStyleStr := '';
+  Result.FaceFamily := '';
+  Result.Glyphs := nil;
+  Result.Advances := nil;
+  Result.DecorationLines := nil;
+  Result.DecorationColor := '';
+  Result.DecorationStyle := '';
+  Result.DecorationThicknessPx := 0;
+  Result.UnderlineOffsetPx := 0;
+  Result.ImageBytes := nil;
+  Result.Src := '';
+  Result.ObjectFit := '';
+  Result.CornerRadius := nil;
+  Result.Transform := TGpMatrix.Identity;
+  Result.HasTransform := False;
+  Result.Opacity := 1;
+  Result.ShadowColor := '';
+  Result.ShadowOffsetX := 0;
+  Result.ShadowOffsetY := 0;
+  Result.ShadowBlur := 0;
+  Result.ShadowSpread := 0;
+  Result.ShadowInset := False;
+  Result.ThumbRect := Default(TGpLayoutRect);
+end;
+
+class function TGpRenderItem.CreateOpacityGroup(const AAlpha: Double): TGpRenderItem;
+begin
+  Result := CreateClipEnd;
+  Result.Kind := gpRenderOpacityGroup;
+  Result.Opacity := AAlpha;
+end;
+
+class function TGpRenderItem.CreateOpacityEnd: TGpRenderItem;
+begin
+  Result := CreateClipEnd;
+  Result.Kind := gpRenderOpacityEnd;
+end;
+
+class function TGpRenderItem.CreateBoxShadow(const ARect: TGpLayoutRect; const AColor: string;
+  const AOffsetX, AOffsetY, ABlur, ASpread: Double; const AInset: Boolean): TGpRenderItem;
+begin
+  Result := CreateClipEnd;
+  Result.Kind := gpRenderBoxShadow;
+  Result.Rect := ARect;
+  Result.Color := AColor;
+  Result.ShadowColor := AColor;
+  Result.ShadowOffsetX := AOffsetX;
+  Result.ShadowOffsetY := AOffsetY;
+  Result.ShadowBlur := ABlur;
+  Result.ShadowSpread := ASpread;
+  Result.ShadowInset := AInset;
+end;
+
+class function TGpRenderItem.CreateSelection(const ARect: TGpLayoutRect; const AColor: string): TGpRenderItem;
+begin
+  Result := CreateClipEnd;
+  Result.Kind := gpRenderSelection;
+  Result.BoxKind := gpBoxInlineText;
+  Result.Rect := ARect;
+  Result.Color := AColor;
+end;
+
+class function TGpRenderItem.CreateCaret(const ARect: TGpLayoutRect; const AColor: string): TGpRenderItem;
+begin
+  Result := CreateClipEnd;
+  Result.Kind := gpRenderCaret;
+  Result.BoxKind := gpBoxReplaced;
+  Result.Rect := ARect;
+  Result.Color := AColor;
+end;
+
+class function TGpRenderItem.CreateScrollbar(const ARect, AThumbRect: TGpLayoutRect;
+  const AOrientation, ATrackColor, AThumbColor: string): TGpRenderItem;
+begin
+  Result := CreateClipEnd;
+  Result.Kind := gpRenderScrollbar;
+  Result.BoxKind := gpBoxBlock;
+  Result.Rect := ARect;
+  Result.ThumbRect := AThumbRect;
+  Result.Tag := AOrientation;
+  Result.Color := ATrackColor;
+  Result.StrokeColor := AThumbColor;
 end;
 
 class function TGpImageDecoder.TryDecode(const ABytes: TBytes; out AWidth, AHeight: Integer;
@@ -604,7 +817,14 @@ begin
   end;
 end;
 
-procedure AppendTextItems(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox);
+procedure AppendStamped(var AOut: TArray<TGpRenderItem>; const AItem: TGpRenderItem;
+  const ATotal: TGpMatrix; const AHasTotal: Boolean; const ARadius: TArray<Double>); forward;
+function SelectionRangeOf(const ABox: TGpBox): TGpRange; forward;
+function FragmentSelected(const ABox: TGpBox; const AFrag: TGpTextFragment;
+  const ARange: TGpRange): Boolean; forward;
+
+procedure AppendTextItems(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox;
+  const ATotal: TGpMatrix; const AHasTotal: Boolean);
 var
   I: Integer;
   Frag: TGpTextFragment;
@@ -614,6 +834,7 @@ var
   Advances: TArray<Double>;
   DecoColor, DecoStyle: string;
   FStyle: string;
+  SelRange: TGpRange;
 begin
   ColorVal := ResolveCurrentColor(ABox.Style);
   FontSize := FontSizePxOf(ABox.Style);
@@ -633,28 +854,41 @@ begin
   DecoStyle := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('text-decoration-style')));
   if DecoStyle = '' then
     DecoStyle := 'solid';
+  SelRange := SelectionRangeOf(ABox);
   if ABox.TextFragmentCount > 0 then
   begin
     for I := 0 to ABox.TextFragmentCount - 1 do
     begin
       Frag := ABox.TextFragment(I);
       ShapeFragmentGlyphs(ABox, Frag.Text, Face, Glyphs, Advances);
-      AppendItem(AOut, TGpRenderItem.CreateText(Frag.Rect, Frag.Text, ColorVal, FontSize,
+      // 39.e: selection highlight paints below the glyphs of this fragment
+      if FragmentSelected(ABox, Frag, SelRange) then
+        AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
+          ATotal, AHasTotal, nil);
+      AppendStamped(AOut, TGpRenderItem.CreateText(Frag.Rect, Frag.Text, ColorVal, FontSize,
         Family, FontWeightOf(ABox.Style), FStyle, Face, Glyphs, Advances,
         DecorationLinesOf(ABox.Style), DecoColor, DecoStyle,
         LengthOrPctPx(ABox.Style, 'text-decoration-thickness', FontSize, 0),
-        LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)));
+        LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)),
+        ATotal, AHasTotal, nil);
     end;
   end
   else if (ABox.Text <> '') and (ABox.Rect.Width > 0) and (ABox.Rect.Height > 0) then
   begin
     // marker/text box that never went through the IFC: single item fallback
     ShapeFragmentGlyphs(ABox, ABox.Text, Face, Glyphs, Advances);
-    AppendItem(AOut, TGpRenderItem.CreateText(ABox.Rect, ABox.Text, ColorVal, FontSize,
+    Frag.Rect := ABox.Rect;
+    Frag.Text := ABox.Text;
+    Frag.Offset := 0;
+    if FragmentSelected(ABox, Frag, SelRange) then
+      AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
+        ATotal, AHasTotal, nil);
+    AppendStamped(AOut, TGpRenderItem.CreateText(ABox.Rect, ABox.Text, ColorVal, FontSize,
       Family, FontWeightOf(ABox.Style), FStyle, Face, Glyphs, Advances,
       DecorationLinesOf(ABox.Style), DecoColor, DecoStyle,
       LengthOrPctPx(ABox.Style, 'text-decoration-thickness', FontSize, 0),
-      LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)));
+      LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)),
+      ATotal, AHasTotal, nil);
   end;
 end;
 
@@ -740,53 +974,721 @@ begin
     Max(0, R.Width - IL - IR), Max(0, R.Height - IT - IB));
 end;
 
+// ---------- 39.d helpers: transform / radius / shadow / opacity ----------
+
+function PaddingRectOf(const ABox: TGpBox): TGpLayoutRect; forward;
+
+function SplitTopLevel(const S: string; const ADelim: Char): TArray<string>;
+var
+  I, Depth, Start: Integer;
+  Ch: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Start := 1;
+  for I := 1 to Length(S) do
+  begin
+    Ch := S[I];
+    if Ch = '(' then
+      Inc(Depth)
+    else if Ch = ')' then
+      Dec(Depth)
+    else if (Ch = ADelim) and (Depth = 0) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Copy(S, Start, I - Start);
+      Start := I + 1;
+    end;
+  end;
+  SetLength(Result, Length(Result) + 1);
+  Result[High(Result)] := Copy(S, Start, MaxInt);
+end;
+
+function TokensOf(const S: string): TArray<string>;
+var
+  I, Depth, Start: Integer;
+  Ch: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Start := 0;
+  for I := 1 to Length(S) do
+  begin
+    Ch := S[I];
+    if Ch = '(' then
+      Inc(Depth)
+    else if Ch = ')' then
+      Dec(Depth)
+    else if ((Ch = ' ') or (Ch = #9)) and (Depth = 0) then
+    begin
+      if Start > 0 then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Copy(S, Start, I - Start);
+        Start := 0;
+      end;
+      Continue;
+    end;
+    if Start = 0 then
+      Start := I;
+  end;
+  if Start > 0 then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Copy(S, Start, MaxInt);
+  end;
+end;
+
+function ParseAngleDeg(const S: string): Double;
+var
+  V: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := 0;
+  V := AsciiLowerLocal(Trim(S));
+  if V = '' then Exit;
+  if (Length(V) >= 3) and (Copy(V, Length(V) - 2, 3) = 'rad') then
+  begin
+    Val(Copy(V, 1, Length(V) - 3), N, Code);
+    if Code = 0 then Result := N * 180 / Pi;
+    Exit;
+  end;
+  if (Length(V) >= 4) and (Copy(V, Length(V) - 3, 4) = 'turn') then
+  begin
+    Val(Copy(V, 1, Length(V) - 4), N, Code);
+    if Code = 0 then Result := N * 360;
+    Exit;
+  end;
+  if (Length(V) >= 5) and (Copy(V, Length(V) - 4, 5) = 'grad') then
+  begin
+    Val(Copy(V, 1, Length(V) - 5), N, Code);
+    if Code = 0 then Result := N * 0.9;
+    Exit;
+  end;
+  if (Length(V) >= 3) and (Copy(V, Length(V) - 2, 3) = 'deg') then
+    V := Copy(V, 1, Length(V) - 3);
+  Val(V, N, Code);
+  if Code = 0 then Result := N;
+end;
+
+function ParseLengthRef(const S: string; const ARef: Double): Double;
+var
+  V: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := 0;
+  V := AsciiLowerLocal(Trim(S));
+  if V = '' then Exit;
+  if Length(V) > 0 then
+  begin
+    if V[Length(V)] = '%' then
+    begin
+      Val(Copy(V, 1, Length(V) - 1), N, Code);
+      if Code = 0 then
+        Result := N * ARef / 100;
+      Exit;
+    end;
+    if (Length(V) >= 2) and (Copy(V, Length(V) - 1, 2) = 'px') then
+      V := Trim(Copy(V, 1, Length(V) - 2));
+  end;
+  Val(V, N, Code);
+  if Code = 0 then Result := N;
+end;
+
+function ParsePlainNumber(const S: string; const ADefault: Double): Double;
+var
+  N: Double;
+  Code: Integer;
+begin
+  Result := ADefault;
+  Val(Trim(S), N, Code);
+  if Code = 0 then Result := N;
+end;
+
+function TransformOriginOf(const S: TGpComputedStyle; const ARect: TGpLayoutRect): TGpPointF;
+var
+  V: string;
+  Toks: TArray<string>;
+  X, Y: Double;
+  I: Integer;
+  Tok: string;
+begin
+  X := ARect.Left + ARect.Width / 2;
+  Y := ARect.Top + ARect.Height / 2;
+  V := Trim(S.GetPropertyValue('transform-origin'));
+  // '' (initial not materialized in computed style) keeps the 50%/50% defaults above
+  Toks := TokensOf(V);
+  // staged two-value subset (third value = z, ignored): keywords or
+  // lengths/% per axis; a single value sets x, y stays center
+  for I := 0 to Min(High(Toks), 1) do
+  begin
+    Tok := AsciiLowerLocal(Toks[I]);
+    if I = 0 then
+    begin
+      if Tok = 'left' then X := ARect.Left
+      else if Tok = 'right' then X := ARect.Left + ARect.Width
+      else if Tok = 'center' then X := ARect.Left + ARect.Width / 2
+      else X := ARect.Left + ParseLengthRef(Tok, ARect.Width);
+    end
+    else
+    begin
+      if Tok = 'top' then Y := ARect.Top
+      else if Tok = 'bottom' then Y := ARect.Top + ARect.Height
+      else if Tok = 'center' then Y := ARect.Top + ARect.Height / 2
+      else Y := ARect.Top + ParseLengthRef(Tok, ARect.Height);
+    end;
+  end;
+  Result := TGpPointF.Create(X, Y);
+end;
+
+function ParseTransformMatrix(const S: TGpComputedStyle; const ARect: TGpLayoutRect;
+  out AMatrix: TGpMatrix): Boolean;
+var
+  V, Rest, Name, ArgStr: string;
+  P, CloseP: Integer;
+  Args: TArray<string>;
+  M, Next: TGpMatrix;
+  Origin: TGpPointF;
+  A1, A2: Double;
+begin
+  AMatrix := TGpMatrix.Identity;
+  Result := False;
+  V := Trim(S.GetPropertyValue('transform'));
+  if (V = '') or SameText(V, 'none') then Exit;
+  M := TGpMatrix.Identity;
+  Rest := V;
+  while Trim(Rest) <> '' do
+  begin
+    Rest := Trim(Rest);
+    P := Pos('(', Rest);
+    if P <= 0 then Break;
+    Name := AsciiLowerLocal(Trim(Copy(Rest, 1, P - 1)));
+    CloseP := Pos(')', Copy(Rest, P, MaxInt));
+    if CloseP <= 0 then Break;
+    ArgStr := Copy(Rest, P + 1, CloseP - 2);
+    Rest := Copy(Rest, P + CloseP, MaxInt);
+    Args := SplitTopLevel(ArgStr, ',');
+    Next := TGpMatrix.Identity;
+    if (Name = 'translate') or (Name = 'translate3d') then
+    begin
+      A1 := ParseLengthRef(Args[0], ARect.Width);
+      A2 := 0;
+      if Length(Args) > 1 then A2 := ParseLengthRef(Args[1], ARect.Height);
+      Next := TGpMatrix.Translation(A1, A2);
+    end
+    else if Name = 'translatex' then
+      Next := TGpMatrix.Translation(ParseLengthRef(Args[0], ARect.Width), 0)
+    else if Name = 'translatey' then
+      Next := TGpMatrix.Translation(0, ParseLengthRef(Args[0], ARect.Height))
+    else if (Name = 'scale') or (Name = 'scale3d') then
+    begin
+      A1 := ParsePlainNumber(Args[0], 1);
+      A2 := A1;
+      if Length(Args) > 1 then A2 := ParsePlainNumber(Args[1], 1);
+      Next := TGpMatrix.Scaling(A1, A2);
+    end
+    else if Name = 'scalex' then
+      Next := TGpMatrix.Scaling(ParsePlainNumber(Args[0], 1), 1)
+    else if Name = 'scaley' then
+      Next := TGpMatrix.Scaling(1, ParsePlainNumber(Args[0], 1))
+    else if (Name = 'rotate') or (Name = 'rotatez') then
+      Next := TGpMatrix.Rotation(ParseAngleDeg(Args[0]) * Pi / 180)
+    else if (Name = 'rotate3d') then
+      Next := TGpMatrix.Identity // staged: 3d rotations ignored
+    else if (Name = 'skew') then
+    begin
+      A1 := ParseAngleDeg(Args[0]) * Pi / 180;
+      A2 := 0;
+      if Length(Args) > 1 then A2 := ParseAngleDeg(Args[1]) * Pi / 180;
+      Next := TGpMatrix.Create(1, Tan(A2), Tan(A1), 1, 0, 0);
+    end
+    else if Name = 'skewx' then
+      Next := TGpMatrix.Create(1, 0, Tan(ParseAngleDeg(Args[0]) * Pi / 180), 1, 0, 0)
+    else if Name = 'skewy' then
+      Next := TGpMatrix.Create(1, Tan(ParseAngleDeg(Args[0]) * Pi / 180), 0, 1, 0, 0)
+    else if (Name = 'matrix') and (Length(Args) >= 6) then
+      Next := TGpMatrix.Create(
+        ParsePlainNumber(Args[0], 1), ParsePlainNumber(Args[1], 0),
+        ParsePlainNumber(Args[2], 0), ParsePlainNumber(Args[3], 1),
+        ParsePlainNumber(Args[4], 0), ParsePlainNumber(Args[5], 0))
+    else
+      Continue; // unknown/unsupported function: staged skip
+    M := M * Next;
+    Result := True;
+  end;
+  if not Result then Exit;
+  Origin := TransformOriginOf(S, ARect);
+  AMatrix := TGpMatrix.Translation(Origin.X, Origin.Y) * M *
+    TGpMatrix.Translation(-Origin.X, -Origin.Y);
+end;
+
+function OpacityOf(const S: TGpComputedStyle): Double;
+var
+  V: string;
+  N: Double;
+  Code: Integer;
+begin
+  Result := 1;
+  V := Trim(S.GetPropertyValue('opacity'));
+  if V = '' then Exit;
+  if Length(V) > 0 then
+  begin
+    if V[Length(V)] = '%' then
+    begin
+      Val(Copy(V, 1, Length(V) - 1), N, Code);
+      if Code = 0 then Result := N / 100;
+      Exit;
+    end;
+  end;
+  Val(V, N, Code);
+  if Code = 0 then Result := N;
+  if Result < 0 then Result := 0;
+  if Result > 1 then Result := 1;
+end;
+
+function CornerRadiusOf(const S: TGpComputedStyle; const ARect: TGpLayoutRect): TArray<Double>;
+var
+  Corners: array[0..3] of string;
+  I: Integer;
+  Toks: TArray<string>;
+  H, Vv, SumH, SumV, Factor: Double;
+begin
+  SetLength(Result, 8);
+  for I := 0 to 7 do
+    Result[I] := 0;
+  Corners[0] := 'border-top-left-radius';
+  Corners[1] := 'border-top-right-radius';
+  Corners[2] := 'border-bottom-right-radius';
+  Corners[3] := 'border-bottom-left-radius';
+  for I := 0 to 3 do
+  begin
+    Toks := TokensOf(Trim(S.GetPropertyValue(Corners[I])));
+    if Length(Toks) = 0 then Continue;
+    H := ParseLengthRef(Toks[0], ARect.Width);
+    Vv := H;
+    if Length(Toks) > 1 then
+      Vv := ParseLengthRef(Toks[1], ARect.Height);
+    if H < 0 then H := 0;
+    if Vv < 0 then Vv := 0;
+    Result[I * 2] := H;
+    Result[I * 2 + 1] := Vv;
+  end;
+  // spec scale-down so adjacent radii fit the sides (staged: global factor)
+  Factor := 1;
+  SumH := Result[0] + Result[2];
+  if (SumH > 0) and (ARect.Width > 0) and (SumH > ARect.Width) then
+    Factor := Min(Factor, ARect.Width / SumH);
+  SumH := Result[6] + Result[4];
+  if (SumH > 0) and (ARect.Width > 0) and (SumH > ARect.Width) then
+    Factor := Min(Factor, ARect.Width / SumH);
+  SumV := Result[1] + Result[7];
+  if (SumV > 0) and (ARect.Height > 0) and (SumV > ARect.Height) then
+    Factor := Min(Factor, ARect.Height / SumV);
+  SumV := Result[3] + Result[5];
+  if (SumV > 0) and (ARect.Height > 0) and (SumV > ARect.Height) then
+    Factor := Min(Factor, ARect.Height / SumV);
+  if Factor < 1 then
+    for I := 0 to 7 do
+      Result[I] := Result[I] * Factor;
+end;
+
+function IsLengthToken(const S: string): Boolean;
+var
+  V: string;
+  N: Double;
+  Code: Integer;
+begin
+  V := AsciiLowerLocal(Trim(S));
+  Result := False;
+  if V = '0' then Exit(True);
+  if (Length(V) >= 2) and (Copy(V, Length(V) - 1, 2) = 'px') then
+    V := Copy(V, 1, Length(V) - 2)
+  else if (Length(V) > 0) and (V[Length(V)] = '%') then
+    V := Copy(V, 1, Length(V) - 1)
+  else
+    Exit;
+  Val(V, N, Code);
+  Result := Code = 0;
+end;
+
+function ParseShadows(const S: TGpComputedStyle; const ARect: TGpLayoutRect): TArray<TGpRenderItem>;
+var
+  V: string;
+  Parts, Toks: TArray<string>;
+  I, J, NLen: Integer;
+  Lens: TArray<Double>;
+  ColorTok, TokLow: string;
+  DX, DY, Blur, Spread: Double;
+  Inset: Boolean;
+begin
+  Result := nil;
+  V := Trim(S.GetPropertyValue('box-shadow'));
+  if (V = '') or SameText(V, 'none') then Exit;
+  Parts := SplitTopLevel(V, ',');
+  for I := 0 to High(Parts) do
+  begin
+    Toks := TokensOf(Trim(Parts[I]));
+    Lens := nil;
+    ColorTok := '';
+    Inset := False;
+    for J := 0 to High(Toks) do
+    begin
+      TokLow := AsciiLowerLocal(Toks[J]);
+      if TokLow = 'inset' then
+        Inset := True
+      else if IsLengthToken(Toks[J]) then
+      begin
+        SetLength(Lens, Length(Lens) + 1);
+        Lens[High(Lens)] := ParseLengthRef(Toks[J], ARect.Width);
+      end
+      else
+      begin
+        if ColorTok <> '' then
+          ColorTok := ColorTok + ' ';
+        ColorTok := ColorTok + Toks[J];
+      end;
+    end;
+    if Length(Lens) < 2 then Continue;
+    NLen := Length(Lens);
+    DX := Lens[0];
+    DY := Lens[1];
+    Blur := 0;
+    Spread := 0;
+    if NLen > 2 then Blur := Lens[2];
+    if NLen > 3 then Spread := Lens[3];
+    if ColorTok = '' then
+      ColorTok := ResolveCurrentColor(S);
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := TGpRenderItem.CreateBoxShadow(ARect, ColorTok, DX, DY, Blur, Spread, Inset);
+  end;
+end;
+
+procedure AppendStamped(var AOut: TArray<TGpRenderItem>; const AItem: TGpRenderItem;
+  const ATotal: TGpMatrix; const AHasTotal: Boolean; const ARadius: TArray<Double>);
+var
+  It: TGpRenderItem;
+begin
+  It := AItem;
+  if AHasTotal then
+  begin
+    It.Transform := ATotal;
+    It.HasTransform := True;
+  end;
+  case It.Kind of
+    gpRenderBackground, gpRenderBorder, gpRenderImage, gpRenderBoxShadow,
+    gpRenderSelection, gpRenderClip:
+      It.CornerRadius := ARadius;
+  end;
+  AppendItem(AOut, It);
+end;
+
+function StyleLowerOfR(const S: TGpComputedStyle; const AProp: string): string;
+begin
+  Result := AsciiLowerLocal(Trim(S.GetPropertyValue(AProp)));
+end;
+
+function OverflowAxisOf(const S: TGpComputedStyle; const AAxis: string): string;
+begin
+  Result := StyleLowerOfR(S, 'overflow-' + AAxis);
+  if Result = '' then
+    Result := StyleLowerOfR(S, 'overflow');
+  if Result = '' then
+    Result := 'visible';
+end;
+
+function SelectionRangeOf(const ABox: TGpBox): TGpRange;
+var
+  Doc: TGpDocument;
+  Sel: TGpSelection;
+begin
+  Result := nil;
+  if (ABox.SourceNode = nil) or (ABox.SourceNode.OwnerDocument = nil) then Exit;
+  Doc := ABox.SourceNode.OwnerDocument;
+  Sel := Doc.GetSelection;
+  if (Sel = nil) or (Sel.RangeCount = 0) then Exit;
+  Result := Sel.GetRangeAt(0);
+  if (Result = nil) or Result.Collapsed then
+    Result := nil;
+end;
+
+function FragmentSelected(const ABox: TGpBox; const AFrag: TGpTextFragment;
+  const ARange: TGpRange): Boolean;
+var
+  Node: TGpNode;
+  S, E, FirstCmp, LastCmp: Integer;
+begin
+  Result := False;
+  if ARange = nil then Exit;
+  Node := ABox.SourceNode;
+  if Node = nil then Exit;
+  S := AFrag.Offset;
+  E := S + Length(AFrag.Text);
+  if E <= S then Exit;
+  FirstCmp := ARange.ComparePoint(Node, S);
+  LastCmp := ARange.ComparePoint(Node, E - 1);
+  Result := (FirstCmp = 0) or (LastCmp = 0) or ((FirstCmp < 0) and (LastCmp > 0));
+end;
+
+function MaxDescendantRight(const ABox: TGpBox): Double;
+var
+  I: Integer;
+  ChildR: Double;
+begin
+  Result := ABox.Rect.Left + ABox.Rect.Width;
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    ChildR := MaxDescendantRight(ABox.Child(I));
+    if ChildR > Result then
+      Result := ChildR;
+  end;
+end;
+
+function MaxDescendantBottom(const ABox: TGpBox): Double;
+var
+  I: Integer;
+  ChildB: Double;
+begin
+  Result := ABox.Rect.Top + ABox.Rect.Height;
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    ChildB := MaxDescendantBottom(ABox.Child(I));
+    if ChildB > Result then
+      Result := ChildB;
+  end;
+end;
+
+procedure AppendScrollbars(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox;
+  const ATotal: TGpMatrix; const AHasTotal: Boolean);
+var
+  Pad: TGpLayoutRect;
+  OvX, OvY: string;
+  ScrollableW, ScrollableH, ClientW, ClientH: Double;
+  TrackW: Double;
+  ThumbW, ThumbH, ThumbX, ThumbY: Double;
+  HasV, HasH: Boolean;
+begin
+  Pad := PaddingRectOf(ABox);
+  OvX := OverflowAxisOf(ABox.Style, 'x');
+  OvY := OverflowAxisOf(ABox.Style, 'y');
+  ScrollableW := MaxDescendantRight(ABox) - Pad.Left;
+  ScrollableH := MaxDescendantBottom(ABox) - Pad.Top;
+  ClientW := Pad.Width;
+  ClientH := Pad.Height;
+  HasV := ((OvY = 'scroll') or (OvY = 'auto')) and (ScrollableH > ClientH + 0.5);
+  HasH := ((OvX = 'scroll') or (OvX = 'auto')) and (ScrollableW > ClientW + 0.5);
+  TrackW := 15; // staged classic scrollbar thickness
+  if HasV then
+  begin
+    ThumbH := Max(TrackW, ClientH * ClientH / ScrollableH);
+    if ThumbH > ClientH then ThumbH := ClientH;
+    ThumbY := Pad.Top;
+    if ScrollableH > ClientH then
+      ThumbY := Pad.Top + (ABox.ScrollTop / (ScrollableH - ClientH)) * (ClientH - ThumbH);
+    AppendStamped(AOut, TGpRenderItem.CreateScrollbar(
+      TGpLayoutRect.Create(Pad.Left + Pad.Width - TrackW, Pad.Top, TrackW,
+        ClientH - (Ord(HasH) * TrackW)),
+      TGpLayoutRect.Create(Pad.Left + Pad.Width - TrackW, ThumbY, TrackW, ThumbH),
+      'v', 'rgb(240,240,240)', 'rgb(160,160,160)'), ATotal, AHasTotal, nil);
+  end;
+  if HasH then
+  begin
+    ThumbW := Max(TrackW, ClientW * ClientW / ScrollableW);
+    if ThumbW > ClientW then ThumbW := ClientW;
+    ThumbX := Pad.Left;
+    if ScrollableW > ClientW then
+      ThumbX := Pad.Left + (ABox.ScrollLeft / (ScrollableW - ClientW)) * (ClientW - ThumbW);
+    AppendStamped(AOut, TGpRenderItem.CreateScrollbar(
+      TGpLayoutRect.Create(Pad.Left, Pad.Top + Pad.Height - TrackW,
+        ClientW - (Ord(HasV) * TrackW), TrackW),
+      TGpLayoutRect.Create(ThumbX, Pad.Top + Pad.Height - TrackW, ThumbW, TrackW),
+      'h', 'rgb(240,240,240)', 'rgb(160,160,160)'), ATotal, AHasTotal, nil);
+  end;
+end;
+
+procedure AppendInputSelectionItems(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox;
+  const ATag: string; const ATotal: TGpMatrix; const AHasTotal: Boolean);
+var
+  El: TGpElement;
+  Doc: TGpDocument;
+  Value: string;
+  SelAttr, EndAttr: string;
+  SelStart, SelEnd: Integer;
+  HasSelAttrs, Focused: Boolean;
+  Content: TGpLayoutRect;
+  FontSize, LineH: Double;
+  ColorVal, Face: string;
+  Glyphs: TArray<Word>;
+  Advances: TArray<Double>;
+  Prefix: string;
+  I, Lines: Integer;
+  XEnd, XStart, CaretX, CaretY: Double;
+  LastNl: Integer;
+
+  function MeasurePrefix(const AText: string): Double;
+  var
+    J: Integer;
+  begin
+    Result := 0;
+    if AText = '' then Exit;
+    ShapeFragmentGlyphs(ABox, AText, Face, Glyphs, Advances);
+    for J := 0 to High(Advances) do
+      Result := Result + Advances[J];
+  end;
+
+begin
+  El := ABox.Element;
+  if El = nil then Exit;
+  Doc := El.OwnerDocument;
+  Focused := (Doc <> nil) and (Doc.ActiveElement = El);
+  if ATag = 'textarea' then
+    Value := El.TextContent
+  else
+  begin
+    if not El.GetAttribute('value', Value) then
+      Value := '';
+  end;
+  HasSelAttrs := El.GetAttribute('selectionstart', SelAttr) and
+    El.GetAttribute('selectionend', EndAttr);
+  if HasSelAttrs then
+  begin
+    SelStart := Trunc(ParsePlainNumber(SelAttr, 0));
+    SelEnd := Trunc(ParsePlainNumber(EndAttr, 0));
+  end
+  else
+  begin
+    SelStart := Length(Value);
+    SelEnd := Length(Value);
+  end;
+  if SelStart < 0 then SelStart := 0;
+  if SelEnd < SelStart then SelEnd := SelStart;
+  if SelStart > Length(Value) then SelStart := Length(Value);
+  if SelEnd > Length(Value) then SelEnd := Length(Value);
+  if (not Focused) and (not HasSelAttrs) then Exit;
+  Content := ContentRectOf(ABox);
+  FontSize := FontSizePxOf(ABox.Style);
+  LineH := FontSize * 1.2;
+  ColorVal := ResolveCurrentColor(ABox.Style);
+  // selection highlight (staged single-rect approximation for textarea)
+  if SelEnd > SelStart then
+  begin
+    Prefix := Copy(Value, 1, SelStart);
+    Lines := 0;
+    LastNl := 0;
+    for I := 1 to Length(Prefix) do
+      if Prefix[I] = #10 then
+      begin
+        Inc(Lines);
+        LastNl := I;
+      end;
+    XStart := Content.Left + MeasurePrefix(Copy(Prefix, LastNl + 1, MaxInt));
+    Prefix := Copy(Value, 1, SelEnd);
+    var EndLines := 0;
+    var EndLastNl := 0;
+    for I := 1 to Length(Prefix) do
+      if Prefix[I] = #10 then
+      begin
+        Inc(EndLines);
+        EndLastNl := I;
+      end;
+    XEnd := Content.Left + MeasurePrefix(Copy(Prefix, EndLastNl + 1, MaxInt));
+    if EndLines = Lines then
+      AppendStamped(AOut, TGpRenderItem.CreateSelection(
+        TGpLayoutRect.Create(XStart, Content.Top + Lines * LineH,
+          Max(0, XEnd - XStart), LineH), '#b3d7ff'), ATotal, AHasTotal, nil)
+    else
+      AppendStamped(AOut, TGpRenderItem.CreateSelection(
+        TGpLayoutRect.Create(Content.Left, Content.Top + Lines * LineH,
+          Content.Width, (EndLines - Lines + 1) * LineH), '#b3d7ff'), ATotal, AHasTotal, nil);
+  end;
+  // caret at selection end (focused or explicit selection attrs; staged
+  // visibility - blinking is a future render-clock concern)
+  Prefix := Copy(Value, 1, SelEnd);
+  Lines := 0;
+  LastNl := 0;
+  for I := 1 to Length(Prefix) do
+    if Prefix[I] = #10 then
+    begin
+      Inc(Lines);
+      LastNl := I;
+    end;
+  CaretX := Content.Left + MeasurePrefix(Copy(Prefix, LastNl + 1, MaxInt));
+  CaretY := Content.Top + Lines * LineH;
+  AppendStamped(AOut, TGpRenderItem.CreateCaret(
+    TGpLayoutRect.Create(CaretX, CaretY, 2, LineH), ColorVal), ATotal, AHasTotal, nil);
+end;
+
 function StackGroupAndZ(const ABox: TGpBox; out AZ: Integer): Integer;
-// 37.f staged stacking: negative z (positioned) < normal flow <
-// positioned auto/zero < positive z. z-index on non-positioned boxes
-// is ignored except flex/grid items (staged: treated by position only,
-// plus flex/grid parents make children z-ordered — approximated by
-// always honoring z for children of flex/grid containers via AZ sign).
+// 39.d staged CSS 2.1 Appendix E category for a child box:
+//   0 negative z stacking contexts (sorted by z)
+//   1 in-flow block-level (non-positioned, non-float)
+//   2 non-positioned floats
+//   3 in-flow inline-level
+//   4 positioned z-auto/0 and level-0 stacking contexts (opacity/transform)
+//   5 positive z stacking contexts (sorted by z)
+// Subtrees still paint contiguously (staged): true Appendix E interleaves
+// descendant backgrounds across categories. z-index applies only to
+// positioned boxes and flex/grid items (37.f rule retained).
 var
   P, ZV: string;
   Code: Integer;
   N: Double;
-  IsPositioned: Boolean;
+  IsPositioned, IsFlexGridItem, ZAuto: Boolean;
+  FloatStr: string;
 begin
+  AZ := 0;
   P := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('position')));
   IsPositioned := (P = 'relative') or (P = 'absolute') or (P = 'fixed') or (P = 'sticky');
+  IsFlexGridItem := (ABox.ParentBox <> nil) and
+    ((ABox.ParentBox.Kind = gpBoxFlex) or (ABox.ParentBox.Kind = gpBoxGrid));
   ZV := Trim(ABox.Style.GetPropertyValue('z-index'));
+  ZAuto := (ZV = '') or SameText(ZV, 'auto');
+  if not ZAuto then
+  begin
+    Val(ZV, N, Code);
+    if Code = 0 then
+      AZ := Trunc(N)
+    else
+      ZAuto := True;
+  end;
+  if (IsPositioned or IsFlexGridItem) and not ZAuto then
+  begin
+    if AZ < 0 then
+      Result := 0
+    else if AZ > 0 then
+      Result := 5
+    else
+      Result := 4;
+    Exit;
+  end;
   AZ := 0;
-  if (ZV = '') or SameText(ZV, 'auto') then
+  if IsPositioned then
   begin
-    if IsPositioned then
-      Result := 2
-    else
-      Result := 1;
+    Result := 4;
     Exit;
   end;
-  Val(ZV, N, Code);
-  if Code <> 0 then
+  // opacity < 1 / transform form level-0 stacking contexts (staged set)
+  if (OpacityOf(ABox.Style) < 1) or
+    (AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('transform'))) <> 'none') and
+    (Trim(ABox.Style.GetPropertyValue('transform')) <> '') then
   begin
-    if IsPositioned then
-      Result := 2
-    else
-      Result := 1;
+    Result := 4;
     Exit;
   end;
-  AZ := Trunc(N);
-  if (not IsPositioned) and ((ABox.ParentBox = nil) or
-    ((ABox.ParentBox.Kind <> gpBoxFlex) and (ABox.ParentBox.Kind <> gpBoxGrid))) then
+  FloatStr := StyleLowerOfR(ABox.Style, 'float');
+  if (FloatStr <> 'none') and (FloatStr <> '') then
   begin
-    Result := 1;
-    AZ := 0;
-    Exit;
-  end;
-  if AZ < 0 then
-    Result := 0
-  else if AZ > 0 then
-    Result := 3
-  else
     Result := 2;
+    Exit;
+  end;
+  case ABox.Kind of
+    gpBoxInline, gpBoxInlineText, gpBoxReplaced, gpBoxAnonymousInline,
+    gpBoxMarker, gpBoxSvg, gpBoxSvgShape:
+      Result := 3;
+  else
+    Result := 1;
+  end;
 end;
 
 function OverflowClips(const ABox: TGpBox): Boolean;
@@ -884,20 +1786,43 @@ begin
     (ATag = 'polyline') or (ATag = 'polygon') or (ATag = 'path');
 end;
 
-procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>);
+procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
+  const AParentM: TGpMatrix; const AHasParentM: Boolean);
 var
   I, J: Integer;
   Tag, Bg, Fill, Stroke: string;
   Order: TArray<TGpBox>;
   GroupA, GroupB, ZA, ZB: Integer;
   TmpBox: TGpBox;
+  OwnM, TotalM: TGpMatrix;
+  HasOwn, HasTotal, Grouped, Clipped: Boolean;
+  Alpha: Double;
+  Radius: TArray<Double>;
+  Shadows: TArray<TGpRenderItem>;
 begin
   if ABox.Kind = gpBoxNone then Exit;
+  // 39.d: accumulated CSS transform (own transform over ancestors)
+  HasOwn := ParseTransformMatrix(ABox.Style, ABox.Rect, OwnM);
+  if AHasParentM and HasOwn then
+  begin
+    TotalM := AParentM * OwnM;
+    HasTotal := True;
+  end
+  else if AHasParentM then
+  begin
+    TotalM := AParentM;
+    HasTotal := True;
+  end
+  else
+  begin
+    TotalM := OwnM;
+    HasTotal := HasOwn;
+  end;
   // 39.b: inline text and markers paint as glyph-run text items
   // (per-fragment when the IFC placed atoms, else one fallback item).
   if (ABox.Kind = gpBoxInlineText) or (ABox.Kind = gpBoxMarker) then
   begin
-    AppendTextItems(AOut, ABox);
+    AppendTextItems(AOut, ABox, TotalM, HasTotal);
     Exit;
   end;
   if ABox.Element <> nil then
@@ -915,16 +1840,27 @@ begin
       Fill := 'black';
     Fill := ResolveGradientFill(ABox, Fill);
     Stroke := SvgPaintValue(ABox, 'stroke');
-    AppendItem(AOut, TGpRenderItem.CreateSvgShape(ABox.Rect, Tag, Fill, Stroke, ABox.SvgPoints));
+    AppendStamped(AOut, TGpRenderItem.CreateSvgShape(ABox.Rect, Tag, Fill, Stroke, ABox.SvgPoints),
+      TotalM, HasTotal, nil);
     Exit; // shapes have no painted children (staged)
   end;
-  AppendItem(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, ABox.Rect, Tag));
-  // background-color: emit gpRenderBackground when set (not transparent/empty); staged, no paint order beyond
+  Radius := CornerRadiusOf(ABox.Style, ABox.Rect);
+  Alpha := OpacityOf(ABox.Style);
+  Grouped := Alpha < 1;
+  if Grouped then
+    AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
+  AppendStamped(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, ABox.Rect, Tag), TotalM, HasTotal, nil);
+  // 39.d box-shadows paint behind the background (outset; inset staged in painters)
+  Shadows := ParseShadows(ABox.Style, ABox.Rect);
+  for I := 0 to High(Shadows) do
+    AppendStamped(AOut, Shadows[I], TotalM, HasTotal, Radius);
+  // background-color: emit gpRenderBackground when set (not transparent/empty)
   if (ABox.Style.HasProperty('background-color')) then
   begin
     Bg := Trim(ABox.Style.GetPropertyValue('background-color'));
     if (Bg <> '') and (AsciiLowerLocal(Bg) <> 'transparent') then
-      AppendItem(AOut, TGpRenderItem.CreateBackground(ABox.Kind, ABox.Rect, Tag, Bg));
+      AppendStamped(AOut, TGpRenderItem.CreateBackground(ABox.Kind, ABox.Rect, Tag, Bg),
+        TotalM, HasTotal, Radius);
   end;
   // 39.a border: emit gpRenderBorder with per-side widths/colors/styles
   // (top,right,bottom,left; currentColor resolved; Color = left color)
@@ -948,7 +1884,8 @@ begin
     Styles[1] := BorderSideStyle(ABox.Style, 'right');
     Styles[2] := BorderSideStyle(ABox.Style, 'bottom');
     Styles[3] := BorderSideStyle(ABox.Style, 'left');
-    AppendItem(AOut, TGpRenderItem.CreateBorder(ABox.Kind, ABox.Rect, Tag, Colors[3], Widths, Colors, Styles));
+    AppendStamped(AOut, TGpRenderItem.CreateBorder(ABox.Kind, ABox.Rect, Tag, Colors[3], Widths, Colors, Styles),
+      TotalM, HasTotal, Radius);
   end;
   // 39.c image: <img> replaced boxes paint their content rect
   if (ABox.Kind = gpBoxReplaced) and (Tag = 'img') then
@@ -959,13 +1896,18 @@ begin
     var Fit := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('object-fit')));
     if Fit = '' then
       Fit := 'fill';
-    AppendItem(AOut, TGpRenderItem.CreateImage(ContentRectOf(ABox), Trim(ImgSrc),
-      ImageBytesOf(ABox), Fit));
+    AppendStamped(AOut, TGpRenderItem.CreateImage(ContentRectOf(ABox), Trim(ImgSrc),
+      ImageBytesOf(ABox), Fit), TotalM, HasTotal, Radius);
   end;
-  // 37.g: overflow clipping recorded before descendants (staged: both axes)
-  if OverflowClips(ABox) then
-    AppendItem(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox)));
-  // 37.f stacking order among children (stable): neg-z, normal, auto/0, pos-z
+  // 39.e input/textarea selection highlight + caret (inside any clip)
+  if (ABox.Kind = gpBoxReplaced) and ((Tag = 'input') or (Tag = 'textarea')) then
+    AppendInputSelectionItems(AOut, ABox, Tag, TotalM, HasTotal);
+  // 37.g/39.d: overflow clipping wraps descendants (both axes staged)
+  Clipped := OverflowClips(ABox);
+  if Clipped then
+    AppendStamped(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox)), TotalM, HasTotal, Radius);
+  // 39.d stacking categories among children (stable): neg-z, block, float,
+  // inline, level-0, pos-z (37.f rule generalized to Appendix E stages)
   SetLength(Order, ABox.ChildCount);
   for I := 0 to ABox.ChildCount - 1 do
     Order[I] := ABox.Child(I);
@@ -982,13 +1924,19 @@ begin
       end;
     end;
   for I := 0 to High(Order) do
-    CollectBox(Order[I], AOut);
+    CollectBox(Order[I], AOut, TotalM, HasTotal);
+  if Clipped then
+    AppendStamped(AOut, TGpRenderItem.CreateClipEnd, TotalM, HasTotal, nil);
+  // 39.e scrollbars paint over the content (outside the clip)
+  AppendScrollbars(AOut, ABox, TotalM, HasTotal);
+  if Grouped then
+    AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
 end;
 
 class function TGpRender.BuildDisplayList(const ABox: TGpBox): TGpDisplayList;
 begin
   Result.FItems := nil;
-  CollectBox(ABox, Result.FItems);
+  CollectBox(ABox, Result.FItems, TGpMatrix.Identity, False);
 end;
 
 class function TGpRender.CollectRects(const ABox: TGpBox): TArray<TGpLayoutRect>;
@@ -1007,6 +1955,149 @@ begin
       Inc(N);
     end;
   SetLength(Result, N);
+end;
+
+// ---------- 39.f textual dump (snapshot tests) ----------
+
+function DumpNum(const V: Double): string;
+begin
+  if Abs(V - Round(V)) < 0.0005 then
+    Result := IntToStr(Round(V))
+  else
+  begin
+    Result := FormatFloat('0.###', V);
+    if FormatSettings.DecimalSeparator <> '.' then
+      Result := StringReplace(Result, FormatSettings.DecimalSeparator, '.', [rfReplaceAll]);
+  end;
+end;
+
+function DumpRect(const R: TGpLayoutRect): string;
+begin
+  Result := DumpNum(R.Left) + ',' + DumpNum(R.Top) + ',' + DumpNum(R.Width) + ',' + DumpNum(R.Height);
+end;
+
+function DumpKindName(const AKind: TGpRenderItemKind): string;
+begin
+  case AKind of
+    gpRenderBoxRect: Result := 'boxrect';
+    gpRenderBackground: Result := 'background';
+    gpRenderBorder: Result := 'border';
+    gpRenderClip: Result := 'clip';
+    gpRenderSvgShape: Result := 'svgshape';
+    gpRenderText: Result := 'text';
+    gpRenderImage: Result := 'image';
+    gpRenderClipEnd: Result := 'clip-end';
+    gpRenderOpacityGroup: Result := 'opacity-group';
+    gpRenderOpacityEnd: Result := 'opacity-end';
+    gpRenderBoxShadow: Result := 'box-shadow';
+    gpRenderSelection: Result := 'selection';
+    gpRenderCaret: Result := 'caret';
+    gpRenderScrollbar: Result := 'scrollbar';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function DumpJoinDoubles(const AValues: TArray<Double>): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(AValues) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Result := Result + DumpNum(AValues[I]);
+  end;
+end;
+
+function DumpJoinStrings(const AValues: TArray<string>): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(AValues) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Result := Result + AValues[I];
+  end;
+end;
+
+class function TGpRender.Dump(const AList: TGpDisplayList): string;
+var
+  I: Integer;
+  It: TGpRenderItem;
+  Line: string;
+  K: Integer;
+  HasRadius: Boolean;
+begin
+  Result := '';
+  for I := 0 to AList.Count - 1 do
+  begin
+    It := AList.Item(I);
+    Line := DumpKindName(It.Kind);
+    if It.Tag <> '' then
+      Line := Line + ' ' + It.Tag;
+    case It.Kind of
+      gpRenderBoxRect:
+        Line := Line + ' ' + DumpRect(It.Rect);
+      gpRenderBackground:
+        Line := Line + ' ' + DumpRect(It.Rect) + ' ' + It.Color;
+      gpRenderBorder:
+        begin
+          Line := Line + ' ' + DumpRect(It.Rect) +
+            ' w[' + DumpJoinDoubles(It.BorderWidths) + ']' +
+            ' s[' + DumpJoinStrings(It.BorderStyles) + ']' +
+            ' c[' + DumpJoinStrings(It.BorderColors) + ']';
+        end;
+      gpRenderClip:
+        Line := Line + ' ' + DumpRect(It.Rect);
+      gpRenderSvgShape:
+        Line := Line + ' ' + DumpRect(It.Rect) + ' fill=' + It.Color + ' stroke=' + It.StrokeColor;
+      gpRenderText:
+        begin
+          Line := Line + ' ' + DumpRect(It.Rect) + ' "' + It.Text + '"' +
+            ' size=' + DumpNum(It.FontSizePx) + ' color=' + It.Color +
+            ' glyphs=' + IntToStr(Length(It.Glyphs));
+          if Length(It.DecorationLines) > 0 then
+            Line := Line + ' deco=' + DumpJoinStrings(It.DecorationLines);
+        end;
+      gpRenderImage:
+        Line := Line + ' ' + DumpRect(It.Rect) + ' bytes=' + IntToStr(Length(It.ImageBytes)) +
+          ' fit=' + It.ObjectFit + ' src=' + It.Src;
+      gpRenderOpacityGroup:
+        Line := Line + ' opacity=' + DumpNum(It.Opacity);
+      gpRenderBoxShadow:
+        Line := Line + ' ' + DumpRect(It.Rect) +
+          ' dx=' + DumpNum(It.ShadowOffsetX) + ' dy=' + DumpNum(It.ShadowOffsetY) +
+          ' blur=' + DumpNum(It.ShadowBlur) + ' spread=' + DumpNum(It.ShadowSpread) +
+          ' color=' + It.ShadowColor + ' inset=' + IntToStr(Ord(It.ShadowInset));
+      gpRenderSelection:
+        Line := Line + ' ' + DumpRect(It.Rect) + ' ' + It.Color;
+      gpRenderCaret:
+        Line := Line + ' ' + DumpRect(It.Rect) + ' ' + It.Color;
+      gpRenderScrollbar:
+        Line := Line + ' ' + DumpRect(It.Rect) + ' thumb=' + DumpRect(It.ThumbRect);
+    else
+      begin
+        // clip-end / opacity-end: kind name only
+      end;
+    end;
+    HasRadius := False;
+    for K := 0 to High(It.CornerRadius) do
+      if It.CornerRadius[K] > 0 then
+        HasRadius := True;
+    if HasRadius then
+      Line := Line + ' radius[' + DumpJoinDoubles(It.CornerRadius) + ']';
+    if It.HasTransform then
+      Line := Line + ' transform[' + DumpNum(It.Transform.A) + ',' + DumpNum(It.Transform.B) + ',' +
+        DumpNum(It.Transform.C) + ',' + DumpNum(It.Transform.D) + ',' +
+        DumpNum(It.Transform.E) + ',' + DumpNum(It.Transform.F) + ']';
+    if I > 0 then
+      Result := Result + #10;
+    Result := Result + Line;
+  end;
 end;
 
 end.

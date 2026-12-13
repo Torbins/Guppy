@@ -55,6 +55,82 @@ begin
   Result := Trim(S);
 end;
 
+function AlphaMulSkia(const AColor: TGpRgba; const AFactor: Double): TGpRgba;
+begin
+  Result := AColor;
+  Result.A := Byte(Max(0, Min(255, Round(AColor.A * AFactor))));
+end;
+
+function IntersectRectSkia(const A, B: TGpRectF): TGpRectF;
+var
+  L, T, Rr, Btm: Double;
+begin
+  L := Max(A.Left, B.Left);
+  T := Max(A.Top, B.Top);
+  Rr := Min(A.Left + A.Width, B.Left + B.Width);
+  Btm := Min(A.Top + A.Height, B.Top + B.Height);
+  Result := TGpRectF.Create(L, T, Max(0, Rr - L), Max(0, Btm - T));
+end;
+
+function ItemAabbSkia(const AItem: TGpRenderItem): TGpRectF;
+var
+  Pts: array[0..3] of TPointF;
+  I: Integer;
+  MinX, MinY, MaxX, MaxY: Double;
+  function Xf(const AX, AY: Double): TPointF;
+  begin
+    if AItem.HasTransform then
+      Result := TPointF.Create(Single(AItem.Transform.A * AX + AItem.Transform.C * AY + AItem.Transform.E),
+        Single(AItem.Transform.B * AX + AItem.Transform.D * AY + AItem.Transform.F))
+    else
+      Result := TPointF.Create(Single(AX), Single(AY));
+  end;
+begin
+  Pts[0] := Xf(AItem.Rect.Left, AItem.Rect.Top);
+  Pts[1] := Xf(AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top);
+  Pts[2] := Xf(AItem.Rect.Left, AItem.Rect.Top + AItem.Rect.Height);
+  Pts[3] := Xf(AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top + AItem.Rect.Height);
+  MinX := Pts[0].X; MinY := Pts[0].Y; MaxX := MinX; MaxY := MinY;
+  for I := 1 to 3 do
+  begin
+    if Pts[I].X < MinX then MinX := Pts[I].X;
+    if Pts[I].Y < MinY then MinY := Pts[I].Y;
+    if Pts[I].X > MaxX then MaxX := Pts[I].X;
+    if Pts[I].Y > MaxY then MaxY := Pts[I].Y;
+  end;
+  Result := TGpRectF.Create(MinX, MinY, MaxX - MinX, MaxY - MinY);
+end;
+
+procedure SkFillRectC(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const ARect: TGpRectF; const ARadius: TArray<Double>; const ADelta: Double;
+  const AColor: TGpRgba; const AClip: TGpRectF; const AHasClip: Boolean);
+var
+  R: TGpRectF;
+  RX, RY: Single;
+  I: Integer;
+  TR: TRectF;
+begin
+  R := ARect;
+  if AHasClip then
+    R := IntersectRectSkia(R, AClip);
+  if (R.Width <= 0) or (R.Height <= 0) then Exit;
+  TR := TRectF.Create(R.Left, R.Top, R.Left + R.Width, R.Top + R.Height);
+  RX := 0;
+  RY := 0;
+  for I := 0 to 3 do
+  begin
+    if (I * 2) < Length(ARadius) then
+      RX := Max(RX, Single(ARadius[I * 2] + ADelta));
+    if (I * 2 + 1) < Length(ARadius) then
+      RY := Max(RY, Single(ARadius[I * 2 + 1] + ADelta));
+  end;
+  APaint.Color := SkColor(AColor);
+  if (RX > 0) or (RY > 0) then
+    ACanvas.DrawRoundRect(TR, RX, RY, APaint)
+  else
+    ACanvas.DrawRect(TR, APaint);
+end;
+
 procedure SkFillRect(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
   const AX, AY, AW, AH: Single; const AColor: TGpRgba);
 begin
@@ -65,7 +141,8 @@ end;
 
 procedure PaintBorderRunSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
   const AHoriz: Boolean; const AX, AY, ALength, AThickness: Single;
-  const AStyle: string; const AColor: TGpRgba);
+  const AStyle: string; const AColor: TGpRgba;
+  const AClip: TGpRectF; const AHasClip: Boolean);
 var
   Pos, DashLen, Step: Single;
 begin
@@ -86,21 +163,21 @@ begin
     while Pos < ALength do
     begin
       if AHoriz then
-        SkFillRect(ACanvas, APaint, AX + Pos, AY, System.Math.Min(DashLen, ALength - Pos), AThickness, AColor)
+        SkFillRectC(ACanvas, APaint, TGpRectF.Create(AX + Pos, AY, System.Math.Min(DashLen, ALength - Pos), AThickness), nil, 0, AColor, AClip, AHasClip)
       else
-        SkFillRect(ACanvas, APaint, AX, AY + Pos, AThickness, System.Math.Min(DashLen, ALength - Pos), AColor);
+        SkFillRectC(ACanvas, APaint, TGpRectF.Create(AX, AY + Pos, AThickness, System.Math.Min(DashLen, ALength - Pos)), nil, 0, AColor, AClip, AHasClip);
       Pos := Pos + Step;
     end;
     Exit;
   end;
   if AHoriz then
-    SkFillRect(ACanvas, APaint, AX, AY, ALength, AThickness, AColor)
+    SkFillRectC(ACanvas, APaint, TGpRectF.Create(AX, AY, ALength, AThickness), nil, 0, AColor, AClip, AHasClip)
   else
-    SkFillRect(ACanvas, APaint, AX, AY, AThickness, ALength, AColor);
+    SkFillRectC(ACanvas, APaint, TGpRectF.Create(AX, AY, AThickness, ALength), nil, 0, AColor, AClip, AHasClip);
 end;
 
 procedure PaintBorderSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
-  const AItem: TGpRenderItem);
+  const AItem: TGpRenderItem; const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double);
 var
   R: TGpRectF;
   Col: TGpRgba;
@@ -108,7 +185,7 @@ var
   StyleV: string;
 begin
   if Length(AItem.BorderWidths) < 4 then Exit;
-  R := AItem.Rect;
+  R := ItemAabbSkia(AItem); // staged: borders on the transform AABB
   WT := Round(AItem.BorderWidths[0]);
   WR := Round(AItem.BorderWidths[1]);
   WB := Round(AItem.BorderWidths[2]);
@@ -124,22 +201,23 @@ begin
     if (I >= Length(AItem.BorderColors)) or
       (not TGpColor.TryParseCssColorRgba(AItem.BorderColors[I], Col)) then
       Continue;
+    Col := AlphaMulSkia(Col, AAlpha);
     case I of
       0:
-        PaintBorderRunSkia(ACanvas, APaint, True, R.Left, R.Top, R.Width, WT, StyleV, Col);
+        PaintBorderRunSkia(ACanvas, APaint, True, R.Left, R.Top, R.Width, WT, StyleV, Col, AClip, AHasClip);
       1:
         PaintBorderRunSkia(ACanvas, APaint, False, R.Left + R.Width - WR, R.Top + WT,
-          R.Height - WT - WB, WR, StyleV, Col);
+          R.Height - WT - WB, WR, StyleV, Col, AClip, AHasClip);
       2:
-        PaintBorderRunSkia(ACanvas, APaint, True, R.Left, R.Top + R.Height - WB, R.Width, WB, StyleV, Col);
+        PaintBorderRunSkia(ACanvas, APaint, True, R.Left, R.Top + R.Height - WB, R.Width, WB, StyleV, Col, AClip, AHasClip);
     else
-      PaintBorderRunSkia(ACanvas, APaint, False, R.Left, R.Top + WT, R.Height - WT - WB, WL, StyleV, Col);
+      PaintBorderRunSkia(ACanvas, APaint, False, R.Left, R.Top + WT, R.Height - WT - WB, WL, StyleV, Col, AClip, AHasClip);
     end;
   end;
 end;
 
 procedure PaintTextSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
-  const AItem: TGpRenderItem);
+  const AItem: TGpRenderItem; const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double);
 var
   Col, DecoCol: TGpRgba;
   Face: string;
@@ -170,11 +248,14 @@ begin
   Typeface := System.Skia.TSkTypeface.MakeFromName(Face,
     System.Skia.TSkFontStyle.Create(Weight, 5, Slant));
   Font := System.Skia.TSkFont.Create(Typeface, AItem.FontSizePx);
+  Col := AlphaMulSkia(Col, AAlpha);
   APaint.Color := SkColor(Col);
-  Baseline := AItem.Rect.Top + AItem.FontSizePx * 0.8;
-  ACanvas.DrawSimpleText(AItem.Text, AItem.Rect.Left, Baseline, Font, APaint);
+  var Aabb := ItemAabbSkia(AItem);
+  Baseline := Aabb.Top + AItem.FontSizePx * 0.8;
+  ACanvas.DrawSimpleText(AItem.Text, Aabb.Left, Baseline, Font, APaint);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
+  Col := AlphaMulSkia(Col, AAlpha);
   Thick := AItem.DecorationThicknessPx;
   if Thick < 1 then
     Thick := 1;
@@ -190,41 +271,53 @@ begin
         Y := Baseline + AItem.FontSizePx * 0.15;
     end
     else if Line = 'overline' then
-      Y := AItem.Rect.Top
+      Y := Aabb.Top
     else if Line = 'line-through' then
       Y := Baseline - AItem.FontSizePx * 0.2
     else
       Continue;
-    PaintBorderRunSkia(ACanvas, APaint, True, AItem.Rect.Left, Y, AItem.Rect.Width, Thick,
-      AItem.DecorationStyle, Col);
+    PaintBorderRunSkia(ACanvas, APaint, True, Aabb.Left, Y, Aabb.Width, Thick,
+      AItem.DecorationStyle, Col, AClip, AHasClip);
   end;
 end;
 
 procedure PaintImageSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
-  const AItem: TGpRenderItem);
+  const AItem: TGpRenderItem; const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double);
 var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
+  Aabb: TGpRectF;
   X0, Y0, X1, Y1, DX, DY, SX, SY: Integer;
 begin
   if Length(AItem.ImageBytes) = 0 then Exit;
   if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
   if (W <= 0) or (H <= 0) then Exit;
-  X0 := Round(AItem.Rect.Left);
-  Y0 := Round(AItem.Rect.Top);
-  X1 := Round(AItem.Rect.Left + AItem.Rect.Width);
-  Y1 := Round(AItem.Rect.Top + AItem.Rect.Height);
+  Aabb := ItemAabbSkia(AItem); // staged: transformed images use the AABB
+  X0 := Round(Aabb.Left);
+  Y0 := Round(Aabb.Top);
+  X1 := Round(Aabb.Left + Aabb.Width);
+  Y1 := Round(Aabb.Top + Aabb.Height);
+  if AHasClip then
+  begin
+    X0 := Max(X0, Round(AClip.Left));
+    Y0 := Max(Y0, Round(AClip.Top));
+    X1 := Min(X1, Round(AClip.Left + AClip.Width));
+    Y1 := Min(Y1, Round(AClip.Top + AClip.Height));
+  end;
   if (X1 <= X0) or (Y1 <= Y0) then Exit;
   for DY := Y0 to Y1 - 1 do
   begin
-    SY := (DY - Y0) * H div (Y1 - Y0);
+    SY := (DY - Round(Aabb.Top)) * H div Max(1, Round(Aabb.Height));
     if SY >= H then SY := H - 1;
+    if SY < 0 then SY := 0;
     for DX := X0 to X1 - 1 do
     begin
-      SX := (DX - X0) * W div (X1 - X0);
+      SX := (DX - Round(Aabb.Left)) * W div Max(1, Round(Aabb.Width));
       if SX >= W then SX := W - 1;
+      if SX < 0 then SX := 0;
       // staged: one fill per destination pixel
-      SkFillRect(ACanvas, APaint, DX, DY, 1, 1, Pixels[SY * W + SX]);
+      SkFillRectC(ACanvas, APaint, TGpRectF.Create(DX, DY, 1, 1), nil, 0,
+        AlphaMulSkia(Pixels[SY * W + SX], AAlpha), AClip, False);
     end;
   end;
 end;
@@ -236,6 +329,12 @@ var
   It: TGpRenderItem;
   Col: TGpRgba;
   Paint: System.Skia.ISkPaint;
+  ClipStack: TArray<TGpRectF>;
+  AlphaStack: TArray<Double>;
+  CurClip: TGpRectF;
+  HasClip: Boolean;
+  CurAlpha: Double;
+  ShadowRect: TGpRectF;
 begin
   Result := False;
   if ACanvas = nil then Exit;
@@ -244,23 +343,80 @@ begin
     Paint := System.Skia.TSkPaint.Create;
     Paint.Style := System.Skia.TSkPaintStyle.Fill;
     Paint.AntiAlias := False;
-    // staged paint order: display-list order (39.a-c kinds added)
+    ClipStack := nil;
+    AlphaStack := nil;
+    // staged paint order: display-list order (39.d kinds added;
+    // opacity applied per-item via paint alpha, not true groups)
     for I := 0 to ADisplayList.Count - 1 do
     begin
       It := ADisplayList.Item(I);
-      if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
-      begin
-        Paint.Color := SkColor(Col);
-        ACanvas.DrawRect(TRectF.Create(It.Rect.Left, It.Rect.Top,
-          It.Rect.Left + It.Rect.Width, It.Rect.Top + It.Rect.Height), Paint);
-      end
-      else if It.Kind = gpRenderBorder then
-        PaintBorderSkia(ACanvas, Paint, It)
-      else if It.Kind = gpRenderText then
-        PaintTextSkia(ACanvas, Paint, It)
-      else if It.Kind = gpRenderImage then
-        PaintImageSkia(ACanvas, Paint, It);
-      // gpRenderSvgShape/gpRenderClip: staged out in this sink (39.d)
+      HasClip := Length(ClipStack) > 0;
+      if HasClip then
+        CurClip := ClipStack[High(ClipStack)];
+      CurAlpha := 1;
+      var AI: Integer;
+      for AI := 0 to High(AlphaStack) do
+        CurAlpha := CurAlpha * AlphaStack[AI];
+      case It.Kind of
+        gpRenderBackground:
+          if TGpColor.TryParseCssColorRgba(It.Color, Col) then
+            SkFillRectC(ACanvas, Paint, ItemAabbSkia(It), It.CornerRadius, 0,
+              AlphaMulSkia(Col, CurAlpha), CurClip, HasClip);
+        gpRenderBorder:
+          PaintBorderSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
+        gpRenderText:
+          PaintTextSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
+        gpRenderImage:
+          PaintImageSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
+        gpRenderBoxShadow:
+          if (not It.ShadowInset) and TGpColor.TryParseCssColorRgba(It.ShadowColor, Col) then
+          begin
+            ShadowRect := ItemAabbSkia(It);
+            ShadowRect.Left := ShadowRect.Left - It.ShadowSpread + It.ShadowOffsetX;
+            ShadowRect.Top := ShadowRect.Top - It.ShadowSpread + It.ShadowOffsetY;
+            ShadowRect.Width := ShadowRect.Width + 2 * It.ShadowSpread;
+            ShadowRect.Height := ShadowRect.Height + 2 * It.ShadowSpread;
+            SkFillRectC(ACanvas, Paint, ShadowRect, It.CornerRadius, It.ShadowSpread,
+              AlphaMulSkia(Col, CurAlpha), CurClip, HasClip);
+          end;
+        gpRenderSelection, gpRenderCaret:
+          if TGpColor.TryParseCssColorRgba(It.Color, Col) then
+            SkFillRectC(ACanvas, Paint, ItemAabbSkia(It), It.CornerRadius, 0,
+              AlphaMulSkia(Col, CurAlpha), CurClip, HasClip);
+        gpRenderScrollbar:
+          begin
+            if TGpColor.TryParseCssColorRgba(It.Color, Col) then
+              SkFillRectC(ACanvas, Paint, ItemAabbSkia(It), nil, 0,
+                AlphaMulSkia(Col, CurAlpha), CurClip, HasClip);
+            if TGpColor.TryParseCssColorRgba(It.StrokeColor, Col) then
+            begin
+              var ThumbItem := It;
+              ThumbItem.Rect := It.ThumbRect;
+              SkFillRectC(ACanvas, Paint, ItemAabbSkia(ThumbItem), nil, 0,
+                AlphaMulSkia(Col, CurAlpha), CurClip, HasClip);
+            end;
+          end;
+        gpRenderClip:
+          begin
+            var CR := ItemAabbSkia(It);
+            if HasClip then
+              CR := IntersectRectSkia(CR, CurClip);
+            SetLength(ClipStack, Length(ClipStack) + 1);
+            ClipStack[High(ClipStack)] := CR;
+          end;
+        gpRenderClipEnd:
+          if Length(ClipStack) > 0 then
+            SetLength(ClipStack, Length(ClipStack) - 1);
+        gpRenderOpacityGroup:
+          begin
+            SetLength(AlphaStack, Length(AlphaStack) + 1);
+            AlphaStack[High(AlphaStack)] := It.Opacity;
+          end;
+        gpRenderOpacityEnd:
+          if Length(AlphaStack) > 0 then
+            SetLength(AlphaStack, Length(AlphaStack) - 1);
+      end;
+      // gpRenderSvgShape: staged out in this sink (39.d)
     end;
     Result := True;
   except

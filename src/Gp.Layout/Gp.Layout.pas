@@ -25,6 +25,7 @@ type
   TGpStyledTree = class(TGpTree)
   private
     FElement: TGpElement;
+    FNode: TGpNode; // source DOM node (39.e: selection mapping for boxes)
     FStyle: TGpComputedStyle;
     FText: string; // text-node data when IsText (36.a)
     FIsText: Boolean;
@@ -38,6 +39,7 @@ type
       const AMediaContext: TGpMediaContext): TGpStyledTree; static;
     class function BuildDefault(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpStyledTree; static;
     property Element: TGpElement read FElement;
+    property Node: TGpNode read FNode;
     property Style: TGpComputedStyle read FStyle;
     // True for text/CDATA styled nodes (Element is nil, Text is the data,
     // Style is the parent element's computed style); comments and other
@@ -80,12 +82,14 @@ type
   TGpTextFragment = record
     Rect: TGpLayoutRect;
     Text: string;
+    Offset: Integer; // UTF-16 offset of Text within the source text box (39.e)
   end;
 
   TGpBox = class(TGpTree)
   private
     FKind: TGpBoxKind;
     FElement: TGpElement;
+    FSourceNode: TGpNode; // non-owning source DOM node (39.e selection mapping)
     FStyle: TGpComputedStyle;
     FRect: TGpLayoutRect;
     FText: string; // text for inline-text/marker/generated-content boxes, '' otherwise
@@ -116,6 +120,7 @@ type
     class procedure ReleaseToPool(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
     property Kind: TGpBoxKind read FKind;
     property Element: TGpElement read FElement;
+    property SourceNode: TGpNode read FSourceNode;
     property Style: TGpComputedStyle read FStyle;
     property Rect: TGpLayoutRect read FRect;
     property Text: string read FText;
@@ -166,6 +171,7 @@ var
 begin
   Result := TGpStyledTree.Create;
   Result.FElement := AElement;
+  Result.FNode := AElement;
   Result.FSheets := ASheets;
   Result.FMediaContext := AMediaContext;
   if AElement = nil then
@@ -187,6 +193,7 @@ begin
       // 36.a: text runs enter the styled tree (comments/PI/doctype do not)
       ChildTree := TGpStyledTree.Create;
       ChildTree.FIsText := True;
+      ChildTree.FNode := N;
       ChildTree.FText := TGpText(N).Data;
       ChildTree.FStyle := Result.FStyle;
       ChildTree.FSheets := ASheets;
@@ -324,6 +331,7 @@ begin
     Exit;
   ABox.FKind := gpBoxNone;
   ABox.FElement := nil;
+  ABox.FSourceNode := nil;
   ABox.FStyle := TGpComputedStyle.Create(nil);
   ABox.FRect := Default(TGpLayoutRect);
   ABox.FText := '';
@@ -872,11 +880,13 @@ begin
   if ATree.IsText then
   begin
     B.FKind := gpBoxInlineText;
+    B.FSourceNode := ATree.Node;
     B.FText := ATree.FText;
     B.FStyle := ATree.FStyle;
     Exit(B);
   end;
   B.FElement := ATree.Element;
+  B.FSourceNode := ATree.Node;
   B.FStyle := ATree.Style;
   B.FKind := BoxKindForStyle(ATree.Style, ATree.Element);
   if B.FKind = gpBoxNone then
@@ -1538,6 +1548,7 @@ type
     IsSpace: Boolean;
     IsBreak: Boolean;
     VAlign: string;
+    SrcOffset: Integer; // UTF-16 offset within Src.Text (39.e)
   end;
 
 function FontSizeOf(const AStyle: TGpComputedStyle): Double;
@@ -1607,7 +1618,7 @@ end;
 procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAtoms: TArray<TGpInlineAtom>);
 
   procedure AppendAtom(const ASrc: TGpBox; const AText: string; const AW, AH: Double;
-    const AIsSpace, AIsBreak: Boolean);
+    const AIsSpace, AIsBreak: Boolean; const AOffset: Integer = 0);
   begin
     SetLength(AAtoms, Length(AAtoms) + 1);
     AAtoms[High(AAtoms)].Src := ASrc;
@@ -1616,6 +1627,7 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAto
     AAtoms[High(AAtoms)].H := AH;
     AAtoms[High(AAtoms)].X := 0;
     AAtoms[High(AAtoms)].Y := 0;
+    AAtoms[High(AAtoms)].SrcOffset := AOffset;
     AAtoms[High(AAtoms)].IsSpace := AIsSpace;
     AAtoms[High(AAtoms)].IsBreak := AIsBreak;
     if ASrc <> nil then
@@ -1632,13 +1644,14 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAto
     S: string;
     I: Integer;
     Word: string;
+    WordStart: Integer;
     InSpaceRun: Boolean;
 
     procedure FlushWord;
     begin
       if Word <> '' then
       begin
-        AppendAtom(ABox, Word, MeasureWordWidth(ABox, Word, Length(Word) * CharW), AtomH, False, False);
+        AppendAtom(ABox, Word, MeasureWordWidth(ABox, Word, Length(Word) * CharW), AtomH, False, False, WordStart - 1);
         Word := '';
       end;
     end;
@@ -1650,6 +1663,7 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAto
     AtomH := LineHeightOf(ABox.Style);
     S := ABox.FText;
     Word := '';
+    WordStart := 1;
     InSpaceRun := False;
     I := 1;
     while I <= Length(S) do
@@ -1674,6 +1688,8 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW: Double; var AAto
       end
       else
       begin
+        if Word = '' then
+          WordStart := I;
         Word := Word + Ch;
         InSpaceRun := False;
       end;
@@ -1888,6 +1904,7 @@ begin
       Atoms[I].Src.FTextFragments[FragIdx].Rect :=
         TGpLayoutRect.Create(Atoms[I].X, Atoms[I].Y, Atoms[I].W, Atoms[I].H);
       Atoms[I].Src.FTextFragments[FragIdx].Text := Atoms[I].Text;
+      Atoms[I].Src.FTextFragments[FragIdx].Offset := Atoms[I].SrcOffset;
     end;
   end;
   // union rects per source box (inline boxes/text may fragment across lines)

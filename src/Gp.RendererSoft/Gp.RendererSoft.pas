@@ -22,11 +22,18 @@ uses
   System.SysUtils, System.Math, System.Classes, System.ZLib, Winapi.Windows, Gp.Types, Gp.Color, Gp.Layout, Gp.Render, Gp.PngImage;
 
 type
+  // 39.d canvas clip entry (rect + optional corner radii, px)
+  TGpClipRect = record
+    Rect: TGpLayoutRect;
+    CornerRadius: TArray<Double>;
+  end;
+
   TGpCanvas = record
   private
     FWidth: Integer;
     FHeight: Integer;
     FPixels: TArray<TGpRgba>;
+    FClips: TArray<TGpClipRect>; // 39.d clip stack
   public
     class function Create(const AWidth, AHeight: Integer; const AClear: TGpRgba): TGpCanvas; static;
     function Width: Integer; inline;
@@ -34,6 +41,11 @@ type
     function Pixel(X, Y: Integer): TGpRgba;
     procedure SetPixel(X, Y: Integer; const AColor: TGpRgba);
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
+    // 39.d: push an intersecting clip rect (radius for rounded clips);
+    // SetPixel/FillRect are clipped while pushed. PopClip on empty is a no-op.
+    procedure PushClip(const ARect: TGpLayoutRect; const ARadius: TArray<Double>);
+    procedure PopClip;
+    function IsClipped(const AX, AY: Integer): Boolean; // True when outside the current clip
     function ToPPM: RawByteString; // P6 PPM (binary), opaque (alpha ignored)
     function ToPNG: RawByteString; // PNG RGB8, non-interlaced (Gp.PngImage proxy); '' if empty/failed
   end;
@@ -113,6 +125,7 @@ var
 begin
   Result.FWidth := AWidth;
   Result.FHeight := AHeight;
+  Result.FClips := nil;
   N := AWidth * AHeight;
   if N < 0 then N := 0;
   SetLength(Result.FPixels, N);
@@ -125,6 +138,41 @@ begin Result := FWidth; end;
 function TGpCanvas.Height: Integer;
 begin Result := FHeight; end;
 
+// 39.d rounded-rect point test (pixel-center coordinates)
+function PointInRoundedRect(const AX, AY: Double; const ARect: TGpLayoutRect;
+  const ARadius: TArray<Double>): Boolean;
+var
+  L, T, Rr, B: Double;
+  TLh, TLv, TRh, TRv, BRh, BRv, BLh, BLv: Double;
+  CX, CY, RX, RY: Double;
+begin
+  Result := False;
+  L := ARect.Left;
+  T := ARect.Top;
+  Rr := L + ARect.Width;
+  B := T + ARect.Height;
+  if (AX < L) or (AX >= Rr) or (AY < T) or (AY >= B) then Exit;
+  Result := True;
+  if Length(ARadius) < 8 then Exit;
+  TLh := ARadius[0]; TLv := ARadius[1];
+  TRh := ARadius[2]; TRv := ARadius[3];
+  BRh := ARadius[4]; BRv := ARadius[5];
+  BLh := ARadius[6]; BLv := ARadius[7];
+  CX := 0; CY := 0; RX := 0; RY := 0;
+  if (AX < L + TLh) and (AY < T + TLv) then
+  begin CX := L + TLh; CY := T + TLv; RX := TLh; RY := TLv; end
+  else if (AX >= Rr - TRh) and (AY < T + TRv) then
+  begin CX := Rr - TRh; CY := T + TRv; RX := TRh; RY := TRv; end
+  else if (AX >= Rr - BRh) and (AY >= B - BRv) then
+  begin CX := Rr - BRh; CY := B - BRv; RX := BRh; RY := BRv; end
+  else if (AX < L + BLh) and (AY >= B - BLv) then
+  begin CX := L + BLh; CY := B - BLv; RX := BLh; RY := BLv; end
+  else
+    Exit;
+  if (RX <= 0) or (RY <= 0) then Exit;
+  Result := Sqr((AX - CX) / RX) + Sqr((AY - CY) / RY) <= 1;
+end;
+
 function TGpCanvas.Pixel(X, Y: Integer): TGpRgba;
 begin
   if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then
@@ -136,7 +184,45 @@ end;
 procedure TGpCanvas.SetPixel(X, Y: Integer; const AColor: TGpRgba);
 begin
   if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
+  if IsClipped(X, Y) then Exit;
   FPixels[Y * FWidth + X] := AColor;
+end;
+
+procedure TGpCanvas.PushClip(const ARect: TGpLayoutRect; const ARadius: TArray<Double>);
+var
+  Top: TGpClipRect;
+  L, T, Rr, B: Double;
+begin
+  Top.Rect := ARect;
+  Top.CornerRadius := ARadius;
+  if Length(FClips) > 0 then
+  begin
+    L := Max(Top.Rect.Left, FClips[High(FClips)].Rect.Left);
+    T := Max(Top.Rect.Top, FClips[High(FClips)].Rect.Top);
+    Rr := Min(Top.Rect.Left + Top.Rect.Width,
+      FClips[High(FClips)].Rect.Left + FClips[High(FClips)].Rect.Width);
+    B := Min(Top.Rect.Top + Top.Rect.Height,
+      FClips[High(FClips)].Rect.Top + FClips[High(FClips)].Rect.Height);
+    Top.Rect := TGpLayoutRect.Create(L, T, Max(0, Rr - L), Max(0, B - T));
+  end;
+  SetLength(FClips, Length(FClips) + 1);
+  FClips[High(FClips)] := Top;
+end;
+
+procedure TGpCanvas.PopClip;
+begin
+  if Length(FClips) > 0 then
+    SetLength(FClips, Length(FClips) - 1);
+end;
+
+function TGpCanvas.IsClipped(const AX, AY: Integer): Boolean;
+var
+  Top: TGpClipRect;
+begin
+  Result := False;
+  if Length(FClips) = 0 then Exit;
+  Top := FClips[High(FClips)];
+  Result := not PointInRoundedRect(AX + 0.5, AY + 0.5, Top.Rect, Top.CornerRadius);
 end;
 
 procedure TGpCanvas.FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
@@ -791,42 +877,76 @@ begin
     Result := DecodePngBytes(ABytes, AWidth, AHeight, APixels);
 end;
 
-// ---------- 39.a border painting ----------
+// ---------- 39.a/39.d border painting (segments, arcs, transforms) ----------
 
-procedure PaintBorderRun(var ACanvas: TGpCanvas; const AHoriz: Boolean;
-  const AX, AY, ALength, AThickness: Integer; const AStyle: string; const AColor: TGpRgba);
+procedure PaintSegmentRun(var ACanvas: TGpCanvas; const AX0, AY0, AX1, AY1: Double;
+  const AThickness: Integer; const AStyle: string; const AColor: TGpRgba);
 var
-  I, Step, DashLen, Pos: Integer;
+  DX, DY, Len, Len2, PX, PY, Dist, Proj, Period, Dash: Double;
+  X0, Y0, X1, Y1, X, Y: Integer;
 begin
-  if (ALength <= 0) or (AThickness <= 0) then Exit;
-  if (AStyle = 'dotted') or (AStyle = 'dashed') then
+  if AThickness <= 0 then Exit;
+  DX := AX1 - AX0;
+  DY := AY1 - AY0;
+  Len2 := DX * DX + DY * DY;
+  Len := Sqrt(Len2);
+  X0 := Floor(Min(AX0, AX1) - AThickness);
+  Y0 := Floor(Min(AY0, AY1) - AThickness);
+  X1 := Ceil(Max(AX0, AX1) + AThickness);
+  Y1 := Ceil(Max(AY0, AY1) + AThickness);
+  if (AStyle = 'dotted') then
   begin
-    if AStyle = 'dotted' then
-    begin
-      DashLen := AThickness;
-      Step := 2 * AThickness;
-    end
-    else
-    begin
-      DashLen := 3 * AThickness;
-      Step := 5 * AThickness;
-    end;
-    Pos := 0;
-    while Pos < ALength do
-    begin
-      for I := Pos to Min(Pos + DashLen, ALength) - 1 do
-        if AHoriz then
-          ACanvas.FillRect(TGpLayoutRect.Create(AX + I, AY, 1, AThickness), AColor)
-        else
-          ACanvas.FillRect(TGpLayoutRect.Create(AX, AY + I, AThickness, 1), AColor);
-      Pos := Pos + Step;
-    end;
-    Exit;
-  end;
-  if AHoriz then
-    ACanvas.FillRect(TGpLayoutRect.Create(AX, AY, ALength, AThickness), AColor)
+    Dash := AThickness;
+    Period := 2 * AThickness;
+  end
+  else if (AStyle = 'dashed') then
+  begin
+    Dash := 3 * AThickness;
+    Period := 5 * AThickness;
+  end
   else
-    ACanvas.FillRect(TGpLayoutRect.Create(AX, AY, AThickness, ALength), AColor);
+  begin
+    Dash := 0;
+    Period := 0;
+  end;
+  for Y := Y0 to Y1 do
+    for X := X0 to X1 do
+    begin
+      PX := X + 0.5;
+      PY := Y + 0.5;
+      if Len2 > 0 then
+        Proj := ((PX - AX0) * DX + (PY - AY0) * DY) / Len
+      else
+        Proj := 0;
+      if Len2 > 0 then
+      begin
+        // butt caps: pixels projecting outside the segment are skipped
+        var TT := ((PX - AX0) * DX + (PY - AY0) * DY) / Len2;
+        if (TT < 0) or (TT > 1) then Continue;
+        Dist := Sqrt(Sqr(PX - (AX0 + DX * TT)) + Sqr(PY - (AY0 + DY * TT)));
+        Proj := TT * Len;
+      end
+      else
+        Dist := Sqrt(Sqr(PX - AX0) + Sqr(PY - AY0));
+      if Dist > AThickness / 2 + 0.01 then Continue;
+      if (Period > 0) and (Frac(Proj / Period) * Period >= Dash) then Continue;
+      ACanvas.SetPixel(X, Y, AColor);
+    end;
+end;
+
+function RadiusAt(const AItem: TGpRenderItem; const AIndex: Integer): Double;
+begin
+  Result := 0;
+  if AIndex < Length(AItem.CornerRadius) then
+    Result := AItem.CornerRadius[AIndex];
+end;
+
+function XformPoint(const AItem: TGpRenderItem; const AX, AY: Double): TGpPointF;
+begin
+  if AItem.HasTransform then
+    Result := AItem.Transform.TransformPoint(TGpPointF.Create(AX, AY))
+  else
+    Result := TGpPointF.Create(AX, AY);
 end;
 
 function ShadeRgba(const AColor: TGpRgba; const AFactor: Double): TGpRgba;
@@ -841,77 +961,332 @@ procedure PaintBorder(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
 var
   R: TGpLayoutRect;
   Col: TGpRgba;
-  L, T, RT, B, WT, WR, WB, WL: Integer;
-  I: Integer;
+  L, T, RT, B: Double;
+  WT, WR, WB, WL: Integer;
+  I, Steps, S: Integer;
   StyleV: string;
   SideCol: TGpRgba;
+  TLh, TLv, TRh, TRv, BRh, BRv, BLh, BLv: Double;
+  P0, P1: TGpPointF;
+  CX, CY, RX, RY, A0, A1, Ang: Double;
+
+  procedure RunLocal(const AX0, AY0, AX1, AY1: Double; const AThick: Integer;
+    const AStyleStr: string; const ACol: TGpRgba);
+  var
+    Q0, Q1: TGpPointF;
+  begin
+    Q0 := XformPoint(AItem, AX0, AY0);
+    Q1 := XformPoint(AItem, AX1, AY1);
+    PaintSegmentRun(ACanvas, Q0.X, Q0.Y, Q1.X, Q1.Y, AThick, AStyleStr, ACol);
+  end;
+
+  procedure ArcCorner(const ACX, ACY, ARX, ARY, AA0, AA1: Double;
+    const AThick: Integer; const ACol: TGpRgba);
+  var
+    K, N: Integer;
+    Prev, Cur: TGpPointF;
+    Ang2: Double;
+  begin
+    if (ARX <= 0) or (ARY <= 0) or (AThick <= 0) then Exit;
+    N := Max(2, Ceil(Max(ARX, ARY) * Pi / 2));
+    Prev := XformPoint(AItem, ACX + ARX * Cos(AA0), ACY + ARY * Sin(AA0));
+    for K := 1 to N do
+    begin
+      Ang2 := AA0 + (AA1 - AA0) * K / N;
+      Cur := XformPoint(AItem, ACX + ARX * Cos(Ang2), ACY + ARY * Sin(Ang2));
+      PaintSegmentRun(ACanvas, Prev.X, Prev.Y, Cur.X, Cur.Y, AThick, 'solid', ACol);
+      Prev := Cur;
+    end;
+  end;
+
+  function SideStyle(const AIdx: Integer): string;
+  begin
+    if AIdx < Length(AItem.BorderStyles) then
+      Result := AItem.BorderStyles[AIdx]
+    else
+      Result := 'solid';
+  end;
+
+  function SideColor(const AIdx: Integer; out AOut: TGpRgba): Boolean;
+  begin
+    Result := (AIdx < Length(AItem.BorderColors)) and
+      TGpColor.TryParseCssColorRgba(AItem.BorderColors[AIdx], AOut);
+    if Result then
+    begin
+      var St := SideStyle(AIdx);
+      if (St = 'groove') or (St = 'inset') then
+        AOut := ShadeRgba(AOut, 0.65)
+      else if (St = 'ridge') or (St = 'outset') then
+        AOut := ShadeRgba(AOut, 1.35);
+    end;
+  end;
+
 begin
   if Length(AItem.BorderWidths) < 4 then Exit;
   R := AItem.Rect;
-  L := Round(R.Left);
-  T := Round(R.Top);
-  RT := Round(R.Left + R.Width);
-  B := Round(R.Top + R.Height);
+  L := R.Left;
+  T := R.Top;
+  RT := R.Left + R.Width;
+  B := R.Top + R.Height;
   WT := Round(AItem.BorderWidths[0]);
   WR := Round(AItem.BorderWidths[1]);
   WB := Round(AItem.BorderWidths[2]);
   WL := Round(AItem.BorderWidths[3]);
+  TLh := RadiusAt(AItem, 0); TLv := RadiusAt(AItem, 1);
+  TRh := RadiusAt(AItem, 2); TRv := RadiusAt(AItem, 3);
+  BRh := RadiusAt(AItem, 4); BRv := RadiusAt(AItem, 5);
+  BLh := RadiusAt(AItem, 6); BLv := RadiusAt(AItem, 7);
   for I := 0 to 3 do
   begin
     if Round(AItem.BorderWidths[I]) <= 0 then Continue;
-    if I < Length(AItem.BorderStyles) then
-      StyleV := AItem.BorderStyles[I]
-    else
-      StyleV := 'solid';
-    if (StyleV = 'none') or (StyleV = '' ) then Continue;
-    if (I >= Length(AItem.BorderColors)) or
-      (not TGpColor.TryParseCssColorRgba(AItem.BorderColors[I], Col)) then
-      Continue;
-    SideCol := Col;
-    // staged 3D styles: groove/inset darken, ridge/outset lighten inward
-    if (StyleV = 'groove') or (StyleV = 'inset') then
-      SideCol := ShadeRgba(Col, 0.65)
-    else if (StyleV = 'ridge') or (StyleV = 'outset') then
-      SideCol := ShadeRgba(Col, 1.35);
+    StyleV := SideStyle(I);
+    if (StyleV = 'none') or (StyleV = '') then Continue;
+    if not SideColor(I, SideCol) then Continue;
     case I of
       0: // top
         if StyleV = 'double' then
         begin
           var T1 := Max(1, WT div 3);
-          PaintBorderRun(ACanvas, True, L, T, RT - L, T1, 'solid', SideCol);
-          PaintBorderRun(ACanvas, True, L, T + WT - T1, RT - L, T1, 'solid', SideCol);
+          RunLocal(L + TLh, T + T1 / 2, RT - TRh, T + T1 / 2, T1, 'solid', SideCol);
+          RunLocal(L + TLh, T + WT - T1 / 2, RT - TRh, T + WT - T1 / 2, T1, 'solid', SideCol);
         end
         else
-          PaintBorderRun(ACanvas, True, L, T, RT - L, WT, StyleV, SideCol);
+          RunLocal(L + TLh, T + WT / 2, RT - TRh, T + WT / 2, WT, StyleV, SideCol);
       1: // right
-        if StyleV = 'double' then
         begin
-          var T1 := Max(1, WR div 3);
-          PaintBorderRun(ACanvas, False, RT - WR, T + WT, B - T - WT - WB, T1, 'solid', SideCol);
-          PaintBorderRun(ACanvas, False, RT - T1, T + WT, B - T - WT - WB, T1, 'solid', SideCol);
-        end
-        else
-          PaintBorderRun(ACanvas, False, RT - WR, T + WT, B - T - WT - WB, WR, StyleV, SideCol);
+          var Y0 := T + TRv;
+          if TRv <= 0 then Y0 := T + WT;
+          var Y1 := B - BRv;
+          if BRv <= 0 then Y1 := B - WB;
+          if StyleV = 'double' then
+          begin
+            var T1 := Max(1, WR div 3);
+            RunLocal(RT - WR + T1 / 2, Y0, RT - WR + T1 / 2, Y1, T1, 'solid', SideCol);
+            RunLocal(RT - T1 / 2, Y0, RT - T1 / 2, Y1, T1, 'solid', SideCol);
+          end
+          else
+            RunLocal(RT - WR / 2, Y0, RT - WR / 2, Y1, WR, StyleV, SideCol);
+        end;
       2: // bottom
         if StyleV = 'double' then
         begin
           var T1 := Max(1, WB div 3);
-          PaintBorderRun(ACanvas, True, L, B - WB, RT - L, T1, 'solid', SideCol);
-          PaintBorderRun(ACanvas, True, L, B - T1, RT - L, T1, 'solid', SideCol);
+          RunLocal(L + BLh, B - WB + T1 / 2, RT - BRh, B - WB + T1 / 2, T1, 'solid', SideCol);
+          RunLocal(L + BLh, B - T1 / 2, RT - BRh, B - T1 / 2, T1, 'solid', SideCol);
         end
         else
-          PaintBorderRun(ACanvas, True, L, B - WB, RT - L, WB, StyleV, SideCol);
+          RunLocal(L + BLh, B - WB / 2, RT - BRh, B - WB / 2, WB, StyleV, SideCol);
     else // left
-      if StyleV = 'double' then
       begin
-        var T1 := Max(1, WL div 3);
-        PaintBorderRun(ACanvas, False, L, T + WT, B - T - WT - WB, T1, 'solid', SideCol);
-        PaintBorderRun(ACanvas, False, L + WL - T1, T + WT, B - T - WT - WB, T1, 'solid', SideCol);
-      end
-      else
-        PaintBorderRun(ACanvas, False, L, T + WT, B - T - WT - WB, WL, StyleV, SideCol);
+        var Y0 := T + TLv;
+        if TLv <= 0 then Y0 := T + WT;
+        var Y1 := B - BLv;
+        if BLv <= 0 then Y1 := B - WB;
+        if StyleV = 'double' then
+        begin
+          var T1 := Max(1, WL div 3);
+          RunLocal(L + T1 / 2, Y0, L + T1 / 2, Y1, T1, 'solid', SideCol);
+          RunLocal(L + WL - T1 / 2, Y0, L + WL - T1 / 2, Y1, T1, 'solid', SideCol);
+        end
+        else
+          RunLocal(L + WL / 2, Y0, L + WL / 2, Y1, WL, StyleV, SideCol);
+      end;
     end;
   end;
+  // 39.d corner arcs (staged: solid, thickness/color from adjacent side)
+  if SideColor(0, Col) and (WT > 0) then
+  begin
+    ArcCorner(L + TLh, T + TLv, TLh, TLv, Pi, 3 * Pi / 2, WT, Col);
+    ArcCorner(RT - TRh, T + TRv, TRh, TRv, 3 * Pi / 2, 2 * Pi, WT, Col);
+  end;
+  if SideColor(2, Col) and (WB > 0) then
+  begin
+    ArcCorner(RT - BRh, B - BRv, BRh, BRv, 0, Pi / 2, WB, Col);
+    ArcCorner(L + BLh, B - BLv, BLh, BLv, Pi / 2, Pi, WB, Col);
+  end;
+end;
+
+// ---------- 39.d filled-rect / shadow / selection painting ----------
+
+procedure BlendPixel(var ACanvas: TGpCanvas; const AX, AY: Integer; const ASrc: TGpRgba);
+var
+  Dst: TGpRgba;
+  A: Integer;
+begin
+  A := ASrc.A;
+  if A = 0 then Exit;
+  if A >= 255 then
+  begin
+    ACanvas.SetPixel(AX, AY, ASrc);
+    Exit;
+  end;
+  Dst := ACanvas.Pixel(AX, AY);
+  ACanvas.SetPixel(AX, AY, TGpRgba.Create(
+    (ASrc.R * A + Dst.R * (255 - A)) div 255,
+    (ASrc.G * A + Dst.G * (255 - A)) div 255,
+    (ASrc.B * A + Dst.B * (255 - A)) div 255, 255));
+end;
+
+// axis-aligned bounds of a rect corners mapped through AItem.Transform
+procedure TransformedBounds(const AItem: TGpRenderItem; const ARect: TGpLayoutRect;
+  out AX0, AY0, AX1, AY1: Integer);
+var
+  Pts: array[0..3] of TGpPointF;
+  I: Integer;
+  MinX, MinY, MaxX, MaxY: Double;
+begin
+  Pts[0] := XformPoint(AItem, ARect.Left, ARect.Top);
+  Pts[1] := XformPoint(AItem, ARect.Left + ARect.Width, ARect.Top);
+  Pts[2] := XformPoint(AItem, ARect.Left, ARect.Top + ARect.Height);
+  Pts[3] := XformPoint(AItem, ARect.Left + ARect.Width, ARect.Top + ARect.Height);
+  MinX := Pts[0].X; MinY := Pts[0].Y; MaxX := MinX; MaxY := MinY;
+  for I := 1 to 3 do
+  begin
+    if Pts[I].X < MinX then MinX := Pts[I].X;
+    if Pts[I].Y < MinY then MinY := Pts[I].Y;
+    if Pts[I].X > MaxX then MaxX := Pts[I].X;
+    if Pts[I].Y > MaxY then MaxY := Pts[I].Y;
+  end;
+  AX0 := Floor(MinX);
+  AY0 := Floor(MinY);
+  AX1 := Ceil(MaxX);
+  AY1 := Ceil(MaxY);
+end;
+
+// fill AItem.Rect honoring corner radius + transform (inverse mapping)
+procedure PaintFilledRectItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem;
+  const AColor: TGpRgba; const ABlend: Boolean);
+var
+  Inv: TGpMatrix;
+  HasInv: Boolean;
+  AX0, AY0, AX1, AY1, X, Y: Integer;
+  Local: TGpPointF;
+begin
+  if (AItem.Rect.Width <= 0) or (AItem.Rect.Height <= 0) then Exit;
+  if AItem.HasTransform then
+  begin
+    HasInv := AItem.Transform.TryInverse(Inv);
+    if not HasInv then Exit;
+    TransformedBounds(AItem, AItem.Rect, AX0, AY0, AX1, AY1);
+    for Y := AY0 to AY1 - 1 do
+      for X := AX0 to AX1 - 1 do
+      begin
+        Local := Inv.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5));
+        if PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then
+          if ABlend then
+            BlendPixel(ACanvas, X, Y, AColor)
+          else
+            ACanvas.SetPixel(X, Y, AColor);
+      end;
+  end
+  else if Length(AItem.CornerRadius) > 0 then
+  begin
+    AX0 := Round(AItem.Rect.Left);
+    AY0 := Round(AItem.Rect.Top);
+    AX1 := Round(AItem.Rect.Left + AItem.Rect.Width);
+    AY1 := Round(AItem.Rect.Top + AItem.Rect.Height);
+    for Y := AY0 to AY1 - 1 do
+      for X := AX0 to AX1 - 1 do
+        if PointInRoundedRect(X + 0.5, Y + 0.5, AItem.Rect, AItem.CornerRadius) then
+          if ABlend then
+            BlendPixel(ACanvas, X, Y, AColor)
+          else
+            ACanvas.SetPixel(X, Y, AColor);
+  end
+  else
+    ACanvas.FillRect(AItem.Rect, AColor);
+end;
+
+procedure PaintBoxShadow(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
+var
+  Col: TGpRgba;
+  Base: TGpLayoutRect;
+  Inv: TGpMatrix;
+  HasInv: Boolean;
+  Expand: Double;
+  AX0, AY0, AX1, AY1, X, Y: Integer;
+  Local: TGpPointF;
+  OX, OY, Dist, Factor: Double;
+  SrcA: Integer;
+  Blurred: TGpRgba;
+begin
+  if AItem.ShadowInset then Exit; // staged: inset shadows not painted
+  if not TGpColor.TryParseCssColorRgba(AItem.ShadowColor, Col) then
+    Col := TGpRgba.Create(0, 0, 0, 255);
+  Base := TGpLayoutRect.Create(
+    AItem.Rect.Left - AItem.ShadowSpread + AItem.ShadowOffsetX,
+    AItem.Rect.Top - AItem.ShadowSpread + AItem.ShadowOffsetY,
+    AItem.Rect.Width + 2 * AItem.ShadowSpread,
+    AItem.Rect.Height + 2 * AItem.ShadowSpread);
+  if (Base.Width <= 0) or (Base.Height <= 0) then Exit;
+  Expand := Max(0, AItem.ShadowBlur);
+  HasInv := True;
+  if AItem.HasTransform then
+    HasInv := AItem.Transform.TryInverse(Inv);
+  if not HasInv then Exit;
+  // bounds: transformed base corners expanded by blur (staged padding)
+  var BoundsRect: TGpLayoutRect;
+  BoundsRect.Left := Base.Left - Expand;
+  BoundsRect.Top := Base.Top - Expand;
+  BoundsRect.Width := Base.Width + 2 * Expand;
+  BoundsRect.Height := Base.Height + 2 * Expand;
+  var FakeItem := AItem;
+  TransformedBounds(FakeItem, BoundsRect, AX0, AY0, AX1, AY1);
+  for Y := AY0 to AY1 - 1 do
+    for X := AX0 to AX1 - 1 do
+    begin
+      if AItem.HasTransform then
+        Local := Inv.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5))
+      else
+        Local := TGpPointF.Create(X + 0.5, Y + 0.5);
+      OX := Max(Base.Left - Local.X, Max(0, Local.X - (Base.Left + Base.Width)));
+      OY := Max(Base.Top - Local.Y, Max(0, Local.Y - (Base.Top + Base.Height)));
+      Dist := Sqrt(OX * OX + OY * OY);
+      if Dist <= 0 then
+        Factor := 1
+      else if Expand > 0 then
+        Factor := Max(0, 1 - Dist / Expand)
+      else
+        Continue;
+      if Factor <= 0 then Continue;
+      SrcA := Round(Col.A * Factor);
+      if SrcA <= 0 then Continue;
+      Blurred := TGpRgba.Create(Col.R, Col.G, Col.B, Byte(Min(255, SrcA)));
+      BlendPixel(ACanvas, X, Y, Blurred);
+    end;
+end;
+
+procedure PaintSelectionItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
+var
+  Col: TGpRgba;
+begin
+  if TGpColor.TryParseCssColorRgba(AItem.Color, Col) then
+    PaintFilledRectItem(ACanvas, AItem, Col, False);
+end;
+
+procedure PaintCaretItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
+var
+  Col: TGpRgba;
+begin
+  if not TGpColor.TryParseCssColorRgba(AItem.Color, Col) then
+    Col := TGpRgba.Create(0, 0, 0, 255);
+  PaintFilledRectItem(ACanvas, AItem, Col, False);
+end;
+
+procedure PaintScrollbarItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
+var
+  Track, Thumb: TGpRgba;
+  Fake: TGpRenderItem;
+begin
+  if not TGpColor.TryParseCssColorRgba(AItem.Color, Track) then
+    Track := TGpRgba.Create(240, 240, 240, 255);
+  if not TGpColor.TryParseCssColorRgba(AItem.StrokeColor, Thumb) then
+    Thumb := TGpRgba.Create(160, 160, 160, 255);
+  Fake := AItem;
+  Fake.CornerRadius := nil;
+  PaintFilledRectItem(ACanvas, Fake, Track, False);
+  Fake.Rect := AItem.ThumbRect;
+  PaintFilledRectItem(ACanvas, Fake, Thumb, False);
 end;
 
 // ---------- 39.b text painting (WinGDI glyphs + decorations) ----------
@@ -1025,6 +1400,19 @@ begin
       try
         SetBkMode(MemDC, TRANSPARENT);
         SetTextColor(MemDC, RGB(AColor.R, AColor.G, AColor.B));
+        // 39.d: CSS transform via GDI world transform (local coords unchanged)
+        if AItem.HasTransform then
+        begin
+          SetGraphicsMode(MemDC, GM_ADVANCED);
+          var XF: TXform;
+          XF.eM11 := AItem.Transform.A;
+          XF.eM12 := AItem.Transform.B;
+          XF.eM21 := AItem.Transform.C;
+          XF.eM22 := AItem.Transform.D;
+          XF.eDx := AItem.Transform.E;
+          XF.eDy := AItem.Transform.F;
+          SetWorldTransform(MemDC, XF);
+        end;
         if GetTextMetricsW(MemDC, TM) then
         begin
           AAscent := TM.tmAscent;
@@ -1124,16 +1512,34 @@ begin
   for I := 0 to High(AItem.DecorationLines) do
   begin
     Line := AItem.DecorationLines[I];
+    var YLine := 0;
     if Line = 'underline' then
-      PaintDecorationLine(ACanvas, Round(AItem.Rect.Left), BaselineY + OffsetPx,
-        Round(AItem.Rect.Width), Thick, AItem.DecorationStyle, DecoCol)
+      YLine := BaselineY + OffsetPx
     else if Line = 'overline' then
-      PaintDecorationLine(ACanvas, Round(AItem.Rect.Left), TextTopY,
-        Round(AItem.Rect.Width), Thick, AItem.DecorationStyle, DecoCol)
+      YLine := TextTopY
     else if Line = 'line-through' then
-      PaintDecorationLine(ACanvas, Round(AItem.Rect.Left),
-        BaselineY - Max(1, Ascent div 4), Round(AItem.Rect.Width), Thick,
-        AItem.DecorationStyle, DecoCol);
+      YLine := BaselineY - Max(1, Ascent div 4)
+    else
+      Continue;
+    if AItem.HasTransform then
+    begin
+      // 39.d: decorations follow the text transform (wavy staged as solid)
+      var SegStyle := AItem.DecorationStyle;
+      if SegStyle = 'wavy' then
+        SegStyle := 'solid';
+      var P0 := XformPoint(AItem, AItem.Rect.Left, YLine);
+      var P1 := XformPoint(AItem, AItem.Rect.Left + AItem.Rect.Width, YLine);
+      PaintSegmentRun(ACanvas, P0.X, P0.Y, P1.X, P1.Y, Thick, SegStyle, DecoCol);
+      if SegStyle = 'double' then
+      begin
+        P0 := XformPoint(AItem, AItem.Rect.Left, YLine + Thick + 1);
+        P1 := XformPoint(AItem, AItem.Rect.Left + AItem.Rect.Width, YLine + Thick + 1);
+        PaintSegmentRun(ACanvas, P0.X, P0.Y, P1.X, P1.Y, Thick, 'solid', DecoCol);
+      end;
+    end
+    else
+      PaintDecorationLine(ACanvas, Round(AItem.Rect.Left), YLine,
+        Round(AItem.Rect.Width), Thick, AItem.DecorationStyle, DecoCol);
   end;
 end;
 
@@ -1150,6 +1556,25 @@ begin
   if Length(AItem.ImageBytes) = 0 then Exit;
   if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
   if (W <= 0) or (H <= 0) then Exit;
+  // 39.d: transformed images inverse-map each destination pixel
+  if AItem.HasTransform then
+  begin
+    var Inv: TGpMatrix;
+    if not AItem.Transform.TryInverse(Inv) then Exit;
+    var BX0, BY0, BX1, BY1: Integer;
+    TransformedBounds(AItem, AItem.Rect, BX0, BY0, BX1, BY1);
+    for DY := BY0 to BY1 - 1 do
+      for DX := BX0 to BX1 - 1 do
+      begin
+        var Local := Inv.TransformPoint(TGpPointF.Create(DX + 0.5, DY + 0.5));
+        if not PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then Continue;
+        SX := Floor((Local.X - AItem.Rect.Left) / AItem.Rect.Width * W);
+        SY := Floor((Local.Y - AItem.Rect.Top) / AItem.Rect.Height * H);
+        if (SX < 0) or (SX >= W) or (SY < 0) or (SY >= H) then Continue;
+        BlendPixel(ACanvas, DX, DY, Pixels[SY * W + SX]);
+      end;
+    Exit;
+  end;
   X0 := Round(AItem.Rect.Left);
   Y0 := Round(AItem.Rect.Top);
   X1 := Round(AItem.Rect.Left + AItem.Rect.Width);
@@ -1161,6 +1586,9 @@ begin
     if SY >= H then SY := H - 1;
     for DX := X0 to X1 - 1 do
     begin
+      if (Length(AItem.CornerRadius) = 8) and
+        (not PointInRoundedRect(DX + 0.5, DY + 0.5, AItem.Rect, AItem.CornerRadius)) then
+        Continue;
       SX := (DX - X0) * W div (X1 - X0);
       if SX >= W then SX := W - 1;
       SrcCol := Pixels[SY * W + SX];
@@ -1180,30 +1608,82 @@ begin
   end;
 end;
 
+// 39.d paint loop: display-list order (39.d stacking handled in
+// Gp.Render); clip stack on the canvas; opacity groups render to an
+// offscreen canvas then blend with the group alpha.
+procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
+  var AIndex: Integer; const AW, AH: Integer);
+
+  procedure PaintOne(const AIt: TGpRenderItem);
+  var
+    Col: TGpRgba;
+  begin
+    case AIt.Kind of
+      gpRenderBackground:
+        if TGpColor.TryParseCssColorRgba(AIt.Color, Col) then
+          PaintFilledRectItem(ACanvas, AIt, Col, False);
+      gpRenderSvgShape:
+        PaintSvgShape(ACanvas, AIt);
+      gpRenderBorder:
+        PaintBorder(ACanvas, AIt);
+      gpRenderText:
+        PaintTextItem(ACanvas, AIt);
+      gpRenderImage:
+        PaintImageItem(ACanvas, AIt);
+      gpRenderBoxShadow:
+        PaintBoxShadow(ACanvas, AIt);
+      gpRenderSelection:
+        PaintSelectionItem(ACanvas, AIt);
+      gpRenderCaret:
+        PaintCaretItem(ACanvas, AIt);
+      gpRenderScrollbar:
+        PaintScrollbarItem(ACanvas, AIt);
+      gpRenderClip:
+        ACanvas.PushClip(AIt.Rect, AIt.CornerRadius);
+      gpRenderClipEnd:
+        ACanvas.PopClip;
+    end;
+  end;
+
+var
+  It: TGpRenderItem;
+  Inner: TGpCanvas;
+  X, Y: Integer;
+  Src: TGpRgba;
+  A: Integer;
+begin
+  while AIndex < AList.Count do
+  begin
+    It := AList.Item(AIndex);
+    Inc(AIndex);
+    if It.Kind = gpRenderOpacityEnd then
+      Exit;
+    if It.Kind = gpRenderOpacityGroup then
+    begin
+      Inner := TGpCanvas.Create(AW, AH, TGpRgba.Create(0, 0, 0, 0));
+      PaintRange(Inner, AList, AIndex, AW, AH);
+      for Y := 0 to AH - 1 do
+        for X := 0 to AW - 1 do
+        begin
+          Src := Inner.Pixel(X, Y);
+          A := Round(Src.A * It.Opacity);
+          if A <= 0 then Continue;
+          BlendPixel(ACanvas, X, Y, TGpRgba.Create(Src.R, Src.G, Src.B, Byte(Min(255, A))));
+        end;
+      Continue;
+    end;
+    PaintOne(It);
+  end;
+end;
+
 class function TGpRendererSoft.Render(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
   const AClear: TGpRgba): TGpCanvas;
 var
-  I: Integer;
-  It: TGpRenderItem;
-  Col: TGpRgba;
+  Idx: Integer;
 begin
   Result := TGpCanvas.Create(AWidth, AHeight, AClear);
-  // staged paint order: display-list order (37.f stacking handled in Gp.Render)
-  for I := 0 to ADisplayList.Count - 1 do
-  begin
-    It := ADisplayList.Item(I);
-    if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
-      Result.FillRect(It.Rect, Col)
-    else if It.Kind = gpRenderSvgShape then
-      PaintSvgShape(Result, It)
-    else if It.Kind = gpRenderBorder then
-      PaintBorder(Result, It)
-    else if It.Kind = gpRenderText then
-      PaintTextItem(Result, It)
-    else if It.Kind = gpRenderImage then
-      PaintImageItem(Result, It);
-    // gpRenderClip: recorded in the display list; raster clipping is 39.d staged
-  end;
+  Idx := 0;
+  PaintRange(Result, ADisplayList, Idx, AWidth, AHeight);
 end;
 
 class function TGpRendererSoft.RenderPPM(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;

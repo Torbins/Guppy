@@ -59,6 +59,65 @@ begin
   Result := Trim(S);
 end;
 
+function AlphaMul(const AColor: TGpRgba; const AFactor: Double): TGpRgba;
+begin
+  Result := AColor;
+  Result.A := Byte(Max(0, Min(255, Round(AColor.A * AFactor))));
+end;
+
+function IntersectRectF(const A, B: TRectF): TRectF;
+begin
+  Result.Left := Max(A.Left, B.Left);
+  Result.Top := Max(A.Top, B.Top);
+  Result.Right := Min(A.Right, B.Right);
+  Result.Bottom := Min(A.Bottom, B.Bottom);
+  if Result.Right < Result.Left then Result.Right := Result.Left;
+  if Result.Bottom < Result.Top then Result.Bottom := Result.Top;
+end;
+
+function ItemAabbFmx(const AItem: TGpRenderItem): TRectF;
+var
+  Pts: array[0..3] of TPointF;
+  I: Integer;
+  MinX, MinY, MaxX, MaxY: Single;
+  function Xf(const AX, AY: Single): TPointF;
+  begin
+    if AItem.HasTransform then
+      Result := TPointF.Create(AItem.Transform.A * AX + AItem.Transform.C * AY + AItem.Transform.E,
+        AItem.Transform.B * AX + AItem.Transform.D * AY + AItem.Transform.F)
+    else
+      Result := TPointF.Create(AX, AY);
+  end;
+begin
+  Pts[0] := Xf(AItem.Rect.Left, AItem.Rect.Top);
+  Pts[1] := Xf(AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top);
+  Pts[2] := Xf(AItem.Rect.Left, AItem.Rect.Top + AItem.Rect.Height);
+  Pts[3] := Xf(AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top + AItem.Rect.Height);
+  MinX := Pts[0].X; MinY := Pts[0].Y; MaxX := MinX; MaxY := MinY;
+  for I := 1 to 3 do
+  begin
+    if Pts[I].X < MinX then MinX := Pts[I].X;
+    if Pts[I].Y < MinY then MinY := Pts[I].Y;
+    if Pts[I].X > MaxX then MaxX := Pts[I].X;
+    if Pts[I].Y > MaxY then MaxY := Pts[I].Y;
+  end;
+  Result := RectF(MinX, MinY, MaxX, MaxY);
+end;
+
+procedure FmxFillRectC(const ACanvas: FMX.Graphics.TCanvas; const ARect: TRectF;
+  const AColor: TGpRgba; const AClip: TRectF; const AHasClip: Boolean);
+var
+  R: TRectF;
+begin
+  R := ARect;
+  if AHasClip then
+    R := IntersectRectF(R, AClip);
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
+  ACanvas.Fill.Kind := TBrushKind.Solid;
+  ACanvas.Fill.Color := FmxColor(AColor);
+  ACanvas.FillRect(R, 1.0);
+end;
+
 procedure FmxFillRect(const ACanvas: FMX.Graphics.TCanvas; const AX, AY, AW, AH: Single;
   const AColor: TGpRgba);
 begin
@@ -68,8 +127,42 @@ begin
   ACanvas.FillRect(RectF(AX, AY, AX + AW, AY + AH), 1.0);
 end;
 
+procedure FmxFillRounded(const ACanvas: FMX.Graphics.TCanvas; const ARect: TRectF;
+  const ARadius: TArray<Double>; const ADelta: Double; const AColor: TGpRgba;
+  const AClip: TRectF; const AHasClip: Boolean);
+var
+  R: TRectF;
+  RX, RY: Single;
+  Corners: TCorners;
+  I: Integer;
+begin
+  R := ARect;
+  if AHasClip then
+    R := IntersectRectF(R, AClip);
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
+  RX := 0;
+  RY := 0;
+  Corners := [];
+  for I := 0 to 3 do
+  begin
+    if (I * 2) < Length(ARadius) then
+      RX := Max(RX, ARadius[I * 2] + ADelta);
+    if (I * 2 + 1) < Length(ARadius) then
+      RY := Max(RY, ARadius[I * 2 + 1] + ADelta);
+    if ((I * 2) < Length(ARadius)) and ((ARadius[I * 2] + ADelta) > 0) then
+      Corners := Corners + [TCorner(I)];
+  end;
+  if RX <= 0 then RX := 0.001;
+  if RY <= 0 then RY := 0.001;
+  ACanvas.Fill.Kind := TBrushKind.Solid;
+  ACanvas.Fill.Color := FmxColor(AColor);
+  // staged: uniform ellipse radii (max per axis), per-corner presence
+  ACanvas.FillRect(R, RX, RY, Corners, 1.0);
+end;
+
 procedure PaintBorderRunFmx(const ACanvas: FMX.Graphics.TCanvas; const AHoriz: Boolean;
-  const AX, AY, ALength, AThickness: Single; const AStyle: string; const AColor: TGpRgba);
+  const AX, AY, ALength, AThickness: Single; const AStyle: string; const AColor: TGpRgba;
+  const AClip: TRectF; const AHasClip: Boolean);
 var
   Pos, DashLen, Step: Single;
 begin
@@ -90,20 +183,21 @@ begin
     while Pos < ALength do
     begin
       if AHoriz then
-        FmxFillRect(ACanvas, AX + Pos, AY, System.Math.Min(DashLen, ALength - Pos), AThickness, AColor)
+        FmxFillRectC(ACanvas, RectF(AX + Pos, AY, AX + Pos + System.Math.Min(DashLen, ALength - Pos), AY + AThickness), AColor, AClip, AHasClip)
       else
-        FmxFillRect(ACanvas, AX, AY + Pos, AThickness, System.Math.Min(DashLen, ALength - Pos), AColor);
+        FmxFillRectC(ACanvas, RectF(AX, AY + Pos, AX + AThickness, AY + Pos + System.Math.Min(DashLen, ALength - Pos)), AColor, AClip, AHasClip);
       Pos := Pos + Step;
     end;
     Exit;
   end;
   if AHoriz then
-    FmxFillRect(ACanvas, AX, AY, ALength, AThickness, AColor)
+    FmxFillRectC(ACanvas, RectF(AX, AY, AX + ALength, AY + AThickness), AColor, AClip, AHasClip)
   else
-    FmxFillRect(ACanvas, AX, AY, AThickness, ALength, AColor);
+    FmxFillRectC(ACanvas, RectF(AX, AY, AX + AThickness, AY + ALength), AColor, AClip, AHasClip);
 end;
 
-procedure PaintBorderFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem);
+procedure PaintBorderFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem;
+  const AClip: TRectF; const AHasClip: Boolean; const AAlpha: Double);
 var
   R: TGpRectF;
   Col: TGpRgba;
@@ -111,7 +205,8 @@ var
   StyleV: string;
 begin
   if Length(AItem.BorderWidths) < 4 then Exit;
-  R := AItem.Rect;
+  var Aabb := ItemAabbFmx(AItem); // staged: borders on the transform AABB
+  R := TGpRectF.Create(Aabb.Left, Aabb.Top, Aabb.Right - Aabb.Left, Aabb.Bottom - Aabb.Top);
   WT := Round(AItem.BorderWidths[0]);
   WR := Round(AItem.BorderWidths[1]);
   WB := Round(AItem.BorderWidths[2]);
@@ -127,22 +222,23 @@ begin
     if (I >= Length(AItem.BorderColors)) or
       (not TGpColor.TryParseCssColorRgba(AItem.BorderColors[I], Col)) then
       Continue;
+    Col := AlphaMul(Col, AAlpha);
     case I of
       0:
-        PaintBorderRunFmx(ACanvas, True, R.Left, R.Top, R.Width, WT, StyleV, Col);
+        PaintBorderRunFmx(ACanvas, True, R.Left, R.Top, R.Width, WT, StyleV, Col, AClip, AHasClip);
       1:
         PaintBorderRunFmx(ACanvas, False, R.Left + R.Width - WR, R.Top + WT,
-          R.Height - WT - WB, WR, StyleV, Col);
+          R.Height - WT - WB, WR, StyleV, Col, AClip, AHasClip);
       2:
-        PaintBorderRunFmx(ACanvas, True, R.Left, R.Top + R.Height - WB, R.Width, WB, StyleV, Col);
+        PaintBorderRunFmx(ACanvas, True, R.Left, R.Top + R.Height - WB, R.Width, WB, StyleV, Col, AClip, AHasClip);
     else
-      PaintBorderRunFmx(ACanvas, False, R.Left, R.Top + WT, R.Height - WT - WB, WL, StyleV, Col);
+      PaintBorderRunFmx(ACanvas, False, R.Left, R.Top + WT, R.Height - WT - WB, WL, StyleV, Col, AClip, AHasClip);
     end;
   end;
 end;
 
 procedure PaintDecorationFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem;
-  const AColor: TGpRgba; const ALine: string);
+  const AColor: TGpRgba; const ALine: string; const AClip: TRectF; const AHasClip: Boolean);
 var
   Thick, Y: Single;
   Baseline: Single;
@@ -166,10 +262,11 @@ begin
   else
     Exit;
   PaintBorderRunFmx(ACanvas, True, AItem.Rect.Left, Y, AItem.Rect.Width, Thick,
-    AItem.DecorationStyle, AColor);
+    AItem.DecorationStyle, AColor, AClip, AHasClip);
 end;
 
-procedure PaintTextFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem);
+procedure PaintTextFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem;
+  const AClip: TRectF; const AHasClip: Boolean; const AAlpha: Double);
 var
   Col, DecoCol: TGpRgba;
   Face: string;
@@ -191,41 +288,56 @@ begin
   if AItem.FontSizePx > 0 then
     ACanvas.Font.Size := AItem.FontSizePx;
   ACanvas.Font.Style := Styles;
+  Col := AlphaMul(Col, AAlpha);
   ACanvas.Fill.Kind := TBrushKind.Solid;
   ACanvas.Fill.Color := FmxColor(Col);
-  ACanvas.FillText(RectF(AItem.Rect.Left, AItem.Rect.Top,
-    AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top + AItem.Rect.Height),
-    AItem.Text, False, Col.A / 255.0, [], TTextAlign.Leading, TTextAlign.Leading);
+  var TextRect := ItemAabbFmx(AItem);
+  if AHasClip then
+    TextRect := IntersectRectF(TextRect, AClip);
+  ACanvas.FillText(TextRect, AItem.Text, False, 1.0, [], TTextAlign.Leading, TTextAlign.Leading);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
+  Col := AlphaMul(Col, AAlpha);
   for I := 0 to High(AItem.DecorationLines) do
-    PaintDecorationFmx(ACanvas, AItem, Col, AItem.DecorationLines[I]);
+    PaintDecorationFmx(ACanvas, AItem, Col, AItem.DecorationLines[I], AClip, AHasClip);
 end;
 
-procedure PaintImageFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem);
+procedure PaintImageFmx(const ACanvas: FMX.Graphics.TCanvas; const AItem: TGpRenderItem;
+  const AClip: TRectF; const AHasClip: Boolean; const AAlpha: Double);
 var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
+  Aabb: TRectF;
   X0, Y0, X1, Y1, DX, DY, SX, SY: Integer;
 begin
   if Length(AItem.ImageBytes) = 0 then Exit;
   if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
   if (W <= 0) or (H <= 0) then Exit;
-  X0 := Round(AItem.Rect.Left);
-  Y0 := Round(AItem.Rect.Top);
-  X1 := Round(AItem.Rect.Left + AItem.Rect.Width);
-  Y1 := Round(AItem.Rect.Top + AItem.Rect.Height);
+  Aabb := ItemAabbFmx(AItem); // staged: transformed images use the AABB
+  X0 := Round(Aabb.Left);
+  Y0 := Round(Aabb.Top);
+  X1 := Round(Aabb.Right);
+  Y1 := Round(Aabb.Bottom);
+  if AHasClip then
+  begin
+    X0 := Max(X0, Round(AClip.Left));
+    Y0 := Max(Y0, Round(AClip.Top));
+    X1 := Min(X1, Round(AClip.Right));
+    Y1 := Min(Y1, Round(AClip.Bottom));
+  end;
   if (X1 <= X0) or (Y1 <= Y0) then Exit;
   for DY := Y0 to Y1 - 1 do
   begin
-    SY := (DY - Y0) * H div (Y1 - Y0);
+    SY := (DY - Round(Aabb.Top)) * H div Max(1, Round(Aabb.Bottom) - Round(Aabb.Top));
     if SY >= H then SY := H - 1;
+    if SY < 0 then SY := 0;
     for DX := X0 to X1 - 1 do
     begin
-      SX := (DX - X0) * W div (X1 - X0);
+      SX := (DX - Round(Aabb.Left)) * W div Max(1, Round(Aabb.Right) - Round(Aabb.Left));
       if SX >= W then SX := W - 1;
+      if SX < 0 then SX := 0;
       // staged: one fill per destination pixel (slow for large images)
-      FmxFillRect(ACanvas, DX, DY, 1, 1, Pixels[SY * W + SX]);
+      FmxFillRect(ACanvas, DX, DY, 1, 1, AlphaMul(Pixels[SY * W + SX], AAlpha));
     end;
   end;
 end;
@@ -237,6 +349,12 @@ var
   It: TGpRenderItem;
   Col: TGpRgba;
   R: TRectF;
+  ClipStack: TArray<TRectF>;
+  AlphaStack: TArray<Double>;
+  CurClip: TRectF;
+  HasClip: Boolean;
+  CurAlpha: Double;
+  ShadowRect: TRectF;
 begin
   Result := False;
   if ACanvas = nil then Exit;
@@ -244,24 +362,92 @@ begin
     if not ACanvas.BeginScene then Exit;
     try
       ACanvas.Clear(FmxColor(AClear));
-      // staged paint order: display-list order (39.a-c kinds added)
+      ClipStack := nil;
+      AlphaStack := nil;
+      // staged paint order: display-list order (39.d kinds added;
+      // opacity applied as per-item alpha, not true groups)
       for I := 0 to ADisplayList.Count - 1 do
       begin
         It := ADisplayList.Item(I);
-        if (It.Kind = gpRenderBackground) and TGpColor.TryParseCssColorRgba(It.Color, Col) then
-        begin
-          R := RectF(It.Rect.Left, It.Rect.Top, It.Rect.Left + It.Rect.Width, It.Rect.Top + It.Rect.Height);
-          ACanvas.Fill.Kind := TBrushKind.Solid;
-          ACanvas.Fill.Color := FmxColor(Col);
-          ACanvas.FillRect(R, 1.0);
-        end
-        else if It.Kind = gpRenderBorder then
-          PaintBorderFmx(ACanvas, It)
-        else if It.Kind = gpRenderText then
-          PaintTextFmx(ACanvas, It)
-        else if It.Kind = gpRenderImage then
-          PaintImageFmx(ACanvas, It);
-        // gpRenderSvgShape/gpRenderClip: staged out in this sink (39.d)
+        HasClip := Length(ClipStack) > 0;
+        if HasClip then
+          CurClip := ClipStack[High(ClipStack)];
+        CurAlpha := 1;
+        var AI: Integer;
+        for AI := 0 to High(AlphaStack) do
+          CurAlpha := CurAlpha * AlphaStack[AI];
+        case It.Kind of
+          gpRenderBackground:
+            if TGpColor.TryParseCssColorRgba(It.Color, Col) then
+            begin
+              Col := AlphaMul(Col, CurAlpha);
+              R := ItemAabbFmx(It);
+              if Length(It.CornerRadius) > 0 then
+                FmxFillRounded(ACanvas, R, It.CornerRadius, 0, Col, CurClip, HasClip)
+              else
+                FmxFillRectC(ACanvas, R, Col, CurClip, HasClip);
+            end;
+          gpRenderBorder:
+            PaintBorderFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
+          gpRenderText:
+            PaintTextFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
+          gpRenderImage:
+            PaintImageFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
+          gpRenderBoxShadow:
+            if (not It.ShadowInset) and TGpColor.TryParseCssColorRgba(It.ShadowColor, Col) then
+            begin
+              ShadowRect := ItemAabbFmx(It);
+              ShadowRect.Left := ShadowRect.Left - It.ShadowSpread + It.ShadowOffsetX;
+              ShadowRect.Top := ShadowRect.Top - It.ShadowSpread + It.ShadowOffsetY;
+              ShadowRect.Right := ShadowRect.Right + It.ShadowSpread + It.ShadowOffsetX;
+              ShadowRect.Bottom := ShadowRect.Bottom + It.ShadowSpread + It.ShadowOffsetY;
+              FmxFillRounded(ACanvas, ShadowRect, It.CornerRadius, It.ShadowSpread,
+                AlphaMul(Col, CurAlpha), CurClip, HasClip);
+            end;
+          gpRenderSelection, gpRenderCaret:
+            if TGpColor.TryParseCssColorRgba(It.Color, Col) then
+            begin
+              Col := AlphaMul(Col, CurAlpha);
+              R := ItemAabbFmx(It);
+              if Length(It.CornerRadius) > 0 then
+                FmxFillRounded(ACanvas, R, It.CornerRadius, 0, Col, CurClip, HasClip)
+              else
+                FmxFillRectC(ACanvas, R, Col, CurClip, HasClip);
+            end;
+          gpRenderScrollbar:
+            begin
+              if TGpColor.TryParseCssColorRgba(It.Color, Col) then
+                FmxFillRectC(ACanvas, ItemAabbFmx(It), AlphaMul(Col, CurAlpha), CurClip, HasClip);
+              if TGpColor.TryParseCssColorRgba(It.StrokeColor, Col) then
+              begin
+                var ThumbItem := It;
+                ThumbItem.Rect := It.ThumbRect;
+                FmxFillRectC(ACanvas, ItemAabbFmx(ThumbItem), AlphaMul(Col, CurAlpha), CurClip, HasClip);
+              end;
+            end;
+          gpRenderClip:
+            begin
+              R := RectF(It.Rect.Left, It.Rect.Top, It.Rect.Left + It.Rect.Width, It.Rect.Top + It.Rect.Height);
+              if It.HasTransform then
+                R := ItemAabbFmx(It);
+              if HasClip then
+                R := IntersectRectF(R, CurClip);
+              SetLength(ClipStack, Length(ClipStack) + 1);
+              ClipStack[High(ClipStack)] := R;
+            end;
+          gpRenderClipEnd:
+            if Length(ClipStack) > 0 then
+              SetLength(ClipStack, Length(ClipStack) - 1);
+          gpRenderOpacityGroup:
+            begin
+              SetLength(AlphaStack, Length(AlphaStack) + 1);
+              AlphaStack[High(AlphaStack)] := It.Opacity;
+            end;
+          gpRenderOpacityEnd:
+            if Length(AlphaStack) > 0 then
+              SetLength(AlphaStack, Length(AlphaStack) - 1);
+        end;
+        // gpRenderSvgShape: staged out in this sink (39.d)
       end;
       Result := True;
     finally

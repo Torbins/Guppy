@@ -698,6 +698,44 @@ type
     property OwnerDocument: TGpDocument read FOwnerDocument;
   end;
 
+  // Selection (39.e staged; full WebIDL Selection is W13): the document's
+  // range list. AddRange takes ownership of the range (the selection
+  // frees it); GetRangeAt returns the owned range (do not free).
+  TGpSelection = class
+  private
+    FDocument: TGpDocument; // non-owning
+    FRanges: TArray<TGpRange>;
+    function GetAnchorNode: TGpNode;
+    function GetAnchorOffset: Integer;
+    function GetFocusNode: TGpNode;
+    function GetFocusOffset: Integer;
+    function GetIsCollapsed: Boolean;
+    function GetRangeCount: Integer;
+    function NewRange: TGpRange;
+  public
+    constructor Create(ADocument: TGpDocument);
+    destructor Destroy; override;
+    procedure AddRange(ARange: TGpRange);
+    function GetRangeAt(AIndex: Integer): TGpRange;
+    procedure RemoveAllRanges;
+    procedure RemoveRange(ARange: TGpRange);
+    procedure Collapse(ANode: TGpNode; AOffset: Integer);
+    procedure CollapseToStart;
+    procedure CollapseToEnd;
+    procedure SetBaseAndExtent(AAnchorNode: TGpNode; AAnchorOffset: Integer;
+      AFocusNode: TGpNode; AFocusOffset: Integer);
+    procedure SelectAll;
+    procedure DeleteFromDocument;
+    function ContainsNode(ANode: TGpNode; APartial: Boolean = False): Boolean;
+    function ToString: string; reintroduce;
+    property AnchorNode: TGpNode read GetAnchorNode;
+    property AnchorOffset: Integer read GetAnchorOffset;
+    property FocusNode: TGpNode read GetFocusNode;
+    property FocusOffset: Integer read GetFocusOffset;
+    property IsCollapsed: Boolean read GetIsCollapsed;
+    property RangeCount: Integer read GetRangeCount;
+  end;
+
   TGpDocumentType = class(TGpNode)
   private
     FPublicId: string;
@@ -1530,6 +1568,7 @@ type
     FReadyState: TGpReadyState;
     FURL: string;
     FWindow: TGpEventTarget; // lazily created window event target (28.d)
+    FSelection: TGpSelection; // owned, lazy (39.e)
     FPendingNavigationUrl: string; // staged navigation sink (28.e; real navigation is 49)
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
@@ -1858,7 +1897,7 @@ type
     function CaretRangeFromPoint(AX, AY: Double): TGpRange;
     function CreateTouch: TObject;
     function CreateTouchList: TObject;
-    function GetSelection: TObject;
+    function GetSelection: TGpSelection; // 39.e staged (full Selection is W13)
     function HasStorageAccess: Boolean;
     procedure RequestStorageAccess;
     function StartViewTransition: TObject;
@@ -6182,6 +6221,182 @@ procedure TGpRange.Detach;
 begin
 end;
 
+// ---------- TGpSelection (39.e staged) ----------
+
+constructor TGpSelection.Create(ADocument: TGpDocument);
+begin
+  inherited Create;
+  FDocument := ADocument;
+  FRanges := nil;
+end;
+
+destructor TGpSelection.Destroy;
+begin
+  RemoveAllRanges;
+  inherited Destroy;
+end;
+
+function TGpSelection.NewRange: TGpRange;
+begin
+  if FDocument <> nil then
+    Result := FDocument.CreateRange
+  else
+    Result := TGpRange.Create(nil);
+end;
+
+function TGpSelection.GetRangeCount: Integer;
+begin
+  Result := Length(FRanges);
+end;
+
+function TGpSelection.GetAnchorNode: TGpNode;
+begin
+  Result := nil;
+  if Length(FRanges) > 0 then
+    Result := FRanges[0].StartContainer;
+end;
+
+function TGpSelection.GetAnchorOffset: Integer;
+begin
+  Result := 0;
+  if Length(FRanges) > 0 then
+    Result := FRanges[0].StartOffset;
+end;
+
+function TGpSelection.GetFocusNode: TGpNode;
+begin
+  Result := nil;
+  if Length(FRanges) > 0 then
+    Result := FRanges[0].EndContainer;
+end;
+
+function TGpSelection.GetFocusOffset: Integer;
+begin
+  Result := 0;
+  if Length(FRanges) > 0 then
+    Result := FRanges[0].EndOffset;
+end;
+
+function TGpSelection.GetIsCollapsed: Boolean;
+begin
+  Result := (Length(FRanges) = 0) or FRanges[0].Collapsed;
+end;
+
+procedure TGpSelection.AddRange(ARange: TGpRange);
+var
+  I: Integer;
+begin
+  if ARange = nil then Exit;
+  for I := 0 to High(FRanges) do
+    if FRanges[I] = ARange then
+      Exit;
+  SetLength(FRanges, Length(FRanges) + 1);
+  FRanges[High(FRanges)] := ARange;
+end;
+
+function TGpSelection.GetRangeAt(AIndex: Integer): TGpRange;
+begin
+  Result := nil;
+  if (AIndex >= 0) and (AIndex < Length(FRanges)) then
+    Result := FRanges[AIndex];
+end;
+
+procedure TGpSelection.RemoveAllRanges;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FRanges) do
+    FRanges[I].Free;
+  FRanges := nil;
+end;
+
+procedure TGpSelection.RemoveRange(ARange: TGpRange);
+var
+  I, J: Integer;
+begin
+  if ARange = nil then Exit;
+  for I := 0 to High(FRanges) do
+    if FRanges[I] = ARange then
+    begin
+      ARange.Free;
+      for J := I to Length(FRanges) - 2 do
+        FRanges[J] := FRanges[J + 1];
+      SetLength(FRanges, Length(FRanges) - 1);
+      Exit;
+    end;
+end;
+
+procedure TGpSelection.Collapse(ANode: TGpNode; AOffset: Integer);
+var
+  R: TGpRange;
+begin
+  RemoveAllRanges;
+  if ANode = nil then Exit;
+  R := NewRange;
+  R.SetStart(ANode, AOffset);
+  R.SetEnd(ANode, AOffset);
+  AddRange(R);
+end;
+
+procedure TGpSelection.CollapseToStart;
+begin
+  if Length(FRanges) > 0 then
+    FRanges[0].Collapse(True);
+end;
+
+procedure TGpSelection.CollapseToEnd;
+begin
+  if Length(FRanges) > 0 then
+    FRanges[0].Collapse(False);
+end;
+
+procedure TGpSelection.SetBaseAndExtent(AAnchorNode: TGpNode; AAnchorOffset: Integer;
+  AFocusNode: TGpNode; AFocusOffset: Integer);
+var
+  R: TGpRange;
+begin
+  RemoveAllRanges;
+  if (AAnchorNode = nil) or (AFocusNode = nil) then Exit;
+  R := NewRange;
+  R.SetStart(AAnchorNode, AAnchorOffset);
+  R.SetEnd(AFocusNode, AFocusOffset);
+  AddRange(R);
+end;
+
+procedure TGpSelection.SelectAll;
+var
+  R: TGpRange;
+  Root: TGpNode;
+begin
+  RemoveAllRanges;
+  if FDocument = nil then Exit;
+  Root := FDocument.DocumentElement;
+  if Root = nil then Exit;
+  R := NewRange;
+  R.SelectNodeContents(Root);
+  AddRange(R);
+end;
+
+procedure TGpSelection.DeleteFromDocument;
+begin
+  if Length(FRanges) > 0 then
+    FRanges[0].DeleteContents;
+end;
+
+function TGpSelection.ContainsNode(ANode: TGpNode; APartial: Boolean = False): Boolean;
+begin
+  Result := False;
+  if Length(FRanges) > 0 then
+    Result := FRanges[0].IntersectsNode(ANode);
+end;
+
+function TGpSelection.ToString: string;
+begin
+  Result := '';
+  if Length(FRanges) > 0 then
+    Result := FRanges[0].ToString;
+end;
+
 constructor TGpDocumentType.Create(const AName: string; const AData: string);
 begin
   inherited Create(gpNodeDocumentType, AName, AData);
@@ -8972,6 +9187,7 @@ var
   I: Integer;
 begin
   FreeAndNil(FWindow);
+  FreeAndNil(FSelection);
   FreeAndNil(FStyleSheetsList);
   FreeAndNil(FImplementation);
   for I := 0 to High(FCollections) do
@@ -9711,9 +9927,11 @@ begin
   Result := nil;
 end;
 
-function TGpDocument.GetSelection: TObject;
+function TGpDocument.GetSelection: TGpSelection;
 begin
-  Result := nil; // Selection is W13
+  if FSelection = nil then
+    FSelection := TGpSelection.Create(Self);
+  Result := FSelection;
 end;
 
 function TGpDocument.HasStorageAccess: Boolean;
