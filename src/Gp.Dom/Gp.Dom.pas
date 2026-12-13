@@ -32,6 +32,120 @@ const
   GP_DOCUMENT_TYPE_NODE = 10;
   GP_DOCUMENT_FRAGMENT_NODE = 11;
 
+  // Event types of the IDL event handler attributes (W3), indexed like
+  // the On* properties of TGpElement/TGpDocument/TGpShadowRoot.
+  GpEventHandlerTypes: array[0..108] of string = (
+    'abort',
+    'blur',
+    'error',
+    'focus',
+    'cancel',
+    'auxclick',
+    'beforeinput',
+    'beforematch',
+    'beforetoggle',
+    'canplay',
+    'canplaythrough',
+    'change',
+    'click',
+    'close',
+    'contentvisibilityautostatechange',
+    'contextlost',
+    'contextmenu',
+    'command',
+    'contextrestored',
+    'copy',
+    'cuechange',
+    'cut',
+    'dblclick',
+    'drag',
+    'dragend',
+    'dragenter',
+    'dragexit',
+    'dragleave',
+    'dragover',
+    'dragstart',
+    'drop',
+    'durationchange',
+    'emptied',
+    'ended',
+    'formdata',
+    'input',
+    'invalid',
+    'keydown',
+    'keypress',
+    'keyup',
+    'load',
+    'loadeddata',
+    'loadedmetadata',
+    'loadstart',
+    'mousedown',
+    'mouseenter',
+    'mouseleave',
+    'mousemove',
+    'mouseout',
+    'mouseover',
+    'mouseup',
+    'wheel',
+    'paste',
+    'pause',
+    'play',
+    'playing',
+    'progress',
+    'ratechange',
+    'reset',
+    'resize',
+    'scroll',
+    'scrollend',
+    'securitypolicyviolation',
+    'seeked',
+    'seeking',
+    'select',
+    'slotchange',
+    'stalled',
+    'submit',
+    'suspend',
+    'timeupdate',
+    'volumechange',
+    'waiting',
+    'selectstart',
+    'selectionchange',
+    'toggle',
+    'pointercancel',
+    'pointerdown',
+    'pointerup',
+    'pointermove',
+    'pointerout',
+    'pointerover',
+    'pointerenter',
+    'pointerleave',
+    'pointerrawupdate',
+    'gotpointercapture',
+    'lostpointercapture',
+    'animationcancel',
+    'animationend',
+    'animationiteration',
+    'animationstart',
+    'transitioncancel',
+    'transitionend',
+    'transitionrun',
+    'transitionstart',
+    'webkitanimationend',
+    'webkitanimationiteration',
+    'webkitanimationstart',
+    'webkittransitionend',
+    'touchstart',
+    'touchend',
+    'touchmove',
+    'touchcancel',
+    'fullscreenchange',
+    'fullscreenerror',
+    'readystatechange',
+    'pointerlockchange',
+    'pointerlockerror',
+    'visibilitychange'
+  );
+
   GP_SHOW_ALL = Cardinal($FFFFFFFF);
   GP_SHOW_ELEMENT = Cardinal(1);
   GP_SHOW_ATTRIBUTE = Cardinal(2);
@@ -454,6 +568,10 @@ type
     function ConvertQuadFromNode(AQuad: TObject; AFrom: TGpNode): TObject;
     function ConvertRectFromNode(ARect: TObject; AFrom: TGpNode): TObject;
     function ConvertPointFromNode(APoint: TObject; AFrom: TGpNode): TObject;
+    // ---- IDL event handler attributes (W3): index into GpEventHandlerTypes;
+    // virtual so body/frameset can forward Window-reflecting handlers. ----
+    function GetHandlerAt(AIndex: Integer): TGpEventHandler; virtual;
+    procedure SetHandlerAt(AIndex: Integer; const AValue: TGpEventHandler); virtual;
   end;
 
   TGpNodeFilter = reference to function(ANode: TGpNode): Integer;
@@ -629,7 +747,6 @@ type
     FClonable: Boolean;
     FSerializable: Boolean;
     FReferenceTarget: string;
-    FOnSlotChange: TObject; // IDL event handler slot, staged until JS bindings (46)
     function GetHost: TGpElement;
     procedure SetSlotAssignment(const AValue: TGpSlotAssignmentMode);
     function GetNil: TObject;
@@ -643,7 +760,7 @@ type
     property Clonable: Boolean read FClonable write FClonable;
     property Serializable: Boolean read FSerializable write FSerializable;
     property ReferenceTarget: string read FReferenceTarget write FReferenceTarget;
-    property OnSlotChange: TObject read FOnSlotChange write FOnSlotChange;
+    property OnSlotChange: TGpEventHandler index 66 read GetHandlerAt write SetHandlerAt; // W3
     // DocumentOrShadowRoot (W1): focus/fullscreen/pointer lock/PiP/custom
     // elements/adopted sheets are staged (nil/empty); sheets of a shadow
     // tree are not collected yet.
@@ -823,8 +940,6 @@ type
     FRetainedAttrs: TArray<TGpAttr>; // detached, exposed Attrs owned by this element (ADR-0007)
     FClassListObj: TGpDOMTokenList; // owned; bound to this element (29.b)
     FDatasetObj: TGpDOMStringMap;   // owned; bound to this element (29.a)
-    FOnTouchStart, FOnTouchEnd, FOnTouchMove, FOnTouchCancel: TObject; // non-owning, staged (46)
-    FOnFullscreenChange, FOnFullscreenError: TObject; // non-owning, staged (46)
     FPartList: TGpDOMTokenList; // owned, lazily created (W1)
     FShadowRoot: TGpShadowRoot;
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
@@ -907,8 +1022,6 @@ type
     property ScrollLeftMax: Double read GetZeroDouble;
     property CurrentCSSZoom: Double read GetOneDouble;
     property CustomElementRegistry: TObject read GetNilObject;
-    property OnFullscreenChange: TObject read FOnFullscreenChange write FOnFullscreenChange;
-    property OnFullscreenError: TObject read FOnFullscreenError write FOnFullscreenError;
     function WebkitMatchesSelector(const ASelector: string): Boolean; // = Matches
     function GetElementsByTagNameNS(const ANamespaceURI, ALocalName: string): TGpHTMLCollection; // caller-owned
     // beforebegin/afterbegin/beforeend/afterend; nil/no-op for an invalid
@@ -948,6 +1061,112 @@ type
     property AttributeStyleMap: TObject read GetNilObject;
     procedure Focus; // focus management is 51: staged no-op
     procedure Blur;
+    // GlobalEventHandlers + TouchEventHandlers + fullscreen handlers (W3).
+    property OnAbort: TGpEventHandler index 0 read GetHandlerAt write SetHandlerAt;
+    property OnBlur: TGpEventHandler index 1 read GetHandlerAt write SetHandlerAt;
+    property OnError: TGpEventHandler index 2 read GetHandlerAt write SetHandlerAt;
+    property OnFocus: TGpEventHandler index 3 read GetHandlerAt write SetHandlerAt;
+    property OnCancel: TGpEventHandler index 4 read GetHandlerAt write SetHandlerAt;
+    property OnAuxclick: TGpEventHandler index 5 read GetHandlerAt write SetHandlerAt;
+    property OnBeforeinput: TGpEventHandler index 6 read GetHandlerAt write SetHandlerAt;
+    property OnBeforematch: TGpEventHandler index 7 read GetHandlerAt write SetHandlerAt;
+    property OnBeforetoggle: TGpEventHandler index 8 read GetHandlerAt write SetHandlerAt;
+    property OnCanplay: TGpEventHandler index 9 read GetHandlerAt write SetHandlerAt;
+    property OnCanplaythrough: TGpEventHandler index 10 read GetHandlerAt write SetHandlerAt;
+    property OnChange: TGpEventHandler index 11 read GetHandlerAt write SetHandlerAt;
+    property OnClick: TGpEventHandler index 12 read GetHandlerAt write SetHandlerAt;
+    property OnClose: TGpEventHandler index 13 read GetHandlerAt write SetHandlerAt;
+    property OnContentvisibilityautostatechange: TGpEventHandler index 14 read GetHandlerAt write SetHandlerAt;
+    property OnContextlost: TGpEventHandler index 15 read GetHandlerAt write SetHandlerAt;
+    property OnContextmenu: TGpEventHandler index 16 read GetHandlerAt write SetHandlerAt;
+    property OnCommand: TGpEventHandler index 17 read GetHandlerAt write SetHandlerAt;
+    property OnContextrestored: TGpEventHandler index 18 read GetHandlerAt write SetHandlerAt;
+    property OnCopy: TGpEventHandler index 19 read GetHandlerAt write SetHandlerAt;
+    property OnCuechange: TGpEventHandler index 20 read GetHandlerAt write SetHandlerAt;
+    property OnCut: TGpEventHandler index 21 read GetHandlerAt write SetHandlerAt;
+    property OnDblclick: TGpEventHandler index 22 read GetHandlerAt write SetHandlerAt;
+    property OnDrag: TGpEventHandler index 23 read GetHandlerAt write SetHandlerAt;
+    property OnDragend: TGpEventHandler index 24 read GetHandlerAt write SetHandlerAt;
+    property OnDragenter: TGpEventHandler index 25 read GetHandlerAt write SetHandlerAt;
+    property OnDragexit: TGpEventHandler index 26 read GetHandlerAt write SetHandlerAt;
+    property OnDragleave: TGpEventHandler index 27 read GetHandlerAt write SetHandlerAt;
+    property OnDragover: TGpEventHandler index 28 read GetHandlerAt write SetHandlerAt;
+    property OnDragstart: TGpEventHandler index 29 read GetHandlerAt write SetHandlerAt;
+    property OnDrop: TGpEventHandler index 30 read GetHandlerAt write SetHandlerAt;
+    property OnDurationchange: TGpEventHandler index 31 read GetHandlerAt write SetHandlerAt;
+    property OnEmptied: TGpEventHandler index 32 read GetHandlerAt write SetHandlerAt;
+    property OnEnded: TGpEventHandler index 33 read GetHandlerAt write SetHandlerAt;
+    property OnFormdata: TGpEventHandler index 34 read GetHandlerAt write SetHandlerAt;
+    property OnInput: TGpEventHandler index 35 read GetHandlerAt write SetHandlerAt;
+    property OnInvalid: TGpEventHandler index 36 read GetHandlerAt write SetHandlerAt;
+    property OnKeydown: TGpEventHandler index 37 read GetHandlerAt write SetHandlerAt;
+    property OnKeypress: TGpEventHandler index 38 read GetHandlerAt write SetHandlerAt;
+    property OnKeyup: TGpEventHandler index 39 read GetHandlerAt write SetHandlerAt;
+    property OnLoad: TGpEventHandler index 40 read GetHandlerAt write SetHandlerAt;
+    property OnLoadeddata: TGpEventHandler index 41 read GetHandlerAt write SetHandlerAt;
+    property OnLoadedmetadata: TGpEventHandler index 42 read GetHandlerAt write SetHandlerAt;
+    property OnLoadstart: TGpEventHandler index 43 read GetHandlerAt write SetHandlerAt;
+    property OnMousedown: TGpEventHandler index 44 read GetHandlerAt write SetHandlerAt;
+    property OnMouseenter: TGpEventHandler index 45 read GetHandlerAt write SetHandlerAt;
+    property OnMouseleave: TGpEventHandler index 46 read GetHandlerAt write SetHandlerAt;
+    property OnMousemove: TGpEventHandler index 47 read GetHandlerAt write SetHandlerAt;
+    property OnMouseout: TGpEventHandler index 48 read GetHandlerAt write SetHandlerAt;
+    property OnMouseover: TGpEventHandler index 49 read GetHandlerAt write SetHandlerAt;
+    property OnMouseup: TGpEventHandler index 50 read GetHandlerAt write SetHandlerAt;
+    property OnWheel: TGpEventHandler index 51 read GetHandlerAt write SetHandlerAt;
+    property OnPaste: TGpEventHandler index 52 read GetHandlerAt write SetHandlerAt;
+    property OnPause: TGpEventHandler index 53 read GetHandlerAt write SetHandlerAt;
+    property OnPlay: TGpEventHandler index 54 read GetHandlerAt write SetHandlerAt;
+    property OnPlaying: TGpEventHandler index 55 read GetHandlerAt write SetHandlerAt;
+    property OnProgress: TGpEventHandler index 56 read GetHandlerAt write SetHandlerAt;
+    property OnRatechange: TGpEventHandler index 57 read GetHandlerAt write SetHandlerAt;
+    property OnReset: TGpEventHandler index 58 read GetHandlerAt write SetHandlerAt;
+    property OnResize: TGpEventHandler index 59 read GetHandlerAt write SetHandlerAt;
+    property OnScroll: TGpEventHandler index 60 read GetHandlerAt write SetHandlerAt;
+    property OnScrollend: TGpEventHandler index 61 read GetHandlerAt write SetHandlerAt;
+    property OnSecuritypolicyviolation: TGpEventHandler index 62 read GetHandlerAt write SetHandlerAt;
+    property OnSeeked: TGpEventHandler index 63 read GetHandlerAt write SetHandlerAt;
+    property OnSeeking: TGpEventHandler index 64 read GetHandlerAt write SetHandlerAt;
+    property OnSelect: TGpEventHandler index 65 read GetHandlerAt write SetHandlerAt;
+    property OnSlotchange: TGpEventHandler index 66 read GetHandlerAt write SetHandlerAt;
+    property OnStalled: TGpEventHandler index 67 read GetHandlerAt write SetHandlerAt;
+    property OnSubmit: TGpEventHandler index 68 read GetHandlerAt write SetHandlerAt;
+    property OnSuspend: TGpEventHandler index 69 read GetHandlerAt write SetHandlerAt;
+    property OnTimeupdate: TGpEventHandler index 70 read GetHandlerAt write SetHandlerAt;
+    property OnVolumechange: TGpEventHandler index 71 read GetHandlerAt write SetHandlerAt;
+    property OnWaiting: TGpEventHandler index 72 read GetHandlerAt write SetHandlerAt;
+    property OnSelectstart: TGpEventHandler index 73 read GetHandlerAt write SetHandlerAt;
+    property OnSelectionchange: TGpEventHandler index 74 read GetHandlerAt write SetHandlerAt;
+    property OnToggle: TGpEventHandler index 75 read GetHandlerAt write SetHandlerAt;
+    property OnPointercancel: TGpEventHandler index 76 read GetHandlerAt write SetHandlerAt;
+    property OnPointerdown: TGpEventHandler index 77 read GetHandlerAt write SetHandlerAt;
+    property OnPointerup: TGpEventHandler index 78 read GetHandlerAt write SetHandlerAt;
+    property OnPointermove: TGpEventHandler index 79 read GetHandlerAt write SetHandlerAt;
+    property OnPointerout: TGpEventHandler index 80 read GetHandlerAt write SetHandlerAt;
+    property OnPointerover: TGpEventHandler index 81 read GetHandlerAt write SetHandlerAt;
+    property OnPointerenter: TGpEventHandler index 82 read GetHandlerAt write SetHandlerAt;
+    property OnPointerleave: TGpEventHandler index 83 read GetHandlerAt write SetHandlerAt;
+    property OnPointerrawupdate: TGpEventHandler index 84 read GetHandlerAt write SetHandlerAt;
+    property OnGotpointercapture: TGpEventHandler index 85 read GetHandlerAt write SetHandlerAt;
+    property OnLostpointercapture: TGpEventHandler index 86 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationcancel: TGpEventHandler index 87 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationend: TGpEventHandler index 88 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationiteration: TGpEventHandler index 89 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationstart: TGpEventHandler index 90 read GetHandlerAt write SetHandlerAt;
+    property OnTransitioncancel: TGpEventHandler index 91 read GetHandlerAt write SetHandlerAt;
+    property OnTransitionend: TGpEventHandler index 92 read GetHandlerAt write SetHandlerAt;
+    property OnTransitionrun: TGpEventHandler index 93 read GetHandlerAt write SetHandlerAt;
+    property OnTransitionstart: TGpEventHandler index 94 read GetHandlerAt write SetHandlerAt;
+    property OnWebkitanimationend: TGpEventHandler index 95 read GetHandlerAt write SetHandlerAt;
+    property OnWebkitanimationiteration: TGpEventHandler index 96 read GetHandlerAt write SetHandlerAt;
+    property OnWebkitanimationstart: TGpEventHandler index 97 read GetHandlerAt write SetHandlerAt;
+    property OnWebkittransitionend: TGpEventHandler index 98 read GetHandlerAt write SetHandlerAt;
+    property OnTouchstart: TGpEventHandler index 99 read GetHandlerAt write SetHandlerAt;
+    property OnTouchend: TGpEventHandler index 100 read GetHandlerAt write SetHandlerAt;
+    property OnTouchmove: TGpEventHandler index 101 read GetHandlerAt write SetHandlerAt;
+    property OnTouchcancel: TGpEventHandler index 102 read GetHandlerAt write SetHandlerAt;
+    property OnFullscreenchange: TGpEventHandler index 103 read GetHandlerAt write SetHandlerAt;
+    property OnFullscreenerror: TGpEventHandler index 104 read GetHandlerAt write SetHandlerAt;
     // ariaNotify (W2): no assistive-technology bridge yet: no-op.
     procedure AriaNotify(const AAnnouncement: string);
     // ---- ARIAMixin (W2): string reflections of role/aria-* (empty string
@@ -1140,12 +1359,6 @@ type
     property OffsetWidth: Integer read GetOffsetWidth;
     function GetOffsetHeight: Integer;
     property OffsetHeight: Integer read GetOffsetHeight;
-    // TouchEventHandlers mixin: IDL event-handler attributes need JS
-    // function values (46); staged as opaque nil-holding slots.
-    property OnTouchStart: TObject read FOnTouchStart write FOnTouchStart;
-    property OnTouchEnd: TObject read FOnTouchEnd write FOnTouchEnd;
-    property OnTouchMove: TObject read FOnTouchMove write FOnTouchMove;
-    property OnTouchCancel: TObject read FOnTouchCancel write FOnTouchCancel;
     procedure Click();
     function AttachInternals(): TObject;
     procedure ShowPopover(AOptions: TObject = nil);
@@ -1287,7 +1500,6 @@ type
     FCollections: array[0..7] of TGpHTMLCollection; // owned, lazy (images..applets)
     FAllCollection: TGpHTMLAllCollection;           // owned, lazy
     FStyleSheetSets: TGpDOMStringList;              // owned, lazy (always empty)
-    FHandlers: array[0..9] of TObject;              // IDL event handler slots, staged (46)
     FCharacterSet: string;
     FContentType: string;
     FReferrer: string;
@@ -1378,8 +1590,6 @@ type
     procedure SetDir(const AValue: string);
     function GetCollection(AIndex: Integer): TGpHTMLCollection;
     function GetAll: TGpHTMLAllCollection;
-    function GetHandler(AIndex: Integer): TObject;
-    procedure SetHandler(AIndex: Integer; const AValue: TObject);
     function GetBodyColor(AIndex: Integer): string;
     procedure SetBodyColor(AIndex: Integer; const AValue: string);
     function GetFalse: Boolean;
@@ -1422,16 +1632,116 @@ type
     property DefaultView: TObject read GetNilObject;
     property DesignMode: string read FDesignMode write FDesignMode; // 'off'/'on', editing staged
     property CurrentScript: TGpElement read GetNilElement;
-    property OnReadyStateChange: TObject index 0 read GetHandler write SetHandler;
-    property OnFullscreenChange: TObject index 1 read GetHandler write SetHandler;
-    property OnFullscreenError: TObject index 2 read GetHandler write SetHandler;
-    property OnPointerLockChange: TObject index 3 read GetHandler write SetHandler;
-    property OnPointerLockError: TObject index 4 read GetHandler write SetHandler;
-    property OnVisibilityChange: TObject index 5 read GetHandler write SetHandler;
-    property OnTouchStart: TObject index 6 read GetHandler write SetHandler;
-    property OnTouchEnd: TObject index 7 read GetHandler write SetHandler;
-    property OnTouchMove: TObject index 8 read GetHandler write SetHandler;
-    property OnTouchCancel: TObject index 9 read GetHandler write SetHandler;
+    // GlobalEventHandlers + TouchEventHandlers + document handlers (W3).
+    property OnAbort: TGpEventHandler index 0 read GetHandlerAt write SetHandlerAt;
+    property OnBlur: TGpEventHandler index 1 read GetHandlerAt write SetHandlerAt;
+    property OnError: TGpEventHandler index 2 read GetHandlerAt write SetHandlerAt;
+    property OnFocus: TGpEventHandler index 3 read GetHandlerAt write SetHandlerAt;
+    property OnCancel: TGpEventHandler index 4 read GetHandlerAt write SetHandlerAt;
+    property OnAuxclick: TGpEventHandler index 5 read GetHandlerAt write SetHandlerAt;
+    property OnBeforeinput: TGpEventHandler index 6 read GetHandlerAt write SetHandlerAt;
+    property OnBeforematch: TGpEventHandler index 7 read GetHandlerAt write SetHandlerAt;
+    property OnBeforetoggle: TGpEventHandler index 8 read GetHandlerAt write SetHandlerAt;
+    property OnCanplay: TGpEventHandler index 9 read GetHandlerAt write SetHandlerAt;
+    property OnCanplaythrough: TGpEventHandler index 10 read GetHandlerAt write SetHandlerAt;
+    property OnChange: TGpEventHandler index 11 read GetHandlerAt write SetHandlerAt;
+    property OnClick: TGpEventHandler index 12 read GetHandlerAt write SetHandlerAt;
+    property OnClose: TGpEventHandler index 13 read GetHandlerAt write SetHandlerAt;
+    property OnContentvisibilityautostatechange: TGpEventHandler index 14 read GetHandlerAt write SetHandlerAt;
+    property OnContextlost: TGpEventHandler index 15 read GetHandlerAt write SetHandlerAt;
+    property OnContextmenu: TGpEventHandler index 16 read GetHandlerAt write SetHandlerAt;
+    property OnCommand: TGpEventHandler index 17 read GetHandlerAt write SetHandlerAt;
+    property OnContextrestored: TGpEventHandler index 18 read GetHandlerAt write SetHandlerAt;
+    property OnCopy: TGpEventHandler index 19 read GetHandlerAt write SetHandlerAt;
+    property OnCuechange: TGpEventHandler index 20 read GetHandlerAt write SetHandlerAt;
+    property OnCut: TGpEventHandler index 21 read GetHandlerAt write SetHandlerAt;
+    property OnDblclick: TGpEventHandler index 22 read GetHandlerAt write SetHandlerAt;
+    property OnDrag: TGpEventHandler index 23 read GetHandlerAt write SetHandlerAt;
+    property OnDragend: TGpEventHandler index 24 read GetHandlerAt write SetHandlerAt;
+    property OnDragenter: TGpEventHandler index 25 read GetHandlerAt write SetHandlerAt;
+    property OnDragexit: TGpEventHandler index 26 read GetHandlerAt write SetHandlerAt;
+    property OnDragleave: TGpEventHandler index 27 read GetHandlerAt write SetHandlerAt;
+    property OnDragover: TGpEventHandler index 28 read GetHandlerAt write SetHandlerAt;
+    property OnDragstart: TGpEventHandler index 29 read GetHandlerAt write SetHandlerAt;
+    property OnDrop: TGpEventHandler index 30 read GetHandlerAt write SetHandlerAt;
+    property OnDurationchange: TGpEventHandler index 31 read GetHandlerAt write SetHandlerAt;
+    property OnEmptied: TGpEventHandler index 32 read GetHandlerAt write SetHandlerAt;
+    property OnEnded: TGpEventHandler index 33 read GetHandlerAt write SetHandlerAt;
+    property OnFormdata: TGpEventHandler index 34 read GetHandlerAt write SetHandlerAt;
+    property OnInput: TGpEventHandler index 35 read GetHandlerAt write SetHandlerAt;
+    property OnInvalid: TGpEventHandler index 36 read GetHandlerAt write SetHandlerAt;
+    property OnKeydown: TGpEventHandler index 37 read GetHandlerAt write SetHandlerAt;
+    property OnKeypress: TGpEventHandler index 38 read GetHandlerAt write SetHandlerAt;
+    property OnKeyup: TGpEventHandler index 39 read GetHandlerAt write SetHandlerAt;
+    property OnLoad: TGpEventHandler index 40 read GetHandlerAt write SetHandlerAt;
+    property OnLoadeddata: TGpEventHandler index 41 read GetHandlerAt write SetHandlerAt;
+    property OnLoadedmetadata: TGpEventHandler index 42 read GetHandlerAt write SetHandlerAt;
+    property OnLoadstart: TGpEventHandler index 43 read GetHandlerAt write SetHandlerAt;
+    property OnMousedown: TGpEventHandler index 44 read GetHandlerAt write SetHandlerAt;
+    property OnMouseenter: TGpEventHandler index 45 read GetHandlerAt write SetHandlerAt;
+    property OnMouseleave: TGpEventHandler index 46 read GetHandlerAt write SetHandlerAt;
+    property OnMousemove: TGpEventHandler index 47 read GetHandlerAt write SetHandlerAt;
+    property OnMouseout: TGpEventHandler index 48 read GetHandlerAt write SetHandlerAt;
+    property OnMouseover: TGpEventHandler index 49 read GetHandlerAt write SetHandlerAt;
+    property OnMouseup: TGpEventHandler index 50 read GetHandlerAt write SetHandlerAt;
+    property OnWheel: TGpEventHandler index 51 read GetHandlerAt write SetHandlerAt;
+    property OnPaste: TGpEventHandler index 52 read GetHandlerAt write SetHandlerAt;
+    property OnPause: TGpEventHandler index 53 read GetHandlerAt write SetHandlerAt;
+    property OnPlay: TGpEventHandler index 54 read GetHandlerAt write SetHandlerAt;
+    property OnPlaying: TGpEventHandler index 55 read GetHandlerAt write SetHandlerAt;
+    property OnProgress: TGpEventHandler index 56 read GetHandlerAt write SetHandlerAt;
+    property OnRatechange: TGpEventHandler index 57 read GetHandlerAt write SetHandlerAt;
+    property OnReset: TGpEventHandler index 58 read GetHandlerAt write SetHandlerAt;
+    property OnResize: TGpEventHandler index 59 read GetHandlerAt write SetHandlerAt;
+    property OnScroll: TGpEventHandler index 60 read GetHandlerAt write SetHandlerAt;
+    property OnScrollend: TGpEventHandler index 61 read GetHandlerAt write SetHandlerAt;
+    property OnSecuritypolicyviolation: TGpEventHandler index 62 read GetHandlerAt write SetHandlerAt;
+    property OnSeeked: TGpEventHandler index 63 read GetHandlerAt write SetHandlerAt;
+    property OnSeeking: TGpEventHandler index 64 read GetHandlerAt write SetHandlerAt;
+    property OnSelect: TGpEventHandler index 65 read GetHandlerAt write SetHandlerAt;
+    property OnSlotchange: TGpEventHandler index 66 read GetHandlerAt write SetHandlerAt;
+    property OnStalled: TGpEventHandler index 67 read GetHandlerAt write SetHandlerAt;
+    property OnSubmit: TGpEventHandler index 68 read GetHandlerAt write SetHandlerAt;
+    property OnSuspend: TGpEventHandler index 69 read GetHandlerAt write SetHandlerAt;
+    property OnTimeupdate: TGpEventHandler index 70 read GetHandlerAt write SetHandlerAt;
+    property OnVolumechange: TGpEventHandler index 71 read GetHandlerAt write SetHandlerAt;
+    property OnWaiting: TGpEventHandler index 72 read GetHandlerAt write SetHandlerAt;
+    property OnSelectstart: TGpEventHandler index 73 read GetHandlerAt write SetHandlerAt;
+    property OnSelectionchange: TGpEventHandler index 74 read GetHandlerAt write SetHandlerAt;
+    property OnToggle: TGpEventHandler index 75 read GetHandlerAt write SetHandlerAt;
+    property OnPointercancel: TGpEventHandler index 76 read GetHandlerAt write SetHandlerAt;
+    property OnPointerdown: TGpEventHandler index 77 read GetHandlerAt write SetHandlerAt;
+    property OnPointerup: TGpEventHandler index 78 read GetHandlerAt write SetHandlerAt;
+    property OnPointermove: TGpEventHandler index 79 read GetHandlerAt write SetHandlerAt;
+    property OnPointerout: TGpEventHandler index 80 read GetHandlerAt write SetHandlerAt;
+    property OnPointerover: TGpEventHandler index 81 read GetHandlerAt write SetHandlerAt;
+    property OnPointerenter: TGpEventHandler index 82 read GetHandlerAt write SetHandlerAt;
+    property OnPointerleave: TGpEventHandler index 83 read GetHandlerAt write SetHandlerAt;
+    property OnPointerrawupdate: TGpEventHandler index 84 read GetHandlerAt write SetHandlerAt;
+    property OnGotpointercapture: TGpEventHandler index 85 read GetHandlerAt write SetHandlerAt;
+    property OnLostpointercapture: TGpEventHandler index 86 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationcancel: TGpEventHandler index 87 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationend: TGpEventHandler index 88 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationiteration: TGpEventHandler index 89 read GetHandlerAt write SetHandlerAt;
+    property OnAnimationstart: TGpEventHandler index 90 read GetHandlerAt write SetHandlerAt;
+    property OnTransitioncancel: TGpEventHandler index 91 read GetHandlerAt write SetHandlerAt;
+    property OnTransitionend: TGpEventHandler index 92 read GetHandlerAt write SetHandlerAt;
+    property OnTransitionrun: TGpEventHandler index 93 read GetHandlerAt write SetHandlerAt;
+    property OnTransitionstart: TGpEventHandler index 94 read GetHandlerAt write SetHandlerAt;
+    property OnWebkitanimationend: TGpEventHandler index 95 read GetHandlerAt write SetHandlerAt;
+    property OnWebkitanimationiteration: TGpEventHandler index 96 read GetHandlerAt write SetHandlerAt;
+    property OnWebkitanimationstart: TGpEventHandler index 97 read GetHandlerAt write SetHandlerAt;
+    property OnWebkittransitionend: TGpEventHandler index 98 read GetHandlerAt write SetHandlerAt;
+    property OnTouchstart: TGpEventHandler index 99 read GetHandlerAt write SetHandlerAt;
+    property OnTouchend: TGpEventHandler index 100 read GetHandlerAt write SetHandlerAt;
+    property OnTouchmove: TGpEventHandler index 101 read GetHandlerAt write SetHandlerAt;
+    property OnTouchcancel: TGpEventHandler index 102 read GetHandlerAt write SetHandlerAt;
+    property OnFullscreenchange: TGpEventHandler index 103 read GetHandlerAt write SetHandlerAt;
+    property OnFullscreenerror: TGpEventHandler index 104 read GetHandlerAt write SetHandlerAt;
+    property OnReadystatechange: TGpEventHandler index 105 read GetHandlerAt write SetHandlerAt;
+    property OnPointerlockchange: TGpEventHandler index 106 read GetHandlerAt write SetHandlerAt;
+    property OnPointerlockerror: TGpEventHandler index 107 read GetHandlerAt write SetHandlerAt;
+    property OnVisibilitychange: TGpEventHandler index 108 read GetHandlerAt write SetHandlerAt;
     // Legacy body color reflections (`text`, `link`, `vlink`, `alink`,
     // `bgcolor` on the body element).
     property FgColor: string index 0 read GetBodyColor write SetBodyColor;
@@ -8856,16 +9166,6 @@ begin
   Result := FAllCollection;
 end;
 
-function TGpDocument.GetHandler(AIndex: Integer): TObject;
-begin
-  Result := FHandlers[AIndex];
-end;
-
-procedure TGpDocument.SetHandler(AIndex: Integer; const AValue: TObject);
-begin
-  FHandlers[AIndex] := AValue;
-end;
-
 const
   BodyColorAttrs: array[0..4] of string = ('text', 'link', 'vlink', 'alink', 'bgcolor');
 
@@ -9044,6 +9344,22 @@ begin
     Result := TGpKeyboardEvent.Create('', Default(TGpKeyboardEventInit))
   else if I = 'focusevent' then
     Result := TGpFocusEvent.Create('', Default(TGpFocusEventInit))
+  else if I = 'beforeunloadevent' then
+    Result := TGpBeforeUnloadEvent.Create('')
+  else if I = 'compositionevent' then
+    Result := TGpCompositionEvent.Create('', Default(TGpCompositionEventInit))
+  else if I = 'dragevent' then
+    Result := TGpDragEvent.Create('', Default(TGpDragEventInit))
+  else if I = 'hashchangeevent' then
+    Result := TGpHashChangeEvent.Create('', Default(TGpHashChangeEventInit))
+  else if I = 'messageevent' then
+    Result := TGpMessageEvent.Create('', Default(TGpMessageEventInit))
+  else if I = 'storageevent' then
+    Result := TGpStorageEvent.Create('', Default(TGpStorageEventInit))
+  else if I = 'textevent' then
+    Result := TGpTextEvent.Create('', TGpUIEventInit.Default)
+  else if I = 'touchevent' then
+    Result := TGpTouchEvent.Create('', Default(TGpTouchEventInit))
   else
     Result := nil; // NotSupportedError (staged as nil)
 end;
@@ -9717,6 +10033,17 @@ begin
   for var I := 0 to High(FCachedSheetElements) do
     if FCachedSheetElements[I] = AElement then
       Exit(FCachedSheets[I]);
+end;
+
+
+function TGpNode.GetHandlerAt(AIndex: Integer): TGpEventHandler;
+begin
+  Result := GetEventHandler(GpEventHandlerTypes[AIndex]);
+end;
+
+procedure TGpNode.SetHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+begin
+  SetEventHandler(GpEventHandlerTypes[AIndex], AValue);
 end;
 
 initialization

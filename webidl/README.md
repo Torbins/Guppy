@@ -11,7 +11,8 @@ every `HTML*Element.webidl` plus `HTMLMediaElement.webidl`,
 `HTMLHyperlinkElementUtils.webidl`, and `HTMLDocument.webidl` (73 files).
 Collection interfaces were not part of step 26; W1 imported them together
 with the other 38 DOM core files (Node, Element, Document, …), and W2 the
-12 DOM extension files (ARIA, Sanitizer, DOMParser, …), unmodified
+12 DOM extension files (ARIA, Sanitizer, DOMParser, …), and W3 the 41
+event files, unmodified
 from the same revision — the full list is the Imported section of
 `COVERAGE.md`. Each file keeps its
 upstream MPL-2.0 header; attribution is recorded in `NOTICE`.

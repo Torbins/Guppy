@@ -81,6 +81,7 @@ begin
     '#endif'#10 +
     '  unrestricted double ratio(unsigned long long a);'#10 +
     '  undefined includes(DOMString s);'#10 +
+    '  static AbortSignal _any(sequence<AbortSignal> signals);'#10 +
     '};');
   Check(Length(R.Errors) = 0, 'interface forms parse without errors');
   Check(Length(R.Definitions) = 1, 'one interface definition');
@@ -103,6 +104,7 @@ begin
   Check(FindMember(D, 'ifdefOnly', M), '#ifdef branch member kept');
   Check(FindMember(D, 'ratio', M), 'unrestricted double return');
   Check(FindMember(D, 'includes', M) and (M.Kind = gpIdlOperation), 'keyword-named operation');
+  Check(FindMember(D, 'any', M) and M.IsStatic, 'escaped identifier _any -> any');
   NUnnamedSpecial := 0;
   for I := 0 to High(D.Members) do
     if (D.Members[I].Kind = gpIdlOperation) and (D.Members[I].Name = '') then
@@ -112,7 +114,7 @@ begin
     end;
   Check(NUnnamedSpecial = 4, 'four unnamed special operations');
   Check(D.Members[0].Kind = gpIdlConstructor, 'constructor');
-  Check(Length(D.Members) = 21, 'member count ' + IntToStr(Length(D.Members)));
+  Check(Length(D.Members) = 22, 'member count ' + IntToStr(Length(D.Members)));
 end;
 
 procedure TestOtherDefinitions;
@@ -187,6 +189,10 @@ begin
   Check(GpIdlIsGeckoSpecificMember(M), 'moz-prefixed member gecko-specific');
   M.Name := 'MozFoo';
   Check(GpIdlIsGeckoSpecificMember(M), 'Moz-prefixed member gecko-specific');
+  M.Name := 'onmozfullscreenchange';
+  Check(GpIdlIsGeckoSpecificMember(M), 'onmoz-prefixed handler gecko-specific');
+  M.Name := 'onwebkitanimationend';
+  Check(not GpIdlIsGeckoSpecificMember(M), 'onwebkit legacy alias stays required');
   M.Name := 'webkitMatchesSelector';
   Check(not GpIdlIsGeckoSpecificMember(M), 'webkit alias stays required');
   M.Name := 'modulo';

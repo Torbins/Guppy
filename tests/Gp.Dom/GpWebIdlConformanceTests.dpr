@@ -368,9 +368,15 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..9] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+  LinkedForRtti: array[0..39] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
     TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
-    TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer);
+    TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer,
+    TGpAbortController, TGpInputEvent, TGpPageTransitionEvent, TGpPointerEvent, TGpProgressEvent,
+    TGpWheelEvent, TGpAnimationEvent, TGpBeforeUnloadEvent, TGpCloseEvent, TGpCommandEvent,
+    TGpCompositionEvent, TGpContentVisibilityAutoStateChangeEvent, TGpDragEvent, TGpErrorEvent,
+    TGpFormDataEvent, TGpHashChangeEvent, TGpKeyEvent, TGpMessageEvent, TGpPageRevealEvent,
+    TGpPageSwapEvent, TGpPopStateEvent, TGpPromiseRejectionEvent, TGpStorageEvent, TGpTextEvent,
+    TGpToggleEvent, TGpTouch, TGpTouchEvent, TGpTouchList, TGpTrackEvent, TGpTransitionEvent);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;

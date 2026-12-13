@@ -102,7 +102,8 @@ Attributed material:
 - WebIDL interface definitions in webidl/ (all HTML*Element.webidl plus
   HTMLMediaElement, HTMLHyperlinkElementUtils and HTMLDocument — 73 files,
   PLAN 26; plus the 38 DOM core files of PLAN W1 and the 12 DOM
-  extension files of PLAN W2 — 123 files in total; the list is the
+  extension files of PLAN W2 and the 41 event files of PLAN W3 — 164
+  files in total; the list is the
   Imported section of webidl/COVERAGE.md), copied unmodified from Firefox
   checkout @ 46b47ff24af5662c33b8651a14f683c6eb03b1f6
   `firefox/dom/webidl/`. Reference data only; not compiled or linked.

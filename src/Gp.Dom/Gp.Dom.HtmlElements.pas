@@ -907,6 +907,33 @@ type
     function GetALink: string;
     procedure SetALink(const AValue: string);
   public
+    // WindowEventHandlers (W3) and the Window-reflecting body handlers
+    // (blur/error/focus/load/resize/scroll) act on the owner document's
+    // window event target (nil / no-op without an owner document).
+    function GetWindowHandlerAt(AIndex: Integer): TGpEventHandler;
+    procedure SetWindowHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+    function GetHandlerAt(AIndex: Integer): TGpEventHandler; override;
+    procedure SetHandlerAt(AIndex: Integer; const AValue: TGpEventHandler); override;
+    property OnAfterprint: TGpEventHandler index 0 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnBeforeprint: TGpEventHandler index 1 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnBeforeunload: TGpEventHandler index 2 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnHashchange: TGpEventHandler index 3 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnLanguagechange: TGpEventHandler index 4 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnMessage: TGpEventHandler index 5 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnMessageerror: TGpEventHandler index 6 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnOffline: TGpEventHandler index 7 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnOnline: TGpEventHandler index 8 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPagehide: TGpEventHandler index 9 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPagereveal: TGpEventHandler index 10 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPageshow: TGpEventHandler index 11 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPageswap: TGpEventHandler index 12 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPopstate: TGpEventHandler index 13 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnRejectionhandled: TGpEventHandler index 14 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnStorage: TGpEventHandler index 15 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnUnhandledrejection: TGpEventHandler index 16 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnUnload: TGpEventHandler index 17 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnGamepadconnected: TGpEventHandler index 18 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnGamepaddisconnected: TGpEventHandler index 19 read GetWindowHandlerAt write SetWindowHandlerAt;
     property Background: string read GetBackground write SetBackground;
     property BgColor: string read GetBgColor write SetBgColor;
     property Text: string read GetText write SetText;
@@ -1153,6 +1180,33 @@ type
     function GetRows: string;
     procedure SetRows(const AValue: string);
   public
+    // WindowEventHandlers (W3) and the Window-reflecting body handlers
+    // (blur/error/focus/load/resize/scroll) act on the owner document's
+    // window event target (nil / no-op without an owner document).
+    function GetWindowHandlerAt(AIndex: Integer): TGpEventHandler;
+    procedure SetWindowHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+    function GetHandlerAt(AIndex: Integer): TGpEventHandler; override;
+    procedure SetHandlerAt(AIndex: Integer; const AValue: TGpEventHandler); override;
+    property OnAfterprint: TGpEventHandler index 0 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnBeforeprint: TGpEventHandler index 1 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnBeforeunload: TGpEventHandler index 2 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnHashchange: TGpEventHandler index 3 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnLanguagechange: TGpEventHandler index 4 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnMessage: TGpEventHandler index 5 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnMessageerror: TGpEventHandler index 6 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnOffline: TGpEventHandler index 7 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnOnline: TGpEventHandler index 8 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPagehide: TGpEventHandler index 9 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPagereveal: TGpEventHandler index 10 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPageshow: TGpEventHandler index 11 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPageswap: TGpEventHandler index 12 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnPopstate: TGpEventHandler index 13 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnRejectionhandled: TGpEventHandler index 14 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnStorage: TGpEventHandler index 15 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnUnhandledrejection: TGpEventHandler index 16 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnUnload: TGpEventHandler index 17 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnGamepadconnected: TGpEventHandler index 18 read GetWindowHandlerAt write SetWindowHandlerAt;
+    property OnGamepaddisconnected: TGpEventHandler index 19 read GetWindowHandlerAt write SetWindowHandlerAt;
     property Cols: string read GetCols write SetCols;
     property Rows: string read GetRows write SetRows;
   end;
@@ -2142,6 +2196,111 @@ begin
     Result := Resolved.Serialize;
 end;
 
+
+const
+  GpWindowEventHandlerTypes: array[0..19] of string = (
+    'afterprint',
+    'beforeprint',
+    'beforeunload',
+    'hashchange',
+    'languagechange',
+    'message',
+    'messageerror',
+    'offline',
+    'online',
+    'pagehide',
+    'pagereveal',
+    'pageshow',
+    'pageswap',
+    'popstate',
+    'rejectionhandled',
+    'storage',
+    'unhandledrejection',
+    'unload',
+    'gamepadconnected',
+    'gamepaddisconnected'
+  );
+
+  // Window-reflecting body element event handler set (HTML).
+  GpWindowReflectingTypes: array[0..5] of string = ('blur', 'error', 'focus', 'load', 'resize', 'scroll');
+
+// ---------- W3: WindowEventHandlers on body / frameset ----------
+
+function WindowTargetOf(E: TGpElement): TGpEventTarget;
+begin
+  if E.OwnerDocument <> nil then
+    Result := E.OwnerDocument.WindowTarget
+  else
+    Result := nil;
+end;
+
+function IsWindowReflecting(AIndex: Integer): Boolean;
+begin
+  for var T in GpWindowReflectingTypes do
+    if T = GpEventHandlerTypes[AIndex] then
+      Exit(True);
+  Result := False;
+end;
+
+function TGpHTMLBodyElement.GetWindowHandlerAt(AIndex: Integer): TGpEventHandler;
+begin
+  if WindowTargetOf(Self) = nil then
+    Exit(nil);
+  Result := WindowTargetOf(Self).GetEventHandler(GpWindowEventHandlerTypes[AIndex]);
+end;
+
+procedure TGpHTMLBodyElement.SetWindowHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+begin
+  if WindowTargetOf(Self) <> nil then
+    WindowTargetOf(Self).SetEventHandler(GpWindowEventHandlerTypes[AIndex], AValue);
+end;
+
+function TGpHTMLBodyElement.GetHandlerAt(AIndex: Integer): TGpEventHandler;
+begin
+  if not IsWindowReflecting(AIndex) then
+    Exit(inherited GetHandlerAt(AIndex));
+  if WindowTargetOf(Self) = nil then
+    Exit(nil);
+  Result := WindowTargetOf(Self).GetEventHandler(GpEventHandlerTypes[AIndex]);
+end;
+
+procedure TGpHTMLBodyElement.SetHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+begin
+  if not IsWindowReflecting(AIndex) then
+    inherited SetHandlerAt(AIndex, AValue)
+  else if WindowTargetOf(Self) <> nil then
+    WindowTargetOf(Self).SetEventHandler(GpEventHandlerTypes[AIndex], AValue);
+end;
+
+function TGpHTMLFrameSetElement.GetWindowHandlerAt(AIndex: Integer): TGpEventHandler;
+begin
+  if WindowTargetOf(Self) = nil then
+    Exit(nil);
+  Result := WindowTargetOf(Self).GetEventHandler(GpWindowEventHandlerTypes[AIndex]);
+end;
+
+procedure TGpHTMLFrameSetElement.SetWindowHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+begin
+  if WindowTargetOf(Self) <> nil then
+    WindowTargetOf(Self).SetEventHandler(GpWindowEventHandlerTypes[AIndex], AValue);
+end;
+
+function TGpHTMLFrameSetElement.GetHandlerAt(AIndex: Integer): TGpEventHandler;
+begin
+  if not IsWindowReflecting(AIndex) then
+    Exit(inherited GetHandlerAt(AIndex));
+  if WindowTargetOf(Self) = nil then
+    Exit(nil);
+  Result := WindowTargetOf(Self).GetEventHandler(GpEventHandlerTypes[AIndex]);
+end;
+
+procedure TGpHTMLFrameSetElement.SetHandlerAt(AIndex: Integer; const AValue: TGpEventHandler);
+begin
+  if not IsWindowReflecting(AIndex) then
+    inherited SetHandlerAt(AIndex, AValue)
+  else if WindowTargetOf(Self) <> nil then
+    WindowTargetOf(Self).SetEventHandler(GpEventHandlerTypes[AIndex], AValue);
+end;
 
 // ---------- W2: PopoverInvokerElement, LinkStyle ----------
 

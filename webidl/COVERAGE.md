@@ -35,9 +35,9 @@ step.
 `Chrome`, `Privilege`, `SystemPrincipal`, `IsSystem`, `Test`, `Extension`,
 `Fuzzing`, `Debugger`, `L10n`, `Glean`, `AddonManager`, `InferenceProcess`,
 `CallerIsTrusted`, `WebCompatAddon` or `PDFJS`; `[Pref="…"]` containing
-`test`; members whose name starts with `moz`/`Moz` (Firefox vendor-prefixed,
-not in any standard — W1 decision; spec-defined `webkit*` aliases stay
-required). Other `[Func]`/`[Pref]` gates are web features behind a Gecko switch
+`test`; members whose name starts with `moz`/`Moz` or `onmoz` (Firefox
+vendor-prefixed, not in any standard — W1/W3 decision; spec-defined
+`webkit*`/`onwebkit*` aliases stay required). Other `[Func]`/`[Pref]` gates are web features behind a Gecko switch
 and stay required. A skipped member that the Delphi type nevertheless has is
 allowed (the reverse check uses the unfiltered list).
 
@@ -47,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (steps 26, W1, W2)
+## Imported (steps 26, W1, W2, W3)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -81,6 +81,14 @@ StaticRange Text TreeWalker XMLDocument
 ARIAMixin ARIANotifyMixin CaretPosition CustomElementRegistry DOMParser
 ElementInternals FragmentDirective GeometryUtils LinkStyle
 PopoverInvokerElement Sanitizer XMLSerializer
+AbortController AbortSignal AnimationEvent BeforeUnloadEvent CloseEvent
+CommandEvent CompositionEvent ContentVisibilityAutoStateChangeEvent
+CustomEvent DragEvent ErrorEvent Event EventHandler EventListener
+EventTarget FocusEvent FormDataEvent HashChangeEvent InputEvent KeyEvent
+KeyboardEvent MessageEvent MouseEvent PageRevealEvent PageSwapEvent
+PageTransitionEvent PointerEvent PopStateEvent ProgressEvent
+PromiseRejectionEvent StorageEvent SubmitEvent TextEvent ToggleEvent Touch
+TouchEvent TouchList TrackEvent TransitionEvent UIEvent WheelEvent
 ```
 
 ## Type map
@@ -110,16 +118,7 @@ Imported in W2 (2026-12-13); its names are in the Imported list.
 
 ## W3 — Events [28]
 
-```
-AbortController AbortSignal AnimationEvent BeforeUnloadEvent CloseEvent
-CommandEvent CompositionEvent ContentVisibilityAutoStateChangeEvent
-CustomEvent DragEvent ErrorEvent Event EventHandler EventListener EventTarget
-FocusEvent FormDataEvent HashChangeEvent InputEvent KeyEvent KeyboardEvent
-MessageEvent MouseEvent PageRevealEvent PageSwapEvent PageTransitionEvent
-PointerEvent PopStateEvent ProgressEvent PromiseRejectionEvent StorageEvent
-SubmitEvent TextEvent ToggleEvent Touch TouchEvent TouchList TrackEvent
-TransitionEvent UIEvent WheelEvent
-```
+Imported in W3 (2026-12-13); its names are in the Imported list.
 
 ## W4 — CSSOM and fonts [29, 30, 32, 34, 38.d]
 

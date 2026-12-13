@@ -125,6 +125,15 @@ type
     procedure ParseDefinitions;
   end;
 
+// WebIDL escaped identifiers: a leading underscore is not part of the name.
+function IdlUnescape(const S: string): string;
+begin
+  if (S <> '') and (S[1] = '_') then
+    Result := Copy(S, 2, MaxInt)
+  else
+    Result := S;
+end;
+
 procedure AppendStr(var AList: TArray<string>; const S: string);
 begin
   SetLength(AList, Length(AList) + 1);
@@ -426,7 +435,7 @@ begin
       Error(AfterType, 'dictionary member name expected');
       Exit(False);
     end;
-    AMember.Name := Text(AfterType);
+    AMember.Name := IdlUnescape(Text(AfterType));
     if (AfterType + 1 < B) and not Is_(AfterType + 1, '=') then
       Error(AfterType + 1, 'unexpected token after dictionary member');
     Exit(True);
@@ -437,7 +446,7 @@ begin
     for K := A + 1 to B - 1 do
       if Is_(K, '=') then
       begin
-        AMember.Name := Text(K - 1);
+        AMember.Name := IdlUnescape(Text(K - 1));
         Exit(True);
       end;
     Error(A, 'const without value');
@@ -481,7 +490,7 @@ begin
       Error(AfterType, 'attribute name expected');
       Exit(False);
     end;
-    AMember.Name := Text(AfterType);
+    AMember.Name := IdlUnescape(Text(AfterType));
     Exit(True);
   end;
   if Is_(I, 'iterable') then
@@ -548,7 +557,7 @@ begin
   end;
   if (AfterType = OpenParen - 1) and IsIdent(AfterType) then
   begin
-    AMember.Name := Text(AfterType);
+    AMember.Name := IdlUnescape(Text(AfterType));
     Exit(True);
   end;
   Error(AfterType, 'cannot parse operation head');
@@ -656,7 +665,7 @@ begin
       begin
         Def.Kind := gpIdlCallbackInterface;
         Inc(P);
-        Def.Name := Text(P);
+        Def.Name := IdlUnescape(Text(P));
         Inc(P);
         ParseBody(Def);
       end
@@ -665,7 +674,7 @@ begin
         Def.Kind := gpIdlCallback;
         if Is_(P, 'constructor') then // callback constructor Name = ...
           Inc(P);
-        Def.Name := Text(P);
+        Def.Name := IdlUnescape(Text(P));
         if not Is_(P + 1, '=') then
           Error(P + 1, '"=" expected in callback');
         P := SkipToSemicolon(P) + 1;
@@ -688,7 +697,7 @@ begin
       end;
       if not IsIdent(P) then
         Error(P, 'definition name expected');
-      Def.Name := Text(P);
+      Def.Name := IdlUnescape(Text(P));
       Inc(P);
       if (Def.Kind = gpIdlInterface) and Is_(P, ';') then
       begin
@@ -707,7 +716,7 @@ begin
     else if Is_(P, 'enum') then
     begin
       Def.Kind := gpIdlEnum;
-      Def.Name := Text(P + 1);
+      Def.Name := IdlUnescape(Text(P + 1));
       Inc(P, 2);
       ParseEnumBody(Def);
       AddDef(Def);
@@ -716,14 +725,14 @@ begin
     begin
       Def.Kind := gpIdlTypedef;
       E := SkipToSemicolon(P);
-      Def.Name := Text(E - 1);
+      Def.Name := IdlUnescape(Text(E - 1));
       P := E + 1;
       AddDef(Def);
     end
     else if IsIdent(P) and Is_(P + 1, 'includes') then
     begin
       Def.Kind := gpIdlIncludes;
-      Def.Name := Text(P);
+      Def.Name := IdlUnescape(Text(P));
       Def.Inherits := Text(P + 2);
       if not Is_(P + 3, ';') then
         Error(P + 3, '";" expected after includes');
@@ -813,7 +822,8 @@ end;
 function GpIdlIsGeckoSpecificMember(const AMember: TGpIdlMember): Boolean;
 begin
   Result := GpIdlIsGeckoSpecific(AMember.ExtAttrs) or
-    AMember.Name.StartsWith('moz') or AMember.Name.StartsWith('Moz');
+    AMember.Name.StartsWith('moz') or AMember.Name.StartsWith('Moz') or
+    AMember.Name.StartsWith('onmoz'); // Firefox-only event handlers (W3)
 end;
 
 { TGpIdlManifest }

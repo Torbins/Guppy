@@ -220,3 +220,28 @@ Behavior: `GpDomW2Tests`.
 | `GeometryUtils` | `TGpNode` | — | `getBoxQuads`/`convert*FromNode` (W6/52) |
 | `LinkStyle` | `TGpHTMLStyleElement`/`TGpHTMLLinkElement`/`TGpProcessingInstruction` | `<style>`.sheet while connected (`TGpDocument.SheetForElement`) | `<link>` (no loading, 17/50), xml-stylesheet PIs |
 | `PopoverInvokerElement` | `TGpHTMLButtonElement`, `TGpHTMLInputElement` | `popoverTargetElement` (IDREF), `popoverTargetAction` (toggle/show/hide) | popover behaviour itself (51) |
+
+## Events (PLAN W3)
+
+Behavior: `GpDomW3Tests` (plus the existing `Gp.Events`/`Gp.Dom` event
+tests, unchanged). Two pre-existing spec deviations in `Gp.Events` were
+fixed as part of W3: listeners are identified by (type, callback, capture)
+— before, a target kept only one listener per type and capture flag, and
+remove/once/abort removed the first listener of that type; and at the
+target, capture listeners now run before non-capture ones (a
+stopPropagation between them stops the second group).
+
+| WebIDL | Delphi type | Real behavior | Staged |
+|---|---|---|---|
+| `EventTarget` / `EventHandler` (GlobalEventHandlers, TouchEventHandlers, fullscreen, document handlers) | `TGpEventTarget.SetEventHandler`/`GetEventHandler`; `On*` properties on `TGpElement` (106), `TGpDocument` (110), `TGpShadowRoot.OnSlotChange` (`GpEventHandlerTypes`) | HTML event handler processing: activation adds one listener at that point in listener order; replacement keeps the position; nil removes it. Handler = `TGpEventHandler` (native callback) | content attributes (`onclick="…"`) and return-value cancellation need JS (46): handlers call PreventDefault |
+| `WindowEventHandlers` + Window-reflecting body handlers | `TGpHTMLBodyElement`, `TGpHTMLFrameSetElement` | forwarded to the owner document's window event target (blur/error/focus/load/resize/scroll and the 20 window handlers) | — |
+| `Event` | `TGpEvent` | `cancelBubble`, `initEvent` (ignored while dispatching) | `originalTarget`/`explicitOriginalTarget` = target (pre-retargeting target not tracked) |
+| `UIEvent` / `MouseEvent` / `KeyboardEvent` / `WheelEvent` | existing classes | `which`, `pageX/Y`/`x`/`y` (= client, no scrolling), `getModifierState` (Control/Alt/Shift/Meta), `initUIEvent`/`initMouseEvent`/`initKeyboardEvent`, legacy `keyCode`/`charCode` (key table), `isComposing`, `wheelDelta*` (lines × 40) | `layerX/Y`, `offsetX/Y`, `movementX/Y`, range members, lock modifier states |
+| `PointerEvent` / `InputEvent` | existing classes | — | tilt/twist/tangential pressure/azimuth (defaults; altitude π/2), predicted events, `dataTransfer`, `getTargetRanges` |
+| `CustomEvent` | `TGpCustomEvent` | `initCustomEvent` | — |
+| `AbortSignal` | `TGpAbortSignal` | `abort()` (static), `any()` (dependents follow, unlink on destroy), `onabort`, `throwIfAborted` (returns True instead of throwing) | `timeout()` returns nil until timers (45) |
+| Animation, Transition, Close, Command, Composition, ContentVisibilityAutoStateChange, Drag, Error, FormData, HashChange, Message, PageReveal, PageSwap, PopState, PromiseRejection, Storage, Text, Toggle, Track, BeforeUnload, Key events | `TGp…Event` (`Gp.Events`) with `TGp…EventInit` records | constructors + legacy `init…Event` methods; `document.createEvent` accepts the spec's legacy names for them | object members (`any`, CSSAnimation, DataTransfer, FormData, MessagePort, Storage, ViewTransition, tracks) are non-owning `TObject` until their W steps / JS values |
+| `Touch` / `TouchList` / `TouchEvent` | `TGpTouch` / `TGpTouchList` / `TGpTouchEvent` | value object; list; event owns its three lists (not the touches) | — |
+
+Rule additions: WebIDL escaped identifiers (`_any` → `any`) are unescaped
+by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).

@@ -87,6 +87,15 @@ type
     // reset for redispatch
     procedure Reset(const ANewTarget: TObject);
     function ComposedPath: TArray<TObject>; // raw invocation path, target -> root/window
+    // ---- W3 ----
+    function GetCancelBubble: Boolean;
+    procedure SetCancelBubble(const AValue: Boolean);
+    property CancelBubble: Boolean read GetCancelBubble write SetCancelBubble; // legacy stopPropagation
+    // Gecko legacy: the pre-retargeting target is not tracked; both report Target.
+    property OriginalTarget: TObject read GetTarget;
+    property ExplicitOriginalTarget: TObject read GetTarget;
+    // Legacy initializer; ignored while the event is being dispatched.
+    procedure InitEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False);
     property &Type: string read FType;
     // Adjusted target for the current invocation target's tree (28.c);
     // the raw dispatched target outside dispatch.
@@ -109,6 +118,8 @@ type
   public
     constructor Create(const AType: string; const ADetail: TObject = nil; const ABubbles: Boolean = False; const ACancelable: Boolean = False);
     property Detail: TObject read FDetail;
+    procedure InitCustomEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      ADetail: TObject = nil);
   end;
 
   // ---------- event subclasses (28.a) ----------
@@ -130,6 +141,18 @@ type
     constructor Create(const AType: string; const AInit: TGpUIEventInit); overload;
     property View: TObject read FView;
     property Detail: Integer read FDetail;
+    // W3: layer coordinates and Gecko range members are staged (0/nil, layout
+    // 37/52); Which is the legacy key/button code.
+    function GetZero: Integer;
+    function GetNil: TObject;
+    function GetWhich: Integer; virtual;
+    property LayerX: Integer read GetZero;
+    property LayerY: Integer read GetZero;
+    property Which: Integer read GetWhich;
+    property RangeParent: TObject read GetNil;
+    property RangeOffset: Integer read GetZero;
+    procedure InitUIEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      AView: TObject = nil; ADetail: Integer = 0);
   end;
 
   TGpMouseEventInit = record
@@ -171,6 +194,25 @@ type
     property MetaKey: Boolean read FMetaKey;
     property Button: Integer read FButton;
     property Buttons: Integer read FButtons;
+    // W3: page/x/y equal client coordinates (no scrolling yet, 52);
+    // offset and movement are staged 0 (layout / pointer tracking).
+    function GetWhich: Integer; override; // button + 1
+    function GetZeroD: Double;
+    property PageX: Double read FClientX;
+    property PageY: Double read FClientY;
+    property X: Double read FClientX;
+    property Y: Double read FClientY;
+    property OffsetX: Double read GetZeroD;
+    property OffsetY: Double read GetZeroD;
+    property MovementX: Double read GetZeroD;
+    property MovementY: Double read GetZeroD;
+    function GetModifierState(const AKey: string): Boolean;
+    procedure InitMouseEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+      ADetail: Integer; AScreenX, AScreenY, AClientX, AClientY: Double;
+      ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean; AButton: Integer; ARelatedTarget: TObject);
+    procedure InitNSMouseEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+      ADetail: Integer; AScreenX, AScreenY, AClientX, AClientY: Double;
+      ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean; AButton: Integer; ARelatedTarget: TObject);
     property RelatedTarget: TObject read GetRelatedTarget;
   end;
 
@@ -214,6 +256,19 @@ type
     property Pressure: Double read FPressure;
     property PointerType: string read FPointerType;
     property IsPrimary: Boolean read FIsPrimary;
+    // W3: pen tilt/twist/pressure extras are staged at their defaults
+    // (altitudeAngle pi/2); no coalesced/predicted events.
+    function GetZeroD2: Double;
+    function GetAltitude: Double;
+    function GetZeroI: Integer;
+    property TangentialPressure: Double read GetZeroD2;
+    property TiltX: Integer read GetZeroI;
+    property TiltY: Integer read GetZeroI;
+    property Twist: Integer read GetZeroI;
+    property AltitudeAngle: Double read GetAltitude;
+    property AzimuthAngle: Double read GetZeroD2;
+    property PersistentDeviceId: Integer read GetZeroI;
+    function GetPredictedEvents: TArray<TGpPointerEvent>;
   end;
 
   TGpWheelEventInit = record
@@ -250,6 +305,12 @@ type
     property DeltaY: Double read FDeltaY;
     property DeltaZ: Double read FDeltaZ;
     property DeltaMode: Integer read FDeltaMode;
+    // W3 legacy wheelDelta*: -delta (pixels; lines x 40); approximation.
+    function GetWheelDeltaX: Integer;
+    function GetWheelDeltaY: Integer;
+    property WheelDeltaX: Integer read GetWheelDeltaX;
+    property WheelDeltaY: Integer read GetWheelDeltaY;
+    property WheelDelta: Integer read GetWheelDeltaY;
   end;
 
   TGpKeyboardEventInit = record
@@ -266,6 +327,7 @@ type
     AltKey: Boolean;
     ShiftKey: Boolean;
     MetaKey: Boolean;
+    IsComposing: Boolean;
     class function Default: TGpKeyboardEventInit; static;
   end;
 
@@ -273,7 +335,7 @@ type
   private
     FKey, FCode: string;
     FLocation: Integer;
-    FRepeat, FCtrlKey, FAltKey, FShiftKey, FMetaKey: Boolean;
+    FRepeat, FCtrlKey, FAltKey, FShiftKey, FMetaKey, FIsComposing: Boolean;
   public
     constructor Create(const AType: string; const AInit: TGpKeyboardEventInit); overload;
     property Key: string read FKey;
@@ -284,6 +346,19 @@ type
     property AltKey: Boolean read FAltKey;
     property ShiftKey: Boolean read FShiftKey;
     property MetaKey: Boolean read FMetaKey;
+    // W3 legacy codes: charCode = code point of a one-character key for
+    // keypress (else 0); keyCode = upper-case code point of a one-character
+    // key, else a small named-key table (Enter 13, Escape 27, ...).
+    function GetCharCode: Integer;
+    function GetKeyCode: Integer;
+    function GetWhich: Integer; override;
+    property CharCode: Integer read GetCharCode;
+    property KeyCode: Integer read GetKeyCode;
+    property IsComposing: Boolean read FIsComposing;
+    function GetModifierState(const AKey: string): Boolean;
+    procedure InitKeyboardEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      AView: TObject = nil; const AKey: string = ''; ALocation: Integer = 0;
+      ACtrlKey: Boolean = False; AAltKey: Boolean = False; AShiftKey: Boolean = False; AMetaKey: Boolean = False);
   end;
 
   TGpInputEventInit = record
@@ -307,6 +382,10 @@ type
     property Data: string read FData;
     property InputType: string read FInputType;
     property IsComposing: Boolean read FIsComposing;
+    // W3: DataTransfer is W13; static ranges for beforeinput are staged.
+    function GetNilDT: TObject;
+    property DataTransfer: TObject read GetNilDT;
+    function GetTargetRanges: TArray<TObject>;
   end;
 
   TGpFocusEventInit = record
@@ -381,7 +460,427 @@ type
     property Persisted: Boolean read FPersisted;
   end;
 
+  // ---------- W3 event interfaces ----------
+  // Init records carry Bubbles/Cancelable/Composed plus the dictionary
+  // members. Object-valued members (WebIDL `any`, CSSAnimation, FormData,
+  // DataTransfer, ViewTransition, MessagePort, Storage, tracks, ...) are
+  // TObject, non-owning, until their types exist (W5..W16, JS values 46).
+
+  TGpAnimationEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    AnimationName: string;
+    ElapsedTime: Single;
+    PseudoElement: string;
+    Animation: TObject;
+  end;
+
+  TGpAnimationEvent = class(TGpEvent)
+  private
+    FAnimationName, FPseudoElement: string;
+    FElapsedTime: Single;
+    FAnimation: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpAnimationEventInit); overload;
+    property AnimationName: string read FAnimationName;
+    property ElapsedTime: Single read FElapsedTime;
+    property PseudoElement: string read FPseudoElement;
+    property Animation: TObject read FAnimation;
+  end;
+
+  TGpTransitionEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    PropertyName: string;
+    ElapsedTime: Single;
+    PseudoElement: string;
+    Animation: TObject;
+  end;
+
+  TGpTransitionEvent = class(TGpEvent)
+  private
+    FPropertyName, FPseudoElement: string;
+    FElapsedTime: Single;
+    FAnimation: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpTransitionEventInit); overload;
+    property PropertyName: string read FPropertyName;
+    property ElapsedTime: Single read FElapsedTime;
+    property PseudoElement: string read FPseudoElement;
+    property Animation: TObject read FAnimation;
+  end;
+
+  // BeforeUnloadEvent: no constructor in the spec (UA-created).
+  TGpBeforeUnloadEvent = class(TGpEvent)
+  private
+    FReturnValueText: string;
+  public
+    property ReturnValue: string read FReturnValueText write FReturnValueText; // legacy prompt text
+  end;
+
+  TGpCloseEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    WasClean: Boolean;
+    Code: Word;
+    Reason: string;
+  end;
+
+  TGpCloseEvent = class(TGpEvent)
+  private
+    FWasClean: Boolean;
+    FCode: Word;
+    FReason: string;
+  public
+    constructor Create(const AType: string; const AInit: TGpCloseEventInit); overload;
+    property WasClean: Boolean read FWasClean;
+    property Code: Word read FCode;
+    property Reason: string read FReason;
+  end;
+
+  TGpCommandEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Source: TObject;
+    Command: string;
+  end;
+
+  TGpCommandEvent = class(TGpEvent)
+  private
+    FCommand: string;
+    FSource: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpCommandEventInit); overload;
+    property Command: string read FCommand;
+    property Source: TObject read FSource;
+  end;
+
+  TGpCompositionEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    View: TObject;
+    Detail: Integer;
+    Data: string;
+  end;
+
+  TGpCompositionEvent = class(TGpUIEvent)
+  private
+    FData: string;
+    FRanges: TArray<TObject>;
+  public
+    constructor Create(const AType: string; const AInit: TGpCompositionEventInit); overload;
+    property Data: string read FData;
+    property Ranges: TArray<TObject> read FRanges; // TextClause: Gecko-internal, empty
+    procedure InitCompositionEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      AView: TObject = nil; const AData: string = ''; const ALocale: string = '');
+  end;
+
+  TGpContentVisibilityAutoStateChangeEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Skipped: Boolean;
+  end;
+
+  TGpContentVisibilityAutoStateChangeEvent = class(TGpEvent)
+  private
+    FSkipped: Boolean;
+  public
+    constructor Create(const AType: string; const AInit: TGpContentVisibilityAutoStateChangeEventInit); overload;
+    property Skipped: Boolean read FSkipped;
+  end;
+
+  TGpDragEventInit = record
+    Mouse: TGpMouseEventInit;
+    DataTransfer: TObject;
+  end;
+
+  TGpDragEvent = class(TGpMouseEvent)
+  private
+    FDataTransfer: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpDragEventInit); overload;
+    property DataTransfer: TObject read FDataTransfer;
+    procedure InitDragEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+      ADetail: Integer; AScreenX, AScreenY, AClientX, AClientY: Double;
+      ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean; AButton: Integer; ARelatedTarget: TObject;
+      ADataTransfer: TObject);
+  end;
+
+  TGpErrorEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Message: string;
+    Filename: string;
+    Lineno: Cardinal;
+    Colno: Cardinal;
+    Error: TObject;
+  end;
+
+  TGpErrorEvent = class(TGpEvent)
+  private
+    FMessage, FFilename: string;
+    FLineno, FColno: Cardinal;
+    FError: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpErrorEventInit); overload;
+    property Message: string read FMessage;
+    property Filename: string read FFilename;
+    property Lineno: Cardinal read FLineno;
+    property Colno: Cardinal read FColno;
+    property Error: TObject read FError;
+  end;
+
+  TGpFormDataEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    FormData: TObject;
+  end;
+
+  TGpFormDataEvent = class(TGpEvent)
+  private
+    FFormData: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpFormDataEventInit); overload;
+    property FormData: TObject read FFormData;
+  end;
+
+  TGpHashChangeEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    OldURL, NewURL: string;
+  end;
+
+  TGpHashChangeEvent = class(TGpEvent)
+  private
+    FOldURL, FNewURL: string;
+  public
+    constructor Create(const AType: string; const AInit: TGpHashChangeEventInit); overload;
+    property OldURL: string read FOldURL;
+    property NewURL: string read FNewURL;
+  end;
+
+  // KeyEvent (Gecko legacy interface): DOM_VK_* constants only.
+  TGpKeyEvent = class(TGpKeyboardEvent)
+  end;
+
+  TGpMessageEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Data: TObject;
+    Origin: string;
+    LastEventId: string;
+    Source: TObject;
+    Ports: TArray<TObject>;
+  end;
+
+  TGpMessageEvent = class(TGpEvent)
+  private
+    FData, FSource: TObject;
+    FOrigin, FLastEventId: string;
+    FPorts: TArray<TObject>;
+  public
+    constructor Create(const AType: string; const AInit: TGpMessageEventInit); overload;
+    property Data: TObject read FData;
+    property Origin: string read FOrigin;
+    property LastEventId: string read FLastEventId;
+    property Source: TObject read FSource;
+    property Ports: TArray<TObject> read FPorts;
+    procedure InitMessageEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      AData: TObject = nil; const AOrigin: string = ''; const ALastEventId: string = '';
+      ASource: TObject = nil);
+  end;
+
+  TGpPageRevealEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    ViewTransition: TObject;
+  end;
+
+  TGpPageRevealEvent = class(TGpEvent)
+  private
+    FViewTransition: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpPageRevealEventInit); overload;
+    property ViewTransition: TObject read FViewTransition;
+  end;
+
+  TGpPageSwapEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Activation: TObject;
+    ViewTransition: TObject;
+  end;
+
+  TGpPageSwapEvent = class(TGpEvent)
+  private
+    FActivation, FViewTransition: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpPageSwapEventInit); overload;
+    property Activation: TObject read FActivation;
+    property ViewTransition: TObject read FViewTransition;
+  end;
+
+  TGpPopStateEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    State: TObject;
+    HasUAVisualTransition: Boolean;
+  end;
+
+  TGpPopStateEvent = class(TGpEvent)
+  private
+    FState: TObject;
+    FHasUAVisualTransition: Boolean;
+  public
+    constructor Create(const AType: string; const AInit: TGpPopStateEventInit); overload;
+    property State: TObject read FState;
+    property HasUAVisualTransition: Boolean read FHasUAVisualTransition;
+  end;
+
+  TGpPromiseRejectionEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Promise: TObject;
+    Reason: TObject;
+  end;
+
+  TGpPromiseRejectionEvent = class(TGpEvent)
+  private
+    FPromise, FReason: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpPromiseRejectionEventInit); overload;
+    property Promise: TObject read FPromise;
+    property Reason: TObject read FReason;
+  end;
+
+  // StorageEvent: '' stands for null key/oldValue/newValue.
+  TGpStorageEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Key, OldValue, NewValue, Url: string;
+    StorageArea: TObject;
+  end;
+
+  TGpStorageEvent = class(TGpEvent)
+  private
+    FKey, FOldValue, FNewValue, FUrl: string;
+    FStorageArea: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpStorageEventInit); overload;
+    property Key: string read FKey;
+    property OldValue: string read FOldValue;
+    property NewValue: string read FNewValue;
+    property Url: string read FUrl;
+    property StorageArea: TObject read FStorageArea;
+    procedure InitStorageEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      const AKey: string = ''; const AOldValue: string = ''; const ANewValue: string = '';
+      const AUrl: string = ''; AStorageArea: TObject = nil);
+  end;
+
+  // TextEvent: legacy, no constructor in the spec.
+  TGpTextEvent = class(TGpUIEvent)
+  private
+    FData: string;
+  public
+    property Data: string read FData;
+    procedure InitTextEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      AView: TObject = nil; const AData: string = '');
+  end;
+
+  TGpToggleEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Source: TObject;
+    OldState, NewState: string;
+  end;
+
+  TGpToggleEvent = class(TGpEvent)
+  private
+    FOldState, FNewState: string;
+    FSource: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpToggleEventInit); overload;
+    property OldState: string read FOldState;
+    property NewState: string read FNewState;
+    property Source: TObject read FSource;
+  end;
+
+  TGpTrackEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    Track: TObject;
+  end;
+
+  TGpTrackEvent = class(TGpEvent)
+  private
+    FTrack: TObject;
+  public
+    constructor Create(const AType: string; const AInit: TGpTrackEventInit); overload;
+    property Track: TObject read FTrack;
+  end;
+
+  TGpTouchInit = record
+    Identifier: Integer;
+    Target: TObject;
+    ClientX, ClientY, ScreenX, ScreenY, PageX, PageY: Integer;
+    RadiusX, RadiusY, RotationAngle, Force: Single;
+  end;
+
+  // Touch: a value object (caller-owned).
+  TGpTouch = class
+  private
+    FInit: TGpTouchInit;
+    function GetRadiusX: Integer;
+    function GetRadiusY: Integer;
+  public
+    constructor Create(const AInit: TGpTouchInit);
+    property Identifier: Integer read FInit.Identifier;
+    property Target: TObject read FInit.Target;
+    property ScreenX: Integer read FInit.ScreenX;
+    property ScreenY: Integer read FInit.ScreenY;
+    property ClientX: Integer read FInit.ClientX;
+    property ClientY: Integer read FInit.ClientY;
+    property PageX: Integer read FInit.PageX;
+    property PageY: Integer read FInit.PageY;
+    property RadiusX: Integer read GetRadiusX;
+    property RadiusY: Integer read GetRadiusY;
+    property RotationAngle: Single read FInit.RotationAngle;
+    property Force: Single read FInit.Force;
+  end;
+
+  // TouchList: non-owning list of touches.
+  TGpTouchList = class
+  private
+    FItems: TArray<TGpTouch>;
+    function GetLength: Cardinal;
+  public
+    constructor Create(const AItems: TArray<TGpTouch>);
+    function Item(AIndex: Cardinal): TGpTouch; // nil out of range
+    property Length: Cardinal read GetLength;
+  end;
+
+  TGpTouchEventInit = record
+    Bubbles, Cancelable, Composed: Boolean;
+    View: TObject;
+    Detail: Integer;
+    CtrlKey, AltKey, ShiftKey, MetaKey: Boolean;
+    Touches, TargetTouches, ChangedTouches: TArray<TGpTouch>;
+  end;
+
+  // TouchEvent: owns its three TouchLists (not the touches).
+  TGpTouchEvent = class(TGpUIEvent)
+  private
+    FTouches, FTargetTouches, FChangedTouches: TGpTouchList;
+    FCtrlKey, FAltKey, FShiftKey, FMetaKey: Boolean;
+  public
+    constructor Create(const AType: string; const AInit: TGpTouchEventInit); overload;
+    destructor Destroy; override;
+    property Touches: TGpTouchList read FTouches;
+    property TargetTouches: TGpTouchList read FTargetTouches;
+    property ChangedTouches: TGpTouchList read FChangedTouches;
+    property AltKey: Boolean read FAltKey;
+    property MetaKey: Boolean read FMetaKey;
+    property CtrlKey: Boolean read FCtrlKey;
+    property ShiftKey: Boolean read FShiftKey;
+    procedure InitTouchEvent(const AType: string; ABubbles: Boolean = False; ACancelable: Boolean = False;
+      AView: TObject = nil; ADetail: Integer = 0; ACtrlKey: Boolean = False; AAltKey: Boolean = False;
+      AShiftKey: Boolean = False; AMetaKey: Boolean = False);
+  end;
+
   TGpEventListener = reference to procedure(const AEvent: TGpEvent);
+
+  // IDL event handler value (W3): a native callback. Return-value
+  // cancellation of JS handlers is expressed by calling PreventDefault.
+  TGpEventHandler = reference to procedure(const AEvent: TGpEvent);
+
+  TGpEventHandlerSlot = record
+    EventType: string;
+    Handler: TGpEventHandler;
+    Listener: TGpEventListener; // the activated listener that calls Handler
+  end;
 
   TGpAbortSignal = class;
 
@@ -395,12 +894,19 @@ type
   TGpEventTarget = class(TGpTree)
   private
     FListeners: TArray<TGpEventListenerEntry>;
+    FHandlerSlots: TArray<TGpEventHandlerSlot>;
     function GetParentTarget: TGpEventTarget;
   public
     destructor Destroy; override;
     procedure AddEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean = False; const AOnce: Boolean = False; const APassive: Boolean = False; const ASignal: TGpAbortSignal = nil);
     procedure RemoveEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean = False);
     procedure RemoveAllEventListeners;
+    // HTML "event handler" processing (W3): one handler per event type.
+    // Setting a non-nil handler activates it - a bubble-phase listener is
+    // added at that point in listener order and later replacements keep
+    // that position; setting nil deactivates it (listener removed).
+    procedure SetEventHandler(const AType: string; const AHandler: TGpEventHandler);
+    function GetEventHandler(const AType: string): TGpEventHandler;
     function DispatchEvent(const AEvent: TGpEvent): Boolean; // False if cancelable+defaultPrevented
     function ParentEventTarget: TGpEventTarget; virtual;
     // Event-aware parent in the dispatch path: shadow roots cross to
@@ -427,6 +933,7 @@ type
   TGpAbortRegistration = record
     Target: TGpEventTarget;
     EventType: string;
+    Listener: TGpEventListener;
     Capture: Boolean;
   end;
 
@@ -435,12 +942,26 @@ type
     FAborted: Boolean;
     FReason: string;
     FRegistrations: TArray<TGpAbortRegistration>;
-    procedure Register(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
-    procedure Unregister(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
-    procedure Abort; // called by TGpAbortController
+    FSources: TArray<TGpAbortSignal>;    // AbortSignal.any: signals this one follows (non-owning)
+    FDependents: TArray<TGpAbortSignal>; // signals following this one (non-owning)
+    procedure Register(ATarget: TGpEventTarget; const AType: string; const AListener: TGpEventListener; ACapture: Boolean);
+    procedure Unregister(ATarget: TGpEventTarget; const AType: string; const AListener: TGpEventListener; ACapture: Boolean);
+    procedure DoAbort; // called by TGpAbortController and source signals
+    function GetOnAbort: TGpEventHandler;
+    procedure SetOnAbort(const AValue: TGpEventHandler);
   public
+    destructor Destroy; override;
+    // W3 static constructors; results are caller-owned.
+    class function Abort(const AReason: string = ''): TGpAbortSignal; static; // already aborted
+    class function Timeout(AMilliseconds: UInt64): TGpAbortSignal; static; // timers are 45: nil
+    // Aborted when any source is (now or later). Sources and the result
+    // unlink themselves on destruction.
+    class function Any(const ASignals: TArray<TGpAbortSignal>): TGpAbortSignal; static;
+    // No exceptions cross the API: returns True when aborted (the spec throws).
+    function ThrowIfAborted: Boolean;
     property Aborted: Boolean read FAborted;
     property Reason: string read FReason;
+    property OnAbort: TGpEventHandler read GetOnAbort write SetOnAbort;
   end;
 
   TGpAbortController = class
@@ -454,6 +975,13 @@ type
   end;
 
 implementation
+
+// Listener identity: anonymous-method references are interfaces, so two
+// references denote the same callback iff the interface pointers match.
+function SameListener(const A, B: TGpEventListener): Boolean; inline;
+begin
+  Result := PPointer(@A)^ = PPointer(@B)^;
+end;
 
 class function TGpEventInit.Default: TGpEventInit;
 begin
@@ -765,6 +1293,7 @@ begin
   FAltKey := AInit.AltKey;
   FShiftKey := AInit.ShiftKey;
   FMetaKey := AInit.MetaKey;
+  FIsComposing := AInit.IsComposing;
 end;
 
 class function TGpInputEventInit.Default: TGpInputEventInit;
@@ -888,9 +1417,10 @@ begin
   // already-aborted signal: never add (DOM semantic)
   if (ASignal <> nil) and ASignal.FAborted then
     Exit;
-  // duplicate (type+capture) ignored
+  // duplicate (type, callback, capture) ignored (DOM "add an event listener")
   for var I := 0 to High(FListeners) do
-    if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture) then
+    if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture) and
+       SameListener(FListeners[I].Listener, AListener) then
       Exit;
   E.EType := AType;
   E.Listener := AListener;
@@ -902,7 +1432,7 @@ begin
   SetLength(FListeners, N + 1);
   FListeners[N] := E;
   if ASignal <> nil then
-    ASignal.Register(Self, AType, ACapture);
+    ASignal.Register(Self, AType, AListener, ACapture);
 end;
 
 procedure TGpEventTarget.RemoveEventListener(const AType: string; const AListener: TGpEventListener; const ACapture: Boolean);
@@ -911,7 +1441,8 @@ var
   Sig: TGpAbortSignal;
 begin
   for I := 0 to High(FListeners) do
-    if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture) then
+    if (FListeners[I].EType = AType) and (FListeners[I].Capture = ACapture) and
+       SameListener(FListeners[I].Listener, AListener) then
     begin
       Sig := FListeners[I].Signal;
       N := Length(FListeners);
@@ -919,9 +1450,55 @@ begin
         FListeners[K] := FListeners[K + 1];
       SetLength(FListeners, N - 1);
       if Sig <> nil then
-        Sig.Unregister(Self, AType, ACapture);
+        Sig.Unregister(Self, AType, AListener, ACapture);
       Exit;
     end;
+end;
+
+function TGpEventTarget.GetEventHandler(const AType: string): TGpEventHandler;
+begin
+  for var S in FHandlerSlots do
+    if S.EventType = AType then
+      Exit(S.Handler);
+  Result := nil;
+end;
+
+procedure TGpEventTarget.SetEventHandler(const AType: string; const AHandler: TGpEventHandler);
+var
+  I: Integer;
+  Slot: TGpEventHandlerSlot;
+  Owner: TGpEventTarget;
+  EType: string;
+begin
+  for I := 0 to High(FHandlerSlots) do
+    if FHandlerSlots[I].EventType = AType then
+    begin
+      if Assigned(AHandler) then
+        FHandlerSlots[I].Handler := AHandler
+      else
+      begin
+        RemoveEventListener(AType, FHandlerSlots[I].Listener);
+        Delete(FHandlerSlots, I, 1);
+      end;
+      Exit;
+    end;
+  if not Assigned(AHandler) then
+    Exit;
+  Owner := Self;
+  EType := AType;
+  Slot.EventType := AType;
+  Slot.Handler := AHandler;
+  Slot.Listener :=
+    procedure(const AEvent: TGpEvent)
+    var
+      H: TGpEventHandler;
+    begin
+      H := Owner.GetEventHandler(EType);
+      if Assigned(H) then
+        H(AEvent);
+    end;
+  FHandlerSlots := FHandlerSlots + [Slot];
+  AddEventListener(AType, Slot.Listener);
 end;
 
 procedure TGpEventTarget.RemoveAllEventListeners;
@@ -930,31 +1507,34 @@ var
 begin
   for E in FListeners do
     if E.Signal <> nil then
-      E.Signal.Unregister(Self, E.EType, E.Capture);
+      E.Signal.Unregister(Self, E.EType, E.Listener, E.Capture);
   FListeners := nil;
+  FHandlerSlots := nil;
 end;
 
 // ---------- TGpAbortSignal / TGpAbortController ----------
 
-procedure TGpAbortSignal.Register(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
+procedure TGpAbortSignal.Register(ATarget: TGpEventTarget; const AType: string; const AListener: TGpEventListener; ACapture: Boolean);
 var
   N: Integer;
   R: TGpAbortRegistration;
 begin
   R.Target := ATarget;
   R.EventType := AType;
+  R.Listener := AListener;
   R.Capture := ACapture;
   N := Length(FRegistrations);
   SetLength(FRegistrations, N + 1);
   FRegistrations[N] := R;
 end;
 
-procedure TGpAbortSignal.Unregister(ATarget: TGpEventTarget; const AType: string; ACapture: Boolean);
+procedure TGpAbortSignal.Unregister(ATarget: TGpEventTarget; const AType: string; const AListener: TGpEventListener; ACapture: Boolean);
 var
   I, K, N: Integer;
 begin
   for I := High(FRegistrations) downto 0 do
-    if (FRegistrations[I].Target = ATarget) and (FRegistrations[I].EventType = AType) and (FRegistrations[I].Capture = ACapture) then
+    if (FRegistrations[I].Target = ATarget) and (FRegistrations[I].EventType = AType) and
+       (FRegistrations[I].Capture = ACapture) and SameListener(FRegistrations[I].Listener, AListener) then
     begin
       N := Length(FRegistrations);
       for K := I to N - 2 do
@@ -963,7 +1543,7 @@ begin
     end;
 end;
 
-procedure TGpAbortSignal.Abort;
+procedure TGpAbortSignal.DoAbort;
 var
   Snapshot: TArray<TGpAbortRegistration>;
   R: TGpAbortRegistration;
@@ -976,7 +1556,7 @@ begin
   FRegistrations := nil;
   for R in Snapshot do
     if R.Target <> nil then
-      R.Target.RemoveEventListener(R.EventType, nil, R.Capture);
+      R.Target.RemoveEventListener(R.EventType, R.Listener, R.Capture);
   // notify 'abort' listeners on the signal itself
   var Ev := TGpEvent.Create('abort');
   try
@@ -984,6 +1564,13 @@ begin
   finally
     Ev.Free;
   end;
+  // AbortSignal.any dependents follow with the same reason.
+  for var D in Copy(FDependents) do
+    if not D.FAborted then
+    begin
+      D.FReason := FReason;
+      D.DoAbort;
+    end;
 end;
 
 constructor TGpAbortController.Create;
@@ -996,7 +1583,7 @@ destructor TGpAbortController.Destroy;
 begin
   if FSignal <> nil then
   begin
-    FSignal.Abort;
+    FSignal.DoAbort;
     FSignal.Free;
     FSignal := nil;
   end;
@@ -1006,7 +1593,7 @@ end;
 procedure TGpAbortController.Abort(const AReason: string);
 begin
   FSignal.FReason := AReason;
-  FSignal.Abort;
+  FSignal.DoAbort;
 end;
 
 function TGpEventTarget.ParentEventTarget: TGpEventTarget;
@@ -1055,11 +1642,7 @@ begin
     Entry := Snapshot[I];
     if Entry.EType <> AType then
       Continue;
-    if APhase = gpPhaseAtTarget then
-    begin
-      // at-target: both capture and bubble listeners
-    end
-    else if ACaptureOnly then
+    if ACaptureOnly then
     begin
       if not Entry.Capture then
         Continue;
@@ -1072,7 +1655,8 @@ begin
     // verify listener still registered (not removed during dispatch)
     var StillThere := False;
     for var J := 0 to High(Target.FListeners) do
-      if (Target.FListeners[J].EType = Entry.EType) and (Target.FListeners[J].Capture = Entry.Capture) then
+      if (Target.FListeners[J].EType = Entry.EType) and (Target.FListeners[J].Capture = Entry.Capture) and
+         SameListener(Target.FListeners[J].Listener, Entry.Listener) then
       begin
         StillThere := True;
         Break;
@@ -1088,7 +1672,7 @@ begin
     end;
     Ev.FInPassive := False;
     if Entry.Once then
-      Target.RemoveEventListener(Entry.EType, nil, Entry.Capture);
+      Target.RemoveEventListener(Entry.EType, Entry.Listener, Entry.Capture);
   end;
 end;
 
@@ -1133,9 +1717,12 @@ begin
       Break;
     InvokeListeners(Path[I], AEvent, AEvent.FType, gpPhaseCapture, True, False);
   end;
-  // at-target
+  // at-target (DOM): capture listeners in the capturing pass, then
+  // non-capture listeners; stopPropagation in between stops the second
   if not AEvent.FPropagationStopped then
-    InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, False, False);
+    InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, True, False);
+  if not AEvent.FPropagationStopped then
+    InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, False, True);
   // bubble: parent -> root
   if AEvent.FBubbles and not AEvent.FPropagationStopped then
     for I := 0 to N - 1 do
@@ -1156,6 +1743,554 @@ begin
   AEvent.FEventPhase := gpPhaseNone;
   AEvent.FCurrentTarget := nil;
   Result := not (AEvent.FCancelable and AEvent.FDefaultPrevented);
+end;
+
+// ---------- W3: legacy members of existing event classes ----------
+
+function TGpEvent.GetCancelBubble: Boolean;
+begin
+  Result := FPropagationStopped;
+end;
+
+procedure TGpEvent.SetCancelBubble(const AValue: Boolean);
+begin
+  if AValue then
+    FPropagationStopped := True; // setting false has no effect (DOM)
+end;
+
+procedure TGpEvent.InitEvent(const AType: string; ABubbles, ACancelable: Boolean);
+begin
+  if FEventPhase <> gpPhaseNone then
+    Exit; // dispatch flag set
+  InitFields(AType, ABubbles, ACancelable, FComposed);
+  FTarget := nil;
+end;
+
+procedure TGpCustomEvent.InitCustomEvent(const AType: string; ABubbles, ACancelable: Boolean; ADetail: TObject);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitEvent(AType, ABubbles, ACancelable);
+  FDetail := ADetail;
+end;
+
+function TGpUIEvent.GetZero: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpUIEvent.GetNil: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpUIEvent.GetWhich: Integer;
+begin
+  Result := 0;
+end;
+
+procedure TGpUIEvent.InitUIEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  ADetail: Integer);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitEvent(AType, ABubbles, ACancelable);
+  FView := AView;
+  FDetail := ADetail;
+end;
+
+function TGpMouseEvent.GetWhich: Integer;
+begin
+  Result := FButton + 1;
+end;
+
+function TGpMouseEvent.GetZeroD: Double;
+begin
+  Result := 0;
+end;
+
+function ModifierState(const AKey: string; ACtrl, AAlt, AShift, AMeta: Boolean): Boolean;
+begin
+  if AKey = 'Control' then Result := ACtrl
+  else if AKey = 'Alt' then Result := AAlt
+  else if AKey = 'Shift' then Result := AShift
+  else if AKey = 'Meta' then Result := AMeta
+  else Result := False; // lock/AltGraph state not tracked
+end;
+
+function TGpMouseEvent.GetModifierState(const AKey: string): Boolean;
+begin
+  Result := ModifierState(AKey, FCtrlKey, FAltKey, FShiftKey, FMetaKey);
+end;
+
+procedure TGpMouseEvent.InitMouseEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  ADetail: Integer; AScreenX, AScreenY, AClientX, AClientY: Double;
+  ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean; AButton: Integer; ARelatedTarget: TObject);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitUIEvent(AType, ABubbles, ACancelable, AView, ADetail);
+  FScreenX := AScreenX;
+  FScreenY := AScreenY;
+  FClientX := AClientX;
+  FClientY := AClientY;
+  FCtrlKey := ACtrlKey;
+  FAltKey := AAltKey;
+  FShiftKey := AShiftKey;
+  FMetaKey := AMetaKey;
+  FButton := AButton;
+  FRelatedTarget := ARelatedTarget;
+end;
+
+procedure TGpMouseEvent.InitNSMouseEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  ADetail: Integer; AScreenX, AScreenY, AClientX, AClientY: Double;
+  ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean; AButton: Integer; ARelatedTarget: TObject);
+begin
+  // Gecko legacy (pressure/inputSource ignored).
+  InitMouseEvent(AType, ABubbles, ACancelable, AView, ADetail, AScreenX, AScreenY, AClientX, AClientY,
+    ACtrlKey, AAltKey, AShiftKey, AMetaKey, AButton, ARelatedTarget);
+end;
+
+function TGpPointerEvent.GetZeroD2: Double;
+begin
+  Result := 0;
+end;
+
+function TGpPointerEvent.GetAltitude: Double;
+begin
+  Result := Pi / 2;
+end;
+
+function TGpPointerEvent.GetZeroI: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpPointerEvent.GetPredictedEvents: TArray<TGpPointerEvent>;
+begin
+  Result := nil;
+end;
+
+function LegacyWheelDelta(ADelta: Double; AMode: Integer): Integer;
+begin
+  if AMode = 1 then
+    Result := -Round(ADelta * 40)
+  else
+    Result := -Round(ADelta);
+end;
+
+function TGpWheelEvent.GetWheelDeltaX: Integer;
+begin
+  Result := LegacyWheelDelta(FDeltaX, FDeltaMode);
+end;
+
+function TGpWheelEvent.GetWheelDeltaY: Integer;
+begin
+  Result := LegacyWheelDelta(FDeltaY, FDeltaMode);
+end;
+
+function TGpKeyboardEvent.GetCharCode: Integer;
+begin
+  if (FType = 'keypress') and (Length(FKey) = 1) then
+    Result := Ord(FKey[1])
+  else if (FType = 'keypress') and (FKey = 'Enter') then
+    Result := 13
+  else
+    Result := 0;
+end;
+
+function TGpKeyboardEvent.GetKeyCode: Integer;
+const
+  Named: array[0..17] of record K: string; C: Integer; end = (
+    (K: 'Backspace'; C: 8), (K: 'Tab'; C: 9), (K: 'Enter'; C: 13), (K: 'Shift'; C: 16),
+    (K: 'Control'; C: 17), (K: 'Alt'; C: 18), (K: 'Escape'; C: 27), (K: ' '; C: 32),
+    (K: 'PageUp'; C: 33), (K: 'PageDown'; C: 34), (K: 'End'; C: 35), (K: 'Home'; C: 36),
+    (K: 'ArrowLeft'; C: 37), (K: 'ArrowUp'; C: 38), (K: 'ArrowRight'; C: 39),
+    (K: 'ArrowDown'; C: 40), (K: 'Delete'; C: 46), (K: 'Meta'; C: 91));
+begin
+  if FType = 'keypress' then
+    Exit(GetCharCode);
+  for var N in Named do
+    if N.K = FKey then
+      Exit(N.C);
+  if Length(FKey) = 1 then
+    Result := Ord(UpperCase(FKey)[1])
+  else
+    Result := 0;
+end;
+
+function TGpKeyboardEvent.GetWhich: Integer;
+begin
+  Result := GetKeyCode;
+end;
+
+function TGpKeyboardEvent.GetModifierState(const AKey: string): Boolean;
+begin
+  Result := ModifierState(AKey, FCtrlKey, FAltKey, FShiftKey, FMetaKey);
+end;
+
+procedure TGpKeyboardEvent.InitKeyboardEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  const AKey: string; ALocation: Integer; ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitUIEvent(AType, ABubbles, ACancelable, AView, 0);
+  FKey := AKey;
+  FLocation := ALocation;
+  FCtrlKey := ACtrlKey;
+  FAltKey := AAltKey;
+  FShiftKey := AShiftKey;
+  FMetaKey := AMetaKey;
+end;
+
+function TGpInputEvent.GetNilDT: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpInputEvent.GetTargetRanges: TArray<TObject>;
+begin
+  Result := nil;
+end;
+
+// ---------- W3: AbortSignal statics / dependents ----------
+
+procedure RemoveSignal(var AList: TArray<TGpAbortSignal>; ASignal: TGpAbortSignal);
+begin
+  for var I := High(AList) downto 0 do
+    if AList[I] = ASignal then
+      Delete(AList, I, 1);
+end;
+
+destructor TGpAbortSignal.Destroy;
+begin
+  for var Src in FSources do
+    RemoveSignal(Src.FDependents, Self);
+  for var Dep in FDependents do
+    RemoveSignal(Dep.FSources, Self);
+  FSources := nil;
+  FDependents := nil;
+  inherited Destroy;
+end;
+
+class function TGpAbortSignal.Abort(const AReason: string): TGpAbortSignal;
+begin
+  Result := TGpAbortSignal.Create;
+  Result.FAborted := True;
+  Result.FReason := AReason;
+end;
+
+class function TGpAbortSignal.Timeout(AMilliseconds: UInt64): TGpAbortSignal;
+begin
+  Result := nil; // needs event-loop timers (45); never return a signal that would not fire
+end;
+
+class function TGpAbortSignal.Any(const ASignals: TArray<TGpAbortSignal>): TGpAbortSignal;
+begin
+  Result := TGpAbortSignal.Create;
+  for var S in ASignals do
+    if (S <> nil) and S.FAborted then
+    begin
+      Result.FAborted := True;
+      Result.FReason := S.FReason;
+      Exit;
+    end;
+  for var S in ASignals do
+    if S <> nil then
+    begin
+      S.FDependents := S.FDependents + [Result];
+      Result.FSources := Result.FSources + [S];
+    end;
+end;
+
+function TGpAbortSignal.ThrowIfAborted: Boolean;
+begin
+  Result := FAborted;
+end;
+
+function TGpAbortSignal.GetOnAbort: TGpEventHandler;
+begin
+  Result := GetEventHandler('abort');
+end;
+
+procedure TGpAbortSignal.SetOnAbort(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('abort', AValue);
+end;
+
+// ---------- W3: new event interfaces ----------
+
+constructor TGpAnimationEvent.Create(const AType: string; const AInit: TGpAnimationEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FAnimationName := AInit.AnimationName;
+  FElapsedTime := AInit.ElapsedTime;
+  FPseudoElement := AInit.PseudoElement;
+  FAnimation := AInit.Animation;
+end;
+
+constructor TGpTransitionEvent.Create(const AType: string; const AInit: TGpTransitionEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FPropertyName := AInit.PropertyName;
+  FElapsedTime := AInit.ElapsedTime;
+  FPseudoElement := AInit.PseudoElement;
+  FAnimation := AInit.Animation;
+end;
+
+constructor TGpCloseEvent.Create(const AType: string; const AInit: TGpCloseEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FWasClean := AInit.WasClean;
+  FCode := AInit.Code;
+  FReason := AInit.Reason;
+end;
+
+constructor TGpCommandEvent.Create(const AType: string; const AInit: TGpCommandEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FCommand := AInit.Command;
+  FSource := AInit.Source;
+end;
+
+constructor TGpCompositionEvent.Create(const AType: string; const AInit: TGpCompositionEventInit);
+var
+  U: TGpUIEventInit;
+begin
+  U := TGpUIEventInit.Default;
+  U.Bubbles := AInit.Bubbles;
+  U.Cancelable := AInit.Cancelable;
+  U.Composed := AInit.Composed;
+  U.View := AInit.View;
+  U.Detail := AInit.Detail;
+  inherited Create(AType, U);
+  FData := AInit.Data;
+end;
+
+procedure TGpCompositionEvent.InitCompositionEvent(const AType: string; ABubbles, ACancelable: Boolean;
+  AView: TObject; const AData, ALocale: string);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitUIEvent(AType, ABubbles, ACancelable, AView, 0);
+  FData := AData;
+end;
+
+constructor TGpContentVisibilityAutoStateChangeEvent.Create(const AType: string;
+  const AInit: TGpContentVisibilityAutoStateChangeEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FSkipped := AInit.Skipped;
+end;
+
+constructor TGpDragEvent.Create(const AType: string; const AInit: TGpDragEventInit);
+begin
+  inherited Create(AType, AInit.Mouse);
+  FDataTransfer := AInit.DataTransfer;
+end;
+
+procedure TGpDragEvent.InitDragEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  ADetail: Integer; AScreenX, AScreenY, AClientX, AClientY: Double;
+  ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean; AButton: Integer; ARelatedTarget: TObject;
+  ADataTransfer: TObject);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitMouseEvent(AType, ABubbles, ACancelable, AView, ADetail, AScreenX, AScreenY, AClientX, AClientY,
+    ACtrlKey, AAltKey, AShiftKey, AMetaKey, AButton, ARelatedTarget);
+  FDataTransfer := ADataTransfer;
+end;
+
+constructor TGpErrorEvent.Create(const AType: string; const AInit: TGpErrorEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FMessage := AInit.Message;
+  FFilename := AInit.Filename;
+  FLineno := AInit.Lineno;
+  FColno := AInit.Colno;
+  FError := AInit.Error;
+end;
+
+constructor TGpFormDataEvent.Create(const AType: string; const AInit: TGpFormDataEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FFormData := AInit.FormData;
+end;
+
+constructor TGpHashChangeEvent.Create(const AType: string; const AInit: TGpHashChangeEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FOldURL := AInit.OldURL;
+  FNewURL := AInit.NewURL;
+end;
+
+constructor TGpMessageEvent.Create(const AType: string; const AInit: TGpMessageEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FData := AInit.Data;
+  FOrigin := AInit.Origin;
+  FLastEventId := AInit.LastEventId;
+  FSource := AInit.Source;
+  FPorts := Copy(AInit.Ports);
+end;
+
+procedure TGpMessageEvent.InitMessageEvent(const AType: string; ABubbles, ACancelable: Boolean;
+  AData: TObject; const AOrigin, ALastEventId: string; ASource: TObject);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitEvent(AType, ABubbles, ACancelable);
+  FData := AData;
+  FOrigin := AOrigin;
+  FLastEventId := ALastEventId;
+  FSource := ASource;
+end;
+
+constructor TGpPageRevealEvent.Create(const AType: string; const AInit: TGpPageRevealEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FViewTransition := AInit.ViewTransition;
+end;
+
+constructor TGpPageSwapEvent.Create(const AType: string; const AInit: TGpPageSwapEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FActivation := AInit.Activation;
+  FViewTransition := AInit.ViewTransition;
+end;
+
+constructor TGpPopStateEvent.Create(const AType: string; const AInit: TGpPopStateEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FState := AInit.State;
+  FHasUAVisualTransition := AInit.HasUAVisualTransition;
+end;
+
+constructor TGpPromiseRejectionEvent.Create(const AType: string; const AInit: TGpPromiseRejectionEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FPromise := AInit.Promise;
+  FReason := AInit.Reason;
+end;
+
+constructor TGpStorageEvent.Create(const AType: string; const AInit: TGpStorageEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FKey := AInit.Key;
+  FOldValue := AInit.OldValue;
+  FNewValue := AInit.NewValue;
+  FUrl := AInit.Url;
+  FStorageArea := AInit.StorageArea;
+end;
+
+procedure TGpStorageEvent.InitStorageEvent(const AType: string; ABubbles, ACancelable: Boolean;
+  const AKey, AOldValue, ANewValue, AUrl: string; AStorageArea: TObject);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitEvent(AType, ABubbles, ACancelable);
+  FKey := AKey;
+  FOldValue := AOldValue;
+  FNewValue := ANewValue;
+  FUrl := AUrl;
+  FStorageArea := AStorageArea;
+end;
+
+procedure TGpTextEvent.InitTextEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  const AData: string);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitUIEvent(AType, ABubbles, ACancelable, AView, 0);
+  FData := AData;
+end;
+
+constructor TGpToggleEvent.Create(const AType: string; const AInit: TGpToggleEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FOldState := AInit.OldState;
+  FNewState := AInit.NewState;
+  FSource := AInit.Source;
+end;
+
+constructor TGpTrackEvent.Create(const AType: string; const AInit: TGpTrackEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FTrack := AInit.Track;
+end;
+
+constructor TGpTouch.Create(const AInit: TGpTouchInit);
+begin
+  inherited Create;
+  FInit := AInit;
+end;
+
+function TGpTouch.GetRadiusX: Integer;
+begin
+  Result := Round(FInit.RadiusX);
+end;
+
+function TGpTouch.GetRadiusY: Integer;
+begin
+  Result := Round(FInit.RadiusY);
+end;
+
+constructor TGpTouchList.Create(const AItems: TArray<TGpTouch>);
+begin
+  inherited Create;
+  FItems := Copy(AItems);
+end;
+
+function TGpTouchList.GetLength: Cardinal;
+begin
+  Result := System.Length(FItems);
+end;
+
+function TGpTouchList.Item(AIndex: Cardinal): TGpTouch;
+begin
+  if AIndex >= Cardinal(System.Length(FItems)) then
+    Exit(nil);
+  Result := FItems[AIndex];
+end;
+
+constructor TGpTouchEvent.Create(const AType: string; const AInit: TGpTouchEventInit);
+var
+  U: TGpUIEventInit;
+begin
+  U := TGpUIEventInit.Default;
+  U.Bubbles := AInit.Bubbles;
+  U.Cancelable := AInit.Cancelable;
+  U.Composed := AInit.Composed;
+  U.View := AInit.View;
+  U.Detail := AInit.Detail;
+  inherited Create(AType, U);
+  FTouches := TGpTouchList.Create(AInit.Touches);
+  FTargetTouches := TGpTouchList.Create(AInit.TargetTouches);
+  FChangedTouches := TGpTouchList.Create(AInit.ChangedTouches);
+  FCtrlKey := AInit.CtrlKey;
+  FAltKey := AInit.AltKey;
+  FShiftKey := AInit.ShiftKey;
+  FMetaKey := AInit.MetaKey;
+end;
+
+destructor TGpTouchEvent.Destroy;
+begin
+  FTouches.Free;
+  FTargetTouches.Free;
+  FChangedTouches.Free;
+  inherited Destroy;
+end;
+
+procedure TGpTouchEvent.InitTouchEvent(const AType: string; ABubbles, ACancelable: Boolean; AView: TObject;
+  ADetail: Integer; ACtrlKey, AAltKey, AShiftKey, AMetaKey: Boolean);
+begin
+  if EventPhase <> gpPhaseNone then
+    Exit;
+  InitUIEvent(AType, ABubbles, ACancelable, AView, ADetail);
+  FCtrlKey := ACtrlKey;
+  FAltKey := AAltKey;
+  FShiftKey := AShiftKey;
+  FMetaKey := AMetaKey;
 end;
 
 end.
