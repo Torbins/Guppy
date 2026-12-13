@@ -14,6 +14,7 @@ uses
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
@@ -62,7 +63,7 @@ begin
     Check(DivEl.HasClass('a'), 'HasClass a');
     Check(DivEl.HasClass('c'), 'HasClass c');
     Check(not DivEl.HasClass('z'), 'not HasClass');
-    Check(Length(DivEl.ClassList) = 3, 'ClassList length');
+    Check(DivEl.ClassList.Length = 3, 'ClassList length');
     Check(DivEl.ClassList[0] = 'a', 'ClassList first');
     Check(DivEl.HasAttribute('data-x'), 'HasAttribute');
     Check(DivEl.GetAttribute('data-x', Attr) and (Attr = '1'), 'GetAttribute');

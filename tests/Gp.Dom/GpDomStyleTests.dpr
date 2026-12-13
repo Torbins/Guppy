@@ -14,6 +14,7 @@ uses
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
@@ -91,6 +92,61 @@ begin
     Check(E.Style.GetPropertyValue('x') = '', 'no style attr');
     E.Style.SetProperty('font-weight', 'bold');
     Check(E.Style.GetPropertyValue('font-weight') = 'bold', 'add on no-style');
+  finally
+    Doc.Free;
+  end;
+
+  // ---- 29.c: Gp.Css parser backing (important, priority, shorthand) ----
+  Doc := TGpDocument.Parse('<body><p id="s" style="color: red; margin: 1px 2px">hi</p></body>');
+  try
+    E := Doc.GetElementById('s');
+    Check(E.Style.Length = 2, '29c length');
+    Check(E.Style.Item(0) = 'color', '29c item 0');
+    Check(E.Style.Item(1) = 'margin', '29c item 1');
+    Check(E.Style.Item(2) = '', '29c item out of range');
+    Check(E.Style.GetPropertyValue('margin-top') = '1px', '29c shorthand margin-top');
+    Check(E.Style.GetPropertyValue('margin-right') = '2px', '29c shorthand margin-right');
+    Check(E.Style.GetPropertyValue('margin-bottom') = '1px', '29c shorthand margin-bottom');
+    Check(E.Style.GetPropertyValue('margin-left') = '2px', '29c shorthand margin-left');
+    Check(E.Style.GetPropertyPriority('color') = '', '29c no priority');
+
+    E.Style.SetProperty('color', 'blue !important');
+    Check(E.Style.GetPropertyValue('color') = 'blue', '29c important value stripped');
+    Check(E.Style.GetPropertyPriority('color') = 'important', '29c important priority');
+    Check(E.Style.CssText.Contains('!important'), '29c important serialized');
+    E.Style.SetProperty('color', 'green', 'important');
+    Check(E.Style.GetPropertyPriority('color') = 'important', '29c priority argument');
+    E.Style.SetProperty('color', 'red');
+    Check(E.Style.GetPropertyPriority('color') = '', '29c priority cleared on plain set');
+
+    // removing a shorthand component expands the remaining sides
+    Check(E.Style.RemoveProperty('margin-top') = '1px', '29c remove component returns value');
+    Check(E.Style.GetPropertyValue('margin') = '', '29c shorthand gone after component remove');
+    Check(E.Style.GetPropertyValue('margin-top') = '', '29c component gone');
+    Check(E.Style.GetPropertyValue('margin-right') = '2px', '29c remaining side kept');
+    Check(E.Style.GetPropertyValue('margin-bottom') = '1px', '29c bottom kept');
+
+    // explicit longhand wins over shorthand component
+    E.Style.SetProperty('margin', '5px');
+    E.Style.SetProperty('margin-left', '9px');
+    Check(E.Style.GetPropertyValue('margin-left') = '9px', '29c explicit longhand wins');
+    Check(E.Style.GetPropertyValue('margin-top') = '5px', '29c shorthand still supplies others');
+
+    // empty value removes; custom property names are case-sensitive
+    E.Style.SetProperty('color', '');
+    Check(E.Style.GetPropertyValue('color') = '', '29c empty set removes');
+    E.Style.SetProperty('--MyColor', 'red');
+    Check(E.Style.GetPropertyValue('--MyColor') = 'red', '29c custom prop exact case');
+    Check(E.Style.GetPropertyValue('--mycolor') = '', '29c custom prop case-sensitive');
+
+    // overflow shorthand components; duplicate + garbage declarations
+    E.Style.SetProperty('overflow', 'hidden auto');
+    Check(E.Style.GetPropertyValue('overflow-x') = 'hidden', '29c overflow x');
+    Check(E.Style.GetPropertyValue('overflow-y') = 'auto', '29c overflow y');
+    E.SetAttribute('style', 'color: red; bogus; color: blue; width: 1px');
+    Check(E.Style.GetPropertyValue('color') = 'blue', '29c later duplicate wins');
+    Check(E.Style.Length = 2, '29c duplicates normalized, garbage dropped');
+    Check(E.Style.GetPropertyValue('width') = '1px', '29c after garbage');
   finally
     Doc.Free;
   end;

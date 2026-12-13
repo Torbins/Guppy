@@ -48,6 +48,7 @@ uses
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -376,7 +377,7 @@ end;
 const
   // Properties inherited from TGpNode/TGpElement/TObject that RTTI reports
   // on every element class (allowed extras in the per-interface check).
-  InheritedPropAllowlist: array[0..65] of string = (
+  InheritedPropAllowlist: array[0..67] of string = (
     'classname', 'tagname', 'id', 'classnameattr', 'hidden', 'title', 'lang',
     'dir', 'attributes', 'style', 'shadowroot', 'kind', 'name', 'namespaceuri',
     'prefix', 'localname', 'data', 'parent', 'childnodes', 'children',
@@ -389,7 +390,8 @@ const
     'containertimingignore', 'innertext', 'outertext', 'offsetparent', 'offsettop',
     'offsetleft', 'offsetwidth', 'offsetheight', 'internals',
     'isformassociatedcustomelement', 'ontouchstart', 'ontouchend', 'ontouchmove',
-    'ontouchcancel', 'autocorrect', 'styledirty', 'layoutdirty');
+    'ontouchcancel', 'autocorrect', 'styledirty', 'layoutdirty',
+    'classlist', 'dataset');
 
 procedure CheckDocumentRtti;
 var

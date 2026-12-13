@@ -146,12 +146,30 @@ type
     FSelectors: TGpCssSelectorList;
     FDeclarations: TGpCssDeclarationList;
     FInvalidSelector: Boolean;
+    FStyleDecl: TGpCSSStyleDeclaration; // lazily created, owned by the rule (29.d)
+    function GetStyle: TGpCSSStyleDeclaration;
+    procedure SetSelectorText(const AValue: string);
   public
     constructor Create(const ASelectorText: string; const ADeclarations: TGpCssDeclarationList);
-    property SelectorText: string read FSelectorText;
+    destructor Destroy; override;
+    property SelectorText: string read FSelectorText write SetSelectorText;
     property Selectors: TGpCssSelectorList read FSelectors;
     property Declarations: TGpCssDeclarationList read FDeclarations;
     property InvalidSelector: Boolean read FInvalidSelector;
+    // CSSOM style object bound to this rule's declarations (29.c/d).
+    property Style: TGpCSSStyleDeclaration read GetStyle;
+  end;
+
+  // CSSStyleDeclaration bound to a style rule's declaration list (29.d):
+  // reads/writes go through TGpCssStyleRule.Declarations.
+  TGpCssRuleStyleDeclaration = class(TGpCSSStyleDeclaration)
+  private
+    FRule: TGpCssStyleRule; // non-owning
+  protected
+    function ReadText: string; override;
+    procedure WriteText(const AText: string); override;
+  public
+    constructor Create(ARule: TGpCssStyleRule);
   end;
 
   TGpCssAtRule = class(TGpCssRule)
@@ -182,7 +200,16 @@ type
     destructor Destroy; override;
     class function Parse(const ASource: string): TGpCssStyleSheet; static;
     property Rules: TGpCssRuleList read FRules;
+    // CSSOM alias for Rules (29.d).
+    property CssRules: TGpCssRuleList read FRules;
     property Source: string read FSource;
+    // CSSOM mutation (29.d): parses ARuleText as one rule and inserts it
+    // at AIndex (-1 = append); returns the index, or -1 when no rule
+    // could be parsed (staged: spec throws SyntaxError).
+    function InsertRule(const ARuleText: string; AIndex: Integer = -1): Integer;
+    procedure DeleteRule(AIndex: Integer);
+    // CSSOM: replace all rules by parsing AText (29.d).
+    procedure ReplaceSync(const AText: string);
   end;
 
   // CSS Syntax Level 3 parser with error recovery (garbage dropped, never raises).
@@ -231,6 +258,9 @@ type
     // stylesheet parsing
     class function ParseStyleSheet(const ASource: string): TGpCssStyleSheet; static;
     class function ParseDeclarations(const ASource: string): TGpCssDeclarationList; static;
+    // Serializes declarations as `name: value;` / `name: value !important;`
+    // joined by a space (29.c); non-custom names are lowercased.
+    class function SerializeDeclarations(const ADecls: TGpCssDeclarationList): string; static;
 
     // selectors
     class function ParseSelectorList(const ASource: string): TGpCssSelectorList; static;
@@ -254,7 +284,25 @@ type
     class function GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle; static;
   end;
 
+// Bumped by every CSSOM mutation (insert/delete/replaceSync, rule
+// style writes, selectorText writes); computed-style caches key on it
+// alongside the DOM mutation serial (29.e invalidation).
+function TGpCssMutationSerial: UInt64;
+
 implementation
+
+var
+  GCssMutationSerial: UInt64 = 0;
+
+function TGpCssMutationSerial: UInt64;
+begin
+  Result := GCssMutationSerial;
+end;
+
+procedure BumpCssSerial;
+begin
+  Inc(GCssMutationSerial);
+end;
 
 // ---------- character classes ----------
 
@@ -1284,6 +1332,97 @@ begin
   Result := TGpCss.ParseStyleSheet(ASource);
 end;
 
+function TGpCssStyleSheet.InsertRule(const ARuleText: string; AIndex: Integer): Integer;
+var
+  Parsed: TGpCssStyleSheet;
+  Rule: TGpCssRule;
+begin
+  Result := -1;
+  Parsed := TGpCss.ParseStyleSheet(ARuleText);
+  try
+    if Parsed.FRules.Count = 0 then
+      Exit;
+    Rule := Parsed.FRules.Extract(Parsed.FRules[0]);
+  finally
+    Parsed.Free;
+  end;
+  if Rule = nil then
+    Exit;
+  if AIndex < 0 then
+    AIndex := FRules.Count;
+  if AIndex > FRules.Count then
+    AIndex := FRules.Count;
+  FRules.Insert(AIndex, Rule);
+  BumpCssSerial;
+  Result := AIndex;
+end;
+
+procedure TGpCssStyleSheet.DeleteRule(AIndex: Integer);
+begin
+  if (AIndex >= 0) and (AIndex < FRules.Count) then
+  begin
+    FRules.Delete(AIndex);
+    BumpCssSerial;
+  end;
+end;
+
+procedure TGpCssStyleSheet.ReplaceSync(const AText: string);
+var
+  Parsed: TGpCssStyleSheet;
+begin
+  Parsed := TGpCss.ParseStyleSheet(AText);
+  FreeAndNil(FRules);
+  FRules := Parsed.FRules;
+  Parsed.FRules := nil;
+  Parsed.Free;
+  FSource := AText;
+  BumpCssSerial;
+end;
+
+destructor TGpCssStyleRule.Destroy;
+begin
+  FreeAndNil(FStyleDecl);
+  inherited Destroy;
+end;
+
+function TGpCssStyleRule.GetStyle: TGpCSSStyleDeclaration;
+begin
+  if FStyleDecl = nil then
+    FStyleDecl := TGpCssRuleStyleDeclaration.Create(Self);
+  Result := FStyleDecl;
+end;
+
+procedure TGpCssStyleRule.SetSelectorText(const AValue: string);
+begin
+  FSelectorText := AValue;
+  FSelectors := TGpCss.ParseSelectorList(AValue);
+  FInvalidSelector := (Trim(AValue) = '') or (Length(FSelectors) = 0);
+  BumpCssSerial;
+end;
+
+constructor TGpCssRuleStyleDeclaration.Create(ARule: TGpCssStyleRule);
+begin
+  inherited Create(nil);
+  FRule := ARule;
+end;
+
+function TGpCssRuleStyleDeclaration.ReadText: string;
+begin
+  if FRule = nil then
+    Result := ''
+  else
+    Result := TGpCss.SerializeDeclarations(FRule.FDeclarations);
+end;
+
+procedure TGpCssRuleStyleDeclaration.WriteText(const AText: string);
+begin
+  if FRule <> nil then
+  begin
+    FRule.FDeclarations := TGpCss.ParseDeclarations(AText);
+    BumpCssSerial;
+  end;
+end;
+
 // ---------- parser ----------
 
 constructor TGpCssParser.Create(const ATokens: TGpCssTokenList);
@@ -1675,6 +1814,27 @@ begin
     Exit;
   end;
   Result := TGpCssParser.ParseDeclarationList(Toks);
+end;
+
+class function TGpCss.SerializeDeclarations(const ADecls: TGpCssDeclarationList): string;
+var
+  D: TGpCssDeclaration;
+  Name: string;
+begin
+  Result := '';
+  for D in ADecls do
+  begin
+    if (Length(D.Name) >= 2) and (D.Name[1] = '-') and (D.Name[2] = '-') then
+      Name := D.Name // custom properties are case-sensitive
+    else
+      Name := AsciiLower(D.Name);
+    if Result <> '' then
+      Result := Result + ' ';
+    Result := Result + Name + ': ' + D.Value;
+    if D.Important then
+      Result := Result + ' !important';
+    Result := Result + ';';
+  end;
 end;
 
 // ---------- selector parsing ----------
@@ -2393,7 +2553,7 @@ var
   I: Integer;
   Insensitive: Boolean;
 begin
-  Cls := E.ClassList;
+  Cls := E.ClassTokens;
   Insensitive := QuirksInsensitiveMatch(E);
   for I := 0 to High(Cls) do
     if Insensitive then

@@ -14,6 +14,7 @@ uses
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
@@ -97,12 +98,87 @@ begin
   Doc := TGpDocument.Parse('<body><i id="y"></i></body>');
   try
     E := Doc.GetElementById('y');
-    Check(Length(E.ClassList) = 0, 'no classes');
+    Check(E.ClassList.Length = 0, 'no classes');
     E.SetAttribute('class', 'm   n'); // multiple spaces
-    Check(Length(E.ClassList) = 2, 'split whitespace');
+    Check(E.ClassList.Length = 2, 'split whitespace');
     E.AddClass('o');
     Check(E.HasClass('n'), 'n preserved');
     Check(E.HasClass('o'), 'o added');
+  finally
+    Doc.Free;
+  end;
+
+  // ---- 29.b: TGpDOMTokenList object ----
+  Doc := TGpDocument.Parse('<body><p id="t" class="a b">hi</p></body>');
+  try
+    E := Doc.GetElementById('t');
+    Check(E.ClassList = E.ClassList, 'classList identity stable');
+    Check(E.ClassList.Length = 2, 'tokenlist length');
+    Check(E.ClassList[0] = 'a', 'tokenlist indexed 0');
+    Check(E.ClassList[1] = 'b', 'tokenlist indexed 1');
+    Check(E.ClassList.Item(2) = '', 'tokenlist item out of range');
+    Check(E.ClassList.Contains('a'), 'tokenlist contains');
+    Check(not E.ClassList.Contains('z'), 'tokenlist not contains');
+    Check(E.ClassList.Value = 'a b', 'tokenlist value');
+    Check(E.ClassList.ToString = 'a b', 'tokenlist tostring');
+
+    E.ClassList.Add(['c', 'd']);
+    Check(E.ClassNameAttr = 'a b c d', 'tokenlist add multi');
+    E.ClassList.Add(['c']);
+    Check(E.ClassNameAttr = 'a b c d', 'tokenlist add present no-op');
+    E.ClassList.Add(['a b', '']);
+    Check(E.ClassNameAttr = 'a b c d', 'tokenlist invalid tokens skipped (staged)');
+    E.ClassList.Remove(['b', 'nope']);
+    Check(E.ClassNameAttr = 'a c d', 'tokenlist remove multi');
+
+    Check(E.ClassList.Toggle('c') = False, 'tokenlist toggle off');
+    Check(E.ClassList.Toggle('c', True) = True, 'tokenlist toggle force on');
+    Check(E.ClassList.Toggle('c', True) = True, 'tokenlist toggle force on again');
+    Check(E.ClassList.Toggle('c', False) = False, 'tokenlist toggle force off');
+    Check(not E.ClassList.Contains('c'), 'tokenlist force off removed');
+
+    Check(E.ClassList.Replace('d', 'a') = True, 'tokenlist replace');
+    Check(E.ClassList.Value = 'a', 'tokenlist replace dedupes');
+    Check(E.ClassList.Replace('zz', 'q') = False, 'tokenlist replace absent');
+
+    // live both ways
+    E.SetAttribute('class', 'x  y');
+    Check(E.ClassList.Length = 2, 'tokenlist live after external set');
+    var Seen: string := '';
+    for var Tok in E.ClassList do
+      Seen := Seen + Tok + ',';
+    Check(Seen = 'x,y,', 'tokenlist for-in snapshot');
+    E.ClassList.Value := 'solo';
+    Check(E.ClassNameAttr = 'solo', 'tokenlist value setter');
+    E.ClassList.Value := '';
+    Check(not E.HasAttribute('class'), 'tokenlist value empty removes attr');
+  finally
+    Doc.Free;
+  end;
+
+  // ---- 29.a: dataset ----
+  Doc := TGpDocument.Parse('<body><div id="d" data-foo-bar="1" data-user-id="u7" data-x="2"></div></body>');
+  try
+    E := Doc.GetElementById('d');
+    Check(E.Dataset = E.Dataset, 'dataset identity stable');
+    Check(E.Dataset.GetValue('fooBar') = '1', 'dataset camelCase read');
+    Check(E.Dataset.GetValue('userId') = 'u7', 'dataset userId read');
+    Check(E.Dataset.GetValue('x') = '2', 'dataset x read');
+    Check(E.Dataset.GetValue('missing') = '', 'dataset absent empty');
+    Check(E.Dataset.Contains('fooBar'), 'dataset contains');
+    E.Dataset.SetValue('newThing', 'v');
+    Check(E.GetAttributeOrDefault('data-new-thing', '') = 'v', 'dataset set writes data-new-thing');
+    E.Dataset.SetValue('fooBar', '9');
+    Check(E.GetAttributeOrDefault('data-foo-bar', '') = '9', 'dataset set updates camelCase');
+    E.Dataset.Remove('x');
+    Check(not E.HasAttribute('data-x'), 'dataset remove');
+    var NamesJoined: string := '';
+    for var N in E.Dataset do
+      NamesJoined := NamesJoined + N + ',';
+    Check(Pos('fooBar,', NamesJoined) > 0, 'dataset enumerates fooBar');
+    Check(Pos('userId,', NamesJoined) > 0, 'dataset enumerates userId');
+    Check(Pos('newThing,', NamesJoined) > 0, 'dataset enumerates newThing');
+    Check(E.Dataset.Names[0] = 'fooBar', 'dataset names order');
   finally
     Doc.Free;
   end;

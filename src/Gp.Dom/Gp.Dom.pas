@@ -544,9 +544,71 @@ type
 
   TGpCSSStyleDeclaration = class;
 
+  TGpComputedStyleDeclaration = class;
+
+  TGpStringEnumerator = class;
+
+  // Live DOMTokenList bound to an element's `class` attribute (29.b):
+  // reads re-split the attribute on each access; writes normalize
+  // (whitespace-split, duplicates dropped keeping first occurrence) and
+  // go through SetAttribute/RemoveAttribute like AddClass did. Token
+  // validation is staged tolerant: empty/whitespace tokens are skipped
+  // instead of throwing. `for-in` iterates a snapshot.
+  TGpDOMTokenList = class
+  private
+    FElement: TGpElement; // non-owning
+    function GetLength: Integer;
+    function GetItem(AIndex: Integer): string;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+  public
+    constructor Create(AElement: TGpElement);
+    function Contains(const AToken: string): Boolean;
+    function Item(AIndex: Integer): string; inline;
+    procedure Add(const ATokens: array of string);
+    procedure Remove(const ATokens: array of string);
+    function Toggle(const AToken: string): Boolean; overload; // returns new presence
+    function Toggle(const AToken: string; AForce: Boolean): Boolean; overload;
+    function Replace(const AOldToken, ANewToken: string): Boolean;
+    function GetEnumerator: TGpStringEnumerator;
+    function ToString: string; reintroduce;
+    property Length: Integer read GetLength;
+    property Items[AIndex: Integer]: string read GetItem; default;
+    property Value: string read GetValue write SetValue;
+  end;
+
+  // Live DOMStringMap bound to an element's `data-*` attributes (29.a):
+  // dataset.fooBar <-> data-foo-bar (each uppercase letter becomes
+  // `-` + lowercase; `-` + lowercase letter becomes uppercase).
+  // Reads return '' when absent (staged; spec returns undefined).
+  TGpDOMStringMap = class
+  private
+    FElement: TGpElement; // non-owning
+  public
+    constructor Create(AElement: TGpElement);
+    function GetValue(const AName: string): string;
+    procedure SetValue(const AName, AValue: string);
+    procedure Remove(const AName: string);
+    function Contains(const AName: string): Boolean;
+    function Names: TArray<string>; // camelCase dataset names, document order
+    function GetEnumerator: TGpStringEnumerator;
+  end;
+
+  TGpStringEnumerator = class(TEnumerator<string>)
+  private
+    FItems: TArray<string>;
+    FIndex: Integer;
+  public
+    constructor Create(const AItems: TArray<string>);
+    function DoMoveNext: Boolean; override;
+    function DoGetCurrent: string; override;
+  end;
+
   TGpElement = class(TGpNode)
   private
     FStyleDecl: TGpCSSStyleDeclaration;
+    FClassListObj: TGpDOMTokenList; // owned; bound to this element (29.b)
+    FDatasetObj: TGpDOMStringMap;   // owned; bound to this element (29.a)
     FShadowRoot: TGpShadowRoot;
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
@@ -589,7 +651,12 @@ type
     function GetAttributeNS(const ANamespaceURI, ALocalName: string): string; overload;
     procedure SetAttributeNS(const ANamespaceURI, AQualifiedName, AValue: string);
     procedure RemoveAttributeNS(const ANamespaceURI, ALocalName: string);
-    function ClassList: TArray<string>;
+    // Raw class tokens (whitespace-split, duplicates kept); the public
+    // DOMTokenList object is the ClassList property below (29.b).
+    function ClassTokens: TArray<string>;
+    property ClassList: TGpDOMTokenList read FClassListObj;
+    // Live dataset map over data-* attributes (29.a).
+    property Dataset: TGpDOMStringMap read FDatasetObj;
     function HasClass(const AClassName: string): Boolean;
     // classList mutation (staged); operates on `class` attr; emits attribute mutation
     procedure AddClass(const AClassName: string);
@@ -696,21 +763,71 @@ type
   end;
 
 
-// CSSStyleDeclaration (Phase 3 step 29, staged minimal): bound to an element's
-  // `style` attribute. No computed values, no shorthand expansion/normalization,
-  // no cascaded-style read; reads inline `style` only. SetProperty/RemoveProperty
-  // emit `attributes` mutation (via element.SetAttribute/RemoveAttribute).
+// CSSStyleDeclaration (29.c): backed by the Gp.Css declaration parser
+  // (TGpCss.ParseDeclarations handles !important and error recovery).
+  // Element-bound instances read/write the element's `style` attribute
+  // (mutations emit `attributes` records via SetAttribute/RemoveAttribute);
+  // the Gp.Css rule-bound subclass overrides ReadText/WriteText.
+  // Shorthand components (margin/padding/border-*/overflow longhands) are
+  // resolved on read from the shorthand declaration (explicit longhand
+  // wins); removing a component expands the remaining sides. CssText
+  // reads return the raw attribute text for element-bound objects
+  // (serialization normalization is step 33.d).
   TGpCSSStyleDeclaration = class
   private
-    FElement: TGpElement; // non-owning
+    FElement: TGpElement; // non-owning; nil when rule/computed-bound
     function GetCssText: string;
     procedure SetCssText(const AValue: string);
+    function GetLength: Integer;
+  protected
+    function ReadText: string; virtual;
+    procedure WriteText(const AText: string); virtual;
   public
     constructor Create(AElement: TGpElement);
     function GetPropertyValue(const AName: string): string;   // '' when absent
-    procedure SetProperty(const AName, AValue: string);
-    procedure RemoveProperty(const AName: string);
+    function GetPropertyPriority(const AName: string): string; // 'important' or ''
+    procedure SetProperty(const AName, AValue: string; const APriority: string = '');
+    function RemoveProperty(const AName: string): string; // previous value or ''
+    function Item(AIndex: Integer): string; // property name at index, '' out of range
+    property Length: Integer read GetLength;
     property CssText: string read GetCssText write SetCssText;
+  end;
+
+  // Read-only computed style (29.e): live snapshot refreshed from
+  // Gp.Style when the global mutation serial moved since the last read
+  // (27.c invalidation); writes are staged no-ops. Caller-owned; the
+  // element must outlive it.
+  TGpComputedStyleDeclaration = class(TGpCSSStyleDeclaration)
+  private
+    FDocument: TGpDocument; // non-owning
+    FCacheText: string;
+    FCacheSerial: UInt64;
+    FCacheCssSerial: UInt64;
+    FCacheValid: Boolean;
+    procedure Refresh;
+  protected
+    function ReadText: string; override;
+    procedure WriteText(const AText: string); override;
+  public
+    constructor Create(ADocument: TGpDocument; AElement: TGpElement);
+  end;
+
+  // Live list of the document's stylesheets (29.d): <style> elements in
+  // document order, rebuilt (reusing cached sheet objects per element,
+  // re-parsing when the element text changed) on each access. Items are
+  // TGpCssStyleSheet objects (Gp.Css) owned by the document — declared
+  // as TObject here because Gp.Dom's interface cannot reference Gp.Css;
+  // cast to TGpCssStyleSheet to use the CSSOM API.
+  TGpStyleSheetList = class
+  private
+    FDocument: TGpDocument; // non-owning
+    function GetLength: Integer;
+    function GetItem(AIndex: Integer): TObject;
+  public
+    constructor Create(ADocument: TGpDocument);
+    function Item(AIndex: Integer): TObject; inline;
+    property Length: Integer read GetLength;
+    property Items[AIndex: Integer]: TObject read GetItem; default;
   end;
 
   TGpTemplateElement = class(TGpElement)
@@ -758,7 +875,15 @@ type
     FURL: string;
     FWindow: TGpEventTarget; // lazily created window event target (28.d)
     FPendingNavigationUrl: string; // staged navigation sink (28.e; real navigation is 49)
+    FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
+    // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
+    // referenced as TObject here — see TGpStyleSheetList).
+    FCachedSheetElements: TArray<TGpElement>;
+    FCachedSheets: TArray<TObject>;
+    FCachedSheetSources: TArray<string>;
     function GetWindowTarget: TGpEventTarget;
+    function GetStyleSheetsList: TGpStyleSheetList;
+    procedure EnsureStyleSheets; // rebuilds the <style> sheet cache (29.d)
     function GetDocumentElement: TGpElement;
     function GetHead: TGpElement;
     function GetBody: TGpElement;
@@ -787,6 +912,11 @@ type
     function CreateRange: TGpRange;
     function CreateNodeIterator(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpNodeIterator;
     function CreateTreeWalker(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpTreeWalker;
+    // <style> element stylesheets in document order (29.d).
+    property StyleSheets: TGpStyleSheetList read GetStyleSheetsList;
+    // Computed style for AElement via Gp.Style over this document's
+    // sheets (29.e); APseudo staged (ignored — pseudo cascade is 31.b).
+    function GetComputedStyle(AElement: TGpElement; const APseudo: string = ''): TGpComputedStyleDeclaration;
     { Parser-facing: called by the tree builder when parsing finishes.
       DocumentElement/Title/Head/Body are computed live, so this is a no-op. }
     procedure FinishParsing;
@@ -841,7 +971,8 @@ procedure GpUnregisterDomInvalidationHook(AId: Integer);
 implementation
 
 uses
-  Gp.Css, // selector engine; Gp.Css interface uses Gp.Dom (implementation-level cycle)
+  Gp.Css, // selector engine + declaration parser; Gp.Css interface uses Gp.Dom (implementation-level cycle)
+  Gp.Style, // computed style for getComputedStyle (29.e)
   Gp.Html.TreeBuilder, // direct Dom building for Parse/fragment parsing (PLAN 23.g)
   Gp.Url, // URL resolution for reflected href/src and document baseURI (26.b/26.c)
   Gp.Dom.HtmlElements; // TGpHTML* element classes + tag factory (26.d: interface uses Gp.Dom)
@@ -886,8 +1017,8 @@ function GpRegisterDomInvalidationHook(AHook: TGpDomInvalidationHook): Integer;
 begin
   Inc(GNextInvalidationHookId);
   Result := GNextInvalidationHookId;
-  SetLength(GInvalidationHooks, Length(GInvalidationHooks) + 1);
-  SetLength(GInvalidationHookIds, Length(GInvalidationHookIds) + 1);
+  SetLength(GInvalidationHooks, System.Length(GInvalidationHooks) + 1);
+  SetLength(GInvalidationHookIds, System.Length(GInvalidationHookIds) + 1);
   GInvalidationHooks[High(GInvalidationHooks)] := AHook;
   GInvalidationHookIds[High(GInvalidationHookIds)] := Result;
 end;
@@ -896,16 +1027,16 @@ procedure GpUnregisterDomInvalidationHook(AId: Integer);
 var
   I, K: Integer;
 begin
-  for I := 0 to Length(GInvalidationHookIds) - 1 do
+  for I := 0 to System.Length(GInvalidationHookIds) - 1 do
     if GInvalidationHookIds[I] = AId then
     begin
-      for K := I to Length(GInvalidationHookIds) - 2 do
+      for K := I to System.Length(GInvalidationHookIds) - 2 do
       begin
         GInvalidationHooks[K] := GInvalidationHooks[K + 1];
         GInvalidationHookIds[K] := GInvalidationHookIds[K + 1];
       end;
-      SetLength(GInvalidationHooks, Length(GInvalidationHooks) - 1);
-      SetLength(GInvalidationHookIds, Length(GInvalidationHookIds) - 1);
+      SetLength(GInvalidationHooks, System.Length(GInvalidationHooks) - 1);
+      SetLength(GInvalidationHookIds, System.Length(GInvalidationHookIds) - 1);
       Exit;
     end;
 end;
@@ -923,7 +1054,7 @@ begin
     N.FLayoutDirty := True;
     N := N.Parent;
   end;
-  if Length(GInvalidationHooks) = 0 then
+  if System.Length(GInvalidationHooks) = 0 then
     Exit;
   Hooks := Copy(GInvalidationHooks);
   for H in Hooks do
@@ -998,7 +1129,7 @@ begin
   begin
     if IsSlotElementNode(C) then
     begin
-      SetLength(AList, Length(AList) + 1);
+      SetLength(AList, System.Length(AList) + 1);
       AList[High(AList)] := TGpElement(C);
     end;
     CollectSlotElements(C, AList);
@@ -1061,7 +1192,7 @@ begin
     for var N in ASlot.FManualAssignedNodes do
       if N.Parent = Host then
       begin
-        SetLength(Result, Length(Result) + 1);
+        SetLength(Result, System.Length(Result) + 1);
         Result[High(Result)] := N;
       end;
     Exit;
@@ -1069,7 +1200,7 @@ begin
   for var C in Host.ChildNodes do
     if IsSlottableNode(C) and (FindSlotForNode(C, False) = ASlot) then
     begin
-      SetLength(Result, Length(Result) + 1);
+      SetLength(Result, System.Length(Result) + 1);
       Result[High(Result)] := C;
     end;
 end;
@@ -1083,7 +1214,7 @@ begin
   if not (ASlot.Root is TGpShadowRoot) then
     Exit;
   L := FindSlottablesForSlot(ASlot);
-  if Length(L) = 0 then
+  if System.Length(L) = 0 then
   begin
     SetLength(L, ASlot.ChildCount);
     for var I := 0 to ASlot.ChildCount - 1 do
@@ -1096,13 +1227,13 @@ begin
       Sub := FlattenSlotList(TGpElement(N));
       for var X in Sub do
       begin
-        SetLength(Result, Length(Result) + 1);
+        SetLength(Result, System.Length(Result) + 1);
         Result[High(Result)] := X;
       end;
     end
     else
     begin
-      SetLength(Result, Length(Result) + 1);
+      SetLength(Result, System.Length(Result) + 1);
       Result[High(Result)] := N;
     end;
   end;
@@ -1110,7 +1241,7 @@ end;
 
 function SameNodeSequence(const A, B: TGpNodeList): Boolean;
 begin
-  if Length(A) <> Length(B) then
+  if System.Length(A) <> System.Length(B) then
     Exit(False);
   for var I := 0 to High(A) do
     if A[I] <> B[I] then
@@ -1156,7 +1287,7 @@ begin
   for var H in GSlotHosts do
     if H = AHost then
       Exit;
-  SetLength(GSlotHosts, Length(GSlotHosts) + 1);
+  SetLength(GSlotHosts, System.Length(GSlotHosts) + 1);
   GSlotHosts[High(GSlotHosts)] := AHost;
 end;
 
@@ -1168,12 +1299,12 @@ begin
     Exit;
   GSlotRefreshRunning := True;
   try
-    while Length(GSlotHosts) > 0 do
+    while System.Length(GSlotHosts) > 0 do
     begin
       H := GSlotHosts[0];
-      for var I := 0 to Length(GSlotHosts) - 2 do
+      for var I := 0 to System.Length(GSlotHosts) - 2 do
         GSlotHosts[I] := GSlotHosts[I + 1];
-      SetLength(GSlotHosts, Length(GSlotHosts) - 1);
+      SetLength(GSlotHosts, System.Length(GSlotHosts) - 1);
       RefreshHostSlots(H);
     end;
   finally
@@ -1270,7 +1401,7 @@ begin
   FDeliveryState := TGpMutationDeliveryState.Create;
   FDeliveryState.Observer := Self;
   FDeliveryState.Alive := True;
-  SetLength(GMutationObservers, Length(GMutationObservers) + 1);
+  SetLength(GMutationObservers, System.Length(GMutationObservers) + 1);
   GMutationObservers[High(GMutationObservers)] := Self;
 end;
 
@@ -1306,9 +1437,9 @@ begin
   for I := High(GMutationObservers) downto 0 do
     if GMutationObservers[I] = Self then
     begin
-      for K := I to Length(GMutationObservers) - 2 do
+      for K := I to System.Length(GMutationObservers) - 2 do
         GMutationObservers[K] := GMutationObservers[K + 1];
-      SetLength(GMutationObservers, Length(GMutationObservers) - 1);
+      SetLength(GMutationObservers, System.Length(GMutationObservers) - 1);
     end;
   inherited Destroy;
 end;
@@ -1325,12 +1456,12 @@ end;
 
 function TGpMutationObserver.GetPendingRecordCount: Integer;
 begin
-  Result := Length(FQueue);
+  Result := System.Length(FQueue);
 end;
 
 procedure TGpMutationObserver.QueueRecord(const ARecord: TGpMutationRecord);
 begin
-  SetLength(FQueue, Length(FQueue) + 1);
+  SetLength(FQueue, System.Length(FQueue) + 1);
   FQueue[High(FQueue)] := ARecord;
   ScheduleDelivery;
 end;
@@ -1380,7 +1511,7 @@ begin
   FDeliveryScheduled := False;
   Records := FQueue;
   FQueue := nil;
-  if Length(Records) = 0 then
+  if System.Length(Records) = 0 then
     Exit;
   try
     try
@@ -1403,13 +1534,13 @@ begin
   if ATarget = nil then
     Exit;
   // re-observing a target replaces its options (DOM semantic)
-  for I := 0 to Length(FTargets) - 1 do
+  for I := 0 to System.Length(FTargets) - 1 do
     if FTargets[I] = ATarget then
     begin
       FInits[I] := AOptions;
       Exit;
     end;
-  N := Length(FTargets);
+  N := System.Length(FTargets);
   SetLength(FTargets, N + 1);
   SetLength(FInits, N + 1);
   FTargets[N] := ATarget;
@@ -1485,16 +1616,16 @@ begin
   for O in GMutationObservers do
   begin
     I := 0;
-    while I < Length(O.FTargets) do
+    while I < System.Length(O.FTargets) do
       if O.FTargets[I] = ATarget then
       begin
-        for K := I to Length(O.FTargets) - 2 do
+        for K := I to System.Length(O.FTargets) - 2 do
         begin
           O.FTargets[K] := O.FTargets[K + 1];
           O.FInits[K] := O.FInits[K + 1];
         end;
-        SetLength(O.FTargets, Length(O.FTargets) - 1);
-        SetLength(O.FInits, Length(O.FInits) - 1);
+        SetLength(O.FTargets, System.Length(O.FTargets) - 1);
+        SetLength(O.FInits, System.Length(O.FInits) - 1);
       end
       else
         Inc(I);
@@ -1505,7 +1636,7 @@ function AttributeFilterMatch(const Filter: TArray<string>; const AName: string)
 var
   F: string;
 begin
-  if Length(Filter) = 0 then
+  if System.Length(Filter) = 0 then
     Exit(True);
   for F in Filter do
     if SameText(F, AName) then
@@ -1520,7 +1651,7 @@ begin
   for N in AList do
     if (N <> nil) and not NodeListContains(GRetainedDetached, N) then
     begin
-      SetLength(GRetainedDetached, Length(GRetainedDetached) + 1);
+      SetLength(GRetainedDetached, System.Length(GRetainedDetached) + 1);
       GRetainedDetached[High(GRetainedDetached)] := N;
     end;
 end;
@@ -1529,12 +1660,12 @@ procedure UnretainDetachedNode(ANode: TGpNode);
 var
   I, K: Integer;
 begin
-  for I := 0 to Length(GRetainedDetached) - 1 do
+  for I := 0 to System.Length(GRetainedDetached) - 1 do
     if GRetainedDetached[I] = ANode then
     begin
-      for K := I to Length(GRetainedDetached) - 2 do
+      for K := I to System.Length(GRetainedDetached) - 2 do
         GRetainedDetached[K] := GRetainedDetached[K + 1];
-      SetLength(GRetainedDetached, Length(GRetainedDetached) - 1);
+      SetLength(GRetainedDetached, System.Length(GRetainedDetached) - 1);
       Exit;
     end;
 end;
@@ -1584,7 +1715,7 @@ begin
   for N in AList do
     if N <> AExcluded then
     begin
-      SetLength(Result, Length(Result) + 1);
+      SetLength(Result, System.Length(Result) + 1);
       Result[High(Result)] := N;
     end;
 end;
@@ -1598,7 +1729,7 @@ begin
   UnretainDetachedNode(ANode);
   for O in GMutationObservers do
   begin
-    if Length(O.FQueue) = 0 then
+    if System.Length(O.FQueue) = 0 then
       Continue;
     NewQueue := nil;
     for R in O.FQueue do
@@ -1612,10 +1743,10 @@ begin
         Kept.PreviousSibling := nil;
       if Kept.NextSibling = ANode then
         Kept.NextSibling := nil;
-      if (Kept.MutationType = gpMutationChildList) and (Length(Kept.AddedNodes) = 0) and
-         (Length(Kept.RemovedNodes) = 0) and ((Length(R.AddedNodes) > 0) or (Length(R.RemovedNodes) > 0)) then
+      if (Kept.MutationType = gpMutationChildList) and (System.Length(Kept.AddedNodes) = 0) and
+         (System.Length(Kept.RemovedNodes) = 0) and ((System.Length(R.AddedNodes) > 0) or (System.Length(R.RemovedNodes) > 0)) then
         Continue; // childList record emptied by scrubbing
-      SetLength(NewQueue, Length(NewQueue) + 1);
+      SetLength(NewQueue, System.Length(NewQueue) + 1);
       NewQueue[High(NewQueue)] := Kept;
     end;
     O.FQueue := NewQueue;
@@ -1635,13 +1766,13 @@ var
   Matched: Boolean;
 begin
   Result := 0;
-  if Length(GMutationObservers) = 0 then
+  if System.Length(GMutationObservers) = 0 then
     Exit;
   Snapshot := Copy(GMutationObservers);
   for O in Snapshot do
   begin
     Matched := False;
-    for I := 0 to Length(O.FTargets) - 1 do
+    for I := 0 to System.Length(O.FTargets) - 1 do
     begin
       Init := O.FInits[I];
       if not IsSelfOrAncestor(ARecord.Target, O.FTargets[I]) then
@@ -1805,7 +1936,7 @@ function NextSiblingOf(N: TGpNode): TGpNode; forward;
 
 function ElementMatchesList(const E: TGpElement; const Sels: TGpCssSelectorList): Boolean; inline;
 begin
-  Result := (E <> nil) and (Length(Sels) > 0) and TGpCss.MatchesList(E, Sels);
+  Result := (E <> nil) and (System.Length(Sels) > 0) and TGpCss.MatchesList(E, Sels);
 end;
 
 function ElementMatches(const E: TGpElement; const Selector: string): Boolean;
@@ -1847,7 +1978,7 @@ var
 begin
   Result := nil;
   Sels := TGpCss.ParseSelectorList(Selector);
-  if (ARoot = nil) or (Length(Sels) = 0) then
+  if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
   L := TList<TGpElement>.Create;
   try
@@ -1865,7 +1996,7 @@ var
 begin
   Result := nil;
   Sels := TGpCss.ParseSelectorList(Selector);
-  if (ARoot = nil) or (Length(Sels) = 0) then
+  if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
   for var C in ARoot.ChildNodes do
   begin
@@ -1897,7 +2028,7 @@ var
   I: Integer;
 begin
   Result := S;
-  for I := 1 to Length(Result) do
+  for I := 1 to System.Length(Result) do
     if (Result[I] >= 'A') and (Result[I] <= 'Z') then
       Result[I] := Chr(Ord(Result[I]) + 32);
 end;
@@ -1922,7 +2053,7 @@ begin
     Exit;
   if (Root.Kind = gpNodeElement) and TagNameMatches(Root, TagName) then
   begin
-    SetLength(Results, Length(Results) + 1);
+    SetLength(Results, System.Length(Results) + 1);
     Results[High(Results)] := TGpElement(Root);
   end;
   for var C in Root.ChildNodes do
@@ -1943,10 +2074,10 @@ begin
   for var T in ClassName.Split([#9, #10, #12, #13, ' ']) do
     if T <> '' then
     begin
-      SetLength(Tokens, Length(Tokens) + 1);
+      SetLength(Tokens, System.Length(Tokens) + 1);
       Tokens[High(Tokens)] := T;
     end;
-  if (Root.Kind = gpNodeElement) and (Length(Tokens) > 0) then
+  if (Root.Kind = gpNodeElement) and (System.Length(Tokens) > 0) then
   begin
     El := TGpElement(Root);
     All := True;
@@ -1958,7 +2089,7 @@ begin
       end;
     if All then
     begin
-      SetLength(Results, Length(Results) + 1);
+      SetLength(Results, System.Length(Results) + 1);
       Results[High(Results)] := El;
     end;
   end;
@@ -2577,9 +2708,9 @@ var
   I: Integer;
   C, D: Char;
 begin
-  if Length(AValue) <> Length(AExpected) then
+  if System.Length(AValue) <> System.Length(AExpected) then
     Exit(False);
-  for I := 1 to Length(AValue) do
+  for I := 1 to System.Length(AValue) do
   begin
     C := AValue[I];
     D := AExpected[I];
@@ -3062,7 +3193,7 @@ begin
     Exit;
   if Kind = gpNodeElement then
   begin
-    if Length(FAttributes) <> Length(ANode.FAttributes) then
+    if System.Length(FAttributes) <> System.Length(ANode.FAttributes) then
       Exit;
     for var A in FAttributes do
       if not AttrNameValueMatch(A, ANode.FAttributes) then
@@ -3087,7 +3218,7 @@ procedure CollectTreeOrder(ANode: TGpNode; var AList: TGpNodeList);
 begin
   if ANode = nil then
     Exit;
-  SetLength(AList, Length(AList) + 1);
+  SetLength(AList, System.Length(AList) + 1);
   AList[High(AList)] := ANode;
   for var C in ANode.ChildNodes do
     CollectTreeOrder(C, AList);
@@ -3191,7 +3322,7 @@ end;
 function TGpNodeListEnumerator.DoMoveNext: Boolean;
 begin
   Inc(FIndex);
-  Result := FIndex < Length(FNodes);
+  Result := FIndex < System.Length(FNodes);
 end;
 
 function TGpNodeListEnumerator.DoGetCurrent: TGpNode;
@@ -3612,7 +3743,7 @@ begin
   if ANode = nil then
     Exit;
   if IsCharacterDataNode(ANode) then
-    Result := Length(ANode.FData)
+    Result := System.Length(ANode.FData)
   else
     Result := ANode.ChildCount;
 end;
@@ -3869,7 +4000,7 @@ begin
   N := FStart.Node;
   while N <> nil do
   begin
-    SetLength(Ancestors, Length(Ancestors) + 1);
+    SetLength(Ancestors, System.Length(Ancestors) + 1);
     Ancestors[High(Ancestors)] := N;
     N := N.Parent;
   end;
@@ -4235,7 +4366,7 @@ begin
     Parent := FStart.Node.Parent;
     if FStart.Offset = 0 then
       ARef := FStart.Node
-    else if FStart.Offset >= Length(FStart.Node.FData) then
+    else if FStart.Offset >= System.Length(FStart.Node.FData) then
       ARef := NextSiblingOf(FStart.Node)
     else
     begin
@@ -4418,6 +4549,8 @@ constructor TGpElement.Create(const ATagName: string);
 begin
   inherited Create(gpNodeElement, LowerCase(ATagName));
   FStyleDecl := TGpCSSStyleDeclaration.Create(Self);
+  FClassListObj := TGpDOMTokenList.Create(Self);
+  FDatasetObj := TGpDOMStringMap.Create(Self);
   FShadowRoot := nil;
 end;
 
@@ -4425,6 +4558,8 @@ constructor TGpElement.Create(const ATagName: string; const ANamespaceURI: strin
 begin
   inherited Create(gpNodeElement, ATagName);
   FStyleDecl := TGpCSSStyleDeclaration.Create(Self);
+  FClassListObj := TGpDOMTokenList.Create(Self);
+  FDatasetObj := TGpDOMStringMap.Create(Self);
   FShadowRoot := nil;
   FNamespaceURI := ANamespaceURI;
   SplitQualifiedName(ATagName, FPrefix, FLocalName);
@@ -4449,12 +4584,14 @@ end;
 
 procedure TGpElement.AssignAttributes(const AAttrs: TArray<TGpAttr>);
 begin
-  FAttributes := Copy(AAttrs, 0, Length(AAttrs));
+  FAttributes := Copy(AAttrs, 0, System.Length(AAttrs));
 end;
 
 destructor TGpElement.Destroy;
 begin
   FStyleDecl.Free;
+  FClassListObj.Free;
+  FDatasetObj.Free;
   FShadowRoot.Free;
   inherited Destroy;
 end;
@@ -4513,7 +4650,7 @@ begin
   for var N in Nodes do
     if N.Kind = gpNodeElement then
     begin
-      SetLength(Result, Length(Result) + 1);
+      SetLength(Result, System.Length(Result) + 1);
       Result[High(Result)] := TGpElement(N);
     end;
 end;
@@ -4536,13 +4673,13 @@ begin
         begin
           for var J := I to High(S.FManualAssignedNodes) - 1 do
             S.FManualAssignedNodes[J] := S.FManualAssignedNodes[J + 1];
-          SetLength(S.FManualAssignedNodes, Length(S.FManualAssignedNodes) - 1);
+          SetLength(S.FManualAssignedNodes, System.Length(S.FManualAssignedNodes) - 1);
         end;
   Mine := nil;
   for var N in ANodes do
     if IsSlottableNode(N) and not NodeListContains(Mine, N) then
     begin
-      SetLength(Mine, Length(Mine) + 1);
+      SetLength(Mine, System.Length(Mine) + 1);
       Mine[High(Mine)] := N;
     end;
   FManualAssignedNodes := Mine;
@@ -4574,66 +4711,205 @@ begin
   Result := FindById(Self, AId);
 end;
 
-// ---------- TGpCSSStyleDeclaration (staged CSSOM) ----------
+// ---------- TGpCSSStyleDeclaration (29.c: Gp.Css declaration parser) ----------
 
-type
-  TStylePair = record
-    Name, Value: string;
-  end;
-
-function ParseStyleAttr(const S: string): TArray<TStylePair>;
+function DeclKey(const AName: string): string;
 var
-  Parts: TArray<string>;
-  P, C: string;
-  Colon: Integer;
-  N: Integer;
-  Pair: TStylePair;
+  T: string;
 begin
+  T := Trim(AName);
+  if (System.Length(T) >= 2) and (T[1] = '-') and (T[2] = '-') then
+    Result := T // custom properties are case-sensitive
+  else
+    Result := LowerCase(T);
+end;
+
+function NormalizeDecls(const AList: TGpCssDeclarationList): TGpCssDeclarationList;
+var
+  D: TGpCssDeclaration;
+  I: Integer;
+  Key: string;
+begin
+  // Later declaration wins: drop earlier duplicates (CSSOM parsing).
   Result := nil;
-  Parts := S.Split([';']);
-  for P in Parts do
+  for D in AList do
   begin
-    C := Trim(P);
-    if C = '' then
-      Continue;
-    Colon := Pos(':', C);
-    if Colon = 0 then
-      Continue; // no value -> skipped
-    Pair.Name := LowerCase(Trim(Copy(C, 1, Colon - 1)));
-    Pair.Value := Trim(Copy(C, Colon + 1, MaxInt));
-    if Pair.Name = '' then
-      Continue;
-    // later declaration wins for same property: replace
-    var Replaced := False;
-    for N := 0 to High(Result) do
-      if Result[N].Name = Pair.Name then
+    Key := DeclKey(D.Name);
+    for I := High(Result) downto 0 do
+      if DeclKey(Result[I].Name) = Key then
       begin
-        Result[N].Value := Pair.Value;
-        Replaced := True;
+        var N := System.Length(Result);
+        var K := I;
+        while K < N - 1 do
+        begin
+          Result[K] := Result[K + 1];
+          Inc(K);
+        end;
+        SetLength(Result, N - 1);
         Break;
       end;
-    if not Replaced then
-    begin
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := Pair;
-    end;
+    SetLength(Result, System.Length(Result) + 1);
+    Result[High(Result)] := D;
   end;
 end;
 
-function SerializeStyle(const Pairs: TArray<TStylePair>): string;
+function FindDecl(const AList: TGpCssDeclarationList; const AKey: string): Integer;
 var
-  P: TStylePair;
-  First: Boolean;
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to High(AList) do
+    if DeclKey(AList[I].Name) = AKey then
+      Exit(I);
+end;
+
+function SplitCssValueTokens(const S: string): TArray<string>;
+var
+  I, Depth, Start: Integer;
+  C: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Start := 1;
+  for I := 1 to System.Length(S) do
+  begin
+    C := S[I];
+    if C = '(' then
+      Inc(Depth)
+    else if C = ')' then
+    begin
+      if Depth > 0 then
+        Dec(Depth);
+    end
+    else if (Depth = 0) and (C in [' ', #9, #10, #12, #13]) then
+    begin
+      if I > Start then
+      begin
+        SetLength(Result, System.Length(Result) + 1);
+        Result[High(Result)] := Copy(S, Start, I - Start);
+      end;
+      Start := I + 1;
+    end;
+  end;
+  if Start <= System.Length(S) then
+  begin
+    SetLength(Result, System.Length(Result) + 1);
+    Result[High(Result)] := Trim(Copy(S, Start, MaxInt));
+  end;
+end;
+
+// Maps a longhand to its shorthand + component side (0..3 box, 0..1 overflow).
+function ShorthandOf(const AKey: string; out AShorthand: string; out ASide: Integer): Boolean;
+var
+  Sides: array[0..3] of string;
+  I: Integer;
+begin
+  Result := False;
+  AShorthand := '';
+  ASide := -1;
+  Sides[0] := 'top';
+  Sides[1] := 'right';
+  Sides[2] := 'bottom';
+  Sides[3] := 'left';
+  for I := 0 to 3 do
+    if AKey = 'margin-' + Sides[I] then
+    begin
+      AShorthand := 'margin';
+      ASide := I;
+      Exit(True);
+    end;
+  for I := 0 to 3 do
+    if AKey = 'padding-' + Sides[I] then
+    begin
+      AShorthand := 'padding';
+      ASide := I;
+      Exit(True);
+    end;
+  for I := 0 to 3 do
+    if AKey = 'border-' + Sides[I] + '-width' then
+    begin
+      AShorthand := 'border-width';
+      ASide := I;
+      Exit(True);
+    end;
+  for I := 0 to 3 do
+    if AKey = 'border-' + Sides[I] + '-style' then
+    begin
+      AShorthand := 'border-style';
+      ASide := I;
+      Exit(True);
+    end;
+  for I := 0 to 3 do
+    if AKey = 'border-' + Sides[I] + '-color' then
+    begin
+      AShorthand := 'border-color';
+      ASide := I;
+      Exit(True);
+    end;
+  if AKey = 'overflow-x' then
+  begin
+    AShorthand := 'overflow';
+    ASide := 0;
+    Exit(True);
+  end;
+  if AKey = 'overflow-y' then
+  begin
+    AShorthand := 'overflow';
+    ASide := 1;
+    Exit(True);
+  end;
+  Result := False;
+end;
+
+function ShorthandComponentCount(const AShorthand: string): Integer;
+begin
+  if AShorthand = 'overflow' then
+    Result := 2
+  else
+    Result := 4;
+end;
+
+function ShorthandComponentValue(const ATokens: TArray<string>; const AShorthand: string; ASide: Integer): string;
 begin
   Result := '';
-  First := True;
-  for P in Pairs do
+  if System.Length(ATokens) = 0 then
+    Exit;
+  if AShorthand = 'overflow' then
   begin
-    if not First then
-      Result := Result + ' ';
-    Result := Result + P.Name + ': ' + P.Value + ';';
-    First := False;
+    if ASide < System.Length(ATokens) then
+      Result := ATokens[ASide]
+    else
+      Result := ATokens[0];
+    Exit;
   end;
+  case System.Length(ATokens) of
+    1: Result := ATokens[0];
+    2:
+      if ASide mod 2 = 0 then
+        Result := ATokens[0]
+      else
+        Result := ATokens[1];
+    3:
+      case ASide of
+        0: Result := ATokens[0];
+        1, 3: Result := ATokens[1];
+      else
+        Result := ATokens[2];
+      end;
+  else
+    if (ASide >= 0) and (ASide <= High(ATokens)) then
+      Result := ATokens[ASide];
+  end;
+end;
+
+function ReadDeclsOf(ADecl: TGpCSSStyleDeclaration): TGpCssDeclarationList;
+begin
+  Result := NormalizeDecls(TGpCss.ParseDeclarations(ADecl.ReadText));
+end;
+
+procedure WriteDeclsOf(ADecl: TGpCSSStyleDeclaration; const AList: TGpCssDeclarationList);
+begin
+  ADecl.WriteText(TGpCss.SerializeDeclarations(AList));
 end;
 
 constructor TGpCSSStyleDeclaration.Create(AElement: TGpElement);
@@ -4642,7 +4918,7 @@ begin
   FElement := AElement;
 end;
 
-function TGpCSSStyleDeclaration.GetCssText: string;
+function TGpCSSStyleDeclaration.ReadText: string;
 begin
   if FElement = nil then
     Result := ''
@@ -4650,79 +4926,386 @@ begin
     Result := FElement.GetAttributeOrDefault('style', '');
 end;
 
+procedure TGpCSSStyleDeclaration.WriteText(const AText: string);
+begin
+  if FElement = nil then
+    Exit;
+  if Trim(AText) = '' then
+    FElement.RemoveAttribute('style')
+  else
+    FElement.SetAttribute('style', AText);
+end;
+
+function TGpCSSStyleDeclaration.GetCssText: string;
+begin
+  Result := ReadText;
+end;
+
 procedure TGpCSSStyleDeclaration.SetCssText(const AValue: string);
 begin
-  if FElement <> nil then
-    FElement.SetAttribute('style', AValue);
+  WriteText(AValue);
+end;
+
+function TGpCSSStyleDeclaration.GetLength: Integer;
+begin
+  Result := System.Length(ReadDeclsOf(Self));
+end;
+
+function TGpCSSStyleDeclaration.Item(AIndex: Integer): string;
+var
+  Decls: TGpCssDeclarationList;
+begin
+  Result := '';
+  Decls := ReadDeclsOf(Self);
+  if (AIndex >= 0) and (AIndex <= High(Decls)) then
+    Result := DeclKey(Decls[AIndex].Name);
 end;
 
 function TGpCSSStyleDeclaration.GetPropertyValue(const AName: string): string;
 var
-  Pairs: TArray<TStylePair>;
-  P: TStylePair;
-  Key: string;
+  Decls: TGpCssDeclarationList;
+  Key, Shorthand: string;
+  Idx, Side: Integer;
 begin
   Result := '';
-  if FElement = nil then
-    Exit;
-  Key := LowerCase(Trim(AName));
-  Pairs := ParseStyleAttr(GetCssText);
-  for P in Pairs do
-    if P.Name = Key then
-      Exit(P.Value);
-end;
-
-procedure TGpCSSStyleDeclaration.SetProperty(const AName, AValue: string);
-var
-  Pairs: TArray<TStylePair>;
-  Key: string;
-  N: Integer;
-  Found: Boolean;
-begin
-  if FElement = nil then
-    Exit;
-  Key := LowerCase(Trim(AName));
+  Key := DeclKey(AName);
   if Key = '' then
     Exit;
-  Pairs := ParseStyleAttr(GetCssText);
-  Found := False;
-  for N := 0 to High(Pairs) do
-    if Pairs[N].Name = Key then
-    begin
-      Pairs[N].Value := Trim(AValue);
-      Found := True;
-      Break;
-    end;
-  if not Found then
+  Decls := ReadDeclsOf(Self);
+  Idx := FindDecl(Decls, Key);
+  if Idx >= 0 then
+    Exit(Decls[Idx].Value);
+  if ShorthandOf(Key, Shorthand, Side) then
   begin
-    SetLength(Pairs, Length(Pairs) + 1);
-    Pairs[High(Pairs)].Name := Key;
-    Pairs[High(Pairs)].Value := Trim(AValue);
+    Idx := FindDecl(Decls, Shorthand);
+    if Idx >= 0 then
+      Result := ShorthandComponentValue(SplitCssValueTokens(Decls[Idx].Value), Shorthand, Side);
   end;
-  FElement.SetAttribute('style', SerializeStyle(Pairs));
 end;
 
-procedure TGpCSSStyleDeclaration.RemoveProperty(const AName: string);
+function TGpCSSStyleDeclaration.GetPropertyPriority(const AName: string): string;
 var
-  Pairs, Out_: TArray<TStylePair>;
-  P: TStylePair;
-  Key: string;
+  Decls: TGpCssDeclarationList;
+  Key, Shorthand: string;
+  Idx, Side: Integer;
+begin
+  Result := '';
+  Key := DeclKey(AName);
+  if Key = '' then
+    Exit;
+  Decls := ReadDeclsOf(Self);
+  Idx := FindDecl(Decls, Key);
+  if Idx < 0 then
+  begin
+    if ShorthandOf(Key, Shorthand, Side) then
+      Idx := FindDecl(Decls, Shorthand);
+  end;
+  if (Idx >= 0) and Decls[Idx].Important then
+    Result := 'important';
+end;
+
+procedure TGpCSSStyleDeclaration.SetProperty(const AName, AValue: string; const APriority: string);
+var
+  Decls: TGpCssDeclarationList;
+  Key, V: string;
+  Idx: Integer;
+  Important: Boolean;
+begin
+  Key := DeclKey(AName);
+  if Key = '' then
+    Exit;
+  V := Trim(AValue);
+  Important := SameText(Trim(APriority), 'important');
+  // A trailing !important in the value is honored (staged; browsers
+  // require the priority argument instead).
+  if (System.Length(V) >= 10) and SameText(Copy(V, System.Length(V) - 9, 10), '!important') then
+  begin
+    Important := True;
+    V := Trim(Copy(V, 1, System.Length(V) - 10));
+  end;
+  if V = '' then
+  begin
+    RemoveProperty(AName);
+    Exit;
+  end;
+  Decls := ReadDeclsOf(Self);
+  Idx := FindDecl(Decls, Key);
+  if Idx >= 0 then
+  begin
+    Decls[Idx].Value := V;
+    Decls[Idx].Important := Important;
+  end
+  else
+  begin
+    SetLength(Decls, System.Length(Decls) + 1);
+    Decls[High(Decls)].Name := Key;
+    Decls[High(Decls)].Value := V;
+    Decls[High(Decls)].Important := Important;
+  end;
+  WriteDeclsOf(Self, Decls);
+end;
+
+function TGpCSSStyleDeclaration.RemoveProperty(const AName: string): string;
+var
+  Decls, Out_: TGpCssDeclarationList;
+  Key, Shorthand, Longhand: string;
+  Idx, Side, I, Count: Integer;
+  D: TGpCssDeclaration;
+  Tokens: TArray<string>;
+  Sides: array[0..3] of string;
+begin
+  Result := '';
+  Key := DeclKey(AName);
+  if Key = '' then
+    Exit;
+  Decls := ReadDeclsOf(Self);
+  Idx := FindDecl(Decls, Key);
+  if Idx >= 0 then
+  begin
+    Result := Decls[Idx].Value;
+    for I := Idx to High(Decls) - 1 do
+      Decls[I] := Decls[I + 1];
+    SetLength(Decls, System.Length(Decls) - 1);
+    WriteDeclsOf(Self, Decls);
+    Exit;
+  end;
+  // Component of a shorthand: expand the other sides as longhands.
+  if ShorthandOf(Key, Shorthand, Side) then
+  begin
+    Idx := FindDecl(Decls, Shorthand);
+    if Idx >= 0 then
+    begin
+      Tokens := SplitCssValueTokens(Decls[Idx].Value);
+      Result := ShorthandComponentValue(Tokens, Shorthand, Side);
+      Out_ := nil;
+      for D in Decls do
+        if DeclKey(D.Name) <> Shorthand then
+        begin
+          SetLength(Out_, System.Length(Out_) + 1);
+          Out_[High(Out_)] := D;
+        end;
+      Sides[0] := 'top';
+      Sides[1] := 'right';
+      Sides[2] := 'bottom';
+      Sides[3] := 'left';
+      Count := ShorthandComponentCount(Shorthand);
+      for I := 0 to Count - 1 do
+      begin
+        if I = Side then
+          Continue;
+        if Shorthand = 'overflow' then
+        begin
+          if I = 0 then
+            Longhand := 'overflow-x'
+          else
+            Longhand := 'overflow-y';
+        end
+        else if Shorthand = 'margin' then
+          Longhand := 'margin-' + Sides[I]
+        else if Shorthand = 'padding' then
+          Longhand := 'padding-' + Sides[I]
+        else if Copy(Shorthand, 1, 7) = 'border-' then
+          Longhand := 'border-' + Sides[I] + Copy(Shorthand, 7, MaxInt)
+        else
+          Continue;
+        SetLength(Out_, System.Length(Out_) + 1);
+        Out_[High(Out_)].Name := Longhand;
+        Out_[High(Out_)].Value := ShorthandComponentValue(Tokens, Shorthand, I);
+        Out_[High(Out_)].Important := Decls[Idx].Important;
+      end;
+      WriteDeclsOf(Self, Out_);
+    end;
+  end;
+end;
+
+// ---------- stylesheets + computed style (29.d/e) ----------
+
+procedure CollectStyleElements(ANode: TGpNode; var AList: TArray<TGpElement>);
+var
+  C: TGpNode;
+begin
+  if ANode = nil then
+    Exit;
+  if (ANode.Kind = gpNodeElement) and SameText(ANode.Name, 'style') and
+     ((ANode.NamespaceURI = '') or SameText(ANode.NamespaceURI, 'http://www.w3.org/1999/xhtml')) then
+  begin
+    SetLength(AList, System.Length(AList) + 1);
+    AList[High(AList)] := TGpElement(ANode);
+  end;
+  for C in ANode.ChildNodes do
+    CollectStyleElements(C, AList);
+end;
+
+function SheetsForDocument(ADoc: TGpDocument): TArray<TGpCssStyleSheet>;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if ADoc = nil then
+    Exit;
+  ADoc.EnsureStyleSheets;
+  SetLength(Result, System.Length(ADoc.FCachedSheets));
+  for I := 0 to High(ADoc.FCachedSheets) do
+    Result[I] := TGpCssStyleSheet(ADoc.FCachedSheets[I]);
+end;
+
+procedure TGpDocument.EnsureStyleSheets;
+var
+  Collected: TArray<TGpElement>;
+  NewElements: TArray<TGpElement>;
+  NewSheets: TArray<TObject>;
+  NewSources: TArray<string>;
+  E: TGpElement;
+  I, J: Integer;
+  Source: string;
+  Sheet: TGpCssStyleSheet;
+  Found: Boolean;
+begin
+  Collected := nil;
+  CollectStyleElements(Self, Collected);
+  NewElements := nil;
+  NewSheets := nil;
+  NewSources := nil;
+  for E in Collected do
+  begin
+    Source := E.TextContent;
+    Found := False;
+    Sheet := nil;
+    for I := 0 to High(FCachedSheetElements) do
+      if FCachedSheetElements[I] = E then
+      begin
+        Found := True;
+        Sheet := TGpCssStyleSheet(FCachedSheets[I]);
+        if FCachedSheetSources[I] <> Source then
+          Sheet.ReplaceSync(Source);
+        Break;
+      end;
+    if not Found then
+      Sheet := TGpCss.ParseStyleSheet(Source);
+    SetLength(NewElements, System.Length(NewElements) + 1);
+    SetLength(NewSheets, System.Length(NewSheets) + 1);
+    SetLength(NewSources, System.Length(NewSources) + 1);
+    NewElements[High(NewElements)] := E;
+    NewSheets[High(NewSheets)] := Sheet;
+    NewSources[High(NewSources)] := Source;
+  end;
+  // free sheets whose <style> element left the document
+  for I := 0 to High(FCachedSheets) do
+  begin
+    Found := False;
+    for J := 0 to High(NewElements) do
+      if NewElements[J] = FCachedSheetElements[I] then
+      begin
+        Found := True;
+        Break;
+      end;
+    if not Found then
+      FCachedSheets[I].Free;
+  end;
+  FCachedSheetElements := NewElements;
+  FCachedSheets := NewSheets;
+  FCachedSheetSources := NewSources;
+end;
+
+function TGpDocument.GetStyleSheetsList: TGpStyleSheetList;
+begin
+  if FStyleSheetsList = nil then
+    FStyleSheetsList := TGpStyleSheetList.Create(Self);
+  Result := FStyleSheetsList;
+end;
+
+function TGpDocument.GetComputedStyle(AElement: TGpElement; const APseudo: string): TGpComputedStyleDeclaration;
+begin
+  // APseudo staged (ignored; pseudo-element cascade is 31.b).
+  Result := TGpComputedStyleDeclaration.Create(Self, AElement);
+end;
+
+constructor TGpStyleSheetList.Create(ADocument: TGpDocument);
+begin
+  inherited Create;
+  FDocument := ADocument;
+end;
+
+function TGpStyleSheetList.GetLength: Integer;
+begin
+  Result := 0;
+  if FDocument <> nil then
+  begin
+    FDocument.EnsureStyleSheets;
+    Result := System.Length(FDocument.FCachedSheets);
+  end;
+end;
+
+function TGpStyleSheetList.GetItem(AIndex: Integer): TObject;
+begin
+  Result := nil;
+  if FDocument = nil then
+    Exit;
+  FDocument.EnsureStyleSheets;
+  if (AIndex >= 0) and (AIndex <= High(FDocument.FCachedSheets)) then
+    Result := FDocument.FCachedSheets[AIndex];
+end;
+
+function TGpStyleSheetList.Item(AIndex: Integer): TObject;
+begin
+  Result := GetItem(AIndex);
+end;
+
+constructor TGpComputedStyleDeclaration.Create(ADocument: TGpDocument; AElement: TGpElement);
+begin
+  inherited Create(AElement);
+  FDocument := ADocument;
+  FCacheText := '';
+  FCacheSerial := 0;
+  FCacheValid := False;
+end;
+
+procedure TGpComputedStyleDeclaration.Refresh;
+var
+  Sheets: TArray<TGpCssStyleSheet>;
+  Computed: TGpComputedStyle;
+  Decls: TGpCssDeclarationList;
+  P: TGpStyledProperty;
 begin
   if FElement = nil then
     Exit;
-  Key := LowerCase(Trim(AName));
-  Pairs := ParseStyleAttr(GetCssText);
-  Out_ := nil;
-  for P in Pairs do
-    if P.Name <> Key then
-    begin
-      SetLength(Out_, Length(Out_) + 1);
-      Out_[High(Out_)] := P;
-    end;
-  if Length(Out_) = 0 then
-    FElement.RemoveAttribute('style')
-  else
-    FElement.SetAttribute('style', SerializeStyle(Out_));
+  if FCacheValid and (FCacheSerial = GMutationSerial) and
+     (FCacheCssSerial = TGpCssMutationSerial) then
+    Exit;
+  if FElement.FDestroying then
+  begin
+    FCacheText := '';
+    FCacheValid := True;
+    FCacheSerial := GMutationSerial;
+    FCacheCssSerial := TGpCssMutationSerial;
+    Exit;
+  end;
+  Sheets := SheetsForDocument(FDocument);
+  Computed := TGpStyle.ComputedStyle(FElement, Sheets);
+  Decls := nil;
+  for P in Computed.Items do
+  begin
+    SetLength(Decls, System.Length(Decls) + 1);
+    Decls[High(Decls)].Name := P.Name;
+    Decls[High(Decls)].Value := P.Value;
+    Decls[High(Decls)].Important := False; // staged: priority not carried by Gp.Style items
+  end;
+  FCacheText := TGpCss.SerializeDeclarations(Decls);
+  FCacheSerial := GMutationSerial;
+  FCacheCssSerial := TGpCssMutationSerial;
+  FCacheValid := True;
+  FElement.ClearDirty; // consumed the 27.c invalidation for this element
+end;
+
+function TGpComputedStyleDeclaration.ReadText: string;
+begin
+  Refresh;
+  Result := FCacheText;
+end;
+
+procedure TGpComputedStyleDeclaration.WriteText(const AText: string);
+begin
+  // read-only (staged no-op; the spec throws on mutation attempts)
 end;
 
 function TGpElement.GetTranslate: Boolean;
@@ -5255,7 +5838,7 @@ var
 begin
   OldValue := '';
   HasOld := False;
-  for var I := 0 to Length(FAttributes) - 1 do
+  for var I := 0 to System.Length(FAttributes) - 1 do
   begin
     if IsHTMLSerializationNamespace(FNamespaceURI) then
       NameMatches := SameText(FAttributes[I].Name, AName)
@@ -5271,7 +5854,7 @@ begin
       Exit;
     end;
   end;
-  SetLength(FAttributes, Length(FAttributes) + 1);
+  SetLength(FAttributes, System.Length(FAttributes) + 1);
   if IsHTMLSerializationNamespace(FNamespaceURI) then
     FAttributes[High(FAttributes)].Name := LowerCase(AName)
   else
@@ -5315,7 +5898,7 @@ var
   Prefix, LocalName: string;
 begin
   SplitQualifiedName(AQualifiedName, Prefix, LocalName);
-  for var I := 0 to Length(FAttributes) - 1 do
+  for var I := 0 to System.Length(FAttributes) - 1 do
     if (FAttributes[I].NamespaceURI = ANamespaceURI) and
        (FAttributes[I].LocalName = LocalName) then
     begin
@@ -5329,7 +5912,7 @@ begin
       EmitAttribute(Self, FAttributes[I].Name, OldValue, True);
       Exit;
     end;
-  SetLength(FAttributes, Length(FAttributes) + 1);
+  SetLength(FAttributes, System.Length(FAttributes) + 1);
   FAttributes[High(FAttributes)].Name := AQualifiedName;
   FAttributes[High(FAttributes)].Value := AValue;
   FAttributes[High(FAttributes)].HasValue := True;
@@ -5344,15 +5927,15 @@ var
   I, K: Integer;
   OldValue, OldName: string;
 begin
-  for I := 0 to Length(FAttributes) - 1 do
+  for I := 0 to System.Length(FAttributes) - 1 do
     if (FAttributes[I].NamespaceURI = ANamespaceURI) and
        (FAttributes[I].LocalName = ALocalName) then
     begin
       OldValue := FAttributes[I].Value;
       OldName := FAttributes[I].Name;
-      for K := I to Length(FAttributes) - 2 do
+      for K := I to System.Length(FAttributes) - 2 do
         FAttributes[K] := FAttributes[K + 1];
-      SetLength(FAttributes, Length(FAttributes) - 1);
+      SetLength(FAttributes, System.Length(FAttributes) - 1);
       EmitAttribute(Self, OldName, OldValue, True);
       Exit;
     end;
@@ -5364,7 +5947,7 @@ var
   OldValue, OldName: string;
   NameMatches: Boolean;
 begin
-  for I := 0 to Length(FAttributes) - 1 do
+  for I := 0 to System.Length(FAttributes) - 1 do
   begin
     if IsHTMLSerializationNamespace(FNamespaceURI) then
       NameMatches := SameText(FAttributes[I].Name, AName)
@@ -5374,115 +5957,423 @@ begin
     begin
       OldValue := FAttributes[I].Value;
       OldName := FAttributes[I].Name;
-      for K := I to Length(FAttributes) - 2 do
+      for K := I to System.Length(FAttributes) - 2 do
         FAttributes[K] := FAttributes[K + 1];
-      SetLength(FAttributes, Length(FAttributes) - 1);
+      SetLength(FAttributes, System.Length(FAttributes) - 1);
       EmitAttribute(Self, OldName, OldValue, True);
       Exit;
     end;
   end;
 end;
 
-function TGpElement.ClassList: TArray<string>;
+// ---------- class tokens / DOMTokenList (29.b) / dataset (29.a) ----------
+
+function SplitClassTokens(const S: string): TArray<string>;
 var
   Parts: TArray<string>;
 begin
-  Parts := ClassNameAttr.Split([' ', #9, #10, #13]);
+  Parts := S.Split([' ', #9, #10, #12, #13]);
   Result := nil;
   for var P in Parts do
     if P <> '' then
     begin
-      SetLength(Result, Length(Result) + 1);
+      SetLength(Result, System.Length(Result) + 1);
       Result[High(Result)] := P;
     end;
 end;
 
-function TGpElement.HasClass(const AClassName: string): Boolean;
+function IsValidToken(const S: string): Boolean;
 begin
-  for var C in ClassList do
-    if C = AClassName then
-      Exit(True);
-  Result := False;
+  Result := (S <> '') and (Pos(' ', S) = 0) and (Pos(#9, S) = 0) and
+    (Pos(#10, S) = 0) and (Pos(#12, S) = 0) and (Pos(#13, S) = 0);
 end;
 
-procedure TGpElement.AddClass(const AClassName: string);
+function NormalizeTokens(const ATokens: TArray<string>): TArray<string>;
 var
-  Cls: TArray<string>;
+  T: string;
+  Dup: Boolean;
+  J: Integer;
 begin
-  if AClassName = '' then
-    Exit;
-  if HasClass(AClassName) then
-    Exit; // no change -> no mutation
-  Cls := ClassList;
-  SetLength(Cls, Length(Cls) + 1);
-  Cls[High(Cls)] := AClassName;
-  SetAttribute('class', string.Join(' ', Cls));
-end;
-
-procedure TGpElement.RemoveClass(const AClassName: string);
-var
-  Cls, Out_: TArray<string>;
-begin
-  if not HasClass(AClassName) then
-    Exit; // no change -> no mutation
-  Cls := ClassList;
-  Out_ := nil;
-  for var C in Cls do
-    if C <> AClassName then
-    begin
-      SetLength(Out_, Length(Out_) + 1);
-      Out_[High(Out_)] := C;
-    end;
-  if Length(Out_) = 0 then
-    RemoveAttribute('class')
-  else
-    SetAttribute('class', string.Join(' ', Out_));
-end;
-
-function TGpElement.ToggleClass(const AClassName: string): Boolean;
-begin
-  if HasClass(AClassName) then
+  Result := nil;
+  for T in ATokens do
   begin
-    RemoveClass(AClassName);
-    Result := False;
-  end
-  else
-  begin
-    AddClass(AClassName);
-    Result := HasClass(AClassName);
-  end;
-end;
-
-function TGpElement.ReplaceClass(const AOld, ANew: string): Boolean;
-var
-  Cls: TArray<string>;
-begin
-  Result := False;
-  if not HasClass(AOld) then
-    Exit;
-  Cls := ClassList;
-  for var I := 0 to High(Cls) do
-    if Cls[I] = AOld then
-      Cls[I] := ANew;
-  // drop duplicates introduced by replacement, keep first occurrence
-  var Out_: TArray<string> := nil;
-  for var C in Cls do
-  begin
-    var Dup := False;
-    for var J := 0 to High(Out_) do
-      if Out_[J] = C then
+    if not IsValidToken(T) then
+      Continue;
+    Dup := False;
+    for J := 0 to High(Result) do
+      if Result[J] = T then
       begin
         Dup := True;
         Break;
       end;
     if not Dup then
     begin
-      SetLength(Out_, Length(Out_) + 1);
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := T;
+    end;
+  end;
+end;
+
+function TGpElement.ClassTokens: TArray<string>;
+begin
+  Result := SplitClassTokens(ClassNameAttr);
+end;
+
+function TGpElement.HasClass(const AClassName: string): Boolean;
+begin
+  for var C in ClassTokens do
+    if C = AClassName then
+      Exit(True);
+  Result := False;
+end;
+
+constructor TGpDOMTokenList.Create(AElement: TGpElement);
+begin
+  inherited Create;
+  FElement := AElement;
+end;
+
+function TGpDOMTokenList.GetLength: Integer;
+begin
+  if FElement = nil then
+    Result := 0
+  else
+    Result := System.Length(FElement.ClassTokens);
+end;
+
+function TGpDOMTokenList.GetItem(AIndex: Integer): string;
+var
+  Toks: TArray<string>;
+begin
+  Result := '';
+  if FElement = nil then
+    Exit;
+  Toks := FElement.ClassTokens;
+  if (AIndex >= 0) and (AIndex <= High(Toks)) then
+    Result := Toks[AIndex];
+end;
+
+function TGpDOMTokenList.Item(AIndex: Integer): string;
+begin
+  Result := GetItem(AIndex);
+end;
+
+function TGpDOMTokenList.GetValue: string;
+begin
+  if FElement = nil then
+    Result := ''
+  else
+    Result := string.Join(' ', FElement.ClassTokens);
+end;
+
+procedure TGpDOMTokenList.SetValue(const AValue: string);
+begin
+  if FElement = nil then
+    Exit;
+  if AValue = '' then
+    FElement.RemoveAttribute('class')
+  else
+    FElement.SetAttribute('class', AValue);
+end;
+
+function TGpDOMTokenList.Contains(const AToken: string): Boolean;
+begin
+  Result := (FElement <> nil) and FElement.HasClass(AToken);
+end;
+
+procedure TGpDOMTokenListWriteTokens(AElement: TGpElement; const ATokens: TArray<string>);
+var
+  Normalized, Current: TArray<string>;
+  Joined: string;
+begin
+  if AElement = nil then
+    Exit;
+  Normalized := NormalizeTokens(ATokens);
+  Current := NormalizeTokens(AElement.ClassTokens);
+  if (System.Length(Normalized) = System.Length(Current)) then
+  begin
+    var Same := True;
+    var I := 0;
+    while I <= High(Normalized) do
+    begin
+      if Normalized[I] <> Current[I] then
+      begin
+        Same := False;
+        Break;
+      end;
+      Inc(I);
+    end;
+    if Same then
+      Exit; // no change -> no mutation
+  end;
+  if System.Length(Normalized) = 0 then
+    AElement.RemoveAttribute('class')
+  else
+  begin
+    Joined := string.Join(' ', Normalized);
+    AElement.SetAttribute('class', Joined);
+  end;
+end;
+
+procedure TGpDOMTokenList.Add(const ATokens: array of string);
+var
+  All: TArray<string>;
+  T: string;
+begin
+  if FElement = nil then
+    Exit;
+  All := FElement.ClassTokens;
+  for T in ATokens do
+  begin
+    SetLength(All, System.Length(All) + 1);
+    All[High(All)] := T;
+  end;
+  TGpDOMTokenListWriteTokens(FElement, All);
+end;
+
+procedure TGpDOMTokenList.Remove(const ATokens: array of string);
+var
+  All, Out_: TArray<string>;
+  T, C: string;
+  Drop: Boolean;
+begin
+  if FElement = nil then
+    Exit;
+  All := FElement.ClassTokens;
+  Out_ := nil;
+  for C in All do
+  begin
+    Drop := False;
+    for T in ATokens do
+      if T = C then
+      begin
+        Drop := True;
+        Break;
+      end;
+    if not Drop then
+    begin
+      SetLength(Out_, System.Length(Out_) + 1);
       Out_[High(Out_)] := C;
     end;
   end;
-  SetAttribute('class', string.Join(' ', Out_));
+  TGpDOMTokenListWriteTokens(FElement, Out_);
+end;
+
+function TGpDOMTokenList.Toggle(const AToken: string): Boolean;
+begin
+  if Contains(AToken) then
+  begin
+    Remove([AToken]);
+    Result := False;
+  end
+  else if IsValidToken(AToken) then
+  begin
+    Add([AToken]);
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
+function TGpDOMTokenList.Toggle(const AToken: string; AForce: Boolean): Boolean;
+begin
+  if AForce then
+  begin
+    if IsValidToken(AToken) then
+      Add([AToken]);
+    Result := IsValidToken(AToken);
+  end
+  else
+  begin
+    if Contains(AToken) then
+      Remove([AToken]);
+    Result := False;
+  end;
+end;
+
+function TGpDOMTokenList.Replace(const AOldToken, ANewToken: string): Boolean;
+var
+  All: TArray<string>;
+  I: Integer;
+begin
+  Result := False;
+  if (FElement = nil) or not Contains(AOldToken) then
+    Exit;
+  if not IsValidToken(ANewToken) then
+    Exit;
+  All := FElement.ClassTokens;
+  for I := 0 to High(All) do
+    if All[I] = AOldToken then
+    begin
+      All[I] := ANewToken;
+      Break;
+    end;
+  TGpDOMTokenListWriteTokens(FElement, All);
   Result := True;
+end;
+
+function TGpDOMTokenList.GetEnumerator: TGpStringEnumerator;
+begin
+  if FElement = nil then
+    Result := TGpStringEnumerator.Create(nil)
+  else
+    Result := TGpStringEnumerator.Create(FElement.ClassTokens);
+end;
+
+function TGpDOMTokenList.ToString: string;
+begin
+  Result := GetValue;
+end;
+
+procedure TGpElement.AddClass(const AClassName: string);
+begin
+  if FClassListObj <> nil then
+    FClassListObj.Add([AClassName]);
+end;
+
+procedure TGpElement.RemoveClass(const AClassName: string);
+begin
+  if FClassListObj <> nil then
+    FClassListObj.Remove([AClassName]);
+end;
+
+function TGpElement.ToggleClass(const AClassName: string): Boolean;
+begin
+  if FClassListObj <> nil then
+    Result := FClassListObj.Toggle(AClassName)
+  else
+    Result := False;
+end;
+
+function TGpElement.ReplaceClass(const AOld, ANew: string): Boolean;
+begin
+  if FClassListObj <> nil then
+    Result := FClassListObj.Replace(AOld, ANew)
+  else
+    Result := False;
+end;
+
+// ---------- dataset (29.a) ----------
+
+function DatasetNameToAttr(const AName: string): string;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := 'data-';
+  for I := 1 to System.Length(AName) do
+  begin
+    C := AName[I];
+    if (C >= 'A') and (C <= 'Z') then
+      Result := Result + '-' + LowerCase(C)
+    else
+      Result := Result + C;
+  end;
+end;
+
+function AttrToDatasetName(const AAttr: string): string;
+var
+  Suffix: string;
+  I: Integer;
+begin
+  Result := '';
+  if System.Length(AAttr) <= 5 then
+    Exit;
+  if LowerCase(Copy(AAttr, 1, 5)) <> 'data-' then
+    Exit;
+  Suffix := Copy(AAttr, 6, MaxInt);
+  I := 1;
+  while I <= System.Length(Suffix) do
+  begin
+    if (Suffix[I] = '-') and (I < System.Length(Suffix)) and (Suffix[I + 1] >= 'a') and (Suffix[I + 1] <= 'z') then
+    begin
+      Result := Result + UpperCase(Suffix[I + 1]);
+      Inc(I, 2);
+    end
+    else
+    begin
+      Result := Result + Suffix[I];
+      Inc(I);
+    end;
+  end;
+end;
+
+constructor TGpDOMStringMap.Create(AElement: TGpElement);
+begin
+  inherited Create;
+  FElement := AElement;
+end;
+
+function TGpDOMStringMap.GetValue(const AName: string): string;
+var
+  V: string;
+begin
+  Result := '';
+  if (FElement = nil) or (AName = '') then
+    Exit;
+  if FElement.GetAttribute(DatasetNameToAttr(AName), V) then
+    Result := V;
+end;
+
+procedure TGpDOMStringMap.SetValue(const AName, AValue: string);
+begin
+  if (FElement = nil) or (AName = '') then
+    Exit;
+  FElement.SetAttribute(DatasetNameToAttr(AName), AValue);
+end;
+
+procedure TGpDOMStringMap.Remove(const AName: string);
+begin
+  if (FElement = nil) or (AName = '') then
+    Exit;
+  FElement.RemoveAttribute(DatasetNameToAttr(AName));
+end;
+
+function TGpDOMStringMap.Contains(const AName: string): Boolean;
+begin
+  Result := (FElement <> nil) and (AName <> '') and FElement.HasAttribute(DatasetNameToAttr(AName));
+end;
+
+function TGpDOMStringMap.Names: TArray<string>;
+var
+  A: TGpAttr;
+  N: string;
+begin
+  Result := nil;
+  if FElement = nil then
+    Exit;
+  for A in FElement.Attributes do
+  begin
+    N := AttrToDatasetName(A.Name);
+    if N <> '' then
+    begin
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := N;
+    end;
+  end;
+end;
+
+function TGpDOMStringMap.GetEnumerator: TGpStringEnumerator;
+begin
+  Result := TGpStringEnumerator.Create(Names);
+end;
+
+constructor TGpStringEnumerator.Create(const AItems: TArray<string>);
+begin
+  inherited Create;
+  FItems := AItems;
+  FIndex := -1;
+end;
+
+function TGpStringEnumerator.DoMoveNext: Boolean;
+begin
+  Inc(FIndex);
+  Result := FIndex <= High(FItems);
+end;
+
+function TGpStringEnumerator.DoGetCurrent: string;
+begin
+  Result := FItems[FIndex];
 end;
 
 function TGpElement.Matches(const ASelector: string): Boolean;
@@ -5497,7 +6388,7 @@ var
 begin
   Result := nil;
   Sels := TGpCss.ParseSelectorList(ASelector);
-  if Length(Sels) = 0 then
+  if System.Length(Sels) = 0 then
     Exit;
   N := Self;
   while N <> nil do
@@ -5582,7 +6473,7 @@ var
 begin
   Result := '';
   InWS := True; // suppress leading whitespace
-  for I := 1 to Length(S) do
+  for I := 1 to System.Length(S) do
     if S[I] in [#9, #10, #12, #13, ' '] then
     begin
       if not InWS then
@@ -5594,8 +6485,8 @@ begin
       Result := Result + S[I];
       InWS := False;
     end;
-  if (Length(Result) > 0) and (Result[Length(Result)] = ' ') then
-    SetLength(Result, Length(Result) - 1);
+  if (System.Length(Result) > 0) and (Result[System.Length(Result)] = ' ') then
+    SetLength(Result, System.Length(Result) - 1);
 end;
 
 constructor TGpDocument.Create;
@@ -5610,8 +6501,16 @@ begin
 end;
 
 destructor TGpDocument.Destroy;
+var
+  I: Integer;
 begin
   FreeAndNil(FWindow);
+  FreeAndNil(FStyleSheetsList);
+  for I := 0 to High(FCachedSheets) do
+    FCachedSheets[I].Free;
+  FCachedSheets := nil;
+  FCachedSheetElements := nil;
+  FCachedSheetSources := nil;
   inherited Destroy;
 end;
 
@@ -5850,7 +6749,7 @@ var
 begin
   Result := nil;
   Sels := TGpCss.ParseSelectorList(ASelector);
-  if (ARoot = nil) or (Length(Sels) = 0) then
+  if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
   L := TList<TGpElement>.Create;
   try
@@ -5866,7 +6765,7 @@ initialization
 finalization
   // Free Clear-retained detached nodes still owned by pending records
   // (observers normally release these earlier via delivery/disconnect).
-  while Length(GRetainedDetached) > 0 do
+  while System.Length(GRetainedDetached) > 0 do
   begin
     var N := GRetainedDetached[0];
     UnretainDetachedNode(N);
