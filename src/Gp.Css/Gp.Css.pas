@@ -233,6 +233,19 @@ type
   // attribute is author origin (inline flag breaks same-origin ties).
   TGpCssOrigin = (gpCssOriginUA, gpCssOriginUser, gpCssOriginAuthor);
 
+  // @property registration (32.e). Syntax is the descriptor text without
+  // quotes ('*' = universal); InitialValue is '' when HasInitialValue is
+  // False (possible only for the universal syntax).
+  TGpCssRegisteredProperty = record
+    Name: string; // case-sensitive custom property name
+    Syntax: string;
+    Inherits: Boolean;
+    InitialValue: string;
+    HasInitialValue: Boolean;
+  end;
+
+  TGpCssRegisteredPropertyList = TArray<TGpCssRegisteredProperty>;
+
   TGpCssStyleSheet = class
   private
     FRules: TGpCssRuleList;
@@ -367,6 +380,15 @@ type
     // Shared UA-origin stylesheet (32.a): resources/ua.css embedded as
     // RCDATA; unit-owned singleton, freed at finalization — do not Free.
     class function UAStyleSheet: TGpCssStyleSheet; static;
+    // @property registrations collected from all sheets, in sheet order;
+    // later valid registrations replace earlier ones for the same name
+    // (32.e staged simplification of the spec registration cascade).
+    class function RegisteredProperties(const ASheets: TArray<TGpCssStyleSheet>): TGpCssRegisteredPropertyList; static;
+    // Whether AValue parses against an @property syntax (32.e subset:
+    // '*', '<length|number|integer|percentage|length-percentage|angle|time|
+    // resolution|color|image|url|transform-list>', custom-idents, '|'
+    // alternatives, single '+'/'#' multipliers).
+    class function RegisteredValueValid(const ASyntax, AValue: string): Boolean; static;
   end;
 
 // Bumped by every CSSOM mutation (insert/delete/replaceSync, rule
@@ -2275,6 +2297,513 @@ end;
 function TGpCssAtRule.PropertyRuleName: string;
 begin
   Result := FirstPreludeValue(FPrelude);
+end;
+
+// ---------- @property registration (32.e) ----------
+
+function SplitValueTopLevelSpace(const S: string): TArray<string>; forward;
+
+function SplitTopLevelChar(const S: string; const ACh: Char): TArray<string>;
+var
+  Depth, I, Start: Integer;
+  Quote: Char;
+begin
+  Result := nil;
+  Depth := 0;
+  Quote := #0;
+  Start := 1;
+  for I := 1 to Length(S) + 1 do
+  begin
+    var Ch := #0;
+    if I <= Length(S) then
+      Ch := S[I];
+    if Quote <> #0 then
+    begin
+      if (Ch = Quote) and (I >= 2) and (S[I - 1] <> '\') then
+        Quote := #0;
+    end
+    else if (Ch = '"') or (Ch = '''') then
+      Quote := Ch
+    else if (Ch = '(') or (Ch = '[') or (Ch = '<') then
+      Inc(Depth)
+    else if (Ch = ')') or (Ch = ']') or (Ch = '>') then
+    begin
+      if Depth > 0 then
+        Dec(Depth);
+    end;
+    if (I > Length(S)) or ((Ch = ACh) and (Depth = 0) and (Quote = #0)) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Trim(Copy(S, Start, I - Start));
+      Start := I + 1;
+    end;
+  end;
+end;
+
+function UnquoteCssString(const S: string): string;
+var
+  T: string;
+  I: Integer;
+begin
+  T := Trim(S);
+  if (Length(T) >= 2) and (((T[1] = '"') and (T[High(T)] = '"')) or ((T[1] = '''') and (T[High(T)] = ''''))) then
+  begin
+    Result := '';
+    I := 2;
+    while I < High(T) do
+    begin
+      if (T[I] = '\') and (I + 1 < High(T)) then
+      begin
+        Result := Result + T[I + 1];
+        Inc(I, 2);
+      end
+      else
+      begin
+        Result := Result + T[I];
+        Inc(I);
+      end;
+    end;
+  end
+  else
+    Result := T;
+end;
+
+function DescriptorFound(const ARule: TGpCssAtRule; const AName: string; out AValue: string): Boolean;
+var
+  D: TGpCssDeclaration;
+begin
+  Result := False;
+  AValue := '';
+  for D in ARule.Declarations do
+    if AsciiEqCI(D.Name, AName) then
+    begin
+      AValue := D.Value;
+      Exit(True);
+    end;
+end;
+
+function IsCssWideKeywordText(const S: string): Boolean;
+var
+  L: string;
+begin
+  L := AsciiLower(Trim(S));
+  Result := (L = 'initial') or (L = 'inherit') or (L = 'unset') or
+    (L = 'revert') or (L = 'revert-layer') or (L = 'default');
+end;
+
+function IsIdentTokenText(const S: string): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := False;
+  if S = '' then
+    Exit;
+  // first char: letter, '-' or '_' (never a digit)
+  C := S[1];
+  if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+    (C = '-') or (C = '_') or (C >= #$80)) then
+    Exit;
+  for I := 2 to Length(S) do
+  begin
+    C := S[I];
+    if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+      ((C >= '0') and (C <= '9')) or (C = '-') or (C = '_') or (C >= #$80)) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+type
+  TGpCssSyntaxComponent = record
+    TypeName: string; // lowercased '<...>' inner name, or '*' universal, or '' for ident literal
+    Ident: string;    // custom-ident literal when TypeName=''
+    Multiplier: Char; // #0 none, '+' one-or-more, '#' comma list
+  end;
+
+  TGpCssSyntaxAlternatives = TArray<TArray<TGpCssSyntaxComponent>>;
+
+function IsKnownSyntaxType(const AName: string): Boolean;
+const
+  Types: array[0..13] of string = ('length', 'number', 'integer', 'percentage',
+    'length-percentage', 'angle', 'time', 'resolution', 'color', 'image', 'url',
+    'transform-list', 'transform-function', 'custom-ident');
+var
+  I: Integer;
+begin
+  for I := 0 to High(Types) do
+    if Types[I] = AName then
+      Exit(True);
+  Result := False;
+end;
+
+function ParseSyntaxComponent(const ATok: string; out AComp: TGpCssSyntaxComponent): Boolean;
+var
+  T, Inner: string;
+begin
+  Result := False;
+  AComp.TypeName := '';
+  AComp.Ident := '';
+  AComp.Multiplier := #0;
+  T := Trim(ATok);
+  if T = '' then
+    Exit;
+  if (T[High(T)] = '+') or (T[High(T)] = '#') then
+  begin
+    AComp.Multiplier := T[High(T)];
+    T := Trim(Copy(T, 1, Length(T) - 1));
+  end;
+  if T = '' then
+    Exit;
+  if (Length(T) >= 2) and (T[1] = '<') and (T[High(T)] = '>') then
+  begin
+    Inner := AsciiLower(Trim(Copy(T, 2, Length(T) - 2)));
+    if not IsKnownSyntaxType(Inner) then
+      Exit;
+    AComp.TypeName := Inner;
+    Exit(True);
+  end;
+  if IsIdentTokenText(T) and not IsCssWideKeywordText(T) then
+  begin
+    AComp.Ident := T;
+    Exit(True);
+  end;
+end;
+
+function ParsePropertySyntax(const ASyntax: string; out AAlts: TGpCssSyntaxAlternatives): Boolean;
+var
+  AltTexts, CompTexts: TArray<string>;
+  AltText: string;
+  Comps: TArray<TGpCssSyntaxComponent>;
+  Comp: TGpCssSyntaxComponent;
+  I, J: Integer;
+begin
+  Result := False;
+  AAlts := nil;
+  if Trim(ASyntax) = '*' then
+  begin
+    SetLength(AAlts, 1);
+    SetLength(AAlts[0], 1);
+    AAlts[0][0].TypeName := '*';
+    AAlts[0][0].Ident := '';
+    AAlts[0][0].Multiplier := #0;
+    Exit(True);
+  end;
+  AltTexts := SplitTopLevelChar(ASyntax, '|');
+  if Length(AltTexts) = 0 then
+    Exit;
+  for I := 0 to High(AltTexts) do
+  begin
+    AltText := Trim(AltTexts[I]);
+    if AltText = '' then
+      Exit;
+    CompTexts := SplitValueTopLevelSpace(AltText);
+    if Length(CompTexts) = 0 then
+      Exit;
+    Comps := nil;
+    for J := 0 to High(CompTexts) do
+    begin
+      if not ParseSyntaxComponent(CompTexts[J], Comp) then
+        Exit;
+      SetLength(Comps, Length(Comps) + 1);
+      Comps[High(Comps)] := Comp;
+    end;
+    SetLength(AAlts, Length(AAlts) + 1);
+    AAlts[High(AAlts)] := Comps;
+  end;
+  Result := True;
+end;
+
+function TryParseDotFloat(const S: string; out AValue: Double): Boolean;
+var
+  Fmt: TFormatSettings;
+begin
+  Fmt := TFormatSettings.Create;
+  Fmt.DecimalSeparator := '.';
+  Fmt.ThousandSeparator := #0;
+  Result := TryStrToFloat(Trim(S), AValue, Fmt);
+end;
+
+function SplitNumberUnit(const S: string; out AUnit: string): Boolean;
+var
+  I, N: Integer;
+  Num: Double;
+begin
+  Result := False;
+  AUnit := '';
+  N := Length(S);
+  I := 1;
+  if (I <= N) and ((S[I] = '+') or (S[I] = '-')) then
+    Inc(I);
+  while (I <= N) and (((S[I] >= '0') and (S[I] <= '9')) or (S[I] = '.')) do
+    Inc(I);
+  if I = 1 then
+    Exit;
+  if not TryParseDotFloat(Copy(S, 1, I - 1), Num) then
+    Exit;
+  AUnit := AsciiLower(Trim(Copy(S, I, MaxInt)));
+  Result := True;
+end;
+
+function IsLengthToken(const S: string): Boolean;
+var
+  U: string;
+  Num: Double;
+begin
+  Result := False;
+  if Copy(AsciiLower(S), 1, 5) = 'calc(' then
+    Exit(True); // staged: calc contents not evaluated (33.b)
+  if not SplitNumberUnit(S, U) then
+    Exit;
+  if U = '' then
+    Exit(TryParseDotFloat(S, Num) and (Num = 0)); // unitless only for zero
+  Result := (U = 'px') or (U = 'em') or (U = 'rem') or (U = 'ex') or
+    (U = 'ch') or (U = 'vw') or (U = 'vh') or (U = 'vmin') or (U = 'vmax') or
+    (U = 'cm') or (U = 'mm') or (U = 'in') or (U = 'pt') or (U = 'pc') or (U = 'q') or
+    (U = 'svw') or (U = 'svh') or (U = 'lvw') or (U = 'lvh') or (U = 'dvw') or (U = 'dvh');
+end;
+
+function IsColorToken(const S: string): Boolean;
+var
+  L: string;
+  I: Integer;
+begin
+  Result := False;
+  L := AsciiLower(Trim(S));
+  if L = '' then
+    Exit;
+  if L[1] = '#' then
+  begin
+    if (Length(L) <> 4) and (Length(L) <> 5) and (Length(L) <> 7) and (Length(L) <> 9) then
+      Exit;
+    for I := 2 to Length(L) do
+      if not (CharInSet(L[I], ['0'..'9', 'a'..'f'])) then
+        Exit;
+    Exit(True);
+  end;
+  if (Copy(L, 1, 4) = 'rgb(') or (Copy(L, 1, 5) = 'rgba(') or (Copy(L, 1, 4) = 'hsl(') or
+    (Copy(L, 1, 5) = 'hsla(') or (Copy(L, 1, 4) = 'hwb(') or (Copy(L, 1, 4) = 'lab(') or
+    (Copy(L, 1, 5) = 'lch(') or (Copy(L, 1, 6) = 'oklab(') or (Copy(L, 1, 7) = 'oklch(') or
+    (Copy(L, 1, 6) = 'color(') then
+    Exit(True);
+  // staged: any bare ident accepted as a named color keyword
+  Result := IsIdentTokenText(Trim(S)) and not IsCssWideKeywordText(S);
+end;
+
+function SyntaxComponentMatches(const AComp: TGpCssSyntaxComponent; const AToken: string): Boolean;
+var
+  U: string;
+  Num: Double;
+  L: string;
+begin
+  Result := False;
+  if AComp.TypeName = '*' then
+    Exit(True);
+  if AComp.TypeName = '' then
+    Exit(AToken = AComp.Ident);
+  L := AsciiLower(Trim(AToken));
+  if AComp.TypeName = 'custom-ident' then
+    Exit(IsIdentTokenText(AToken) and not IsCssWideKeywordText(AToken));
+  if AComp.TypeName = 'transform-list' then
+    Exit(AToken <> '');
+  if AComp.TypeName = 'transform-function' then
+    Exit(AToken <> '');
+  if AComp.TypeName = 'length' then
+    Exit(IsLengthToken(AToken));
+  if AComp.TypeName = 'length-percentage' then
+    Exit(IsLengthToken(AToken) or (SplitNumberUnit(AToken, U) and (U = '%')));
+  if AComp.TypeName = 'percentage' then
+    Exit(SplitNumberUnit(AToken, U) and (U = '%'));
+  if AComp.TypeName = 'number' then
+    Exit(TryParseDotFloat(AToken, Num));
+  if AComp.TypeName = 'integer' then
+    Exit(TryParseDotFloat(AToken, Num) and (Num = Round(Num)) and (Pos('.', Trim(AToken)) = 0));
+  if AComp.TypeName = 'angle' then
+    Exit(SplitNumberUnit(AToken, U) and ((U = 'deg') or (U = 'rad') or (U = 'grad') or (U = 'turn') or
+      ((U = '') and TryParseDotFloat(AToken, Num) and (Num = 0))));
+  if AComp.TypeName = 'time' then
+    Exit(SplitNumberUnit(AToken, U) and ((U = 's') or (U = 'ms')));
+  if AComp.TypeName = 'resolution' then
+    Exit(SplitNumberUnit(AToken, U) and ((U = 'dpi') or (U = 'dpcm') or (U = 'dppx') or (U = 'x')));
+  if AComp.TypeName = 'color' then
+    Exit(IsColorToken(AToken));
+  if AComp.TypeName = 'image' then
+    Exit((Copy(L, 1, 4) = 'url(') or (Pos('gradient(', L) > 0) or (L = 'none'));
+  if AComp.TypeName = 'url' then
+    Exit(Copy(L, 1, 4) = 'url(');
+end;
+
+function SyntaxAlternativeMatches(const AComps: TArray<TGpCssSyntaxComponent>; const AValue: string): Boolean;
+var
+  Tokens, Parts: TArray<string>;
+  I, TI, HashIdx: Integer;
+begin
+  Result := False;
+  HashIdx := -1;
+  for I := 0 to High(AComps) do
+    if AComps[I].Multiplier = '#' then
+      HashIdx := I;
+  if HashIdx >= 0 then
+  begin
+    // staged subset: a '#' component takes the whole comma list
+    Parts := SplitTopLevelChar(AValue, ',');
+    if Length(Parts) = 0 then
+      Exit;
+    for I := 0 to High(Parts) do
+      if not SyntaxComponentMatches(AComps[HashIdx], Trim(Parts[I])) then
+        Exit;
+    Exit(True);
+  end;
+  Tokens := SplitValueTopLevelSpace(Trim(AValue));
+  if Length(Tokens) = 0 then
+    Exit;
+  TI := 0;
+  for I := 0 to High(AComps) do
+  begin
+    if AComps[I].Multiplier = '+' then
+    begin
+      if TI >= Length(Tokens) then
+        Exit;
+      while TI < Length(Tokens) do
+      begin
+        if not SyntaxComponentMatches(AComps[I], Tokens[TI]) then
+          Exit;
+        Inc(TI);
+      end;
+    end
+    else
+    begin
+      if TI >= Length(Tokens) then
+        Exit;
+      if not SyntaxComponentMatches(AComps[I], Tokens[TI]) then
+        Exit;
+      Inc(TI);
+    end;
+  end;
+  Result := TI = Length(Tokens);
+end;
+
+class function TGpCss.RegisteredValueValid(const ASyntax, AValue: string): Boolean;
+var
+  Alts: TGpCssSyntaxAlternatives;
+  I: Integer;
+begin
+  Result := False;
+  if not ParsePropertySyntax(ASyntax, Alts) then
+    Exit;
+  if (Length(Alts) = 1) and (Length(Alts[0]) = 1) and (Alts[0][0].TypeName = '*') then
+    Exit(True);
+  if Trim(AValue) = '' then
+    Exit;
+  for I := 0 to High(Alts) do
+    if SyntaxAlternativeMatches(Alts[I], AValue) then
+      Exit(True);
+end;
+
+function TryBuildRegistration(const ARule: TGpCssAtRule; out AReg: TGpCssRegisteredProperty): Boolean;
+var
+  Toks: TGpCssTokenList;
+  T: TGpCssToken;
+  TokCount: Integer;
+  NameTok: string;
+  SyntaxText, InheritsText, InitialText: string;
+  Alts: TGpCssSyntaxAlternatives;
+  Universal: Boolean;
+begin
+  Result := False;
+  // prelude must be exactly one custom-property name token
+  Toks := TGpCss.Tokenize(ARule.Prelude);
+  TokCount := 0;
+  NameTok := '';
+  for T in Toks do
+  begin
+    if (T.Kind = gpCssWhitespace) or (T.Kind = gpCssEof) then
+      Continue;
+    Inc(TokCount);
+    NameTok := T.Value;
+    if T.Kind <> gpCssIdent then
+      Exit;
+  end;
+  if (TokCount <> 1) or (Length(NameTok) < 3) or (Copy(NameTok, 1, 2) <> '--') then
+    Exit;
+  if not DescriptorFound(ARule, 'syntax', SyntaxText) then
+    Exit;
+  SyntaxText := UnquoteCssString(SyntaxText);
+  if not ParsePropertySyntax(SyntaxText, Alts) then
+    Exit;
+  Universal := Trim(SyntaxText) = '*';
+  if not DescriptorFound(ARule, 'inherits', InheritsText) then
+    Exit;
+  InheritsText := AsciiLower(Trim(InheritsText));
+  if (InheritsText <> 'true') and (InheritsText <> 'false') then
+    Exit;
+  AReg.Name := NameTok;
+  AReg.Syntax := Trim(SyntaxText);
+  AReg.Inherits := InheritsText = 'true';
+  AReg.HasInitialValue := DescriptorFound(ARule, 'initial-value', InitialText);
+  if not Universal and not AReg.HasInitialValue then
+    Exit;
+  if AReg.HasInitialValue then
+  begin
+    InitialText := Trim(InitialText);
+    if Pos('var(', AsciiLower(InitialText)) > 0 then
+      Exit; // staged: var() in initial-value rejects the registration
+    if not TGpCss.RegisteredValueValid(AReg.Syntax, InitialText) then
+      Exit;
+    AReg.InitialValue := InitialText;
+  end
+  else
+    AReg.InitialValue := '';
+  Result := True;
+end;
+
+procedure CollectRegistrationsFromRules(const ARules: TGpCssRuleList; var AList: TGpCssRegisteredPropertyList);
+var
+  I, J: Integer;
+  R: TGpCssRule;
+  Reg: TGpCssRegisteredProperty;
+begin
+  if ARules = nil then
+    Exit;
+  for I := 0 to ARules.Count - 1 do
+  begin
+    R := ARules[I];
+    if R = nil then
+      Continue;
+    if R.Kind = gpCssRuleAt then
+    begin
+      var AR := TGpCssAtRule(R);
+      if AsciiEqCI(AR.Name, 'property') and TryBuildRegistration(AR, Reg) then
+      begin
+        var Replaced := False;
+        for J := 0 to High(AList) do
+          if AList[J].Name = Reg.Name then
+          begin
+            AList[J] := Reg;
+            Replaced := True;
+            Break;
+          end;
+        if not Replaced then
+        begin
+          SetLength(AList, Length(AList) + 1);
+          AList[High(AList)] := Reg;
+        end;
+      end;
+      CollectRegistrationsFromRules(AR.NestedRules, AList);
+    end
+    else
+      CollectRegistrationsFromRules(TGpCssStyleRule(R).NestedRules, AList);
+  end;
+end;
+
+class function TGpCss.RegisteredProperties(const ASheets: TArray<TGpCssStyleSheet>): TGpCssRegisteredPropertyList;
+var
+  I: Integer;
+begin
+  Result := nil;
+  for I := 0 to High(ASheets) do
+    if ASheets[I] <> nil then
+      CollectRegistrationsFromRules(ASheets[I].Rules, Result);
 end;
 
 function ParseNamespacePrelude(const APrelude: string; out ANs: TGpCssNamespace): Boolean;
@@ -4832,7 +5361,8 @@ type
     Specificity: TGpCssSpecificity;
     Order: Integer;
     Layered: Boolean;    // inside a named/anonymous @layer (not style attribute)
-    LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
+    LayerPath: string;   // per-origin dotted layer path ('' when unlayered)
+    Proximity: Integer;  // @scope distance to scoping root; High(Integer) when unscoped (32.d)
   end;
 
 // Cascade level (32.a), ascending weakest→strongest: UA normal 0, user
@@ -4856,7 +5386,13 @@ begin
     end;
 end;
 
-function CompareCandidate(const A, B: TGpCssCandidate): Integer;
+// Recursive layer ordering (32.f): compares two per-origin layer paths
+// segment by segment; siblings order by first registration under their
+// common parent; a prefix layer sorts before its sublayers (preorder
+// flattening). Returns <0 when A is the weaker (earlier) layer.
+function CompareLayerPaths(const A, B: string; const ANames: TArray<string>): Integer; forward;
+
+function CompareCandidate(const A, B: TGpCssCandidate; const ALayerNames: TArray<string>): Integer;
 var
   LevelDiff: Integer;
 begin
@@ -4886,20 +5422,26 @@ begin
         Result := Ord(B.Layered) - Ord(A.Layered);
       Exit;
     end;
-    if A.Layered and B.Layered and (A.LayerOrder <> B.LayerOrder) then
+    if A.Layered and B.Layered and (A.LayerPath <> B.LayerPath) then
     begin
-      if A.LayerOrder < B.LayerOrder then
-        Result := -1
-      else
-        Result := 1;
-      if A.Important then
-        Result := -Result;
-      Exit;
+      Result := CompareLayerPaths(A.LayerPath, B.LayerPath, ALayerNames);
+      if Result <> 0 then
+      begin
+        if A.Important then
+          Result := -Result;
+        Exit;
+      end;
     end;
   end;
   Result := A.Specificity.Compare(B.Specificity);
   if Result <> 0 then
     Exit;
+  // @scope proximity (32.d): nearer scoping root wins; unscoped is furthest
+  if A.Proximity <> B.Proximity then
+  begin
+    Result := Ord(A.Proximity < B.Proximity) - Ord(A.Proximity > B.Proximity);
+    Exit;
+  end;
   Result := Ord(A.Order > B.Order) - Ord(A.Order < B.Order);
 end;
 
@@ -4917,14 +5459,24 @@ begin
 end;
 
 type
+  // One @scope context (32.d): start selectors find the scoping root
+  // (StartIsDocumentRoot = default top-level start), end selectors are
+  // the scope boundary (nil = none).
+  TGpCssScopeContext = record
+    StartSels: TGpCssSelectorList;
+    StartIsDocumentRoot: Boolean;
+    EndSels: TGpCssSelectorList;
+  end;
+
   TGpCssFlatRule = record
     Rule: TGpCssStyleRule; // nil for synthetic at-rule-declaration entries (30.c)
     Decls: TGpCssDeclarationList; // assigned only for synthetic entries
     Selectors: TGpCssSelectorList; // assigned when HasSelectors (nesting-resolved)
     HasSelectors: Boolean;
     Layered: Boolean;    // inside a named/anonymous @layer
-    LayerOrder: Integer; // index in first-occurrence layer order; -1 when not layered
+    LayerPath: string;   // per-origin dotted layer path ('' when unlayered)
     Origin: TGpCssOrigin;
+    ScopeContexts: TArray<TGpCssScopeContext>; // enclosing @scope contexts, outer first
   end;
 
 function IndexOfLayerName(const Names: TArray<string>; const Name: string): Integer;
@@ -4935,6 +5487,66 @@ begin
     if Names[I] = Name then
       Exit(I);
   Result := -1;
+end;
+
+function SplitLayerPath(const APath: string): TArray<string>;
+var
+  Start, I: Integer;
+begin
+  Result := nil;
+  if APath = '' then
+    Exit;
+  Start := 1;
+  for I := 1 to Length(APath) + 1 do
+    if (I > Length(APath)) or (APath[I] = '.') then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Copy(APath, Start, I - Start);
+      Start := I + 1;
+    end;
+end;
+
+function CompareLayerPaths(const A, B: string; const ANames: TArray<string>): Integer;
+var
+  ASegs, BSegs: TArray<string>;
+  I, MinLen, IdxA, IdxB: Integer;
+  Prefix: string;
+begin
+  Result := 0;
+  if A = B then
+    Exit;
+  ASegs := SplitLayerPath(A);
+  BSegs := SplitLayerPath(B);
+  MinLen := Length(ASegs);
+  if Length(BSegs) < MinLen then
+    MinLen := Length(BSegs);
+  Prefix := '';
+  for I := 0 to MinLen - 1 do
+  begin
+    if ASegs[I] <> BSegs[I] then
+    begin
+      if Prefix = '' then
+      begin
+        IdxA := IndexOfLayerName(ANames, ASegs[I]);
+        IdxB := IndexOfLayerName(ANames, BSegs[I]);
+      end
+      else
+      begin
+        IdxA := IndexOfLayerName(ANames, Prefix + '.' + ASegs[I]);
+        IdxB := IndexOfLayerName(ANames, Prefix + '.' + BSegs[I]);
+      end;
+      if IdxA < 0 then IdxA := High(ANames) + 1;
+      if IdxB < 0 then IdxB := High(ANames) + 1;
+      Result := Ord(IdxA > IdxB) - Ord(IdxA < IdxB);
+      Exit;
+    end;
+    if Prefix <> '' then
+      Prefix := Prefix + '.';
+    Prefix := Prefix + ASegs[I];
+  end;
+  // one path is a prefix of the other: the ancestor sorts first
+  // (weaker), sublayers after it (preorder flattening, 32.f)
+  Result := Ord(Length(ASegs) > Length(BSegs)) - Ord(Length(ASegs) < Length(BSegs));
 end;
 
 procedure RegisterLayer(var Names: TArray<string>; const Name: string);
@@ -5124,8 +5736,178 @@ begin
   end;
 end;
 
+// ---------- @scope (32.d) ----------
+
+procedure ScopeSkipWs(const AToks: TGpCssTokenList; var AIdx: Integer);
+begin
+  while (AIdx < Length(AToks)) and (AToks[AIdx].Kind = gpCssWhitespace) do
+    Inc(AIdx);
+end;
+
+function ScopeCollectParen(const AToks: TGpCssTokenList; var AIdx: Integer; out AText: string): Boolean;
+var
+  Depth, Start: Integer;
+  Slice: TGpCssTokenList;
+  I: Integer;
+begin
+  Result := False;
+  AText := '';
+  ScopeSkipWs(AToks, AIdx);
+  if (AIdx >= Length(AToks)) or (AToks[AIdx].Kind <> gpCssOpenParen) then
+    Exit;
+  Inc(AIdx); // past '('
+  Start := AIdx;
+  Depth := 1;
+  while AIdx < Length(AToks) do
+  begin
+    if (AToks[AIdx].Kind = gpCssOpenParen) or (AToks[AIdx].Kind = gpCssFunction) then
+      Inc(Depth)
+    else if AToks[AIdx].Kind = gpCssCloseParen then
+    begin
+      Dec(Depth);
+      if Depth = 0 then
+        Break;
+    end;
+    Inc(AIdx);
+  end;
+  if Depth <> 0 then
+    Exit;
+  SetLength(Slice, AIdx - Start);
+  for I := Start to AIdx - 1 do
+    Slice[I - Start] := AToks[I];
+  AText := TGpCss.SerializeTokens(Slice);
+  Inc(AIdx); // past ')'
+  Result := True;
+end;
+
+function ScopeAtKeyword(const AToks: TGpCssTokenList; var AIdx: Integer; const AKw: string): Boolean;
+begin
+  ScopeSkipWs(AToks, AIdx);
+  Result := (AIdx < Length(AToks)) and (AToks[AIdx].Kind = gpCssIdent) and
+    AsciiEqCI(AToks[AIdx].Value, AKw);
+  if Result then
+    Inc(AIdx);
+end;
+
+// Parses an @scope prelude: `(<start-list>) [to (<end-list>)]`, with
+// either part optional (missing start = nested parent text, or the
+// document root at top level). Lenient staged fallback: an
+// unparenthesized prelude is treated as the start selector list.
+function ParseScopePrelude(const APrelude, AParentText: string; out AStartText, AEndText: string; out AIsDocRoot: Boolean): Boolean;
+var
+  Toks: TGpCssTokenList;
+  Idx: Integer;
+begin
+  Result := True;
+  AStartText := Trim(AParentText);
+  AIsDocRoot := AStartText = '';
+  AEndText := '';
+  Toks := TGpCss.Tokenize(APrelude);
+  Idx := 0;
+  ScopeSkipWs(Toks, Idx);
+  if (Idx >= Length(Toks)) or (Toks[Idx].Kind = gpCssEof) then
+    Exit; // empty prelude: defaults above
+  if (Toks[Idx].Kind = gpCssIdent) and AsciiEqCI(Toks[Idx].Value, 'to') then
+  begin
+    Inc(Idx);
+    if not ScopeCollectParen(Toks, Idx, AEndText) then
+      Exit(False);
+    Exit;
+  end;
+  if Toks[Idx].Kind = gpCssOpenParen then
+  begin
+    if not ScopeCollectParen(Toks, Idx, AStartText) then
+      Exit(False);
+    AIsDocRoot := False;
+    if ScopeAtKeyword(Toks, Idx, 'to') then
+    begin
+      if not ScopeCollectParen(Toks, Idx, AEndText) then
+        Exit(False);
+    end;
+    Exit;
+  end;
+  // unparenthesized (invalid per spec; lenient staged)
+  AStartText := Trim(APrelude);
+  AIsDocRoot := False;
+end;
+
+function ElementInScope(const E: TGpElement; const AContexts: TArray<TGpCssScopeContext>;
+  out ARoot: TGpElement; out AProximity: Integer): Boolean;
+var
+  Doc: TGpDocument;
+  DocEl, CurRoot, R, N: TGpElement;
+  Idx, Dist: Integer;
+  P: TGpNode;
+  Matched: Boolean;
+begin
+  Result := False;
+  ARoot := nil;
+  AProximity := 0;
+  if E = nil then
+    Exit;
+  Doc := RootDocumentOf(E);
+  if Doc <> nil then
+    DocEl := Doc.DocumentElement
+  else
+    DocEl := nil;
+  CurRoot := DocEl; // :scope for the outermost start selectors
+  for Idx := 0 to High(AContexts) do
+  begin
+    R := nil;
+    N := E;
+    while N <> nil do
+    begin
+      if AContexts[Idx].StartIsDocumentRoot then
+        Matched := N = DocEl
+      else
+        Matched := TGpCss.MatchesListScope(N, AContexts[Idx].StartSels, CurRoot);
+      if Matched then
+      begin
+        R := N;
+        Break;
+      end;
+      if N = CurRoot then
+        Break; // never ascend above the enclosing scope root
+      P := N.Parent;
+      if (P = nil) or (P.Kind <> gpNodeElement) then
+        Break;
+      N := TGpElement(P);
+    end;
+    if R = nil then
+      Exit;
+    // scope-end boundary: E up to (excluding) R must not match the end list
+    if Length(AContexts[Idx].EndSels) > 0 then
+    begin
+      N := E;
+      while (N <> nil) and (N <> R) do
+      begin
+        if TGpCss.MatchesListScope(N, AContexts[Idx].EndSels, R) then
+          Exit;
+        P := N.Parent;
+        if (P = nil) or (P.Kind <> gpNodeElement) then
+          Break;
+        N := TGpElement(P);
+      end;
+    end;
+    Dist := 0;
+    N := E;
+    while N <> R do
+    begin
+      P := N.Parent;
+      if P = nil then
+        Break;
+      N := TGpElement(P);
+      Inc(Dist);
+    end;
+    CurRoot := R;
+    AProximity := Dist;
+  end;
+  ARoot := CurRoot;
+  Result := True;
+end;
+
 procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; const CurrentLayer: string;
-  const AParentText: string; const AOrigin: TGpCssOrigin;
+  const AParentText: string; const AOrigin: TGpCssOrigin; const AScopeContexts: TArray<TGpCssScopeContext>;
   var Flat: TArray<TGpCssFlatRule>; var LayerNames: TArray<string>; var AnonCounter: Integer);
 var
   R: TGpCssRule;
@@ -5134,6 +5916,7 @@ var
   LName, ChildLayer, PreludeName, ResolvedText: string;
   Names: TArray<string>;
   Recurse: Boolean;
+  CurrContexts: TArray<TGpCssScopeContext>;
 
   // Layers are per-origin (32.a): registry keys carry the origin prefix.
   function LayerKeyOf(const AName: string): string;
@@ -5160,8 +5943,9 @@ begin
       Flat[High(Flat)].Rule := StyleRule;
       Flat[High(Flat)].Decls := nil;
       Flat[High(Flat)].Layered := CurrentLayer <> '';
-      Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, LayerKeyOf(CurrentLayer));
+      Flat[High(Flat)].LayerPath := LayerKeyOf(CurrentLayer);
       Flat[High(Flat)].Origin := AOrigin;
+      Flat[High(Flat)].ScopeContexts := AScopeContexts;
       if AParentText <> '' then
       begin
         ResolvedText := ResolveNestedSelectorText(AParentText, ResolvedText);
@@ -5171,15 +5955,43 @@ begin
       else
         Flat[High(Flat)].HasSelectors := False;
       // nested rules resolve against this rule's resolved selector (30.c)
-      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, Flat, LayerNames, AnonCounter);
+      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, AScopeContexts, Flat, LayerNames, AnonCounter);
       Continue;
     end;
     // at-rule contexts
     AR := TGpCssAtRule(R);
     LName := AsciiLower(AR.Name);
     ChildLayer := CurrentLayer;
+    CurrContexts := AScopeContexts;
     Recurse := False;
-    if (LName = 'supports') then
+    if (LName = 'scope') then
+    begin
+      var SText, EText: string;
+      var IsDocRoot: Boolean;
+      if ParseScopePrelude(AR.Prelude, AParentText, SText, EText, IsDocRoot) then
+      begin
+        var NewCtx: TGpCssScopeContext;
+        NewCtx.StartIsDocumentRoot := IsDocRoot;
+        if IsDocRoot then
+          NewCtx.StartSels := nil
+        else
+          NewCtx.StartSels := TGpCss.ParseSelectorList(SText);
+        if EText <> '' then
+          NewCtx.EndSels := TGpCss.ParseSelectorList(EText)
+        else
+          NewCtx.EndSels := nil;
+        if (not IsDocRoot and (Length(NewCtx.StartSels) = 0)) or
+          ((EText <> '') and (Length(NewCtx.EndSels) = 0)) then
+          Recurse := False // invalid scope selectors: drop the block
+        else
+        begin
+          SetLength(CurrContexts, Length(CurrContexts) + 1);
+          CurrContexts[High(CurrContexts)] := NewCtx;
+          Recurse := AR.HasBlock;
+        end;
+      end;
+    end
+    else if (LName = 'supports') then
       Recurse := TGpCss.Supports(AR.Prelude)
     else if (LName = 'media') then
       Recurse := TGpCss.MediaMatches(AR.Prelude, Ctx)
@@ -5230,10 +6042,11 @@ begin
         Flat[High(Flat)].HasSelectors := True;
         Flat[High(Flat)].Selectors := TGpCss.ParseSelectorList(AParentText);
         Flat[High(Flat)].Layered := ChildLayer <> '';
-        Flat[High(Flat)].LayerOrder := IndexOfLayerName(LayerNames, LayerKeyOf(ChildLayer));
+        Flat[High(Flat)].LayerPath := LayerKeyOf(ChildLayer);
         Flat[High(Flat)].Origin := AOrigin;
+        Flat[High(Flat)].ScopeContexts := CurrContexts;
       end;
-      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, Flat, LayerNames, AnonCounter);
+      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, CurrContexts, Flat, LayerNames, AnonCounter);
     end;
   end;
 end;
@@ -5259,7 +6072,7 @@ var
   E: Integer;
 begin
   for E := 0 to High(Excl) do
-    if (Excl[E].Origin = C.Origin) and (Excl[E].Layered = C.Layered) and (Excl[E].IsInline = C.IsInline) and (Excl[E].LayerOrder = C.LayerOrder) then
+    if (Excl[E].Origin = C.Origin) and (Excl[E].Layered = C.Layered) and (Excl[E].IsInline = C.IsInline) and (Excl[E].LayerPath = C.LayerPath) then
       Exit(True);
   Result := False;
 end;
@@ -5334,7 +6147,7 @@ var
   PseudoName: string;
 
   procedure AddCandidateOne(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
-    const ALayered: Boolean; const ALayerOrder: Integer; const AOrigin: TGpCssOrigin);
+    const ALayered: Boolean; const ALayerPath: string; const AOrigin: TGpCssOrigin; const AProximity: Integer);
   begin
     SetLength(Cands, CandCount + 1);
     Cands[CandCount].PropKey := PropKey(AProp);
@@ -5346,7 +6159,8 @@ var
     Cands[CandCount].Specificity := ASpec;
     Cands[CandCount].Order := AOrder;
     Cands[CandCount].Layered := ALayered;
-    Cands[CandCount].LayerOrder := ALayerOrder;
+    Cands[CandCount].LayerPath := ALayerPath;
+    Cands[CandCount].Proximity := AProximity;
     Inc(CandCount);
   end;
 
@@ -5355,7 +6169,7 @@ var
   // properties excluded by AllShorthandPropertyNames); any other value
   // (incl. var()) makes the declaration invalid here — dropped.
   procedure AddCandidate(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
-    const ALayered: Boolean; const ALayerOrder: Integer; const AOrigin: TGpCssOrigin);
+    const ALayered: Boolean; const ALayerPath: string; const AOrigin: TGpCssOrigin; const AProximity: Integer);
   var
     Kw: string;
     AllProps: TArray<string>;
@@ -5369,10 +6183,10 @@ var
         Exit;
       AllProps := AllShorthandPropertyNames;
       for PI := 0 to High(AllProps) do
-        AddCandidateOne(AllProps[PI], AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerOrder, AOrigin);
+        AddCandidateOne(AllProps[PI], AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerPath, AOrigin, AProximity);
       Exit;
     end;
-    AddCandidateOne(AProp, AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerOrder, AOrigin);
+    AddCandidateOne(AProp, AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerPath, AOrigin, AProximity);
     // Staged shorthand expansion (32.a): longhands cascade at the same
     // priority/order so origin/specificity/order apply per longhand
     // (the shorthand candidate itself is kept for staged reads).
@@ -5381,7 +6195,7 @@ var
       var ExpNames, ExpValues: TArray<string>;
       if ExpandStagedShorthand(PropKey(AProp), AValue, ExpNames, ExpValues) then
         for PI := 0 to High(ExpNames) do
-          AddCandidateOne(ExpNames[PI], ExpValues[PI], AImportant, AInline, ASpec, AOrder, ALayered, ALayerOrder, AOrigin);
+          AddCandidateOne(ExpNames[PI], ExpValues[PI], AImportant, AInline, ASpec, AOrder, ALayered, ALayerPath, AOrigin, AProximity);
     end;
   end;
 
@@ -5400,7 +6214,7 @@ begin
     Sheet := ASheets[K];
     if Sheet = nil then
       Continue;
-    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Sheet.Origin, Flat, LayerNames, AnonCounter);
+    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Sheet.Origin, nil, Flat, LayerNames, AnonCounter);
   end;
   for I := 0 to High(Flat) do
   begin
@@ -5425,6 +6239,15 @@ begin
       FlatDecls := StyleRule.Declarations;
       FlatSelectors := StyleRule.Selectors;
     end;
+    // @scope (32.d): out-of-scope rules never apply; in-scope rules
+    // carry their proximity and use the scoping root as :scope
+    var RuleScopeRoot: TGpElement := nil;
+    var RuleProximity: Integer := High(Integer);
+    if Length(Flat[I].ScopeContexts) > 0 then
+    begin
+      if not ElementInScope(AElement, Flat[I].ScopeContexts, RuleScopeRoot, RuleProximity) then
+        Continue;
+    end;
     // find specificity of matching selector in list
     for J := 0 to High(FlatSelectors) do
     begin
@@ -5446,13 +6269,15 @@ begin
         CascadeScope := CascadeDoc.DocumentElement;
       if CascadeScope = nil then
         CascadeScope := AElement;
+      if RuleScopeRoot <> nil then
+        CascadeScope := RuleScopeRoot; // scoped rule: :scope is the scoping root
       if TGpCss.MatchesComplexScope(AElement, Sel, CascadeScope) then
       begin
         Spec := TGpCss.SpecificityOf(Sel);
         for var D := 0 to High(FlatDecls) do
         begin
           Decl := FlatDecls[D];
-          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order, Flat[I].Layered, Flat[I].LayerOrder, Flat[I].Origin);
+          AddCandidate(Decl.Name, Decl.Value, Decl.Important, False, Spec, Order, Flat[I].Layered, Flat[I].LayerPath, Flat[I].Origin, RuleProximity);
           Inc(Order);
         end;
         Break; // one match per rule; source order preserved
@@ -5467,7 +6292,7 @@ begin
       InlineDecls := TGpCss.ParseDeclarations(InlineStyle);
       for I := 0 to High(InlineDecls) do
       begin
-        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True, TGpCssSpecificity.Create(1, 0, 0), Order, False, -1, gpCssOriginAuthor);
+        AddCandidate(InlineDecls[I].Name, InlineDecls[I].Value, InlineDecls[I].Important, True, TGpCssSpecificity.Create(1, 0, 0), Order, False, '', gpCssOriginAuthor, High(Integer));
         Inc(Order);
       end;
     end;
@@ -5477,7 +6302,7 @@ begin
   begin
     var Tmp := Cands[I];
     J := I - 1;
-    while (J >= 0) and (CompareCandidate(Cands[J], Tmp) > 0) do
+    while (J >= 0) and (CompareCandidate(Cands[J], Tmp, LayerNames) > 0) do
     begin
       Cands[J + 1] := Cands[J];
       Dec(J);

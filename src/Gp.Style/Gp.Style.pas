@@ -10,9 +10,11 @@ unit Gp.Style;
 //   - inheritance for inherited properties (per CSS inheritance table, subset)
 //   - initial values for a staged property set
 //   - `inherit`, `initial`, `unset`, `revert` keywords
-//   - `var(--custom-prop, fallback)` custom-property resolution (single-level
-//     chained; no cycle detection beyond a depth cap; invalid->fallback/unset)
-//   - custom properties `--x` (inherited; initial = guaranteed-invalid/empty)
+//   - `var(--custom-prop, fallback)` resolution with spec cycle detection
+//     (32.e): cyclic/missing references are guaranteed-invalid -> fallback,
+//     else invalid at computed-value time (unset behavior)
+//   - custom properties `--x` (inherited; initial = guaranteed-invalid/empty),
+//     plus @property registration (32.e)
 // `revert` (32.b, origin rollback) and `revert-layer` (CSS Cascade 5)
 // resolved by Gp.Css before inheritance; `all` expanded there too (32.c).
 // `@media`/`@supports`/`@layer` in cascade via Gp.Css; default media
@@ -22,7 +24,7 @@ unit Gp.Style;
 // `margin`/`padding` + `border-width`/`border-style`/`border-color` 4-value + `overflow` 1/2-value + `border` (all-sides) shorthand expansion staged (explicit longhand
 // wins; no shorthand-vs-longhand ordering across origins/orders);
 // no full shorthand expansion / property normalization,
-// no computed-value type conversion, no `@scope`.
+// no computed-value type conversion. `@scope` (32.d) is in Gp.Css.
 // Unsupported = not supported; unknown props passed through.
 
 {$ALIGN 8}
@@ -87,9 +89,6 @@ type
   end;
 
 implementation
-
-const
-  MAX_VAR_DEPTH = 32;
 
 function IsCustomProperty(const Name: string): Boolean; inline;
 begin
@@ -343,54 +342,128 @@ begin
   Result := (NamePart <> '') and IsCustomProperty(NamePart);
 end;
 
+// var() substitution with spec cycle detection (32.e): a reference to
+// a custom property already being resolved (or missing/empty, i.e.
+// guaranteed-invalid) uses its fallback if present, else the whole
+// substitution fails (AOk=False; public ResolveValue maps that to ''
+// and callers apply unset). AResolving is the dependency chain.
+function FindVarCall(const S: string; const AStart: Integer): Integer;
+var
+  Lower: string;
+  P: Integer;
+begin
+  Result := 0;
+  Lower := AsciiLower(S);
+  P := AStart;
+  while P <= Length(S) do
+  begin
+    P := Pos('var(', Lower, P);
+    if P = 0 then
+      Exit;
+    // token boundary: preceding char must not be an ident char
+    if (P <= 1) or not (((S[P - 1] >= 'a') and (S[P - 1] <= 'z')) or
+      ((S[P - 1] >= 'A') and (S[P - 1] <= 'Z')) or ((S[P - 1] >= '0') and (S[P - 1] <= '9')) or
+      (S[P - 1] = '-') or (S[P - 1] = '_')) then
+      Exit(P);
+    Inc(P, 4);
+  end;
+end;
+
+function ResolveVarInternal(const AValue: string; const ACustomProps: TGpComputedStyle;
+  const AResolving: TArray<string>; const ADepth: Integer; out AOk: Boolean): string;
+var
+  Rest, OutText, NamePart, FallbackPart, Body, Sub, RefText: string;
+  HasFallback, FailRef, SubOk: Boolean;
+  P, E, I: Integer;
+  NewSet: TArray<string>;
+begin
+  Result := '';
+  AOk := True;
+  OutText := '';
+  Rest := AValue;
+  if ADepth > 256 then // safety net only; cycles end via AResolving
+  begin
+    AOk := False;
+    Exit;
+  end;
+  while True do
+  begin
+    P := FindVarCall(Rest, 1);
+    if P = 0 then
+    begin
+      OutText := OutText + Rest;
+      Break;
+    end;
+    E := FindVarEnd(Rest, P + 3);
+    if E = 0 then
+    begin
+      AOk := False;
+      Exit;
+    end;
+    Body := Copy(Rest, P + 4, E - (P + 4));
+    if not SplitVarArg(Body, NamePart, FallbackPart, HasFallback) then
+    begin
+      AOk := False; // malformed var() name
+      Exit;
+    end;
+    FailRef := False;
+    RefText := '';
+    for I := 0 to High(AResolving) do
+      if AResolving[I] = NamePart then
+        FailRef := True; // dependency cycle (32.e)
+    if not FailRef then
+    begin
+      if not ACustomProps.HasProperty(NamePart) then
+        FailRef := True
+      else
+      begin
+        Sub := ACustomProps.GetPropertyValue(NamePart);
+        if Trim(Sub) = '' then
+          FailRef := True // guaranteed-invalid (or empty): no usable value
+        else
+        begin
+          SetLength(NewSet, Length(AResolving) + 1);
+          for I := 0 to High(AResolving) do
+            NewSet[I] := AResolving[I];
+          NewSet[High(NewSet)] := NamePart;
+          RefText := ResolveVarInternal(Sub, ACustomProps, NewSet, ADepth + 1, SubOk);
+          if not SubOk then
+            FailRef := True;
+        end;
+      end;
+    end;
+    if FailRef then
+    begin
+      if HasFallback then
+      begin
+        RefText := ResolveVarInternal(FallbackPart, ACustomProps, AResolving, ADepth + 1, SubOk);
+        if not SubOk then
+        begin
+          AOk := False;
+          Exit;
+        end;
+      end
+      else
+      begin
+        AOk := False;
+        Exit;
+      end;
+    end;
+    OutText := OutText + Copy(Rest, 1, P - 1) + RefText;
+    Rest := Copy(Rest, E + 1, MaxInt);
+  end;
+  Result := OutText;
+end;
+
 class function TGpStyle.ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer): string;
 var
-  S, Lower, NamePart, FallbackPart, Resolved, Custom: string;
-  HasFallback: Boolean;
-  P, E: Integer;
-  Found: Boolean;
+  Ok: Boolean;
 begin
-  Result := AValue;
-  if ADepth > MAX_VAR_DEPTH then
-    Exit;
-  S := AValue;
-  // find `var(` case-insensitive
-  Lower := AsciiLower(S);
-  P := Pos('var(', Lower);
-  if P = 0 then
-    Exit;
-  // require token boundary before 'var'
-  if (P > 1) and (((S[P - 1] >= 'a') and (S[P - 1] <= 'z')) or ((S[P - 1] >= 'A') and (S[P - 1] <= 'Z')) or (S[P - 1] = '-') or IsCustomProperty(Copy(S, 1, P - 1))) then
-  begin
-    // not a var() reference; nothing to do at this position
-    Exit(S);
-  end;
-  E := FindVarEnd(S, P + 3);
-  if E = 0 then
-    Exit; // unbalanced; leave as-is
-  // resolve recursively: fallback may itself contain var()
-  var Body := Copy(S, P + 4, E - (P + 4));
-  var Prefix := Copy(S, 1, P - 1);
-  var Suffix := Copy(S, E + 1, MaxInt);
-  if SplitVarArg(Body, NamePart, FallbackPart, HasFallback) then
-  begin
-    Found := ACustomProps.HasProperty(NamePart);
-    Custom := '';
-    if Found then
-      Custom := ACustomProps.GetPropertyValue(NamePart);
-    // resolve custom prop value itself (it may reference other vars)
-    if Found and (Custom <> '') then
-      Custom := ResolveValue(Custom, ACustomProps, ADepth + 1);
-    if Found and (Custom <> '') then
-      Resolved := Custom
-    else if HasFallback then
-      Resolved := ResolveValue(FallbackPart, ACustomProps, ADepth + 1)
-    else
-      Resolved := ''; // invalid at computed-value time -> empty (caller applies unset)
-    Result := ResolveValue(Prefix + Resolved + Suffix, ACustomProps, ADepth + 1);
-  end
-  else
-    Result := S; // invalid var() -> leave; honest no-match
+  // ADepth is the starting depth (legacy signature); termination is by
+  // cycle detection now, not the old depth cap (32.e).
+  Result := ResolveVarInternal(AValue, ACustomProps, nil, ADepth, Ok);
+  if not Ok then
+    Result := '';
 end;
 
 // ---------- cascade + inheritance ----------
@@ -682,6 +755,7 @@ var
   CustomCount: Integer;
   // first pass: resolve custom properties (they may reference each other)
   CustomResolved: TGpComputedStyle;
+  Regs: TGpCssRegisteredPropertyList;
 
   procedure AddItem(const AName, AValue: string);
   begin
@@ -696,6 +770,25 @@ var
     Result := (L = 'inherit') or (L = 'initial') or (L = 'unset') or (L = 'revert') or (L = 'revert-layer');
   end;
 
+  // @property registration lookup by exact (case-sensitive) name (32.e)
+  function FindReg(const AName: string): Integer;
+  var
+    RI: Integer;
+  begin
+    Result := -1;
+    for RI := 0 to High(Regs) do
+      if Regs[RI].Name = AName then
+        Exit(RI);
+  end;
+
+  function RegInitial(const ARegIndex: Integer): string;
+  begin
+    if (ARegIndex >= 0) and Regs[ARegIndex].HasInitialValue then
+      Result := Regs[ARegIndex].InitialValue
+    else
+      Result := '';
+  end;
+
 begin
   Items := nil;
   Props := TGpStyle.StagedProperties;
@@ -708,8 +801,10 @@ begin
     Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
   Base := ExpandShorthands(Base);
 
-  // ---- custom properties first (inherited; own value else parent; `inherit`/`initial` keywords) ----
-  // gather custom-property names from base + parent
+  // ---- custom properties first (inherited unless @property says otherwise;
+  // inherit/initial/unset keywords; @property registration 32.e) ----
+  Regs := TGpCss.RegisteredProperties(ASheets);
+  // gather custom-property names from base + parent + registrations
   CustomKeys := nil;
   CustomCount := 0;
   for var CI := 0 to Base.Count - 1 do
@@ -735,6 +830,20 @@ begin
           Inc(CustomCount);
         end;
       end;
+  for var RG := 0 to High(Regs) do
+  begin
+    var RK := Regs[RG].Name;
+    var RSeen := False;
+    for var SI2 := 0 to CustomCount - 1 do
+      if CustomKeys[SI2] = RK then
+        RSeen := True;
+    if not RSeen then
+    begin
+      SetLength(CustomKeys, CustomCount + 1);
+      CustomKeys[CustomCount] := RK;
+      Inc(CustomCount);
+    end;
+  end;
 
   // custom props resolved against (base-custom + inherited-custom) provider
   var RawCustomItems: TGpStyledPropertyList := nil;
@@ -749,29 +858,69 @@ begin
     if AHasParent then
       InheritedVal := AParentStyle.GetPropertyValue(CKName);
     var Keyword := AsciiLower(Trim(OwnedVal));
+    var RegIdx := FindReg(CKName);
+    var InheritedPresent := AHasParent and AParentStyle.HasProperty(CKName);
     if Owned and (Keyword = 'inherit') then
-      RawVal := InheritedVal
+    begin
+      // no parent value: fall back to the registered initial (32.e)
+      if InheritedPresent then
+        RawVal := InheritedVal
+      else
+        RawVal := RegInitial(RegIdx);
+    end
     else if Owned and (Keyword = 'initial') then
-      RawVal := ''
+      RawVal := RegInitial(RegIdx) // '' for unregistered (previous behavior)
     else if Owned and (Keyword = 'unset') then
-      RawVal := InheritedVal  // custom props inherit
+    begin
+      // unset: inherit when the property inherits, else its initial (32.e)
+      if (RegIdx >= 0) and not Regs[RegIdx].Inherits then
+        RawVal := RegInitial(RegIdx)
+      else
+        RawVal := InheritedVal;
+    end
     else if Owned then
       RawVal := OwnedVal
+    else if (RegIdx >= 0) and not Regs[RegIdx].Inherits then
+      RawVal := RegInitial(RegIdx) // registered non-inherited: initial, never parent's
+    else if InheritedPresent then
+      RawVal := InheritedVal // inherit when not specified
     else
-      RawVal := InheritedVal; // inherit when not specified
+      RawVal := RegInitial(RegIdx); // registered with no ancestor value: initial ('' if none)
     SetLength(RawCustomItems, Length(RawCustomItems) + 1);
     RawCustomItems[High(RawCustomItems)].Name := CKName;
     RawCustomItems[High(RawCustomItems)].Value := RawVal;
   end;
   CustomResolved := TGpComputedStyle.Create(RawCustomItems);
 
-  // resolve var() inside custom props
+  // resolve var() inside custom props (seeded with the property itself
+  // so self-references and cycles become guaranteed-invalid, 32.e)
   var CustomItems: TGpStyledPropertyList := nil;
   for var RI := 0 to Length(RawCustomItems) - 1 do
   begin
+    var COk: Boolean;
+    var CSeed: TArray<string>;
+    SetLength(CSeed, 1);
+    CSeed[0] := RawCustomItems[RI].Name;
     SetLength(CustomItems, Length(CustomItems) + 1);
     CustomItems[High(CustomItems)].Name := RawCustomItems[RI].Name;
-    CustomItems[High(CustomItems)].Value := TGpStyle.ResolveValue(RawCustomItems[RI].Value, CustomResolved, 0);
+    CustomItems[High(CustomItems)].Value := ResolveVarInternal(RawCustomItems[RI].Value, CustomResolved, CSeed, 0, COk);
+    if not COk then
+      CustomItems[High(CustomItems)].Value := '';
+  end;
+
+  // @property syntax validation (32.e): a resolved value that does not
+  // parse against the registered syntax (or is a var()-produced
+  // css-wide keyword) becomes guaranteed-invalid ('' here)
+  for var VI := 0 to High(CustomItems) do
+  begin
+    var VReg := FindReg(CustomItems[VI].Name);
+    if VReg < 0 then
+      Continue;
+    var VVal := CustomItems[VI].Value;
+    if Trim(VVal) = '' then
+      Continue; // already guaranteed-invalid
+    if IsCascadeKeyword(VVal) or not TGpCss.RegisteredValueValid(Regs[VReg].Syntax, VVal) then
+      CustomItems[VI].Value := '';
   end;
   CustomResolved := TGpComputedStyle.Create(CustomItems);
 

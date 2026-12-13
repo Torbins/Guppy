@@ -378,11 +378,246 @@ begin
   end;
 end;
 
+// ---------- 32.f: recursive (tree-ordered) layer ordering ----------
+
+procedure TestLayerOrdering;
+var
+  Doc: TGpDocument;
+  P: TGpElement;
+  Sheet: TGpCssStyleSheet;
+
+  function Col(const ACss: string): string;
+  begin
+    Sheet := TGpCss.ParseStyleSheet(ACss);
+    try
+      Result := CssColor(P, [Sheet]);
+    finally
+      Sheet.Free;
+    end;
+  end;
+
+begin
+  Doc := TGpDocument.Parse('<body><p id="x">t</p></body>');
+  try
+    P := Doc.GetElementById('x');
+    // sibling subtrees order by their parent's order, not by global
+    // registration index (flat ordering would pick green here)
+    Check(Col('@layer a { @layer z { p { color: orange; } } }' +
+      '@layer b { @layer y { p { color: purple; } } }' +
+      '@layer a { @layer y { p { color: green; } } }') = 'purple', 'tree order: a subtree before b subtree');
+    // sublayer after parent's own styles (preorder flattening)
+    Check(Col('@layer a { @layer b { p { color: green; } } } @layer a { p { color: red; } }') = 'green', 'sublayer after parent own');
+    // deep siblings by registration order
+    Check(Col('@layer a { @layer b { @layer c { p { color: red; } } @layer d { p { color: blue; } } } }') = 'blue', 'deep siblings c then d');
+    Check(Col('@layer a { @layer b { @layer d { p { color: blue; } } @layer c { p { color: red; } } } }') = 'red', 'deep siblings d then c');
+    // dotted shorthand registers the parent chain in order
+    Check(Col('@layer a.b { p { color: red; } } @layer a { @layer x { p { color: blue; } } }') = 'blue', 'dotted a.b before a.x');
+    // !important reversal applies recursively
+    Check(Col('@layer a { @layer b { p { color: red !important; } } @layer c { p { color: blue !important; } } }') = 'red', 'deep !important reversal');
+  finally
+    Doc.Free;
+  end;
+end;
+
+// ---------- 32.d: @scope ----------
+
+procedure TestScope;
+var
+  Doc: TGpDocument;
+  P1, P2, P3, OutP, Ct: TGpElement;
+  Sheet: TGpCssStyleSheet;
+
+  function Col(const E: TGpElement; const ACss: string): string;
+  begin
+    Sheet := TGpCss.ParseStyleSheet(ACss);
+    try
+      Result := CssColor(E, [Sheet]);
+    finally
+      Sheet.Free;
+    end;
+  end;
+
+begin
+  Doc := TGpDocument.Parse(
+    '<body><div class="card" id="c1"><p id="p1">a</p><div class="content" id="ct"><p id="p2">b</p></div></div>' +
+    '<div class="card" id="c2"><p id="p3">c</p></div><p id="out">d</p></body>');
+  try
+    P1 := Doc.GetElementById('p1'); P2 := Doc.GetElementById('p2'); P3 := Doc.GetElementById('p3');
+    OutP := Doc.GetElementById('out'); Ct := Doc.GetElementById('ct');
+
+    // scoped rules apply only inside the scope; proximity beats order
+    Check(Col(P1, '@scope (.card) { p { color: red; } } p { color: blue; }') = 'red', '@scope inside wins over later unscoped');
+    Check(Col(P3, '@scope (.card) { p { color: red; } } p { color: blue; }') = 'red', '@scope second root');
+    Check(Col(P2, '@scope (.card) { p { color: red; } } p { color: blue; }') = 'red', '@scope deep descendant');
+    Check(Col(OutP, '@scope (.card) { p { color: red; } } p { color: blue; }') = 'blue', '@scope outside unaffected');
+
+    // scope-end boundary: descendants of the end element are out of
+    // scope, and so is the end element itself
+    Check(Col(P1, '@scope (.card) to (.content) { p { color: red; } }') = 'red', 'to(): before boundary in scope');
+    Check(Col(P2, '@scope (.card) to (.content) { p { color: red; } }') = '', 'to(): inside boundary out of scope');
+    Check(Col(Ct, '@scope (.card) to (.content) { .content { color: green; } }') = '', 'to(): boundary element itself out');
+
+    // :scope inside scoped selectors is the scoping root
+    Check(Col(P1, '@scope (.card) { :scope > p { color: red; } }') = 'red', '@scope :scope > p direct child');
+    Check(Col(P2, '@scope (.card) { :scope > p { color: red; } }') = '', '@scope :scope > p grandchild no');
+
+    // nested @scope inside a style rule: implicit start = parent selector
+    Check(Col(P1, '.card { @scope { p { color: teal; } } }') = 'teal', 'nested @scope implicit start');
+
+    // nested @scope: inner root must be inside the outer root
+    Check(Col(P2, '@scope (.card) { .content { @scope { p { color: gold; } } } }') = 'gold', 'nested @scope inner root');
+    Check(Col(P1, '@scope (.card) { .content { @scope { p { color: gold; } } } }') = '', 'nested @scope outer only no');
+    Check(Col(P2, '@scope (.card) { @scope (:scope > .content) { p { color: gold; } } }') = 'gold', 'nested @scope explicit :scope start');
+
+    Check(Col(P1, '@scope (.card) { p { color: green; } }') = 'green', '@scope sanity');
+  finally
+    Doc.Free;
+  end;
+
+  // proximity-specific document
+  Doc := TGpDocument.Parse('<body><div class="a" id="a"><div class="b" id="b"><p id="x">t</p></div></div></body>');
+  try
+    var X := Doc.GetElementById('x');
+    Check(Col(X, '@scope (.a) { p { color: red; } } @scope (.b) { p { color: blue; } } @scope (.a) { p { color: green; } }') = 'blue', 'proximity: nearer root wins over later farther');
+    Check(Col(X, '@scope (.a) { p { color: red; } } #x { color: blue; }') = 'blue', 'specificity before proximity');
+    Check(Col(X, '@scope (.a) { p { color: red; } } p { color: blue; }') = 'red', 'scoped beats later unscoped (proximity)');
+  finally
+    Doc.Free;
+  end;
+end;
+
+// ---------- 32.e: var() cycles + @property ----------
+
+procedure TestVarCycles;
+var
+  Doc: TGpDocument;
+  P: TGpElement;
+  Items: TGpStyledPropertyList;
+  ChainStyle: string;
+  I: Integer;
+
+  function StyleProp(const AStyle, AProp: string): string;
+  begin
+    P.SetAttribute('style', AStyle);
+    Result := TGpStyle.ComputedStyle(P, nil).GetPropertyValue(AProp);
+  end;
+
+begin
+  Doc := TGpDocument.Parse('<body><div style="color: orange"><p id="x">t</p></div></body>');
+  try
+    P := Doc.GetElementById('x');
+
+    Check(StyleProp('--a: var(--b); --b: var(--a); color: var(--a, red)', 'color') = 'red', 'cycle with fallback uses fallback');
+    Check(StyleProp('--a: var(--b); --b: var(--a); color: var(--a)', 'color') = 'orange', 'cycle without fallback unset inherits');
+    Check(StyleProp('--a: var(--a); width: var(--a, 3px)', 'width') = '3px', 'self cycle with fallback');
+    Check(StyleProp('--a: var(--b, 1px); --b: var(--a); width: var(--a)', 'width') = '1px', 'cycle rescued by inner fallback');
+    Check(StyleProp('--a: var(--b); --b: var(--a); width: var(--a, var(--b, 9px))', 'width') = '9px', 'nested fallback after cycle');
+
+    // long acyclic chain resolves (not stopped by the old depth cap)
+    ChainStyle := 'width: var(--c0); --c40: 7px';
+    for I := 39 downto 0 do
+      ChainStyle := ChainStyle + '; --c' + IntToStr(I) + ': var(--c' + IntToStr(I + 1) + ')';
+    Check(StyleProp(ChainStyle, 'width') = '7px', '40-deep acyclic chain resolves');
+
+    // direct ResolveValue with a cyclic provider
+    SetLength(Items, 2);
+    Items[0].Name := '--a'; Items[0].Value := 'var(--b)';
+    Items[1].Name := '--b'; Items[1].Value := 'var(--a)';
+    Check(TGpStyle.ResolveValue('var(--a, red)', TGpComputedStyle.Create(Items)) = 'red', 'ResolveValue cyclic fallback');
+    Check(TGpStyle.ResolveValue('var(--a)', TGpComputedStyle.Create(Items)) = '', 'ResolveValue cyclic no fallback empty');
+    Check(TGpStyle.ResolveValue('1px solid var(--a, blue)', TGpComputedStyle.Create(Items)) = '1px solid blue', 'ResolveValue mid-value cyclic fallback');
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure TestPropertyRegistration;
+var
+  Doc: TGpDocument;
+  P: TGpElement;
+  Sheet: TGpCssStyleSheet;
+  Regs: TGpCssRegisteredPropertyList;
+  Names: string;
+  I: Integer;
+
+  function StyleProp(const AStyle, AProp: string): string;
+  begin
+    if AStyle <> '' then
+      P.SetAttribute('style', AStyle)
+    else
+      P.SetAttribute('style', '');
+    Result := TGpStyle.ComputedStyle(P, [Sheet]).GetPropertyValue(AProp);
+  end;
+
+begin
+  Sheet := TGpCss.ParseStyleSheet(
+    '@property --len { syntax: ''<length>''; inherits: false; initial-value: 1px; }' +
+    '@property --col { syntax: ''<color>''; inherits: true; initial-value: red; }' +
+    '@property --any { syntax: ''*''; inherits: true; }' +
+    '@property --pair { syntax: ''<length> <length>''; inherits: false; initial-value: 1px 2px; }' +
+    '@property --mix { syntax: ''<length> | <number>''; inherits: false; initial-value: 4px; }' +
+    '@property --bad { syntax: ''<length>''; inherits: false; }' +
+    '@property --bad2 { syntax: ''<frobnicate>''; inherits: true; initial-value: 1px; }' +
+    'p { width: var(--len); color: var(--col); foo: var(--pair); bar: var(--mix); }');
+  try
+    Regs := TGpCss.RegisteredProperties([Sheet]);
+    Names := '';
+    for I := 0 to High(Regs) do
+      Names := Names + Regs[I].Name + ' ';
+    Check(Pos('--len', Names) > 0, 'registered --len');
+    Check(Pos('--col', Names) > 0, 'registered --col');
+    Check(Pos('--any', Names) > 0, 'registered --any');
+    Check(Pos('--bad ', Names) = 0, 'unregistered --bad (no initial for <length>)');
+    Check(Pos('--bad2', Names) = 0, 'unregistered --bad2 (unknown syntax type)');
+    Check(TGpCss.RegisteredValueValid('<length>', '3px'), 'valid length px');
+    Check(TGpCss.RegisteredValueValid('<length>', '0'), 'valid length zero');
+    Check(not TGpCss.RegisteredValueValid('<length>', '3'), 'unitless nonzero not length');
+    Check(not TGpCss.RegisteredValueValid('<color>', '12px'), '12px not color');
+    Check(TGpCss.RegisteredValueValid('<color>', '#fff'), 'hex color valid');
+
+    Doc := TGpDocument.Parse('<body><div style="--len: 9px; --col: blue"><p id="x">t</p></div></body>');
+    try
+      P := Doc.GetElementById('x');
+      // inherits:false -> registration initial, not the parent's 9px
+      Check(StyleProp('', 'width') = '1px', 'registered initial when inherits false');
+      // inherits:true -> parent's value
+      Check(StyleProp('', 'color') = 'blue', 'registered inherits parent value');
+      Check(StyleProp('', 'foo') = '1px 2px', 'registered pair initial');
+      Check(StyleProp('', 'bar') = '4px', 'registered alternative initial');
+      // declared invalid vs syntax -> guaranteed-invalid -> fallback
+      Check(StyleProp('--len: banana; width: var(--len, 5px)', 'width') = '5px', 'invalid declared uses fallback');
+      Check(StyleProp('--len: 3px; width: var(--len)', 'width') = '3px', 'valid declared length');
+      // keywords against registration
+      Check(StyleProp('--len: initial; width: var(--len)', 'width') = '1px', 'initial keyword uses registration initial');
+      Check(StyleProp('--len: unset; width: var(--len)', 'width') = '1px', 'unset non-inherited uses initial');
+      Check(StyleProp('--col: unset; color: var(--col)', 'color') = 'blue', 'unset inherited uses parent');
+      Check(StyleProp('--col: initial; color: var(--col)', 'color') = 'red', 'initial keyword on --col');
+      // pair validation by component count
+      Check(StyleProp('--pair: 1px; foo: var(--pair, fb)', 'foo') = 'fb', 'pair wrong count invalid');
+      Check(StyleProp('--pair: 1px 2px; foo: var(--pair)', 'foo') = '1px 2px', 'pair valid');
+      // alternative syntax accepts the number branch
+      Check(StyleProp('--mix: 7; bar: var(--mix)', 'bar') = '7', 'alternative number branch');
+      Check(StyleProp('--mix: solid; bar: var(--mix, fb)', 'bar') = 'fb', 'alternative no branch invalid');
+      // universal without initial: guaranteed-invalid -> fallback
+      Check(StyleProp('color: var(--any, purple)', 'color') = 'purple', 'universal no initial fallback');
+      Check(StyleProp('--any: hello; color: var(--any)', 'color') = 'hello', 'universal accepts any value');
+    finally
+      Doc.Free;
+    end;
+  finally
+    Sheet.Free;
+  end;
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   TestOrigins;
   TestRevert;
   TestAllShorthand;
   TestUASheetResource;
+  TestLayerOrdering;
+  TestScope;
+  TestVarCycles;
+  TestPropertyRegistration;
   Writeln('GpCss32Tests PASS');
 end.
