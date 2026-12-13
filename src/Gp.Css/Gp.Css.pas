@@ -329,6 +329,25 @@ type
     ReducedMotion: Boolean;
     HoverCapable: Boolean;
     FinePointer: Boolean;
+    // 34.b additions; '' string fields derive from the legacy booleans
+    // above (Pointer/AnyPointer from FinePointer, AnyHover from
+    // HoverCapable) so older contexts keep working.
+    ResolutionDpi: Double;   // 0 = unknown; DefaultMediaContext sets 96
+    PrefersContrast: string; // no-preference/more/less/custom
+    ForcedColors: string;    // none/active
+    Pointer: string;         // fine/coarse/none (primary pointing device)
+    AnyHover: string;        // hover/none
+    AnyPointer: string;      // fine/coarse/none
+  end;
+
+  // window.matchMedia hook (34.b, consumed by step 46 bindings):
+  // Media is the normalized query text, Matches is its evaluation
+  // against the context supplied to MatchMedia. Staged: a snapshot —
+  // there is no environment-change source yet, so no change events;
+  // re-call MatchMedia after the context changes.
+  TGpMediaQueryList = record
+    Media: string;
+    Matches: Boolean;
   end;
 
   TGpCss = record
@@ -384,13 +403,28 @@ type
     // or the `n`, whitespace is allowed around the B sign).
     class function TryParseAnPlusB(const S: string; out A, B: Integer): Boolean; static;
 
-    // `@supports` evaluation (staged; known-prop + non-empty value, no full value grammar)
+    // `@supports` evaluation (34.a): answers from the property registry
+    // (33.c) + value validation, not a fixed name list — an unimplemented
+    // property or an invalid value for a known property returns False.
+    // Values containing var() cannot be validated until computed-value
+    // time, so a known property with a var() value reports True (staged).
     class function Supports(const ACondition: string): Boolean; static;
     class function SupportsPropertyValue(const AProperty, AValue: string): Boolean; static; // CSS.supports(property, value)
     class function IsSupportedProperty(const AName: string): Boolean; static;
 
-    // `@media` matching against a staged media context (staged subset)
+    // Canonical staged environment (screen 1024x768 landscape light,
+    // 96dpi, no-preference contrast, no forced colors, hover + fine
+    // primary pointer). Single factory for the Gp.Css/Gp.Style/Gp.Layout
+    // defaults (34.b).
+    class function DefaultMediaContext: TGpMediaContext; static;
+    // `@media` matching against a staged media context (34.b subset:
+    // width/height/resolution/aspect-ratio incl. range syntax, discrete
+    // orientation/color-scheme/prefers-*/forced-colors/hover/pointer/
+    // any-hover/any-pointer; unknown features/values never match).
     class function MediaMatches(const AQuery: string; const AContext: TGpMediaContext): Boolean; static;
+    // window.matchMedia hook for step 46 (34.b staged snapshot, see
+    // TGpMediaQueryList).
+    class function MatchMedia(const AQuery: string; const AContext: TGpMediaContext): TGpMediaQueryList; static;
 
     // staged cascade (see unit header for limits)
     class function GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle; static;
@@ -6193,17 +6227,33 @@ begin
   Result := Ord(A.Order > B.Order) - Ord(A.Order < B.Order);
 end;
 
-class function TGpCss.GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle;
-var
-  DefaultCtx: TGpMediaContext;
+class function TGpCss.DefaultMediaContext: TGpMediaContext;
 begin
-  DefaultCtx := Default(TGpMediaContext);
-  DefaultCtx.MediaType := 'screen';
-  DefaultCtx.Width := 1024;
-  DefaultCtx.Height := 768;
-  DefaultCtx.Orientation := 'landscape';
-  DefaultCtx.ColorScheme := 'light';
-  Result := GetComputedStyleCtx(AElement, ASheets, DefaultCtx);
+  Result := Default(TGpMediaContext);
+  Result.MediaType := 'screen';
+  Result.Width := 1024;
+  Result.Height := 768;
+  Result.Orientation := 'landscape';
+  Result.ColorScheme := 'light';
+  Result.HoverCapable := True;
+  Result.FinePointer := True;
+  Result.ResolutionDpi := 96;
+  Result.PrefersContrast := 'no-preference';
+  Result.ForcedColors := 'none';
+  Result.Pointer := 'fine';
+  Result.AnyHover := 'hover';
+  Result.AnyPointer := 'fine';
+end;
+
+class function TGpCss.MatchMedia(const AQuery: string; const AContext: TGpMediaContext): TGpMediaQueryList;
+begin
+  Result.Media := Trim(AQuery);
+  Result.Matches := MediaMatches(AQuery, AContext);
+end;
+
+class function TGpCss.GetComputedStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpCssComputedStyle;
+begin
+  Result := GetComputedStyleCtx(AElement, ASheets, DefaultMediaContext);
 end;
 
 type
@@ -7233,10 +7283,17 @@ end;
 function IsSupportedPropertyName(const AName: string): Boolean;
 var
   Info: TGpCssPropertyInfo;
+  Key: string;
 begin
-  if (Length(AName) >= 2) and (AName[1] = '-') and (AName[2] = '-') then
+  Key := Trim(AName);
+  if (Length(Key) > 2) and (Key[1] = '-') and (Key[2] = '-') then
     Exit(True);
-  Result := TGpCss.FindProperty(AName, Info);
+  Result := TGpCss.FindProperty(Key, Info);
+end;
+
+function ValueHasVarRef(const AValue: string): Boolean;
+begin
+  Result := Pos('var(', AsciiLower(AValue)) > 0;
 end;
 
 // Properties the `all` shorthand sets (32.c/33.c): the registry minus
@@ -7677,11 +7734,20 @@ begin
     begin
       Prop := Trim(Copy(Inner, 1, ColonP - 1));
       Value := Trim(Copy(Inner, ColonP + 1, MaxInt));
-      if not IsSupportedPropertyName(Prop) then
-        Exit(False);
       if Value = '' then
         Exit(False);
-      Exit(True);
+      // 34.a: validate the value against the registry grammar kind, so
+      // `(width: banana)` does not report support. Custom properties
+      // accept any non-empty value; var() values cannot be validated
+      // until computed-value time (known property -> True, staged).
+      if (Length(Prop) > 2) and (Prop[1] = '-') and (Prop[2] = '-') then
+        Exit(True);
+      var Info: TGpCssPropertyInfo;
+      if not TGpCss.FindProperty(Prop, Info) then
+        Exit(False);
+      if ValueHasVarRef(Value) then
+        Exit(True);
+      Exit(TGpCss.ValidatePropertyValue(Info, Value));
     end;
     Exit(SupportsEval(Inner));
   end;
@@ -7694,17 +7760,23 @@ begin
 end;
 
 class function TGpCss.SupportsPropertyValue(const AProperty, AValue: string): Boolean;
-// CSS.supports(property, value): single-declaration test. Registry
-// properties validate against their grammar kind (33.b/33.c feeds
-// 34.a); anything else falls back to the staged @supports evaluation.
+// CSS.supports(property, value): single-declaration test (34.a).
+// Registry properties validate against their grammar kind; custom
+// properties accept any non-empty value; anything else is unsupported.
 var
   Info: TGpCssPropertyInfo;
+  Prop: string;
 begin
-  if Trim(AProperty) = '' then
+  Prop := Trim(AProperty);
+  if Prop = '' then
     Exit(False);
-  if FindProperty(AProperty, Info) then
-    Exit(ValidatePropertyValue(Info, AValue));
-  Result := SupportsEval('(' + Trim(AProperty) + ':' + Trim(AValue) + ')');
+  if (Length(Prop) > 2) and (Prop[1] = '-') and (Prop[2] = '-') then
+    Exit(Trim(AValue) <> '');
+  if not FindProperty(Prop, Info) then
+    Exit(False);
+  if ValueHasVarRef(AValue) then
+    Exit(True);
+  Result := ValidatePropertyValue(Info, AValue);
 end;
 
 // ---------- `@media` ----------
@@ -7746,22 +7818,265 @@ begin
     Val := Val * 16;
     Exit(True);
   end;
+  // absolute units at CSS reference-pixel conversions (96px = 1in)
+  if UnitName = 'in' then
+  begin
+    Val := Val * 96;
+    Exit(True);
+  end;
+  if UnitName = 'cm' then
+  begin
+    Val := Val * 96 / 2.54;
+    Exit(True);
+  end;
+  if UnitName = 'mm' then
+  begin
+    Val := Val * 96 / 25.4;
+    Exit(True);
+  end;
+  if UnitName = 'pt' then
+  begin
+    Val := Val * 96 / 72;
+    Exit(True);
+  end;
+  if UnitName = 'pc' then
+  begin
+    Val := Val * 16;
+    Exit(True);
+  end;
+  if UnitName = 'q' then
+  begin
+    Val := Val * 96 / 101.6;
+    Exit(True);
+  end;
   Result := False;
+end;
+
+function MediaNumericValue(const AName: string; const Ctx: TGpMediaContext; out AValue: Double): Boolean;
+begin
+  AValue := 0;
+  if AName = 'width' then
+  begin
+    AValue := Ctx.Width;
+    Exit(True);
+  end;
+  if AName = 'height' then
+  begin
+    AValue := Ctx.Height;
+    Exit(True);
+  end;
+  if AName = 'resolution' then
+  begin
+    AValue := Ctx.ResolutionDpi;
+    Exit(Ctx.ResolutionDpi > 0);
+  end;
+  if AName = 'aspect-ratio' then
+  begin
+    if (Ctx.Width <= 0) or (Ctx.Height <= 0) then
+      Exit(False);
+    AValue := Ctx.Width / Ctx.Height;
+    Exit(True);
+  end;
+  Result := False;
+end;
+
+function ParseResolutionDpi(const S: string; out AValue: Double): Boolean;
+var
+  T, U: string;
+  I, N: Integer;
+  Num: Double;
+begin
+  Result := False;
+  T := Trim(S);
+  if not SplitNumberUnit(T, U) then
+    Exit;
+  N := Length(T);
+  I := 1;
+  while (I <= N) and (((T[I] >= '0') and (T[I] <= '9')) or (T[I] = '.') or (T[I] = '+') or (T[I] = '-')) do
+    Inc(I);
+  if not TryParseDotFloat(Copy(T, 1, I - 1), Num) then
+    Exit;
+  if U = 'dpi' then
+    AValue := Num
+  else if U = 'dpcm' then
+    AValue := Num * 2.54
+  else if (U = 'dppx') or (U = 'x') then
+    AValue := Num * 96
+  else if (U = '') and (Num = 0) then
+    AValue := 0
+  else
+    Exit;
+  Result := True;
+end;
+
+function ParseMediaRatio(const S: string; out AValue: Double): Boolean;
+var
+  T: string;
+  SlashP: Integer;
+  Num, Den: Double;
+begin
+  Result := False;
+  T := Trim(S);
+  SlashP := Pos('/', T);
+  if SlashP > 0 then
+  begin
+    if not TryParseDotFloat(Trim(Copy(T, 1, SlashP - 1)), Num) then
+      Exit;
+    if not TryParseDotFloat(Trim(Copy(T, SlashP + 1, MaxInt)), Den) then
+      Exit;
+    if (Num <= 0) or (Den <= 0) then
+      Exit;
+    AValue := Num / Den;
+    Exit(True);
+  end;
+  if not TryParseDotFloat(T, Num) then
+    Exit;
+  if Num <= 0 then
+    Exit;
+  AValue := Num;
+  Result := True;
+end;
+
+function MediaNumericParse(const AName, S: string; out AValue: Double): Boolean;
+begin
+  if AName = 'resolution' then
+    Exit(ParseResolutionDpi(S, AValue));
+  if AName = 'aspect-ratio' then
+    Exit(ParseMediaRatio(S, AValue));
+  Result := ParseLengthPx(S, AValue);
+end;
+
+function MediaCompare(const ALeft: Double; const AOp: string; const ARight: Double): Boolean;
+var
+  Diff: Double;
+begin
+  Diff := ALeft - ARight;
+  if AOp = '<' then
+    Result := Diff < -1e-9
+  else if AOp = '<=' then
+    Result := Diff <= 1e-9
+  else if AOp = '>' then
+    Result := Diff > 1e-9
+  else if AOp = '>=' then
+    Result := Diff >= -1e-9
+  else if AOp = '=' then
+    Result := Abs(Diff) <= 1e-9
+  else
+    Result := False;
+end;
+
+function MediaPointerKind(const Ctx: TGpMediaContext): string;
+begin
+  Result := AsciiLower(Trim(Ctx.Pointer));
+  if Result = '' then
+  begin
+    if Ctx.FinePointer then
+      Result := 'fine'
+    else
+      Result := 'coarse';
+  end;
+end;
+
+function MediaDiscreteMatches(const ACtxValue, AValue: string; const AAllowed: string): Boolean;
+// AAllowed is a comma list of valid values; the context value is
+// normalized by the caller ('' already resolved to its default).
+var
+ LV: string;
+begin
+  LV := AsciiLower(Trim(AValue));
+  if LV = '' then
+    Exit(False); // boolean-context handled by callers
+  if Pos(',' + LV + ',', ',' + AAllowed + ',') = 0 then
+    Exit(False);
+  Result := ACtxValue = LV;
 end;
 
 function MediaFeatureMatches(const Feature: string; const Ctx: TGpMediaContext): Boolean;
 var
-  F, Name, Value: string;
-  CP, ColonP: Integer;
-  Limit: Double;
-  Orient: string;
+  F, Name, Value, LowerValue: string;
+  CP, ColonP, I, J, FeatIdx, OpStart: Integer;
+  Limit, CurValue: Double;
+  BaseName, CurDiscrete: string;
+  IsMin, IsMax: Boolean;
+  RangeOps, RangeOperands: TArray<string>;
+  OpLen: Integer;
+  AllOk, LeftIsFeature, RightIsFeature: Boolean;
+  LeftVal, RightVal: Double;
 begin
   F := Trim(Feature);
   if (Length(F) >= 2) and (F[1] = '(') then
   begin
     CP := FindMatchingParen(F, 1);
+    if CP <= 1 then
+      Exit(False);
     F := Trim(Copy(F, 2, CP - 2));
   end;
+  if F = '' then
+    Exit(False);
+
+  // Range syntax (34.b): `(width >= 600px)`, `(600px <= width <= 1200px)`.
+  // Split on comparison operators (glued or spaced); exactly one operand
+  // must be a numeric media feature name.
+  RangeOps := nil;
+  RangeOperands := nil;
+  OpStart := 1;
+  I := 1;
+  while I <= Length(F) do
+  begin
+    if (F[I] = '<') or (F[I] = '>') or (F[I] = '=') then
+    begin
+      OpLen := 1;
+      if (I < Length(F)) and (F[I + 1] = '=') then
+        OpLen := 2;
+      SetLength(RangeOperands, Length(RangeOperands) + 1);
+      RangeOperands[High(RangeOperands)] := Trim(Copy(F, OpStart, I - OpStart));
+      SetLength(RangeOps, Length(RangeOps) + 1);
+      RangeOps[High(RangeOps)] := Copy(F, I, OpLen);
+      Inc(I, OpLen);
+      OpStart := I;
+      Continue;
+    end;
+    Inc(I);
+  end;
+  if Length(RangeOps) > 0 then
+  begin
+    SetLength(RangeOperands, Length(RangeOperands) + 1);
+    RangeOperands[High(RangeOperands)] := Trim(Copy(F, OpStart, MaxInt));
+    FeatIdx := -1;
+    for J := 0 to High(RangeOperands) do
+    begin
+      var Probe: Double;
+      if MediaNumericValue(AsciiLower(RangeOperands[J]), Ctx, Probe) then
+      begin
+        if FeatIdx >= 0 then
+          Exit(False);
+        FeatIdx := J;
+      end;
+    end;
+    if FeatIdx < 0 then
+      Exit(False);
+    BaseName := AsciiLower(RangeOperands[FeatIdx]);
+    if not MediaNumericValue(BaseName, Ctx, CurValue) then
+      Exit(False);
+    AllOk := True;
+    for J := 0 to High(RangeOps) do
+    begin
+      LeftIsFeature := (J = FeatIdx);
+      RightIsFeature := (J + 1 = FeatIdx);
+      if LeftIsFeature then
+        LeftVal := CurValue
+      else if not MediaNumericParse(BaseName, RangeOperands[J], LeftVal) then
+        Exit(False);
+      if RightIsFeature then
+        RightVal := CurValue
+      else if not MediaNumericParse(BaseName, RangeOperands[J + 1], RightVal) then
+        Exit(False);
+      if not MediaCompare(LeftVal, RangeOps[J], RightVal) then
+        AllOk := False;
+    end;
+    Exit(AllOk);
+  end;
+
   ColonP := Pos(':', F);
   if ColonP > 0 then
   begin
@@ -7773,46 +8088,120 @@ begin
     Name := AsciiLower(F);
     Value := '';
   end;
-  Orient := AsciiLower(Ctx.Orientation);
-  if Name = 'width' then
+  LowerValue := AsciiLower(Value);
+
+  // Numeric features, legacy colon + min-/max- prefixed forms (34.b
+  // adds resolution/aspect-ratio to width/height).
+  BaseName := Name;
+  IsMin := False;
+  IsMax := False;
+  if Copy(BaseName, 1, 4) = 'min-' then
+  begin
+    IsMin := True;
+    BaseName := Copy(BaseName, 5, MaxInt);
+  end
+  else if Copy(BaseName, 1, 4) = 'max-' then
+  begin
+    IsMax := True;
+    BaseName := Copy(BaseName, 5, MaxInt);
+  end;
+  if MediaNumericValue(BaseName, Ctx, CurValue) then
+  begin
     if Value = '' then
-      Exit(Ctx.Width > 0)
-    else
-      Exit(ParseLengthPx(Value, Limit) and (Ctx.Width = Limit));
-  if Name = 'min-width' then
-    Exit(ParseLengthPx(Value, Limit) and (Ctx.Width >= Limit));
-  if Name = 'max-width' then
-    Exit(ParseLengthPx(Value, Limit) and (Ctx.Width <= Limit));
-  if Name = 'height' then
-    if Value = '' then
-      Exit(Ctx.Height > 0)
-    else
-      Exit(ParseLengthPx(Value, Limit) and (Ctx.Height = Limit));
-  if Name = 'min-height' then
-    Exit(ParseLengthPx(Value, Limit) and (Ctx.Height >= Limit));
-  if Name = 'max-height' then
-    Exit(ParseLengthPx(Value, Limit) and (Ctx.Height <= Limit));
+      Exit((not IsMin) and (not IsMax) and (CurValue > 0));
+    if not MediaNumericParse(BaseName, Value, Limit) then
+      Exit(False);
+    if IsMin then
+      Exit(MediaCompare(CurValue, '>=', Limit));
+    if IsMax then
+      Exit(MediaCompare(CurValue, '<=', Limit));
+    Exit(MediaCompare(CurValue, '=', Limit));
+  end;
+  if IsMin or IsMax then
+    Exit(False);
+
   if Name = 'orientation' then
   begin
     if Value = '' then
       Exit(True);
-    Exit(Orient = AsciiLower(Value));
+    if (LowerValue <> 'landscape') and (LowerValue <> 'portrait') then
+      Exit(False);
+    Exit(AsciiLower(Ctx.Orientation) = LowerValue);
   end;
   if (Name = 'color-scheme') or (Name = 'prefers-color-scheme') then
-    Exit(AsciiLower(Ctx.ColorScheme) = AsciiLower(Value));
+  begin
+    CurDiscrete := AsciiLower(Trim(Ctx.ColorScheme));
+    if Value = '' then
+      Exit((CurDiscrete = 'light') or (CurDiscrete = 'dark'));
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'light,dark'));
+  end;
   if Name = 'prefers-reduced-motion' then
   begin
     if Value = '' then
       Exit(Ctx.ReducedMotion);
-    Exit(Ctx.ReducedMotion = (AsciiLower(Value) = 'reduce'));
+    if (LowerValue <> 'reduce') and (LowerValue <> 'no-preference') then
+      Exit(False);
+    Exit(Ctx.ReducedMotion = (LowerValue = 'reduce'));
+  end;
+  if Name = 'prefers-contrast' then
+  begin
+    CurDiscrete := AsciiLower(Trim(Ctx.PrefersContrast));
+    if (CurDiscrete <> 'more') and (CurDiscrete <> 'less') and
+      (CurDiscrete <> 'custom') then
+      CurDiscrete := 'no-preference';
+    if Value = '' then
+      Exit(CurDiscrete <> 'no-preference');
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'no-preference,more,less,custom'));
+  end;
+  if Name = 'forced-colors' then
+  begin
+    CurDiscrete := AsciiLower(Trim(Ctx.ForcedColors));
+    if CurDiscrete <> 'active' then
+      CurDiscrete := 'none';
+    if Value = '' then
+      Exit(CurDiscrete = 'active');
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'none,active'));
   end;
   if Name = 'hover' then
-    Exit(Ctx.HoverCapable = (AsciiLower(Value) <> 'none'));
+  begin
+    if Ctx.HoverCapable then
+      CurDiscrete := 'hover'
+    else
+      CurDiscrete := 'none';
+    if Value = '' then
+      Exit(CurDiscrete = 'hover');
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'hover,none'));
+  end;
+  if Name = 'any-hover' then
+  begin
+    CurDiscrete := AsciiLower(Trim(Ctx.AnyHover));
+    if (CurDiscrete <> 'hover') and (CurDiscrete <> 'none') then
+    begin
+      if Ctx.HoverCapable then
+        CurDiscrete := 'hover'
+      else
+        CurDiscrete := 'none';
+    end;
+    if Value = '' then
+      Exit(CurDiscrete = 'hover');
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'hover,none'));
+  end;
   if Name = 'pointer' then
   begin
+    CurDiscrete := MediaPointerKind(Ctx);
     if Value = '' then
-      Exit(True);
-    Exit(Ctx.FinePointer = (AsciiLower(Value) = 'fine'));
+      Exit(CurDiscrete <> 'none');
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'fine,coarse,none'));
+  end;
+  if Name = 'any-pointer' then
+  begin
+    CurDiscrete := AsciiLower(Trim(Ctx.AnyPointer));
+    if (CurDiscrete <> 'fine') and (CurDiscrete <> 'coarse') and
+      (CurDiscrete <> 'none') then
+      CurDiscrete := MediaPointerKind(Ctx);
+    if Value = '' then
+      Exit(CurDiscrete <> 'none');
+    Exit(MediaDiscreteMatches(CurDiscrete, Value, 'fine,coarse,none'));
   end;
   Result := False;
 end;

@@ -71,12 +71,7 @@ implementation
 
 function DefaultMediaCtx: TGpMediaContext; inline;
 begin
-  Result := Default(TGpMediaContext);
-  Result.MediaType := 'screen';
-  Result.Width := 1024;
-  Result.Height := 768;
-  Result.Orientation := 'landscape';
-  Result.ColorScheme := 'light';
+  Result := TGpCss.DefaultMediaContext;
 end;
 
 class function TGpStyledTree.Build(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
