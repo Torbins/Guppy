@@ -15,6 +15,7 @@ uses
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
@@ -161,7 +162,7 @@ begin
     Doc := TGpDocument.Parse('<body><p>x</p></body>');
     try
       Check(TGpStyle.ComputedStyle(Doc.QuerySelector('p'), WithAuthor).GetPropertyValue('display') = 'inline', 'author overrides UA');
-      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), WithAuthor).GetPropertyValue('margin-top') = '0', 'author margin overrides UA');
+      Check(TGpStyle.ComputedStyle(Doc.QuerySelector('body'), WithAuthor).GetPropertyValue('margin-top') = '0px', 'author margin overrides UA');
     finally Sheet.Free; Doc.Free; end;
     // UA sheet is a shared Gp.Layout-owned instance, never caller-owned
     Check(UASheets[0] = TGpLayout.UAStyleSheet, 'UA sheet shared instance');

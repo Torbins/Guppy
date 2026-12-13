@@ -73,7 +73,7 @@ begin
   Check(TGpColor.TryParseCssColor('#ff0000', C) and (C = TGpColor.Create(1, 0, 0, 1)), 'parse #rrggbb');
   Check(TGpColor.TryParseCssColor('rgb(0,0,255)', C) and (C.B = 1), 'parse rgb()');
   Check(TGpColor.TryParseCssColor('rgb(10, 20, 30)', C) and (Round(C.R * 255) = 10), 'parse rgb spaces');
-  Check(not TGpColor.TryParseCssColor('transparent', C), 'transparent false');
+  Check(TGpColor.TryParseCssColor('transparent', C) and C.IsTransparent, 'transparent parses (33.b)');
   Check(not TGpColor.TryParseCssColor('', C), 'empty false');
   Check(not TGpColor.TryParseCssColor('currentcolor', C), 'currentcolor false');
   Check(not TGpColor.TryParseCssColor('notacolor', C), 'unknown false');
@@ -82,7 +82,7 @@ begin
   Check(TGpColor.TryParseCssColorRgba('red', Rgba) and (Rgba.R = 255) and (Rgba.G = 0), 'rgba parse red');
   Check(TGpColor.TryParseCssColorRgba('#00ff00', Rgba) and (Rgba.G = 255), 'rgba parse hex');
   Check(TGpColor.TryParseCssColorRgba('rgb(0,0,255)', Rgba) and (Rgba.B = 255), 'rgba parse rgb');
-  Check(not TGpColor.TryParseCssColorRgba('transparent', Rgba), 'rgba transparent false');
+  Check(TGpColor.TryParseCssColorRgba('transparent', Rgba) and (Rgba.A = 0), 'rgba transparent parses (33.b)');
 
   // round trip
   Check(TGpColor.TryParseCssColor('rgb(10,20,30)', C2) and (C2.ToCssString = 'rgb(10,20,30)'), 'round trip');

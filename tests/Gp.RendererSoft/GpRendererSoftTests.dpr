@@ -67,7 +67,7 @@ begin
   Check(TGpColor.TryParseCssColorRgba('red', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'named red');
   Check(TGpColor.TryParseCssColorRgba('white', C) and (C.R = 255) and (C.G = 255) and (C.B = 255), 'named white');
   Check(TGpColor.TryParseCssColorRgba('black', C) and (C.R = 0) and (C.G = 0) and (C.B = 0), 'named black');
-  Check(not TGpColor.TryParseCssColorRgba('transparent', C), 'transparent false');
+  Check(TGpColor.TryParseCssColorRgba('transparent', C) and (C.A = 0), 'transparent parses alpha 0 (33.b)');
   Check(not TGpColor.TryParseCssColorRgba('', C), 'empty false');
   Check(not TGpColor.TryParseCssColorRgba('currentcolor', C), 'currentcolor false (staged)');
   Check(TGpColor.TryParseCssColorRgba('#f00', C) and (C.R = 255) and (C.G = 0) and (C.B = 0), 'hex #rgb');

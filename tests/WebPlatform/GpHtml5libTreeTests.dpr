@@ -38,6 +38,8 @@ uses
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',

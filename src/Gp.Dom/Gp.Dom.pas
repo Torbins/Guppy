@@ -1416,8 +1416,7 @@ type
   // Shorthand components (margin/padding/border-*/overflow longhands) are
   // resolved on read from the shorthand declaration (explicit longhand
   // wins); removing a component expands the remaining sides. CssText
-  // reads return the raw attribute text for element-bound objects
-  // (serialization normalization is step 33.d).
+  // reads return normalized serialization (33.d).
   TGpCSSStyleDeclaration = class
   private
     FElement: TGpElement; // non-owning; nil when rule/computed-bound
@@ -7332,10 +7331,14 @@ end;
 
 function TGpCSSStyleDeclaration.ReadText: string;
 begin
+  // Normalized serialization (33.d): cssText reads return the parsed
+  // declarations re-serialized (`name: value;` form), not the raw
+  // attribute text.
   if FElement = nil then
     Result := ''
   else
-    Result := FElement.GetAttributeOrDefault('style', '');
+    Result := TGpCss.SerializeDeclarations(
+      NormalizeDecls(TGpCss.ParseDeclarations(FElement.GetAttributeOrDefault('style', ''))));
 end;
 
 procedure TGpCSSStyleDeclaration.WriteText(const AText: string);

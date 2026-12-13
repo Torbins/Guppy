@@ -12,6 +12,7 @@ program GpCss32Tests;
 uses
   System.SysUtils,
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
@@ -258,7 +259,7 @@ begin
     try
       SC := TGpStyle.ComputedStyle(P, [AuS, AuS2]);
       Check(SC.GetPropertyValue('color') = 'orange', 'all:unset inherits color');
-      Check(SC.GetPropertyValue('margin-top') = '0', 'all:unset initial margin');
+      Check(SC.GetPropertyValue('margin-top') = '0px', 'all:unset initial margin');
     finally AuS.Free; AuS2.Free; end;
 
     // declaration order within one rule decides
@@ -266,7 +267,7 @@ begin
     try
       SC := TGpStyle.ComputedStyle(P, [AuS]);
       Check(SC.GetPropertyValue('color') = 'red', 'all then color: color wins');
-      Check(SC.GetPropertyValue('margin-top') = '0', 'all initial margin');
+      Check(SC.GetPropertyValue('margin-top') = '0px', 'all initial margin');
     finally AuS.Free; end;
     AuS := SheetWithOrigin('p { color: red; all: initial; }', gpCssOriginAuthor);
     try

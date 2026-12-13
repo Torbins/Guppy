@@ -31,6 +31,8 @@ uses
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
@@ -115,7 +117,8 @@ begin
   Check((Length(Cmp.Regressions) = 0) and (Length(Cmp.NewPasses) = 0), 'empty expectations');
 
   // ---- expectations save/load roundtrip ----
-  Tmp := TPath.Combine(TPath.GetTempPath, 'GpConfHarness-' + TGUID.NewGuid.ToString + '.txt');
+  // (TGUID.NewGuid is shadowed by TGpGuidHelper now that Gp.Types is in uses)
+  Tmp := TPath.Combine(TPath.GetTempPath, 'GpConfHarness-' + FormatDateTime('yyyymmddhhnnsszzz', Now) + '-' + IntToStr(Random(MaxInt)) + '.txt');
   try
     var Rs := TArray<TGpConfResult>.Create(R('k1', gpConfPass), R('k2', gpConfFail), R('k3', gpConfPass));
     Rs[0].Description := 'tab'#9'and'#10'nl '#$00E9;

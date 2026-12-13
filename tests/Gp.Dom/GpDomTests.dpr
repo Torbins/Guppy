@@ -30,7 +30,9 @@ uses
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
-  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas';
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin

@@ -246,6 +246,29 @@ type
 
   TGpCssRegisteredPropertyList = TArray<TGpCssRegisteredProperty>;
 
+  // Property registry (33.c): single source of truth for the staged
+  // property subset — grammar kind for validation (33.b), inheritance
+  // flag and initial value (consumed by Gp.Style), animatability, and
+  // whether Gp.Layout currently consumes the property. `Staged` marks
+  // the subset Gp.Style emits in computed style.
+  TGpCssPropertyKind = (
+    gpCssPropAny, gpCssPropKeyword, gpCssPropLength, gpCssPropLengthPct,
+    gpCssPropLengthPctAuto, gpCssPropNumber, gpCssPropInteger,
+    gpCssPropColor, gpCssPropTime, gpCssPropString);
+
+  TGpCssPropertyInfo = record
+    Name: string; // canonical lowercase name
+    Kind: TGpCssPropertyKind;
+    Keywords: TArray<string>; // enum values (lowercase) and/or extra allowed keywords
+    IsInherited: Boolean;
+    Initial: string;
+    Animatable: Boolean;
+    LayoutImplemented: Boolean;
+    Staged: Boolean;
+  end;
+
+  TGpCssPropertyInfoList = TArray<TGpCssPropertyInfo>;
+
   TGpCssStyleSheet = class
   private
     FRules: TGpCssRuleList;
@@ -389,6 +412,12 @@ type
     // resolution|color|image|url|transform-list>', custom-idents, '|'
     // alternatives, single '+'/'#' multipliers).
     class function RegisteredValueValid(const ASyntax, AValue: string): Boolean; static;
+    // Property registry (33.c): all staged properties in canonical order.
+    class function PropertyRegistry: TGpCssPropertyInfoList; static;
+    class function FindProperty(const AName: string; out AInfo: TGpCssPropertyInfo): Boolean; static;
+    // Value validation against a registry entry (33.b grammar subset);
+    // css-wide keywords always validate.
+    class function ValidatePropertyValue(const AInfo: TGpCssPropertyInfo; const AValue: string): Boolean; static;
   end;
 
 // Bumped by every CSSOM mutation (insert/delete/replaceSync, rule
@@ -404,6 +433,8 @@ implementation
 
 uses
   Gp.Url, // @import resolution against the sheet base URL (30.b)
+  Gp.Color, // precise color token classification for shorthands (33.a)
+  Gp.Types, // TGpRgba (color parsing)
   Winapi.Windows, // RT_RCDATA for the UA sheet resource
   System.SyncObjs; // TInterlocked for the UA sheet lazy init
 
@@ -5257,6 +5288,115 @@ begin
   Result := (L <> '') and ((L[1] >= '0') and (L[1] <= '9') or (L[1] = '.') or (L[1] = '+') or (L[1] = '-'));
 end;
 
+function IsTimeValueToken(const AToken: string): Boolean;
+var
+  U: string;
+  Num: Double;
+begin
+  Result := SplitNumberUnit(AToken, U) and ((U = 's') or (U = 'ms') or
+    ((U = '') and TryParseDotFloat(AToken, Num) and (Num = 0)));
+end;
+
+function IsTimingFunctionToken(const AToken: string): Boolean;
+var
+  L: string;
+begin
+  L := AsciiLower(Trim(AToken));
+  Result := (L = 'ease') or (L = 'ease-in') or (L = 'ease-out') or (L = 'ease-in-out') or
+    (L = 'linear') or (L = 'step-start') or (L = 'step-end') or
+    (Copy(L, 1, 13) = 'cubic-bezier(') or (Copy(L, 1, 6) = 'steps(');
+end;
+
+function IsColorValueToken(const AToken: string): Boolean;
+var
+  Col: TGpColor;
+begin
+  // precise parse for shorthand classification (bare idents like
+  // 'center'/'no-repeat' must not classify as colors here)
+  Result := (AsciiLower(Trim(AToken)) = 'transparent') or
+    (AsciiLower(Trim(AToken)) = 'currentcolor') or
+    TGpColor.TryParseCssColor(Trim(AToken), Col);
+end;
+
+// Longhands set by each shorthand (33.a), for css-wide keyword values
+// (`background: inherit` sets every longhand to inherit).
+function ShorthandLonghandNames(const APropKey: string): TArray<string>;
+const
+  BgNames: array[0..7] of string = ('background-color', 'background-image',
+    'background-position', 'background-size', 'background-repeat',
+    'background-attachment', 'background-origin', 'background-clip');
+  FontNames: array[0..6] of string = ('font-style', 'font-variant',
+    'font-weight', 'font-stretch', 'font-size', 'line-height', 'font-family');
+  RadiusNames: array[0..3] of string = ('border-top-left-radius',
+    'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius');
+  InsetNames: array[0..3] of string = ('top', 'right', 'bottom', 'left');
+  ListNames: array[0..2] of string = ('list-style-type', 'list-style-position', 'list-style-image');
+  OutlineNames: array[0..2] of string = ('outline-width', 'outline-style', 'outline-color');
+  FlexNames: array[0..2] of string = ('flex-grow', 'flex-shrink', 'flex-basis');
+  FlexFlowNames: array[0..1] of string = ('flex-direction', 'flex-wrap');
+  GapNames: array[0..1] of string = ('row-gap', 'column-gap');
+  PlaceContentNames: array[0..1] of string = ('align-content', 'justify-content');
+  PlaceItemsNames: array[0..1] of string = ('align-items', 'justify-items');
+  PlaceSelfNames: array[0..1] of string = ('align-self', 'justify-self');
+  TextDecNames: array[0..3] of string = ('text-decoration-line',
+    'text-decoration-style', 'text-decoration-color', 'text-decoration-thickness');
+  TransNames: array[0..3] of string = ('transition-property',
+    'transition-duration', 'transition-timing-function', 'transition-delay');
+  AnimNames: array[0..7] of string = ('animation-name', 'animation-duration',
+    'animation-timing-function', 'animation-delay', 'animation-iteration-count',
+    'animation-direction', 'animation-fill-mode', 'animation-play-state');
+
+  procedure CopyNames(const AArr: array of string);
+  var
+    I: Integer;
+  begin
+    SetLength(Result, Length(AArr));
+    for I := 0 to High(AArr) do
+      Result[I] := AArr[I];
+  end;
+
+var
+  Side: string;
+begin
+  Result := nil;
+  if APropKey = 'background' then
+    CopyNames(BgNames)
+  else if APropKey = 'font' then
+    CopyNames(FontNames)
+  else if (APropKey = 'border-top') or (APropKey = 'border-right') or
+    (APropKey = 'border-bottom') or (APropKey = 'border-left') then
+  begin
+    Side := Copy(APropKey, 8, MaxInt);
+    Result := ['border-' + Side + '-width', 'border-' + Side + '-style', 'border-' + Side + '-color'];
+  end
+  else if APropKey = 'border-radius' then
+    CopyNames(RadiusNames)
+  else if APropKey = 'inset' then
+    CopyNames(InsetNames)
+  else if APropKey = 'list-style' then
+    CopyNames(ListNames)
+  else if APropKey = 'outline' then
+    CopyNames(OutlineNames)
+  else if APropKey = 'flex' then
+    CopyNames(FlexNames)
+  else if APropKey = 'flex-flow' then
+    CopyNames(FlexFlowNames)
+  else if APropKey = 'gap' then
+    CopyNames(GapNames)
+  else if APropKey = 'place-content' then
+    CopyNames(PlaceContentNames)
+  else if APropKey = 'place-items' then
+    CopyNames(PlaceItemsNames)
+  else if APropKey = 'place-self' then
+    CopyNames(PlaceSelfNames)
+  else if APropKey = 'text-decoration' then
+    CopyNames(TextDecNames)
+  else if APropKey = 'transition' then
+    CopyNames(TransNames)
+  else if APropKey = 'animation' then
+    CopyNames(AnimNames);
+end;
+
 // Expands the staged shorthands (margin/padding, border-width/style/
 // color, overflow, border) into longhand name/value pairs. Returns
 // False for non-shorthands and for invalid component counts (the
@@ -5294,6 +5434,17 @@ begin
   ANames := nil;
   AValues := nil;
   Parts := SplitValueTopLevelSpace(Trim(AValue));
+  // css-wide keyword on a 33.a shorthand sets every longhand to it
+  if IsCssWideKeywordText(AValue) then
+  begin
+    var WideNames := ShorthandLonghandNames(APropKey);
+    if Length(WideNames) > 0 then
+    begin
+      for I := 0 to High(WideNames) do
+        AddPair(WideNames[I], Trim(AValue));
+      Exit(True);
+    end;
+  end;
   if (APropKey = 'margin') or (APropKey = 'padding') then
   begin
     if (Length(Parts) < 1) or (Length(Parts) > 4) then
@@ -5326,7 +5477,594 @@ begin
       AddPair('overflow-y', Parts[0]);
     Result := True;
   end
-  else if APropKey = 'border' then
+  else if APropKey = 'background' then
+  begin
+    // Tokens with top-level '/' split out (position/size separator);
+    // url(...) slashes sit inside parens and are preserved.
+    var Toks: TArray<string>;
+    for var PI := 0 to High(Parts) do
+    begin
+      var Part := Parts[PI];
+      var Depth2 := 0;
+      var Last := 1;
+      for var J := 1 to Length(Part) + 1 do
+      begin
+        var Ch := #0;
+        if J <= Length(Part) then
+          Ch := Part[J];
+        if (J > Length(Part)) or ((Ch = '/') and (Depth2 = 0)) then
+        begin
+          var Seg := Copy(Part, Last, J - Last);
+          if Seg <> '' then
+          begin
+            SetLength(Toks, Length(Toks) + 1);
+            Toks[High(Toks)] := Seg;
+          end;
+          if J <= Length(Part) then
+          begin
+            SetLength(Toks, Length(Toks) + 1);
+            Toks[High(Toks)] := '/';
+          end;
+          Last := J + 1;
+          Continue;
+        end;
+        if Ch = '(' then
+          Inc(Depth2)
+        else if Ch = ')' then
+        begin
+          if Depth2 > 0 then
+            Dec(Depth2);
+        end;
+      end;
+    end;
+    var BgColor: string := 'transparent';
+    var BgImage: string := 'none';
+    var BgPos: string := '';
+    var BgSize: string := '';
+    var BgRepeat: string := '';
+    var BgAttach: string := 'scroll';
+    var BgOrigin: string := 'padding-box';
+    var BgClip: string := 'border-box';
+    var SeenColor, SeenImage, InSize: Boolean;
+    var BoxCount: Integer;
+    SeenColor := False;
+    SeenImage := False;
+    InSize := False;
+    BoxCount := 0;
+    for var TI := 0 to High(Toks) do
+    begin
+      var Tok := Toks[TI];
+      var L := AsciiLower(Tok);
+      if Tok = '/' then
+      begin
+        if InSize then
+          Exit;
+        InSize := True;
+        Continue;
+      end;
+      if InSize then
+      begin
+        // the final layer's color may follow position/size
+        if IsColorValueToken(Tok) and not SeenColor then
+        begin
+          SeenColor := True;
+          BgColor := Tok;
+          Continue;
+        end;
+        if BgSize <> '' then
+          BgSize := BgSize + ' ';
+        BgSize := BgSize + Tok;
+        Continue;
+      end;
+      if IsColorValueToken(Tok) then
+      begin
+        if SeenColor then
+          Exit;
+        SeenColor := True;
+        BgColor := Tok;
+      end
+      else if (Copy(L, 1, 4) = 'url(') or (Pos('gradient(', L) > 0) or (L = 'none') then
+      begin
+        if SeenImage then
+          Exit;
+        SeenImage := True;
+        BgImage := Tok;
+      end
+      else if (L = 'repeat') or (L = 'repeat-x') or (L = 'repeat-y') or (L = 'no-repeat') or (L = 'space') or (L = 'round') then
+      begin
+        if BgRepeat <> '' then
+          BgRepeat := BgRepeat + ' ';
+        BgRepeat := BgRepeat + Tok;
+      end
+      else if (L = 'scroll') or (L = 'fixed') or (L = 'local') then
+        BgAttach := Tok
+      else if (L = 'border-box') or (L = 'padding-box') or (L = 'content-box') or (L = 'text') then
+      begin
+        if BoxCount = 0 then
+          BgOrigin := Tok
+        else if BoxCount = 1 then
+          BgClip := Tok
+        else
+          Exit;
+        Inc(BoxCount);
+      end
+      else if (L = 'left') or (L = 'right') or (L = 'center') or (L = 'top') or (L = 'bottom') or
+        IsLengthToken(Tok) or (SplitNumberUnit(Tok, Kind) and (Kind = '%')) then
+      begin
+        if BgPos <> '' then
+          BgPos := BgPos + ' ';
+        BgPos := BgPos + Tok;
+      end
+      else
+        Exit; // unclassifiable token: invalid shorthand
+    end;
+    if BgPos = '' then
+      BgPos := '0% 0%';
+    if BgSize = '' then
+      BgSize := 'auto';
+    if BgRepeat = '' then
+      BgRepeat := 'repeat';
+    AddPair('background-color', BgColor);
+    AddPair('background-image', BgImage);
+    AddPair('background-position', BgPos);
+    AddPair('background-size', BgSize);
+    AddPair('background-repeat', BgRepeat);
+    AddPair('background-attachment', BgAttach);
+    AddPair('background-origin', BgOrigin);
+    AddPair('background-clip', BgClip);
+    Result := True;
+  end
+  else if APropKey = 'font' then
+  begin
+    var FStyle: string := 'normal';
+    var FVariant: string := 'normal';
+    var FWeight: string := 'normal';
+    var FStretch: string := 'normal';
+    var FSize: string := '';
+    var FLineHeight: string := 'normal';
+    var FFamily: string := '';
+    var Idx2: Integer;
+    var SizeIdx: Integer;
+    var Tok2, Low2: string;
+    SizeIdx := -1;
+    for Idx2 := 0 to High(Parts) do
+    begin
+      Tok2 := Parts[Idx2];
+      var SlashPos := Pos('/', Tok2);
+      var SizePart := Tok2;
+      if SlashPos > 0 then
+        SizePart := Copy(Tok2, 1, SlashPos - 1);
+      Low2 := AsciiLower(SizePart);
+      if (Low2 = 'xx-small') or (Low2 = 'x-small') or (Low2 = 'small') or (Low2 = 'medium') or
+        (Low2 = 'large') or (Low2 = 'x-large') or (Low2 = 'xx-large') or (Low2 = 'xxx-large') or
+        (Low2 = 'smaller') or (Low2 = 'larger') or IsLengthToken(SizePart) or
+        (SplitNumberUnit(SizePart, Kind) and (Kind = '%')) then
+      begin
+        SizeIdx := Idx2;
+        FSize := SizePart;
+        if SlashPos > 0 then
+          FLineHeight := Copy(Tok2, SlashPos + 1, MaxInt);
+        Break;
+      end;
+    end;
+    if SizeIdx < 0 then
+      Exit;
+    for Idx2 := 0 to SizeIdx - 1 do
+    begin
+      Tok2 := Parts[Idx2];
+      Low2 := AsciiLower(Tok2);
+      if (Low2 = 'normal') or (Low2 = '400') then
+        Continue
+      else if (Low2 = 'italic') or (Low2 = 'oblique') then
+        FStyle := Tok2
+      else if (Low2 = 'small-caps') or (Low2 = 'all-small-caps') or (Low2 = 'petite-caps') or
+        (Low2 = 'all-petite-caps') or (Low2 = 'unicase') or (Low2 = 'titling-caps') then
+        FVariant := Tok2
+      else if (Low2 = 'bold') or (Low2 = 'bolder') or (Low2 = 'lighter') or
+        ((Low2 >= '100') and (Low2 <= '900')) then
+        FWeight := Tok2
+      else if (Low2 = 'ultra-condensed') or (Low2 = 'extra-condensed') or (Low2 = 'condensed') or
+        (Low2 = 'semi-condensed') or (Low2 = 'semi-expanded') or (Low2 = 'expanded') or
+        (Low2 = 'extra-expanded') or (Low2 = 'ultra-expanded') or
+        (SplitNumberUnit(Tok2, Kind) and (Kind = '%')) then
+        FStretch := Tok2
+      else
+        Exit;
+    end;
+    Idx2 := SizeIdx + 1;
+    if (FLineHeight = 'normal') and (Idx2 <= High(Parts)) then
+    begin
+      if Parts[Idx2] = '/' then
+      begin
+        Inc(Idx2);
+        if Idx2 > High(Parts) then
+          Exit;
+        FLineHeight := Parts[Idx2];
+        Inc(Idx2);
+      end
+      else if Copy(Parts[Idx2], 1, 1) = '/' then
+      begin
+        FLineHeight := Copy(Parts[Idx2], 2, MaxInt);
+        Inc(Idx2);
+      end;
+    end;
+    while Idx2 <= High(Parts) do
+    begin
+      if FFamily <> '' then
+        FFamily := FFamily + ' ';
+      FFamily := FFamily + Parts[Idx2];
+      Inc(Idx2);
+    end;
+    if FFamily = '' then
+      Exit;
+    AddPair('font-style', FStyle);
+    AddPair('font-variant', FVariant);
+    AddPair('font-weight', FWeight);
+    AddPair('font-stretch', FStretch);
+    AddPair('font-size', FSize);
+    AddPair('line-height', FLineHeight);
+    AddPair('font-family', FFamily);
+    Result := True;
+  end
+  else if APropKey = 'inset' then
+  begin
+    if (Length(Parts) < 1) or (Length(Parts) > 4) then
+      Exit;
+    FourValues;
+    for I := 0 to 3 do
+      AddPair(Sides[I], V[I]);
+    Result := True;
+  end
+  else if APropKey = 'border-radius' then
+  begin
+    var RadiusParts := SplitTopLevelChar(Trim(AValue), '/');
+    if (Length(RadiusParts) < 1) or (Length(RadiusParts) > 2) then
+      Exit;
+    var HParts := SplitValueTopLevelSpace(Trim(RadiusParts[0]));
+    var VParts: TArray<string>;
+    if Length(RadiusParts) = 2 then
+      VParts := SplitValueTopLevelSpace(Trim(RadiusParts[1]))
+    else
+      VParts := HParts;
+    if (Length(HParts) < 1) or (Length(HParts) > 4) or (Length(VParts) < 1) or (Length(VParts) > 4) then
+      Exit;
+    var HV: array[0..3] of string;
+    var VV: array[0..3] of string;
+    case Length(HParts) of
+      1: begin HV[0] := HParts[0]; HV[1] := HParts[0]; HV[2] := HParts[0]; HV[3] := HParts[0]; end;
+      2: begin HV[0] := HParts[0]; HV[1] := HParts[1]; HV[2] := HParts[0]; HV[3] := HParts[1]; end;
+      3: begin HV[0] := HParts[0]; HV[1] := HParts[1]; HV[2] := HParts[2]; HV[3] := HParts[1]; end;
+      4: begin HV[0] := HParts[0]; HV[1] := HParts[1]; HV[2] := HParts[2]; HV[3] := HParts[3]; end;
+    end;
+    case Length(VParts) of
+      1: begin VV[0] := VParts[0]; VV[1] := VParts[0]; VV[2] := VParts[0]; VV[3] := VParts[0]; end;
+      2: begin VV[0] := VParts[0]; VV[1] := VParts[1]; VV[2] := VParts[0]; VV[3] := VParts[1]; end;
+      3: begin VV[0] := VParts[0]; VV[1] := VParts[1]; VV[2] := VParts[2]; VV[3] := VParts[1]; end;
+      4: begin VV[0] := VParts[0]; VV[1] := VParts[1]; VV[2] := VParts[2]; VV[3] := VParts[3]; end;
+    end;
+    var CornerVal := HV[0];
+    if VV[0] <> HV[0] then
+      CornerVal := CornerVal + ' ' + VV[0];
+    AddPair('border-top-left-radius', CornerVal);
+    CornerVal := HV[1];
+    if VV[1] <> HV[1] then
+      CornerVal := CornerVal + ' ' + VV[1];
+    AddPair('border-top-right-radius', CornerVal);
+    CornerVal := HV[2];
+    if VV[2] <> HV[2] then
+      CornerVal := CornerVal + ' ' + VV[2];
+    AddPair('border-bottom-right-radius', CornerVal);
+    CornerVal := HV[3];
+    if VV[3] <> HV[3] then
+      CornerVal := CornerVal + ' ' + VV[3];
+    AddPair('border-bottom-left-radius', CornerVal);
+    Result := True;
+  end
+  else if APropKey = 'list-style' then
+  begin
+    var LsType: string := 'disc';
+    var LsPos: string := 'outside';
+    var LsImage: string := 'none';
+    var SeenType: Boolean := False;
+    for I := 0 to High(Parts) do
+    begin
+      var Tok3 := Parts[I];
+      var L3 := AsciiLower(Tok3);
+      if (Copy(L3, 1, 4) = 'url(') or (Pos('gradient(', L3) > 0) then
+        LsImage := Tok3
+      else if (L3 = 'inside') or (L3 = 'outside') then
+        LsPos := Tok3
+      else if L3 = 'none' then
+      begin
+        LsType := 'none';
+        SeenType := True;
+      end
+      else if (Tok3[1] = '"') or (Tok3[1] = '''') or (Copy(L3, 1, 8) = 'counter(') or IsIdentTokenText(Tok3) then
+      begin
+        LsType := Tok3;
+        SeenType := True;
+      end
+      else
+        Exit;
+    end;
+    if not SeenType then
+      LsType := 'disc';
+    AddPair('list-style-type', LsType);
+    AddPair('list-style-position', LsPos);
+    AddPair('list-style-image', LsImage);
+    Result := True;
+  end
+  else if APropKey = 'outline' then
+  begin
+    BW := 'medium';
+    BSt := 'none';
+    BCol := 'invert';
+    if Length(Parts) = 0 then
+      Exit;
+    for I := 0 to High(Parts) do
+    begin
+      var LP := AsciiLower(Parts[I]);
+      if IsBorderStyleKeyword(LP) then
+        BSt := Parts[I]
+      else if IsBorderWidthValue(LP) then
+        BW := Parts[I]
+      else
+        BCol := Parts[I];
+    end;
+    AddPair('outline-width', BW);
+    AddPair('outline-style', BSt);
+    AddPair('outline-color', BCol);
+    Result := True;
+  end
+  else if APropKey = 'flex' then
+  begin
+    var LV := AsciiLower(Trim(AValue));
+    if LV = 'none' then
+    begin
+      AddPair('flex-grow', '0');
+      AddPair('flex-shrink', '0');
+      AddPair('flex-basis', 'auto');
+      Result := True;
+    end
+    else if LV = 'auto' then
+    begin
+      AddPair('flex-grow', '1');
+      AddPair('flex-shrink', '1');
+      AddPair('flex-basis', 'auto');
+      Result := True;
+    end
+    else
+    begin
+      var GrowVal: string := '';
+      var ShrinkVal: string := '';
+      var BasisVal: string := '';
+      var NumDummy: Double;
+      for I := 0 to High(Parts) do
+      begin
+        var Tok4 := Parts[I];
+        var L4 := AsciiLower(Tok4);
+        if SplitNumberUnit(Tok4, Kind) and (Kind = '') and TryParseDotFloat(Tok4, NumDummy) then
+        begin
+          if GrowVal = '' then
+            GrowVal := Tok4
+          else if ShrinkVal = '' then
+            ShrinkVal := Tok4
+          else
+            Exit;
+        end
+        else if (BasisVal = '') and (IsLengthToken(Tok4) or (SplitNumberUnit(Tok4, Kind) and (Kind = '%')) or
+          (L4 = 'auto') or (L4 = 'content') or (L4 = 'min-content') or (L4 = 'max-content') or
+          (Copy(L4, 1, 12) = 'fit-content(')) then
+          BasisVal := Tok4
+        else
+          Exit;
+      end;
+      if (GrowVal = '') and (BasisVal = '') then
+        Exit;
+      if GrowVal = '' then
+        GrowVal := '1';
+      if ShrinkVal = '' then
+        ShrinkVal := '1';
+      if BasisVal = '' then
+        BasisVal := '0%';
+      AddPair('flex-grow', GrowVal);
+      AddPair('flex-shrink', ShrinkVal);
+      AddPair('flex-basis', BasisVal);
+      Result := True;
+    end;
+  end
+  else if APropKey = 'flex-flow' then
+  begin
+    var FDir: string := 'row';
+    var FWrap: string := 'nowrap';
+    for I := 0 to High(Parts) do
+    begin
+      var L5 := AsciiLower(Parts[I]);
+      if (L5 = 'row') or (L5 = 'row-reverse') or (L5 = 'column') or (L5 = 'column-reverse') then
+        FDir := Parts[I]
+      else if (L5 = 'nowrap') or (L5 = 'wrap') or (L5 = 'wrap-reverse') then
+        FWrap := Parts[I]
+      else
+        Exit;
+    end;
+    AddPair('flex-direction', FDir);
+    AddPair('flex-wrap', FWrap);
+    Result := True;
+  end
+  else if APropKey = 'gap' then
+  begin
+    if (Length(Parts) < 1) or (Length(Parts) > 2) then
+      Exit;
+    AddPair('row-gap', Parts[0]);
+    if Length(Parts) = 2 then
+      AddPair('column-gap', Parts[1])
+    else
+      AddPair('column-gap', Parts[0]);
+    Result := True;
+  end
+  else if (APropKey = 'place-content') or (APropKey = 'place-items') or (APropKey = 'place-self') then
+  begin
+    if (Length(Parts) < 1) or (Length(Parts) > 2) then
+      Exit;
+    var Pfx: string;
+    if APropKey = 'place-content' then
+      Pfx := '-content'
+    else if APropKey = 'place-items' then
+      Pfx := '-items'
+    else
+      Pfx := '-self';
+    AddPair('align' + Pfx, Parts[0]);
+    if Length(Parts) = 2 then
+      AddPair('justify' + Pfx, Parts[1])
+    else
+      AddPair('justify' + Pfx, Parts[0]);
+    Result := True;
+  end
+  else if APropKey = 'text-decoration' then
+  begin
+    var TdLine: string := '';
+    var TdStyle: string := 'solid';
+    var TdColor: string := 'currentcolor';
+    var TdThick: string := 'auto';
+    for I := 0 to High(Parts) do
+    begin
+      var Tok6 := Parts[I];
+      var L6 := AsciiLower(Tok6);
+      if (L6 = 'none') or (L6 = 'underline') or (L6 = 'overline') or (L6 = 'line-through') or (L6 = 'blink') then
+      begin
+        if TdLine <> '' then
+          TdLine := TdLine + ' ';
+        TdLine := TdLine + Tok6;
+      end
+      else if (L6 = 'solid') or (L6 = 'double') or (L6 = 'dotted') or (L6 = 'dashed') or (L6 = 'wavy') then
+        TdStyle := Tok6
+      else if (L6 = 'auto') or (L6 = 'from-font') or IsLengthToken(Tok6) or
+        (SplitNumberUnit(Tok6, Kind) and (Kind = '%')) then
+        TdThick := Tok6
+      else if IsColorValueToken(Tok6) then
+        TdColor := Tok6
+      else
+        Exit;
+    end;
+    if TdLine = '' then
+      TdLine := 'none';
+    AddPair('text-decoration-line', TdLine);
+    AddPair('text-decoration-style', TdStyle);
+    AddPair('text-decoration-color', TdColor);
+    AddPair('text-decoration-thickness', TdThick);
+    Result := True;
+  end
+  else if APropKey = 'transition' then
+  begin
+    var Items2 := SplitTopLevelChar(Trim(AValue), ',');
+    if Length(Items2) = 0 then
+      Exit;
+    var TrProps: TArray<string>;
+    TrProps := SplitValueTopLevelSpace(Trim(Items2[0])); // staged: first transition only
+    var TrProp: string := 'all';
+    var TrDur: string := '0s';
+    var TrTim: string := 'ease';
+    var TrDelay: string := '0s';
+    var TimeCount: Integer := 0;
+    var PropSeen: Boolean := False;
+    for I := 0 to High(TrProps) do
+    begin
+      var Tok7 := TrProps[I];
+      if IsTimeValueToken(Tok7) then
+      begin
+        if TimeCount = 0 then
+          TrDur := Tok7
+        else if TimeCount = 1 then
+          TrDelay := Tok7
+        else
+          Exit;
+        Inc(TimeCount);
+      end
+      else if IsTimingFunctionToken(Tok7) then
+        TrTim := Tok7
+      else if (Tok7 <> '') and IsIdentTokenText(Tok7) and not PropSeen then
+      begin
+        TrProp := Tok7;
+        PropSeen := True;
+      end
+      else if IsIdentTokenText(Tok7) then
+        Continue // staged: extra idents in first item ignored
+      else
+        Exit;
+    end;
+    AddPair('transition-property', TrProp);
+    AddPair('transition-duration', TrDur);
+    AddPair('transition-timing-function', TrTim);
+    AddPair('transition-delay', TrDelay);
+    Result := True;
+  end
+  else if APropKey = 'animation' then
+  begin
+    var Items3 := SplitTopLevelChar(Trim(AValue), ',');
+    if Length(Items3) = 0 then
+      Exit;
+    var AnToks: TArray<string>;
+    AnToks := SplitValueTopLevelSpace(Trim(Items3[0])); // staged: first animation only
+    var AnName: string := 'none';
+    var AnDur: string := '0s';
+    var AnTim: string := 'ease';
+    var AnDelay: string := '0s';
+    var AnIter: string := '1';
+    var AnDir: string := 'normal';
+    var AnFill: string := 'none';
+    var AnPlay: string := 'running';
+    var TimeCount2: Integer := 0;
+    var NameSeen: Boolean := False;
+    var NumDummy2: Double;
+    for I := 0 to High(AnToks) do
+    begin
+      var Tok8 := AnToks[I];
+      var L8 := AsciiLower(Tok8);
+      if IsTimeValueToken(Tok8) then
+      begin
+        if TimeCount2 = 0 then
+          AnDur := Tok8
+        else if TimeCount2 = 1 then
+          AnDelay := Tok8
+        else
+          Exit;
+        Inc(TimeCount2);
+      end
+      else if IsTimingFunctionToken(Tok8) then
+        AnTim := Tok8
+      else if (L8 = 'infinite') or (SplitNumberUnit(Tok8, Kind) and (Kind = '') and TryParseDotFloat(Tok8, NumDummy2)) then
+        AnIter := Tok8
+      else if (L8 = 'normal') or (L8 = 'reverse') or (L8 = 'alternate') or (L8 = 'alternate-reverse') then
+        AnDir := Tok8
+      else if (L8 = 'forwards') or (L8 = 'backwards') or (L8 = 'both') then
+        AnFill := Tok8
+      else if (L8 = 'running') or (L8 = 'paused') then
+        AnPlay := Tok8
+      else if (L8 = 'none') and not NameSeen then
+      begin
+        AnName := 'none';
+        NameSeen := True;
+      end
+      else if ((Tok8[1] = '"') or (Tok8[1] = '''') or IsIdentTokenText(Tok8)) and not NameSeen then
+      begin
+        AnName := Tok8;
+        NameSeen := True;
+      end
+      else
+        Exit;
+    end;
+    AddPair('animation-name', AnName);
+    AddPair('animation-duration', AnDur);
+    AddPair('animation-timing-function', AnTim);
+    AddPair('animation-delay', AnDelay);
+    AddPair('animation-iteration-count', AnIter);
+    AddPair('animation-direction', AnDir);
+    AddPair('animation-fill-mode', AnFill);
+    AddPair('animation-play-state', AnPlay);
+    Result := True;
+  end
+  else if (APropKey = 'border') or (APropKey = 'border-top') or (APropKey = 'border-right') or
+    (APropKey = 'border-bottom') or (APropKey = 'border-left') then
   begin
     if Length(Parts) = 0 then
       Exit;
@@ -5343,7 +6081,17 @@ begin
       else
         BCol := Parts[I];
     end;
-    for I := 0 to 3 do
+    var SideFrom: Integer := 0;
+    var SideTo: Integer := 3;
+    if APropKey <> 'border' then
+    begin
+      var SN := Copy(APropKey, 8, MaxInt);
+      SideFrom := 0;
+      while (SideFrom < 4) and (Sides[SideFrom] <> SN) do
+        Inc(SideFrom);
+      SideTo := SideFrom;
+    end;
+    for I := SideFrom to SideTo do
     begin
       AddPair('border-' + Sides[I] + '-width', BW);
       AddPair('border-' + Sides[I] + '-style', BSt);
@@ -6186,6 +6934,22 @@ var
         AddCandidateOne(AllProps[PI], AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerPath, AOrigin, AProximity);
       Exit;
     end;
+    // Grammar validation (33.b): invalid values for known properties
+    // are dropped here (var()/calc()/env() values pass through to
+    // computed-value handling in Gp.Style)
+    if not IsCustomProperty(AProp) then
+    begin
+      var VInfo: TGpCssPropertyInfo;
+      if FindProperty(PropKey(AProp), VInfo) and (VInfo.Kind <> gpCssPropAny) and (VInfo.Kind <> gpCssPropString) then
+      begin
+        var VLower := AsciiLower(AValue);
+        if (Pos('var(', VLower) = 0) and (Pos('calc(', VLower) = 0) and
+          (Pos('min(', VLower) = 0) and (Pos('max(', VLower) = 0) and
+          (Pos('clamp(', VLower) = 0) and (Pos('env(', VLower) = 0) then
+          if not ValidatePropertyValue(VInfo, AValue) then
+            Exit;
+      end;
+    end;
     AddCandidateOne(AProp, AValue, AImportant, AInline, ASpec, AOrder, ALayered, ALayerPath, AOrigin, AProximity);
     // Staged shorthand expansion (32.a): longhands cascade at the same
     // priority/order so origin/specificity/order apply per longhand
@@ -6466,43 +7230,392 @@ begin
   Result := 0;
 end;
 
-const
-  GSupportedPropertyNames: array[0..163] of string = ('color', 'background', 'background-color', 'background-image', 'background-position', 'background-repeat', 'background-size', 'background-attachment', 'background-clip', 'background-origin', 'display', 'position', 'top', 'right', 'bottom', 'left', 'float', 'clear', 'z-index', 'overflow', 'overflow-x', 'overflow-y', 'visibility', 'opacity', 'clip', 'clip-path', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'box-sizing', 'aspect-ratio', 'margin',
-    'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'border', 'border-width', 'border-style', 'border-color', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-top-width', 'border-top-style', 'border-top-color', 'border-right-width', 'border-right-style', 'border-right-color', 'border-bottom-width', 'border-bottom-style', 'border-bottom-color', 'border-left-width', 'border-left-style',
-    'border-left-color', 'border-radius', 'outline', 'outline-width', 'outline-style', 'outline-color', 'outline-offset', 'box-shadow', 'font', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant', 'line-height', 'letter-spacing', 'word-spacing', 'text-align', 'text-decoration', 'text-decoration-line', 'text-decoration-color', 'text-decoration-style', 'text-transform', 'text-indent', 'white-space', 'word-break', 'overflow-wrap', 'vertical-align', 'direction', 'writing-mode', 'list-style',
-    'list-style-type', 'list-style-position', 'list-style-image', 'transform', 'transform-origin', 'transition', 'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'animation', 'animation-name', 'animation-duration', 'animation-timing-function', 'animation-delay', 'animation-iteration-count', 'animation-direction', 'animation-fill-mode', 'animation-play-state', 'flex', 'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis', 'order',
-    'justify-content', 'align-items', 'align-content', 'align-self', 'gap', 'row-gap', 'column-gap', 'grid', 'grid-template', 'grid-template-columns', 'grid-template-rows', 'grid-area', 'grid-column', 'grid-row', 'cursor', 'pointer-events', 'user-select', 'content', 'counter-increment', 'counter-reset', 'quotes', 'all', 'unicode-bidi', 'text-overflow', 'border-collapse', 'border-spacing', 'caption-side', 'empty-cells', 'table-layout', 'resize', 'box-decoration-break', 'contain', 'will-change', 'filter', 'mix-blend-mode', 'object-fit', 'object-position', 'isolation', 'backdrop-filter', 'appearance', 'scroll-behavior', 'scroll-margin', 'scroll-padding', 'overscroll-behavior');
-
 function IsSupportedPropertyName(const AName: string): Boolean;
 var
-  I: Integer;
-  Key: string;
+  Info: TGpCssPropertyInfo;
 begin
   if (Length(AName) >= 2) and (AName[1] = '-') and (AName[2] = '-') then
     Exit(True);
-  Key := AsciiLower(Trim(AName));
-  for I := Low(GSupportedPropertyNames) to High(GSupportedPropertyNames) do
-    if GSupportedPropertyNames[I] = Key then
-      Exit(True);
-  Result := False;
+  Result := TGpCss.FindProperty(AName, Info);
 end;
 
-// Properties the `all` shorthand sets (32.c): the supported-property
-// list minus direction/unicode-bidi (spec-excluded) and `all` itself.
-// Custom properties are never set by `all`.
+// Properties the `all` shorthand sets (32.c/33.c): the registry minus
+// direction/unicode-bidi (spec-excluded) and `all` itself. Custom
+// properties are never set by `all`.
 function AllShorthandPropertyNames: TArray<string>;
 var
+  Reg: TGpCssPropertyInfoList;
   I: Integer;
   Name: string;
 begin
   Result := nil;
-  for I := Low(GSupportedPropertyNames) to High(GSupportedPropertyNames) do
+  Reg := TGpCss.PropertyRegistry;
+  for I := 0 to High(Reg) do
   begin
-    Name := GSupportedPropertyNames[I];
+    Name := Reg[I].Name;
     if (Name = 'direction') or (Name = 'unicode-bidi') or (Name = 'all') then
       Continue;
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := Name;
+  end;
+end;
+
+// ---------- property registry (33.c) ----------
+
+var
+  GPropertyRegistryCache: TGpCssPropertyInfoList = nil;
+
+class function TGpCss.PropertyRegistry: TGpCssPropertyInfoList;
+  procedure Add(const AName, AInitial: string; const AKind: TGpCssPropertyKind;
+    const AInherited, AAnimatable, ALayout, AStaged: Boolean; const AKeywords: string = '');
+  var
+    Info: TGpCssPropertyInfo;
+  begin
+    Info.Name := AName;
+    Info.Kind := AKind;
+    Info.IsInherited := AInherited;
+    Info.Initial := AInitial;
+    Info.Animatable := AAnimatable;
+    Info.LayoutImplemented := ALayout;
+    Info.Staged := AStaged;
+    if AKeywords <> '' then
+      Info.Keywords := SplitTopLevelChar(AKeywords, ',')
+    else
+      Info.Keywords := nil;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Info;
+  end;
+
+const
+  BorderStyleKw = 'none,hidden,dotted,dashed,solid,double,groove,ridge,inset,outset';
+  OverflowKw = 'visible,hidden,scroll,auto,clip';
+  AlignKw = 'normal,stretch,baseline,center,start,end,flex-start,flex-end,space-between,space-around,space-evenly,self-start,self-end';
+  BoxKw = 'border-box,padding-box,content-box';
+
+begin
+  if GPropertyRegistryCache <> nil then
+    Exit(GPropertyRegistryCache);
+  Result := nil;
+  // inherited subset (order matches the pre-registry Gp.Style staged list)
+  Add('color', 'canvastext', gpCssPropColor, True, True, False, True);
+  Add('font-family', 'sans-serif', gpCssPropString, True, False, False, True);
+  Add('font-size', 'medium', gpCssPropLengthPct, True, True, True, True, 'xx-small,x-small,small,medium,large,x-large,xx-large,xxx-large,smaller,larger');
+  Add('font-weight', 'normal', gpCssPropKeyword, True, True, False, True, 'normal,bold,bolder,lighter');
+  Add('font-style', 'normal', gpCssPropKeyword, True, False, False, True, 'normal,italic,oblique');
+  Add('font-variant', 'normal', gpCssPropAny, True, False, False, True);
+  Add('line-height', 'normal', gpCssPropLengthPct, True, True, False, True, 'normal');
+  Add('letter-spacing', 'normal', gpCssPropLengthPct, True, True, False, True, 'normal');
+  Add('word-spacing', 'normal', gpCssPropLengthPct, True, True, False, True, 'normal');
+  Add('text-align', 'start', gpCssPropKeyword, True, False, False, True, 'left,right,center,justify,start,end,match-parent');
+  Add('text-indent', '0', gpCssPropLengthPct, True, True, False, True);
+  Add('text-transform', 'none', gpCssPropKeyword, True, False, False, True, 'none,capitalize,uppercase,lowercase,full-width');
+  Add('white-space', 'normal', gpCssPropKeyword, True, False, True, True, 'normal,pre,nowrap,pre-wrap,pre-line,break-spaces');
+  Add('word-break', 'normal', gpCssPropKeyword, True, False, False, True, 'normal,break-all,keep-all,break-word');
+  Add('overflow-wrap', 'normal', gpCssPropKeyword, True, False, False, True, 'normal,break-word,anywhere');
+  Add('direction', 'ltr', gpCssPropKeyword, True, False, False, True, 'ltr,rtl');
+  Add('writing-mode', 'horizontal-tb', gpCssPropKeyword, True, False, False, True, 'horizontal-tb,vertical-rl,vertical-lr,sideways-rl,sideways-lr');
+  Add('list-style-type', 'disc', gpCssPropAny, True, False, False, True);
+  Add('list-style-position', 'outside', gpCssPropKeyword, True, False, False, True, 'inside,outside');
+  Add('list-style-image', 'none', gpCssPropString, True, False, False, True);
+  Add('visibility', 'visible', gpCssPropKeyword, True, True, False, True, 'visible,hidden,collapse');
+  Add('cursor', 'auto', gpCssPropAny, True, True, False, True);
+  Add('border-collapse', 'separate', gpCssPropKeyword, True, False, False, True, 'separate,collapse');
+  Add('caption-side', 'top', gpCssPropKeyword, True, False, False, True, 'top,bottom,left,right');
+  Add('empty-cells', 'show', gpCssPropKeyword, True, False, False, True, 'show,hide');
+  // non-inherited subset (same order as the pre-registry staged list)
+  Add('display', 'inline', gpCssPropKeyword, False, False, True, True,
+    'inline,block,inline-block,none,flex,grid,inline-flex,inline-grid,table,table-row,table-cell,table-caption,table-column,table-column-group,table-row-group,table-header-group,table-footer-group,list-item,contents,flow-root,run-in,ruby,ruby-base,ruby-text');
+  Add('position', 'static', gpCssPropKeyword, False, False, True, True, 'static,relative,absolute,fixed,sticky');
+  Add('top', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('right', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('bottom', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('left', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('float', 'none', gpCssPropKeyword, False, False, False, True, 'none,left,right,inline-start,inline-end');
+  Add('clear', 'none', gpCssPropKeyword, False, False, False, True, 'none,left,right,both,inline-start,inline-end');
+  Add('width', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('height', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('min-width', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('max-width', 'none', gpCssPropLengthPctAuto, False, True, True, True, 'none,auto');
+  Add('min-height', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('max-height', 'none', gpCssPropLengthPctAuto, False, True, True, True, 'none,auto');
+  Add('margin-top', '0', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('margin-right', '0', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('margin-bottom', '0', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('margin-left', '0', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('margin', '0', gpCssPropAny, False, True, True, True);
+  Add('padding-top', '0', gpCssPropLengthPct, False, True, True, True);
+  Add('padding-right', '0', gpCssPropLengthPct, False, True, True, True);
+  Add('padding-bottom', '0', gpCssPropLengthPct, False, True, True, True);
+  Add('padding-left', '0', gpCssPropLengthPct, False, True, True, True);
+  Add('padding', '0', gpCssPropAny, False, True, True, True);
+  Add('border-top-width', 'medium', gpCssPropLength, False, True, True, True, 'thin,medium,thick');
+  Add('border-right-width', 'medium', gpCssPropLength, False, True, True, True, 'thin,medium,thick');
+  Add('border-bottom-width', 'medium', gpCssPropLength, False, True, True, True, 'thin,medium,thick');
+  Add('border-left-width', 'medium', gpCssPropLength, False, True, True, True, 'thin,medium,thick');
+  Add('border-width', 'medium', gpCssPropAny, False, True, True, True);
+  Add('border-top-style', 'none', gpCssPropKeyword, False, False, True, True, BorderStyleKw);
+  Add('border-right-style', 'none', gpCssPropKeyword, False, False, True, True, BorderStyleKw);
+  Add('border-bottom-style', 'none', gpCssPropKeyword, False, False, True, True, BorderStyleKw);
+  Add('border-left-style', 'none', gpCssPropKeyword, False, False, True, True, BorderStyleKw);
+  Add('border-style', 'none', gpCssPropAny, False, False, True, True);
+  Add('border-top-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
+  Add('border-right-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
+  Add('border-bottom-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
+  Add('border-left-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
+  Add('border-color', 'currentcolor', gpCssPropAny, False, True, False, True);
+  Add('background-color', 'transparent', gpCssPropColor, False, True, False, True);
+  Add('background-image', 'none', gpCssPropString, False, True, False, True);
+  Add('background-position', '0% 0%', gpCssPropAny, False, True, False, True);
+  Add('background-repeat', 'repeat', gpCssPropKeyword, False, False, False, True, 'repeat,repeat-x,repeat-y,no-repeat,space,round');
+  Add('background-size', 'auto', gpCssPropAny, False, True, False, True);
+  Add('opacity', '1', gpCssPropNumber, False, True, False, True);
+  Add('z-index', 'auto', gpCssPropInteger, False, True, False, True, 'auto');
+  Add('overflow', 'visible', gpCssPropAny, False, False, True, True);
+  Add('overflow-x', 'visible', gpCssPropKeyword, False, False, True, True, OverflowKw);
+  Add('overflow-y', 'visible', gpCssPropKeyword, False, False, True, True, OverflowKw);
+  Add('vertical-align', 'baseline', gpCssPropLengthPct, False, True, False, True, 'baseline,sub,super,text-top,text-bottom,middle,top,bottom');
+  Add('text-decoration-line', 'none', gpCssPropKeyword, False, False, False, True, 'none,underline,overline,line-through,blink');
+  Add('text-decoration-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
+  Add('text-decoration-style', 'solid', gpCssPropKeyword, False, False, False, True, 'solid,double,dotted,dashed,wavy');
+  Add('box-sizing', 'content-box', gpCssPropKeyword, False, False, True, True, 'content-box,border-box');
+  Add('clip-path', 'none', gpCssPropAny, False, True, False, True);
+  Add('transform', 'none', gpCssPropAny, False, True, False, True);
+  Add('pointer-events', 'auto', gpCssPropKeyword, False, False, False, True, 'auto,none,visiblepainted,visiblefill,visiblestroke,visible,color,fill,stroke,painted');
+  Add('user-select', 'auto', gpCssPropKeyword, False, False, False, True, 'auto,none,text,contain,all');
+  Add('content', 'normal', gpCssPropAny, False, False, False, True);
+  // 33.a additions: longhands emitted by Gp.Style (Staged) […]
+  Add('background-attachment', 'scroll', gpCssPropKeyword, False, False, False, True, 'scroll,fixed,local');
+  Add('background-origin', 'padding-box', gpCssPropKeyword, False, False, False, True, BoxKw);
+  Add('background-clip', 'border-box', gpCssPropKeyword, False, False, False, True, BoxKw + ',text');
+  Add('font-stretch', 'normal', gpCssPropAny, True, False, False, True);
+  Add('font-variant-caps', 'normal', gpCssPropKeyword, True, False, False, True, 'normal,small-caps,all-small-caps,petite-caps,all-petite-caps,unicase,titling-caps');
+  Add('border-top-left-radius', '0', gpCssPropLengthPct, False, True, False, True);
+  Add('border-top-right-radius', '0', gpCssPropLengthPct, False, True, False, True);
+  Add('border-bottom-right-radius', '0', gpCssPropLengthPct, False, True, False, True);
+  Add('border-bottom-left-radius', '0', gpCssPropLengthPct, False, True, False, True);
+  Add('outline-width', 'medium', gpCssPropLength, False, True, False, True, 'thin,medium,thick');
+  Add('outline-style', 'none', gpCssPropKeyword, False, False, False, True, BorderStyleKw);
+  Add('outline-color', 'invert', gpCssPropColor, False, True, False, True, 'invert,auto');
+  Add('outline-offset', '0', gpCssPropLength, False, True, False, True);
+  Add('flex-grow', '0', gpCssPropNumber, False, True, False, True);
+  Add('flex-shrink', '1', gpCssPropNumber, False, True, False, True);
+  Add('flex-basis', 'auto', gpCssPropLengthPctAuto, False, True, False, True, 'auto,content,min-content,max-content,fit-content');
+  Add('flex-direction', 'row', gpCssPropKeyword, False, False, False, True, 'row,row-reverse,column,column-reverse');
+  Add('flex-wrap', 'nowrap', gpCssPropKeyword, False, False, False, True, 'nowrap,wrap,wrap-reverse');
+  Add('row-gap', 'normal', gpCssPropLengthPct, False, True, False, True, 'normal');
+  Add('column-gap', 'normal', gpCssPropLengthPct, False, True, False, True, 'normal');
+  Add('align-content', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
+  Add('justify-content', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
+  Add('align-items', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
+  Add('justify-items', 'normal', gpCssPropKeyword, False, False, False, True, AlignKw);
+  Add('align-self', 'auto', gpCssPropKeyword, False, False, False, True, AlignKw + ',auto');
+  Add('justify-self', 'auto', gpCssPropKeyword, False, False, False, True, AlignKw + ',auto');
+  Add('text-decoration-thickness', 'auto', gpCssPropLengthPct, False, True, False, True, 'auto,from-font');
+  Add('transition-property', 'all', gpCssPropAny, False, False, False, True);
+  Add('transition-duration', '0s', gpCssPropTime, False, True, False, True);
+  Add('transition-timing-function', 'ease', gpCssPropAny, False, True, False, True);
+  Add('transition-delay', '0s', gpCssPropTime, False, False, False, True);
+  Add('animation-name', 'none', gpCssPropString, False, False, False, True);
+  Add('animation-duration', '0s', gpCssPropTime, False, True, False, True);
+  Add('animation-timing-function', 'ease', gpCssPropAny, False, True, False, True);
+  Add('animation-delay', '0s', gpCssPropTime, False, False, False, True);
+  Add('animation-iteration-count', '1', gpCssPropNumber, False, False, False, True, 'infinite');
+  Add('animation-direction', 'normal', gpCssPropKeyword, False, False, False, True, 'normal,reverse,alternate,alternate-reverse');
+  Add('animation-fill-mode', 'none', gpCssPropKeyword, False, False, False, True, 'none,forwards,backwards,both');
+  Add('animation-play-state', 'running', gpCssPropKeyword, False, False, False, True, 'running,paused');
+  // shorthands (registry entries for validation/support; not emitted)
+  Add('background', '', gpCssPropAny, False, True, False, False);
+  Add('font', '', gpCssPropAny, False, True, False, False);
+  Add('border-top', '', gpCssPropAny, False, True, False, False);
+  Add('border-right', '', gpCssPropAny, False, True, False, False);
+  Add('border-bottom', '', gpCssPropAny, False, True, False, False);
+  Add('border-left', '', gpCssPropAny, False, True, False, False);
+  Add('border-radius', '', gpCssPropAny, False, True, False, False);
+  Add('inset', '', gpCssPropAny, False, True, False, False);
+  Add('list-style', '', gpCssPropAny, False, False, False, False);
+  Add('outline', '', gpCssPropAny, False, True, False, False);
+  Add('flex', '', gpCssPropAny, False, True, False, False);
+  Add('flex-flow', '', gpCssPropAny, False, False, False, False);
+  Add('gap', '', gpCssPropAny, False, True, False, False);
+  Add('place-content', '', gpCssPropAny, False, False, False, False);
+  Add('place-items', '', gpCssPropAny, False, False, False, False);
+  Add('place-self', '', gpCssPropAny, False, False, False, False);
+  Add('text-decoration', '', gpCssPropAny, False, False, False, False);
+  Add('transition', '', gpCssPropAny, False, True, False, False);
+  Add('animation', '', gpCssPropAny, False, True, False, False);
+  Add('border', '', gpCssPropAny, False, True, False, False);
+  Add('all', '', gpCssPropAny, False, False, False, False);
+  // registry-only extras (validation/support; not emitted by Gp.Style)
+  Add('aspect-ratio', 'auto', gpCssPropAny, False, True, False, False);
+  Add('object-fit', 'fill', gpCssPropKeyword, False, False, False, False, 'fill,contain,cover,none,scale-down');
+  Add('object-position', '50% 50%', gpCssPropAny, False, True, False, False);
+  Add('resize', 'none', gpCssPropKeyword, False, False, False, False, 'none,both,horizontal,vertical');
+  Add('table-layout', 'auto', gpCssPropKeyword, False, False, False, False, 'auto,fixed');
+  Add('border-spacing', '0', gpCssPropLengthPct, False, True, False, False);
+  Add('text-overflow', 'clip', gpCssPropKeyword, False, False, False, False, 'clip,ellipsis');
+  Add('unicode-bidi', 'normal', gpCssPropKeyword, False, False, False, False, 'normal,embed,isolate,bidi-override,isolate-override,plaintext');
+  Add('mix-blend-mode', 'normal', gpCssPropKeyword, False, False, False, False, 'normal,multiply,screen,overlay,darken,lighten,color-dodge,color-burn,hard-light,soft-light,difference,exclusion,hue,saturation,color,luminosity');
+  Add('isolation', 'auto', gpCssPropKeyword, False, False, False, False, 'auto,isolate');
+  Add('filter', 'none', gpCssPropAny, False, True, False, False);
+  Add('box-shadow', 'none', gpCssPropAny, False, True, False, False);
+  Add('transform-origin', '50% 50%', gpCssPropAny, False, True, False, False);
+  Add('order', '0', gpCssPropInteger, False, True, False, False);
+  Add('quotes', 'auto', gpCssPropAny, True, False, False, False);
+  Add('counter-increment', 'none', gpCssPropAny, False, False, False, False);
+  Add('counter-reset', 'none', gpCssPropAny, False, False, False, False);
+  Add('counter-set', 'none', gpCssPropAny, False, False, False, False);
+  Add('contain', 'none', gpCssPropAny, False, False, False, False);
+  Add('will-change', 'auto', gpCssPropAny, False, False, False, False);
+  Add('appearance', 'none', gpCssPropAny, False, False, False, False);
+  Add('scroll-behavior', 'auto', gpCssPropKeyword, False, False, False, False, 'auto,smooth');
+  Add('overscroll-behavior', 'auto', gpCssPropAny, False, False, False, False);
+  Add('grid', '', gpCssPropAny, False, False, False, False);
+  Add('grid-template-columns', 'none', gpCssPropAny, False, True, False, False);
+  Add('grid-template-rows', 'none', gpCssPropAny, False, True, False, False);
+  Add('grid-column', 'auto', gpCssPropAny, False, False, False, False);
+  Add('grid-row', 'auto', gpCssPropAny, False, False, False, False);
+  Add('grid-area', 'auto', gpCssPropAny, False, False, False, False);
+  Add('grid-template', '', gpCssPropAny, False, False, False, False);
+  GPropertyRegistryCache := Result;
+end;
+
+class function TGpCss.FindProperty(const AName: string; out AInfo: TGpCssPropertyInfo): Boolean;
+var
+  Reg: TGpCssPropertyInfoList;
+  I: Integer;
+  Key: string;
+begin
+  Result := False;
+  AInfo := Default(TGpCssPropertyInfo);
+  Key := AsciiLower(Trim(AName));
+  if (Key = '') or ((Length(Key) >= 2) and (Key[1] = '-') and (Key[2] = '-')) then
+    Exit;
+  Reg := PropertyRegistry;
+  for I := 0 to High(Reg) do
+    if Reg[I].Name = Key then
+    begin
+      AInfo := Reg[I];
+      Exit(True);
+    end;
+end;
+
+class function TGpCss.ValidatePropertyValue(const AInfo: TGpCssPropertyInfo; const AValue: string): Boolean;
+var
+  V, L: string;
+  Tokens: TArray<string>;
+  I: Integer;
+  U: string;
+  Num: Double;
+
+  function InKeywords(const AToken: string): Boolean;
+  var
+    J: Integer;
+  begin
+    Result := False;
+    for J := 0 to High(AInfo.Keywords) do
+      if AInfo.Keywords[J] = AsciiLower(AToken) then
+        Exit(True);
+  end;
+
+  function IsPercentageToken(const AToken: string): Boolean;
+  begin
+    Result := SplitNumberUnit(AToken, U) and (U = '%');
+  end;
+
+begin
+  Result := False;
+  V := Trim(AValue);
+  L := AsciiLower(V);
+  if V = '' then
+    Exit;
+  if IsCssWideKeywordText(V) then
+    Exit(True);
+  if (AInfo.Kind = gpCssPropAny) or (AInfo.Kind = gpCssPropString) then
+    Exit(True);
+  if InKeywords(V) then
+    Exit(True);
+  Tokens := SplitValueTopLevelSpace(V);
+  if Length(Tokens) = 0 then
+    Exit;
+  case AInfo.Kind of
+    gpCssPropKeyword:
+      begin
+        // font-weight also accepts a number in 1..1000
+        if (AInfo.Name = 'font-weight') and (Length(Tokens) = 1) and
+          TryParseDotFloat(Tokens[0], Num) and (Num >= 1) and (Num <= 1000) then
+          Exit(True);
+        for I := 0 to High(Tokens) do
+          if not InKeywords(Tokens[I]) then
+            Exit(False);
+        Result := True;
+      end;
+    gpCssPropLength:
+      begin
+        for I := 0 to High(Tokens) do
+          if not IsLengthToken(Tokens[I]) then
+            Exit(False);
+        Result := True;
+      end;
+    gpCssPropLengthPct:
+      begin
+        // line-height also accepts a plain number
+        if (AInfo.Name = 'line-height') and (Length(Tokens) = 1) and TryParseDotFloat(Tokens[0], Num) then
+          Exit(True);
+        for I := 0 to High(Tokens) do
+          if not (IsLengthToken(Tokens[I]) or IsPercentageToken(Tokens[I])) then
+            Exit(False);
+        Result := True;
+      end;
+    gpCssPropLengthPctAuto:
+      begin
+        for I := 0 to High(Tokens) do
+          if not (IsLengthToken(Tokens[I]) or IsPercentageToken(Tokens[I]) or InKeywords(Tokens[I])) then
+            Exit(False);
+        Result := True;
+      end;
+    gpCssPropNumber:
+      begin
+        for I := 0 to High(Tokens) do
+        begin
+          if InKeywords(Tokens[I]) then
+            Continue;
+          if (AInfo.Name = 'opacity') and IsPercentageToken(Tokens[I]) then
+            Continue;
+          if not TryParseDotFloat(Tokens[I], Num) then
+            Exit(False);
+        end;
+        Result := True;
+      end;
+    gpCssPropInteger:
+      begin
+        for I := 0 to High(Tokens) do
+        begin
+          if InKeywords(Tokens[I]) then
+            Continue;
+          if not (TryParseDotFloat(Tokens[I], Num) and (Num = Round(Num)) and (Pos('.', Trim(Tokens[I])) = 0)) then
+            Exit(False);
+        end;
+        Result := True;
+      end;
+    gpCssPropColor:
+      // staged token check (same as @property syntax validation): hex
+      // forms, rgb/hsl-family functions, or a bare ident keyword
+      Result := IsColorToken(V);
+    gpCssPropTime:
+      begin
+        for I := 0 to High(Tokens) do
+        begin
+          if InKeywords(Tokens[I]) then
+            Continue;
+          if not SplitNumberUnit(Tokens[I], U) then
+            Exit(False);
+          if not ((U = 's') or (U = 'ms') or ((U = '') and TryParseDotFloat(Tokens[I], Num) and (Num = 0))) then
+            Exit(False);
+        end;
+        Result := True;
+      end;
+  else
+    Result := True;
   end;
 end;
 
@@ -6581,9 +7694,17 @@ begin
 end;
 
 class function TGpCss.SupportsPropertyValue(const AProperty, AValue: string): Boolean;
-// CSS.supports(property, value): single-declaration test
+// CSS.supports(property, value): single-declaration test. Registry
+// properties validate against their grammar kind (33.b/33.c feeds
+// 34.a); anything else falls back to the staged @supports evaluation.
+var
+  Info: TGpCssPropertyInfo;
 begin
-  Result := (Trim(AProperty) <> '') and SupportsEval('(' + Trim(AProperty) + ':' + Trim(AValue) + ')');
+  if Trim(AProperty) = '' then
+    Exit(False);
+  if FindProperty(AProperty, Info) then
+    Exit(ValidatePropertyValue(Info, AValue));
+  Result := SupportsEval('(' + Trim(AProperty) + ':' + Trim(AValue) + ')');
 end;
 
 // ---------- `@media` ----------

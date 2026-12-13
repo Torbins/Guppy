@@ -90,6 +90,10 @@ type
 
 implementation
 
+uses
+  Gp.Color, // modern color computed-value serialization (33.b/33.d)
+  System.Math; // Min/Max for viewport units
+
 function IsCustomProperty(const Name: string): Boolean; inline;
 begin
   Result := (Length(Name) >= 2) and (Name[1] = '-') and (Name[2] = '-');
@@ -117,6 +121,414 @@ begin
     Result := AsciiLower(Name);
 end;
 
+// ---------- typed length evaluation (33.b) ----------
+// Lengths resolve to px at computed-value time: em against the
+// property's font-size basis (parent for font-size itself), rem
+// against the root element's font-size, vw/vh against the media
+// context viewport, % only where a basis exists (font-size against
+// the parent, line-height against own font-size; elsewhere % stays
+// specified per spec). ch/ex use a 0.5em approximation (no font
+// metrics in Gp.Text yet — staged).
+
+type
+  TGpLengthContext = record
+    EmPx: Double;
+    RemPx: Double;
+    PercentBasisPx: Double;
+    PercentOk: Boolean;
+    ViewportW: Double;
+    ViewportH: Double;
+  end;
+
+  TGpCssNumber = record
+    V: Double;
+    IsLength: Boolean;
+  end;
+
+function FormatPxValue(const AV: Double): string;
+var
+  S: string;
+  Fmt: TFormatSettings;
+begin
+  Fmt := TFormatSettings.Create;
+  Fmt.DecimalSeparator := '.';
+  S := FloatToStr(Round(AV * 10000) / 10000, Fmt);
+  Result := S + 'px';
+end;
+
+function TryEvalLengthExpr(const AValue: string; const ACtx: TGpLengthContext; out APx: Double): Boolean;
+var
+  S: string;
+  PosIdx: Integer;
+  Failed: Boolean;
+
+  procedure SkipWs;
+  begin
+    while (PosIdx <= Length(S)) and (S[PosIdx] <= ' ') do
+      Inc(PosIdx);
+  end;
+
+  function ParseExpr: TGpCssNumber; forward;
+
+  function ParseAtom: TGpCssNumber;
+  var
+    Start, I: Integer;
+    NumStr, UnitStr: string;
+    Num: Double;
+    Fmt: TFormatSettings;
+    FuncName: string;
+    Args: TArray<TGpCssNumber>;
+    Arg: TGpCssNumber;
+  begin
+    Result.V := 0;
+    Result.IsLength := False;
+    SkipWs;
+    if Failed then
+      Exit;
+    if PosIdx > Length(S) then
+    begin
+      Failed := True;
+      Exit;
+    end;
+    if S[PosIdx] = '(' then
+    begin
+      Inc(PosIdx);
+      Result := ParseExpr;
+      SkipWs;
+      if (PosIdx > Length(S)) or (S[PosIdx] <> ')') then
+        Failed := True
+      else
+        Inc(PosIdx);
+      Exit;
+    end;
+    // function?
+    Start := PosIdx;
+    while (PosIdx <= Length(S)) and (CharInSet(S[PosIdx], ['a'..'z', 'A'..'Z', '-'])) do
+      Inc(PosIdx);
+    if (PosIdx <= Length(S)) and (S[PosIdx] = '(') and (PosIdx > Start) then
+    begin
+      FuncName := AsciiLower(Copy(S, Start, PosIdx - Start));
+      Inc(PosIdx); // past '('
+      Args := nil;
+      SkipWs;
+      if (PosIdx <= Length(S)) and (S[PosIdx] = ')') then
+      begin
+        Inc(PosIdx);
+        Failed := True;
+        Exit;
+      end;
+      while True do
+      begin
+        Arg := ParseExpr;
+        if Failed then
+          Exit;
+        SetLength(Args, Length(Args) + 1);
+        Args[High(Args)] := Arg;
+        SkipWs;
+        if (PosIdx <= Length(S)) and (S[PosIdx] = ',') then
+        begin
+          Inc(PosIdx);
+          Continue;
+        end;
+        Break;
+      end;
+      SkipWs;
+      if (PosIdx > Length(S)) or (S[PosIdx] <> ')') then
+      begin
+        Failed := True;
+        Exit;
+      end;
+      Inc(PosIdx);
+      if FuncName = 'calc' then
+      begin
+        if Length(Args) <> 1 then
+        begin
+          Failed := True;
+          Exit;
+        end;
+        Result := Args[0];
+      end
+      else if FuncName = 'min' then
+      begin
+        if Length(Args) = 0 then
+        begin
+          Failed := True;
+          Exit;
+        end;
+        Result := Args[0];
+        for I := 1 to High(Args) do
+        begin
+          if Args[I].IsLength <> Result.IsLength then
+            Failed := True;
+          if Args[I].V < Result.V then
+            Result := Args[I];
+        end;
+      end
+      else if FuncName = 'max' then
+      begin
+        if Length(Args) = 0 then
+        begin
+          Failed := True;
+          Exit;
+        end;
+        Result := Args[0];
+        for I := 1 to High(Args) do
+        begin
+          if Args[I].IsLength <> Result.IsLength then
+            Failed := True;
+          if Args[I].V > Result.V then
+            Result := Args[I];
+        end;
+      end
+      else if FuncName = 'clamp' then
+      begin
+        if Length(Args) <> 3 then
+        begin
+          Failed := True;
+          Exit;
+        end;
+        Result := Args[1];
+        if Args[0].IsLength <> Result.IsLength then
+          Failed := True;
+        if Args[2].IsLength <> Result.IsLength then
+          Failed := True;
+        if Result.V < Args[0].V then
+          Result := Args[0];
+        if Result.V > Args[2].V then
+          Result := Args[2];
+      end
+      else
+        Failed := True;
+      Exit;
+    end;
+    PosIdx := Start;
+    // number with optional unit / %
+    I := PosIdx;
+    if (I <= Length(S)) and ((S[I] = '+') or (S[I] = '-')) then
+      Inc(I);
+    var SeenDigit := False;
+    while (I <= Length(S)) and (((S[I] >= '0') and (S[I] <= '9')) or (S[I] = '.')) do
+    begin
+      if (S[I] >= '0') and (S[I] <= '9') then
+        SeenDigit := True;
+      Inc(I);
+    end;
+    if not SeenDigit then
+    begin
+      Failed := True;
+      Exit;
+    end;
+    NumStr := Copy(S, PosIdx, I - PosIdx);
+    Fmt := TFormatSettings.Create;
+    Fmt.DecimalSeparator := '.';
+    Fmt.ThousandSeparator := #0;
+    if not TryStrToFloat(NumStr, Num, Fmt) then
+    begin
+      Failed := True;
+      Exit;
+    end;
+    PosIdx := I;
+    Start := PosIdx;
+    while (PosIdx <= Length(S)) and (CharInSet(S[PosIdx], ['a'..'z', 'A'..'Z', '%'])) do
+      Inc(PosIdx);
+    UnitStr := AsciiLower(Copy(S, Start, PosIdx - Start));
+    Result.V := Num;
+    Result.IsLength := UnitStr <> '';
+    if UnitStr = '' then
+      Exit;
+    if UnitStr = '%' then
+    begin
+      if not ACtx.PercentOk then
+      begin
+        Failed := True;
+        Exit;
+      end;
+      Result.V := Num / 100 * ACtx.PercentBasisPx;
+    end
+    else if UnitStr = 'px' then
+      Result.V := Num
+    else if UnitStr = 'em' then
+      Result.V := Num * ACtx.EmPx
+    else if UnitStr = 'rem' then
+      Result.V := Num * ACtx.RemPx
+    else if UnitStr = 'vw' then
+    begin
+      if ACtx.ViewportW <= 0 then Failed := True
+      else Result.V := Num * ACtx.ViewportW / 100;
+    end
+    else if UnitStr = 'vh' then
+    begin
+      if ACtx.ViewportH <= 0 then Failed := True
+      else Result.V := Num * ACtx.ViewportH / 100;
+    end
+    else if UnitStr = 'vmin' then
+    begin
+      if (ACtx.ViewportW <= 0) or (ACtx.ViewportH <= 0) then Failed := True
+      else Result.V := Num * Min(ACtx.ViewportW, ACtx.ViewportH) / 100;
+    end
+    else if UnitStr = 'vmax' then
+    begin
+      if (ACtx.ViewportW <= 0) or (ACtx.ViewportH <= 0) then Failed := True
+      else Result.V := Num * Max(ACtx.ViewportW, ACtx.ViewportH) / 100;
+    end
+    else if (UnitStr = 'svw') or (UnitStr = 'lvw') or (UnitStr = 'dvw') then
+    begin
+      if ACtx.ViewportW <= 0 then Failed := True
+      else Result.V := Num * ACtx.ViewportW / 100;
+    end
+    else if (UnitStr = 'svh') or (UnitStr = 'lvh') or (UnitStr = 'dvh') then
+    begin
+      if ACtx.ViewportH <= 0 then Failed := True
+      else Result.V := Num * ACtx.ViewportH / 100;
+    end
+    else if UnitStr = 'ch' then
+      Result.V := Num * ACtx.EmPx * 0.5 // staged approximation (no font metrics)
+    else if UnitStr = 'ex' then
+      Result.V := Num * ACtx.EmPx * 0.5 // staged approximation
+    else if UnitStr = 'pt' then
+      Result.V := Num * 96 / 72
+    else if UnitStr = 'pc' then
+      Result.V := Num * 16
+    else if UnitStr = 'in' then
+      Result.V := Num * 96
+    else if UnitStr = 'cm' then
+      Result.V := Num * 96 / 2.54
+    else if UnitStr = 'mm' then
+      Result.V := Num * 96 / 25.4
+    else if UnitStr = 'q' then
+      Result.V := Num * 96 / 101.6
+    else
+      Failed := True;
+  end;
+
+  function ParseFactor: TGpCssNumber;
+  var
+    Neg: Boolean;
+  begin
+    Neg := False;
+    SkipWs;
+    while (PosIdx <= Length(S)) and ((S[PosIdx] = '+') or (S[PosIdx] = '-')) do
+    begin
+      if S[PosIdx] = '-' then
+        Neg := not Neg;
+      Inc(PosIdx);
+      SkipWs;
+    end;
+    Result := ParseAtom;
+    if Neg then
+      Result.V := -Result.V;
+  end;
+
+  function ParseTerm: TGpCssNumber;
+  var
+    RHS: TGpCssNumber;
+  begin
+    Result := ParseFactor;
+    while True do
+    begin
+      SkipWs;
+      if Failed or (PosIdx > Length(S)) or ((S[PosIdx] <> '*') and (S[PosIdx] <> '/')) then
+        Break;
+      var Op := S[PosIdx];
+      Inc(PosIdx);
+      RHS := ParseFactor;
+      if Failed then
+        Break;
+      if Op = '*' then
+      begin
+        if Result.IsLength and RHS.IsLength then
+          Failed := True;
+        Result.V := Result.V * RHS.V;
+        Result.IsLength := Result.IsLength or RHS.IsLength;
+      end
+      else
+      begin
+        if RHS.IsLength or (RHS.V = 0) then
+          Failed := True;
+        Result.V := Result.V / RHS.V;
+      end;
+    end;
+  end;
+
+  function ParseExpr: TGpCssNumber;
+  var
+    RHS: TGpCssNumber;
+  begin
+    Result := ParseTerm;
+    while True do
+    begin
+      SkipWs;
+      if Failed or (PosIdx > Length(S)) or ((S[PosIdx] <> '+') and (S[PosIdx] <> '-')) then
+        Break;
+      var Op := S[PosIdx];
+      Inc(PosIdx);
+      RHS := ParseTerm;
+      if Failed then
+        Break;
+      if Result.IsLength <> RHS.IsLength then
+      begin
+        Failed := True;
+        Break;
+      end;
+      if Op = '+' then
+        Result.V := Result.V + RHS.V
+      else
+        Result.V := Result.V - RHS.V;
+    end;
+  end;
+
+begin
+  APx := 0;
+  Result := False;
+  S := Trim(AValue);
+  if S = '' then
+    Exit;
+  PosIdx := 1;
+  Failed := False;
+  var Res := ParseExpr;
+  SkipWs;
+  if Failed or (PosIdx <= Length(S)) then
+    Exit;
+  APx := Res.V;
+  Result := True;
+end;
+
+// Absolute font-size keywords (UA-dependent in spec; staged table)
+function FontSizeKeywordPx(const ALower: string; const AParentPx: Double; out APx: Double): Boolean;
+begin
+  Result := True;
+  if ALower = 'xx-small' then APx := 9
+  else if ALower = 'x-small' then APx := 10
+  else if ALower = 'small' then APx := 13
+  else if ALower = 'medium' then APx := 16
+  else if ALower = 'large' then APx := 18
+  else if ALower = 'x-large' then APx := 24
+  else if ALower = 'xx-large' then APx := 32
+  else if ALower = 'xxx-large' then APx := 48
+  else if ALower = 'smaller' then APx := AParentPx / 1.2
+  else if ALower = 'larger' then APx := AParentPx * 1.2
+  else
+    Result := False;
+end;
+
+function FontSizeValueToPx(const AValue: string; const AParentPx, ARemPx, AW, AH: Double): Double;
+var
+  Ctx: TGpLengthContext;
+  Px: Double;
+begin
+  Result := -1;
+  if FontSizeKeywordPx(AsciiLower(Trim(AValue)), AParentPx, Result) then
+    Exit;
+  Ctx.EmPx := AParentPx;
+  Ctx.RemPx := ARemPx;
+  Ctx.PercentBasisPx := AParentPx;
+  Ctx.PercentOk := True;
+  Ctx.ViewportW := AW;
+  Ctx.ViewportH := AH;
+  if TryEvalLengthExpr(AValue, Ctx, Px) then
+    Result := Px;
+end;
+
 // ---------- staged property table ----------
 
 function MakeProp(const N, Init: string; const Inh: Boolean): TGpStylePropInfo; inline;
@@ -127,95 +539,20 @@ begin
 end;
 
 class function TGpStyle.StagedProperties: TArray<TGpStylePropInfo>;
+var
+  Reg: TGpCssPropertyInfoList;
+  I: Integer;
 begin
-  Result := [
-    // inherited (subset)
-    MakeProp('color', 'canvastext', True),
-    MakeProp('font-family', 'sans-serif', True),
-    MakeProp('font-size', 'medium', True),
-    MakeProp('font-weight', 'normal', True),
-    MakeProp('font-style', 'normal', True),
-    MakeProp('font-variant', 'normal', True),
-    MakeProp('line-height', 'normal', True),
-    MakeProp('letter-spacing', 'normal', True),
-    MakeProp('word-spacing', 'normal', True),
-    MakeProp('text-align', 'start', True),
-    MakeProp('text-indent', '0', True),
-    MakeProp('text-transform', 'none', True),
-    MakeProp('white-space', 'normal', True),
-    MakeProp('word-break', 'normal', True),
-    MakeProp('overflow-wrap', 'normal', True),
-    MakeProp('direction', 'ltr', True),
-    MakeProp('writing-mode', 'horizontal-tb', True),
-    MakeProp('list-style-type', 'disc', True),
-    MakeProp('list-style-position', 'outside', True),
-    MakeProp('list-style-image', 'none', True),
-    MakeProp('visibility', 'visible', True),
-    MakeProp('cursor', 'auto', True),
-    MakeProp('border-collapse', 'separate', True),
-    MakeProp('caption-side', 'top', True),
-    MakeProp('empty-cells', 'show', True),
-    // not inherited (subset)
-    MakeProp('display', 'inline', False),
-    MakeProp('position', 'static', False),
-    MakeProp('top', 'auto', False),
-    MakeProp('right', 'auto', False),
-    MakeProp('bottom', 'auto', False),
-    MakeProp('left', 'auto', False),
-    MakeProp('float', 'none', False),
-    MakeProp('clear', 'none', False),
-    MakeProp('width', 'auto', False),
-    MakeProp('height', 'auto', False),
-    MakeProp('min-width', 'auto', False),
-    MakeProp('max-width', 'none', False),
-    MakeProp('min-height', 'auto', False),
-    MakeProp('max-height', 'none', False),
-    MakeProp('margin-top', '0', False),
-    MakeProp('margin-right', '0', False),
-    MakeProp('margin-bottom', '0', False),
-    MakeProp('margin-left', '0', False),
-    MakeProp('margin', '0', False),
-    MakeProp('padding-top', '0', False),
-    MakeProp('padding-right', '0', False),
-    MakeProp('padding-bottom', '0', False),
-    MakeProp('padding-left', '0', False),
-    MakeProp('padding', '0', False),
-    MakeProp('border-top-width', 'medium', False),
-    MakeProp('border-right-width', 'medium', False),
-    MakeProp('border-bottom-width', 'medium', False),
-    MakeProp('border-left-width', 'medium', False),
-    MakeProp('border-width', 'medium', False),
-    MakeProp('border-top-style', 'none', False),
-    MakeProp('border-right-style', 'none', False),
-    MakeProp('border-bottom-style', 'none', False),
-    MakeProp('border-left-style', 'none', False),
-    MakeProp('border-style', 'none', False),
-    MakeProp('border-top-color', 'currentcolor', False),
-    MakeProp('border-right-color', 'currentcolor', False),
-    MakeProp('border-bottom-color', 'currentcolor', False),
-    MakeProp('border-left-color', 'currentcolor', False),
-    MakeProp('border-color', 'currentcolor', False),
-    MakeProp('background-color', 'transparent', False),
-    MakeProp('background-image', 'none', False),
-    MakeProp('background-position', '0% 0%', False),
-    MakeProp('background-repeat', 'repeat', False),
-    MakeProp('background-size', 'auto', False),
-    MakeProp('opacity', '1', False),
-    MakeProp('z-index', 'auto', False),
-    MakeProp('overflow', 'visible', False),
-    MakeProp('overflow-x', 'visible', False),
-    MakeProp('overflow-y', 'visible', False),
-    MakeProp('vertical-align', 'baseline', False),
-    MakeProp('text-decoration-line', 'none', False),
-    MakeProp('text-decoration-color', 'currentcolor', False),
-    MakeProp('text-decoration-style', 'solid', False),
-    MakeProp('box-sizing', 'content-box', False),
-    MakeProp('clip-path', 'none', False),
-    MakeProp('transform', 'none', False),
-    MakeProp('pointer-events', 'auto', False),
-    MakeProp('user-select', 'auto', False),
-    MakeProp('content', 'normal', False)
-  ];
+  // Single source of truth (33.c): the Gp.Css property registry;
+  // Staged entries are the subset emitted in computed style.
+  Reg := TGpCss.PropertyRegistry;
+  Result := nil;
+  for I := 0 to High(Reg) do
+    if Reg[I].Staged then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := MakeProp(Reg[I].Name, Reg[I].Initial, Reg[I].IsInherited);
+    end;
 end;
 
 class function TGpStyle.IsInheritedProperty(const AName: string): Boolean;
@@ -756,6 +1093,10 @@ var
   // first pass: resolve custom properties (they may reference each other)
   CustomResolved: TGpComputedStyle;
   Regs: TGpCssRegisteredPropertyList;
+  // typed-value resolution state (33.b)
+  OwnFontPx: Double;
+  ParentFontPx: Double;
+  RemPxCache: Double;
 
   procedure AddItem(const AName, AValue: string);
   begin
@@ -787,6 +1128,92 @@ var
       Result := Regs[ARegIndex].InitialValue
     else
       Result := '';
+  end;
+
+  function RootFontSizePx: Double;
+  var
+    Top, N: TGpNode;
+    TopStyle: TGpComputedStyle;
+    Px: Double;
+  begin
+    Result := 16;
+    if AElement = nil then
+      Exit;
+    Top := AElement;
+    while (Top.Parent <> nil) and (Top.Parent.Kind = gpNodeElement) do
+      Top := Top.Parent;
+    if Top = AElement then
+      Exit; // root element itself: rem basis is the initial size
+    TopStyle := TGpStyle.ComputedStyleCtx(TGpElement(Top), ASheets, AMediaContext);
+    Px := FontSizeValueToPx(TopStyle.GetPropertyValue('font-size'), 16, 16, AMediaContext.Width, AMediaContext.Height);
+    if Px >= 0 then
+      Result := Px;
+  end;
+
+  function RemBasisPx: Double;
+  begin
+    if RemPxCache < 0 then
+      RemPxCache := RootFontSizePx;
+    Result := RemPxCache;
+  end;
+
+  // Typed computed values (33.b/33.d): resolves lengths/calc to px and
+  // canonicalizes modern functional colors; everything else passes
+  // through unchanged (keywords, %, authored color forms).
+  function TypedValue(const AName, AValue: string): string;
+  var
+    Info: TGpCssPropertyInfo;
+    Ctx: TGpLengthContext;
+    Px: Double;
+    Col: TGpColor;
+    LV: string;
+  begin
+    Result := AValue;
+    if not TGpCss.FindProperty(AName, Info) then
+      Exit;
+    if AName = 'font-size' then
+    begin
+      Px := FontSizeValueToPx(AValue, ParentFontPx, RemBasisPx, AMediaContext.Width, AMediaContext.Height);
+      if Px >= 0 then
+      begin
+        OwnFontPx := Px;
+        Result := FormatPxValue(Px);
+      end
+      else
+        OwnFontPx := ParentFontPx;
+      Exit;
+    end;
+    case Info.Kind of
+      gpCssPropLength, gpCssPropLengthPct, gpCssPropLengthPctAuto:
+        begin
+          Ctx.EmPx := OwnFontPx;
+          Ctx.RemPx := RemBasisPx;
+          Ctx.ViewportW := AMediaContext.Width;
+          Ctx.ViewportH := AMediaContext.Height;
+          if AName = 'line-height' then
+          begin
+            Ctx.PercentBasisPx := OwnFontPx;
+            Ctx.PercentOk := True;
+          end
+          else
+          begin
+            Ctx.PercentBasisPx := 0;
+            Ctx.PercentOk := False;
+          end;
+          if TryEvalLengthExpr(AValue, Ctx, Px) then
+            Result := FormatPxValue(Px);
+        end;
+      gpCssPropColor:
+        begin
+          LV := AsciiLower(Trim(AValue));
+          if (Copy(LV, 1, 4) = 'hsl(') or (Copy(LV, 1, 5) = 'hsla(') or
+            (Copy(LV, 1, 4) = 'hwb(') or (Copy(LV, 1, 4) = 'lab(') or
+            (Copy(LV, 1, 4) = 'lch(') or (Copy(LV, 1, 6) = 'oklab(') or
+            (Copy(LV, 1, 7) = 'oklch(') or (Copy(LV, 1, 6) = 'color(') then
+            if TGpColor.TryParseCssColor(AValue, Col) then
+              Result := Col.ToCssString;
+        end;
+    end;
   end;
 
 begin
@@ -930,6 +1357,15 @@ begin
 
   // ---- staged known properties ----
   // provider for var(): custom props + (for resolution) we use custom-only provider
+  ParentFontPx := 16;
+  if AHasParent and AParentStyle.HasProperty('font-size') then
+  begin
+    var PF := FontSizeValueToPx(AParentStyle.GetPropertyValue('font-size'), 16, 16, AMediaContext.Width, AMediaContext.Height);
+    if PF >= 0 then
+      ParentFontPx := PF;
+  end;
+  OwnFontPx := ParentFontPx;
+  RemPxCache := -1;
   for I := 0 to High(Props) do
   begin
     var PName := Props[I].Name;
@@ -990,6 +1426,11 @@ begin
         FinalValue := Props[I].Initial;
     end;
 
+    // typed computed values (33.b): lengths/calc resolve to px,
+    // font-size resolves first (sets OwnFontPx for the rest)
+    if Declared then
+      FinalValue := TypedValue(PName, FinalValue);
+
     AddItem(PName, FinalValue);
   end;
 
@@ -1005,7 +1446,7 @@ begin
       if PropKey(Props[KI].Name) = UKey then
         Known := True;
     if not Known then
-      AddItem(UName, TGpStyle.ResolveValue(Base.Items[UI].Value, CustomResolved, 0));
+      AddItem(UName, TypedValue(UName, TGpStyle.ResolveValue(Base.Items[UI].Value, CustomResolved, 0)));
   end;
 
   Result := TGpComputedStyle.Create(Items);

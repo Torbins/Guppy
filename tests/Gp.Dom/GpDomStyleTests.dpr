@@ -30,7 +30,9 @@ uses
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
-  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas';
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -53,7 +55,7 @@ begin
     Check(E.Style.GetPropertyValue('margin-top') = '4px', 'read margin-top');
     Check(E.Style.GetPropertyValue('COLOR') = 'red', 'case-insensitive name');
     Check(E.Style.GetPropertyValue('missing') = '', 'absent -> empty');
-    Check(E.Style.CssText = 'color: red; margin-top: 4px', 'cssText read');
+    Check(E.Style.CssText = 'color: red; margin-top: 4px;', 'cssText read normalized (33.d)');
 
     // SetProperty adds + updates
     E.Style.SetProperty('color', 'blue');
