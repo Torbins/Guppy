@@ -150,6 +150,9 @@ var
   Tag, Bg: string;
 begin
   if ABox.Kind = gpBoxNone then Exit;
+  // 36.b: inline text and markers have no paint item yet (text items are
+  // 39.b, driven by glyph runs from 38); skip their rects for now.
+  if (ABox.Kind = gpBoxInlineText) or (ABox.Kind = gpBoxMarker) then Exit;
   if ABox.Element <> nil then Tag := AsciiLowerLocal(ABox.Element.TagName) else Tag := '';
   AppendItem(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, ABox.Rect, Tag));
   // background-color: emit gpRenderBackground when set (not transparent/empty); staged, no paint order beyond

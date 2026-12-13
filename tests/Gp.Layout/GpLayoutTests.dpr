@@ -75,19 +75,20 @@ begin
     // root
     Check(Tree.Element <> nil, 'root element');
     Check(Tree.Element.TagName = 'body', 'root tag');
-    Check(Tree.ChildCount = 2, 'root children'); // <p> + <div>, text excluded
+    Check(Tree.ChildCount = 2, 'root children'); // <p> + <div> (no direct text under body)
     // <p class=x> styled
     Check(Tree.Child(0).Element.TagName = 'p', 'child p');
     Check(Tree.Child(0).Style.GetPropertyValue('color') = 'red', 'p color');
     Check(Tree.Child(0).Style.GetPropertyValue('font-weight') = 'bold', 'p.x font-weight');
-    // nested <span>
-    Check(Tree.Child(0).ChildCount = 1, 'p child count'); // span; text excluded
-    Check(Tree.Child(0).Child(0).Element.TagName = 'span', 'nested span');
-    Check(Tree.Child(0).Child(0).Style.GetPropertyValue('color') = 'blue', 'span color');
+    // nested <span> (36.a: text nodes are styled children too)
+    Check(Tree.Child(0).ChildCount = 2, 'p child count'); // text 'hi' + span
+    Check(Tree.Child(0).Child(0).IsText and (Tree.Child(0).Child(0).Text = 'hi'), 'p text child');
+    Check(Tree.Child(0).Child(1).Element.TagName = 'span', 'nested span');
+    Check(Tree.Child(0).Child(1).Style.GetPropertyValue('color') = 'blue', 'span color');
     // inherited color into span? span own color=blue wins; <div> inherits nothing set
     Check(Tree.Child(1).Element.TagName = 'div', 'child div');
-    // leaf has no element children
-    Check(Tree.Child(1).ChildCount = 0, 'leaf empty');
+    // div has only a text child
+    Check(Tree.Child(1).ChildCount = 1, 'div text child');
   finally
     Tree.Free;
     Sheet.Free;
@@ -102,10 +103,11 @@ begin
     var Box := BuildBoxTracked(Doc.QuerySelector('body'), Sheets);
     Check(Box.ChildCount = 2, 'box children (display:none pruned)');
     Check(Box.Child(0).Kind = gpBoxBlock, 'p block');
-    Check(Box.Child(0).ChildCount = 1, 'span child');
-    Check(Box.Child(0).Child(0).Kind = gpBoxInline, 'span inline');
+    Check(Box.Child(0).ChildCount = 2, 'p text + span children'); // 36.a
+    Check(Box.Child(0).Child(0).Kind = gpBoxInlineText, 'p text box');
+    Check(Box.Child(0).Child(1).Kind = gpBoxInline, 'span inline');
     Check(Box.Child(1).Kind = gpBoxBlock, 'div block');
-    Check(Box.Child(1).ChildCount = 0, 'leaf empty');
+    Check(Box.Child(1).ChildCount = 1, 'div text box child');
   finally
     Sheet.Free;
     Doc.Free;

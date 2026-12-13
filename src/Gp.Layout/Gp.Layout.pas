@@ -26,34 +26,84 @@ type
   private
     FElement: TGpElement;
     FStyle: TGpComputedStyle;
+    FText: string; // text-node data when IsText (36.a)
+    FIsText: Boolean;
+    // retained for generated-content boxes (36.b): sheets + media context
+    FSheets: TArray<TGpCssStyleSheet>;
+    FMediaContext: TGpMediaContext;
+    function GetSiblingIndex: Integer;
+    function GetParentStyled: TGpStyledTree;
   public
     class function Build(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
       const AMediaContext: TGpMediaContext): TGpStyledTree; static;
     class function BuildDefault(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpStyledTree; static;
     property Element: TGpElement read FElement;
     property Style: TGpComputedStyle read FStyle;
+    // True for text/CDATA styled nodes (Element is nil, Text is the data,
+    // Style is the parent element's computed style); comments and other
+    // non-element nodes never enter the styled tree.
+    property IsText: Boolean read FIsText;
+    property Text: string read FText;
+    // styled-tree navigation for generated-content numbering (36.b)
+    property SiblingIndex: Integer read GetSiblingIndex;
+    property ParentStyled: TGpStyledTree read GetParentStyled;
     function ChildCount: Integer; inline;
     function Child(Index: Integer): TGpStyledTree; inline;
   end;
 
   TGpBoxKind = (gpBoxBlock, gpBoxInline, gpBoxAnonymousBlock, gpBoxAnonymousInline, gpBoxNone,
-    gpBoxFlex, gpBoxGrid); // 35.a/35.b
+    gpBoxFlex, gpBoxGrid, // 35.a/35.b
+    // 36.b additions (appended to keep existing ordinals stable)
+    gpBoxInlineText,     // text/CDATA run (geometry is 37.b/38)
+    gpBoxReplaced,       // img/input/video/... (geometry is 37.c)
+    gpBoxListItem,       // display:list-item (+ gpBoxMarker child)
+    gpBoxMarker,         // ::marker-equivalent generated box (staged inside the list item)
+    gpBoxTableWrapper,   // display:table|inline-table (staged: stacks like block, 37.h)
+    gpBoxTable,          // display:table inner table box (staged mapping, 37.h)
+    gpBoxTableRowGroup,  // table-row-group/header/footer
+    gpBoxTableRow,       // table-row
+    gpBoxTableCell,      // table-cell (also table-caption containment target)
+    gpBoxTableColumnGroup, // table-column-group
+    gpBoxTableColumn,    // table-column
+    gpBoxFloat,          // floated box (geometry is 37.e; stacks in flow staged)
+    gpBoxAbsolute,       // position:absolute (geometry staged via 35.d anchor pass / 37.f)
+    gpBoxFixed,          // position:fixed (geometry staged like absolute)
+    gpBoxRoot);          // root box via TGpBox.BuildRootFrom (flex/grid/table roots keep their kind)
 
   TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
-  // staged box tree scaffolding; no geometry/layout/paint yet
   TGpBox = class(TGpTree)
   private
     FKind: TGpBoxKind;
     FElement: TGpElement;
     FStyle: TGpComputedStyle;
     FRect: TGpLayoutRect;
+    FText: string; // text for inline-text/marker/generated-content boxes, '' otherwise
+    class function SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>; static;
+    class procedure ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
+    class function BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
+    class function MakePseudoBox(const ATree: TGpStyledTree; const APseudo: string; const APool: TGpPool<TGpBox>): TGpBox; static;
+    class function MakeMarkerBox(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
+    class function AcquireBox(const APool: TGpPool<TGpBox>): TGpBox; static;
+    class procedure ReleaseBox(const APool: TGpPool<TGpBox>; const ABox: TGpBox); static;
+    class procedure ResetBox(const ABox: TGpBox); static;
   public
+    // Builds the box tree (36.a fix-up + 36.b kinds/generated content).
     class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
+    // As BuildFrom, but a block/inline root is retagged gpBoxRoot.
+    class function BuildRootFrom(const ATree: TGpStyledTree): TGpBox; static;
+    // 36.c pooled allocation: like BuildFrom but every box is Acquired
+    // from APool; the caller returns the tree with ReleaseToPool instead
+    // of Free (the pool may be reused for the next build; freeing the
+    // pool destroys pooled boxes). APool = nil behaves as BuildFrom.
+    class function BuildFromPooled(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
+    // Detaches and resets every box in the tree back to APool (post-order).
+    class procedure ReleaseToPool(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
     property Kind: TGpBoxKind read FKind;
     property Element: TGpElement read FElement;
     property Style: TGpComputedStyle read FStyle;
     property Rect: TGpLayoutRect read FRect;
+    property Text: string read FText;
     function ChildCount: Integer; inline;
     function Child(Index: Integer): TGpBox; inline;
   end;
@@ -82,11 +132,12 @@ class function TGpStyledTree.Build(const AElement: TGpElement; const ASheets: TA
 var
   N: TGpNode;
   I: Integer;
-  ChildEl: TGpElement;
   ChildTree: TGpStyledTree;
 begin
   Result := TGpStyledTree.Create;
   Result.FElement := AElement;
+  Result.FSheets := ASheets;
+  Result.FMediaContext := AMediaContext;
   if AElement = nil then
   begin
     Result.FStyle := TGpComputedStyle.Create(nil);
@@ -96,17 +147,38 @@ begin
   for I := 0 to AElement.ChildCount - 1 do
   begin
     N := AElement.Child[I];
-    if N.Kind <> gpNodeElement then
-      Continue;
-    ChildEl := TGpElement(N);
-    ChildTree := TGpStyledTree.Build(ChildEl, ASheets, AMediaContext);
-    Result.BaseAddChild(ChildTree);
+    if N.Kind = gpNodeElement then
+    begin
+      ChildTree := TGpStyledTree.Build(TGpElement(N), ASheets, AMediaContext);
+      Result.BaseAddChild(ChildTree);
+    end
+    else if (N.Kind = gpNodeText) or (N.Kind = gpNodeCData) then
+    begin
+      // 36.a: text runs enter the styled tree (comments/PI/doctype do not)
+      ChildTree := TGpStyledTree.Create;
+      ChildTree.FIsText := True;
+      ChildTree.FText := TGpText(N).Data;
+      ChildTree.FStyle := Result.FStyle;
+      ChildTree.FSheets := ASheets;
+      ChildTree.FMediaContext := AMediaContext;
+      Result.BaseAddChild(ChildTree);
+    end;
   end;
 end;
 
 class function TGpStyledTree.BuildDefault(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpStyledTree;
 begin
   Result := TGpStyledTree.Build(AElement, ASheets, DefaultMediaCtx);
+end;
+
+function TGpStyledTree.GetSiblingIndex: Integer;
+begin
+  Result := BaseSiblingIndex;
+end;
+
+function TGpStyledTree.GetParentStyled: TGpStyledTree;
+begin
+  Result := BaseParent as TGpStyledTree;
 end;
 
 function TGpStyledTree.ChildCount: Integer;
@@ -119,43 +191,560 @@ begin
   Result := BaseChild(Index) as TGpStyledTree;
 end;
 
-function BoxKindForDisplay(const Display: string): TGpBoxKind;
+function IsReplacedElement(const AElement: TGpElement): Boolean;
 var
-  D: string;
+  Tag: string;
 begin
-  D := LowerCase(Trim(Display));
-  if (D = '') or (D = 'inline') then
-    Result := gpBoxInline
-  else if (D = 'none') then
-    Result := gpBoxNone
-  else if (D = 'flex') or (D = 'inline-flex') then
-    Result := gpBoxFlex // 35.a (inline-flex treated block-level in block flow, staged)
-  else if (D = 'grid') or (D = 'inline-grid') then
-    Result := gpBoxGrid // 35.b (inline-grid likewise staged)
+  Result := False;
+  if AElement = nil then
+    Exit;
+  Tag := LowerCase(Trim(AElement.LocalName));
+  if Tag = '' then
+    Tag := LowerCase(Trim(AElement.TagName));
+  Result := (Tag = 'img') or (Tag = 'input') or (Tag = 'video') or (Tag = 'audio') or
+    (Tag = 'canvas') or (Tag = 'embed') or (Tag = 'iframe') or (Tag = 'svg') or
+    (Tag = 'object') or (Tag = 'select') or (Tag = 'textarea'); // 36.b staged set
+end;
+
+function BoxKindForStyle(const AStyle: TGpComputedStyle; const AElement: TGpElement): TGpBoxKind;
+// 36.b display mapping. Precedence (staged): none > absolute/fixed >
+// float > replaced > display-specific; '' display maps to inline as before.
+var
+  D, PosV, FloatV: string;
+begin
+  D := LowerCase(Trim(AStyle.GetPropertyValue('display')));
+  if D = 'none' then
+    Exit(gpBoxNone);
+  PosV := LowerCase(Trim(AStyle.GetPropertyValue('position')));
+  if PosV = 'absolute' then
+    Exit(gpBoxAbsolute);
+  if PosV = 'fixed' then
+    Exit(gpBoxFixed);
+  FloatV := LowerCase(Trim(AStyle.GetPropertyValue('float')));
+  if (FloatV = 'left') or (FloatV = 'right') or (FloatV = 'inline-start') or (FloatV = 'inline-end') then
+    Exit(gpBoxFloat);
+  if IsReplacedElement(AElement) then
+    Exit(gpBoxReplaced);
+  if (D = '') or (D = 'inline') or (D = 'run-in') then
+    Exit(gpBoxInline);
+  if (D = 'flex') or (D = 'inline-flex') then
+    Exit(gpBoxFlex);
+  if (D = 'grid') or (D = 'inline-grid') then
+    Exit(gpBoxGrid);
+  if D = 'list-item' then
+    Exit(gpBoxListItem);
+  if (D = 'table') or (D = 'inline-table') then
+    Exit(gpBoxTableWrapper);
+  if D = 'table-row' then
+    Exit(gpBoxTableRow);
+  if (D = 'table-row-group') or (D = 'table-header-group') or (D = 'table-footer-group') then
+    Exit(gpBoxTableRowGroup);
+  if D = 'table-cell' then
+    Exit(gpBoxTableCell);
+  if D = 'table-column' then
+    Exit(gpBoxTableColumn);
+  if D = 'table-column-group' then
+    Exit(gpBoxTableColumnGroup);
+  Result := gpBoxBlock; // block/inline-block/table-caption/contents/... staged as block
+end;
+
+function IsBlockLevelBoxKind(const AKind: TGpBoxKind): Boolean;
+begin
+  Result := (AKind = gpBoxBlock) or (AKind = gpBoxFlex) or (AKind = gpBoxGrid) or
+    (AKind = gpBoxListItem) or (AKind = gpBoxTableWrapper) or (AKind = gpBoxTable) or
+    (AKind = gpBoxTableRowGroup) or (AKind = gpBoxTableRow) or (AKind = gpBoxTableCell) or
+    (AKind = gpBoxAnonymousBlock) or (AKind = gpBoxFloat) or (AKind = gpBoxAbsolute) or
+    (AKind = gpBoxFixed) or (AKind = gpBoxRoot);
+end;
+
+function IsInlineLevelBoxKind(const AKind: TGpBoxKind): Boolean;
+begin
+  Result := (AKind = gpBoxInline) or (AKind = gpBoxInlineText) or
+    (AKind = gpBoxReplaced) or (AKind = gpBoxAnonymousInline) or (AKind = gpBoxMarker);
+end;
+
+function IsWhitespaceOnlyText(const S: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 1 to Length(S) do
+    if not CharInSet(S[I], [' ', #9, #10, #12, #13]) then
+      Exit(False);
+end;
+
+class procedure TGpBox.ResetBox(const ABox: TGpBox);
+begin
+  if ABox = nil then
+    Exit;
+  ABox.FKind := gpBoxNone;
+  ABox.FElement := nil;
+  ABox.FStyle := TGpComputedStyle.Create(nil);
+  ABox.FRect := Default(TGpLayoutRect);
+  ABox.FText := '';
+end;
+
+class function TGpBox.AcquireBox(const APool: TGpPool<TGpBox>): TGpBox;
+begin
+  if APool = nil then
+    Result := TGpBox.Create
   else
-    Result := gpBoxBlock; // block/inline-block/list-item/... -> block scaffolding
+  begin
+    Result := APool.Acquire;
+    ResetBox(Result); // pooled boxes arrive reset; defensive for fresh ones too
+  end;
+end;
+
+class procedure TGpBox.ReleaseBox(const APool: TGpPool<TGpBox>; const ABox: TGpBox);
+begin
+  if ABox = nil then
+    Exit;
+  if APool = nil then
+    ABox.Free
+  else
+  begin
+    ResetBox(ABox);
+    APool.Release(ABox);
+  end;
+end;
+
+class function TGpBox.SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>;
+// 36.a split: an inline box containing block-level children is split
+// around each block (CSS2.1 9.2.1.1, staged): inline fragments become
+// clones of ABox (same element/style) holding the inline runs.
+var
+  MyChildren, Seq, Grouped, Run: TArray<TGpBox>;
+  I, J: Integer;
+  HadBlock: Boolean;
+  Parts: TArray<TGpBox>;
+  Clone: TGpBox;
+
+  procedure FlushRunToClone;
+  var
+    RI: Integer;
+  begin
+    if Length(Run) = 0 then
+      Exit;
+    Clone := AcquireBox(APool);
+    Clone.FKind := ABox.FKind;
+    Clone.FElement := ABox.FElement;
+    Clone.FStyle := ABox.FStyle;
+    Clone.FText := ABox.FText;
+    for RI := 0 to High(Run) do
+      Clone.BaseAddChild(Run[RI]);
+    Run := nil;
+    SetLength(Grouped, Length(Grouped) + 1);
+    Grouped[High(Grouped)] := Clone;
+  end;
+
+begin
+  Result := nil;
+  MyChildren := nil;
+  while ABox.ChildCount > 0 do
+  begin
+    var C := ABox.Child(0);
+    ABox.BaseRemoveChild(C);
+    SetLength(MyChildren, Length(MyChildren) + 1);
+    MyChildren[High(MyChildren)] := C;
+  end;
+  Seq := nil;
+  HadBlock := False;
+  for I := 0 to High(MyChildren) do
+  begin
+    if IsInlineLevelBoxKind(MyChildren[I].Kind) then
+      Parts := SplitInlineBox(MyChildren[I], APool)
+    else
+    begin
+      SetLength(Parts, 1);
+      Parts[0] := MyChildren[I];
+    end;
+    for J := 0 to High(Parts) do
+    begin
+      if IsBlockLevelBoxKind(Parts[J].Kind) then
+        HadBlock := True;
+      SetLength(Seq, Length(Seq) + 1);
+      Seq[High(Seq)] := Parts[J];
+    end;
+  end;
+  if not HadBlock then
+  begin
+    for I := 0 to High(Seq) do
+      ABox.BaseAddChild(Seq[I]);
+    SetLength(Result, 1);
+    Result[0] := ABox;
+    Exit;
+  end;
+  Grouped := nil;
+  Run := nil;
+  for I := 0 to High(Seq) do
+  begin
+    if IsBlockLevelBoxKind(Seq[I].Kind) then
+    begin
+      FlushRunToClone;
+      SetLength(Grouped, Length(Grouped) + 1);
+      Grouped[High(Grouped)] := Seq[I];
+    end
+    else
+    begin
+      SetLength(Run, Length(Run) + 1);
+      Run[High(Run)] := Seq[I];
+    end;
+  end;
+  FlushRunToClone;
+  ReleaseBox(APool, ABox); // original is now an empty shell
+  Result := Grouped;
+end;
+
+class procedure TGpBox.ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGpBox>);
+// 36.a fix-up for block containers: (1) split inline boxes around
+// block-level children, (2) wrap maximal inline runs in anonymous
+// block boxes when the container also has block-level children,
+// dropping whitespace-only text at run edges (and whitespace-only runs
+// between blocks). Pure-inline containers (inline formatting contexts)
+// keep their children as-is; flex/grid/table containers are not wrapped.
+var
+  Raw, Stage1, Stage2, Run: TArray<TGpBox>;
+  I, J: Integer;
+  HasBlock: Boolean;
+  Parts: TArray<TGpBox>;
+  Anon: TGpBox;
+
+  procedure DetachAll(const AB: TGpBox; var AOut: TArray<TGpBox>);
+  begin
+    AOut := nil;
+    while AB.ChildCount > 0 do
+    begin
+      var C := AB.Child(0);
+      AB.BaseRemoveChild(C);
+      SetLength(AOut, Length(AOut) + 1);
+      AOut[High(AOut)] := C;
+    end;
+  end;
+
+  function IsWsText(const AB: TGpBox): Boolean;
+  begin
+    Result := (AB.Kind = gpBoxInlineText) and IsWhitespaceOnlyText(AB.FText);
+  end;
+
+  procedure FlushRunToAnon;
+  var
+    RI, LastNonWs: Integer;
+    Kept: TArray<TGpBox>;
+  begin
+    // trim trailing whitespace-only text boxes (released)
+    LastNonWs := -1;
+    for RI := 0 to High(Run) do
+      if not IsWsText(Run[RI]) then
+        LastNonWs := RI;
+    Kept := nil;
+    for RI := 0 to High(Run) do
+    begin
+      if RI <= LastNonWs then
+      begin
+        SetLength(Kept, Length(Kept) + 1);
+        Kept[High(Kept)] := Run[RI];
+      end
+      else
+        ReleaseBox(APool, Run[RI]);
+    end;
+    Run := nil;
+    if Length(Kept) = 0 then
+      Exit;
+    Anon := AcquireBox(APool);
+    Anon.FKind := gpBoxAnonymousBlock;
+    Anon.FElement := nil;
+    Anon.FStyle := ABox.FStyle;
+    for RI := 0 to High(Kept) do
+      Anon.BaseAddChild(Kept[RI]);
+    SetLength(Stage2, Length(Stage2) + 1);
+    Stage2[High(Stage2)] := Anon;
+  end;
+
+begin
+  if (ABox.Kind <> gpBoxBlock) and (ABox.Kind <> gpBoxListItem) and
+    (ABox.Kind <> gpBoxTableCell) and (ABox.Kind <> gpBoxRoot) and
+    (ABox.Kind <> gpBoxAnonymousBlock) then
+    Exit;
+  DetachAll(ABox, Raw);
+  // (1) split
+  Stage1 := nil;
+  for I := 0 to High(Raw) do
+  begin
+    if IsInlineLevelBoxKind(Raw[I].Kind) then
+    begin
+      Parts := SplitInlineBox(Raw[I], APool);
+      for J := 0 to High(Parts) do
+      begin
+        SetLength(Stage1, Length(Stage1) + 1);
+        Stage1[High(Stage1)] := Parts[J];
+      end;
+    end
+    else
+    begin
+      SetLength(Stage1, Length(Stage1) + 1);
+      Stage1[High(Stage1)] := Raw[I];
+    end;
+  end;
+  HasBlock := False;
+  for I := 0 to High(Stage1) do
+    if IsBlockLevelBoxKind(Stage1[I].Kind) then
+      HasBlock := True;
+  if not HasBlock then
+  begin
+    for I := 0 to High(Stage1) do
+      ABox.BaseAddChild(Stage1[I]);
+    Exit;
+  end;
+  // (2) wrap inline runs
+  Stage2 := nil;
+  Run := nil;
+  for I := 0 to High(Stage1) do
+  begin
+    if IsBlockLevelBoxKind(Stage1[I].Kind) then
+    begin
+      FlushRunToAnon;
+      SetLength(Stage2, Length(Stage2) + 1);
+      Stage2[High(Stage2)] := Stage1[I];
+    end
+    else if IsWsText(Stage1[I]) and (Length(Run) = 0) then
+      ReleaseBox(APool, Stage1[I]) // leading whitespace between blocks: dropped
+    else
+    begin
+      SetLength(Run, Length(Run) + 1);
+      Run[High(Run)] := Stage1[I];
+    end;
+  end;
+  FlushRunToAnon;
+  for I := 0 to High(Stage2) do
+    ABox.BaseAddChild(Stage2[I]);
+end;
+
+function PseudoContentHasString(const AValue: string; const AElement: TGpElement; out AText: string): Boolean;
+// 36.b generated-content text (staged): quoted strings and attr() only;
+// counter()/url()/quote keywords contribute nothing.
+var
+  S: string;
+  I: Integer;
+  Ch: Char;
+  HasString: Boolean;
+begin
+  AText := '';
+  HasString := False;
+  S := AValue;
+  var HasAttr := False;
+  I := 1;
+  while I <= Length(S) do
+  begin
+    Ch := S[I];
+    if (Ch = '"') or (Ch = '''') then
+    begin
+      var Quote := Ch;
+      HasString := True;
+      Inc(I);
+      while (I <= Length(S)) and (S[I] <> Quote) do
+      begin
+        if S[I] = '\' then
+        begin
+          Inc(I);
+          if I <= Length(S) then
+          begin
+            AText := AText + S[I];
+            Inc(I);
+          end;
+        end
+        else
+        begin
+          AText := AText + S[I];
+          Inc(I);
+        end;
+      end;
+      Inc(I); // closing quote (if any)
+    end
+    else if (Copy(LowerCase(S), I, 5) = 'attr(') then
+    begin
+      var CloseP := Pos(')', Copy(S, I, MaxInt));
+      if CloseP = 0 then
+        Break;
+      var AttrName := Trim(Copy(S, I + 5, CloseP - 6));
+      var AttrVal: string;
+      HasAttr := True;
+      if (AElement <> nil) and AElement.GetAttribute(AttrName, AttrVal) then
+        AText := AText + AttrVal;
+      I := I + CloseP;
+    end
+    else
+      Inc(I);
+  end;
+  Result := HasString or HasAttr;
+end;
+
+class function TGpBox.MakePseudoBox(const ATree: TGpStyledTree; const APseudo: string; const APool: TGpPool<TGpBox>): TGpBox;
+// 36.b: ::before/::after generated box from the pseudo-element computed
+// style (31.b); nil when content is normal/none/empty of strings.
+var
+  PseudoStyle: TGpComputedStyle;
+  ContentVal, Text: string;
+  B: TGpBox;
+begin
+  Result := nil;
+  if (ATree.Element = nil) or IsReplacedElement(ATree.Element) then
+    Exit;
+  PseudoStyle := TGpStyle.ComputedStyleForPseudoCtx(ATree.Element, ATree.FSheets, ATree.FMediaContext, APseudo);
+  ContentVal := Trim(PseudoStyle.GetPropertyValue('content'));
+  if (ContentVal = '') or SameText(ContentVal, 'normal') or SameText(ContentVal, 'none') then
+    Exit;
+  if not PseudoContentHasString(ContentVal, ATree.Element, Text) then
+    Exit; // counter()/url()-only content staged out
+  B := AcquireBox(APool);
+  B.FKind := BoxKindForStyle(PseudoStyle, ATree.Element);
+  if B.FKind = gpBoxNone then
+  begin
+    ReleaseBox(APool, B);
+    Exit;
+  end;
+  B.FElement := ATree.Element;
+  B.FStyle := PseudoStyle;
+  B.FText := Text;
+  Result := B;
+end;
+
+class function TGpBox.MakeMarkerBox(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox;
+// 36.b staged ::marker: disc/circle/square bullets, decimal = position
+// among non-text siblings (counters/list-style details are 37.d).
+var
+  LST: string;
+  B: TGpBox;
+  Idx: Integer;
+begin
+  Result := nil;
+  LST := LowerCase(Trim(ATree.Style.GetPropertyValue('list-style-type')));
+  if (LST = 'none') or (LST = '') then
+  begin
+    if LST = 'none' then
+      Exit;
+    LST := 'disc';
+  end;
+  B := AcquireBox(APool);
+  B.FKind := gpBoxMarker;
+  B.FElement := ATree.Element;
+  B.FStyle := ATree.Style;
+  if LST = 'circle' then
+    B.FText := Char(9675)
+  else if LST = 'square' then
+    B.FText := Char(9726)
+  else if LST = 'decimal' then
+  begin
+    Idx := 1;
+    if ATree.ParentStyled <> nil then
+    begin
+      var Parent := ATree.ParentStyled;
+      var SI := ATree.SiblingIndex;
+      var K := 0;
+      Idx := 0;
+      for K := 0 to SI do
+        if not Parent.Child(K).IsText then
+          Inc(Idx);
+      if Idx < 1 then
+        Idx := 1;
+    end;
+    B.FText := IntToStr(Idx);
+  end
+  else
+    B.FText := Char(8226); // disc and staged fallback
+  Result := B;
+end;
+
+class function TGpBox.BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox;
+var
+  B, ChildBox, GenBox: TGpBox;
+  I: Integer;
+begin
+  B := AcquireBox(APool);
+  if ATree.IsText then
+  begin
+    B.FKind := gpBoxInlineText;
+    B.FText := ATree.FText;
+    B.FStyle := ATree.FStyle;
+    Exit(B);
+  end;
+  B.FElement := ATree.Element;
+  B.FStyle := ATree.Style;
+  B.FKind := BoxKindForStyle(ATree.Style, ATree.Element);
+  if B.FKind = gpBoxNone then
+    Exit(B); // display:none -> caller prunes/releases; no children built
+  GenBox := MakePseudoBox(ATree, 'before', APool);
+  if GenBox <> nil then
+    B.BaseAddChild(GenBox);
+  if B.FKind = gpBoxListItem then
+  begin
+    GenBox := MakeMarkerBox(ATree, APool);
+    if GenBox <> nil then
+      B.BaseAddChild(GenBox);
+  end;
+  for I := 0 to ATree.ChildCount - 1 do
+  begin
+    ChildBox := BuildBoxInternal(ATree.Child(I), APool);
+    if ChildBox.FKind = gpBoxNone then
+    begin
+      ReleaseBox(APool, ChildBox); // prune display:none subtree root
+      Continue;
+    end;
+    B.BaseAddChild(ChildBox);
+  end;
+  GenBox := MakePseudoBox(ATree, 'after', APool);
+  if GenBox <> nil then
+    B.BaseAddChild(GenBox);
+  ApplyFixupTo(B, APool);
+  Result := B;
 end;
 
 class function TGpBox.BuildFrom(const ATree: TGpStyledTree): TGpBox;
+begin
+  Result := BuildBoxInternal(ATree, nil);
+end;
+
+class function TGpBox.BuildRootFrom(const ATree: TGpStyledTree): TGpBox;
+begin
+  Result := BuildBoxInternal(ATree, nil);
+  if (Result.FKind = gpBoxBlock) or (Result.FKind = gpBoxInline) then
+    Result.FKind := gpBoxRoot; // flex/grid/table roots keep their kind (staged)
+end;
+
+class function TGpBox.BuildFromPooled(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox;
+begin
+  Result := BuildBoxInternal(ATree, APool);
+end;
+
+procedure CollectBoxesPostOrder(const ABox: TGpBox; var AOut: TArray<TGpBox>);
 var
   I: Integer;
-  ChildBox: TGpBox;
 begin
-  Result := TGpBox.Create;
-  Result.FElement := ATree.Element;
-  Result.FStyle := ATree.Style;
-  Result.FKind := BoxKindForDisplay(ATree.Style.GetPropertyValue('display'));
-  if Result.FKind = gpBoxNone then
-    Exit; // display:none -> no box, no children
-  for I := 0 to ATree.ChildCount - 1 do
+  for I := 0 to ABox.ChildCount - 1 do
+    CollectBoxesPostOrder(ABox.Child(I), AOut);
+  SetLength(AOut, Length(AOut) + 1);
+  AOut[High(AOut)] := ABox;
+end;
+
+class procedure TGpBox.ReleaseToPool(const ABox: TGpBox; const APool: TGpPool<TGpBox>);
+var
+  All: TArray<TGpBox>;
+  I: Integer;
+begin
+  if ABox = nil then
+    Exit;
+  if APool = nil then
   begin
-    ChildBox := TGpBox.BuildFrom(ATree.Child(I));
-    if ChildBox.Kind = gpBoxNone then
-    begin
-      ChildBox.Free; // prune display:none subtree
-      Continue;
-    end;
-    Result.BaseAddChild(ChildBox);
+    ABox.Free;
+    Exit;
+  end;
+  All := nil;
+  CollectBoxesPostOrder(ABox, All);
+  for I := 0 to High(All) do
+  begin
+    if All[I].BaseParent <> nil then
+      TGpBox(All[I].BaseParent).BaseRemoveChild(All[I]);
+    ResetBox(All[I]);
+    APool.Release(All[I]);
   end;
 end;
 
@@ -459,7 +1048,7 @@ begin
   for I := 0 to ABox.ChildCount - 1 do
   begin
     ChildBox := ABox.Child(I);
-    if (ChildBox.Kind <> gpBoxBlock) and (ChildBox.Kind <> gpBoxFlex) and (ChildBox.Kind <> gpBoxGrid) then
+    if not IsBlockLevelBoxKind(ChildBox.Kind) then
       Continue;
     if AsciiLower(Trim(ChildBox.Style.GetPropertyValue('position'))) = 'absolute' then
       Continue; // 35.d: laid in the anchor pass below, out of flow
@@ -484,7 +1073,7 @@ begin
   for I := 0 to ABox.ChildCount - 1 do
   begin
     ChildBox := ABox.Child(I);
-    if (ChildBox.Kind <> gpBoxBlock) and (ChildBox.Kind <> gpBoxFlex) and (ChildBox.Kind <> gpBoxGrid) then
+    if not IsBlockLevelBoxKind(ChildBox.Kind) then
       Continue;
     if AsciiLower(Trim(ChildBox.Style.GetPropertyValue('position'))) <> 'absolute' then
       Continue;
@@ -691,8 +1280,9 @@ begin
   end;
   for I := 0 to N - 1 do
   begin
-    if not ((ABox.Child(I).Kind = gpBoxBlock) or (ABox.Child(I).Kind = gpBoxFlex) or
-      (ABox.Child(I).Kind = gpBoxGrid) or (ABox.Child(I).Kind = gpBoxInline)) then
+    // every child box is a flex item (36.b kinds included; text items
+    // size 0 main-axis until text layout in 38, staged)
+    if ABox.Child(I).Kind = gpBoxNone then
       Continue;
     SetLength(Items, Length(Items) + 1);
     Items[High(Items)] := ABox.Child(I);
@@ -1582,7 +2172,7 @@ begin
   for I := 0 to ABox.ChildCount - 1 do
   begin
     var CB := ABox.Child(I);
-    if (CB.Kind = gpBoxBlock) or (CB.Kind = gpBoxFlex) or (CB.Kind = gpBoxGrid) then
+    if IsBlockLevelBoxKind(CB.Kind) then
     begin
       SetLength(Items, Length(Items) + 1);
       Items[High(Items)] := CB;

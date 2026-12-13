@@ -78,16 +78,18 @@ begin
     TGpLayout.LayoutBlock(Box, 800, 0, 0);
 
     var DL := TGpRender.BuildDisplayList(Box);
-    // root + .a + p; display:none pruned already by TGpBox; + no span
-    Check(DL.Count = 3, 'display list count');
+    // 36.a: root + .a + anonymous block wrapping inline <p>; text boxes
+    // have no paint item yet (39.b); display:none pruned already by TGpBox
+    Check(DL.Count = 4, 'display list count');
     Check(DL.Item(0).Kind = gpRenderBoxRect, 'item kind');
     Check(DL.Item(0).BoxKind = gpBoxBlock, 'root block');
     Check(DL.Item(0).Tag = 'div', 'root tag');
-    // pre-order: root first, then .a, then p
+    // pre-order: root first, then .a, then the anonymous wrapper, then p
     Check(DL.Item(1).Tag = 'div', 'child a tag');
     Check(DL.Item(1).BoxKind = gpBoxBlock, 'child a block');
     Check(Abs(DL.Item(1).Rect.Width - 100) < 0.01, 'child rect width');
-    Check(DL.Item(2).Tag = 'p', 'p tag');
+    Check(DL.Item(2).BoxKind = gpBoxAnonymousBlock, 'anonymous wrapper kind');
+    Check(DL.Item(3).Tag = 'p', 'p tag');
     // no display:none item
     Check(DL.Item(1).Tag <> 'span', 'no display:none');
 
