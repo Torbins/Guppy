@@ -63,16 +63,34 @@ begin
       Check(M.GetNamedItem('disabled', A), 'disabled present');
       // absent
       Check(not M.GetNamedItem('nope', A), 'absent false');
-      Check(A.Name = '', 'out cleared on absent');
+      Check(A = nil, 'out nil on absent');
+      Check(M.GetNamedItem('nope') = nil, 'getNamedItem function absent nil');
       Check(not M.Contains('nope'), 'not contains');
-      // snapshot: mutating element doesn't change map; not live
+      Check(M.Item(4) = nil, 'item out of range nil');
+      // live (W1/ADR-0007): the map and its Attr objects track the element
+      M.GetNamedItem('id', A);
       E.SetAttribute('id', 'changed');
-      Check(M.GetNamedItem('id', A) and (A.Value = 'x'), 'snapshot not live');
+      Check(A.Value = 'changed', 'Attr object live');
+      Check(M.GetNamedItem('id').Value = 'changed', 'map live');
+      E.SetAttribute('title', 't');
+      Check(M.Length = 5, 'map length live');
+      // setNamedItem / removeNamedItem
+      var NewAttr := Doc.CreateAttribute('LANG');
+      NewAttr.Value := 'en';
+      Check(M.SetNamedItem(NewAttr) = nil, 'setNamedItem new returns nil');
+      Check(E.GetAttributeOrDefault('lang', '') = 'en', 'setNamedItem attaches');
+      Check(NewAttr.OwnerElement = E, 'setNamedItem owner');
+      var Removed := M.RemoveNamedItem('title');
+      Check((Removed <> nil) and (Removed.Value = 't') and (Removed.OwnerElement = nil),
+        'removeNamedItem returns detached Attr');
+      Check(not E.HasAttribute('title'), 'removeNamedItem removes');
+      Check(M.RemoveNamedItem('title') = nil, 'removeNamedItem absent nil');
+      Check(M.GetNamedItemNS('', 'class').Value = 'c', 'getNamedItemNS');
     finally
       M.Free;
     end;
     // original `attributes` still works
-    Check(Length(E.Attributes) = 4, 'Attributes array intact');
+    Check(Length(E.Attributes) = 5, 'Attributes array reflects map changes');
   finally
     Doc.Free;
   end;

@@ -100,8 +100,9 @@ Attributed material:
   (Appendix A of RFC 5892) reproduced per specification.
 
 - WebIDL interface definitions in webidl/ (all HTML*Element.webidl plus
-  HTMLMediaElement, HTMLHyperlinkElementUtils and HTMLDocument — 73 files;
-  collection interfaces excluded), copied unmodified from Firefox
+  HTMLMediaElement, HTMLHyperlinkElementUtils and HTMLDocument — 73 files,
+  PLAN 26; plus the 38 DOM core files of PLAN W1 — 111 files in total; the
+  list is the Imported section of webidl/COVERAGE.md), copied unmodified from Firefox
   checkout @ 46b47ff24af5662c33b8651a14f683c6eb03b1f6
   `firefox/dom/webidl/`. Reference data only; not compiled or linked.
   Each file keeps its upstream MPL-2.0 header (Copyright Mozilla

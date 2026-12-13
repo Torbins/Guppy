@@ -159,3 +159,42 @@ interfaces subclass `TGpElement` directly (audio/video via
 `TGpHTMLMediaElement`). A separate `TGpHTMLElement` layer would force
 every HTML element through a second class for no behavioral gain;
 revisit if JS bindings (step 46) need the exact prototype chain.
+
+## DOM core (PLAN W1)
+
+The 38 W1 files (Node, Element, Document, CharacterData family, Attr,
+collections, ranges, traversal, MutationObserver, DOMException, …) are
+imported; `GpWebIdlConformanceTests` checks every web-exposed member,
+`GpDomW1Tests` checks the behavior marked "real" below, `GpDomAttrTests`
+the Attr model (ADR-0007).
+
+| WebIDL | Delphi type | Real behavior | Staged (presence only) |
+|---|---|---|---|
+| `Node` | `TGpNode` | `nodeType`/`nodeName` (HTML elements uppercase; `TagName` keeps stored case), `nodeValue` get/set, `baseURI`, `isConnected`, `parentNode`, `getRootNode` (composed), `hasChildNodes`, `cloneNode`, `lookupPrefix`/`lookupNamespaceURI`/`isDefaultNamespace` | `accessibleNode` (AOM deferred) |
+| `ParentNode` / `ChildNode` / `NonDocumentTypeChildNode` | `TGpNode` | element children/siblings/count, `replaceChildren`, `before`/`after` (node arrays; string arguments not accepted), existing `append`/`prepend`/`remove`/`replaceWith` | `moveBefore` = `insertBefore` (no state to preserve yet) |
+| `Attr` | `TGpAttr` (class, ADR-0007) | all members | — |
+| `NamedNodeMap` | `TGpNamedNodeMap` | live; all members | — |
+| `CharacterData` | `TGpCharacterData` | data ops (UTF-16 offsets, one mutation record each) | IndexSizeError → no-op; live ranges not adjusted |
+| `Text` | `TGpText` | `splitText`, `wholeText` | — |
+| `CDATASection` | `TGpCData` | — | derives from CharacterData, not Text (keeps `is TGpText`) |
+| `Element` | `TGpElement` | `className` → `ClassNameAttr`, `part`, `slot`, `getAttributeNames`, `toggleAttribute`, `hasAttributes`, Attr-node API, `webkitMatchesSelector`, `getElementsByTagNameNS`, `insertAdjacentElement`/`Text`, `checkVisibility` (connected + no `hidden` ancestor), `setHTMLUnsafe`/`getHTML` | geometry/scroll (0), client rects (nil, W6), pointer capture/lock, fullscreen, `setHTML` (no-op until the sanitizer, W2 — never the unsafe path), `computedStyleMap` (W5), `customElementRegistry` (W2) |
+| `HTMLElement` extras | `TGpElement` | `autofocus`, `tabIndex` (defaults 0 for focusable kinds, else -1) | `focus`/`blur` (51), `attributeStyleMap` (W5) |
+| `Document` | `TGpDocument` | `implementation`, `compatMode`, `characterSet`, `contentType`, `doctype`, `documentURI`, `domain` (get), `dir`, `images`/`embeds`/`plugins`/`links`/`forms`/`scripts`/`anchors`/`applets`/`all` (document-owned, live), body color reflections, `scrollingElement`, `rootElement`, `activeElement` (body), `lastModified`, `getElementsByTagNameNS`, `getElementsByName`, `importNode`, `adoptNode`, `createEvent`, `parseHTMLUnsafe`, `open`/`write`/`writeln`/`close` (outside scripts), `createAttribute(NS)` | `location`/`defaultView` (W7), `cookie` (''), `domain` setter, promises (45), handlers (46), focus/selection/editing commands (51, W13), fullscreen/pointer lock/PiP, hit testing (52), animations/timeline (W12), `parseHTML` (nil until W2), style sheet sets (Gecko legacy, empty); `hidden`/`visibilityState` report no browsing context |
+| `DocumentFragment` / `ShadowRoot` | `TGpDocumentFragment` / `TGpShadowRoot` | fragment `getElementById`/`querySelector(All)`; shadow init flags stored; `setHTMLUnsafe`/`getHTML` | DocumentOrShadowRoot focus/sheets/elements (nil/empty), `setHTML` |
+| `DOMImplementation` | `TGpDOMImplementation` | all members | — |
+| `XMLDocument` | `TGpXMLDocument` | content type | XML parsing |
+| `HTMLCollection` | `TGpHTMLCollection` | `namedItem` (id, then name on the HTML named-item kinds); predicate mode | — |
+| `HTMLAllCollection` | `TGpHTMLAllCollection` | via `HTMLCollection` | legacy caller, `item(name)` overload |
+| `HTMLOptionsCollection` | `TGpHTMLOptionsCollection` (`select.Options`) | `length` get/set, `selectedIndex`, `add`, `remove` | — |
+| `HTMLFormControlsCollection` / `RadioNodeList` | `TGpHTMLFormControlsCollection` (`form.Elements`, form-owned) / `TGpRadioNodeList` | listed controls among descendants, `namedItem` (first), `NamedItems` (RadioNodeList), `value` get/set | form owner via the `form` attribute |
+| `HyperlinkElementUtils` | anchor/area | getters for every URL part, `hreflang`/`type` | setters rebuild + re-parse instead of the per-part state-override parse; opaque URLs accept only `hash` |
+| `DOMTokenList` | `TGpDOMTokenList` (any attribute) | `part` support | `supports` (False: no supported tokens defined) |
+| `AbstractRange` / `StaticRange` | `TGpAbstractRange` / `TGpStaticRange` | all members | — |
+| `Range` | `TGpRange` | (25.d) | `getClientRects`/`getBoundingClientRect` (nil, W6) |
+| `DOMException` / `QuotaExceededError` | `TGpDOMException` / `TGpQuotaExceededError` | name/message/legacy code; quota/requested | value objects only: DOM APIs report failure as nil/False, no exceptions cross the API |
+| `MutationRecord` | `TGpMutationRecord` (record) | `attributeNamespace` added; `type` → `MutationType` | — |
+| `DOMStringList` | `TGpDOMStringList` | all members | — |
+| `Exception` | — (Type map `-`) | Gecko legacy XPConnect interface, not a web standard | — |
+
+Gecko vendor-prefixed `moz*` members are not required (W1 rule in
+`COVERAGE.md`).

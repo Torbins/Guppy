@@ -22,10 +22,18 @@ type
   // validity, files, ...) are staged — see webidl/MAPPING.md.
   TGpHTMLOptGroupElement = class;
 
+  TGpHTMLSelectElement = class;
+
+  TGpHTMLOptionsCollection = class;
+
+  TGpHTMLFormControlsCollection = class;
+
   TGpHTMLTableSectionElement = class;
 
   TGpHTMLAnchorElement = class(TGpElement)
   private
+    function GetUrlPart(AIndex: Integer): string;
+    procedure SetUrlPart(AIndex: Integer; const AValue: string);
     function GetHref: string;
     procedure SetHref(const AValue: string);
     function GetAnchorText: string;
@@ -40,6 +48,21 @@ type
     procedure SetReferrerPolicy(const AValue: string);
   public
     property Href: string read GetHref write SetHref; // resolved against the document base URL
+    // HyperlinkElementUtils (W1): parts of the resolved href; '' when href
+    // does not parse (protocol ':'). Setters rebuild the URL from its parts
+    // and re-parse it (the spec's per-part state-override parse is staged).
+    property Origin: string index 0 read GetUrlPart;
+    property Protocol: string index 1 read GetUrlPart write SetUrlPart;
+    property Username: string index 2 read GetUrlPart write SetUrlPart;
+    property Password: string index 3 read GetUrlPart write SetUrlPart;
+    property Host: string index 4 read GetUrlPart write SetUrlPart;
+    property Hostname: string index 5 read GetUrlPart write SetUrlPart;
+    property Port: string index 6 read GetUrlPart write SetUrlPart;
+    property Pathname: string index 7 read GetUrlPart write SetUrlPart;
+    property Search: string index 8 read GetUrlPart write SetUrlPart;
+    property Hash: string index 9 read GetUrlPart write SetUrlPart;
+    property Hreflang: string index 10 read GetUrlPart write SetUrlPart;
+    property &Type: string index 11 read GetUrlPart write SetUrlPart;
     property Text: string read GetAnchorText write SetAnchorText;
     property Download: string read GetDownload write SetDownload;
     property Ping: string read GetPing write SetPing;
@@ -542,7 +565,7 @@ type
     property Size: Integer read GetSize write SetSize;
     property &Type: string read GetSelectType;
     property AutoComplete: string read GetAutoComplete write SetAutoComplete;
-    function Options: TGpHTMLCollection; // caller-owned; HTMLOptionsCollection staged as HTMLCollection
+    function Options: TGpHTMLOptionsCollection; // caller-owned live HTMLOptionsCollection (W1)
     function GetForm: TGpElement;
     property Form: TGpElement read GetForm;
     function GetSelectedOptions: TGpHTMLCollection;
@@ -590,6 +613,8 @@ type
   // submission is staged.
   TGpHTMLAreaElement = class(TGpElement)
   private
+    function GetUrlPart(AIndex: Integer): string;
+    procedure SetUrlPart(AIndex: Integer; const AValue: string);
     function GetHref: string;
     procedure SetHref(const AValue: string);
     function GetAlt: string;
@@ -610,6 +635,19 @@ type
     procedure SetNoHref(const AValue: Boolean);
   public
     property Href: string read GetHref write SetHref;
+    // HyperlinkElementUtils (W1): see TGpHTMLAnchorElement.
+    property Origin: string index 0 read GetUrlPart;
+    property Protocol: string index 1 read GetUrlPart write SetUrlPart;
+    property Username: string index 2 read GetUrlPart write SetUrlPart;
+    property Password: string index 3 read GetUrlPart write SetUrlPart;
+    property Host: string index 4 read GetUrlPart write SetUrlPart;
+    property Hostname: string index 5 read GetUrlPart write SetUrlPart;
+    property Port: string index 6 read GetUrlPart write SetUrlPart;
+    property Pathname: string index 7 read GetUrlPart write SetUrlPart;
+    property Search: string index 8 read GetUrlPart write SetUrlPart;
+    property Hash: string index 9 read GetUrlPart write SetUrlPart;
+    property Hreflang: string index 10 read GetUrlPart write SetUrlPart;
+    property &Type: string index 11 read GetUrlPart write SetUrlPart;
     property Alt: string read GetAlt write SetAlt;
     property Coords: string read GetCoords write SetCoords;
     property Shape: string read GetShape write SetShape;
@@ -1017,6 +1055,7 @@ type
 
   TGpHTMLFormElement = class(TGpElement)
   private
+    FElementsColl: TGpHTMLFormControlsCollection; // owned, lazy (W1)
     function GetAcceptCharset: string;
     procedure SetAcceptCharset(const AValue: string);
     function GetAction: string;
@@ -1047,8 +1086,9 @@ type
     property Rel: string read GetRel write SetRel;
     function GetRelList: TObject;
     property RelList: TObject read GetRelList;
-    function GetElements: TObject;
-    property Elements: TObject read GetElements;
+    destructor Destroy; override;
+    function GetElements: TGpHTMLFormControlsCollection;
+    property Elements: TGpHTMLFormControlsCollection read GetElements; // form-owned, live
     function GetLength: Integer;
     property Length: Integer read GetLength;
     procedure Submit;
@@ -1925,6 +1965,52 @@ type
   // (step 24); the alias keeps the WebIDL name available.
   TGpHTMLTemplateElement = TGpTemplateElement;
 
+  // HTMLOptionsCollection (W1): live option list of a select; Length,
+  // SelectedIndex, Add and Remove act on the select. Caller-owned; must not
+  // outlive the select.
+  TGpHTMLOptionsCollection = class(TGpHTMLCollection)
+  private
+    FSelect: TGpHTMLSelectElement; // non-owning
+    function GetOptionsLength: Integer;
+    procedure SetOptionsLength(const AValue: Integer);
+    function GetSelectedIndex: Integer;
+    procedure SetSelectedIndex(const AValue: Integer);
+  public
+    constructor Create(ASelect: TGpHTMLSelectElement);
+    // Inserts AElement (option/optgroup) before ABefore (a child of the
+    // select) or appends it; ignored for other element kinds.
+    procedure Add(AElement: TGpElement; ABefore: TGpElement = nil);
+    procedure Remove(AIndex: Integer); // removes and disposes of the option
+    property Length: Integer read GetOptionsLength write SetOptionsLength;
+    property SelectedIndex: Integer read GetSelectedIndex write SetSelectedIndex;
+  end;
+
+  // RadioNodeList (W1): fixed list of elements sharing a name in a form;
+  // Value is the checked radio button's value. Caller-owned.
+  TGpRadioNodeList = class
+  private
+    FItems: TGpElementList;
+    function GetLength: Integer;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+  public
+    constructor Create(const AItems: TGpElementList);
+    function Item(AIndex: Integer): TGpElement; // nil out of range
+    property Length: Integer read GetLength;
+    property Value: string read GetValue write SetValue;
+  end;
+
+  // HTMLFormControlsCollection (W1): the form's listed controls (button,
+  // fieldset, input except type=image, object, output, select, textarea)
+  // among its descendants (form-owner via the `form` attribute is staged).
+  // Form-owned. NamedItem returns the first match; NamedItems returns all
+  // matches as a caller-owned RadioNodeList.
+  TGpHTMLFormControlsCollection = class(TGpHTMLCollection)
+  public
+    constructor Create(AForm: TGpElement);
+    function NamedItems(const AName: string): TGpRadioNodeList;
+  end;
+
 // Tag factory (26.b/26.d): creates the TGpHTML* subclass instance for an
 // HTML-namespace tag name, or nil when no specific class applies (the
 // caller falls back to a plain TGpElement). Never returns nil for a known
@@ -2030,6 +2116,283 @@ begin
   if TGpUrl.TryResolve(Base, Result, Resolved) then
     Result := Resolved.Serialize;
 end;
+
+// ---------- W1: collections, HyperlinkElementUtils ----------
+
+procedure SelectAddOption(ASelect: TGpHTMLSelectElement; AElement, ABefore: TGpElement);
+begin
+  if not ((AElement is TGpHTMLOptionElement) or (AElement is TGpHTMLOptGroupElement)) then
+    Exit;
+  if (ABefore <> nil) and (ABefore.Parent <> nil) then
+    ABefore.Parent.InsertBefore(AElement, ABefore)
+  else
+    ASelect.AppendChild(AElement);
+end;
+
+constructor TGpHTMLOptionsCollection.Create(ASelect: TGpHTMLSelectElement);
+begin
+  inherited CreateByTagName(ASelect, 'option');
+  FSelect := ASelect;
+end;
+
+function TGpHTMLOptionsCollection.GetOptionsLength: Integer;
+begin
+  Result := FSelect.Length;
+end;
+
+procedure TGpHTMLOptionsCollection.SetOptionsLength(const AValue: Integer);
+begin
+  FSelect.Length := AValue;
+end;
+
+function TGpHTMLOptionsCollection.GetSelectedIndex: Integer;
+begin
+  Result := FSelect.SelectedIndex;
+end;
+
+procedure TGpHTMLOptionsCollection.SetSelectedIndex(const AValue: Integer);
+begin
+  FSelect.SelectedIndex := AValue;
+end;
+
+procedure TGpHTMLOptionsCollection.Add(AElement: TGpElement; ABefore: TGpElement);
+begin
+  SelectAddOption(FSelect, AElement, ABefore);
+end;
+
+procedure TGpHTMLOptionsCollection.Remove(AIndex: Integer);
+var
+  O: TGpElement;
+begin
+  O := FSelect.Item(AIndex);
+  if (O <> nil) and (O.Parent <> nil) then
+    O.Parent.DiscardChild(O);
+end;
+
+constructor TGpRadioNodeList.Create(const AItems: TGpElementList);
+begin
+  inherited Create;
+  FItems := Copy(AItems);
+end;
+
+function TGpRadioNodeList.GetLength: Integer;
+begin
+  Result := System.Length(FItems);
+end;
+
+function TGpRadioNodeList.Item(AIndex: Integer): TGpElement;
+begin
+  if (AIndex < 0) or (AIndex > High(FItems)) then
+    Exit(nil);
+  Result := FItems[AIndex];
+end;
+
+function IsRadioInput(E: TGpElement): Boolean;
+begin
+  Result := (E is TGpHTMLInputElement) and SameText(TGpHTMLInputElement(E).&Type, 'radio');
+end;
+
+function TGpRadioNodeList.GetValue: string;
+begin
+  for var E in FItems do
+    if IsRadioInput(E) and TGpHTMLInputElement(E).Checked then
+      Exit(E.GetAttributeOrDefault('value', 'on'));
+  Result := '';
+end;
+
+procedure TGpRadioNodeList.SetValue(const AValue: string);
+begin
+  for var E in FItems do
+    if IsRadioInput(E) and (E.GetAttributeOrDefault('value', 'on') = AValue) then
+    begin
+      TGpHTMLInputElement(E).Checked := True;
+      Exit;
+    end;
+end;
+
+function IsListedFormControl(E: TGpElement): Boolean;
+var
+  L: string;
+begin
+  if (E.NamespaceURI <> '') and (E.NamespaceURI <> 'http://www.w3.org/1999/xhtml') then
+    Exit(False);
+  L := LowerCase(E.LocalName);
+  if L = 'input' then
+    Exit(not SameText(E.GetAttributeOrDefault('type', ''), 'image'));
+  Result := (L = 'button') or (L = 'fieldset') or (L = 'object') or (L = 'output') or
+    (L = 'select') or (L = 'textarea');
+end;
+
+constructor TGpHTMLFormControlsCollection.Create(AForm: TGpElement);
+begin
+  inherited CreateByPredicate(AForm, IsListedFormControl);
+end;
+
+function TGpHTMLFormControlsCollection.NamedItems(const AName: string): TGpRadioNodeList;
+var
+  L: TGpElementList;
+begin
+  L := nil;
+  for var I := 0 to Length - 1 do
+    if (AName <> '') and ((Item(I).Id = AName) or (Item(I).GetAttributeOrDefault('name', '') = AName)) then
+    begin
+      SetLength(L, System.Length(L) + 1);
+      L[High(L)] := Item(I);
+    end;
+  Result := TGpRadioNodeList.Create(L);
+end;
+
+destructor TGpHTMLFormElement.Destroy;
+begin
+  FElementsColl.Free;
+  inherited Destroy;
+end;
+
+// HyperlinkElementUtils part index: 0 origin, 1 protocol, 2 username,
+// 3 password, 4 host, 5 hostname, 6 port, 7 pathname, 8 search, 9 hash;
+// 10 hreflang and 11 type are plain reflections.
+function HyperlinkGetPart(E: TGpElement; AIndex: Integer): string;
+var
+  U: TGpUrl;
+begin
+  if AIndex = 10 then
+    Exit(E.GetAttributeOrDefault('hreflang', ''));
+  if AIndex = 11 then
+    Exit(E.GetAttributeOrDefault('type', ''));
+  if not E.HasAttribute('href') or not TGpUrl.TryParse(ResolvedURLAttr(E, 'href'), U) then
+  begin
+    if AIndex = 1 then
+      Exit(':');
+    Exit('');
+  end;
+  case AIndex of
+    0: Result := U.OriginString;
+    1: Result := U.Scheme + ':';
+    2: Result := U.User;
+    3: Result := U.Password;
+    4: if U.HasPort then Result := U.Host + ':' + IntToStr(U.Port) else Result := U.Host;
+    5: Result := U.HostName;
+    6: if U.HasPort then Result := IntToStr(U.Port) else Result := '';
+    7: if U.CannotBeABase then Result := U.Opaque else Result := U.Path;
+    8: if U.Query = '' then Result := '' else Result := '?' + U.Query;
+    9: if U.Fragment = '' then Result := '' else Result := '#' + U.Fragment;
+  else
+    Result := '';
+  end;
+end;
+
+procedure HyperlinkSetPart(E: TGpElement; AIndex: Integer; const AValue: string);
+var
+  U, NewUrl: TGpUrl;
+  Scheme, User, Pass, Host, Port, Path, Query, Frag, V, S: string;
+  P: Integer;
+begin
+  if AIndex = 10 then
+  begin
+    E.SetAttribute('hreflang', AValue);
+    Exit;
+  end;
+  if AIndex = 11 then
+  begin
+    E.SetAttribute('type', AValue);
+    Exit;
+  end;
+  if not E.HasAttribute('href') or not TGpUrl.TryParse(ResolvedURLAttr(E, 'href'), U) then
+    Exit; // null URL: no-op
+  if U.CannotBeABase and (AIndex <> 9) then
+    Exit;
+  Scheme := U.Scheme;
+  User := U.User;
+  Pass := U.Password;
+  Host := U.Host;
+  if U.HasPort then Port := IntToStr(U.Port) else Port := '';
+  Path := U.Path;
+  Query := U.Query;
+  Frag := U.Fragment;
+  V := AValue;
+  case AIndex of
+    1: begin
+         P := Pos(':', V);
+         if P > 0 then
+           V := Copy(V, 1, P - 1);
+         Scheme := LowerCase(V);
+       end;
+    2: User := V;
+    3: Pass := V;
+    4: begin
+         P := LastDelimiter(':', V);
+         if (P > 0) and (Pos(']', Copy(V, P, MaxInt)) = 0) then
+         begin
+           Host := Copy(V, 1, P - 1);
+           Port := Copy(V, P + 1, MaxInt);
+         end
+         else
+           Host := V;
+       end;
+    5: Host := V;
+    6: begin
+         P := 1;
+         while (P <= System.Length(V)) and CharInSet(V[P], ['0'..'9']) do
+           Inc(P);
+         Port := Copy(V, 1, P - 1);
+         if (V <> '') and (Port = '') then
+           Exit;
+       end;
+    7: if (V <> '') and (V[1] <> '/') then Path := '/' + V else Path := V;
+    8: if (V <> '') and (V[1] = '?') then Query := Copy(V, 2, MaxInt) else Query := V;
+    9: if (V <> '') and (V[1] = '#') then Frag := Copy(V, 2, MaxInt) else Frag := V;
+  else
+    Exit;
+  end;
+  if U.CannotBeABase then
+    S := Scheme + ':' + U.Opaque
+  else
+  begin
+    S := Scheme + ':';
+    if U.HasAuthority or (Host <> '') then
+    begin
+      S := S + '//';
+      if (User <> '') or (Pass <> '') then
+      begin
+        S := S + User;
+        if Pass <> '' then
+          S := S + ':' + Pass;
+        S := S + '@';
+      end;
+      S := S + Host;
+      if Port <> '' then
+        S := S + ':' + Port;
+    end;
+    S := S + Path;
+  end;
+  if Query <> '' then
+    S := S + '?' + Query;
+  if Frag <> '' then
+    S := S + '#' + Frag;
+  if TGpUrl.TryParse(S, NewUrl) then
+    E.SetAttribute('href', NewUrl.Serialize);
+end;
+
+function TGpHTMLAnchorElement.GetUrlPart(AIndex: Integer): string;
+begin
+  Result := HyperlinkGetPart(Self, AIndex);
+end;
+
+procedure TGpHTMLAnchorElement.SetUrlPart(AIndex: Integer; const AValue: string);
+begin
+  HyperlinkSetPart(Self, AIndex, AValue);
+end;
+
+function TGpHTMLAreaElement.GetUrlPart(AIndex: Integer): string;
+begin
+  Result := HyperlinkGetPart(Self, AIndex);
+end;
+
+procedure TGpHTMLAreaElement.SetUrlPart(AIndex: Integer; const AValue: string);
+begin
+  HyperlinkSetPart(Self, AIndex, AValue);
+end;
+
 
 procedure SetReflectedURLAttr(const AElement: TGpElement; const AAttr, AValue: string);
 begin
@@ -2509,9 +2872,9 @@ begin
     RemoveAttribute('disabled');
 end;
 
-function TGpHTMLSelectElement.Options: TGpHTMLCollection;
+function TGpHTMLSelectElement.Options: TGpHTMLOptionsCollection;
 begin
-  Result := GetElementsByTagName('option');
+  Result := TGpHTMLOptionsCollection.Create(Self);
 end;
 
 // ---- moved-class expansion reflections (26.d) ----
@@ -4612,9 +4975,11 @@ begin
   Result := nil;
 end;
 
-function TGpHTMLFormElement.GetElements: TObject;
+function TGpHTMLFormElement.GetElements: TGpHTMLFormControlsCollection;
 begin
-  Result := nil;
+  if FElementsColl = nil then
+    FElementsColl := TGpHTMLFormControlsCollection.Create(Self);
+  Result := FElementsColl;
 end;
 
 function TGpHTMLFormElement.GetLength: Integer;
@@ -5948,6 +6313,8 @@ end;
 
 procedure TGpHTMLSelectElement.Add(AElement: TObject; ABefore: TObject = nil);
 begin
+  if (AElement is TGpElement) and ((ABefore = nil) or (ABefore is TGpElement)) then
+    SelectAddOption(Self, TGpElement(AElement), TGpElement(ABefore));
 end;
 
 function TGpHTMLSelectElement.CheckValidity: Boolean;

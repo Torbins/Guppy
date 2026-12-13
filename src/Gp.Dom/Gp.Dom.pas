@@ -21,8 +21,20 @@ const
   GP_FILTER_REJECT = 2;
   GP_FILTER_SKIP = 3;
 
+  // Node.nodeType values (W1).
+  GP_ELEMENT_NODE = 1;
+  GP_ATTRIBUTE_NODE = 2;
+  GP_TEXT_NODE = 3;
+  GP_CDATA_SECTION_NODE = 4;
+  GP_PROCESSING_INSTRUCTION_NODE = 7;
+  GP_COMMENT_NODE = 8;
+  GP_DOCUMENT_NODE = 9;
+  GP_DOCUMENT_TYPE_NODE = 10;
+  GP_DOCUMENT_FRAGMENT_NODE = 11;
+
   GP_SHOW_ALL = Cardinal($FFFFFFFF);
   GP_SHOW_ELEMENT = Cardinal(1);
+  GP_SHOW_ATTRIBUTE = Cardinal(2);
   GP_SHOW_TEXT = Cardinal(4);
   GP_SHOW_CDATA_SECTION = Cardinal(8);
   GP_SHOW_PROCESSING_INSTRUCTION = Cardinal(64);
@@ -44,11 +56,19 @@ const
   GP_RANGE_END_TO_START = 3;
 
 type
-  TGpNodeKind = (gpNodeDocument, gpNodeElement, gpNodeText, gpNodeComment, gpNodeDocumentType, gpNodeCData, gpNodeDocumentFragment, gpNodeProcessingInstruction);
+  TGpNodeKind = (gpNodeDocument, gpNodeElement, gpNodeText, gpNodeComment, gpNodeDocumentType, gpNodeCData, gpNodeDocumentFragment, gpNodeProcessingInstruction, gpNodeAttribute);
 
   TGpNode = class;
 
   TGpElement = class;
+
+  TGpAttr = class;
+
+  TGpStyleSheetList = class;
+
+  TGpDOMImplementation = class;
+
+  TGpDOMStringList = class;
 
   TGpDocument = class;
 
@@ -77,7 +97,10 @@ type
     property Items[Index: Integer]: TGpNode read GetItem; default;
   end;
 
-  TGpHTMLCollectionMode = (gpHTMLCollectChildren, gpHTMLCollectByTagName, gpHTMLCollectByClassName);
+  TGpHTMLCollectionMode = (gpHTMLCollectChildren, gpHTMLCollectByTagName, gpHTMLCollectByClassName,
+    gpHTMLCollectByPredicate);
+
+  TGpElementPredicate = reference to function(AElement: TGpElement): Boolean;
 
   TGpElementListEnumerator = class;
 
@@ -91,6 +114,7 @@ type
     FRoot: TGpNode; // non-owning
     FMode: TGpHTMLCollectionMode;
     FFilter: string;
+    FPredicate: TGpElementPredicate;
     FSnapshot: TGpElementList;
     FSnapshotSerial: UInt64;
     FSnapshotValid: Boolean;
@@ -102,10 +126,23 @@ type
     constructor CreateChildren(ARoot: TGpNode);
     constructor CreateByTagName(ARoot: TGpNode; const ATagName: string);
     constructor CreateByClassName(ARoot: TGpNode; const AClassName: string);
+    // Descendants of ARoot (tree order) for which APredicate holds (W1).
+    constructor CreateByPredicate(ARoot: TGpNode; const APredicate: TGpElementPredicate);
+    // First element whose id is AName, else first HTML element of a kind
+    // that has a `name` attribute equal to AName; nil if none (W1).
+    function NamedItem(const AName: string): TGpElement;
     function Item(Index: Integer): TGpElement; inline;
     function GetEnumerator: TGpElementListEnumerator;
     property Length: Integer read GetLength;
     property Items[Index: Integer]: TGpElement read GetItem; default;
+  end;
+
+  // HTMLAllCollection (W1): document.all — every element in tree order.
+  // Document-owned. The legacy-caller form and the string item(nameOrIndex)
+  // overload are staged (Item(index) + NamedItem cover both lookups).
+  TGpHTMLAllCollection = class(TGpHTMLCollection)
+  public
+    constructor CreateAll(ARoot: TGpNode);
   end;
 
   TGpElementListEnumerator = class(TEnumerator<TGpElement>)
@@ -145,6 +182,7 @@ type
     PreviousSibling: TGpNode;     // childList siblings at time of change
     NextSibling: TGpNode;
     AttributeName: string;        // attributes: lowercase name
+    AttributeNamespace: string;   // attributes: namespace URI ( = none) (W1)
     HasOldValue: Boolean;         // OldValue valid?
     OldValue: string;             // prior value; per-observer filtered
   end;
@@ -230,13 +268,10 @@ type
     property EventLoop: TGpEventLoop read FEventLoop;
   end;
 
-  // Attribute value object (ADR-0005): plain record, not a TGpNode.
-  // `Name` is the qualified name; `NamespaceURI=''` means no namespace.
-  // `Prefix`/`LocalName` accompany `Name`; `NamespaceURI` + `LocalName`
-  // identify a namespaced attr. Element mutation APIs are the write path;
-  // reads return records/copies. `Value=''` + `HasValue=True` differs from
-  // valueless attr (`HasValue=False`, `Value=''`). No `ownerElement`.
-  TGpAttr = record
+  // Plain attribute data (parser input, snapshots; ADR-0007). `Name` is the
+  // qualified name; `NamespaceURI=''` means no namespace. `Value=''` +
+  // `HasValue=True` differs from a valueless attr (`HasValue=False`).
+  TGpAttrInit = record
     Name: string;
     Value: string;
     HasValue: Boolean;
@@ -245,18 +280,28 @@ type
     LocalName: string;
   end;
 
-  // TGpNamedNodeMap (Phase 3 step 25, staged): snapshot of attributes; not live;
-  // `name` matching case-insensitive (HTML). GetNamedItem/Item/Length + for-in.
+  // NamedNodeMap (W1): live view over an element's attributes. Caller-owned;
+  // must not outlive its element. Qualified-name lookups use the element's
+  // rule (ASCII case-insensitive for HTML elements in the HTML namespace).
+  // Returned TGpAttr objects stay owned per TGpAttr's ownership rule.
   TGpNamedNodeMap = class
   private
-    FItems: TArray<TGpAttr>;
+    FElement: TGpElement; // non-owning
+    function GetLength: Integer;
+    function GetItems: TArray<TGpAttr>;
   public
-    constructor Create(const AItems: TArray<TGpAttr>);
-    function Length: Integer; inline;
-    function Item(Index: Integer): TGpAttr; inline;
-    function GetNamedItem(const AName: string; out AValue: TGpAttr): Boolean;
+    constructor Create(AElement: TGpElement);
+    function Item(Index: Integer): TGpAttr; // nil out of range
+    function GetNamedItem(const AQualifiedName: string): TGpAttr; overload; // nil if absent
+    function GetNamedItem(const AName: string; out AValue: TGpAttr): Boolean; overload;
+    function GetNamedItemNS(const ANamespaceURI, ALocalName: string): TGpAttr;
+    function SetNamedItem(AAttr: TGpAttr): TGpAttr;   // = Element.SetAttributeNode
+    function SetNamedItemNS(AAttr: TGpAttr): TGpAttr; // = Element.SetAttributeNodeNS
+    function RemoveNamedItem(const AQualifiedName: string): TGpAttr; // nil = NotFoundError (staged)
+    function RemoveNamedItemNS(const ANamespaceURI, ALocalName: string): TGpAttr;
     function Contains(const AName: string): Boolean;
-    property Items: TArray<TGpAttr> read FItems;
+    property Length: Integer read GetLength;
+    property Items: TArray<TGpAttr> read GetItems;
   end;
 
   TGpNode = class(TGpEventTarget)
@@ -296,6 +341,9 @@ type
     destructor Destroy; override;
     function AppendChild(ANode: TGpNode): TGpNode;
     function RemoveChild(ANode: TGpNode): TGpNode;
+    // Removes ANode (a child) and disposes of it like Clear: freed now unless a
+    // mutation observer queued the record, then retained until delivered.
+    procedure DiscardChild(ANode: TGpNode);
     procedure Clear;
     // mutation
     function InsertBefore(ANode, ARef: TGpNode): TGpNode; // ARef=nil -> append
@@ -360,6 +408,46 @@ type
     procedure ClearStyleDirty; inline;
     procedure ClearLayoutDirty; inline;
     procedure ClearDirty; inline;
+    // ---- Node interface (W1). Empty string stands for WebIDL null in
+    // NodeValue/LookupPrefix/LookupNamespaceURI. ----
+    function GetNodeType: Integer;
+    function GetNodeName: string;
+    function GetNodeBaseURI: string;
+    function GetIsConnected: Boolean;
+    function GetNodeValue: string;
+    procedure SetNodeValue(const AValue: string);
+    function GetAccessibleNode: TObject;
+    property NodeType: Integer read GetNodeType; // GP_*_NODE
+    property NodeName: string read GetNodeName;
+    property BaseURI: string read GetNodeBaseURI;
+    property IsConnected: Boolean read GetIsConnected;
+    property ParentNode: TGpNode read GetParentNode;
+    property NodeValue: string read GetNodeValue write SetNodeValue;
+    property AccessibleNode: TObject read GetAccessibleNode; // AOM is deferred: nil
+    function GetRootNode(AComposed: Boolean = False): TGpNode;
+    function HasChildNodes: Boolean;
+    function CloneNode(ADeep: Boolean = False): TGpNode; // = Clone; caller-owned
+    function LookupPrefix(const ANamespaceURI: string): string;
+    function LookupNamespaceURI(const APrefix: string): string;
+    function IsDefaultNamespace(const ANamespaceURI: string): Boolean;
+    // ---- ParentNode mixin (W1) ----
+    function GetFirstElementChild: TGpElement;
+    function GetLastElementChild: TGpElement;
+    function GetChildElementCount: Integer;
+    property FirstElementChild: TGpElement read GetFirstElementChild;
+    property LastElementChild: TGpElement read GetLastElementChild;
+    property ChildElementCount: Integer read GetChildElementCount;
+    // Removes all children (freed like Clear) and appends ANodes.
+    procedure ReplaceChildren(const ANodes: TArray<TGpNode>);
+    // State-preserving move is staged as InsertBefore (no state to keep yet).
+    function MoveBefore(ANode, AChild: TGpNode): TGpNode;
+    // ---- ChildNode / NonDocumentTypeChildNode mixins (W1) ----
+    procedure Before(const ANodes: TArray<TGpNode>);
+    procedure After(const ANodes: TArray<TGpNode>);
+    function GetPreviousElementSibling: TGpElement;
+    function GetNextElementSibling: TGpElement;
+    property PreviousElementSibling: TGpElement read GetPreviousElementSibling;
+    property NextElementSibling: TGpElement read GetNextElementSibling;
   end;
 
   TGpNodeFilter = reference to function(ANode: TGpNode): Integer;
@@ -422,17 +510,37 @@ type
     Offset: Integer;
   end;
 
-  TGpRange = class
-  private
+  // AbstractRange (W1): boundary points + collapsed. TGpRange is the live
+  // range; TGpStaticRange a fixed one (no mutation tracking).
+  TGpAbstractRange = class
+  protected
     FStart: TGpRangePoint;
     FEnd: TGpRangePoint;
-    FOwnerDocument: TGpDocument; // non-owning
     function GetCollapsed: Boolean;
-    function GetCommonAncestorContainer: TGpNode;
     function GetStartContainer: TGpNode; inline;
     function GetStartOffset: Integer; inline;
     function GetEndContainer: TGpNode; inline;
     function GetEndOffset: Integer; inline;
+  public
+    property StartContainer: TGpNode read GetStartContainer;
+    property StartOffset: Integer read GetStartOffset;
+    property EndContainer: TGpNode read GetEndContainer;
+    property EndOffset: Integer read GetEndOffset;
+    property Collapsed: Boolean read GetCollapsed;
+  end;
+
+  // StaticRange (W1): boundary points as given (non-owning node refs); no
+  // validation against the tree, as in the spec's constructor.
+  TGpStaticRange = class(TGpAbstractRange)
+  public
+    constructor Create(AStartContainer: TGpNode; AStartOffset: Integer;
+      AEndContainer: TGpNode; AEndOffset: Integer);
+  end;
+
+  TGpRange = class(TGpAbstractRange)
+  private
+    FOwnerDocument: TGpDocument; // non-owning
+    function GetCommonAncestorContainer: TGpNode;
     procedure SetStartInternal(ANode: TGpNode; AOffset: Integer);
     procedure SetEndInternal(ANode: TGpNode; AOffset: Integer);
   public
@@ -459,11 +567,9 @@ type
     function IntersectsNode(ANode: TGpNode): Boolean;
     function ToString: string; reintroduce;
     procedure Detach; inline;
-    property StartContainer: TGpNode read GetStartContainer;
-    property StartOffset: Integer read GetStartOffset;
-    property EndContainer: TGpNode read GetEndContainer;
-    property EndOffset: Integer read GetEndOffset;
-    property Collapsed: Boolean read GetCollapsed;
+    // Layout geometry is W6/52: nil until DOMRect exists.
+    function GetClientRects: TObject;
+    function GetBoundingClientRect: TObject;
     property CommonAncestorContainer: TGpNode read GetCommonAncestorContainer;
     property OwnerDocument: TGpDocument read FOwnerDocument;
   end;
@@ -499,6 +605,10 @@ type
     FContextElement: TGpNode;
   public
     constructor Create;
+    // NonElementParentNode + ParentNode query members (W1).
+    function GetElementById(const AId: string): TGpElement;
+    function QuerySelector(const ASelector: string): TGpElement;
+    function QuerySelectorAll(const ASelector: string): TGpElementList;
   end;
 
   TGpShadowRootMode = (gpShadowOpen, gpShadowClosed);
@@ -509,32 +619,90 @@ type
   private
     FMode: TGpShadowRootMode;
     FSlotAssignment: TGpSlotAssignmentMode;
+    FDelegatesFocus: Boolean;
+    FClonable: Boolean;
+    FSerializable: Boolean;
+    FReferenceTarget: string;
+    FOnSlotChange: TObject; // IDL event handler slot, staged until JS bindings (46)
     function GetHost: TGpElement;
     procedure SetSlotAssignment(const AValue: TGpSlotAssignmentMode);
+    function GetNil: TObject;
+    function GetNilElement: TGpElement;
+    function GetNilStyleSheets: TGpStyleSheetList;
   public
     constructor Create;
-    function GetElementById(const AId: string): TGpElement;
+    // ShadowRootInit flags (W1): recorded, behavior staged (focus 51,
+    // clone/serialize options with declarative shadow DOM).
+    property DelegatesFocus: Boolean read FDelegatesFocus write FDelegatesFocus;
+    property Clonable: Boolean read FClonable write FClonable;
+    property Serializable: Boolean read FSerializable write FSerializable;
+    property ReferenceTarget: string read FReferenceTarget write FReferenceTarget;
+    property OnSlotChange: TObject read FOnSlotChange write FOnSlotChange;
+    // DocumentOrShadowRoot (W1): focus/fullscreen/pointer lock/PiP/custom
+    // elements/adopted sheets are staged (nil/empty); sheets of a shadow
+    // tree are not collected yet.
+    property ActiveElement: TGpElement read GetNilElement;
+    property StyleSheets: TGpStyleSheetList read GetNilStyleSheets;
+    property PointerLockElement: TGpElement read GetNilElement;
+    property FullscreenElement: TGpElement read GetNilElement;
+    property PictureInPictureElement: TGpElement read GetNilElement;
+    property CustomElementRegistry: TObject read GetNil;
+    function GetAdoptedStyleSheets: TArray<TObject>;
+    property AdoptedStyleSheets: TArray<TObject> read GetAdoptedStyleSheets; // constructable sheets staged: empty
+    function ElementFromPoint(AX, AY: Double): TGpElement;
+    function ElementsFromPoint(AX, AY: Double): TGpElementList;
+    function GetAnimations: TArray<TObject>;
+    // setHTML (sanitizing) is W2: staged no-op. setHTMLUnsafe/getHTML use
+    // the fragment parser/serializer (declarative shadow roots staged).
+    procedure SetHTML(const AHtml: string);
+    procedure SetHTMLUnsafe(const AHtml: string);
+    function GetHTML: string;
     property Host: TGpElement read GetHost;
     property Mode: TGpShadowRootMode read FMode;
     property SlotAssignment: TGpSlotAssignmentMode read FSlotAssignment write SetSlotAssignment;
   end;
 
-  TGpText = class(TGpNode)
+  // CharacterData (W1): offsets/counts are UTF-16 code units. An offset past
+  // the end is IndexSizeError in the spec: staged as a no-op / empty result.
+  // Every change goes through Data (characterData mutation record). Live
+  // ranges are not adjusted (staged).
+  TGpCharacterData = class(TGpNode)
+  private
+    function GetLength: Integer;
+  public
+    function SubstringData(AOffset, ACount: Integer): string;
+    procedure AppendData(const AData: string);
+    procedure InsertData(AOffset: Integer; const AData: string);
+    procedure DeleteData(AOffset, ACount: Integer);
+    procedure ReplaceData(AOffset, ACount: Integer; const AData: string);
+    property Length: Integer read GetLength;
+  end;
+
+  TGpText = class(TGpCharacterData)
+  private
+    function GetWholeText: string;
+  public
+    constructor Create(const AData: string);
+    // Splits at AOffset; the new node holds the tail and is inserted after
+    // this one (tree-owned), or is caller-owned when this node has no parent.
+    // nil when AOffset is past the end (IndexSizeError, staged).
+    function SplitText(AOffset: Integer): TGpText;
+    property WholeText: string read GetWholeText;
+  end;
+
+  TGpComment = class(TGpCharacterData)
   public
     constructor Create(const AData: string);
   end;
 
-  TGpComment = class(TGpNode)
+  // CDATASection derives from Text in the spec; kept directly under
+  // CharacterData here so `is TGpText` checks keep their meaning (W1).
+  TGpCData = class(TGpCharacterData)
   public
     constructor Create(const AData: string);
   end;
 
-  TGpCData = class(TGpNode)
-  public
-    constructor Create(const AData: string);
-  end;
-
-  TGpProcessingInstruction = class(TGpNode)
+  TGpProcessingInstruction = class(TGpCharacterData)
   private
     function GetTarget: string;
   public
@@ -557,12 +725,14 @@ type
   TGpDOMTokenList = class
   private
     FElement: TGpElement; // non-owning
+    FAttrName: string; // backing attribute (`class`, `part`, ...)
     function GetLength: Integer;
     function GetItem(AIndex: Integer): string;
     function GetValue: string;
     procedure SetValue(const AValue: string);
   public
-    constructor Create(AElement: TGpElement);
+    constructor Create(AElement: TGpElement; const AAttrName: string = 'class');
+    function Supports(const AToken: string): Boolean;
     function Contains(const AToken: string): Boolean;
     function Item(AIndex: Integer): string; inline;
     procedure Add(const ATokens: array of string);
@@ -604,16 +774,58 @@ type
     function DoGetCurrent: string; override;
   end;
 
+  // DOM Attr node (ADR-0007, supersedes ADR-0005). Qualified name in `Name`,
+  // value in the node data slot (read via `Value`, not `Data`). Ownership:
+  // an attached Attr is owned by its OwnerElement. A removed Attr that was
+  // ever handed out by a public API (Attributes, AttributesNamedMap,
+  // GetAttributeNode*, Set/RemoveAttributeNode*, Document.CreateAttribute*
+  // once attached) is kept detached in that element's retained list until
+  // the element is destroyed or the Attr is attached elsewhere; an Attr
+  // never handed out is freed on removal. A new Attr from TGpAttr.Create or
+  // CreateAttribute is caller-owned until attached. Setting `Value` on an
+  // attached Attr goes through the element (attribute mutation record).
+  TGpAttr = class(TGpNode)
+  private
+    FOwnerElement: TGpElement; // non-owning back reference while attached
+    FKeeper: TGpElement;       // element whose retained list owns this detached Attr
+    FHasValue: Boolean;
+    FExposed: Boolean;
+    function GetValue: string;
+    procedure SetValue(const AValue: string);
+    function GetSpecified: Boolean;
+  public
+    constructor Create(const AQualifiedName: string; const AValue: string = ''); reintroduce; overload;
+    constructor CreateNS(const ANamespaceURI, AQualifiedName: string; const AValue: string = '');
+    constructor CreateFromInit(const AInit: TGpAttrInit);
+    destructor Destroy; override;
+    function ToInit: TGpAttrInit;
+    property Value: string read GetValue write SetValue;
+    property HasValue: Boolean read FHasValue;
+    property OwnerElement: TGpElement read FOwnerElement;
+    property Specified: Boolean read GetSpecified;
+  end;
+
   TGpElement = class(TGpNode)
   private
     FStyleDecl: TGpCSSStyleDeclaration;
+    FRetainedAttrs: TArray<TGpAttr>; // detached, exposed Attrs owned by this element (ADR-0007)
     FClassListObj: TGpDOMTokenList; // owned; bound to this element (29.b)
     FDatasetObj: TGpDOMStringMap;   // owned; bound to this element (29.a)
     FOnTouchStart, FOnTouchEnd, FOnTouchMove, FOnTouchCancel: TObject; // non-owning, staged (46)
+    FOnFullscreenChange, FOnFullscreenError: TObject; // non-owning, staged (46)
+    FPartList: TGpDOMTokenList; // owned, lazily created (W1)
     FShadowRoot: TGpShadowRoot;
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
     FEditContext: TObject;
+    function FindAttrIndex(const AQualifiedName: string): Integer;
+    function FindAttrIndexNS(const ANamespaceURI, ALocalName: string): Integer;
+    function NewOwnedAttr(const AInit: TGpAttrInit): TGpAttr;
+    procedure ReleaseDetachedAttr(AAttr: TGpAttr);
+    procedure DeleteAttrAt(AIndex: Integer);
+    procedure ChangeAttrValue(AAttr: TGpAttr; const AValue: string);
+    procedure AdoptAttrNode(AAttr: TGpAttr);
+    procedure UnretainAttr(AAttr: TGpAttr);
     function GetId: string;
     procedure SetId(const AValue: string);
     function GetClassNameAttr: string;
@@ -640,8 +852,89 @@ type
       const ANamespaceURI: string = ''): TGpElement; static;
     destructor Destroy; override;
     { Bulk attribute assignment for the HTML parser: replaces the whole
-      attribute list (records copied). }
-    procedure AssignAttributes(const AAttrs: TArray<TGpAttr>);
+      attribute list with new element-owned Attrs; no mutation records. }
+    procedure AssignAttributes(const AAttrs: TArray<TGpAttrInit>);
+    // Parser path: appends attrs whose qualified name is absent (no records).
+    procedure AppendMissingAttributes(const AAttrs: TArray<TGpAttrInit>);
+    // Plain-data snapshot of the attribute list (does not expose Attr objects).
+    function AttributeInits: TArray<TGpAttrInit>;
+    // Attr node API (ADR-0007). nil results stand for DOM exceptions
+    // (InUseAttributeError, NotFoundError) - no exceptions cross the API.
+    function GetAttributeNode(const AQualifiedName: string): TGpAttr;
+    function GetAttributeNodeNS(const ANamespaceURI, ALocalName: string): TGpAttr;
+    function SetAttributeNode(AAttr: TGpAttr): TGpAttr;   // returns replaced Attr or nil
+    function SetAttributeNodeNS(AAttr: TGpAttr): TGpAttr;
+    function RemoveAttributeNode(AAttr: TGpAttr): TGpAttr; // nil if not an attribute of this element
+    function GetAttributeNames: TArray<string>;
+    function HasAttributes: Boolean;
+    function ToggleAttribute(const AQualifiedName: string): Boolean; overload;
+    function ToggleAttribute(const AQualifiedName: string; AForce: Boolean): Boolean; overload;
+    // ---- Element (W1). Layout geometry, scrolling, fullscreen, pointer
+    // capture/lock are staged (0/nil/no-op) until layout (37), hit testing
+    // and scrolling (52), input (51); DOMRect is W6; typed OM W5; custom
+    // element registries and the sanitizer W2. ----
+    function GetPart: TGpDOMTokenList;
+    property Part: TGpDOMTokenList read GetPart; // element-owned, over `part`
+    function GetSlot: string;
+    procedure SetSlot(const AValue: string);
+    property Slot: string read GetSlot write SetSlot;
+    function GetZeroDouble: Double;
+    procedure SetIgnoredDouble(const AValue: Double);
+    function GetZeroInt: Integer;
+    function GetOneDouble: Double;
+    function GetNilObject: TObject;
+    property ScrollTop: Double read GetZeroDouble write SetIgnoredDouble;
+    property ScrollLeft: Double read GetZeroDouble write SetIgnoredDouble;
+    property ScrollWidth: Integer read GetZeroInt;
+    property ScrollHeight: Integer read GetZeroInt;
+    property ClientTop: Integer read GetZeroInt;
+    property ClientLeft: Integer read GetZeroInt;
+    property ClientWidth: Integer read GetZeroInt;
+    property ClientHeight: Integer read GetZeroInt;
+    property ScrollTopMax: Double read GetZeroDouble;
+    property ScrollLeftMax: Double read GetZeroDouble;
+    property CurrentCSSZoom: Double read GetOneDouble;
+    property CustomElementRegistry: TObject read GetNilObject;
+    property OnFullscreenChange: TObject read FOnFullscreenChange write FOnFullscreenChange;
+    property OnFullscreenError: TObject read FOnFullscreenError write FOnFullscreenError;
+    function WebkitMatchesSelector(const ASelector: string): Boolean; // = Matches
+    function GetElementsByTagNameNS(const ANamespaceURI, ALocalName: string): TGpHTMLCollection; // caller-owned
+    // beforebegin/afterbegin/beforeend/afterend; nil/no-op for an invalid
+    // position or a missing parent (SyntaxError staged).
+    function InsertAdjacentElement(const AWhere: string; AElement: TGpElement): TGpElement;
+    procedure InsertAdjacentText(const AWhere, AData: string);
+    procedure SetPointerCapture(APointerId: Integer);
+    procedure ReleasePointerCapture(APointerId: Integer);
+    function HasPointerCapture(APointerId: Integer): Boolean;
+    procedure SetCapture(ARetargetToElement: Boolean = False);
+    procedure ReleaseCapture;
+    function GetClientRects: TObject;
+    function GetBoundingClientRect: TObject;
+    // Staged: connected and no `hidden` attribute on self or an ancestor
+    // (computed `display`/`visibility` not consulted yet).
+    function CheckVisibility: Boolean;
+    procedure ScrollIntoView(AAlignToTop: Boolean = True);
+    procedure Scroll(AX, AY: Double);
+    procedure ScrollTo(AX, AY: Double);
+    procedure ScrollBy(AX, AY: Double);
+    procedure RequestFullscreen;
+    procedure RequestPointerLock;
+    procedure SetHTML(const AHtml: string); // sanitizing parse is W2: staged no-op
+    procedure SetHTMLUnsafe(const AHtml: string);
+    function GetHTML: string;
+    function ComputedStyleMap: TObject;
+    // ---- HTMLElement members staged onto TGpElement (W1) ----
+    function GetAutofocus: Boolean;
+    procedure SetAutofocus(const AValue: Boolean);
+    property Autofocus: Boolean read GetAutofocus write SetAutofocus;
+    // `tabindex` reflection; default 0 for a/area with href, button,
+    // input, select, textarea, iframe, frame, object, summary; else -1.
+    function GetTabIndex: Integer;
+    procedure SetTabIndex(const AValue: Integer);
+    property TabIndex: Integer read GetTabIndex write SetTabIndex;
+    property AttributeStyleMap: TObject read GetNilObject;
+    procedure Focus; // focus management is 51: staged no-op
+    procedure Blur;
     function HasAttribute(const AName: string): Boolean;
     function GetAttribute(const AName: string; out AValue: string): Boolean;
     function GetAttributeOrDefault(const AName, ADefault: string): string;
@@ -682,7 +975,9 @@ type
     property Lang: string read GetLang write SetLang;
     property Dir: string read GetDir write SetDir;
     property Attributes: TArray<TGpAttr> read GetAttributes;
-    function AttributesNamedMap: TGpNamedNodeMap; // `attributes` name taken; returns snapshot map
+    // Live NamedNodeMap view (`attributes` name is taken by the array);
+    // caller-owned, must not outlive this element.
+    function AttributesNamedMap: TGpNamedNodeMap;
     property Style: TGpCSSStyleDeclaration read FStyleDecl; // CSSOM CSSStyleDeclaration (staged)
     property ShadowRoot: TGpShadowRoot read GetShadowRoot; // nil when unattached or closed
     function HasShadowRoot: Boolean; // attached, including closed roots
@@ -910,6 +1205,19 @@ type
     FCachedSheets: TArray<TObject>;
     FCachedSheetSources: TArray<string>;
     FImportResolver: TGpImportResolver; // nil = @import unresolved (30.b)
+    // W1
+    FImplementation: TGpDOMImplementation; // owned, lazy
+    FCollections: array[0..7] of TGpHTMLCollection; // owned, lazy (images..applets)
+    FAllCollection: TGpHTMLAllCollection;           // owned, lazy
+    FStyleSheetSets: TGpDOMStringList;              // owned, lazy (always empty)
+    FHandlers: array[0..9] of TObject;              // IDL event handler slots, staged (46)
+    FCharacterSet: string;
+    FContentType: string;
+    FReferrer: string;
+    FDesignMode: string;
+    FLastModified: string;
+    FWriteBuffer: string;
+    FWriteOpen: Boolean;
     function GetWindowTarget: TGpEventTarget;
     function GetStyleSheetsList: TGpStyleSheetList;
     procedure EnsureStyleSheets; // rebuilds the <style> sheet cache (29.d)
@@ -935,6 +1243,10 @@ type
     function CreateElementNS(const ANamespaceURI, AQualifiedName: string): TGpElement;
     function CreateTextNode(const AData: string): TGpText;
     function CreateComment(const AData: string): TGpComment;
+    // Caller-owned until attached (ADR-0007). HTML documents lowercase the
+    // local name of CreateAttribute.
+    function CreateAttribute(const ALocalName: string): TGpAttr;
+    function CreateAttributeNS(const ANamespaceURI, AQualifiedName: string): TGpAttr;
     function CreateCDATASection(const AData: string): TGpCData;
     function CreateProcessingInstruction(const ATarget: string; const AData: string = ''): TGpProcessingInstruction;
     function CreateDocumentFragment: TGpDocumentFragment;
@@ -972,6 +1284,224 @@ type
     // submission) records the resolved URL here until browsing-context
     // navigation exists (49).
     property PendingNavigationUrl: string read FPendingNavigationUrl write FPendingNavigationUrl;
+    // ---- Document (W1). Browsing-context-dependent members are staged:
+    // location/defaultView (W7), cookies (49/57), focus/selection (51,
+    // W13), fullscreen/pointer lock/PiP, hit testing (52), animations
+    // (W12), typed OM, sanitizer, custom element registries (W2), promises
+    // (45). A document without a browsing context is `hidden`. ----
+    function GetImplementation: TGpDOMImplementation;
+    property &Implementation: TGpDOMImplementation read GetImplementation;
+    function GetCompatMode: string;
+    function GetDoctype: TGpDocumentType;
+    function GetDomain: string;
+    procedure SetDomain(const AValue: string);
+    function GetCookie: string;
+    procedure SetCookie(const AValue: string);
+    function GetDir: string;
+    procedure SetDir(const AValue: string);
+    function GetCollection(AIndex: Integer): TGpHTMLCollection;
+    function GetAll: TGpHTMLAllCollection;
+    function GetHandler(AIndex: Integer): TObject;
+    procedure SetHandler(AIndex: Integer; const AValue: TObject);
+    function GetBodyColor(AIndex: Integer): string;
+    procedure SetBodyColor(AIndex: Integer; const AValue: string);
+    function GetFalse: Boolean;
+    function GetTrue: Boolean;
+    function GetNilObject: TObject;
+    function GetNilElement: TGpElement;
+    function GetEmptyString: string;
+    procedure SetIgnoredString(const AValue: string);
+    function GetVisibilityState: string;
+    function GetStyleSheetSets: TGpDOMStringList;
+    function GetScrollingElement: TGpElement;
+    function GetRootElement: TGpElement;
+    function GetActiveElement: TGpElement;
+    property DocumentURI: string read FURL;
+    property CompatMode: string read GetCompatMode; // BackCompat / CSS1Compat
+    property CharacterSet: string read FCharacterSet write FCharacterSet; // UTF-8
+    property Charset: string read FCharacterSet;
+    property InputEncoding: string read FCharacterSet;
+    property ContentType: string read FContentType write FContentType;
+    property Doctype: TGpDocumentType read GetDoctype;
+    property Location: TObject read GetNilObject;
+    property Domain: string read GetDomain write SetDomain; // URL host; setter staged
+    property Referrer: string read FReferrer write FReferrer;
+    property Cookie: string read GetCookie write SetCookie; // no cookie store yet: ''
+    property LastModified: string read FLastModified;
+    property Parsed: TObject read GetNilObject;       // Promise (45)
+    property ContentLoaded: TObject read GetNilObject;
+    property Loaded: TObject read GetNilObject;
+    property Dir: string read GetDir write SetDir;
+    // Document-owned live collections.
+    property Images: TGpHTMLCollection index 0 read GetCollection;
+    property Embeds: TGpHTMLCollection index 1 read GetCollection;
+    property Plugins: TGpHTMLCollection index 2 read GetCollection;
+    property Links: TGpHTMLCollection index 3 read GetCollection;
+    property Forms: TGpHTMLCollection index 4 read GetCollection;
+    property Scripts: TGpHTMLCollection index 5 read GetCollection;
+    property Anchors: TGpHTMLCollection index 6 read GetCollection;
+    property Applets: TGpHTMLCollection index 7 read GetCollection; // always empty
+    property All: TGpHTMLAllCollection read GetAll;
+    property DefaultView: TObject read GetNilObject;
+    property DesignMode: string read FDesignMode write FDesignMode; // 'off'/'on', editing staged
+    property CurrentScript: TGpElement read GetNilElement;
+    property OnReadyStateChange: TObject index 0 read GetHandler write SetHandler;
+    property OnFullscreenChange: TObject index 1 read GetHandler write SetHandler;
+    property OnFullscreenError: TObject index 2 read GetHandler write SetHandler;
+    property OnPointerLockChange: TObject index 3 read GetHandler write SetHandler;
+    property OnPointerLockError: TObject index 4 read GetHandler write SetHandler;
+    property OnVisibilityChange: TObject index 5 read GetHandler write SetHandler;
+    property OnTouchStart: TObject index 6 read GetHandler write SetHandler;
+    property OnTouchEnd: TObject index 7 read GetHandler write SetHandler;
+    property OnTouchMove: TObject index 8 read GetHandler write SetHandler;
+    property OnTouchCancel: TObject index 9 read GetHandler write SetHandler;
+    // Legacy body color reflections (`text`, `link`, `vlink`, `alink`,
+    // `bgcolor` on the body element).
+    property FgColor: string index 0 read GetBodyColor write SetBodyColor;
+    property LinkColor: string index 1 read GetBodyColor write SetBodyColor;
+    property VlinkColor: string index 2 read GetBodyColor write SetBodyColor;
+    property AlinkColor: string index 3 read GetBodyColor write SetBodyColor;
+    property BgColor: string index 4 read GetBodyColor write SetBodyColor;
+    property Fullscreen: Boolean read GetFalse;
+    property FullscreenEnabled: Boolean read GetFalse;
+    property PictureInPictureEnabled: Boolean read GetFalse;
+    property Hidden: Boolean read GetTrue;
+    property VisibilityState: string read GetVisibilityState; // 'hidden'
+    property SelectedStyleSheetSet: string read GetEmptyString write SetIgnoredString;
+    property LastStyleSheetSet: string read GetEmptyString;
+    property PreferredStyleSheetSet: string read GetEmptyString;
+    property StyleSheetSets: TGpDOMStringList read GetStyleSheetSets;
+    property ScrollingElement: TGpElement read GetScrollingElement;
+    property Timeline: TObject read GetNilObject;
+    property RootElement: TGpElement read GetRootElement; // SVG root element or nil
+    property FeaturePolicy: TObject read GetNilObject;
+    property FragmentDirective: TObject read GetNilObject;
+    property ActiveViewTransition: TObject read GetNilObject;
+    // DocumentOrShadowRoot
+    property ActiveElement: TGpElement read GetActiveElement; // body, else documentElement
+    property PointerLockElement: TGpElement read GetNilElement;
+    property FullscreenElement: TGpElement read GetNilElement;
+    property PictureInPictureElement: TGpElement read GetNilElement;
+    property CustomElementRegistry: TObject read GetNilObject;
+    function GetAdoptedStyleSheets: TArray<TObject>;
+    property AdoptedStyleSheets: TArray<TObject> read GetAdoptedStyleSheets; // constructable sheets staged: empty
+    function ElementFromPoint(AX, AY: Double): TGpElement;
+    function ElementsFromPoint(AX, AY: Double): TGpElementList;
+    function GetAnimations: TArray<TObject>;
+    function GetElementsByTagNameNS(const ANamespaceURI, ALocalName: string): TGpHTMLCollection; // caller-owned
+    function GetElementsByName(const AName: string): TGpElementList;
+    // Caller-owned copy with this owner document; nil for a Document (NotSupportedError).
+    function ImportNode(ANode: TGpNode; ADeep: Boolean = False): TGpNode;
+    // Detaches ANode and re-homes it here; returns it (caller-owned once
+    // detached). nil for a Document.
+    function AdoptNode(ANode: TGpNode): TGpNode;
+    // Caller-owned event of the named legacy interface; nil if unsupported.
+    function CreateEvent(const AInterface: string): TGpEvent;
+    class function ParseHTMLUnsafe(const AHtml: string): TGpDocument; static; // caller-owned
+    class function ParseHTML(const AHtml: string): TGpDocument; static; // sanitizer is W2: nil
+    // document.open/write/writeln/close outside parser-inserted scripts:
+    // open clears the document and buffers; close parses the buffer into
+    // it (write without open opens). Script-time writes are 50.
+    procedure Open;
+    procedure Close;
+    procedure Write(const AText: string);
+    procedure Writeln(const AText: string);
+    function HasFocus: Boolean;
+    function ExecCommand(const ACommandId: string; AShowUI: Boolean = False; const AValue: string = ''): Boolean;
+    function QueryCommandEnabled(const ACommandId: string): Boolean;
+    function QueryCommandIndeterm(const ACommandId: string): Boolean;
+    function QueryCommandState(const ACommandId: string): Boolean;
+    function QueryCommandSupported(const ACommandId: string): Boolean;
+    function QueryCommandValue(const ACommandId: string): string;
+    procedure ReleaseCapture;
+    procedure CaptureEvents;
+    procedure ReleaseEvents;
+    procedure ExitFullscreen;
+    procedure ExitPictureInPicture;
+    procedure ExitPointerLock;
+    procedure EnableStyleSheetsForSet(const AName: string);
+    function CaretPositionFromPoint(AX, AY: Double): TObject;
+    function CaretRangeFromPoint(AX, AY: Double): TGpRange;
+    function CreateTouch: TObject;
+    function CreateTouchList: TObject;
+    function GetSelection: TObject;
+    function HasStorageAccess: Boolean;
+    procedure RequestStorageAccess;
+    function StartViewTransition: TObject;
+  end;
+
+  // XMLDocument (W1): a Document with content type application/xml.
+  TGpXMLDocument = class(TGpDocument)
+  public
+    constructor Create;
+  end;
+
+  // DOMStringList (W1): read-only string list; Item out of range is ''.
+  TGpDOMStringList = class
+  private
+    FItems: TArray<string>;
+    function GetLength: Integer;
+  public
+    constructor Create(const AItems: TArray<string>);
+    function Item(AIndex: Integer): string;
+    function Contains(const AString: string): Boolean;
+    property Length: Integer read GetLength;
+  end;
+
+  // DOMImplementation (W1). Document-owned; created nodes/documents are
+  // caller-owned. hasFeature always true (per spec).
+  TGpDOMImplementation = class
+  private
+    FDocument: TGpDocument; // non-owning
+  public
+    constructor Create(ADocument: TGpDocument);
+    function CreateDocumentType(const AQualifiedName, APublicId, ASystemId: string): TGpDocumentType;
+    // XML document with an optional document element and doctype (ADoctype
+    // is adopted into the new document).
+    function CreateDocument(const ANamespaceURI, AQualifiedName: string;
+      ADoctype: TGpDocumentType = nil): TGpXMLDocument;
+    // doctype + html/head/title(ATitle)/body.
+    function CreateHTMLDocument(const ATitle: string = ''): TGpDocument;
+    function HasFeature: Boolean;
+  end;
+
+  // DOMException (W1) as a value object (no exceptions cross the API: DOM
+  // APIs here report failures as nil/False). `Code` comes from the legacy
+  // name table (0 for names without a legacy code). ExceptionMembers:
+  // result/filename/line/column/stack are ''/0, data nil.
+  TGpDOMException = class
+  private
+    FName: string;
+    FMessage: string;
+    function GetCode: Integer;
+  public
+    constructor Create(const AMessage: string = ''; const AName: string = 'Error');
+    function ToString: string; override;
+    property Name: string read FName;
+    property Message: string read FMessage;
+    property Code: Integer read GetCode;
+    function GetZero: Cardinal;
+    function GetEmpty: string;
+    function GetNilData: TObject;
+    property Result: Cardinal read GetZero;
+    property Filename: string read GetEmpty;
+    property LineNumber: Cardinal read GetZero;
+    property ColumnNumber: Cardinal read GetZero;
+    property Data: TObject read GetNilData;
+    property Stack: string read GetEmpty;
+  end;
+
+  TGpQuotaExceededError = class(TGpDOMException)
+  private
+    FQuota, FRequested: Double;
+    FHasQuota, FHasRequested: Boolean;
+  public
+    constructor Create(const AMessage: string = ''); overload;
+    constructor Create(const AMessage: string; AQuota, ARequested: Double); overload;
+    property Quota: Double read FQuota;       // valid when HasQuota
+    property Requested: Double read FRequested; // valid when HasRequested
+    property HasQuota: Boolean read FHasQuota;
+    property HasRequested: Boolean read FHasRequested;
   end;
 
   TGpDom = record
@@ -1889,7 +2419,8 @@ begin
   EmitChildListMulti(ATarget, Added, Removed, APrev, ANext);
 end;
 
-procedure EmitAttribute(const ATarget: TGpNode; const AName, AOldValue: string; AHasOldValue: Boolean);
+procedure EmitAttribute(const ATarget: TGpNode; const AName, AOldValue: string; AHasOldValue: Boolean;
+  const ANamespace: string = '');
 var
   R: TGpMutationRecord;
 begin
@@ -1903,6 +2434,7 @@ begin
   R.PreviousSibling := nil;
   R.NextSibling := nil;
   R.AttributeName := LowerCase(AName);
+  R.AttributeNamespace := ANamespace;
   R.HasOldValue := AHasOldValue;
   R.OldValue := AOldValue;
   QueueMutationRecord(R);
@@ -2094,6 +2626,60 @@ end;
 
 // DOM "list of elements with class names": the argument is split on ASCII
 // whitespace and an element must carry every token (no tokens -> no matches).
+// Descendants of ARoot (not ARoot itself) in tree order matching APredicate.
+procedure CollectByPredicate(const ARoot: TGpNode; const APredicate: TGpElementPredicate;
+  var Results: TGpElementList);
+var
+  C: TGpNode;
+begin
+  for C in ARoot.ChildNodes do
+  begin
+    if (C.Kind = gpNodeElement) and APredicate(TGpElement(C)) then
+    begin
+      SetLength(Results, System.Length(Results) + 1);
+      Results[High(Results)] := TGpElement(C);
+    end;
+    CollectByPredicate(C, APredicate, Results);
+  end;
+end;
+
+constructor TGpHTMLCollection.CreateByPredicate(ARoot: TGpNode; const APredicate: TGpElementPredicate);
+begin
+  CreateChildren(ARoot);
+  FMode := gpHTMLCollectByPredicate;
+  FPredicate := APredicate;
+end;
+
+function HasNamedItemName(E: TGpElement): Boolean;
+const
+  // HTML elements whose `name` participates in HTMLCollection named lookup.
+  Names: array[0..13] of string = ('a', 'button', 'embed', 'form', 'frame',
+    'frameset', 'iframe', 'img', 'input', 'map', 'meta', 'object', 'select', 'textarea');
+begin
+  Result := False;
+  if (E.FNamespaceURI <> '') and (E.FNamespaceURI <> 'http://www.w3.org/1999/xhtml') then
+    Exit;
+  for var N in Names do
+    if SameText(E.LocalName, N) then
+      Exit(True);
+end;
+
+function TGpHTMLCollection.NamedItem(const AName: string): TGpElement;
+var
+  Snapshot: TGpElementList;
+begin
+  if AName = '' then
+    Exit(nil);
+  Snapshot := EnsureSnapshot;
+  for var E in Snapshot do
+    if E.Id = AName then
+      Exit(E);
+  for var E in Snapshot do
+    if HasNamedItemName(E) and (E.GetAttributeOrDefault('name', '') = AName) then
+      Exit(E);
+  Result := nil;
+end;
+
 procedure CollectByClass(const Root: TGpNode; const ClassName: string; var Results: TGpElementList);
 var
   Tokens: TArray<string>;
@@ -2211,6 +2797,8 @@ begin
     gpHTMLCollectByClassName:
       for C in FRoot.ChildNodes do
         CollectByClass(C, FFilter, Result);
+    gpHTMLCollectByPredicate:
+      CollectByPredicate(FRoot, FPredicate, Result);
   end;
 end;
 
@@ -2366,6 +2954,8 @@ var
 begin
   if ANode = nil then
     Exit(nil);
+  if (ANode.Kind = gpNodeAttribute) or (FKind = gpNodeAttribute) then
+    Exit(nil); // HierarchyRequestError (staged as nil): Attr never has a parent or children
   if ANode.Parent <> nil then
     ANode.Parent.RemoveChild(ANode);
   if BaseChildCount = 0 then
@@ -2401,6 +2991,23 @@ begin
   EmitChildList(Self, nil, Result, Prev, Next);
 end;
 
+procedure TGpNode.DiscardChild(ANode: TGpNode);
+var
+  I: Integer;
+  Prev, Next: TGpNode;
+begin
+  I := BaseChildIndex(ANode);
+  if I < 0 then
+    Exit;
+  Prev := PrevSiblingOf(ANode);
+  Next := NextSiblingOf(ANode);
+  BaseRemoveChildAt(I);
+  if EmitChildListMulti(Self, nil, [ANode], Prev, Next) = 0 then
+    ANode.Free
+  else
+    RetainDetachedNodes([ANode]);
+end;
+
 // ---------- mutation ----------
 // Ownership: appending a node re-parents it (removing it from any previous
 // parent) but does not change ownership semantics of the tree (tree owns
@@ -2416,6 +3023,8 @@ var
 begin
   if ANode = nil then
     Exit(nil);
+  if (ANode.Kind = gpNodeAttribute) or (FKind = gpNodeAttribute) then
+    Exit(nil); // HierarchyRequestError (staged as nil)
   if ANode = ARef then
     Exit(ANode);
   if ARef = nil then
@@ -2507,6 +3116,11 @@ end;
 
 procedure TGpNode.SetTextContent(const AValue: string);
 begin
+  if FKind = gpNodeAttribute then
+  begin
+    TGpAttr(Self).Value := AValue;
+    Exit;
+  end;
   if (FKind = gpNodeText) or (FKind = gpNodeCData) then
   begin
     SetData(AValue);
@@ -2686,6 +3300,8 @@ begin
       Exit('<!DOCTYPE ' + N.Name + '>');
     gpNodeDocument, gpNodeDocumentFragment:
       Exit(ChildHTML); // no own tag
+    gpNodeAttribute:
+      Exit(''); // an Attr has no markup of its own
   end;
   // element: attributes always serialize as name="value" (a valueless
   // attribute has the empty-string value in the DOM)
@@ -2945,7 +3561,12 @@ begin
         // the spec's clone steps. Namespace/prefix/local name copied below.
         Result := TGpElement.CreateForTag(FName, FNamespaceURI);
         Result.FName := FName;
-        Result.FAttributes := Copy(FAttributes);
+        for var A in FAttributes do
+        begin
+          SetLength(Result.FAttributes, System.Length(Result.FAttributes) + 1);
+          Result.FAttributes[High(Result.FAttributes)] :=
+            TGpElement(Result).NewOwnedAttr(A.ToInit);
+        end;
       end;
     gpNodeText:
       Result := TGpText.Create(FData);
@@ -2967,6 +3588,8 @@ begin
       Result := TGpDocumentFragment.Create;
     gpNodeDocument:
       Result := TGpDocument.Create;
+    gpNodeAttribute:
+      Result := TGpAttr.CreateFromInit(TGpAttr(Self).ToInit); // caller-owned, detached
   else
     Result := TGpNode.Create(FKind, FName, FData);
   end;
@@ -3080,6 +3703,8 @@ var
   I: Integer;
 begin
   Result := '';
+  if FKind = gpNodeAttribute then
+    Exit(FData);
   if FKind = gpNodeText then
     Exit(FData);
   if FKind = gpNodeCData then
@@ -3165,6 +3790,8 @@ begin
   Result := nil;
   if Kind = gpNodeDocument then
     Exit;
+  if (Kind = gpNodeAttribute) and (TGpAttr(Self).FOwnerElement <> nil) then
+    Exit(TGpAttr(Self).FOwnerElement.OwnerDocument);
   N := Self;
   while (N <> nil) and (N.Kind <> gpNodeDocument) do
     N := N.Parent;
@@ -3362,12 +3989,363 @@ begin
   Result := FNodes[FIndex];
 end;
 
+// ---------- Node interface + ParentNode/ChildNode mixins (W1) ----------
+
+const
+  XmlNamespace = 'http://www.w3.org/XML/1998/namespace';
+  XmlnsNamespace = 'http://www.w3.org/2000/xmlns/';
+
+function TGpNode.GetNodeType: Integer;
+begin
+  case FKind of
+    gpNodeElement: Result := GP_ELEMENT_NODE;
+    gpNodeAttribute: Result := GP_ATTRIBUTE_NODE;
+    gpNodeText: Result := GP_TEXT_NODE;
+    gpNodeCData: Result := GP_CDATA_SECTION_NODE;
+    gpNodeProcessingInstruction: Result := GP_PROCESSING_INSTRUCTION_NODE;
+    gpNodeComment: Result := GP_COMMENT_NODE;
+    gpNodeDocument: Result := GP_DOCUMENT_NODE;
+    gpNodeDocumentType: Result := GP_DOCUMENT_TYPE_NODE;
+    gpNodeDocumentFragment: Result := GP_DOCUMENT_FRAGMENT_NODE;
+  else
+    Result := 0;
+  end;
+end;
+
+function TGpNode.GetNodeName: string;
+begin
+  case FKind of
+    // HTML-namespace elements report the uppercased qualified name
+    // (TagName keeps the stored case; see webidl/MAPPING.md).
+    gpNodeElement:
+      if IsHTMLSerializationNamespace(FNamespaceURI) then
+        Result := UpperCase(FName)
+      else
+        Result := FName;
+    gpNodeText: Result := '#text';
+    gpNodeCData: Result := '#cdata-section';
+    gpNodeComment: Result := '#comment';
+    gpNodeDocument: Result := '#document';
+    gpNodeDocumentFragment: Result := '#document-fragment';
+  else
+    Result := FName; // attribute qualified name, doctype name, PI target
+  end;
+end;
+
+function TGpNode.GetNodeBaseURI: string;
+var
+  D: TGpDocument;
+begin
+  if FKind = gpNodeDocument then
+    Exit(TGpDocument(Self).GetBaseURI);
+  D := OwnerDocument;
+  if D <> nil then
+    Result := D.GetBaseURI
+  else
+    Result := 'about:blank';
+end;
+
+function TGpNode.GetRootNode(AComposed: Boolean): TGpNode;
+begin
+  Result := Self;
+  while True do
+  begin
+    while Result.Parent <> nil do
+      Result := Result.Parent;
+    if AComposed and (Result is TGpShadowRoot) and (TGpShadowRoot(Result).Host <> nil) then
+      Result := TGpShadowRoot(Result).Host
+    else
+      Exit;
+  end;
+end;
+
+function TGpNode.GetIsConnected: Boolean;
+begin
+  Result := GetRootNode(True).Kind = gpNodeDocument;
+end;
+
+function TGpNode.GetNodeValue: string;
+begin
+  if FKind in [gpNodeAttribute, gpNodeText, gpNodeCData, gpNodeComment, gpNodeProcessingInstruction] then
+    Result := FData
+  else
+    Result := '';
+end;
+
+procedure TGpNode.SetNodeValue(const AValue: string);
+begin
+  if FKind = gpNodeAttribute then
+    TGpAttr(Self).Value := AValue
+  else if FKind in [gpNodeText, gpNodeCData, gpNodeComment, gpNodeProcessingInstruction] then
+    SetData(AValue);
+end;
+
+function TGpNode.GetAccessibleNode: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNode.HasChildNodes: Boolean;
+begin
+  Result := BaseChildCount > 0;
+end;
+
+function TGpNode.CloneNode(ADeep: Boolean): TGpNode;
+begin
+  Result := Clone(ADeep);
+end;
+
+function NodeLocateNamespace(ANode: TGpNode; const APrefix: string): string;
+var
+  E: TGpElement;
+begin
+  Result := '';
+  if ANode = nil then
+    Exit;
+  case ANode.Kind of
+    gpNodeElement:
+      begin
+        if APrefix = 'xml' then
+          Exit(XmlNamespace);
+        if APrefix = 'xmlns' then
+          Exit(XmlnsNamespace);
+        E := TGpElement(ANode);
+        if (E.FNamespaceURI <> '') and (E.FPrefix = APrefix) then
+          Exit(E.FNamespaceURI);
+        for var A in E.FAttributes do
+          if (A.FNamespaceURI = XmlnsNamespace) and
+             (((A.FPrefix = 'xmlns') and (A.FLocalName = APrefix)) or
+              ((APrefix = '') and (A.FPrefix = '') and (A.FLocalName = 'xmlns'))) then
+            Exit(A.FData);
+        Result := NodeLocateNamespace(E.ParentElement, APrefix);
+      end;
+    gpNodeDocument:
+      Result := NodeLocateNamespace(TGpDocument(ANode).DocumentElement, APrefix);
+    gpNodeDocumentType, gpNodeDocumentFragment:
+      Result := '';
+    gpNodeAttribute:
+      Result := NodeLocateNamespace(TGpAttr(ANode).OwnerElement, APrefix);
+  else
+    Result := NodeLocateNamespace(ANode.ParentElement, APrefix);
+  end;
+end;
+
+function ElementLocatePrefix(E: TGpElement; const ANamespaceURI: string): string;
+begin
+  while E <> nil do
+  begin
+    if (E.FNamespaceURI = ANamespaceURI) and (E.FPrefix <> '') then
+      Exit(E.FPrefix);
+    for var A in E.FAttributes do
+      if (A.FPrefix = 'xmlns') and (A.FData = ANamespaceURI) then
+        Exit(A.FLocalName);
+    E := E.ParentElement;
+  end;
+  Result := '';
+end;
+
+function TGpNode.LookupPrefix(const ANamespaceURI: string): string;
+begin
+  if ANamespaceURI = '' then
+    Exit('');
+  case FKind of
+    gpNodeElement: Result := ElementLocatePrefix(TGpElement(Self), ANamespaceURI);
+    gpNodeDocument: Result := ElementLocatePrefix(TGpDocument(Self).DocumentElement, ANamespaceURI);
+    gpNodeDocumentType, gpNodeDocumentFragment: Result := '';
+    gpNodeAttribute: Result := ElementLocatePrefix(TGpAttr(Self).OwnerElement, ANamespaceURI);
+  else
+    Result := ElementLocatePrefix(ParentElement, ANamespaceURI);
+  end;
+end;
+
+function TGpNode.LookupNamespaceURI(const APrefix: string): string;
+begin
+  Result := NodeLocateNamespace(Self, APrefix);
+end;
+
+function TGpNode.IsDefaultNamespace(const ANamespaceURI: string): Boolean;
+begin
+  Result := NodeLocateNamespace(Self, '') = ANamespaceURI;
+end;
+
+function TGpNode.GetFirstElementChild: TGpElement;
+var
+  I: Integer;
+begin
+  for I := 0 to BaseChildCount - 1 do
+    if (BaseChild(I) as TGpNode).Kind = gpNodeElement then
+      Exit(TGpElement(BaseChild(I)));
+  Result := nil;
+end;
+
+function TGpNode.GetLastElementChild: TGpElement;
+var
+  I: Integer;
+begin
+  for I := BaseChildCount - 1 downto 0 do
+    if (BaseChild(I) as TGpNode).Kind = gpNodeElement then
+      Exit(TGpElement(BaseChild(I)));
+  Result := nil;
+end;
+
+function TGpNode.GetChildElementCount: Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to BaseChildCount - 1 do
+    if (BaseChild(I) as TGpNode).Kind = gpNodeElement then
+      Inc(Result);
+end;
+
+procedure TGpNode.ReplaceChildren(const ANodes: TArray<TGpNode>);
+begin
+  // Detach the new nodes first so Clear cannot free one of them.
+  for var N in ANodes do
+    if (N <> nil) and (N.Parent <> nil) then
+      N.Parent.RemoveChild(N);
+  Clear;
+  for var N in ANodes do
+    if N <> nil then
+      AppendChild(N);
+end;
+
+function TGpNode.MoveBefore(ANode, AChild: TGpNode): TGpNode;
+begin
+  Result := InsertBefore(ANode, AChild);
+end;
+
+function NodeInList(ANode: TGpNode; const ANodes: TArray<TGpNode>): Boolean;
+begin
+  for var N in ANodes do
+    if N = ANode then
+      Exit(True);
+  Result := False;
+end;
+
+procedure TGpNode.Before(const ANodes: TArray<TGpNode>);
+var
+  P: TGpNode;
+begin
+  P := Parent;
+  if P = nil then
+    Exit;
+  for var N in ANodes do
+    if (N <> nil) and (N <> Self) then
+      P.InsertBefore(N, Self);
+end;
+
+procedure TGpNode.After(const ANodes: TArray<TGpNode>);
+var
+  P, Ref: TGpNode;
+begin
+  P := Parent;
+  if P = nil then
+    Exit;
+  Ref := NextSibling;
+  while (Ref <> nil) and NodeInList(Ref, ANodes) do
+    Ref := Ref.NextSibling;
+  for var N in ANodes do
+    if (N <> nil) and (N <> Self) then
+      P.InsertBefore(N, Ref);
+end;
+
+function TGpNode.GetPreviousElementSibling: TGpElement;
+var
+  N: TGpNode;
+begin
+  N := PreviousSibling;
+  while (N <> nil) and (N.Kind <> gpNodeElement) do
+    N := N.PreviousSibling;
+  Result := TGpElement(N);
+end;
+
+function TGpNode.GetNextElementSibling: TGpElement;
+var
+  N: TGpNode;
+begin
+  N := NextSibling;
+  while (N <> nil) and (N.Kind <> gpNodeElement) do
+    N := N.NextSibling;
+  Result := TGpElement(N);
+end;
+
+// ---------- CharacterData / Text (W1) ----------
+
+function TGpCharacterData.GetLength: Integer;
+begin
+  Result := System.Length(FData);
+end;
+
+function TGpCharacterData.SubstringData(AOffset, ACount: Integer): string;
+begin
+  if (AOffset < 0) or (AOffset > System.Length(FData)) or (ACount < 0) then
+    Exit('');
+  Result := Copy(FData, AOffset + 1, ACount);
+end;
+
+procedure TGpCharacterData.ReplaceData(AOffset, ACount: Integer; const AData: string);
+var
+  Len: Integer;
+begin
+  Len := System.Length(FData);
+  if (AOffset < 0) or (AOffset > Len) or (ACount < 0) then
+    Exit;
+  if AOffset + ACount > Len then
+    ACount := Len - AOffset;
+  SetData(Copy(FData, 1, AOffset) + AData + Copy(FData, AOffset + ACount + 1, MaxInt));
+end;
+
+procedure TGpCharacterData.AppendData(const AData: string);
+begin
+  ReplaceData(System.Length(FData), 0, AData);
+end;
+
+procedure TGpCharacterData.InsertData(AOffset: Integer; const AData: string);
+begin
+  ReplaceData(AOffset, 0, AData);
+end;
+
+procedure TGpCharacterData.DeleteData(AOffset, ACount: Integer);
+begin
+  ReplaceData(AOffset, ACount, '');
+end;
+
+function TGpText.GetWholeText: string;
+var
+  First, N: TGpNode;
+begin
+  First := Self;
+  while (First.PreviousSibling <> nil) and
+    (First.PreviousSibling.Kind in [gpNodeText, gpNodeCData]) do
+    First := First.PreviousSibling;
+  Result := '';
+  N := First;
+  while (N <> nil) and (N.Kind in [gpNodeText, gpNodeCData]) do
+  begin
+    Result := Result + N.FData;
+    N := N.NextSibling;
+  end;
+end;
+
+function TGpText.SplitText(AOffset: Integer): TGpText;
+begin
+  if (AOffset < 0) or (AOffset > System.Length(FData)) then
+    Exit(nil);
+  Result := TGpText.Create(Copy(FData, AOffset + 1, MaxInt));
+  Result.FOwnerDocument := OwnerDocument;
+  if Parent <> nil then
+    Parent.InsertBefore(Result, NextSibling);
+  SetData(Copy(FData, 1, AOffset));
+end;
+
 // ---------- TreeWalker + NodeIterator ----------
 
 function NodeKindShowBit(AKind: TGpNodeKind): Cardinal;
 begin
   case AKind of
     gpNodeElement: Result := GP_SHOW_ELEMENT;
+    gpNodeAttribute: Result := GP_SHOW_ATTRIBUTE;
     gpNodeText: Result := GP_SHOW_TEXT;
     gpNodeComment: Result := GP_SHOW_COMMENT;
     gpNodeDocumentType: Result := GP_SHOW_DOCUMENT_TYPE;
@@ -3990,29 +4968,49 @@ begin
   end;
 end;
 
-function TGpRange.GetStartContainer: TGpNode;
+function TGpAbstractRange.GetStartContainer: TGpNode;
 begin
   Result := FStart.Node;
 end;
 
-function TGpRange.GetStartOffset: Integer;
+function TGpAbstractRange.GetStartOffset: Integer;
 begin
   Result := FStart.Offset;
 end;
 
-function TGpRange.GetEndContainer: TGpNode;
+function TGpAbstractRange.GetEndContainer: TGpNode;
 begin
   Result := FEnd.Node;
 end;
 
-function TGpRange.GetEndOffset: Integer;
+function TGpAbstractRange.GetEndOffset: Integer;
 begin
   Result := FEnd.Offset;
 end;
 
-function TGpRange.GetCollapsed: Boolean;
+function TGpAbstractRange.GetCollapsed: Boolean;
 begin
-  Result := RangeCollapsed(Self);
+  Result := (FStart.Node = FEnd.Node) and (FStart.Offset = FEnd.Offset);
+end;
+
+constructor TGpStaticRange.Create(AStartContainer: TGpNode; AStartOffset: Integer;
+  AEndContainer: TGpNode; AEndOffset: Integer);
+begin
+  inherited Create;
+  FStart.Node := AStartContainer;
+  FStart.Offset := AStartOffset;
+  FEnd.Node := AEndContainer;
+  FEnd.Offset := AEndOffset;
+end;
+
+function TGpRange.GetClientRects: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpRange.GetBoundingClientRect: TObject;
+begin
+  Result := nil;
 end;
 
 function TGpRange.GetCommonAncestorContainer: TGpNode;
@@ -4614,17 +5612,565 @@ begin
     Result := TGpElement.Create(ATagName, ANamespaceURI);
 end;
 
-procedure TGpElement.AssignAttributes(const AAttrs: TArray<TGpAttr>);
+// ---------- Attr nodes (ADR-0007) ----------
+
+constructor TGpAttr.Create(const AQualifiedName: string; const AValue: string);
 begin
-  FAttributes := Copy(AAttrs, 0, System.Length(AAttrs));
+  inherited Create(gpNodeAttribute, AQualifiedName, AValue);
+  FLocalName := AQualifiedName;
+  FHasValue := True;
+end;
+
+constructor TGpAttr.CreateNS(const ANamespaceURI, AQualifiedName: string; const AValue: string);
+begin
+  inherited Create(gpNodeAttribute, AQualifiedName, AValue);
+  FNamespaceURI := ANamespaceURI;
+  SplitQualifiedName(AQualifiedName, FPrefix, FLocalName);
+  FHasValue := True;
+end;
+
+constructor TGpAttr.CreateFromInit(const AInit: TGpAttrInit);
+begin
+  inherited Create(gpNodeAttribute, AInit.Name, AInit.Value);
+  FHasValue := AInit.HasValue;
+  FNamespaceURI := AInit.NamespaceURI;
+  FPrefix := AInit.Prefix;
+  FLocalName := AInit.LocalName;
+  if FLocalName = '' then
+    FLocalName := AInit.Name;
+end;
+
+destructor TGpAttr.Destroy;
+begin
+  // Defensive: an Attr freed while still referenced by an element is
+  // unlinked so the element never sees a dangling pointer.
+  if FKeeper <> nil then
+    FKeeper.UnretainAttr(Self);
+  if FOwnerElement <> nil then
+  begin
+    var I := 0;
+    while I < System.Length(FOwnerElement.FAttributes) do
+      if FOwnerElement.FAttributes[I] = Self then
+        Delete(FOwnerElement.FAttributes, I, 1)
+      else
+        Inc(I);
+    FOwnerElement := nil;
+  end;
+  inherited Destroy;
+end;
+
+function TGpAttr.GetValue: string;
+begin
+  Result := FData;
+end;
+
+procedure TGpAttr.SetValue(const AValue: string);
+begin
+  if FOwnerElement <> nil then
+    FOwnerElement.ChangeAttrValue(Self, AValue)
+  else
+  begin
+    FData := AValue;
+    FHasValue := True;
+  end;
+end;
+
+function TGpAttr.GetSpecified: Boolean;
+begin
+  Result := True; // DOM: always true
+end;
+
+function TGpAttr.ToInit: TGpAttrInit;
+begin
+  Result.Name := FName;
+  Result.Value := FData;
+  Result.HasValue := FHasValue;
+  Result.NamespaceURI := FNamespaceURI;
+  Result.Prefix := FPrefix;
+  Result.LocalName := FLocalName;
+end;
+
+function TGpElement.FindAttrIndex(const AQualifiedName: string): Integer;
+var
+  HtmlRule: Boolean;
+begin
+  HtmlRule := IsHTMLSerializationNamespace(FNamespaceURI);
+  for Result := 0 to System.Length(FAttributes) - 1 do
+    if (HtmlRule and SameText(FAttributes[Result].FName, AQualifiedName)) or
+       (not HtmlRule and (FAttributes[Result].FName = AQualifiedName)) then
+      Exit;
+  Result := -1;
+end;
+
+function TGpElement.FindAttrIndexNS(const ANamespaceURI, ALocalName: string): Integer;
+begin
+  for Result := 0 to System.Length(FAttributes) - 1 do
+    if (FAttributes[Result].FNamespaceURI = ANamespaceURI) and
+       (FAttributes[Result].FLocalName = ALocalName) then
+      Exit;
+  Result := -1;
+end;
+
+function TGpElement.NewOwnedAttr(const AInit: TGpAttrInit): TGpAttr;
+begin
+  Result := TGpAttr.CreateFromInit(AInit);
+  Result.FOwnerElement := Self;
+  Result.FOwnerDocument := FOwnerDocument;
+end;
+
+procedure TGpElement.UnretainAttr(AAttr: TGpAttr);
+var
+  I: Integer;
+begin
+  for I := System.Length(FRetainedAttrs) - 1 downto 0 do
+    if FRetainedAttrs[I] = AAttr then
+      Delete(FRetainedAttrs, I, 1);
+  AAttr.FKeeper := nil;
+end;
+
+// AAttr was just unlinked from FAttributes: keep it if it was handed out,
+// else free it (ADR-0007).
+procedure TGpElement.ReleaseDetachedAttr(AAttr: TGpAttr);
+begin
+  AAttr.FOwnerElement := nil;
+  if AAttr.FExposed then
+  begin
+    AAttr.FKeeper := Self;
+    SetLength(FRetainedAttrs, System.Length(FRetainedAttrs) + 1);
+    FRetainedAttrs[High(FRetainedAttrs)] := AAttr;
+  end
+  else
+    AAttr.Free;
+end;
+
+procedure TGpElement.DeleteAttrAt(AIndex: Integer);
+var
+  A: TGpAttr;
+  OldName, OldValue, OldNS: string;
+begin
+  A := FAttributes[AIndex];
+  OldName := A.FName;
+  OldValue := A.FData;
+  OldNS := A.FNamespaceURI;
+  Delete(FAttributes, AIndex, 1);
+  ReleaseDetachedAttr(A);
+  EmitAttribute(Self, OldName, OldValue, True, OldNS);
+end;
+
+procedure TGpElement.ChangeAttrValue(AAttr: TGpAttr; const AValue: string);
+var
+  Old: string;
+begin
+  Old := AAttr.FData;
+  AAttr.FData := AValue;
+  AAttr.FHasValue := True;
+  EmitAttribute(Self, AAttr.FName, Old, True, AAttr.FNamespaceURI);
+end;
+
+// Takes AAttr (detached, or retained by some element) into this element's
+// ownership without touching FAttributes.
+procedure TGpElement.AdoptAttrNode(AAttr: TGpAttr);
+begin
+  if AAttr.FKeeper <> nil then
+    AAttr.FKeeper.UnretainAttr(AAttr);
+  AAttr.FOwnerElement := Self;
+  AAttr.FOwnerDocument := FOwnerDocument;
+  AAttr.FExposed := True; // the caller holds it
+end;
+
+procedure TGpElement.AssignAttributes(const AAttrs: TArray<TGpAttrInit>);
+var
+  I: Integer;
+begin
+  while System.Length(FAttributes) > 0 do
+  begin
+    var A := FAttributes[High(FAttributes)];
+    SetLength(FAttributes, System.Length(FAttributes) - 1);
+    ReleaseDetachedAttr(A);
+  end;
+  SetLength(FAttributes, System.Length(AAttrs));
+  for I := 0 to High(AAttrs) do
+    FAttributes[I] := NewOwnedAttr(AAttrs[I]);
+end;
+
+procedure TGpElement.AppendMissingAttributes(const AAttrs: TArray<TGpAttrInit>);
+begin
+  for var A in AAttrs do
+    if FindAttrIndex(A.Name) < 0 then
+    begin
+      SetLength(FAttributes, System.Length(FAttributes) + 1);
+      FAttributes[High(FAttributes)] := NewOwnedAttr(A);
+    end;
+end;
+
+function TGpElement.AttributeInits: TArray<TGpAttrInit>;
+var
+  I: Integer;
+begin
+  SetLength(Result, System.Length(FAttributes));
+  for I := 0 to High(FAttributes) do
+    Result[I] := FAttributes[I].ToInit;
+end;
+
+function TGpElement.GetAttributeNode(const AQualifiedName: string): TGpAttr;
+var
+  I: Integer;
+begin
+  I := FindAttrIndex(AQualifiedName);
+  if I < 0 then
+    Exit(nil);
+  Result := FAttributes[I];
+  Result.FExposed := True;
+end;
+
+function TGpElement.GetAttributeNodeNS(const ANamespaceURI, ALocalName: string): TGpAttr;
+var
+  I: Integer;
+begin
+  I := FindAttrIndexNS(ANamespaceURI, ALocalName);
+  if I < 0 then
+    Exit(nil);
+  Result := FAttributes[I];
+  Result.FExposed := True;
+end;
+
+function TGpElement.SetAttributeNode(AAttr: TGpAttr): TGpAttr;
+var
+  I: Integer;
+  OldValue: string;
+begin
+  Result := nil;
+  if AAttr = nil then
+    Exit;
+  if AAttr.FOwnerElement = Self then
+    Exit(AAttr);
+  if AAttr.FOwnerElement <> nil then
+    Exit(nil); // InUseAttributeError (staged as nil, no change)
+  I := FindAttrIndexNS(AAttr.FNamespaceURI, AAttr.FLocalName);
+  AdoptAttrNode(AAttr);
+  if I >= 0 then
+  begin
+    Result := FAttributes[I];
+    OldValue := Result.FData;
+    Result.FExposed := True; // returned to the caller
+    FAttributes[I] := AAttr;
+    ReleaseDetachedAttr(Result);
+    EmitAttribute(Self, AAttr.FName, OldValue, True, AAttr.FNamespaceURI);
+  end
+  else
+  begin
+    SetLength(FAttributes, System.Length(FAttributes) + 1);
+    FAttributes[High(FAttributes)] := AAttr;
+    EmitAttribute(Self, AAttr.FName, '', False, AAttr.FNamespaceURI);
+  end;
+end;
+
+function TGpElement.SetAttributeNodeNS(AAttr: TGpAttr): TGpAttr;
+begin
+  Result := SetAttributeNode(AAttr);
+end;
+
+function TGpElement.RemoveAttributeNode(AAttr: TGpAttr): TGpAttr;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if (AAttr = nil) or (AAttr.FOwnerElement <> Self) then
+    Exit; // NotFoundError (staged as nil)
+  for I := 0 to System.Length(FAttributes) - 1 do
+    if FAttributes[I] = AAttr then
+    begin
+      AAttr.FExposed := True; // returned to the caller
+      DeleteAttrAt(I);
+      Exit(AAttr);
+    end;
+end;
+
+function TGpElement.GetAttributeNames: TArray<string>;
+var
+  I: Integer;
+begin
+  SetLength(Result, System.Length(FAttributes));
+  for I := 0 to High(FAttributes) do
+    Result[I] := FAttributes[I].FName;
+end;
+
+function TGpElement.HasAttributes: Boolean;
+begin
+  Result := System.Length(FAttributes) > 0;
+end;
+
+function TGpElement.ToggleAttribute(const AQualifiedName: string): Boolean;
+begin
+  Result := ToggleAttribute(AQualifiedName, not HasAttribute(AQualifiedName));
+end;
+
+function TGpElement.ToggleAttribute(const AQualifiedName: string; AForce: Boolean): Boolean;
+begin
+  if HasAttribute(AQualifiedName) then
+  begin
+    if not AForce then
+      RemoveAttribute(AQualifiedName);
+  end
+  else if AForce then
+    SetAttribute(AQualifiedName, '');
+  Result := AForce;
+end;
+
+// ---------- Element / HTMLElement members (W1) ----------
+
+function TGpElement.GetPart: TGpDOMTokenList;
+begin
+  if FPartList = nil then
+    FPartList := TGpDOMTokenList.Create(Self, 'part');
+  Result := FPartList;
+end;
+
+function TGpElement.GetSlot: string;
+begin
+  Result := GetAttributeOrDefault('slot', '');
+end;
+
+procedure TGpElement.SetSlot(const AValue: string);
+begin
+  SetAttribute('slot', AValue);
+end;
+
+function TGpElement.GetZeroDouble: Double;
+begin
+  Result := 0;
+end;
+
+procedure TGpElement.SetIgnoredDouble(const AValue: Double);
+begin
+  // scrolling is 52
+end;
+
+function TGpElement.GetZeroInt: Integer;
+begin
+  Result := 0;
+end;
+
+function TGpElement.GetOneDouble: Double;
+begin
+  Result := 1;
+end;
+
+function TGpElement.GetNilObject: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpElement.WebkitMatchesSelector(const ASelector: string): Boolean;
+begin
+  Result := Matches(ASelector);
+end;
+
+function TGpElement.GetElementsByTagNameNS(const ANamespaceURI, ALocalName: string): TGpHTMLCollection;
+var
+  NS, Local: string;
+begin
+  NS := ANamespaceURI;
+  Local := ALocalName;
+  Result := TGpHTMLCollection.CreateByPredicate(Self,
+    function(E: TGpElement): Boolean
+    begin
+      Result := ((NS = '*') or (E.FNamespaceURI = NS)) and
+        ((Local = '*') or (E.LocalName = Local));
+    end);
+end;
+
+// Inserts ANode at AWhere relative to Self; False when not inserted.
+function InsertAdjacentNode(ASelf: TGpElement; const AWhere: string; ANode: TGpNode): Boolean;
+begin
+  Result := False;
+  if SameText(AWhere, 'beforebegin') then
+  begin
+    if ASelf.Parent = nil then
+      Exit;
+    Result := ASelf.Parent.InsertBefore(ANode, ASelf) <> nil;
+  end
+  else if SameText(AWhere, 'afterbegin') then
+    Result := ASelf.InsertBefore(ANode, ASelf.FirstChild) <> nil
+  else if SameText(AWhere, 'beforeend') then
+    Result := ASelf.AppendChild(ANode) <> nil
+  else if SameText(AWhere, 'afterend') then
+  begin
+    if ASelf.Parent = nil then
+      Exit;
+    Result := ASelf.Parent.InsertBefore(ANode, ASelf.NextSibling) <> nil;
+  end;
+end;
+
+function TGpElement.InsertAdjacentElement(const AWhere: string; AElement: TGpElement): TGpElement;
+begin
+  if (AElement <> nil) and InsertAdjacentNode(Self, AWhere, AElement) then
+    Result := AElement
+  else
+    Result := nil;
+end;
+
+procedure TGpElement.InsertAdjacentText(const AWhere, AData: string);
+var
+  T: TGpText;
+begin
+  T := TGpText.Create(AData);
+  T.FOwnerDocument := OwnerDocument;
+  if not InsertAdjacentNode(Self, AWhere, T) then
+    T.Free;
+end;
+
+procedure TGpElement.SetPointerCapture(APointerId: Integer);
+begin
+end;
+
+procedure TGpElement.ReleasePointerCapture(APointerId: Integer);
+begin
+end;
+
+function TGpElement.HasPointerCapture(APointerId: Integer): Boolean;
+begin
+  Result := False;
+end;
+
+procedure TGpElement.SetCapture(ARetargetToElement: Boolean);
+begin
+end;
+
+procedure TGpElement.ReleaseCapture;
+begin
+end;
+
+function TGpElement.GetClientRects: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpElement.GetBoundingClientRect: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpElement.CheckVisibility: Boolean;
+var
+  N: TGpNode;
+begin
+  if not IsConnected then
+    Exit(False);
+  N := Self;
+  while N <> nil do
+  begin
+    if (N.Kind = gpNodeElement) and TGpElement(N).HasAttribute('hidden') then
+      Exit(False);
+    N := N.Parent;
+  end;
+  Result := True;
+end;
+
+procedure TGpElement.ScrollIntoView(AAlignToTop: Boolean);
+begin
+end;
+
+procedure TGpElement.Scroll(AX, AY: Double);
+begin
+end;
+
+procedure TGpElement.ScrollTo(AX, AY: Double);
+begin
+end;
+
+procedure TGpElement.ScrollBy(AX, AY: Double);
+begin
+end;
+
+procedure TGpElement.RequestFullscreen;
+begin
+end;
+
+procedure TGpElement.RequestPointerLock;
+begin
+end;
+
+procedure TGpElement.SetHTML(const AHtml: string);
+begin
+  // Sanitizing parse is W2; never fall back to the unsafe path here.
+end;
+
+procedure TGpElement.SetHTMLUnsafe(const AHtml: string);
+begin
+  InnerHTML := AHtml;
+end;
+
+function TGpElement.GetHTML: string;
+begin
+  Result := InnerHTML;
+end;
+
+function TGpElement.ComputedStyleMap: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpElement.GetAutofocus: Boolean;
+begin
+  Result := HasAttribute('autofocus');
+end;
+
+procedure TGpElement.SetAutofocus(const AValue: Boolean);
+begin
+  ToggleAttribute('autofocus', AValue);
+end;
+
+function TGpElement.GetTabIndex: Integer;
+var
+  S: string;
+  L: string;
+begin
+  if GetAttribute('tabindex', S) and TryStrToInt(Trim(S), Result) then
+    Exit;
+  L := LowerCase(LocalName);
+  if ((L = 'a') or (L = 'area')) and HasAttribute('href') then
+    Exit(0);
+  if (L = 'button') or (L = 'input') or (L = 'select') or (L = 'textarea') or
+     (L = 'iframe') or (L = 'frame') or (L = 'object') or (L = 'summary') then
+    Exit(0);
+  Result := -1;
+end;
+
+procedure TGpElement.SetTabIndex(const AValue: Integer);
+begin
+  SetAttribute('tabindex', IntToStr(AValue));
+end;
+
+procedure TGpElement.Focus;
+begin
+end;
+
+procedure TGpElement.Blur;
+begin
 end;
 
 destructor TGpElement.Destroy;
 begin
   FStyleDecl.Free;
   FClassListObj.Free;
+  FPartList.Free;
   FDatasetObj.Free;
   FShadowRoot.Free;
+  while System.Length(FAttributes) > 0 do
+  begin
+    var A := FAttributes[High(FAttributes)];
+    SetLength(FAttributes, System.Length(FAttributes) - 1);
+    A.FOwnerElement := nil;
+    A.Free;
+  end;
+  while System.Length(FRetainedAttrs) > 0 do
+  begin
+    var A := FRetainedAttrs[High(FRetainedAttrs)];
+    SetLength(FRetainedAttrs, System.Length(FRetainedAttrs) - 1);
+    A.FKeeper := nil;
+    A.Free;
+  end;
   inherited Destroy;
 end;
 
@@ -4738,9 +6284,69 @@ begin
   QueueSlotRefreshForTarget(Self);
 end;
 
-function TGpShadowRoot.GetElementById(const AId: string): TGpElement;
+function TGpDocumentFragment.GetElementById(const AId: string): TGpElement;
 begin
   Result := FindById(Self, AId);
+end;
+
+function TGpDocumentFragment.QuerySelector(const ASelector: string): TGpElement;
+begin
+  Result := FirstDescendantMatch(Self, ASelector);
+end;
+
+function TGpDocumentFragment.QuerySelectorAll(const ASelector: string): TGpElementList;
+begin
+  Result := DescendantMatches(Self, ASelector);
+end;
+
+function TGpShadowRoot.GetNil: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpShadowRoot.GetNilElement: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpShadowRoot.GetNilStyleSheets: TGpStyleSheetList;
+begin
+  Result := nil;
+end;
+
+function TGpShadowRoot.GetAdoptedStyleSheets: TArray<TObject>;
+begin
+  Result := nil;
+end;
+
+function TGpShadowRoot.ElementFromPoint(AX, AY: Double): TGpElement;
+begin
+  Result := nil; // hit testing is 52
+end;
+
+function TGpShadowRoot.ElementsFromPoint(AX, AY: Double): TGpElementList;
+begin
+  Result := nil;
+end;
+
+function TGpShadowRoot.GetAnimations: TArray<TObject>;
+begin
+  Result := nil; // Web Animations is W12
+end;
+
+procedure TGpShadowRoot.SetHTML(const AHtml: string);
+begin
+  // Sanitizing parse is W2; never fall back to the unsafe path here.
+end;
+
+procedure TGpShadowRoot.SetHTMLUnsafe(const AHtml: string);
+begin
+  InnerHTML := AHtml;
+end;
+
+function TGpShadowRoot.GetHTML: string;
+begin
+  Result := InnerHTML;
 end;
 
 // ---------- TGpCSSStyleDeclaration (29.c: Gp.Css declaration parser) ----------
@@ -5827,77 +7433,100 @@ end;
 
 function TGpElement.GetAttributes: TArray<TGpAttr>;
 begin
+  // Live Attr objects (ADR-0007): handing them out marks them exposed.
+  for var A in FAttributes do
+    A.FExposed := True;
   Result := Copy(FAttributes);
 end;
 
 function TGpElement.AttributesNamedMap: TGpNamedNodeMap;
 begin
-  Result := TGpNamedNodeMap.Create(FAttributes);
+  Result := TGpNamedNodeMap.Create(Self);
 end;
 
 // ---------- tag-specific element interfaces (26.b) ----------
 
 
-constructor TGpNamedNodeMap.Create(const AItems: TArray<TGpAttr>);
+constructor TGpNamedNodeMap.Create(AElement: TGpElement);
 begin
   inherited Create;
-  FItems := Copy(AItems);
+  FElement := AElement;
 end;
 
-function TGpNamedNodeMap.Length: Integer;
+function TGpNamedNodeMap.GetLength: Integer;
 begin
-  Result := System.Length(FItems);
+  Result := System.Length(FElement.FAttributes);
+end;
+
+function TGpNamedNodeMap.GetItems: TArray<TGpAttr>;
+begin
+  Result := FElement.GetAttributes;
 end;
 
 function TGpNamedNodeMap.Item(Index: Integer): TGpAttr;
 begin
-  Result := FItems[Index];
+  if (Index < 0) or (Index >= System.Length(FElement.FAttributes)) then
+    Exit(nil);
+  Result := FElement.FAttributes[Index];
+  Result.FExposed := True;
+end;
+
+function TGpNamedNodeMap.GetNamedItem(const AQualifiedName: string): TGpAttr;
+begin
+  Result := FElement.GetAttributeNode(AQualifiedName);
 end;
 
 function TGpNamedNodeMap.GetNamedItem(const AName: string; out AValue: TGpAttr): Boolean;
 begin
-  AValue := Default(TGpAttr);
-  for var A in FItems do
-    if SameText(A.Name, AName) then
-    begin
-      AValue := A;
-      Exit(True);
-    end;
-  Result := False;
+  AValue := FElement.GetAttributeNode(AName);
+  Result := AValue <> nil;
+end;
+
+function TGpNamedNodeMap.GetNamedItemNS(const ANamespaceURI, ALocalName: string): TGpAttr;
+begin
+  Result := FElement.GetAttributeNodeNS(ANamespaceURI, ALocalName);
+end;
+
+function TGpNamedNodeMap.SetNamedItem(AAttr: TGpAttr): TGpAttr;
+begin
+  Result := FElement.SetAttributeNode(AAttr);
+end;
+
+function TGpNamedNodeMap.SetNamedItemNS(AAttr: TGpAttr): TGpAttr;
+begin
+  Result := FElement.SetAttributeNodeNS(AAttr);
+end;
+
+function TGpNamedNodeMap.RemoveNamedItem(const AQualifiedName: string): TGpAttr;
+begin
+  Result := FElement.RemoveAttributeNode(FElement.GetAttributeNode(AQualifiedName));
+end;
+
+function TGpNamedNodeMap.RemoveNamedItemNS(const ANamespaceURI, ALocalName: string): TGpAttr;
+begin
+  Result := FElement.RemoveAttributeNode(FElement.GetAttributeNodeNS(ANamespaceURI, ALocalName));
 end;
 
 function TGpNamedNodeMap.Contains(const AName: string): Boolean;
-var
-  D: TGpAttr;
 begin
-  Result := GetNamedItem(AName, D);
+  Result := FElement.FindAttrIndex(AName) >= 0;
 end;
 
 function TGpElement.HasAttribute(const AName: string): Boolean;
-var
-  Dummy: string;
 begin
-  Result := GetAttribute(AName, Dummy);
+  Result := FindAttrIndex(AName) >= 0;
 end;
 
 function TGpElement.GetAttribute(const AName: string; out AValue: string): Boolean;
 var
-  NameMatches: Boolean;
+  I: Integer;
 begin
-  AValue := '';
-  for var A in FAttributes do
-  begin
-    if IsHTMLSerializationNamespace(FNamespaceURI) then
-      NameMatches := SameText(A.Name, AName)
-    else
-      NameMatches := A.Name = AName;
-    if NameMatches then
-    begin
-      AValue := A.Value;
-      Exit(True);
-    end;
-  end;
-  Result := False;
+  I := FindAttrIndex(AName);
+  Result := I >= 0;
+  if Result then
+    AValue := FAttributes[I].FData
+  else
+    AValue := '';
 end;
 
 function TGpElement.GetAttributeOrDefault(const AName, ADefault: string): string;
@@ -5908,58 +7537,44 @@ end;
 
 procedure TGpElement.SetAttribute(const AName, AValue: string);
 var
-  OldValue: string;
-  HasOld: Boolean;
-  NameMatches: Boolean;
+  I: Integer;
+  Init: TGpAttrInit;
 begin
-  OldValue := '';
-  HasOld := False;
-  for var I := 0 to System.Length(FAttributes) - 1 do
+  I := FindAttrIndex(AName);
+  if I >= 0 then
   begin
-    if IsHTMLSerializationNamespace(FNamespaceURI) then
-      NameMatches := SameText(FAttributes[I].Name, AName)
-    else
-      NameMatches := FAttributes[I].Name = AName;
-    if NameMatches then
-    begin
-      OldValue := FAttributes[I].Value;
-      HasOld := True;
-      FAttributes[I].Value := AValue;
-      FAttributes[I].HasValue := True;
-      EmitAttribute(Self, FAttributes[I].Name, OldValue, HasOld);
-      Exit;
-    end;
+    ChangeAttrValue(FAttributes[I], AValue);
+    Exit;
   end;
-  SetLength(FAttributes, System.Length(FAttributes) + 1);
   if IsHTMLSerializationNamespace(FNamespaceURI) then
-    FAttributes[High(FAttributes)].Name := LowerCase(AName)
+    Init.Name := LowerCase(AName)
   else
-    FAttributes[High(FAttributes)].Name := AName;
-  FAttributes[High(FAttributes)].Value := AValue;
-  FAttributes[High(FAttributes)].HasValue := True;
-  FAttributes[High(FAttributes)].NamespaceURI := '';
-  FAttributes[High(FAttributes)].Prefix := '';
-  FAttributes[High(FAttributes)].LocalName := FAttributes[High(FAttributes)].Name;
-  EmitAttribute(Self, FAttributes[High(FAttributes)].Name, '', HasOld);
+    Init.Name := AName;
+  Init.Value := AValue;
+  Init.HasValue := True;
+  Init.NamespaceURI := '';
+  Init.Prefix := '';
+  Init.LocalName := Init.Name;
+  SetLength(FAttributes, System.Length(FAttributes) + 1);
+  FAttributes[High(FAttributes)] := NewOwnedAttr(Init);
+  EmitAttribute(Self, Init.Name, '', False);
 end;
 
 function TGpElement.HasAttributeNS(const ANamespaceURI, ALocalName: string): Boolean;
-var
-  Dummy: string;
 begin
-  Result := GetAttributeNS(ANamespaceURI, ALocalName, Dummy);
+  Result := FindAttrIndexNS(ANamespaceURI, ALocalName) >= 0;
 end;
 
 function TGpElement.GetAttributeNS(const ANamespaceURI, ALocalName: string; out AValue: string): Boolean;
+var
+  I: Integer;
 begin
-  AValue := '';
-  for var A in FAttributes do
-    if (A.NamespaceURI = ANamespaceURI) and (A.LocalName = ALocalName) then
-    begin
-      AValue := A.Value;
-      Exit(True);
-    end;
-  Result := False;
+  I := FindAttrIndexNS(ANamespaceURI, ALocalName);
+  Result := I >= 0;
+  if Result then
+    AValue := FAttributes[I].FData
+  else
+    AValue := '';
 end;
 
 function TGpElement.GetAttributeNS(const ANamespaceURI, ALocalName: string): string;
@@ -5970,76 +7585,49 @@ end;
 
 procedure TGpElement.SetAttributeNS(const ANamespaceURI, AQualifiedName, AValue: string);
 var
+  I: Integer;
+  Init: TGpAttrInit;
+  A: TGpAttr;
   OldValue: string;
-  Prefix, LocalName: string;
 begin
-  SplitQualifiedName(AQualifiedName, Prefix, LocalName);
-  for var I := 0 to System.Length(FAttributes) - 1 do
-    if (FAttributes[I].NamespaceURI = ANamespaceURI) and
-       (FAttributes[I].LocalName = LocalName) then
-    begin
-      OldValue := FAttributes[I].Value;
-      FAttributes[I].Name := AQualifiedName;
-      FAttributes[I].Value := AValue;
-      FAttributes[I].HasValue := True;
-      FAttributes[I].NamespaceURI := ANamespaceURI;
-      FAttributes[I].Prefix := Prefix;
-      FAttributes[I].LocalName := LocalName;
-      EmitAttribute(Self, FAttributes[I].Name, OldValue, True);
-      Exit;
-    end;
+  SplitQualifiedName(AQualifiedName, Init.Prefix, Init.LocalName);
+  I := FindAttrIndexNS(ANamespaceURI, Init.LocalName);
+  if I >= 0 then
+  begin
+    A := FAttributes[I];
+    OldValue := A.FData;
+    A.FName := AQualifiedName;
+    A.FPrefix := Init.Prefix;
+    A.FData := AValue;
+    A.FHasValue := True;
+    EmitAttribute(Self, A.FName, OldValue, True, ANamespaceURI);
+    Exit;
+  end;
+  Init.Name := AQualifiedName;
+  Init.Value := AValue;
+  Init.HasValue := True;
+  Init.NamespaceURI := ANamespaceURI;
   SetLength(FAttributes, System.Length(FAttributes) + 1);
-  FAttributes[High(FAttributes)].Name := AQualifiedName;
-  FAttributes[High(FAttributes)].Value := AValue;
-  FAttributes[High(FAttributes)].HasValue := True;
-  FAttributes[High(FAttributes)].NamespaceURI := ANamespaceURI;
-  FAttributes[High(FAttributes)].Prefix := Prefix;
-  FAttributes[High(FAttributes)].LocalName := LocalName;
-  EmitAttribute(Self, FAttributes[High(FAttributes)].Name, '', False);
+  FAttributes[High(FAttributes)] := NewOwnedAttr(Init);
+  EmitAttribute(Self, AQualifiedName, '', False, ANamespaceURI);
 end;
 
 procedure TGpElement.RemoveAttributeNS(const ANamespaceURI, ALocalName: string);
 var
-  I, K: Integer;
-  OldValue, OldName: string;
+  I: Integer;
 begin
-  for I := 0 to System.Length(FAttributes) - 1 do
-    if (FAttributes[I].NamespaceURI = ANamespaceURI) and
-       (FAttributes[I].LocalName = ALocalName) then
-    begin
-      OldValue := FAttributes[I].Value;
-      OldName := FAttributes[I].Name;
-      for K := I to System.Length(FAttributes) - 2 do
-        FAttributes[K] := FAttributes[K + 1];
-      SetLength(FAttributes, System.Length(FAttributes) - 1);
-      EmitAttribute(Self, OldName, OldValue, True);
-      Exit;
-    end;
+  I := FindAttrIndexNS(ANamespaceURI, ALocalName);
+  if I >= 0 then
+    DeleteAttrAt(I);
 end;
 
 procedure TGpElement.RemoveAttribute(const AName: string);
 var
-  I, K: Integer;
-  OldValue, OldName: string;
-  NameMatches: Boolean;
+  I: Integer;
 begin
-  for I := 0 to System.Length(FAttributes) - 1 do
-  begin
-    if IsHTMLSerializationNamespace(FNamespaceURI) then
-      NameMatches := SameText(FAttributes[I].Name, AName)
-    else
-      NameMatches := FAttributes[I].Name = AName;
-    if NameMatches then
-    begin
-      OldValue := FAttributes[I].Value;
-      OldName := FAttributes[I].Name;
-      for K := I to System.Length(FAttributes) - 2 do
-        FAttributes[K] := FAttributes[K + 1];
-      SetLength(FAttributes, System.Length(FAttributes) - 1);
-      EmitAttribute(Self, OldName, OldValue, True);
-      Exit;
-    end;
-  end;
+  I := FindAttrIndex(AName);
+  if I >= 0 then
+    DeleteAttrAt(I);
 end;
 
 // ---------- class tokens / DOMTokenList (29.b) / dataset (29.a) ----------
@@ -6103,10 +7691,18 @@ begin
   Result := False;
 end;
 
-constructor TGpDOMTokenList.Create(AElement: TGpElement);
+constructor TGpDOMTokenList.Create(AElement: TGpElement; const AAttrName: string);
 begin
   inherited Create;
   FElement := AElement;
+  FAttrName := AAttrName;
+end;
+
+function TGpDOMTokenList.Supports(const AToken: string): Boolean;
+begin
+  // class/part define no supported tokens: the spec throws TypeError;
+  // staged as False (no exceptions cross the API).
+  Result := False;
 end;
 
 function TGpDOMTokenList.GetLength: Integer;
@@ -6114,7 +7710,7 @@ begin
   if FElement = nil then
     Result := 0
   else
-    Result := System.Length(FElement.ClassTokens);
+    Result := System.Length(SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, '')));
 end;
 
 function TGpDOMTokenList.GetItem(AIndex: Integer): string;
@@ -6124,7 +7720,7 @@ begin
   Result := '';
   if FElement = nil then
     Exit;
-  Toks := FElement.ClassTokens;
+  Toks := SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, ''));
   if (AIndex >= 0) and (AIndex <= High(Toks)) then
     Result := Toks[AIndex];
 end;
@@ -6139,7 +7735,7 @@ begin
   if FElement = nil then
     Result := ''
   else
-    Result := string.Join(' ', FElement.ClassTokens);
+    Result := string.Join(' ', SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, '')));
 end;
 
 procedure TGpDOMTokenList.SetValue(const AValue: string);
@@ -6147,17 +7743,24 @@ begin
   if FElement = nil then
     Exit;
   if AValue = '' then
-    FElement.RemoveAttribute('class')
+    FElement.RemoveAttribute(FAttrName)
   else
-    FElement.SetAttribute('class', AValue);
+    FElement.SetAttribute(FAttrName, AValue);
 end;
 
 function TGpDOMTokenList.Contains(const AToken: string): Boolean;
 begin
-  Result := (FElement <> nil) and FElement.HasClass(AToken);
+  if FElement = nil then
+    Exit(False);
+  if FAttrName = 'class' then
+    Exit(FElement.HasClass(AToken));
+  for var T in SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, '')) do
+    if T = AToken then
+      Exit(True);
+  Result := False;
 end;
 
-procedure TGpDOMTokenListWriteTokens(AElement: TGpElement; const ATokens: TArray<string>);
+procedure TGpDOMTokenListWriteTokens(AElement: TGpElement; const AAttrName: string; const ATokens: TArray<string>);
 var
   Normalized, Current: TArray<string>;
   Joined: string;
@@ -6165,7 +7768,7 @@ begin
   if AElement = nil then
     Exit;
   Normalized := NormalizeTokens(ATokens);
-  Current := NormalizeTokens(AElement.ClassTokens);
+  Current := NormalizeTokens(SplitClassTokens(AElement.GetAttributeOrDefault(AAttrName, '')));
   if (System.Length(Normalized) = System.Length(Current)) then
   begin
     var Same := True;
@@ -6183,11 +7786,11 @@ begin
       Exit; // no change -> no mutation
   end;
   if System.Length(Normalized) = 0 then
-    AElement.RemoveAttribute('class')
+    AElement.RemoveAttribute(AAttrName)
   else
   begin
     Joined := string.Join(' ', Normalized);
-    AElement.SetAttribute('class', Joined);
+    AElement.SetAttribute(AAttrName, Joined);
   end;
 end;
 
@@ -6198,13 +7801,13 @@ var
 begin
   if FElement = nil then
     Exit;
-  All := FElement.ClassTokens;
+  All := SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, ''));
   for T in ATokens do
   begin
     SetLength(All, System.Length(All) + 1);
     All[High(All)] := T;
   end;
-  TGpDOMTokenListWriteTokens(FElement, All);
+  TGpDOMTokenListWriteTokens(FElement, FAttrName, All);
 end;
 
 procedure TGpDOMTokenList.Remove(const ATokens: array of string);
@@ -6215,7 +7818,7 @@ var
 begin
   if FElement = nil then
     Exit;
-  All := FElement.ClassTokens;
+  All := SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, ''));
   Out_ := nil;
   for C in All do
   begin
@@ -6232,7 +7835,7 @@ begin
       Out_[High(Out_)] := C;
     end;
   end;
-  TGpDOMTokenListWriteTokens(FElement, Out_);
+  TGpDOMTokenListWriteTokens(FElement, FAttrName, Out_);
 end;
 
 function TGpDOMTokenList.Toggle(const AToken: string): Boolean;
@@ -6277,14 +7880,14 @@ begin
     Exit;
   if not IsValidToken(ANewToken) then
     Exit;
-  All := FElement.ClassTokens;
+  All := SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, ''));
   for I := 0 to High(All) do
     if All[I] = AOldToken then
     begin
       All[I] := ANewToken;
       Break;
     end;
-  TGpDOMTokenListWriteTokens(FElement, All);
+  TGpDOMTokenListWriteTokens(FElement, FAttrName, All);
   Result := True;
 end;
 
@@ -6293,7 +7896,7 @@ begin
   if FElement = nil then
     Result := TGpStringEnumerator.Create(nil)
   else
-    Result := TGpStringEnumerator.Create(FElement.ClassTokens);
+    Result := TGpStringEnumerator.Create(SplitClassTokens(FElement.GetAttributeOrDefault(FAttrName, '')));
 end;
 
 function TGpDOMTokenList.ToString: string;
@@ -6418,7 +8021,7 @@ begin
   Result := nil;
   if FElement = nil then
     Exit;
-  for A in FElement.Attributes do
+  for A in FElement.FAttributes do
   begin
     N := AttrToDatasetName(A.Name);
     if N <> '' then
@@ -6574,6 +8177,11 @@ begin
   FURL := 'about:blank';
   FWindow := nil;
   FPendingNavigationUrl := '';
+  FCharacterSet := 'UTF-8';
+  FContentType := 'text/html';
+  FDesignMode := 'off';
+  // Unknown modification time: the current time (HTML spec).
+  FLastModified := FormatDateTime('mm"/"dd"/"yyyy hh":"nn":"ss', Now);
 end;
 
 destructor TGpDocument.Destroy;
@@ -6582,6 +8190,11 @@ var
 begin
   FreeAndNil(FWindow);
   FreeAndNil(FStyleSheetsList);
+  FreeAndNil(FImplementation);
+  for I := 0 to High(FCollections) do
+    FreeAndNil(FCollections[I]);
+  FreeAndNil(FAllCollection);
+  FreeAndNil(FStyleSheetSets);
   for I := 0 to High(FCachedSheets) do
     FCachedSheets[I].Free;
   FCachedSheets := nil;
@@ -6763,6 +8376,18 @@ begin
   Result.FOwnerDocument := Self;
 end;
 
+function TGpDocument.CreateAttribute(const ALocalName: string): TGpAttr;
+begin
+  Result := TGpAttr.Create(LowerCase(ALocalName));
+  Result.FOwnerDocument := Self;
+end;
+
+function TGpDocument.CreateAttributeNS(const ANamespaceURI, AQualifiedName: string): TGpAttr;
+begin
+  Result := TGpAttr.CreateNS(ANamespaceURI, AQualifiedName);
+  Result.FOwnerDocument := Self;
+end;
+
 function TGpDocument.CreateComment(const AData: string): TGpComment;
 begin
   Result := TGpComment.Create(AData);
@@ -6834,6 +8459,618 @@ begin
   finally
     L.Free;
   end;
+end;
+
+// ---------- Document members (W1) ----------
+
+function TGpDocument.GetImplementation: TGpDOMImplementation;
+begin
+  if FImplementation = nil then
+    FImplementation := TGpDOMImplementation.Create(Self);
+  Result := FImplementation;
+end;
+
+function TGpDocument.GetCompatMode: string;
+begin
+  if FMode = gpDocQuirks then
+    Result := 'BackCompat'
+  else
+    Result := 'CSS1Compat';
+end;
+
+function TGpDocument.GetDoctype: TGpDocumentType;
+var
+  C: TGpNode;
+begin
+  for C in ChildNodes do
+    if C.Kind = gpNodeDocumentType then
+      Exit(TGpDocumentType(C));
+  Result := nil;
+end;
+
+function TGpDocument.GetDomain: string;
+var
+  U: TGpUrl;
+begin
+  if TGpUrl.TryParse(FURL, U) then
+    Result := U.HostName
+  else
+    Result := '';
+end;
+
+procedure TGpDocument.SetDomain(const AValue: string);
+begin
+  // Origin relaxation is security work (57); staged no-op.
+end;
+
+function TGpDocument.GetCookie: string;
+begin
+  Result := ''; // no cookie store until networking/security (49/57)
+end;
+
+procedure TGpDocument.SetCookie(const AValue: string);
+begin
+end;
+
+function TGpDocument.GetDir: string;
+var
+  E: TGpElement;
+begin
+  E := DocumentElement;
+  if E = nil then
+    Result := ''
+  else
+    Result := E.Dir;
+end;
+
+procedure TGpDocument.SetDir(const AValue: string);
+var
+  E: TGpElement;
+begin
+  E := DocumentElement;
+  if E <> nil then
+    E.Dir := AValue;
+end;
+
+function IsHtmlTag(E: TGpElement; const ALocal: string): Boolean;
+begin
+  Result := IsHTMLSerializationNamespace(E.FNamespaceURI) and SameText(E.LocalName, ALocal);
+end;
+
+function TGpDocument.GetCollection(AIndex: Integer): TGpHTMLCollection;
+var
+  P: TGpElementPredicate;
+begin
+  if FCollections[AIndex] = nil then
+  begin
+    case AIndex of
+      0: P := function(E: TGpElement): Boolean begin Result := IsHtmlTag(E, 'img'); end;
+      1, 2: P := function(E: TGpElement): Boolean begin Result := IsHtmlTag(E, 'embed'); end;
+      3: P := function(E: TGpElement): Boolean
+           begin
+             Result := (IsHtmlTag(E, 'a') or IsHtmlTag(E, 'area')) and E.HasAttribute('href');
+           end;
+      4: P := function(E: TGpElement): Boolean begin Result := IsHtmlTag(E, 'form'); end;
+      5: P := function(E: TGpElement): Boolean begin Result := IsHtmlTag(E, 'script'); end;
+      6: P := function(E: TGpElement): Boolean
+           begin
+             Result := IsHtmlTag(E, 'a') and E.HasAttribute('name');
+           end;
+    else
+      P := function(E: TGpElement): Boolean begin Result := False; end;
+    end;
+    FCollections[AIndex] := TGpHTMLCollection.CreateByPredicate(Self, P);
+  end;
+  Result := FCollections[AIndex];
+end;
+
+function TGpDocument.GetAll: TGpHTMLAllCollection;
+begin
+  if FAllCollection = nil then
+    FAllCollection := TGpHTMLAllCollection.CreateAll(Self);
+  Result := FAllCollection;
+end;
+
+function TGpDocument.GetHandler(AIndex: Integer): TObject;
+begin
+  Result := FHandlers[AIndex];
+end;
+
+procedure TGpDocument.SetHandler(AIndex: Integer; const AValue: TObject);
+begin
+  FHandlers[AIndex] := AValue;
+end;
+
+const
+  BodyColorAttrs: array[0..4] of string = ('text', 'link', 'vlink', 'alink', 'bgcolor');
+
+function TGpDocument.GetBodyColor(AIndex: Integer): string;
+var
+  B: TGpElement;
+begin
+  B := Body;
+  if (B = nil) or not IsHtmlTag(B, 'body') then
+    Result := ''
+  else
+    Result := B.GetAttributeOrDefault(BodyColorAttrs[AIndex], '');
+end;
+
+procedure TGpDocument.SetBodyColor(AIndex: Integer; const AValue: string);
+var
+  B: TGpElement;
+begin
+  B := Body;
+  if (B <> nil) and IsHtmlTag(B, 'body') then
+    B.SetAttribute(BodyColorAttrs[AIndex], AValue);
+end;
+
+function TGpDocument.GetFalse: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpDocument.GetTrue: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpDocument.GetNilObject: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.GetNilElement: TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.GetEmptyString: string;
+begin
+  Result := '';
+end;
+
+procedure TGpDocument.SetIgnoredString(const AValue: string);
+begin
+end;
+
+function TGpDocument.GetVisibilityState: string;
+begin
+  Result := 'hidden'; // no browsing context (49)
+end;
+
+function TGpDocument.GetStyleSheetSets: TGpDOMStringList;
+begin
+  if FStyleSheetSets = nil then
+    FStyleSheetSets := TGpDOMStringList.Create(nil);
+  Result := FStyleSheetSets;
+end;
+
+function TGpDocument.GetScrollingElement: TGpElement;
+begin
+  if FMode = gpDocQuirks then
+    Result := Body
+  else
+    Result := DocumentElement;
+end;
+
+function TGpDocument.GetRootElement: TGpElement;
+var
+  E: TGpElement;
+begin
+  E := DocumentElement;
+  if (E <> nil) and (E.FNamespaceURI = 'http://www.w3.org/2000/svg') and SameText(E.LocalName, 'svg') then
+    Result := E
+  else
+    Result := nil;
+end;
+
+function TGpDocument.GetActiveElement: TGpElement;
+begin
+  Result := Body;
+  if Result = nil then
+    Result := DocumentElement;
+end;
+
+function TGpDocument.GetAdoptedStyleSheets: TArray<TObject>;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.ElementFromPoint(AX, AY: Double): TGpElement;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.ElementsFromPoint(AX, AY: Double): TGpElementList;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.GetAnimations: TArray<TObject>;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.GetElementsByTagNameNS(const ANamespaceURI, ALocalName: string): TGpHTMLCollection;
+var
+  NS, Local: string;
+begin
+  NS := ANamespaceURI;
+  Local := ALocalName;
+  Result := TGpHTMLCollection.CreateByPredicate(Self,
+    function(E: TGpElement): Boolean
+    begin
+      Result := ((NS = '*') or (E.FNamespaceURI = NS)) and
+        ((Local = '*') or (E.LocalName = Local));
+    end);
+end;
+
+function TGpDocument.GetElementsByName(const AName: string): TGpElementList;
+var
+  L: TGpElementList;
+begin
+  L := nil;
+  CollectByPredicate(Self,
+    function(E: TGpElement): Boolean
+    begin
+      Result := IsHTMLSerializationNamespace(E.FNamespaceURI) and
+        (E.GetAttributeOrDefault('name', #0) = AName);
+    end, L);
+  Result := L;
+end;
+
+function TGpDocument.ImportNode(ANode: TGpNode; ADeep: Boolean): TGpNode;
+begin
+  if (ANode = nil) or (ANode.Kind = gpNodeDocument) then
+    Exit(nil);
+  Result := ANode.Clone(ADeep);
+  SetOwnerDocumentRecursive(Result, Self);
+end;
+
+function TGpDocument.AdoptNode(ANode: TGpNode): TGpNode;
+begin
+  if (ANode = nil) or (ANode.Kind = gpNodeDocument) then
+    Exit(nil);
+  if ANode.Kind = gpNodeAttribute then
+  begin
+    if TGpAttr(ANode).OwnerElement <> nil then
+      TGpAttr(ANode).OwnerElement.RemoveAttributeNode(TGpAttr(ANode));
+  end
+  else if ANode.Parent <> nil then
+    ANode.Parent.RemoveChild(ANode);
+  SetOwnerDocumentRecursive(ANode, Self);
+  Result := ANode;
+end;
+
+function TGpDocument.CreateEvent(const AInterface: string): TGpEvent;
+var
+  I: string;
+begin
+  I := LowerCase(AInterface);
+  if (I = 'event') or (I = 'events') or (I = 'htmlevents') or (I = 'svgevents') then
+    Result := TGpEvent.Create('')
+  else if I = 'customevent' then
+    Result := TGpCustomEvent.Create('')
+  else if (I = 'uievent') or (I = 'uievents') then
+    Result := TGpUIEvent.Create('', Default(TGpUIEventInit))
+  else if (I = 'mouseevent') or (I = 'mouseevents') then
+    Result := TGpMouseEvent.Create('', Default(TGpMouseEventInit))
+  else if I = 'keyboardevent' then
+    Result := TGpKeyboardEvent.Create('', Default(TGpKeyboardEventInit))
+  else if I = 'focusevent' then
+    Result := TGpFocusEvent.Create('', Default(TGpFocusEventInit))
+  else
+    Result := nil; // NotSupportedError (staged as nil)
+end;
+
+class function TGpDocument.ParseHTMLUnsafe(const AHtml: string): TGpDocument;
+begin
+  Result := TGpDocument.Parse(AHtml);
+end;
+
+class function TGpDocument.ParseHTML(const AHtml: string): TGpDocument;
+begin
+  Result := nil; // sanitizing parse is W2; never fall back to the unsafe path
+end;
+
+procedure TGpDocument.Open;
+begin
+  Clear;
+  FWriteBuffer := '';
+  FWriteOpen := True;
+  FReadyState := gpReadyLoading;
+end;
+
+procedure TGpDocument.Write(const AText: string);
+begin
+  if not FWriteOpen then
+    Open;
+  FWriteBuffer := FWriteBuffer + AText;
+end;
+
+procedure TGpDocument.Writeln(const AText: string);
+begin
+  Write(AText + #10);
+end;
+
+procedure TGpDocument.Close;
+var
+  D: TGpDocument;
+begin
+  if not FWriteOpen then
+    Exit;
+  FWriteOpen := False;
+  D := TGpDocument.Parse(FWriteBuffer, FScriptingEnabled);
+  try
+    while D.FirstChild <> nil do
+      AppendChild(D.RemoveChild(D.FirstChild));
+    FMode := D.FMode;
+  finally
+    D.Free;
+  end;
+  FWriteBuffer := '';
+  FReadyState := gpReadyComplete;
+end;
+
+function TGpDocument.HasFocus: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpDocument.ExecCommand(const ACommandId: string; AShowUI: Boolean; const AValue: string): Boolean;
+begin
+  Result := False; // editing commands are W13/51
+end;
+
+function TGpDocument.QueryCommandEnabled(const ACommandId: string): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpDocument.QueryCommandIndeterm(const ACommandId: string): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpDocument.QueryCommandState(const ACommandId: string): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpDocument.QueryCommandSupported(const ACommandId: string): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpDocument.QueryCommandValue(const ACommandId: string): string;
+begin
+  Result := '';
+end;
+
+procedure TGpDocument.ReleaseCapture;
+begin
+end;
+
+procedure TGpDocument.CaptureEvents;
+begin
+end;
+
+procedure TGpDocument.ReleaseEvents;
+begin
+end;
+
+procedure TGpDocument.ExitFullscreen;
+begin
+end;
+
+procedure TGpDocument.ExitPictureInPicture;
+begin
+end;
+
+procedure TGpDocument.ExitPointerLock;
+begin
+end;
+
+procedure TGpDocument.EnableStyleSheetsForSet(const AName: string);
+begin
+end;
+
+function TGpDocument.CaretPositionFromPoint(AX, AY: Double): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.CaretRangeFromPoint(AX, AY: Double): TGpRange;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.CreateTouch: TObject;
+begin
+  Result := nil; // Touch is W3
+end;
+
+function TGpDocument.CreateTouchList: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpDocument.GetSelection: TObject;
+begin
+  Result := nil; // Selection is W13
+end;
+
+function TGpDocument.HasStorageAccess: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TGpDocument.RequestStorageAccess;
+begin
+end;
+
+function TGpDocument.StartViewTransition: TObject;
+begin
+  Result := nil;
+end;
+
+// ---------- XMLDocument / DOMStringList / DOMImplementation (W1) ----------
+
+constructor TGpXMLDocument.Create;
+begin
+  inherited Create;
+  FContentType := 'application/xml';
+end;
+
+constructor TGpDOMStringList.Create(const AItems: TArray<string>);
+begin
+  inherited Create;
+  FItems := Copy(AItems);
+end;
+
+function TGpDOMStringList.GetLength: Integer;
+begin
+  Result := System.Length(FItems);
+end;
+
+function TGpDOMStringList.Item(AIndex: Integer): string;
+begin
+  if (AIndex < 0) or (AIndex > High(FItems)) then
+    Exit('');
+  Result := FItems[AIndex];
+end;
+
+function TGpDOMStringList.Contains(const AString: string): Boolean;
+begin
+  for var S in FItems do
+    if S = AString then
+      Exit(True);
+  Result := False;
+end;
+
+constructor TGpDOMImplementation.Create(ADocument: TGpDocument);
+begin
+  inherited Create;
+  FDocument := ADocument;
+end;
+
+function TGpDOMImplementation.CreateDocumentType(const AQualifiedName, APublicId,
+  ASystemId: string): TGpDocumentType;
+begin
+  Result := TGpDocumentType.Create(AQualifiedName);
+  Result.PublicId := APublicId;
+  Result.SystemId := ASystemId;
+  Result.HasPublicId := APublicId <> '';
+  Result.HasSystemId := ASystemId <> '';
+  Result.FOwnerDocument := FDocument;
+end;
+
+function TGpDOMImplementation.CreateDocument(const ANamespaceURI, AQualifiedName: string;
+  ADoctype: TGpDocumentType): TGpXMLDocument;
+begin
+  Result := TGpXMLDocument.Create;
+  if ANamespaceURI = 'http://www.w3.org/1999/xhtml' then
+    Result.FContentType := 'application/xhtml+xml'
+  else if ANamespaceURI = 'http://www.w3.org/2000/svg' then
+    Result.FContentType := 'image/svg+xml';
+  if ADoctype <> nil then
+  begin
+    if ADoctype.Parent <> nil then
+      ADoctype.Parent.RemoveChild(ADoctype);
+    Result.AppendChild(ADoctype);
+  end;
+  if AQualifiedName <> '' then
+    Result.AppendChild(Result.CreateElementNS(ANamespaceURI, AQualifiedName));
+end;
+
+function TGpDOMImplementation.CreateHTMLDocument(const ATitle: string): TGpDocument;
+var
+  Html, Head, Title: TGpElement;
+begin
+  Result := TGpDocument.Create;
+  Result.AppendChild(TGpDocumentType.Create('html'));
+  Html := Result.CreateElement('html');
+  Result.AppendChild(Html);
+  Head := Result.CreateElement('head');
+  Html.AppendChild(Head);
+  Title := Result.CreateElement('title');
+  Title.AppendChild(Result.CreateTextNode(ATitle));
+  Head.AppendChild(Title);
+  Html.AppendChild(Result.CreateElement('body'));
+end;
+
+function TGpDOMImplementation.HasFeature: Boolean;
+begin
+  Result := True;
+end;
+
+// ---------- DOMException (W1) ----------
+
+const
+  DomExceptionLegacyNames: array[1..25] of string = (
+    'IndexSizeError', '', 'HierarchyRequestError', 'WrongDocumentError',
+    'InvalidCharacterError', '', 'NoModificationAllowedError', 'NotFoundError',
+    'NotSupportedError', 'InUseAttributeError', 'InvalidStateError', 'SyntaxError',
+    'InvalidModificationError', 'NamespaceError', 'InvalidAccessError', '',
+    'TypeMismatchError', 'SecurityError', 'NetworkError', 'AbortError',
+    'URLMismatchError', 'QuotaExceededError', 'TimeoutError', 'InvalidNodeTypeError',
+    'DataCloneError');
+
+constructor TGpDOMException.Create(const AMessage, AName: string);
+begin
+  inherited Create;
+  FMessage := AMessage;
+  FName := AName;
+end;
+
+function TGpDOMException.GetCode: Integer;
+begin
+  for Result := Low(DomExceptionLegacyNames) to High(DomExceptionLegacyNames) do
+    if (DomExceptionLegacyNames[Result] <> '') and (DomExceptionLegacyNames[Result] = FName) then
+      Exit;
+  Result := 0;
+end;
+
+function TGpDOMException.ToString: string;
+begin
+  if FMessage = '' then
+    Result := FName
+  else
+    Result := FName + ': ' + FMessage;
+end;
+
+function TGpDOMException.GetZero: Cardinal;
+begin
+  Result := 0;
+end;
+
+function TGpDOMException.GetEmpty: string;
+begin
+  Result := '';
+end;
+
+function TGpDOMException.GetNilData: TObject;
+begin
+  Result := nil;
+end;
+
+constructor TGpQuotaExceededError.Create(const AMessage: string);
+begin
+  inherited Create(AMessage, 'QuotaExceededError');
+end;
+
+constructor TGpQuotaExceededError.Create(const AMessage: string; AQuota, ARequested: Double);
+begin
+  inherited Create(AMessage, 'QuotaExceededError');
+  FQuota := AQuota;
+  FRequested := ARequested;
+  FHasQuota := True;
+  FHasRequested := True;
+end;
+
+constructor TGpHTMLAllCollection.CreateAll(ARoot: TGpNode);
+begin
+  CreateByPredicate(ARoot, function(E: TGpElement): Boolean begin Result := True; end);
 end;
 
 initialization

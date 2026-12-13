@@ -182,6 +182,16 @@ begin
   Check(not GpIdlIsGeckoSpecific(['Pref="dom.editcontext.enabled"']), 'feature Pref is web-exposed');
   Check(not GpIdlIsGeckoSpecific(['Func="IsNotUAWidget"']), 'IsNotUAWidget is web-exposed');
   Check(not GpIdlIsGeckoSpecific(['Throws', 'CEReactions']), 'plain ext attrs web-exposed');
+  var M := Default(TGpIdlMember);
+  M.Name := 'mozMatchesSelector';
+  Check(GpIdlIsGeckoSpecificMember(M), 'moz-prefixed member gecko-specific');
+  M.Name := 'MozFoo';
+  Check(GpIdlIsGeckoSpecificMember(M), 'Moz-prefixed member gecko-specific');
+  M.Name := 'webkitMatchesSelector';
+  Check(not GpIdlIsGeckoSpecificMember(M), 'webkit alias stays required');
+  M.Name := 'modulo';
+  M.ExtAttrs := ['ChromeOnly'];
+  Check(GpIdlIsGeckoSpecificMember(M), 'member rule includes ext attr rule');
 end;
 
 function LocateUpstream: string;

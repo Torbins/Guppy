@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted; amended by ADR-0007 (2026-12-13): attributes are now `Attr` nodes, namespace rules unchanged.
 
 ## Context
 

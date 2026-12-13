@@ -84,6 +84,9 @@ function GpIdlHasExtAttr(const AExtAttrs: TArray<string>; const AName: string): 
 // True for members/definitions exposed only to Gecko chrome, privileged
 // callers, tests or extensions (rule list documented in webidl/COVERAGE.md).
 function GpIdlIsGeckoSpecific(const AExtAttrs: TArray<string>): Boolean;
+// Member-level rule: GpIdlIsGeckoSpecific on its ext attrs, or a Firefox
+// vendor-prefixed name (moz*/Moz*; W1 decision).
+function GpIdlIsGeckoSpecificMember(const AMember: TGpIdlMember): Boolean;
 function GpLoadWebIdlManifest(const APath: string): TGpIdlManifest;
 
 implementation
@@ -805,6 +808,12 @@ begin
       Exit(True);
   end;
   Result := False;
+end;
+
+function GpIdlIsGeckoSpecificMember(const AMember: TGpIdlMember): Boolean;
+begin
+  Result := GpIdlIsGeckoSpecific(AMember.ExtAttrs) or
+    AMember.Name.StartsWith('moz') or AMember.Name.StartsWith('Moz');
 end;
 
 { TGpIdlManifest }

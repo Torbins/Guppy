@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Superseded by ADR-0007 (2026-12-13): `TGpAttr` is now a DOM `Attr` node class.
 
 ## Context
 

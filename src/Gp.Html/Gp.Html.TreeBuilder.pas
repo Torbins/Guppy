@@ -357,7 +357,7 @@ end;
 { Token attributes -> Dom attribute records (the rules the former
   TGpDocument.FromNode conversion applied). }
 function ConvertAttrs(const AAttrs: TArray<TGpHtmlAttribute>;
-  const AElementNS: string): TArray<TGpAttr>;
+  const AElementNS: string): TArray<TGpAttrInit>;
 var
   I: Integer;
 begin
@@ -1842,23 +1842,8 @@ var
   end;
 
   procedure MergeAttributes(const Target: TGpElement; const AAttrs: TArray<TGpHtmlAttribute>);
-  var
-    Existing: TArray<TGpAttr>;
   begin
-    Existing := Target.Attributes;
-    for var A in ConvertAttrs(AAttrs, Target.NamespaceURI) do
-    begin
-      var Found := False;
-      for var E in Existing do
-        if E.Name = A.Name then
-        begin
-          Found := True;
-          Break;
-        end;
-      if not Found then
-        Existing := Existing + [A];
-    end;
-    Target.AssignAttributes(Existing);
+    Target.AppendMissingAttributes(ConvertAttrs(AAttrs, Target.NamespaceURI));
   end;
 
   procedure CloseHead;
@@ -2105,12 +2090,12 @@ var
       AppendNode(AParent, ANode);
   end;
 
-  function AttributesEqual(const A, B: TGpAttr): Boolean;
+  function AttributesEqual(const A, B: TGpAttrInit): Boolean;
   begin
     Result := (A.Name = B.Name) and (A.Value = B.Value) and (A.HasValue = B.HasValue);
   end;
 
-  function AttributeListsEqual(const A, B: TArray<TGpAttr>): Boolean;
+  function AttributeListsEqual(const A, B: TArray<TGpAttrInit>): Boolean;
   var
     I, J: Integer;
     Found: Boolean;
@@ -2142,7 +2127,7 @@ var
     begin
       Node := Formatting[J];
       if Node = nil then Break;
-      if (Node.Name = AName) and AttributeListsEqual(TGpElement(Node).Attributes,
+      if (Node.Name = AName) and AttributeListsEqual(TGpElement(Node).AttributeInits,
          ConvertAttrs(AAttributes, Node.NamespaceURI)) then
       begin
         Candidate := J;

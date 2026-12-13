@@ -2,16 +2,17 @@
 
 Do not link Gecko WebIDL output. Reference `firefox/dom/webidl`, `firefox/dom/chrome-webidl`, `firefox/dom/bindings`. Design `TGpDom`, `TGpHTMLElement`, `TGpJs*` Pascal APIs. Preserve MPL-2.0 + third-party notices if copying WebIDL data. No `nsI*`.
 
-## Imported files (PLAN 26.a/26.d)
+## Imported files (PLAN 26.a/26.d, W1)
 
 All HTML element `.webidl` files copied **unmodified** from
 `firefox/dom/webidl` @ `46b47ff24af5662c33b8651a14f683c6eb03b1f6`
 (Firefox checkout rev, same as the tree-construction conformance data):
 every `HTML*Element.webidl` plus `HTMLMediaElement.webidl`,
 `HTMLHyperlinkElementUtils.webidl`, and `HTMLDocument.webidl` (73 files).
-Collection interfaces (`HTMLAllCollection`, `HTMLCollection`,
-`HTMLFormControlsCollection`, `HTMLOptionsCollection`) are not imported —
-they are not elements and have no classes yet. Each file keeps its
+Collection interfaces were not part of step 26; W1 imported them together
+with the other 38 DOM core files (Node, Element, Document, …), unmodified
+from the same revision — the full list is the Imported section of
+`COVERAGE.md`. Each file keeps its
 upstream MPL-2.0 header; attribution is recorded in `NOTICE`.
 
 Interface → Delphi class mapping (implemented vs staged per attribute):

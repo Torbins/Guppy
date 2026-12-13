@@ -136,6 +136,12 @@ begin
     Result := 'acceptcharset'
   else if SameText(AIface, 'HTMLSlotElement') and SameText(AWebIdlName, 'name') then
     Result := 'slotname'
+  // Element.className: `ClassName` would hide TObject.ClassName (25.h).
+  else if SameText(AIface, 'Element') and SameText(AWebIdlName, 'className') then
+    Result := 'classnameattr'
+  // `type` is a reserved word; the mutation record field is MutationType.
+  else if SameText(AIface, 'MutationRecord') and SameText(AWebIdlName, 'type') then
+    Result := 'mutationtype'
   else
     Result := LowerCase(AWebIdlName);
 end;
@@ -162,6 +168,13 @@ begin
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := LowerCase(P.Name);
   end;
+  // Record types (e.g. TGpMutationRecord) expose WebIDL attributes as fields.
+  if AType is TRttiRecordType then
+    for var Fld in AType.GetFields do
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := LowerCase(Fld.Name);
+    end;
 end;
 
 function RttiMethodNames(AType: TRttiType): TArray<string>;
@@ -343,7 +356,7 @@ begin
           Continue;
         for M in D.Members do
         begin
-          if AFiltered and GpIdlIsGeckoSpecific(M.ExtAttrs) then
+          if AFiltered and GpIdlIsGeckoSpecificMember(M) then
             Continue;
           if M.Kind = gpIdlAttribute then
             AddNameUnique(AAttrs, M.Name)
@@ -353,17 +366,26 @@ begin
       end;
 end;
 
+const
+  LinkedForRtti: array[0..2] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange);
+
 var
   TypeIndex: TDictionary<string, TRttiType>;
   NChecked, NMembers, NNotRtti: Integer;
+  NUnmapped: Integer;
   AllStaged: TArray<string>;
 
 procedure BuildTypeIndex(ACtx: TRttiContext);
 var
   T: TRttiType;
 begin
+  // Value classes that no other code of this program references would be
+  // dropped by the linker and so be invisible to RTTI; reference them.
+  for var C in LinkedForRtti do
+    if C = nil then
+      Exit;
   for T in ACtx.GetTypes do
-    if (T is TRttiInstanceType) and T.Name.StartsWith('TGp') and
+    if ((T is TRttiInstanceType) or (T is TRttiRecordType)) and T.Name.StartsWith('TGp') and
       not TypeIndex.ContainsKey(LowerCase(T.Name)) then
       TypeIndex.Add(LowerCase(T.Name), T);
 end;
@@ -380,8 +402,18 @@ begin
   Ops := nil;
   CollectMembers(AIface, True, Attrs, Ops, AllStaged);
   TypeName := Manifest.DelphiTypeFor(AIface);
-  Check(TypeIndex.TryGetValue(LowerCase(TypeName), RT),
-    'Delphi type ' + TypeName + ' exists for interface ' + AIface);
+  if TypeName = '-' then
+  begin
+    // Manifest says: intentionally no Delphi type (reason in COVERAGE.md).
+    Inc(NUnmapped);
+    Exit;
+  end;
+  if not TypeIndex.TryGetValue(LowerCase(TypeName), RT) then
+  begin
+    SoftCheck(False, 'Delphi type ' + TypeName + ' exists for interface ' + AIface +
+      ' (' + IntToStr(Length(Attrs) + Length(Ops)) + ' members)');
+    Exit;
+  end;
   PropNames := RttiPropNames(RT);
   MethNames := RttiMethodNames(RT);
   for A in Attrs do
@@ -470,6 +502,7 @@ begin
   Writeln(Format('interfaces checked: %d, required members: %d, ' +
     'not RTTI-checkable declarations: %d, unmapped dictionaries/enums/callbacks/typedefs: %d',
     [NChecked, NMembers, NNotRtti, NOther]));
+  Writeln(Format('interfaces intentionally without a Delphi type (Type map "-"): %d', [NUnmapped]));
   Writeln(Format('staged includes (mixin file not imported): %d', [Length(AllStaged)]));
   for S in AllStaged do
     Writeln('  staged: ', S);

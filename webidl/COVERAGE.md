@@ -35,7 +35,9 @@ step.
 `Chrome`, `Privilege`, `SystemPrincipal`, `IsSystem`, `Test`, `Extension`,
 `Fuzzing`, `Debugger`, `L10n`, `Glean`, `AddonManager`, `InferenceProcess`,
 `CallerIsTrusted`, `WebCompatAddon` or `PDFJS`; `[Pref="…"]` containing
-`test`. Other `[Func]`/`[Pref]` gates are web features behind a Gecko switch
+`test`; members whose name starts with `moz`/`Moz` (Firefox vendor-prefixed,
+not in any standard — W1 decision; spec-defined `webkit*` aliases stay
+required). Other `[Func]`/`[Pref]` gates are web features behind a Gecko switch
 and stay required. A skipped member that the Delphi type nevertheless has is
 allowed (the reverse check uses the unfiltered list).
 
@@ -45,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (step 26)
+## Imported (steps 26, W1)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -68,6 +70,14 @@ HTMLTableCellElement HTMLTableColElement HTMLTableElement
 HTMLTableRowElement HTMLTableSectionElement HTMLTemplateElement
 HTMLTextAreaElement HTMLTimeElement HTMLTitleElement HTMLTrackElement
 HTMLUListElement HTMLVideoElement
+AbstractRange Attr CDATASection CharacterData ChildNode Comment
+DOMException DOMImplementation DOMStringList DOMStringMap DOMTokenList
+Document DocumentFragment DocumentOrShadowRoot DocumentType Element
+HTMLAllCollection HTMLCollection HTMLFormControlsCollection
+HTMLOptionsCollection HyperlinkElementUtils MutationObserver NamedNodeMap
+Node NodeFilter NodeIterator NodeList NonElementParentNode ParentNode
+ProcessingInstruction QuotaExceededError RadioNodeList Range ShadowRoot
+StaticRange Text TreeWalker XMLDocument
 ```
 
 ## Type map
@@ -78,20 +88,18 @@ WebIDL definition → Delphi type, where it is not `TGp` + name.
 HTMLElement TGpElement
 HTMLDocument TGpDocument
 HTMLTemplateElement TGpTemplateElement
+CDATASection TGpCData
+NodeList TGpChildNodes
+Exception -
 ```
+
+`-` means intentionally no Delphi type. `Exception` (in `DOMException.webidl`)
+is Gecko's legacy `[LegacyNoInterfaceObject]` XPConnect exception, not part
+of any web standard; the standard `DOMException` is `TGpDOMException`.
 
 ## W1 — DOM core nodes and collections [25, 26, 27]
 
-```
-AbstractRange Attr CDATASection CharacterData ChildNode Comment DOMException
-DOMImplementation DOMStringList DOMStringMap DOMTokenList Document
-DocumentFragment DocumentOrShadowRoot DocumentType Element HTMLAllCollection
-HTMLCollection HTMLFormControlsCollection HTMLOptionsCollection
-HyperlinkElementUtils MutationObserver NamedNodeMap Node NodeFilter
-NodeIterator NodeList NonElementParentNode ParentNode ProcessingInstruction
-QuotaExceededError RadioNodeList Range ShadowRoot StaticRange Text TreeWalker
-XMLDocument
-```
+Imported in W1 (2026-12-13); its names are in the Imported list.
 
 ## W2 — DOM extensions: custom elements, ARIA, parsing, serialization [24, 26, 46]
 
