@@ -16,6 +16,8 @@ uses
   Gp.Base,
   Gp.Js,
   Gp.Js.Environment,
+  Gp.Js.Functions,
+  Gp.Js.Scope,
   Gp.Js.Objects,
   Gp.Js.Parser,
   Gp.Js.Value;
@@ -54,6 +56,10 @@ type
     // break/continue map to Err; normal/return map to Ok(completion value).
     class function Execute(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
     class function ExecSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
+    // 43.b: invoke a JS function value (call syntax is 43.c; [[Call]]
+    // semantics proper are 44.d). False on throw/infrastructure failure.
+    class function CallFunction(const Func: TGpJsFunction; const AThis: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
   end;
 
 implementation
@@ -96,6 +102,28 @@ begin
   Result.Kind := gpJsCompletionThrow;
   Result.Value := AValue;
   Result.LabelName := '';
+end;
+
+// Staged execution-environment lifetime (pending the 44.c GC): block,
+// catch, switch, loop-iteration, and call environments are registered
+// here instead of being freed on scope exit, because closures created
+// inside them capture their scopes by raw pointer and may outlive the
+// block/call. All registered environments (and standalone name scopes
+// for named function expressions) are freed at unit finalization.
+var
+  GExecEnvs: TList<TGpJsEnvironment>;
+  GStagedScopes: TList<TGpJsScope>;
+
+procedure RegisterExecEnv(const E: TGpJsEnvironment);
+begin
+  if E <> nil then
+    GExecEnvs.Add(E);
+end;
+
+procedure RegisterStagedScope(const S: TGpJsScope);
+begin
+  if S <> nil then
+    GStagedScopes.Add(S);
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
@@ -320,6 +348,67 @@ begin
   Result := True;
 end;
 
+// 43.b: build a TGpJsFunction from a function/arrow AST node.
+// Children layout: [0] = body, [1..] = gpJsNodeParam nodes.
+function MakeFunctionObject(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsFunction;
+var
+  Names: TArray<string>;
+  Defaults: TArray<TGpJsAst>;
+  RestIndex, FuncLen, I: Integer;
+  StillCounting: Boolean;
+  ParamNode: TGpJsNode;
+  CaptureScope: TGpJsScope;
+begin
+  Names := nil;
+  Defaults := nil;
+  RestIndex := -1;
+  FuncLen := 0;
+  StillCounting := True;
+  for I := 1 to High(Node.Children) do
+  begin
+    ParamNode := Node.Children[I];
+    SetLength(Names, Length(Names) + 1);
+    Names[High(Names)] := ParamNode.Text;
+    SetLength(Defaults, Length(Defaults) + 1);
+    if (ParamNode.Operator = 'default') and (Length(ParamNode.Children) > 0) then
+      Defaults[High(Defaults)] := ParamNode.Children[0]
+    else
+      Defaults[High(Defaults)] := Default(TGpJsNode);
+    if ParamNode.Operator = 'rest' then
+    begin
+      RestIndex := I - 1;
+      StillCounting := False;
+    end
+    else if ParamNode.Operator = 'default' then
+      StillCounting := False
+    else if StillCounting then
+      Inc(FuncLen);
+  end;
+  CaptureScope := Env.Scope;
+  // Named function expression: its name is bound (const-like) in an
+  // intermediate scope visible only inside the body (for recursion).
+  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') then
+  begin
+    CaptureScope := TGpJsScope.Create(Env.Scope);
+    RegisterStagedScope(CaptureScope);
+  end;
+  Result := TGpJsFunction.Create(Node.Text, Names, Node.Children[0], CaptureScope);
+  Result.SetParamInfo(Defaults, RestIndex, Node.Operator = 'arrow', FuncLen);
+  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') then
+    CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(Result));
+end;
+
+// Array-like object for rest/arguments (true Arrays arrive with 43.c).
+function MakeArrayLike(const AArgs: TArray<TGpJsValue>): TGpJsObject;
+var
+  I: Integer;
+begin
+  Result := TGpJsObject.Create;
+  Result.SetProperty('length', TGpJsValue.MakeNumber(Length(AArgs)));
+  for I := 0 to High(AArgs) do
+    Result.SetProperty(IntToStr(I), AArgs[I]);
+end;
+
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean;
 var
   I, N, Shift: Integer;
@@ -334,6 +423,9 @@ var
   KeyVal: TGpJsValue;
   DelProp: TGpJsProperty;
   DelObj: TGpJsObject;
+  CallThis, CallFuncVal, CallArg: TGpJsValue;
+  CallArgs: TArray<TGpJsValue>;
+  CallFunc: TGpJsFunction;
 begin
   Value := TGpJsValue.MakeUndefined;
   case Node.Kind of
@@ -345,6 +437,11 @@ begin
       Value := TGpJsValue.MakeNumber(Node.Number);
     gpJsNodeLiteralString:
       Value := TGpJsValue.MakeString(Node.StringValue);
+    gpJsNodeFunction:
+      Value := TGpJsValue.MakeObject(MakeFunctionObject(Node, Env));
+    gpJsNodeThis:
+      if not Env.TryGet('this', Value) then
+        Value := TGpJsValue.MakeUndefined;
     gpJsNodeIdentifier:
       begin
         if Node.Text = 'undefined' then
@@ -600,6 +697,47 @@ begin
           Value := ElseValue;
         end;
       end;
+    gpJsNodeCall:
+      begin
+        // Callee first (member calls bind this to the base object),
+        // then arguments in order, then the callable check (staged
+        // [[Call]]: JS functions only, passthrough this/arguments).
+        CallThis := TGpJsValue.MakeUndefined;
+        if Node.Children[0].Kind = gpJsNodeMember then
+        begin
+          if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+            Exit(False);
+          if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
+            Exit(False);
+          if not Left.IsObject then
+            Exit(False);
+          if not (Left.ObjectValue is TGpJsObject) then
+            Exit(False);
+          CallThis := Left;
+          if not (Left.ObjectValue as TGpJsObject).TryGet(KeyVal.ToJsString, CallFuncVal) then
+            CallFuncVal := TGpJsValue.MakeUndefined;
+        end
+        else
+        begin
+          if not EvalNode(Node.Children[0], Env, CallFuncVal) then
+            Exit(False);
+        end;
+        CallArgs := nil;
+        for I := 1 to High(Node.Children) do
+        begin
+          if not EvalNode(Node.Children[I], Env, CallArg) then
+            Exit(False);
+          SetLength(CallArgs, Length(CallArgs) + 1);
+          CallArgs[High(CallArgs)] := CallArg;
+        end;
+        if not CallFuncVal.IsObject then
+          Exit(False);
+        if not (CallFuncVal.ObjectValue is TGpJsFunction) then
+          Exit(False);
+        CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
+        if not TGpJsEvaluator.CallFunction(CallFunc, CallThis, CallArgs, Value) then
+          Exit(False);
+      end;
     gpJsNodeMember:
       begin
         if not EvalNode(Node.Children[0], Env, Left) then
@@ -706,6 +844,14 @@ var
 begin
   Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
   Result := True;
+  // Function declarations hoist within the list (program/block level).
+  for I := 0 to High(Children) do
+    if Children[I].Kind = gpJsNodeFunctionDecl then
+      if not ExecStmt(Children[I], Env, C) then
+      begin
+        Result := False;
+        Exit;
+      end;
   for I := 0 to High(Children) do
   begin
     if not ExecStmt(Children[I], Env, C) then
@@ -1120,7 +1266,7 @@ begin
             IterEnv := Env.CreateChild;
             if not BindForTarget(Node.Children[0], Env, IterEnv, Keys[I], C) then
             begin
-              IterEnv.Free;
+              RegisterExecEnv(IterEnv);
               Exit(False);
             end;
           end
@@ -1137,11 +1283,11 @@ begin
               ExecEnv := Env;
             if not ExecStmt(BodyNode, ExecEnv, C) then
             begin
-              IterEnv.Free;
+              RegisterExecEnv(IterEnv);
               Exit(False);
             end;
           end;
-          IterEnv.Free;
+          RegisterExecEnv(IterEnv);
           if C.Kind = gpJsCompletionNormal then
           begin
             Last := C.Value;
@@ -1190,11 +1336,18 @@ begin
         try
           Result := ExecStmtList(Node.Children, ChildEnv, Completion);
         finally
-          ChildEnv.Free;
+          RegisterExecEnv(ChildEnv);
         end;
       end;
     gpJsNodeVarDecl:
       Result := ExecVarDecl(Node, Env, Env, Completion);
+    gpJsNodeFunctionDecl:
+      begin
+        var FnObj := MakeFunctionObject(Node, Env);
+        var FnVal := TGpJsValue.MakeObject(FnObj);
+        Env.Define(Node.Text, FnVal);
+        Completion := TGpJsCompletion.Normal(FnVal);
+      end;
     gpJsNodeEmpty:
       Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     gpJsNodeIf:
@@ -1278,7 +1431,7 @@ begin
               Exit;
             end;
           finally
-            ChildEnv.Free;
+            RegisterExecEnv(ChildEnv);
           end;
         end;
         Completion := C;
@@ -1369,7 +1522,7 @@ begin
             end;
           end;
         finally
-          ChildEnv.Free;
+          RegisterExecEnv(ChildEnv);
         end;
       end;
     gpJsNodeLabeled:
@@ -1485,5 +1638,89 @@ begin
   end;
   Result := Execute(Parsed.Value, Env);
 end;
+
+class function TGpJsEvaluator.CallFunction(const Func: TGpJsFunction;
+  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue): Boolean;
+var
+  CallEnv: TGpJsEnvironment;
+  Completion: TGpJsCompletion;
+  ArgVal: TGpJsValue;
+  RestArgs: TArray<TGpJsValue>;
+  I: Integer;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := False;
+  if Func = nil then
+    Exit;
+  try
+    CallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
+    RegisterExecEnv(CallEnv);
+    if not Func.IsArrow then
+    begin
+      CallEnv.Define('this', AThis);
+      CallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
+    end;
+    for I := 0 to High(Func.Parameters) do
+    begin
+      if I = Func.RestIndex then
+      begin
+        RestArgs := nil;
+        if I <= High(AArgs) then
+        begin
+          SetLength(RestArgs, Length(AArgs) - I);
+          for var J := I to High(AArgs) do
+            RestArgs[J - I] := AArgs[J];
+        end;
+        CallEnv.Define(Func.Parameters[I], TGpJsValue.MakeObject(MakeArrayLike(RestArgs)));
+        Break;
+      end;
+      if I <= High(AArgs) then
+        ArgVal := AArgs[I]
+      else if (I <= High(Func.ParamDefaults)) and
+        (Func.ParamDefaults[I].Kind <> gpJsNodeInvalid) then
+      begin
+        if not EvalNode(Func.ParamDefaults[I], CallEnv, ArgVal) then
+          Exit;
+      end
+      else
+        ArgVal := TGpJsValue.MakeUndefined;
+      CallEnv.Define(Func.Parameters[I], ArgVal);
+    end;
+    if not ExecStmt(Func.Body, CallEnv, Completion) then
+      Exit;
+    case Completion.Kind of
+      gpJsCompletionReturn:
+        begin
+          AResult := Completion.Value;
+          Result := True;
+        end;
+      gpJsCompletionNormal:
+        Result := True; // AResult stays undefined
+    else
+      Result := False;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+initialization
+  GExecEnvs := TList<TGpJsEnvironment>.Create;
+  GStagedScopes := TList<TGpJsScope>.Create;
+
+finalization
+  if GExecEnvs <> nil then
+  begin
+    for var E2 in GExecEnvs do
+      E2.Free;
+    GExecEnvs.Free;
+  end;
+  if GStagedScopes <> nil then
+  begin
+    for var S2 in GStagedScopes do
+      S2.Free;
+    GStagedScopes.Free;
+  end;
 
 end.

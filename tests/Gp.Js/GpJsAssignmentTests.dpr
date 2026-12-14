@@ -20,6 +20,7 @@ uses
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
   Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

@@ -25,14 +25,29 @@ type
   private
     FName: string;
     FParameters: TArray<string>;
+    FParamDefaults: TArray<TGpJsAst>; // aligned with FParameters; gpJsNodeInvalid = no default
+    FRestIndex: Integer;              // -1 when there is no rest parameter
+    FIsArrow: Boolean;
+    FFunctionLength: Integer;         // JS Function.length (before first default/rest)
     FBody: TGpJsAst;
     FScope: TGpJsScope;
   public
     constructor Create(const AName: string; const AParameters: TArray<string>;
       const ABody: TGpJsAst; AScope: TGpJsScope = nil);
     function IsFunction: Boolean; inline;
+    // 43.b: attach default-expression ASTs (aligned, Invalid = none),
+    // rest index (-1 = none), arrow flag, and JS length. Evaluator-built
+    // functions call this after construction; Pascal-built ones keep
+    // the no-defaults defaults (FunctionLength = Arity until set).
+    procedure SetParamInfo(const ADefaults: TArray<TGpJsAst>;
+      const ARestIndex: Integer; const AIsArrow: Boolean;
+      const AFunctionLength: Integer);
     property Name: string read FName;
     property Parameters: TArray<string> read FParameters;
+    property ParamDefaults: TArray<TGpJsAst> read FParamDefaults;
+    property RestIndex: Integer read FRestIndex;
+    property IsArrow: Boolean read FIsArrow;
+    property FunctionLength: Integer read FFunctionLength;
     property Body: TGpJsAst read FBody;
     property Scope: TGpJsScope read FScope;
     function Arity: Integer; inline;
@@ -48,6 +63,19 @@ begin
   FParameters := AParameters;
   FBody := ABody;
   FScope := AScope;
+  FRestIndex := -1;
+  FIsArrow := False;
+  FFunctionLength := Length(FParameters);
+end;
+
+procedure TGpJsFunction.SetParamInfo(const ADefaults: TArray<TGpJsAst>;
+  const ARestIndex: Integer; const AIsArrow: Boolean;
+  const AFunctionLength: Integer);
+begin
+  FParamDefaults := ADefaults;
+  FRestIndex := ARestIndex;
+  FIsArrow := AIsArrow;
+  FFunctionLength := AFunctionLength;
 end;
 
 function TGpJsFunction.IsFunction: Boolean;

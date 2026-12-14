@@ -28,6 +28,7 @@ uses
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
   Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -103,7 +104,7 @@ begin
     P := TGpJsParser.ParseProgram('var x = 1; if (x) { x = 2; }');
     Check(P.IsOk and (P.Value.Kind = gpJsNodeProgram) and (Length(P.Value.Children) = 2), 'program AST shape');
     Check(not TGpJsParser.ParseExpression('var x = 1').IsOk, 'statement is not an expression');
-    Check(not TGpJsParser.ParseProgram('function f() {}').IsOk, 'function declarations are 43.b');
+    Check(TGpJsParser.ParseProgram('function f() {}').IsOk, 'function declaration parses (43.b)');
 
     // ---- block scoping (staged: var behaves block-scoped too) ----
     CheckExecNumber('let x = 1; { let x = 2; } x', 1, 'let shadowed in block');
