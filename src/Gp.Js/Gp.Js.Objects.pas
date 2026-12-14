@@ -109,6 +109,34 @@ type
     // string-only, as for-in/Object.keys require).
     function OwnSymbolKeys: TArray<TGpJsValue>;
     property Prototype: IGpJsObject read GetPrototype;
+    // 44.f internal slots: a JS-value slot ([[PrimitiveValue]] for
+    // wrappers, [[DateValue]] for dates) and an owned Pascal slot
+    // holding no JS references of its own (compiled RegExp patterns;
+    // Map/Set entry lists clear their JS references on GC sweep via
+    // IGpJsInternalData). Neither is visible as a JS property.
+    procedure SetInternalValue(const AValue: TGpJsValue);
+    function TryGetInternalValue(out AValue: TGpJsValue): Boolean;
+    function HasInternalValue: Boolean;
+    procedure SetInternalData(const AData: TObject);
+    function GetInternalData: TObject;
+    // 44.f: true-Array brand (evaluator array literals and the Array
+    // constructor set it; Array.isArray reads it).
+    function IsArrayBrand: Boolean;
+    procedure SetArrayBrand(const AValue: Boolean);
+    // 44.f: [[Extensible]] (Object.preventExtensions et al.).
+    function IsExtensible: Boolean;
+    procedure SetExtensible(const AValue: Boolean);
+  end;
+
+  // 44.f: owned internal data that references JS values (Map/Set
+  // entry lists) drops those references when the GC sweeps its
+  // owner, so the entries stay collectable. Plain TObject
+  // ownership (the owning TGpJsObject frees it in Destroy): an
+  // interfaced data object would be destroyed early by the
+  // transient refcount dip when ClearGCEdges touches it.
+  TGpJsInternalData = class(TObject)
+  public
+    procedure ClearGCRefs; virtual;
   end;
 
   TGpJsObject = class(TInterfacedObject, IGpJsObject, IGpJsValueObject, IGpJsGCObject)
@@ -121,6 +149,12 @@ type
     FSymbolProperties: TGpOrderedMap<Int64, TGpJsProperty>;
     FPrototype: TGpJsObject; // non-owning [[Prototype]] reference; must outlive this object
     FGCHeap: TGpJsGCHeap;
+    // 44.f internal slots (see IGpJsObject) and extensibility.
+    FInternalValue: TGpJsValue;
+    FHasInternalValue: Boolean;
+    FInternalData: TObject;
+    FIsArrayBrand: Boolean;
+    FExtensible: Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -175,6 +209,16 @@ type
     function SetByKey(const AKey: TGpJsValue; const Value: TGpJsValue): Boolean;
     function DeleteByKey(const AKey: TGpJsValue): Boolean;
     function OwnSymbolKeys: TArray<TGpJsValue>;
+    // 44.f internal slots (see IGpJsObject).
+    procedure SetInternalValue(const AValue: TGpJsValue);
+    function TryGetInternalValue(out AValue: TGpJsValue): Boolean;
+    function HasInternalValue: Boolean;
+    procedure SetInternalData(const AData: TObject);
+    function GetInternalData: TObject;
+    function IsArrayBrand: Boolean;
+    procedure SetArrayBrand(const AValue: Boolean);
+    function IsExtensible: Boolean;
+    procedure SetExtensible(const AValue: Boolean);
     // 44.c.1 GC tracing: property values (incl. accessor functions)
     // plus the prototype edge. Clear drops both without running JS.
     function GCSelf: TObject;
@@ -229,6 +273,11 @@ begin
   inherited Create;
   FProperties := TGpOrderedMap<string, TGpJsProperty>.Create;
   FSymbolProperties := TGpOrderedMap<Int64, TGpJsProperty>.Create;
+  FInternalValue := TGpJsValue.MakeUndefined;
+  FHasInternalValue := False;
+  FInternalData := nil;
+  FIsArrayBrand := False;
+  FExtensible := True;
   GpJsTryRegisterCurrent(Self);
 end;
 
@@ -260,8 +309,14 @@ begin
   for Id in FSymbolProperties.Keys do
     if FSymbolProperties.TryGetValue(Id, P) then
       TracePropertyValues(ATracer, P);
+  if FHasInternalValue then
+    ATracer.VisitValue(FInternalValue);
   if FPrototype <> nil then
     ATracer.VisitObject(FPrototype);
+end;
+
+procedure TGpJsInternalData.ClearGCRefs;
+begin
 end;
 
 procedure TGpJsObject.ClearGCEdges;
@@ -269,6 +324,11 @@ begin
   FProperties.Clear;
   FSymbolProperties.Clear;
   FPrototype := nil;
+  FInternalValue := TGpJsValue.MakeUndefined;
+  FHasInternalValue := False;
+  FExtensible := True;
+  if FInternalData is TGpJsInternalData then
+    TGpJsInternalData(FInternalData).ClearGCRefs;
 end;
 
 function TGpJsObject.GCHeap: TGpJsGCHeap;
@@ -285,6 +345,7 @@ destructor TGpJsObject.Destroy;
 begin
   FProperties.Free;
   FSymbolProperties.Free;
+  FInternalData.Free;
   inherited Destroy;
 end;
 
@@ -356,11 +417,14 @@ end;
 // Returns False when the redefinition is rejected (no result).
 function JsValidateDefine(const Cur: TGpJsProperty; const Has: Boolean;
   const Desc: TGpJsPropertyDescriptor; const DescIsData, DescIsAccessor: Boolean;
+  const AExtensible: Boolean;
   out NewP: TGpJsProperty): Boolean;
 begin
   Result := False;
   if DescIsData and DescIsAccessor then
     Exit; // malformed descriptor (both kinds present)
+  if (not Has) and (not AExtensible) then
+    Exit; // 44.f: non-extensible objects reject new properties
   if Has and (not Cur.Configurable) then
   begin
     // ValidateAndApplyOwnProperty restrictions for a
@@ -454,7 +518,7 @@ var
 begin
   Has := FProperties.TryGetValue(Name, Cur);
   if not JsValidateDefine(Cur, Has, Desc, Desc.HasValue or Desc.HasWritable,
-    Desc.HasGet or Desc.HasSet, NewP) then
+    Desc.HasGet or Desc.HasSet, FExtensible, NewP) then
     Exit(False);
   FProperties.AddOrSetValue(Name, NewP);
   JsBarrierProperty(Self, NewP);
@@ -471,7 +535,7 @@ begin
   begin
     Has := FSymbolProperties.TryGetValue(AKey.SymbolId, Cur);
     if not JsValidateDefine(Cur, Has, Desc, Desc.HasValue or Desc.HasWritable,
-      Desc.HasGet or Desc.HasSet, NewP) then
+      Desc.HasGet or Desc.HasSet, FExtensible, NewP) then
       Exit(False);
     FSymbolProperties.AddOrSetValue(AKey.SymbolId, NewP);
     JsBarrierProperty(Self, NewP);
@@ -572,6 +636,8 @@ begin
     end;
     Node := Node.FPrototype;
   end;
+  if not FExtensible then
+    Exit(False); // 44.f: creation on a non-extensible object fails
   Result := DefineOwnProperty(Name, Value, True, True, True);
 end;
 
@@ -917,6 +983,8 @@ begin
     end;
     Node := Node.FPrototype;
   end;
+  if not FExtensible then
+    Exit(False); // 44.f: creation on a non-extensible object fails
   Result := DefineOwnByKey(AKey, Value, True, True, True);
 end;
 
@@ -955,6 +1023,62 @@ begin
     Result[I].SymbolId := Ids[I];
     Result[I].SymbolDescription := '';
   end;
+end;
+
+// ---- 44.f: internal slots, Array brand, extensibility ----
+
+procedure TGpJsObject.SetInternalValue(const AValue: TGpJsValue);
+begin
+  FInternalValue := AValue;
+  FHasInternalValue := True;
+  GpJsGCBarrierValue(Self, AValue);
+end;
+
+function TGpJsObject.TryGetInternalValue(out AValue: TGpJsValue): Boolean;
+begin
+  Result := FHasInternalValue;
+  if Result then
+    AValue := FInternalValue
+  else
+    AValue := TGpJsValue.MakeUndefined;
+end;
+
+function TGpJsObject.HasInternalValue: Boolean;
+begin
+  Result := FHasInternalValue;
+end;
+
+procedure TGpJsObject.SetInternalData(const AData: TObject);
+begin
+  if FInternalData = AData then
+    Exit;
+  FInternalData.Free;
+  FInternalData := AData;
+end;
+
+function TGpJsObject.GetInternalData: TObject;
+begin
+  Result := FInternalData;
+end;
+
+function TGpJsObject.IsArrayBrand: Boolean;
+begin
+  Result := FIsArrayBrand;
+end;
+
+procedure TGpJsObject.SetArrayBrand(const AValue: Boolean);
+begin
+  FIsArrayBrand := AValue;
+end;
+
+function TGpJsObject.IsExtensible: Boolean;
+begin
+  Result := FExtensible;
+end;
+
+procedure TGpJsObject.SetExtensible(const AValue: Boolean);
+begin
+  FExtensible := AValue;
 end;
 
 end.

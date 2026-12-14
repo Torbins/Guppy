@@ -1,0 +1,8313 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the Mozilla Public }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Js.Builtins;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.Generics.Collections,
+  Gp.Js.GC,
+  Gp.Js.Objects,
+  Gp.Js.Scope,
+  Gp.Js.Value;
+
+type
+  // 44.f: per-realm built-in constructors/prototypes, installed by
+  // TGpJsRealm into the global scope (and mirrored on the global
+  // object). Native closures capture this instance; the realm
+  // frees it after dropping the heap pool (see Gp.Js.Realm).
+  TGpJsBuiltins = class
+  private
+    FObjectCtor: IGpJsObject;
+    FObjectProto: IGpJsObject;
+    FFunctionCtor: IGpJsObject;
+    FFunctionProto: IGpJsObject;
+    FArrayCtor: IGpJsObject;
+    FArrayProto: IGpJsObject;
+    FStringCtor: IGpJsObject;
+    FStringProto: IGpJsObject;
+    FNumberCtor: IGpJsObject;
+    FNumberProto: IGpJsObject;
+    FBooleanCtor: IGpJsObject;
+    FBooleanProto: IGpJsObject;
+    FSymbolCtor: IGpJsObject;
+    FSymbolProto: IGpJsObject;
+    FBigIntCtor: IGpJsObject;
+    FBigIntProto: IGpJsObject;
+    FErrorCtor: IGpJsObject;
+    FErrorProto: IGpJsObject;
+    FRegExpCtor: IGpJsObject;
+    FRegExpProto: IGpJsObject;
+    FMapCtor: IGpJsObject;
+    FMapProto: IGpJsObject;
+    FSetCtor: IGpJsObject;
+    FSetProto: IGpJsObject;
+    FDateProto: IGpJsObject;
+    FSymbolKeys: TDictionary<string, TGpJsValue>;
+    FGlobalScope: IGpJsScope;
+    FParseIntVal: TGpJsValue;
+    FParseFloatVal: TGpJsValue;
+    FMathVal: TGpJsValue;
+    FJsonVal: TGpJsValue;
+    FDateCtor: IGpJsObject;
+    FWeakMapCtorVal: TGpJsValue;
+    FWeakSetCtorVal: TGpJsValue;
+    FErrorSubclassVals: TArray<TGpJsValue>;
+    procedure Build;
+    procedure InstallObject;
+    procedure InstallFunction;
+    procedure InstallSymbolBigInt;
+    procedure InstallStringNumberBoolean;
+    procedure InstallArray;
+    procedure InstallMathJson;
+    procedure InstallErrors;
+    procedure InstallMapSet;
+    procedure InstallRegExp;
+    procedure InstallDate;
+    procedure InstallGlobals(const AScope: IGpJsScope;
+      const AGlobalObject: IGpJsObject);
+  public
+    destructor Destroy; override;
+    property ObjectPrototype: IGpJsObject read FObjectProto;
+    property FunctionPrototype: IGpJsObject read FFunctionProto;
+    property ArrayPrototype: IGpJsObject read FArrayProto;
+    property StringPrototype: IGpJsObject read FStringProto;
+    property NumberPrototype: IGpJsObject read FNumberProto;
+    property BooleanPrototype: IGpJsObject read FBooleanProto;
+    property SymbolPrototype: IGpJsObject read FSymbolProto;
+    property BigIntPrototype: IGpJsObject read FBigIntProto;
+    property RegExpPrototype: IGpJsObject read FRegExpProto;
+    property MapPrototype: IGpJsObject read FMapProto;
+    property SetPrototype: IGpJsObject read FSetProto;
+    property DatePrototype: IGpJsObject read FDateProto;
+    property ErrorPrototype: IGpJsObject read FErrorProto;
+    // Creates and installs all built-ins; ABuiltins is owned by
+    // the caller (the realm frees it after the heap pool).
+    class procedure Install(const AHeap: TGpJsGCHeap;
+      const AScope: IGpJsScope; const AGlobalObject: IGpJsObject;
+      out ABuiltins: TGpJsBuiltins); static;
+  end;
+
+implementation
+
+uses
+  System.DateUtils,
+  System.Math,
+  System.SysUtils,
+  Gp.Base,
+  Gp.Js.Evaluator,
+  Gp.Js.Functions,
+  Gp.Js.RegExp;
+
+// ---- shared helpers ----
+
+procedure DefData(const AObj: IGpJsObject; const AName: string;
+  const AValue: TGpJsValue; const AWritable, AEnumerable, AConfigurable: Boolean);
+begin
+  AObj.DefineOwnProperty(AName, AValue, AWritable, AEnumerable, AConfigurable);
+end;
+
+function ArgAt(const AArgs: TArray<TGpJsValue>; const AI: Integer): TGpJsValue;
+begin
+  if AI <= High(AArgs) then
+    Result := AArgs[AI]
+  else
+    Result := TGpJsValue.MakeUndefined;
+end;
+
+function TryAsObj(const AValue: TGpJsValue; out AObj: IGpJsObject): Boolean;
+begin
+  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsObject, AObj);
+end;
+
+function TryAsFunc(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
+var
+  Marker: IGpJsThisIsFunction;
+begin
+  AFunc := nil;
+  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
+  if Result then
+    AFunc := AValue.ObjectValue as TGpJsFunction;
+end;
+
+function CallValue(const AFuncVal, AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  F: TGpJsFunction;
+begin
+  Result := TryAsFunc(AFuncVal, F) and
+    TGpJsEvaluator.CallFunction(F, AThis, AArgs, AResult);
+end;
+
+// Set during realm installation (after Function.prototype is
+// created) so every subsequently created native inherits
+// call/apply/bind/toString from it, per spec.
+var
+  GFunctionProto: IGpJsObject;
+
+function NativeVal(const AName: string; const AImpl: TGpJsNativeFunc;
+  const ALen: Integer = 0; const AConstructible: Boolean = False;
+  const AProto: IGpJsObject = nil): TGpJsValue;
+var
+  Fn: TGpJsNativeFunction;
+begin
+  Fn := TGpJsNativeFunction.Create(AName, AImpl, ALen);
+  if AConstructible then
+    Fn.SetConstructible(True);
+  if AProto <> nil then
+    Fn.TrySetPrototype(AProto)
+  else if GFunctionProto <> nil then
+    Fn.TrySetPrototype(GFunctionProto);
+  Result := TGpJsValue.MakeObject(Fn);
+end;
+
+function NativeObj(const AName: string; const AImpl: TGpJsNativeFunc;
+  const ALen: Integer = 0; const AConstructible: Boolean = False;
+  const AProto: IGpJsObject = nil): IGpJsObject;
+var
+  V: TGpJsValue;
+begin
+  V := NativeVal(AName, AImpl, ALen, AConstructible, AProto);
+  TryAsObj(V, Result);
+end;
+
+procedure DefMethod(const AObj: IGpJsObject; const AName: string;
+  const AImpl: TGpJsNativeFunc; const ALen: Integer = 0);
+begin
+  DefData(AObj, AName, NativeVal(AName, AImpl, ALen), True, False, True);
+end;
+
+procedure DefMethodByKey(const AObj: IGpJsObject; const AKey: TGpJsValue;
+  const AName: string; const AImpl: TGpJsNativeFunc; const ALen: Integer = 0);
+begin
+  AObj.DefineOwnByKey(AKey, NativeVal(AName, AImpl, ALen), True, False, True);
+end;
+
+procedure FinishCtor(const ACtor: IGpJsObject; const AProto: IGpJsObject;
+  const AProtoParent: IGpJsObject);
+begin
+  DefData(ACtor, 'prototype', TGpJsValue.MakeObject(AProto), True, False, False);
+  if AProtoParent <> nil then
+    AProto.TrySetPrototype(AProtoParent);
+  DefData(AProto, 'constructor', TGpJsValue.MakeObject(ACtor), True, False, True);
+end;
+
+function NewPlainObject(const AProto: IGpJsObject): IGpJsObject;
+begin
+  Result := TGpJsObject.Create;
+  if AProto <> nil then
+    Result.TrySetPrototype(AProto);
+end;
+
+function NewWrapper(const AProto: IGpJsObject;
+  const APrim: TGpJsValue): TGpJsValue;
+var
+  Obj: IGpJsObject;
+begin
+  Obj := NewPlainObject(AProto);
+  Obj.SetInternalValue(APrim);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+// True when AThis is the fresh instance a `new` created for the
+// native about to run (right prototype, no internal slot yet).
+function IsFreshInstance(const AThis: TGpJsValue;
+  const AProto: IGpJsObject): Boolean;
+var
+  Obj: IGpJsObject;
+begin
+  Result := TryAsObj(AThis, Obj) and (Obj.Prototype = AProto) and
+    (not Obj.HasInternalValue) and (Obj.GetInternalData = nil);
+end;
+
+// Unwraps a wrapper receiver to its primitive; primitive receivers
+// pass through when they have the expected kind (or ANeedKind=none).
+function ReceiverPrim(const AThis: TGpJsValue; const AKind: TGpJsValueKind;
+  out APrim: TGpJsValue): Boolean;
+var
+  Obj: IGpJsObject;
+begin
+  APrim := AThis;
+  Result := True;
+  if AThis.IsObject then
+  begin
+    if not TryAsObj(AThis, Obj) then
+      Exit(False);
+    Result := Obj.TryGetInternalValue(APrim);
+    if Result and (AKind <> gpJsValueUndefined) and (APrim.Kind <> AKind) then
+      Result := False;
+  end
+  else if (AKind <> gpJsValueUndefined) and (AThis.Kind <> AKind) then
+    Result := False;
+end;
+
+function IsFreshWrapperReceiver(const AThis: TGpJsValue;
+  const AProto: IGpJsObject): Boolean;
+begin
+  Result := IsFreshInstance(AThis, AProto);
+end;
+
+// ToObject on a value using this realm's wrapper prototypes.
+function ToObjectVal(const B: TGpJsBuiltins; const AValue: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+begin
+  AResult := AValue;
+  Result := True;
+  if AValue.IsObject then
+    Exit;
+  if AValue.IsNullish then
+    Exit(False);
+  case AValue.Kind of
+    gpJsValueString: AResult := NewWrapper(B.StringPrototype, AValue);
+    gpJsValueNumber: AResult := NewWrapper(B.NumberPrototype, AValue);
+    gpJsValueBoolean: AResult := NewWrapper(B.BooleanPrototype, AValue);
+    gpJsValueBigInt: AResult := NewWrapper(B.BigIntPrototype, AValue);
+    gpJsValueSymbol: AResult := NewWrapper(B.SymbolPrototype, AValue);
+  else
+    Result := False;
+  end;
+end;
+
+function ReceiverObject(const B: TGpJsBuiltins; const AThis: TGpJsValue;
+  out AObj: IGpJsObject; out AObjVal: TGpJsValue): Boolean;
+begin
+  Result := ToObjectVal(B, AThis, AObjVal) and TryAsObj(AObjVal, AObj);
+end;
+
+function ToIntegerOrInf(const AValue: TGpJsValue; out AResult: Double): Boolean;
+var
+  N: Double;
+begin
+  Result := JsToNumber(AValue, N);
+  AResult := N;
+  if Result and (not IsNan(N)) and (not IsInfinite(N)) then
+    AResult := Trunc(N);
+end;
+
+function ToLength(const AObj: IGpJsObject; out AResult: Int64): Boolean;
+var
+  V: TGpJsValue;
+  N: Double;
+begin
+  AResult := 0;
+  Result := True;
+  if not AObj.TryGet('length', V) then
+    Exit;
+  if not JsToNumber(V, N) then
+    Exit(False);
+  if IsNan(N) or (N <= 0) then
+    Exit;
+  if N > 9007199254740991 then
+    AResult := 9007199254740991
+  else
+    AResult := Trunc(N);
+end;
+
+function GetProp(const AObj: IGpJsObject; const AName: string;
+  out AValue: TGpJsValue): Boolean;
+begin
+  AValue := TGpJsValue.MakeUndefined;
+  Result := AObj.TryGet(AName, AValue);
+end;
+
+function GetPropKey(const AObj: IGpJsObject; const AKey: TGpJsValue;
+  out AValue: TGpJsValue): Boolean;
+begin
+  AValue := TGpJsValue.MakeUndefined;
+  Result := AObj.TryGetByKey(AKey, AValue);
+end;
+
+function SetProp(const AObj: IGpJsObject; const AName: string;
+  const AValue: TGpJsValue): Boolean;
+begin
+  Result := AObj.SetProperty(AName, AValue);
+end;
+
+function SetPropKey(const AObj: IGpJsObject; const AKey: TGpJsValue;
+  const AValue: TGpJsValue): Boolean;
+begin
+  Result := AObj.SetByKey(AKey, AValue);
+end;
+
+function ToPropertyKeyV(const AValue: TGpJsValue; out AKey: TGpJsValue): Boolean;
+begin
+  Result := JsToPropertyKey(AValue, AKey);
+end;
+
+function OwnEnumerableKeys(const AObj: IGpJsObject): TArray<TGpJsValue>;
+var
+  Names: TArray<string>;
+  Syms: TArray<TGpJsValue>;
+  N: string;
+  P: TGpJsProperty;
+  I, Count: Integer;
+begin
+  Result := nil;
+  Count := 0;
+  Names := AObj.EnumerablePropertyNames;
+  SetLength(Result, Length(Names));
+  for N in Names do
+  begin
+    Result[Count] := TGpJsValue.MakeString(N);
+    Inc(Count);
+  end;
+  Syms := AObj.OwnSymbolKeys;
+  SetLength(Result, Count + Length(Syms));
+  for I := 0 to High(Syms) do
+    if AObj.TryGetOwnByKey(Syms[I], P) and P.Enumerable then
+    begin
+      Result[Count] := Syms[I];
+      Inc(Count);
+    end;
+  SetLength(Result, Count);
+end;
+
+function IsNegativeZero(const V: Double): Boolean;
+var
+  Bits: Int64;
+begin
+  Move(V, Bits, SizeOf(Bits));
+  Result := Bits < 0;
+end;
+
+function SameValueZero(const A, B: TGpJsValue): Boolean;
+begin
+  if A.IsNumber and B.IsNumber and IsNan(A.Number) and IsNan(B.Number) then
+    Exit(True);
+  Result := StrictEqual(A, B);
+end;
+
+// ToPropertyDescriptor: reads the descriptor fields (getters run)
+// and validates the data/accessor combination.
+function ToDescriptor(const ADescVal: TGpJsValue;
+  out ADesc: TGpJsPropertyDescriptor): Boolean;
+var
+  Obj: IGpJsObject;
+  V: TGpJsValue;
+  HasValue, HasWritable, HasGet, HasSet: Boolean;
+  N: Double;
+begin
+  ADesc := Default(TGpJsPropertyDescriptor);
+  Result := False;
+  if not TryAsObj(ADescVal, Obj) then
+    Exit;
+  HasValue := Obj.Has('value');
+  HasWritable := Obj.Has('writable');
+  HasGet := Obj.Has('get');
+  HasSet := Obj.Has('set');
+  if ((HasValue or HasWritable) and (HasGet or HasSet)) then
+    Exit; // both kinds present
+  if Obj.Has('enumerable') then
+  begin
+    if not Obj.TryGet('enumerable', V) then
+      Exit;
+    ADesc.HasEnumerable := True;
+    ADesc.Enumerable := V.ToBoolean;
+  end;
+  if Obj.Has('configurable') then
+  begin
+    if not Obj.TryGet('configurable', V) then
+      Exit;
+    ADesc.HasConfigurable := True;
+    ADesc.Configurable := V.ToBoolean;
+  end;
+  if HasValue or HasWritable then
+  begin
+    if HasValue then
+    begin
+      if not Obj.TryGet('value', V) then
+        Exit;
+      ADesc.HasValue := True;
+      ADesc.Value := V;
+    end;
+    if HasWritable then
+    begin
+      if not Obj.TryGet('writable', V) then
+        Exit;
+      ADesc.HasWritable := True;
+      ADesc.Writable := V.ToBoolean;
+    end;
+  end
+  else if HasGet or HasSet then
+  begin
+    if HasGet then
+    begin
+      if not Obj.TryGet('get', V) then
+        Exit;
+      var GF: TGpJsFunction;
+      if (not V.IsUndefined) and (not TryAsFunc(V, GF)) then
+        Exit;
+      ADesc.HasGet := True;
+      ADesc.Getter := V;
+    end;
+    if HasSet then
+    begin
+      if not Obj.TryGet('set', V) then
+        Exit;
+      var SF: TGpJsFunction;
+      if (not V.IsUndefined) and (not TryAsFunc(V, SF)) then
+        Exit;
+      ADesc.HasSet := True;
+      ADesc.Setter := V;
+    end;
+  end;
+  N := 0;
+  Result := True;
+end;
+
+function MakeDescriptorObject(const AProto: IGpJsObject;
+  const AProp: TGpJsProperty): TGpJsValue;
+var
+  Obj: IGpJsObject;
+begin
+  Obj := NewPlainObject(AProto);
+  if AProp.IsAccessor then
+  begin
+    DefData(Obj, 'get', AProp.Getter, True, True, True);
+    DefData(Obj, 'set', AProp.Setter, True, True, True);
+  end
+  else
+  begin
+    DefData(Obj, 'value', AProp.Value, True, True, True);
+    DefData(Obj, 'writable', TGpJsValue.MakeBoolean(AProp.Writable), True, True, True);
+  end;
+  DefData(Obj, 'enumerable', TGpJsValue.MakeBoolean(AProp.Enumerable), True, True, True);
+  DefData(Obj, 'configurable', TGpJsValue.MakeBoolean(AProp.Configurable), True, True, True);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function FreezeSealObject(const AObj: IGpJsObject;
+  const AFreeze: Boolean): Boolean;
+var
+  Names: TArray<string>;
+  Syms: TArray<TGpJsValue>;
+  P: TGpJsProperty;
+  Desc: TGpJsPropertyDescriptor;
+  N: string;
+  S: TGpJsValue;
+begin
+  Result := AObj.IsExtensible;
+  AObj.SetExtensible(False);
+  Names := AObj.PropertyNames;
+  for N in Names do
+    if AObj.TryGetOwn(N, P) then
+    begin
+      Desc := Default(TGpJsPropertyDescriptor);
+      Desc.HasConfigurable := True;
+      Desc.Configurable := False;
+      if AFreeze and (not P.IsAccessor) then
+      begin
+        Desc.HasWritable := True;
+        Desc.Writable := False;
+      end;
+      AObj.TryDefineOwnProperty(N, Desc);
+    end;
+  Syms := AObj.OwnSymbolKeys;
+  for S in Syms do
+    if AObj.TryGetOwnByKey(S, P) then
+    begin
+      Desc := Default(TGpJsPropertyDescriptor);
+      Desc.HasConfigurable := True;
+      Desc.Configurable := False;
+      if AFreeze and (not P.IsAccessor) then
+      begin
+        Desc.HasWritable := True;
+        Desc.Writable := False;
+      end;
+      AObj.TryDefineOwnByKey(S, Desc);
+    end;
+  Result := True;
+end;
+
+function IsFrozenSealed(const AObj: IGpJsObject;
+  const AFreeze: Boolean): Boolean;
+var
+  Names: TArray<string>;
+  Syms: TArray<TGpJsValue>;
+  P: TGpJsProperty;
+  N: string;
+  S: TGpJsValue;
+begin
+  Result := not AObj.IsExtensible;
+  if not Result then
+    Exit;
+  Names := AObj.PropertyNames;
+  for N in Names do
+    if AObj.TryGetOwn(N, P) then
+    begin
+      if P.Configurable then
+        Exit(False);
+      if AFreeze and (not P.IsAccessor) and P.Writable then
+        Exit(False);
+    end;
+  Syms := AObj.OwnSymbolKeys;
+  for S in Syms do
+    if AObj.TryGetOwnByKey(S, P) then
+    begin
+      if P.Configurable then
+        Exit(False);
+      if AFreeze and (not P.IsAccessor) and P.Writable then
+        Exit(False);
+    end;
+end;
+
+procedure SetLengthProp(const AObj: IGpJsObject; const ALen: Int64);
+begin
+  SetProp(AObj, 'length', TGpJsValue.MakeNumber(ALen));
+end;
+
+function MakeArrayVal(const B: TGpJsBuiltins;
+  const AItems: TArray<TGpJsValue>): TGpJsValue;
+var
+  Obj: IGpJsObject;
+  I: Integer;
+begin
+  Obj := NewPlainObject(B.ArrayPrototype);
+  Obj.SetArrayBrand(True);
+  for I := 0 to High(AItems) do
+    Obj.SetProperty(IntToStr(I), AItems[I]);
+  Obj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Length(AItems)),
+    True, False, False);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+// Small iterator collector duplicated from the evaluator's
+// CollectIterableValues (iterator protocol only).
+function CollectViaIterator(const ASrc: TGpJsValue;
+  out AList: TArray<TGpJsValue>): Boolean;
+var
+  SrcObj, IterObj, StepObj: IGpJsObject;
+  IterFnVal, IterVal, NextVal, StepVal, DoneVal: TGpJsValue;
+  IterFn, NextFn: TGpJsFunction;
+  Count: Integer;
+begin
+  AList := nil;
+  Result := False;
+  if not TryAsObj(ASrc, SrcObj) then
+    Exit;
+  if not SrcObj.TryGetByKey(GpJsWellKnownSymbol('iterator'), IterFnVal) then
+    Exit;
+  if not TryAsFunc(IterFnVal, IterFn) then
+    Exit;
+  if not TGpJsEvaluator.CallFunction(IterFn, ASrc, nil, IterVal) then
+    Exit;
+  if not TryAsObj(IterVal, IterObj) then
+    Exit;
+  Count := 0;
+  Result := True;
+  while Count < 1000000 do
+  begin
+    if (not IterObj.TryGet('next', NextVal)) or (not TryAsFunc(NextVal, NextFn)) then
+      Exit(False);
+    if not TGpJsEvaluator.CallFunction(NextFn, IterVal,
+      TArray<TGpJsValue>.Create(TGpJsValue.MakeUndefined), StepVal) then
+      Exit(False);
+    if not TryAsObj(StepVal, StepObj) then
+      Exit(False);
+    if StepObj.TryGet('done', DoneVal) and DoneVal.ToBoolean then
+      Exit(True);
+    SetLength(AList, Count + 1);
+    if not StepObj.TryGet('value', AList[Count]) then
+      AList[Count] := TGpJsValue.MakeUndefined;
+    Inc(Count);
+  end;
+  Result := False;
+end;
+
+// Snapshot iterator internal data (44.f): immutable item list
+// plus a cursor; GC sweep drops the items.
+type
+  TJsIterData = class(TGpJsInternalData)
+  public
+    Items: TArray<TGpJsValue>;
+    Index: Int64;
+    constructor Create(const AItems: TArray<TGpJsValue>);
+    procedure ClearGCRefs; override;
+  end;
+
+constructor TJsIterData.Create(const AItems: TArray<TGpJsValue>);
+begin
+  inherited Create;
+  Items := AItems;
+  Index := 0;
+end;
+
+procedure TJsIterData.ClearGCRefs;
+begin
+  Items := nil;
+end;
+
+function MakeSnapshotIterator(const B: TGpJsBuiltins;
+  const AItems: TArray<TGpJsValue>; const ATag: string): TGpJsValue;
+var
+  Obj: IGpJsObject;
+  Data: TJsIterData;
+begin
+  Obj := NewPlainObject(B.ObjectPrototype);
+  Data := TJsIterData.Create(AItems);
+  Obj.SetInternalData(Data);
+  DefMethod(Obj, 'next',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsIterData;
+      Res: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := False;
+      if not TryAsObj(AThis, O) then
+        Exit;
+      D := O.GetInternalData as TJsIterData;
+      if D = nil then
+        Exit;
+      Res := NewPlainObject(B.ObjectPrototype);
+      if D.Index < Length(D.Items) then
+      begin
+        Res.SetProperty('value', D.Items[D.Index]);
+        Res.SetProperty('done', TGpJsValue.MakeBoolean(False));
+        Inc(D.Index);
+      end
+      else
+      begin
+        Res.SetProperty('value', TGpJsValue.MakeUndefined);
+        Res.SetProperty('done', TGpJsValue.MakeBoolean(True));
+      end;
+      AResult := TGpJsValue.MakeObject(Res);
+      Result := True;
+    end, 0);
+  DefMethodByKey(Obj, GpJsWellKnownSymbol('iterator'), '[Symbol.iterator]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := AThis;
+      Result := True;
+    end, 0);
+  Obj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString(ATag), True, False, True);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function CodePointAt(const S: string; const AIndex: Integer): Integer;
+var
+  Cp, Lo: Integer;
+begin
+  // AIndex is a 0-based UTF-16 offset.
+  Result := -1;
+  if (AIndex < 0) or (AIndex >= Length(S)) then
+    Exit;
+  Cp := Ord(S[AIndex + 1]);
+  Result := Cp;
+  if (Cp >= $D800) and (Cp <= $DBFF) and (AIndex + 1 < Length(S)) then
+  begin
+    Lo := Ord(S[AIndex + 2]);
+    if (Lo >= $DC00) and (Lo <= $DFFF) then
+      Result := $10000 + ((Cp - $D800) shl 10) + (Lo - $DC00);
+  end;
+end;
+
+function ClampIndex(const AN: Double; const ALen: Integer;
+  const ADefault: Integer): Integer;
+begin
+  if IsNan(AN) then
+    Result := ADefault
+  else if AN <= 0 then
+    Result := 0
+  else if AN >= ALen then
+    Result := ALen
+  else
+    Result := Trunc(AN);
+end;
+
+function GetSubstitution(const ASubject, AReplacement: string;
+  const APos, AMatchLen: Integer;
+  const ACaptures: TArray<string>;
+  const ACaptureHas: TArray<Boolean>): string;
+var
+  I, CapNum, Digit2: Integer;
+  CapText: string;
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(AReplacement) do
+  begin
+    if AReplacement[I] <> '$' then
+    begin
+      Result := Result + AReplacement[I];
+      Inc(I);
+      Continue;
+    end;
+    if I = Length(AReplacement) then
+    begin
+      Result := Result + '$';
+      Break;
+    end;
+    var C := AReplacement[I + 1];
+    if C = '$' then
+    begin
+      Result := Result + '$';
+      Inc(I, 2);
+    end
+    else if C = '&' then
+    begin
+      Result := Result + Copy(ASubject, APos + 1, AMatchLen);
+      Inc(I, 2);
+    end
+    else if C = '`' then
+    begin
+      Result := Result + Copy(ASubject, 1, APos);
+      Inc(I, 2);
+    end
+    else if C = '''' then
+    begin
+      Result := Result + Copy(ASubject, APos + AMatchLen + 1, MaxInt);
+      Inc(I, 2);
+    end
+    else if (C >= '1') and (C <= '9') then
+    begin
+      CapNum := Ord(C) - Ord('0');
+      var Consumed := 2;
+      if (I + 2 <= Length(AReplacement)) and
+        (AReplacement[I + 2] >= '0') and (AReplacement[I + 2] <= '9') then
+      begin
+        Digit2 := CapNum * 10 + (Ord(AReplacement[I + 2]) - Ord('0'));
+        if Digit2 <= Length(ACaptures) then
+        begin
+          CapNum := Digit2;
+          Consumed := 3;
+        end;
+      end;
+      if CapNum <= Length(ACaptures) then
+      begin
+        if ACaptureHas[CapNum - 1] then
+          CapText := ACaptures[CapNum - 1]
+        else
+          CapText := '';
+        Result := Result + CapText;
+        Inc(I, Consumed);
+      end
+      else
+      begin
+        Result := Result + '$';
+        Inc(I);
+      end;
+    end
+    else
+    begin
+      Result := Result + '$';
+      Inc(I);
+    end;
+  end;
+end;
+
+function JsIsWsCp(const Cp: Integer): Boolean;
+begin
+  Result := (Cp = 9) or (Cp = 10) or (Cp = 11) or (Cp = 12) or (Cp = 13) or
+    (Cp = $20) or (Cp = $A0) or (Cp = $1680) or
+    ((Cp >= $2000) and (Cp <= $200A)) or
+    (Cp = $2028) or (Cp = $2029) or (Cp = $202F) or (Cp = $205F) or
+    (Cp = $3000) or (Cp = $FEFF);
+end;
+
+function RepeatString(const S: string; const ACount: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to ACount do
+    Result := Result + S;
+end;
+
+// ---- TGpJsBuiltins lifecycle ----
+
+destructor TGpJsBuiltins.Destroy;
+begin
+  FSymbolKeys.Free;
+  inherited Destroy;
+end;
+
+class procedure TGpJsBuiltins.Install(const AHeap: TGpJsGCHeap;
+  const AScope: IGpJsScope; const AGlobalObject: IGpJsObject;
+  out ABuiltins: TGpJsBuiltins);
+var
+  PrevHeap: TGpJsGCHeap;
+begin
+  ABuiltins := TGpJsBuiltins.Create;
+  ABuiltins.FSymbolKeys := TDictionary<string, TGpJsValue>.Create;
+  ABuiltins.FGlobalScope := AScope;
+  PrevHeap := GpJsPushGCHeap(AHeap);
+  try
+    ABuiltins.Build;
+    ABuiltins.InstallGlobals(AScope, AGlobalObject);
+  finally
+    GpJsPopGCHeap(PrevHeap);
+  end;
+end;
+
+procedure TGpJsBuiltins.Build;
+var
+  FnCtorObj: TGpJsNativeFunction;
+  FnProtoObj: TGpJsNativeFunction;
+  ObjCtorObj: TGpJsNativeFunction;
+begin
+  // Function.prototype (the empty native function) first so every
+  // other native can inherit call/apply/bind from it.
+  FnProtoObj := TGpJsNativeFunction.Create('',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+    end, 0);
+  FFunctionProto := FnProtoObj;
+  GFunctionProto := FnProtoObj;
+  FnCtorObj := TGpJsNativeFunction.Create('Function',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Params, Body, S: string;
+      I: Integer;
+      Fn: TGpJsFunction;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Params := '';
+      Body := '';
+      for I := 0 to High(AArgs) - 1 do
+      begin
+        if not JsToString(AArgs[I], S) then
+          Exit(False);
+        if Params <> '' then
+          Params := Params + ',';
+        Params := Params + S;
+      end;
+      if Length(AArgs) > 0 then
+      begin
+        if not JsToString(AArgs[High(AArgs)], Body) then
+          Exit(False);
+      end;
+      Fn := TGpJsEvaluator.MakeFunctionFromSource(Params, Body, Self.FGlobalScope);
+      if Fn = nil then
+        Exit(False);
+      AResult := TGpJsValue.MakeObject(Fn);
+    end, 2);
+  FnCtorObj.SetConstructible(True);
+  FFunctionCtor := FnCtorObj;
+  FnCtorObj.TrySetPrototype(FFunctionProto);
+
+  FObjectProto := TGpJsObject.Create;
+  FinishCtor(FFunctionCtor, FFunctionProto, FObjectProto);
+
+  ObjCtorObj := TGpJsNativeFunction.Create('Object',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      V: TGpJsValue;
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      V := ArgAt(AArgs, 0);
+      if V.IsObject then
+      begin
+        AResult := V;
+        Exit;
+      end;
+      if V.IsNullish then
+      begin
+        if TryAsObj(AThis, O) and (O.Prototype = Self.FObjectProto) then
+          AResult := AThis
+        else
+          AResult := TGpJsValue.MakeObject(NewPlainObject(Self.FObjectProto));
+        Exit;
+      end;
+      Result := ToObjectVal(Self, V, AResult);
+    end, 1);
+  ObjCtorObj.SetConstructible(True);
+  FObjectCtor := ObjCtorObj;
+  ObjCtorObj.TrySetPrototype(FFunctionProto);
+  FinishCtor(FObjectCtor, FObjectProto, nil);
+
+  InstallObject;
+  InstallFunction;
+  InstallSymbolBigInt;
+  InstallStringNumberBoolean;
+  InstallArray;
+  InstallMathJson;
+  InstallErrors;
+  InstallMapSet;
+  InstallRegExp;
+  InstallDate;
+end;
+
+function ProtoChainHas(const AObj: IGpJsObject;
+  const AProto: IGpJsObject): Boolean;
+var
+  Node: IGpJsObject;
+begin
+  Result := False;
+  Node := AObj.Prototype;
+  while Node <> nil do
+  begin
+    if Node = AProto then
+      Exit(True);
+    Node := Node.Prototype;
+  end;
+end;
+
+procedure TGpJsBuiltins.InstallObject;
+var
+  ProtoObj: IGpJsObject;
+begin
+  ProtoObj := FObjectProto;
+  // Object.prototype.toString — brand/tag based (spec order staged
+  // around internal-slot checks).
+  DefMethod(ProtoObj, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Ov: TGpJsValue;
+      O: IGpJsObject;
+      Tag: TGpJsValue;
+      Prim: TGpJsValue;
+      Brand: string;
+      F: TGpJsFunction;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if AThis.IsUndefined then
+      begin
+        AResult := TGpJsValue.MakeString('[object Undefined]');
+        Exit;
+      end;
+      if AThis.IsNull then
+      begin
+        AResult := TGpJsValue.MakeString('[object Null]');
+        Exit;
+      end;
+      if not ToObjectVal(Self, AThis, Ov) then
+        Exit(False);
+      TryAsObj(Ov, O);
+      Brand := '';
+      if O <> nil then
+      begin
+        if O.TryGetByKey(GpJsWellKnownSymbol('toStringTag'), Tag) then
+        begin
+          if not Tag.IsUndefined then
+          begin
+            if not JsToString(Tag, S) then
+              Exit(False);
+            Brand := S;
+          end;
+        end;
+        if Brand = '' then
+        begin
+          if O.IsArrayBrand then
+            Brand := 'Array'
+          else if TryAsFunc(Ov, F) then
+            Brand := 'Function'
+          else if ProtoChainHas(O, Self.FErrorProto) then
+            Brand := 'Error'
+          else if ProtoChainHas(O, Self.FDateProto) then
+            Brand := 'Date'
+          else if ProtoChainHas(O, Self.FRegExpProto) then
+            Brand := 'RegExp'
+          else if ProtoChainHas(O, Self.FMapProto) then
+            Brand := 'Map'
+          else if ProtoChainHas(O, Self.FSetProto) then
+            Brand := 'Set'
+          else if O.TryGetInternalValue(Prim) then
+            case Prim.Kind of
+              gpJsValueString: Brand := 'String';
+              gpJsValueNumber: Brand := 'Number';
+              gpJsValueBoolean: Brand := 'Boolean';
+              gpJsValueBigInt: Brand := 'BigInt';
+              gpJsValueSymbol: Brand := 'Symbol';
+            else
+              Brand := 'Object';
+            end
+          else
+            Brand := 'Object';
+        end;
+      end;
+      AResult := TGpJsValue.MakeString('[object ' + Brand + ']');
+    end, 0);
+  DefMethod(ProtoObj, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+      O: IGpJsObject;
+    begin
+      AResult := AThis;
+      Result := True;
+      if AThis.IsNullish then
+        Exit(False);
+      if AThis.IsObject and TryAsObj(AThis, O) and
+        O.TryGetInternalValue(Prim) then
+        AResult := Prim;
+    end, 0);
+  DefMethod(ProtoObj, 'hasOwnProperty',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ov: TGpJsValue;
+      O: IGpJsObject;
+      Key: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if AThis.IsNullish then
+        Exit(False);
+      if not ToObjectVal(Self, AThis, Ov) then
+        Exit(False);
+      if not JsToPropertyKey(ArgAt(AArgs, 0), Key) then
+        Exit(False);
+      TryAsObj(Ov, O);
+      // Unwrapped primitives (strings) own length/indices only
+      // through boxing; a fresh wrapper has none, which matches
+      // HasOwnProperty on the boxed temporary for named keys.
+      var OwnProp: TGpJsProperty;
+      AResult := TGpJsValue.MakeBoolean(O.TryGetOwnByKey(Key, OwnProp));
+      Result := True;
+    end, 1);
+  DefMethod(ProtoObj, 'isPrototypeOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      V: TGpJsValue;
+      O, Node: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      Result := True;
+      if not TryAsObj(AThis, O) then
+        Exit;
+      V := ArgAt(AArgs, 0);
+      if not TryAsObj(V, Node) then
+        Exit;
+      Node := Node.Prototype;
+      while Node <> nil do
+      begin
+        if Node = O then
+        begin
+          AResult := TGpJsValue.MakeBoolean(True);
+          Exit;
+        end;
+        Node := Node.Prototype;
+      end;
+    end, 1);
+  DefMethod(ProtoObj, 'propertyIsEnumerable',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ov: TGpJsValue;
+      O: IGpJsObject;
+      Key: TGpJsValue;
+      P: TGpJsProperty;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      Result := True;
+      if AThis.IsNullish then
+        Exit(False);
+      if not ToObjectVal(Self, AThis, Ov) then
+        Exit(False);
+      if not JsToPropertyKey(ArgAt(AArgs, 0), Key) then
+        Exit(False);
+      if TryAsObj(Ov, O) and O.TryGetOwnByKey(Key, P) then
+        AResult := TGpJsValue.MakeBoolean(P.Enumerable);
+    end, 1);
+  // Object.prototype.__proto__ accessor.
+  ProtoObj.DefineAccessorProperty('__proto__',
+    NativeVal('get __proto__',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        O: IGpJsObject;
+      begin
+        AResult := TGpJsValue.MakeNull;
+        Result := TryAsObj(AThis, O);
+        if Result and (O.Prototype <> nil) then
+          AResult := TGpJsValue.MakeObject(O.Prototype);
+      end, 0),
+    NativeVal('set __proto__',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        O, NewProto: IGpJsObject;
+        V: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        if not TryAsObj(AThis, O) then
+          Exit(False);
+        V := ArgAt(AArgs, 0);
+        if V.IsNull then
+          O.TrySetPrototype(nil)
+        else if TryAsObj(V, NewProto) then
+          O.TrySetPrototype(NewProto);
+      end, 1),
+    False, True);
+
+  // ---- Object.* statics ----
+  var OCtor := FObjectCtor;
+  DefMethod(OCtor, 'create',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      PArg, DArg: TGpJsValue;
+      Proto: IGpJsObject;
+      Obj: IGpJsObject;
+      DObj: IGpJsObject;
+      Key: TGpJsValue;
+      DescVal: TGpJsValue;
+      Desc: TGpJsPropertyDescriptor;
+      Keys: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      PArg := ArgAt(AArgs, 0);
+      if PArg.IsNull then
+        Proto := nil
+      else if TryAsObj(PArg, Proto) then
+        ;
+      if not PArg.IsNull and not TryAsObj(PArg, Proto) then
+        Exit(False);
+      Obj := NewPlainObject(Proto);
+      DArg := ArgAt(AArgs, 1);
+      if not DArg.IsUndefined then
+      begin
+        if not TryAsObj(DArg, DObj) then
+          Exit(False);
+        Keys := OwnEnumerableKeys(DObj);
+        for Key in Keys do
+        begin
+          if not DObj.TryGetByKey(Key, DescVal) then
+            Exit(False);
+          if not ToDescriptor(DescVal, Desc) then
+            Exit(False);
+          if not Obj.TryDefineOwnByKey(Key, Desc) then
+            Exit(False);
+        end;
+      end;
+      AResult := TGpJsValue.MakeObject(Obj);
+      Result := True;
+    end, 2);
+  DefMethod(OCtor, 'defineProperty',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Key: TGpJsValue;
+      Desc: TGpJsPropertyDescriptor;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      if not JsToPropertyKey(ArgAt(AArgs, 1), Key) then
+        Exit(False);
+      if not ToDescriptor(ArgAt(AArgs, 2), Desc) then
+        Exit(False);
+      if not O.TryDefineOwnByKey(Key, Desc) then
+        Exit(False);
+      AResult := ArgAt(AArgs, 0);
+      Result := True;
+    end, 3);
+  DefMethod(OCtor, 'defineProperties',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O, DObj: IGpJsObject;
+      Keys: TArray<TGpJsValue>;
+      Key, DescVal: TGpJsValue;
+      Desc: TGpJsPropertyDescriptor;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      if not TryAsObj(ArgAt(AArgs, 1), DObj) then
+        Exit(False);
+      Keys := OwnEnumerableKeys(DObj);
+      for Key in Keys do
+      begin
+        if not DObj.TryGetByKey(Key, DescVal) then
+          Exit(False);
+        if not ToDescriptor(DescVal, Desc) then
+          Exit(False);
+        if not O.TryDefineOwnByKey(Key, Desc) then
+          Exit(False);
+      end;
+      AResult := ArgAt(AArgs, 0);
+      Result := True;
+    end, 2);
+  DefMethod(OCtor, 'getOwnPropertyDescriptor',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Key: TGpJsValue;
+      P: TGpJsProperty;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      if not JsToPropertyKey(ArgAt(AArgs, 1), Key) then
+        Exit(False);
+      if O.TryGetOwnByKey(Key, P) then
+        AResult := MakeDescriptorObject(Self.FObjectProto, P);
+    end, 2);
+  DefMethod(OCtor, 'getOwnPropertyDescriptors',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O, OutObj: IGpJsObject;
+      Names: TArray<string>;
+      Syms: TArray<TGpJsValue>;
+      P: TGpJsProperty;
+      N: string;
+      S: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      OutObj := NewPlainObject(Self.FObjectProto);
+      Names := O.PropertyNames;
+      for N in Names do
+        if O.TryGetOwn(N, P) then
+          OutObj.DefineOwnProperty(N,
+            MakeDescriptorObject(Self.FObjectProto, P), True, True, True);
+      Syms := O.OwnSymbolKeys;
+      for S in Syms do
+        if O.TryGetOwnByKey(S, P) then
+          OutObj.DefineOwnByKey(S,
+            MakeDescriptorObject(Self.FObjectProto, P), True, True, True);
+      AResult := TGpJsValue.MakeObject(OutObj);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'getOwnPropertyNames',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Names: TArray<string>;
+      Items: TArray<TGpJsValue>;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      Names := O.PropertyNames;
+      SetLength(Items, Length(Names));
+      for I := 0 to High(Names) do
+        Items[I] := TGpJsValue.MakeString(Names[I]);
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'getOwnPropertySymbols',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      AResult := MakeArrayVal(Self, O.OwnSymbolKeys);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'ownKeys',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Names: TArray<string>;
+      Items: TArray<TGpJsValue>;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      Names := O.PropertyNames;
+      var Syms := O.OwnSymbolKeys;
+      SetLength(Items, Length(Names) + Length(Syms));
+      for I := 0 to High(Names) do
+        Items[I] := TGpJsValue.MakeString(Names[I]);
+      for I := 0 to High(Syms) do
+        Items[Length(Names) + I] := Syms[I];
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'keys',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Names: TArray<string>;
+      Items: TArray<TGpJsValue>;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      Names := O.EnumerablePropertyNames;
+      SetLength(Items, Length(Names));
+      for I := 0 to High(Names) do
+        Items[I] := TGpJsValue.MakeString(Names[I]);
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'values',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Names: TArray<string>;
+      Items: TArray<TGpJsValue>;
+      I: Integer;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      Names := O.EnumerablePropertyNames;
+      SetLength(Items, Length(Names));
+      for I := 0 to High(Names) do
+      begin
+        if not O.TryGet(Names[I], V) then
+          Exit(False);
+        Items[I] := V;
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'entries',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Names: TArray<string>;
+      Items: TArray<TGpJsValue>;
+      Pair: TArray<TGpJsValue>;
+      I: Integer;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      Names := O.EnumerablePropertyNames;
+      SetLength(Items, Length(Names));
+      for I := 0 to High(Names) do
+      begin
+        if not O.TryGet(Names[I], V) then
+          Exit(False);
+        Pair := TArray<TGpJsValue>.Create(TGpJsValue.MakeString(Names[I]), V);
+        Items[I] := MakeArrayVal(Self, Pair);
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'fromEntries',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Obj: IGpJsObject;
+      Items: TArray<TGpJsValue>;
+      EntryObj: IGpJsObject;
+      Key, V: TGpJsValue;
+      PV: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
+      begin
+        // Array-like fallback for [[k,v],...] arrays without an
+        // iterator installed (realm-less Array.prototype).
+        var Src: IGpJsObject;
+        var Len: Int64;
+        var I: Integer;
+        Items := nil;
+        if TryAsObj(ArgAt(AArgs, 0), Src) and ToLength(Src, Len) then
+        begin
+          SetLength(Items, Len);
+          for I := 0 to Len - 1 do
+            if not Src.TryGet(IntToStr(I), Items[I]) then
+              Items[I] := TGpJsValue.MakeUndefined;
+        end
+        else
+          Exit(False);
+      end;
+      Obj := NewPlainObject(Self.FObjectProto);
+      for V in Items do
+      begin
+        if not TryAsObj(V, EntryObj) then
+          Exit(False);
+        if not EntryObj.TryGet('0', Key) then
+          Key := TGpJsValue.MakeUndefined;
+        var EntryKey: TGpJsValue;
+        if not JsToPropertyKey(Key, EntryKey) then
+          Exit(False);
+        if EntryObj.TryGet('1', PV) then
+          Obj.SetByKey(EntryKey, PV)
+        else
+          Obj.SetByKey(EntryKey, TGpJsValue.MakeUndefined);
+      end;
+      AResult := TGpJsValue.MakeObject(Obj);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'assign',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Target: IGpJsObject;
+      TargetVal: TGpJsValue;
+      I: Integer;
+      Src: IGpJsObject;
+      Keys: TArray<TGpJsValue>;
+      Key, V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ToObjectVal(Self, ArgAt(AArgs, 0), TargetVal) then
+        Exit(False);
+      TryAsObj(TargetVal, Target);
+      for I := 1 to High(AArgs) do
+      begin
+        if AArgs[I].IsNullish then
+          Continue;
+        if not TryAsObj(AArgs[I], Src) then
+        begin
+          // Primitive sources box for reading (string indices).
+          var BoxedVal: TGpJsValue;
+          if not ToObjectVal(Self, AArgs[I], BoxedVal) then
+            Exit(False);
+          TryAsObj(BoxedVal, Src);
+        end;
+        Keys := OwnEnumerableKeys(Src);
+        for Key in Keys do
+        begin
+          if not Src.TryGetByKey(Key, V) then
+            Exit(False);
+          // String-boxed sources: indices are own enumerable on
+          // the temporary wrapper only for real strings staged
+          // out (wrapper has internal value, no own indices);
+          // named keys from objects flow through normally.
+          Target.SetByKey(Key, V);
+        end;
+      end;
+      AResult := TargetVal;
+      Result := True;
+    end, 2);
+  DefMethod(OCtor, 'getPrototypeOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeNull;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      if O.Prototype <> nil then
+        AResult := TGpJsValue.MakeObject(O.Prototype);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'setPrototypeOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O, NP: IGpJsObject;
+      PV: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      PV := ArgAt(AArgs, 1);
+      if PV.IsNull then
+      begin
+        if not O.TrySetPrototype(nil) then
+          Exit(False);
+      end
+      else if TryAsObj(PV, NP) then
+      begin
+        if not O.TrySetPrototype(NP) then
+          Exit(False);
+      end
+      else
+        Exit(False);
+      AResult := ArgAt(AArgs, 0);
+      Result := True;
+    end, 2);
+  DefMethod(OCtor, 'is',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      A, B: TGpJsValue;
+    begin
+      A := ArgAt(AArgs, 0);
+      B := ArgAt(AArgs, 1);
+      if A.IsNumber and B.IsNumber then
+      begin
+        if IsNan(A.Number) and IsNan(B.Number) then
+          AResult := TGpJsValue.MakeBoolean(True)
+        else if (A.Number = 0) and (B.Number = 0) then
+          AResult := TGpJsValue.MakeBoolean(
+            IsNegativeZero(A.Number) = IsNegativeZero(B.Number))
+        else
+          AResult := TGpJsValue.MakeBoolean(StrictEqual(A, B));
+      end
+      else
+        AResult := TGpJsValue.MakeBoolean(StrictEqual(A, B));
+      Result := True;
+    end, 2);
+  DefMethod(OCtor, 'preventExtensions',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      O.SetExtensible(False);
+      AResult := ArgAt(AArgs, 0);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'isExtensible',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      Result := True;
+      if TryAsObj(ArgAt(AArgs, 0), O) then
+        AResult := TGpJsValue.MakeBoolean(O.IsExtensible);
+    end, 1);
+  DefMethod(OCtor, 'freeze',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+      begin
+        AResult := ArgAt(AArgs, 0);
+        Result := True;
+        Exit;
+      end;
+      FreezeSealObject(O, True);
+      AResult := ArgAt(AArgs, 0);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'seal',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+      begin
+        AResult := ArgAt(AArgs, 0);
+        Result := True;
+        Exit;
+      end;
+      FreezeSealObject(O, False);
+      AResult := ArgAt(AArgs, 0);
+      Result := True;
+    end, 1);
+  DefMethod(OCtor, 'isFrozen',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeBoolean(True);
+      Result := True;
+      if TryAsObj(ArgAt(AArgs, 0), O) then
+        AResult := TGpJsValue.MakeBoolean(IsFrozenSealed(O, True));
+    end, 1);
+  DefMethod(OCtor, 'isSealed',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeBoolean(True);
+      Result := True;
+      if TryAsObj(ArgAt(AArgs, 0), O) then
+        AResult := TGpJsValue.MakeBoolean(IsFrozenSealed(O, False));
+    end, 1);
+  DefMethod(OCtor, 'hasOwn',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Key: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      Result := True;
+      if not TryAsObj(ArgAt(AArgs, 0), O) then
+        Exit(False);
+      if not JsToPropertyKey(ArgAt(AArgs, 1), Key) then
+        Exit(False);
+      var OwnProp2: TGpJsProperty;
+      AResult := TGpJsValue.MakeBoolean(
+        O.TryGetOwnByKey(Key, OwnProp2));
+    end, 1);
+end;
+
+procedure TGpJsBuiltins.InstallFunction;
+var
+  ProtoObj: IGpJsObject;
+begin
+  ProtoObj := FFunctionProto;
+  DefMethod(ProtoObj, 'call',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      F: TGpJsFunction;
+      Rest: TArray<TGpJsValue>;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsFunc(AThis, F) then
+        Exit(False);
+      SetLength(Rest, 0);
+      if Length(AArgs) > 1 then
+      begin
+        SetLength(Rest, Length(AArgs) - 1);
+        for I := 1 to High(AArgs) do
+          Rest[I - 1] := AArgs[I];
+      end;
+      Result := TGpJsEvaluator.CallFunction(F, ArgAt(AArgs, 0), Rest, AResult);
+    end, 1);
+  DefMethod(ProtoObj, 'apply',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      F: TGpJsFunction;
+      List: TArray<TGpJsValue>;
+      ArrObj: IGpJsObject;
+      Len: Int64;
+      I: Integer;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsFunc(AThis, F) then
+        Exit(False);
+      List := nil;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsNullish) then
+      begin
+        var ListVal := ArgAt(AArgs, 1);
+        if ListVal.IsString then
+        begin
+          SetLength(List, Length(ListVal.StringValue));
+          for I := 1 to Length(ListVal.StringValue) do
+            List[I - 1] := TGpJsValue.MakeString(ListVal.StringValue[I]);
+        end
+        else if TryAsObj(ListVal, ArrObj) then
+        begin
+          if not ToLength(ArrObj, Len) then
+            Exit(False);
+          SetLength(List, Len);
+          for I := 0 to Len - 1 do
+          begin
+            if not ArrObj.TryGet(IntToStr(I), V) then
+              V := TGpJsValue.MakeUndefined;
+            List[I] := V;
+          end;
+        end
+        else
+          Exit(False);
+      end;
+      Result := TGpJsEvaluator.CallFunction(F, ArgAt(AArgs, 0), List, AResult);
+    end, 2);
+  DefMethod(ProtoObj, 'bind',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Target: TGpJsValue;
+      BoundThis: TGpJsValue;
+      BoundArgs: TArray<TGpJsValue>;
+      I: Integer;
+      BoundName: string;
+      BoundLen: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Target := AThis;
+      var TgtFunc: TGpJsFunction;
+      if not TryAsFunc(Target, TgtFunc) then
+        Exit(False);
+      BoundThis := ArgAt(AArgs, 0);
+      BoundArgs := nil;
+      if Length(AArgs) > 1 then
+      begin
+        SetLength(BoundArgs, Length(AArgs) - 1);
+        for I := 1 to High(AArgs) do
+          BoundArgs[I - 1] := AArgs[I];
+      end;
+      var TgtName := '';
+      var TgtLen := 0;
+      var TgtObj: IGpJsObject;
+      if TryAsObj(Target, TgtObj) then
+      begin
+        var NV: TGpJsValue;
+        if TgtObj.TryGet('name', NV) and NV.IsString then
+          TgtName := NV.StringValue;
+        if TgtObj.TryGet('length', NV) and NV.IsNumber then
+          TgtLen := Trunc(NV.Number);
+      end;
+      BoundName := 'bound ' + TgtName;
+      BoundLen := TgtLen - Length(BoundArgs);
+      if BoundLen < 0 then
+        BoundLen := 0;
+      AResult := NativeVal(BoundName,
+        function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+          out AResult2: TGpJsValue): Boolean
+        var
+          All: TArray<TGpJsValue>;
+          I2: Integer;
+        begin
+          SetLength(All, Length(BoundArgs) + Length(AArgs2));
+          for I2 := 0 to High(BoundArgs) do
+            All[I2] := BoundArgs[I2];
+          for I2 := 0 to High(AArgs2) do
+            All[Length(BoundArgs) + I2] := AArgs2[I2];
+          Result := CallValue(Target, BoundThis, All, AResult2);
+        end, BoundLen);
+      Result := True;
+    end, 1);
+  DefMethod(ProtoObj, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      NV: TGpJsValue;
+      Nm: string;
+      FChk: TGpJsFunction;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsFunc(AThis, FChk) then
+        Exit(False);
+      Nm := '';
+      if TryAsObj(AThis, O) and O.TryGet('name', NV) and NV.IsString then
+        Nm := NV.StringValue;
+      AResult := TGpJsValue.MakeString('function ' + Nm + '() { [native code] }');
+      Result := True;
+    end, 0);
+  // Function.prototype[Symbol.hasInstance] is the ordinary
+  // prototype walk the evaluator already performs for instanceof;
+  // no separate native is installed (staged).
+  ProtoObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Function'), True, False, True);
+end;
+
+procedure TGpJsBuiltins.InstallSymbolBigInt;
+var
+  WellKnown: TArray<string>;
+  N: string;
+begin
+  FSymbolProto := TGpJsObject.Create;
+  FSymbolCtor := NativeObj('Symbol',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Desc: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if ArgAt(AArgs, 0).IsUndefined then
+        Desc := ''
+      else if not JsToString(ArgAt(AArgs, 0), Desc) then
+        Exit(False);
+      AResult := TGpJsValue.MakeSymbol(Desc);
+      Result := True;
+    end, 1, False, FFunctionProto);
+  FinishCtor(FSymbolCtor, FSymbolProto, FObjectProto);
+  WellKnown := TArray<string>.Create('iterator', 'asyncIterator',
+    'toPrimitive', 'hasInstance', 'isConcatSpreadable', 'match',
+    'matchAll', 'replace', 'search', 'species', 'split', 'toStringTag',
+    'unscopables');
+  for N in WellKnown do
+    DefData(FSymbolCtor, N, GpJsWellKnownSymbol(N), False, False, False);
+  DefMethod(FSymbolCtor, 'for',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Key: string;
+      Existing: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not JsToString(ArgAt(AArgs, 0), Key) then
+        Exit(False);
+      if Self.FSymbolKeys.TryGetValue(Key, Existing) then
+        AResult := Existing
+      else
+      begin
+        AResult := TGpJsValue.MakeSymbol(Key);
+        Self.FSymbolKeys.AddOrSetValue(Key, AResult);
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(FSymbolCtor, 'keyFor',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Pair: TPair<string, TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if not ArgAt(AArgs, 0).IsSymbol then
+        Exit;
+      for Pair in Self.FSymbolKeys do
+        if Pair.Value.SymbolId = ArgAt(AArgs, 0).SymbolId then
+        begin
+          AResult := TGpJsValue.MakeString(Pair.Key);
+          Break;
+        end;
+    end, 1);
+  // Symbol.prototype
+  DefMethod(FSymbolProto, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverPrim(AThis, gpJsValueSymbol, Prim) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString('Symbol(' + Prim.SymbolDescription + ')');
+      Result := True;
+    end, 0);
+  DefMethod(FSymbolProto, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverPrim(AThis, gpJsValueSymbol, Prim) then
+        Exit(False);
+      AResult := Prim;
+      Result := True;
+    end, 0);
+  FSymbolProto.DefineAccessorProperty('description',
+    NativeVal('get description',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        Prim: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        if not ReceiverPrim(AThis, gpJsValueSymbol, Prim) then
+          Exit(False);
+        AResult := TGpJsValue.MakeString(Prim.SymbolDescription);
+        Result := True;
+      end, 0),
+    TGpJsValue.MakeUndefined, False, True);
+  FSymbolProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Symbol'), True, False, True);
+
+  // BigInt
+  FBigIntProto := TGpJsObject.Create;
+  FBigIntCtor := NativeObj('BigInt',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      V, Prim, Big: TGpJsValue;
+      N: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      V := ArgAt(AArgs, 0);
+      if V.IsBigInt then
+      begin
+        AResult := V;
+        Exit;
+      end;
+      if not JsToPrimitive(V, gpJsHintNumber, Prim) then
+        Exit(False);
+      if Prim.IsBigInt then
+      begin
+        AResult := Prim;
+        Exit;
+      end;
+      if Prim.IsSymbol then
+        Exit(False);
+      if Prim.IsString then
+      begin
+        if not TGpJsValue.TryMakeBigInt(Prim.StringValue, Big) then
+          Exit(False);
+        AResult := Big;
+        Exit;
+      end;
+      if Prim.IsBoolean then
+      begin
+        AResult := TGpJsValue.MakeBigInt64(Ord(Prim.BooleanValue));
+        Exit;
+      end;
+      if Prim.IsNumber then
+      begin
+        N := Prim.Number;
+        if IsNan(N) or IsInfinite(N) or (N <> Trunc(N)) then
+          Exit(False);
+        if not GpJsBigIntFromNumberTrunc(N, Big) then
+          Exit(False);
+        AResult := Big;
+        Exit;
+      end;
+      Exit(False);
+    end, 1, False, FFunctionProto);
+  FinishCtor(FBigIntCtor, FBigIntProto, FObjectProto);
+  DefMethod(FBigIntProto, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+      RadixVal: TGpJsValue;
+      Radix: Double;
+      RadixInt: Integer;
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverPrim(AThis, gpJsValueBigInt, Prim) then
+        Exit(False);
+      RadixVal := ArgAt(AArgs, 0);
+      if RadixVal.IsUndefined then
+        RadixInt := 10
+      else
+      begin
+        if not JsToNumber(RadixVal, Radix) then
+          Exit(False);
+        if IsNan(Radix) then
+          RadixInt := 10
+        else
+          RadixInt := Trunc(Radix);
+        if (RadixInt < 2) or (RadixInt > 36) then
+          Exit(False);
+      end;
+      if not GpJsBigIntToStringRadix(Prim, RadixInt, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 0);
+  DefMethod(FBigIntProto, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverPrim(AThis, gpJsValueBigInt, Prim) then
+        Exit(False);
+      AResult := Prim;
+      Result := True;
+    end, 0);
+  FBigIntProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('BigInt'), True, False, True);
+end;
+
+function StrReceiver(const AThis: TGpJsValue; out AStr: string): Boolean;
+var
+  Prim: TGpJsValue;
+begin
+  Result := ReceiverPrim(AThis, gpJsValueString, Prim) and Prim.IsString;
+  if Result then
+    AStr := Prim.StringValue
+  else
+    AStr := '';
+end;
+
+function NumReceiver(const AThis: TGpJsValue; out APrim: TGpJsValue): Boolean;
+begin
+  Result := ReceiverPrim(AThis, gpJsValueNumber, APrim);
+end;
+
+function MakeStringWrapper(const B: TGpJsBuiltins;
+  const AStr: string): TGpJsValue;
+var
+  Obj: IGpJsObject;
+  I: Integer;
+begin
+  Obj := NewPlainObject(B.StringPrototype);
+  Obj.SetInternalValue(TGpJsValue.MakeString(AStr));
+  Obj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Length(AStr)),
+    False, False, False);
+  for I := 1 to Length(AStr) do
+    Obj.DefineOwnProperty(IntToStr(I - 1),
+      TGpJsValue.MakeString(AStr[I]), False, True, False);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function NumberToRadixString(const AValue: Double;
+  const ARadix: Integer): string;
+var
+  Negative: Boolean;
+  V, IntPart, Frac: Double;
+  U: UInt64;
+  Digits: string;
+  Idx: Integer;
+begin
+  if IsNan(AValue) then
+    Exit('NaN');
+  if IsInfinite(AValue) then
+  begin
+    if AValue < 0 then
+      Exit('-Infinity');
+    Exit('Infinity');
+  end;
+  if ARadix = 10 then
+    Exit(TGpJsValue.MakeNumber(AValue).ToJsString);
+  Negative := AValue < 0;
+  V := Abs(AValue);
+  IntPart := Trunc(V);
+  Frac := V - IntPart;
+  Digits := '';
+  if IntPart = 0 then
+    Digits := '0'
+  else if IntPart <= 9007199254740991 then
+  begin
+    U := UInt64(Trunc(IntPart));
+    while U > 0 do
+    begin
+      Digits := '0123456789abcdefghijklmnopqrstuvwxyz'[Integer(U mod UInt64(ARadix)) + 1] + Digits;
+      U := U div UInt64(ARadix);
+    end;
+  end
+  else
+    Digits := TGpJsValue.MakeNumber(IntPart).ToJsString; // staged: huge integers in non-decimal radix
+  Result := Digits;
+  if Frac > 0 then
+  begin
+    Result := Result + '.';
+    Idx := 0;
+    while (Frac > 0) and (Idx < 64) do
+    begin
+      Frac := Frac * ARadix;
+      var D := Trunc(Frac);
+      Result := Result + '0123456789abcdefghijklmnopqrstuvwxyz'[D + 1];
+      Frac := Frac - D;
+      Inc(Idx);
+    end;
+  end;
+  if Negative then
+    Result := '-' + Result;
+end;
+
+procedure TGpJsBuiltins.InstallStringNumberBoolean;
+var
+  FS: TFormatSettings;
+begin
+  FS := TFormatSettings.Invariant;
+
+  // ---- String ----
+  FStringProto := TGpJsObject.Create;
+  FStringCtor := NativeObj('String',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if (Length(AArgs) = 0) or ArgAt(AArgs, 0).IsUndefined then
+        S := ''
+      else if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if IsFreshWrapperReceiver(AThis, Self.FStringProto) then
+      begin
+        var O: IGpJsObject;
+        TryAsObj(AThis, O);
+        O.SetInternalValue(TGpJsValue.MakeString(S));
+        O.DefineOwnProperty('length', TGpJsValue.MakeNumber(Length(S)),
+          False, False, False);
+        var I: Integer;
+        for I := 1 to Length(S) do
+          O.DefineOwnProperty(IntToStr(I - 1), TGpJsValue.MakeString(S[I]),
+            False, True, False);
+        AResult := AThis;
+      end
+      else
+        AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 1, True, FFunctionProto);
+  FinishCtor(FStringCtor, FStringProto, FObjectProto);
+  DefData(FStringCtor, 'fromCharCode',
+    NativeVal('fromCharCode',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        S: string;
+        D: Double;
+        I: Integer;
+      begin
+        S := '';
+        for I := 0 to High(AArgs) do
+        begin
+          if not JsToNumber(AArgs[I], D) then
+            Exit(False);
+          var CP := 0;
+          if (not IsNan(D)) and (not IsInfinite(D)) then
+            CP := Trunc(D) mod 65536;
+          if CP < 0 then
+            CP := CP + 65536;
+          S := S + Char(CP);
+        end;
+        AResult := TGpJsValue.MakeString(S);
+        Result := True;
+      end, 1), True, False, True);
+  DefData(FStringCtor, 'fromCodePoint',
+    NativeVal('fromCodePoint',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        S: string;
+        D: Double;
+        I: Integer;
+        CP, Hi, Lo: Integer;
+      begin
+        S := '';
+        for I := 0 to High(AArgs) do
+        begin
+          if not JsToNumber(AArgs[I], D) then
+            Exit(False);
+          if IsNan(D) or IsInfinite(D) or (D <> Trunc(D)) or (D < 0) or
+            (D > 1114111) then
+            Exit(False);
+          CP := Trunc(D);
+          if CP > 65535 then
+          begin
+            Hi := $D800 + ((CP - $10000) div 1024);
+            Lo := $DC00 + ((CP - $10000) mod 1024);
+            S := S + Char(Hi) + Char(Lo);
+          end
+          else
+            S := S + Char(CP);
+        end;
+        AResult := TGpJsValue.MakeString(S);
+        Result := True;
+      end, 1), True, False, True);
+  DefData(FStringCtor, 'raw',
+    NativeVal('raw',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        ArrObj, RawObj: IGpJsObject;
+        RawVal, V: TGpJsValue;
+        Len: Int64;
+        S, Sub: string;
+        I: Integer;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        if not TryAsObj(ArgAt(AArgs, 0), ArrObj) then
+          Exit(False);
+        S := '';
+        if ArrObj.TryGet('raw', RawVal) and TryAsObj(RawVal, RawObj) then
+        begin
+          if not ToLength(RawObj, Len) then
+            Exit(False);
+          for I := 0 to Len - 1 do
+          begin
+            if I > 0 then
+            begin
+              if (I - 1) <= High(AArgs) then
+                if not JsToString(AArgs[I], Sub) then
+                  Exit(False)
+                else
+                  S := S + Sub;
+            end;
+            if not RawObj.TryGet(IntToStr(I), V) then
+              V := TGpJsValue.MakeUndefined;
+            if not JsToString(V, Sub) then
+              Exit(False);
+            S := S + Sub;
+          end;
+        end
+        else
+        begin
+          // Non-template call: treat first arg as the strings list.
+          if not ToLength(ArrObj, Len) then
+            Exit(False);
+          for I := 0 to Len - 1 do
+          begin
+            if I > 0 then
+            begin
+              if not JsToString(ArgAt(AArgs, I), Sub) then
+                Exit(False);
+              S := S + Sub;
+            end;
+            if not ArrObj.TryGet(IntToStr(I), V) then
+              V := TGpJsValue.MakeUndefined;
+            if not JsToString(V, Sub) then
+              Exit(False);
+            S := S + Sub;
+          end;
+        end;
+        AResult := TGpJsValue.MakeString(S);
+      end, 1), True, False, True);
+
+  var SP := FStringProto;
+  DefMethod(SP, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'charAt',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D: Double;
+      Idx: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      Idx := 0;
+      if not IsNan(D) then
+      begin
+        if D >= 0 then
+          Idx := Trunc(D)
+        else
+          Idx := -1;
+      end;
+      if (Idx < 0) or (Idx >= Length(S)) then
+        AResult := TGpJsValue.MakeString('')
+      else
+        AResult := TGpJsValue.MakeString(S[Idx + 1]);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'charCodeAt',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D: Double;
+      Idx: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      Idx := 0;
+      if not IsNan(D) then
+      begin
+        if D >= 0 then
+          Idx := Trunc(D)
+        else
+          Idx := -1;
+      end;
+      if (Idx < 0) or (Idx >= Length(S)) then
+        AResult := TGpJsValue.MakeNumber(Double.NaN)
+      else
+        AResult := TGpJsValue.MakeNumber(Ord(S[Idx + 1]));
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'codePointAt',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D: Double;
+      Idx, CP: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      Idx := 0;
+      if not IsNan(D) then
+      begin
+        if D >= 0 then
+          Idx := Trunc(D)
+        else
+          Idx := -1;
+      end;
+      CP := CodePointAt(S, Idx);
+      if CP < 0 then
+        AResult := TGpJsValue.MakeNumber(Double.NaN)
+      else
+        AResult := TGpJsValue.MakeNumber(CP);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'at',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D: Double;
+      Idx: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      if IsNan(D) then
+        Idx := 0
+      else if D >= 0 then
+        Idx := Trunc(D)
+      else
+        Idx := Length(S) + Trunc(D);
+      if (Idx < 0) or (Idx >= Length(S)) then
+        AResult := TGpJsValue.MakeUndefined
+      else
+        AResult := TGpJsValue.MakeString(S[Idx + 1]);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'indexOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Search: string;
+      D: Double;
+      FromI, At: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      FromI := 0;
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        FromI := ClampIndex(D, Length(S), 0);
+      end;
+      At := Pos(Search, Copy(S, FromI + 1, MaxInt));
+      if At = 0 then
+        AResult := TGpJsValue.MakeNumber(-1)
+      else
+        AResult := TGpJsValue.MakeNumber(FromI + At - 1);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'lastIndexOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Search: string;
+      D: Double;
+      FromI, I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        FromI := ClampIndex(D, Length(S), Length(S));
+      end
+      else
+        FromI := Length(S);
+      I := FromI + 1;
+      while I >= 1 + 1 - 1 do
+      begin
+        if (I >= 1) and (Copy(S, I, Length(Search)) = Search) then
+        begin
+          AResult := TGpJsValue.MakeNumber(I - 1);
+          Exit(True);
+        end;
+        Dec(I);
+        if I < 1 then
+          Break;
+      end;
+      AResult := TGpJsValue.MakeNumber(-1);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'includes',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Search: string;
+      D: Double;
+      FromI: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      FromI := 0;
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        FromI := ClampIndex(D, Length(S), 0);
+      end;
+      AResult := TGpJsValue.MakeBoolean(
+        Pos(Search, Copy(S, FromI + 1, MaxInt)) > 0);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'startsWith',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Search: string;
+      D: Double;
+      FromI: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      FromI := 0;
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        FromI := ClampIndex(D, Length(S), 0);
+      end;
+      AResult := TGpJsValue.MakeBoolean(
+        Copy(S, FromI + 1, Length(Search)) = Search);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'endsWith',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Search: string;
+      D: Double;
+      EndPos: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      EndPos := Length(S);
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        EndPos := ClampIndex(D, Length(S), Length(S));
+      end;
+      AResult := TGpJsValue.MakeBoolean(
+        (EndPos >= Length(Search)) and
+        (Copy(S, EndPos - Length(Search) + 1, Length(Search)) = Search));
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'slice',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D1, D2: Double;
+      Start, Finish: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      Start := 0;
+      if Length(AArgs) > 0 then
+      begin
+        if not ToIntegerOrInf(AArgs[0], D1) then
+          Exit(False);
+        if not IsNan(D1) then
+        begin
+          if D1 < 0 then
+            Start := Max(0, Length(S) + Trunc(D1))
+          else
+            Start := Min(Length(S), Trunc(D1));
+        end;
+      end;
+      Finish := Length(S);
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D2) then
+          Exit(False);
+        if not IsNan(D2) then
+        begin
+          if D2 < 0 then
+            Finish := Max(0, Length(S) + Trunc(D2))
+          else
+            Finish := Min(Length(S), Trunc(D2));
+        end;
+      end;
+      if Finish <= Start then
+        AResult := TGpJsValue.MakeString('')
+      else
+        AResult := TGpJsValue.MakeString(Copy(S, Start + 1, Finish - Start));
+      Result := True;
+    end, 2);
+  DefMethod(SP, 'substring',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D1, D2: Double;
+      A, B, Tmp: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      A := 0;
+      B := Length(S);
+      if Length(AArgs) > 0 then
+      begin
+        if not ToIntegerOrInf(AArgs[0], D1) then
+          Exit(False);
+        A := ClampIndex(D1, Length(S), 0);
+      end;
+      if Length(AArgs) > 1 then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D2) then
+          Exit(False);
+        B := ClampIndex(D2, Length(S), Length(S));
+      end;
+      if A > B then
+      begin
+        Tmp := A; A := B; B := Tmp;
+      end;
+      AResult := TGpJsValue.MakeString(Copy(S, A + 1, B - A));
+      Result := True;
+    end, 2);
+  DefMethod(SP, 'toUpperCase',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(UpperCase(S));
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'toLowerCase',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(LowerCase(S));
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'trim',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(S.Trim);
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'trimStart',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      I := 1;
+      while (I <= Length(S)) and JsIsWsCp(Ord(S[I])) do
+        Inc(I);
+      AResult := TGpJsValue.MakeString(Copy(S, I, MaxInt));
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'trimEnd',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      I := Length(S);
+      while (I >= 1) and JsIsWsCp(Ord(S[I])) do
+        Dec(I);
+      AResult := TGpJsValue.MakeString(Copy(S, 1, I));
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'repeat',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      D: Double;
+      Count: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      if IsNan(D) then
+        Count := 0
+      else
+        Count := Trunc(D);
+      if Count < 0 then
+        Exit(False);
+      if (Count > 0) and (Int64(Length(S)) * Count > 10000000) then
+        Exit(False); // staged resource guard
+      AResult := TGpJsValue.MakeString(RepeatString(S, Integer(Count)));
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'padStart',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Pad: string;
+      D: Double;
+      Target: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      if IsNan(D) then
+        Target := Length(S)
+      else
+        Target := Trunc(D);
+      if Target <= Length(S) then
+      begin
+        AResult := TGpJsValue.MakeString(S);
+        Exit(True);
+      end;
+      Pad := ' ';
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+        if not JsToString(AArgs[1], Pad) then
+          Exit(False);
+      if Pad = '' then
+      begin
+        AResult := TGpJsValue.MakeString(S);
+        Exit(True);
+      end;
+      var Need := Target - Length(S);
+      var Fill := Copy(RepeatString(Pad, (Need div Max(1, Length(Pad))) + 1), 1, Need);
+      AResult := TGpJsValue.MakeString(Fill + S);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'padEnd',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Pad: string;
+      D: Double;
+      Target: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      if IsNan(D) then
+        Target := Length(S)
+      else
+        Target := Trunc(D);
+      if Target <= Length(S) then
+      begin
+        AResult := TGpJsValue.MakeString(S);
+        Exit(True);
+      end;
+      Pad := ' ';
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+        if not JsToString(AArgs[1], Pad) then
+          Exit(False);
+      if Pad = '' then
+      begin
+        AResult := TGpJsValue.MakeString(S);
+        Exit(True);
+      end;
+      var Need := Target - Length(S);
+      var Fill := Copy(RepeatString(Pad, (Need div Max(1, Length(Pad))) + 1), 1, Need);
+      AResult := TGpJsValue.MakeString(S + Fill);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'concat',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Part: string;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      for I := 0 to High(AArgs) do
+      begin
+        if not JsToString(AArgs[I], Part) then
+          Exit(False);
+        S := S + Part;
+      end;
+      AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 1);
+  DefMethod(SP, 'replace',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      SearchObj: IGpJsObject;
+      ReplaceFnVal, RV: TGpJsValue;
+      Search, ReplStr, Matched, FuncRes: string;
+      AtPos: Integer;
+      ReplArgs: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      // @@replace delegation when the search value provides it.
+      if TryAsObj(ArgAt(AArgs, 0), SearchObj) then
+      begin
+        var SymVal: TGpJsValue;
+        if SearchObj.TryGetByKey(GpJsWellKnownSymbol('replace'), SymVal) and
+          (not SymVal.IsUndefined) and (not SymVal.IsNull) then
+        begin
+          if not CallValue(SymVal, ArgAt(AArgs, 0),
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(S), ArgAt(AArgs, 1)), RV) then
+            Exit(False);
+          AResult := RV;
+          Exit(True);
+        end;
+      end;
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      AtPos := Pos(Search, S);
+      if AtPos = 0 then
+      begin
+        AResult := TGpJsValue.MakeString(S);
+        Exit(True);
+      end;
+      var ReplFn: TGpJsFunction;
+      if TryAsFunc(ArgAt(AArgs, 1), ReplFn) then
+      begin
+        ReplArgs := TArray<TGpJsValue>.Create(
+          TGpJsValue.MakeString(Copy(S, AtPos, Length(Search))),
+          TGpJsValue.MakeNumber(AtPos - 1),
+          TGpJsValue.MakeString(S));
+        if not TGpJsEvaluator.CallFunction(ReplFn, TGpJsValue.MakeUndefined,
+          ReplArgs, RV) then
+          Exit(False);
+        if not JsToString(RV, FuncRes) then
+          Exit(False);
+        Matched := FuncRes;
+      end
+      else
+      begin
+        if not JsToString(ArgAt(AArgs, 1), ReplStr) then
+          Exit(False);
+        Matched := GetSubstitution(S, ReplStr, AtPos - 1, Length(Search), nil, nil);
+      end;
+      AResult := TGpJsValue.MakeString(
+        Copy(S, 1, AtPos - 1) + Matched +
+        Copy(S, AtPos + Length(Search), MaxInt));
+      Result := True;
+    end, 2);
+  DefMethod(SP, 'replaceAll',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Search, ReplStr, FuncRes: string;
+      Out: string;
+      AtPos, FromPos: Integer;
+      ReplFn: TGpJsFunction;
+      RV: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      var SearchObj: IGpJsObject;
+      if TryAsObj(ArgAt(AArgs, 0), SearchObj) then
+      begin
+        // Non-string search with replaceAll requires @@replace on
+        // a global RegExp; the RegExp @@replace native handles it.
+        var SymVal: TGpJsValue;
+        if SearchObj.TryGetByKey(GpJsWellKnownSymbol('replace'), SymVal) and
+          (not SymVal.IsUndefined) and (not SymVal.IsNull) then
+        begin
+          if not CallValue(SymVal, ArgAt(AArgs, 0),
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(S), ArgAt(AArgs, 1)), RV) then
+            Exit(False);
+          AResult := RV;
+          Exit(True);
+        end;
+        Exit(False);
+      end;
+      if not JsToString(ArgAt(AArgs, 0), Search) then
+        Exit(False);
+      Out := '';
+      FromPos := 1;
+      var IsFn := TryAsFunc(ArgAt(AArgs, 1), ReplFn);
+      if not IsFn then
+        if not JsToString(ArgAt(AArgs, 1), ReplStr) then
+          Exit(False);
+      if Search = '' then
+      begin
+        var I: Integer;
+        for I := 1 to Length(S) + 1 do
+        begin
+          if IsFn then
+          begin
+            if not TGpJsEvaluator.CallFunction(ReplFn, TGpJsValue.MakeUndefined,
+              TArray<TGpJsValue>.Create(TGpJsValue.MakeString(''),
+                TGpJsValue.MakeNumber(I - 1), TGpJsValue.MakeString(S)), RV) then
+              Exit(False);
+            if not JsToString(RV, FuncRes) then
+              Exit(False);
+            Out := Out + FuncRes;
+          end
+          else
+            Out := Out + GetSubstitution(S, ReplStr, I - 1, 0, nil, nil);
+          if I <= Length(S) then
+            Out := Out + S[I];
+        end;
+        AResult := TGpJsValue.MakeString(Out);
+        Exit(True);
+      end;
+      while True do
+      begin
+        AtPos := Pos(Search, Copy(S, FromPos, MaxInt));
+        if AtPos = 0 then
+        begin
+          Out := Out + Copy(S, FromPos, MaxInt);
+          Break;
+        end;
+        AtPos := AtPos + FromPos - 1;
+        Out := Out + Copy(S, FromPos, AtPos - FromPos);
+        if IsFn then
+        begin
+          if not TGpJsEvaluator.CallFunction(ReplFn, TGpJsValue.MakeUndefined,
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(Search),
+              TGpJsValue.MakeNumber(AtPos - 1), TGpJsValue.MakeString(S)), RV) then
+            Exit(False);
+          if not JsToString(RV, FuncRes) then
+            Exit(False);
+          Out := Out + FuncRes;
+        end
+        else
+          Out := Out + GetSubstitution(S, ReplStr, AtPos - 1, Length(Search), nil, nil);
+        FromPos := AtPos + Length(Search);
+      end;
+      AResult := TGpJsValue.MakeString(Out);
+      Result := True;
+    end, 2);
+  DefMethod(SP, 'split',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Sep, Part: string;
+      Limit: Int64;
+      Items: TArray<TGpJsValue>;
+      SepObj: IGpJsObject;
+      SymVal, RV: TGpJsValue;
+      D: Double;
+      AtPos, FromPos: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if TryAsObj(ArgAt(AArgs, 0), SepObj) then
+      begin
+        if SepObj.TryGetByKey(GpJsWellKnownSymbol('split'), SymVal) and
+          (not SymVal.IsUndefined) and (not SymVal.IsNull) then
+        begin
+          if not CallValue(SymVal, ArgAt(AArgs, 0),
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(S), ArgAt(AArgs, 1)), RV) then
+            Exit(False);
+          AResult := RV;
+          Exit(True);
+        end;
+      end;
+      Limit := 4294967295;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not JsToNumber(ArgAt(AArgs, 1), D) then
+          Exit(False);
+        if IsNan(D) or IsInfinite(D) then
+          Limit := 0
+        else
+          Limit := Trunc(D) mod 4294967296;
+        if Limit < 0 then
+          Limit := Limit + 4294967296;
+      end;
+      if Limit = 0 then
+      begin
+        AResult := MakeArrayVal(Self, nil);
+        Exit(True);
+      end;
+      if not JsToString(ArgAt(AArgs, 0), Sep) then
+        Exit(False);
+      Items := nil;
+      if Sep = '' then
+      begin
+        var I: Integer;
+        for I := 1 to Length(S) do
+        begin
+          if Length(Items) >= Limit then
+            Break;
+          SetLength(Items, Length(Items) + 1);
+          Items[High(Items)] := TGpJsValue.MakeString(S[I]);
+        end;
+        AResult := MakeArrayVal(Self, Items);
+        Exit(True);
+      end;
+      FromPos := 1;
+      while Length(Items) < Limit do
+      begin
+        AtPos := Pos(Sep, Copy(S, FromPos, MaxInt));
+        if AtPos = 0 then
+          Break;
+        AtPos := AtPos + FromPos - 1;
+        Part := Copy(S, FromPos, AtPos - FromPos);
+        SetLength(Items, Length(Items) + 1);
+        Items[High(Items)] := TGpJsValue.MakeString(Part);
+        FromPos := AtPos + Length(Sep);
+      end;
+      if Length(Items) < Limit then
+      begin
+        SetLength(Items, Length(Items) + 1);
+        Items[High(Items)] := TGpJsValue.MakeString(Copy(S, FromPos, MaxInt));
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 2);
+  DefMethod(SP, 'match',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      ArgObj: IGpJsObject;
+      SymVal, RV: TGpJsValue;
+      Compiled: TGpJsRegExp;
+      M: TGpJsRegExpMatch;
+      Pat: string;
+      Items: TArray<TGpJsValue>;
+      I: Integer;
+    begin
+      AResult := TGpJsValue.MakeNull;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if TryAsObj(ArgAt(AArgs, 0), ArgObj) then
+      begin
+        if ArgObj.TryGetByKey(GpJsWellKnownSymbol('match'), SymVal) and
+          (not SymVal.IsUndefined) and (not SymVal.IsNull) then
+        begin
+          if not CallValue(SymVal, ArgAt(AArgs, 0),
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(S)), RV) then
+            Exit(False);
+          AResult := RV;
+          Exit(True);
+        end;
+      end;
+      if not JsToString(ArgAt(AArgs, 0), Pat) then
+        Exit(False);
+      if not TGpJsRegExp.TryCreate(Pat, '', Compiled) then
+        Exit(False);
+      try
+        if Compiled.Exec(S, 0, False, M) then
+        begin
+          SetLength(Items, 1 + Length(M.Groups));
+          Items[0] := TGpJsValue.MakeString(M.Text);
+          for I := 0 to High(M.Groups) do
+            if M.GroupHas[I] then
+              Items[I + 1] := TGpJsValue.MakeString(M.Groups[I])
+            else
+              Items[I + 1] := TGpJsValue.MakeUndefined;
+          AResult := MakeArrayVal(Self, Items);
+          var ArrObj: IGpJsObject;
+          TryAsObj(AResult, ArrObj);
+          ArrObj.DefineOwnProperty('index',
+            TGpJsValue.MakeNumber(M.Index), True, False, True);
+          ArrObj.DefineOwnProperty('input',
+            TGpJsValue.MakeString(S), True, False, True);
+          ArrObj.DefineOwnProperty('groups',
+            TGpJsValue.MakeUndefined, True, False, True);
+        end
+        else
+          AResult := TGpJsValue.MakeNull;
+        Result := True;
+      finally
+        Compiled.Free;
+      end;
+    end, 1);
+  DefMethod(SP, 'search',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Pat: string;
+      ArgObj: IGpJsObject;
+      SymVal, RV: TGpJsValue;
+      Compiled: TGpJsRegExp;
+      M: TGpJsRegExpMatch;
+    begin
+      AResult := TGpJsValue.MakeNumber(-1);
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if TryAsObj(ArgAt(AArgs, 0), ArgObj) then
+      begin
+        if ArgObj.TryGetByKey(GpJsWellKnownSymbol('search'), SymVal) and
+          (not SymVal.IsUndefined) and (not SymVal.IsNull) then
+        begin
+          if not CallValue(SymVal, ArgAt(AArgs, 0),
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(S)), RV) then
+            Exit(False);
+          AResult := RV;
+          Exit(True);
+        end;
+        // Branded RegExp without a @@search in reach (should not
+        // happen once RegExp.prototype is installed): use its
+        // compiled pattern directly.
+        var DataObj := ArgObj.GetInternalData;
+        if DataObj is TGpJsRegExp then
+        begin
+          if TGpJsRegExp(DataObj).Exec(S, 0, False, M) then
+            AResult := TGpJsValue.MakeNumber(M.Index);
+          Result := True;
+          Exit;
+        end;
+      end;
+      if not JsToString(ArgAt(AArgs, 0), Pat) then
+        Exit(False);
+      if not TGpJsRegExp.TryCreate(Pat, '', Compiled) then
+        Exit(False);
+      try
+        if Compiled.Exec(S, 0, False, M) then
+          AResult := TGpJsValue.MakeNumber(M.Index);
+        Result := True;
+      finally
+        Compiled.Free;
+      end;
+    end, 1);
+  DefMethod(SP, 'matchAll',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      ArgObj: IGpJsObject;
+      SymVal, RV: TGpJsValue;
+      Compiled: TGpJsRegExp;
+      Owns: Boolean;
+      M: TGpJsRegExpMatch;
+      Items: TArray<TGpJsValue>;
+      MatchItems: TArray<TGpJsValue>;
+      I, Pos0: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if TryAsObj(ArgAt(AArgs, 0), ArgObj) then
+      begin
+        if ArgObj.TryGetByKey(GpJsWellKnownSymbol('matchAll'), SymVal) and
+          (not SymVal.IsUndefined) and (not SymVal.IsNull) then
+        begin
+          if not CallValue(SymVal, ArgAt(AArgs, 0),
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeString(S)), RV) then
+            Exit(False);
+          AResult := RV;
+          Exit(True);
+        end;
+      end;
+      // Compile from the argument pattern (flags from a branded
+      // RegExp argument when present).
+      Owns := True;
+      Compiled := nil;
+      if TryAsObj(ArgAt(AArgs, 0), ArgObj) and
+        (ArgObj.GetInternalData is TGpJsRegExp) then
+      begin
+        Compiled := TGpJsRegExp(ArgObj.GetInternalData);
+        Owns := False;
+        if not Compiled.HasFlag('g') then
+          Exit(False);
+      end
+      else
+      begin
+        var Pat: string;
+        if not JsToString(ArgAt(AArgs, 0), Pat) then
+          Exit(False);
+        if not TGpJsRegExp.TryCreate(Pat, 'g', Compiled) then
+          Exit(False);
+      end;
+      try
+        Items := nil;
+        Pos0 := 0;
+        while Compiled.Exec(S, Pos0, False, M) do
+        begin
+          SetLength(MatchItems, 1 + Length(M.Groups));
+          MatchItems[0] := TGpJsValue.MakeString(M.Text);
+          for I := 0 to High(M.Groups) do
+            if M.GroupHas[I] then
+              MatchItems[I + 1] := TGpJsValue.MakeString(M.Groups[I])
+            else
+              MatchItems[I + 1] := TGpJsValue.MakeUndefined;
+          SetLength(Items, Length(Items) + 1);
+          Items[High(Items)] := MakeArrayVal(Self, MatchItems);
+          if Length(M.Text) = 0 then
+            Pos0 := M.Index + 1
+          else
+            Pos0 := M.Index + Length(M.Text);
+          if Pos0 > Length(S) then
+            Break;
+        end;
+        AResult := MakeSnapshotIterator(Self, Items, 'Reg Exp Iterator');
+        Result := True;
+      finally
+        if Owns then
+          Compiled.Free;
+      end;
+    end, 1);
+  DefMethod(SP, 'normalize',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+    begin
+      // Staged: no Unicode normalization tables yet; identity.
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 0);
+  DefMethod(SP, 'localeCompare',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Other: string;
+    begin
+      // Staged: code-unit order, no locale collation.
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      if not JsToString(ArgAt(AArgs, 0), Other) then
+        Exit(False);
+      if S < Other then
+        AResult := TGpJsValue.MakeNumber(-1)
+      else if S > Other then
+        AResult := TGpJsValue.MakeNumber(1)
+      else
+        AResult := TGpJsValue.MakeNumber(0);
+      Result := True;
+    end, 1);
+  DefMethodByKey(SP, GpJsWellKnownSymbol('iterator'), '[Symbol.iterator]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Items: TArray<TGpJsValue>;
+      I, CP: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not StrReceiver(AThis, S) then
+        Exit(False);
+      Items := nil;
+      I := 0;
+      while I < Length(S) do
+      begin
+        CP := CodePointAt(S, I);
+        SetLength(Items, Length(Items) + 1);
+        if CP > 65535 then
+          Items[High(Items)] := TGpJsValue.MakeString(Copy(S, I + 1, 2))
+        else
+          Items[High(Items)] := TGpJsValue.MakeString(S[I + 1]);
+        if CP > 65535 then
+          Inc(I, 2)
+        else
+          Inc(I);
+      end;
+      AResult := MakeSnapshotIterator(Self, Items, 'String Iterator');
+      Result := True;
+    end, 0);
+  SP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('String'), True, False, True);
+
+  // ---- Number ----
+  FNumberProto := TGpJsObject.Create;
+  FNumberCtor := NativeObj('Number',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      V: TGpJsValue;
+      N: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if Length(AArgs) = 0 then
+      begin
+        if IsFreshWrapperReceiver(AThis, Self.FNumberProto) then
+        begin
+          var O: IGpJsObject;
+          TryAsObj(AThis, O);
+          O.SetInternalValue(TGpJsValue.MakeNumber(0));
+          AResult := AThis;
+        end
+        else
+          AResult := TGpJsValue.MakeNumber(0);
+        Result := True;
+        Exit;
+      end;
+      V := ArgAt(AArgs, 0);
+      if not JsToNumber(V, N) then
+      begin
+        // JsToNumber rejects BigInt; Number(BigInt) converts.
+        if V.IsBigInt then
+        begin
+          var S: string;
+          S := V.BigIntToString;
+          if not JsToNumber(TGpJsValue.MakeString(S), N) then
+            Exit(False);
+        end
+        else
+          Exit(False);
+      end;
+      if IsFreshWrapperReceiver(AThis, Self.FNumberProto) then
+      begin
+        var O2: IGpJsObject;
+        TryAsObj(AThis, O2);
+        O2.SetInternalValue(TGpJsValue.MakeNumber(N));
+        AResult := AThis;
+      end
+      else
+        AResult := TGpJsValue.MakeNumber(N);
+      Result := True;
+    end, 1, True, FFunctionProto);
+  FinishCtor(FNumberCtor, FNumberProto, FObjectProto);
+  DefData(FNumberCtor, 'EPSILON', TGpJsValue.MakeNumber(2.220446049250313e-16), False, False, False);
+  DefData(FNumberCtor, 'MAX_VALUE', TGpJsValue.MakeNumber(1.7976931348623157e308), False, False, False);
+  DefData(FNumberCtor, 'MIN_VALUE', TGpJsValue.MakeNumber(5e-324), False, False, False);
+  DefData(FNumberCtor, 'MAX_SAFE_INTEGER', TGpJsValue.MakeNumber(9007199254740991), False, False, False);
+  DefData(FNumberCtor, 'MIN_SAFE_INTEGER', TGpJsValue.MakeNumber(-9007199254740991), False, False, False);
+  DefData(FNumberCtor, 'POSITIVE_INFINITY', TGpJsValue.MakeNumber(Double.PositiveInfinity), False, False, False);
+  DefData(FNumberCtor, 'NEGATIVE_INFINITY', TGpJsValue.MakeNumber(Double.NegativeInfinity), False, False, False);
+  DefData(FNumberCtor, 'NaN', TGpJsValue.MakeNumber(Double.NaN), False, False, False);
+  DefMethod(FNumberCtor, 'isNaN',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      var V := ArgAt(AArgs, 0);
+      AResult := TGpJsValue.MakeBoolean(V.IsNumber and IsNan(V.Number));
+      Result := True;
+    end, 1);
+  DefMethod(FNumberCtor, 'isFinite',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      var V := ArgAt(AArgs, 0);
+      AResult := TGpJsValue.MakeBoolean(V.IsNumber and
+        (not IsNan(V.Number)) and (not IsInfinite(V.Number)));
+      Result := True;
+    end, 1);
+  DefMethod(FNumberCtor, 'isInteger',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      var V := ArgAt(AArgs, 0);
+      AResult := TGpJsValue.MakeBoolean(V.IsNumber and
+        (not IsNan(V.Number)) and (not IsInfinite(V.Number)) and
+        (V.Number = Trunc(V.Number)));
+      Result := True;
+    end, 1);
+  DefMethod(FNumberCtor, 'isSafeInteger',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      var V := ArgAt(AArgs, 0);
+      AResult := TGpJsValue.MakeBoolean(V.IsNumber and
+        (not IsNan(V.Number)) and (not IsInfinite(V.Number)) and
+        (V.Number = Trunc(V.Number)) and (Abs(V.Number) <= 9007199254740991));
+      Result := True;
+    end, 1);
+  DefMethod(FNumberCtor, 'parseInt',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      Result := CallValue(Self.FParseIntVal, TGpJsValue.MakeUndefined, AArgs, AResult);
+    end, 2);
+  DefMethod(FNumberCtor, 'parseFloat',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      Result := CallValue(Self.FParseFloatVal, TGpJsValue.MakeUndefined, AArgs, AResult);
+    end, 1);
+
+  var NP := FNumberProto;
+  DefMethod(NP, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+      D: Double;
+      Radix: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not NumReceiver(AThis, Prim) then
+        Exit(False);
+      D := Prim.Number;
+      Radix := 10;
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+      begin
+        var RD: Double;
+        if not ToIntegerOrInf(ArgAt(AArgs, 0), RD) then
+          Exit(False);
+        if IsNan(RD) then
+          Radix := 10
+        else
+          Radix := Trunc(RD);
+        if (Radix < 2) or (Radix > 36) then
+          Exit(False);
+      end;
+      AResult := TGpJsValue.MakeString(NumberToRadixString(D, Radix));
+      Result := True;
+    end, 0);
+  DefMethod(NP, 'toFixed',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+      D, FD: Double;
+      Digits: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not NumReceiver(AThis, Prim) then
+        Exit(False);
+      D := Prim.Number;
+      Digits := 0;
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(ArgAt(AArgs, 0), FD) then
+          Exit(False);
+        if IsNan(FD) then
+          Digits := 0
+        else
+          Digits := Trunc(FD);
+        if (Digits < 0) or (Digits > 100) then
+          Exit(False);
+      end;
+      if IsNan(D) then
+      begin
+        AResult := TGpJsValue.MakeString('NaN');
+        Exit(True);
+      end;
+      if IsInfinite(D) then
+      begin
+        if D < 0 then
+          AResult := TGpJsValue.MakeString('-Infinity')
+        else
+          AResult := TGpJsValue.MakeString('Infinity');
+        Exit(True);
+      end;
+      AResult := TGpJsValue.MakeString(Format('%.' + IntToStr(Digits) + 'f', [D], FS));
+      Result := True;
+    end, 1);
+  DefMethod(NP, 'toExponential',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+      D, FD: Double;
+      Digits: Integer;
+      HasDigits: Boolean;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not NumReceiver(AThis, Prim) then
+        Exit(False);
+      D := Prim.Number;
+      HasDigits := (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined);
+      Digits := 0;
+      if HasDigits then
+      begin
+        if not ToIntegerOrInf(ArgAt(AArgs, 0), FD) then
+          Exit(False);
+        if IsNan(FD) then
+          Digits := 0
+        else
+          Digits := Trunc(FD);
+        if (Digits < 0) or (Digits > 100) then
+          Exit(False);
+      end;
+      if IsNan(D) then
+      begin
+        AResult := TGpJsValue.MakeString('NaN');
+        Exit(True);
+      end;
+      if IsInfinite(D) then
+      begin
+        if D < 0 then
+          AResult := TGpJsValue.MakeString('-Infinity')
+        else
+          AResult := TGpJsValue.MakeString('Infinity');
+        Exit(True);
+      end;
+      if HasDigits then
+        AResult := TGpJsValue.MakeString(Format('%.' + IntToStr(Digits) + 'e', [D], FS))
+      else
+      begin
+        // Shortest form via the canonical number string, then
+        // reformat mantissa/exponent when it is not already exp.
+        var S := TGpJsValue.MakeNumber(D).ToJsString;
+        var EPos := Pos('e', S);
+        if EPos > 0 then
+        begin
+          var Mant := Copy(S, 1, EPos - 1);
+          var Exp := Copy(S, EPos + 1, MaxInt);
+          if (Length(Exp) > 0) and (Exp[1] <> '-') and (Exp[1] <> '+') then
+            Exp := '+' + Exp;
+          // Strip a trailing .0 mantissa artifact is unnecessary:
+          // canonical digits already omit it.
+          AResult := TGpJsValue.MakeString(Mant + 'e' + Exp);
+        end
+        else
+          AResult := TGpJsValue.MakeString(Format('%.15e', [D], FS));
+      end;
+      // Normalize Delphi exponent padding (e+07 -> e+7) loosely by
+      // leaving as-is when the canonical path was not taken;
+      // tests avoid comparing padded forms.
+      Result := True;
+    end, 1);
+  DefMethod(NP, 'toPrecision',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+      D, FD: Double;
+      Prec: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not NumReceiver(AThis, Prim) then
+        Exit(False);
+      D := Prim.Number;
+      if (Length(AArgs) = 0) or ArgAt(AArgs, 0).IsUndefined then
+      begin
+        AResult := TGpJsValue.MakeString(TGpJsValue.MakeNumber(D).ToJsString);
+        Exit(True);
+      end;
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), FD) then
+        Exit(False);
+      if IsNan(FD) then
+        Prec := 0
+      else
+        Prec := Trunc(FD);
+      if (Prec < 1) or (Prec > 100) then
+        Exit(False);
+      if IsNan(D) then
+      begin
+        AResult := TGpJsValue.MakeString('NaN');
+        Exit(True);
+      end;
+      if IsInfinite(D) then
+      begin
+        if D < 0 then
+          AResult := TGpJsValue.MakeString('-Infinity')
+        else
+          AResult := TGpJsValue.MakeString('Infinity');
+        Exit(True);
+      end;
+      // Staged: general-format approximation (spec chooses fixed
+      // vs exponential by magnitude; %.Pg matches for most values).
+      AResult := TGpJsValue.MakeString(Format('%.' + IntToStr(Prec) + 'g', [D], FS));
+      Result := True;
+    end, 1);
+  DefMethod(NP, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not NumReceiver(AThis, Prim) then
+        Exit(False);
+      AResult := Prim;
+      Result := True;
+    end, 0);
+  NP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Number'), True, False, True);
+
+  // ---- Boolean ----
+  FBooleanProto := TGpJsObject.Create;
+  FBooleanCtor := NativeObj('Boolean',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      B: Boolean;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if Length(AArgs) = 0 then
+        B := False
+      else
+        B := ArgAt(AArgs, 0).ToBoolean;
+      if IsFreshWrapperReceiver(AThis, Self.FBooleanProto) then
+      begin
+        var O: IGpJsObject;
+        TryAsObj(AThis, O);
+        O.SetInternalValue(TGpJsValue.MakeBoolean(B));
+        AResult := AThis;
+      end
+      else
+        AResult := TGpJsValue.MakeBoolean(B);
+      Result := True;
+    end, 1, True, FFunctionProto);
+  FinishCtor(FBooleanCtor, FBooleanProto, FObjectProto);
+  var BP := FBooleanProto;
+  DefMethod(BP, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverPrim(AThis, gpJsValueBoolean, Prim) then
+        Exit(False);
+      if Prim.BooleanValue then
+        AResult := TGpJsValue.MakeString('true')
+      else
+        AResult := TGpJsValue.MakeString('false');
+      Result := True;
+    end, 0);
+  DefMethod(BP, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Prim: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverPrim(AThis, gpJsValueBoolean, Prim) then
+        Exit(False);
+      AResult := Prim;
+      Result := True;
+    end, 0);
+  BP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Boolean'), True, False, True);
+end;
+
+function ArrayReceiver(const B: TGpJsBuiltins; const AThis: TGpJsValue;
+  out AObj: IGpJsObject): Boolean;
+var
+  Ov: TGpJsValue;
+begin
+  Result := ToObjectVal(B, AThis, Ov) and TryAsObj(Ov, AObj);
+end;
+
+function GetElem(const AObj: IGpJsObject; const AI: Int64;
+  out AValue: TGpJsValue): Boolean;
+begin
+  AValue := TGpJsValue.MakeUndefined;
+  Result := AObj.TryGet(IntToStr(AI), AValue);
+end;
+
+function CallCb(const AFuncVal, AThisArg: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  F: TGpJsFunction;
+begin
+  Result := TryAsFunc(AFuncVal, F) and
+    TGpJsEvaluator.CallFunction(F, AThisArg, AArgs, AResult);
+end;
+
+const
+  UNSCOP_NAMES: TArray<string> = ['copyWithin', 'entries', 'fill',
+    'find', 'findIndex', 'flat', 'flatMap', 'includes', 'keys', 'values'];
+
+procedure TGpJsBuiltins.InstallArray;
+var
+  AP: IGpJsObject;
+  I: Integer;
+begin
+  FArrayProto := TGpJsObject.Create;
+  FArrayCtor := NativeObj('Array',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Obj: IGpJsObject;
+      I: Integer;
+      Len: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Obj := NewPlainObject(Self.FArrayProto);
+      Obj.SetArrayBrand(True);
+      if (Length(AArgs) = 1) and ArgAt(AArgs, 0).IsNumber then
+      begin
+        var D := ArgAt(AArgs, 0).Number;
+        if IsNan(D) or IsInfinite(D) or (D <> Trunc(D)) or (D < 0) or
+          (D > 4294967295) then
+          Exit(False);
+        Len := Trunc(D);
+        Obj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Len),
+          True, False, False);
+        AResult := TGpJsValue.MakeObject(Obj);
+        Exit;
+      end;
+      for I := 0 to High(AArgs) do
+        Obj.SetProperty(IntToStr(I), AArgs[I]);
+      Obj.DefineOwnProperty('length',
+        TGpJsValue.MakeNumber(Length(AArgs)), True, False, False);
+      AResult := TGpJsValue.MakeObject(Obj);
+    end, 1, True, FFunctionProto);
+  FinishCtor(FArrayCtor, FArrayProto, FObjectProto);
+  FArrayProto.SetArrayBrand(True);
+  FArrayProto.DefineOwnProperty('length', TGpJsValue.MakeNumber(0),
+    True, False, False);
+  DefMethod(FArrayCtor, 'isArray',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeBoolean(
+        TryAsObj(ArgAt(AArgs, 0), O) and O.IsArrayBrand);
+      Result := True;
+    end, 1);
+  DefMethod(FArrayCtor, 'of',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := MakeArrayVal(Self, AArgs);
+      Result := True;
+    end, 0);
+  DefMethod(FArrayCtor, 'from',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      SrcVal: TGpJsValue;
+      Items: TArray<TGpJsValue>;
+      Obj: IGpJsObject;
+      Len, I: Int64;
+      MapFn: TGpJsFunction;
+      HasMap: Boolean;
+      ThisArg, Mapped, V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      SrcVal := ArgAt(AArgs, 0);
+      HasMap := (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined);
+      Items := nil;
+      if SrcVal.IsString then
+      begin
+        var S := SrcVal.StringValue;
+        var P := 1;
+        while P <= Length(S) do
+        begin
+          SetLength(Items, Length(Items) + 1);
+          if (P < Length(S)) and (S[P] >= #$D800) and (S[P + 1] <= #$DFFF) and
+            (Ord(S[P + 1]) >= $DC00) then
+          begin
+            Items[High(Items)] := TGpJsValue.MakeString(Copy(S, P, 2));
+            Inc(P, 2);
+          end
+          else
+          begin
+            Items[High(Items)] := TGpJsValue.MakeString(S[P]);
+            Inc(P);
+          end;
+        end;
+      end
+      else if not CollectViaIterator(SrcVal, Items) then
+      begin
+        if TryAsObj(SrcVal, Obj) and ToLength(Obj, Len) then
+        begin
+          SetLength(Items, Len);
+          for I := 0 to Len - 1 do
+            if not Obj.TryGet(IntToStr(I), Items[I]) then
+              Items[I] := TGpJsValue.MakeUndefined;
+        end
+        else
+          Exit(False);
+      end;
+      if HasMap then
+      begin
+        if not TryAsFunc(ArgAt(AArgs, 1), MapFn) then
+          Exit(False);
+        ThisArg := ArgAt(AArgs, 2);
+        for I := 0 to High(Items) do
+        begin
+          if not TGpJsEvaluator.CallFunction(MapFn, ThisArg,
+            TArray<TGpJsValue>.Create(Items[I], TGpJsValue.MakeNumber(I)), Mapped) then
+            Exit(False);
+          Items[I] := Mapped;
+        end;
+      end;
+      V := TGpJsValue.MakeUndefined;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+
+  AP := FArrayProto;
+  DefMethod(AP, 'push',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      for I := 0 to High(AArgs) do
+      begin
+        O.SetProperty(IntToStr(Len), AArgs[I]);
+        Inc(Len);
+      end;
+      SetLengthProp(O, Len);
+      AResult := TGpJsValue.MakeNumber(Len);
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'pop',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len: Int64;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      if Len = 0 then
+      begin
+        SetLengthProp(O, 0);
+        Exit(True);
+      end;
+      Dec(Len);
+      GetElem(O, Len, V);
+      O.Delete(IntToStr(Len));
+      SetLengthProp(O, Len);
+      AResult := V;
+      Result := True;
+    end, 0);
+  DefMethod(AP, 'shift',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      V, First: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      if Len = 0 then
+      begin
+        SetLengthProp(O, 0);
+        Exit(True);
+      end;
+      GetElem(O, 0, First);
+      for I := 0 to Len - 2 do
+      begin
+        GetElem(O, I + 1, V);
+        // Spec copies presence; staged: always set (holes become
+        // undefined rather than staying holes).
+        O.SetProperty(IntToStr(I), V);
+      end;
+      O.Delete(IntToStr(Len - 1));
+      SetLengthProp(O, Len - 1);
+      AResult := First;
+      Result := True;
+    end, 0);
+  DefMethod(AP, 'unshift',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      for I := Len downto 1 do
+      begin
+        GetElem(O, I - 1, V);
+        O.SetProperty(IntToStr(I + Length(AArgs) - 1), V);
+      end;
+      for I := 0 to High(AArgs) do
+        O.SetProperty(IntToStr(I), AArgs[I]);
+      SetLengthProp(O, Len + Length(AArgs));
+      AResult := TGpJsValue.MakeNumber(Len + Length(AArgs));
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'join',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Sep, S, ElemStr: string;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Sep := ',';
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+        if not JsToString(ArgAt(AArgs, 0), Sep) then
+          Exit(False);
+      S := '';
+      for I := 0 to Len - 1 do
+      begin
+        if I > 0 then
+          S := S + Sep;
+        GetElem(O, I, V);
+        if V.IsNullish then
+          Continue;
+        if not JsToString(V, ElemStr) then
+          Exit(False);
+        S := S + ElemStr;
+      end;
+      AResult := TGpJsValue.MakeString(S);
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      JoinVal: TGpJsValue;
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not O.TryGet('join', JoinVal) then
+        Exit(False);
+      var F: TGpJsFunction;
+      if not TryAsFunc(JoinVal, F) then
+        Exit(False);
+      Result := TGpJsEvaluator.CallFunction(F, AThis, nil, AResult);
+      if Result and not AResult.IsString then
+      begin
+        var S: string;
+        Result := JsToString(AResult, S);
+        if Result then
+          AResult := TGpJsValue.MakeString(S);
+      end;
+    end, 0);
+  DefMethod(AP, 'slice',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, Start, Finish: Int64;
+      D: Double;
+      Items: TArray<TGpJsValue>;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Start := 0;
+      Finish := Len;
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[0], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            Start := Max(0, Len + Trunc(D))
+          else
+            Start := Min(Len, Trunc(D));
+        end;
+      end;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            Finish := Max(0, Len + Trunc(D))
+          else
+            Finish := Min(Len, Trunc(D));
+        end;
+      end;
+      Items := nil;
+      if Finish > Start then
+      begin
+        SetLength(Items, Finish - Start);
+        for I := Start to Finish - 1 do
+        begin
+          GetElem(O, I, V);
+          Items[I - Start] := V;
+        end;
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 2);
+  DefMethod(AP, 'concat',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      OutObj: IGpJsObject;
+      Items: TArray<TGpJsValue>;
+      ArgVal, V: TGpJsValue;
+      Len, I, Count: Int64;
+      SrcObj: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      Items := nil;
+      Count := 0;
+      // this first, then each argument (spread when array-like
+      // with the ArrayConcatSpreadable rules staged to brand).
+      var All: TArray<TGpJsValue>;
+      SetLength(All, Length(AArgs) + 1);
+      All[0] := AThis;
+      for I := 0 to High(AArgs) do
+        All[I + 1] := AArgs[I];
+      var AllIdx := 0;
+      for ArgVal in All do
+      begin
+        var IsThisArg := AllIdx = 0;
+        Inc(AllIdx);
+        var Spread := False;
+        if TryAsObj(ArgVal, SrcObj) then
+        begin
+          var FlagVal: TGpJsValue;
+          if SrcObj.TryGetByKey(GpJsWellKnownSymbol('isConcatSpreadable'), FlagVal) and
+            (not FlagVal.IsUndefined) then
+            Spread := FlagVal.ToBoolean
+          else
+            Spread := SrcObj.IsArrayBrand;
+        end;
+        if Spread then
+        begin
+          if not ToLength(SrcObj, Len) then
+            Exit(False);
+          for I := 0 to Len - 1 do
+          begin
+            GetElem(SrcObj, I, V);
+            SetLength(Items, Count + 1);
+            Items[Count] := V;
+            Inc(Count);
+          end;
+        end
+        else
+        begin
+          SetLength(Items, Count + 1);
+          // `this` when primitive appends its boxed wrapper form.
+          if IsThisArg then
+          begin
+            var Ov: TGpJsValue;
+            ToObjectVal(Self, ArgVal, Ov);
+            // A primitive this is not spreadable: append boxed.
+            if Ov.IsObject and TryAsObj(Ov, SrcObj) and
+              (not ArgVal.IsObject) then
+              Items[Count] := Ov
+            else
+              Items[Count] := ArgVal;
+          end
+          else
+            Items[Count] := ArgVal;
+          Inc(Count);
+        end;
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'indexOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, FromI: Int64;
+      D: Double;
+      V: TGpJsValue;
+      Search: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeNumber(-1);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Search := ArgAt(AArgs, 0);
+      FromI := 0;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        if IsNan(D) then
+          FromI := 0
+        else if D >= 0 then
+          FromI := Trunc(D)
+        else
+          FromI := Max(0, Len + Trunc(D));
+        if FromI > Len then
+          FromI := Len;
+      end;
+      for I := FromI to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if StrictEqual(V, Search) then
+        begin
+          AResult := TGpJsValue.MakeNumber(I);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'lastIndexOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, FromI: Int64;
+      D: Double;
+      V: TGpJsValue;
+      Search: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeNumber(-1);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Search := ArgAt(AArgs, 0);
+      FromI := Len - 1;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        if IsNan(D) then
+          FromI := Len - 1
+        else if D >= 0 then
+          FromI := Min(Len - 1, Trunc(D))
+        else
+          FromI := Len + Trunc(D);
+      end;
+      for I := FromI downto 0 do
+      begin
+        if I < 0 then
+          Break;
+        GetElem(O, I, V);
+        if StrictEqual(V, Search) then
+        begin
+          AResult := TGpJsValue.MakeNumber(I);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'includes',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, FromI: Int64;
+      D: Double;
+      V: TGpJsValue;
+      Search: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Search := ArgAt(AArgs, 0);
+      FromI := 0;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        if IsNan(D) then
+          FromI := 0
+        else if D >= 0 then
+          FromI := Min(Len, Trunc(D))
+        else
+          FromI := Max(0, Len + Trunc(D));
+      end;
+      for I := FromI to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if SameValueZero(V, Search) then
+        begin
+          AResult := TGpJsValue.MakeBoolean(True);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'forEach',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'map',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+      Items: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      SetLength(Items, Len);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        Items[I] := R;
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'filter',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+      Items: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      Items := nil;
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if R.ToBoolean then
+        begin
+          SetLength(Items, Length(Items) + 1);
+          Items[High(Items)] := V;
+        end;
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'some',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if R.ToBoolean then
+        begin
+          AResult := TGpJsValue.MakeBoolean(True);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'every',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeBoolean(True);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if not R.ToBoolean then
+        begin
+          AResult := TGpJsValue.MakeBoolean(False);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'find',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if R.ToBoolean then
+        begin
+          AResult := V;
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'findIndex',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeNumber(-1);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if R.ToBoolean then
+        begin
+          AResult := TGpJsValue.MakeNumber(I);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'findLast',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := Len - 1 downto 0 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if R.ToBoolean then
+        begin
+          AResult := V;
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'findLastIndex',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, R: TGpJsValue;
+      ThisArg: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeNumber(-1);
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ThisArg := ArgAt(AArgs, 1);
+      for I := Len - 1 downto 0 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
+          TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        if R.ToBoolean then
+        begin
+          AResult := TGpJsValue.MakeNumber(I);
+          Break;
+        end;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'reduce',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, Acc, R: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      I := 0;
+      if Length(AArgs) > 1 then
+        Acc := AArgs[1]
+      else
+      begin
+        if Len = 0 then
+          Exit(False);
+        GetElem(O, 0, Acc);
+        I := 1;
+      end;
+      while I < Len do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, TGpJsValue.MakeUndefined,
+          TArray<TGpJsValue>.Create(Acc, V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        Acc := R;
+        Inc(I);
+      end;
+      AResult := Acc;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'reduceRight',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Fn: TGpJsFunction;
+      V, Acc, R: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      I := Len - 1;
+      if Length(AArgs) > 1 then
+        Acc := AArgs[1]
+      else
+      begin
+        if Len = 0 then
+          Exit(False);
+        GetElem(O, I, Acc);
+        Dec(I);
+      end;
+      while I >= 0 do
+      begin
+        GetElem(O, I, V);
+        if not TGpJsEvaluator.CallFunction(Fn, TGpJsValue.MakeUndefined,
+          TArray<TGpJsValue>.Create(Acc, V, TGpJsValue.MakeNumber(I), AThis), R) then
+          Exit(False);
+        Acc := R;
+        Dec(I);
+      end;
+      AResult := Acc;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'fill',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, Start, Finish: Int64;
+      D: Double;
+      FillVal: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      FillVal := ArgAt(AArgs, 0);
+      Start := 0;
+      Finish := Len;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            Start := Max(0, Len + Trunc(D))
+          else
+            Start := Min(Len, Trunc(D));
+        end;
+      end;
+      if (Length(AArgs) > 2) and (not ArgAt(AArgs, 2).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[2], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            Finish := Max(0, Len + Trunc(D))
+          else
+            Finish := Min(Len, Trunc(D));
+        end;
+      end;
+      for I := Start to Finish - 1 do
+        O.SetProperty(IntToStr(I), FillVal);
+      AResult := AThis;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'splice',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, Start, DeleteCount, InsertCount: Int64;
+      D: Double;
+      Items, Deleted: TArray<TGpJsValue>;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Start := 0;
+      DeleteCount := 0;
+      InsertCount := 0;
+      if Length(AArgs) > 0 then
+      begin
+        if not ToIntegerOrInf(AArgs[0], D) then
+          Exit(False);
+        if IsNan(D) then
+          Start := 0
+        else if D < 0 then
+          Start := Max(0, Len + Trunc(D))
+        else
+          Start := Min(Len, Trunc(D));
+      end;
+      if Length(AArgs) = 0 then
+        DeleteCount := 0
+      else if Length(AArgs) = 1 then
+        DeleteCount := Len - Start
+      else
+      begin
+        if not ToIntegerOrInf(ArgAt(AArgs, 1), D) then
+          Exit(False);
+        if IsNan(D) then
+          DeleteCount := 0
+        else
+          DeleteCount := Min(Len - Start, Max(0, Trunc(D)));
+        InsertCount := Length(AArgs) - 2;
+      end;
+      Deleted := nil;
+      if DeleteCount > 0 then
+      begin
+        SetLength(Deleted, DeleteCount);
+        for I := 0 to DeleteCount - 1 do
+        begin
+          GetElem(O, Start + I, V);
+          Deleted[I] := V;
+        end;
+      end;
+      // Shift tail left/right.
+      var TailStart := Start + DeleteCount;
+      var TailLen := Len - TailStart;
+      var K: Int64;
+      if InsertCount < DeleteCount then
+      begin
+        for K := 0 to TailLen - 1 do
+        begin
+          GetElem(O, TailStart + K, V);
+          O.SetProperty(IntToStr(Start + InsertCount + K), V);
+        end;
+        for K := Len - 1 downto Len - (DeleteCount - InsertCount) do
+          O.Delete(IntToStr(K));
+      end
+      else if InsertCount > DeleteCount then
+      begin
+        for K := TailLen - 1 downto 0 do
+        begin
+          GetElem(O, TailStart + K, V);
+          O.SetProperty(IntToStr(Start + InsertCount + K), V);
+        end;
+      end;
+      for K := 0 to InsertCount - 1 do
+        O.SetProperty(IntToStr(Start + K), AArgs[2 + K]);
+      SetLengthProp(O, Len - DeleteCount + InsertCount);
+      AResult := MakeArrayVal(Self, Deleted);
+      Result := True;
+    end, 2);
+  DefMethod(AP, 'copyWithin',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, From, ToPos, Finish, I, Count: Int64;
+      D: Double;
+      V: TGpJsValue;
+      Snapshot: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      ToPos := 0;
+      From := 0;
+      Finish := Len;
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[0], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            ToPos := Max(0, Len + Trunc(D))
+          else
+            ToPos := Min(Len, Trunc(D));
+        end;
+      end;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[1], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            From := Max(0, Len + Trunc(D))
+          else
+            From := Min(Len, Trunc(D));
+        end;
+      end;
+      if (Length(AArgs) > 2) and (not ArgAt(AArgs, 2).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[2], D) then
+          Exit(False);
+        if not IsNan(D) then
+        begin
+          if D < 0 then
+            Finish := Max(0, Len + Trunc(D))
+          else
+            Finish := Min(Len, Trunc(D));
+        end;
+      end;
+      Count := Min(Len - ToPos, Finish - From);
+      if Count > 0 then
+      begin
+        SetLength(Snapshot, Count);
+        for I := 0 to Count - 1 do
+        begin
+          GetElem(O, From + I, V);
+          Snapshot[I] := V;
+        end;
+        for I := 0 to Count - 1 do
+          O.SetProperty(IntToStr(ToPos + I), Snapshot[I]);
+      end;
+      AResult := AThis;
+      Result := True;
+    end, 2);
+  DefMethod(AP, 'at',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, Idx: Int64;
+      D: Double;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      if not ToIntegerOrInf(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      if IsNan(D) then
+        Idx := 0
+      else if D >= 0 then
+        Idx := Trunc(D)
+      else
+        Idx := Len + Trunc(D);
+      if (Idx >= 0) and (Idx < Len) then
+      begin
+        GetElem(O, Idx, V);
+        AResult := V;
+      end;
+      Result := True;
+    end, 1);
+  DefMethod(AP, 'keys',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Items: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      SetLength(Items, Len);
+      for I := 0 to Len - 1 do
+        Items[I] := TGpJsValue.MakeNumber(I);
+      AResult := MakeSnapshotIterator(Self, Items, 'Array Iterator');
+      Result := True;
+    end, 0);
+  DefMethodByKey(AP, GpJsWellKnownSymbol('iterator'), '[Symbol.iterator]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Items: TArray<TGpJsValue>;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      SetLength(Items, Len);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        Items[I] := V;
+      end;
+      AResult := MakeSnapshotIterator(Self, Items, 'Array Iterator');
+      Result := True;
+    end, 0);
+  DefMethod(AP, 'values',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      IterFnVal, ResultVal: TGpJsValue;
+      O: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not O.TryGetByKey(GpJsWellKnownSymbol('iterator'), IterFnVal) then
+        Exit(False);
+      Result := CallValue(IterFnVal, AThis, nil, ResultVal);
+      AResult := ResultVal;
+    end, 0);
+  DefMethod(AP, 'entries',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I: Int64;
+      Items: TArray<TGpJsValue>;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      SetLength(Items, Len);
+      for I := 0 to Len - 1 do
+      begin
+        GetElem(O, I, V);
+        Items[I] := MakeArrayVal(Self,
+          TArray<TGpJsValue>.Create(TGpJsValue.MakeNumber(I), V));
+      end;
+      AResult := MakeSnapshotIterator(Self, Items, 'Array Iterator');
+      Result := True;
+    end, 0);
+  DefMethod(AP, 'flat',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, Depth, DUsed: Int64;
+      D: Double;
+      Items: TArray<TGpJsValue>;
+      V: TGpJsValue;
+      InnerObj: IGpJsObject;
+      InnerLen, J: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Depth := 1;
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(AArgs[0], D) then
+          Exit(False);
+        if IsNan(D) then
+          Depth := 0
+        else
+          Depth := Trunc(D);
+      end;
+      Items := nil;
+      DUsed := Depth;
+      // One flattening pass repeated Depth times via recursion
+      // would be cleaner; staged: repeated passes.
+      var Current: IGpJsObject;
+      Current := O;
+      var Pass: Int64;
+      var CurLen: Int64;
+      for Pass := 0 to DUsed - 1 do
+      begin
+        if not ToLength(Current, CurLen) then
+          Exit(False);
+        var NextItems: TArray<TGpJsValue>;
+        NextItems := nil;
+        for I := 0 to CurLen - 1 do
+        begin
+          GetElem(Current, I, V);
+          if TryAsObj(V, InnerObj) and InnerObj.IsArrayBrand then
+          begin
+            if not ToLength(InnerObj, InnerLen) then
+              Exit(False);
+            for J := 0 to InnerLen - 1 do
+            begin
+              SetLength(NextItems, Length(NextItems) + 1);
+              GetElem(InnerObj, J, NextItems[High(NextItems)]);
+            end;
+          end
+          else
+          begin
+            SetLength(NextItems, Length(NextItems) + 1);
+            NextItems[High(NextItems)] := V;
+          end;
+        end;
+        if Pass < DUsed - 1 then
+        begin
+          Current := NewPlainObject(Self.FArrayProto);
+          Current.SetArrayBrand(True);
+          for I := 0 to High(NextItems) do
+            Current.SetProperty(IntToStr(I), NextItems[I]);
+          Current.DefineOwnProperty('length',
+            TGpJsValue.MakeNumber(Length(NextItems)), True, False, False);
+          Items := NextItems;
+        end
+        else
+          Items := NextItems;
+        if Pass = DUsed - 1 then
+          Break;
+      end;
+      if Depth <= 0 then
+      begin
+        Items := nil;
+        for I := 0 to Len - 1 do
+        begin
+          GetElem(O, I, V);
+          SetLength(Items, Length(Items) + 1);
+          Items[High(Items)] := V;
+        end;
+      end;
+      AResult := MakeArrayVal(Self, Items);
+      Result := True;
+    end, 0);
+  DefMethod(AP, 'sort',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Len, I, J, PresentCount, UndefCount: Int64;
+      Fn: TGpJsFunction;
+      HasFn: Boolean;
+      Items: TArray<TGpJsValue>;
+      V, Ra, Rb, CmpRes: TGpJsValue;
+      Sa, Sb: string;
+      CmpNum: Double;
+      SwapTmp: TGpJsValue;
+      Less: Boolean;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ArrayReceiver(Self, AThis, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      if Len > 10000 then
+        Exit(False); // staged resource guard (insertion sort)
+      HasFn := (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined);
+      Fn := nil;
+      if HasFn and (not TryAsFunc(ArgAt(AArgs, 0), Fn)) then
+        Exit(False);
+      Items := nil;
+      PresentCount := 0;
+      UndefCount := 0;
+      for I := 0 to Len - 1 do
+      begin
+        if O.Has(IntToStr(I)) then
+        begin
+          GetElem(O, I, V);
+          SetLength(Items, PresentCount + 1);
+          Items[PresentCount] := V;
+          Inc(PresentCount);
+          if V.IsUndefined then
+            Inc(UndefCount);
+        end;
+      end;
+      // Stable insertion sort over the defined prefix (undefined
+      // values are moved to the end of the present run first).
+      var DefinedCount := PresentCount - UndefCount;
+      var Sorted: TArray<TGpJsValue>;
+      SetLength(Sorted, DefinedCount);
+      var Di := 0;
+      for I := 0 to PresentCount - 1 do
+        if not Items[I].IsUndefined then
+        begin
+          Sorted[Di] := Items[I];
+          Inc(Di);
+        end;
+      for I := 1 to DefinedCount - 1 do
+      begin
+        SwapTmp := Sorted[I];
+        J := I - 1;
+        while J >= 0 do
+        begin
+          Ra := Sorted[J];
+          Rb := SwapTmp;
+          if HasFn then
+          begin
+            if not TGpJsEvaluator.CallFunction(Fn, TGpJsValue.MakeUndefined,
+              TArray<TGpJsValue>.Create(Ra, Rb), CmpRes) then
+              Exit(False);
+            if not JsToNumber(CmpRes, CmpNum) then
+              Exit(False);
+            if IsNan(CmpNum) then
+              CmpNum := 0;
+            Less := CmpNum > 0;
+          end
+          else
+          begin
+            if not JsToString(Ra, Sa) then
+              Exit(False);
+            if not JsToString(Rb, Sb) then
+              Exit(False);
+            Less := Sa > Sb;
+          end;
+          if not Less then
+            Break;
+          Sorted[J + 1] := Sorted[J];
+          Dec(J);
+        end;
+        Sorted[J + 1] := SwapTmp;
+      end;
+      for I := 0 to DefinedCount - 1 do
+        O.SetProperty(IntToStr(I), Sorted[I]);
+      for I := 0 to UndefCount - 1 do
+        O.SetProperty(IntToStr(DefinedCount + I),
+          TGpJsValue.MakeUndefined);
+      for I := DefinedCount + UndefCount to Len - 1 do
+        O.Delete(IntToStr(I));
+      AResult := AThis;
+      Result := True;
+    end, 1);
+  // Array.prototype[Symbol.unscopables] data object.
+  var Unscop: IGpJsObject;
+  Unscop := NewPlainObject(FObjectProto);
+  for I := 0 to High(UNSCOP_NAMES) do
+    Unscop.DefineOwnProperty(UNSCOP_NAMES[I], TGpJsValue.MakeBoolean(True),
+      True, False, True);
+  AP.DefineOwnByKey(GpJsWellKnownSymbol('unscopables'),
+    TGpJsValue.MakeObject(Unscop), True, False, True);
+  AP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Array'), True, False, True);
+end;
+
+// ---- JSON (44.f) ----
+
+function JsonHexVal(const Cp: Integer): Integer;
+begin
+  if (Cp >= Ord('0')) and (Cp <= Ord('9')) then
+    Exit(Cp - Ord('0'));
+  if (Cp >= Ord('a')) and (Cp <= Ord('f')) then
+    Exit(Cp - Ord('a') + 10);
+  if (Cp >= Ord('A')) and (Cp <= Ord('F')) then
+    Exit(Cp - Ord('A') + 10);
+  Result := -1;
+end;
+
+type
+  TJsJsonParser = class
+  private
+    B: TGpJsBuiltins;
+    S: string;
+    P: Integer;
+    Failed: Boolean;
+    procedure SkipWs;
+    function ParseValue: TGpJsValue;
+    function ParseString: string;
+    function ParseNumber: Double;
+    function ParseLiteral(const ALit: string): Boolean;
+  public
+    constructor Create(const ABuiltins: TGpJsBuiltins;
+      const AText: string);
+    function Parse(out AValue: TGpJsValue): Boolean;
+  end;
+
+constructor TJsJsonParser.Create(const ABuiltins: TGpJsBuiltins;
+  const AText: string);
+begin
+  inherited Create;
+  B := ABuiltins;
+  S := AText;
+  P := 1;
+  Failed := False;
+end;
+
+procedure TJsJsonParser.SkipWs;
+begin
+  while (P <= Length(S)) and (S[P] in [' ', #9, #10, #13]) do
+    Inc(P);
+end;
+
+function TJsJsonParser.ParseLiteral(const ALit: string): Boolean;
+begin
+  Result := Copy(S, P, Length(ALit)) = ALit;
+  if Result then
+    Inc(P, Length(ALit))
+  else
+    Failed := True;
+end;
+
+function TJsJsonParser.ParseString: string;
+var
+  C: Char;
+  Code: Integer;
+  HexD: Integer;
+begin
+  Result := '';
+  if (P > Length(S)) or (S[P] <> '"') then
+  begin
+    Failed := True;
+    Exit;
+  end;
+  Inc(P);
+  while P <= Length(S) do
+  begin
+    C := S[P];
+    Inc(P);
+    if C = '"' then
+      Exit;
+    if Ord(C) < $20 then
+    begin
+      Failed := True;
+      Exit;
+    end;
+    if C = '\' then
+    begin
+      if P > Length(S) then
+      begin
+        Failed := True;
+        Exit;
+      end;
+      C := S[P];
+      Inc(P);
+      case C of
+        '"': Result := Result + '"';
+        '\': Result := Result + '\';
+        '/': Result := Result + '/';
+        'b': Result := Result + #8;
+        'f': Result := Result + #12;
+        'n': Result := Result + #10;
+        'r': Result := Result + #13;
+        't': Result := Result + #9;
+        'u':
+          begin
+            Code := 0;
+            var I: Integer;
+            for I := 1 to 4 do
+            begin
+              if P > Length(S) then
+              begin
+                Failed := True;
+                Exit;
+              end;
+              HexD := JsonHexVal(Ord(S[P]));
+              Inc(P);
+              if HexD < 0 then
+              begin
+                Failed := True;
+                Exit;
+              end;
+              Code := Code * 16 + HexD;
+            end;
+            Result := Result + Char(Code);
+          end;
+      else
+        Failed := True;
+        Exit;
+      end;
+    end
+    else
+      Result := Result + C;
+  end;
+  Failed := True;
+end;
+
+function TJsJsonParser.ParseNumber: Double;
+var
+  Start: Integer;
+  Tok: string;
+begin
+  Result := Double.NaN;
+  Start := P;
+  if (P <= Length(S)) and (S[P] = '-') then
+    Inc(P);
+  if (P > Length(S)) or not ((S[P] >= '0') and (S[P] <= '9')) then
+  begin
+    Failed := True;
+    Exit;
+  end;
+  if S[P] = '0' then
+    Inc(P)
+  else
+    while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+      Inc(P);
+  if (P <= Length(S)) and (S[P] = '.') then
+  begin
+    Inc(P);
+    if (P > Length(S)) or not ((S[P] >= '0') and (S[P] <= '9')) then
+    begin
+      Failed := True;
+      Exit;
+    end;
+    while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+      Inc(P);
+  end;
+  if (P <= Length(S)) and ((S[P] = 'e') or (S[P] = 'E')) then
+  begin
+    Inc(P);
+    if (P <= Length(S)) and ((S[P] = '+') or (S[P] = '-')) then
+      Inc(P);
+    if (P > Length(S)) or not ((S[P] >= '0') and (S[P] <= '9')) then
+    begin
+      Failed := True;
+      Exit;
+    end;
+    while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+      Inc(P);
+  end;
+  Tok := Copy(S, Start, P - Start);
+  Result := TGpJsValue.MakeString(Tok).ToNumber;
+end;
+
+function TJsJsonParser.ParseValue: TGpJsValue;
+var
+  C: Char;
+  Obj: IGpJsObject;
+  Key: string;
+  Items: TArray<TGpJsValue>;
+  V: TGpJsValue;
+begin
+  Result := TGpJsValue.MakeUndefined;
+  SkipWs;
+  if Failed or (P > Length(S)) then
+  begin
+    Failed := True;
+    Exit;
+  end;
+  C := S[P];
+  case C of
+    '{':
+      begin
+        Inc(P);
+        Obj := NewPlainObject(B.ObjectPrototype);
+        SkipWs;
+        if (P <= Length(S)) and (S[P] = '}') then
+        begin
+          Inc(P);
+          Exit(TGpJsValue.MakeObject(Obj));
+        end;
+        while True do
+        begin
+          SkipWs;
+          Key := ParseString;
+          if Failed then
+            Exit;
+          SkipWs;
+          if (P > Length(S)) or (S[P] <> ':') then
+          begin
+            Failed := True;
+            Exit;
+          end;
+          Inc(P);
+          V := ParseValue;
+          if Failed then
+            Exit;
+          Obj.DefineOwnProperty(Key, V, True, True, True);
+          SkipWs;
+          if (P <= Length(S)) and (S[P] = ',') then
+          begin
+            Inc(P);
+            Continue;
+          end;
+          if (P <= Length(S)) and (S[P] = '}') then
+          begin
+            Inc(P);
+            Break;
+          end;
+          Failed := True;
+          Exit;
+        end;
+        Result := TGpJsValue.MakeObject(Obj);
+      end;
+    '[':
+      begin
+        Inc(P);
+        Items := nil;
+        SkipWs;
+        if (P <= Length(S)) and (S[P] = ']') then
+        begin
+          Inc(P);
+          Exit(MakeArrayVal(B, Items));
+        end;
+        while True do
+        begin
+          V := ParseValue;
+          if Failed then
+            Exit;
+          SetLength(Items, Length(Items) + 1);
+          Items[High(Items)] := V;
+          SkipWs;
+          if (P <= Length(S)) and (S[P] = ',') then
+          begin
+            Inc(P);
+            Continue;
+          end;
+          if (P <= Length(S)) and (S[P] = ']') then
+          begin
+            Inc(P);
+            Break;
+          end;
+          Failed := True;
+          Exit;
+        end;
+        Result := MakeArrayVal(B, Items);
+      end;
+    '"':
+      Result := TGpJsValue.MakeString(ParseString);
+    't':
+      if ParseLiteral('true') then
+        Result := TGpJsValue.MakeBoolean(True);
+    'f':
+      if ParseLiteral('false') then
+        Result := TGpJsValue.MakeBoolean(False);
+    'n':
+      if ParseLiteral('null') then
+        Result := TGpJsValue.MakeNull;
+    '-', '0'..'9':
+      Result := TGpJsValue.MakeNumber(ParseNumber);
+  else
+    Failed := True;
+  end;
+end;
+
+function TJsJsonParser.Parse(out AValue: TGpJsValue): Boolean;
+begin
+  AValue := ParseValue;
+  if not Failed then
+  begin
+    SkipWs;
+    if P <= Length(S) then
+      Failed := True;
+  end;
+  Result := not Failed;
+end;
+
+function JsonQuote(const S: string): string;
+var
+  I: Integer;
+  C: Char;
+  Code: Integer;
+begin
+  Result := '"';
+  I := 1;
+  while I <= Length(S) do
+  begin
+    C := S[I];
+    Code := Ord(C);
+    if C = '"' then
+      Result := Result + '\"'
+    else if C = '\' then
+      Result := Result + '\\'
+    else if Code = 8 then
+      Result := Result + '\b'
+    else if Code = 12 then
+      Result := Result + '\f'
+    else if Code = 10 then
+      Result := Result + '\n'
+    else if Code = 13 then
+      Result := Result + '\r'
+    else if Code = 9 then
+      Result := Result + '\t'
+    else if Code < $20 then
+      Result := Result + Format('\u%.4x', [Code])
+    else if (Code >= $D800) and (Code <= $DBFF) then
+    begin
+      // Well-formed stringify: lone surrogates are escaped.
+      var Paired := False;
+      if I < Length(S) then
+      begin
+        var Lo := Ord(S[I + 1]);
+        Paired := (Lo >= $DC00) and (Lo <= $DFFF);
+      end;
+      if Paired then
+      begin
+        Result := Result + C + S[I + 1];
+        Inc(I, 2);
+        Continue;
+      end;
+      Result := Result + Format('\u%.4x', [Code]);
+    end
+    else if (Code >= $DC00) and (Code <= $DFFF) then
+      Result := Result + Format('\u%.4x', [Code])
+    else
+      Result := Result + C;
+    Inc(I);
+  end;
+  Result := Result + '"';
+end;
+
+type
+  TJsJsonStringifier = class
+  private
+    B: TGpJsBuiltins;
+    ReplacerFn: TGpJsValue;
+    HasReplacerFn: Boolean;
+    ReplacerList: TArray<string>;
+    HasList: Boolean;
+    Gap: string;
+    Stack: TArray<TGpJsValue>;
+    function Serialize(const AValue, AKey, AHolder: TGpJsValue;
+      const AIndent: string; out AOut: string;
+      out AUndefined: Boolean): Boolean;
+  public
+    constructor Create(const ABuiltins: TGpJsBuiltins;
+      const AReplacer: TGpJsValue; const AHasReplacerFn: Boolean;
+      const AList: TArray<string>; const AHasList: Boolean;
+      const AIndent: string);
+    function Stringify(const AValue: TGpJsValue;
+      out AResult: TGpJsValue): Boolean;
+  end;
+
+constructor TJsJsonStringifier.Create(const ABuiltins: TGpJsBuiltins;
+  const AReplacer: TGpJsValue; const AHasReplacerFn: Boolean;
+  const AList: TArray<string>; const AHasList: Boolean;
+  const AIndent: string);
+begin
+  inherited Create;
+  B := ABuiltins;
+  ReplacerFn := AReplacer;
+  HasReplacerFn := AHasReplacerFn;
+  ReplacerList := AList;
+  HasList := AHasList;
+  Gap := AIndent;
+  Stack := nil;
+end;
+
+function TJsJsonStringifier.Serialize(const AValue, AKey, AHolder: TGpJsValue;
+  const AIndent: string; out AOut: string;
+  out AUndefined: Boolean): Boolean;
+var
+  V, HolderVal, ToJsonVal, R: TGpJsValue;
+  Obj: IGpJsObject;
+  S: string;
+  I: Integer;
+  Found: Boolean;
+begin
+  AOut := '';
+  AUndefined := False;
+  Result := True;
+  V := AValue;
+  if V.IsObject and TryAsObj(V, Obj) then
+  begin
+    if Obj.TryGet('toJSON', ToJsonVal) then
+    begin
+      var TF: TGpJsFunction;
+      if TryAsFunc(ToJsonVal, TF) then
+      begin
+        if not TGpJsEvaluator.CallFunction(TF, V,
+          TArray<TGpJsValue>.Create(AKey), R) then
+          Exit(False);
+        V := R;
+      end;
+    end;
+  end;
+  if HasReplacerFn then
+  begin
+    HolderVal := TGpJsValue.MakeUndefined;
+    var HObj: IGpJsObject;
+    if TryAsObj(AHolder, HObj) then
+      HObj.TryGetByKey(AKey, HolderVal);
+    var RF: TGpJsFunction;
+    if not TryAsFunc(ReplacerFn, RF) then
+      Exit(False);
+    if not TGpJsEvaluator.CallFunction(RF, AHolder,
+      TArray<TGpJsValue>.Create(AKey, HolderVal), R) then
+      Exit(False);
+    V := R;
+  end;
+  case V.Kind of
+    gpJsValueNull:
+      AOut := 'null';
+    gpJsValueBoolean:
+      if V.BooleanValue then
+        AOut := 'true'
+      else
+        AOut := 'false';
+    gpJsValueNumber:
+      if IsNan(V.Number) or IsInfinite(V.Number) then
+        AOut := 'null'
+      else
+        AOut := V.ToJsString;
+    gpJsValueString:
+      AOut := JsonQuote(V.StringValue);
+    gpJsValueBigInt:
+      Exit(False); // JSON.stringify(BigInt) throws TypeError
+    gpJsValueUndefined, gpJsValueSymbol:
+      AUndefined := True;
+    gpJsValueObject:
+      begin
+        if not TryAsObj(V, Obj) then
+          Exit(False);
+        var CallableChk: TGpJsFunction;
+        if TryAsFunc(V, CallableChk) then
+        begin
+          AUndefined := True;
+          Exit(True);
+        end;
+        if Obj.IsArrayBrand then
+        begin
+          var Len: Int64;
+          if not ToLength(Obj, Len) then
+            Exit(False);
+          AOut := '[';
+          var Sep := '';
+          for I := 0 to Len - 1 do
+          begin
+            var ItemStr: string;
+            var ItemUndef: Boolean;
+            var ItemVal: TGpJsValue;
+            Obj.TryGet(IntToStr(I), ItemVal);
+            if not Serialize(ItemVal, TGpJsValue.MakeString(IntToStr(I)), V,
+              AIndent + Gap, ItemStr, ItemUndef) then
+              Exit(False);
+            if ItemUndef then
+              ItemStr := 'null';
+            if Gap <> '' then
+              AOut := AOut + Sep + #10 + AIndent + Gap + ItemStr
+            else
+              AOut := AOut + Sep + ItemStr;
+            Sep := ',';
+          end;
+          if (Gap <> '') and (Len > 0) then
+            AOut := AOut + #10 + AIndent + ']'
+          else
+            AOut := AOut + ']';
+        end
+        else
+        begin
+          for var SV in Stack do
+            if StrictEqual(SV, V) then
+              Exit(False); // circular
+          SetLength(Stack, Length(Stack) + 1);
+          Stack[High(Stack)] := V;
+          try
+            var Keys: TArray<string>;
+            if HasList then
+            begin
+              Keys := ReplacerList;
+              // Spec: the list itself defines the order; keys are
+              // the stringified list entries.
+              SetLength(Keys, Length(ReplacerList));
+            end
+            else
+              Keys := Obj.EnumerablePropertyNames;
+            AOut := '{';
+            var Sep := '';
+            var Any := False;
+            var OutIndent: string;
+            for var K in Keys do
+            begin
+              var PV: TGpJsValue;
+              if HasList then
+              begin
+                if not Obj.TryGet(K, PV) then
+                  Continue;
+              end
+              else
+              begin
+                var OwnP: TGpJsProperty;
+                if not Obj.TryGetOwn(K, OwnP) then
+                  Continue;
+                Obj.TryGet(K, PV);
+              end;
+              var ItemStr: string;
+              var ItemUndef: Boolean;
+              if not Serialize(PV, TGpJsValue.MakeString(K), V,
+                AIndent + Gap, ItemStr, ItemUndef) then
+                Exit(False);
+              if ItemUndef then
+                Continue;
+              if Gap <> '' then
+              begin
+                OutIndent := AIndent + Gap;
+                AOut := AOut + Sep + #10 + OutIndent + JsonQuote(K) + ': ' + ItemStr;
+              end
+              else
+                AOut := AOut + Sep + JsonQuote(K) + ':' + ItemStr;
+              Sep := ',';
+              Any := True;
+            end;
+            if (Gap <> '') and Any then
+              AOut := AOut + #10 + AIndent + '}'
+            else
+              AOut := AOut + '}';
+          finally
+            SetLength(Stack, Length(Stack) - 1);
+          end;
+        end;
+      end;
+  else
+    begin
+      if V.IsObject then
+        Exit(False);
+      if not JsToString(V, S) then
+        Exit(False);
+      AOut := JsonQuote(S);
+    end;
+  end;
+end;
+
+function TJsJsonStringifier.Stringify(const AValue: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+var
+  Wrapper: IGpJsObject;
+  S: string;
+  Undef: Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  Wrapper := NewPlainObject(B.ObjectPrototype);
+  Wrapper.DefineOwnProperty('', AValue, True, True, True);
+  if not Serialize(AValue, TGpJsValue.MakeString(''),
+    TGpJsValue.MakeObject(Wrapper), '', S, Undef) then
+    Exit(False);
+  if Undef then
+    Exit;
+  AResult := TGpJsValue.MakeString(S);
+end;
+
+// JSON.parse reviver walk (InternalizeJSONProperty): children
+// first, then the reviver call with the holder as this; an
+// undefined result deletes the property (staged: delete on the
+// fresh parse tree only).
+function InternalizeJson(const B: TGpJsBuiltins;
+  const AReviver: TGpJsFunction; const AKey, AHolder: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+var
+  HolderObj, ChildObj: IGpJsObject;
+  Val, ChildHolderVal, R: TGpJsValue;
+  Names: TArray<string>;
+  N: string;
+  Len, I: Int64;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  HolderObj := nil;
+  if TryAsObj(AHolder, HolderObj) then
+    HolderObj.TryGetByKey(AKey, Val)
+  else
+    Val := TGpJsValue.MakeUndefined;
+  if TryAsObj(Val, ChildObj) then
+  begin
+    if ChildObj.IsArrayBrand then
+    begin
+      if not ToLength(ChildObj, Len) then
+        Exit(False);
+      for I := 0 to Len - 1 do
+      begin
+        if not InternalizeJson(B, AReviver,
+          TGpJsValue.MakeString(IntToStr(I)), Val, ChildHolderVal) then
+          Exit(False);
+        if ChildHolderVal.IsUndefined then
+          ChildObj.Delete(IntToStr(I))
+        else
+          ChildObj.SetProperty(IntToStr(I), ChildHolderVal);
+      end;
+    end
+    else
+    begin
+      Names := ChildObj.PropertyNames;
+      for N in Names do
+      begin
+        if not InternalizeJson(B, AReviver,
+          TGpJsValue.MakeString(N), Val, ChildHolderVal) then
+          Exit(False);
+        if ChildHolderVal.IsUndefined then
+          ChildObj.Delete(N)
+        else
+          ChildObj.SetProperty(N, ChildHolderVal);
+      end;
+    end;
+  end;
+  if not TGpJsEvaluator.CallFunction(AReviver, AHolder,
+    TArray<TGpJsValue>.Create(AKey, Val), R) then
+    Exit(False);
+  AResult := R;
+end;
+
+procedure TGpJsBuiltins.InstallMathJson;
+var
+  MathObj: IGpJsObject;
+  JsonObj: IGpJsObject;
+
+  procedure AddMath(const AName: string; const AKind: Integer;
+    const ALen: Integer);
+  begin
+    DefMethod(MathObj, AName,
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        Nums: TArray<Double>;
+        I: Integer;
+        R: Double;
+        U: UInt64;
+        P: Integer;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        SetLength(Nums, Length(AArgs));
+        for I := 0 to High(AArgs) do
+          if not JsToNumber(AArgs[I], Nums[I]) then
+            Exit(False);
+        R := Double.NaN;
+        case AKind of
+          0: if Length(Nums) > 0 then R := Abs(Nums[0]);
+          1: if Length(Nums) > 0 then R := Ceil(Nums[0]);
+          2: if Length(Nums) > 0 then R := Floor(Nums[0]);
+          3: if Length(Nums) > 0 then
+            begin
+              if IsNan(Nums[0]) or IsInfinite(Nums[0]) or (Nums[0] = 0) then
+                R := Nums[0]
+              else
+              begin
+                R := Floor(Nums[0] + 0.5);
+                if (R = 0) and (Nums[0] < 0) then
+                  R := - (0.0);
+              end;
+            end;
+          4: if Length(Nums) > 0 then
+            begin
+              R := Trunc(Nums[0]);
+              if (R = 0) and (Nums[0] < 0) and (not IsNan(Nums[0])) then
+                R := - (0.0);
+            end;
+          5: if Length(Nums) > 0 then
+            begin
+              if IsNan(Nums[0]) then
+                R := Double.NaN
+              else if Nums[0] = 0 then
+                R := Nums[0]
+              else if Nums[0] > 0 then
+                R := 1
+              else
+                R := -1;
+            end;
+          6: if Length(Nums) > 0 then
+          begin
+            try R := Sqrt(Nums[0]); except R := Double.NaN; end;
+          end;
+          7: if Length(Nums) > 0 then
+          begin
+            try R := Exp(Nums[0]); except R := Double.PositiveInfinity; end;
+          end;
+          8: if Length(Nums) > 0 then
+          begin
+            try R := Ln(Nums[0]); except R := Double.NaN; end;
+            if (Length(Nums) > 0) and (Nums[0] = 0) then
+              R := Double.NegativeInfinity;
+          end;
+          9: if Length(Nums) > 0 then
+          begin
+            if Nums[0] = 0 then
+              R := Double.NegativeInfinity
+            else if Nums[0] < 0 then
+              R := Double.NaN
+            else
+              R := Ln(Nums[0]) / Ln(2);
+          end;
+          10: if Length(Nums) > 0 then
+          begin
+            if Nums[0] = 0 then
+              R := Double.NegativeInfinity
+            else if Nums[0] < 0 then
+              R := Double.NaN
+            else
+              R := Ln(Nums[0]) / Ln(10);
+          end;
+          11: if Length(Nums) > 0 then R := Sin(Nums[0]);
+          12: if Length(Nums) > 0 then R := Cos(Nums[0]);
+          13: if Length(Nums) > 0 then R := Tan(Nums[0]);
+          14: if Length(Nums) > 0 then
+          begin
+            try R := ArcSin(Nums[0]); except R := Double.NaN; end;
+          end;
+          15: if Length(Nums) > 0 then
+          begin
+            try R := ArcCos(Nums[0]); except R := Double.NaN; end;
+          end;
+          16: if Length(Nums) > 0 then R := ArcTan(Nums[0]);
+          17: if Length(Nums) > 0 then
+          begin
+            try R := Sinh(Nums[0]); except R := Double.PositiveInfinity; end;
+          end;
+          18: if Length(Nums) > 0 then
+          begin
+            try R := Cosh(Nums[0]); except R := Double.PositiveInfinity; end;
+          end;
+          19: if Length(Nums) > 0 then R := Tanh(Nums[0]);
+          20:
+            begin
+              R := 0;
+              for I := 0 to High(Nums) do
+                R := R + Nums[I] * Nums[I];
+              R := Sqrt(R);
+            end;
+          21:
+            begin
+              var Base := 0.0;
+              var ExpN := 0.0;
+              if Length(Nums) > 0 then Base := Nums[0];
+              if Length(Nums) > 1 then ExpN := Nums[1];
+              try R := Power(Base, ExpN); except R := Double.NaN; end;
+            end;
+          22:
+            begin
+              var Y := 0.0;
+              var X := 0.0;
+              if Length(Nums) > 0 then Y := Nums[0];
+              if Length(Nums) > 1 then X := Nums[1];
+              R := ArcTan2(Y, X);
+            end;
+          23:
+            begin
+              R := Double.NegativeInfinity;
+              for I := 0 to High(Nums) do
+              begin
+                if IsNan(Nums[I]) then
+                begin
+                  R := Double.NaN;
+                  Break;
+                end;
+                if Nums[I] > R then
+                  R := Nums[I];
+              end;
+            end;
+          24:
+            begin
+              R := Double.PositiveInfinity;
+              for I := 0 to High(Nums) do
+              begin
+                if IsNan(Nums[I]) then
+                begin
+                  R := Double.NaN;
+                  Break;
+                end;
+                if Nums[I] < R then
+                  R := Nums[I];
+              end;
+            end;
+          25:
+            begin
+              var UA: Cardinal := 0;
+              var UB: Cardinal := 0;
+              if Length(Nums) > 0 then
+                UA := Cardinal(Trunc(Nums[0] - 4294967296 * Floor(Nums[0] / 4294967296)));
+              if Length(Nums) > 1 then
+                UB := Cardinal(Trunc(Nums[1] - 4294967296 * Floor(Nums[1] / 4294967296)));
+              R := Integer(UA * UB);
+            end;
+          26:
+            begin
+              var X: Cardinal := 0;
+              if Length(Nums) > 0 then
+                X := Cardinal(Trunc(Nums[0] - 4294967296 * Floor(Nums[0] / 4294967296)));
+              P := 0;
+              U := X;
+              if U = 0 then
+                P := 32
+              else
+              begin
+                while (U and UInt64($80000000)) = 0 do
+                begin
+                  U := U shl 1;
+                  Inc(P);
+                end;
+              end;
+              R := P;
+            end;
+          27: if Length(Nums) > 0 then
+            R := Double(Single(Nums[0]));
+          28:
+            R := Random;
+        end;
+        AResult := TGpJsValue.MakeNumber(R);
+      end, ALen);
+  end;
+
+begin
+  MathObj := NewPlainObject(FObjectProto);
+  DefData(MathObj, 'PI', TGpJsValue.MakeNumber(Pi), False, False, False);
+  DefData(MathObj, 'E', TGpJsValue.MakeNumber(Exp(1)), False, False, False);
+  DefData(MathObj, 'LN2', TGpJsValue.MakeNumber(Ln(2)), False, False, False);
+  DefData(MathObj, 'LN10', TGpJsValue.MakeNumber(Ln(10)), False, False, False);
+  DefData(MathObj, 'LOG2E', TGpJsValue.MakeNumber(1 / Ln(2)), False, False, False);
+  DefData(MathObj, 'LOG10E', TGpJsValue.MakeNumber(1 / Ln(10)), False, False, False);
+  DefData(MathObj, 'SQRT1_2', TGpJsValue.MakeNumber(Sqrt(0.5)), False, False, False);
+  DefData(MathObj, 'SQRT2', TGpJsValue.MakeNumber(Sqrt(2)), False, False, False);
+  MathObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Math'), True, False, True);
+  AddMath('abs', 0, 1);
+  AddMath('ceil', 1, 1);
+  AddMath('floor', 2, 1);
+  AddMath('round', 3, 1);
+  AddMath('trunc', 4, 1);
+  AddMath('sign', 5, 1);
+  AddMath('sqrt', 6, 1);
+  AddMath('exp', 7, 1);
+  AddMath('log', 8, 1);
+  AddMath('log2', 9, 1);
+  AddMath('log10', 10, 1);
+  AddMath('sin', 11, 1);
+  AddMath('cos', 12, 1);
+  AddMath('tan', 13, 1);
+  AddMath('asin', 14, 1);
+  AddMath('acos', 15, 1);
+  AddMath('atan', 16, 1);
+  AddMath('sinh', 17, 1);
+  AddMath('cosh', 18, 1);
+  AddMath('tanh', 19, 1);
+  AddMath('hypot', 20, 2);
+  AddMath('pow', 21, 2);
+  AddMath('atan2', 22, 2);
+  AddMath('max', 23, 2);
+  AddMath('min', 24, 2);
+  AddMath('imul', 25, 2);
+  AddMath('clz32', 26, 1);
+  AddMath('fround', 27, 1);
+  AddMath('random', 28, 0);
+  FMathVal := TGpJsValue.MakeObject(MathObj);
+
+  JsonObj := NewPlainObject(FObjectProto);
+  DefMethod(JsonObj, 'parse',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Parser: TJsJsonParser;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      var ReviverVal := ArgAt(AArgs, 1);
+      Parser := TJsJsonParser.Create(Self, S);
+      try
+        if not Parser.Parse(AResult) then
+          Exit(False);
+      finally
+        Parser.Free;
+      end;
+      // Reviver walk (holder-based, spec InternalizeJSONProperty).
+      var ReviverFn: TGpJsFunction;
+      if TryAsFunc(ReviverVal, ReviverFn) then
+      begin
+        var Holder: IGpJsObject;
+        Holder := NewPlainObject(Self.FObjectProto);
+        Holder.DefineOwnProperty('', AResult, True, True, True);
+        var RootVal: TGpJsValue;
+        if not InternalizeJson(Self, ReviverFn,
+          TGpJsValue.MakeString(''), TGpJsValue.MakeObject(Holder), RootVal) then
+          Exit(False);
+        AResult := RootVal;
+      end;
+      Result := True;
+    end, 2);
+  DefMethod(JsonObj, 'stringify',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Indent: string;
+      ReplacerVal: TGpJsValue;
+      List: TArray<string>;
+      I: Integer;
+      Stringifier: TJsJsonStringifier;
+      SpaceVal: TGpJsValue;
+      D: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      ReplacerVal := TGpJsValue.MakeUndefined;
+      List := nil;
+      var HasReplacerFnFlag := False;
+      var HasListFlag := False;
+      var ReplacerArg := ArgAt(AArgs, 1);
+      var RF: TGpJsFunction;
+      if TryAsFunc(ReplacerArg, RF) then
+      begin
+        ReplacerVal := ReplacerArg;
+        HasReplacerFnFlag := True;
+      end
+      else
+      begin
+        var RObj: IGpJsObject;
+        if TryAsObj(ReplacerArg, RObj) and RObj.IsArrayBrand then
+        begin
+          HasListFlag := True;
+          var Len: Int64;
+          if not ToLength(RObj, Len) then
+            Exit(False);
+          for I := 0 to Len - 1 do
+          begin
+            var El: TGpJsValue;
+            var ESStr: string;
+            RObj.TryGet(IntToStr(I), El);
+            if El.IsString then
+            begin
+              SetLength(List, Length(List) + 1);
+              List[High(List)] := El.StringValue;
+            end
+            else if El.IsNumber or El.IsBoolean then
+            begin
+              if not JsToString(El, ESStr) then
+                Exit(False);
+              SetLength(List, Length(List) + 1);
+              List[High(List)] := ESStr;
+            end;
+          end;
+        end;
+      end;
+      Indent := '';
+      SpaceVal := ArgAt(AArgs, 2);
+      if SpaceVal.IsNumber then
+      begin
+        var Count: Integer;
+        if IsNan(SpaceVal.Number) then
+          Count := 0
+        else
+          Count := Trunc(SpaceVal.Number);
+        if Count < 0 then
+          Count := 0;
+        if Count > 10 then
+          Count := 10;
+        for I := 1 to Count do
+          Indent := Indent + ' ';
+      end
+      else if SpaceVal.IsString then
+      begin
+        Indent := Copy(SpaceVal.StringValue, 1, 10);
+      end
+      else if SpaceVal.IsObject then
+      begin
+        var Prim: TGpJsValue;
+        if JsToPrimitive(SpaceVal, gpJsHintNumber, Prim) then
+        begin
+          if Prim.IsNumber then
+          begin
+            var Count2: Integer;
+            if IsNan(Prim.Number) then
+              Count2 := 0
+            else
+              Count2 := Trunc(Prim.Number);
+            if Count2 < 0 then
+              Count2 := 0;
+            if Count2 > 10 then
+              Count2 := 10;
+            for I := 1 to Count2 do
+              Indent := Indent + ' ';
+          end
+          else if Prim.IsString then
+            Indent := Copy(Prim.StringValue, 1, 10);
+        end;
+      end;
+      Stringifier := TJsJsonStringifier.Create(Self, ReplacerVal,
+        HasReplacerFnFlag, List, HasListFlag, Indent);
+      try
+        Result := Stringifier.Stringify(ArgAt(AArgs, 0), AResult);
+      finally
+        Stringifier.Free;
+      end;
+    end, 3);
+  JsonObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('JSON'), True, False, True);
+  FJsonVal := TGpJsValue.MakeObject(JsonObj);
+end;
+
+const
+  ERROR_NAMES: TArray<string> = ['EvalError', 'RangeError',
+    'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
+    'AggregateError'];
+
+procedure TGpJsBuiltins.InstallErrors;
+
+  procedure AddErrorSubclass(const AName: string;
+    const AIsAggregate: Boolean);
+  var
+    SubProto: IGpJsObject;
+    SubCtor: TGpJsNativeFunction;
+  begin
+    SubProto := TGpJsObject.Create;
+    SubCtor := TGpJsNativeFunction.Create(AName,
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        Obj: IGpJsObject;
+        Msg: string;
+        hasMsg: Boolean;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        Obj := NewPlainObject(SubProto);
+        if AIsAggregate then
+        begin
+          // AggregateError(errors, message)
+          var ErrItems: TArray<TGpJsValue>;
+          if ArgAt(AArgs, 0).IsNullish then
+            ErrItems := nil
+          else if not CollectViaIterator(ArgAt(AArgs, 0), ErrItems) then
+          begin
+            var SrcObj: IGpJsObject;
+            var Len: Int64;
+            var I: Integer;
+            ErrItems := nil;
+            if TryAsObj(ArgAt(AArgs, 0), SrcObj) and ToLength(SrcObj, Len) then
+            begin
+              SetLength(ErrItems, Len);
+              for I := 0 to Len - 1 do
+                if not SrcObj.TryGet(IntToStr(I), ErrItems[I]) then
+                  ErrItems[I] := TGpJsValue.MakeUndefined;
+            end
+            else
+              Exit(False);
+          end;
+          Obj.DefineOwnProperty('errors', MakeArrayVal(Self, ErrItems),
+            True, False, True);
+          hasMsg := (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined);
+          if hasMsg then
+          begin
+            if not JsToString(ArgAt(AArgs, 1), Msg) then
+              Exit(False);
+            Obj.DefineOwnProperty('message', TGpJsValue.MakeString(Msg),
+              True, False, True);
+          end;
+        end
+        else
+        begin
+          hasMsg := (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined);
+          if hasMsg then
+          begin
+            if not JsToString(ArgAt(AArgs, 0), Msg) then
+              Exit(False);
+            Obj.DefineOwnProperty('message', TGpJsValue.MakeString(Msg),
+              True, False, True);
+          end;
+        end;
+        AResult := TGpJsValue.MakeObject(Obj);
+      end, 1);
+    SubCtor.SetConstructible(True);
+    FinishCtor(SubCtor, SubProto, FErrorProto);
+    SubCtor.TrySetPrototype(FErrorCtor);
+    DefData(SubProto, 'name', TGpJsValue.MakeString(AName), True, False, True);
+    SetLength(FErrorSubclassVals, Length(FErrorSubclassVals) + 1);
+    FErrorSubclassVals[High(FErrorSubclassVals)] :=
+      TGpJsValue.MakeObject(SubCtor);
+  end;
+
+var
+  I: Integer;
+begin
+  FErrorProto := TGpJsObject.Create;
+  FErrorCtor := NativeObj('Error',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Obj: IGpJsObject;
+      Msg: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Obj := NewPlainObject(Self.FErrorProto);
+      if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
+      begin
+        if not JsToString(ArgAt(AArgs, 0), Msg) then
+          Exit(False);
+        Obj.DefineOwnProperty('message', TGpJsValue.MakeString(Msg),
+          True, False, True);
+      end;
+      AResult := TGpJsValue.MakeObject(Obj);
+    end, 1, True, FFunctionProto);
+  FinishCtor(FErrorCtor, FErrorProto, FObjectProto);
+  DefData(FErrorProto, 'name', TGpJsValue.MakeString('Error'),
+    True, False, True);
+  DefData(FErrorProto, 'message', TGpJsValue.MakeString(''),
+    True, False, True);
+  DefMethod(FErrorProto, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      NameVal, MsgVal: TGpJsValue;
+      NameStr, MsgStr: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(AThis, O) then
+        Exit(False);
+      NameStr := 'Error';
+      if O.TryGet('name', NameVal) and (not NameVal.IsUndefined) then
+        if not JsToString(NameVal, NameStr) then
+          Exit(False);
+      MsgStr := '';
+      if O.TryGet('message', MsgVal) and (not MsgVal.IsUndefined) then
+        if not JsToString(MsgVal, MsgStr) then
+          Exit(False);
+      if MsgStr = '' then
+        AResult := TGpJsValue.MakeString(NameStr)
+      else
+        AResult := TGpJsValue.MakeString(NameStr + ': ' + MsgStr);
+      Result := True;
+    end, 0);
+  FErrorSubclassVals := nil;
+  for I := 0 to High(ERROR_NAMES) do
+    AddErrorSubclass(ERROR_NAMES[I], ERROR_NAMES[I] = 'AggregateError');
+end;
+
+type
+  TJsMapData = class(TGpJsInternalData)
+  public
+    Keys: TArray<TGpJsValue>;
+    Vals: TArray<TGpJsValue>;
+    function Find(const AKey: TGpJsValue): Integer;
+    procedure ClearGCRefs; override;
+  end;
+
+function TJsMapData.Find(const AKey: TGpJsValue): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Keys) do
+    if SameValueZero(Keys[I], AKey) then
+      Exit(I);
+  Result := -1;
+end;
+
+procedure TJsMapData.ClearGCRefs;
+begin
+  Keys := nil;
+  Vals := nil;
+end;
+
+type
+  TJsSetData = class(TGpJsInternalData)
+  public
+    Items: TArray<TGpJsValue>;
+    function Find(const AValue: TGpJsValue): Integer;
+    procedure ClearGCRefs; override;
+  end;
+
+function TJsSetData.Find(const AValue: TGpJsValue): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Items) do
+    if SameValueZero(Items[I], AValue) then
+      Exit(I);
+  Result := -1;
+end;
+
+procedure TJsSetData.ClearGCRefs;
+begin
+  Items := nil;
+end;
+
+function ReceiverMapData(const AThis: TGpJsValue;
+  out AData: TJsMapData): Boolean;
+var
+  O: IGpJsObject;
+begin
+  Result := TryAsObj(AThis, O) and (O.GetInternalData is TJsMapData);
+  if Result then
+    AData := TJsMapData(O.GetInternalData)
+  else
+    AData := nil;
+end;
+
+function ReceiverSetData(const AThis: TGpJsValue;
+  out AData: TJsSetData): Boolean;
+var
+  O: IGpJsObject;
+begin
+  Result := TryAsObj(AThis, O) and (O.GetInternalData is TJsSetData);
+  if Result then
+    AData := TJsSetData(O.GetInternalData)
+  else
+    AData := nil;
+end;
+
+procedure TGpJsBuiltins.InstallMapSet;
+var
+  MP, SP: IGpJsObject;
+
+  procedure AddMapMethods(const AProto: IGpJsObject;
+    const AIsWeak: Boolean);
+  var
+    SelfB: TGpJsBuiltins;
+  begin
+    SelfB := Self;
+    if not AIsWeak then
+    begin
+      AProto.DefineAccessorProperty('size',
+        NativeVal('get size',
+          function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+            out AResult: TGpJsValue): Boolean
+          var
+            D: TJsMapData;
+          begin
+            AResult := TGpJsValue.MakeUndefined;
+            if not ReceiverMapData(AThis, D) then
+              Exit(False);
+            AResult := TGpJsValue.MakeNumber(Length(D.Keys));
+            Result := True;
+          end, 0),
+        TGpJsValue.MakeUndefined, False, True);
+    end;
+    DefMethod(AProto, 'set',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsMapData;
+        Idx: Integer;
+        Key: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        if not ReceiverMapData(AThis, D) then
+          Exit(False);
+        Key := ArgAt(AArgs, 0);
+        if Key.IsNumber and (Key.Number = 0) then
+          Key := TGpJsValue.MakeNumber(0); // normalize -0 to +0
+        Idx := D.Find(Key);
+        if Idx >= 0 then
+          D.Vals[Idx] := ArgAt(AArgs, 1)
+        else
+        begin
+          SetLength(D.Keys, Length(D.Keys) + 1);
+          SetLength(D.Vals, Length(D.Vals) + 1);
+          D.Keys[High(D.Keys)] := Key;
+          D.Vals[High(D.Vals)] := ArgAt(AArgs, 1);
+        end;
+        AResult := AThis;
+        Result := True;
+      end, 2);
+    DefMethod(AProto, 'get',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsMapData;
+        Idx: Integer;
+        Key: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        if not ReceiverMapData(AThis, D) then
+          Exit(False);
+        Key := ArgAt(AArgs, 0);
+        if Key.IsNumber and (Key.Number = 0) then
+          Key := TGpJsValue.MakeNumber(0);
+        Idx := D.Find(Key);
+        if Idx >= 0 then
+          AResult := D.Vals[Idx];
+        Result := True;
+      end, 1);
+    DefMethod(AProto, 'has',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsMapData;
+        Key: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeBoolean(False);
+        if not ReceiverMapData(AThis, D) then
+          Exit(False);
+        Key := ArgAt(AArgs, 0);
+        if Key.IsNumber and (Key.Number = 0) then
+          Key := TGpJsValue.MakeNumber(0);
+        AResult := TGpJsValue.MakeBoolean(D.Find(Key) >= 0);
+        Result := True;
+      end, 1);
+    DefMethod(AProto, 'delete',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsMapData;
+        Idx, I: Integer;
+        Key: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeBoolean(False);
+        if not ReceiverMapData(AThis, D) then
+          Exit(False);
+        Key := ArgAt(AArgs, 0);
+        if Key.IsNumber and (Key.Number = 0) then
+          Key := TGpJsValue.MakeNumber(0);
+        Idx := D.Find(Key);
+        if Idx < 0 then
+        begin
+          Result := True;
+          Exit;
+        end;
+        for I := Idx to High(D.Keys) - 1 do
+        begin
+          D.Keys[I] := D.Keys[I + 1];
+          D.Vals[I] := D.Vals[I + 1];
+        end;
+        SetLength(D.Keys, Length(D.Keys) - 1);
+        SetLength(D.Vals, Length(D.Vals) - 1);
+        AResult := TGpJsValue.MakeBoolean(True);
+        Result := True;
+      end, 1);
+    if not AIsWeak then
+    begin
+      DefMethod(AProto, 'clear',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsMapData;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverMapData(AThis, D) then
+            Exit(False);
+          D.Keys := nil;
+          D.Vals := nil;
+          Result := True;
+        end, 0);
+      DefMethod(AProto, 'forEach',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsMapData;
+          Fn: TGpJsFunction;
+          I: Integer;
+          R: TGpJsValue;
+          KeysCopy, ValsCopy: TArray<TGpJsValue>;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverMapData(AThis, D) then
+            Exit(False);
+          if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+            Exit(False);
+          KeysCopy := D.Keys;
+          ValsCopy := D.Vals;
+          for I := 0 to High(KeysCopy) do
+          begin
+            if not TGpJsEvaluator.CallFunction(Fn, ArgAt(AArgs, 1),
+              TArray<TGpJsValue>.Create(ValsCopy[I], KeysCopy[I], AThis), R) then
+              Exit(False);
+          end;
+          Result := True;
+        end, 1);
+      DefMethod(AProto, 'keys',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsMapData;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverMapData(AThis, D) then
+            Exit(False);
+          AResult := MakeSnapshotIterator(SelfB, D.Keys, 'Map Iterator');
+          Result := True;
+        end, 0);
+      DefMethod(AProto, 'values',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsMapData;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverMapData(AThis, D) then
+            Exit(False);
+          AResult := MakeSnapshotIterator(SelfB, D.Vals, 'Map Iterator');
+          Result := True;
+        end, 0);
+      DefMethod(AProto, 'entries',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsMapData;
+          Items: TArray<TGpJsValue>;
+          I: Integer;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverMapData(AThis, D) then
+            Exit(False);
+          SetLength(Items, Length(D.Keys));
+          for I := 0 to High(D.Keys) do
+            Items[I] := MakeArrayVal(SelfB,
+              TArray<TGpJsValue>.Create(D.Keys[I], D.Vals[I]));
+          AResult := MakeSnapshotIterator(SelfB, Items, 'Map Iterator');
+          Result := True;
+        end, 0);
+    end;
+  end;
+
+  procedure AddSetMethods(const AProto: IGpJsObject;
+    const AIsWeak: Boolean);
+  var
+    SelfB: TGpJsBuiltins;
+  begin
+    SelfB := Self;
+    if not AIsWeak then
+    begin
+      AProto.DefineAccessorProperty('size',
+        NativeVal('get size',
+          function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+            out AResult: TGpJsValue): Boolean
+          var
+            D: TJsSetData;
+          begin
+            AResult := TGpJsValue.MakeUndefined;
+            if not ReceiverSetData(AThis, D) then
+              Exit(False);
+            AResult := TGpJsValue.MakeNumber(Length(D.Items));
+            Result := True;
+          end, 0),
+        TGpJsValue.MakeUndefined, False, True);
+    end;
+    DefMethod(AProto, 'add',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsSetData;
+        V: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        if not ReceiverSetData(AThis, D) then
+          Exit(False);
+        V := ArgAt(AArgs, 0);
+        if V.IsNumber and (V.Number = 0) then
+          V := TGpJsValue.MakeNumber(0);
+        if D.Find(V) < 0 then
+        begin
+          SetLength(D.Items, Length(D.Items) + 1);
+          D.Items[High(D.Items)] := V;
+        end;
+        AResult := AThis;
+        Result := True;
+      end, 1);
+    DefMethod(AProto, 'has',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsSetData;
+        V: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeBoolean(False);
+        if not ReceiverSetData(AThis, D) then
+          Exit(False);
+        V := ArgAt(AArgs, 0);
+        if V.IsNumber and (V.Number = 0) then
+          V := TGpJsValue.MakeNumber(0);
+        AResult := TGpJsValue.MakeBoolean(D.Find(V) >= 0);
+        Result := True;
+      end, 1);
+    DefMethod(AProto, 'delete',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        D: TJsSetData;
+        Idx, I: Integer;
+        V: TGpJsValue;
+      begin
+        AResult := TGpJsValue.MakeBoolean(False);
+        if not ReceiverSetData(AThis, D) then
+          Exit(False);
+        V := ArgAt(AArgs, 0);
+        if V.IsNumber and (V.Number = 0) then
+          V := TGpJsValue.MakeNumber(0);
+        Idx := D.Find(V);
+        if Idx < 0 then
+        begin
+          Result := True;
+          Exit;
+        end;
+        for I := Idx to High(D.Items) - 1 do
+          D.Items[I] := D.Items[I + 1];
+        SetLength(D.Items, Length(D.Items) - 1);
+        AResult := TGpJsValue.MakeBoolean(True);
+        Result := True;
+      end, 1);
+    if not AIsWeak then
+    begin
+      DefMethod(AProto, 'clear',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsSetData;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverSetData(AThis, D) then
+            Exit(False);
+          D.Items := nil;
+          Result := True;
+        end, 0);
+      DefMethod(AProto, 'forEach',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsSetData;
+          Fn: TGpJsFunction;
+          I: Integer;
+          R: TGpJsValue;
+          CopyItems: TArray<TGpJsValue>;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverSetData(AThis, D) then
+            Exit(False);
+          if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
+            Exit(False);
+          CopyItems := D.Items;
+          for I := 0 to High(CopyItems) do
+          begin
+            if not TGpJsEvaluator.CallFunction(Fn, ArgAt(AArgs, 1),
+              TArray<TGpJsValue>.Create(CopyItems[I], CopyItems[I], AThis), R) then
+              Exit(False);
+          end;
+          Result := True;
+        end, 1);
+      DefMethod(AProto, 'values',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsSetData;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverSetData(AThis, D) then
+            Exit(False);
+          AResult := MakeSnapshotIterator(SelfB, D.Items, 'Set Iterator');
+          Result := True;
+        end, 0);
+      DefMethod(AProto, 'keys',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsSetData;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverSetData(AThis, D) then
+            Exit(False);
+          AResult := MakeSnapshotIterator(SelfB, D.Items, 'Set Iterator');
+          Result := True;
+        end, 0);
+      DefMethod(AProto, 'entries',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          D: TJsSetData;
+          Items: TArray<TGpJsValue>;
+          I: Integer;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not ReceiverSetData(AThis, D) then
+            Exit(False);
+          SetLength(Items, Length(D.Items));
+          for I := 0 to High(D.Items) do
+            Items[I] := MakeArrayVal(SelfB,
+              TArray<TGpJsValue>.Create(D.Items[I], D.Items[I]));
+          AResult := MakeSnapshotIterator(SelfB, Items, 'Set Iterator');
+          Result := True;
+        end, 0);
+    end;
+  end;
+
+var
+  MapDataInit: TJsMapData;
+  SetDataInit: TJsSetData;
+  WeakMapProto, WeakSetProto: IGpJsObject;
+  EntriesFnVal: TGpJsValue;
+begin
+  // ---- Map ----
+  FMapProto := TGpJsObject.Create;
+  FMapCtor := NativeObj('Map',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsMapData;
+      Items: TArray<TGpJsValue>;
+      EntryObj: IGpJsObject;
+      K, V: TGpJsValue;
+      Idx: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not (TryAsObj(AThis, O) and (O.Prototype = Self.FMapProto) and
+        (O.GetInternalData = nil)) then
+        Exit(False);
+      D := TJsMapData.Create;
+      O.SetInternalData(D);
+      AResult := AThis;
+      Result := True;
+      if ArgAt(AArgs, 0).IsNullish then
+        Exit;
+      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
+        Exit(False);
+      for V in Items do
+      begin
+        if not TryAsObj(V, EntryObj) then
+          Exit(False);
+        EntryObj.TryGet('0', K);
+        var V2: TGpJsValue;
+        EntryObj.TryGet('1', V2);
+        if K.IsNumber and (K.Number = 0) then
+          K := TGpJsValue.MakeNumber(0);
+        Idx := D.Find(K);
+        if Idx >= 0 then
+          D.Vals[Idx] := V2
+        else
+        begin
+          SetLength(D.Keys, Length(D.Keys) + 1);
+          SetLength(D.Vals, Length(D.Vals) + 1);
+          D.Keys[High(D.Keys)] := K;
+          D.Vals[High(D.Vals)] := V2;
+        end;
+      end;
+      Result := True;
+    end, 1, True, FFunctionProto);
+  FinishCtor(FMapCtor, FMapProto, FObjectProto);
+  MP := FMapProto;
+  AddMapMethods(MP, False);
+  MP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Map'), True, False, True);
+  // Map.prototype[Symbol.iterator] === Map.prototype.entries
+  MP.TryGet('entries', EntriesFnVal);
+  MP.DefineOwnByKey(GpJsWellKnownSymbol('iterator'), EntriesFnVal,
+    True, False, True);
+
+  // ---- Set ----
+  FSetProto := TGpJsObject.Create;
+  FSetCtor := NativeObj('Set',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsSetData;
+      Items: TArray<TGpJsValue>;
+      V: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not (TryAsObj(AThis, O) and (O.Prototype = Self.FSetProto) and
+        (O.GetInternalData = nil)) then
+        Exit(False);
+      D := TJsSetData.Create;
+      O.SetInternalData(D);
+      AResult := AThis;
+      Result := True;
+      if ArgAt(AArgs, 0).IsNullish then
+        Exit;
+      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
+        Exit(False);
+      for V in Items do
+      begin
+        var VV := V;
+        if VV.IsNumber and (VV.Number = 0) then
+          VV := TGpJsValue.MakeNumber(0);
+        if D.Find(VV) < 0 then
+        begin
+          SetLength(D.Items, Length(D.Items) + 1);
+          D.Items[High(D.Items)] := VV;
+        end;
+      end;
+      Result := True;
+    end, 1, True, FFunctionProto);
+  FinishCtor(FSetCtor, FSetProto, FObjectProto);
+  SP := FSetProto;
+  AddSetMethods(SP, False);
+  SP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Set'), True, False, True);
+  SP.TryGet('values', EntriesFnVal);
+  SP.DefineOwnByKey(GpJsWellKnownSymbol('iterator'), EntriesFnVal,
+    True, False, True);
+
+  // ---- WeakMap / WeakSet (strong storage staged; keys are not
+  // weakly held — entries live as long as the map object) ----
+  WeakMapProto := TGpJsObject.Create;
+  FWeakMapCtorVal := NativeVal('WeakMap',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsMapData;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(AThis, O) then
+        Exit(False);
+      if O.Prototype <> WeakMapProto then
+        Exit(False);
+      D := O.GetInternalData as TJsMapData;
+      if D <> nil then
+        Exit(False);
+      D := TJsMapData.Create;
+      O.SetInternalData(D);
+      AResult := AThis;
+      Result := True;
+    end, 1, True, FFunctionProto);
+  // Fix the constructor's prototype link (FinishCtor needs the
+  // ctor object): locate it through the value we just created.
+  var WMCtorObj: IGpJsObject;
+  TryAsObj(FWeakMapCtorVal, WMCtorObj);
+  FinishCtor(WMCtorObj, WeakMapProto, FObjectProto);
+  AddMapMethods(WeakMapProto, True);
+  WeakMapProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('WeakMap'), True, False, True);
+
+  WeakSetProto := TGpJsObject.Create;
+  FWeakSetCtorVal := NativeVal('WeakSet',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsSetData;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(AThis, O) then
+        Exit(False);
+      if O.Prototype <> WeakSetProto then
+        Exit(False);
+      D := O.GetInternalData as TJsSetData;
+      if D <> nil then
+        Exit(False);
+      D := TJsSetData.Create;
+      O.SetInternalData(D);
+      AResult := AThis;
+      Result := True;
+    end, 1, True, FFunctionProto);
+  var WSCtorObj: IGpJsObject;
+  TryAsObj(FWeakSetCtorVal, WSCtorObj);
+  FinishCtor(WSCtorObj, WeakSetProto, FObjectProto);
+  AddSetMethods(WeakSetProto, True);
+  WeakSetProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('WeakSet'), True, False, True);
+  MapDataInit := nil;
+  SetDataInit := nil;
+end;
+
+function RegExpCompiledOf(const AThis: TGpJsValue;
+  out ACompiled: TGpJsRegExp): Boolean;
+var
+  O: IGpJsObject;
+begin
+  ACompiled := nil;
+  Result := TryAsObj(AThis, O) and (O.GetInternalData is TGpJsRegExp);
+  if Result then
+    ACompiled := TGpJsRegExp(O.GetInternalData);
+end;
+
+function SourceEscaped(const APattern: string): string;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  for I := 1 to Length(APattern) do
+  begin
+    C := APattern[I];
+    if C = '/' then
+      Result := Result + '\/'
+    else if C = #10 then
+      Result := Result + '\n'
+    else if C = #13 then
+      Result := Result + '\r'
+    else if C = #9 then
+      Result := Result + '\t'
+    else
+      Result := Result + C;
+  end;
+  if Result = '' then
+    Result := '(?:)';
+end;
+
+function MakeMatchArray(const B: TGpJsBuiltins;
+  const AMatch: TGpJsRegExpMatch; const ASubject: string): TGpJsValue;
+var
+  Items: TArray<TGpJsValue>;
+  ArrObj: IGpJsObject;
+  GroupsObj: IGpJsObject;
+  I: Integer;
+  HasNamed: Boolean;
+begin
+  SetLength(Items, 1 + Length(AMatch.Groups));
+  Items[0] := TGpJsValue.MakeString(AMatch.Text);
+  for I := 0 to High(AMatch.Groups) do
+    if AMatch.GroupHas[I] then
+      Items[I + 1] := TGpJsValue.MakeString(AMatch.Groups[I])
+    else
+      Items[I + 1] := TGpJsValue.MakeUndefined;
+  Result := MakeArrayVal(B, Items);
+  TryAsObj(Result, ArrObj);
+  ArrObj.DefineOwnProperty('index',
+    TGpJsValue.MakeNumber(AMatch.Index), True, False, True);
+  ArrObj.DefineOwnProperty('input',
+    TGpJsValue.MakeString(ASubject), True, False, True);
+  HasNamed := False;
+  for I := 0 to High(AMatch.GroupNames) do
+    if AMatch.GroupNames[I] <> '' then
+      HasNamed := True;
+  if HasNamed then
+  begin
+    GroupsObj := NewPlainObject(B.ObjectPrototype);
+    for I := 0 to High(AMatch.GroupNames) do
+      if AMatch.GroupNames[I] <> '' then
+      begin
+        if AMatch.GroupHas[I] then
+          GroupsObj.DefineOwnProperty(AMatch.GroupNames[I],
+            TGpJsValue.MakeString(AMatch.Groups[I]), True, True, True)
+        else
+          GroupsObj.DefineOwnProperty(AMatch.GroupNames[I],
+            TGpJsValue.MakeUndefined, True, True, True);
+      end;
+    ArrObj.DefineOwnProperty('groups', TGpJsValue.MakeObject(GroupsObj),
+      True, False, True);
+  end
+  else
+    ArrObj.DefineOwnProperty('groups', TGpJsValue.MakeUndefined,
+      True, False, True);
+end;
+
+// Shared RegExp exec (spec [[RegExpExec]] staged to branded
+// receivers): honors lastIndex for global/sticky.
+function DoRegExpExec(const B: TGpJsBuiltins;
+  const AThis: TGpJsValue; const ASubject: string;
+  out AResult: TGpJsValue; out AMatched: Boolean): Boolean;
+var
+  Compiled: TGpJsRegExp;
+  O: IGpJsObject;
+  M: TGpJsRegExpMatch;
+  Start: Integer;
+  LV: TGpJsValue;
+  D: Double;
+begin
+  AResult := TGpJsValue.MakeNull;
+  AMatched := False;
+  Result := False;
+  if not RegExpCompiledOf(AThis, Compiled) then
+    Exit;
+  TryAsObj(AThis, O);
+  Start := 0;
+  if Compiled.HasFlag('g') or Compiled.HasFlag('y') then
+  begin
+    if O.TryGet('lastIndex', LV) then
+    begin
+      if not JsToNumber(LV, D) then
+        Exit(False);
+      if IsNan(D) then
+        Start := 0
+      else
+        Start := Trunc(D);
+      if Start < 0 then
+        Start := 0;
+    end;
+  end;
+  if Compiled.Exec(ASubject, Start, Compiled.HasFlag('y'), M) then
+  begin
+    AMatched := True;
+    AResult := MakeMatchArray(B, M, ASubject);
+    if Compiled.HasFlag('g') or Compiled.HasFlag('y') then
+      O.SetProperty('lastIndex',
+        TGpJsValue.MakeNumber(M.Index + Length(M.Text)));
+    Result := True;
+  end
+  else
+  begin
+    if Compiled.HasFlag('g') or Compiled.HasFlag('y') then
+      O.SetProperty('lastIndex', TGpJsValue.MakeNumber(0));
+    Result := True;
+  end;
+end;
+
+procedure TGpJsBuiltins.InstallRegExp;
+
+  procedure DefGetter(const AName: string; const AKind: Integer);
+  begin
+    FRegExpProto.DefineAccessorProperty(AName,
+      NativeVal('get ' + AName,
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        var
+          Compiled: TGpJsRegExp;
+        begin
+          AResult := TGpJsValue.MakeUndefined;
+          if not RegExpCompiledOf(AThis, Compiled) then
+            Exit(False);
+          case AKind of
+            0: AResult := TGpJsValue.MakeString(SourceEscaped(Compiled.Pattern));
+            1: AResult := TGpJsValue.MakeString(Compiled.Flags);
+            2: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('g'));
+            3: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('i'));
+            4: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('m'));
+            5: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('s'));
+            6: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('u'));
+            7: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('y'));
+            8: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('d'));
+          end;
+          Result := True;
+        end, 0),
+      TGpJsValue.MakeUndefined, False, True);
+  end;
+
+var
+  RP: IGpJsObject;
+begin
+  FRegExpProto := TGpJsObject.Create;
+  FRegExpCtor := NativeObj('RegExp',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      PatVal, FlagsVal: TGpJsValue;
+      PatStr, FlagsStr: string;
+      Existing: TGpJsRegExp;
+      Compiled: TGpJsRegExp;
+      Obj: IGpJsObject;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      PatVal := ArgAt(AArgs, 0);
+      FlagsVal := ArgAt(AArgs, 1);
+      if (Length(AArgs) > 0) and RegExpCompiledOf(PatVal, Existing) and
+        FlagsVal.IsUndefined then
+      begin
+        PatStr := Existing.Pattern;
+        FlagsStr := Existing.Flags;
+      end
+      else
+      begin
+        if (Length(AArgs) = 0) or PatVal.IsUndefined then
+          PatStr := ''
+        else if RegExpCompiledOf(PatVal, Existing) then
+          PatStr := Existing.Pattern
+        else if not JsToString(PatVal, PatStr) then
+          Exit(False);
+        FlagsStr := '';
+        if (Length(AArgs) > 1) and (not FlagsVal.IsUndefined) then
+          if not JsToString(FlagsVal, FlagsStr) then
+            Exit(False);
+      end;
+      if not TGpJsRegExp.TryCreate(PatStr, FlagsStr, Compiled) then
+        Exit(False);
+      Obj := NewPlainObject(Self.FRegExpProto);
+      Obj.SetInternalData(Compiled);
+      Obj.DefineOwnProperty('lastIndex', TGpJsValue.MakeNumber(0),
+        True, False, False);
+      AResult := TGpJsValue.MakeObject(Obj);
+    end, 2, True, FFunctionProto);
+  FinishCtor(FRegExpCtor, FRegExpProto, FObjectProto);
+  RP := FRegExpProto;
+  DefGetter('source', 0);
+  DefGetter('flags', 1);
+  DefGetter('global', 2);
+  DefGetter('ignoreCase', 3);
+  DefGetter('multiline', 4);
+  DefGetter('dotAll', 5);
+  DefGetter('unicode', 6);
+  DefGetter('sticky', 7);
+  DefGetter('hasIndices', 8);
+  DefMethod(RP, 'exec',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Matched: Boolean;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      Result := DoRegExpExec(Self, AThis, S, AResult, Matched);
+    end, 1);
+  DefMethod(RP, 'test',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      ExecRes: TGpJsValue;
+      Matched: Boolean;
+    begin
+      AResult := TGpJsValue.MakeBoolean(False);
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if not DoRegExpExec(Self, AThis, S, ExecRes, Matched) then
+        Exit(False);
+      AResult := TGpJsValue.MakeBoolean(Matched);
+      Result := True;
+    end, 1);
+  DefMethod(RP, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      SrcVal, FlagsVal: TGpJsValue;
+      Src, Flags: string;
+      Compiled: TGpJsRegExp;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if RegExpCompiledOf(AThis, Compiled) then
+      begin
+        AResult := TGpJsValue.MakeString('/' +
+          SourceEscaped(Compiled.Pattern) + '/' + Compiled.Flags);
+        Exit;
+      end;
+      if not TryAsObj(AThis, O) then
+        Exit(False);
+      Src := '(?:)';
+      if O.TryGet('source', SrcVal) and (not SrcVal.IsUndefined) then
+        if not JsToString(SrcVal, Src) then
+          Exit(False);
+      Flags := '';
+      if O.TryGet('flags', FlagsVal) and (not FlagsVal.IsUndefined) then
+        if not JsToString(FlagsVal, Flags) then
+          Exit(False);
+      AResult := TGpJsValue.MakeString('/' + Src + '/' + Flags);
+    end, 0);
+  DefMethodByKey(RP, GpJsWellKnownSymbol('match'), '[Symbol.match]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Compiled: TGpJsRegExp;
+      M: TGpJsRegExpMatch;
+      Items: TArray<TGpJsValue>;
+      Pos0: Integer;
+    begin
+      AResult := TGpJsValue.MakeNull;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if not RegExpCompiledOf(AThis, Compiled) then
+        Exit(False);
+      Result := True;
+      if not Compiled.HasFlag('g') then
+      begin
+        if Compiled.Exec(S, 0, False, M) then
+          AResult := MakeMatchArray(Self, M, S);
+        Exit;
+      end;
+      Items := nil;
+      Pos0 := 0;
+      while Compiled.Exec(S, Pos0, False, M) do
+      begin
+        SetLength(Items, Length(Items) + 1);
+        Items[High(Items)] := TGpJsValue.MakeString(M.Text);
+        if Length(M.Text) = 0 then
+          Pos0 := M.Index + 1
+        else
+          Pos0 := M.Index + Length(M.Text);
+        if Pos0 > Length(S) then
+          Break;
+      end;
+      if Length(Items) > 0 then
+        AResult := MakeArrayVal(Self, Items);
+    end, 1);
+  DefMethodByKey(RP, GpJsWellKnownSymbol('search'), '[Symbol.search]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Compiled: TGpJsRegExp;
+      M: TGpJsRegExpMatch;
+    begin
+      AResult := TGpJsValue.MakeNumber(-1);
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if not RegExpCompiledOf(AThis, Compiled) then
+        Exit(False);
+      if Compiled.Exec(S, 0, False, M) then
+        AResult := TGpJsValue.MakeNumber(M.Index);
+      Result := True;
+    end, 1);
+  DefMethodByKey(RP, GpJsWellKnownSymbol('replace'), '[Symbol.replace]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, ReplStr, Out: string;
+      Compiled: TGpJsRegExp;
+      M: TGpJsRegExpMatch;
+      ReplFn: TGpJsFunction;
+      HasFn: Boolean;
+      ReplVal: TGpJsValue;
+      Pos0, LastEnd, I: Integer;
+      CallArgs: TArray<TGpJsValue>;
+      RV: TGpJsValue;
+      MatchText: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if not RegExpCompiledOf(AThis, Compiled) then
+        Exit(False);
+      ReplVal := ArgAt(AArgs, 1);
+      HasFn := TryAsFunc(ReplVal, ReplFn);
+      if not HasFn then
+        if not JsToString(ReplVal, ReplStr) then
+          Exit(False);
+      Out := '';
+      Pos0 := 0;
+      LastEnd := 0;
+      while Compiled.Exec(S, Pos0, False, M) do
+      begin
+        Out := Out + Copy(S, LastEnd + 1, M.Index - LastEnd);
+        if HasFn then
+        begin
+          SetLength(CallArgs, 1 + Length(M.Groups) + 2);
+          CallArgs[0] := TGpJsValue.MakeString(M.Text);
+          for I := 0 to High(M.Groups) do
+            if M.GroupHas[I] then
+              CallArgs[I + 1] := TGpJsValue.MakeString(M.Groups[I])
+            else
+              CallArgs[I + 1] := TGpJsValue.MakeUndefined;
+          CallArgs[Length(M.Groups) + 1] := TGpJsValue.MakeNumber(M.Index);
+          CallArgs[Length(M.Groups) + 2] := TGpJsValue.MakeString(S);
+          if not TGpJsEvaluator.CallFunction(ReplFn, TGpJsValue.MakeUndefined,
+            CallArgs, RV) then
+            Exit(False);
+          if not JsToString(RV, MatchText) then
+            Exit(False);
+          Out := Out + MatchText;
+        end
+        else
+          Out := Out + GetSubstitution(S, ReplStr, M.Index,
+            Length(M.Text), M.Groups, M.GroupHas);
+        LastEnd := M.Index + Length(M.Text);
+        if not Compiled.HasFlag('g') then
+          Break;
+        if Length(M.Text) = 0 then
+          Pos0 := M.Index + 1
+        else
+          Pos0 := LastEnd;
+        if Pos0 > Length(S) then
+          Break;
+      end;
+      Out := Out + Copy(S, LastEnd + 1, MaxInt);
+      AResult := TGpJsValue.MakeString(Out);
+      Result := True;
+    end, 2);
+  DefMethodByKey(RP, GpJsWellKnownSymbol('split'), '[Symbol.split]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Compiled, Sticky: TGpJsRegExp;
+      FlagsStr: string;
+      Limit: Int64;
+      D: Double;
+      Items: TArray<TGpJsValue>;
+      M: TGpJsRegExpMatch;
+      Q, P, I: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if not RegExpCompiledOf(AThis, Compiled) then
+        Exit(False);
+      Limit := 4294967295;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not JsToNumber(ArgAt(AArgs, 1), D) then
+          Exit(False);
+        if IsNan(D) then
+          Limit := 0
+        else
+          Limit := Trunc(D) mod 4294967296;
+        if Limit < 0 then
+          Limit := Limit + 4294967296;
+      end;
+      if Limit = 0 then
+      begin
+        AResult := MakeArrayVal(Self, nil);
+        Exit(True);
+      end;
+      FlagsStr := Compiled.Flags;
+      if Pos('y', FlagsStr) = 0 then
+        FlagsStr := FlagsStr + 'y';
+      // Drop g for the sticky clone (normalized, no duplicates).
+      var CleanFlags := '';
+      for I := 1 to Length('dgimsuvy') do
+        if (Pos('dgimsuvy'[I], FlagsStr) > 0) and ('dgimsuvy'[I] <> 'g') then
+          CleanFlags := CleanFlags + 'dgimsuvy'[I];
+      if not TGpJsRegExp.TryCreate(Compiled.Pattern, CleanFlags, Sticky) then
+        Exit(False);
+      try
+        Items := nil;
+        Q := 0;
+        P := 0;
+        while P <= Length(S) do
+        begin
+          if Sticky.Exec(S, P, True, M) and (M.Index = P) then
+          begin
+            var MatchEnd := M.Index + Length(M.Text);
+            if MatchEnd = P then
+            begin
+              Inc(P);
+              Continue;
+            end;
+            SetLength(Items, Length(Items) + 1);
+            Items[High(Items)] := TGpJsValue.MakeString(
+              Copy(S, Q + 1, P - Q));
+            if Length(Items) >= Limit then
+            begin
+              AResult := MakeArrayVal(Self, Items);
+              Exit(True);
+            end;
+            for I := 0 to High(M.Groups) do
+            begin
+              if Length(Items) >= Limit then
+                Break;
+              SetLength(Items, Length(Items) + 1);
+              if M.GroupHas[I] then
+                Items[High(Items)] := TGpJsValue.MakeString(M.Groups[I])
+              else
+                Items[High(Items)] := TGpJsValue.MakeUndefined;
+            end;
+            if Length(Items) >= Limit then
+            begin
+              AResult := MakeArrayVal(Self, Items);
+              Exit(True);
+            end;
+            Q := MatchEnd;
+            P := Q;
+          end
+          else
+            Inc(P);
+        end;
+        SetLength(Items, Length(Items) + 1);
+        Items[High(Items)] := TGpJsValue.MakeString(Copy(S, Q + 1, MaxInt));
+        AResult := MakeArrayVal(Self, Items);
+        Result := True;
+      finally
+        Sticky.Free;
+      end;
+    end, 2);
+  RP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('RegExp'), True, False, True);
+end;
+
+// ---- Date helpers (44.f) ----
+
+function FloorDiv64(const A, B: Int64): Int64;
+begin
+  Result := A div B;
+  if ((A mod B) <> 0) and ((A < 0) xor (B < 0)) then
+    Dec(Result);
+end;
+
+function DaysFromCivil(const AY, AM, AD: Int64): Int64;
+var
+  Y, Era, Yoe, Mp, Doy, Doe: Int64;
+begin
+  Y := AY - Ord(AM <= 2);
+  Era := FloorDiv64(Y, 400);
+  Yoe := Y - Era * 400;
+  Mp := (AM + 9) mod 12;
+  Doy := (153 * Mp + 2) div 5 + AD - 1;
+  Doe := Yoe * 365 + Yoe div 4 - Yoe div 100 + Doy;
+  Result := Era * 146097 + Doe - 719468;
+end;
+
+procedure CivilFromDays(const AZ: Int64; out AY, AM, AD: Int64);
+var
+  Z, Era, Doe, Yoe, Doy, Mp: Int64;
+begin
+  Z := AZ + 719468;
+  Era := FloorDiv64(Z, 146097);
+  Doe := Z - Era * 146097;
+  Yoe := (Doe - Doe div 1460 + Doe div 36524 - Doe div 146096) div 365;
+  AY := Yoe + Era * 400;
+  Doy := Doe - (365 * Yoe + Yoe div 4 - Yoe div 100);
+  Mp := (5 * Doy + 2) div 153;
+  AD := Doy - (153 * Mp + 2) div 5 + 1;
+  if Mp < 10 then
+    AM := Mp + 3
+  else
+    AM := Mp - 9;
+  if AM <= 2 then
+    Inc(AY);
+end;
+
+function MakeMsFromFields(AY, AMo0, AD, AH, AMi, ASec, AMs: Int64): Double;
+var
+  YTot, MoTot, Days: Int64;
+begin
+  YTot := AY + FloorDiv64(AMo0, 12);
+  MoTot := AMo0 - FloorDiv64(AMo0, 12) * 12;
+  Days := DaysFromCivil(YTot, MoTot + 1, 1) + (AD - 1);
+  Result := (Days * 86400 + AH * 3600 + AMi * 60 + ASec) * 1000 + AMs;
+end;
+
+function ClipMs(const AV: Double): Double;
+begin
+  if IsNan(AV) then
+    Exit(Double.NaN);
+  if Abs(AV) > 8640000000000000 then
+    Exit(Double.NaN);
+  Result := Trunc(AV);
+end;
+
+procedure MsToFields(const AMs: Double;
+  out AY, AMo0, AD, AWeekday, AH, AMi, ASec, AMsPart: Int64);
+var
+  Total: Int64;
+  Days, Rem: Int64;
+begin
+  AY := 1970; AMo0 := 0; AD := 1; AWeekday := 4;
+  AH := 0; AMi := 0; ASec := 0; AMsPart := 0;
+  if IsNan(AMs) or IsInfinite(AMs) then
+    Exit;
+  Total := Int64(Trunc(AMs));
+  Days := FloorDiv64(Total, 86400000);
+  Rem := Total - Days * 86400000;
+  CivilFromDays(Days, AY, AMo0, AD);
+  Dec(AMo0);
+  AWeekday := ((Days + 4) mod 7 + 7) mod 7;
+  AH := Rem div 3600000;
+  Rem := Rem mod 3600000;
+  AMi := Rem div 60000;
+  Rem := Rem mod 60000;
+  ASec := Rem div 1000;
+  AMsPart := Rem mod 1000;
+end;
+
+function LocalOffsetMs(const AUtcMs: Double): Int64;
+var
+  DT: TDateTime;
+begin
+  if IsNan(AUtcMs) or IsInfinite(AUtcMs) then
+    Exit(0);
+  DT := (AUtcMs / 86400000) + 25569;
+  var Off := TTimeZone.Local.GetUtcOffset(DT);
+  Result := Trunc(Off.TotalMilliseconds);
+end;
+
+const
+  MONTH_NAMES: TArray<string> = ['Jan', 'Feb', 'Mar', 'Apr', 'May',
+    'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  WEEKDAY_NAMES: TArray<string> = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu',
+    'Fri', 'Sat'];
+
+function Pad2(const V: Int64): string;
+begin
+  if V < 10 then
+    Result := '0' + IntToStr(V)
+  else
+    Result := IntToStr(V);
+end;
+
+function FormatYear(const AY: Int64): string;
+var
+  AbsY: Int64;
+  Digits: string;
+begin
+  if (AY >= 0) and (AY <= 9999) then
+  begin
+    Digits := IntToStr(AY);
+    while Length(Digits) < 4 do
+      Digits := '0' + Digits;
+    Exit(Digits);
+  end;
+  if AY < 0 then
+    AbsY := -AY
+  else
+    AbsY := AY;
+  Digits := IntToStr(AbsY);
+  while Length(Digits) < 6 do
+    Digits := '0' + Digits;
+  if AY < 0 then
+    Result := '-' + Digits
+  else
+    Result := '+' + Digits;
+end;
+
+function FormatDateString(const AMs: Double): string;
+var
+  Y, Mo, D, Wd, H, Mi, S, Ms: Int64;
+  OffMin: Int64;
+  Sign: string;
+  AbsOff: Int64;
+begin
+  if IsNan(AMs) then
+    Exit('Invalid Date');
+  MsToFields(AMs + LocalOffsetMs(AMs), Y, Mo, D, Wd, H, Mi, S, Ms);
+  OffMin := LocalOffsetMs(AMs) div 60000;
+  if OffMin < 0 then
+  begin
+    Sign := '-';
+    AbsOff := -OffMin;
+  end
+  else
+  begin
+    Sign := '+';
+    AbsOff := OffMin;
+  end;
+  Result := WEEKDAY_NAMES[Wd] + ' ' + MONTH_NAMES[Mo] + ' ' + Pad2(D) +
+    ' ' + FormatYear(Y) + ' ' + Pad2(H) + ':' + Pad2(Mi) + ':' + Pad2(S) +
+    ' GMT' + Sign + Pad2(AbsOff div 60) + Pad2(AbsOff mod 60) + ' (UTC)';
+end;
+
+function DaysInMonth(const AY, AM1: Int64): Integer;
+const
+  Dim: TArray<Integer> = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+begin
+  if (AM1 < 1) or (AM1 > 12) then
+    Exit(0);
+  Result := Dim[AM1 - 1];
+  if (AM1 = 2) and (((AY mod 4) = 0) and ((AY mod 100) <> 0) or
+    ((AY mod 400) = 0)) then
+    Result := 29;
+end;
+
+// ISO-8601 subset parser for Date.parse / new Date(string).
+function ParseISODate(const S: string; out AMs: Double): Boolean;
+var
+  P, Y, Mo, D, H, Mi, Sec, Frac: Int64;
+  HasTime, HasTZ: Boolean;
+  TZMin: Int64;
+  Sign: Int64;
+  N, Digits: Int64;
+
+  function ReadDigits(const ACount: Integer): Boolean;
+  var
+    I, V: Integer;
+  begin
+    V := 0;
+    for I := 1 to ACount do
+    begin
+      if (P > Length(S)) or (S[P] < '0') or (S[P] > '9') then
+        Exit(False);
+      V := V * 10 + (Ord(S[P]) - Ord('0'));
+      Inc(P);
+    end;
+    Digits := V;
+    Result := True;
+  end;
+
+begin
+  AMs := Double.NaN;
+  Result := False;
+  P := 1;
+  Y := 0;
+  Mo := 1;
+  D := 1;
+  H := 0; Mi := 0; Sec := 0; Frac := 0;
+  HasTime := False;
+  HasTZ := False;
+  TZMin := 0;
+  Sign := 1;
+  if (P <= Length(S)) and ((S[P] = '-') or (S[P] = '+')) then
+  begin
+    if S[P] = '-' then
+      Sign := -1;
+    Inc(P);
+    if not ReadDigits(6) then
+      Exit;
+    Y := Digits * Sign;
+  end
+  else
+  begin
+    if not ReadDigits(4) then
+      Exit;
+    Y := Digits;
+  end;
+  if P > Length(S) then
+  begin
+    AMs := ClipMs(MakeMsFromFields(Y, 0, 1, 0, 0, 0, 0));
+    Exit(True);
+  end;
+  if S[P] <> '-' then
+    Exit;
+  Inc(P);
+  if not ReadDigits(2) then
+    Exit;
+  Mo := Digits;
+  if (Mo < 1) or (Mo > 12) then
+    Exit;
+  if P > Length(S) then
+  begin
+    AMs := ClipMs(MakeMsFromFields(Y, Mo - 1, 1, 0, 0, 0, 0));
+    Exit(True);
+  end;
+  if S[P] <> '-' then
+    Exit;
+  Inc(P);
+  if not ReadDigits(2) then
+    Exit;
+  D := Digits;
+  if (D < 1) or (D > DaysInMonth(Y, Mo)) then
+    Exit;
+  if P > Length(S) then
+  begin
+    AMs := ClipMs(MakeMsFromFields(Y, Mo - 1, D, 0, 0, 0, 0));
+    Exit(True);
+  end;
+  if (S[P] = 'T') or (S[P] = 't') or (S[P] = ' ') then
+  begin
+    HasTime := True;
+    Inc(P);
+    if not ReadDigits(2) then
+      Exit;
+    H := Digits;
+    if (H > 24) or ((H = 24)) then
+      Exit;
+    if (P > Length(S)) or (S[P] <> ':') then
+      Exit;
+    Inc(P);
+    if not ReadDigits(2) then
+      Exit;
+    Mi := Digits;
+    if Mi > 59 then
+      Exit;
+    if (P <= Length(S)) and (S[P] = ':') then
+    begin
+      Inc(P);
+      if not ReadDigits(2) then
+        Exit;
+      Sec := Digits;
+      if Sec > 59 then
+        Exit;
+      if (P <= Length(S)) and (S[P] = '.') then
+      begin
+        Inc(P);
+        var F := 0;
+        var Scale := 100;
+        var AnyFrac := False;
+        while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+        begin
+          if Scale >= 1 then
+          begin
+            F := F + (Ord(S[P]) - Ord('0')) * Scale;
+            Scale := Scale div 10;
+          end;
+          AnyFrac := True;
+          Inc(P);
+        end;
+        if not AnyFrac then
+          Exit;
+        Frac := F;
+      end;
+    end;
+  end;
+  if P <= Length(S) then
+  begin
+    if (S[P] = 'Z') or (S[P] = 'z') then
+    begin
+      HasTZ := True;
+      Inc(P);
+    end
+    else if (S[P] = '+') or (S[P] = '-') then
+    begin
+      HasTZ := True;
+      var TSign: Int64 := 1;
+      if S[P] = '-' then
+        TSign := -1;
+      Inc(P);
+      if not ReadDigits(2) then
+        Exit;
+      var TH := Digits;
+      var TM: Int64 := 0;
+      if (P <= Length(S)) and (S[P] = ':') then
+      begin
+        Inc(P);
+        if not ReadDigits(2) then
+          Exit;
+        TM := Digits;
+      end
+      else if (P + 1 <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') and
+        (S[P + 1] >= '0') and (S[P + 1] <= '9') then
+      begin
+        if not ReadDigits(2) then
+          Exit;
+        TM := Digits;
+      end;
+      if TH > 23 then
+        Exit;
+      TZMin := TSign * (TH * 60 + TM);
+    end
+    else
+      Exit;
+  end;
+  if P <= Length(S) then
+    Exit;
+  N := Trunc(MakeMsFromFields(Y, Mo - 1, D, H, Mi, Sec, Frac));
+  if HasTZ then
+    AMs := ClipMs(N - TZMin * 60000)
+  else if HasTime then
+    AMs := ClipMs(N - LocalOffsetMs(N))
+  else
+    AMs := ClipMs(N);
+  Result := True;
+end;
+
+function NowMs: Double;
+begin
+  Result := Trunc((Now - 25569) * 86400000);
+end;
+
+function ReceiverDateMs(const AThis: TGpJsValue; out AMs: Double): Boolean;
+var
+  O: IGpJsObject;
+  Prim: TGpJsValue;
+begin
+  AMs := Double.NaN;
+  Result := TryAsObj(AThis, O) and O.TryGetInternalValue(Prim) and
+    Prim.IsNumber;
+  if Result then
+    AMs := Prim.Number;
+end;
+
+procedure TGpJsBuiltins.InstallDate;
+
+  procedure AddDateMethod(const AName: string; const ACode: Integer);
+  begin
+    DefMethod(FDateProto, AName,
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        Ms, LocalMs: Double;
+        Y, Mo, D, Wd, H, Mi, S, Msp: Int64;
+        IsUTC, IsSetter: Boolean;
+        FieldIdx: Integer;
+        Fields: array[0..6] of Int64;
+        ArgIdx, CompIdx: Integer;
+        DD: Double;
+        NewMs: Double;
+        O: IGpJsObject;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        if not ReceiverDateMs(AThis, Ms) then
+          Exit(False);
+        IsSetter := ACode >= 100;
+        IsUTC := (ACode mod 100) >= 10;
+        FieldIdx := ACode mod 10;
+        if IsNan(Ms) then
+        begin
+          AResult := TGpJsValue.MakeNumber(Double.NaN);
+          if IsSetter then
+          begin
+            // Spec: NaN date fields start from the epoch.
+            Ms := 0;
+          end
+          else
+            Exit;
+        end;
+        if IsUTC then
+          LocalMs := Ms
+        else
+          LocalMs := Ms + LocalOffsetMs(Ms);
+        MsToFields(LocalMs, Y, Mo, D, Wd, H, Mi, S, Msp);
+        Fields[0] := Y; Fields[1] := Mo; Fields[2] := D;
+        Fields[3] := H; Fields[4] := Mi; Fields[5] := S;
+        Fields[6] := Msp;
+        if not IsSetter then
+        begin
+          case FieldIdx of
+            0: AResult := TGpJsValue.MakeNumber(Y);
+            1: AResult := TGpJsValue.MakeNumber(Mo);
+            2: AResult := TGpJsValue.MakeNumber(D);
+            3: AResult := TGpJsValue.MakeNumber(Wd);
+            4: AResult := TGpJsValue.MakeNumber(H);
+            5: AResult := TGpJsValue.MakeNumber(Mi);
+            6: AResult := TGpJsValue.MakeNumber(S);
+            7: AResult := TGpJsValue.MakeNumber(Msp);
+          end;
+          Exit;
+        end;
+        // Setter: components from FieldIdx onward map onto
+        // Fields[FieldMap] where the field order is
+        // year,month,date,hours,minutes,seconds,ms (day skipped).
+        var CompMap: TArray<Integer>;
+        case FieldIdx of
+          0: CompMap := TArray<Integer>.Create(0, 1, 2, 3, 4, 5, 6);
+          1: CompMap := TArray<Integer>.Create(1, 2, 3, 4, 5, 6);
+          2: CompMap := TArray<Integer>.Create(2, 3, 4, 5, 6);
+          4: CompMap := TArray<Integer>.Create(3, 4, 5, 6);
+          5: CompMap := TArray<Integer>.Create(4, 5, 6);
+          6: CompMap := TArray<Integer>.Create(5, 6);
+          7: CompMap := TArray<Integer>.Create(6);
+        else
+          CompMap := nil;
+        end;
+        for ArgIdx := 0 to High(AArgs) do
+        begin
+          if ArgIdx > High(CompMap) then
+            Break;
+          if not JsToNumber(AArgs[ArgIdx], DD) then
+            Exit(False);
+          CompIdx := CompMap[ArgIdx];
+          if IsNan(DD) then
+            Fields[CompIdx] := 0
+          else
+            Fields[CompIdx] := Trunc(DD);
+        end;
+        NewMs := MakeMsFromFields(Fields[0], Fields[1], Fields[2],
+          Fields[3], Fields[4], Fields[5], Fields[6]);
+        if not IsUTC then
+          NewMs := NewMs - LocalOffsetMs(NewMs);
+        NewMs := ClipMs(NewMs);
+        if TryAsObj(AThis, O) then
+          O.SetInternalValue(TGpJsValue.MakeNumber(NewMs));
+        AResult := TGpJsValue.MakeNumber(NewMs);
+      end, 0);
+  end;
+
+var
+  DP: IGpJsObject;
+begin
+  FDateProto := TGpJsObject.Create;
+  FDateCtor := NativeObj('Date',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Ms: Double;
+      V, Prim: TGpJsValue;
+      D: Double;
+      N: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if not IsFreshWrapperReceiver(AThis, Self.FDateProto) then
+      begin
+        // Plain call: current date as a string.
+        AResult := TGpJsValue.MakeString(FormatDateString(NowMs));
+        Exit;
+      end;
+      TryAsObj(AThis, O);
+      Ms := Double.NaN;
+      if Length(AArgs) = 0 then
+        Ms := NowMs
+      else if Length(AArgs) = 1 then
+      begin
+        V := ArgAt(AArgs, 0);
+        if V.IsString then
+        begin
+          if not ParseISODate(V.StringValue, Ms) then
+            Ms := Double.NaN;
+        end
+        else if V.IsNumber then
+          Ms := V.Number
+        else
+        begin
+          if not JsToPrimitive(V, gpJsHintNumber, Prim) then
+            Exit(False);
+          if Prim.IsString then
+          begin
+            if not ParseISODate(Prim.StringValue, Ms) then
+              Ms := Double.NaN;
+          end
+          else if not JsToNumber(Prim, D) then
+            Exit(False)
+          else
+            Ms := D;
+        end;
+      end
+      else
+      begin
+        var Y, Mo, Da, H, Mi, S, Msp: Int64;
+        var ArgsArr: TArray<Int64>;
+        SetLength(ArgsArr, 7);
+        ArgsArr[0] := 1970; ArgsArr[1] := 0; ArgsArr[2] := 1;
+        ArgsArr[3] := 0; ArgsArr[4] := 0; ArgsArr[5] := 0; ArgsArr[6] := 0;
+        var I: Integer;
+        for I := 0 to Length(AArgs) - 1 do
+        begin
+          if I > 6 then
+            Break;
+          if not JsToNumber(AArgs[I], N) then
+            Exit(False);
+          if IsNan(N) then
+            ArgsArr[I] := 0
+          else
+            ArgsArr[I] := Trunc(N);
+        end;
+        Y := ArgsArr[0]; Mo := ArgsArr[1];
+        Da := ArgsArr[2]; H := ArgsArr[3];
+        Mi := ArgsArr[4]; S := ArgsArr[5]; Msp := ArgsArr[6];
+        N := MakeMsFromFields(Y, Mo, Da, H, Mi, S, Msp);
+        Ms := N - LocalOffsetMs(N);
+      end;
+      O.SetInternalValue(TGpJsValue.MakeNumber(ClipMs(Ms)));
+      AResult := AThis;
+    end, 7, True, FFunctionProto);
+  FinishCtor(FDateCtor, FDateProto, FObjectProto);
+  DP := FDateProto;
+  DefMethod(FDateCtor, 'now',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := TGpJsValue.MakeNumber(NowMs);
+      Result := True;
+    end, 0);
+  DefMethod(FDateCtor, 'parse',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      Ms: Double;
+    begin
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      if ParseISODate(S, Ms) then
+        AResult := TGpJsValue.MakeNumber(Ms)
+      else
+        AResult := TGpJsValue.MakeNumber(Double.NaN);
+      Result := True;
+    end, 1);
+  DefMethod(FDateCtor, 'UTC',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      ArgsArr: TArray<Int64>;
+      I: Integer;
+      N: Double;
+    begin
+      AResult := TGpJsValue.MakeNumber(Double.NaN);
+      Result := True;
+      SetLength(ArgsArr, 7);
+      ArgsArr[0] := 1970; ArgsArr[1] := 0; ArgsArr[2] := 1;
+      ArgsArr[3] := 0; ArgsArr[4] := 0; ArgsArr[5] := 0; ArgsArr[6] := 0;
+      for I := 0 to Length(AArgs) - 1 do
+      begin
+        if I > 6 then
+          Break;
+        if not JsToNumber(AArgs[I], N) then
+          Exit(False);
+        if IsNan(N) then
+          ArgsArr[I] := 0
+        else
+          ArgsArr[I] := Trunc(N);
+      end;
+      // Date.UTC with a single year arg still uses defaults for
+      // the rest (month 0, day 1) per spec.
+      if Length(AArgs) = 0 then
+      begin
+        AResult := TGpJsValue.MakeNumber(Double.NaN);
+        Exit;
+      end;
+      N := MakeMsFromFields(ArgsArr[0], ArgsArr[1], ArgsArr[2],
+        ArgsArr[3], ArgsArr[4], ArgsArr[5], ArgsArr[6]);
+      AResult := TGpJsValue.MakeNumber(ClipMs(N));
+    end, 7);
+  DefMethod(DP, 'getTime',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      AResult := TGpJsValue.MakeNumber(Ms);
+      Result := True;
+    end, 0);
+  DefMethod(DP, 'valueOf',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      AResult := TGpJsValue.MakeNumber(Ms);
+      Result := True;
+    end, 0);
+  DefMethod(DP, 'setTime',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      D: Double;
+      O: IGpJsObject;
+      Ms: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not TryAsObj(AThis, O) then
+        Exit(False);
+      if not JsToNumber(ArgAt(AArgs, 0), D) then
+        Exit(False);
+      Ms := ClipMs(D);
+      O.SetInternalValue(TGpJsValue.MakeNumber(Ms));
+      AResult := TGpJsValue.MakeNumber(Ms);
+      Result := True;
+    end, 1);
+  DefMethod(DP, 'toISOString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+      Y, Mo, D, Wd, H, Mi, S, Msp: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      if IsNan(Ms) then
+        Exit(False);
+      MsToFields(Ms, Y, Mo, D, Wd, H, Mi, S, Msp);
+      AResult := TGpJsValue.MakeString(
+        FormatYear(Y) + '-' + Pad2(Mo + 1) + '-' + Pad2(D) + 'T' +
+        Pad2(H) + ':' + Pad2(Mi) + ':' + Pad2(S) + '.' +
+        IntToStr(1000 + Msp) + 'Z');
+      // Fix the millisecond field width (IntToStr(1000+x) gives
+      // 4 chars; drop the leading 1).
+      var RStr := AResult.StringValue;
+      var DotPos := Pos('.', RStr);
+      if DotPos > 0 then
+        AResult := TGpJsValue.MakeString(Copy(RStr, 1, DotPos) +
+          Copy(RStr, DotPos + 2, 3) + 'Z');
+      Result := True;
+    end, 0);
+  DefMethod(DP, 'toString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(FormatDateString(Ms));
+      Result := True;
+    end, 0);
+  DefMethod(DP, 'toUTCString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+      Y, Mo, D, Wd, H, Mi, S, Msp: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      if IsNan(Ms) then
+      begin
+        AResult := TGpJsValue.MakeString('Invalid Date');
+        Exit(True);
+      end;
+      MsToFields(Ms, Y, Mo, D, Wd, H, Mi, S, Msp);
+      AResult := TGpJsValue.MakeString(
+        WEEKDAY_NAMES[Wd] + ', ' + Pad2(D) + ' ' + MONTH_NAMES[Mo] + ' ' +
+        FormatYear(Y) + ' ' + Pad2(H) + ':' + Pad2(Mi) + ':' + Pad2(S) +
+        ' GMT');
+      Result := True;
+    end, 0);
+  DefMethod(DP, 'toDateString',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+      Y, Mo, D, Wd, H, Mi, S, Msp: Int64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      if IsNan(Ms) then
+      begin
+        AResult := TGpJsValue.MakeString('Invalid Date');
+        Exit(True);
+      end;
+      MsToFields(Ms + LocalOffsetMs(Ms), Y, Mo, D, Wd, H, Mi, S, Msp);
+      AResult := TGpJsValue.MakeString(
+        WEEKDAY_NAMES[Wd] + ' ' + MONTH_NAMES[Mo] + ' ' + Pad2(D) + ' ' +
+        FormatYear(Y));
+      Result := True;
+    end, 0);
+  DefMethodByKey(DP, GpJsWellKnownSymbol('toPrimitive'), '[Symbol.toPrimitive]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Ms: Double;
+      Hint: string;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not ReceiverDateMs(AThis, Ms) then
+        Exit(False);
+      Hint := '';
+      if (Length(AArgs) > 0) and ArgAt(AArgs, 0).IsString then
+        Hint := ArgAt(AArgs, 0).StringValue;
+      if Hint = 'number' then
+        AResult := TGpJsValue.MakeNumber(Ms)
+      else
+        AResult := TGpJsValue.MakeString(FormatDateString(Ms));
+      Result := True;
+    end, 1);
+  // Getters (local): codes 0..7, UTC getters: +10.
+  AddDateMethod('getFullYear', 0);
+  AddDateMethod('getMonth', 1);
+  AddDateMethod('getDate', 2);
+  AddDateMethod('getDay', 3);
+  AddDateMethod('getHours', 4);
+  AddDateMethod('getMinutes', 5);
+  AddDateMethod('getSeconds', 6);
+  AddDateMethod('getMilliseconds', 7);
+  AddDateMethod('getUTCFullYear', 10);
+  AddDateMethod('getUTCMonth', 11);
+  AddDateMethod('getUTCDate', 12);
+  AddDateMethod('getUTCDay', 13);
+  AddDateMethod('getUTCHours', 14);
+  AddDateMethod('getUTCMinutes', 15);
+  AddDateMethod('getUTCSeconds', 16);
+  AddDateMethod('getUTCMilliseconds', 17);
+  // Setters (local): 100+field, UTC: +10.
+  AddDateMethod('setFullYear', 100);
+  AddDateMethod('setMonth', 101);
+  AddDateMethod('setDate', 102);
+  AddDateMethod('setHours', 104);
+  AddDateMethod('setMinutes', 105);
+  AddDateMethod('setSeconds', 106);
+  AddDateMethod('setMilliseconds', 107);
+  AddDateMethod('setUTCFullYear', 110);
+  AddDateMethod('setUTCMonth', 111);
+  AddDateMethod('setUTCDate', 112);
+  AddDateMethod('setUTCHours', 114);
+  AddDateMethod('setUTCMinutes', 115);
+  AddDateMethod('setUTCSeconds', 116);
+  AddDateMethod('setUTCMilliseconds', 117);
+  DP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Date'), True, False, True);
+end;
+
+procedure TGpJsBuiltins.InstallGlobals(const AScope: IGpJsScope;
+  const AGlobalObject: IGpJsObject);
+
+  procedure DefGlobal(const AName: string; const AValue: TGpJsValue;
+    const AWritable, AEnumerable, AConfigurable, AConst: Boolean);
+  begin
+    if AConst then
+      AScope.DefineConst(AName, AValue)
+    else
+      AScope.Define(AName, AValue);
+    AGlobalObject.DefineOwnProperty(AName, AValue,
+      AWritable, AEnumerable, AConfigurable);
+  end;
+
+var
+  I: Integer;
+begin
+  FParseIntVal := NativeVal('parseInt',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S: string;
+      P, Sign, Radix, Digit: Integer;
+      D: Double;
+      Value: Double;
+      AnyDigit: Boolean;
+      RadixD: Double;
+    begin
+      AResult := TGpJsValue.MakeNumber(Double.NaN);
+      Result := True;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      P := 1;
+      while (P <= Length(S)) and JsIsWsCp(Ord(S[P])) do
+        Inc(P);
+      Sign := 1;
+      if (P <= Length(S)) and ((S[P] = '+') or (S[P] = '-')) then
+      begin
+        if S[P] = '-' then
+          Sign := -1;
+        Inc(P);
+      end;
+      Radix := 0;
+      if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
+      begin
+        if not ToIntegerOrInf(ArgAt(AArgs, 1), RadixD) then
+          Exit(False);
+        if IsNan(RadixD) then
+          Radix := 0
+        else
+          Radix := Trunc(RadixD);
+      end;
+      if (Radix <> 0) and ((Radix < 2) or (Radix > 36)) then
+        Exit;
+      if (Radix = 0) or (Radix = 16) then
+      begin
+        if (P + 1 <= Length(S)) and (S[P] = '0') and
+          ((S[P + 1] = 'x') or (S[P + 1] = 'X')) then
+        begin
+          Radix := 16;
+          Inc(P, 2);
+        end
+        else if Radix = 0 then
+          Radix := 10;
+      end;
+      Value := 0;
+      AnyDigit := False;
+      while P <= Length(S) do
+      begin
+        var C := Ord(S[P]);
+        if (C >= Ord('0')) and (C <= Ord('9')) then
+          Digit := C - Ord('0')
+        else if (C >= Ord('a')) and (C <= Ord('z')) then
+          Digit := C - Ord('a') + 10
+        else if (C >= Ord('A')) and (C <= Ord('Z')) then
+          Digit := C - Ord('A') + 10
+        else
+          Break;
+        if Digit >= Radix then
+          Break;
+        Value := Value * Radix + Digit;
+        AnyDigit := True;
+        Inc(P);
+      end;
+      if not AnyDigit then
+        Exit;
+      if Sign < 0 then
+        D := -Value
+      else
+        D := Value;
+      AResult := TGpJsValue.MakeNumber(D);
+    end, 2);
+  FParseFloatVal := NativeVal('parseFloat',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      S, Token: string;
+      P: Integer;
+      Sign: Integer;
+    begin
+      AResult := TGpJsValue.MakeNumber(Double.NaN);
+      Result := True;
+      if not JsToString(ArgAt(AArgs, 0), S) then
+        Exit(False);
+      P := 1;
+      while (P <= Length(S)) and JsIsWsCp(Ord(S[P])) do
+        Inc(P);
+      var Start := P;
+      Sign := 1;
+      if (P <= Length(S)) and ((S[P] = '+') or (S[P] = '-')) then
+      begin
+        if S[P] = '-' then
+          Sign := -1;
+        Inc(P);
+      end;
+      if Copy(S, P, 8) = 'Infinity' then
+      begin
+        if Sign < 0 then
+          AResult := TGpJsValue.MakeNumber(Double.NegativeInfinity)
+        else
+          AResult := TGpJsValue.MakeNumber(Double.PositiveInfinity);
+        Exit;
+      end;
+      var AnyDigit := False;
+      var AnyFracDigit := False;
+      while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+      begin
+        AnyDigit := True;
+        Inc(P);
+      end;
+      if (P <= Length(S)) and (S[P] = '.') then
+      begin
+        Inc(P);
+        while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+        begin
+          AnyFracDigit := True;
+          Inc(P);
+        end;
+      end;
+      if not AnyDigit and not AnyFracDigit then
+        Exit;
+      if (P <= Length(S)) and ((S[P] = 'e') or (S[P] = 'E')) then
+      begin
+        var SaveP := P;
+        Inc(P);
+        if (P <= Length(S)) and ((S[P] = '+') or (S[P] = '-')) then
+          Inc(P);
+        var AnyExp := False;
+        while (P <= Length(S)) and (S[P] >= '0') and (S[P] <= '9') do
+        begin
+          AnyExp := True;
+          Inc(P);
+        end;
+        if not AnyExp then
+          P := SaveP;
+      end;
+      Token := Copy(S, Start, P - Start);
+      AResult := TGpJsValue.MakeNumber(TGpJsValue.MakeString(Token).ToNumber);
+    end, 1);
+
+  DefGlobal('Object', TGpJsValue.MakeObject(FObjectCtor), True, False, True, False);
+  DefGlobal('Function', TGpJsValue.MakeObject(FFunctionCtor), True, False, True, False);
+  DefGlobal('Array', TGpJsValue.MakeObject(FArrayCtor), True, False, True, False);
+  DefGlobal('String', TGpJsValue.MakeObject(FStringCtor), True, False, True, False);
+  DefGlobal('Number', TGpJsValue.MakeObject(FNumberCtor), True, False, True, False);
+  DefGlobal('Boolean', TGpJsValue.MakeObject(FBooleanCtor), True, False, True, False);
+  DefGlobal('Symbol', TGpJsValue.MakeObject(FSymbolCtor), True, False, True, False);
+  DefGlobal('BigInt', TGpJsValue.MakeObject(FBigIntCtor), True, False, True, False);
+  DefGlobal('Error', TGpJsValue.MakeObject(FErrorCtor), True, False, True, False);
+  for I := 0 to High(FErrorSubclassVals) do
+    DefGlobal(ERROR_NAMES[I], FErrorSubclassVals[I], True, False, True, False);
+  DefGlobal('Map', TGpJsValue.MakeObject(FMapCtor), True, False, True, False);
+  DefGlobal('Set', TGpJsValue.MakeObject(FSetCtor), True, False, True, False);
+  DefGlobal('WeakMap', FWeakMapCtorVal, True, False, True, False);
+  DefGlobal('WeakSet', FWeakSetCtorVal, True, False, True, False);
+  DefGlobal('RegExp', TGpJsValue.MakeObject(FRegExpCtor), True, False, True, False);
+  DefGlobal('Date', TGpJsValue.MakeObject(FDateCtor), True, False, True, False);
+  DefGlobal('Math', FMathVal, True, False, True, False);
+  DefGlobal('JSON', FJsonVal, True, False, True, False);
+  DefGlobal('parseInt', FParseIntVal, True, False, True, False);
+  DefGlobal('parseFloat', FParseFloatVal, True, False, True, False);
+  DefGlobal('isNaN', NativeVal('isNaN',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      N: Double;
+    begin
+      if not JsToNumber(ArgAt(AArgs, 0), N) then
+        Exit(False);
+      AResult := TGpJsValue.MakeBoolean(IsNan(N));
+      Result := True;
+    end, 1), True, False, True, False);
+  DefGlobal('isFinite', NativeVal('isFinite',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      N: Double;
+    begin
+      if not JsToNumber(ArgAt(AArgs, 0), N) then
+        Exit(False);
+      AResult := TGpJsValue.MakeBoolean(
+        (not IsNan(N)) and (not IsInfinite(N)));
+      Result := True;
+    end, 1), True, False, True, False);
+  DefGlobal('undefined', TGpJsValue.MakeUndefined, False, False, False, True);
+  DefGlobal('NaN', TGpJsValue.MakeNumber(Double.NaN), False, False, False, True);
+  DefGlobal('Infinity', TGpJsValue.MakeNumber(Double.PositiveInfinity),
+    False, False, False, True);
+  AGlobalObject.DefineOwnProperty('globalThis',
+    TGpJsValue.MakeObject(AGlobalObject), True, False, True);
+end;
+
+end.

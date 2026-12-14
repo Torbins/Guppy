@@ -33,7 +33,9 @@ uses
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
-  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas';
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin

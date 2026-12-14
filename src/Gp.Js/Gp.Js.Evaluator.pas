@@ -50,6 +50,12 @@ type
     class function Throw(const AValue: TGpJsValue): TGpJsCompletion; static; inline;
   end;
 
+  // 44.e abstract operations (44.f built-ins consume these).
+  // False = TypeError-style failure. Results are var (not out):
+  // callers pass the same variable as const input and result, and
+  // Delphi clears out parameters on entry (44.e verification).
+  TGpJsPrimitiveHint = (gpJsHintNumber, gpJsHintString, gpJsHintDefault);
+
   TGpJsEvaluator = record
     class function Eval(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
     class function EvalSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
@@ -61,7 +67,19 @@ type
     // semantics proper are 44.d). False on throw/infrastructure failure.
     class function CallFunction(const Func: TGpJsFunction; const AThis: TGpJsValue;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
+    // 44.f: build a function from parameter/body source in the
+    // given scope (the Function constructor); nil on parse failure.
+    class function MakeFunctionFromSource(const AParams, ABody: string;
+      const AScope: IGpJsScope): TGpJsFunction; static;
   end;
+
+function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
+  var AResult: TGpJsValue): Boolean;
+function JsToString(const V: TGpJsValue; var AResult: string): Boolean;
+function JsToNumber(const V: TGpJsValue; var AResult: Double): Boolean;
+function JsToNumeric(const V: TGpJsValue; var AResult: TGpJsValue): Boolean;
+function JsToPropertyKey(const V: TGpJsValue; var AResult: TGpJsValue): Boolean;
+function StrictEqual(const A, B: TGpJsValue): Boolean;
 
 implementation
 
@@ -70,7 +88,8 @@ uses
   System.Generics.Collections,
   System.Math,
   System.SyncObjs,
-  System.SysUtils;
+  System.SysUtils,
+  Gp.Js.RegExp;
 
 class function TGpJsCompletion.Normal(const AValue: TGpJsValue): TGpJsCompletion;
 begin
@@ -360,20 +379,6 @@ begin
     Result := Double.NaN;
   end;
 end;
-
-// 44.e abstract operations (defined with the object helpers below;
-// False return = TypeError-style failure the caller propagates).
-// Results are var (not out): callers pass the same variable as the
-// const input and the result, and an out parameter is cleared on
-// entry, clobbering the aliased input before any copy can run.
-type
-  TGpJsPrimitiveHint = (gpJsHintNumber, gpJsHintString, gpJsHintDefault);
-
-function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
-  var AResult: TGpJsValue): Boolean; forward;
-function JsToString(const V: TGpJsValue; var AResult: string): Boolean; forward;
-function JsToNumeric(const V: TGpJsValue; var AResult: TGpJsValue): Boolean; forward;
-function JsToPropertyKey(const V: TGpJsValue; var AResult: TGpJsValue): Boolean; forward;
 
 function StrictEqual(const A, B: TGpJsValue): Boolean;
 begin
@@ -688,6 +693,23 @@ begin
     AFunc := AValue.ObjectValue as TGpJsFunction;
 end;
 
+// 44.f: resolve a global constructor's 'prototype' object through
+// the scope chain (nil when absent — realm-less executions).
+function ResolveCtorPrototype(const Env: IGpJsEnvironment;
+  const AName: string): IGpJsObject;
+var
+  CtorVal, ProtoVal: TGpJsValue;
+  CtorObj: IGpJsObject;
+begin
+  Result := nil;
+  if (Env = nil) or (not Env.TryGet(AName, CtorVal)) then
+    Exit;
+  if not TryAsJsObject(CtorVal, CtorObj) then
+    Exit;
+  if CtorObj.TryGet('prototype', ProtoVal) then
+    TryAsJsObject(ProtoVal, Result);
+end;
+
 // ---- 44.e abstract operations ----
 // Every operation returns False on a TypeError-style failure (a
 // conversion method threw, returned an object where a primitive is
@@ -987,17 +1009,41 @@ begin
   if (Node.Operator = '') or (Node.Operator = 'gen') then
     Result.DefineOwnProperty('prototype',
       TGpJsValue.MakeObject(TGpJsObject.Create), True, False, False);
+  // 44.f: functions inherit Function.prototype (call/apply/bind).
+  var FnProto := ResolveCtorPrototype(Env, 'Function');
+  if FnProto <> nil then
+    Result.TrySetPrototype(FnProto);
   if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(Result));
 end;
 
-// 43.c: staged iterable snapshot for spread (strings by code point and
-// array-like length objects; true iterators arrive with later steps).
+class function TGpJsEvaluator.MakeFunctionFromSource(const AParams, ABody: string;
+  const AScope: IGpJsScope): TGpJsFunction;
+var
+  Parsed: TGpJsParseResult;
+  TmpEnv: IGpJsEnvironment;
+begin
+  Result := nil;
+  Parsed := TGpJsParser.ParseExpression(
+    '(function anonymous(' + AParams + '){' + ABody + '})');
+  if not Parsed.IsOk then
+    Exit;
+  // A temporary child env only supplies MakeFunctionObject's Env
+  // parameter; the function captures AScope itself.
+  TmpEnv := TGpJsEnvironment.Create(nil, AScope);
+  Result := MakeFunctionObject(Parsed.Value, TmpEnv, AScope);
+  TmpEnv := nil;
+end;
+
+// 43.c/44.f: iterable snapshot for spread/for-of/destructuring:
+// strings by code point, objects with an @@iterator method via the
+// iterator protocol, then array-like length objects (staged).
 function CollectIterableValues(const ASrc: TGpJsValue;
   out AList: TArray<TGpJsValue>): Boolean;
 var
-  Obj: IGpJsObject;
-  LenVal: TGpJsValue;
+  Obj, IterObj: IGpJsObject;
+  LenVal, IterFnVal, IterVal, NextVal, StepVal, DoneVal: TGpJsValue;
+  IterFn, NextFn: TGpJsFunction;
   Ch: string;
   P, Count, I: Integer;
 begin
@@ -1026,6 +1072,34 @@ begin
   end;
   if TryAsJsObject(ASrc, Obj) then
   begin
+    // 44.f iterator protocol: @@iterator() then next() until done.
+    if Obj.TryGetByKey(GpJsWellKnownSymbol('iterator'), IterFnVal) and
+      TryAsJsFunction(IterFnVal, IterFn) then
+    begin
+      if not TGpJsEvaluator.CallFunction(IterFn, ASrc, nil, IterVal) then
+        Exit(False);
+      if not TryAsJsObject(IterVal, IterObj) then
+        Exit(False);
+      Count := 0;
+      while Count < 1000000 do
+      begin
+        if not IterObj.TryGet('next', NextVal) or
+          (not TryAsJsFunction(NextVal, NextFn)) then
+          Exit(False);
+        if not TGpJsEvaluator.CallFunction(NextFn, IterVal,
+          TArray<TGpJsValue>.Create(TGpJsValue.MakeUndefined), StepVal) then
+          Exit(False);
+        if not TryAsJsObject(StepVal, Obj) then
+          Exit(False);
+        if Obj.TryGet('done', DoneVal) and DoneVal.ToBoolean then
+          Exit(True);
+        SetLength(AList, Count + 1);
+        if not Obj.TryGet('value', AList[Count]) then
+          AList[Count] := TGpJsValue.MakeUndefined;
+        Inc(Count);
+      end;
+      Exit(False); // staged guard: unbounded iterator
+    end;
     if Obj.TryGet('length', LenVal) and LenVal.IsNumber then
     begin
       if IsNan(LenVal.Number) or IsInfinite(LenVal.Number) or (LenVal.Number <= 0) then
@@ -1256,12 +1330,54 @@ begin
       end;
       if not EvalNode(Seg.Children[1], Env, KeyVal) then
         Exit;
-      // 44.e: member keys go through ToPropertyKey (string hint);
-      // primitive bases stay staged-fail (wrapper prototypes 44.f).
+      // 44.e: member keys go through ToPropertyKey (string hint).
+      // 44.f: primitive bases box through their wrapper prototype
+      // (string length/index handled as the String exotic object).
       if not JsToPropertyKey(KeyVal, KeyVal) then
         Exit;
       if not Current.IsObject then
-        Exit;
+      begin
+        if Current.IsNullish then
+          Exit;
+        var PrimBase := Current;
+        ThisVal := PrimBase;
+        if PrimBase.IsString and KeyVal.IsString then
+        begin
+          var SLen := Length(PrimBase.StringValue);
+          if KeyVal.StringValue = 'length' then
+          begin
+            Current := TGpJsValue.MakeNumber(SLen);
+            Continue;
+          end;
+          var SIdx: Cardinal;
+          if GpJsIsArrayIndex(KeyVal.StringValue, SIdx) and (SIdx < Cardinal(SLen)) then
+          begin
+            Current := TGpJsValue.MakeString(PrimBase.StringValue[Integer(SIdx) + 1]);
+            Continue;
+          end;
+        end;
+        var CtorName := '';
+        case PrimBase.Kind of
+          gpJsValueString: CtorName := 'String';
+          gpJsValueNumber: CtorName := 'Number';
+          gpJsValueBoolean: CtorName := 'Boolean';
+          gpJsValueBigInt: CtorName := 'BigInt';
+          gpJsValueSymbol: CtorName := 'Symbol';
+        end;
+        var WrapProto := ResolveCtorPrototype(Env, CtorName);
+        if WrapProto = nil then
+        begin
+          Current := TGpJsValue.MakeUndefined;
+          Continue;
+        end;
+        var Wrapper: IGpJsObject := TGpJsObject.Create;
+        Wrapper.TrySetPrototype(WrapProto);
+        Wrapper.SetInternalValue(PrimBase);
+        if not Wrapper.TryGetByKey(KeyVal, Current) then
+          Current := TGpJsValue.MakeUndefined;
+        Wrapper := nil;
+        Continue;
+      end;
       if not TryAsJsObject(Current, Obj) then
         Exit;
       if SuperChain and (I = High(Segments)) then
@@ -1453,6 +1569,17 @@ begin
     if SuperFunc.TryGet('prototype', SuperVal) and TryAsJsObject(SuperVal, SuperProto) then
       ProtoObj.TrySetPrototype(SuperProto);
     AClassFunc.TrySetPrototype(SuperFunc);
+  end
+  else
+  begin
+    // 44.f: base-class prototypes inherit Object.prototype, and
+    // the class constructor inherits Function.prototype.
+    var ClassObjProto := ResolveCtorPrototype(Env, 'Object');
+    if ClassObjProto <> nil then
+      ProtoObj.TrySetPrototype(ClassObjProto);
+    var ClassFnProto := ResolveCtorPrototype(Env, 'Function');
+    if ClassFnProto <> nil then
+      AClassFunc.TrySetPrototype(ClassFnProto);
   end;
   AClassFunc.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
   AClassFunc.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
@@ -1890,6 +2017,10 @@ begin
     gpJsNodeObjectLiteral:
       begin
         LitObj := TGpJsObject.Create;
+        // 44.f: ordinary literal objects inherit Object.prototype.
+        var LitProto := ResolveCtorPrototype(Env, 'Object');
+        if LitProto <> nil then
+          LitObj.TrySetPrototype(LitProto);
         for I := 0 to High(Node.Children) do
         begin
           var Entry := Node.Children[I];
@@ -1976,6 +2107,12 @@ begin
     gpJsNodeArrayLiteral:
       begin
         LitObj := TGpJsObject.Create;
+        // 44.f: array literals carry the Array brand and inherit
+        // Array.prototype (length remains a staged data property).
+        LitObj.SetArrayBrand(True);
+        var ArrProto := ResolveCtorPrototype(Env, 'Array');
+        if ArrProto <> nil then
+          LitObj.TrySetPrototype(ArrProto);
         Idx := 0;
         for I := 0 to High(Node.Children) do
         begin
@@ -2205,9 +2342,16 @@ begin
       end;
     gpJsNodeRegExpLiteral:
       begin
-        // Staged RegExp object (matching engine is 44.f): source/flags/
-        // lastIndex own properties, no exec/test yet.
+        // 44.f: compiled pattern in the internal slot with
+        // source/flags/lastIndex own properties.
+        var CompiledRe: TGpJsRegExp;
+        if not TGpJsRegExp.TryCreate(Node.Text, Node.Operator, CompiledRe) then
+          Exit(False);
         LitObj := TGpJsObject.Create;
+        LitObj.SetInternalData(CompiledRe);
+        var ReProto := ResolveCtorPrototype(Env, 'RegExp');
+        if ReProto <> nil then
+          LitObj.TrySetPrototype(ReProto);
         StrBuf := '';
         var Escaped := False;
         for var FC in Node.Text do
@@ -2266,9 +2410,12 @@ begin
               Exit(False);
             if not EvalNode(Node.Children[1], Env, Right) then
               Exit(False);
-            if not TryAsJsObject(Left, DelObj) then
+            // 44.f: assignment on a primitive base writes to a
+            // discarded wrapper (sloppy no-op); nullish still fails.
+            if Left.IsNullish then
               Exit(False);
-            DelObj.SetByKey(KeyVal, Right);
+            if TryAsJsObject(Left, DelObj) then
+              DelObj.SetByKey(KeyVal, Right);
             Value := Right;
           end
           else
@@ -3050,58 +3197,14 @@ begin
         end
         else
         begin
-          if SrcVal.IsString then
-          begin
-            Ch := SrcVal.StringValue;
-            P := 1;
-            while P <= Length(Ch) do
-            begin
-              SetLength(Keys, KeyCount + 1);
-              if (P < Length(Ch)) and (Ch[P] >= #$D800) and (Ch[P] <= #$DBFF) and
-                (Ch[P + 1] >= #$DC00) and (Ch[P + 1] <= #$DFFF) then
-              begin
-                Keys[KeyCount] := TGpJsValue.MakeString(Copy(Ch, P, 2));
-                Inc(P, 2);
-              end
-              else
-              begin
-                Keys[KeyCount] := TGpJsValue.MakeString(Ch[P]);
-                Inc(P);
-              end;
-              Inc(KeyCount);
-            end;
-          end
-          else if TryAsJsObject(SrcVal, Obj) then
-          begin
-            if Obj.TryGet('length', CondVal) and CondVal.IsNumber then
-            begin
-              LenNum := CondVal.Number;
-              if (LenNum > 0) and (not IsNan(LenNum)) and (not IsInfinite(LenNum)) then
-              begin
-                KeyCount := Trunc(LenNum);
-                if KeyCount < 0 then
-                  KeyCount := 0;
-                SetLength(Keys, KeyCount);
-                for I := 0 to KeyCount - 1 do
-                begin
-                  if Obj.TryGet(IntToStr(I), Keys[I]) then
-                  begin
-                    // value already stored
-                  end
-                  else
-                    Keys[I] := TGpJsValue.MakeUndefined;
-                end;
-              end;
-            end
-            else
-            begin
-              Completion := ThrowString('Value is not iterable (staged: string and array-like only)');
-              Exit;
-            end;
-          end
+          // 44.f: for-of uses the shared iterable collector
+          // (strings by code point, @@iterator protocol objects
+          // such as Map/Set/generators, then array-likes).
+          if CollectIterableValues(SrcVal, Keys) then
+            KeyCount := Length(Keys)
           else
           begin
-            Completion := ThrowString('Value is not iterable (staged: string and array-like only)');
+            Completion := ThrowString('Value is not iterable (staged: string, array-like and @@iterator objects)');
             Exit;
           end;
         end;
@@ -3615,6 +3718,15 @@ begin
         RetVal := AArgs2[0];
       Result := Self.ReturnCalling(RetVal, AResult2);
     end, 1)), True, False, True);
+  // 44.f: generator objects are their own iterators.
+  DefineOwnByKey(GpJsWellKnownSymbol('iterator'),
+    TGpJsValue.MakeObject(TGpJsNativeFunction.Create('[Symbol.iterator]',
+      function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+        out AResult2: TGpJsValue): Boolean
+      begin
+        AResult2 := AThis2;
+        Result := True;
+      end, 0)), True, False, True);
 end;
 
 procedure TGpJsGeneratorObject.ShutdownThread;

@@ -13,6 +13,7 @@ unit Gp.Js.Realm;
 interface
 
 uses
+  Gp.Js.Builtins,
   Gp.Js.GC,
   Gp.Js.Objects,
   Gp.Js.Scope,
@@ -27,6 +28,7 @@ type
     FGlobalObject: TGpJsObject;
     FGlobalScope: IGpJsScope;
     FHeap: TGpJsGCHeap;
+    FBuiltins: TGpJsBuiltins;
   public
     constructor Create;
     destructor Destroy; override;
@@ -34,6 +36,8 @@ type
     property GlobalScope: IGpJsScope read FGlobalScope;
     // 44.c.1: this realm's GC heap (globals registered and rooted).
     property Heap: TGpJsGCHeap read FHeap;
+    // 44.f: installed built-in constructors/prototypes.
+    property Builtins: TGpJsBuiltins read FBuiltins;
   end;
 
 implementation
@@ -61,6 +65,9 @@ begin
   // 44.d: top-level `this` is the global object (script semantics);
   // `this` keyword resolution walks the scope chain to here.
   FGlobalScope.Define('this', TGpJsValue.MakeObject(FGlobalObject));
+  // 44.f: built-ins (constructors, prototypes, Math/JSON, globals),
+  // created under this realm's heap and rooted through the globals.
+  TGpJsBuiltins.Install(FHeap, FGlobalScope, FGlobalObject, FBuiltins);
 end;
 
 destructor TGpJsRealm.Destroy;
@@ -68,6 +75,8 @@ begin
   // Releasing the heap drops the pool references; the globals are
   // heap-owned and die with them (never raw-Freed here).
   FHeap.Free;
+  FBuiltins.Free;
+  FBuiltins := nil;
   FGlobalObject := nil;
   FGlobalScope := nil;
   inherited Destroy;

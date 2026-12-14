@@ -11,12 +11,20 @@ program GpJsEnvironmentTests;
 
 uses
   System.SysUtils,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
+  Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

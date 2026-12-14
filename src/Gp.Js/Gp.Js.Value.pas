@@ -97,6 +97,13 @@ type
   // 44.e: the well-known @@toPrimitive symbol (Symbol.toPrimitive;
   // the Symbol builtin that exposes it to JS is 44.f).
   function GpJsSymbolToPrimitive: TGpJsValue;
+  // 44.f: well-known symbols by name ('iterator', 'toPrimitive',
+  // 'toStringTag', ...), created lazily with description
+  // 'Symbol.<name>'; identity is stable per name.
+  function GpJsWellKnownSymbol(const AName: string): TGpJsValue;
+  // 44.f: BigInt toString in radix 2..36 (canonical digits, sign).
+  function GpJsBigIntToStringRadix(const AValue: TGpJsValue;
+    const ARadix: Integer; out AResult: string): Boolean;
 
 implementation
 
@@ -1429,18 +1436,67 @@ begin
   end;
 end;
 
+const
+  GpJsWellKnownNames: TArray<string> = [
+    'iterator', 'asyncIterator', 'toPrimitive', 'hasInstance',
+    'isConcatSpreadable', 'match', 'matchAll', 'replace', 'search',
+    'species', 'split', 'toStringTag', 'unscopables'];
+
 var
-  GSymbolToPrimitive: TGpJsValue;
-  GSymbolToPrimitiveReady: Boolean = False;
+  GWellKnownSymbols: TArray<TGpJsValue>;
+
+function GpJsWellKnownSymbol(const AName: string): TGpJsValue;
+var
+  I: Integer;
+begin
+  Result := TGpJsValue.MakeUndefined;
+  if GWellKnownSymbols = nil then
+    SetLength(GWellKnownSymbols, Length(GpJsWellKnownNames));
+  for I := 0 to High(GpJsWellKnownNames) do
+    if GpJsWellKnownNames[I] = AName then
+    begin
+      if GWellKnownSymbols[I].SymbolId = 0 then
+        GWellKnownSymbols[I] := TGpJsValue.MakeSymbol('Symbol.' + AName);
+      Exit(GWellKnownSymbols[I]);
+    end;
+end;
 
 function GpJsSymbolToPrimitive: TGpJsValue;
 begin
-  if not GSymbolToPrimitiveReady then
+  Result := GpJsWellKnownSymbol('toPrimitive');
+end;
+
+function GpJsBigIntToStringRadix(const AValue: TGpJsValue;
+  const ARadix: Integer; out AResult: string): Boolean;
+const
+  Digits: string = '0123456789abcdefghijklmnopqrstuvwxyz';
+var
+  Mag: TJsBigMag;
+  Rem: Cardinal;
+  Rev: string;
+begin
+  AResult := '';
+  Result := AValue.IsBigInt and (ARadix >= 2) and (ARadix <= 36);
+  if not Result then
+    Exit;
+  if AValue.IsBigIntZero then
   begin
-    GSymbolToPrimitive := TGpJsValue.MakeSymbol('Symbol.toPrimitive');
-    GSymbolToPrimitiveReady := True;
+    AResult := '0';
+    Exit;
   end;
-  Result := GSymbolToPrimitive;
+  Mag := AValue.BigIntLimbs;
+  Rev := '';
+  while Length(Mag) > 0 do
+  begin
+    Mag := BigMagDivModSmall(Mag, Cardinal(ARadix), Rem);
+    Rev := Rev + Digits[Integer(Rem) + 1];
+  end;
+  AResult := '';
+  if AValue.BigIntNegative then
+    AResult := '-';
+  var I: Integer;
+  for I := Length(Rev) downto 1 do
+    AResult := AResult + Rev[I];
 end;
 
 end.

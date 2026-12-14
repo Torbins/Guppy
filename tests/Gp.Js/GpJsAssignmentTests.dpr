@@ -24,7 +24,9 @@ uses
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
-  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas';
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -148,8 +150,9 @@ begin
     // assignment to undeclared name -> eval error (no sloppy-global)
     Check(EvalIsError('zzz = 1', Env), 'assign undeclared error');
 
-    // member assign on non-object -> eval error
-    Check(EvalIsError('(1).a = 2', Env), 'member assign on number error');
+    // 44.f: member assign on a primitive base is a sloppy no-op
+    // (returns the RHS); nullish bases still error.
+    CheckNumber(EvalOrHalt('(1).a = 2', Env), 2, 'member assign on number no-op returns RHS');
     Check(EvalIsError('null.a = 2', Env), 'member assign on null error');
     Check(EvalIsError('undefined.a = 2', Env), 'member assign on undefined error');
   finally

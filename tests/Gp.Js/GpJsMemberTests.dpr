@@ -24,7 +24,9 @@ uses
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
-  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas';
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -149,13 +151,15 @@ begin
     Check(not ParseIsOk('o.'), 'parse dangling dot fails');
     Check(not ParseIsOk('o[''a'''), 'parse unclosed bracket fails');
 
-    // non-object base -> eval error (no primitive boxing staged)
-    Check(EvalIsError('(1).a', Env), 'member on number error');
+    // 44.f primitive boxing: number/string members read through
+    // the wrapper prototype (missing -> undefined); nullish bases
+    // still error.
+    Check(EvalOrHalt('(1).a', Env).IsUndefined, 'member on number undefined');
     Check(EvalIsError('null.a', Env), 'member on null error');
     Check(EvalIsError('undefined.a', Env), 'member on undefined error');
-    Check(EvalIsError('''s''.a', Env), 'member on string error');
+    Check(EvalOrHalt('''s''.a', Env).IsUndefined, 'member on string undefined');
     Check(EvalIsError('o.missing.x', Env), 'member on undefined-member error');
-    Check(EvalIsError('o.a.x', Env), 'member on number-member error');
+    Check(EvalOrHalt('o.a.x', Env).IsUndefined, 'member on number-member undefined');
   finally
     Env := nil; // releases Obj -> Inner; releases Proto (raw ref + 'protoKeep' both released)
     Realm.Free;
