@@ -138,5 +138,6 @@ Ship `LLVM-C.dll` app-local or document dependency. Ship required LLVM notices/l
 ## Verification required before implementation claims
 
 - `dcc64 -B` probe against source-built LLVM 24 passed already for trivial `add1`.
+- Re-verified 2026-12-14 (step 42 audit): the probe is now reproducible in-tree as `tests/Gp.Js/GpJsLlvmProbeTests.dpr` (dynamically loaded `LLVM-C.dll`; SKIP + exit 0 when absent or major version is not 24, strict ORC `add1` otherwise). `LLVM-C` was rebuilt from the pinned checkout out-of-tree per the recipe above and the probe printed `LLVM 24.0.0`, `add1(41) = 42`, `add1(-1) = 0`; `dumpbin /dependents` imports match `DEPENDENCIES.md`. To re-run locally: build `LLVM-C`, then run the probe exe with `<build>\Release\bin` first on PATH.
 - No `Gp.Js` LLVM backend exists yet; no ECMAScript conformance, GC, exception, reentrancy, shutdown, security, packaging, or performance tests have been run.
 - Future small step: add `Gp.LlvmC` bindings + one `Gp.Js.Llvm` baseline test; compare output with pure-Pascal interpreter; no Gecko; no external JS engine; no C++ shim.

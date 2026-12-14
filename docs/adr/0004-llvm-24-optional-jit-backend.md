@@ -42,6 +42,14 @@ A temporary Win64 Delphi probe outside this repository was run. It did not modif
 - ORC LLJIT probe generated a trivial `define i32 @add1(i32 %x) { ... add i32 %x, 1 ... }`, added it to `LLJIT`, looked up `add1`, called it as Pascal `cdecl`, printed `add1(41) = 42`.
 - No `Gp.Js` LLVM backend, ECMAScript conformance, GC, exception, reentrancy, shutdown, sandbox, or performance test has been run. This ADR approves design; it does not claim implementation.
 
+## Re-verification 2026-12-14 (step 42 audit)
+
+- The temporary probe above was replaced by a reproducible in-tree probe: `tests/Gp.Js/GpJsLlvmProbeTests.dpr`. It loads `LLVM-C.dll` dynamically (no import-table dependency, so machines without LLVM still pass the runner): absent DLL or a found DLL whose `LLVMGetVersion` major is not 24 (e.g. an older foreign LLVM on PATH, whose ORC names differ) prints SKIP and exits 0; the pinned LLVM 24 build instead runs the full ORC probe strictly.
+- `LLVM-C` was rebuilt from the pinned checkout (`llvm-project` @ `f9964246a15b175726dff0bbab1345215430de86`, clean tree) out-of-tree per `docs/LLVM-JIT.md` (VS 18 2026 generator, X86 target, `LLVM_BUILD_LLVM_C_DYLIB=ON`, Release). Probe output: `LLVM 24.0.0`, `add1(41) = 42` (also `add1(-1) = 0`), exit 0.
+- `dumpbin /dependents` on the rebuilt DLL matches the list in `docs/DEPENDENCIES.md` (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `api-ms-win-crt-*`, `KERNEL32.dll`, `ADVAPI32.dll`, `ntdll.dll`, `SHELL32.dll`, `ole32.dll`).
+- Signatures re-checked against the pinned headers: `LLVMGetVersion(unsigned*, unsigned*, unsigned*)`, `LLVMOrcCreateLLJIT(LLVMOrcLLJITRef*, LLVMOrcLLJITBuilderRef)` (nil builder = default), `LLVMOrcCreateNewThreadSafeModule(Module, TSCtx)` (module first; transfers ownership), `LLVMOrcCreateNewThreadSafeContextFromLLVMContext` takes ownership of the context, and `LLVMInitializeX86TargetInfo/Target/TargetMC/AsmPrinter` are `void` exports (the `LLVMInitializeNativeTarget` inline remains header-only).
+- Still true: no `Gp.Js` LLVM backend, no ECMAScript/GC/exception/reentrancy/shutdown/sandbox/performance test exists. This re-verification proves only the Delphi↔LLVM-C ORC boundary against the pinned source build.
+
 ## Consequences
 
 ### Benefits

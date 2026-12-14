@@ -264,6 +264,7 @@ Previous run 2026-12-10, dcc64 37.0 Win64: **87/87 passed** —
 - History: before Phase R, 15/50 tests did not build from a clean checkout (passes relied on stale in-tree `.dcu`), and 4 leaked (3 test-side, 1 `Gp.Layout` UA-sheet ownership). Fixed in Phase R; see `docs/PLAN.md`.
 - Skia sink (`Gp.RendererSkia`) is **not** built or tested by the runner (needs IDE `Skia.Package.VCL` linking).
 - No `xul.dll`, no XPCOM, no SpiderMonkey, no C++ shim, no `firefox/` modification, no Gecko linkage.
+- **Step 42 audit + reproducible LLVM probe (2026-12-14):** pure-Pascal `Gp.Js` verified (9 units in `GeckoPas.dpk`, no `external`/Gecko/SpiderMonkey identifiers, all 14 `GpJs*` tests pass ×3 modes incl. SafeMM; lexer/parser/evaluator subsets remain steps 43/44). ADR-0004 probe made reproducible as `tests/Gp.Js/GpJsLlvmProbeTests.dpr` (dynamic `LLVM-C.dll` load; SKIP when absent/non-24, strict ORC `add1` when the pinned build is present); `LLVM-C` rebuilt from pinned `llvm-project` @ `f9964246a15b` out-of-tree and probe re-run: `LLVM 24.0.0`, `add1(41) = 42`; `dumpbin /dependents` matches `DEPENDENCIES.md`. No `Gp.Js` LLVM backend implemented or claimed.
 - **Optional LLVM 24 JIT approved (ADR-0004):** source-built LLVM 24 `llvm-c`/`LLVM-C.dll` ORC `LLJIT` optional backend; no C++ shim, no C++ JavaScript engine, no SpiderMonkey/Gecko. Temporary Win64 `dcc64` 37.0 source-built LLVM 24 probe passed `LLVM 24.0.0`, `add1(41) = 42`. See `docs/LLVM-JIT.md`. No `Gp.Js` LLVM backend implemented; no ECMAScript/GC/performance/security test.
 
 ## Not yet done

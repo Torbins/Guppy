@@ -25,7 +25,7 @@ Runtime/package items when enabled:
 
 - `LLVM-C.dll`: source-built **LLVM 24** Win64 C API library. Not committed. No `LLVM-C.dll` from `firefox/`.
 - `LLVM-C.lib`: import library for native linking; Delphi `external` can load DLL directly. Not committed.
-- Matching MSVC runtime/redistributables for exact LLVM build. Observed LLVM-C imports: `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `api-ms-win-crt-*`, `KERNEL32.dll`, `ADVAPI32.dll`, `ntdll.dll`, `SHELL32.dll`, `ole32.dll`. Run `dumpbin /dependents`.
+- Matching MSVC runtime/redistributables for exact LLVM build. Observed LLVM-C imports (re-confirmed 2026-12-14 on a fresh source build, step 42): `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `api-ms-win-crt-*`, `KERNEL32.dll`, `ADVAPI32.dll`, `ntdll.dll`, `SHELL32.dll`, `ole32.dll`. Run `dumpbin /dependents`. The Delphi↔LLVM-C ORC boundary probe is `tests/Gp.Js/GpJsLlvmProbeTests.dpr` (dynamic load; SKIP without the pinned DLL).
 - LLVM Apache-2.0 WITH LLVM-exception notices; separately licensed LLVM third-party notices; product `NOTICE`. No LLVM source is currently incorporated.
 - No C++ shim. `LLVM-C` is LLVM’s C API; `LLVM-C.dll` is internally C++ LLVM but not a C++ JS engine or `GeckoPasShim`.
 - No SpiderMonkey/Gecko substitute. `LLVM-C.dll` does not provide `JSContext`, `jsval`, `JSAutoRealm`, XPCOM, or DOM.
