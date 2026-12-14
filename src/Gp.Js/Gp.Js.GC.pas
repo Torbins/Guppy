@@ -72,6 +72,7 @@ type
     FIndex: TDictionary<TObject, Integer>;
     FRoots: TList<IGpJsGCObject>;
     FRootSet: TDictionary<TObject, Boolean>;
+    FRootCounts: TDictionary<TObject, Integer>; // 44.c.3: refcounted roots
     FRemembered: TList<IGpJsGCObject>;
     FRememberedSet: TDictionary<TObject, Boolean>;
     FLock: TCriticalSection;
@@ -166,6 +167,7 @@ begin
   FIndex := TDictionary<TObject, Integer>.Create;
   FRoots := TList<IGpJsGCObject>.Create;
   FRootSet := TDictionary<TObject, Boolean>.Create;
+  FRootCounts := TDictionary<TObject, Integer>.Create;
   FRemembered := TList<IGpJsGCObject>.Create;
   FRememberedSet := TDictionary<TObject, Boolean>.Create;
   FLock := TCriticalSection.Create;
@@ -182,6 +184,7 @@ begin
   FIndex.Free;
   FRoots.Free;
   FRootSet.Free;
+  FRootCounts.Free;
   FRemembered.Free;
   FRememberedSet.Free;
   inherited Destroy;
@@ -240,15 +243,25 @@ begin
   Result := GenerationOf(AObj) = 1;
 end;
 
+// Roots are refcounted (44.c.3 frame push/pop): nested pushes of
+// the same object need matching pops before it stops being a root.
 procedure TGpJsGCHeap.AddRoot(const AObj: IGpJsGCObject);
+var
+  Key: TObject;
+  Count: Integer;
 begin
   if AObj = nil then
     Exit;
+  Key := AObj.GCSelf;
   FLock.Enter;
   try
-    if FRootSet.ContainsKey(AObj.GCSelf) then
+    if FRootCounts.TryGetValue(Key, Count) then
+    begin
+      FRootCounts[Key] := Count + 1;
       Exit;
-    FRootSet.Add(AObj.GCSelf, True);
+    end;
+    FRootCounts.Add(Key, 1);
+    FRootSet.Add(Key, True);
     FRoots.Add(AObj);
   finally
     FLock.Leave;
@@ -259,14 +272,21 @@ procedure TGpJsGCHeap.RemoveRoot(const AObj: IGpJsGCObject);
 var
   I: Integer;
   Key: TObject;
+  Count: Integer;
 begin
   if AObj = nil then
     Exit;
   Key := AObj.GCSelf;
   FLock.Enter;
   try
-    if not FRootSet.ContainsKey(Key) then
+    if not FRootCounts.TryGetValue(Key, Count) then
       Exit;
+    if Count > 1 then
+    begin
+      FRootCounts[Key] := Count - 1;
+      Exit;
+    end;
+    FRootCounts.Remove(Key);
     FRootSet.Remove(Key);
     for I := 0 to FRoots.Count - 1 do
       if FRoots[I].GCSelf = Key then

@@ -168,10 +168,13 @@ begin
     CheckExecNum('g.next().value', 1, 'generator first yield');
     Reclaimed := Realm.Heap.CollectAll;
     CheckExecNum('g.next().value', 2, 'suspended generator survives collect');
-    // Named-function-expression scope cycles are still registry-rooted
-    // (staged until 44.c.3): only liveness is asserted here.
+    // 44.c.3: the named-function-expression scope cycle is no longer
+    // registry-rooted and is reclaimed once holder is dropped.
     ExecOk('var holder = (function named() { return named; })(); holder = undefined;');
+    Before := Realm.Heap.RegisteredCount;
     Reclaimed := Realm.Heap.CollectAll;
+    Check(Before - Realm.Heap.RegisteredCount >= 2,
+      'named-FE scope cycle reclaimed');
     CheckExecNum('2 + 2', 4, 'engine works after named-FE collect');
   finally
     Realm.Heap.RemoveRoot(Env);

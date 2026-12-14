@@ -127,6 +127,7 @@ type
     FFinalValue: TGpJsValue;
     FFinalIsThrow: Boolean;
     FGCHeap: TGpJsGCHeap; // 44.c.1: heap captured for the body thread
+    FCallEnv: TGpJsEnvironment; // 44.c.3: suspended frame (also rooted)
     procedure ThreadMain;
     function ResultObject(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
   public
@@ -158,39 +159,42 @@ threadvar
   GReturnPending: Boolean;
   GReturnValue: TGpJsValue;
 
-// Staged execution-environment lifetime (44.c.1: registries now hold
-// interface references and are registered as GC roots, so registered
-// envs/scopes survive collection; retiring these roots is 44.c.3):
-// block, catch, switch, loop-iteration, and call environments are
-// registered here instead of being freed on scope exit, because
-// closures created inside them capture their scopes by raw pointer
-// and may outlive the block/call. The lists are freed (references
-// dropped) at unit finalization.
+// 44.c.3: execution-environment lifetime is GC-pool ownership plus
+// explicit frame roots. Environments/scopes created during execution
+// self-register in the current heap; while a frame is executing (and,
+// for generators, while suspended) its Env is a refcounted GC root
+// via Push/PopEnvRoot. Closures keep their captured scopes alive
+// through the function->scope trace edge after the frame pops. (The
+// pre-44.c.3 immortal GExecEnvs/GStagedScopes registries are gone.)
 var
-  GExecEnvs: TList<IGpJsGCObject>;
-  GStagedScopes: TList<IGpJsGCObject>;
+  // Heap-less executions (realm-less envs, Pascal-direct calls on
+  // heap-less functions) keep pre-44.c.3 legacy lifetime: envs are
+  // retained here until unit finalization (pops are no-ops).
+  GLegacyEnvRoots: TList<IGpJsGCObject>;
 
-procedure RegisterExecEnv(const E: TGpJsEnvironment);
-begin
-  if E <> nil then
-  begin
-    GExecEnvs.Add(E);
-    if E.Realm <> nil then
-      E.Realm.Heap.AddRoot(E);
-  end;
-end;
-
-procedure RegisterStagedScope(const S: TGpJsScope);
+procedure PushEnvRoot(const E: TGpJsEnvironment);
 var
   H: TGpJsGCHeap;
 begin
-  if S <> nil then
-  begin
-    GStagedScopes.Add(S);
-    H := GpJsCurrentGCHeap;
-    if H <> nil then
-      H.AddRoot(S);
-  end;
+  if E = nil then
+    Exit;
+  H := GpJsCurrentGCHeap;
+  if H <> nil then
+    H.AddRoot(E)
+  else if GLegacyEnvRoots <> nil then
+    GLegacyEnvRoots.Add(E);
+end;
+
+procedure PopEnvRoot(const E: TGpJsEnvironment);
+var
+  H: TGpJsGCHeap;
+begin
+  if E = nil then
+    Exit;
+  H := GpJsCurrentGCHeap;
+  if H <> nil then
+    H.RemoveRoot(E);
+  // No heap: legacy retention (see GLegacyEnvRoots) — pop is a no-op.
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
@@ -656,7 +660,6 @@ begin
   if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
   begin
     CaptureScope := TGpJsScope.Create(Env.Scope);
-    RegisterStagedScope(CaptureScope);
   end;
   Result := TGpJsFunction.Create(Node.Text, Names, Node.Children[0], CaptureScope);
   Result.SetParamInfo(Defaults, RestIndex,
@@ -1057,6 +1060,7 @@ var
   StaticEnv: TGpJsEnvironment;
   Completion: TGpJsCompletion;
   IsGetter, IsSetter: Boolean;
+  StaticOk: Boolean;
 begin
   Result := False;
   AClassFunc := nil;
@@ -1101,7 +1105,6 @@ begin
   if Node.Text <> '' then
   begin
     CaptureScope := TGpJsScope.Create(Env.Scope);
-    RegisterStagedScope(CaptureScope);
   end;
   AClassFunc := TGpJsFunction.Create(Node.Text, Names, CtorFuncNode.Children[0], CaptureScope);
   AClassFunc.SetParamInfo(Defaults, RestIndex, False, FuncLen, False);
@@ -1126,9 +1129,14 @@ begin
     if Member.Text = 'staticblock' then
     begin
       StaticEnv := TGpJsEnvironment.Create(nil, CaptureScope);
-      RegisterExecEnv(StaticEnv);
-      StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
-      if not ExecStmt(Member.Children[0], StaticEnv, Completion) then
+      PushEnvRoot(StaticEnv);
+      try
+        StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
+        StaticOk := ExecStmt(Member.Children[0], StaticEnv, Completion);
+      finally
+        PopEnvRoot(StaticEnv);
+      end;
+      if not StaticOk then
         Exit;
       if Completion.Kind <> gpJsCompletionNormal then
         Exit; // staged: definition fails on throw in static block
@@ -1154,11 +1162,20 @@ begin
     if Member.Text = 'staticfield' then
     begin
       StaticEnv := TGpJsEnvironment.Create(nil, CaptureScope);
-      RegisterExecEnv(StaticEnv);
-      StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
-      if Member.Children[1].Kind = gpJsNodeInvalid then
-        FV := TGpJsValue.MakeUndefined
-      else if not EvalNode(Member.Children[1], StaticEnv, FV) then
+      PushEnvRoot(StaticEnv);
+      try
+        StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
+        if Member.Children[1].Kind = gpJsNodeInvalid then
+        begin
+          FV := TGpJsValue.MakeUndefined;
+          StaticOk := True;
+        end
+        else
+          StaticOk := EvalNode(Member.Children[1], StaticEnv, FV);
+      finally
+        PopEnvRoot(StaticEnv);
+      end;
+      if not StaticOk then
         Exit;
       AClassFunc.DefineOwnProperty(KeyStr, FV, True, True, True);
       Continue;
@@ -2714,9 +2731,10 @@ begin
           if Node.Children[0].Kind = gpJsNodeVarDecl then
           begin
             IterEnv := Env.CreateChild;
+            PushEnvRoot(IterEnv);
             if not BindForTarget(Node.Children[0], Env, IterEnv, Keys[I], C) then
             begin
-              RegisterExecEnv(IterEnv);
+              PopEnvRoot(IterEnv);
               Exit(False);
             end;
           end
@@ -2733,11 +2751,11 @@ begin
               ExecEnv := Env;
             if not ExecStmt(BodyNode, ExecEnv, C) then
             begin
-              RegisterExecEnv(IterEnv);
+              PopEnvRoot(IterEnv);
               Exit(False);
             end;
           end;
-          RegisterExecEnv(IterEnv);
+          PopEnvRoot(IterEnv);
           if C.Kind = gpJsCompletionNormal then
           begin
             Last := C.Value;
@@ -2783,10 +2801,11 @@ begin
     gpJsNodeBlock:
       begin
         ChildEnv := Env.CreateChild;
+        PushEnvRoot(ChildEnv);
         try
           Result := ExecStmtList(Node.Children, ChildEnv, Completion);
         finally
-          RegisterExecEnv(ChildEnv);
+          PopEnvRoot(ChildEnv);
         end;
       end;
     gpJsNodeVarDecl:
@@ -2889,6 +2908,7 @@ begin
         if (C.Kind = gpJsCompletionThrow) and (CatchNode.Kind = gpJsNodeCatch) then
         begin
           ChildEnv := Env.CreateChild;
+          PushEnvRoot(ChildEnv);
           try
             if CatchNode.Text <> '' then
               ChildEnv.Define(CatchNode.Text, C.Value);
@@ -2903,7 +2923,7 @@ begin
               Exit;
             end;
           finally
-            RegisterExecEnv(ChildEnv);
+            PopEnvRoot(ChildEnv);
           end;
         end;
         Completion := C;
@@ -2928,6 +2948,7 @@ begin
         end;
         DiscVal := C.Value;
         ChildEnv := Env.CreateChild;
+        PushEnvRoot(ChildEnv);
         try
           StartIdx := -1;
           DefaultIdx := -1;
@@ -2994,7 +3015,7 @@ begin
             end;
           end;
         finally
-          RegisterExecEnv(ChildEnv);
+          PopEnvRoot(ChildEnv);
         end;
       end;
     gpJsNodeLabeled:
@@ -3021,8 +3042,10 @@ class function TGpJsEvaluator.Eval(const Node: TGpJsNode; const Env: TGpJsEnviro
 var
   Value: TGpJsValue;
   PrevHeap, Heap: TGpJsGCHeap;
+  RootedEnv: Boolean;
 begin
   Value := TGpJsValue.MakeUndefined;
+  RootedEnv := False;
   // 44.c.2: collect only at execution boundaries (no traced locals).
   if (Env <> nil) and (Env.Realm <> nil) then
     Env.Realm.Heap.CollectIfNeeded;
@@ -3032,7 +3055,10 @@ begin
   PrevHeap := GpJsPushGCHeap(Heap);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env) then
+    begin
       Heap.AddRoot(Env);
+      RootedEnv := True;
+    end;
     try
       if not EvalNode(Node, Env, Value) then
       begin
@@ -3050,6 +3076,8 @@ begin
     end;
     Result := TGpJsEvalResult.Ok(Value);
   finally
+    if RootedEnv then
+      Heap.RemoveRoot(Env);
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
@@ -3073,7 +3101,9 @@ var
   Ok: Boolean;
   Msg: string;
   PrevHeap, Heap: TGpJsGCHeap;
+  RootedEnv: Boolean;
 begin
+  RootedEnv := False;
   if Env = nil then
   begin
     Result := TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
@@ -3089,7 +3119,10 @@ begin
   PrevHeap := GpJsPushGCHeap(Heap);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env) then
+    begin
       Heap.AddRoot(Env);
+      RootedEnv := True;
+    end;
     Ok := False;
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
@@ -3122,6 +3155,8 @@ begin
       Result := TGpJsEvalResult.Err(MakeEvalError('break/continue outside loop or label', Node));
     end;
   finally
+    if RootedEnv then
+      Heap.RemoveRoot(Env);
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
@@ -3248,6 +3283,8 @@ begin
   ATracer.VisitValue(FYieldValue);
   ATracer.VisitValue(FResumeValue);
   ATracer.VisitValue(FFinalValue);
+  if FCallEnv <> nil then
+    ATracer.VisitObject(FCallEnv);
 end;
 
 procedure TGpJsGeneratorObject.ClearGCEdges;
@@ -3259,6 +3296,7 @@ begin
   FYieldValue := TGpJsValue.MakeUndefined;
   FResumeValue := TGpJsValue.MakeUndefined;
   FFinalValue := TGpJsValue.MakeUndefined;
+  FCallEnv := nil;
 end;
 
 procedure TGpJsGeneratorObject.ThreadMain;
@@ -3269,6 +3307,7 @@ var
   PrevHeap: TGpJsGCHeap;
 begin
   GCurrentGenerator := Self;
+  CallEnv := nil;
   PrevHeap := GpJsPushGCHeap(FGCHeap);
   try
     Prepared := False;
@@ -3276,6 +3315,7 @@ begin
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
       Prepared := PrepareCallEnv(FFunc, FThis, FArgs, CallEnv);
+      FCallEnv := CallEnv;
       if Prepared then
         OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
     except
@@ -3305,6 +3345,9 @@ begin
         end;
       end;
   finally
+    // PrepareCallEnv pushed the frame root on success; pop it while
+    // this thread's heap is still current. No-op when not prepared.
+    PopEnvRoot(CallEnv);
     GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
     FYieldEvent.SetEvent;
@@ -3431,7 +3474,6 @@ begin
   Result := False;
   try
     ACallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
-    RegisterExecEnv(ACallEnv);
     if not Func.IsArrow then
     begin
       ACallEnv.Define('this', AThis);
@@ -3505,6 +3547,10 @@ begin
         ArgVal := TGpJsValue.MakeUndefined;
       ACallEnv.Define(Func.Parameters[I], ArgVal);
     end;
+    // 44.c.3: the caller owns the matching PopEnvRoot (CallFunction
+    // pops in its finally; the generator thread pops at thread end).
+    // Pushed only on success so failure exits above stay root-free.
+    PushEnvRoot(ACallEnv);
     Result := True;
   except
     Result := False;
@@ -3517,11 +3563,19 @@ class function TGpJsEvaluator.CallFunction(const Func: TGpJsFunction;
 var
   CallEnv: TGpJsEnvironment;
   Completion: TGpJsCompletion;
+  PrevHeap, DeriveHeap: TGpJsGCHeap;
 begin
   AResult := TGpJsValue.MakeUndefined;
   Result := False;
   if Func = nil then
     Exit;
+  // Direct Pascal calls run with no current heap: derive it from the
+  // function's captured scope so call frames register in its realm.
+  DeriveHeap := GpJsCurrentGCHeap;
+  if (DeriveHeap = nil) and (Func.Scope <> nil) then
+    DeriveHeap := Func.Scope.GCHeap;
+  PrevHeap := GpJsPushGCHeap(DeriveHeap);
+  try
   try
     if Func is TGpJsNativeFunction then
     begin
@@ -3539,34 +3593,42 @@ begin
     end;
     if not PrepareCallEnv(Func, AThis, AArgs, CallEnv) then
       Exit;
-    if not ExecStmt(Func.Body, CallEnv, Completion) then
-      Exit;
-    case Completion.Kind of
-      gpJsCompletionReturn:
-        begin
-          AResult := Completion.Value;
-          Result := True;
+    // PrepareCallEnv pushed the call frame root; pop on every path.
+    try
+      try
+        if not ExecStmt(Func.Body, CallEnv, Completion) then
+          Exit;
+        case Completion.Kind of
+          gpJsCompletionReturn:
+            begin
+              AResult := Completion.Value;
+              Result := True;
+            end;
+          gpJsCompletionNormal:
+            Result := True; // AResult stays undefined
+        else
+          Result := False;
         end;
-      gpJsCompletionNormal:
-        Result := True; // AResult stays undefined
-    else
-      Result := False;
+      except
+        Result := False;
+      end;
+    finally
+      PopEnvRoot(CallEnv);
     end;
   except
     Result := False;
   end;
+  finally
+    GpJsPopGCHeap(PrevHeap);
+  end;
 end;
 
 initialization
-  GExecEnvs := TList<IGpJsGCObject>.Create;
-  GStagedScopes := TList<IGpJsGCObject>.Create;
+  GLegacyEnvRoots := TList<IGpJsGCObject>.Create;
   GpJsAccessorInvoker := TGpJsAccessorInvokerImpl.Create;
 
 finalization
   GpJsAccessorInvoker := nil;
-  // Dropping the lists releases the interface references; env/scope
-  // destructors run as their last references fall away.
-  GExecEnvs.Free;
-  GStagedScopes.Free;
+  GLegacyEnvRoots.Free;
 
 end.

@@ -9,8 +9,10 @@ pools (see Decision §2). **Phase 44.c.1 implemented 2026-12-14** (new
 `Gp.Js.GC` unit; `CollectAll` stop-the-world tracing; cycle reclaim test
 green under R3). **Phase 44.c.2 implemented 2026-12-14** (generations,
 minor GC with remembered set + choke-point write barriers, promotion,
-boundary-only allocation triggers; see `GpJs44c2Tests`) — phases
-44.c.3+ remain pending.
+boundary-only allocation triggers; see `GpJs44c2Tests`).
+**Phase 44.c.3 implemented 2026-12-14** (immortal evaluator registries
+retired; refcounted frame roots; suspended-generator frames rooted;
+see `GpJs44c3Tests`) — phase 44.c.4 remains pending.
 
 ## Context
 
