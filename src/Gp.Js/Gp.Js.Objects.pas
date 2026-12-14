@@ -90,6 +90,24 @@ type
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
     function GetPrototype: IGpJsObject;
+    // 44.e: key-typed property operations (string or Symbol key;
+    // other kinds fall back to their ToJsString form, Pascal-side
+    // convenience only — the evaluator passes ToPropertyKey results).
+    function TryGetByKey(const AKey: TGpJsValue; out Value: TGpJsValue): Boolean;
+    function HasByKey(const AKey: TGpJsValue): Boolean;
+    function TryGetOwnByKey(const AKey: TGpJsValue; out PropertyValue: TGpJsProperty): Boolean;
+    function TryDefineOwnByKey(const AKey: TGpJsValue;
+      const Desc: TGpJsPropertyDescriptor): Boolean;
+    function DefineOwnByKey(const AKey: TGpJsValue; const Value: TGpJsValue;
+      const Writable, Enumerable, Configurable: Boolean): Boolean;
+    function DefineAccessorByKey(const AKey: TGpJsValue;
+      const AGetter, ASetter: TGpJsValue;
+      const Enumerable, Configurable: Boolean): Boolean;
+    function SetByKey(const AKey: TGpJsValue; const Value: TGpJsValue): Boolean;
+    function DeleteByKey(const AKey: TGpJsValue): Boolean;
+    // Own Symbol keys in insertion order (PropertyNames stays
+    // string-only, as for-in/Object.keys require).
+    function OwnSymbolKeys: TArray<TGpJsValue>;
     property Prototype: IGpJsObject read GetPrototype;
   end;
 
@@ -98,6 +116,9 @@ type
     // 44.b: insertion-ordered storage (10.a). Updating an existing
     // key keeps its position; removing drops it; re-adding appends.
     FProperties: TGpOrderedMap<string, TGpJsProperty>;
+    // 44.e: Symbol-keyed storage, keyed by symbol identity (Int64 id);
+    // distinct from every string key by construction.
+    FSymbolProperties: TGpOrderedMap<Int64, TGpJsProperty>;
     FPrototype: TGpJsObject; // non-owning [[Prototype]] reference; must outlive this object
     FGCHeap: TGpJsGCHeap;
   public
@@ -140,6 +161,20 @@ type
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
     function GetPrototype: IGpJsObject;
+    // 44.e: key-typed operations (see IGpJsObject).
+    function TryGetByKey(const AKey: TGpJsValue; out Value: TGpJsValue): Boolean;
+    function HasByKey(const AKey: TGpJsValue): Boolean;
+    function TryGetOwnByKey(const AKey: TGpJsValue; out PropertyValue: TGpJsProperty): Boolean;
+    function TryDefineOwnByKey(const AKey: TGpJsValue;
+      const Desc: TGpJsPropertyDescriptor): Boolean;
+    function DefineOwnByKey(const AKey: TGpJsValue; const Value: TGpJsValue;
+      const Writable, Enumerable, Configurable: Boolean): Boolean;
+    function DefineAccessorByKey(const AKey: TGpJsValue;
+      const AGetter, ASetter: TGpJsValue;
+      const Enumerable, Configurable: Boolean): Boolean;
+    function SetByKey(const AKey: TGpJsValue; const Value: TGpJsValue): Boolean;
+    function DeleteByKey(const AKey: TGpJsValue): Boolean;
+    function OwnSymbolKeys: TArray<TGpJsValue>;
     // 44.c.1 GC tracing: property values (incl. accessor functions)
     // plus the prototype edge. Clear drops both without running JS.
     function GCSelf: TObject;
@@ -193,6 +228,7 @@ constructor TGpJsObject.Create;
 begin
   inherited Create;
   FProperties := TGpOrderedMap<string, TGpJsProperty>.Create;
+  FSymbolProperties := TGpOrderedMap<Int64, TGpJsProperty>.Create;
   GpJsTryRegisterCurrent(Self);
 end;
 
@@ -201,22 +237,29 @@ begin
   Result := Self;
 end;
 
+procedure TracePropertyValues(const ATracer: IGpJsGCTracer; const P: TGpJsProperty);
+begin
+  if P.IsAccessor then
+  begin
+    ATracer.VisitValue(P.Getter);
+    ATracer.VisitValue(P.Setter);
+  end
+  else
+    ATracer.VisitValue(P.Value);
+end;
+
 procedure TGpJsObject.TraceGC(const ATracer: IGpJsGCTracer);
 var
   Name: string;
+  Id: Int64;
   P: TGpJsProperty;
 begin
   for Name in FProperties.Keys do
     if FProperties.TryGetValue(Name, P) then
-    begin
-      if P.IsAccessor then
-      begin
-        ATracer.VisitValue(P.Getter);
-        ATracer.VisitValue(P.Setter);
-      end
-      else
-        ATracer.VisitValue(P.Value);
-    end;
+      TracePropertyValues(ATracer, P);
+  for Id in FSymbolProperties.Keys do
+    if FSymbolProperties.TryGetValue(Id, P) then
+      TracePropertyValues(ATracer, P);
   if FPrototype <> nil then
     ATracer.VisitObject(FPrototype);
 end;
@@ -224,6 +267,7 @@ end;
 procedure TGpJsObject.ClearGCEdges;
 begin
   FProperties.Clear;
+  FSymbolProperties.Clear;
   FPrototype := nil;
 end;
 
@@ -240,6 +284,7 @@ end;
 destructor TGpJsObject.Destroy;
 begin
   FProperties.Free;
+  FSymbolProperties.Free;
   inherited Destroy;
 end;
 
@@ -306,44 +351,42 @@ begin
   end;
 end;
 
-function TGpJsObject.TryDefineOwnProperty(const Name: string;
-  const Desc: TGpJsPropertyDescriptor): Boolean;
-var
-  Cur, NewP: TGpJsProperty;
-  Has: Boolean;
-  DescIsData, DescIsAccessor: Boolean;
+// 44.b/44.e shared [[DefineOwnProperty]] core: validation of Desc
+// against the current property (when present), then application.
+// Returns False when the redefinition is rejected (no result).
+function JsValidateDefine(const Cur: TGpJsProperty; const Has: Boolean;
+  const Desc: TGpJsPropertyDescriptor; const DescIsData, DescIsAccessor: Boolean;
+  out NewP: TGpJsProperty): Boolean;
 begin
-  DescIsData := Desc.HasValue or Desc.HasWritable;
-  DescIsAccessor := Desc.HasGet or Desc.HasSet;
+  Result := False;
   if DescIsData and DescIsAccessor then
-    Exit(False); // malformed descriptor (both kinds present)
-  Has := FProperties.TryGetValue(Name, Cur);
+    Exit; // malformed descriptor (both kinds present)
   if Has and (not Cur.Configurable) then
   begin
     // ValidateAndApplyOwnProperty restrictions for a
     // non-configurable current property.
     if Desc.HasConfigurable and Desc.Configurable then
-      Exit(False);
+      Exit;
     if Desc.HasEnumerable and (Desc.Enumerable <> Cur.Enumerable) then
-      Exit(False);
+      Exit;
     if DescIsData and Cur.IsAccessor then
-      Exit(False);
+      Exit;
     if DescIsAccessor and (not Cur.IsAccessor) then
-      Exit(False);
+      Exit;
     if not Cur.IsAccessor then
     begin
       if Desc.HasWritable and (not Cur.Writable) and Desc.Writable then
-        Exit(False);
+        Exit;
       if Desc.HasValue and (not Cur.Writable) and
         (not JsSameValue(Cur.Value, Desc.Value)) then
-        Exit(False);
+        Exit;
     end
     else
     begin
       if Desc.HasGet and (not JsSameValue(Cur.Getter, Desc.Getter)) then
-        Exit(False);
+        Exit;
       if Desc.HasSet and (not JsSameValue(Cur.Setter, Desc.Setter)) then
-        Exit(False);
+        Exit;
     end;
   end;
   if Has then
@@ -388,16 +431,56 @@ begin
     NewP.Enumerable := Desc.Enumerable;
   if Desc.HasConfigurable then
     NewP.Configurable := Desc.Configurable;
-  FProperties.AddOrSetValue(Name, NewP);
+  Result := True;
+end;
+
+procedure JsBarrierProperty(const ASelf: TGpJsObject; const P: TGpJsProperty);
+begin
   // 44.c.2 barrier: an old source storing a young value is remembered.
-  if NewP.IsAccessor then
+  if P.IsAccessor then
   begin
-    GpJsGCBarrierValue(Self, NewP.Getter);
-    GpJsGCBarrierValue(Self, NewP.Setter);
+    GpJsGCBarrierValue(ASelf, P.Getter);
+    GpJsGCBarrierValue(ASelf, P.Setter);
   end
   else
-    GpJsGCBarrierValue(Self, NewP.Value);
+    GpJsGCBarrierValue(ASelf, P.Value);
+end;
+
+function TGpJsObject.TryDefineOwnProperty(const Name: string;
+  const Desc: TGpJsPropertyDescriptor): Boolean;
+var
+  Cur, NewP: TGpJsProperty;
+  Has: Boolean;
+begin
+  Has := FProperties.TryGetValue(Name, Cur);
+  if not JsValidateDefine(Cur, Has, Desc, Desc.HasValue or Desc.HasWritable,
+    Desc.HasGet or Desc.HasSet, NewP) then
+    Exit(False);
+  FProperties.AddOrSetValue(Name, NewP);
+  JsBarrierProperty(Self, NewP);
   Result := True;
+end;
+
+function TGpJsObject.TryDefineOwnByKey(const AKey: TGpJsValue;
+  const Desc: TGpJsPropertyDescriptor): Boolean;
+var
+  Cur, NewP: TGpJsProperty;
+  Has: Boolean;
+begin
+  if AKey.IsSymbol then
+  begin
+    Has := FSymbolProperties.TryGetValue(AKey.SymbolId, Cur);
+    if not JsValidateDefine(Cur, Has, Desc, Desc.HasValue or Desc.HasWritable,
+      Desc.HasGet or Desc.HasSet, NewP) then
+      Exit(False);
+    FSymbolProperties.AddOrSetValue(AKey.SymbolId, NewP);
+    JsBarrierProperty(Self, NewP);
+    Result := True;
+  end
+  else if AKey.IsString then
+    Result := TryDefineOwnProperty(AKey.StringValue, Desc)
+  else
+    Result := TryDefineOwnProperty(AKey.ToJsString, Desc);
 end;
 
 function TGpJsObject.DefineOwnProperty(const Name: string; const Value: TGpJsValue;
@@ -508,6 +591,7 @@ end;
 procedure TGpJsObject.Clear;
 begin
   FProperties.Clear;
+  FSymbolProperties.Clear;
 end;
 
 function TGpJsObject.PropertyNames: TArray<string>;
@@ -583,7 +667,7 @@ end;
 
 function TGpJsObject.OwnPropertyCount: Integer;
 begin
-  Result := FProperties.Count;
+  Result := FProperties.Count + FSymbolProperties.Count;
 end;
 
 function TGpJsObject.GetPrototype: IGpJsObject;
@@ -664,6 +748,213 @@ begin
     Node := Node.FPrototype;
   end;
   Result := False;
+end;
+
+// ---- 44.e: key-typed operations ----
+
+function TGpJsObject.TryGetOwnByKey(const AKey: TGpJsValue;
+  out PropertyValue: TGpJsProperty): Boolean;
+begin
+  if AKey.IsSymbol then
+    Result := FSymbolProperties.TryGetValue(AKey.SymbolId, PropertyValue)
+  else if AKey.IsString then
+    Result := TryGetOwn(AKey.StringValue, PropertyValue)
+  else
+    Result := TryGetOwn(AKey.ToJsString, PropertyValue);
+end;
+
+function TGpJsObject.DefineOwnByKey(const AKey: TGpJsValue; const Value: TGpJsValue;
+  const Writable, Enumerable, Configurable: Boolean): Boolean;
+var
+  Desc: TGpJsPropertyDescriptor;
+begin
+  Desc := Default(TGpJsPropertyDescriptor);
+  Desc.HasValue := True;
+  Desc.Value := Value;
+  Desc.HasWritable := True;
+  Desc.Writable := Writable;
+  Desc.HasEnumerable := True;
+  Desc.Enumerable := Enumerable;
+  Desc.HasConfigurable := True;
+  Desc.Configurable := Configurable;
+  Result := TryDefineOwnByKey(AKey, Desc);
+end;
+
+function TGpJsObject.DefineAccessorByKey(const AKey: TGpJsValue;
+  const AGetter, ASetter: TGpJsValue;
+  const Enumerable, Configurable: Boolean): Boolean;
+var
+  Desc: TGpJsPropertyDescriptor;
+begin
+  Desc := Default(TGpJsPropertyDescriptor);
+  // Same merging convention as DefineAccessorProperty (string keys).
+  Desc.HasGet := not AGetter.IsUndefined;
+  Desc.Getter := AGetter;
+  Desc.HasSet := not ASetter.IsUndefined;
+  Desc.Setter := ASetter;
+  if (not Desc.HasGet) and (not Desc.HasSet) then
+  begin
+    Desc.HasGet := True;
+    Desc.Getter := TGpJsValue.MakeUndefined;
+  end;
+  Desc.HasEnumerable := True;
+  Desc.Enumerable := Enumerable;
+  Desc.HasConfigurable := True;
+  Desc.Configurable := Configurable;
+  Result := TryDefineOwnByKey(AKey, Desc);
+end;
+
+function TGpJsObject.TryGetByKey(const AKey: TGpJsValue; out Value: TGpJsValue): Boolean;
+var
+  Node: TGpJsObject;
+  P: TGpJsProperty;
+begin
+  if not AKey.IsSymbol then
+  begin
+    if AKey.IsString then
+      Exit(TryGet(AKey.StringValue, Value));
+    Exit(TryGet(AKey.ToJsString, Value));
+  end;
+  Node := Self;
+  while Node <> nil do
+  begin
+    if Node.FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
+    begin
+      if P.IsAccessor then
+      begin
+        if P.Getter.IsUndefined then
+        begin
+          Value := TGpJsValue.MakeUndefined;
+          Exit(True);
+        end;
+        if GpJsAccessorInvoker <> nil then
+        begin
+          if GpJsAccessorInvoker.InvokeGetter(P.Getter, TGpJsValue.MakeObject(Self), Value) then
+            Exit(True);
+          Value := TGpJsValue.MakeUndefined;
+          Exit(False); // getter threw / not callable (staged)
+        end;
+        Value := TGpJsValue.MakeUndefined;
+        Exit(True); // no invoker linked: staged read
+      end;
+      Value := P.Value;
+      Exit(True);
+    end;
+    Node := Node.FPrototype;
+  end;
+  Value := TGpJsValue.MakeUndefined;
+  Result := False;
+end;
+
+function TGpJsObject.HasByKey(const AKey: TGpJsValue): Boolean;
+var
+  Node: TGpJsObject;
+  Dummy: TGpJsProperty;
+begin
+  if not AKey.IsSymbol then
+  begin
+    if AKey.IsString then
+      Exit(Has(AKey.StringValue));
+    Exit(Has(AKey.ToJsString));
+  end;
+  Node := Self;
+  while Node <> nil do
+  begin
+    if Node.FSymbolProperties.TryGetValue(AKey.SymbolId, Dummy) then
+      Exit(True);
+    Node := Node.FPrototype;
+  end;
+  Result := False;
+end;
+
+function TGpJsObject.SetByKey(const AKey: TGpJsValue; const Value: TGpJsValue): Boolean;
+var
+  P: TGpJsProperty;
+  Node: TGpJsObject;
+begin
+  if not AKey.IsSymbol then
+  begin
+    if AKey.IsString then
+      Exit(SetProperty(AKey.StringValue, Value));
+    Exit(SetProperty(AKey.ToJsString, Value));
+  end;
+  // Ordinary [[Set]] on the Symbol store (mirrors SetProperty).
+  if FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
+  begin
+    if P.IsAccessor then
+    begin
+      if P.Setter.IsUndefined then
+        Exit(False);
+      if GpJsAccessorInvoker = nil then
+        Exit(False); // standalone unit: no invoker linked (staged)
+      Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
+        TGpJsValue.MakeObject(Self), Value));
+    end;
+    if not P.Writable then
+      Exit(False);
+    P.Value := Value;
+    FSymbolProperties.AddOrSetValue(AKey.SymbolId, P);
+    GpJsGCBarrierValue(Self, Value);
+    Exit(True);
+  end;
+  Node := FPrototype;
+  while Node <> nil do
+  begin
+    if Node.FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
+    begin
+      if P.IsAccessor then
+      begin
+        if P.Setter.IsUndefined then
+          Exit(False);
+        if GpJsAccessorInvoker = nil then
+          Exit(False); // standalone unit: no invoker linked (staged)
+        Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
+          TGpJsValue.MakeObject(Self), Value));
+      end;
+      if not P.Writable then
+        Exit(False);
+      Break;
+    end;
+    Node := Node.FPrototype;
+  end;
+  Result := DefineOwnByKey(AKey, Value, True, True, True);
+end;
+
+function TGpJsObject.DeleteByKey(const AKey: TGpJsValue): Boolean;
+var
+  P: TGpJsProperty;
+begin
+  if not AKey.IsSymbol then
+  begin
+    if AKey.IsString then
+      Exit(Delete(AKey.StringValue));
+    Exit(Delete(AKey.ToJsString));
+  end;
+  Result := False;
+  if not FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
+    Exit;
+  if not P.Configurable then
+    Exit;
+  FSymbolProperties.Remove(AKey.SymbolId);
+  Result := True;
+end;
+
+function TGpJsObject.OwnSymbolKeys: TArray<TGpJsValue>;
+var
+  Ids: TArray<Int64>;
+  I: Integer;
+begin
+  Ids := FSymbolProperties.Keys;
+  SetLength(Result, Length(Ids));
+  // Description is not retained by the identity-keyed store; the
+  // reconstructed value carries the identity other code needs.
+  for I := 0 to High(Ids) do
+  begin
+    Result[I] := TGpJsValue.MakeUndefined;
+    Result[I].Kind := gpJsValueSymbol;
+    Result[I].SymbolId := Ids[I];
+    Result[I].SymbolDescription := '';
+  end;
 end;
 
 end.

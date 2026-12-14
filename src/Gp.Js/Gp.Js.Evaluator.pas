@@ -217,6 +217,8 @@ begin
 end;
 
 function TypeOfValue(const Value: TGpJsValue): string;
+var
+  Marker: IGpJsThisIsFunction;
 begin
   case Value.Kind of
     gpJsValueUndefined: Result := 'undefined';
@@ -226,7 +228,12 @@ begin
     gpJsValueString: Result := 'string';
     gpJsValueBigInt: Result := 'bigint';
     gpJsValueSymbol: Result := 'symbol';
-    gpJsValueObject: Result := 'object';
+    gpJsValueObject:
+      // 44.e: callable objects (functions/classes/natives) are 'function'.
+      if Supports(Value.ObjectValue, IGpJsThisIsFunction, Marker) then
+        Result := 'function'
+      else
+        Result := 'object';
   else
     Result := 'undefined';
   end;
@@ -354,6 +361,20 @@ begin
   end;
 end;
 
+// 44.e abstract operations (defined with the object helpers below;
+// False return = TypeError-style failure the caller propagates).
+// Results are var (not out): callers pass the same variable as the
+// const input and the result, and an out parameter is cleared on
+// entry, clobbering the aliased input before any copy can run.
+type
+  TGpJsPrimitiveHint = (gpJsHintNumber, gpJsHintString, gpJsHintDefault);
+
+function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
+  var AResult: TGpJsValue): Boolean; forward;
+function JsToString(const V: TGpJsValue; var AResult: string): Boolean; forward;
+function JsToNumeric(const V: TGpJsValue; var AResult: TGpJsValue): Boolean; forward;
+function JsToPropertyKey(const V: TGpJsValue; var AResult: TGpJsValue): Boolean; forward;
+
 function StrictEqual(const A, B: TGpJsValue): Boolean;
 begin
   if A.Kind <> B.Kind then
@@ -378,24 +399,68 @@ begin
   end;
 end;
 
-function LooseEqual(const A, B: TGpJsValue): Boolean;
+// 44.e Abstract Equality (==): False return = a conversion threw.
+// Spec order: same-type, null/undefined, Number/String, BigInt/String,
+// Boolean-to-Number restart, Object-vs-primitive via ToPrimitive
+// (default hint), BigInt/Number mathematical equality.
+function LooseEqual(const A, B: TGpJsValue; var AResult: Boolean): Boolean;
 var
-  Big, Other, OtherBig: TGpJsValue;
+  Big, Other, OtherBig, Prim: TGpJsValue;
 begin
+  AResult := False;
+  Result := True;
   if StrictEqual(A, B) then
-    Exit(True);
-  if (A.Kind = gpJsValueNull) and (B.Kind = gpJsValueUndefined) then
-    Exit(True);
-  if (A.Kind = gpJsValueUndefined) and (B.Kind = gpJsValueNull) then
-    Exit(True);
+  begin
+    AResult := True;
+    Exit;
+  end;
+  if A.IsNullish and B.IsNullish then
+  begin
+    AResult := True; // null == undefined (both directions)
+    Exit;
+  end;
   if A.IsNullish or B.IsNullish then
-    Exit(False);
-  // 44.a: a Symbol equals only the identical symbol (handled above).
-  if A.IsSymbol or B.IsSymbol then
-    Exit(False);
-  // 44.a: BigInt compares mathematically against BigInt, integral
-  // Number, String (via StringToBigInt) and Boolean; Object operands
-  // stay staged-false (ToPrimitive is 44.e).
+    Exit; // nullish equals only nullish (handled above)
+  if (A.Kind = gpJsValueNumber) and (B.Kind = gpJsValueString) then
+  begin
+    AResult := StrictEqual(A, TGpJsValue.MakeNumber(B.ToNumber));
+    Exit;
+  end;
+  if (A.Kind = gpJsValueString) and (B.Kind = gpJsValueNumber) then
+  begin
+    AResult := StrictEqual(TGpJsValue.MakeNumber(A.ToNumber), B);
+    Exit;
+  end;
+  if A.IsBigInt and B.IsString then
+  begin
+    if TGpJsValue.TryMakeBigInt(B.StringValue, OtherBig) then
+      AResult := GpJsBigIntCompare(A, OtherBig) = 0;
+    Exit;
+  end;
+  if A.IsString and B.IsBigInt then
+  begin
+    if TGpJsValue.TryMakeBigInt(A.StringValue, OtherBig) then
+      AResult := GpJsBigIntCompare(OtherBig, B) = 0;
+    Exit;
+  end;
+  if A.Kind = gpJsValueBoolean then
+    Exit(LooseEqual(TGpJsValue.MakeNumber(A.ToNumber), B, AResult));
+  if B.Kind = gpJsValueBoolean then
+    Exit(LooseEqual(A, TGpJsValue.MakeNumber(B.ToNumber), AResult));
+  if B.IsObject and
+    (A.IsNumber or A.IsString or A.IsSymbol or A.IsBigInt) then
+  begin
+    if not JsToPrimitive(B, gpJsHintDefault, Prim) then
+      Exit(False);
+    Exit(LooseEqual(A, Prim, AResult));
+  end;
+  if A.IsObject and
+    (B.IsNumber or B.IsString or B.IsSymbol or B.IsBigInt) then
+  begin
+    if not JsToPrimitive(A, gpJsHintDefault, Prim) then
+      Exit(False);
+    Exit(LooseEqual(Prim, B, AResult));
+  end;
   if A.IsBigInt or B.IsBigInt then
   begin
     if A.IsBigInt then
@@ -409,142 +474,169 @@ begin
       Other := A;
     end;
     if Other.IsBigInt then
-      Exit(GpJsBigIntCompare(Big, Other) = 0);
+    begin
+      AResult := GpJsBigIntCompare(Big, Other) = 0;
+      Exit;
+    end;
     if Other.IsNumber then
     begin
       if IsNan(Other.Number) or IsInfinite(Other.Number) or
         (Other.Number <> Trunc(Other.Number)) then
-        Exit(False);
+        Exit;
       if not GpJsBigIntFromNumberTrunc(Other.Number, OtherBig) then
-        Exit(False);
-      Exit(GpJsBigIntCompare(Big, OtherBig) = 0);
+        Exit;
+      AResult := GpJsBigIntCompare(Big, OtherBig) = 0;
+      Exit;
     end;
-    if Other.IsString then
-    begin
-      if not TGpJsValue.TryMakeBigInt(Other.StringValue, OtherBig) then
-        Exit(False);
-      Exit(GpJsBigIntCompare(Big, OtherBig) = 0);
-    end;
-    if Other.IsBoolean then
-      Exit(GpJsBigIntCompare(Big, TGpJsValue.MakeBigInt64(Ord(Other.BooleanValue))) = 0);
-    Exit(False);
+    Exit; // unreachable for reached pairings; spec default false
   end;
-  if (A.Kind = gpJsValueNumber) and (B.Kind = gpJsValueString) then
-    Exit(StrictEqual(A, TGpJsValue.MakeNumber(B.ToNumber)));
-  if (A.Kind = gpJsValueString) and (B.Kind = gpJsValueNumber) then
-    Exit(StrictEqual(TGpJsValue.MakeNumber(A.ToNumber), B));
-  if A.Kind = gpJsValueBoolean then
-    Exit(LooseEqual(TGpJsValue.MakeNumber(A.ToNumber), B));
-  if B.Kind = gpJsValueBoolean then
-    Exit(LooseEqual(A, TGpJsValue.MakeNumber(B.ToNumber)));
-  Result := False;
+  // Remaining pairings (Symbol vs primitive, Object vs Object with a
+  // non-primitive other already excluded) are unequal.
 end;
 
-function Compare(const A, B: TGpJsValue; const Op: string; var ResultValue: Boolean): Boolean;
+// Less/Equal/Greater of a BigInt against a Number, exactly (the
+// Double is decomposed, fractions compare via floor). False when
+// the comparison is undefined (NaN) or unrepresentable.
+function BigVsNumber(const Big: TGpJsValue; const Num: Double;
+  out Less, Equal, Greater: Boolean): Boolean;
 var
-  AN, BN, Num: Double;
-  Big, Other, OtherBig, FloorBig: TGpJsValue;
-  BigIsLeft, Less, Equal, Greater, Integral, SwapTmp: Boolean;
+  OtherBig, FloorBig: TGpJsValue;
+  Integral: Boolean;
   Cmp: Integer;
 begin
+  Less := False;
+  Equal := False;
+  Greater := False;
+  Result := True;
+  if IsNan(Num) then
+    Exit(False);
+  if IsInfinite(Num) then
+  begin
+    if Num > 0 then
+      Less := True
+    else
+      Greater := True;
+    Exit;
+  end;
+  if not GpJsBigIntFromNumberTrunc(Num, OtherBig) then
+    Exit(False);
+  Integral := Num = Trunc(Num);
+  if (not Integral) and (Num < 0) then
+  begin
+    // floor(Num) = trunc(Num) - 1 for negative fractions.
+    if not GpJsBigIntSub(OtherBig, TGpJsValue.MakeBigInt64(1), FloorBig) then
+      Exit(False);
+    OtherBig := FloorBig;
+  end;
+  Cmp := GpJsBigIntCompare(Big, OtherBig);
+  Less := (Cmp < 0) or ((Cmp = 0) and (not Integral));
+  Equal := Integral and (Cmp = 0);
+  Greater := Cmp > 0;
+end;
+
+// 44.e Abstract Relational Comparison. Conversion order is
+// operator-dependent: '<' and '>=' convert the left operand's
+// primitive first, '>' and '<=' the right's (they are evaluated as
+// the swapped less-than). Two string primitives compare by UTF-16
+// code units (Delphi string order); a BigInt/String pairing uses
+// StringToBigInt (failure makes every relational false); otherwise
+// ToNumeric on both primitives, compared BigInt-exactly or as
+// Numbers (NaN makes every relational false). False = threw.
+function Compare(const A, B: TGpJsValue; const Op: string; var ResultValue: Boolean): Boolean;
+var
+  PrimL, PrimR, NumL, NumR, Big, OtherBig, FloorBig: TGpJsValue;
+  BigIsLeft, Less, Equal, Greater, Integral, SwapTmp: Boolean;
+  Cmp: Integer;
+  Num: Double;
+begin
   ResultValue := False;
-  // Abstract relational comparison: two strings compare lexicographically
-  // by UTF-16 code units (Delphi string comparison has the same order);
-  // every other pairing goes through ToNumber (ToPrimitive for objects
-  // is staged out, so objects currently compare as NaN).
-  if A.IsString and B.IsString then
+  Result := True;
+  if (Op = '>') or (Op = '<=') then
+  begin
+    if not JsToPrimitive(B, gpJsHintNumber, PrimR) then
+      Exit(False);
+    if not JsToPrimitive(A, gpJsHintNumber, PrimL) then
+      Exit(False);
+  end
+  else
+  begin
+    if not JsToPrimitive(A, gpJsHintNumber, PrimL) then
+      Exit(False);
+    if not JsToPrimitive(B, gpJsHintNumber, PrimR) then
+      Exit(False);
+  end;
+  if PrimL.IsString and PrimR.IsString then
   begin
     if Op = '<' then
-      ResultValue := A.StringValue < B.StringValue
+      ResultValue := PrimL.StringValue < PrimR.StringValue
     else if Op = '<=' then
-      ResultValue := A.StringValue <= B.StringValue
+      ResultValue := PrimL.StringValue <= PrimR.StringValue
     else if Op = '>' then
-      ResultValue := A.StringValue > B.StringValue
+      ResultValue := PrimL.StringValue > PrimR.StringValue
     else
-      ResultValue := A.StringValue >= B.StringValue;
+      ResultValue := PrimL.StringValue >= PrimR.StringValue;
     Exit(True);
   end;
-  // 44.a: a Symbol operand makes the abstract operation throw.
-  if A.IsSymbol or B.IsSymbol then
-    Exit(False);
-  // 44.a: BigInt compares mathematically (exactly) against BigInt,
-  // String (StringToBigInt; unparseable -> false), Boolean, and
-  // Number/null/undefined via the exact Double decomposition.
-  if A.IsBigInt or B.IsBigInt then
+  if PrimL.IsBigInt or PrimR.IsBigInt then
   begin
-    if A.IsBigInt then
+    if PrimL.IsBigInt then
     begin
-      Big := A;
-      Other := B;
+      Big := PrimL;
       BigIsLeft := True;
-    end
-    else
-    begin
-      Big := B;
-      Other := A;
-      BigIsLeft := False;
-    end;
-    Less := False;
-    Equal := False;
-    Greater := False;
-    if Other.IsBigInt then
-    begin
-      Cmp := GpJsBigIntCompare(Big, Other);
-      Less := Cmp < 0;
-      Equal := Cmp = 0;
-      Greater := Cmp > 0;
-    end
-    else if Other.IsString then
-    begin
-      if not TGpJsValue.TryMakeBigInt(Other.StringValue, OtherBig) then
-        Exit(True); // unparseable string: every relational is false
-      Cmp := GpJsBigIntCompare(Big, OtherBig);
-      Less := Cmp < 0;
-      Equal := Cmp = 0;
-      Greater := Cmp > 0;
-    end
-    else if Other.IsBoolean then
-    begin
-      Cmp := GpJsBigIntCompare(Big, TGpJsValue.MakeBigInt64(Ord(Other.BooleanValue)));
-      Less := Cmp < 0;
-      Equal := Cmp = 0;
-      Greater := Cmp > 0;
-    end
-    else if Other.IsNumber or Other.IsNull or Other.IsUndefined then
-    begin
-      Num := Other.ToNumber;
-      if IsNan(Num) then
-        Exit(True); // NaN: every relational is false
-      if IsInfinite(Num) then
+      if PrimR.IsString then
       begin
-        if Num > 0 then
-          Less := True
-        else
-          Greater := True;
+        if not TGpJsValue.TryMakeBigInt(PrimR.StringValue, OtherBig) then
+          Exit(True); // unparseable string: every relational is false
+        Cmp := GpJsBigIntCompare(Big, OtherBig);
+        Less := Cmp < 0;
+        Equal := Cmp = 0;
+        Greater := Cmp > 0;
+      end
+      else if PrimR.IsBigInt then
+      begin
+        Cmp := GpJsBigIntCompare(Big, PrimR);
+        Less := Cmp < 0;
+        Equal := Cmp = 0;
+        Greater := Cmp > 0;
       end
       else
       begin
-        if not GpJsBigIntFromNumberTrunc(Num, OtherBig) then
+        if not JsToNumeric(PrimR, NumR) then
+          Exit(False);
+        Num := NumR.Number; // a BigInt here was handled above
+        if IsNan(Num) then
+          Exit(True); // NaN: every relational is false
+        if not BigVsNumber(Big, Num, Less, Equal, Greater) then
           Exit(True);
-        Integral := Num = Trunc(Num);
-        if (not Integral) and (Num < 0) then
-        begin
-          // floor(Num) = trunc(Num) - 1 for negative fractions.
-          if not GpJsBigIntSub(OtherBig, TGpJsValue.MakeBigInt64(1), FloorBig) then
-            Exit(True);
-          OtherBig := FloorBig;
-        end;
-        Cmp := GpJsBigIntCompare(Big, OtherBig);
-        Less := (Cmp < 0) or ((Cmp = 0) and (not Integral));
-        Equal := Integral and (Cmp = 0);
-        Greater := Cmp > 0;
       end;
     end
     else
-      Exit(True); // object operand: staged (ToPrimitive is 44.e)
+    begin
+      Big := PrimR;
+      BigIsLeft := False;
+      if PrimL.IsString then
+      begin
+        if not TGpJsValue.TryMakeBigInt(PrimL.StringValue, OtherBig) then
+          Exit(True);
+        Cmp := GpJsBigIntCompare(Big, OtherBig);
+        Less := Cmp < 0;
+        Equal := Cmp = 0;
+        Greater := Cmp > 0;
+      end
+      else
+      begin
+        if not JsToNumeric(PrimL, NumL) then
+          Exit(False);
+        Num := NumL.Number;
+        if IsNan(Num) then
+          Exit(True);
+        if not BigVsNumber(Big, Num, Less, Equal, Greater) then
+          Exit(True);
+      end;
+    end;
     if not BigIsLeft then
     begin
-      // Left is Other, right is Big: swap the less/greater outcomes.
+      // Outcomes above are Big-vs-Other; left is Other, right is Big.
       SwapTmp := Less;
       Less := Greater;
       Greater := SwapTmp;
@@ -559,21 +651,23 @@ begin
       ResultValue := Greater or Equal;
     Exit(True);
   end;
-  AN := A.ToNumber;
-  BN := B.ToNumber;
-  if IsNan(AN) or IsNan(BN) then
+  if not JsToNumeric(PrimL, NumL) then
+    Exit(False);
+  if not JsToNumeric(PrimR, NumR) then
+    Exit(False);
+  if IsNan(NumL.Number) or IsNan(NumR.Number) then
   begin
     ResultValue := False;
     Exit(True);
   end;
   if Op = '<' then
-    ResultValue := AN < BN
+    ResultValue := NumL.Number < NumR.Number
   else if Op = '<=' then
-    ResultValue := AN <= BN
+    ResultValue := NumL.Number <= NumR.Number
   else if Op = '>' then
-    ResultValue := AN > BN
+    ResultValue := NumL.Number > NumR.Number
   else
-    ResultValue := AN >= BN;
+    ResultValue := NumL.Number >= NumR.Number;
   Result := True;
 end;
 
@@ -592,6 +686,196 @@ begin
   Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
   if Result then
     AFunc := AValue.ObjectValue as TGpJsFunction;
+end;
+
+// ---- 44.e abstract operations ----
+// Every operation returns False on a TypeError-style failure (a
+// conversion method threw, returned an object where a primitive is
+// required, is non-callable where GetMethod requires callable, or
+// a Symbol reaches ToString/ToNumber/ToNumeric); callers propagate
+// False as an evaluation failure, matching the staged error model.
+
+function HintName(const AHInt: TGpJsPrimitiveHint): string;
+begin
+  case AHInt of
+    gpJsHintNumber: Result := 'number';
+    gpJsHintString: Result := 'string';
+  else
+    Result := 'default';
+  end;
+end;
+
+function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
+  var AResult: TGpJsValue): Boolean;
+var
+  // Callers pass the same variable as input and out result, so the
+  // input is copied before AResult is ever written.
+  Input: TGpJsValue;
+  Obj: IGpJsObject;
+  Method: TGpJsValue;
+  MethodFunc: TGpJsFunction;
+  Res: TGpJsValue;
+  Names: TArray<string>;
+  I: Integer;
+begin
+  Input := V;
+  Result := True;
+  if not Input.IsObject then
+  begin
+    AResult := Input;
+    Exit;
+  end;
+  AResult := Input;
+  if not TryAsJsObject(Input, Obj) then
+  begin
+    // Object identity without the object API (foreign Pascal
+    // IGpJsValueObject): no methods to call, same default as a
+    // method-less ordinary object.
+    AResult := TGpJsValue.MakeString('[object Object]');
+    Exit;
+  end;
+  // @@toPrimitive (GetMethod): present undefined/null is skipped,
+  // a callable is invoked with the hint string, anything else throws.
+  if Obj.HasByKey(GpJsSymbolToPrimitive) then
+  begin
+    if not Obj.TryGetByKey(GpJsSymbolToPrimitive, Method) then
+      Exit(False); // getter threw
+    if (not Method.IsUndefined) and (not Method.IsNull) then
+    begin
+      if not TryAsJsFunction(Method, MethodFunc) then
+        Exit(False);
+      if not TGpJsEvaluator.CallFunction(MethodFunc, Input,
+        TArray<TGpJsValue>.Create(TGpJsValue.MakeString(HintName(AHInt))), Res) then
+        Exit(False);
+      if Res.IsObject then
+        Exit(False);
+      AResult := Res;
+      Exit(True);
+    end;
+  end;
+  // OrdinaryToPrimitive. Method-less defaults emulate the inherited
+  // Object.prototype pair (valueOf returns the object, toString
+  // returns '[object Object]'); Function/Array prototype toString
+  // overrides are 44.f, so functions/arrays get the object default.
+  if AHInt = gpJsHintString then
+    Names := TArray<string>.Create('toString', 'valueOf')
+  else
+    Names := TArray<string>.Create('valueOf', 'toString');
+  for I := 0 to High(Names) do
+  begin
+    if Obj.Has(Names[I]) then
+    begin
+      if not Obj.TryGet(Names[I], Method) then
+        Exit(False); // getter threw
+      if TryAsJsFunction(Method, MethodFunc) then
+      begin
+        if not TGpJsEvaluator.CallFunction(MethodFunc, Input, nil, Res) then
+          Exit(False);
+        if not Res.IsObject then
+        begin
+          AResult := Res;
+          Exit(True);
+        end;
+      end;
+      // Non-callable or object-returning: try the next method.
+    end
+    else if Names[I] = 'toString' then
+    begin
+      AResult := TGpJsValue.MakeString('[object Object]');
+      Exit(True);
+    end;
+    // Absent valueOf: the inherited default returns the object
+    // itself, so control falls through to toString.
+  end;
+  Result := False; // both methods returned objects / were unusable
+end;
+
+function JsToString(const V: TGpJsValue; var AResult: string): Boolean;
+var
+  Input: TGpJsValue; // alias-safe copy (see JsToPrimitive)
+  Prim: TGpJsValue;
+begin
+  Input := V;
+  AResult := '';
+  Result := True;
+  if Input.IsString then
+  begin
+    AResult := Input.StringValue;
+    Exit;
+  end;
+  if Input.IsSymbol then
+    Exit(False);
+  if Input.IsObject then
+  begin
+    if not JsToPrimitive(Input, gpJsHintString, Prim) then
+      Exit(False);
+    Exit(JsToString(Prim, AResult));
+  end;
+  // Number/Boolean/BigInt/null/undefined share the canonical forms.
+  AResult := Input.ToJsString;
+end;
+
+function JsToNumber(const V: TGpJsValue; var AResult: Double): Boolean;
+var
+  Input: TGpJsValue;
+  Prim: TGpJsValue;
+begin
+  Input := V;
+  AResult := Double.NaN;
+  Result := True;
+  if Input.IsBigInt or Input.IsSymbol then
+    Exit(False); // ToNumber throws for both (ToNumeric intercepts BigInt)
+  if Input.IsObject then
+  begin
+    if not JsToPrimitive(Input, gpJsHintNumber, Prim) then
+      Exit(False);
+    Exit(JsToNumber(Prim, AResult));
+  end;
+  AResult := Input.ToNumber;
+end;
+
+function JsToNumeric(const V: TGpJsValue; var AResult: TGpJsValue): Boolean;
+var
+  Input: TGpJsValue;
+  Prim: TGpJsValue;
+  Num: Double;
+begin
+  Input := V;
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if not JsToPrimitive(Input, gpJsHintNumber, Prim) then
+    Exit(False);
+  if Prim.IsBigInt then
+  begin
+    AResult := Prim;
+    Exit;
+  end;
+  if Prim.IsSymbol then
+    Exit(False);
+  if not JsToNumber(Prim, Num) then
+    Exit(False);
+  AResult := TGpJsValue.MakeNumber(Num);
+end;
+
+function JsToPropertyKey(const V: TGpJsValue; var AResult: TGpJsValue): Boolean;
+var
+  Input: TGpJsValue;
+  Prim: TGpJsValue;
+  S: string;
+begin
+  Input := V;
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if not JsToPrimitive(Input, gpJsHintString, Prim) then
+    Exit(False);
+  if Prim.IsSymbol then
+  begin
+    AResult := Prim;
+    Exit;
+  end;
+  if not JsToString(Prim, S) then
+    Exit(False);
+  AResult := TGpJsValue.MakeString(S);
 end;
 
 // 43.c: accessor invoker registered in Gp.Js.Objects at initialization.
@@ -808,67 +1092,99 @@ begin
     Result := False;
 end;
 
-// 43.d: arithmetic/bitwise binary ops shared by binary expressions and
-// compound assignment. Returns False for non-arithmetic operators.
+// 43.d/44.e: arithmetic/bitwise binary ops shared by binary
+// expressions and compound assignment. Returns False for
+// non-arithmetic operators (no conversions run) and on conversion
+// failures the caller propagates as evaluation failure.
+// '+' goes through ToPrimitive(default) on both operands, then
+// string concatenation when either primitive is a string, else
+// ToNumeric on the primitives; every other operator goes through
+// ToNumeric on both operands (number hint). BigInt mixes only with
+// BigInt; '>>>' with a BigInt operand throws.
 function ApplyBinaryOp(const AOp: string; const ALeft, ARight: TGpJsValue;
   out AResult: TGpJsValue): Boolean;
 var
   LInt, LShift: Integer;
   LUint: Cardinal;
+  PrimL, PrimR, NumL, NumR: TGpJsValue;
+  StrL, StrR: string;
+  LN, RN: Double;
 begin
   AResult := TGpJsValue.MakeUndefined;
   Result := True;
-  // 44.a: any arithmetic/concatenation on a Symbol throws; BigInt
-  // mixes only with BigInt, plus string concatenation for '+'.
-  // (>>> with a BigInt operand also throws, per spec.)
-  if ALeft.IsSymbol or ARight.IsSymbol then
+  if not ((AOp = '+') or (AOp = '-') or (AOp = '*') or (AOp = '/') or
+    (AOp = '%') or (AOp = '**') or (AOp = '&') or (AOp = '|') or
+    (AOp = '^') or (AOp = '<<') or (AOp = '>>') or (AOp = '>>>')) then
     Exit(False);
-  if ALeft.IsBigInt or ARight.IsBigInt then
-  begin
-    if (AOp = '+') and (ALeft.IsString or ARight.IsString) then
-    begin
-      AResult := TGpJsValue.MakeString(ALeft.ToJsString + ARight.ToJsString);
-      Exit(True);
-    end;
-    if ALeft.IsBigInt and ARight.IsBigInt then
-      Exit(ApplyBigIntBinaryOp(AOp, ALeft, ARight, AResult));
-    Exit(False);
-  end;
   if AOp = '+' then
   begin
-    if ALeft.IsString or ARight.IsString then
-      AResult := TGpJsValue.MakeString(ALeft.ToJsString + ARight.ToJsString)
-    else
-      AResult := TGpJsValue.MakeNumber(ALeft.ToNumber + ARight.ToNumber);
+    if not JsToPrimitive(ALeft, gpJsHintDefault, PrimL) then
+      Exit(False);
+    if not JsToPrimitive(ARight, gpJsHintDefault, PrimR) then
+      Exit(False);
+    if PrimL.IsString or PrimR.IsString then
+    begin
+      if not JsToString(PrimL, StrL) then
+        Exit(False);
+      if not JsToString(PrimR, StrR) then
+        Exit(False);
+      AResult := TGpJsValue.MakeString(StrL + StrR);
+      Exit(True);
+    end;
+    if not JsToNumeric(PrimL, NumL) then
+      Exit(False);
+    if not JsToNumeric(PrimR, NumR) then
+      Exit(False);
+    PrimL := NumL;
+    PrimR := NumR;
   end
+  else
+  begin
+    if not JsToNumeric(ALeft, NumL) then
+      Exit(False);
+    if not JsToNumeric(ARight, NumR) then
+      Exit(False);
+    PrimL := NumL;
+    PrimR := NumR;
+  end;
+  if PrimL.IsBigInt or PrimR.IsBigInt then
+  begin
+    if (AOp = '>>>') or (not PrimL.IsBigInt) or (not PrimR.IsBigInt) then
+      Exit(False);
+    Exit(ApplyBigIntBinaryOp(AOp, PrimL, PrimR, AResult));
+  end;
+  LN := PrimL.Number;
+  RN := PrimR.Number;
+  if AOp = '+' then
+    AResult := TGpJsValue.MakeNumber(LN + RN)
   else if AOp = '-' then
-    AResult := TGpJsValue.MakeNumber(ALeft.ToNumber - ARight.ToNumber)
+    AResult := TGpJsValue.MakeNumber(LN - RN)
   else if AOp = '*' then
-    AResult := TGpJsValue.MakeNumber(ALeft.ToNumber * ARight.ToNumber)
+    AResult := TGpJsValue.MakeNumber(LN * RN)
   else if AOp = '/' then
-    AResult := TGpJsValue.MakeNumber(JsDiv(ALeft.ToNumber, ARight.ToNumber))
+    AResult := TGpJsValue.MakeNumber(JsDiv(LN, RN))
   else if AOp = '%' then
-    AResult := TGpJsValue.MakeNumber(JsMod(ALeft.ToNumber, ARight.ToNumber))
+    AResult := TGpJsValue.MakeNumber(JsMod(LN, RN))
   else if AOp = '**' then
-    AResult := TGpJsValue.MakeNumber(JsPow(ALeft.ToNumber, ARight.ToNumber))
+    AResult := TGpJsValue.MakeNumber(JsPow(LN, RN))
   else if AOp = '&' then
-    AResult := TGpJsValue.MakeNumber(ToInt32(ALeft.ToNumber) and ToInt32(ARight.ToNumber))
+    AResult := TGpJsValue.MakeNumber(ToInt32(LN) and ToInt32(RN))
   else if AOp = '|' then
-    AResult := TGpJsValue.MakeNumber(ToInt32(ALeft.ToNumber) or ToInt32(ARight.ToNumber))
+    AResult := TGpJsValue.MakeNumber(ToInt32(LN) or ToInt32(RN))
   else if AOp = '^' then
-    AResult := TGpJsValue.MakeNumber(ToInt32(ALeft.ToNumber) xor ToInt32(ARight.ToNumber))
+    AResult := TGpJsValue.MakeNumber(ToInt32(LN) xor ToInt32(RN))
   else if AOp = '<<' then
   begin
-    LInt := ToInt32(ALeft.ToNumber);
-    LShift := ToUint32(ARight.ToNumber) and 31;
+    LInt := ToInt32(LN);
+    LShift := ToUint32(RN) and 31;
     AResult := TGpJsValue.MakeNumber(LInt shl LShift);
   end
   else if AOp = '>>' then
   begin
     // Delphi shr is logical even for signed operands, so sign-extend
     // manually (the old not/shr/not trick is wrong under logical shr).
-    LInt := ToInt32(ALeft.ToNumber);
-    LShift := ToUint32(ARight.ToNumber) and 31;
+    LInt := ToInt32(LN);
+    LShift := ToUint32(RN) and 31;
     if LShift = 0 then
       AResult := TGpJsValue.MakeNumber(LInt)
     else if LInt >= 0 then
@@ -879,12 +1195,10 @@ begin
   end
   else if AOp = '>>>' then
   begin
-    LUint := ToUint32(ALeft.ToNumber);
-    LShift := ToUint32(ARight.ToNumber) and 31;
+    LUint := ToUint32(LN);
+    LShift := ToUint32(RN) and 31;
     AResult := TGpJsValue.MakeNumber(LUint shr LShift);
-  end
-  else
-    Result := False;
+  end;
 end;
 
 // 43.d: member/call chains evaluated left-to-right so that an optional
@@ -940,17 +1254,21 @@ begin
         Value := TGpJsValue.MakeUndefined;
         Exit(True);
       end;
+      if not EvalNode(Seg.Children[1], Env, KeyVal) then
+        Exit;
+      // 44.e: member keys go through ToPropertyKey (string hint);
+      // primitive bases stay staged-fail (wrapper prototypes 44.f).
+      if not JsToPropertyKey(KeyVal, KeyVal) then
+        Exit;
       if not Current.IsObject then
         Exit;
       if not TryAsJsObject(Current, Obj) then
-        Exit;
-      if not EvalNode(Seg.Children[1], Env, KeyVal) then
         Exit;
       if SuperChain and (I = High(Segments)) then
         ThisVal := ReceiverVal // super.m(): receiver is the original this
       else
         ThisVal := Current;
-      if not Obj.TryGet(KeyVal.ToJsString, Current) then
+      if not Obj.TryGetByKey(KeyVal, Current) then
         Current := TGpJsValue.MakeUndefined;
     end
     else
@@ -1054,13 +1372,13 @@ var
   Val: TGpJsValue;
 begin
   Result := True;
-  for I := 0 to High(Func.ClassFieldNames) do
+  for I := 0 to High(Func.ClassFieldKeys) do
   begin
     if Func.ClassFieldInits[I].Kind = gpJsNodeInvalid then
       Val := TGpJsValue.MakeUndefined
     else if not EvalNode(Func.ClassFieldInits[I], Env, Val) then
       Exit(False);
-    AThisObj.DefineOwnProperty(Func.ClassFieldNames[I], Val, True, True, True);
+    AThisObj.DefineOwnByKey(Func.ClassFieldKeys[I], Val, True, True, True);
   end;
 end;
 
@@ -1075,10 +1393,10 @@ var
   IsDerived: Boolean;
   CaptureScope: IGpJsScope;
   ProtoObj, TargetObj, SuperProto: IGpJsObject;
-  Names, FieldNames: TArray<string>;
+  Names: TArray<string>;
+  FieldKeys: TArray<TGpJsValue>;
   Defaults, FieldInits: TArray<TGpJsAst>;
   RestIndex, FuncLen, I, ParamCount: Integer;
-  KeyStr: string;
   StaticEnv: IGpJsEnvironment;
   Completion: TGpJsCompletion;
   IsGetter, IsSetter: Boolean;
@@ -1141,7 +1459,7 @@ begin
   AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), True, False, False);
   if Node.Text <> '' then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(AClassFunc));
-  FieldNames := nil;
+  FieldKeys := nil;
   FieldInits := nil;
   for I := 1 to High(Node.Children) do
   begin
@@ -1172,11 +1490,13 @@ begin
     end
     else if not EvalNode(KeyNode, Env, KeyVal) then
       Exit;
-    KeyStr := KeyVal.ToJsString;
+    // 44.e: class member names go through ToPropertyKey.
+    if not JsToPropertyKey(KeyVal, KeyVal) then
+      Exit;
     if Member.Text = 'field' then
     begin
-      SetLength(FieldNames, Length(FieldNames) + 1);
-      FieldNames[High(FieldNames)] := KeyStr;
+      SetLength(FieldKeys, Length(FieldKeys) + 1);
+      FieldKeys[High(FieldKeys)] := KeyVal;
       SetLength(FieldInits, Length(FieldInits) + 1);
       FieldInits[High(FieldInits)] := Member.Children[1];
       Continue;
@@ -1199,7 +1519,7 @@ begin
       end;
       if not StaticOk then
         Exit;
-      AClassFunc.DefineOwnProperty(KeyStr, FV, True, True, True);
+      AClassFunc.DefineOwnByKey(KeyVal, FV, True, True, True);
       Continue;
     end;
     if Copy(Member.Text, 1, 6) = 'static' then
@@ -1224,16 +1544,16 @@ begin
         Exit;
       end;
       if IsGetter then
-        TargetObj.DefineAccessorProperty(KeyStr, TGpJsValue.MakeObject(MethodFunc),
+        TargetObj.DefineAccessorByKey(KeyVal, TGpJsValue.MakeObject(MethodFunc),
           TGpJsValue.MakeUndefined, False, True)
       else
-        TargetObj.DefineAccessorProperty(KeyStr, TGpJsValue.MakeUndefined,
+        TargetObj.DefineAccessorByKey(KeyVal, TGpJsValue.MakeUndefined,
           TGpJsValue.MakeObject(MethodFunc), False, True);
     end
     else
-      TargetObj.DefineOwnProperty(KeyStr, TGpJsValue.MakeObject(MethodFunc), True, False, True);
+      TargetObj.DefineOwnByKey(KeyVal, TGpJsValue.MakeObject(MethodFunc), True, False, True);
   end;
-  AClassFunc.SetClassInfo(SuperFunc, IsDerived, FieldNames, FieldInits);
+  AClassFunc.SetClassInfo(SuperFunc, IsDerived, FieldKeys, FieldInits);
   Result := True;
 end;
 
@@ -1303,16 +1623,17 @@ begin
               Exit(False);
             if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
               Exit(False);
+            if not JsToPropertyKey(KeyVal, KeyVal) then
+              Exit(False);
             if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            KeyStr := KeyVal.ToJsString;
-            if not DelObj.TryGetOwn(KeyStr, DelProp) then
+            if not DelObj.TryGetOwnByKey(KeyVal, DelProp) then
               Value := TGpJsValue.MakeBoolean(True) // inherited/absent: nothing own to delete
             else if not DelProp.Configurable then
               Value := TGpJsValue.MakeBoolean(False)
             else
             begin
-              DelObj.Delete(KeyStr);
+              DelObj.DeleteByKey(KeyVal);
               Value := TGpJsValue.MakeBoolean(True);
             end;
             Exit(True);
@@ -1327,39 +1648,42 @@ begin
         end;
         if not EvalNode(Node.Children[0], Env, Arg) then
           Exit(False);
-        if Op = '+' then
+        // 44.e: unary +, - and ~ go through ToNumeric (number hint);
+        // unary + then rejects a BigInt numeric result.
+        if (Op = '+') or (Op = '-') or (Op = '~') then
         begin
-          // 44.a: unary + on BigInt/Symbol throws.
-          if Arg.IsBigInt or Arg.IsSymbol then
+          var Numeric: TGpJsValue;
+          if not JsToNumeric(Arg, Numeric) then
             Exit(False);
-          Value := TGpJsValue.MakeNumber(Arg.ToNumber);
-        end
-        else if Op = '-' then
-        begin
-          if Arg.IsSymbol then
-            Exit(False);
-          if Arg.IsBigInt then
+          if Op = '+' then
           begin
-            if not GpJsBigIntNegate(Arg, Value) then
+            if Numeric.IsBigInt then
               Exit(False);
+            Value := TGpJsValue.MakeNumber(Numeric.Number);
+          end
+          else if Op = '-' then
+          begin
+            if Numeric.IsBigInt then
+            begin
+              if not GpJsBigIntNegate(Numeric, Value) then
+                Exit(False);
+            end
+            else
+              Value := TGpJsValue.MakeNumber(-Numeric.Number);
           end
           else
-            Value := TGpJsValue.MakeNumber(-Arg.ToNumber);
+          begin
+            if Numeric.IsBigInt then
+            begin
+              if not GpJsBigIntBitNot(Numeric, Value) then
+                Exit(False);
+            end
+            else
+              Value := TGpJsValue.MakeNumber(ToInt32(Numeric.Number) xor -1);
+          end;
         end
         else if Op = '!' then
           Value := TGpJsValue.MakeBoolean(not Arg.ToBoolean)
-        else if Op = '~' then
-        begin
-          if Arg.IsSymbol then
-            Exit(False);
-          if Arg.IsBigInt then
-          begin
-            if not GpJsBigIntBitNot(Arg, Value) then
-              Exit(False);
-          end
-          else
-            Value := TGpJsValue.MakeNumber(ToInt32(Arg.ToNumber) xor -1);
-        end
         else if Op = 'void' then
           Value := TGpJsValue.MakeUndefined
         else if Op = 'typeof' then
@@ -1441,9 +1765,17 @@ begin
         else if Op = '!==' then
           Value := TGpJsValue.MakeBoolean(not StrictEqual(Left, Right))
         else if Op = '==' then
-          Value := TGpJsValue.MakeBoolean(LooseEqual(Left, Right))
+        begin
+          if not LooseEqual(Left, Right, B) then
+            Exit(False);
+          Value := TGpJsValue.MakeBoolean(B);
+        end
         else if Op = '!=' then
-          Value := TGpJsValue.MakeBoolean(not LooseEqual(Left, Right))
+        begin
+          if not LooseEqual(Left, Right, B) then
+            Exit(False);
+          Value := TGpJsValue.MakeBoolean(not B);
+        end
         else if (Op = '<') or (Op = '<=') or (Op = '>') or (Op = '>=') then
         begin
           B := False;
@@ -1457,7 +1789,9 @@ begin
         begin
           if not TryAsJsObject(Right, Ctor) then
             Exit(False);
-          Value := TGpJsValue.MakeBoolean(Ctor.Has(Left.ToJsString));
+          if not JsToPropertyKey(Left, KeyVal) then
+            Exit(False);
+          Value := TGpJsValue.MakeBoolean(Ctor.HasByKey(KeyVal));
         end
         else if Op = 'instanceof' then
         begin
@@ -1591,6 +1925,24 @@ begin
                   LitObj.DefineOwnProperty(LitName, LitProp.Value,
                     LitProp.Writable, True, LitProp.Configurable);
               end;
+              // 44.e: spread also copies own enumerable Symbol keys
+              // (after the string keys, per own-key order).
+              for LitKeyVal in LitSrc.OwnSymbolKeys do
+              begin
+                if not LitSrc.TryGetOwnByKey(LitKeyVal, LitProp) then
+                  Continue;
+                if not LitProp.Enumerable then
+                  Continue;
+                if LitProp.IsAccessor then
+                begin
+                  if not LitSrc.TryGetByKey(LitKeyVal, LitVal) then
+                    Continue;
+                  LitObj.DefineOwnByKey(LitKeyVal, LitVal, True, True, True);
+                end
+                else
+                  LitObj.DefineOwnByKey(LitKeyVal, LitProp.Value,
+                    LitProp.Writable, True, LitProp.Configurable);
+              end;
             end;
             Continue;
           end;
@@ -1605,17 +1957,19 @@ begin
             if not EvalNode(Entry.Children[0], Env, LitKeyVal) then
               Exit(False);
           end;
-          KeyStr := LitKeyVal.ToJsString;
+          // 44.e: ToPropertyKey runs before the value is evaluated.
+          if not JsToPropertyKey(LitKeyVal, LitKeyVal) then
+            Exit(False);
           if not EvalNode(Entry.Children[1], Env, LitVal) then
             Exit(False);
           if Entry.Text = 'get' then
-            LitObj.DefineAccessorProperty(KeyStr, LitVal,
+            LitObj.DefineAccessorByKey(LitKeyVal, LitVal,
               TGpJsValue.MakeUndefined, True, True)
           else if Entry.Text = 'set' then
-            LitObj.DefineAccessorProperty(KeyStr,
+            LitObj.DefineAccessorByKey(LitKeyVal,
               TGpJsValue.MakeUndefined, LitVal, True, True)
           else
-            LitObj.DefineOwnProperty(KeyStr, LitVal, True, True, True);
+            LitObj.DefineOwnByKey(LitKeyVal, LitVal, True, True, True);
         end;
         Value := TGpJsValue.MakeObject(LitObj);
       end;
@@ -1780,10 +2134,15 @@ begin
         begin
           if not EvalNode(Node.Children[I], Env, LitVal) then
             Exit(False);
-          // 44.a: implicit string conversion of a Symbol throws.
-          if LitVal.IsSymbol then
+          // 44.e: template substitution is ToString after
+          // ToPrimitive(string hint) — a Symbol result throws.
+          var PrimVal: TGpJsValue;
+          var PrimStr: string;
+          if not JsToPrimitive(LitVal, gpJsHintString, PrimVal) then
             Exit(False);
-          KeyStr := KeyStr + LitVal.ToJsString;
+          if not JsToString(PrimVal, PrimStr) then
+            Exit(False);
+          KeyStr := KeyStr + PrimStr;
           if I + 1 < Length(Node.StringParts) then
             KeyStr := KeyStr + Node.StringParts[I + 1];
         end;
@@ -1800,10 +2159,12 @@ begin
             Exit(False);
           if not EvalNode(TagNode.Children[1], Env, KeyVal) then
             Exit(False);
+          if not JsToPropertyKey(KeyVal, KeyVal) then
+            Exit(False);
           if not TryAsJsObject(Left, DelObj) then
             Exit(False);
           CallThis := Left;
-          if not DelObj.TryGet(KeyVal.ToJsString, CallFuncVal) then
+          if not DelObj.TryGetByKey(KeyVal, CallFuncVal) then
             CallFuncVal := TGpJsValue.MakeUndefined;
         end
         else
@@ -1895,17 +2256,19 @@ begin
         begin
           if Node.Children[0].Kind = gpJsNodeMember then
           begin
-            // member target: eval object, then key, then RHS; set own property
+            // member target: eval object, key (44.e ToPropertyKey),
+            // then RHS; set own property
             if not EvalNode(Node.Children[0].Children[0], Env, Left) then
               Exit(False);
             if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
+              Exit(False);
+            if not JsToPropertyKey(KeyVal, KeyVal) then
               Exit(False);
             if not EvalNode(Node.Children[1], Env, Right) then
               Exit(False);
             if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            KeyStr := KeyVal.ToJsString;
-            DelObj.SetProperty(KeyStr, Right);
+            DelObj.SetByKey(KeyVal, Right);
             Value := Right;
           end
           else
@@ -1932,10 +2295,11 @@ begin
               Exit(False);
             if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
               Exit(False);
+            if not JsToPropertyKey(KeyVal, KeyVal) then
+              Exit(False);
             if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            KeyStr := KeyVal.ToJsString;
-            if not DelObj.TryGet(KeyStr, CurVal) then
+            if not DelObj.TryGetByKey(KeyVal, CurVal) then
               CurVal := TGpJsValue.MakeUndefined;
           end
           else
@@ -1963,7 +2327,7 @@ begin
               CurVal, Right, NewVal) then
               Exit(False);
             if IsMemberTarget then
-              DelObj.SetProperty(KeyStr, NewVal)
+              DelObj.SetByKey(KeyVal, NewVal)
             else if not Env.Assign(Node.Children[0].Text, NewVal) then
               Exit(False);
             Value := NewVal;
@@ -1984,10 +2348,11 @@ begin
             Exit(False);
           if not EvalNode(Target.Children[1], Env, KeyVal) then
             Exit(False);
+          if not JsToPropertyKey(KeyVal, KeyVal) then
+            Exit(False);
           if not TryAsJsObject(Left, DelObj) then
             Exit(False);
-          KeyStr := KeyVal.ToJsString;
-          if not DelObj.TryGet(KeyStr, Arg) then
+          if not DelObj.TryGetByKey(KeyVal, Arg) then
             Arg := TGpJsValue.MakeUndefined;
         end
         else
@@ -1995,8 +2360,12 @@ begin
           if not Env.TryGet(Target.Text, Arg) then
             Arg := TGpJsValue.MakeUndefined;
         end;
-        if Arg.IsSymbol then
+        // 44.e: update converts the old value through ToNumeric
+        // (object valueOf/toString included); a Symbol result fails.
+        var OldNumeric: TGpJsValue;
+        if not JsToNumeric(Arg, OldNumeric) then
           Exit(False);
+        Arg := OldNumeric;
         if Arg.IsBigInt then
         begin
           // 44.a: ++/-- on BigInt stays BigInt (prefix: new, postfix: old).
@@ -2010,7 +2379,7 @@ begin
           else if not GpJsBigIntSub(Arg, OneBig, NewBig) then
             Exit(False);
           if IsMemberU then
-            DelObj.SetProperty(KeyStr, NewBig)
+            DelObj.SetByKey(KeyVal, NewBig)
           else if not Env.Assign(Target.Text, NewBig) then
             Exit(False);
           if Node.Text = 'prefix' then
@@ -2026,7 +2395,7 @@ begin
           else
             NewNum := CurVal2 - 1;
           if IsMemberU then
-            DelObj.SetProperty(KeyStr, TGpJsValue.MakeNumber(NewNum))
+            DelObj.SetByKey(KeyVal, TGpJsValue.MakeNumber(NewNum))
           else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
             Exit(False);
           if Node.Text = 'prefix' then
@@ -2160,8 +2529,7 @@ var
   Entry, KeyNode: TGpJsNode;
   Obj: IGpJsObject;
   Val, KeyVal: TGpJsValue;
-  KeyStr: string;
-  Handled: TArray<string>;
+  Handled: TArray<TGpJsValue>;
   Items: TArray<TgPJsValue>;
   RestObj: IGpJsObject;
   Prop: TGpJsProperty;
@@ -2192,9 +2560,11 @@ begin
           Exit;
         if not EvalNode(Target.Children[1], Env, KeyVal) then
           Exit;
+        if not JsToPropertyKey(KeyVal, KeyVal) then
+          Exit;
         if not TryAsJsObject(Val, Obj) then
           Exit;
-        Obj.SetProperty(KeyVal.ToJsString, ASrc);
+        Obj.SetByKey(KeyVal, ASrc);
         Result := True;
       end;
     gpJsNodeWithDefault:
@@ -2225,7 +2595,7 @@ begin
             begin
               var Seen := False;
               for var H := 0 to High(Handled) do
-                if Handled[H] = Name then
+                if Handled[H].IsString and (Handled[H].StringValue = Name) then
                   Seen := True;
               if Seen then
                 Continue;
@@ -2242,6 +2612,29 @@ begin
               else
                 RestObj.DefineOwnProperty(Name, Prop.Value, Prop.Writable, True, Prop.Configurable);
             end;
+            // 44.e: rest also excludes/copies own enumerable Symbol
+            // keys not already consumed by the pattern.
+            for Val in Obj.OwnSymbolKeys do
+            begin
+              var SeenSym := False;
+              for var H := 0 to High(Handled) do
+                if StrictEqual(Handled[H], Val) then
+                  SeenSym := True;
+              if SeenSym then
+                Continue;
+              if not Obj.TryGetOwnByKey(Val, Prop) then
+                Continue;
+              if not Prop.Enumerable then
+                Continue;
+              if Prop.IsAccessor then
+              begin
+                if not Obj.TryGetByKey(Val, KeyVal) then
+                  Continue;
+                RestObj.DefineOwnByKey(Val, KeyVal, True, True, True);
+              end
+              else
+                RestObj.DefineOwnByKey(Val, Prop.Value, Prop.Writable, True, Prop.Configurable);
+            end;
             if not BindPattern(Entry.Children[0],
               TGpJsValue.MakeObject(RestObj), Env, AIsAssign, AIsConst) then
               Exit;
@@ -2255,10 +2648,11 @@ begin
           end
           else if not EvalNode(KeyNode, Env, KeyVal) then
             Exit;
-          KeyStr := KeyVal.ToJsString;
+          if not JsToPropertyKey(KeyVal, KeyVal) then
+            Exit;
           SetLength(Handled, Length(Handled) + 1);
-          Handled[High(Handled)] := KeyStr;
-          if not Obj.TryGet(KeyStr, Val) then
+          Handled[High(Handled)] := KeyVal;
+          if not Obj.TryGetByKey(KeyVal, Val) then
             Val := TGpJsValue.MakeUndefined;
           if (Length(Entry.Children) > 2) and Val.IsUndefined then
           begin
@@ -2429,13 +2823,18 @@ begin
       Exit;
     end;
     KeyVal := C.Value;
+    if not JsToPropertyKey(KeyVal, KeyVal) then
+    begin
+      Completion := ThrowString('Property key conversion failed (staged TypeError)');
+      Exit;
+    end;
     var BaseObj: IGpJsObject;
     if not TryAsJsObject(Base, BaseObj) then
     begin
       Completion := ThrowString('Member assignment on non-object (staged)');
       Exit;
     end;
-    BaseObj.SetProperty(KeyVal.ToJsString, AValue);
+    BaseObj.SetByKey(KeyVal, AValue);
     Exit;
   end;
   Completion := ThrowString('Invalid for-in/of target');

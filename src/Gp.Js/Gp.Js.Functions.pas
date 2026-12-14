@@ -42,7 +42,7 @@ type
     FIsClass: Boolean;                // 43.f: class constructor function
     FIsDerived: Boolean;              // extends a non-null superclass
     FSuperConstructor: TGpJsObject;   // superclass constructor object (nil for base/null)
-    FFieldNames: TArray<string>;      // 43.f instance field names (definition order)
+    FFieldKeys: TArray<TGpJsValue>;   // 43.f instance field keys (44.e: string or Symbol, definition order)
     FFieldInits: TArray<TGpJsAst>;    // aligned initializers (gpJsNodeInvalid = no initializer)
     FHomePrototype: TGpJsObject;      // 43.f: home object for super in methods (nil otherwise)
     FIsGenerator: Boolean;            // 43.f.x: generator function (calling returns a generator object)
@@ -66,7 +66,7 @@ type
     procedure SetAsync(const AValue: Boolean);
     procedure SetClassInfo(const ASuperConstructor: TGpJsObject;
       const ADerived: Boolean;
-      const AFieldNames: TArray<string>; const AFieldInits: TArray<TGpJsAst>);
+      const AFieldKeys: TArray<TGpJsValue>; const AFieldInits: TArray<TGpJsAst>);
     procedure SetHomePrototype(const AProto: IGpJsObject);
     procedure SetGenerator(const AValue: Boolean);
     property Name: string read FName;
@@ -79,7 +79,7 @@ type
     property IsClass: Boolean read FIsClass;
     property IsDerived: Boolean read FIsDerived;
     property SuperConstructor: TGpJsObject read FSuperConstructor;
-    property ClassFieldNames: TArray<string> read FFieldNames;
+    property ClassFieldKeys: TArray<TGpJsValue> read FFieldKeys;
     property ClassFieldInits: TArray<TGpJsAst> read FFieldInits;
     property HomePrototype: TGpJsObject read FHomePrototype;
     property IsGenerator: Boolean read FIsGenerator;
@@ -156,13 +156,13 @@ end;
 
 procedure TGpJsFunction.SetClassInfo(const ASuperConstructor: TGpJsObject;
   const ADerived: Boolean;
-  const AFieldNames: TArray<string>; const AFieldInits: TArray<TGpJsAst>);
+  const AFieldKeys: TArray<TGpJsValue>; const AFieldInits: TArray<TGpJsAst>);
 begin
   FIsClass := True;
   FIsDerived := ADerived;
   FSuperConstructor := ASuperConstructor;
   GpJsGCBarrierObject(Self, ASuperConstructor);
-  FFieldNames := AFieldNames;
+  FFieldKeys := AFieldKeys;
   FFieldInits := AFieldInits;
 end;
 

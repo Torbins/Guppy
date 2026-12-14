@@ -94,6 +94,9 @@ type
   function GpJsBigIntTryToInt64(const A: TGpJsValue; out AValue: Int64): Boolean;
   // Exact conversion of a finite Double truncated toward zero.
   function GpJsBigIntFromNumberTrunc(const AValue: Double; out AResult: TGpJsValue): Boolean;
+  // 44.e: the well-known @@toPrimitive symbol (Symbol.toPrimitive;
+  // the Symbol builtin that exposes it to JS is 44.f).
+  function GpJsSymbolToPrimitive: TGpJsValue;
 
 implementation
 
@@ -1424,6 +1427,20 @@ begin
   else
     Result := 'undefined';
   end;
+end;
+
+var
+  GSymbolToPrimitive: TGpJsValue;
+  GSymbolToPrimitiveReady: Boolean = False;
+
+function GpJsSymbolToPrimitive: TGpJsValue;
+begin
+  if not GSymbolToPrimitiveReady then
+  begin
+    GSymbolToPrimitive := TGpJsValue.MakeSymbol('Symbol.toPrimitive');
+    GSymbolToPrimitiveReady := True;
+  end;
+  Result := GSymbolToPrimitive;
 end;
 
 end.

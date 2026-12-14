@@ -11,9 +11,9 @@ program GpJs44aTests;
 
 { 44.a: Symbol + BigInt value kinds. BigInt is arbitrary precision
   (sign + base-2^32 limbs). Staged: Symbol()/BigInt() constructors and
-  well-known symbols are 44.f; symbol-keyed properties use the string
-  form 'Symbol(desc)' as the dictionary key (proper property-key model
-  is 44.b/44.e); BigInt shift counts/exponents that do not fit Int64
+  well-known symbols are 44.f (proper string/Symbol property keys
+  landed with the 44.e abstract operations); BigInt shift
+  counts/exponents that do not fit Int64
   (or shifts above 1000000) fail instead of computing; member access
   on BigInt/Symbol primitives has no wrapper prototypes yet (44.f). }
 
