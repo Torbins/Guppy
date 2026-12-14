@@ -85,7 +85,8 @@ type
     gpJsNodeExport,          // Text = decl|default|list|from|all; Children per kind (see parser)
     gpJsNodeImport,          // Text = specifier; Children = gpJsNodeImportBinding
     gpJsNodeImportBinding,   // Text = local name; Operator = default|namespace|named; StringValue = imported name
-    gpJsNodeExportBinding    // Text = local name; StringValue = exported name
+    gpJsNodeExportBinding,   // Text = local name; StringValue = exported name
+    gpJsNodeYield            // 43.f: Operator '*' = yield*; Children[0] optional operand
   );
 
   TGpJsNode = record
@@ -142,6 +143,7 @@ type
     StrictMode: Boolean; // 43.e: 'use strict' directive active in this scope
     LastLine: Integer;   // line of the most recently consumed token (ASI)
     AsyncDepth: Integer; // 43.f: >0 inside an async function body (await allowed)
+    GeneratorDepth: Integer; // 43.f: >0 inside a generator body (yield allowed)
   end;
 
 function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
@@ -440,7 +442,7 @@ begin
         end
         else if T.Text = 'yield' then
         begin
-          Fail(S, gpJsErrorUnsupported, 'yield/generator execution is not implemented yet (staged)');
+          Fail(S, gpJsErrorUnexpectedToken, 'yield outside a generator function');
           Result := MakeNode(gpJsNodeInvalid);
         end
         else
@@ -1145,6 +1147,29 @@ var
   I: Integer;
   CompoundOps: TArray<string>;
 begin
+  if (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = 'yield') then
+  begin
+    var YieldTok := Current(S);
+    Advance(S);
+    if S.GeneratorDepth = 0 then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'yield outside a generator function');
+      Exit(MakeNode(gpJsNodeInvalid));
+    end;
+    Result := NewStmt(gpJsNodeYield, YieldTok);
+    if MatchPunctuator(S, '*') then
+      Result.Operator := '*';
+    // [no LineTerminator here] before the operand: `yield\n1` yields
+    // undefined and leaves 1 as the next statement.
+    if Current(S).Line = YieldTok.Line then
+    begin
+      SetLength(Result.Children, 1);
+      Result.Children[0] := ParseAssignment(S);
+      if S.Failed then
+        Exit(MakeNode(gpJsNodeInvalid));
+    end;
+    Exit;
+  end;
   if IsArrowHead(S) then
   begin
     Result := ParseArrowFunction(S);
@@ -1786,17 +1811,24 @@ begin
 end;
 
 procedure ParseFunctionParamsAndBody(var S: TGpJsParseState; var ANode: TGpJsNode;
-  const AIsAsync: Boolean = False);
+  const AIsAsync: Boolean = False; const AIsGenerator: Boolean = False);
 var
   Params: TArray<TGpJsNode>;
   P: TGpJsNode;
+  SavedGenDepth: Integer;
 begin
   Params := ParseFormalParameters(S, S.StrictMode);
   if S.Failed then
     Exit;
   if AIsAsync then
     Inc(S.AsyncDepth);
+  SavedGenDepth := S.GeneratorDepth;
+  if AIsGenerator then
+    Inc(S.GeneratorDepth)
+  else
+    S.GeneratorDepth := 0;
   AddChild(ANode, ParseFunctionBody(S));
+  S.GeneratorDepth := SavedGenDepth;
   if AIsAsync then
     Dec(S.AsyncDepth);
   if S.Failed then
@@ -1805,42 +1837,47 @@ begin
     AddChild(ANode, P);
 end;
 
+procedure AppendOpFlag(var ANode: TGpJsNode; const AFlag: string);
+begin
+  if ANode.Operator <> '' then
+    ANode.Operator := ANode.Operator + ' ';
+  ANode.Operator := ANode.Operator + AFlag;
+end;
+
 function ParseFunctionExpr(var S: TGpJsParseState; const AAsync: Boolean): TGpJsNode;
 var
   T: TGpJsToken;
+  IsGen: Boolean;
 begin
   T := Current(S);
   Advance(S); // function
   Result := NewStmt(gpJsNodeFunction, T);
   if AAsync then
-    Result.Operator := 'async';
-  if CurrentIsPunctuator(S, '*') then
-  begin
-    Fail(S, gpJsErrorUnsupported, 'Generator functions are not implemented yet (staged)');
-    Exit;
-  end;
+    AppendOpFlag(Result, 'async');
+  IsGen := MatchPunctuator(S, '*');
+  if IsGen then
+    AppendOpFlag(Result, 'gen');
   if Current(S).Kind = gpJsTokenIdentifier then
   begin
     Result.Text := Current(S).Text;
     Advance(S);
   end;
-  ParseFunctionParamsAndBody(S, Result, AAsync);
+  ParseFunctionParamsAndBody(S, Result, AAsync, IsGen);
 end;
 
 function ParseFunctionDecl(var S: TGpJsParseState; const AAsync: Boolean = False): TGpJsNode;
 var
   T: TGpJsToken;
+  IsGen: Boolean;
 begin
   T := Current(S);
   Advance(S); // function
   Result := NewStmt(gpJsNodeFunctionDecl, T);
   if AAsync then
-    Result.Operator := 'async';
-  if CurrentIsPunctuator(S, '*') then
-  begin
-    Fail(S, gpJsErrorUnsupported, 'Generator functions are step 43.f');
-    Exit;
-  end;
+    AppendOpFlag(Result, 'async');
+  IsGen := MatchPunctuator(S, '*');
+  if IsGen then
+    AppendOpFlag(Result, 'gen');
   if Current(S).Kind <> gpJsTokenIdentifier then
   begin
     Fail(S, gpJsErrorUnexpectedToken, 'Function declaration requires a name');
@@ -1848,7 +1885,7 @@ begin
   end;
   Result.Text := Current(S).Text;
   Advance(S);
-  ParseFunctionParamsAndBody(S, Result, AAsync);
+  ParseFunctionParamsAndBody(S, Result, AAsync, IsGen);
 end;
 
 function ParseArrowFunction(var S: TGpJsParseState): TGpJsNode;
@@ -1896,6 +1933,8 @@ begin
     Exit;
   if IsAsyncArrow then
     Inc(S.AsyncDepth);
+  var SavedGenDepth := S.GeneratorDepth;
+  S.GeneratorDepth := 0; // yield is not allowed in arrow bodies
   if CurrentIsPunctuator(S, '{') then
   begin
     Body := ParseFunctionBody(S);
@@ -1908,12 +1947,14 @@ begin
     AddChild(Ret, ParseAssignment(S));
     if S.Failed then
     begin
+      S.GeneratorDepth := SavedGenDepth;
       if IsAsyncArrow then
         Dec(S.AsyncDepth);
       Exit;
     end;
     AddChild(Body, Ret);
   end;
+  S.GeneratorDepth := SavedGenDepth;
   if IsAsyncArrow then
     Dec(S.AsyncDepth);
   if S.Failed then
@@ -2978,6 +3019,7 @@ begin
   S.StrictMode := False;
   S.LastLine := 0;
   S.AsyncDepth := 0;
+  S.GeneratorDepth := 0;
   Ast := ParseSequence(S);
   if S.Failed then
   begin
@@ -3012,6 +3054,7 @@ begin
   S.StrictMode := False;
   S.LastLine := 0;
   S.AsyncDepth := 0;
+  S.GeneratorDepth := 0;
   if Length(S.Tokens) > 0 then
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
   else

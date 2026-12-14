@@ -65,8 +65,10 @@ type
 implementation
 
 uses
+  System.Classes,
   System.Generics.Collections,
   System.Math,
+  System.SyncObjs,
   System.SysUtils;
 
 class function TGpJsCompletion.Normal(const AValue: TGpJsValue): TGpJsCompletion;
@@ -103,6 +105,54 @@ begin
   Result.Value := AValue;
   Result.LabelName := '';
 end;
+
+// 43.f.x generator objects: the body runs on its own thread and
+// yield suspends it with an event hand-off (the calling thread blocks
+// in next(), so JS execution stays effectively single-threaded).
+type
+  TGpJsGeneratorObject = class;
+  TGpJsGeneratorObject = class(TGpJsObject)
+  private
+    FFunc: TGpJsFunction;
+    FThis: TGpJsValue;
+    FArgs: TArray<TGpJsValue>;
+    FThread: TThread;
+    FResumeEvent: TEvent;
+    FYieldEvent: TEvent;
+    FState: Integer; // 0 new, 1 suspended/running, 2 completed
+    FYieldValue: TGpJsValue;
+    FResumeValue: TGpJsValue;
+    FResumeMode: Integer; // 0 send, 1 throw, 2 return
+    FFinalValue: TGpJsValue;
+    FFinalIsThrow: Boolean;
+    procedure ThreadMain;
+    function ResultObject(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
+  public
+    constructor Create(const AFunc: TGpJsFunction; const AThis: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>);
+    destructor Destroy; override;
+    function Suspend(const AValue: TGpJsValue; out ASendValue: TGpJsValue;
+      out AMode: Integer): Boolean;
+    function NextCalling(const ASend: TGpJsValue; out AResult: TGpJsValue): Boolean;
+    function ThrowCalling(const AThrown: TGpJsValue; out AResult: TGpJsValue): Boolean;
+    function ReturnCalling(const AValue: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  end;
+
+  TGpJsGeneratorThread = class(TThread)
+  private
+    FGen: TGpJsGeneratorObject;
+  protected
+    procedure Execute; override;
+  public
+    constructor CreateSuspended(const AGen: TGpJsGeneratorObject);
+  end;
+
+threadvar
+  GCurrentGenerator: TGpJsGeneratorObject;
+  GThrowPending: Boolean;
+  GThrowValue: TGpJsValue;
+  GReturnPending: Boolean;
+  GReturnValue: TGpJsValue;
 
 // Staged execution-environment lifetime (pending the 44.c GC): block,
 // catch, switch, loop-iteration, and call environments are registered
@@ -417,6 +467,12 @@ begin
   end;
 end;
 
+function OpHasFlag(const AOp, AFlag: string): Boolean;
+begin
+  // Flags are space-separated, except 'async-arrow' which also splits on '-'.
+  Result := Pos(' ' + AFlag + ' ', ' ' + StringReplace(AOp, '-', ' ', [rfReplaceAll]) + ' ') > 0;
+end;
+
 // 43.b: build a TGpJsFunction from a function/arrow AST node.
 // Children layout: [0] = body, [1..] = gpJsNodeParam nodes.
 function MakeFunctionObject(const Node: TGpJsNode; const Env: TGpJsEnvironment;
@@ -441,13 +497,15 @@ begin
   end;
   Result := TGpJsFunction.Create(Node.Text, Names, Node.Children[0], CaptureScope);
   Result.SetParamInfo(Defaults, RestIndex,
-    (Node.Operator = 'arrow') or (Node.Operator = 'async-arrow'), FuncLen,
-    (Node.Operator = 'method') or (Node.Operator = 'get') or (Node.Operator = 'set'));
-  if (Node.Operator = 'async') or (Node.Operator = 'async-arrow') then
+    OpHasFlag(Node.Operator, 'arrow'), FuncLen,
+    OpHasFlag(Node.Operator, 'method') or (Node.Operator = 'get') or (Node.Operator = 'set'));
+  if OpHasFlag(Node.Operator, 'async') then
     Result.SetAsync(True);
-  // Ordinary functions get a prototype object; arrows/methods/accessors
-  // (Operator <> '') do not.
-  if Node.Operator = '' then
+  if OpHasFlag(Node.Operator, 'gen') then
+    Result.SetGenerator(True);
+  // Ordinary (and generator) functions get a prototype object;
+  // arrows/methods/accessors/async functions do not.
+  if (Node.Operator = '') or (Node.Operator = 'gen') then
     Result.DefineOwnProperty('prototype',
       TGpJsValue.MakeObject(TGpJsObject.Create), True, False, False);
   if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
@@ -1333,6 +1391,109 @@ begin
         if not Env.TryGet('__superProto', Value) then
           Value := TGpJsValue.MakeUndefined;
       end;
+    gpJsNodeYield:
+      begin
+        var Gen := GCurrentGenerator;
+        if Gen = nil then
+          Exit(False);
+        var YieldSrc: TGpJsValue := TGpJsValue.MakeUndefined;
+        var SendVal: TGpJsValue;
+        var Mode: Integer;
+        if Length(Node.Children) > 0 then
+        begin
+          if not EvalNode(Node.Children[0], Env, YieldSrc) then
+            Exit(False);
+        end;
+        if Node.Operator = '*' then
+        begin
+          // Iterator delegation when the source has a callable next;
+          // otherwise snapshot via the staged iterable collector.
+          // Throw/return injection is not forwarded into the inner
+          // iterator (staged): it raises/returns at the yield* point.
+          var Delegated := False;
+          if YieldSrc.IsObject and (YieldSrc.ObjectValue is TGpJsObject) and
+            (YieldSrc.ObjectValue as TGpJsObject).TryGet('next', CallFuncVal) and
+            CallFuncVal.IsObject and (CallFuncVal.ObjectValue is TGpJsFunction) then
+          begin
+            Delegated := True;
+            SendVal := TGpJsValue.MakeUndefined;
+            while True do
+            begin
+              if not TGpJsEvaluator.CallFunction(CallFuncVal.ObjectValue as TGpJsFunction,
+                YieldSrc, TArray<TGpJsValue>.Create(SendVal), LitVal) then
+                Exit(False);
+              if not LitVal.IsObject then
+                Exit(False);
+              if not (LitVal.ObjectValue is TGpJsObject) then
+                Exit(False);
+              var ResObj := LitVal.ObjectValue as TGpJsObject;
+              var DoneVal: TGpJsValue;
+              if not ResObj.TryGet('value', LitKeyVal) then
+                LitKeyVal := TGpJsValue.MakeUndefined;
+              if ResObj.TryGet('done', DoneVal) and DoneVal.ToBoolean then
+              begin
+                Value := LitKeyVal; // yield* result is the inner return value
+                Break;
+              end;
+              if not Gen.Suspend(LitKeyVal, SendVal, Mode) then
+                Exit(False);
+              if Mode = 1 then
+              begin
+                GThrowPending := True;
+                GThrowValue := SendVal;
+                Exit(False);
+              end;
+              if Mode = 2 then
+              begin
+                GReturnPending := True;
+                GReturnValue := SendVal;
+                Exit(False);
+              end;
+            end;
+          end;
+          if not Delegated then
+          begin
+            if not CollectIterableValues(YieldSrc, Items) then
+              Exit(False);
+            for I := 0 to High(Items) do
+            begin
+              if not Gen.Suspend(Items[I], SendVal, Mode) then
+                Exit(False);
+              if Mode = 1 then
+              begin
+                GThrowPending := True;
+                GThrowValue := SendVal;
+                Exit(False);
+              end;
+              if Mode = 2 then
+              begin
+                GReturnPending := True;
+                GReturnValue := SendVal;
+                Exit(False);
+              end;
+            end;
+            Value := TGpJsValue.MakeUndefined;
+          end;
+        end
+        else
+        begin
+          if not Gen.Suspend(YieldSrc, SendVal, Mode) then
+            Exit(False);
+          if Mode = 1 then
+          begin
+            GThrowPending := True;
+            GThrowValue := SendVal;
+            Exit(False);
+          end;
+          if Mode = 2 then
+          begin
+            GReturnPending := True;
+            GReturnValue := SendVal;
+            Exit(False);
+          end;
+          Value := SendVal;
+        end;
+      end;
     gpJsNodeAwait:
       begin
         // 43.f staged: await is the identity until promises (step 45).
@@ -1635,6 +1796,17 @@ begin
   end;
   if Ok then
     Completion := TGpJsCompletion.Normal(V)
+  else if GReturnPending then
+  begin
+    // 43.f.x: generator return() resumed at a yield point.
+    Completion := TGpJsCompletion.Return(GReturnValue);
+    GReturnPending := False;
+  end
+  else if GThrowPending then
+  begin
+    Completion := TGpJsCompletion.Throw(GThrowValue);
+    GThrowPending := False;
+  end
   else
     Completion := ThrowString('Unsupported AST node or operator');
   Result := True;
@@ -2661,47 +2833,293 @@ begin
   Result := Execute(Parsed.Value, Env);
 end;
 
-class function TGpJsEvaluator.CallFunction(const Func: TGpJsFunction;
-  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
-  out AResult: TGpJsValue): Boolean;
+function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out ACallEnv: TGpJsEnvironment): Boolean; forward;
+
+constructor TGpJsGeneratorThread.CreateSuspended(const AGen: TGpJsGeneratorObject);
+begin
+  inherited Create(True);
+  FGen := AGen;
+end;
+
+procedure TGpJsGeneratorThread.Execute;
+begin
+  FGen.ThreadMain;
+end;
+
+constructor TGpJsGeneratorObject.Create(const AFunc: TGpJsFunction;
+  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>);
+begin
+  inherited Create;
+  FFunc := AFunc;
+  FThis := AThis;
+  FArgs := AArgs;
+  FThread := nil;
+  FState := 0;
+  FResumeMode := 0;
+  FFinalIsThrow := False;
+  FYieldValue := TGpJsValue.MakeUndefined;
+  FResumeValue := TGpJsValue.MakeUndefined;
+  FFinalValue := TGpJsValue.MakeUndefined;
+  FResumeEvent := TEvent.Create(nil, False, False, '');
+  FYieldEvent := TEvent.Create(nil, False, False, '');
+  DefineOwnProperty('next', TGpJsValue.MakeObject(TGpJsNativeFunction.Create('next',
+    function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+      out AResult2: TGpJsValue): Boolean
+    var
+      SendVal: TGpJsValue;
+    begin
+      SendVal := TGpJsValue.MakeUndefined;
+      if Length(AArgs2) > 0 then
+        SendVal := AArgs2[0];
+      Result := Self.NextCalling(SendVal, AResult2);
+    end)), True, False, True);
+  DefineOwnProperty('throw', TGpJsValue.MakeObject(TGpJsNativeFunction.Create('throw',
+    function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+      out AResult2: TGpJsValue): Boolean
+    var
+      ThrownVal: TGpJsValue;
+    begin
+      ThrownVal := TGpJsValue.MakeUndefined;
+      if Length(AArgs2) > 0 then
+        ThrownVal := AArgs2[0];
+      Result := Self.ThrowCalling(ThrownVal, AResult2);
+    end)), True, False, True);
+  DefineOwnProperty('return', TGpJsValue.MakeObject(TGpJsNativeFunction.Create('return',
+    function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+      out AResult2: TGpJsValue): Boolean
+    var
+      RetVal: TGpJsValue;
+    begin
+      RetVal := TGpJsValue.MakeUndefined;
+      if Length(AArgs2) > 0 then
+        RetVal := AArgs2[0];
+      Result := Self.ReturnCalling(RetVal, AResult2);
+    end)), True, False, True);
+end;
+
+destructor TGpJsGeneratorObject.Destroy;
+begin
+  if FThread <> nil then
+  begin
+    if FState <> 2 then
+    begin
+      FResumeMode := 2;
+      FResumeValue := TGpJsValue.MakeUndefined;
+      FResumeEvent.SetEvent;
+    end;
+    FThread.WaitFor;
+    FThread.Free;
+    FThread := nil;
+  end;
+  FResumeEvent.Free;
+  FYieldEvent.Free;
+  inherited Destroy;
+end;
+
+function TGpJsGeneratorObject.ResultObject(const AValue: TGpJsValue;
+  const ADone: Boolean): TGpJsValue;
+var
+  Obj: TGpJsObject;
+begin
+  Obj := TGpJsObject.Create;
+  Obj.SetProperty('value', AValue);
+  Obj.SetProperty('done', TGpJsValue.MakeBoolean(ADone));
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+procedure TGpJsGeneratorObject.ThreadMain;
 var
   CallEnv: TGpJsEnvironment;
   Completion: TGpJsCompletion;
+  Prepared, OkExec: Boolean;
+begin
+  GCurrentGenerator := Self;
+  try
+    Prepared := False;
+    OkExec := False;
+    Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+    try
+      Prepared := PrepareCallEnv(FFunc, FThis, FArgs, CallEnv);
+      if Prepared then
+        OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
+    except
+      OkExec := False;
+    end;
+    FState := 2;
+    if (not Prepared) or (not OkExec) then
+    begin
+      FFinalIsThrow := True;
+      FFinalValue := TGpJsValue.MakeString('Generator execution failed (staged)');
+    end
+    else
+      case Completion.Kind of
+        gpJsCompletionReturn:
+          FFinalValue := Completion.Value;
+        gpJsCompletionNormal:
+          FFinalValue := TGpJsValue.MakeUndefined;
+        gpJsCompletionThrow:
+          begin
+            FFinalIsThrow := True;
+            FFinalValue := Completion.Value;
+          end;
+      else
+        begin
+          FFinalIsThrow := True;
+          FFinalValue := TGpJsValue.MakeString('break/continue outside loop or label');
+        end;
+      end;
+  finally
+    GCurrentGenerator := nil;
+    FYieldEvent.SetEvent;
+  end;
+end;
+
+function TGpJsGeneratorObject.Suspend(const AValue: TGpJsValue;
+  out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
+begin
+  FYieldValue := AValue;
+  FState := 1;
+  FYieldEvent.SetEvent;
+  FResumeEvent.WaitFor(INFINITE);
+  ASendValue := FResumeValue;
+  AMode := FResumeMode;
+  Result := True;
+end;
+
+function TGpJsGeneratorObject.NextCalling(const ASend: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if FState = 2 then
+  begin
+    if FFinalIsThrow then
+      Result := False // staged: rethrow loses the thrown identity
+    else
+      AResult := ResultObject(FFinalValue, True);
+    Exit;
+  end;
+  if FState = 0 then
+  begin
+    FState := 1;
+    FThread := TGpJsGeneratorThread.CreateSuspended(Self);
+    FThread.Start;
+  end
+  else
+  begin
+    FResumeMode := 0;
+    FResumeValue := ASend;
+    FResumeEvent.SetEvent;
+  end;
+  FYieldEvent.WaitFor(INFINITE);
+  if FState = 2 then
+  begin
+    if FFinalIsThrow then
+      Result := False
+    else
+      AResult := ResultObject(FFinalValue, True);
+  end
+  else
+    AResult := ResultObject(FYieldValue, False);
+end;
+
+function TGpJsGeneratorObject.ThrowCalling(const AThrown: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if FState = 2 then
+  begin
+    Result := False; // staged: rethrow loses the thrown identity
+    Exit;
+  end;
+  if FState = 0 then
+  begin
+    FState := 2;
+    FFinalIsThrow := True;
+    FFinalValue := AThrown;
+    Result := False;
+    Exit;
+  end;
+  FResumeMode := 1;
+  FResumeValue := AThrown;
+  FResumeEvent.SetEvent;
+  FYieldEvent.WaitFor(INFINITE);
+  if FState = 2 then
+  begin
+    if FFinalIsThrow then
+      Result := False
+    else
+      AResult := ResultObject(FFinalValue, True);
+  end
+  else
+    AResult := ResultObject(FYieldValue, False);
+end;
+
+function TGpJsGeneratorObject.ReturnCalling(const AValue: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if FState = 2 then
+  begin
+    AResult := ResultObject(AValue, True);
+    Exit;
+  end;
+  if FState = 0 then
+  begin
+    FState := 2;
+    FFinalValue := AValue;
+    AResult := ResultObject(AValue, True);
+    Exit;
+  end;
+  FResumeMode := 2;
+  FResumeValue := AValue;
+  FResumeEvent.SetEvent;
+  FYieldEvent.WaitFor(INFINITE);
+  if FFinalIsThrow then
+    Result := False
+  else
+    AResult := ResultObject(FFinalValue, True);
+end;
+
+function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out ACallEnv: TGpJsEnvironment): Boolean;
+var
   ArgVal: TGpJsValue;
   RestArgs: TArray<TGpJsValue>;
   I: Integer;
 begin
-  AResult := TGpJsValue.MakeUndefined;
+  ACallEnv := nil;
   Result := False;
-  if Func = nil then
-    Exit;
   try
-    CallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
-    RegisterExecEnv(CallEnv);
+    ACallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
+    RegisterExecEnv(ACallEnv);
     if not Func.IsArrow then
     begin
-      CallEnv.Define('this', AThis);
-      CallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
+      ACallEnv.Define('this', AThis);
+      ACallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
     end;
     // 43.f class environment bindings (super lookup starts at
     // __superProto; __classFunc/__fieldsDone drive field initialization
     // after super() in derived constructors).
     if Func.IsClass then
     begin
-      CallEnv.Define('__classFunc', TGpJsValue.MakeObject(Func));
-      CallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(False));
+      ACallEnv.Define('__classFunc', TGpJsValue.MakeObject(Func));
+      ACallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(False));
       if Func.SuperConstructor <> nil then
       begin
-        CallEnv.Define('__superCtor', TGpJsValue.MakeObject(Func.SuperConstructor));
+        ACallEnv.Define('__superCtor', TGpJsValue.MakeObject(Func.SuperConstructor));
         if Func.SuperConstructor.TryGet('prototype', ArgVal) then
-          CallEnv.Define('__superProto', ArgVal)
+          ACallEnv.Define('__superProto', ArgVal)
         else
-          CallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
+          ACallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
       end
       else
       begin
-        CallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
-        CallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
+        ACallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
+        ACallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
       end;
       if not Func.IsDerived then
       begin
@@ -2709,21 +3127,21 @@ begin
           Exit;
         if not (AThis.ObjectValue is TGpJsObject) then
           Exit;
-        if not RunFieldInits(Func, CallEnv, AThis.ObjectValue as TGpJsObject) then
+        if not RunFieldInits(Func, ACallEnv, AThis.ObjectValue as TGpJsObject) then
           Exit;
-        CallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
+        ACallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
       end;
     end
     else if Func.HomePrototype <> nil then
     begin
-      CallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
-      CallEnv.Define('__classFunc', TGpJsValue.MakeUndefined);
-      CallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
+      ACallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
+      ACallEnv.Define('__classFunc', TGpJsValue.MakeUndefined);
+      ACallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
       if Func.HomePrototype.Prototype <> nil then
-        CallEnv.Define('__superProto',
+        ACallEnv.Define('__superProto',
           TGpJsValue.MakeObject(Func.HomePrototype.Prototype))
       else
-        CallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
+        ACallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
     end;
     for I := 0 to High(Func.Parameters) do
     begin
@@ -2736,7 +3154,7 @@ begin
           for var J := I to High(AArgs) do
             RestArgs[J - I] := AArgs[J];
         end;
-        CallEnv.Define(Func.Parameters[I], TGpJsValue.MakeObject(MakeArrayLike(RestArgs)));
+        ACallEnv.Define(Func.Parameters[I], TGpJsValue.MakeObject(MakeArrayLike(RestArgs)));
         Break;
       end;
       if I <= High(AArgs) then
@@ -2744,13 +3162,47 @@ begin
       else if (I <= High(Func.ParamDefaults)) and
         (Func.ParamDefaults[I].Kind <> gpJsNodeInvalid) then
       begin
-        if not EvalNode(Func.ParamDefaults[I], CallEnv, ArgVal) then
+        if not EvalNode(Func.ParamDefaults[I], ACallEnv, ArgVal) then
           Exit;
       end
       else
         ArgVal := TGpJsValue.MakeUndefined;
-      CallEnv.Define(Func.Parameters[I], ArgVal);
+      ACallEnv.Define(Func.Parameters[I], ArgVal);
     end;
+    Result := True;
+  except
+    Result := False;
+  end;
+end;
+
+class function TGpJsEvaluator.CallFunction(const Func: TGpJsFunction;
+  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue): Boolean;
+var
+  CallEnv: TGpJsEnvironment;
+  Completion: TGpJsCompletion;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := False;
+  if Func = nil then
+    Exit;
+  try
+    if Func is TGpJsNativeFunction then
+    begin
+      Result := TGpJsNativeFunction(Func).NativeImpl(AThis, AArgs, AResult);
+      Exit;
+    end;
+    if Func.IsGenerator then
+    begin
+      // 43.f.x: calling a generator function only creates the object;
+      // the body runs on next().
+      AResult := TGpJsValue.MakeObject(
+        TGpJsGeneratorObject.Create(Func, AThis, AArgs));
+      Result := True;
+      Exit;
+    end;
+    if not PrepareCallEnv(Func, AThis, AArgs, CallEnv) then
+      Exit;
     if not ExecStmt(Func.Body, CallEnv, Completion) then
       Exit;
     case Completion.Kind of

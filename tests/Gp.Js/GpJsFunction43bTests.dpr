@@ -22,6 +22,7 @@ uses
   System.Math,
   System.SysUtils,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
@@ -223,8 +224,8 @@ begin
     Check(Length(P.Value.Children[0].Children) = 4, 'decl body + 3 params');
     Check(P.Value.Children[0].Children[2].Operator = 'default', 'default param marker');
     Check(P.Value.Children[0].Children[3].Operator = 'rest', 'rest param marker');
-    Check(not TGpJsParser.ParseProgram('function* g() {}').IsOk, 'generators rejected (43.f)');
-    Check(not TGpJsParser.ParseExpression('function* g() {}').IsOk, 'generator expression rejected');
+    Check(TGpJsParser.ParseProgram('function* g() {}').IsOk, 'generators parse (43.f.x)');
+    Check(TGpJsParser.ParseExpression('function* g() {}').IsOk, 'generator expression parses (43.f.x)');
     Check(not TGpJsParser.ParseProgram('function() {}').IsOk, 'anonymous function statement rejected');
     Check(TGpJsParser.ParseProgram('async function f() {}').IsOk, 'async functions parse (43.f)');
     Check(not TGpJsParser.ParseProgram('function f(...rest, b) {}').IsOk, 'rest must be last');

@@ -12,6 +12,7 @@ program GpJsTests;
 uses
   System.SysUtils,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -133,6 +134,19 @@ begin
   T := TGpJsLexer.Tokenize('#x').Value;
   Check(T[0].Kind = gpJsTokenPunctuator, 'hash is punctuator token');
   CheckErr(TGpJsLexer.Tokenize('@'), gpJsErrorInvalidCharacter, 'invalid character');
+  // 43.g unicode identifiers
+  CheckOk(TGpJsLexer.Tokenize('caf' + Char($00E9)), 'unicode identifier tokenizes');
+  T := TGpJsLexer.Tokenize('caf' + Char($00E9)).Value;
+  Check(T[0].Kind = gpJsTokenIdentifier, 'unicode identifier kind');
+  Check(T[0].Text = 'caf' + Char($00E9), 'unicode identifier text');
+  CheckOk(TGpJsLexer.Tokenize('\u0061bc'), 'escaped identifier tokenizes');
+  T := TGpJsLexer.Tokenize('\u0061bc').Value;
+  Check(T[0].Text = 'abc', 'escaped identifier decodes');
+  T := TGpJsLexer.Tokenize('v\u0061r').Value;
+  Check(T[0].Kind = gpJsTokenIdentifier, 'escaped keyword spelling is identifier, not keyword');
+  Check(T[0].Text = 'var', 'escaped keyword spelling decodes to var');
+  Check(not TGpJsLexer.Tokenize(Char($D83D) + Char($DE00)).IsOk, 'emoji is not an identifier start');
+  Check(not TGpJsLexer.Tokenize('1' + Char($00E9)).IsOk, 'unicode letter after number rejected');
 
   Writeln('GpJsTests PASS');
 end.

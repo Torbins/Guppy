@@ -80,7 +80,8 @@ implementation
 uses
   System.Classes,
   System.Generics.Collections,
-  System.SysUtils;
+  System.SysUtils,
+  Gp.Unicode;
 
 const
   Keywords: TArray<string> = [
@@ -112,14 +113,47 @@ begin
   Result := (C >= '0') and (C <= '9');
 end;
 
-function IsIdentifierStart(const C: Char): Boolean; inline;
+// 43.g: code-point-aware identifier classification (ECMAScript
+// ID_Start/ID_Continue via Gp.Unicode, plus '$', '_', ZWNJ/ZWJ parts).
+function DecodeCodePointAt(const S: string; const APos: Integer;
+  out ACodePoint: Cardinal; out AUnits: Integer): Boolean;
 begin
-  Result := IsAsciiLetter(C) or (C = '$') or (C = '_');
+  ACodePoint := 0;
+  AUnits := 0;
+  Result := (APos >= 1) and (APos <= Length(S));
+  if not Result then
+    Exit;
+  if TGpUnicode.IsHighSurrogate(S[APos]) and (APos < Length(S)) and
+    TGpUnicode.IsLowSurrogate(S[APos + 1]) then
+  begin
+    ACodePoint := TGpUnicode.SurrogatePairToCodePoint(S[APos], S[APos + 1]);
+    AUnits := 2;
+  end
+  else
+  begin
+    ACodePoint := Cardinal(Ord(S[APos]));
+    AUnits := 1;
+  end;
 end;
 
-function IsIdentifierPart(const C: Char): Boolean; inline;
+function IsIDStartCP(const ACodePoint: Cardinal): Boolean; inline;
 begin
-  Result := IsIdentifierStart(C) or IsAsciiDigit(C);
+  Result := (ACodePoint = Ord('$')) or (ACodePoint = Ord('_')) or
+    TGpUnicode.IsIDStartCodePoint(ACodePoint);
+end;
+
+function IsIDPartCP(const ACodePoint: Cardinal): Boolean; inline;
+begin
+  Result := (ACodePoint = Ord('$')) or (ACodePoint = $200C) or
+    (ACodePoint = $200D) or TGpUnicode.IsIDContinueCodePoint(ACodePoint);
+end;
+
+function AtIDPart(const S: string; const APos: Integer): Boolean;
+var
+  CP: Cardinal;
+  Units: Integer;
+begin
+  Result := DecodeCodePointAt(S, APos, CP, Units) and IsIDPartCP(CP);
 end;
 
 function IsHexDigit(const C: Char): Boolean; inline;
@@ -617,17 +651,108 @@ begin
           Continue;
         end;
 
-        if IsIdentifierStart(C) then
+        var IsIdentStartHere := False;
+        var StartCP: Cardinal := 0;
+        var StartUnits := 0;
+        if (C = '\') and (I < Len) and (Source[I + 1] = 'u') then
+          IsIdentStartHere := True
+        else if DecodeCodePointAt(Source, I, StartCP, StartUnits) then
+          IsIdentStartHere := IsIDStartCP(StartCP);
+        if IsIdentStartHere then
         begin
-          Inc(I);
-          Inc(Column);
-          while (I <= Len) and IsIdentifierPart(Source[I]) do
+          Word := '';
+          var Escaped := False;
+          var IsFirst := True;
+          var ValidCP := False;
+          while I <= Len do
           begin
-            Inc(I);
-            Inc(Column);
+            if (Source[I] = '\') and (I < Len) and (Source[I + 1] = 'u') then
+            begin
+              Escaped := True;
+              var EscStart := I;
+              Inc(I, 2);
+              if (I <= Len) and (Source[I] = '{') then
+              begin
+                Inc(I);
+                CP := 0;
+                DigitCount := 0;
+                while (I <= Len) and IsHexDigit(Source[I]) do
+                begin
+                  CP := CP * 16 + HexValue(Source[I]);
+                  if CP > $10FFFF then
+                  begin
+                    Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                      'Unicode code point out of range', Start, I, TokenLine, TokenColumn));
+                    Exit;
+                  end;
+                  Inc(DigitCount);
+                  Inc(I);
+                end;
+                if (DigitCount = 0) or (I > Len) or (Source[I] <> '}') then
+                begin
+                  Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                    'Invalid \u{...} identifier escape', Start, I, TokenLine, TokenColumn));
+                  Exit;
+                end;
+                Inc(I);
+              end
+              else
+              begin
+                if (I + 3 > Len) or (not IsHexDigit(Source[I])) or
+                  (not IsHexDigit(Source[I + 1])) or (not IsHexDigit(Source[I + 2])) or
+                  (not IsHexDigit(Source[I + 3])) then
+                begin
+                  Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                    'Invalid \u identifier escape', Start, I, TokenLine, TokenColumn));
+                  Exit;
+                end;
+                CP := HexValue(Source[I]) * 4096 + HexValue(Source[I + 1]) * 256 +
+                  HexValue(Source[I + 2]) * 16 + HexValue(Source[I + 3]);
+                Inc(I, 4);
+                // Paired \uDC00-\uDFFF escape completes an astral character.
+                if (CP >= $D800) and (CP <= $DBFF) and (I + 5 <= Len) and
+                  (Source[I] = '\') and (Source[I + 1] = 'u') and
+                  IsHexDigit(Source[I + 2]) and IsHexDigit(Source[I + 3]) and
+                  IsHexDigit(Source[I + 4]) and IsHexDigit(Source[I + 5]) then
+                begin
+                  var CP2 := HexValue(Source[I + 2]) * 4096 + HexValue(Source[I + 3]) * 256 +
+                    HexValue(Source[I + 4]) * 16 + HexValue(Source[I + 5]);
+                  if (CP2 >= $DC00) and (CP2 <= $DFFF) then
+                  begin
+                    CP := Integer(TGpUnicode.SurrogatePairToCodePoint(Char(CP), Char(CP2)));
+                    Inc(I, 6);
+                  end;
+                end;
+              end;
+              if IsFirst then
+                ValidCP := IsIDStartCP(Cardinal(CP))
+              else
+                ValidCP := IsIDPartCP(Cardinal(CP));
+              if not ValidCP then
+              begin
+                Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                  'Invalid identifier escape', Start, I, TokenLine, TokenColumn));
+                Exit;
+              end;
+              Word := Word + TGpUnicode.CodePointToString(Cardinal(CP));
+              Inc(Column, I - EscStart);
+              IsFirst := False;
+              Continue;
+            end;
+            if not DecodeCodePointAt(Source, I, StartCP, StartUnits) then
+              Break;
+            if IsFirst then
+              ValidCP := IsIDStartCP(StartCP)
+            else
+              ValidCP := IsIDPartCP(StartCP);
+            if not ValidCP then
+              Break;
+            Word := Word + Copy(Source, I, StartUnits);
+            Inc(I, StartUnits);
+            Inc(Column, StartUnits);
+            IsFirst := False;
           end;
-          Word := Copy(Source, Start + 1, I - Start - 1);
-          if IsKeyword(Word) then
+          if (not Escaped) and IsKeyword(Word) then
             Tokens.Add(MakeToken(gpJsTokenKeyword, Word, '', 0, Start, I - 1, TokenLine, TokenColumn))
           else
             Tokens.Add(MakeToken(gpJsTokenIdentifier, Word, '', 0, Start, I - 1, TokenLine, TokenColumn));
@@ -697,7 +822,7 @@ begin
                 'Expected digit after numeric base prefix', Start, I, TokenLine, TokenColumn));
               Exit;
             end;
-            if (I <= Len) and IsIdentifierPart(Source[I]) then
+            if (I <= Len) and AtIDPart(Source, I) then
             begin
               Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
                 'Invalid character in numeric literal', Start, I, TokenLine, TokenColumn));
@@ -756,7 +881,7 @@ begin
             end;
           end;
 
-          if (I <= Len) and IsIdentifierPart(Source[I]) then
+          if (I <= Len) and AtIDPart(Source, I) then
           begin
             Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
               'Invalid character in numeric literal', Start, I, TokenLine, TokenColumn));

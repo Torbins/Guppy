@@ -20,6 +20,7 @@ uses
   System.Math,
   System.SysUtils,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
@@ -199,11 +200,42 @@ begin
       'async arrow call');
     Check(not TGpJsParser.ParseProgram('var q = await 1;').IsOk, 'await outside async rejected');
 
-    // ---- generators staged rejection ----
-    Check(not TGpJsParser.ParseProgram('function* gg() { yield 1; }').IsOk,
-      'generator declaration rejected (staged)');
+    // ---- generators (43.f.x execution) ----
+    Check(TGpJsParser.ParseProgram('function* gg() { yield 1; }').IsOk,
+      'generator declaration parses');
+    CheckExecNum('function* gen1() { yield 1; yield 2; return 3; } var it1 = gen1(); it1.next().value',
+      1, 'generator first next');
+    Check(EvalOk('it1.next().done').BooleanValue = False, 'second yield not done');
+    CheckExecNum('var last1 = it1.next(); last1.value', 3, 'generator return value');
+    Check(EvalOk('last1.done').BooleanValue, 'generator done after return');
+    CheckExecNum('it1.next().value', 3, 'completed generator keeps final value');
+    Check(DefinedFunction('gen1').IsGenerator, 'generator flag set');
+    // send values flow back into yield expressions
+    CheckExecStr('function* echo1() { var v = yield ''ready''; yield v; } var e1 = echo1(); e1.next().value',
+      'ready', 'echo first yield');
+    CheckExecNum('e1.next(42).value', 42, 'echo receives sent value');
+    // throw() into a caught yield point
+    CheckExecNum(
+      'function* guarded() { try { yield 1; } catch (e) { yield 99; } yield 2; } ' +
+      'var g2 = guarded(); g2.next(); g2.throw(''boom'').value',
+      99, 'throw into generator caught inside');
+    CheckExecNum('g2.next().value', 2, 'generator continues after catch');
+    // uncaught throw() propagates as an error and completes the generator
+    Check(not TGpJsEvaluator.EvalSource('g2.throw(7)', Env).IsOk,
+      'uncaught throw into generator is an error');
+    // return() runs finally blocks and reports done with the return value
+    CheckExecNum('var fin = 0; function* fr() { try { yield 1; } finally { fin = 10; } yield 2; } ' +
+      'var g4 = fr(); g4.next(); g4.return(77).value', 77, 'return() value');
+    CheckExecNum('fin', 10, 'finally ran during return()');
+    // yield* delegates (staged snapshot semantics)
+    CheckExecNum(
+      'function* inner1() { yield 1; yield 2; } function* outer1() { yield* inner1(); yield 3; } ' +
+      'var og = outer1(); og.next().value + og.next().value * 10 + og.next().value * 100',
+      321, 'yield* sequence');
+    Check(TGpJsParser.ParseProgram('async function* ag() { yield 1; }').IsOk,
+      'async generator parses (execution staged as generator)');
     Check(not TGpJsParser.ParseProgram('function gy() { yield 1; }').IsOk,
-      'yield rejected (staged)');
+      'yield outside generator rejected');
 
     // ---- modules syntax (linking staged) ----
     P := TGpJsParser.ParseProgram('import def, {a as b} from ''mod'';');
@@ -218,6 +250,16 @@ begin
     Check(TGpJsParser.ParseProgram('export default 42;').IsOk, 'export default parses');
     CheckExecError('export default 42;', 'export default execution staged error');
     CheckExecNum('export var exv = 3; exv', 3, 'export declaration executes the declaration');
+
+    // ---- 43.g unicode identifiers (execution) ----
+    CheckExecNum('var caf' + Char($00E9) + ' = 7; caf' + Char($00E9), 7, 'accented identifier');
+    CheckExecNum('var ' + Char($03B1) + Char($03B2) + ' = 3; ' + Char($03B1) + Char($03B2), 3,
+      'greek identifier');
+    CheckExecNum('var ' + Char($D835) + Char($DD18) + 'x = 4; ' + Char($D835) + Char($DD18) + 'x', 4,
+      'astral identifier (surrogate pair)');
+    CheckExecNum('var \' + 'u0061bc = 11; abc', 11, 'escaped identifier binds decoded name');
+    CheckExecNum('var a' + Char($200C) + 'b = 6; a' + Char($200C) + 'b', 6,
+      'ZWNJ inside identifier');
   finally
     Env.Free;
     Realm.Free;

@@ -15,7 +15,8 @@ interface
 uses
   Gp.Js.Objects,
   Gp.Js.Parser,
-  Gp.Js.Scope;
+  Gp.Js.Scope,
+  Gp.Js.Value;
 
 const
   GpJsFunctionsUnitVersion = 1;
@@ -36,6 +37,7 @@ type
     FFieldNames: TArray<string>;      // 43.f instance field names (definition order)
     FFieldInits: TArray<TGpJsAst>;    // aligned initializers (gpJsNodeInvalid = no initializer)
     FHomePrototype: TGpJsObject;      // 43.f: home object for super in methods (nil otherwise)
+    FIsGenerator: Boolean;            // 43.f.x: generator function (calling returns a generator object)
     FFunctionLength: Integer;         // JS Function.length (before first default/rest)
     FBody: TGpJsAst;
     FScope: TGpJsScope;
@@ -56,6 +58,7 @@ type
       const ADerived: Boolean;
       const AFieldNames: TArray<string>; const AFieldInits: TArray<TGpJsAst>);
     procedure SetHomePrototype(const AProto: TGpJsObject);
+    procedure SetGenerator(const AValue: Boolean);
     property Name: string read FName;
     property Parameters: TArray<string> read FParameters;
     property ParamDefaults: TArray<TGpJsAst> read FParamDefaults;
@@ -69,10 +72,24 @@ type
     property ClassFieldNames: TArray<string> read FFieldNames;
     property ClassFieldInits: TArray<TGpJsAst> read FFieldInits;
     property HomePrototype: TGpJsObject read FHomePrototype;
+    property IsGenerator: Boolean read FIsGenerator;
     property FunctionLength: Integer read FFunctionLength;
     property Body: TGpJsAst read FBody;
     property Scope: TGpJsScope read FScope;
     function Arity: Integer; inline;
+  end;
+
+  // 43.f.x: Pascal-implemented callable (generator next/throw/return and
+  // future built-ins dispatch here from TGpJsEvaluator.CallFunction).
+  TGpJsNativeFunc = reference to function(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+
+  TGpJsNativeFunction = class(TGpJsFunction)
+  private
+    FNativeImpl: TGpJsNativeFunc;
+  public
+    constructor Create(const AName: string; const AImpl: TGpJsNativeFunc);
+    property NativeImpl: TGpJsNativeFunc read FNativeImpl;
   end;
 
 implementation
@@ -120,6 +137,18 @@ end;
 procedure TGpJsFunction.SetHomePrototype(const AProto: TGpJsObject);
 begin
   FHomePrototype := AProto;
+end;
+
+procedure TGpJsFunction.SetGenerator(const AValue: Boolean);
+begin
+  FIsGenerator := AValue;
+end;
+
+constructor TGpJsNativeFunction.Create(const AName: string;
+  const AImpl: TGpJsNativeFunc);
+begin
+  inherited Create(AName, nil, Default(TGpJsAst), nil);
+  FNativeImpl := AImpl;
 end;
 
 function TGpJsFunction.IsFunction: Boolean;
