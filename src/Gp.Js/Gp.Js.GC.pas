@@ -111,7 +111,11 @@ type
     // over the young threshold, major GC over the old threshold.
     function CollectIfNeeded: Integer;
     function GetRegisteredCount: Integer;
+    function GetRootCount: Integer;
     property RegisteredCount: Integer read GetRegisteredCount;
+    // Live root entries (diagnostic; balanced push/pop returns to
+    // the permanent global roots).
+    property RootCount: Integer read GetRootCount;
     property YoungCount: Integer read GetYoungCount;
     property OldCount: Integer read GetOldCount;
     property YoungThreshold: Integer read FYoungThreshold write FYoungThreshold;
@@ -342,6 +346,11 @@ begin
   finally
     FLock.Leave;
   end;
+end;
+
+function TGpJsGCHeap.GetRootCount: Integer;
+begin
+  Result := FRoots.Count;
 end;
 
 function TGpJsGCHeap.GetRegisteredCount: Integer;

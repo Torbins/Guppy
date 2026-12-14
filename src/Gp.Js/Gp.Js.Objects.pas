@@ -126,6 +126,21 @@ type
     // 44.f: [[Extensible]] (Object.preventExtensions et al.).
     function IsExtensible: Boolean;
     procedure SetExtensible(const AValue: Boolean);
+    // 44.f completion: typed-array/ArrayBuffer storage. Kind -1 =
+    // ordinary object, -2 = ArrayBuffer (owns FBytes), >= 0 = typed
+    // array view (buffer object held in the internal value slot).
+    // Element access converts little-endian per kind.
+    function GetTypedArrayKind: Integer;
+    procedure SetTypedArrayKind(const AKind: Integer;
+      const AOffset, ALength: Int64);
+    function GetTypedArrayOffset: Int64;
+    function GetTypedArrayLength: Int64;
+    function GetByteData: TArray<Byte>;
+    procedure SetByteData(const ABytes: TArray<Byte>);
+    function TypedArrayGetNumber(const AIndex: Int64;
+      out ANumber: Double): Boolean;
+    function TypedArraySetNumber(const AIndex: Int64;
+      const ANumber: Double): Boolean;
   end;
 
   // 44.f: owned internal data that references JS values (Map/Set
@@ -155,6 +170,11 @@ type
     FInternalData: TObject;
     FIsArrayBrand: Boolean;
     FExtensible: Boolean;
+    // 44.f completion: typed-array view state + ArrayBuffer bytes.
+    FTaKind: Integer;
+    FTaOffset: Int64;
+    FTaLength: Int64;
+    FBytes: TArray<Byte>;
   public
     constructor Create;
     destructor Destroy; override;
@@ -219,6 +239,18 @@ type
     procedure SetArrayBrand(const AValue: Boolean);
     function IsExtensible: Boolean;
     procedure SetExtensible(const AValue: Boolean);
+    // 44.f completion: typed-array storage (see IGpJsObject).
+    function GetTypedArrayKind: Integer;
+    procedure SetTypedArrayKind(const AKind: Integer;
+      const AOffset, ALength: Int64);
+    function GetTypedArrayOffset: Int64;
+    function GetTypedArrayLength: Int64;
+    function GetByteData: TArray<Byte>;
+    procedure SetByteData(const ABytes: TArray<Byte>);
+    function TypedArrayGetNumber(const AIndex: Int64;
+      out ANumber: Double): Boolean;
+    function TypedArraySetNumber(const AIndex: Int64;
+      const ANumber: Double): Boolean;
     // 44.c.1 GC tracing: property values (incl. accessor functions)
     // plus the prototype edge. Clear drops both without running JS.
     function GCSelf: TObject;
@@ -233,6 +265,11 @@ type
   // than 2^32-1 ('0' and '4294967294' qualify; '01', '4294967295',
   // signs and spaces do not).
   function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
+
+  // 44.f completion: bytes per element for typed-array kinds
+  // 0 Int8, 1 Uint8, 2 Uint8Clamped, 3 Int16, 4 Uint16, 5 Int32,
+  // 6 Uint32, 7 Float32, 8 Float64.
+  function GpJsTypedArrayBPE(const AKind: Integer): Integer;
 
 var
   // Set by Gp.Js.Evaluator at initialization (see class comment above).
@@ -278,6 +315,10 @@ begin
   FInternalData := nil;
   FIsArrayBrand := False;
   FExtensible := True;
+  FTaKind := -1;
+  FTaOffset := 0;
+  FTaLength := 0;
+  FBytes := nil;
   GpJsTryRegisterCurrent(Self);
 end;
 
@@ -1079,6 +1120,176 @@ end;
 procedure TGpJsObject.SetExtensible(const AValue: Boolean);
 begin
   FExtensible := AValue;
+end;
+
+// ---- 44.f completion: typed arrays ----
+
+const
+  GpJsTaBPE: TArray<Integer> = [1, 1, 1, 2, 2, 4, 4, 4, 8];
+
+function GpJsTypedArrayBPE(const AKind: Integer): Integer;
+begin
+  if (AKind >= 0) and (AKind <= High(GpJsTaBPE)) then
+    Result := GpJsTaBPE[AKind]
+  else
+    Result := 0;
+end;
+
+function TGpJsObject.GetTypedArrayKind: Integer;
+begin
+  Result := FTaKind;
+end;
+
+procedure TGpJsObject.SetTypedArrayKind(const AKind: Integer;
+  const AOffset, ALength: Int64);
+begin
+  FTaKind := AKind;
+  FTaOffset := AOffset;
+  FTaLength := ALength;
+end;
+
+function TGpJsObject.GetTypedArrayOffset: Int64;
+begin
+  Result := FTaOffset;
+end;
+
+function TGpJsObject.GetTypedArrayLength: Int64;
+begin
+  Result := FTaLength;
+end;
+
+function TGpJsObject.GetByteData: TArray<Byte>;
+begin
+  Result := FBytes;
+end;
+
+procedure TGpJsObject.SetByteData(const ABytes: TArray<Byte>);
+begin
+  FBytes := ABytes;
+end;
+
+function TGpJsObject.TypedArrayGetNumber(const AIndex: Int64;
+  out ANumber: Double): Boolean;
+var
+  BufObj: TGpJsObject;
+  BufVal: TGpJsValue;
+  Pos: Int64;
+  BPE: Integer;
+  U: UInt64;
+  I: Integer;
+  F32: Single;
+begin
+  ANumber := Double.NaN;
+  Result := False;
+  if FTaKind < 0 then
+    Exit;
+  if (AIndex < 0) or (AIndex >= FTaLength) then
+    Exit;
+  if not TryGetInternalValue(BufVal) then
+    Exit;
+  BufObj := BufVal.ObjectValue as TGpJsObject;
+  BPE := GpJsTypedArrayBPE(FTaKind);
+  Pos := FTaOffset + AIndex * BPE;
+  if (Pos < 0) or (Pos + BPE > Length(BufObj.FBytes)) then
+    Exit;
+  U := 0;
+  for I := BPE - 1 downto 0 do
+    U := (U shl 8) or UInt64(BufObj.FBytes[Pos + I]);
+  case FTaKind of
+    0: ANumber := Integer(Int8(U));
+    1, 2: ANumber := U;
+    3: ANumber := Integer(Int16(U));
+    4: ANumber := U;
+    5: ANumber := Integer(Int32(U));
+    6: ANumber := U;
+    7:
+      begin
+        var Bits: Cardinal := Cardinal(U);
+        Move(Bits, F32, SizeOf(F32));
+        ANumber := F32;
+      end;
+    8: Move(U, ANumber, SizeOf(ANumber));
+  end;
+  Result := True;
+end;
+
+function TGpJsObject.TypedArraySetNumber(const AIndex: Int64;
+  const ANumber: Double): Boolean;
+var
+  BufObj: TGpJsObject;
+  BufVal: TGpJsValue;
+  Pos: Int64;
+  BPE: Integer;
+  U: UInt64;
+  I: Integer;
+  Mask: UInt64;
+  D: Double;
+  F32: Single;
+begin
+  Result := False;
+  if FTaKind < 0 then
+    Exit;
+  if (AIndex < 0) or (AIndex >= FTaLength) then
+    Exit(True); // out-of-range typed writes are ignored (spec)
+  if not TryGetInternalValue(BufVal) then
+    Exit;
+  BufObj := BufVal.ObjectValue as TGpJsObject;
+  BPE := GpJsTypedArrayBPE(FTaKind);
+  Pos := FTaOffset + AIndex * BPE;
+  if (Pos < 0) or (Pos + BPE > Length(BufObj.FBytes)) then
+    Exit;
+  D := ANumber;
+  if IsNan(D) then
+  begin
+    case FTaKind of
+      7: F32 := Single.NaN;
+      8: begin U := 0; Move(D, U, SizeOf(U)); end;
+    else
+      U := 0;
+    end;
+    if FTaKind = 7 then
+    begin
+      var Bits: Cardinal;
+      Move(F32, Bits, SizeOf(Bits));
+      U := Bits;
+    end;
+  end
+  else if FTaKind = 8 then
+    Move(D, U, SizeOf(U))
+  else if FTaKind = 7 then
+  begin
+    F32 := Single(D);
+    var Bits2: Cardinal;
+    Move(F32, Bits2, SizeOf(Bits2));
+    U := Bits2;
+  end
+  else if FTaKind = 2 then
+  begin
+    // Uint8Clamped: clamp + round ties-to-even (Delphi Round).
+    if D <= 0 then
+      U := 0
+    else if D >= 255 then
+      U := 255
+    else
+      U := UInt64(Round(D));
+  end
+  else
+  begin
+    var Truncated: Double := Trunc(D);
+    var ModVal: Double := Frac(Truncated / 4294967296) * 4294967296;
+    if ModVal < 0 then
+      ModVal := ModVal + 4294967296;
+    Mask := UInt64($FFFFFFFFFFFFFFFF);
+    if BPE < 8 then
+      Mask := (UInt64(1) shl (BPE * 8)) - 1;
+    U := UInt64(Trunc(ModVal)) and Mask;
+  end;
+  for I := 0 to BPE - 1 do
+  begin
+    BufObj.FBytes[Pos + I] := Byte(U and $FF);
+    U := U shr 8;
+  end;
+  Result := True;
 end;
 
 end.

@@ -47,8 +47,8 @@ begin
     Check(Realm.GlobalObject <> nil, 'global object');
     Check(Realm.GlobalScope <> nil, 'global scope');
     Check(Realm.GlobalScope.Parent = nil, 'global scope root');
-    // 44.f: globalThis + this + 31 built-in globals.
-    Check(Realm.GlobalScope.BindingCount = 33, 'global bindings incl built-ins');
+    // 44.f + completion: globalThis + this + 48 built-in globals.
+    Check(Realm.GlobalScope.BindingCount = 50, 'global bindings incl built-ins');
     Check(Realm.GlobalScope.Has('globalThis'), 'globalThis binding');
     Check(Realm.GlobalScope.TryGet('globalThis', V), 'globalThis value');
     Check(V.Kind = gpJsValueObject, 'globalThis object kind');

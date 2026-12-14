@@ -104,6 +104,16 @@ type
   // 44.f: BigInt toString in radix 2..36 (canonical digits, sign).
   function GpJsBigIntToStringRadix(const AValue: TGpJsValue;
     const ARadix: Integer; out AResult: string): Boolean;
+  // 44.f completion: exact-decimal Number formatting (the exact
+  // binary64 value rounded half-up at the requested precision,
+  // matching Number.prototype.toFixed/toPrecision/toExponential).
+  function GpJsNumberToFixedString(const AValue: Double;
+    const ADigits: Integer; out AResult: string): Boolean;
+  function GpJsNumberToPrecisionString(const AValue: Double;
+    const APrec: Integer; out AResult: string): Boolean;
+  function GpJsNumberToExponentialString(const AValue: Double;
+    const ADigits: Integer; const AHasDigits: Boolean;
+    out AResult: string): Boolean;
 
 implementation
 
@@ -1407,6 +1417,273 @@ begin
   end;
   if Neg then
     Result := '-' + Result;
+end;
+
+function IncDigitString(const S: string): string;
+var
+  Digits: string;
+  I: Integer;
+begin
+  Digits := S;
+  I := Length(Digits);
+  while I >= 1 do
+  begin
+    if Digits[I] = '9' then
+    begin
+      Digits[I] := '0';
+      Dec(I);
+    end
+    else
+    begin
+      Digits[I] := Char(Ord(Digits[I]) + 1);
+      Exit(Digits);
+    end;
+  end;
+  Result := '1' + Digits;
+end;
+
+// First Prec digits of D rounded half-up (spec tie -> larger n);
+// CarryOut when 999.. rounds to 1000.. (result is 1 followed by
+// Prec-1 zeros). Result always has exactly Prec digits.
+function RoundHalfUpDigits(const D: string; const Prec: Integer;
+  var CarryOut: Boolean): string;
+var
+  Kept, Dropped: string;
+begin
+  CarryOut := False;
+  if Length(D) <= Prec then
+  begin
+    Result := D + StringOfChar('0', Prec - Length(D));
+    Exit;
+  end;
+  Kept := Copy(D, 1, Prec);
+  Dropped := Copy(D, Prec + 1, MaxInt);
+  if Dropped[1] >= '5' then
+  begin
+    Kept := IncDigitString(Kept);
+    if Length(Kept) > Prec then
+    begin
+      Kept := '1' + StringOfChar('0', Prec - 1);
+      CarryOut := True;
+    end;
+  end;
+  Result := Kept;
+end;
+
+function GpJsNumberToFixedString(const AValue: Double;
+  const ADigits: Integer; out AResult: string): Boolean;
+var
+  Neg: Boolean;
+  Exact: string;
+  E10, Shift, Keep: Integer;
+  NStr, FracDigits: string;
+begin
+  AResult := '';
+  Result := (ADigits >= 0) and (ADigits <= 100);
+  if not Result then
+    Exit;
+  if IsNan(AValue) then
+  begin
+    AResult := 'NaN';
+    Exit;
+  end;
+  if IsInfinite(AValue) then
+  begin
+    if AValue < 0 then
+      AResult := '-Infinity'
+    else
+      AResult := 'Infinity';
+    Exit;
+  end;
+  Neg := AValue < 0;
+  if AValue = 0 then
+  begin
+    AResult := '0';
+    if ADigits > 0 then
+      AResult := AResult + '.' + StringOfChar('0', ADigits);
+    Exit;
+  end;
+  ExactDecimalDigits(Abs(AValue), Exact, E10);
+  Shift := E10 + ADigits;
+  if Shift >= 0 then
+    NStr := Exact + StringOfChar('0', Shift)
+  else
+  begin
+    Keep := Length(Exact) + Shift;
+    if Keep > 0 then
+    begin
+      NStr := Copy(Exact, 1, Keep);
+      FracDigits := Copy(Exact, Keep + 1, MaxInt);
+    end
+    else
+    begin
+      NStr := '';
+      FracDigits := StringOfChar('0', -Keep) + Exact;
+    end;
+    if (Length(FracDigits) > 0) and (FracDigits[1] >= '5') then
+      NStr := IncDigitString(NStr);
+  end;
+  while Length(NStr) <= ADigits do
+    NStr := '0' + NStr;
+  if ADigits > 0 then
+    AResult := Copy(NStr, 1, Length(NStr) - ADigits) + '.' +
+      Copy(NStr, Length(NStr) - ADigits + 1, ADigits)
+  else
+    AResult := NStr;
+  if Neg then
+    AResult := '-' + AResult;
+end;
+
+function GpJsNumberToPrecisionString(const AValue: Double;
+  const APrec: Integer; out AResult: string): Boolean;
+var
+  Neg, CarryOut: Boolean;
+  Exact, S, Body: string;
+  E10, N, E: Integer;
+begin
+  AResult := '';
+  Result := (APrec >= 1) and (APrec <= 100);
+  if not Result then
+    Exit;
+  if IsNan(AValue) then
+  begin
+    AResult := 'NaN';
+    Exit;
+  end;
+  if IsInfinite(AValue) then
+  begin
+    if AValue < 0 then
+      AResult := '-Infinity'
+    else
+      AResult := 'Infinity';
+    Exit;
+  end;
+  Neg := AValue < 0;
+  if AValue = 0 then
+  begin
+    Exact := '0';
+    E10 := 0;
+  end
+  else
+    ExactDecimalDigits(Abs(AValue), Exact, E10);
+  N := Length(Exact) + E10;
+  S := RoundHalfUpDigits(Exact, APrec, CarryOut);
+  if CarryOut then
+    Inc(N);
+  E := N - 1;
+  if (E >= -6) and (E < APrec) then
+  begin
+    if E >= 0 then
+    begin
+      Body := Copy(S, 1, E + 1);
+      if E + 1 < APrec then
+        Body := Body + '.' + Copy(S, E + 2, MaxInt);
+    end
+    else
+      Body := '0.' + StringOfChar('0', -E - 1) + S;
+  end
+  else
+  begin
+    Body := S[1];
+    if APrec > 1 then
+      Body := Body + '.' + Copy(S, 2, MaxInt);
+    if E >= 0 then
+      Body := Body + 'e+' + IntToStr(E)
+    else
+      Body := Body + 'e' + IntToStr(E);
+  end;
+  if Neg then
+    Body := '-' + Body;
+  AResult := Body;
+end;
+
+function GpJsNumberToExponentialString(const AValue: Double;
+  const ADigits: Integer; const AHasDigits: Boolean;
+  out AResult: string): Boolean;
+var
+  Neg, CarryOut: Boolean;
+  Exact, S, Sci, Body: string;
+  E10, N, E, Prec: Integer;
+  FS: TFormatSettings;
+  Parsed: Double;
+  V: Double;
+begin
+  AResult := '';
+  Result := (not AHasDigits) or ((ADigits >= 0) and (ADigits <= 100));
+  if not Result then
+    Exit;
+  if IsNan(AValue) then
+  begin
+    AResult := 'NaN';
+    Exit;
+  end;
+  if IsInfinite(AValue) then
+  begin
+    if AValue < 0 then
+      AResult := '-Infinity'
+    else
+      AResult := 'Infinity';
+    Exit;
+  end;
+  Neg := AValue < 0;
+  V := Abs(AValue);
+  FS := TFormatSettings.Invariant;
+  if AValue = 0 then
+  begin
+    Exact := '0';
+    E10 := 0;
+  end
+  else
+    ExactDecimalDigits(V, Exact, E10);
+  N := Length(Exact) + E10;
+  if AHasDigits then
+  begin
+    S := RoundHalfUpDigits(Exact, ADigits + 1, CarryOut);
+    E := N - 1;
+    if CarryOut then
+      Inc(E);
+    Body := S[1];
+    if ADigits > 0 then
+      Body := Body + '.' + Copy(S, 2, MaxInt);
+  end
+  else
+  begin
+    // Shortest round-trip digits (mirrors NumberToJsString).
+    S := '';
+    E := N - 1;
+    for Prec := 1 to 17 do
+    begin
+      var Cand := RoundedDigits(Exact, Prec, CarryOut);
+      var CandN := N;
+      if CarryOut then
+        Inc(CandN);
+      if Prec = 1 then
+        Sci := Cand[1] + 'E' + IntToStr(CandN - 1)
+      else
+        Sci := Cand[1] + '.' + Copy(Cand, 2, MaxInt) + 'E' +
+          IntToStr(CandN - 1);
+      if TryStrToFloat(Sci, Parsed, FS) and (Parsed = V) then
+      begin
+        S := Cand;
+        E := CandN - 1;
+        Break;
+      end;
+    end;
+    if S = '' then
+      S := RoundedDigits(Exact, 17, CarryOut);
+    while (Length(S) > 1) and (S[Length(S)] = '0') do
+      S := Copy(S, 1, Length(S) - 1);
+    Body := S[1];
+    if Length(S) > 1 then
+      Body := Body + '.' + Copy(S, 2, MaxInt);
+  end;
+  if E >= 0 then
+    Body := Body + 'e+' + IntToStr(E)
+  else
+    Body := Body + 'e' + IntToStr(E);
+  if Neg then
+    Body := '-' + Body;
+  AResult := Body;
 end;
 
 function TGpJsValue.ToJsString: string;

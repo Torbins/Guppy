@@ -63,6 +63,9 @@ type
     function GetHeap: TGpJsGCHeap;
   public
     constructor Create(ARealm: TGpJsRealm; AParentScope: IGpJsScope = nil);
+    // 44.f completion: an environment whose scope IS the given
+    // scope (for global eval: declarations land in that scope).
+    class function FromScope(const AScope: IGpJsScope): IGpJsEnvironment; static;
     destructor Destroy; override;
     function CreateChild: IGpJsEnvironment;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
@@ -91,6 +94,15 @@ type
   end;
 
 implementation
+
+class function TGpJsEnvironment.FromScope(const AScope: IGpJsScope): IGpJsEnvironment;
+var
+  Env: TGpJsEnvironment;
+begin
+  Env := TGpJsEnvironment.Create(nil, nil);
+  Env.FScope := AScope;
+  Result := Env;
+end;
 
 constructor TGpJsEnvironment.Create(ARealm: TGpJsRealm; AParentScope: IGpJsScope);
 begin

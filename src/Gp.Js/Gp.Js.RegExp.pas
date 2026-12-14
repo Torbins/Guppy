@@ -70,7 +70,8 @@ type
 implementation
 
 uses
-  System.Classes;
+  System.Classes,
+  System.Character;
 
 // The AST types are implementation-private; interface signatures
 // use TObject and are cast at the implementation seam.
@@ -79,12 +80,16 @@ type
   TReNodeKind = (
     reAlt, reSeq, reChar, reAny, reClass, reGroup,
     reBackref, reAnchorStart, reAnchorEnd,
-    reWordBoundary, reNotWordBoundary, reLookahead, reRepeat);
+    reWordBoundary, reNotWordBoundary, reLookahead, reRepeat,
+    reLookbehind, reClassUnion, reClassIntersect, reClassSubtract,
+    reClassNegate);
 
   TReNode = class
     Kind: TReNodeKind;
     Cp: Integer;
     Child: TReNode;
+    Child2: TReNode;
+    PropName: string;
     Items: TArray<TReNode>;
     MinCount: Integer;
     MaxCount: Integer;
@@ -130,6 +135,7 @@ var
   N: TReNode;
 begin
   Child.Free;
+  Child2.Free;
   for N in Items do
     N.Free;
   inherited Destroy;
@@ -208,7 +214,9 @@ type
     FGroupCount: Integer;
     FGroupNames: TStringList;
     FUnicode: Boolean;
-    constructor Create(const APattern: string; const AUnicode: Boolean);
+    FSetMode: Boolean;
+    constructor Create(const APattern: string; const AUnicode: Boolean;
+      const ASetMode: Boolean = False);
     destructor Destroy; override;
     function Failed: Boolean;
     function ParseAlt: TReNode;
@@ -216,19 +224,23 @@ type
     function ParseTerm: TReNode;
     function ParseAtom: TReNode;
     function ParseClass: TReNode;
-    function ParseEscapeCp(out ACp: Integer; out ASet: Integer): Boolean;
+    function ParseClassOperand: TReNode;
+    function ParseEscapeCp(out ACp: Integer; out ASet: Integer;
+      out AProp: string): Boolean;
     // ASet: 0 none, 1 digit, 2 notdigit, 3 space, 4 notspace,
-    // 5 word, 6 notword (only inside classes / as class atoms)
+    // 5 word, 6 notword, 7 Unicode property (AProp set)
     function Peek: Integer;
     function Next: Integer;
     function Eat(const Cp: Integer): Boolean;
   end;
 
-constructor TReParser.Create(const APattern: string; const AUnicode: Boolean);
+constructor TReParser.Create(const APattern: string; const AUnicode: Boolean;
+  const ASetMode: Boolean = False);
 begin
   inherited Create;
   FCps := DecodeRunes(APattern, AUnicode);
   FUnicode := AUnicode;
+  FSetMode := ASetMode;
   FGroupNames := TStringList.Create;
   FGroupNames.Add(''); // index 0 unused
 end;
@@ -277,12 +289,68 @@ begin
   Result := -1;
 end;
 
-function TReParser.ParseEscapeCp(out ACp: Integer; out ASet: Integer): Boolean;
+function NormalizePropName(const AName: string): string;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  for I := 1 to Length(AName) do
+  begin
+    C := AName[I];
+    if (C = '_') or (C = '-') or (C = ' ') then
+      Continue;
+    if (C >= 'A') and (C <= 'Z') then
+      C := Char(Ord(C) + 32);
+    Result := Result + C;
+  end;
+end;
+
+function IsKnownUnicodeProperty(const AName: string): Boolean;
+var
+  N: string;
+begin
+  N := NormalizePropName(AName);
+  Result := (N = 'any') or (N = 'ascii') or (N = 'l') or
+    (N = 'letter') or (N = 'alphabetic') or (N = 'alpha') or
+    (N = 'nd') or (N = 'n') or (N = 'number') or
+    (N = 'whitespace') or (N = 'digit');
+end;
+
+function UnicodePropMatches(const AName: string; const ACp: Integer): Boolean;
+var
+  N: string;
+  Ch: Char;
+begin
+  N := NormalizePropName(AName);
+  Result := False;
+  if N = 'any' then
+    Exit(True);
+  if N = 'ascii' then
+    Exit(ACp < 128);
+  if ACp > $FFFF then
+    Exit(False); // astral planes staged (BMP only via TChar)
+  Ch := Char(ACp);
+  if (N = 'l') or (N = 'letter') or (N = 'alphabetic') or (N = 'alpha') then
+    Exit(Ch.IsLetter);
+  if N = 'nd' then
+    Exit(Ch.IsDigit);
+  if (N = 'n') or (N = 'number') then
+    Exit(Ch.IsNumber);
+  if N = 'whitespace' then
+    Exit(IsSpaceCp(ACp));
+  if N = 'digit' then
+    Exit(IsDigitCp(ACp));
+end;
+
+function TReParser.ParseEscapeCp(out ACp: Integer; out ASet: Integer;
+  out AProp: string): Boolean;
 var
   C, H1, H2, H3, H4, V: Integer;
 begin
   ACp := 0;
   ASet := 0;
+  AProp := '';
   Result := True;
   C := Next;
   if C < 0 then
@@ -303,6 +371,31 @@ begin
     Ord('f'): ACp := 12;
     Ord('v'): ACp := 11;
     Ord('0'): ACp := 0;
+    Ord('p'), Ord('P'):
+      begin
+        if not (FUnicode or FSetMode) then
+        begin
+          ACp := C; // Annex B identity escape outside u/v modes
+          Exit;
+        end;
+        if not Eat(Ord('{')) then
+        begin
+          FPos := -1;
+          Exit(False);
+        end;
+        var PName := '';
+        while (Peek >= 0) and (Peek <> Ord('}')) do
+          PName := PName + Char(Next);
+        if not Eat(Ord('}')) or not IsKnownUnicodeProperty(PName) then
+        begin
+          FPos := -1;
+          Exit(False);
+        end;
+        ASet := 7;
+        AProp := PName;
+        if C = Ord('P') then
+          AProp := 'not:' + AProp;
+      end;
     Ord('x'):
       begin
         H1 := HexVal(Next);
@@ -371,34 +464,92 @@ begin
   end;
 end;
 
-function TReParser.ParseClass: TReNode;
+function TReParser.ParseClassOperand: TReNode;
 var
+  Terms: TArray<TReNode>;
+  Leaf: TReNode;
   First: Boolean;
-  LoCp, HiCp, SetKind, TmpCp, TmpSet: Integer;
-  LoSet: Integer;
+  LoCp, HiCp, SetKind, LoSet: Integer;
+  LoProp, HiProp: string;
+  Nested: TReNode;
+  PropLeaf: TReNode;
+
+  procedure FlushLeaf;
+  begin
+    if (Length(Leaf.Ranges) > 0) or Leaf.SetDigit or Leaf.SetNotDigit or
+      Leaf.SetSpace or Leaf.SetNotSpace or Leaf.SetWord or Leaf.SetNotWord or
+      (Leaf.PropName <> '') then
+    begin
+      SetLength(Terms, Length(Terms) + 1);
+      Terms[High(Terms)] := Leaf;
+      Leaf := TReNode.Create(reClass);
+    end;
+  end;
+
+  procedure FreeAll;
+  var
+    N: TReNode;
+  begin
+    for N in Terms do
+      N.Free;
+    Leaf.Free;
+  end;
+
+  function AtOperator: Integer;
+  begin
+    Result := 0;
+    if not FSetMode then
+      Exit;
+    if FPos + 1 < Length(FCps) then
+    begin
+      if (FCps[FPos] = Ord('&')) and (FCps[FPos + 1] = Ord('&')) then
+        Result := 1
+      else if (FCps[FPos] = Ord('-')) and (FCps[FPos + 1] = Ord('-')) then
+        Result := 2;
+    end;
+  end;
+
+var
+  UnionNode: TReNode;
 begin
-  Result := TReNode.Create(reClass);
-  Result.Negated := Eat(Ord('^'));
+  Result := nil;
+  Terms := nil;
+  Leaf := TReNode.Create(reClass);
   First := True;
   while True do
   begin
     if FPos < 0 then
-      Break;
-    if (Peek = Ord(']')) and (not First) then
     begin
-      Inc(FPos);
-      Exit;
+      FreeAll;
+      Exit(nil);
     end;
+    if (Peek = Ord(']')) and (not First) then
+      Break;
     if Peek < 0 then
     begin
       FPos := -1;
+      FreeAll;
+      Exit(nil);
+    end;
+    if (not First) and (AtOperator <> 0) then
       Break;
+    if FSetMode and (Peek = Ord('[')) then
+    begin
+      Inc(FPos);
+      FlushLeaf;
+      Nested := ParseClass;
+      if Nested = nil then
+      begin
+        FreeAll;
+        Exit(nil);
+      end;
+      SetLength(Terms, Length(Terms) + 1);
+      Terms[High(Terms)] := Nested;
+      First := False;
+      Continue;
     end;
     First := False;
-    if Peek = Ord('b') then
-    begin
-      // unreachable: 'b' handled through escape path below
-    end;
+    LoProp := '';
     if Peek = Ord('\') then
     begin
       Inc(FPos);
@@ -409,9 +560,9 @@ begin
         LoCp := 8;
         LoSet := 0;
       end
-      else if not ParseEscapeCp(LoCp, LoSet) then
+      else if not ParseEscapeCp(LoCp, LoSet, LoProp) then
       begin
-        Result.Free;
+        FreeAll;
         Exit(nil);
       end;
     end
@@ -420,29 +571,41 @@ begin
       LoCp := Next;
       LoSet := 0;
     end;
+    if LoSet = 7 then
+    begin
+      FlushLeaf;
+      PropLeaf := TReNode.Create(reClass);
+      PropLeaf.PropName := LoProp;
+      SetLength(Terms, Length(Terms) + 1);
+      Terms[High(Terms)] := PropLeaf;
+      Continue;
+    end;
     if LoSet <> 0 then
     begin
       case LoSet of
-        1: Result.SetDigit := True;
-        2: Result.SetNotDigit := True;
-        3: Result.SetSpace := True;
-        4: Result.SetNotSpace := True;
-        5: Result.SetWord := True;
-        6: Result.SetNotWord := True;
+        1: Leaf.SetDigit := True;
+        2: Leaf.SetNotDigit := True;
+        3: Leaf.SetSpace := True;
+        4: Leaf.SetNotSpace := True;
+        5: Leaf.SetWord := True;
+        6: Leaf.SetNotWord := True;
       end;
       Continue;
     end;
+    // Range? In v mode '--' is subtraction, not a range dash.
     if (Peek = Ord('-')) and (FPos + 1 < Length(FCps)) and
-      (FCps[FPos + 1] <> Ord(']')) then
+      (FCps[FPos + 1] <> Ord(']')) and
+      (not (FSetMode and (FCps[FPos + 1] = Ord('-')))) then
     begin
       Inc(FPos); // '-'
+      HiProp := '';
       if Peek = Ord('\') then
       begin
         Inc(FPos);
-        if not ParseEscapeCp(HiCp, SetKind) or (SetKind <> 0) then
+        if not ParseEscapeCp(HiCp, SetKind, HiProp) or (SetKind <> 0) then
         begin
           FPos := -1;
-          Result.Free;
+          FreeAll;
           Exit(nil);
         end;
       end
@@ -451,26 +614,86 @@ begin
       if HiCp < LoCp then
       begin
         FPos := -1;
-        Result.Free;
+        FreeAll;
         Exit(nil);
       end;
-      SetLength(Result.Ranges, Length(Result.Ranges) + 2);
-      Result.Ranges[High(Result.Ranges) - 1] := LoCp;
-      Result.Ranges[High(Result.Ranges)] := HiCp;
+      SetLength(Leaf.Ranges, Length(Leaf.Ranges) + 2);
+      Leaf.Ranges[High(Leaf.Ranges) - 1] := LoCp;
+      Leaf.Ranges[High(Leaf.Ranges)] := HiCp;
     end
     else
     begin
-      SetLength(Result.Ranges, Length(Result.Ranges) + 2);
-      Result.Ranges[High(Result.Ranges) - 1] := LoCp;
-      Result.Ranges[High(Result.Ranges)] := LoCp;
+      SetLength(Leaf.Ranges, Length(Leaf.Ranges) + 2);
+      Leaf.Ranges[High(Leaf.Ranges) - 1] := LoCp;
+      Leaf.Ranges[High(Leaf.Ranges)] := LoCp;
     end;
-    TmpCp := 0;
-    TmpSet := 0;
   end;
-  Result.Free;
-  Result := nil;
+  FlushLeaf;
+  if Length(Terms) = 0 then
+    Exit(Leaf);
+  if Length(Terms) = 1 then
+  begin
+    Result := Terms[0];
+    Leaf.Free;
+    Exit;
+  end;
+  UnionNode := TReNode.Create(reClassUnion);
+  UnionNode.Items := Terms;
+  Leaf.Free;
+  Result := UnionNode;
 end;
 
+function TReParser.ParseClass: TReNode;
+var
+  Negated: Boolean;
+  Left, Right, Wrap: TReNode;
+  Op: Integer;
+begin
+  Result := nil;
+  Negated := Eat(Ord('^'));
+  Left := ParseClassOperand;
+  if Left = nil then
+    Exit(nil);
+  while FSetMode and (FPos >= 0) and (FPos + 1 < Length(FCps)) do
+  begin
+    Op := 0;
+    if (FCps[FPos] = Ord('&')) and (FCps[FPos + 1] = Ord('&')) then
+      Op := 1
+    else if (FCps[FPos] = Ord('-')) and (FCps[FPos + 1] = Ord('-')) then
+      Op := 2;
+    if Op = 0 then
+      Break;
+    Inc(FPos, 2);
+    Right := ParseClassOperand;
+    if Right = nil then
+    begin
+      Left.Free;
+      Exit(nil);
+    end;
+    if Op = 1 then
+      Wrap := TReNode.Create(reClassIntersect)
+    else
+      Wrap := TReNode.Create(reClassSubtract);
+    Wrap.Child := Left;
+    Wrap.Child2 := Right;
+    Left := Wrap;
+  end;
+  if (Peek <> Ord(']')) then
+  begin
+    Left.Free;
+    FPos := -1;
+    Exit(nil);
+  end;
+  Inc(FPos);
+  if Negated then
+  begin
+    Wrap := TReNode.Create(reClassNegate);
+    Wrap.Child := Left;
+    Result := Wrap;
+  end
+  else
+    Result := Left;
+end;
 function TReParser.ParseAtom: TReNode;
 var
   C, Cp, SetKind: Integer;
@@ -487,7 +710,7 @@ begin
     Ord('('):
       begin
         var Capture := 0;
-        var IsLook := 0; // 0 group, 1 lookahead+, 2 lookahead-
+        var IsLook := 0; // 0 group, 1 lookahead+, 2 lookahead-, 3 lookbehind+, 4 lookbehind-
         Name := '';
         if Eat(Ord('?')) then
         begin
@@ -499,23 +722,25 @@ begin
             IsLook := 2
           else if Eat(Ord('<')) then
           begin
-            if Eat(Ord('=')) or Eat(Ord('!')) then
+            if Eat(Ord('=')) then
+              IsLook := 3
+            else if Eat(Ord('!')) then
+              IsLook := 4
+            else
             begin
-              FPos := -1; // lookbehind: staged unsupported
-              Exit;
+              while (Peek >= 0) and (Peek <> Ord('>')) do
+                Name := Name + Char(Next);
+              if not Eat(Ord('>')) or (Name = '') then
+              begin
+                FPos := -1;
+                Exit;
+              end;
+              Inc(FGroupCount);
+              Capture := FGroupCount;
+              while FGroupNames.Count <= Capture do
+                FGroupNames.Add('');
+              FGroupNames[Capture] := Name;
             end;
-            while (Peek >= 0) and (Peek <> Ord('>')) do
-              Name := Name + Char(Next);
-            if not Eat(Ord('>')) or (Name = '') then
-            begin
-              FPos := -1;
-              Exit;
-            end;
-            Inc(FGroupCount);
-            Capture := FGroupCount;
-            while FGroupNames.Count <= Capture do
-              FGroupNames.Add('');
-            FGroupNames[Capture] := Name;
           end
           else if Eat(Ord('P')) then
           begin
@@ -544,10 +769,22 @@ begin
           FPos := -1;
           Exit;
         end;
-        if IsLook <> 0 then
+        if IsLook = 1 then
         begin
           Result := TReNode.Create(reLookahead);
-          Result.Positive := IsLook = 1;
+          Result.Positive := True;
+          Result.Child := Inner;
+        end
+        else if IsLook = 2 then
+        begin
+          Result := TReNode.Create(reLookahead);
+          Result.Positive := False;
+          Result.Child := Inner;
+        end
+        else if IsLook <> 0 then
+        begin
+          Result := TReNode.Create(reLookbehind);
+          Result.Positive := IsLook = 3;
           Result.Child := Inner;
         end
         else
@@ -608,9 +845,15 @@ begin
           Result := TReNode.Create(reNotWordBoundary);
           Exit;
         end;
-        if not ParseEscapeCp(Cp, SetKind) then
+        var PropName: string;
+        if not ParseEscapeCp(Cp, SetKind, PropName) then
           Exit;
-        if SetKind <> 0 then
+        if SetKind = 7 then
+        begin
+          Result := TReNode.Create(reClass);
+          Result.PropName := PropName;
+        end
+        else if SetKind <> 0 then
           Result := ClassNodeFromSet(SetKind)
         else
         begin
@@ -764,12 +1007,21 @@ end;
 
 // ---- matcher ----
 
+function ClassExprMatches(const Node: TReNode; const Cp: Integer;
+  const ACaseI: Boolean): Boolean; forward;
+
 function ClassMatches(const Node: TReNode; const Cp: Integer;
   const ACaseI: Boolean): Boolean;
 var
   I: Integer;
   Hit, Folded: Integer;
 begin
+  if Node.PropName <> '' then
+  begin
+    if Copy(Node.PropName, 1, 4) = 'not:' then
+      Exit(not UnicodePropMatches(Copy(Node.PropName, 5, MaxInt), Cp));
+    Exit(UnicodePropMatches(Node.PropName, Cp));
+  end;
   Hit := 0;
   Folded := Cp;
   if ACaseI then
@@ -789,6 +1041,32 @@ begin
   if Node.SetWord and IsWordCp(Cp) then Inc(Hit);
   if Node.SetNotWord and (not IsWordCp(Cp)) then Inc(Hit);
   Result := (Hit > 0) xor Node.Negated;
+end;
+
+function ClassExprMatches(const Node: TReNode; const Cp: Integer;
+  const ACaseI: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  case Node.Kind of
+    reClassUnion:
+      begin
+        Result := False;
+        for I := 0 to High(Node.Items) do
+          if ClassExprMatches(Node.Items[I], Cp, ACaseI) then
+            Exit(True);
+      end;
+    reClassIntersect:
+      Result := ClassExprMatches(Node.Child, Cp, ACaseI) and
+        ClassExprMatches(Node.Child2, Cp, ACaseI);
+    reClassSubtract:
+      Result := ClassExprMatches(Node.Child, Cp, ACaseI) and
+        (not ClassExprMatches(Node.Child2, Cp, ACaseI));
+    reClassNegate:
+      Result := not ClassExprMatches(Node.Child, Cp, ACaseI);
+  else
+    Result := ClassMatches(Node, Cp, ACaseI);
+  end;
 end;
 
 constructor TGpJsRegExp.Create(const APattern, AFlags: string);
@@ -837,7 +1115,8 @@ begin
   for I := 1 to Length('dgimsuvy') do
     if Seen[Ord('dgimsuvy'[I])] then
       Norm := Norm + 'dgimsuvy'[I];
-  Parser := TReParser.Create(APattern, Pos('u', Norm) > 0);
+  Parser := TReParser.Create(APattern, Pos('u', Norm) > 0,
+    Pos('v', Norm) > 0);
   Root := Parser.ParseAlt;
   if (Root = nil) or (Parser.FPos < 0) or (Parser.FPos < Length(Parser.FCps)) then
   begin
@@ -976,8 +1255,9 @@ begin
       if (APos < Length(FCps)) and
         (HasFlag('s') or (not IsLineTerminator(FCps[APos]))) then
         Result := ACont(APos + 1);
-    reClass:
-      if (APos < Length(FCps)) and ClassMatches(Node, FCps[APos], HasFlag('i')) then
+    reClass, reClassUnion, reClassIntersect, reClassSubtract, reClassNegate:
+      if (APos < Length(FCps)) and
+        ClassExprMatches(Node, FCps[APos], HasFlag('i')) then
         Result := ACont(APos + 1);
     reAnchorStart:
       if (APos = 0) or (HasFlag('m') and (APos > 0) and
@@ -1065,6 +1345,48 @@ begin
           begin
             Result := True;
           end);
+        if Node.Positive then
+        begin
+          if Matched then
+            Result := ACont(APos)
+          else
+            RestoreCaps(Saved);
+        end
+        else
+        begin
+          RestoreCaps(Saved);
+          if not Matched then
+            Result := ACont(APos);
+        end;
+      end;
+    reLookbehind:
+      begin
+        // Try every start position (longest match first) whose
+        // child match ends exactly at APos; captures from the
+        // winning attempt persist for positive lookbehind.
+        Saved := SaveCaps;
+        Matched := False;
+        var StartPos := 0;
+        var TargetPos := APos;
+        while StartPos <= TargetPos do
+        begin
+          RestoreCaps(Saved);
+          var FoundEnd := -1;
+          if MatchAlt(Node.Child, StartPos,
+            function(AEndPos: Integer): Boolean
+            begin
+              Result := AEndPos = TargetPos;
+              if Result then
+                FoundEnd := AEndPos;
+            end) and (FoundEnd = TargetPos) then
+          begin
+            Matched := True;
+            Break;
+          end;
+          Inc(StartPos);
+          if FSteps > 4000000 then
+            Break;
+        end;
         if Node.Positive then
         begin
           if Matched then

@@ -71,6 +71,11 @@ type
     // given scope (the Function constructor); nil on parse failure.
     class function MakeFunctionFromSource(const AParams, ABody: string;
       const AScope: IGpJsScope): TGpJsFunction; static;
+    // 44.f completion: execute with the raw completion record
+    // exposed (the eval builtin needs thrown-value identity,
+    // which the TGpResult error mapping would flatten).
+    class function ExecCompletion(const Node: TGpJsNode;
+      const Env: IGpJsEnvironment; out ACompletion: TGpJsCompletion): Boolean; static;
   end;
 
 function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
@@ -80,6 +85,14 @@ function JsToNumber(const V: TGpJsValue; var AResult: Double): Boolean;
 function JsToNumeric(const V: TGpJsValue; var AResult: TGpJsValue): Boolean;
 function JsToPropertyKey(const V: TGpJsValue; var AResult: TGpJsValue): Boolean;
 function StrictEqual(const A, B: TGpJsValue): Boolean;
+// 44.g: pending-throw channel. Converson/native failures set the
+// value JS `throw` would carry (identity preserved); EvalToCompletion
+// turns it into a Throw completion. Take clears the channel.
+procedure GpJsSetPendingThrow(const AValue: TGpJsValue);
+// Diagnostic: heap-less legacy env roots retained (44.g verify).
+function GpJsLegacyRootCount: Integer;
+function GpJsTakePendingThrow(out AValue: TGpJsValue): Boolean;
+function GpJsHasPendingThrow: Boolean;
 
 implementation
 
@@ -207,6 +220,14 @@ begin
     GLegacyEnvRoots.Add(E);
 end;
 
+function GpJsLegacyRootCount: Integer;
+begin
+  if GLegacyEnvRoots <> nil then
+    Result := GLegacyEnvRoots.Count
+  else
+    Result := 0;
+end;
+
 procedure PopEnvRoot(const E: IGpJsEnvironment);
 var
   H: TGpJsGCHeap;
@@ -219,6 +240,82 @@ begin
   if H <> nil then
     H.RemoveRoot(E);
   // No heap: legacy retention (see GLegacyEnvRoots) — pop is a no-op.
+end;
+
+// 44.g pending-throw channel (see interface note).
+threadvar
+  GPendingThrow: TGpJsValue;
+  GPendingThrowSet: Boolean;
+  GErrorCtorVal: TGpJsValue;
+  GErrorCtorSet: Boolean;
+
+procedure GpJsSetPendingThrow(const AValue: TGpJsValue);
+begin
+  GPendingThrow := AValue;
+  GPendingThrowSet := True;
+end;
+
+function GpJsHasPendingThrow: Boolean;
+begin
+  Result := GPendingThrowSet;
+end;
+
+// Boundary hygiene: Eval/Execute finally blocks clear the channel
+// so a failure surfaced as TGpResult.Err cannot retain its error
+// object in the threadvar until shutdown.
+procedure ClearPendingThrow;
+begin
+  GPendingThrow := TGpJsValue.MakeUndefined;
+  GPendingThrowSet := False;
+end;
+
+function GpJsTakePendingThrow(out AValue: TGpJsValue): Boolean;
+begin
+  Result := GPendingThrowSet;
+  if Result then
+  begin
+    AValue := GPendingThrow;
+    GPendingThrowSet := False;
+    GPendingThrow := TGpJsValue.MakeUndefined;
+  end
+  else
+    AValue := TGpJsValue.MakeUndefined;
+end;
+
+procedure PushErrorCtorFromScope(const AScope: IGpJsScope;
+  out APrevVal: TGpJsValue; out APrevSet: Boolean);
+var
+  V: TGpJsValue;
+begin
+  APrevVal := GErrorCtorVal;
+  APrevSet := GErrorCtorSet;
+  // Only override when this scope chain actually resolves a
+  // TypeError: natives have no scope, and the Eval/Execute entry
+  // resolution must survive into them (44.g verification).
+  if (AScope <> nil) and AScope.TryGet('TypeError', V) and V.IsObject then
+  begin
+    GErrorCtorVal := V;
+    GErrorCtorSet := True;
+  end;
+end;
+
+procedure PopErrorCtor(const APrevVal: TGpJsValue;
+  const APrevSet: Boolean);
+begin
+  GErrorCtorVal := APrevVal;
+  GErrorCtorSet := APrevSet;
+end;
+
+procedure PushErrorCtorFromEnv(const Env: IGpJsEnvironment;
+  out APrevVal: TGpJsValue; out APrevSet: Boolean);
+begin
+  if Env <> nil then
+    PushErrorCtorFromScope(Env.Scope, APrevVal, APrevSet)
+  else
+  begin
+    APrevVal := GErrorCtorVal;
+    APrevSet := GErrorCtorSet;
+  end;
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
@@ -693,6 +790,50 @@ begin
     AFunc := AValue.ObjectValue as TGpJsFunction;
 end;
 
+// 44.g: set the pending throw to a TypeError (created through the
+// pushed realm TypeError constructor when available, else the
+// staged string form) and return False for direct Exit(...) use.
+function FailTypeError(const AMsg: string): Boolean;
+var
+  F: TGpJsFunction;
+  Res: TGpJsValue;
+begin
+  GPendingThrow := TGpJsValue.MakeString(AMsg);
+  GPendingThrowSet := True;
+  if GErrorCtorSet and TryAsJsFunction(GErrorCtorVal, F) then
+  begin
+    if TGpJsEvaluator.CallFunction(F, TGpJsValue.MakeUndefined,
+      TArray<TGpJsValue>.Create(TGpJsValue.MakeString(AMsg)), Res) and
+      Res.IsObject then
+    begin
+      GPendingThrow := Res;
+      GPendingThrowSet := True;
+    end;
+  end;
+  Result := False;
+end;
+
+function EnsurePendingTypeError(const AMsg: string): Boolean;
+begin
+  if GPendingThrowSet then
+    Exit(False);
+  Result := FailTypeError(AMsg);
+end;
+
+// 44.f completion: canonical typed-array element index for a
+// property key (typed views only; other keys go through [[Get]]).
+function TypedElementIndex(const AObj: IGpJsObject;
+  const AKey: TGpJsValue; out AIndex: Int64): Boolean;
+var
+  Idx: Cardinal;
+begin
+  AIndex := 0;
+  Result := (AObj.GetTypedArrayKind >= 0) and AKey.IsString and
+    GpJsIsArrayIndex(AKey.StringValue, Idx);
+  if Result then
+    AIndex := Idx;
+end;
+
 // 44.f: resolve a global constructor's 'prototype' object through
 // the scope chain (nil when absent — realm-less executions).
 function ResolveCtorPrototype(const Env: IGpJsEnvironment;
@@ -761,16 +902,16 @@ begin
   if Obj.HasByKey(GpJsSymbolToPrimitive) then
   begin
     if not Obj.TryGetByKey(GpJsSymbolToPrimitive, Method) then
-      Exit(False); // getter threw
+      Exit(EnsurePendingTypeError('Getter threw')); // getter threw
     if (not Method.IsUndefined) and (not Method.IsNull) then
     begin
       if not TryAsJsFunction(Method, MethodFunc) then
-        Exit(False);
+        Exit(FailTypeError('Symbol.toPrimitive is not callable'));
       if not TGpJsEvaluator.CallFunction(MethodFunc, Input,
         TArray<TGpJsValue>.Create(TGpJsValue.MakeString(HintName(AHInt))), Res) then
-        Exit(False);
+        Exit(False); // pending set by the call
       if Res.IsObject then
-        Exit(False);
+        Exit(FailTypeError('Cannot convert object to primitive value'));
       AResult := Res;
       Exit(True);
     end;
@@ -788,11 +929,11 @@ begin
     if Obj.Has(Names[I]) then
     begin
       if not Obj.TryGet(Names[I], Method) then
-        Exit(False); // getter threw
+        Exit(EnsurePendingTypeError('Getter threw')); // getter threw
       if TryAsJsFunction(Method, MethodFunc) then
       begin
         if not TGpJsEvaluator.CallFunction(MethodFunc, Input, nil, Res) then
-          Exit(False);
+          Exit(False); // pending set by the call
         if not Res.IsObject then
         begin
           AResult := Res;
@@ -809,7 +950,8 @@ begin
     // Absent valueOf: the inherited default returns the object
     // itself, so control falls through to toString.
   end;
-  Result := False; // both methods returned objects / were unusable
+  // both methods returned objects / were unusable
+  Exit(FailTypeError('Cannot convert object to primitive value'));
 end;
 
 function JsToString(const V: TGpJsValue; var AResult: string): Boolean;
@@ -826,7 +968,7 @@ begin
     Exit;
   end;
   if Input.IsSymbol then
-    Exit(False);
+    Exit(FailTypeError('Cannot convert a Symbol value to a string'));
   if Input.IsObject then
   begin
     if not JsToPrimitive(Input, gpJsHintString, Prim) then
@@ -845,8 +987,10 @@ begin
   Input := V;
   AResult := Double.NaN;
   Result := True;
-  if Input.IsBigInt or Input.IsSymbol then
-    Exit(False); // ToNumber throws for both (ToNumeric intercepts BigInt)
+  if Input.IsBigInt then
+    Exit(FailTypeError('Cannot convert a BigInt value to a number'));
+  if Input.IsSymbol then
+    Exit(FailTypeError('Cannot convert a Symbol value to a number'));
   if Input.IsObject then
   begin
     if not JsToPrimitive(Input, gpJsHintNumber, Prim) then
@@ -873,7 +1017,7 @@ begin
     Exit;
   end;
   if Prim.IsSymbol then
-    Exit(False);
+    Exit(FailTypeError('Cannot convert a Symbol value to a number'));
   if not JsToNumber(Prim, Num) then
     Exit(False);
   AResult := TGpJsValue.MakeNumber(Num);
@@ -1224,8 +1368,10 @@ begin
   if PrimL.IsBigInt or PrimR.IsBigInt then
   begin
     if (AOp = '>>>') or (not PrimL.IsBigInt) or (not PrimR.IsBigInt) then
-      Exit(False);
-    Exit(ApplyBigIntBinaryOp(AOp, PrimL, PrimR, AResult));
+      Exit(FailTypeError('Cannot mix BigInt and other types, use explicit conversions'));
+    if not ApplyBigIntBinaryOp(AOp, PrimL, PrimR, AResult) then
+      Exit(FailTypeError('BigInt operation failed'));
+    Exit(True);
   end;
   LN := PrimL.Number;
   RN := PrimR.Number;
@@ -1338,7 +1484,13 @@ begin
       if not Current.IsObject then
       begin
         if Current.IsNullish then
+        begin
+          var NullishMsg := 'Cannot read properties of null';
+          if Current.IsUndefined then
+            NullishMsg := 'Cannot read properties of undefined';
+          FailTypeError(NullishMsg);
           Exit;
+        end;
         var PrimBase := Current;
         ThisVal := PrimBase;
         if PrimBase.IsString and KeyVal.IsString then
@@ -1384,8 +1536,25 @@ begin
         ThisVal := ReceiverVal // super.m(): receiver is the original this
       else
         ThisVal := Current;
-      if not Obj.TryGetByKey(KeyVal, Current) then
+      // 44.f completion: typed-array element reads come from the
+      // backing buffer, not own properties.
+      var TaIdx: Int64;
+      var TaNum: Double;
+      if TypedElementIndex(Obj, KeyVal, TaIdx) then
+      begin
+        if Obj.TypedArrayGetNumber(TaIdx, TaNum) then
+          Current := TGpJsValue.MakeNumber(TaNum)
+        else
+          Current := TGpJsValue.MakeUndefined;
+      end
+      else if not Obj.TryGetByKey(KeyVal, Current) then
+      begin
+        // 44.g: a failed read with a pending throw (getter threw)
+        // propagates instead of reading as absent.
+        if GpJsHasPendingThrow then
+          Exit;
         Current := TGpJsValue.MakeUndefined;
+      end;
     end
     else
     begin
@@ -1785,7 +1954,7 @@ begin
           if Op = '+' then
           begin
             if Numeric.IsBigInt then
-              Exit(False);
+              Exit(FailTypeError('Cannot convert a BigInt value to a number'));
             Value := TGpJsValue.MakeNumber(Numeric.Number);
           end
           else if Op = '-' then
@@ -2413,9 +2582,23 @@ begin
             // 44.f: assignment on a primitive base writes to a
             // discarded wrapper (sloppy no-op); nullish still fails.
             if Left.IsNullish then
+            begin
+              FailTypeError('Cannot set properties of null (setting a property)');
               Exit(False);
+            end;
             if TryAsJsObject(Left, DelObj) then
-              DelObj.SetByKey(KeyVal, Right);
+            begin
+              var TaIdx2: Int64;
+              if TypedElementIndex(DelObj, KeyVal, TaIdx2) then
+              begin
+                var TaNum2: Double;
+                if not JsToNumber(Right, TaNum2) then
+                  Exit(False);
+                DelObj.TypedArraySetNumber(TaIdx2, TaNum2);
+              end
+              else
+                DelObj.SetByKey(KeyVal, Right);
+            end;
             Value := Right;
           end
           else
@@ -2446,8 +2629,21 @@ begin
               Exit(False);
             if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            if not DelObj.TryGetByKey(KeyVal, CurVal) then
+            var TaIdxC: Int64;
+            var TaNumC: Double;
+            if TypedElementIndex(DelObj, KeyVal, TaIdxC) then
+            begin
+              if DelObj.TypedArrayGetNumber(TaIdxC, TaNumC) then
+                CurVal := TGpJsValue.MakeNumber(TaNumC)
+              else
+                CurVal := TGpJsValue.MakeUndefined;
+            end
+            else if not DelObj.TryGetByKey(KeyVal, CurVal) then
+            begin
+              if GpJsHasPendingThrow then
+                Exit(False);
               CurVal := TGpJsValue.MakeUndefined;
+            end;
           end
           else
           begin
@@ -2474,7 +2670,18 @@ begin
               CurVal, Right, NewVal) then
               Exit(False);
             if IsMemberTarget then
-              DelObj.SetByKey(KeyVal, NewVal)
+            begin
+              var TaIdxW: Int64;
+              if TypedElementIndex(DelObj, KeyVal, TaIdxW) then
+              begin
+                var TaNumW: Double;
+                if not JsToNumber(NewVal, TaNumW) then
+                  Exit(False);
+                DelObj.TypedArraySetNumber(TaIdxW, TaNumW);
+              end
+              else
+                DelObj.SetByKey(KeyVal, NewVal);
+            end
             else if not Env.Assign(Node.Children[0].Text, NewVal) then
               Exit(False);
             Value := NewVal;
@@ -2499,8 +2706,21 @@ begin
             Exit(False);
           if not TryAsJsObject(Left, DelObj) then
             Exit(False);
-          if not DelObj.TryGetByKey(KeyVal, Arg) then
+          var TaIdxU: Int64;
+          var TaNumU: Double;
+          if TypedElementIndex(DelObj, KeyVal, TaIdxU) then
+          begin
+            if DelObj.TypedArrayGetNumber(TaIdxU, TaNumU) then
+              Arg := TGpJsValue.MakeNumber(TaNumU)
+            else
+              Arg := TGpJsValue.MakeUndefined;
+          end
+          else if not DelObj.TryGetByKey(KeyVal, Arg) then
+          begin
+            if GpJsHasPendingThrow then
+              Exit(False);
             Arg := TGpJsValue.MakeUndefined;
+          end;
         end
         else
         begin
@@ -2542,7 +2762,13 @@ begin
           else
             NewNum := CurVal2 - 1;
           if IsMemberU then
-            DelObj.SetByKey(KeyVal, TGpJsValue.MakeNumber(NewNum))
+          begin
+            var TaIdxW2: Int64;
+            if TypedElementIndex(DelObj, KeyVal, TaIdxW2) then
+              DelObj.TypedArraySetNumber(TaIdxW2, NewNum)
+            else
+              DelObj.SetByKey(KeyVal, TGpJsValue.MakeNumber(NewNum));
+          end
           else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
             Exit(False);
           if Node.Text = 'prefix' then
@@ -2604,11 +2830,19 @@ begin
     // 43.f.x: generator return() resumed at a yield point.
     Completion := TGpJsCompletion.Return(GReturnValue);
     GReturnPending := False;
+    GReturnValue := TGpJsValue.MakeUndefined; // release the injected value
   end
   else if GThrowPending then
   begin
     Completion := TGpJsCompletion.Throw(GThrowValue);
     GThrowPending := False;
+    GThrowValue := TGpJsValue.MakeUndefined; // release the thrown value
+  end
+  else if GpJsTakePendingThrow(V) then
+  begin
+    // 44.g: conversion/native/call failures carry their thrown
+    // value (identity preserved) through completions.
+    Completion := TGpJsCompletion.Throw(V);
   end
   else
     Completion := ThrowString('Unsupported AST node or operator');
@@ -2800,7 +3034,11 @@ begin
           SetLength(Handled, Length(Handled) + 1);
           Handled[High(Handled)] := KeyVal;
           if not Obj.TryGetByKey(KeyVal, Val) then
+          begin
+            if GpJsHasPendingThrow then
+              Exit;
             Val := TGpJsValue.MakeUndefined;
+          end;
           if (Length(Entry.Children) > 2) and Val.IsUndefined then
           begin
             if not EvalNode(Entry.Children[2], Env, Val) then
@@ -2880,7 +3118,11 @@ begin
       end;
       if not BindPattern(Decl.Children[0], C.Value, ATargetEnv, False, Node.Text = 'const') then
       begin
-        Completion := ThrowString('Destructuring failed (staged TypeError)');
+        var PendingVal: TGpJsValue;
+        if GpJsTakePendingThrow(PendingVal) then
+          Completion := TGpJsCompletion.Throw(PendingVal)
+        else
+          Completion := ThrowString('Destructuring failed (staged TypeError)');
         Exit;
       end;
       Completion := TGpJsCompletion.Normal(C.Value);
@@ -2931,7 +3173,13 @@ begin
       // 43.f pattern declaration target (per-iteration env already made)
       if not BindPattern(Target.Children[0].Children[0], AValue, ATargetEnv,
         False, Target.Text = 'const') then
-        Completion := ThrowString('Destructuring failed (staged TypeError)');
+      begin
+        var PendingVal: TGpJsValue;
+        if GpJsTakePendingThrow(PendingVal) then
+          Completion := TGpJsCompletion.Throw(PendingVal)
+        else
+          Completion := ThrowString('Destructuring failed (staged TypeError)');
+      end;
       Exit;
     end;
     if Target.Text = 'const' then
@@ -3536,6 +3784,9 @@ begin
   if Env <> nil then
     Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
+  var PrevErrVal: TGpJsValue;
+  var PrevErrSet: Boolean;
+  PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
@@ -3561,6 +3812,8 @@ begin
   finally
     if RootedEnv then
       Heap.RemoveRoot(Env);
+    PopErrorCtor(PrevErrVal, PrevErrSet);
+    ClearPendingThrow;
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
@@ -3597,6 +3850,9 @@ begin
   Env.Heap.CollectIfNeeded;
   Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
+  var PrevErrVal: TGpJsValue;
+  var PrevErrSet: Boolean;
+  PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
@@ -3637,6 +3893,41 @@ begin
   finally
     if RootedEnv then
       Heap.RemoveRoot(Env);
+    PopErrorCtor(PrevErrVal, PrevErrSet);
+    GpJsPopGCHeap(PrevHeap);
+  end;
+end;
+
+class function TGpJsEvaluator.ExecCompletion(const Node: TGpJsNode;
+  const Env: IGpJsEnvironment; out ACompletion: TGpJsCompletion): Boolean;
+var
+  PrevHeap, Heap: TGpJsGCHeap;
+  RootedEnv: Boolean;
+  PrevErrVal: TGpJsValue;
+  PrevErrSet: Boolean;
+begin
+  ACompletion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Result := False;
+  if Env = nil then
+    Exit;
+  Env.Heap.CollectIfNeeded;
+  Heap := Env.Heap;
+  PrevHeap := GpJsPushGCHeap(Heap);
+  PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
+  try
+    RootedEnv := (Heap <> nil) and Heap.IsRegistered(Env.GCSelf);
+    if RootedEnv then
+      Heap.AddRoot(Env);
+    try
+      Result := ExecStmt(Node, Env, ACompletion);
+    except
+      Result := False;
+    end;
+  finally
+    if RootedEnv then
+      Heap.RemoveRoot(Env);
+    PopErrorCtor(PrevErrVal, PrevErrSet);
+    ClearPendingThrow;
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
@@ -4090,11 +4381,18 @@ begin
     ScopeCursor := ScopeCursor.Parent;
   end;
   PrevHeap := GpJsPushGCHeap(DeriveHeap);
+  // 44.g: realm TypeError for conversion/native failures raised
+  // anywhere inside this call (pushed from the function's scope).
+  var PrevErrVal: TGpJsValue;
+  var PrevErrSet: Boolean;
+  PushErrorCtorFromScope(Func.Scope, PrevErrVal, PrevErrSet);
   try
   try
     if Func.IsNative then
     begin
       Result := Func.InvokeNative(AThis, AArgs, AResult);
+      if not Result then
+        EnsurePendingTypeError('Native function failed');
       Exit;
     end;
     if Func.IsGenerator then
@@ -4107,12 +4405,18 @@ begin
       Exit;
     end;
     if not PrepareCallEnv(Func, AThis, AArgs, CallEnv) then
+    begin
+      EnsurePendingTypeError('Function call preparation failed');
       Exit;
+    end;
     // PrepareCallEnv pushed the call frame root; pop on every path.
     try
       try
         if not ExecStmt(Func.Body, CallEnv, Completion) then
+        begin
+          EnsurePendingTypeError('Function execution failed');
           Exit;
+        end;
         case Completion.Kind of
           gpJsCompletionReturn:
             begin
@@ -4121,19 +4425,32 @@ begin
             end;
           gpJsCompletionNormal:
             Result := True; // AResult stays undefined
+          gpJsCompletionThrow:
+            begin
+              // 44.g: the thrown value travels through the
+              // pending channel with its identity intact.
+              GpJsSetPendingThrow(Completion.Value);
+              Result := False;
+            end;
         else
-          Result := False;
+          begin
+            EnsurePendingTypeError('break/continue outside loop or label');
+            Result := False;
+          end;
         end;
       except
+        EnsurePendingTypeError('Function execution failed');
         Result := False;
       end;
     finally
       PopEnvRoot(CallEnv);
     end;
   except
+    EnsurePendingTypeError('Function execution failed');
     Result := False;
   end;
   finally
+    PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
