@@ -70,6 +70,7 @@ type
     // key keeps its position; removing drops it; re-adding appends.
     FProperties: TGpOrderedMap<string, TGpJsProperty>;
     FPrototype: TGpJsObject; // non-owning [[Prototype]] reference; must outlive this object
+    FGCHeap: TGpJsGCHeap;
   public
     constructor Create;
     destructor Destroy; override;
@@ -114,6 +115,8 @@ type
     function GCSelf: TObject;
     procedure TraceGC(const ATracer: IGpJsGCTracer); virtual;
     procedure ClearGCEdges; virtual;
+    function GCHeap: TGpJsGCHeap;
+    procedure GCSetHeap(const AHeap: TGpJsGCHeap);
     property Prototype: TGpJsObject read FPrototype;
   end;
 
@@ -192,6 +195,16 @@ procedure TGpJsObject.ClearGCEdges;
 begin
   FProperties.Clear;
   FPrototype := nil;
+end;
+
+function TGpJsObject.GCHeap: TGpJsGCHeap;
+begin
+  Result := FGCHeap;
+end;
+
+procedure TGpJsObject.GCSetHeap(const AHeap: TGpJsGCHeap);
+begin
+  FGCHeap := AHeap;
 end;
 
 destructor TGpJsObject.Destroy;
@@ -346,6 +359,14 @@ begin
   if Desc.HasConfigurable then
     NewP.Configurable := Desc.Configurable;
   FProperties.AddOrSetValue(Name, NewP);
+  // 44.c.2 barrier: an old source storing a young value is remembered.
+  if NewP.IsAccessor then
+  begin
+    GpJsGCBarrierValue(Self, NewP.Getter);
+    GpJsGCBarrierValue(Self, NewP.Setter);
+  end
+  else
+    GpJsGCBarrierValue(Self, NewP.Value);
   Result := True;
 end;
 
@@ -415,6 +436,7 @@ begin
       Exit(False);
     P.Value := Value;
     FProperties.AddOrSetValue(Name, P);
+    GpJsGCBarrierValue(Self, Value);
     Exit(True);
   end;
   Node := FPrototype;
@@ -549,6 +571,7 @@ begin
     Node := Node.FPrototype;
   end;
   FPrototype := APrototype;
+  GpJsGCBarrierObject(Self, APrototype);
   Result := True;
 end;
 

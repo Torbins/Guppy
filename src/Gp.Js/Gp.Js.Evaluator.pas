@@ -3023,6 +3023,9 @@ var
   PrevHeap, Heap: TGpJsGCHeap;
 begin
   Value := TGpJsValue.MakeUndefined;
+  // 44.c.2: collect only at execution boundaries (no traced locals).
+  if (Env <> nil) and (Env.Realm <> nil) then
+    Env.Realm.Heap.CollectIfNeeded;
   Heap := nil;
   if (Env <> nil) and (Env.Realm <> nil) then
     Heap := Env.Realm.Heap;
@@ -3077,6 +3080,9 @@ begin
       'nil environment', Node.Start, Node.EndPos, Node.Line, Node.Column));
     Exit;
   end;
+  // 44.c.2: collect only at execution boundaries (no traced locals).
+  if Env.Realm <> nil then
+    Env.Realm.Heap.CollectIfNeeded;
   Heap := nil;
   if Env.Realm <> nil then
     Heap := Env.Realm.Heap;

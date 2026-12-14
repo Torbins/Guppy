@@ -29,6 +29,7 @@ type
     FBindings: TDictionary<string, TGpJsValue>;
     FConstNames: TDictionary<string, Boolean>;
     FGCOwned: Boolean;
+    FGCHeap: TGpJsGCHeap;
   public
     constructor Create(AParent: TGpJsScope = nil);
     destructor Destroy; override;
@@ -50,6 +51,8 @@ type
     function GCSelf: TObject;
     procedure TraceGC(const ATracer: IGpJsGCTracer);
     procedure ClearGCEdges;
+    function GCHeap: TGpJsGCHeap;
+    procedure GCSetHeap(const AHeap: TGpJsGCHeap);
   end;
 
 implementation
@@ -85,6 +88,16 @@ begin
   FParent := nil;
 end;
 
+function TGpJsScope.GCHeap: TGpJsGCHeap;
+begin
+  Result := FGCHeap;
+end;
+
+procedure TGpJsScope.GCSetHeap(const AHeap: TGpJsGCHeap);
+begin
+  FGCHeap := AHeap;
+end;
+
 destructor TGpJsScope.Destroy;
 begin
   FBindings.Free;
@@ -101,12 +114,14 @@ procedure TGpJsScope.Define(const Name: string; const Value: TGpJsValue);
 begin
   FBindings.AddOrSetValue(Name, Value);
   FConstNames.Remove(Name);
+  GpJsGCBarrierValue(Self, Value);
 end;
 
 procedure TGpJsScope.DefineConst(const Name: string; const Value: TGpJsValue);
 begin
   FBindings.AddOrSetValue(Name, Value);
   FConstNames.AddOrSetValue(Name, True);
+  GpJsGCBarrierValue(Self, Value);
 end;
 
 function TGpJsScope.IsConst(const Name: string): Boolean;
@@ -121,6 +136,7 @@ begin
     if FConstNames.ContainsKey(Name) then
       Exit(False); // assignment to a const binding
     FBindings[Name] := Value;
+    GpJsGCBarrierValue(Self, Value);
     Exit(True);
   end;
   if FParent <> nil then

@@ -134,6 +134,7 @@ begin
   FIsClass := True;
   FIsDerived := ADerived;
   FSuperConstructor := ASuperConstructor;
+  GpJsGCBarrierObject(Self, ASuperConstructor);
   FFieldNames := AFieldNames;
   FFieldInits := AFieldInits;
 end;
@@ -141,6 +142,7 @@ end;
 procedure TGpJsFunction.SetHomePrototype(const AProto: TGpJsObject);
 begin
   FHomePrototype := AProto;
+  GpJsGCBarrierObject(Self, AProto);
 end;
 
 procedure TGpJsFunction.SetGenerator(const AValue: Boolean);

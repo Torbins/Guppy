@@ -31,6 +31,7 @@ type
     // Keeps the (raw) scope pointer valid for the env's whole life;
     // the pool may be the other owner, never the only one.
     FScopeRef: IGpJsGCObject;
+    FGCHeap: TGpJsGCHeap;
   public
     constructor Create(ARealm: TGpJsRealm; AParentScope: TGpJsScope = nil);
     destructor Destroy; override;
@@ -47,6 +48,8 @@ type
     function GCSelf: TObject;
     procedure TraceGC(const ATracer: IGpJsGCTracer);
     procedure ClearGCEdges;
+    function GCHeap: TGpJsGCHeap;
+    procedure GCSetHeap(const AHeap: TGpJsGCHeap);
   end;
 
 implementation
@@ -88,6 +91,17 @@ end;
 procedure TGpJsEnvironment.ClearGCEdges;
 begin
   FScope := nil;
+  FScopeRef := nil;
+end;
+
+function TGpJsEnvironment.GCHeap: TGpJsGCHeap;
+begin
+  Result := FGCHeap;
+end;
+
+procedure TGpJsEnvironment.GCSetHeap(const AHeap: TGpJsGCHeap);
+begin
+  FGCHeap := AHeap;
 end;
 
 function TGpJsEnvironment.CreateChild: TGpJsEnvironment;

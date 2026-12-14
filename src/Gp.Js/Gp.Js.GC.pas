@@ -21,6 +21,8 @@ const
   GpJsGCUnitVersion = 1;
 
 type
+  TGpJsGCHeap = class;
+
   IGpJsGCObject = interface;
 
   // Tracer handed to TraceGC implementations during marking. Visit
@@ -41,19 +43,28 @@ type
     function GCSelf: TObject;
     procedure TraceGC(const ATracer: IGpJsGCTracer);
     procedure ClearGCEdges;
+    // 44.c.2: the heap that registered this object (nil if none);
+    // set by TGpJsGCHeap.Register, used by write barriers.
+    function GCHeap: TGpJsGCHeap;
+    procedure GCSetHeap(const AHeap: TGpJsGCHeap);
   end;
 
-  // 44.c.1: one heap per realm (ADR-0008). Records carry Generation
-  // and PoolId from the start; generational collection (remembered
-  // set, promotion, triggers) is 44.c.2 — CollectAll here is a plain
-  // stop-the-world mark-sweep over every registered record.
+  // One heap per realm (ADR-0008). 44.c.2 adds generations: records
+  // start young, survivors of a minor GC are promoted to the common
+  // old pool, and old->young stores recorded through the barrier
+  // free functions land in the remembered set that minor GC traces
+  // as extra roots. Collection points are execution boundaries only
+  // (CollectIfNeeded from evaluator entries, or manual calls between
+  // executions): Pascal stack locals cannot be traced precisely, so
+  // collecting mid-expression could detach objects a local still
+  // references — the 44.c.1 pin contract applies.
   TGpJsGCHeap = class
   private
     type
       TGpJsGCRecord = record
         Obj: IGpJsGCObject;
         SelfPtr: TObject;
-        Generation: Integer; // 0 young, 1 old (reserved; 44.c.2)
+        Generation: Integer; // 0 young, 1 old
         PoolId: Integer;     // reserved for per-job pools (44.c.4)
       end;
   private
@@ -61,23 +72,49 @@ type
     FIndex: TDictionary<TObject, Integer>;
     FRoots: TList<IGpJsGCObject>;
     FRootSet: TDictionary<TObject, Boolean>;
+    FRemembered: TList<IGpJsGCObject>;
+    FRememberedSet: TDictionary<TObject, Boolean>;
     FLock: TCriticalSection;
+    FYoungCount: Integer;
+    FOldCount: Integer;
+    FYoungThreshold: Integer;
+    FOldThreshold: Integer;
     procedure RebuildIndex;
+    procedure ClearRemembered;
+    function CollectInternal(const AMinor: Boolean): Integer;
+    function GetYoungCount: Integer;
+    function GetOldCount: Integer;
   public
     constructor Create;
     destructor Destroy; override;
     // Idempotent; returns False when already registered.
     function Register(const AObj: IGpJsGCObject): Boolean;
+    // AObj must be alive: lookup hashes through the instance, so
+    // querying with a pointer to a reclaimed object is unsafe.
     function IsRegistered(const AObj: TObject): Boolean;
+    // 0 young, 1 old, -1 not registered (AObj must be alive, as above).
+    function GenerationOf(const AObj: TObject): Integer;
+    function IsOld(const AObj: TObject): Boolean;
     procedure AddRoot(const AObj: IGpJsGCObject);
     procedure RemoveRoot(const AObj: IGpJsGCObject);
-    // Marks from roots, sweeps unreachable records (detach, then
-    // ClearGCEdges, then release pool references). Returns the
-    // number of reclaimed records. Must be called between JS
-    // executions, never re-entrantly from JS.
+    // Write-barrier sink: remembers ASource when an old->young store
+    // is detected. Called through GpJsGCBarrierValue/BarrierObject.
+    procedure NotifyStore(const ASource, ATarget: IGpJsGCObject);
+    // Stop-the-world collections; call only between JS executions.
+    // CollectYoung reclaims unreachable young records and promotes
+    // surviving young records to old. CollectAll additionally does
+    // that for the old generation (all survivors become old).
+    function CollectYoung: Integer;
     function CollectAll: Integer;
+    // Threshold check used at evaluator entry boundaries: minor GC
+    // over the young threshold, major GC over the old threshold.
+    function CollectIfNeeded: Integer;
     function GetRegisteredCount: Integer;
     property RegisteredCount: Integer read GetRegisteredCount;
+    property YoungCount: Integer read GetYoungCount;
+    property OldCount: Integer read GetOldCount;
+    property YoungThreshold: Integer read FYoungThreshold write FYoungThreshold;
+    property OldThreshold: Integer read FOldThreshold write FOldThreshold;
   end;
 
   // The heap constructors register into (threadvar, set by evaluator
@@ -86,6 +123,13 @@ type
   function GpJsPushGCHeap(const AHeap: TGpJsGCHeap): TGpJsGCHeap;
   procedure GpJsPopGCHeap(const APrev: TGpJsGCHeap);
   function GpJsTryRegisterCurrent(const AObj: IGpJsGCObject): Boolean;
+
+  // 44.c.2 write barriers for the choke-point stores (property
+  // define/set, scope bind/assign, prototype set, function links):
+  // remembers the source when it is old and the stored value is a
+  // young registered object. No-ops for unregistered/legacy objects.
+  procedure GpJsGCBarrierValue(const ASource: IGpJsGCObject; const AValue: TGpJsValue);
+  procedure GpJsGCBarrierObject(const ASource, ATarget: IGpJsGCObject);
 
 implementation
 
@@ -98,13 +142,17 @@ threadvar
 type
   TGpJsGCMarker = class(TInterfacedObject, IGpJsGCTracer)
   private
+    FHeap: TGpJsGCHeap;
+    FMinor: Boolean;
     FSeen: TDictionary<TObject, Boolean>;
+    FForce: TDictionary<TObject, Boolean>;
     FStack: TList<IGpJsGCObject>;
   public
-    constructor Create;
+    constructor Create(const AHeap: TGpJsGCHeap; const AMinor: Boolean);
     destructor Destroy; override;
     procedure VisitValue(const AValue: TGpJsValue);
     procedure VisitObject(const AObj: IGpJsGCObject);
+    procedure ForceObject(const AObj: IGpJsGCObject);
     procedure Drain;
     function IsSeen(const AObj: TObject): Boolean;
   end;
@@ -118,7 +166,13 @@ begin
   FIndex := TDictionary<TObject, Integer>.Create;
   FRoots := TList<IGpJsGCObject>.Create;
   FRootSet := TDictionary<TObject, Boolean>.Create;
+  FRemembered := TList<IGpJsGCObject>.Create;
+  FRememberedSet := TDictionary<TObject, Boolean>.Create;
   FLock := TCriticalSection.Create;
+  FYoungCount := 0;
+  FOldCount := 0;
+  FYoungThreshold := 16384;
+  FOldThreshold := 65536;
 end;
 
 destructor TGpJsGCHeap.Destroy;
@@ -128,6 +182,8 @@ begin
   FIndex.Free;
   FRoots.Free;
   FRootSet.Free;
+  FRemembered.Free;
+  FRememberedSet.Free;
   inherited Destroy;
 end;
 
@@ -157,6 +213,8 @@ begin
     Rec.PoolId := 0;
     FIndex.Add(Rec.SelfPtr, FRecords.Count);
     FRecords.Add(Rec);
+    Inc(FYoungCount);
+    AObj.GCSetHeap(Self);
     Result := True;
   finally
     FLock.Leave;
@@ -166,6 +224,20 @@ end;
 function TGpJsGCHeap.IsRegistered(const AObj: TObject): Boolean;
 begin
   Result := (AObj <> nil) and FIndex.ContainsKey(AObj);
+end;
+
+function TGpJsGCHeap.GenerationOf(const AObj: TObject): Integer;
+var
+  Idx: Integer;
+begin
+  Result := -1;
+  if (AObj <> nil) and FIndex.TryGetValue(AObj, Idx) then
+    Result := FRecords[Idx].Generation;
+end;
+
+function TGpJsGCHeap.IsOld(const AObj: TObject): Boolean;
+begin
+  Result := GenerationOf(AObj) = 1;
 end;
 
 procedure TGpJsGCHeap.AddRoot(const AObj: IGpJsGCObject);
@@ -207,31 +279,114 @@ begin
   end;
 end;
 
+procedure TGpJsGCHeap.NotifyStore(const ASource, ATarget: IGpJsGCObject);
+var
+  SIdx, TIdx: Integer;
+  Key: TObject;
+begin
+  if (ASource = nil) or (ATarget = nil) then
+    Exit;
+  FLock.Enter;
+  try
+    if (not FIndex.TryGetValue(ASource.GCSelf, SIdx)) or
+      (not FIndex.TryGetValue(ATarget.GCSelf, TIdx)) then
+      Exit;
+    if (FRecords[SIdx].Generation <> 1) or (FRecords[TIdx].Generation <> 0) then
+      Exit;
+    Key := ASource.GCSelf;
+    if FRememberedSet.ContainsKey(Key) then
+      Exit;
+    FRememberedSet.Add(Key, True);
+    FRemembered.Add(ASource);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TGpJsGCHeap.ClearRemembered;
+begin
+  FLock.Enter;
+  try
+    FRemembered.Clear;
+    FRememberedSet.Clear;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 function TGpJsGCHeap.GetRegisteredCount: Integer;
 begin
   Result := FRecords.Count;
 end;
 
+function TGpJsGCHeap.GetYoungCount: Integer;
+begin
+  Result := FYoungCount;
+end;
+
+function TGpJsGCHeap.GetOldCount: Integer;
+begin
+  Result := FOldCount;
+end;
+
+function TGpJsGCHeap.CollectYoung: Integer;
+begin
+  Result := CollectInternal(True);
+end;
+
 function TGpJsGCHeap.CollectAll: Integer;
+begin
+  Result := CollectInternal(False);
+end;
+
+function TGpJsGCHeap.CollectIfNeeded: Integer;
+begin
+  Result := 0;
+  if FYoungCount > FYoungThreshold then
+    Result := CollectYoung;
+  if FOldCount > FOldThreshold then
+    Inc(Result, CollectAll);
+end;
+
+function TGpJsGCHeap.CollectInternal(const AMinor: Boolean): Integer;
 var
   Marker: TGpJsGCMarker;
   Kept, Doomed: TList<TGpJsGCRecord>;
   I: Integer;
   Rec: TGpJsGCRecord;
+  Seen: Boolean;
 begin
-  Marker := TGpJsGCMarker.Create;
+  Marker := TGpJsGCMarker.Create(Self, AMinor);
   try
     for I := 0 to FRoots.Count - 1 do
-      Marker.VisitObject(FRoots[I]);
+      Marker.ForceObject(FRoots[I]);
+    if AMinor then
+      for I := 0 to FRemembered.Count - 1 do
+        Marker.ForceObject(FRemembered[I]);
     Marker.Drain;
     Kept := TList<TGpJsGCRecord>.Create;
     Doomed := TList<TGpJsGCRecord>.Create;
     try
-      for Rec in FRecords do
-        if Marker.IsSeen(Rec.SelfPtr) then
-          Kept.Add(Rec)
+      FYoungCount := 0;
+      FOldCount := 0;
+      for I := 0 to FRecords.Count - 1 do
+      begin
+        Rec := FRecords[I];
+        Seen := Marker.IsSeen(Rec.SelfPtr);
+        if AMinor and (Rec.Generation = 1) then
+        begin
+          Kept.Add(Rec); // minor GC never sweeps the old generation
+          Inc(FOldCount);
+        end
+        else if Seen then
+        begin
+          Rec.Generation := 1; // promotion (logical move to old pool)
+          Kept.Add(Rec);
+          Inc(FOldCount);
+        end
         else
           Doomed.Add(Rec);
+      end;
       FLock.Enter;
       try
         FRecords.Free;
@@ -242,6 +397,7 @@ begin
       end;
       Kept := nil; // ownership transferred to FRecords
       Result := Doomed.Count;
+      ClearRemembered;
       // Detached first, then clear edges (cycles collapse as their
       // internal references drop), then release pool references by
       // freeing the doomed list at scope exit.
@@ -258,16 +414,20 @@ end;
 
 { TGpJsGCMarker }
 
-constructor TGpJsGCMarker.Create;
+constructor TGpJsGCMarker.Create(const AHeap: TGpJsGCHeap; const AMinor: Boolean);
 begin
   inherited Create;
+  FHeap := AHeap;
+  FMinor := AMinor;
   FSeen := TDictionary<TObject, Boolean>.Create;
+  FForce := TDictionary<TObject, Boolean>.Create;
   FStack := TList<IGpJsGCObject>.Create;
 end;
 
 destructor TGpJsGCMarker.Destroy;
 begin
   FStack.Free;
+  FForce.Free;
   FSeen.Free;
   inherited Destroy;
 end;
@@ -293,6 +453,15 @@ begin
   FStack.Add(AObj);
 end;
 
+procedure TGpJsGCMarker.ForceObject(const AObj: IGpJsGCObject);
+begin
+  if AObj = nil then
+    Exit;
+  if not FForce.ContainsKey(AObj.GCSelf) then
+    FForce.Add(AObj.GCSelf, True);
+  VisitObject(AObj);
+end;
+
 procedure TGpJsGCMarker.Drain;
 var
   Obj: IGpJsGCObject;
@@ -303,6 +472,11 @@ begin
     Top := FStack.Count - 1;
     Obj := FStack[Top];
     FStack.Delete(Top);
+    // Minor GC: old objects are traversal stops unless forced
+    // (roots and remembered sources are always traced through).
+    if FMinor and FHeap.IsOld(Obj.GCSelf) and
+      (not FForce.ContainsKey(Obj.GCSelf)) then
+      Continue;
     Obj.TraceGC(Self);
   end;
 end;
@@ -336,6 +510,29 @@ begin
     Result := GCurrentGCHeap.Register(AObj)
   else
     Result := False;
+end;
+
+{ Write barriers }
+
+procedure GpJsGCBarrierObject(const ASource, ATarget: IGpJsGCObject);
+var
+  H: TGpJsGCHeap;
+begin
+  if (ASource = nil) or (ATarget = nil) then
+    Exit;
+  H := ASource.GCHeap;
+  if H <> nil then
+    H.NotifyStore(ASource, ATarget);
+end;
+
+procedure GpJsGCBarrierValue(const ASource: IGpJsGCObject; const AValue: TGpJsValue);
+var
+  GCObj: IGpJsGCObject;
+begin
+  if (ASource = nil) or (ASource.GCHeap = nil) then
+    Exit;
+  if AValue.IsObject and Supports(AValue.ObjectValue, IGpJsGCObject, GCObj) then
+    GpJsGCBarrierObject(ASource, GCObj);
 end;
 
 end.
