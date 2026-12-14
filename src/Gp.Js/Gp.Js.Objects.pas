@@ -101,7 +101,34 @@ begin
 end;
 
 procedure TGpJsObject.SetProperty(const Name: string; const Value: TGpJsValue);
+var
+  P: TGpJsProperty;
+  Node: TGpJsObject;
 begin
+  // Ordinary [[Set]] for data properties (staged: no accessors): an
+  // existing own property keeps its attributes and only writable ones
+  // change; a non-writable prototype property blocks creation; a new
+  // own property is created with all attributes true.
+  if FProperties.TryGetValue(Name, P) then
+  begin
+    if P.Writable then
+    begin
+      P.Value := Value;
+      FProperties[Name] := P;
+    end;
+    Exit;
+  end;
+  Node := FPrototype;
+  while Node <> nil do
+  begin
+    if Node.FProperties.TryGetValue(Name, P) then
+    begin
+      if not P.Writable then
+        Exit;
+      Break;
+    end;
+    Node := Node.FPrototype;
+  end;
   DefineOwnProperty(Name, Value, True, True, True);
 end;
 

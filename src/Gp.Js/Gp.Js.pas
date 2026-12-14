@@ -498,16 +498,6 @@ begin
                   'r': SB.Append(#13);
                   't': SB.Append(#9);
                   'v': SB.Append(#11);
-                  '0':
-                    begin
-                      if (I < Len) and IsAsciiDigit(Source[I + 1]) then
-                      begin
-                        Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
-                          'Invalid \0 escape', Start, I, Line, Column));
-                        Exit;
-                      end;
-                      SB.Append(#0);
-                    end;
                   'x':
                     begin
                       if (I + 2 > Len) or (not IsHexDigit(Source[I + 1])) or
@@ -574,7 +564,28 @@ begin
                       end;
                     end;
                 else
-                  if IsLineTerminator(C) then
+                  if (C >= '0') and (C <= '7') then
+                  begin
+                    // Legacy octal escape (Annex B, sloppy mode; this
+                    // lexer has no strict mode yet): \0 not followed by
+                    // a digit is NUL; first digit 0-3 allows up to 3
+                    // octal digits total, 4-7 allows up to 2.
+                    CP := Ord(C) - Ord('0');
+                    if CP <= 3 then
+                      DigitCount := 2
+                    else
+                      DigitCount := 1;
+                    while (DigitCount > 0) and (I < Len) and
+                      (Source[I + 1] >= '0') and (Source[I + 1] <= '7') do
+                    begin
+                      Inc(I);
+                      Inc(Column);
+                      CP := CP * 8 + (Ord(Source[I]) - Ord('0'));
+                      Dec(DigitCount);
+                    end;
+                    SB.Append(Char(CP));
+                  end
+                  else if IsLineTerminator(C) then
                   begin
                     if C = #13 then
                     begin

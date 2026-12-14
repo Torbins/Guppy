@@ -85,6 +85,14 @@ begin
   Result := Cardinal(Trunc(X));
 end;
 
+function IsNegativeDouble(const V: Double): Boolean;
+var
+  Bits: Int64;
+begin
+  Move(V, Bits, SizeOf(Bits));
+  Result := Bits < 0;
+end;
+
 function JsDiv(const A, B: Double): Double;
 begin
   if IsNan(A) or IsNan(B) then
@@ -93,9 +101,10 @@ begin
   begin
     if A = 0 then
       Exit(Double.NaN);
-    if A > 0 then
-      Exit(Double.PositiveInfinity);
-    Exit(Double.NegativeInfinity);
+    // Sign follows both operands: 1 / -0 is -Infinity, -1 / -0 is +Infinity.
+    if IsNegativeDouble(A) xor IsNegativeDouble(B) then
+      Exit(Double.NegativeInfinity);
+    Exit(Double.PositiveInfinity);
   end;
   Result := A / B;
 end;
@@ -216,6 +225,22 @@ function Compare(const A, B: TGpJsValue; const Op: string; var ResultValue: Bool
 var
   AN, BN: Double;
 begin
+  // Abstract relational comparison: two strings compare lexicographically
+  // by UTF-16 code units (Delphi string comparison has the same order);
+  // every other pairing goes through ToNumber (ToPrimitive for objects
+  // is staged out, so objects currently compare as NaN).
+  if A.IsString and B.IsString then
+  begin
+    if Op = '<' then
+      ResultValue := A.StringValue < B.StringValue
+    else if Op = '<=' then
+      ResultValue := A.StringValue <= B.StringValue
+    else if Op = '>' then
+      ResultValue := A.StringValue > B.StringValue
+    else
+      ResultValue := A.StringValue >= B.StringValue;
+    Exit(True);
+  end;
   AN := A.ToNumber;
   BN := B.ToNumber;
   if IsNan(AN) or IsNan(BN) then
@@ -246,6 +271,8 @@ var
   Ctor, TargetProto, ProtoNode: TGpJsObject;
   KeyStr: string;
   KeyVal: TGpJsValue;
+  DelProp: TGpJsProperty;
+  DelObj: TGpJsObject;
 begin
   Value := TGpJsValue.MakeUndefined;
   case Node.Kind of
@@ -266,9 +293,46 @@ begin
       end;
     gpJsNodeUnary:
       begin
+        Op := Node.Operator;
+        if Op = 'delete' then
+        begin
+          // delete evaluates its operand selectively: member targets
+          // must not first perform a [[Get]] (base/key eval only, and a
+          // missing base is an error); other operands evaluate normally
+          // and yield true. Identifier delete is the staged scope model.
+          if Node.Children[0].Kind = gpJsNodeMember then
+          begin
+            if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+              Exit(False);
+            if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
+              Exit(False);
+            if not Left.IsObject then
+              Exit(False);
+            if not (Left.ObjectValue is TGpJsObject) then
+              Exit(False);
+            DelObj := Left.ObjectValue as TGpJsObject;
+            KeyStr := KeyVal.ToJsString;
+            if not DelObj.TryGetOwn(KeyStr, DelProp) then
+              Value := TGpJsValue.MakeBoolean(True) // inherited/absent: nothing own to delete
+            else if not DelProp.Configurable then
+              Value := TGpJsValue.MakeBoolean(False)
+            else
+            begin
+              DelObj.Delete(KeyStr);
+              Value := TGpJsValue.MakeBoolean(True);
+            end;
+            Exit(True);
+          end;
+          if Node.Children[0].Kind = gpJsNodeIdentifier then
+          begin
+            if not EvalNode(Node.Children[0], Env, Arg) then
+              Exit(False);
+            Value := TGpJsValue.MakeBoolean(Env.Delete(Node.Children[0].Text));
+            Exit(True);
+          end;
+        end;
         if not EvalNode(Node.Children[0], Env, Arg) then
           Exit(False);
-        Op := Node.Operator;
         if Op = '+' then
           Value := TGpJsValue.MakeNumber(Arg.ToNumber)
         else if Op = '-' then
@@ -544,10 +608,20 @@ var
   Value: TGpJsValue;
 begin
   Value := TGpJsValue.MakeUndefined;
-  if not EvalNode(Node, Env, Value) then
-  begin
-    Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
-    Exit;
+  try
+    if not EvalNode(Node, Env, Value) then
+    begin
+      Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
+      Exit;
+    end;
+  except
+    // Boundary: no Pascal exception (e.g. malformed hand-built AST)
+    // crosses the evaluator.
+    on E: Exception do
+    begin
+      Result := TGpJsEvalResult.Err(MakeEvalError(E.Message, Node));
+      Exit;
+    end;
   end;
   Result := TGpJsEvalResult.Ok(Value);
 end;

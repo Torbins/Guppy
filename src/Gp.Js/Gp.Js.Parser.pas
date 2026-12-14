@@ -407,10 +407,24 @@ end;
 function ParseExponent(var S: TGpJsParseState): TGpJsNode;
 var
   Right: TGpJsNode;
+  T: TGpJsToken;
+  IsUnaryStart: Boolean;
 begin
+  // ExponentiationExpression: UnaryExpression | UpdateExpression ** ExponentiationExpression.
+  // A unary expression directly left of ** is a SyntaxError (-2 ** 2).
+  T := Current(S);
+  IsUnaryStart :=
+    ((T.Kind = gpJsTokenPunctuator) and ((T.Text = '+') or (T.Text = '-') or
+      (T.Text = '!') or (T.Text = '~'))) or
+    ((T.Kind = gpJsTokenKeyword) and ((T.Text = 'typeof') or (T.Text = 'void') or (T.Text = 'delete')));
   Result := ParseUnary(S);
   if S.Failed then
     Exit;
+  if IsUnaryStart and (Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = '**') then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Unary expression cannot be the left operand of **');
+    Exit;
+  end;
   if MatchPunctuator(S, '**') then
   begin
     Right := ParseExponent(S);
@@ -645,7 +659,8 @@ begin
     Exit(Condition);
   if MatchPunctuator(S, '?') then
   begin
-    ThenBranch := ParseSequence(S);
+    // Consequent is AssignmentExpression (no unparenthesized comma).
+    ThenBranch := ParseAssignment(S);
     if not S.Failed then
       ExpectPunctuator(S, ':');
     if S.Failed then

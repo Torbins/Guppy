@@ -45,10 +45,12 @@ constructor TGpJsEnvironment.Create(ARealm: TGpJsRealm; AParentScope: TGpJsScope
 begin
   inherited Create;
   FRealm := ARealm;
-  if AParentScope = nil then
-    FScope := TGpJsScope.Create(FRealm.GlobalScope)
+  if AParentScope <> nil then
+    FScope := TGpJsScope.Create(AParentScope)
+  else if ARealm <> nil then
+    FScope := TGpJsScope.Create(ARealm.GlobalScope)
   else
-    FScope := TGpJsScope.Create(AParentScope);
+    FScope := TGpJsScope.Create(nil); // realm-less environment: own root scope
 end;
 
 destructor TGpJsEnvironment.Destroy;
