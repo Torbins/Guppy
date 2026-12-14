@@ -32,6 +32,7 @@ type
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
     procedure Define(const Name: string; const Value: TGpJsValue);
+    procedure DefineConst(const Name: string; const Value: TGpJsValue);
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
     function Delete(const Name: string): Boolean;
@@ -77,6 +78,11 @@ end;
 procedure TGpJsEnvironment.Define(const Name: string; const Value: TGpJsValue);
 begin
   FScope.Define(Name, Value);
+end;
+
+procedure TGpJsEnvironment.DefineConst(const Name: string; const Value: TGpJsValue);
+begin
+  FScope.DefineConst(Name, Value);
 end;
 
 function TGpJsEnvironment.Assign(const Name: string; const Value: TGpJsValue): Boolean;

@@ -24,11 +24,15 @@ type
   private
     FParent: TGpJsScope;
     FBindings: TDictionary<string, TGpJsValue>;
+    FConstNames: TDictionary<string, Boolean>;
   public
     constructor Create(AParent: TGpJsScope = nil);
     destructor Destroy; override;
     function CreateChild: TGpJsScope;
     procedure Define(const Name: string; const Value: TGpJsValue);
+    // 43.a: const binding (immutable assignment; Define clears the mark)
+    procedure DefineConst(const Name: string; const Value: TGpJsValue);
+    function IsConst(const Name: string): Boolean; // local binding only
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
@@ -46,11 +50,13 @@ begin
   inherited Create;
   FParent := AParent;
   FBindings := TDictionary<string, TGpJsValue>.Create;
+  FConstNames := TDictionary<string, Boolean>.Create;
 end;
 
 destructor TGpJsScope.Destroy;
 begin
   FBindings.Free;
+  FConstNames.Free;
   inherited Destroy;
 end;
 
@@ -62,12 +68,26 @@ end;
 procedure TGpJsScope.Define(const Name: string; const Value: TGpJsValue);
 begin
   FBindings.AddOrSetValue(Name, Value);
+  FConstNames.Remove(Name);
+end;
+
+procedure TGpJsScope.DefineConst(const Name: string; const Value: TGpJsValue);
+begin
+  FBindings.AddOrSetValue(Name, Value);
+  FConstNames.AddOrSetValue(Name, True);
+end;
+
+function TGpJsScope.IsConst(const Name: string): Boolean;
+begin
+  Result := FConstNames.ContainsKey(Name);
 end;
 
 function TGpJsScope.Assign(const Name: string; const Value: TGpJsValue): Boolean;
 begin
   if FBindings.ContainsKey(Name) then
   begin
+    if FConstNames.ContainsKey(Name) then
+      Exit(False); // assignment to a const binding
     FBindings[Name] := Value;
     Exit(True);
   end;
@@ -104,12 +124,16 @@ function TGpJsScope.Delete(const Name: string): Boolean;
 begin
   Result := FBindings.ContainsKey(Name);
   if Result then
+  begin
     FBindings.Remove(Name);
+    FConstNames.Remove(Name);
+  end;
 end;
 
 procedure TGpJsScope.Clear;
 begin
   FBindings.Clear;
+  FConstNames.Clear;
 end;
 
 function TGpJsScope.BindingCount: Integer;

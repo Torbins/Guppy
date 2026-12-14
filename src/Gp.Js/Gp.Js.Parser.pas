@@ -32,7 +32,28 @@ type
     gpJsNodeConditional,
     gpJsNodeSequence,
     gpJsNodeMember,
-    gpJsNodeAssign
+    gpJsNodeAssign,
+    // 43.a statements (appended; existing ordinals are stable)
+    gpJsNodeProgram,       // Children = statements
+    gpJsNodeBlock,         // Children = statements
+    gpJsNodeVarDecl,       // Text = var|let|const; Children = declarators
+    gpJsNodeVarDeclarator, // Text = name; Children[0] = init or none
+    gpJsNodeIf,            // Children = [cond, then] or [cond, then, else]
+    gpJsNodeWhile,         // Children = [cond, body]
+    gpJsNodeDoWhile,       // Children = [body, cond]
+    gpJsNodeFor,           // Children = [init, cond, update, body]; empty slots = gpJsNodeInvalid
+    gpJsNodeForIn,         // Children = [targetOrDecl, object, body]
+    gpJsNodeForOf,         // Children = [targetOrDecl, iterable, body]
+    gpJsNodeBreak,         // Text = label or ''
+    gpJsNodeContinue,      // Text = label or ''
+    gpJsNodeReturn,        // Children[0] optional
+    gpJsNodeThrow,         // Children[0] = value expression
+    gpJsNodeTry,           // Children = [block, catchNode?, finallyBlock?]
+    gpJsNodeCatch,         // Text = param name or ''; Children[0] = block
+    gpJsNodeSwitch,        // Children[0] = discriminant, then gpJsNodeCase nodes
+    gpJsNodeCase,          // Children[0] = test (Invalid for default), rest = statements
+    gpJsNodeLabeled,       // Text = label; Children[0] = statement
+    gpJsNodeEmpty          // ';'
   );
 
   TGpJsNode = record
@@ -66,6 +87,9 @@ type
 
   TGpJsParser = record
     class function ParseExpression(const Source: string): TGpJsParseResult; static;
+    // 43.a: full program (statements); semicolons required except
+    // before '}'/EOF (full ASI is 43.e).
+    class function ParseProgram(const Source: string): TGpJsParseResult; static;
   end;
 
 implementation
@@ -76,6 +100,7 @@ type
     Index: Integer;
     Failed: Boolean;
     Error: TGpJsError;
+    NoIn: Integer; // >0 inside a for-init head: `in` is not an operator there
   end;
 
 function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
@@ -272,6 +297,8 @@ function ParseSequence(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseConditional(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseAssignment(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseExpression(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseStatement(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseBlock(var S: TGpJsParseState): TGpJsNode; forward;
 
 function ParsePrimary(var S: TGpJsParseState): TGpJsNode;
 var
@@ -323,7 +350,11 @@ begin
         if T.Text = '(' then
         begin
           Advance(S);
+          // Parenthesized Expression resets the [NoIn] context.
+          var SavedNoIn := S.NoIn;
+          S.NoIn := 0;
           Inner := ParseSequence(S);
+          S.NoIn := SavedNoIn;
           if ExpectPunctuator(S, ')') then
             Result := Inner
           else
@@ -518,7 +549,7 @@ begin
       Op := '>='
     else if MatchKeyword(S, 'instanceof') then
       Op := 'instanceof'
-    else if MatchKeyword(S, 'in') then
+    else if (S.NoIn = 0) and MatchKeyword(S, 'in') then
       Op := 'in'
     else
       Break;
@@ -725,6 +756,488 @@ begin
   Result := ParseSequence(S);
 end;
 
+// ---------- 43.a statements ----------
+
+function CurrentIsKeyword(const S: TGpJsParseState; const AWord: string): Boolean; inline;
+begin
+  Result := (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = AWord);
+end;
+
+function CurrentIsPunctuator(const S: TGpJsParseState; const AText: string): Boolean; inline;
+begin
+  Result := (Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = AText);
+end;
+
+function NewStmt(const AKind: TGpJsNodeKind; const T: TGpJsToken): TGpJsNode;
+begin
+  Result := MakeNode(AKind);
+  Result.Start := T.Start;
+  Result.EndPos := T.EndPos;
+  Result.Line := T.Line;
+  Result.Column := T.Column;
+end;
+
+procedure AddChild(var ANode: TGpJsNode; const AChild: TGpJsNode);
+begin
+  SetLength(ANode.Children, Length(ANode.Children) + 1);
+  ANode.Children[High(ANode.Children)] := AChild;
+end;
+
+// Semicolon required, except before '}' or EOF (ASI-lite; full ASI is 43.e).
+procedure ExpectSemicolon(var S: TGpJsParseState);
+begin
+  if MatchPunctuator(S, ';') then
+    Exit;
+  if (Current(S).Kind = gpJsTokenEof) or CurrentIsPunctuator(S, '}') then
+    Exit;
+  Fail(S, gpJsErrorUnexpectedToken, 'Expected ;');
+end;
+
+function ParseVarDecl(var S: TGpJsParseState): TGpJsNode;
+var
+  T, NameTok: TGpJsToken;
+  Decl: TGpJsNode;
+begin
+  T := Current(S);
+  Advance(S); // var | let | const
+  Result := NewStmt(gpJsNodeVarDecl, T);
+  Result.Text := T.Text;
+  repeat
+    NameTok := Current(S);
+    if NameTok.Kind <> gpJsTokenIdentifier then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected binding name');
+      Exit;
+    end;
+    Advance(S);
+    Decl := NewStmt(gpJsNodeVarDeclarator, NameTok);
+    Decl.Text := NameTok.Text;
+    if MatchPunctuator(S, '=') then
+    begin
+      AddChild(Decl, ParseAssignment(S));
+      if S.Failed then
+        Exit;
+    end;
+    AddChild(Result, Decl);
+  until not MatchPunctuator(S, ',');
+end;
+
+function ParseBlock(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+begin
+  T := Current(S);
+  Result := NewStmt(gpJsNodeBlock, T);
+  if not ExpectPunctuator(S, '{') then
+    Exit;
+  while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+  begin
+    if Current(S).Kind = gpJsTokenEof then
+    begin
+      Fail(S, gpJsErrorUnexpectedEof, 'Expected }');
+      Exit;
+    end;
+    AddChild(Result, ParseStatement(S));
+  end;
+  if not S.Failed then
+    ExpectPunctuator(S, '}');
+end;
+
+function ParseIf(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+begin
+  T := Current(S);
+  Advance(S); // if
+  Result := NewStmt(gpJsNodeIf, T);
+  if not ExpectPunctuator(S, '(') then
+    Exit;
+  AddChild(Result, ParseSequence(S));
+  if S.Failed then
+    Exit;
+  if not ExpectPunctuator(S, ')') then
+    Exit;
+  AddChild(Result, ParseStatement(S));
+  if (not S.Failed) and MatchKeyword(S, 'else') then
+    AddChild(Result, ParseStatement(S));
+end;
+
+function ParseWhile(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+begin
+  T := Current(S);
+  Advance(S); // while
+  Result := NewStmt(gpJsNodeWhile, T);
+  if not ExpectPunctuator(S, '(') then
+    Exit;
+  AddChild(Result, ParseSequence(S));
+  if S.Failed then
+    Exit;
+  if not ExpectPunctuator(S, ')') then
+    Exit;
+  AddChild(Result, ParseStatement(S));
+end;
+
+function ParseDoWhile(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+begin
+  T := Current(S);
+  Advance(S); // do
+  Result := NewStmt(gpJsNodeDoWhile, T);
+  AddChild(Result, ParseStatement(S));
+  if S.Failed then
+    Exit;
+  if not MatchKeyword(S, 'while') then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected while after do body');
+    Exit;
+  end;
+  if not ExpectPunctuator(S, '(') then
+    Exit;
+  AddChild(Result, ParseSequence(S));
+  if S.Failed then
+    Exit;
+  if not ExpectPunctuator(S, ')') then
+    Exit;
+  ExpectSemicolon(S);
+end;
+
+function ParseFor(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  InitNode, CondNode, UpdateNode, ObjNode, BodyNode: TGpJsNode;
+  IsForInOf: Boolean;
+  ForKind: TGpJsNodeKind;
+  I: Integer;
+begin
+  T := Current(S);
+  Advance(S); // for
+  Result := MakeNode(gpJsNodeInvalid);
+  if not ExpectPunctuator(S, '(') then
+    Exit;
+  InitNode := MakeNode(gpJsNodeInvalid);
+  IsForInOf := False;
+  ForKind := gpJsNodeFor;
+  if MatchPunctuator(S, ';') then
+  begin
+    // empty init; classic for below
+  end
+  else if CurrentIsKeyword(S, 'var') or CurrentIsKeyword(S, 'let') or CurrentIsKeyword(S, 'const') then
+  begin
+    Inc(S.NoIn);
+    InitNode := ParseVarDecl(S);
+    Dec(S.NoIn);
+    if S.Failed then
+      Exit;
+    if MatchKeyword(S, 'in') then
+    begin
+      IsForInOf := True;
+      ForKind := gpJsNodeForIn;
+    end
+    else if (Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'of') then
+    begin
+      Advance(S);
+      IsForInOf := True;
+      ForKind := gpJsNodeForOf;
+      for I := 0 to High(InitNode.Children) do
+        if Length(InitNode.Children[I].Children) > 0 then
+          Fail(S, gpJsErrorUnexpectedToken, 'For-of declarations cannot have an initializer');
+      if S.Failed then
+        Exit;
+    end
+    else if not MatchPunctuator(S, ';') then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected ; in for head');
+      Exit;
+    end;
+  end
+  else
+  begin
+    Inc(S.NoIn);
+    InitNode := ParseSequence(S);
+    Dec(S.NoIn);
+    if S.Failed then
+      Exit;
+    if MatchKeyword(S, 'in') then
+    begin
+      IsForInOf := True;
+      ForKind := gpJsNodeForIn;
+    end
+    else if (Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'of') then
+    begin
+      Advance(S);
+      IsForInOf := True;
+      ForKind := gpJsNodeForOf;
+    end
+    else if not MatchPunctuator(S, ';') then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected ; in for head');
+      Exit;
+    end;
+    if IsForInOf and (InitNode.Kind <> gpJsNodeIdentifier) and (InitNode.Kind <> gpJsNodeMember) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Invalid for-in/of target');
+      Exit;
+    end;
+  end;
+  if IsForInOf then
+  begin
+    ObjNode := ParseSequence(S);
+    if S.Failed then
+      Exit;
+    if not ExpectPunctuator(S, ')') then
+      Exit;
+    BodyNode := ParseStatement(S);
+    if S.Failed then
+      Exit;
+    Result := NewStmt(ForKind, T);
+    AddChild(Result, InitNode);
+    AddChild(Result, ObjNode);
+    AddChild(Result, BodyNode);
+    Exit;
+  end;
+  // classic for: init already consumed its ';'
+  if MatchPunctuator(S, ';') then
+    CondNode := MakeNode(gpJsNodeInvalid)
+  else
+  begin
+    CondNode := ParseSequence(S);
+    if S.Failed then
+      Exit;
+    if not MatchPunctuator(S, ';') then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected ; in for head');
+      Exit;
+    end;
+  end;
+  if MatchPunctuator(S, ')') then
+    UpdateNode := MakeNode(gpJsNodeInvalid)
+  else
+  begin
+    UpdateNode := ParseSequence(S);
+    if S.Failed then
+      Exit;
+    if not ExpectPunctuator(S, ')') then
+      Exit;
+  end;
+  BodyNode := ParseStatement(S);
+  if S.Failed then
+    Exit;
+  Result := NewStmt(gpJsNodeFor, T);
+  AddChild(Result, InitNode);
+  AddChild(Result, CondNode);
+  AddChild(Result, UpdateNode);
+  AddChild(Result, BodyNode);
+end;
+
+function ParseSwitch(var S: TGpJsParseState): TGpJsNode;
+var
+  T, CaseTok: TGpJsToken;
+  CaseNode: TGpJsNode;
+begin
+  T := Current(S);
+  Advance(S); // switch
+  Result := NewStmt(gpJsNodeSwitch, T);
+  if not ExpectPunctuator(S, '(') then
+    Exit;
+  AddChild(Result, ParseSequence(S));
+  if S.Failed then
+    Exit;
+  if not ExpectPunctuator(S, ')') then
+    Exit;
+  if not ExpectPunctuator(S, '{') then
+    Exit;
+  while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+  begin
+    if Current(S).Kind = gpJsTokenEof then
+    begin
+      Fail(S, gpJsErrorUnexpectedEof, 'Expected } in switch');
+      Exit;
+    end;
+    CaseTok := Current(S);
+    CaseNode := NewStmt(gpJsNodeCase, CaseTok);
+    if MatchKeyword(S, 'case') then
+      AddChild(CaseNode, ParseAssignment(S))
+    else if MatchKeyword(S, 'default') then
+      AddChild(CaseNode, MakeNode(gpJsNodeInvalid))
+    else
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected case or default in switch');
+      Exit;
+    end;
+    if S.Failed then
+      Exit;
+    if not ExpectPunctuator(S, ':') then
+      Exit;
+    while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) and
+      (not CurrentIsKeyword(S, 'case')) and (not CurrentIsKeyword(S, 'default')) do
+    begin
+      if Current(S).Kind = gpJsTokenEof then
+      begin
+        Fail(S, gpJsErrorUnexpectedEof, 'Expected } in switch');
+        Exit;
+      end;
+      AddChild(CaseNode, ParseStatement(S));
+    end;
+    AddChild(Result, CaseNode);
+  end;
+  if not S.Failed then
+    ExpectPunctuator(S, '}');
+end;
+
+function ParseTry(var S: TGpJsParseState): TGpJsNode;
+var
+  T, CatchTok: TGpJsToken;
+  CatchNode: TGpJsNode;
+  HasHandler: Boolean;
+begin
+  T := Current(S);
+  Advance(S); // try
+  Result := NewStmt(gpJsNodeTry, T);
+  AddChild(Result, ParseBlock(S));
+  if S.Failed then
+    Exit;
+  HasHandler := False;
+  if CurrentIsKeyword(S, 'catch') then
+  begin
+    CatchTok := Current(S);
+    Advance(S);
+    HasHandler := True;
+    CatchNode := NewStmt(gpJsNodeCatch, CatchTok);
+    if MatchPunctuator(S, '(') then
+    begin
+      if Current(S).Kind = gpJsTokenIdentifier then
+      begin
+        CatchNode.Text := Current(S).Text;
+        Advance(S);
+      end
+      else if not CurrentIsPunctuator(S, ')') then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected catch binding name');
+        Exit;
+      end;
+      if not ExpectPunctuator(S, ')') then
+        Exit;
+    end;
+    AddChild(CatchNode, ParseBlock(S));
+    if S.Failed then
+      Exit;
+    AddChild(Result, CatchNode);
+  end;
+  if MatchKeyword(S, 'finally') then
+  begin
+    HasHandler := True;
+    AddChild(Result, ParseBlock(S));
+    if S.Failed then
+      Exit;
+  end;
+  if not HasHandler then
+    Fail(S, gpJsErrorUnexpectedToken, 'try requires catch or finally');
+end;
+
+function ParseStatement(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  Node, Body: TGpJsNode;
+begin
+  Result := MakeNode(gpJsNodeInvalid);
+  T := Current(S);
+  if T.Kind = gpJsTokenEof then
+  begin
+    Fail(S, gpJsErrorUnexpectedEof, 'Unexpected end of input');
+    Exit;
+  end;
+  if CurrentIsPunctuator(S, '{') then
+    Exit(ParseBlock(S));
+  if CurrentIsPunctuator(S, ';') then
+  begin
+    Advance(S);
+    Exit(NewStmt(gpJsNodeEmpty, T));
+  end;
+  if T.Kind = gpJsTokenKeyword then
+  begin
+    if (T.Text = 'var') or (T.Text = 'let') or (T.Text = 'const') then
+    begin
+      Result := ParseVarDecl(S);
+      if not S.Failed then
+        ExpectSemicolon(S);
+      Exit;
+    end;
+    if T.Text = 'if' then
+      Exit(ParseIf(S));
+    if T.Text = 'while' then
+      Exit(ParseWhile(S));
+    if T.Text = 'do' then
+      Exit(ParseDoWhile(S));
+    if T.Text = 'for' then
+      Exit(ParseFor(S));
+    if T.Text = 'switch' then
+      Exit(ParseSwitch(S));
+    if T.Text = 'try' then
+      Exit(ParseTry(S));
+    if T.Text = 'return' then
+    begin
+      Advance(S);
+      Node := NewStmt(gpJsNodeReturn, T);
+      if (not CurrentIsPunctuator(S, ';')) and (not CurrentIsPunctuator(S, '}')) and
+        (Current(S).Kind <> gpJsTokenEof) then
+        AddChild(Node, ParseSequence(S));
+      if not S.Failed then
+        ExpectSemicolon(S);
+      Exit(Node);
+    end;
+    if T.Text = 'throw' then
+    begin
+      Advance(S);
+      Node := NewStmt(gpJsNodeThrow, T);
+      AddChild(Node, ParseSequence(S));
+      if not S.Failed then
+        ExpectSemicolon(S);
+      Exit(Node);
+    end;
+    if (T.Text = 'break') or (T.Text = 'continue') then
+    begin
+      Advance(S);
+      if T.Text = 'break' then
+        Node := NewStmt(gpJsNodeBreak, T)
+      else
+        Node := NewStmt(gpJsNodeContinue, T);
+      if Current(S).Kind = gpJsTokenIdentifier then
+      begin
+        Node.Text := Current(S).Text;
+        Advance(S);
+      end;
+      ExpectSemicolon(S);
+      Exit(Node);
+    end;
+    if T.Text = 'function' then
+    begin
+      Fail(S, gpJsErrorUnsupported, 'Function declarations are step 43.b');
+      Exit;
+    end;
+    // other keywords (true/false/null/typeof/...) start an expression statement
+  end;
+  // LabeledStatement: Identifier ':' Statement
+  if (T.Kind = gpJsTokenIdentifier) and (S.Index + 1 < Length(S.Tokens)) and
+    (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and (S.Tokens[S.Index + 1].Text = ':') then
+  begin
+    Advance(S);
+    Advance(S);
+    Body := ParseStatement(S);
+    if S.Failed then
+      Exit;
+    Node := NewStmt(gpJsNodeLabeled, T);
+    Node.Text := T.Text;
+    AddChild(Node, Body);
+    Exit(Node);
+  end;
+  Result := ParseSequence(S);
+  if not S.Failed then
+    ExpectSemicolon(S);
+end;
+
 class function TGpJsParser.ParseExpression(const Source: string): TGpJsParseResult;
 var
   Lexed: TGpJsLexResult;
@@ -740,6 +1253,7 @@ begin
   S.Tokens := Lexed.Value;
   S.Index := 0;
   S.Failed := False;
+  S.NoIn := 0;
   Ast := ParseSequence(S);
   if S.Failed then
   begin
@@ -753,6 +1267,36 @@ begin
     Exit;
   end;
   Result := TGpJsParseResult.Ok(Ast);
+end;
+
+class function TGpJsParser.ParseProgram(const Source: string): TGpJsParseResult;
+var
+  Lexed: TGpJsLexResult;
+  S: TGpJsParseState;
+  Prog: TGpJsNode;
+begin
+  Lexed := TGpJsLexer.Tokenize(Source);
+  if Lexed.IsError then
+  begin
+    Result := TGpJsParseResult.Err(Lexed.Error);
+    Exit;
+  end;
+  S.Tokens := Lexed.Value;
+  S.Index := 0;
+  S.Failed := False;
+  S.NoIn := 0;
+  if Length(S.Tokens) > 0 then
+    Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
+  else
+    Prog := MakeNode(gpJsNodeProgram);
+  while (not S.Failed) and (Current(S).Kind <> gpJsTokenEof) do
+    AddChild(Prog, ParseStatement(S));
+  if S.Failed then
+  begin
+    Result := TGpJsParseResult.Err(S.Error);
+    Exit;
+  end;
+  Result := TGpJsParseResult.Ok(Prog);
 end;
 
 end.

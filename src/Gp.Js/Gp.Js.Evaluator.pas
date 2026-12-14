@@ -26,16 +26,77 @@ const
 type
   TGpJsEvalResult = TGpResult<TGpJsValue, TGpJsError>;
 
+  // 43.a statement completion (ECMAScript completion records, staged:
+  // runtime errors become Throw completions carrying a string value).
+  TGpJsCompletionKind = (
+    gpJsCompletionNormal,
+    gpJsCompletionBreak,
+    gpJsCompletionContinue,
+    gpJsCompletionReturn,
+    gpJsCompletionThrow
+  );
+
+  TGpJsCompletion = record
+    Kind: TGpJsCompletionKind;
+    Value: TGpJsValue;
+    LabelName: string;
+    class function Normal(const AValue: TGpJsValue): TGpJsCompletion; static; inline;
+    class function Break(const ALabel: string): TGpJsCompletion; static; inline;
+    class function Continue(const ALabel: string): TGpJsCompletion; static; inline;
+    class function Return(const AValue: TGpJsValue): TGpJsCompletion; static; inline;
+    class function Throw(const AValue: TGpJsValue): TGpJsCompletion; static; inline;
+  end;
+
   TGpJsEvaluator = record
     class function Eval(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
     class function EvalSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
+    // 43.a: execute a statement/program AST. Uncaught throw and stray
+    // break/continue map to Err; normal/return map to Ok(completion value).
+    class function Execute(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
+    class function ExecSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
   end;
 
 implementation
 
 uses
+  System.Generics.Collections,
   System.Math,
   System.SysUtils;
+
+class function TGpJsCompletion.Normal(const AValue: TGpJsValue): TGpJsCompletion;
+begin
+  Result.Kind := gpJsCompletionNormal;
+  Result.Value := AValue;
+  Result.LabelName := '';
+end;
+
+class function TGpJsCompletion.Break(const ALabel: string): TGpJsCompletion;
+begin
+  Result.Kind := gpJsCompletionBreak;
+  Result.Value := TGpJsValue.MakeUndefined;
+  Result.LabelName := ALabel;
+end;
+
+class function TGpJsCompletion.Continue(const ALabel: string): TGpJsCompletion;
+begin
+  Result.Kind := gpJsCompletionContinue;
+  Result.Value := TGpJsValue.MakeUndefined;
+  Result.LabelName := ALabel;
+end;
+
+class function TGpJsCompletion.Return(const AValue: TGpJsValue): TGpJsCompletion;
+begin
+  Result.Kind := gpJsCompletionReturn;
+  Result.Value := AValue;
+  Result.LabelName := '';
+end;
+
+class function TGpJsCompletion.Throw(const AValue: TGpJsValue): TGpJsCompletion;
+begin
+  Result.Kind := gpJsCompletionThrow;
+  Result.Value := AValue;
+  Result.LabelName := '';
+end;
 
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
 
@@ -603,6 +664,734 @@ begin
   Result := True;
 end;
 
+// ---------- 43.a statement execution (completion records) ----------
+
+function ExecStmt(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  out Completion: TGpJsCompletion): Boolean; forward;
+function ExecLoop(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  const ALabel: string; out Completion: TGpJsCompletion): Boolean; forward;
+
+function ThrowString(const AMessage: string): TGpJsCompletion;
+begin
+  Result := TGpJsCompletion.Throw(TGpJsValue.MakeString(AMessage));
+end;
+
+// Evaluate an expression into a completion: failure becomes a Throw
+// completion carrying a staged string error value (no Error objects yet).
+function EvalToCompletion(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  out Completion: TGpJsCompletion): Boolean;
+var
+  V: TGpJsValue;
+  Ok: Boolean;
+begin
+  Ok := False;
+  V := TGpJsValue.MakeUndefined;
+  try
+    Ok := EvalNode(Node, Env, V);
+  except
+    Ok := False;
+  end;
+  if Ok then
+    Completion := TGpJsCompletion.Normal(V)
+  else
+    Completion := ThrowString('Unsupported AST node or operator');
+  Result := True;
+end;
+
+function ExecStmtList(const Children: TArray<TGpJsNode>; const Env: TGpJsEnvironment;
+  out Completion: TGpJsCompletion): Boolean;
+var
+  I: Integer;
+  C: TGpJsCompletion;
+begin
+  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Result := True;
+  for I := 0 to High(Children) do
+  begin
+    if not ExecStmt(Children[I], Env, C) then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if C.Kind <> gpJsCompletionNormal then
+    begin
+      Completion := C;
+      Exit;
+    end;
+    if Children[I].Kind <> gpJsNodeEmpty then
+      Completion := C;
+  end;
+end;
+
+function IsLoopKind(const AK: TGpJsNodeKind): Boolean;
+begin
+  Result := (AK = gpJsNodeWhile) or (AK = gpJsNodeDoWhile) or (AK = gpJsNodeFor) or
+    (AK = gpJsNodeForIn) or (AK = gpJsNodeForOf);
+end;
+
+function ConsumesBreak(const C: TGpJsCompletion; const ALabel: string): Boolean; inline;
+begin
+  Result := (C.Kind = gpJsCompletionBreak) and ((C.LabelName = '') or (C.LabelName = ALabel));
+end;
+
+function ConsumesContinue(const C: TGpJsCompletion; const ALabel: string): Boolean; inline;
+begin
+  Result := (C.Kind = gpJsCompletionContinue) and ((C.LabelName = '') or (C.LabelName = ALabel));
+end;
+
+function ExecVarDecl(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  const ATargetEnv: TGpJsEnvironment; out Completion: TGpJsCompletion): Boolean;
+var
+  I: Integer;
+  Decl: TGpJsNode;
+  Val: TGpJsValue;
+  C: TGpJsCompletion;
+begin
+  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Result := True;
+  for I := 0 to High(Node.Children) do
+  begin
+    Decl := Node.Children[I];
+    Val := TGpJsValue.MakeUndefined;
+    if Length(Decl.Children) > 0 then
+    begin
+      if not EvalToCompletion(Decl.Children[0], Env, C) then
+      begin
+        Result := False;
+        Exit;
+      end;
+      if C.Kind <> gpJsCompletionNormal then
+      begin
+        Completion := C;
+        Exit;
+      end;
+      Val := C.Value;
+    end;
+    if Node.Text = 'const' then
+      ATargetEnv.DefineConst(Decl.Text, Val)
+    else
+      ATargetEnv.Define(Decl.Text, Val);
+    Completion := TGpJsCompletion.Normal(Val);
+  end;
+end;
+
+// Bind a for-in/of target to AValue. ATargetEnv is used for declaration
+// targets (per-iteration env); expression targets evaluate in Env.
+function BindForTarget(const Target: TGpJsNode; const Env: TGpJsEnvironment;
+  const ATargetEnv: TGpJsEnvironment; const AValue: TGpJsValue;
+  out Completion: TGpJsCompletion): Boolean;
+var
+  Base, KeyVal: TGpJsValue;
+  C: TGpJsCompletion;
+begin
+  Completion := TGpJsCompletion.Normal(AValue);
+  Result := True;
+  if Target.Kind = gpJsNodeVarDecl then
+  begin
+    if Length(Target.Children) <> 1 then
+    begin
+      Completion := ThrowString('Invalid for-in/of declaration (staged)');
+      Exit;
+    end;
+    if Target.Text = 'const' then
+      ATargetEnv.DefineConst(Target.Children[0].Text, AValue)
+    else
+      ATargetEnv.Define(Target.Children[0].Text, AValue);
+    Exit;
+  end;
+  if Target.Kind = gpJsNodeIdentifier then
+  begin
+    if not Env.Assign(Target.Text, AValue) then
+      Completion := ThrowString('Assignment to undeclared or const variable (staged)');
+    Exit;
+  end;
+  if Target.Kind = gpJsNodeMember then
+  begin
+    if not EvalToCompletion(Target.Children[0], Env, C) then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if C.Kind <> gpJsCompletionNormal then
+    begin
+      Completion := C;
+      Exit;
+    end;
+    Base := C.Value;
+    if not EvalToCompletion(Target.Children[1], Env, C) then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if C.Kind <> gpJsCompletionNormal then
+    begin
+      Completion := C;
+      Exit;
+    end;
+    KeyVal := C.Value;
+    if not Base.IsObject then
+    begin
+      Completion := ThrowString('Member assignment on non-object (staged)');
+      Exit;
+    end;
+    if not (Base.ObjectValue is TGpJsObject) then
+    begin
+      Completion := ThrowString('Member assignment on non-object (staged)');
+      Exit;
+    end;
+    (Base.ObjectValue as TGpJsObject).SetProperty(KeyVal.ToJsString, AValue);
+    Exit;
+  end;
+  Completion := ThrowString('Invalid for-in/of target');
+end;
+
+function ExecLoop(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  const ALabel: string; out Completion: TGpJsCompletion): Boolean;
+var
+  C, InitC: TGpJsCompletion;
+  CondVal, Last: TGpJsValue;
+  BodyNode: TGpJsNode;
+  Keys: TArray<TGpJsValue>;
+  KeyCount, I: Integer;
+  Obj: TGpJsObject;
+  Seen: TDictionary<string, Boolean>;
+  SeenVal: Boolean;
+  Names: TArray<string>;
+  Name: string;
+  IterEnv, ExecEnv: TGpJsEnvironment;
+  SrcVal: TGpJsValue;
+  LenNum: Double;
+  Ch: string;
+  P: Integer;
+  Prop: TGpJsProperty;
+
+begin
+  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Last := TGpJsValue.MakeUndefined;
+  Result := True;
+  if Node.Kind = gpJsNodeDoWhile then
+    BodyNode := Node.Children[0] // Children = [body, cond]; body is last elsewhere
+  else
+    BodyNode := Node.Children[High(Node.Children)];
+  case Node.Kind of
+    gpJsNodeWhile:
+      begin
+        while True do
+        begin
+          if not EvalToCompletion(Node.Children[0], Env, C) then
+            Exit(False);
+          if C.Kind <> gpJsCompletionNormal then
+          begin
+            Completion := C;
+            Exit;
+          end;
+          if not C.Value.ToBoolean then
+          begin
+            Completion := TGpJsCompletion.Normal(Last);
+            Exit;
+          end;
+          if not ExecStmt(BodyNode, Env, C) then
+            Exit(False);
+          if C.Kind = gpJsCompletionNormal then
+            Last := C.Value
+          else if ConsumesBreak(C, ALabel) then
+          begin
+            Completion := TGpJsCompletion.Normal(C.Value);
+            Exit;
+          end
+          else if ConsumesContinue(C, ALabel) then
+            Last := C.Value
+          else
+          begin
+            Completion := C;
+            Exit;
+          end;
+        end;
+      end;
+    gpJsNodeDoWhile:
+      begin
+        while True do
+        begin
+          if not ExecStmt(BodyNode, Env, C) then
+            Exit(False);
+          if C.Kind = gpJsCompletionNormal then
+            Last := C.Value
+          else if ConsumesBreak(C, ALabel) then
+          begin
+            Completion := TGpJsCompletion.Normal(C.Value);
+            Exit;
+          end
+          else if not ConsumesContinue(C, ALabel) then
+          begin
+            Completion := C;
+            Exit;
+          end
+          else
+            Last := C.Value;
+          if not EvalToCompletion(Node.Children[1], Env, C) then
+            Exit(False);
+          if C.Kind <> gpJsCompletionNormal then
+          begin
+            Completion := C;
+            Exit;
+          end;
+          if not C.Value.ToBoolean then
+          begin
+            Completion := TGpJsCompletion.Normal(Last);
+            Exit;
+          end;
+        end;
+      end;
+    gpJsNodeFor:
+      begin
+        if Node.Children[0].Kind = gpJsNodeVarDecl then
+        begin
+          if not ExecVarDecl(Node.Children[0], Env, Env, InitC) then
+            Exit(False);
+          if InitC.Kind <> gpJsCompletionNormal then
+          begin
+            Completion := InitC;
+            Exit;
+          end;
+        end
+        else if Node.Children[0].Kind <> gpJsNodeInvalid then
+        begin
+          if not EvalToCompletion(Node.Children[0], Env, InitC) then
+            Exit(False);
+          if InitC.Kind <> gpJsCompletionNormal then
+          begin
+            Completion := InitC;
+            Exit;
+          end;
+        end;
+        while True do
+        begin
+          if Node.Children[1].Kind <> gpJsNodeInvalid then
+          begin
+            if not EvalToCompletion(Node.Children[1], Env, C) then
+              Exit(False);
+            if C.Kind <> gpJsCompletionNormal then
+            begin
+              Completion := C;
+              Exit;
+            end;
+            if not C.Value.ToBoolean then
+            begin
+              Completion := TGpJsCompletion.Normal(Last);
+              Exit;
+            end;
+          end;
+          if not ExecStmt(BodyNode, Env, C) then
+            Exit(False);
+          if C.Kind = gpJsCompletionNormal then
+            Last := C.Value
+          else if ConsumesBreak(C, ALabel) then
+          begin
+            Completion := TGpJsCompletion.Normal(C.Value);
+            Exit;
+          end
+          else if not ConsumesContinue(C, ALabel) then
+          begin
+            Completion := C;
+            Exit;
+          end
+          else
+            Last := C.Value;
+          // update runs on normal completion and on continue
+          if Node.Children[2].Kind <> gpJsNodeInvalid then
+          begin
+            if not EvalToCompletion(Node.Children[2], Env, C) then
+              Exit(False);
+            if C.Kind <> gpJsCompletionNormal then
+            begin
+              Completion := C;
+              Exit;
+            end;
+            Last := C.Value;
+          end;
+        end;
+      end;
+    gpJsNodeForIn, gpJsNodeForOf:
+      begin
+        if not EvalToCompletion(Node.Children[1], Env, C) then
+          Exit(False);
+        if C.Kind <> gpJsCompletionNormal then
+        begin
+          Completion := C;
+          Exit;
+        end;
+        SrcVal := C.Value;
+        Keys := nil;
+        KeyCount := 0;
+        if Node.Kind = gpJsNodeForIn then
+        begin
+          if SrcVal.IsObject and (SrcVal.ObjectValue is TGpJsObject) then
+          begin
+            Obj := SrcVal.ObjectValue as TGpJsObject;
+            Seen := TDictionary<string, Boolean>.Create;
+            try
+              while Obj <> nil do
+              begin
+                Names := Obj.PropertyNames;
+                for Name in Names do
+                begin
+                  if Seen.TryGetValue(Name, SeenVal) then
+                    Continue;
+                  Seen.Add(Name, True);
+                  if Obj.TryGetOwn(Name, Prop) and Prop.Enumerable then
+                  begin
+                    SetLength(Keys, KeyCount + 1);
+                    Keys[KeyCount] := TGpJsValue.MakeString(Name);
+                    Inc(KeyCount);
+                  end;
+                end;
+                Obj := Obj.Prototype;
+              end;
+            finally
+              Seen.Free;
+            end;
+          end;
+          // non-object sources iterate zero times (null/undefined spec
+          // behavior; primitive boxing is staged out)
+        end
+        else
+        begin
+          if SrcVal.IsString then
+          begin
+            Ch := SrcVal.StringValue;
+            P := 1;
+            while P <= Length(Ch) do
+            begin
+              SetLength(Keys, KeyCount + 1);
+              if (P < Length(Ch)) and (Ch[P] >= #$D800) and (Ch[P] <= #$DBFF) and
+                (Ch[P + 1] >= #$DC00) and (Ch[P + 1] <= #$DFFF) then
+              begin
+                Keys[KeyCount] := TGpJsValue.MakeString(Copy(Ch, P, 2));
+                Inc(P, 2);
+              end
+              else
+              begin
+                Keys[KeyCount] := TGpJsValue.MakeString(Ch[P]);
+                Inc(P);
+              end;
+              Inc(KeyCount);
+            end;
+          end
+          else if SrcVal.IsObject and (SrcVal.ObjectValue is TGpJsObject) then
+          begin
+            Obj := SrcVal.ObjectValue as TGpJsObject;
+            if Obj.TryGet('length', CondVal) and CondVal.IsNumber then
+            begin
+              LenNum := CondVal.Number;
+              if (LenNum > 0) and (not IsNan(LenNum)) and (not IsInfinite(LenNum)) then
+              begin
+                KeyCount := Trunc(LenNum);
+                if KeyCount < 0 then
+                  KeyCount := 0;
+                SetLength(Keys, KeyCount);
+                for I := 0 to KeyCount - 1 do
+                begin
+                  if Obj.TryGet(IntToStr(I), Keys[I]) then
+                  begin
+                    // value already stored
+                  end
+                  else
+                    Keys[I] := TGpJsValue.MakeUndefined;
+                end;
+              end;
+            end
+            else
+            begin
+              Completion := ThrowString('Value is not iterable (staged: string and array-like only)');
+              Exit;
+            end;
+          end
+          else
+          begin
+            Completion := ThrowString('Value is not iterable (staged: string and array-like only)');
+            Exit;
+          end;
+        end;
+        for I := 0 to KeyCount - 1 do
+        begin
+          IterEnv := nil;
+          if Node.Children[0].Kind = gpJsNodeVarDecl then
+          begin
+            IterEnv := Env.CreateChild;
+            if not BindForTarget(Node.Children[0], Env, IterEnv, Keys[I], C) then
+            begin
+              IterEnv.Free;
+              Exit(False);
+            end;
+          end
+          else
+          begin
+            if not BindForTarget(Node.Children[0], Env, Env, Keys[I], C) then
+              Exit(False);
+          end;
+          if C.Kind = gpJsCompletionNormal then
+          begin
+            if IterEnv <> nil then
+              ExecEnv := IterEnv
+            else
+              ExecEnv := Env;
+            if not ExecStmt(BodyNode, ExecEnv, C) then
+            begin
+              IterEnv.Free;
+              Exit(False);
+            end;
+          end;
+          IterEnv.Free;
+          if C.Kind = gpJsCompletionNormal then
+          begin
+            Last := C.Value;
+            Continue;
+          end;
+          if ConsumesBreak(C, ALabel) then
+          begin
+            Completion := TGpJsCompletion.Normal(C.Value);
+            Exit;
+          end;
+          if ConsumesContinue(C, ALabel) then
+          begin
+            Last := C.Value;
+            Continue;
+          end;
+          Completion := C;
+          Exit;
+        end;
+        Completion := TGpJsCompletion.Normal(Last);
+      end;
+  else
+    Exit(False);
+  end;
+end;
+
+function ExecStmt(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  out Completion: TGpJsCompletion): Boolean;
+var
+  C, FC: TGpJsCompletion;
+  ChildEnv: TGpJsEnvironment;
+  I, J, StartIdx, DefaultIdx: Integer;
+  DiscVal, TestVal: TGpJsValue;
+  CatchNode, FinallyNode, CaseNode: TGpJsNode;
+  Done: Boolean;
+begin
+  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Result := True;
+  if Env = nil then
+    Exit(False);
+  case Node.Kind of
+    gpJsNodeProgram:
+      Result := ExecStmtList(Node.Children, Env, Completion);
+    gpJsNodeBlock:
+      begin
+        ChildEnv := Env.CreateChild;
+        try
+          Result := ExecStmtList(Node.Children, ChildEnv, Completion);
+        finally
+          ChildEnv.Free;
+        end;
+      end;
+    gpJsNodeVarDecl:
+      Result := ExecVarDecl(Node, Env, Env, Completion);
+    gpJsNodeEmpty:
+      Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+    gpJsNodeIf:
+      begin
+        if Length(Node.Children) < 2 then
+          Exit(False);
+        if not EvalToCompletion(Node.Children[0], Env, C) then
+          Exit(False);
+        if C.Kind <> gpJsCompletionNormal then
+        begin
+          Completion := C;
+          Exit;
+        end;
+        if C.Value.ToBoolean then
+          Result := ExecStmt(Node.Children[1], Env, Completion)
+        else if Length(Node.Children) > 2 then
+          Result := ExecStmt(Node.Children[2], Env, Completion);
+      end;
+    gpJsNodeWhile, gpJsNodeDoWhile, gpJsNodeFor, gpJsNodeForIn, gpJsNodeForOf:
+      Result := ExecLoop(Node, Env, '', Completion);
+    gpJsNodeBreak:
+      Completion := TGpJsCompletion.Break(Node.Text);
+    gpJsNodeContinue:
+      Completion := TGpJsCompletion.Continue(Node.Text);
+    gpJsNodeReturn:
+      begin
+        if Length(Node.Children) > 0 then
+        begin
+          if not EvalToCompletion(Node.Children[0], Env, C) then
+            Exit(False);
+          if C.Kind <> gpJsCompletionNormal then
+          begin
+            Completion := C;
+            Exit;
+          end;
+          Completion := TGpJsCompletion.Return(C.Value);
+        end
+        else
+          Completion := TGpJsCompletion.Return(TGpJsValue.MakeUndefined);
+      end;
+    gpJsNodeThrow:
+      begin
+        if Length(Node.Children) < 1 then
+          Exit(False);
+        if not EvalToCompletion(Node.Children[0], Env, C) then
+          Exit(False);
+        if C.Kind = gpJsCompletionNormal then
+          Completion := TGpJsCompletion.Throw(C.Value)
+        else
+          Completion := C;
+      end;
+    gpJsNodeTry:
+      begin
+        if Length(Node.Children) < 1 then
+          Exit(False);
+        CatchNode := Default(TGpJsNode);
+        FinallyNode := Default(TGpJsNode);
+        for I := 1 to High(Node.Children) do
+        begin
+          if Node.Children[I].Kind = gpJsNodeCatch then
+            CatchNode := Node.Children[I]
+          else
+            FinallyNode := Node.Children[I];
+        end;
+        if not ExecStmt(Node.Children[0], Env, C) then
+          Exit(False);
+        if (C.Kind = gpJsCompletionThrow) and (CatchNode.Kind = gpJsNodeCatch) then
+        begin
+          ChildEnv := Env.CreateChild;
+          try
+            if CatchNode.Text <> '' then
+              ChildEnv.Define(CatchNode.Text, C.Value);
+            if Length(CatchNode.Children) < 1 then
+            begin
+              Result := False;
+              Exit;
+            end;
+            if not ExecStmt(CatchNode.Children[0], ChildEnv, C) then
+            begin
+              Result := False;
+              Exit;
+            end;
+          finally
+            ChildEnv.Free;
+          end;
+        end;
+        Completion := C;
+        if FinallyNode.Kind = gpJsNodeBlock then
+        begin
+          if not ExecStmt(FinallyNode, Env, FC) then
+            Exit(False);
+          if FC.Kind <> gpJsCompletionNormal then
+            Completion := FC;
+        end;
+      end;
+    gpJsNodeSwitch:
+      begin
+        if Length(Node.Children) < 1 then
+          Exit(False);
+        if not EvalToCompletion(Node.Children[0], Env, C) then
+          Exit(False);
+        if C.Kind <> gpJsCompletionNormal then
+        begin
+          Completion := C;
+          Exit;
+        end;
+        DiscVal := C.Value;
+        ChildEnv := Env.CreateChild;
+        try
+          StartIdx := -1;
+          DefaultIdx := -1;
+          for I := 1 to High(Node.Children) do
+          begin
+            CaseNode := Node.Children[I];
+            if (Length(CaseNode.Children) > 0) and (CaseNode.Children[0].Kind <> gpJsNodeInvalid) then
+            begin
+              if not EvalToCompletion(CaseNode.Children[0], ChildEnv, C) then
+              begin
+                Result := False;
+                Exit;
+              end;
+              if C.Kind <> gpJsCompletionNormal then
+              begin
+                Completion := C;
+                Exit;
+              end;
+              if StrictEqual(DiscVal, C.Value) then
+              begin
+                StartIdx := I;
+                Break;
+              end;
+            end
+            else
+              DefaultIdx := I;
+          end;
+          if StartIdx < 0 then
+            StartIdx := DefaultIdx;
+          Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+          if StartIdx >= 0 then
+          begin
+            Done := False;
+            I := StartIdx;
+            while (I <= High(Node.Children)) and (not Done) do
+            begin
+              CaseNode := Node.Children[I];
+              for J := 1 to High(CaseNode.Children) do
+              begin
+                if not ExecStmt(CaseNode.Children[J], ChildEnv, C) then
+                begin
+                  Result := False;
+                  Exit;
+                end;
+                if C.Kind = gpJsCompletionBreak then
+                begin
+                  // Unlabeled break exits the switch; a labeled break
+                  // propagates to the enclosing labeled statement.
+                  if C.LabelName = '' then
+                    Completion := TGpJsCompletion.Normal(C.Value)
+                  else
+                    Completion := C;
+                  Done := True;
+                  Break;
+                end;
+                Completion := C;
+                if C.Kind <> gpJsCompletionNormal then
+                begin
+                  Done := True;
+                  Break;
+                end;
+              end;
+              Inc(I);
+            end;
+          end;
+        finally
+          ChildEnv.Free;
+        end;
+      end;
+    gpJsNodeLabeled:
+      begin
+        if Length(Node.Children) < 1 then
+          Exit(False);
+        if IsLoopKind(Node.Children[0].Kind) then
+          Result := ExecLoop(Node.Children[0], Env, Node.Text, Completion)
+        else
+        begin
+          if not ExecStmt(Node.Children[0], Env, Completion) then
+            Exit(False);
+          if (Completion.Kind = gpJsCompletionBreak) and (Completion.LabelName = Node.Text) then
+            Completion := TGpJsCompletion.Normal(Completion.Value);
+        end;
+      end;
+  else
+    // Expression statement (any expression node kind).
+    Result := EvalToCompletion(Node, Env, Completion);
+  end;
+end;
+
 class function TGpJsEvaluator.Eval(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult;
 var
   Value: TGpJsValue;
@@ -637,6 +1426,64 @@ begin
     Exit;
   end;
   Result := Eval(Parsed.Value, Env);
+end;
+
+class function TGpJsEvaluator.Execute(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult;
+var
+  Completion: TGpJsCompletion;
+  Ok: Boolean;
+  Msg: string;
+begin
+  if Env = nil then
+  begin
+    Result := TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
+      'nil environment', Node.Start, Node.EndPos, Node.Line, Node.Column));
+    Exit;
+  end;
+  Ok := False;
+  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  try
+    Ok := ExecStmt(Node, Env, Completion);
+  except
+    on E: Exception do
+    begin
+      Result := TGpJsEvalResult.Err(MakeEvalError(E.Message, Node));
+      Exit;
+    end;
+  end;
+  if not Ok then
+  begin
+    Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
+    Exit;
+  end;
+  case Completion.Kind of
+    gpJsCompletionNormal, gpJsCompletionReturn:
+      Result := TGpJsEvalResult.Ok(Completion.Value);
+    gpJsCompletionThrow:
+      begin
+        if Completion.Value.IsString then
+          Msg := Completion.Value.StringValue
+        else
+          Msg := Completion.Value.ToJsString;
+        Result := TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
+          Msg, Node.Start, Node.EndPos, Node.Line, Node.Column));
+      end;
+  else
+    Result := TGpJsEvalResult.Err(MakeEvalError('break/continue outside loop or label', Node));
+  end;
+end;
+
+class function TGpJsEvaluator.ExecSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult;
+var
+  Parsed: TGpJsParseResult;
+begin
+  Parsed := TGpJsParser.ParseProgram(Source);
+  if not Parsed.IsOk then
+  begin
+    Result := TGpJsEvalResult.Err(Parsed.Error);
+    Exit;
+  end;
+  Result := Execute(Parsed.Value, Env);
 end;
 
 end.
