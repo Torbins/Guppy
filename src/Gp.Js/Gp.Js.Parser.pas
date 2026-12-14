@@ -67,7 +67,11 @@ type
     gpJsNodeObjectProperty,// Text = '' data | 'get' | 'set' | 'method'; Children = [keyNode, valueNode]
     gpJsNodeSpread,        // Children[0] = source expression
     gpJsNodeComputedKey,   // Children[0] = key expression (object literal computed keys)
-    gpJsNodeUpdate         // 43.d: Text = 'prefix'|'postfix'; Operator = '++'|'--'; Children[0] = target
+    gpJsNodeUpdate,        // 43.d: Text = 'prefix'|'postfix'; Operator = '++'|'--'; Children[0] = target
+    // 43.e templates / regex
+    gpJsNodeTemplateLiteral, // StringParts/RawParts cooked+raw chunks; Children = substitution exprs
+    gpJsNodeTaggedTemplate,  // Children = [tagExpr, gpJsNodeTemplateLiteral]
+    gpJsNodeRegExpLiteral    // Text = pattern; Operator = flags
   );
 
   TGpJsNode = record
@@ -82,6 +86,9 @@ type
     Line: Integer;
     Column: Integer;
     Children: TArray<TGpJsNode>;
+    // 43.e template literal parts (nil for non-template nodes)
+    StringParts: TArray<string>;
+    RawParts: TArray<string>;
     class function MakeLiteralNull(const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeLiteralBoolean(const AValue: Boolean; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeLiteralNumber(const AValue: Double; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
@@ -108,6 +115,9 @@ type
 
 implementation
 
+uses
+  System.Math;
+
 type
   TGpJsParseState = record
     Tokens: TArray<TGpJsToken>;
@@ -115,6 +125,8 @@ type
     Failed: Boolean;
     Error: TGpJsError;
     NoIn: Integer; // >0 inside a for-init head: `in` is not an operator there
+    StrictMode: Boolean; // 43.e: 'use strict' directive active in this scope
+    LastLine: Integer;   // line of the most recently consumed token (ASI)
   end;
 
 function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
@@ -130,6 +142,8 @@ begin
   Result.Line := 0;
   Result.Column := 0;
   Result.Children := nil;
+  Result.StringParts := nil;
+  Result.RawParts := nil;
 end;
 
 class function TGpJsNode.MakeLiteralNull(const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode;
@@ -272,7 +286,10 @@ end;
 procedure Advance(var S: TGpJsParseState); inline;
 begin
   if Current(S).Kind <> gpJsTokenEof then
+  begin
+    S.LastLine := Current(S).Line;
     Inc(S.Index);
+  end;
 end;
 
 procedure Fail(var S: TGpJsParseState; const Code: TGpJsErrorCode; const Message: string);
@@ -318,6 +335,7 @@ function NewStmt(const AKind: TGpJsNodeKind; const T: TGpJsToken): TGpJsNode; fo
 function ParseFunctionExpr(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseObjectLiteral(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseArrayLiteral(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseTemplateLiteral(var S: TGpJsParseState): TGpJsNode; forward;
 
 function ParsePrimary(var S: TGpJsParseState): TGpJsNode;
 var
@@ -329,11 +347,21 @@ begin
     gpJsTokenNumber:
       begin
         Advance(S);
+        if S.StrictMode and T.HasOctal then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Octal literals are not allowed in strict mode');
+          Exit(MakeNode(gpJsNodeInvalid));
+        end;
         Result := TGpJsNode.MakeLiteralNumber(T.Number, T.Start, T.EndPos, T.Line, T.Column);
       end;
     gpJsTokenString:
       begin
         Advance(S);
+        if S.StrictMode and T.HasOctal then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Octal escapes are not allowed in strict mode');
+          Exit(MakeNode(gpJsNodeInvalid));
+        end;
         Result := TGpJsNode.MakeLiteralString(T.StringValue, T.Start, T.EndPos, T.Line, T.Column);
       end;
     gpJsTokenIdentifier:
@@ -371,6 +399,28 @@ begin
         begin
           Fail(S, gpJsErrorUnexpectedToken, 'Unexpected keyword: ' + T.Text);
           Result := MakeNode(gpJsNodeInvalid);
+        end;
+      end;
+    gpJsTokenTemplateNoSub, gpJsTokenTemplateHead:
+      begin
+        Result := ParseTemplateLiteral(S);
+      end;
+    gpJsTokenRegExp:
+      begin
+        Advance(S);
+        Result := NewStmt(gpJsNodeRegExpLiteral, T);
+        Result.Text := T.Text;
+        Result.Operator := T.StringValue;
+        var SeenFlags := '';
+        for var FC in T.StringValue do
+        begin
+          if (Pos(FC, 'dgimsuvy') = 0) or (Pos(FC, SeenFlags) > 0) then
+          begin
+            Fail(S, gpJsErrorUnexpectedToken, 'Invalid regex flags');
+            Result := MakeNode(gpJsNodeInvalid);
+            Break;
+          end;
+          SeenFlags := SeenFlags + FC;
         end;
       end;
     gpJsTokenPunctuator:
@@ -521,13 +571,34 @@ begin
         Exit;
       ANode := CallNode;
     end
+    else if AAllowCalls and ((Current(S).Kind = gpJsTokenTemplateNoSub) or
+      (Current(S).Kind = gpJsTokenTemplateHead)) then
+    begin
+      var TplNode := ParseTemplateLiteral(S);
+      if S.Failed then
+        Exit;
+      var Tagged := MakeNode(gpJsNodeTaggedTemplate);
+      Tagged.Start := ANode.Start;
+      Tagged.Line := ANode.Line;
+      Tagged.Column := ANode.Column;
+      AppendChildInline(Tagged, ANode);
+      AppendChildInline(Tagged, TplNode);
+      ANode := Tagged;
+    end
     else if (Current(S).Kind = gpJsTokenPunctuator) and
-      ((Current(S).Text = '++') or (Current(S).Text = '--')) then
+      ((Current(S).Text = '++') or (Current(S).Text = '--')) and
+      (Current(S).Line = S.LastLine) then // restricted production: no LineTerminator before postfix
     begin
       T := Current(S);
       if (ANode.Kind <> gpJsNodeIdentifier) and (ANode.Kind <> gpJsNodeMember) then
       begin
         Fail(S, gpJsErrorUnexpectedToken, 'Invalid postfix update target');
+        Exit;
+      end;
+      if S.StrictMode and (ANode.Kind = gpJsNodeIdentifier) and
+        ((ANode.Text = 'eval') or (ANode.Text = 'arguments')) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode update of ' + ANode.Text);
         Exit;
       end;
       Advance(S);
@@ -631,6 +702,12 @@ begin
       Fail(S, gpJsErrorUnexpectedToken, 'Invalid update target');
       Exit;
     end;
+    if S.StrictMode and (Argument.Kind = gpJsNodeIdentifier) and
+      ((Argument.Text = 'eval') or (Argument.Text = 'arguments')) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode update of ' + Argument.Text);
+      Exit;
+    end;
     UpdateNode := MakeNode(gpJsNodeUpdate);
     UpdateNode.Start := Op.Start;
     UpdateNode.EndPos := Argument.EndPos;
@@ -652,6 +729,12 @@ begin
   else if MatchKeyword(S, 'typeof') or MatchKeyword(S, 'void') or MatchKeyword(S, 'delete') then
   begin
     Argument := ParseUnary(S);
+    if (Op.Text = 'delete') and S.StrictMode and
+      (Argument.Kind = gpJsNodeIdentifier) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Delete of an unqualified identifier is not allowed in strict mode');
+      Exit;
+    end;
     Result := TGpJsNode.MakeUnary(Op.Text, Argument, Op.Start, Argument.EndPos, Op.Line, Op.Column);
   end
   else
@@ -936,7 +1019,8 @@ begin
   Result := False;
   T := Current(S);
   if (T.Kind = gpJsTokenIdentifier) and (S.Index + 1 < Length(S.Tokens)) and
-    (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and (S.Tokens[S.Index + 1].Text = '=>') then
+    (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and (S.Tokens[S.Index + 1].Text = '=>') and
+    (S.Tokens[S.Index + 1].Line = T.Line) then
     Exit(True);
   if (T.Kind = gpJsTokenPunctuator) and (T.Text = '(') then
   begin
@@ -951,7 +1035,8 @@ begin
         if Depth = 0 then
         begin
           Result := (I + 1 <= High(S.Tokens)) and
-            (S.Tokens[I + 1].Kind = gpJsTokenPunctuator) and (S.Tokens[I + 1].Text = '=>');
+            (S.Tokens[I + 1].Kind = gpJsTokenPunctuator) and (S.Tokens[I + 1].Text = '=>') and
+            (S.Tokens[I + 1].Line = S.Tokens[I].Line);
           Exit;
         end;
       end;
@@ -997,6 +1082,12 @@ begin
   if (Target.Kind <> gpJsNodeIdentifier) and (Target.Kind <> gpJsNodeMember) then
   begin
     Fail(S, gpJsErrorUnexpectedToken, 'Invalid assignment target');
+    Exit(MakeNode(gpJsNodeInvalid));
+  end;
+  if S.StrictMode and (Target.Kind = gpJsNodeIdentifier) and
+    ((Target.Text = 'eval') or (Target.Text = 'arguments')) then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode assignment to ' + Target.Text);
     Exit(MakeNode(gpJsNodeInvalid));
   end;
   Value := ParseAssignment(S); // right-associative
@@ -1061,13 +1152,17 @@ begin
   ANode.Children[High(ANode.Children)] := AChild;
 end;
 
-// Semicolon required, except before '}' or EOF (ASI-lite; full ASI is 43.e).
+// 43.e ASI: a semicolon may be omitted before '}'/EOF, or when the
+// offending token is separated from the previous token by a line
+// terminator (Current.Line > LastLine of the consumed token).
 procedure ExpectSemicolon(var S: TGpJsParseState);
 begin
   if MatchPunctuator(S, ';') then
     Exit;
   if (Current(S).Kind = gpJsTokenEof) or CurrentIsPunctuator(S, '}') then
     Exit;
+  if Current(S).Line > S.LastLine then
+    Exit; // inserted semicolon
   Fail(S, gpJsErrorUnexpectedToken, 'Expected ;');
 end;
 
@@ -1085,6 +1180,11 @@ begin
     if NameTok.Kind <> gpJsTokenIdentifier then
     begin
       Fail(S, gpJsErrorUnexpectedToken, 'Expected binding name');
+      Exit;
+    end;
+    if S.StrictMode and ((NameTok.Text = 'eval') or (NameTok.Text = 'arguments')) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + NameTok.Text);
       Exit;
     end;
     Advance(S);
@@ -1417,13 +1517,37 @@ end;
 
 // ---------- 43.b functions ----------
 
-function ParseFormalParameters(var S: TGpJsParseState): TArray<TGpJsNode>;
+function ParseFormalParameters(var S: TGpJsParseState;
+  const ADupIsError: Boolean): TArray<TGpJsNode>;
 var
   Param: TGpJsNode;
   T: TGpJsToken;
   IsRest: Boolean;
+  SeenNames: TArray<string>;
+  NameText: string;
+
+  procedure CheckParamName(const AName: string);
+  var
+    J: Integer;
+  begin
+    if ADupIsError and ((AName = 'eval') or (AName = 'arguments')) then
+      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + AName);
+    if ADupIsError then
+    begin
+      for J := 0 to High(SeenNames) do
+        if SeenNames[J] = AName then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Duplicate parameter name in strict mode');
+          Exit;
+        end;
+      SetLength(SeenNames, Length(SeenNames) + 1);
+      SeenNames[High(SeenNames)] := AName;
+    end;
+  end;
+
 begin
   Result := nil;
+  SeenNames := nil;
   if not ExpectPunctuator(S, '(') then
     Exit;
   if MatchPunctuator(S, ')') then
@@ -1441,6 +1565,9 @@ begin
         Exit;
       end;
       Param.Text := Current(S).Text;
+      CheckParamName(Param.Text);
+      if S.Failed then
+        Exit;
       Advance(S);
       SetLength(Result, Length(Result) + 1);
       Result[High(Result)] := Param;
@@ -1456,7 +1583,11 @@ begin
       Fail(S, gpJsErrorUnexpectedToken, 'Expected parameter name');
       Exit;
     end;
-    Param.Text := Current(S).Text;
+    NameText := Current(S).Text;
+    CheckParamName(NameText);
+    if S.Failed then
+      Exit;
+    Param.Text := NameText;
     Advance(S);
     if MatchPunctuator(S, '=') then
     begin
@@ -1472,15 +1603,54 @@ begin
     ExpectPunctuator(S, ')');
 end;
 
+// Function body block with directive prologue ('use strict' detection);
+// strict mode is restored after the body (nested functions inherit it).
+function ParseFunctionBody(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  SavedStrict: Boolean;
+begin
+  T := Current(S);
+  Result := NewStmt(gpJsNodeBlock, T);
+  if not ExpectPunctuator(S, '{') then
+    Exit;
+  SavedStrict := S.StrictMode;
+  while Current(S).Kind = gpJsTokenString do
+  begin
+    if Current(S).StringValue = 'use strict' then
+      S.StrictMode := True;
+    Advance(S);
+    ExpectSemicolon(S);
+    if S.Failed then
+    begin
+      S.StrictMode := SavedStrict;
+      Exit;
+    end;
+  end;
+  while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+  begin
+    if Current(S).Kind = gpJsTokenEof then
+    begin
+      Fail(S, gpJsErrorUnexpectedEof, 'Expected }');
+      S.StrictMode := SavedStrict;
+      Exit;
+    end;
+    AddChild(Result, ParseStatement(S));
+  end;
+  if not S.Failed then
+    ExpectPunctuator(S, '}');
+  S.StrictMode := SavedStrict;
+end;
+
 procedure ParseFunctionParamsAndBody(var S: TGpJsParseState; var ANode: TGpJsNode);
 var
   Params: TArray<TGpJsNode>;
   P: TGpJsNode;
 begin
-  Params := ParseFormalParameters(S);
+  Params := ParseFormalParameters(S, S.StrictMode);
   if S.Failed then
     Exit;
-  AddChild(ANode, ParseBlock(S));
+  AddChild(ANode, ParseFunctionBody(S));
   if S.Failed then
     Exit;
   for P in Params do
@@ -1542,6 +1712,11 @@ begin
   Result.Operator := 'arrow';
   if Current(S).Kind = gpJsTokenIdentifier then
   begin
+    if (T.Text = 'eval') or (T.Text = 'arguments') then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + T.Text);
+      Exit;
+    end;
     Param := NewStmt(gpJsNodeParam, T);
     Param.Text := T.Text;
     Advance(S);
@@ -1550,7 +1725,7 @@ begin
   end
   else
   begin
-    Params := ParseFormalParameters(S);
+    Params := ParseFormalParameters(S, True);
     if S.Failed then
       Exit;
   end;
@@ -1558,7 +1733,7 @@ begin
     Exit;
   if CurrentIsPunctuator(S, '{') then
   begin
-    Body := ParseBlock(S);
+    Body := ParseFunctionBody(S);
   end
   else
   begin
@@ -1831,6 +2006,62 @@ begin
     ExpectPunctuator(S, ']');
 end;
 
+procedure AppendTemplatePart(var ANode: TGpJsNode; const Tok: TGpJsToken);
+var
+  Raw: string;
+begin
+  if (Tok.Kind = gpJsTokenTemplateHead) or (Tok.Kind = gpJsTokenTemplateMiddle) then
+    Raw := Copy(Tok.Text, 2, Max(0, Length(Tok.Text) - 3))
+  else
+    Raw := Copy(Tok.Text, 2, Max(0, Length(Tok.Text) - 2));
+  SetLength(ANode.StringParts, Length(ANode.StringParts) + 1);
+  ANode.StringParts[High(ANode.StringParts)] := Tok.StringValue;
+  SetLength(ANode.RawParts, Length(ANode.RawParts) + 1);
+  ANode.RawParts[High(ANode.RawParts)] := Raw;
+end;
+
+function ParseTemplateLiteral(var S: TGpJsParseState): TGpJsNode;
+var
+  Tok: TGpJsToken;
+begin
+  Tok := Current(S);
+  Result := NewStmt(gpJsNodeTemplateLiteral, Tok);
+  if Tok.Kind = gpJsTokenTemplateNoSub then
+  begin
+    Advance(S);
+    AppendTemplatePart(Result, Tok);
+    Exit;
+  end;
+  if Tok.Kind <> gpJsTokenTemplateHead then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected template literal');
+    Exit;
+  end;
+  Advance(S);
+  AppendTemplatePart(Result, Tok);
+  while True do
+  begin
+    AddChild(Result, ParseSequence(S));
+    if S.Failed then
+      Exit;
+    Tok := Current(S);
+    if Tok.Kind = gpJsTokenTemplateMiddle then
+    begin
+      Advance(S);
+      AppendTemplatePart(Result, Tok);
+      Continue;
+    end;
+    if Tok.Kind = gpJsTokenTemplateTail then
+    begin
+      Advance(S);
+      AppendTemplatePart(Result, Tok);
+      Exit;
+    end;
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected template continuation');
+    Exit;
+  end;
+end;
+
 function ParseStatement(var S: TGpJsParseState): TGpJsNode;
 var
   T: TGpJsToken;
@@ -1875,8 +2106,9 @@ begin
     begin
       Advance(S);
       Node := NewStmt(gpJsNodeReturn, T);
-      if (not CurrentIsPunctuator(S, ';')) and (not CurrentIsPunctuator(S, '}')) and
-        (Current(S).Kind <> gpJsTokenEof) then
+      // Restricted production: no LineTerminator between return and value.
+      if (Current(S).Line = T.Line) and (not CurrentIsPunctuator(S, ';')) and
+        (not CurrentIsPunctuator(S, '}')) and (Current(S).Kind <> gpJsTokenEof) then
         AddChild(Node, ParseSequence(S));
       if not S.Failed then
         ExpectSemicolon(S);
@@ -1886,6 +2118,11 @@ begin
     begin
       Advance(S);
       Node := NewStmt(gpJsNodeThrow, T);
+      if Current(S).Line > T.Line then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Line terminator not allowed after throw');
+        Exit;
+      end;
       AddChild(Node, ParseSequence(S));
       if not S.Failed then
         ExpectSemicolon(S);
@@ -1898,7 +2135,8 @@ begin
         Node := NewStmt(gpJsNodeBreak, T)
       else
         Node := NewStmt(gpJsNodeContinue, T);
-      if Current(S).Kind = gpJsTokenIdentifier then
+      // Restricted production: label must be on the same line.
+      if (Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Line = T.Line) then
       begin
         Node.Text := Current(S).Text;
         Advance(S);
@@ -1945,6 +2183,8 @@ begin
   S.Index := 0;
   S.Failed := False;
   S.NoIn := 0;
+  S.StrictMode := False;
+  S.LastLine := 0;
   Ast := ParseSequence(S);
   if S.Failed then
   begin
@@ -1976,10 +2216,23 @@ begin
   S.Index := 0;
   S.Failed := False;
   S.NoIn := 0;
+  S.StrictMode := False;
+  S.LastLine := 0;
   if Length(S.Tokens) > 0 then
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
   else
     Prog := MakeNode(gpJsNodeProgram);
+  // Directive prologue: leading string-literal statements; a
+  // 'use strict' directive enables strict mode for the whole program.
+  while Current(S).Kind = gpJsTokenString do
+  begin
+    if Current(S).StringValue = 'use strict' then
+      S.StrictMode := True;
+    Advance(S);
+    ExpectSemicolon(S);
+    if S.Failed then
+      Break;
+  end;
   while (not S.Failed) and (Current(S).Kind <> gpJsTokenEof) do
     AddChild(Prog, ParseStatement(S));
   if S.Failed then

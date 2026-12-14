@@ -670,6 +670,8 @@ var
   CallFunc: TGpJsFunction;
   LitObj, LitSrc, NewObj, NewProto: TGpJsObject;
   LitVal, LitKeyVal: TGpJsValue;
+  PartsArr: TArray<TGpJsValue>;
+  StrBuf: string;
   LitProp: TGpJsProperty;
   LitNames: TArray<string>;
   LitName: string;
@@ -1049,6 +1051,112 @@ begin
           end;
         end;
         LitObj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Idx), True, False, False);
+        Value := TGpJsValue.MakeObject(LitObj);
+      end;
+    gpJsNodeTemplateLiteral:
+      begin
+        KeyStr := '';
+        if Length(Node.StringParts) > 0 then
+          KeyStr := Node.StringParts[0];
+        for I := 0 to High(Node.Children) do
+        begin
+          if not EvalNode(Node.Children[I], Env, LitVal) then
+            Exit(False);
+          KeyStr := KeyStr + LitVal.ToJsString;
+          if I + 1 < Length(Node.StringParts) then
+            KeyStr := KeyStr + Node.StringParts[I + 1];
+        end;
+        Value := TGpJsValue.MakeString(KeyStr);
+      end;
+    gpJsNodeTaggedTemplate:
+      begin
+        var TagNode := Node.Children[0];
+        var TplNode := Node.Children[1];
+        CallThis := TGpJsValue.MakeUndefined;
+        if TagNode.Kind = gpJsNodeMember then
+        begin
+          if not EvalNode(TagNode.Children[0], Env, Left) then
+            Exit(False);
+          if not EvalNode(TagNode.Children[1], Env, KeyVal) then
+            Exit(False);
+          if not Left.IsObject then
+            Exit(False);
+          if not (Left.ObjectValue is TGpJsObject) then
+            Exit(False);
+          CallThis := Left;
+          if not (Left.ObjectValue as TGpJsObject).TryGet(KeyVal.ToJsString, CallFuncVal) then
+            CallFuncVal := TGpJsValue.MakeUndefined;
+        end
+        else
+        begin
+          if not EvalNode(TagNode, Env, CallFuncVal) then
+            Exit(False);
+        end;
+        // strings array (cooked parts) with .raw (raw parts)
+        PartsArr := nil;
+        for I := 0 to High(TplNode.StringParts) do
+        begin
+          SetLength(PartsArr, Length(PartsArr) + 1);
+          PartsArr[High(PartsArr)] := TGpJsValue.MakeString(TplNode.StringParts[I]);
+        end;
+        LitObj := MakeArrayLike(PartsArr);
+        PartsArr := nil;
+        for I := 0 to High(TplNode.RawParts) do
+        begin
+          SetLength(PartsArr, Length(PartsArr) + 1);
+          PartsArr[High(PartsArr)] := TGpJsValue.MakeString(TplNode.RawParts[I]);
+        end;
+        LitObj.DefineOwnProperty('raw',
+          TGpJsValue.MakeObject(MakeArrayLike(PartsArr)), True, False, True);
+        CallArgs := nil;
+        SetLength(CallArgs, 1);
+        CallArgs[0] := TGpJsValue.MakeObject(LitObj);
+        for I := 0 to High(TplNode.Children) do
+        begin
+          if not EvalNode(TplNode.Children[I], Env, CallArg) then
+            Exit(False);
+          SetLength(CallArgs, Length(CallArgs) + 1);
+          CallArgs[High(CallArgs)] := CallArg;
+        end;
+        if not CallFuncVal.IsObject then
+          Exit(False);
+        if not (CallFuncVal.ObjectValue is TGpJsFunction) then
+          Exit(False);
+        CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
+        if not TGpJsEvaluator.CallFunction(CallFunc, CallThis, CallArgs, Value) then
+          Exit(False);
+      end;
+    gpJsNodeRegExpLiteral:
+      begin
+        // Staged RegExp object (matching engine is 44.f): source/flags/
+        // lastIndex own properties, no exec/test yet.
+        LitObj := TGpJsObject.Create;
+        StrBuf := '';
+        var Escaped := False;
+        for var FC in Node.Text do
+        begin
+          if Escaped then
+          begin
+            StrBuf := StrBuf + FC;
+            Escaped := False;
+          end
+          else if FC = '\' then
+          begin
+            StrBuf := StrBuf + FC;
+            Escaped := True;
+          end
+          else if FC = '/' then
+            StrBuf := StrBuf + '\/'
+          else
+            StrBuf := StrBuf + FC;
+        end;
+        LitObj.DefineOwnProperty('source', TGpJsValue.MakeString(StrBuf), True, False, True);
+        var NormFlags := '';
+        for var FC2 in 'dgimsuvy' do
+          if Pos(FC2, Node.Operator) > 0 then
+            NormFlags := NormFlags + FC2;
+        LitObj.DefineOwnProperty('flags', TGpJsValue.MakeString(NormFlags), True, False, True);
+        LitObj.DefineOwnProperty('lastIndex', TGpJsValue.MakeNumber(0), True, False, False);
         Value := TGpJsValue.MakeObject(LitObj);
       end;
     gpJsNodeMember:

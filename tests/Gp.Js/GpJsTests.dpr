@@ -124,7 +124,11 @@ begin
   CheckErr(TGpJsLexer.Tokenize('0x'), gpJsErrorInvalidNumber, 'invalid hex');
   CheckErr(TGpJsLexer.Tokenize('1e'), gpJsErrorInvalidNumber, 'invalid exponent');
   CheckErr(TGpJsLexer.Tokenize('1n'), gpJsErrorInvalidNumber, 'bigint unsupported');
-  CheckErr(TGpJsLexer.Tokenize('`x`'), gpJsErrorUnsupported, 'template unsupported');
+  CheckOk(TGpJsLexer.Tokenize('`x`'), 'template tokenizes');
+  T := TGpJsLexer.Tokenize('`x`').Value;
+  Check(T[0].Kind = gpJsTokenTemplateNoSub, 'template token kind');
+  Check(T[0].StringValue = 'x', 'template cooked value');
+  CheckErr(TGpJsLexer.Tokenize('`unterminated'), gpJsErrorUnterminatedString, 'unterminated template');
   CheckErr(TGpJsLexer.Tokenize('#x'), gpJsErrorUnsupported, 'private identifier unsupported');
   CheckErr(TGpJsLexer.Tokenize('@'), gpJsErrorInvalidCharacter, 'invalid character');
 

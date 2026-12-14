@@ -26,7 +26,13 @@ type
     gpJsTokenKeyword,
     gpJsTokenNumber,
     gpJsTokenString,
-    gpJsTokenPunctuator
+    gpJsTokenPunctuator,
+    // 43.e templates: Text = raw slice (with delimiters), StringValue = cooked part
+    gpJsTokenTemplateNoSub, // `...` (whole template, no substitution)
+    gpJsTokenTemplateHead,  // `...${
+    gpJsTokenTemplateMiddle,// }...${
+    gpJsTokenTemplateTail,  // }...`
+    gpJsTokenRegExp         // Text = pattern, StringValue = flags
   );
 
   TGpJsErrorCode = (
@@ -60,6 +66,7 @@ type
     EndPos: Integer;
     Line: Integer;
     Column: Integer;
+    HasOctal: Boolean; // 43.e: legacy octal literal/escape (strict-mode error)
   end;
 
   TGpJsLexResult = TGpResult<TArray<TGpJsToken>, TGpJsError>;
@@ -163,6 +170,7 @@ begin
   Result.EndPos := EndPos;
   Result.Line := Line;
   Result.Column := Column;
+  Result.HasOctal := False;
 end;
 
 function MakeError(const Code: TGpJsErrorCode; const Message: string;
@@ -198,15 +206,240 @@ var
   FS: TFormatSettings;
   CP, DigitCount, Base, Len4: Integer;
   Found: Boolean;
+  // 43.e template substitution stack: saved brace depths per nesting level
+  TplDepths: TList<Integer>;
+  BraceDepth: Integer;
+  CurHasOctal: Boolean;
+  LexErr: TGpJsLexResult; // captured error slot for nested ScanTemplateChunk
+  Tok: TGpJsToken;
+
+  function RegexAllowedHere: Boolean;
+  var
+    PT: TGpJsToken;
+  begin
+    Result := True;
+    if Tokens.Count = 0 then
+      Exit;
+    PT := Tokens[Tokens.Count - 1];
+    case PT.Kind of
+      gpJsTokenIdentifier, gpJsTokenNumber, gpJsTokenString,
+      gpJsTokenTemplateNoSub, gpJsTokenTemplateTail, gpJsTokenRegExp:
+        Result := False;
+      gpJsTokenKeyword:
+        Result := PT.Text <> 'this';
+      gpJsTokenPunctuator:
+        Result := not ((PT.Text = ')') or (PT.Text = ']') or (PT.Text = '}') or
+          (PT.Text = '++') or (PT.Text = '--'));
+    end;
+  end;
+
+  // Scans one template chunk starting just after the opening '`' (first)
+  // or the '}' that ended a substitution. Emits a Head/Middle token and
+  // pushes a brace depth on '${', or a NoSub/Tail token on '`'.
+  // Returns False with Result set to the lex error on failure.
+  function ScanTemplateChunk(const ATokenStart, ATokenLine, ATokenColumn: Integer;
+    const AFirst: Boolean): Boolean;
+  var
+    TSB: TStringBuilder;
+    Ch: Char;
+    Ch2: Char;
+    UCP, UDigits: Integer;
+    TokKind: TGpJsTokenKind;
+  begin
+    Result := True;
+    TSB := TStringBuilder.Create;
+    try
+      while True do
+      begin
+        if I > Len then
+        begin
+          LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorUnterminatedString,
+            'Unterminated template literal', ATokenStart, I, ATokenLine, ATokenColumn));
+          Exit(False);
+        end;
+        Ch := Source[I];
+        if Ch = '`' then
+        begin
+          Inc(I);
+          Inc(Column);
+          if AFirst then
+            TokKind := gpJsTokenTemplateNoSub
+          else
+            TokKind := gpJsTokenTemplateTail;
+          Tokens.Add(MakeToken(TokKind, Copy(Source, ATokenStart + 1, I - 1 - ATokenStart),
+            TSB.ToString, 0, ATokenStart, I - 1, ATokenLine, ATokenColumn));
+          Exit(True);
+        end;
+        if (Ch = '$') and (I < Len) and (Source[I + 1] = '{') then
+        begin
+          Inc(I, 2);
+          Inc(Column, 2);
+          if AFirst then
+            TokKind := gpJsTokenTemplateHead
+          else
+            TokKind := gpJsTokenTemplateMiddle;
+          Tokens.Add(MakeToken(TokKind, Copy(Source, ATokenStart + 1, I - 1 - ATokenStart),
+            TSB.ToString, 0, ATokenStart, I - 1, ATokenLine, ATokenColumn));
+          TplDepths.Add(BraceDepth);
+          BraceDepth := 0;
+          Exit(True);
+        end;
+        if Ch = '\' then
+        begin
+          Inc(I);
+          Inc(Column);
+          if I > Len then
+          begin
+            LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorUnterminatedString,
+              'Unterminated template literal', ATokenStart, I, ATokenLine, ATokenColumn));
+            Exit(False);
+          end;
+          Ch2 := Source[I];
+          case Ch2 of
+            'b': TSB.Append(#8);
+            'f': TSB.Append(#12);
+            'n': TSB.Append(#10);
+            'r': TSB.Append(#13);
+            't': TSB.Append(#9);
+            'v': TSB.Append(#11);
+            '`': TSB.Append('`');
+            '$': TSB.Append('$');
+            '0':
+              begin
+                if (I < Len) and IsAsciiDigit(Source[I + 1]) then
+                begin
+                  LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                    'Octal escapes are not allowed in template literals', ATokenStart, I, ATokenLine, ATokenColumn));
+                  Exit(False);
+                end;
+                TSB.Append(#0);
+              end;
+            '1'..'9':
+              begin
+                LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                  'Octal escapes are not allowed in template literals', ATokenStart, I, ATokenLine, ATokenColumn));
+                Exit(False);
+              end;
+            'x':
+              begin
+                if (I + 2 > Len) or (not IsHexDigit(Source[I + 1])) or
+                  (not IsHexDigit(Source[I + 2])) then
+                begin
+                  LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                    'Invalid \x escape', ATokenStart, I, ATokenLine, ATokenColumn));
+                  Exit(False);
+                end;
+                UCP := HexValue(Source[I + 1]) * 16 + HexValue(Source[I + 2]);
+                TSB.Append(Char(UCP));
+                Inc(I, 2);
+                Inc(Column, 2);
+              end;
+            'u':
+              begin
+                if (I < Len) and (Source[I + 1] = '{') then
+                begin
+                  Inc(I, 2);
+                  Inc(Column, 2);
+                  UCP := 0;
+                  UDigits := 0;
+                  while (I <= Len) and IsHexDigit(Source[I]) do
+                  begin
+                    UCP := UCP * 16 + HexValue(Source[I]);
+                    if UCP > $10FFFF then
+                    begin
+                      LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                        'Unicode code point out of range', ATokenStart, I, ATokenLine, ATokenColumn));
+                      Exit(False);
+                    end;
+                    Inc(UDigits);
+                    Inc(I);
+                    Inc(Column);
+                  end;
+                  if (UDigits = 0) or (I > Len) or (Source[I] <> '}') then
+                  begin
+                    LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                      'Invalid \u{...} escape', ATokenStart, I, ATokenLine, ATokenColumn));
+                    Exit(False);
+                  end;
+                  AppendCodePoint(TSB, UCP);
+                  Inc(I);
+                  Inc(Column);
+                  Continue;
+                end;
+                if (I + 4 > Len) or (not IsHexDigit(Source[I + 1])) or
+                  (not IsHexDigit(Source[I + 2])) or (not IsHexDigit(Source[I + 3])) or
+                  (not IsHexDigit(Source[I + 4])) then
+                begin
+                  LexErr := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidEscape,
+                    'Invalid \u escape', ATokenStart, I, ATokenLine, ATokenColumn));
+                  Exit(False);
+                end;
+                UCP := HexValue(Source[I + 1]) * 4096 + HexValue(Source[I + 2]) * 256 +
+                  HexValue(Source[I + 3]) * 16 + HexValue(Source[I + 4]);
+                TSB.Append(Char(UCP));
+                Inc(I, 4);
+                Inc(Column, 4);
+              end;
+          else
+            begin
+              if IsLineTerminator(Ch2) then
+              begin
+                // Line continuation: contributes nothing; CR/LF/CRLF are
+                // a single terminator. Handled by the shared tail below
+                // via the K sentinel.
+                Inc(Line);
+                Column := 0;
+                if (Ch2 = #13) and (I < Len) and (Source[I + 1] = #10) then
+                  Inc(I);
+              end
+              else
+                TSB.Append(Ch2);
+            end;
+          end;
+          Inc(I);
+          Inc(Column);
+          Continue;
+        end;
+        if Ch = #13 then
+        begin
+          TSB.Append(#10); // CR/CRLF normalize to LF in cooked templates
+          Inc(I);
+          if (I <= Len) and (Source[I] = #10) then
+            Inc(I);
+          Inc(Line);
+          Column := 1;
+          Continue;
+        end;
+        if (Ch = #10) or (Ch = #$2028) or (Ch = #$2029) then
+        begin
+          TSB.Append(#10);
+          Inc(I);
+          Inc(Line);
+          Column := 1;
+          Continue;
+        end;
+        TSB.Append(Ch);
+        Inc(I);
+        Inc(Column);
+      end;
+    finally
+      TSB.Free;
+    end;
+  end;
+
 begin
   Tokens := nil;
   SB := nil;
+  TplDepths := nil;
+  BraceDepth := 0;
+  CurHasOctal := False;
   Len := Length(Source);
   Line := 1;
   Column := 1;
   try
     try
       Tokens := TList<TGpJsToken>.Create;
+      TplDepths := TList<Integer>.Create;
       I := 1;
       FS := TFormatSettings.Invariant;
 
@@ -293,9 +526,96 @@ begin
           Continue;
         end;
 
+        // 43.e: inside a template substitution, track brace depth; a
+        // '}' at depth 0 resumes template scanning.
+        if TplDepths.Count > 0 then
+        begin
+          if (C = '}') and (BraceDepth = 0) then
+          begin
+            var SubEndStart := I - 1;
+            var SubEndLine := Line;
+            var SubEndCol := Column;
+            Inc(I);
+            Inc(Column);
+            BraceDepth := TplDepths[TplDepths.Count - 1];
+            TplDepths.Delete(TplDepths.Count - 1);
+            if not ScanTemplateChunk(SubEndStart, SubEndLine, SubEndCol, False) then
+            begin
+              Result := LexErr;
+              Exit;
+            end;
+            Continue;
+          end;
+          if C = '{' then
+            Inc(BraceDepth)
+          else if C = '}' then
+            Dec(BraceDepth);
+        end;
+
         Start := I - 1;
         TokenLine := Line;
         TokenColumn := Column;
+
+        if C = '`' then
+        begin
+          Inc(I);
+          Inc(Column);
+          if not ScanTemplateChunk(Start, TokenLine, TokenColumn, True) then
+          begin
+            Result := LexErr;
+            Exit;
+          end;
+          Continue;
+        end;
+
+        if (C = '/') and RegexAllowedHere() then
+        begin
+          var InClass := False;
+          var SlashPos := 0;
+          var RegexFound := False;
+          Inc(I);
+          Inc(Column);
+          while I <= Len do
+          begin
+            if IsLineTerminator(Source[I]) then
+              Break;
+            if Source[I] = '\' then
+            begin
+              Inc(I, 2);
+              Inc(Column, 2);
+              Continue;
+            end;
+            if Source[I] = '[' then
+              InClass := True
+            else if Source[I] = ']' then
+              InClass := False
+            else if (Source[I] = '/') and (not InClass) then
+            begin
+              SlashPos := I;
+              RegexFound := True;
+              Break;
+            end;
+            Inc(I);
+            Inc(Column);
+          end;
+          if not RegexFound then
+          begin
+            Result := TGpJsLexResult.Err(MakeError(gpJsErrorUnterminatedString,
+              'Unterminated regex literal', Start, I, TokenLine, TokenColumn));
+            Exit;
+          end;
+          Inc(I);
+          Inc(Column);
+          var FlagsStart := I;
+          while (I <= Len) and IsAsciiLetter(Source[I]) do
+          begin
+            Inc(I);
+            Inc(Column);
+          end;
+          Tokens.Add(MakeToken(gpJsTokenRegExp, Copy(Source, Start + 2, SlashPos - (Start + 2)),
+            Copy(Source, FlagsStart, I - FlagsStart), 0, Start, I - 1, TokenLine, TokenColumn));
+          Continue;
+        end;
 
         if IsIdentifierStart(C) then
         begin
@@ -449,8 +769,12 @@ begin
               'Invalid numeric literal', Start, I, TokenLine, TokenColumn));
             Exit;
           end;
-          Tokens.Add(MakeToken(gpJsTokenNumber, Copy(Source, Start + 1, I - Start - 1), '',
-            NumberValue, Start, I - 1, TokenLine, TokenColumn));
+          Tok := MakeToken(gpJsTokenNumber, Copy(Source, Start + 1, I - Start - 1), '',
+            NumberValue, Start, I - 1, TokenLine, TokenColumn);
+          // Legacy octal/NonOctal decimal: leading 0 followed by a digit.
+          Tok.HasOctal := (Length(NumberText) >= 2) and (NumberText[1] = '0') and
+            IsAsciiDigit(NumberText[2]);
+          Tokens.Add(Tok);
           Continue;
         end;
 
@@ -461,6 +785,7 @@ begin
           Inc(Column);
           SB := TStringBuilder.Create;
           Found := False;
+          CurHasOctal := False;
           try
             while I <= Len do
             begin
@@ -469,8 +794,10 @@ begin
               begin
                 Inc(I);
                 Inc(Column);
-                Tokens.Add(MakeToken(gpJsTokenString, Copy(Source, Start + 1, I - Start - 1),
-                  SB.ToString, 0, Start, I - 1, TokenLine, TokenColumn));
+                Tok := MakeToken(gpJsTokenString, Copy(Source, Start + 1, I - Start - 1),
+                  SB.ToString, 0, Start, I - 1, TokenLine, TokenColumn);
+                Tok.HasOctal := CurHasOctal;
+                Tokens.Add(Tok);
                 Found := True;
                 Break;
               end;
@@ -566,6 +893,7 @@ begin
                 else
                   if (C >= '0') and (C <= '7') then
                   begin
+                    CurHasOctal := True;
                     // Legacy octal escape (Annex B, sloppy mode; this
                     // lexer has no strict mode yet): \0 not followed by
                     // a digit is NUL; first digit 0-3 allows up to 3
@@ -688,12 +1016,6 @@ begin
             end;
         end;
 
-        if C = #96 then
-        begin
-          Result := TGpJsLexResult.Err(MakeError(gpJsErrorUnsupported,
-            'Template literals are not implemented in this lexer subset', Start, I, Line, Column));
-          Exit;
-        end;
         if C = '#' then
         begin
           Result := TGpJsLexResult.Err(MakeError(gpJsErrorUnsupported,
@@ -724,6 +1046,7 @@ begin
   finally
     SB.Free;
     Tokens.Free;
+    TplDepths.Free;
   end;
 end;
 
