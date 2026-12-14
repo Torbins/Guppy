@@ -13,6 +13,7 @@ unit Gp.Js.Environment;
 interface
 
 uses
+  Gp.Js.GC,
   Gp.Js.Realm,
   Gp.Js.Scope,
   Gp.Js.Value;
@@ -21,10 +22,15 @@ const
   GpJsEnvironmentUnitVersion = 1;
 
 type
-  TGpJsEnvironment = class
+  // 44.c.1: interfaced GC object tracing its scope edge. The scope
+  // is freed by the environment only when no GC heap owns it.
+  TGpJsEnvironment = class(TInterfacedObject, IGpJsGCObject)
   private
     FRealm: TGpJsRealm;
     FScope: TGpJsScope;
+    // Keeps the (raw) scope pointer valid for the env's whole life;
+    // the pool may be the other owner, never the only one.
+    FScopeRef: IGpJsGCObject;
   public
     constructor Create(ARealm: TGpJsRealm; AParentScope: TGpJsScope = nil);
     destructor Destroy; override;
@@ -38,6 +44,9 @@ type
     function Delete(const Name: string): Boolean;
     property Realm: TGpJsRealm read FRealm;
     property Scope: TGpJsScope read FScope;
+    function GCSelf: TObject;
+    procedure TraceGC(const ATracer: IGpJsGCTracer);
+    procedure ClearGCEdges;
   end;
 
 implementation
@@ -52,12 +61,33 @@ begin
     FScope := TGpJsScope.Create(ARealm.GlobalScope)
   else
     FScope := TGpJsScope.Create(nil); // realm-less environment: own root scope
+  FScopeRef := FScope;
+  GpJsTryRegisterCurrent(Self);
 end;
 
 destructor TGpJsEnvironment.Destroy;
 begin
-  FScope.Free;
+  // Releasing this reference destroys the scope when it was the last
+  // owner (legacy scopes), or drops ours when a GC pool also owns it.
+  FScopeRef := nil;
+  FScope := nil;
   inherited Destroy;
+end;
+
+function TGpJsEnvironment.GCSelf: TObject;
+begin
+  Result := Self;
+end;
+
+procedure TGpJsEnvironment.TraceGC(const ATracer: IGpJsGCTracer);
+begin
+  if FScope <> nil then
+    ATracer.VisitObject(FScope);
+end;
+
+procedure TGpJsEnvironment.ClearGCEdges;
+begin
+  FScope := nil;
 end;
 
 function TGpJsEnvironment.CreateChild: TGpJsEnvironment;

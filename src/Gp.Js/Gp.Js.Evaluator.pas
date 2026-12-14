@@ -17,6 +17,7 @@ uses
   Gp.Js,
   Gp.Js.Environment,
   Gp.Js.Functions,
+  Gp.Js.GC,
   Gp.Js.Scope,
   Gp.Js.Objects,
   Gp.Js.Parser,
@@ -125,6 +126,7 @@ type
     FResumeMode: Integer; // 0 send, 1 throw, 2 return
     FFinalValue: TGpJsValue;
     FFinalIsThrow: Boolean;
+    FGCHeap: TGpJsGCHeap; // 44.c.1: heap captured for the body thread
     procedure ThreadMain;
     function ResultObject(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
   public
@@ -136,6 +138,8 @@ type
     function NextCalling(const ASend: TGpJsValue; out AResult: TGpJsValue): Boolean;
     function ThrowCalling(const AThrown: TGpJsValue; out AResult: TGpJsValue): Boolean;
     function ReturnCalling(const AValue: TGpJsValue; out AResult: TGpJsValue): Boolean;
+    procedure TraceGC(const ATracer: IGpJsGCTracer); override;
+    procedure ClearGCEdges; override;
   end;
 
   TGpJsGeneratorThread = class(TThread)
@@ -154,26 +158,39 @@ threadvar
   GReturnPending: Boolean;
   GReturnValue: TGpJsValue;
 
-// Staged execution-environment lifetime (pending the 44.c GC): block,
-// catch, switch, loop-iteration, and call environments are registered
-// here instead of being freed on scope exit, because closures created
-// inside them capture their scopes by raw pointer and may outlive the
-// block/call. All registered environments (and standalone name scopes
-// for named function expressions) are freed at unit finalization.
+// Staged execution-environment lifetime (44.c.1: registries now hold
+// interface references and are registered as GC roots, so registered
+// envs/scopes survive collection; retiring these roots is 44.c.3):
+// block, catch, switch, loop-iteration, and call environments are
+// registered here instead of being freed on scope exit, because
+// closures created inside them capture their scopes by raw pointer
+// and may outlive the block/call. The lists are freed (references
+// dropped) at unit finalization.
 var
-  GExecEnvs: TList<TGpJsEnvironment>;
-  GStagedScopes: TList<TGpJsScope>;
+  GExecEnvs: TList<IGpJsGCObject>;
+  GStagedScopes: TList<IGpJsGCObject>;
 
 procedure RegisterExecEnv(const E: TGpJsEnvironment);
 begin
   if E <> nil then
+  begin
     GExecEnvs.Add(E);
+    if E.Realm <> nil then
+      E.Realm.Heap.AddRoot(E);
+  end;
 end;
 
 procedure RegisterStagedScope(const S: TGpJsScope);
+var
+  H: TGpJsGCHeap;
 begin
   if S <> nil then
+  begin
     GStagedScopes.Add(S);
+    H := GpJsCurrentGCHeap;
+    if H <> nil then
+      H.AddRoot(S);
+  end;
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
@@ -3003,24 +3020,35 @@ end;
 class function TGpJsEvaluator.Eval(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult;
 var
   Value: TGpJsValue;
+  PrevHeap, Heap: TGpJsGCHeap;
 begin
   Value := TGpJsValue.MakeUndefined;
+  Heap := nil;
+  if (Env <> nil) and (Env.Realm <> nil) then
+    Heap := Env.Realm.Heap;
+  PrevHeap := GpJsPushGCHeap(Heap);
   try
-    if not EvalNode(Node, Env, Value) then
-    begin
-      Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
-      Exit;
+    if (Heap <> nil) and Heap.IsRegistered(Env) then
+      Heap.AddRoot(Env);
+    try
+      if not EvalNode(Node, Env, Value) then
+      begin
+        Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
+        Exit;
+      end;
+    except
+      // Boundary: no Pascal exception (e.g. malformed hand-built AST)
+      // crosses the evaluator.
+      on E: Exception do
+      begin
+        Result := TGpJsEvalResult.Err(MakeEvalError(E.Message, Node));
+        Exit;
+      end;
     end;
-  except
-    // Boundary: no Pascal exception (e.g. malformed hand-built AST)
-    // crosses the evaluator.
-    on E: Exception do
-    begin
-      Result := TGpJsEvalResult.Err(MakeEvalError(E.Message, Node));
-      Exit;
-    end;
+    Result := TGpJsEvalResult.Ok(Value);
+  finally
+    GpJsPopGCHeap(PrevHeap);
   end;
-  Result := TGpJsEvalResult.Ok(Value);
 end;
 
 class function TGpJsEvaluator.EvalSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult;
@@ -3041,6 +3069,7 @@ var
   Completion: TGpJsCompletion;
   Ok: Boolean;
   Msg: string;
+  PrevHeap, Heap: TGpJsGCHeap;
 begin
   if Env = nil then
   begin
@@ -3048,36 +3077,46 @@ begin
       'nil environment', Node.Start, Node.EndPos, Node.Line, Node.Column));
     Exit;
   end;
-  Ok := False;
-  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Heap := nil;
+  if Env.Realm <> nil then
+    Heap := Env.Realm.Heap;
+  PrevHeap := GpJsPushGCHeap(Heap);
   try
-    Ok := ExecStmt(Node, Env, Completion);
-  except
-    on E: Exception do
+    if (Heap <> nil) and Heap.IsRegistered(Env) then
+      Heap.AddRoot(Env);
+    Ok := False;
+    Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+    try
+      Ok := ExecStmt(Node, Env, Completion);
+    except
+      on E: Exception do
+      begin
+        Result := TGpJsEvalResult.Err(MakeEvalError(E.Message, Node));
+        Exit;
+      end;
+    end;
+    if not Ok then
     begin
-      Result := TGpJsEvalResult.Err(MakeEvalError(E.Message, Node));
+      Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
       Exit;
     end;
-  end;
-  if not Ok then
-  begin
-    Result := TGpJsEvalResult.Err(MakeEvalError('Unsupported AST node or operator', Node));
-    Exit;
-  end;
-  case Completion.Kind of
-    gpJsCompletionNormal, gpJsCompletionReturn:
-      Result := TGpJsEvalResult.Ok(Completion.Value);
-    gpJsCompletionThrow:
-      begin
-        if Completion.Value.IsString then
-          Msg := Completion.Value.StringValue
-        else
-          Msg := Completion.Value.ToJsString;
-        Result := TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
-          Msg, Node.Start, Node.EndPos, Node.Line, Node.Column));
-      end;
-  else
-    Result := TGpJsEvalResult.Err(MakeEvalError('break/continue outside loop or label', Node));
+    case Completion.Kind of
+      gpJsCompletionNormal, gpJsCompletionReturn:
+        Result := TGpJsEvalResult.Ok(Completion.Value);
+      gpJsCompletionThrow:
+        begin
+          if Completion.Value.IsString then
+            Msg := Completion.Value.StringValue
+          else
+            Msg := Completion.Value.ToJsString;
+          Result := TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
+            Msg, Node.Start, Node.EndPos, Node.Line, Node.Column));
+        end;
+    else
+      Result := TGpJsEvalResult.Err(MakeEvalError('break/continue outside loop or label', Node));
+    end;
+  finally
+    GpJsPopGCHeap(PrevHeap);
   end;
 end;
 
@@ -3112,6 +3151,7 @@ constructor TGpJsGeneratorObject.Create(const AFunc: TGpJsFunction;
   const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>);
 begin
   inherited Create;
+  FGCHeap := GpJsCurrentGCHeap;
   FFunc := AFunc;
   FThis := AThis;
   FArgs := AArgs;
@@ -3189,13 +3229,41 @@ begin
   Result := TGpJsValue.MakeObject(Obj);
 end;
 
+procedure TGpJsGeneratorObject.TraceGC(const ATracer: IGpJsGCTracer);
+var
+  Arg: TGpJsValue;
+begin
+  inherited TraceGC(ATracer);
+  if FFunc <> nil then
+    ATracer.VisitObject(FFunc);
+  ATracer.VisitValue(FThis);
+  for Arg in FArgs do
+    ATracer.VisitValue(Arg);
+  ATracer.VisitValue(FYieldValue);
+  ATracer.VisitValue(FResumeValue);
+  ATracer.VisitValue(FFinalValue);
+end;
+
+procedure TGpJsGeneratorObject.ClearGCEdges;
+begin
+  inherited ClearGCEdges;
+  FFunc := nil;
+  FThis := TGpJsValue.MakeUndefined;
+  FArgs := nil;
+  FYieldValue := TGpJsValue.MakeUndefined;
+  FResumeValue := TGpJsValue.MakeUndefined;
+  FFinalValue := TGpJsValue.MakeUndefined;
+end;
+
 procedure TGpJsGeneratorObject.ThreadMain;
 var
   CallEnv: TGpJsEnvironment;
   Completion: TGpJsCompletion;
   Prepared, OkExec: Boolean;
+  PrevHeap: TGpJsGCHeap;
 begin
   GCurrentGenerator := Self;
+  PrevHeap := GpJsPushGCHeap(FGCHeap);
   try
     Prepared := False;
     OkExec := False;
@@ -3231,6 +3299,7 @@ begin
         end;
       end;
   finally
+    GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
     FYieldEvent.SetEvent;
   end;
@@ -3483,23 +3552,15 @@ begin
 end;
 
 initialization
-  GExecEnvs := TList<TGpJsEnvironment>.Create;
-  GStagedScopes := TList<TGpJsScope>.Create;
+  GExecEnvs := TList<IGpJsGCObject>.Create;
+  GStagedScopes := TList<IGpJsGCObject>.Create;
   GpJsAccessorInvoker := TGpJsAccessorInvokerImpl.Create;
 
 finalization
   GpJsAccessorInvoker := nil;
-  if GExecEnvs <> nil then
-  begin
-    for var E2 in GExecEnvs do
-      E2.Free;
-    GExecEnvs.Free;
-  end;
-  if GStagedScopes <> nil then
-  begin
-    for var S2 in GStagedScopes do
-      S2.Free;
-    GStagedScopes.Free;
-  end;
+  // Dropping the lists releases the interface references; env/scope
+  // destructors run as their last references fall away.
+  GExecEnvs.Free;
+  GStagedScopes.Free;
 
 end.

@@ -13,6 +13,7 @@ unit Gp.Js.Realm;
 interface
 
 uses
+  Gp.Js.GC,
   Gp.Js.Objects,
   Gp.Js.Scope,
   Gp.Js.Value;
@@ -25,26 +26,47 @@ type
   private
     FGlobalObject: TGpJsObject;
     FGlobalScope: TGpJsScope;
+    FHeap: TGpJsGCHeap;
   public
     constructor Create;
     destructor Destroy; override;
     property GlobalObject: TGpJsObject read FGlobalObject;
     property GlobalScope: TGpJsScope read FGlobalScope;
+    // 44.c.1: this realm's GC heap (globals registered and rooted).
+    property Heap: TGpJsGCHeap read FHeap;
   end;
 
 implementation
 
 constructor TGpJsRealm.Create;
+var
+  PrevHeap: TGpJsGCHeap;
 begin
   inherited Create;
-  FGlobalObject := TGpJsObject.Create;
-  FGlobalScope := TGpJsScope.Create;
+  FHeap := TGpJsGCHeap.Create;
+  // Creation inside a running evaluation must not register the
+  // globals into that evaluation's heap; register explicitly below.
+  PrevHeap := GpJsPushGCHeap(nil);
+  try
+    FGlobalObject := TGpJsObject.Create;
+    FGlobalScope := TGpJsScope.Create;
+  finally
+    GpJsPopGCHeap(PrevHeap);
+  end;
+  FHeap.Register(FGlobalObject);
+  FHeap.Register(FGlobalScope);
+  FHeap.AddRoot(FGlobalObject);
+  FHeap.AddRoot(FGlobalScope);
   FGlobalScope.Define('globalThis', TGpJsValue.MakeObject(FGlobalObject));
 end;
 
 destructor TGpJsRealm.Destroy;
 begin
-  FGlobalScope.Free;
+  // Releasing the heap drops the pool references; the globals are
+  // heap-owned and die with them (never raw-Freed here).
+  FHeap.Free;
+  FGlobalObject := nil;
+  FGlobalScope := nil;
   inherited Destroy;
 end;
 

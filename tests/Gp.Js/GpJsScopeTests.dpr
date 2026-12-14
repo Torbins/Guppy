@@ -12,6 +12,7 @@ program GpJsScopeTests;
 uses
   System.SysUtils,
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

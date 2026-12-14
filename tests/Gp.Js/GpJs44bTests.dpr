@@ -25,6 +25,7 @@ uses
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',

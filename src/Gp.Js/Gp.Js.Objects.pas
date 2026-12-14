@@ -14,6 +14,7 @@ interface
 
 uses
   Gp.Collections,
+  Gp.Js.GC,
   Gp.Js.Value;
 
 const
@@ -63,7 +64,7 @@ type
     Configurable: Boolean;
   end;
 
-  TGpJsObject = class(TInterfacedObject, IGpJsValueObject)
+  TGpJsObject = class(TInterfacedObject, IGpJsValueObject, IGpJsGCObject)
   private
     // 44.b: insertion-ordered storage (10.a). Updating an existing
     // key keeps its position; removing drops it; re-adding appends.
@@ -108,6 +109,11 @@ type
     function TrySetPrototype(const APrototype: TGpJsObject): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
+    // 44.c.1 GC tracing: property values (incl. accessor functions)
+    // plus the prototype edge. Clear drops both without running JS.
+    function GCSelf: TObject;
+    procedure TraceGC(const ATracer: IGpJsGCTracer); virtual;
+    procedure ClearGCEdges; virtual;
     property Prototype: TGpJsObject read FPrototype;
   end;
 
@@ -154,6 +160,38 @@ constructor TGpJsObject.Create;
 begin
   inherited Create;
   FProperties := TGpOrderedMap<string, TGpJsProperty>.Create;
+  GpJsTryRegisterCurrent(Self);
+end;
+
+function TGpJsObject.GCSelf: TObject;
+begin
+  Result := Self;
+end;
+
+procedure TGpJsObject.TraceGC(const ATracer: IGpJsGCTracer);
+var
+  Name: string;
+  P: TGpJsProperty;
+begin
+  for Name in FProperties.Keys do
+    if FProperties.TryGetValue(Name, P) then
+    begin
+      if P.IsAccessor then
+      begin
+        ATracer.VisitValue(P.Getter);
+        ATracer.VisitValue(P.Setter);
+      end
+      else
+        ATracer.VisitValue(P.Value);
+    end;
+  if FPrototype <> nil then
+    ATracer.VisitObject(FPrototype);
+end;
+
+procedure TGpJsObject.ClearGCEdges;
+begin
+  FProperties.Clear;
+  FPrototype := nil;
 end;
 
 destructor TGpJsObject.Destroy;

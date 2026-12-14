@@ -13,6 +13,7 @@ unit Gp.Js.Functions;
 interface
 
 uses
+  Gp.Js.GC,
   Gp.Js.Objects,
   Gp.Js.Parser,
   Gp.Js.Scope,
@@ -77,6 +78,9 @@ type
     property Body: TGpJsAst read FBody;
     property Scope: TGpJsScope read FScope;
     function Arity: Integer; inline;
+    // 44.c.1: closure/superclass/home edges in addition to properties.
+    procedure TraceGC(const ATracer: IGpJsGCTracer); override;
+    procedure ClearGCEdges; override;
   end;
 
   // 43.f.x: Pascal-implemented callable (generator next/throw/return and
@@ -159,6 +163,25 @@ end;
 function TGpJsFunction.Arity: Integer;
 begin
   Result := Length(FParameters);
+end;
+
+procedure TGpJsFunction.TraceGC(const ATracer: IGpJsGCTracer);
+begin
+  inherited TraceGC(ATracer);
+  if FScope <> nil then
+    ATracer.VisitObject(FScope);
+  if FSuperConstructor <> nil then
+    ATracer.VisitObject(FSuperConstructor);
+  if FHomePrototype <> nil then
+    ATracer.VisitObject(FHomePrototype);
+end;
+
+procedure TGpJsFunction.ClearGCEdges;
+begin
+  inherited ClearGCEdges;
+  FScope := nil;
+  FSuperConstructor := nil;
+  FHomePrototype := nil;
 end;
 
 end.

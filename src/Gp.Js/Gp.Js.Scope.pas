@@ -14,17 +14,21 @@ interface
 
 uses
   System.Generics.Collections,
+  Gp.Js.GC,
   Gp.Js.Value;
 
 const
   GpJsScopeUnitVersion = 1;
 
 type
-  TGpJsScope = class
+  // 44.c.1: interfaced so the GC heap pool can own registered scopes;
+  // unregistered scopes keep legacy raw lifetime (owner frees).
+  TGpJsScope = class(TInterfacedObject, IGpJsGCObject)
   private
     FParent: TGpJsScope;
     FBindings: TDictionary<string, TGpJsValue>;
     FConstNames: TDictionary<string, Boolean>;
+    FGCOwned: Boolean;
   public
     constructor Create(AParent: TGpJsScope = nil);
     destructor Destroy; override;
@@ -41,6 +45,11 @@ type
     procedure Clear;
     property Parent: TGpJsScope read FParent;
     function BindingCount: Integer;
+    // True when a GC heap pool owns this scope (owner must not Free).
+    property GCOwned: Boolean read FGCOwned;
+    function GCSelf: TObject;
+    procedure TraceGC(const ATracer: IGpJsGCTracer);
+    procedure ClearGCEdges;
   end;
 
 implementation
@@ -51,6 +60,29 @@ begin
   FParent := AParent;
   FBindings := TDictionary<string, TGpJsValue>.Create;
   FConstNames := TDictionary<string, Boolean>.Create;
+  FGCOwned := GpJsTryRegisterCurrent(Self);
+end;
+
+function TGpJsScope.GCSelf: TObject;
+begin
+  Result := Self;
+end;
+
+procedure TGpJsScope.TraceGC(const ATracer: IGpJsGCTracer);
+var
+  V: TGpJsValue;
+begin
+  for V in FBindings.Values do
+    ATracer.VisitValue(V);
+  if FParent <> nil then
+    ATracer.VisitObject(FParent);
+end;
+
+procedure TGpJsScope.ClearGCEdges;
+begin
+  FBindings.Clear;
+  FConstNames.Clear;
+  FParent := nil;
 end;
 
 destructor TGpJsScope.Destroy;
