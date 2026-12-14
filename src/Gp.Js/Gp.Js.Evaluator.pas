@@ -76,6 +76,9 @@ type
     // which the TGpResult error mapping would flatten).
     class function ExecCompletion(const Node: TGpJsNode;
       const Env: IGpJsEnvironment; out ACompletion: TGpJsCompletion): Boolean; static;
+    // 45: call a callable JS value (promise reactions/handlers).
+    class function CallValue(const AFunc: TGpJsValue; const AThis: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
   end;
 
 function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
@@ -89,6 +92,11 @@ function StrictEqual(const A, B: TGpJsValue): Boolean;
 // value JS `throw` would carry (identity preserved); EvalToCompletion
 // turns it into a Throw completion. Take clears the channel.
 procedure GpJsSetPendingThrow(const AValue: TGpJsValue);
+// 45: build a TypeError value (through the realm TypeError
+// constructor resolved at the current entry, else the staged
+// string form) for promise rejection reasons.
+function GpJsMakeTypeErrorValue(const AMsg: string;
+  out AResult: TGpJsValue): Boolean;
 // Diagnostic: heap-less legacy env roots retained (44.g verify).
 function GpJsLegacyRootCount: Integer;
 function GpJsTakePendingThrow(out AValue: TGpJsValue): Boolean;
@@ -102,6 +110,7 @@ uses
   System.Math,
   System.SyncObjs,
   System.SysUtils,
+  Gp.Js.Promise,
   Gp.Js.RegExp;
 
 class function TGpJsCompletion.Normal(const AValue: TGpJsValue): TGpJsCompletion;
@@ -185,8 +194,24 @@ type
     constructor CreateSuspended(const AGen: TGpJsGeneratorObject);
   end;
 
+  // 45: async function bodies run on a dedicated thread (same
+  // mechanism as generators): the caller waits only for the first
+  // segment (up to the first await), later segments are resumed
+  // by promise reaction jobs on the event-loop thread, so JS
+  // execution stays effectively single-threaded.
+  TGpJsAsyncThread = class(TThread)
+  private
+    FPromise: TGpJsPromise;
+  protected
+    procedure Execute; override;
+  public
+    constructor CreateSuspended(const APromise: TGpJsPromise);
+    procedure ThreadMain;
+  end;
+
 threadvar
   GCurrentGenerator: TGpJsGeneratorObject;
+  GCurrentAsync: TGpJsPromise; // 45: promise whose async frame runs here
   GThrowPending: Boolean;
   GThrowValue: TGpJsValue;
   GReturnPending: Boolean;
@@ -818,6 +843,15 @@ begin
   if GPendingThrowSet then
     Exit(False);
   Result := FailTypeError(AMsg);
+end;
+
+function GpJsMakeTypeErrorValue(const AMsg: string;
+  out AResult: TGpJsValue): Boolean;
+begin
+  FailTypeError(AMsg);
+  Result := GpJsTakePendingThrow(AResult);
+  if not Result then
+    AResult := TGpJsValue.MakeString(AMsg);
 end;
 
 // 44.f completion: canonical typed-array element index for a
@@ -2427,9 +2461,44 @@ begin
       end;
     gpJsNodeAwait:
       begin
-        // 43.f staged: await is the identity until promises (step 45).
+        // 45: await suspends the async frame (this thread parks in
+        // AsyncSuspend) until the awaited promise settles; the
+        // reaction job resumes it as a microtask. Without an async
+        // frame (hand-built ASTs, eval inside generators) await
+        // keeps the staged identity behavior.
         if not EvalNode(Node.Children[0], Env, Value) then
           Exit(False);
+        var Frame := GCurrentAsync;
+        if Frame <> nil then
+        begin
+          var Awaited: TGpJsPromise;
+          if GpJsTryPromise(Value, Awaited) then
+          begin
+            // adopt directly
+          end
+          else
+          begin
+            var Resolved := GpJsPromiseResolveValue(Value,
+              ResolveCtorPrototype(Env, 'Promise'));
+            if not GpJsTryPromise(Resolved, Awaited) then
+              Exit(False);
+          end;
+          Awaited.AwaitValue(Frame);
+          var Mode: Integer;
+          var ResumeVal: TGpJsValue;
+          Frame.AsyncSuspend(Mode, ResumeVal);
+          if Mode = 0 then
+            Value := ResumeVal
+          else
+          begin
+            GThrowPending := True;
+            if Mode = 1 then
+              GThrowValue := ResumeVal
+            else
+              GThrowValue := TGpJsValue.MakeString('async function abandoned');
+            Exit(False);
+          end;
+        end;
       end;
     gpJsNodeTemplateLiteral:
       begin
@@ -3769,6 +3838,17 @@ begin
   end;
 end;
 
+// 45: microtask checkpoint at Eval/Execute task boundaries (not
+// on generator/async body threads, where the loop thread owns
+// draining; the loop's own re-entrancy guard covers handlers that
+// re-enter an entry point).
+procedure DrainJobsAtBoundary(const AHeap: TGpJsGCHeap);
+begin
+  if (AHeap <> nil) and (GCurrentAsync = nil) and
+    (GCurrentGenerator = nil) then
+    AHeap.EventLoop.RunMicrotasks;
+end;
+
 class function TGpJsEvaluator.Eval(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult;
 var
   Value: TGpJsValue;
@@ -3812,6 +3892,7 @@ begin
   finally
     if RootedEnv then
       Heap.RemoveRoot(Env);
+    DrainJobsAtBoundary(Heap);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     ClearPendingThrow;
     GpJsPopGCHeap(PrevHeap);
@@ -3893,6 +3974,7 @@ begin
   finally
     if RootedEnv then
       Heap.RemoveRoot(Env);
+    DrainJobsAtBoundary(Heap);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
   end;
@@ -4142,6 +4224,89 @@ begin
     GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
     FYieldEvent.SetEvent;
+  end;
+end;
+
+constructor TGpJsAsyncThread.CreateSuspended(const APromise: TGpJsPromise);
+begin
+  inherited Create(True);
+  FPromise := APromise;
+end;
+
+procedure TGpJsAsyncThread.Execute;
+begin
+  ThreadMain;
+end;
+
+procedure TGpJsAsyncThread.ThreadMain;
+var
+  CallEnv: IGpJsEnvironment;
+  Completion: TGpJsCompletion;
+  Prepared, OkExec: Boolean;
+  PrevHeap: TGpJsGCHeap;
+  Reason: TGpJsValue;
+begin
+  GCurrentAsync := FPromise;
+  CallEnv := nil;
+  PrevHeap := GpJsPushGCHeap(FPromise.GCHeap);
+  try
+    Prepared := False;
+    OkExec := False;
+    Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+    try
+      Prepared := PrepareCallEnv(FPromise.AsyncFunc, FPromise.AsyncThis,
+        FPromise.AsyncArgs, CallEnv);
+      if Prepared then
+        FPromise.AsyncSetCallEnv(CallEnv);
+      if Prepared then
+        OkExec := ExecStmt(FPromise.AsyncFunc.Body, CallEnv, Completion);
+    except
+      OkExec := False;
+    end;
+    // Settle the returned promise from the body outcome (45):
+    // return adopts through ResolveValue, throw rejects with the
+    // thrown value's identity, infrastructure failures reject
+    // with the pending TypeError.
+    if (not Prepared) or (not OkExec) then
+    begin
+      if GpJsTakePendingThrow(Reason) then
+        FPromise.RejectValue(Reason)
+      else
+      begin
+        var TE: TGpJsValue;
+        FailTypeError('async function execution failed');
+        if GpJsTakePendingThrow(TE) then
+          FPromise.RejectValue(TE)
+        else
+          FPromise.RejectValue(
+            TGpJsValue.MakeString('async function execution failed'));
+      end;
+    end
+    else
+      case Completion.Kind of
+        gpJsCompletionReturn:
+          FPromise.ResolveValue(Completion.Value);
+        gpJsCompletionNormal:
+          FPromise.ResolveValue(TGpJsValue.MakeUndefined);
+        gpJsCompletionThrow:
+          FPromise.RejectValue(Completion.Value);
+      else
+        var TE2: TGpJsValue;
+        FailTypeError('break/continue outside loop or label');
+        if GpJsTakePendingThrow(TE2) then
+          FPromise.RejectValue(TE2)
+        else
+          FPromise.RejectValue(TGpJsValue.MakeString(
+            'break/continue outside loop or label'));
+      end;
+  finally
+    PopEnvRoot(CallEnv);
+    FPromise.AsyncSetCallEnv(nil);
+    if CallEnv <> nil then
+      CallEnv.Shutdown;
+    GCurrentAsync := nil;
+    GpJsPopGCHeap(PrevHeap);
+    FPromise.AsyncSignalDone;
   end;
 end;
 
@@ -4398,9 +4563,37 @@ begin
     if Func.IsGenerator then
     begin
       // 43.f.x: calling a generator function only creates the object;
-      // the body runs on next().
+      // the body runs on next(). (Async generators keep this plain-
+      // generator execution; async-iterator promises are staged.)
       AResult := TGpJsValue.MakeObject(
         TGpJsGeneratorObject.Create(Func, AThis, AArgs));
+      Result := True;
+      Exit;
+    end;
+    if Func.IsAsync then
+    begin
+      // 45: an async call creates its promise, runs the body on a
+      // dedicated thread up to the first await (or completion),
+      // and returns the promise without waiting for later segments.
+      var Proto: IGpJsObject := nil;
+      var CtorVal: TGpJsValue;
+      var CtorObj: IGpJsObject;
+      if (Func.Scope <> nil) and Func.Scope.TryGet('Promise', CtorVal) and
+        Supports(CtorVal.ObjectValue, IGpJsObject, CtorObj) then
+      begin
+        var ProtoVal: TGpJsValue;
+        if CtorObj.TryGet('prototype', ProtoVal) and
+          Supports(ProtoVal.ObjectValue, IGpJsObject, Proto) then
+        begin
+        end;
+      end;
+      var AP: TGpJsPromise := TGpJsPromise.CreateWithProto(Proto);
+      AP.AsyncInit(Func, AThis, AArgs);
+      var AThread := TGpJsAsyncThread.CreateSuspended(AP);
+      AP.AsyncSetThread(AThread);
+      AThread.Start;
+      AP.AsyncWaitSegment;
+      AResult := TGpJsValue.MakeObject(AP);
       Result := True;
       Exit;
     end;
@@ -4453,6 +4646,18 @@ begin
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
   end;
+end;
+
+class function TGpJsEvaluator.CallValue(const AFunc: TGpJsValue;
+  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue): Boolean;
+var
+  F: TGpJsFunction;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  F := nil;
+  Result := TryAsJsFunction(AFunc, F) and
+    TGpJsEvaluator.CallFunction(F, AThis, AArgs, AResult);
 end;
 
 initialization

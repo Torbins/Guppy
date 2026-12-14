@@ -21,6 +21,8 @@ uses
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
   Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
@@ -47,8 +49,11 @@ begin
     Check(Realm.GlobalObject <> nil, 'global object');
     Check(Realm.GlobalScope <> nil, 'global scope');
     Check(Realm.GlobalScope.Parent = nil, 'global scope root');
-    // 44.f + completion: globalThis + this + 48 built-in globals.
-    Check(Realm.GlobalScope.BindingCount = 50, 'global bindings incl built-ins');
+    // 44.f + completion: globalThis + this + 48 built-in globals;
+    // 45 adds Promise + queueMicrotask/setTimeout/clearTimeout/
+    // setInterval/clearInterval/requestAnimationFrame/
+    // cancelAnimationFrame (8 more).
+    Check(Realm.GlobalScope.BindingCount = 58, 'global bindings incl built-ins');
     Check(Realm.GlobalScope.Has('globalThis'), 'globalThis binding');
     Check(Realm.GlobalScope.TryGet('globalThis', V), 'globalThis value');
     Check(V.Kind = gpJsValueObject, 'globalThis object kind');

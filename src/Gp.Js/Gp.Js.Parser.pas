@@ -77,7 +77,7 @@ type
     gpJsNodeClassExpr,       // same layout; Text may be ''
     gpJsNodeClassMember,     // Text = method|constructor|get|set|field|static* ; Children = [keyNode, valueNode]
     gpJsNodeSuper,           // `super` (member/call base, staged home-object handling)
-    gpJsNodeAwait,           // Children[0] = operand (staged identity until promises, step 45)
+    gpJsNodeAwait,           // Children[0] = operand (45: suspends the async frame until it settles)
     gpJsNodeObjectPattern,   // Children = gpJsNodePatternProperty
     gpJsNodeArrayPattern,    // Children = targets/WithDefault/Spread/Invalid holes
     gpJsNodePatternProperty, // Text = 'rest' for rest; Children = [keyNode, target, defaultExpr?]

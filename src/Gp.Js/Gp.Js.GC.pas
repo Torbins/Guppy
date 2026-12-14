@@ -15,6 +15,7 @@ interface
 uses
   System.Generics.Collections,
   System.SyncObjs,
+  Gp.EventLoop,
   Gp.Js.Value;
 
 const
@@ -76,6 +77,10 @@ type
     FRemembered: TList<IGpJsGCObject>;
     FRememberedSet: TDictionary<TObject, Boolean>;
     FLock: TCriticalSection;
+    // 45: this heap's job/timer loop (13.c), created lazily by the
+    // EventLoop getter and freed with the heap. One loop per heap
+    // is one loop per realm (realms own one heap).
+    FEventLoop: TGpEventLoop;
     FYoungCount: Integer;
     FOldCount: Integer;
     FYoungThreshold: Integer;
@@ -85,6 +90,7 @@ type
     function CollectInternal(const AMinor: Boolean): Integer;
     function GetYoungCount: Integer;
     function GetOldCount: Integer;
+    function GetEventLoop: TGpEventLoop;
   public
     constructor Create;
     destructor Destroy; override;
@@ -120,6 +126,8 @@ type
     property OldCount: Integer read GetOldCount;
     property YoungThreshold: Integer read FYoungThreshold write FYoungThreshold;
     property OldThreshold: Integer read FOldThreshold write FOldThreshold;
+    // 45: job/timer loop for this heap's realm (lazily created).
+    property EventLoop: TGpEventLoop read GetEventLoop;
   end;
 
   // The heap constructors register into (threadvar, set by evaluator
@@ -136,6 +144,13 @@ type
   procedure GpJsGCBarrierValue(const ASource: IGpJsGCObject; const AValue: TGpJsValue);
   procedure GpJsGCBarrierObject(const ASource, ATarget: IGpJsGCObject);
 
+  // 45: loop for heap-less executions (no current heap): one shared
+  // lazily created loop, freed at unit finalization. Heap-bound
+  // work uses Heap.EventLoop instead.
+  function GpJsDefaultEventLoop: TGpEventLoop;
+  // Current heap's loop, or the default loop when heap-less.
+  function GpJsCurrentEventLoop: TGpEventLoop;
+
 implementation
 
 uses
@@ -143,6 +158,24 @@ uses
 
 threadvar
   GCurrentGCHeap: TGpJsGCHeap;
+
+var
+  GDefaultEventLoop: TGpEventLoop;
+
+function GpJsDefaultEventLoop: TGpEventLoop;
+begin
+  if GDefaultEventLoop = nil then
+    GDefaultEventLoop := TGpEventLoop.Create;
+  Result := GDefaultEventLoop;
+end;
+
+function GpJsCurrentEventLoop: TGpEventLoop;
+begin
+  if GCurrentGCHeap <> nil then
+    Result := GCurrentGCHeap.EventLoop
+  else
+    Result := GpJsDefaultEventLoop;
+end;
 
 type
   // Manual single-owner lifetime (created and Freed by CollectInternal
@@ -193,6 +226,10 @@ begin
   // touch the heap after its lists are freed.
   for I := 0 to FRecords.Count - 1 do
     FRecords[I].Obj.ClearGCEdges;
+  // Edge clearing joins suspended async threads (45), which may
+  // queue jobs on this loop; free it only after every edge is gone.
+  FEventLoop.Free;
+  FEventLoop := nil;
   FRecords.Free;
   FIndex.Free;
   FRoots.Free;
@@ -356,6 +393,13 @@ end;
 function TGpJsGCHeap.GetRegisteredCount: Integer;
 begin
   Result := FRecords.Count;
+end;
+
+function TGpJsGCHeap.GetEventLoop: TGpEventLoop;
+begin
+  if FEventLoop = nil then
+    FEventLoop := TGpEventLoop.Create;
+  Result := FEventLoop;
 end;
 
 function TGpJsGCHeap.GetYoungCount: Integer;
@@ -573,5 +617,11 @@ begin
   if AValue.IsObject and Supports(AValue.ObjectValue, IGpJsGCObject, GCObj) then
     GpJsGCBarrierObject(ASource, GCObj);
 end;
+
+initialization
+
+finalization
+  GDefaultEventLoop.Free;
+  GDefaultEventLoop := nil;
 
 end.

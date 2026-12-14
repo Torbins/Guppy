@@ -148,6 +148,45 @@ begin
     Loop.RunUntilIdle;   // must not raise
     Check(Log.Joined = 'after,', 'exception swallowed, loop continues');
 
+    // 45: SetInterval reschedules from the previous due time, so a
+    // clock jump fires every missed occurrence; ClearTimeout stops it.
+    Log.Items := nil;
+    var intervalId: Integer;
+    intervalId := Loop.SetInterval(procedure begin Log.Add('tick'); end, 10);
+    Loop.AdvanceTimeMs(35);
+    Check(Log.Joined = 'tick,tick,tick,', 'interval fires at 10/20/30 in a jump');
+    Loop.ClearTimeout(intervalId);
+    Loop.AdvanceTimeMs(50);
+    Check(Log.Joined = 'tick,tick,tick,', 'cleared interval stays cleared');
+    Check(Loop.PendingTimerCount = 0, 'no pending interval after clear');
+
+    // interval callback that clears itself runs exactly until cleared
+    Log.Items := nil;
+    var selfId: Integer;
+    var selfCount: Integer;
+    selfCount := 0;
+    selfId := Loop.SetInterval(
+      procedure
+      begin
+        Inc(selfCount);
+        if selfCount >= 2 then
+          Loop.ClearTimeout(selfId);
+      end, 5);
+    Loop.AdvanceTimeMs(100);
+    Check(selfCount = 2, 'self-clearing interval stops at 2');
+
+    // RunMicrotasks drains only microtasks (no timers/macrotasks)
+    Log.Items := nil;
+    Loop.QueueMicrotask(procedure begin Log.Add('m'); end);
+    Loop.PostTask(procedure begin Log.Add('macro'); end);
+    Loop.SetTimeout(procedure begin Log.Add('timer'); end, 0);
+    Loop.RunMicrotasks;
+    Check(Log.Joined = 'm,', 'RunMicrotasks runs microtasks only');
+    Check((Loop.PendingTaskCount = 1) and (Loop.PendingTimerCount = 1),
+      'macrotask and timer still pending after RunMicrotasks');
+    Loop.RunUntilIdle;
+    Check(Pos('macro', Log.Joined) > 0, 'remaining work runs on RunUntilIdle');
+
     Writeln('PASS');
   finally
     Log.Free;

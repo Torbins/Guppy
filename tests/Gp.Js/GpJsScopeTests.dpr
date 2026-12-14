@@ -13,6 +13,7 @@ uses
   System.SysUtils,
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas';

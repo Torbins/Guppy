@@ -32,6 +32,8 @@ uses
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
   Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',

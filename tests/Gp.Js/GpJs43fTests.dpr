@@ -11,10 +11,9 @@ program GpJs43fTests;
 
 { 43.f: classes (ctor/methods/statics/fields/get-set, extends+super,
   static blocks), destructuring (declaration/assignment/for-of,
-  defaults, rest, holes), async/await syntax (staged synchronous
-  execution until promises in 45), module syntax (import/export parse;
-  linking staged), generators recognized-and-rejected (execution
-  needs a resumable evaluator). }
+  defaults, rest, holes), async/await syntax (execution is step 45:
+  calls return promises, covered in GpJs45Tests), module syntax
+  (import/export parse; linking staged), generators (43.f.x). }
 
 uses
   System.Math,
@@ -29,6 +28,8 @@ uses
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
   Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
   Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
   Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
@@ -118,16 +119,6 @@ begin
   Check(TryAsFunction(V, Result), 'is function: ' + AName);
 end;
 
-function CallNum(const AFunc: TGpJsFunction; const AArgs: TArray<TGpJsValue>): Double;
-var
-  Res: TGpJsValue;
-begin
-  Check(TGpJsEvaluator.CallFunction(AFunc, TGpJsValue.MakeUndefined, AArgs, Res),
-    'call succeeds');
-  Check(Res.Kind = gpJsValueNumber, 'call returns number');
-  Result := Res.Number;
-end;
-
 begin
   ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
@@ -201,16 +192,20 @@ begin
     CheckExecNum('var tot = 0; for (const {v} of [{v: 1}, {v: 2}]) tot = tot + v; tot', 3,
       'for-of pattern declaration');
 
-    // ---- async syntax (staged synchronous execution) ----
+    // ---- async/await (45: calls return promises) ----
     ExecOk('async function af() { return 5; }');
     Check(DefinedFunction('af').IsAsync, 'async function flag');
-    Check(CallNum(DefinedFunction('af'), nil) = 5, 'async call staged-sync result');
-    ExecOk('async function aw() { var v = await 41; return v + 1; }');
-    Check(CallNum(DefinedFunction('aw'), nil) = 42, 'await is identity (staged)');
-    ExecOk('var aaf = async (x) => x + 1;');
+    Check(EvalOk('af() instanceof Promise').BooleanValue,
+      'async call returns a Promise (45)');
+    ExecOk('var afv = 0; af().then(function(v) { afv = v; });');
+    CheckExecNum('afv', 5, 'async return value resolves the promise');
+    ExecOk('async function aw() { var v = await 41; return v + 1; }' +
+      ' var awv = 0; aw().then(function(v) { awv = v; });');
+    CheckExecNum('awv', 42, 'await resumes with the resolved value (45)');
+    ExecOk('var aaf = async (x) => x + 1; var aav = 0;' +
+      ' aaf(1).then(function(v) { aav = v; });');
     Check(DefinedFunction('aaf').IsAsync and DefinedFunction('aaf').IsArrow, 'async arrow flags');
-    Check(CallNum(DefinedFunction('aaf'), TArray<TGpJsValue>.Create(TGpJsValue.MakeNumber(1))) = 2,
-      'async arrow call');
+    CheckExecNum('aav', 2, 'async arrow call resolves its promise');
     Check(not TGpJsParser.ParseProgram('var q = await 1;').IsOk, 'await outside async rejected');
 
     // ---- generators (43.f.x execution) ----

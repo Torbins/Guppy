@@ -38,7 +38,7 @@ type
     FRestIndex: Integer;              // -1 when there is no rest parameter
     FIsArrow: Boolean;
     FIsMethod: Boolean;               // object-literal method: no prototype, not a constructor
-    FIsAsync: Boolean;                // 43.f: async syntax (staged sync execution, promises are step 45)
+    FIsAsync: Boolean;                // 43.f syntax; 45: calls return TGpJsPromise via the evaluator async frame
     FIsClass: Boolean;                // 43.f: class constructor function
     FIsDerived: Boolean;              // extends a non-null superclass
     FSuperConstructor: TGpJsObject;   // superclass constructor object (nil for base/null)
@@ -62,7 +62,7 @@ type
     procedure SetParamInfo(const ADefaults: TArray<TGpJsAst>;
       const ARestIndex: Integer; const AIsArrow: Boolean;
       const AFunctionLength: Integer; const AIsMethod: Boolean = False);
-    // 43.f: mark async (staged) and/or attach class information.
+    // 43.f: mark async and/or attach class information.
     procedure SetAsync(const AValue: Boolean);
     procedure SetClassInfo(const ASuperConstructor: TGpJsObject;
       const ADerived: Boolean;

@@ -13,6 +13,7 @@ unit Gp.Js.Realm;
 interface
 
 uses
+  Gp.EventLoop,
   Gp.Js.Builtins,
   Gp.Js.GC,
   Gp.Js.Objects,
@@ -29,6 +30,7 @@ type
     FGlobalScope: IGpJsScope;
     FHeap: TGpJsGCHeap;
     FBuiltins: TGpJsBuiltins;
+    function GetEventLoop: TGpEventLoop;
   public
     constructor Create;
     destructor Destroy; override;
@@ -38,6 +40,9 @@ type
     property Heap: TGpJsGCHeap read FHeap;
     // 44.f: installed built-in constructors/prototypes.
     property Builtins: TGpJsBuiltins read FBuiltins;
+    // 45: this realm's job/timer loop (the heap's loop, created
+    // lazily; promises, microtasks and timers pump through it).
+    property EventLoop: TGpEventLoop read GetEventLoop;
   end;
 
 implementation
@@ -68,6 +73,11 @@ begin
   // 44.f: built-ins (constructors, prototypes, Math/JSON, globals),
   // created under this realm's heap and rooted through the globals.
   TGpJsBuiltins.Install(FHeap, FGlobalScope, FGlobalObject, FBuiltins);
+end;
+
+function TGpJsRealm.GetEventLoop: TGpEventLoop;
+begin
+  Result := FHeap.EventLoop;
 end;
 
 destructor TGpJsRealm.Destroy;

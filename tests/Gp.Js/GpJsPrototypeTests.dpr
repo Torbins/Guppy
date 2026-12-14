@@ -14,6 +14,7 @@ uses
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

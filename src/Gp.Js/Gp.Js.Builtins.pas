@@ -14,8 +14,10 @@ interface
 
 uses
   System.Generics.Collections,
+  Gp.EventLoop,
   Gp.Js.GC,
   Gp.Js.Objects,
+  Gp.Js.Promise,
   Gp.Js.Scope,
   Gp.Js.Value;
 
@@ -69,6 +71,13 @@ type
     FWeakMapCtorVal: TGpJsValue;
     FWeakSetCtorVal: TGpJsValue;
     FErrorSubclassVals: TArray<TGpJsValue>;
+    // 45: Promise constructor/prototype + the heap's event loop
+    // (timers, queueMicrotask, requestAnimationFrame).
+    FPromiseCtor: IGpJsObject;
+    FPromiseProto: IGpJsObject;
+    FEventLoop: TGpEventLoop;
+    FRafTimers: TDictionary<Integer, Integer>;
+    FNextRafId: Integer;
     procedure Build;
     procedure InstallObject;
     procedure InstallFunction;
@@ -81,6 +90,12 @@ type
     procedure InstallRegExp;
     procedure InstallDate;
     procedure InstallTypedArrays;
+    procedure InstallPromise;
+    // 45: AggregateError(errors, message) for Promise.any.
+    function MakeAggregateError(const AErrors: TArray<TGpJsValue>): TGpJsValue;
+    // 45: shared Promise.all/race/allSettled/any body.
+    function PromiseCombinator(const AKind: Integer;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
     procedure InstallIntl;
     // 44.f completion: ArraySpeciesCreate for typed arrays —
     // honors a custom @@species when it returns a typed array of
@@ -109,6 +124,10 @@ type
     property SetPrototype: IGpJsObject read FSetProto;
     property DatePrototype: IGpJsObject read FDateProto;
     property ErrorPrototype: IGpJsObject read FErrorProto;
+    property PromisePrototype: IGpJsObject read FPromiseProto;
+    property PromiseConstructor: IGpJsObject read FPromiseCtor;
+    // 45: the heap's job/timer loop (pump from Pascal).
+    property EventLoop: TGpEventLoop read FEventLoop;
     property ArrayBufferPrototype: IGpJsObject read FArrayBufferProto;
     property TypedArrayPrototype: IGpJsObject read FTypedArrayProto;
     property DataViewPrototype: IGpJsObject read FDataViewProto;
@@ -898,6 +917,7 @@ end;
 
 destructor TGpJsBuiltins.Destroy;
 begin
+  FRafTimers.Free;
   FSymbolKeys.Free;
   inherited Destroy;
 end;
@@ -910,6 +930,8 @@ var
 begin
   ABuiltins := TGpJsBuiltins.Create;
   ABuiltins.FSymbolKeys := TDictionary<string, TGpJsValue>.Create;
+  ABuiltins.FRafTimers := TDictionary<Integer, Integer>.Create;
+  ABuiltins.FEventLoop := AHeap.EventLoop;
   ABuiltins.FGlobalScope := AScope;
   PrevHeap := GpJsPushGCHeap(AHeap);
   try
@@ -1015,6 +1037,7 @@ begin
   InstallRegExp;
   InstallDate;
   InstallTypedArrays;
+  InstallPromise;
   InstallIntl;
 end;
 
@@ -11027,6 +11050,626 @@ begin
   FIntlVal := TGpJsValue.MakeObject(IntlObj);
 end;
 
+// ---- 45: Promise ----
+
+type
+  // Shared state for Promise.all/race/allSettled/any (45).
+  // Kind: 0 all, 1 race, 2 allSettled, 3 any. Interfaced so the
+  // per-item native handlers keep it alive until they settle.
+  // The state is held through this interface everywhere (the
+  // combinator local and the handler closures): typed as the raw
+  // class, assignments would not AddRef and the state would leak.
+  IGpJsPromiseCombState = interface
+    ['{B45C0001-0001-4001-9001-000000000045}']
+    function GetKind: Integer;
+    procedure SetKind(const AValue: Integer);
+    function GetRemaining: Integer;
+    procedure SetRemaining(const AValue: Integer);
+    function GetTotal: Integer;
+    procedure SetTotal(const AValue: Integer);
+    function GetCapability: TGpJsPromise;
+    procedure SetCapability(const AValue: TGpJsPromise);
+    function GetResults: IGpJsObject;
+    procedure SetResults(const AValue: IGpJsObject);
+    function GetErrors: TArray<TGpJsValue>;
+    procedure SetErrors(const AValue: TArray<TGpJsValue>);
+    function GetBuiltins: TGpJsBuiltins;
+    procedure SetBuiltins(const AValue: TGpJsBuiltins);
+    procedure FinishArray;
+    // Drop every strong edge once the capability has settled, so
+    // the state (captured by the per-item handlers) can die with
+    // them instead of forming a retention cycle through Results.
+    procedure Detach;
+    property Kind: Integer read GetKind write SetKind;
+    property Remaining: Integer read GetRemaining write SetRemaining;
+    property Total: Integer read GetTotal write SetTotal;
+    property Capability: TGpJsPromise read GetCapability write SetCapability;
+    property Results: IGpJsObject read GetResults write SetResults;
+    property Errors: TArray<TGpJsValue> read GetErrors write SetErrors;
+    property Builtins: TGpJsBuiltins read GetBuiltins write SetBuiltins;
+  end;
+
+  TJsPromiseCombState = class(TInterfacedObject, IGpJsPromiseCombState)
+  strict private
+    FKind: Integer;
+    FRemaining: Integer;
+    FTotal: Integer;
+    FCapability: TGpJsPromise;
+    FResults: IGpJsObject;
+    FErrors: TArray<TGpJsValue>;
+    FBuiltins: TGpJsBuiltins;
+    function GetKind: Integer;
+    procedure SetKind(const AValue: Integer);
+    function GetRemaining: Integer;
+    procedure SetRemaining(const AValue: Integer);
+    function GetTotal: Integer;
+    procedure SetTotal(const AValue: Integer);
+    function GetCapability: TGpJsPromise;
+    procedure SetCapability(const AValue: TGpJsPromise);
+    function GetResults: IGpJsObject;
+    procedure SetResults(const AValue: IGpJsObject);
+    function GetErrors: TArray<TGpJsValue>;
+    procedure SetErrors(const AValue: TArray<TGpJsValue>);
+    function GetBuiltins: TGpJsBuiltins;
+    procedure SetBuiltins(const AValue: TGpJsBuiltins);
+  public
+    procedure FinishArray;
+    procedure Detach;
+    property Kind: Integer read GetKind write SetKind;
+    property Remaining: Integer read GetRemaining write SetRemaining;
+    property Total: Integer read GetTotal write SetTotal;
+    property Capability: TGpJsPromise read GetCapability write SetCapability;
+    property Results: IGpJsObject read GetResults write SetResults;
+    property Errors: TArray<TGpJsValue> read GetErrors write SetErrors;
+    property Builtins: TGpJsBuiltins read GetBuiltins write SetBuiltins;
+  end;
+
+function TJsPromiseCombState.GetKind: Integer;
+begin
+  Result := FKind;
+end;
+
+procedure TJsPromiseCombState.SetKind(const AValue: Integer);
+begin
+  FKind := AValue;
+end;
+
+function TJsPromiseCombState.GetRemaining: Integer;
+begin
+  Result := FRemaining;
+end;
+
+procedure TJsPromiseCombState.SetRemaining(const AValue: Integer);
+begin
+  FRemaining := AValue;
+end;
+
+function TJsPromiseCombState.GetTotal: Integer;
+begin
+  Result := FTotal;
+end;
+
+procedure TJsPromiseCombState.SetTotal(const AValue: Integer);
+begin
+  FTotal := AValue;
+end;
+
+function TJsPromiseCombState.GetCapability: TGpJsPromise;
+begin
+  Result := FCapability;
+end;
+
+procedure TJsPromiseCombState.SetCapability(const AValue: TGpJsPromise);
+begin
+  FCapability := AValue;
+end;
+
+function TJsPromiseCombState.GetResults: IGpJsObject;
+begin
+  Result := FResults;
+end;
+
+procedure TJsPromiseCombState.SetResults(const AValue: IGpJsObject);
+begin
+  FResults := AValue;
+end;
+
+function TJsPromiseCombState.GetErrors: TArray<TGpJsValue>;
+begin
+  Result := FErrors;
+end;
+
+procedure TJsPromiseCombState.SetErrors(const AValue: TArray<TGpJsValue>);
+begin
+  FErrors := AValue;
+end;
+
+function TJsPromiseCombState.GetBuiltins: TGpJsBuiltins;
+begin
+  Result := FBuiltins;
+end;
+
+procedure TJsPromiseCombState.SetBuiltins(const AValue: TGpJsBuiltins);
+begin
+  FBuiltins := AValue;
+end;
+
+procedure TJsPromiseCombState.Detach;
+begin
+  Results := nil;
+  Errors := nil;
+  Capability := nil;
+end;
+
+procedure TJsPromiseCombState.FinishArray;
+begin
+  // Indexed stores do not grow the staged array-like length.
+  Results.DefineOwnProperty('length', TGpJsValue.MakeNumber(Total),
+    True, False, False);
+end;
+
+// Per-item handler factories: parameters are captured per call,
+// unlike a loop variable shared by every closure (45).
+function MakeCombFulfilled(const St: IGpJsPromiseCombState;
+  const Idx: Integer): TGpJsValue;
+begin
+  Result := NativeVal('',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult2: TGpJsValue): Boolean
+    var
+      V: TGpJsValue;
+      Entry: IGpJsObject;
+    begin
+      AResult2 := TGpJsValue.MakeUndefined;
+      Result := True;
+      V := ArgAt(AArgs, 0);
+      case St.Kind of
+        0:
+          begin
+            St.Results.SetProperty(IntToStr(Idx), V);
+            St.Remaining := St.Remaining - 1;
+            if St.Remaining = 0 then
+            begin
+              St.FinishArray;
+              St.Capability.ResolveValue(TGpJsValue.MakeObject(St.Results));
+              St.Detach;
+            end;
+          end;
+        1, 3:
+          begin
+            St.Capability.ResolveValue(V);
+            St.Detach;
+          end;
+        2:
+          begin
+            Entry := NewPlainObject(St.Builtins.FObjectProto);
+            Entry.DefineOwnProperty('status',
+              TGpJsValue.MakeString('fulfilled'), True, True, True);
+            Entry.DefineOwnProperty('value', V, True, True, True);
+            St.Results.SetProperty(IntToStr(Idx), TGpJsValue.MakeObject(Entry));
+            St.Remaining := St.Remaining - 1;
+            if St.Remaining = 0 then
+            begin
+              St.FinishArray;
+              St.Capability.ResolveValue(TGpJsValue.MakeObject(St.Results));
+              St.Detach;
+            end;
+          end;
+      end;
+    end, 1);
+end;
+
+function MakeCombRejected(const St: IGpJsPromiseCombState;
+  const Idx: Integer): TGpJsValue;
+begin
+  Result := NativeVal('',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult2: TGpJsValue): Boolean
+    var
+      Reason: TGpJsValue;
+      Entry: IGpJsObject;
+    begin
+      AResult2 := TGpJsValue.MakeUndefined;
+      Result := True;
+      Reason := ArgAt(AArgs, 0);
+      case St.Kind of
+        0, 1:
+          begin
+            St.Capability.RejectValue(Reason);
+            St.Detach;
+          end;
+        2:
+          begin
+            Entry := NewPlainObject(St.Builtins.FObjectProto);
+            Entry.DefineOwnProperty('status',
+              TGpJsValue.MakeString('rejected'), True, True, True);
+            Entry.DefineOwnProperty('reason', Reason, True, True, True);
+            St.Results.SetProperty(IntToStr(Idx), TGpJsValue.MakeObject(Entry));
+            St.Remaining := St.Remaining - 1;
+            if St.Remaining = 0 then
+            begin
+              St.FinishArray;
+              St.Capability.ResolveValue(TGpJsValue.MakeObject(St.Results));
+              St.Detach;
+            end;
+          end;
+        3:
+          begin
+            St.Errors[Idx] := Reason;
+            St.Remaining := St.Remaining - 1;
+            if St.Remaining = 0 then
+            begin
+              St.Capability.RejectValue(
+                St.Builtins.MakeAggregateError(St.Errors));
+              St.Detach;
+            end;
+          end;
+      end;
+    end, 1);
+end;
+
+function TGpJsBuiltins.MakeAggregateError(
+  const AErrors: TArray<TGpJsValue>): TGpJsValue;
+var
+  CtorVal: TGpJsValue;
+  I: Integer;
+  Res: TGpJsValue;
+begin
+  CtorVal := TGpJsValue.MakeObject(FErrorCtor);
+  for I := 0 to High(ERROR_NAMES) do
+    if ERROR_NAMES[I] = 'AggregateError' then
+      CtorVal := FErrorSubclassVals[I];
+  if CallValue(CtorVal, TGpJsValue.MakeUndefined,
+    TArray<TGpJsValue>.Create(MakeArrayVal(Self, AErrors),
+      TGpJsValue.MakeString('All promises were rejected')), Res) and
+    Res.IsObject then
+    Result := Res
+  else
+    Result := TGpJsValue.MakeString('All promises were rejected');
+end;
+
+// Shared combinator body for all/race/allSettled/any.
+function TGpJsBuiltins.PromiseCombinator(const AKind: Integer;
+  const AArgs: TArray<TGpJsValue>;
+    out AResult: TGpJsValue): Boolean;
+  var
+    Items: TArray<TGpJsValue>;
+    Cap: TGpJsPromise;
+    S: IGpJsPromiseCombState;
+    I: Integer;
+    ItemPromise: TGpJsPromise;
+    ItemVal: TGpJsValue;
+  begin
+    Result := False;
+    AResult := TGpJsValue.MakeUndefined;
+    Cap := TGpJsPromise.CreateWithProto(FPromiseProto, FEventLoop);
+    AResult := TGpJsValue.MakeObject(Cap);
+    Result := True;
+    if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
+    begin
+      // Spec: iterator failure rejects the capability (the
+      // native call itself does not throw).
+      var Reason: TGpJsValue;
+      if GpJsTakePendingThrow(Reason) then
+        Cap.RejectValue(Reason)
+      else
+      begin
+        var TE: TGpJsValue;
+        if GpJsMakeTypeErrorValue('Promise combinator argument is not iterable', TE) then
+          Cap.RejectValue(TE)
+        else
+          Cap.RejectValue(TGpJsValue.MakeString(
+            'Promise combinator argument is not iterable'));
+      end;
+      Exit;
+    end;
+    if Length(Items) = 0 then
+    begin
+      case AKind of
+        0, 2: Cap.ResolveValue(MakeArrayVal(Self, nil));
+        3: Cap.RejectValue(MakeAggregateError(nil));
+      else
+        // race with no items stays pending
+      end;
+      Exit;
+    end;
+    S := TJsPromiseCombState.Create;
+    S.Kind := AKind;
+    S.Total := Length(Items);
+    S.Remaining := Length(Items);
+    S.Capability := Cap;
+    S.Builtins := Self;
+    var ErrArr: TArray<TGpJsValue>;
+    SetLength(ErrArr, Length(Items));
+    S.Errors := ErrArr;
+    if AKind <> 1 then
+    begin
+      var ArrVal := MakeArrayVal(Self, nil);
+      var ArrObj: IGpJsObject := nil;
+      if TryAsObj(ArrVal, ArrObj) then
+        S.Results := ArrObj;
+    end;
+    for I := 0 to High(Items) do
+    begin
+      var ItemResolved := GpJsPromiseResolveValue(Items[I], FPromiseProto);
+      if not GpJsTryPromise(ItemResolved, ItemPromise) then
+        Continue;
+      ItemPromise.ThenValue(MakeCombFulfilled(S, I),
+        MakeCombRejected(S, I), FPromiseProto);
+    end;
+  end;
+
+procedure TGpJsBuiltins.InstallPromise;
+
+var
+  CtorObj: TGpJsNativeFunction;
+  ProtoObj: IGpJsObject;
+begin
+  CtorObj := TGpJsNativeFunction.Create('Promise',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      ExecVal: TGpJsValue;
+      ThisObj: IGpJsObject;
+      P: TGpJsPromise;
+      ResolveVal, RejectVal: TGpJsValue;
+      Dummy: TGpJsValue;
+      Reason: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      ExecVal := ArgAt(AArgs, 0);
+      var ExecFn: TGpJsFunction;
+      if not TryAsFunc(ExecVal, ExecFn) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'Promise executor is not callable');
+        Exit;
+      end;
+      if not TryAsObj(AThis, ThisObj) or
+        (ThisObj.Prototype <> Self.FPromiseProto) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'Promise constructor cannot be invoked without new');
+        Exit;
+      end;
+      P := TGpJsPromise.CreateWithProto(Self.FPromiseProto, Self.FEventLoop);
+      ResolveVal := NativeVal('resolve',
+        function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+          out AResult2: TGpJsValue): Boolean
+        var
+          V: TGpJsValue;
+        begin
+          AResult2 := TGpJsValue.MakeUndefined;
+          Result := True;
+          V := TGpJsValue.MakeUndefined;
+          if Length(AArgs2) > 0 then
+            V := AArgs2[0];
+          P.ResolveValue(V);
+        end, 1);
+      RejectVal := NativeVal('reject',
+        function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+          out AResult2: TGpJsValue): Boolean
+        var
+          V: TGpJsValue;
+        begin
+          AResult2 := TGpJsValue.MakeUndefined;
+          Result := True;
+          V := TGpJsValue.MakeUndefined;
+          if Length(AArgs2) > 0 then
+            V := AArgs2[0];
+          P.RejectValue(V);
+        end, 1);
+      if not TGpJsEvaluator.CallFunction(ExecFn, TGpJsValue.MakeUndefined,
+        TArray<TGpJsValue>.Create(ResolveVal, RejectVal), Dummy) then
+      begin
+        if GpJsTakePendingThrow(Reason) then
+          P.RejectValue(Reason)
+        else
+          P.RejectValue(TGpJsValue.MakeString('Promise executor threw'));
+      end;
+      AResult := TGpJsValue.MakeObject(P);
+    end, 1);
+  CtorObj.SetConstructible(True);
+  FPromiseCtor := CtorObj;
+  CtorObj.TrySetPrototype(FFunctionProto);
+  ProtoObj := TGpJsObject.Create;
+  FPromiseProto := ProtoObj;
+  FinishCtor(FPromiseCtor, FPromiseProto, FObjectProto);
+
+  DefMethod(ProtoObj, 'then',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      P: TGpJsPromise;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not GpJsTryPromise(AThis, P) then
+        Exit(False);
+      AResult := TGpJsValue.MakeObject(
+        P.ThenValue(ArgAt(AArgs, 0), ArgAt(AArgs, 1), P.Prototype));
+      Result := True;
+    end, 2);
+  DefMethod(ProtoObj, 'catch',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      P: TGpJsPromise;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not GpJsTryPromise(AThis, P) then
+        Exit(False);
+      AResult := TGpJsValue.MakeObject(
+        P.ThenValue(TGpJsValue.MakeUndefined, ArgAt(AArgs, 0), P.Prototype));
+      Result := True;
+    end, 1);
+  DefMethod(ProtoObj, 'finally',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      P: TGpJsPromise;
+      OnFin: TGpJsValue;
+      FinFn: TGpJsFunction;
+      B: TGpJsBuiltins;
+      WrapF, WrapR: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if not GpJsTryPromise(AThis, P) then
+        Exit(False);
+      OnFin := ArgAt(AArgs, 0);
+      if not TryAsFunc(OnFin, FinFn) then
+      begin
+        AResult := TGpJsValue.MakeObject(
+          P.ThenValue(TGpJsValue.MakeUndefined,
+            TGpJsValue.MakeUndefined, P.Prototype));
+        Result := True;
+        Exit;
+      end;
+      B := Self;
+      WrapF := NativeVal('',
+        function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+          out AResult2: TGpJsValue): Boolean
+        var
+          FinRes, Orig: TGpJsValue;
+          FP: TGpJsPromise;
+          OrigCap: TGpJsValue;
+        begin
+          AResult2 := TGpJsValue.MakeUndefined;
+          Orig := ArgAt(AArgs2, 0);
+          if not TGpJsEvaluator.CallFunction(FinFn,
+            TGpJsValue.MakeUndefined, nil, FinRes) then
+            Exit(False);
+          var FinPromiseVal := GpJsPromiseResolveValue(FinRes,
+            B.FPromiseProto);
+          if not GpJsTryPromise(FinPromiseVal, FP) then
+            Exit(False);
+          AResult2 := TGpJsValue.MakeObject(FP.ThenValue(
+            NativeVal('',
+              function(const AThis3: TGpJsValue;
+                const AArgs3: TArray<TGpJsValue>;
+                out AResult3: TGpJsValue): Boolean
+              begin
+                AResult3 := Orig;
+                Result := True;
+              end, 1),
+            NativeVal('',
+              function(const AThis3: TGpJsValue;
+                const AArgs3: TArray<TGpJsValue>;
+                out AResult3: TGpJsValue): Boolean
+              begin
+                AResult3 := TGpJsValue.MakeUndefined;
+                GpJsSetPendingThrow(ArgAt(AArgs3, 0));
+                Result := False;
+              end, 1), B.FPromiseProto));
+          Result := True;
+        end, 1);
+      WrapR := NativeVal('',
+        function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+          out AResult2: TGpJsValue): Boolean
+        var
+          FinRes, OrigReason: TGpJsValue;
+          FP: TGpJsPromise;
+        begin
+          AResult2 := TGpJsValue.MakeUndefined;
+          OrigReason := ArgAt(AArgs2, 0);
+          if not TGpJsEvaluator.CallFunction(FinFn,
+            TGpJsValue.MakeUndefined, nil, FinRes) then
+            Exit(False);
+          var FinPromiseVal := GpJsPromiseResolveValue(FinRes,
+            B.FPromiseProto);
+          if not GpJsTryPromise(FinPromiseVal, FP) then
+            Exit(False);
+          AResult2 := TGpJsValue.MakeObject(FP.ThenValue(
+            NativeVal('',
+              function(const AThis3: TGpJsValue;
+                const AArgs3: TArray<TGpJsValue>;
+                out AResult3: TGpJsValue): Boolean
+              begin
+                AResult3 := TGpJsValue.MakeUndefined;
+                GpJsSetPendingThrow(OrigReason);
+                Result := False;
+              end, 1),
+            NativeVal('',
+              function(const AThis3: TGpJsValue;
+                const AArgs3: TArray<TGpJsValue>;
+                out AResult3: TGpJsValue): Boolean
+              begin
+                AResult3 := TGpJsValue.MakeUndefined;
+                GpJsSetPendingThrow(ArgAt(AArgs3, 0));
+                Result := False;
+              end, 1), B.FPromiseProto));
+          Result := True;
+        end, 1);
+      AResult := TGpJsValue.MakeObject(
+        P.ThenValue(WrapF, WrapR, P.Prototype));
+      Result := True;
+    end, 1);
+  ProtoObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Promise'), False, False, True);
+
+  DefData(FPromiseCtor, 'resolve',
+    NativeVal('resolve',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        X: TGpJsValue;
+        Existing: TGpJsPromise;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        X := ArgAt(AArgs, 0);
+        if GpJsTryPromise(X, Existing) and
+          (Existing.Prototype = Self.FPromiseProto) then
+        begin
+          AResult := X;
+          Exit;
+        end;
+        AResult := GpJsPromiseResolveValue(X, Self.FPromiseProto);
+      end, 1), True, False, True);
+  DefData(FPromiseCtor, 'reject',
+    NativeVal('reject',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        P: TGpJsPromise;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Result := True;
+        P := TGpJsPromise.CreateWithProto(Self.FPromiseProto,
+          Self.FEventLoop);
+        P.RejectValue(ArgAt(AArgs, 0));
+        AResult := TGpJsValue.MakeObject(P);
+      end, 1), True, False, True);
+  DefData(FPromiseCtor, 'all',
+    NativeVal('all',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := Self.PromiseCombinator(0, AArgs, AResult);
+      end, 1), True, False, True);
+  DefData(FPromiseCtor, 'race',
+    NativeVal('race',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := Self.PromiseCombinator(1, AArgs, AResult);
+      end, 1), True, False, True);
+  DefData(FPromiseCtor, 'allSettled',
+    NativeVal('allSettled',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := Self.PromiseCombinator(2, AArgs, AResult);
+      end, 1), True, False, True);
+  DefData(FPromiseCtor, 'any',
+    NativeVal('any',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := Self.PromiseCombinator(3, AArgs, AResult);
+      end, 1), True, False, True);
+end;
+
 procedure TGpJsBuiltins.InstallGlobals(const AScope: IGpJsScope;
   const AGlobalObject: IGpJsObject);
 
@@ -11356,6 +11999,231 @@ begin
       AResult := TGpJsValue.MakeBoolean(
         (not IsNan(N)) and (not IsInfinite(N)));
       Result := True;
+    end, 1), True, False, True, False);
+  DefGlobal('Promise', TGpJsValue.MakeObject(FPromiseCtor), True, False, True, False);
+  // 45: timers / microtasks / animation frames on the heap loop.
+  // Callbacks run on the loop thread when Pascal pumps it
+  // (Realm.EventLoop.RunUntilIdle / AdvanceTimeMs, or the
+  // microtask checkpoint at Exec/Eval boundaries).
+  DefGlobal('queueMicrotask', NativeVal('queueMicrotask',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Cb: TGpJsValue;
+      Fn: TGpJsFunction;
+      Dummy, Discard: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Cb := ArgAt(AArgs, 0);
+      if not TryAsFunc(Cb, Fn) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'queueMicrotask callback is not callable');
+        Exit;
+      end;
+      Self.FEventLoop.QueueMicrotask(
+        procedure
+        begin
+          if not TGpJsEvaluator.CallFunction(Fn,
+            TGpJsValue.MakeUndefined, nil, Dummy) then
+            if not GpJsTakePendingThrow(Discard) then
+            begin
+            end;
+        end);
+    end, 1), True, False, True, False);
+  DefGlobal('setTimeout', NativeVal('setTimeout',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Cb: TGpJsValue;
+      Fn: TGpJsFunction;
+      D: Double;
+      Delay: UInt64;
+      Rest: TArray<TGpJsValue>;
+      I: Integer;
+      Dummy: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Cb := ArgAt(AArgs, 0);
+      if not TryAsFunc(Cb, Fn) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'setTimeout callback is not callable');
+        Exit;
+      end;
+      if Length(AArgs) > 1 then
+      begin
+        if not JsToNumber(AArgs[1], D) then
+          Exit(False);
+      end
+      else
+        D := 0;
+      if IsNan(D) or (D <= 0) then
+        Delay := 0
+      else if D > 2147483647 then
+        Delay := 2147483647
+      else
+        Delay := Trunc(D);
+      Rest := nil;
+      for I := 2 to High(AArgs) do
+      begin
+        SetLength(Rest, Length(Rest) + 1);
+        Rest[High(Rest)] := AArgs[I];
+      end;
+      var Id := Self.FEventLoop.SetTimeout(
+        procedure
+        begin
+          if not TGpJsEvaluator.CallFunction(Fn,
+            TGpJsValue.MakeUndefined, Rest, Dummy) then
+          begin
+            if not GpJsTakePendingThrow(Dummy) then
+            begin
+            end;
+          end;
+        end, Delay);
+      AResult := TGpJsValue.MakeNumber(Id);
+    end, 2), True, False, True, False);
+  DefGlobal('clearTimeout', NativeVal('clearTimeout',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      D: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if Length(AArgs) > 0 then
+      begin
+        if not JsToNumber(AArgs[0], D) then
+          Exit(False);
+        Self.FEventLoop.ClearTimeout(Trunc(D));
+      end;
+    end, 1), True, False, True, False);
+  DefGlobal('setInterval', NativeVal('setInterval',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Cb: TGpJsValue;
+      Fn: TGpJsFunction;
+      D: Double;
+      Delay: UInt64;
+      Rest: TArray<TGpJsValue>;
+      I: Integer;
+      Dummy: TGpJsValue;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Cb := ArgAt(AArgs, 0);
+      if not TryAsFunc(Cb, Fn) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'setInterval callback is not callable');
+        Exit;
+      end;
+      if Length(AArgs) > 1 then
+      begin
+        if not JsToNumber(AArgs[1], D) then
+          Exit(False);
+      end
+      else
+        D := 0;
+      if IsNan(D) or (D <= 0) then
+        Delay := 0
+      else if D > 2147483647 then
+        Delay := 2147483647
+      else
+        Delay := Trunc(D);
+      Rest := nil;
+      for I := 2 to High(AArgs) do
+      begin
+        SetLength(Rest, Length(Rest) + 1);
+        Rest[High(Rest)] := AArgs[I];
+      end;
+      var Id := Self.FEventLoop.SetInterval(
+        procedure
+        begin
+          if not TGpJsEvaluator.CallFunction(Fn,
+            TGpJsValue.MakeUndefined, Rest, Dummy) then
+          begin
+            if not GpJsTakePendingThrow(Dummy) then
+            begin
+            end;
+          end;
+        end, Delay);
+      AResult := TGpJsValue.MakeNumber(Id);
+    end, 2), True, False, True, False);
+  DefGlobal('clearInterval', NativeVal('clearInterval',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      D: Double;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if Length(AArgs) > 0 then
+      begin
+        if not JsToNumber(AArgs[0], D) then
+          Exit(False);
+        Self.FEventLoop.ClearTimeout(Trunc(D));
+      end;
+    end, 1), True, False, True, False);
+  DefGlobal('requestAnimationFrame', NativeVal('requestAnimationFrame',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      Cb: TGpJsValue;
+      Fn: TGpJsFunction;
+      Dummy: TGpJsValue;
+      Due: UInt64;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      Cb := ArgAt(AArgs, 0);
+      if not TryAsFunc(Cb, Fn) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'requestAnimationFrame callback is not callable');
+        Exit;
+      end;
+      Due := ((Self.FEventLoop.NowMs div 16) + 1) * 16;
+      Inc(Self.FNextRafId);
+      var RafId := Self.FNextRafId;
+      var TimerId := Self.FEventLoop.SetTimeout(
+        procedure
+        begin
+          Self.FRafTimers.Remove(RafId);
+          if not TGpJsEvaluator.CallFunction(Fn,
+            TGpJsValue.MakeUndefined,
+            TArray<TGpJsValue>.Create(TGpJsValue.MakeNumber(Due)), Dummy) then
+          begin
+            if not GpJsTakePendingThrow(Dummy) then
+            begin
+            end;
+          end;
+        end, Due - Self.FEventLoop.NowMs);
+      Self.FRafTimers.Add(RafId, TimerId);
+      AResult := TGpJsValue.MakeNumber(RafId);
+    end, 1), True, False, True, False);
+  DefGlobal('cancelAnimationFrame', NativeVal('cancelAnimationFrame',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      D: Double;
+      TimerId: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := True;
+      if Length(AArgs) > 0 then
+      begin
+        if not JsToNumber(AArgs[0], D) then
+          Exit(False);
+        if Self.FRafTimers.TryGetValue(Trunc(D), TimerId) then
+        begin
+          Self.FRafTimers.Remove(Trunc(D));
+          Self.FEventLoop.ClearTimeout(TimerId);
+        end;
+      end;
     end, 1), True, False, True, False);
   DefGlobal('undefined', TGpJsValue.MakeUndefined, False, False, False, True);
   DefGlobal('NaN', TGpJsValue.MakeNumber(Double.NaN), False, False, False, True);
