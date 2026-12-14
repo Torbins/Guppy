@@ -127,6 +127,13 @@ begin
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
+function RunFieldInits(const Func: TGpJsFunction; const Env: TGpJsEnvironment;
+  const AThisObj: TGpJsObject): Boolean; forward;
+function BindPattern(const Target: TGpJsNode; const ASrc: TGpJsValue;
+  const Env: TGpJsEnvironment; const AIsAssign: Boolean;
+  const AIsConst: Boolean = False): Boolean; forward;
+function ExecStmt(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  out Completion: TGpJsCompletion): Boolean; forward;
 
 function MakeEvalError(const Message: string; const Node: TGpJsNode): TGpJsError; inline;
 begin
@@ -376,58 +383,74 @@ begin
       TArray<TGpJsValue>.Create(AValue), Dummy);
 end;
 
-// 43.b: build a TGpJsFunction from a function/arrow AST node.
-// Children layout: [0] = body, [1..] = gpJsNodeParam nodes.
-function MakeFunctionObject(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsFunction;
+procedure ExtractParams(const Node: TGpJsNode; out ANames: TArray<string>;
+  out ADefaults: TArray<TGpJsAst>; out ARestIndex, AFuncLen: Integer);
 var
-  Names: TArray<string>;
-  Defaults: TArray<TGpJsAst>;
-  RestIndex, FuncLen, I: Integer;
+  I: Integer;
   StillCounting: Boolean;
   ParamNode: TGpJsNode;
-  CaptureScope: TGpJsScope;
 begin
-  Names := nil;
-  Defaults := nil;
-  RestIndex := -1;
-  FuncLen := 0;
+  ANames := nil;
+  ADefaults := nil;
+  ARestIndex := -1;
+  AFuncLen := 0;
   StillCounting := True;
   for I := 1 to High(Node.Children) do
   begin
     ParamNode := Node.Children[I];
-    SetLength(Names, Length(Names) + 1);
-    Names[High(Names)] := ParamNode.Text;
-    SetLength(Defaults, Length(Defaults) + 1);
+    SetLength(ANames, Length(ANames) + 1);
+    ANames[High(ANames)] := ParamNode.Text;
+    SetLength(ADefaults, Length(ADefaults) + 1);
     if (ParamNode.Operator = 'default') and (Length(ParamNode.Children) > 0) then
-      Defaults[High(Defaults)] := ParamNode.Children[0]
+      ADefaults[High(ADefaults)] := ParamNode.Children[0]
     else
-      Defaults[High(Defaults)] := Default(TGpJsNode);
+      ADefaults[High(ADefaults)] := Default(TGpJsNode);
     if ParamNode.Operator = 'rest' then
     begin
-      RestIndex := I - 1;
+      ARestIndex := I - 1;
       StillCounting := False;
     end
     else if ParamNode.Operator = 'default' then
       StillCounting := False
     else if StillCounting then
-      Inc(FuncLen);
+      Inc(AFuncLen);
   end;
-  CaptureScope := Env.Scope;
+end;
+
+// 43.b: build a TGpJsFunction from a function/arrow AST node.
+// Children layout: [0] = body, [1..] = gpJsNodeParam nodes.
+function MakeFunctionObject(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  const AScopeOverride: TGpJsScope = nil): TGpJsFunction;
+var
+  Names: TArray<string>;
+  Defaults: TArray<TGpJsAst>;
+  RestIndex, FuncLen: Integer;
+  CaptureScope: TGpJsScope;
+begin
+  ExtractParams(Node, Names, Defaults, RestIndex, FuncLen);
+  if AScopeOverride <> nil then
+    CaptureScope := AScopeOverride
+  else
+    CaptureScope := Env.Scope;
   // Named function expression: its name is bound (const-like) in an
   // intermediate scope visible only inside the body (for recursion).
-  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') then
+  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
   begin
     CaptureScope := TGpJsScope.Create(Env.Scope);
     RegisterStagedScope(CaptureScope);
   end;
   Result := TGpJsFunction.Create(Node.Text, Names, Node.Children[0], CaptureScope);
-  Result.SetParamInfo(Defaults, RestIndex, Node.Operator = 'arrow', FuncLen,
-    Node.Operator = 'method');
-  // Ordinary (non-arrow, non-method) functions get a prototype object.
-  if (Node.Operator <> 'arrow') and (Node.Operator <> 'method') then
+  Result.SetParamInfo(Defaults, RestIndex,
+    (Node.Operator = 'arrow') or (Node.Operator = 'async-arrow'), FuncLen,
+    (Node.Operator = 'method') or (Node.Operator = 'get') or (Node.Operator = 'set'));
+  if (Node.Operator = 'async') or (Node.Operator = 'async-arrow') then
+    Result.SetAsync(True);
+  // Ordinary functions get a prototype object; arrows/methods/accessors
+  // (Operator <> '') do not.
+  if Node.Operator = '' then
     Result.DefineOwnProperty('prototype',
       TGpJsValue.MakeObject(TGpJsObject.Create), True, False, False);
-  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') then
+  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(Result));
 end;
 
@@ -467,11 +490,12 @@ begin
   if ASrc.IsObject and (ASrc.ObjectValue is TGpJsObject) then
   begin
     Obj := ASrc.ObjectValue as TGpJsObject;
-    if Obj.TryGet('length', LenVal) and LenVal.IsNumber and
-      (LenVal.Number > 0) and (not IsNan(LenVal.Number)) and
-      (not IsInfinite(LenVal.Number)) then
+    if Obj.TryGet('length', LenVal) and LenVal.IsNumber then
     begin
-      Count := Trunc(LenVal.Number);
+      if IsNan(LenVal.Number) or IsInfinite(LenVal.Number) or (LenVal.Number <= 0) then
+        Count := 0
+      else
+        Count := Trunc(LenVal.Number);
       SetLength(AList, Count);
       for I := 0 to Count - 1 do
         if not Obj.TryGet(IntToStr(I), AList[I]) then
@@ -573,6 +597,8 @@ var
   Obj: TGpJsObject;
   FuncObj: TGpJsFunction;
   I, J, K: Integer;
+  SuperChain: Boolean;
+  ReceiverVal, SuperFuncVal, DummyRes, ClassFuncVal: TGpJsValue;
 begin
   Value := TGpJsValue.MakeUndefined;
   Result := False;
@@ -584,7 +610,16 @@ begin
     Segments[High(Segments)] := Cur;
     Cur := Cur.Children[0];
   end;
-  if not EvalNode(Cur, Env, Current) then
+  SuperChain := Cur.Kind = gpJsNodeSuper;
+  ReceiverVal := TGpJsValue.MakeUndefined;
+  if SuperChain then
+  begin
+    if not Env.TryGet('__superProto', Current) then
+      Current := TGpJsValue.MakeUndefined;
+    if not Env.TryGet('this', ReceiverVal) then
+      ReceiverVal := TGpJsValue.MakeUndefined;
+  end
+  else if not EvalNode(Cur, Env, Current) then
     Exit;
   ThisVal := TGpJsValue.MakeUndefined;
   for I := High(Segments) downto 0 do
@@ -604,7 +639,10 @@ begin
       Obj := Current.ObjectValue as TGpJsObject;
       if not EvalNode(Seg.Children[1], Env, KeyVal) then
         Exit;
-      ThisVal := Current;
+      if SuperChain and (I = High(Segments)) then
+        ThisVal := ReceiverVal // super.m(): receiver is the original this
+      else
+        ThisVal := Current;
       if not Obj.TryGet(KeyVal.ToJsString, Current) then
         Current := TGpJsValue.MakeUndefined;
     end
@@ -614,6 +652,58 @@ begin
       begin
         Value := TGpJsValue.MakeUndefined;
         Exit(True);
+      end;
+      if SuperChain and (I = High(Segments)) and (Seg.Operator <> '?.') then
+      begin
+        // super(...) constructor call: invoke the superclass constructor
+        // on the current this, then run this class's field initializers.
+        if not Env.TryGet('__superCtor', SuperFuncVal) then
+          Exit;
+        if not SuperFuncVal.IsObject then
+          Exit;
+        if not (SuperFuncVal.ObjectValue is TGpJsFunction) then
+          Exit;
+        Args := nil;
+        for J := 1 to High(Seg.Children) do
+        begin
+          if Seg.Children[J].Kind = gpJsNodeSpread then
+          begin
+            if not EvalNode(Seg.Children[J].Children[0], Env, ArgVal) then
+              Exit;
+            if not CollectIterableValues(ArgVal, Items) then
+              Exit;
+            for K := 0 to High(Items) do
+            begin
+              SetLength(Args, Length(Args) + 1);
+              Args[High(Args)] := Items[K];
+            end;
+          end
+          else
+          begin
+            if not EvalNode(Seg.Children[J], Env, ArgVal) then
+              Exit;
+            SetLength(Args, Length(Args) + 1);
+            Args[High(Args)] := ArgVal;
+          end;
+        end;
+        if not TGpJsEvaluator.CallFunction(
+          SuperFuncVal.ObjectValue as TGpJsFunction, ReceiverVal, Args, DummyRes) then
+          Exit;
+        if not Env.TryGet('__fieldsDone', DummyRes) or (not DummyRes.ToBoolean) then
+        begin
+          if Env.TryGet('__classFunc', ClassFuncVal) and ClassFuncVal.IsObject and
+            (ClassFuncVal.ObjectValue is TGpJsFunction) and
+            ReceiverVal.IsObject and (ReceiverVal.ObjectValue is TGpJsObject) then
+          begin
+            if not RunFieldInits(ClassFuncVal.ObjectValue as TGpJsFunction, Env,
+              ReceiverVal.ObjectValue as TGpJsObject) then
+              Exit;
+            Env.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
+          end;
+        end;
+        Current := ReceiverVal;
+        ThisVal := TGpJsValue.MakeUndefined;
+        Continue;
       end;
       Args := nil;
       for J := 1 to High(Seg.Children) do
@@ -643,6 +733,8 @@ begin
       if not (Current.ObjectValue is TGpJsFunction) then
         Exit;
       FuncObj := Current.ObjectValue as TGpJsFunction;
+      if FuncObj.IsClass then
+        Exit; // class constructors require new (staged TypeError)
       if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
         Exit;
       Current := ResVal;
@@ -650,6 +742,183 @@ begin
     end;
   end;
   Value := Current;
+  Result := True;
+end;
+
+// 43.f: instance field initializers for a class function, in order.
+function RunFieldInits(const Func: TGpJsFunction; const Env: TGpJsEnvironment;
+  const AThisObj: TGpJsObject): Boolean;
+var
+  I: Integer;
+  Val: TGpJsValue;
+begin
+  Result := True;
+  for I := 0 to High(Func.ClassFieldNames) do
+  begin
+    if Func.ClassFieldInits[I].Kind = gpJsNodeInvalid then
+      Val := TGpJsValue.MakeUndefined
+    else if not EvalNode(Func.ClassFieldInits[I], Env, Val) then
+      Exit(False);
+    AThisObj.DefineOwnProperty(Func.ClassFieldNames[I], Val, True, True, True);
+  end;
+end;
+
+// 43.f: build a class constructor function object from a class AST node.
+// Children layout: [0] = extends expr or Invalid, [1..] = gpJsNodeClassMember.
+function MakeClassObject(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  out AClassFunc: TGpJsFunction): Boolean;
+var
+  SuperNode, Member, KeyNode, FuncNode, CtorFuncNode: TGpJsNode;
+  SuperVal, KeyVal, FV: TGpJsValue;
+  SuperFunc: TGpJsFunction;
+  IsDerived: Boolean;
+  CaptureScope: TGpJsScope;
+  ProtoObj, TargetObj: TGpJsObject;
+  Names, FieldNames: TArray<string>;
+  Defaults, FieldInits: TArray<TGpJsAst>;
+  RestIndex, FuncLen, I, ParamCount: Integer;
+  KeyStr: string;
+  StaticEnv: TGpJsEnvironment;
+  Completion: TGpJsCompletion;
+  IsGetter, IsSetter: Boolean;
+begin
+  Result := False;
+  AClassFunc := nil;
+  SuperFunc := nil;
+  IsDerived := False;
+  SuperNode := Node.Children[0];
+  if SuperNode.Kind <> gpJsNodeInvalid then
+  begin
+    if SuperNode.Kind = gpJsNodeLiteralNull then
+    begin
+      // extends null: no superclass; construction staged as base-like
+    end
+    else
+    begin
+      if not EvalNode(SuperNode, Env, SuperVal) then
+        Exit;
+      if SuperVal.IsNull then
+      begin
+        // extends a null-valued expression: same staged treatment
+      end
+      else if SuperVal.IsObject and (SuperVal.ObjectValue is TGpJsFunction) then
+      begin
+        SuperFunc := SuperVal.ObjectValue as TGpJsFunction;
+        IsDerived := True;
+      end
+      else
+        Exit; // invalid superclass (staged TypeError)
+    end;
+  end;
+  // find the constructor member (parser synthesizes a default)
+  CtorFuncNode := Default(TGpJsNode);
+  for I := 1 to High(Node.Children) do
+    if Node.Children[I].Text = 'constructor' then
+    begin
+      CtorFuncNode := Node.Children[I].Children[1];
+      Break;
+    end;
+  if CtorFuncNode.Kind = gpJsNodeInvalid then
+    Exit; // internal invariant: parser always synthesizes a constructor
+  ExtractParams(CtorFuncNode, Names, Defaults, RestIndex, FuncLen);
+  CaptureScope := Env.Scope;
+  if Node.Text <> '' then
+  begin
+    CaptureScope := TGpJsScope.Create(Env.Scope);
+    RegisterStagedScope(CaptureScope);
+  end;
+  AClassFunc := TGpJsFunction.Create(Node.Text, Names, CtorFuncNode.Children[0], CaptureScope);
+  AClassFunc.SetParamInfo(Defaults, RestIndex, False, FuncLen, False);
+  ProtoObj := TGpJsObject.Create;
+  if SuperFunc <> nil then
+  begin
+    if SuperFunc.TryGet('prototype', SuperVal) and SuperVal.IsObject and
+      (SuperVal.ObjectValue is TGpJsObject) then
+      ProtoObj.TrySetPrototype(SuperVal.ObjectValue as TGpJsObject);
+    AClassFunc.TrySetPrototype(SuperFunc);
+  end;
+  AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), True, False, False);
+  if Node.Text <> '' then
+    CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(AClassFunc));
+  FieldNames := nil;
+  FieldInits := nil;
+  for I := 1 to High(Node.Children) do
+  begin
+    Member := Node.Children[I];
+    if Member.Text = 'constructor' then
+      Continue;
+    if Member.Text = 'staticblock' then
+    begin
+      StaticEnv := TGpJsEnvironment.Create(nil, CaptureScope);
+      RegisterExecEnv(StaticEnv);
+      StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
+      if not ExecStmt(Member.Children[0], StaticEnv, Completion) then
+        Exit;
+      if Completion.Kind <> gpJsCompletionNormal then
+        Exit; // staged: definition fails on throw in static block
+      Continue;
+    end;
+    KeyNode := Member.Children[0];
+    if KeyNode.Kind = gpJsNodeComputedKey then
+    begin
+      if not EvalNode(KeyNode.Children[0], Env, KeyVal) then
+        Exit;
+    end
+    else if not EvalNode(KeyNode, Env, KeyVal) then
+      Exit;
+    KeyStr := KeyVal.ToJsString;
+    if Member.Text = 'field' then
+    begin
+      SetLength(FieldNames, Length(FieldNames) + 1);
+      FieldNames[High(FieldNames)] := KeyStr;
+      SetLength(FieldInits, Length(FieldInits) + 1);
+      FieldInits[High(FieldInits)] := Member.Children[1];
+      Continue;
+    end;
+    if Member.Text = 'staticfield' then
+    begin
+      StaticEnv := TGpJsEnvironment.Create(nil, CaptureScope);
+      RegisterExecEnv(StaticEnv);
+      StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
+      if Member.Children[1].Kind = gpJsNodeInvalid then
+        FV := TGpJsValue.MakeUndefined
+      else if not EvalNode(Member.Children[1], StaticEnv, FV) then
+        Exit;
+      AClassFunc.DefineOwnProperty(KeyStr, FV, True, True, True);
+      Continue;
+    end;
+    if Copy(Member.Text, 1, 6) = 'static' then
+      TargetObj := AClassFunc
+    else
+      TargetObj := ProtoObj;
+    // method / accessor: build the function with the class name scope
+    FuncNode := Member.Children[1];
+    var MethodFunc := MakeFunctionObject(FuncNode, Env, CaptureScope);
+    if Copy(Member.Text, 1, 6) = 'static' then
+      MethodFunc.SetHomePrototype(AClassFunc)
+    else
+      MethodFunc.SetHomePrototype(ProtoObj);
+    IsGetter := (Member.Text = 'get') or (Member.Text = 'staticget');
+    IsSetter := (Member.Text = 'set') or (Member.Text = 'staticset');
+    if IsGetter or IsSetter then
+    begin
+      ParamCount := Length(FuncNode.Children) - 1;
+      if (IsGetter and (ParamCount <> 0)) or (IsSetter and (ParamCount <> 1)) then
+      begin
+        // Parser already validated; Pascal-built ASTs only.
+        Exit;
+      end;
+      if IsGetter then
+        TargetObj.DefineAccessorProperty(KeyStr, TGpJsValue.MakeObject(MethodFunc),
+          TGpJsValue.MakeUndefined, False, True)
+      else
+        TargetObj.DefineAccessorProperty(KeyStr, TGpJsValue.MakeUndefined,
+          TGpJsValue.MakeObject(MethodFunc), False, True);
+    end
+    else
+      TargetObj.DefineOwnProperty(KeyStr, TGpJsValue.MakeObject(MethodFunc), True, False, True);
+  end;
+  AClassFunc.SetClassInfo(SuperFunc, IsDerived, FieldNames, FieldInits);
   Result := True;
 end;
 
@@ -1053,6 +1322,23 @@ begin
         LitObj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Idx), True, False, False);
         Value := TGpJsValue.MakeObject(LitObj);
       end;
+    gpJsNodeClassExpr:
+      begin
+        if not MakeClassObject(Node, Env, CallFunc) then
+          Exit(False);
+        Value := TGpJsValue.MakeObject(CallFunc);
+      end;
+    gpJsNodeSuper:
+      begin
+        if not Env.TryGet('__superProto', Value) then
+          Value := TGpJsValue.MakeUndefined;
+      end;
+    gpJsNodeAwait:
+      begin
+        // 43.f staged: await is the identity until promises (step 45).
+        if not EvalNode(Node.Children[0], Env, Value) then
+          Exit(False);
+      end;
     gpJsNodeTemplateLiteral:
       begin
         KeyStr := '';
@@ -1166,7 +1452,16 @@ begin
       end;
     gpJsNodeAssign:
       begin
-        if Node.Operator = '' then
+        if (Node.Children[0].Kind = gpJsNodeObjectPattern) or
+          (Node.Children[0].Kind = gpJsNodeArrayPattern) then
+        begin
+          if not EvalNode(Node.Children[1], Env, Right) then
+            Exit(False);
+          if not BindPattern(Node.Children[0], Right, Env, True) then
+            Exit(False);
+          Value := Right;
+        end
+        else if Node.Operator = '' then
         begin
           if Node.Children[0].Kind = gpJsNodeMember then
           begin
@@ -1315,8 +1610,6 @@ end;
 
 // ---------- 43.a statement execution (completion records) ----------
 
-function ExecStmt(const Node: TGpJsNode; const Env: TGpJsEnvironment;
-  out Completion: TGpJsCompletion): Boolean; forward;
 function ExecLoop(const Node: TGpJsNode; const Env: TGpJsEnvironment;
   const ALabel: string; out Completion: TGpJsCompletion): Boolean; forward;
 
@@ -1396,6 +1689,168 @@ begin
   Result := (C.Kind = gpJsCompletionContinue) and ((C.LabelName = '') or (C.LabelName = ALabel));
 end;
 
+// 43.f: bind a destructuring pattern target to a source value.
+// AIsAssign selects Env.Assign (assignment destructuring) vs Define
+// (declaration destructuring; const-ness is handled by callers via
+// fresh per-iteration envs for declarations in for heads).
+function BindPattern(const Target: TGpJsNode; const ASrc: TGpJsValue;
+  const Env: TGpJsEnvironment; const AIsAssign: Boolean;
+  const AIsConst: Boolean): Boolean;
+var
+  I: Integer;
+  Entry, KeyNode: TGpJsNode;
+  Obj: TGpJsObject;
+  Val, KeyVal: TGpJsValue;
+  KeyStr: string;
+  Handled: TArray<string>;
+  Items: TArray<TgPJsValue>;
+  RestObj: TGpJsObject;
+  Prop: TGpJsProperty;
+  Names: TArray<string>;
+  Name: string;
+  SliceVals: TArray<TGpJsValue>;
+begin
+  Result := False;
+  case Target.Kind of
+    gpJsNodeIdentifier:
+      begin
+        if AIsAssign then
+          Result := Env.Assign(Target.Text, ASrc)
+        else if AIsConst then
+        begin
+          Env.DefineConst(Target.Text, ASrc);
+          Result := True;
+        end
+        else
+        begin
+          Env.Define(Target.Text, ASrc);
+          Result := True;
+        end;
+      end;
+    gpJsNodeMember:
+      begin
+        if not EvalNode(Target.Children[0], Env, Val) then
+          Exit;
+        if not EvalNode(Target.Children[1], Env, KeyVal) then
+          Exit;
+        if not Val.IsObject then
+          Exit;
+        if not (Val.ObjectValue is TGpJsObject) then
+          Exit;
+        (Val.ObjectValue as TGpJsObject).SetProperty(KeyVal.ToJsString, ASrc);
+        Result := True;
+      end;
+    gpJsNodeWithDefault:
+      begin
+        Val := ASrc;
+        if Val.IsUndefined then
+        begin
+          if not EvalNode(Target.Children[1], Env, Val) then
+            Exit;
+        end;
+        Result := BindPattern(Target.Children[0], Val, Env, AIsAssign, AIsConst);
+      end;
+    gpJsNodeObjectPattern:
+      begin
+        if ASrc.IsNullish then
+          Exit;
+        if not ASrc.IsObject then
+          Exit;
+        if not (ASrc.ObjectValue is TGpJsObject) then
+          Exit;
+        Obj := ASrc.ObjectValue as TGpJsObject;
+        Handled := nil;
+        for I := 0 to High(Target.Children) do
+        begin
+          Entry := Target.Children[I];
+          if Entry.Text = 'rest' then
+          begin
+            RestObj := TGpJsObject.Create;
+            Names := Obj.PropertyNames;
+            for Name in Names do
+            begin
+              var Seen := False;
+              for var H := 0 to High(Handled) do
+                if Handled[H] = Name then
+                  Seen := True;
+              if Seen then
+                Continue;
+              if not Obj.TryGetOwn(Name, Prop) then
+                Continue;
+              if not Prop.Enumerable then
+                Continue;
+              if Prop.IsAccessor then
+              begin
+                if not Obj.TryGet(Name, Val) then
+                  Continue;
+                RestObj.DefineOwnProperty(Name, Val, True, True, True);
+              end
+              else
+                RestObj.DefineOwnProperty(Name, Prop.Value, Prop.Writable, True, Prop.Configurable);
+            end;
+            if not BindPattern(Entry.Children[0],
+              TGpJsValue.MakeObject(RestObj), Env, AIsAssign, AIsConst) then
+              Exit;
+            Continue;
+          end;
+          KeyNode := Entry.Children[0];
+          if KeyNode.Kind = gpJsNodeComputedKey then
+          begin
+            if not EvalNode(KeyNode.Children[0], Env, KeyVal) then
+              Exit;
+          end
+          else if not EvalNode(KeyNode, Env, KeyVal) then
+            Exit;
+          KeyStr := KeyVal.ToJsString;
+          SetLength(Handled, Length(Handled) + 1);
+          Handled[High(Handled)] := KeyStr;
+          if not Obj.TryGet(KeyStr, Val) then
+            Val := TGpJsValue.MakeUndefined;
+          if (Length(Entry.Children) > 2) and Val.IsUndefined then
+          begin
+            if not EvalNode(Entry.Children[2], Env, Val) then
+              Exit;
+          end;
+          if not BindPattern(Entry.Children[1], Val, Env, AIsAssign, AIsConst) then
+            Exit;
+        end;
+        Result := True;
+      end;
+    gpJsNodeArrayPattern:
+      begin
+        if not CollectIterableValues(ASrc, Items) then
+          Exit;
+        for I := 0 to High(Target.Children) do
+        begin
+          if Target.Children[I].Kind = gpJsNodeInvalid then
+            Continue;
+          if Target.Children[I].Kind = gpJsNodeSpread then
+          begin
+            SliceVals := nil;
+            for var J := I to High(Items) do
+            begin
+              SetLength(SliceVals, Length(SliceVals) + 1);
+              SliceVals[High(SliceVals)] := Items[J];
+            end;
+            if not BindPattern(Target.Children[I].Children[0],
+              TGpJsValue.MakeObject(MakeArrayLike(SliceVals)), Env, AIsAssign, AIsConst) then
+              Exit;
+            Break;
+          end;
+          if I <= High(Items) then
+            Val := Items[I]
+          else
+            Val := TGpJsValue.MakeUndefined;
+          if not BindPattern(Target.Children[I], Val, Env, AIsAssign, AIsConst) then
+            Exit;
+        end;
+        Result := True;
+      end;
+  else
+    Result := False;
+  end;
+end;
+
 function ExecVarDecl(const Node: TGpJsNode; const Env: TGpJsEnvironment;
   const ATargetEnv: TGpJsEnvironment; out Completion: TGpJsCompletion): Boolean;
 var
@@ -1410,6 +1865,32 @@ begin
   begin
     Decl := Node.Children[I];
     Val := TGpJsValue.MakeUndefined;
+    if Decl.Text = '' then
+    begin
+      // 43.f pattern declarator: Children = [pattern, init]
+      if Length(Decl.Children) < 2 then
+      begin
+        Completion := ThrowString('Destructuring declaration requires an initializer');
+        Exit;
+      end;
+      if not EvalToCompletion(Decl.Children[1], Env, C) then
+      begin
+        Result := False;
+        Exit;
+      end;
+      if C.Kind <> gpJsCompletionNormal then
+      begin
+        Completion := C;
+        Exit;
+      end;
+      if not BindPattern(Decl.Children[0], C.Value, ATargetEnv, False, Node.Text = 'const') then
+      begin
+        Completion := ThrowString('Destructuring failed (staged TypeError)');
+        Exit;
+      end;
+      Completion := TGpJsCompletion.Normal(C.Value);
+      Continue;
+    end;
     if Length(Decl.Children) > 0 then
     begin
       if not EvalToCompletion(Decl.Children[0], Env, C) then
@@ -1448,6 +1929,14 @@ begin
     if Length(Target.Children) <> 1 then
     begin
       Completion := ThrowString('Invalid for-in/of declaration (staged)');
+      Exit;
+    end;
+    if Target.Children[0].Text = '' then
+    begin
+      // 43.f pattern declaration target (per-iteration env already made)
+      if not BindPattern(Target.Children[0].Children[0], AValue, ATargetEnv,
+        False, Target.Text = 'const') then
+        Completion := ThrowString('Destructuring failed (staged TypeError)');
       Exit;
     end;
     if Target.Text = 'const' then
@@ -1859,6 +2348,28 @@ begin
         Env.Define(Node.Text, FnVal);
         Completion := TGpJsCompletion.Normal(FnVal);
       end;
+    gpJsNodeClassDecl:
+      begin
+        var ClassFn: TGpJsFunction;
+        if not MakeClassObject(Node, Env, ClassFn) then
+          Exit(False);
+        var ClassVal := TGpJsValue.MakeObject(ClassFn);
+        Env.Define(Node.Text, ClassVal);
+        Completion := TGpJsCompletion.Normal(ClassVal);
+      end;
+    gpJsNodeImport:
+      Completion := ThrowString('Module imports are not linked yet (staged)');
+    gpJsNodeExport:
+      begin
+        if Node.Text = 'decl' then
+        begin
+          if Length(Node.Children) < 1 then
+            Exit(False);
+          Result := ExecStmt(Node.Children[0], Env, Completion);
+        end
+        else
+          Completion := ThrowString('Module exports are not linked yet (staged)');
+      end;
     gpJsNodeEmpty:
       Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     gpJsNodeIf:
@@ -2171,6 +2682,48 @@ begin
     begin
       CallEnv.Define('this', AThis);
       CallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
+    end;
+    // 43.f class environment bindings (super lookup starts at
+    // __superProto; __classFunc/__fieldsDone drive field initialization
+    // after super() in derived constructors).
+    if Func.IsClass then
+    begin
+      CallEnv.Define('__classFunc', TGpJsValue.MakeObject(Func));
+      CallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(False));
+      if Func.SuperConstructor <> nil then
+      begin
+        CallEnv.Define('__superCtor', TGpJsValue.MakeObject(Func.SuperConstructor));
+        if Func.SuperConstructor.TryGet('prototype', ArgVal) then
+          CallEnv.Define('__superProto', ArgVal)
+        else
+          CallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
+      end
+      else
+      begin
+        CallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
+        CallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
+      end;
+      if not Func.IsDerived then
+      begin
+        if not AThis.IsObject then
+          Exit;
+        if not (AThis.ObjectValue is TGpJsObject) then
+          Exit;
+        if not RunFieldInits(Func, CallEnv, AThis.ObjectValue as TGpJsObject) then
+          Exit;
+        CallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
+      end;
+    end
+    else if Func.HomePrototype <> nil then
+    begin
+      CallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
+      CallEnv.Define('__classFunc', TGpJsValue.MakeUndefined);
+      CallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
+      if Func.HomePrototype.Prototype <> nil then
+        CallEnv.Define('__superProto',
+          TGpJsValue.MakeObject(Func.HomePrototype.Prototype))
+      else
+        CallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
     end;
     for I := 0 to High(Func.Parameters) do
     begin

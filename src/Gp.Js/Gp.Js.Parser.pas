@@ -71,7 +71,21 @@ type
     // 43.e templates / regex
     gpJsNodeTemplateLiteral, // StringParts/RawParts cooked+raw chunks; Children = substitution exprs
     gpJsNodeTaggedTemplate,  // Children = [tagExpr, gpJsNodeTemplateLiteral]
-    gpJsNodeRegExpLiteral    // Text = pattern; Operator = flags
+    gpJsNodeRegExpLiteral,   // Text = pattern; Operator = flags
+    // 43.f classes / destructuring / async / modules
+    gpJsNodeClassDecl,       // Text = name; Children[0] = extends expr or Invalid; rest = members
+    gpJsNodeClassExpr,       // same layout; Text may be ''
+    gpJsNodeClassMember,     // Text = method|constructor|get|set|field|static* ; Children = [keyNode, valueNode]
+    gpJsNodeSuper,           // `super` (member/call base, staged home-object handling)
+    gpJsNodeAwait,           // Children[0] = operand (staged identity until promises, step 45)
+    gpJsNodeObjectPattern,   // Children = gpJsNodePatternProperty
+    gpJsNodeArrayPattern,    // Children = targets/WithDefault/Spread/Invalid holes
+    gpJsNodePatternProperty, // Text = 'rest' for rest; Children = [keyNode, target, defaultExpr?]
+    gpJsNodeWithDefault,     // Children = [target, defaultExpr]
+    gpJsNodeExport,          // Text = decl|default|list|from|all; Children per kind (see parser)
+    gpJsNodeImport,          // Text = specifier; Children = gpJsNodeImportBinding
+    gpJsNodeImportBinding,   // Text = local name; Operator = default|namespace|named; StringValue = imported name
+    gpJsNodeExportBinding    // Text = local name; StringValue = exported name
   );
 
   TGpJsNode = record
@@ -127,6 +141,7 @@ type
     NoIn: Integer; // >0 inside a for-init head: `in` is not an operator there
     StrictMode: Boolean; // 43.e: 'use strict' directive active in this scope
     LastLine: Integer;   // line of the most recently consumed token (ASI)
+    AsyncDepth: Integer; // 43.f: >0 inside an async function body (await allowed)
   end;
 
 function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
@@ -332,10 +347,14 @@ function ParseStatement(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseBlock(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseArrowFunction(var S: TGpJsParseState): TGpJsNode; forward;
 function NewStmt(const AKind: TGpJsNodeKind; const T: TGpJsToken): TGpJsNode; forward;
-function ParseFunctionExpr(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseFunctionExpr(var S: TGpJsParseState; const AAsync: Boolean): TGpJsNode; forward;
 function ParseObjectLiteral(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseArrayLiteral(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseTemplateLiteral(var S: TGpJsParseState): TGpJsNode; forward;
+function ParsePattern(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseClass(var S: TGpJsParseState; const AIsDecl: Boolean): TGpJsNode; forward;
+function ParseImportDecl(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseExportDecl(var S: TGpJsParseState): TGpJsNode; forward;
 
 function ParsePrimary(var S: TGpJsParseState): TGpJsNode;
 var
@@ -393,7 +412,36 @@ begin
         end
         else if T.Text = 'function' then
         begin
-          Result := ParseFunctionExpr(S);
+          Result := ParseFunctionExpr(S, False);
+        end
+        else if T.Text = 'async' then
+        begin
+          if (S.Index + 1 < Length(S.Tokens)) and
+            (S.Tokens[S.Index + 1].Kind = gpJsTokenKeyword) and
+            (S.Tokens[S.Index + 1].Text = 'function') then
+          begin
+            Advance(S); // async
+            Result := ParseFunctionExpr(S, True);
+          end
+          else
+          begin
+            Fail(S, gpJsErrorUnexpectedToken, 'Unexpected keyword: ' + T.Text);
+            Result := MakeNode(gpJsNodeInvalid);
+          end;
+        end
+        else if T.Text = 'class' then
+        begin
+          Result := ParseClass(S, False);
+        end
+        else if T.Text = 'super' then
+        begin
+          Advance(S);
+          Result := NewStmt(gpJsNodeSuper, T);
+        end
+        else if T.Text = 'yield' then
+        begin
+          Fail(S, gpJsErrorUnsupported, 'yield/generator execution is not implemented yet (staged)');
+          Result := MakeNode(gpJsNodeInvalid);
         end
         else
         begin
@@ -726,6 +774,18 @@ begin
     Argument := ParseUnary(S);
     Result := TGpJsNode.MakeUnary(Op.Text, Argument, Op.Start, Argument.EndPos, Op.Line, Op.Column);
   end
+  else if MatchKeyword(S, 'await') then
+  begin
+    if S.AsyncDepth = 0 then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'await is only allowed in async functions (staged)');
+      Exit;
+    end;
+    Argument := ParseUnary(S);
+    Result := NewStmt(gpJsNodeAwait, Op);
+    SetLength(Result.Children, 1);
+    Result.Children[0] := Argument;
+  end
   else if MatchKeyword(S, 'typeof') or MatchKeyword(S, 'void') or MatchKeyword(S, 'delete') then
   begin
     Argument := ParseUnary(S);
@@ -1018,6 +1078,40 @@ var
 begin
   Result := False;
   T := Current(S);
+  // async arrow heads: async x => ... / async (params) => ...
+  if (T.Kind = gpJsTokenKeyword) and (T.Text = 'async') and
+    (S.Index + 1 < Length(S.Tokens)) then
+  begin
+    if (S.Tokens[S.Index + 1].Kind = gpJsTokenIdentifier) and
+      (S.Index + 2 < Length(S.Tokens)) and
+      (S.Tokens[S.Index + 2].Kind = gpJsTokenPunctuator) and
+      (S.Tokens[S.Index + 2].Text = '=>') and
+      (S.Tokens[S.Index + 1].Line = T.Line) and
+      (S.Tokens[S.Index + 2].Line = S.Tokens[S.Index + 1].Line) then
+      Exit(True);
+    if (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and
+      (S.Tokens[S.Index + 1].Text = '(') and
+      (S.Tokens[S.Index + 1].Line = T.Line) then
+    begin
+      Depth := 0;
+      for I := S.Index + 1 to High(S.Tokens) do
+      begin
+        if (S.Tokens[I].Kind = gpJsTokenPunctuator) and (S.Tokens[I].Text = '(') then
+          Inc(Depth)
+        else if (S.Tokens[I].Kind = gpJsTokenPunctuator) and (S.Tokens[I].Text = ')') then
+        begin
+          Dec(Depth);
+          if Depth = 0 then
+          begin
+            Exit((I + 1 <= High(S.Tokens)) and
+              (S.Tokens[I + 1].Kind = gpJsTokenPunctuator) and
+              (S.Tokens[I + 1].Text = '=>') and (S.Tokens[I + 1].Line = S.Tokens[I].Line));
+          end;
+        end;
+      end;
+    end;
+    Exit(False);
+  end;
   if (T.Kind = gpJsTokenIdentifier) and (S.Index + 1 < Length(S.Tokens)) and
     (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and (S.Tokens[S.Index + 1].Text = '=>') and
     (S.Tokens[S.Index + 1].Line = T.Line) then
@@ -1055,6 +1149,35 @@ begin
   begin
     Result := ParseArrowFunction(S);
     Exit;
+  end;
+  // 43.f destructuring assignment: speculatively parse a pattern; only
+  // commit when it is followed by '=' (object/array literals backtrack).
+  if ((Current(S).Kind = gpJsTokenPunctuator) and
+    ((Current(S).Text = '{') or (Current(S).Text = '['))) then
+  begin
+    var SavedIndex := S.Index;
+    var SavedFailed := S.Failed;
+    var SavedError := S.Error;
+    var SavedLastLine := S.LastLine;
+    var SavedStrict := S.StrictMode;
+    var SavedNoIn := S.NoIn;
+    var SavedAsync := S.AsyncDepth;
+    var PatternNode := ParsePattern(S);
+    if (not S.Failed) and MatchPunctuator(S, '=') then
+    begin
+      Value := ParseAssignment(S);
+      if S.Failed then
+        Exit(MakeNode(gpJsNodeInvalid));
+      Result := TGpJsNode.MakeAssign(PatternNode, Value);
+      Exit;
+    end;
+    S.Index := SavedIndex;
+    S.Failed := SavedFailed;
+    S.Error := SavedError;
+    S.LastLine := SavedLastLine;
+    S.StrictMode := SavedStrict;
+    S.NoIn := SavedNoIn;
+    S.AsyncDepth := SavedAsync;
   end;
   Target := ParseConditional(S);
   if S.Failed then
@@ -1176,6 +1299,25 @@ begin
   Result := NewStmt(gpJsNodeVarDecl, T);
   Result.Text := T.Text;
   repeat
+    // 43.f destructuring declarator: Text '' with Children [pattern, init]
+    if CurrentIsPunctuator(S, '{') or CurrentIsPunctuator(S, '[') then
+    begin
+      NameTok := Current(S);
+      Decl := NewStmt(gpJsNodeVarDeclarator, NameTok);
+      Decl.Text := '';
+      AddChild(Decl, ParsePattern(S));
+      if S.Failed then
+        Exit;
+      // Initializer required in plain declarations but absent in
+      // for-in/of heads; ExecVarDecl turns the missing init into an
+      // error in declaration contexts (for heads bind per iteration).
+      if MatchPunctuator(S, '=') then
+        AddChild(Decl, ParseAssignment(S));
+      if S.Failed then
+        Exit;
+      AddChild(Result, Decl);
+      Continue;
+    end;
     NameTok := Current(S);
     if NameTok.Kind <> gpJsTokenIdentifier then
     begin
@@ -1320,7 +1462,8 @@ begin
       IsForInOf := True;
       ForKind := gpJsNodeForOf;
       for I := 0 to High(InitNode.Children) do
-        if Length(InitNode.Children[I].Children) > 0 then
+        if ((InitNode.Children[I].Text = '') and (Length(InitNode.Children[I].Children) >= 2)) or
+          ((InitNode.Children[I].Text <> '') and (Length(InitNode.Children[I].Children) > 0)) then
           Fail(S, gpJsErrorUnexpectedToken, 'For-of declarations cannot have an initializer');
       if S.Failed then
         Exit;
@@ -1642,7 +1785,8 @@ begin
   S.StrictMode := SavedStrict;
 end;
 
-procedure ParseFunctionParamsAndBody(var S: TGpJsParseState; var ANode: TGpJsNode);
+procedure ParseFunctionParamsAndBody(var S: TGpJsParseState; var ANode: TGpJsNode;
+  const AIsAsync: Boolean = False);
 var
   Params: TArray<TGpJsNode>;
   P: TGpJsNode;
@@ -1650,23 +1794,29 @@ begin
   Params := ParseFormalParameters(S, S.StrictMode);
   if S.Failed then
     Exit;
+  if AIsAsync then
+    Inc(S.AsyncDepth);
   AddChild(ANode, ParseFunctionBody(S));
+  if AIsAsync then
+    Dec(S.AsyncDepth);
   if S.Failed then
     Exit;
   for P in Params do
     AddChild(ANode, P);
 end;
 
-function ParseFunctionExpr(var S: TGpJsParseState): TGpJsNode;
+function ParseFunctionExpr(var S: TGpJsParseState; const AAsync: Boolean): TGpJsNode;
 var
   T: TGpJsToken;
 begin
   T := Current(S);
   Advance(S); // function
   Result := NewStmt(gpJsNodeFunction, T);
+  if AAsync then
+    Result.Operator := 'async';
   if CurrentIsPunctuator(S, '*') then
   begin
-    Fail(S, gpJsErrorUnsupported, 'Generator functions are step 43.f');
+    Fail(S, gpJsErrorUnsupported, 'Generator functions are not implemented yet (staged)');
     Exit;
   end;
   if Current(S).Kind = gpJsTokenIdentifier then
@@ -1674,16 +1824,18 @@ begin
     Result.Text := Current(S).Text;
     Advance(S);
   end;
-  ParseFunctionParamsAndBody(S, Result);
+  ParseFunctionParamsAndBody(S, Result, AAsync);
 end;
 
-function ParseFunctionDecl(var S: TGpJsParseState): TGpJsNode;
+function ParseFunctionDecl(var S: TGpJsParseState; const AAsync: Boolean = False): TGpJsNode;
 var
   T: TGpJsToken;
 begin
   T := Current(S);
   Advance(S); // function
   Result := NewStmt(gpJsNodeFunctionDecl, T);
+  if AAsync then
+    Result.Operator := 'async';
   if CurrentIsPunctuator(S, '*') then
   begin
     Fail(S, gpJsErrorUnsupported, 'Generator functions are step 43.f');
@@ -1696,29 +1848,40 @@ begin
   end;
   Result.Text := Current(S).Text;
   Advance(S);
-  ParseFunctionParamsAndBody(S, Result);
+  ParseFunctionParamsAndBody(S, Result, AAsync);
 end;
 
 function ParseArrowFunction(var S: TGpJsParseState): TGpJsNode;
 var
-  T: TGpJsToken;
+  T, ParamTok: TGpJsToken;
   Params: TArray<TGpJsNode>;
   Param: TGpJsNode;
   Body: TGpJsNode;
   Ret: TGpJsNode;
+  IsAsyncArrow: Boolean;
 begin
   T := Current(S);
-  Result := NewStmt(gpJsNodeFunction, T);
-  Result.Operator := 'arrow';
-  if Current(S).Kind = gpJsTokenIdentifier then
+  IsAsyncArrow := False;
+  if CurrentIsKeyword(S, 'async') then
   begin
-    if (T.Text = 'eval') or (T.Text = 'arguments') then
+    IsAsyncArrow := True;
+    Advance(S);
+  end;
+  Result := NewStmt(gpJsNodeFunction, T);
+  if IsAsyncArrow then
+    Result.Operator := 'async-arrow'
+  else
+    Result.Operator := 'arrow';
+  ParamTok := Current(S);
+  if ParamTok.Kind = gpJsTokenIdentifier then
+  begin
+    if (ParamTok.Text = 'eval') or (ParamTok.Text = 'arguments') then
     begin
-      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + T.Text);
+      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + ParamTok.Text);
       Exit;
     end;
-    Param := NewStmt(gpJsNodeParam, T);
-    Param.Text := T.Text;
+    Param := NewStmt(gpJsNodeParam, ParamTok);
+    Param.Text := ParamTok.Text;
     Advance(S);
     SetLength(Params, 1);
     Params[0] := Param;
@@ -1731,6 +1894,8 @@ begin
   end;
   if not ExpectPunctuator(S, '=>') then
     Exit;
+  if IsAsyncArrow then
+    Inc(S.AsyncDepth);
   if CurrentIsPunctuator(S, '{') then
   begin
     Body := ParseFunctionBody(S);
@@ -1742,9 +1907,15 @@ begin
     Ret := NewStmt(gpJsNodeReturn, T);
     AddChild(Ret, ParseAssignment(S));
     if S.Failed then
+    begin
+      if IsAsyncArrow then
+        Dec(S.AsyncDepth);
       Exit;
+    end;
     AddChild(Body, Ret);
   end;
+  if IsAsyncArrow then
+    Dec(S.AsyncDepth);
   if S.Failed then
     Exit;
   AddChild(Result, Body);
@@ -2062,6 +2233,612 @@ begin
   end;
 end;
 
+// ---------- 43.f patterns / classes / modules ----------
+
+function ParsePatternTarget(var S: TGpJsParseState): TGpJsNode;
+begin
+  Result := MakeNode(gpJsNodeInvalid);
+  if CurrentIsPunctuator(S, '{') or CurrentIsPunctuator(S, '[') then
+    Exit(ParsePattern(S));
+  Result := ParseMember(S);
+  if S.Failed then
+    Exit;
+  if (Result.Kind <> gpJsNodeIdentifier) and (Result.Kind <> gpJsNodeMember) then
+    Fail(S, gpJsErrorUnexpectedToken, 'Invalid destructuring target');
+end;
+
+function ParsePattern(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  Entry, KeyNode, TargetNode, WrapNode: TGpJsNode;
+  KeyTok: TGpJsToken;
+  IsComputed: Boolean;
+  Done, RestSeen: Boolean;
+begin
+  Result := MakeNode(gpJsNodeInvalid);
+  T := Current(S);
+  if CurrentIsPunctuator(S, '{') then
+  begin
+    Advance(S);
+    Result := NewStmt(gpJsNodeObjectPattern, T);
+    while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+    begin
+      if Current(S).Kind = gpJsTokenEof then
+      begin
+        Fail(S, gpJsErrorUnexpectedEof, 'Expected } in object pattern');
+        Exit;
+      end;
+      Entry := NewStmt(gpJsNodePatternProperty, Current(S));
+      if MatchPunctuator(S, '...') then
+      begin
+        Entry.Text := 'rest';
+        AddChild(Entry, ParsePatternTarget(S));
+        if S.Failed then
+          Exit;
+      end
+      else
+      begin
+        ParsePropertyKey(S, KeyNode, KeyTok, IsComputed);
+        if S.Failed then
+          Exit;
+        if MatchPunctuator(S, ':') then
+          TargetNode := ParsePatternTarget(S)
+        else
+        begin
+          if IsComputed or (KeyTok.Kind <> gpJsTokenIdentifier) then
+          begin
+            Fail(S, gpJsErrorUnexpectedToken, 'Expected : in object pattern');
+            Exit;
+          end;
+          TargetNode := TGpJsNode.MakeIdentifier(KeyTok.Text,
+            KeyTok.Start, KeyTok.EndPos, KeyTok.Line, KeyTok.Column);
+        end;
+        if S.Failed then
+          Exit;
+        AddChild(Entry, KeyNode);
+        AddChild(Entry, TargetNode);
+        if MatchPunctuator(S, '=') then
+          AddChild(Entry, ParseAssignment(S));
+      end;
+      AddChild(Result, Entry);
+      if S.Failed then
+        Exit;
+      if not MatchPunctuator(S, ',') then
+      begin
+        if not CurrentIsPunctuator(S, '}') then
+          Fail(S, gpJsErrorUnexpectedToken, 'Expected , or } in object pattern');
+        Break;
+      end;
+    end;
+    if not S.Failed then
+      ExpectPunctuator(S, '}');
+    Exit;
+  end;
+  if CurrentIsPunctuator(S, '[') then
+  begin
+    Advance(S);
+    Result := NewStmt(gpJsNodeArrayPattern, T);
+    RestSeen := False;
+    Done := False;
+    while (not S.Failed) and (not Done) do
+    begin
+      if Current(S).Kind = gpJsTokenEof then
+      begin
+        Fail(S, gpJsErrorUnexpectedEof, 'Expected ] in array pattern');
+        Exit;
+      end;
+      if CurrentIsPunctuator(S, ']') then
+        Done := True
+      else if CurrentIsPunctuator(S, ',') then
+      begin
+        Advance(S);
+        AddChild(Result, MakeNode(gpJsNodeInvalid));
+      end
+      else
+      begin
+        if RestSeen then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Rest element must be last in array pattern');
+          Exit;
+        end;
+        if MatchPunctuator(S, '...') then
+        begin
+          var SpreadNode := NewStmt(gpJsNodeSpread, S.Tokens[S.Index - 1]);
+          AddChild(SpreadNode, ParsePatternTarget(S));
+          AddChild(Result, SpreadNode);
+          RestSeen := True;
+        end
+        else
+        begin
+          TargetNode := ParsePatternTarget(S);
+          if S.Failed then
+            Exit;
+          if MatchPunctuator(S, '=') then
+          begin
+            WrapNode := NewStmt(gpJsNodeWithDefault, S.Tokens[S.Index - 1]);
+            AddChild(WrapNode, TargetNode);
+            AddChild(WrapNode, ParseAssignment(S));
+            TargetNode := WrapNode;
+          end;
+          if S.Failed then
+            Exit;
+          AddChild(Result, TargetNode);
+        end;
+        if MatchPunctuator(S, ',') then
+        begin
+          if CurrentIsPunctuator(S, ']') then
+            Done := True;
+        end
+        else if CurrentIsPunctuator(S, ']') then
+          Done := True
+        else
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Expected , or ] in array pattern');
+          Exit;
+        end;
+      end;
+    end;
+    if not S.Failed then
+      ExpectPunctuator(S, ']');
+    Exit;
+  end;
+  Fail(S, gpJsErrorUnexpectedToken, 'Expected destructuring pattern');
+end;
+
+function ParseClass(var S: TGpJsParseState; const AIsDecl: Boolean): TGpJsNode;
+var
+  T, KeyTok: TGpJsToken;
+  SuperNode, Member, KeyNode, FuncNode, InitNode: TGpJsNode;
+  IsComputed, IsStatic, CtorFound: Boolean;
+  AccKind: string;
+  ParamCount: Integer;
+begin
+  T := Current(S);
+  Advance(S); // class
+  if AIsDecl then
+    Result := NewStmt(gpJsNodeClassDecl, T)
+  else
+    Result := NewStmt(gpJsNodeClassExpr, T);
+  if Current(S).Kind = gpJsTokenIdentifier then
+  begin
+    Result.Text := Current(S).Text;
+    Advance(S);
+  end
+  else if AIsDecl then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Class declaration requires a name');
+    Exit;
+  end;
+  SuperNode := MakeNode(gpJsNodeInvalid);
+  if MatchKeyword(S, 'extends') then
+  begin
+    SuperNode := ParseMember(S);
+    if S.Failed then
+      Exit;
+  end;
+  AddChild(Result, SuperNode);
+  if not ExpectPunctuator(S, '{') then
+    Exit;
+  CtorFound := False;
+  while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+  begin
+    if Current(S).Kind = gpJsTokenEof then
+    begin
+      Fail(S, gpJsErrorUnexpectedEof, 'Expected } in class body');
+      Exit;
+    end;
+    if MatchPunctuator(S, ';') then
+      Continue;
+    Member := NewStmt(gpJsNodeClassMember, Current(S));
+    IsStatic := False;
+    if CurrentIsKeyword(S, 'static') then
+    begin
+      if (S.Index + 1 < Length(S.Tokens)) and
+        (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and
+        (S.Tokens[S.Index + 1].Text = '{') then
+      begin
+        Advance(S); // static
+        Member.Text := 'staticblock';
+        AddChild(Member, ParseBlock(S));
+        AddChild(Result, Member);
+        if S.Failed then
+          Exit;
+        Continue;
+      end;
+      Advance(S);
+      IsStatic := True;
+    end;
+    if CurrentIsPunctuator(S, '#') then
+    begin
+      Fail(S, gpJsErrorUnsupported, 'Private names are not supported yet (staged)');
+      Exit;
+    end;
+    AccKind := AccessorKindAt(S);
+    if AccKind <> '' then
+    begin
+      Advance(S); // get | set
+      ParsePropertyKey(S, KeyNode, KeyTok, IsComputed);
+      if S.Failed then
+        Exit;
+      FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
+      FuncNode.Operator := AccKind;
+      ParseFunctionParamsAndBody(S, FuncNode, False);
+      if S.Failed then
+        Exit;
+      ParamCount := Length(FuncNode.Children) - 1;
+      if (AccKind = 'get') and (ParamCount <> 0) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Getter must have no parameters');
+        Exit;
+      end;
+      if (AccKind = 'set') and ((ParamCount <> 1) or (FuncNode.Children[1].Operator <> '')) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Setter must have one plain parameter');
+        Exit;
+      end;
+      if IsStatic then
+        Member.Text := 'static' + AccKind
+      else
+        Member.Text := AccKind;
+      AddChild(Member, KeyNode);
+      AddChild(Member, FuncNode);
+    end
+    else
+    begin
+      ParsePropertyKey(S, KeyNode, KeyTok, IsComputed);
+      if S.Failed then
+        Exit;
+      if CurrentIsPunctuator(S, '(') then
+      begin
+        FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
+        FuncNode.Operator := 'method';
+        ParseFunctionParamsAndBody(S, FuncNode, False);
+        if S.Failed then
+          Exit;
+        if (not IsStatic) and (not IsComputed) and
+          (KeyTok.Kind = gpJsTokenIdentifier) and (KeyTok.Text = 'constructor') then
+        begin
+          Member.Text := 'constructor';
+          CtorFound := True;
+        end
+        else if IsStatic then
+          Member.Text := 'staticmethod'
+        else
+          Member.Text := 'method';
+        AddChild(Member, KeyNode);
+        AddChild(Member, FuncNode);
+      end
+      else
+      begin
+        if IsStatic then
+          Member.Text := 'staticfield'
+        else
+          Member.Text := 'field';
+        InitNode := MakeNode(gpJsNodeInvalid);
+        if MatchPunctuator(S, '=') then
+        begin
+          InitNode := ParseAssignment(S);
+          if S.Failed then
+            Exit;
+        end;
+        ExpectSemicolon(S);
+        if S.Failed then
+          Exit;
+        AddChild(Member, KeyNode);
+        AddChild(Member, InitNode);
+      end;
+    end;
+    AddChild(Result, Member);
+  end;
+  if not S.Failed then
+    ExpectPunctuator(S, '}');
+  if S.Failed then
+    Exit;
+  if not CtorFound then
+  begin
+    // Synthesized default constructor member.
+    FuncNode := NewStmt(gpJsNodeFunction, T);
+    var BodyNode := NewStmt(gpJsNodeBlock, T);
+    if (SuperNode.Kind <> gpJsNodeInvalid) and (SuperNode.Kind <> gpJsNodeLiteralNull) then
+    begin
+      var RestParam := NewStmt(gpJsNodeParam, T);
+      RestParam.Text := 'args';
+      RestParam.Operator := 'rest';
+      var CallNode := MakeNode(gpJsNodeCall);
+      CallNode.Start := T.Start;
+      CallNode.Line := T.Line;
+      CallNode.Column := T.Column;
+      AppendChildInline(CallNode, NewStmt(gpJsNodeSuper, T));
+      var SpreadNode := MakeNode(gpJsNodeSpread);
+      AppendChildInline(SpreadNode, TGpJsNode.MakeIdentifier('args', T.Start, T.EndPos, T.Line, T.Column));
+      AppendChildInline(CallNode, SpreadNode);
+      AddChild(BodyNode, CallNode);
+      AddChild(FuncNode, BodyNode);
+      AddChild(FuncNode, RestParam);
+    end
+    else
+      AddChild(FuncNode, BodyNode);
+    Member := NewStmt(gpJsNodeClassMember, T);
+    Member.Text := 'constructor';
+    AddChild(Member, TGpJsNode.MakeLiteralString('constructor', T.Start, T.EndPos, T.Line, T.Column));
+    AddChild(Member, FuncNode);
+    AddChild(Result, Member);
+  end;
+end;
+
+function ExpectFromSpecifier(var S: TGpJsParseState; out ASpecifier: string): Boolean;
+begin
+  Result := False;
+  ASpecifier := '';
+  if not ((Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'from')) then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected from in module declaration');
+    Exit;
+  end;
+  Advance(S);
+  if Current(S).Kind <> gpJsTokenString then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected module specifier string');
+    Exit;
+  end;
+  ASpecifier := Current(S).StringValue;
+  Advance(S);
+  Result := True;
+end;
+
+function ParseModuleBindingList(var S: TGpJsParseState;
+  const AIsImport: Boolean): TArray<TGpJsNode>;
+var
+  Tok: TGpJsToken;
+  Binding: TGpJsNode;
+  ImportedName, LocalName: string;
+begin
+  Result := nil;
+  // '{' already consumed by caller
+  while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+  begin
+    Tok := Current(S);
+    if Tok.Kind = gpJsTokenIdentifier then
+      ImportedName := Tok.Text
+    else if Tok.Kind = gpJsTokenString then
+      ImportedName := Tok.StringValue
+    else
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected binding name in module declaration');
+      Exit;
+    end;
+    Advance(S);
+    LocalName := ImportedName;
+    if (Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'as') then
+    begin
+      Advance(S);
+      if Current(S).Kind = gpJsTokenIdentifier then
+        LocalName := Current(S).Text
+      else if (not AIsImport) and (Current(S).Kind = gpJsTokenString) then
+        LocalName := Current(S).StringValue
+      else
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected name after as');
+        Exit;
+      end;
+      Advance(S);
+    end
+    else if Tok.Kind = gpJsTokenString then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'String-named bindings require as');
+      Exit;
+    end;
+    if AIsImport then
+      Binding := NewStmt(gpJsNodeImportBinding, Tok)
+    else
+      Binding := NewStmt(gpJsNodeExportBinding, Tok);
+    Binding.Text := LocalName;
+    Binding.StringValue := ImportedName;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Binding;
+    if not MatchPunctuator(S, ',') then
+      Break;
+  end;
+  ExpectPunctuator(S, '}');
+end;
+
+function ParseImportDecl(var S: TGpJsParseState): TGpJsNode;
+var
+  T, Tok: TGpJsToken;
+  Binding: TGpJsNode;
+  Bindings: TArray<TGpJsNode>;
+  Specifier: string;
+  B: TGpJsNode;
+begin
+  T := Current(S);
+  Advance(S); // import
+  Result := NewStmt(gpJsNodeImport, T);
+  if Current(S).Kind = gpJsTokenString then
+  begin
+    Result.Text := Current(S).StringValue;
+    Advance(S);
+    ExpectSemicolon(S);
+    Exit;
+  end;
+  Bindings := nil;
+  if Current(S).Kind = gpJsTokenIdentifier then
+  begin
+    Binding := NewStmt(gpJsNodeImportBinding, Current(S));
+    Binding.Text := Current(S).Text;
+    Binding.Operator := 'default';
+    Binding.StringValue := 'default';
+    Advance(S);
+    SetLength(Bindings, Length(Bindings) + 1);
+    Bindings[High(Bindings)] := Binding;
+    MatchPunctuator(S, ',');
+  end;
+  if CurrentIsPunctuator(S, '*') then
+  begin
+    Tok := Current(S);
+    Advance(S);
+    if not ((Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'as')) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected as after * in import');
+      Exit;
+    end;
+    Advance(S);
+    if Current(S).Kind <> gpJsTokenIdentifier then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Expected namespace binding name');
+      Exit;
+    end;
+    Binding := NewStmt(gpJsNodeImportBinding, Tok);
+    Binding.Text := Current(S).Text;
+    Binding.Operator := 'namespace';
+    Binding.StringValue := '*';
+    Advance(S);
+    SetLength(Bindings, Length(Bindings) + 1);
+    Bindings[High(Bindings)] := Binding;
+  end
+  else if CurrentIsPunctuator(S, '{') then
+  begin
+    Advance(S);
+    var NamedBindings := ParseModuleBindingList(S, True);
+    if S.Failed then
+      Exit;
+    for B in NamedBindings do
+    begin
+      SetLength(Bindings, Length(Bindings) + 1);
+      Bindings[High(Bindings)] := B;
+    end;
+  end;
+  if not ExpectFromSpecifier(S, Specifier) then
+    Exit;
+  Result.Text := Specifier;
+  for B in Bindings do
+    AddChild(Result, B);
+  ExpectSemicolon(S);
+end;
+
+function ParseExportDecl(var S: TGpJsParseState): TGpJsNode;
+var
+  T, Tok: TGpJsToken;
+  Decl, Binding: TGpJsNode;
+  Bindings: TArray<TGpJsNode>;
+  Specifier: string;
+  B: TGpJsNode;
+begin
+  T := Current(S);
+  Advance(S); // export
+  Result := NewStmt(gpJsNodeExport, T);
+  if MatchKeyword(S, 'default') then
+  begin
+    Result.Text := 'default';
+    if CurrentIsKeyword(S, 'function') then
+    begin
+      if (S.Index + 1 < Length(S.Tokens)) and
+        (S.Tokens[S.Index + 1].Kind = gpJsTokenIdentifier) then
+        AddChild(Result, ParseFunctionDecl(S, False))
+      else
+        AddChild(Result, ParseFunctionExpr(S, False));
+    end
+    else if CurrentIsKeyword(S, 'async') and (S.Index + 1 < Length(S.Tokens)) and
+      (S.Tokens[S.Index + 1].Kind = gpJsTokenKeyword) and
+      (S.Tokens[S.Index + 1].Text = 'function') then
+    begin
+      Advance(S);
+      if (S.Index + 1 < Length(S.Tokens)) and
+        (S.Tokens[S.Index + 1].Kind = gpJsTokenIdentifier) then
+        AddChild(Result, ParseFunctionDecl(S, True))
+      else
+        AddChild(Result, ParseFunctionExpr(S, True));
+    end
+    else if CurrentIsKeyword(S, 'class') then
+    begin
+      if (S.Index + 1 < Length(S.Tokens)) and
+        (S.Tokens[S.Index + 1].Kind = gpJsTokenIdentifier) then
+        AddChild(Result, ParseClass(S, True))
+      else
+        AddChild(Result, ParseClass(S, False));
+    end
+    else
+    begin
+      AddChild(Result, ParseAssignment(S));
+      if not S.Failed then
+        ExpectSemicolon(S);
+    end;
+    Exit;
+  end;
+  if CurrentIsPunctuator(S, '*') then
+  begin
+    Advance(S);
+    Result.Text := 'all';
+    if (Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'as') then
+    begin
+      Advance(S);
+      if Current(S).Kind <> gpJsTokenIdentifier then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected namespace export name');
+        Exit;
+      end;
+      Result.StringValue := Current(S).Text;
+      Advance(S);
+    end;
+    if not ExpectFromSpecifier(S, Specifier) then
+      Exit;
+    AddChild(Result, TGpJsNode.MakeLiteralString(Specifier, T.Start, T.EndPos, T.Line, T.Column));
+    ExpectSemicolon(S);
+    Exit;
+  end;
+  if CurrentIsPunctuator(S, '{') then
+  begin
+    Advance(S);
+    Bindings := ParseModuleBindingList(S, False);
+    if S.Failed then
+      Exit;
+    for B in Bindings do
+      AddChild(Result, B);
+    if (Current(S).Kind = gpJsTokenIdentifier) and (Current(S).Text = 'from') then
+    begin
+      Advance(S);
+      if Current(S).Kind <> gpJsTokenString then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected module specifier string');
+        Exit;
+      end;
+      Result.Text := 'from';
+      AddChild(Result, TGpJsNode.MakeLiteralString(Current(S).StringValue,
+        Current(S).Start, Current(S).EndPos, Current(S).Line, Current(S).Column));
+      Advance(S);
+    end
+    else
+      Result.Text := 'list';
+    ExpectSemicolon(S);
+    Exit;
+  end;
+  // export <declaration>
+  Result.Text := 'decl';
+  if CurrentIsKeyword(S, 'async') and (S.Index + 1 < Length(S.Tokens)) and
+    (S.Tokens[S.Index + 1].Kind = gpJsTokenKeyword) and
+    (S.Tokens[S.Index + 1].Text = 'function') then
+  begin
+    Advance(S);
+    Decl := ParseFunctionDecl(S, True);
+  end
+  else if CurrentIsKeyword(S, 'var') or CurrentIsKeyword(S, 'let') or CurrentIsKeyword(S, 'const') then
+  begin
+    Decl := ParseVarDecl(S);
+    if not S.Failed then
+      ExpectSemicolon(S);
+  end
+  else if CurrentIsKeyword(S, 'function') then
+    Decl := ParseFunctionDecl(S, False)
+  else if CurrentIsKeyword(S, 'class') then
+    Decl := ParseClass(S, True)
+  else
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected export declaration');
+    Exit;
+  end;
+  if not S.Failed then
+    AddChild(Result, Decl);
+end;
+
 function ParseStatement(var S: TGpJsParseState): TGpJsNode;
 var
   T: TGpJsToken;
@@ -2146,6 +2923,21 @@ begin
     end;
     if T.Text = 'function' then
       Exit(ParseFunctionDecl(S));
+    if T.Text = 'class' then
+      Exit(ParseClass(S, True));
+    if (T.Text = 'async') and (S.Index + 1 < Length(S.Tokens)) and
+      (S.Tokens[S.Index + 1].Kind = gpJsTokenKeyword) and
+      (S.Tokens[S.Index + 1].Text = 'function') then
+    begin
+      Advance(S); // async
+      Exit(ParseFunctionDecl(S, True));
+    end;
+    if (T.Text = 'import') and not ((S.Index + 1 < Length(S.Tokens)) and
+      (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and
+      (S.Tokens[S.Index + 1].Text = '(')) then
+      Exit(ParseImportDecl(S));
+    if T.Text = 'export' then
+      Exit(ParseExportDecl(S));
     // other keywords (true/false/null/typeof/...) start an expression statement
   end;
   // LabeledStatement: Identifier ':' Statement
@@ -2185,6 +2977,7 @@ begin
   S.NoIn := 0;
   S.StrictMode := False;
   S.LastLine := 0;
+  S.AsyncDepth := 0;
   Ast := ParseSequence(S);
   if S.Failed then
   begin
@@ -2218,6 +3011,7 @@ begin
   S.NoIn := 0;
   S.StrictMode := False;
   S.LastLine := 0;
+  S.AsyncDepth := 0;
   if Length(S.Tokens) > 0 then
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
   else

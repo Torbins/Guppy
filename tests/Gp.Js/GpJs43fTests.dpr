@@ -1,0 +1,227 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpJs43fTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+{ 43.f: classes (ctor/methods/statics/fields/get-set, extends+super,
+  static blocks), destructuring (declaration/assignment/for-of,
+  defaults, rest, holes), async/await syntax (staged synchronous
+  execution until promises in 45), module syntax (import/export parse;
+  linking staged), generators recognized-and-rejected (execution
+  needs a resumable evaluator). }
+
+uses
+  System.Math,
+  System.SysUtils,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
+  Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
+  Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
+  Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas';
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Halt(1);
+  end;
+end;
+
+var
+  Realm: TGpJsRealm;
+  Env: TGpJsEnvironment;
+  V: TGpJsValue;
+  R: TGpJsEvalResult;
+  P: TGpJsParseResult;
+
+function ExecOk(const Source: string): TGpJsValue;
+begin
+  R := TGpJsEvaluator.ExecSource(Source, Env);
+  if not R.IsOk then
+  begin
+    Writeln('FAIL exec ', Source, ': ', R.Error.Message);
+    Halt(1);
+  end;
+  Result := R.Value;
+end;
+
+function EvalOk(const Source: string): TGpJsValue;
+begin
+  R := TGpJsEvaluator.EvalSource(Source, Env);
+  if not R.IsOk then
+  begin
+    Writeln('FAIL eval ', Source, ': ', R.Error.Message);
+    Halt(1);
+  end;
+  Result := R.Value;
+end;
+
+procedure CheckExecNum(const Source: string; const Expected: Double; const Name: string);
+var
+  Res: TGpJsValue;
+begin
+  Res := ExecOk(Source);
+  if (Res.Kind <> gpJsValueNumber) or (not SameValue(Res.Number, Expected, 1.0e-9)) then
+  begin
+    Writeln('FAIL ', Name, ': got ', Res.ToJsString);
+    Halt(1);
+  end;
+end;
+
+procedure CheckExecStr(const Source: string; const Expected, Name: string);
+var
+  Res: TGpJsValue;
+begin
+  Res := ExecOk(Source);
+  if (Res.Kind <> gpJsValueString) or (Res.StringValue <> Expected) then
+  begin
+    Writeln('FAIL ', Name, ': got ', Res.ToJsString);
+    Halt(1);
+  end;
+end;
+
+procedure CheckExecError(const Source: string; const Name: string);
+begin
+  Check(not TGpJsEvaluator.ExecSource(Source, Env).IsOk, Name);
+end;
+
+function DefinedFunction(const AName: string): TGpJsFunction;
+begin
+  Check(Env.TryGet(AName, V), 'defined: ' + AName);
+  Check(V.IsObject and (V.ObjectValue is TGpJsFunction), 'is function: ' + AName);
+  Result := V.ObjectValue as TGpJsFunction;
+end;
+
+function CallNum(const AFunc: TGpJsFunction; const AArgs: TArray<TGpJsValue>): Double;
+var
+  Res: TGpJsValue;
+begin
+  Check(TGpJsEvaluator.CallFunction(AFunc, TGpJsValue.MakeUndefined, AArgs, Res),
+    'call succeeds');
+  Check(Res.Kind = gpJsValueNumber, 'call returns number');
+  Result := Res.Number;
+end;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+  Realm := TGpJsRealm.Create;
+  Env := TGpJsEnvironment.Create(Realm);
+  try
+    // ---- classes: base ----
+    CheckExecNum(
+      'class Point { constructor(x, y) { this.x = x; this.y = y; } sum() { return this.x + this.y; } } ' +
+      'var p = new Point(3, 4); p.sum()',
+      7, 'class ctor + prototype method');
+    CheckExecNum('var p2 = new Point(1, 2); p2.x + p2.y', 3, 'instance fields from ctor');
+    CheckExecNum('var np = 0; for (var k in p) np = np + 1; np', 2,
+      'methods are non-enumerable (only x,y enumerate)');
+    CheckExecNum(
+      'class WithFields { a = 1; b = this.a + 1; constructor() { this.c = this.b + 1; } } ' +
+      'var wf = new WithFields(); wf.c',
+      3, 'instance fields run before ctor body, in order');
+    CheckExecNum(
+      'class S1 { static cnt = 0; static inc() { S1.cnt = S1.cnt + 1; return S1.cnt; } } S1.inc()',
+      1, 'static field + static method');
+    CheckExecNum(
+      'class G1 { _v = 2; get v() { return this._v; } set v(n) { this._v = n * 2; } } ' +
+      'var g1 = new G1(); g1.v = 21; g1.v',
+      42, 'class accessors on prototype');
+    CheckExecNum('class SB { static x = 1; static { SB.x = SB.x + 41; } } SB.x', 42,
+      'static block runs at definition');
+    CheckExecNum('var CC = class { constructor() { this.z = 9; } }; var cc = new CC(); cc.z', 9,
+      'class expression');
+    Check(ExecOk('class Node1 { make() { return new Node1(); } } var n1 = new Node1(); n1.make() instanceof Node1').BooleanValue,
+      'class name visible inside methods');
+    CheckExecError('p.nope()', 'calling missing method is error');
+
+    // ---- classes: extends / super ----
+    CheckExecStr(
+      'class Base { constructor(v) { this.v = v; } describe() { return ''B'' + this.v; } } ' +
+      'class Child extends Base { constructor(v, w) { super(v); this.w = w; } ' +
+      'describe() { return super.describe() + ''C'' + this.w; } } ' +
+      'var ch = new Child(2, 3); ch.describe()',
+      'B2C3', 'extends + super ctor + super method');
+    Check(EvalOk('ch instanceof Child').BooleanValue, 'derived instanceof Child');
+    Check(EvalOk('ch instanceof Base').BooleanValue, 'derived instanceof Base');
+    CheckExecNum('class B2 { static hi() { return 1; } } class C2 extends B2 { } C2.hi()', 1,
+      'static inheritance + synthesized derived ctor');
+    CheckExecNum(
+      'class FBase { x = 10; } class FChild extends FBase { y = this.x + 1; } var fc = new FChild(); fc.y',
+      11, 'derived fields initialise after super()');
+    Check(not TGpJsParser.ParseProgram('class CPrv { #x = 1; }').IsOk,
+      'private names rejected (staged)');
+
+    // ---- destructuring: declarations ----
+    CheckExecNum('var {a, b: renamed, c = 9} = {a: 1, b: 2}; a + renamed + c', 12,
+      'object pattern rename + default');
+    CheckExecNum('var {a: a2 = 5} = {a: 0}; a2', 0, 'default only for undefined');
+    CheckExecNum('var {p: {q}} = {p: {q: 7}}; q', 7, 'nested object pattern');
+    CheckExecNum('var [x1, , y1, ...rest1] = [1, 2, 3, 4, 5]; x1 + y1 + rest1.length', 6,
+      'array pattern hole + rest');
+    CheckExecNum('var [x2] = [9]; x2', 9, 'array pattern single');
+    CheckExecStr('var [ch1, ch2] = ''hi''; ch1 + ch2', 'hi', 'string destructuring');
+    CheckExecNum('var {b2, ...rest2} = {b2: 1, c2: 2, d2: 3}; rest2.c2 + rest2.d2', 5,
+      'object rest copies remainder');
+    Check(EvalOk('typeof rest2.b2').StringValue = 'undefined', 'object rest excludes handled keys');
+
+    // ---- destructuring: assignment ----
+    CheckExecNum('var aa = 0; var bb = 0; ({aa, bb} = {aa: 5, bb: 6}); aa + bb', 11,
+      'assignment object pattern');
+    CheckExecNum('var sx = 1; var sy = 2; [sx, sy] = [sy, sx]; sx * 10 + sy', 21,
+      'swap via array pattern');
+    CheckExecNum('var om = {}; var so = {v: 3}; ({v: om.deep} = so); om.deep', 3,
+      'member target in pattern');
+    CheckExecError('const {ca} = {ca: 1}; ca = 2;', 'const pattern binding rejects assignment');
+    CheckExecNum('var tot = 0; for (const {v} of [{v: 1}, {v: 2}]) tot = tot + v; tot', 3,
+      'for-of pattern declaration');
+
+    // ---- async syntax (staged synchronous execution) ----
+    ExecOk('async function af() { return 5; }');
+    Check(DefinedFunction('af').IsAsync, 'async function flag');
+    Check(CallNum(DefinedFunction('af'), nil) = 5, 'async call staged-sync result');
+    ExecOk('async function aw() { var v = await 41; return v + 1; }');
+    Check(CallNum(DefinedFunction('aw'), nil) = 42, 'await is identity (staged)');
+    ExecOk('var aaf = async (x) => x + 1;');
+    Check(DefinedFunction('aaf').IsAsync and DefinedFunction('aaf').IsArrow, 'async arrow flags');
+    Check(CallNum(DefinedFunction('aaf'), TArray<TGpJsValue>.Create(TGpJsValue.MakeNumber(1))) = 2,
+      'async arrow call');
+    Check(not TGpJsParser.ParseProgram('var q = await 1;').IsOk, 'await outside async rejected');
+
+    // ---- generators staged rejection ----
+    Check(not TGpJsParser.ParseProgram('function* gg() { yield 1; }').IsOk,
+      'generator declaration rejected (staged)');
+    Check(not TGpJsParser.ParseProgram('function gy() { yield 1; }').IsOk,
+      'yield rejected (staged)');
+
+    // ---- modules syntax (linking staged) ----
+    P := TGpJsParser.ParseProgram('import def, {a as b} from ''mod'';');
+    Check(P.IsOk and (P.Value.Children[0].Kind = gpJsNodeImport) and
+      (P.Value.Children[0].Text = 'mod') and (Length(P.Value.Children[0].Children) = 2),
+      'import declaration AST');
+    Check(TGpJsParser.ParseProgram('import * as ns from ''m'';').IsOk, 'namespace import parses');
+    Check(TGpJsParser.ParseProgram('import ''side'';').IsOk, 'side-effect import parses');
+    CheckExecError('import x from ''m'';', 'import execution staged error');
+    Check(TGpJsParser.ParseProgram('export {a as b};').IsOk, 'export list parses');
+    Check(TGpJsParser.ParseProgram('export * from ''m'';').IsOk, 'export-all parses');
+    Check(TGpJsParser.ParseProgram('export default 42;').IsOk, 'export default parses');
+    CheckExecError('export default 42;', 'export default execution staged error');
+    CheckExecNum('export var exv = 3; exv', 3, 'export declaration executes the declaration');
+  finally
+    Env.Free;
+    Realm.Free;
+  end;
+
+  Writeln('GpJs43fTests PASS');
+end.

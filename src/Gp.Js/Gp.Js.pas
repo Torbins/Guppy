@@ -1007,7 +1007,7 @@ begin
 
         case C of
           '{', '}', '(', ')', '[', ']', ';', ',', '<', '>', '+', '-', '*',
-          '%', '&', '|', '^', '!', '~', '?', ':', '=', '.', '/':
+          '%', '&', '|', '^', '!', '~', '?', ':', '=', '.', '/', '#':
             begin
               Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
               Inc(I);
@@ -1016,12 +1016,6 @@ begin
             end;
         end;
 
-        if C = '#' then
-        begin
-          Result := TGpJsLexResult.Err(MakeError(gpJsErrorUnsupported,
-            'Private identifiers are not implemented in this lexer subset', Start, I, Line, Column));
-          Exit;
-        end;
         if C = #0 then
         begin
           Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidCharacter,

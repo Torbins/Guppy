@@ -29,6 +29,13 @@ type
     FRestIndex: Integer;              // -1 when there is no rest parameter
     FIsArrow: Boolean;
     FIsMethod: Boolean;               // object-literal method: no prototype, not a constructor
+    FIsAsync: Boolean;                // 43.f: async syntax (staged sync execution, promises are step 45)
+    FIsClass: Boolean;                // 43.f: class constructor function
+    FIsDerived: Boolean;              // extends a non-null superclass
+    FSuperConstructor: TGpJsObject;   // superclass constructor object (nil for base/null)
+    FFieldNames: TArray<string>;      // 43.f instance field names (definition order)
+    FFieldInits: TArray<TGpJsAst>;    // aligned initializers (gpJsNodeInvalid = no initializer)
+    FHomePrototype: TGpJsObject;      // 43.f: home object for super in methods (nil otherwise)
     FFunctionLength: Integer;         // JS Function.length (before first default/rest)
     FBody: TGpJsAst;
     FScope: TGpJsScope;
@@ -43,12 +50,25 @@ type
     procedure SetParamInfo(const ADefaults: TArray<TGpJsAst>;
       const ARestIndex: Integer; const AIsArrow: Boolean;
       const AFunctionLength: Integer; const AIsMethod: Boolean = False);
+    // 43.f: mark async (staged) and/or attach class information.
+    procedure SetAsync(const AValue: Boolean);
+    procedure SetClassInfo(const ASuperConstructor: TGpJsObject;
+      const ADerived: Boolean;
+      const AFieldNames: TArray<string>; const AFieldInits: TArray<TGpJsAst>);
+    procedure SetHomePrototype(const AProto: TGpJsObject);
     property Name: string read FName;
     property Parameters: TArray<string> read FParameters;
     property ParamDefaults: TArray<TGpJsAst> read FParamDefaults;
     property RestIndex: Integer read FRestIndex;
     property IsArrow: Boolean read FIsArrow;
     property IsMethod: Boolean read FIsMethod;
+    property IsAsync: Boolean read FIsAsync;
+    property IsClass: Boolean read FIsClass;
+    property IsDerived: Boolean read FIsDerived;
+    property SuperConstructor: TGpJsObject read FSuperConstructor;
+    property ClassFieldNames: TArray<string> read FFieldNames;
+    property ClassFieldInits: TArray<TGpJsAst> read FFieldInits;
+    property HomePrototype: TGpJsObject read FHomePrototype;
     property FunctionLength: Integer read FFunctionLength;
     property Body: TGpJsAst read FBody;
     property Scope: TGpJsScope read FScope;
@@ -79,6 +99,27 @@ begin
   FIsArrow := AIsArrow;
   FFunctionLength := AFunctionLength;
   FIsMethod := AIsMethod;
+end;
+
+procedure TGpJsFunction.SetAsync(const AValue: Boolean);
+begin
+  FIsAsync := AValue;
+end;
+
+procedure TGpJsFunction.SetClassInfo(const ASuperConstructor: TGpJsObject;
+  const ADerived: Boolean;
+  const AFieldNames: TArray<string>; const AFieldInits: TArray<TGpJsAst>);
+begin
+  FIsClass := True;
+  FIsDerived := ADerived;
+  FSuperConstructor := ASuperConstructor;
+  FFieldNames := AFieldNames;
+  FFieldInits := AFieldInits;
+end;
+
+procedure TGpJsFunction.SetHomePrototype(const AProto: TGpJsObject);
+begin
+  FHomePrototype := AProto;
 end;
 
 function TGpJsFunction.IsFunction: Boolean;

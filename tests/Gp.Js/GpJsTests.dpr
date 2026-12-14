@@ -129,7 +129,9 @@ begin
   Check(T[0].Kind = gpJsTokenTemplateNoSub, 'template token kind');
   Check(T[0].StringValue = 'x', 'template cooked value');
   CheckErr(TGpJsLexer.Tokenize('`unterminated'), gpJsErrorUnterminatedString, 'unterminated template');
-  CheckErr(TGpJsLexer.Tokenize('#x'), gpJsErrorUnsupported, 'private identifier unsupported');
+  CheckOk(TGpJsLexer.Tokenize('#x'), 'hash tokenizes (private names rejected by parser)');
+  T := TGpJsLexer.Tokenize('#x').Value;
+  Check(T[0].Kind = gpJsTokenPunctuator, 'hash is punctuator token');
   CheckErr(TGpJsLexer.Tokenize('@'), gpJsErrorInvalidCharacter, 'invalid character');
 
   Writeln('GpJsTests PASS');

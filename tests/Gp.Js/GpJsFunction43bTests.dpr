@@ -226,7 +226,7 @@ begin
     Check(not TGpJsParser.ParseProgram('function* g() {}').IsOk, 'generators rejected (43.f)');
     Check(not TGpJsParser.ParseExpression('function* g() {}').IsOk, 'generator expression rejected');
     Check(not TGpJsParser.ParseProgram('function() {}').IsOk, 'anonymous function statement rejected');
-    Check(not TGpJsParser.ParseProgram('async function f() {}').IsOk, 'async functions rejected (43.f)');
+    Check(TGpJsParser.ParseProgram('async function f() {}').IsOk, 'async functions parse (43.f)');
     Check(not TGpJsParser.ParseProgram('function f(...rest, b) {}').IsOk, 'rest must be last');
     Check(TGpJsParser.ParseExpression('(a, b) => a + b').IsOk, 'paren arrow parses as expression');
     Check(TGpJsParser.ParseExpression('x => x').IsOk, 'bare arrow parses as expression');
