@@ -66,7 +66,8 @@ type
     gpJsNodeArrayLiteral,  // Children = element exprs (gpJsNodeInvalid = hole) / gpJsNodeSpread
     gpJsNodeObjectProperty,// Text = '' data | 'get' | 'set' | 'method'; Children = [keyNode, valueNode]
     gpJsNodeSpread,        // Children[0] = source expression
-    gpJsNodeComputedKey    // Children[0] = key expression (object literal computed keys)
+    gpJsNodeComputedKey,   // Children[0] = key expression (object literal computed keys)
+    gpJsNodeUpdate         // 43.d: Text = 'prefix'|'postfix'; Operator = '++'|'--'; Children[0] = target
   );
 
   TGpJsNode = record
@@ -418,18 +419,72 @@ begin
   ANode.Children[High(ANode.Children)] := AChild;
 end;
 
-// Consumes .name / [expr] suffixes and, when AAllowCalls, (args) calls
-// (arguments may be gpJsNodeSpread-wrapped, 43.c).
+// Parses a parenthesized argument list (the '(' has been consumed),
+// appending argument/spread children to ACallNode.
+procedure ParseArgumentList(var S: TGpJsParseState; var ACallNode: TGpJsNode);
+var
+  SpreadTok: TGpJsToken;
+  SpreadNode: TGpJsNode;
+begin
+  if not ((Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = ')')) then
+  begin
+    repeat
+      if MatchPunctuator(S, '...') then
+      begin
+        SpreadTok := S.Tokens[S.Index - 1];
+        SpreadNode := MakeNode(gpJsNodeSpread);
+        SpreadNode.Start := SpreadTok.Start;
+        SpreadNode.EndPos := SpreadTok.EndPos;
+        SpreadNode.Line := SpreadTok.Line;
+        SpreadNode.Column := SpreadTok.Column;
+        AppendChildInline(SpreadNode, ParseAssignment(S));
+        AppendChildInline(ACallNode, SpreadNode);
+      end
+      else
+        AppendChildInline(ACallNode, ParseAssignment(S));
+      if S.Failed then
+        Exit;
+    until not MatchPunctuator(S, ',');
+  end;
+  ExpectPunctuator(S, ')');
+end;
+
+// Consumes .name / [expr] / ?.name / ?.[expr] / (args) / ?.(args)
+// suffixes and postfix ++/-- (43.d), when AAllowCalls permits calls.
 procedure ApplyMemberSuffixes(var S: TGpJsParseState; var ANode: TGpJsNode;
   const AAllowCalls: Boolean);
 var
   T: TGpJsToken;
-  Key, Arg, CallNode: TGpJsNode;
-  SpreadTok: TGpJsToken;
+  Key, CallNode, UpdateNode: TGpJsNode;
+  Optional: Boolean;
 begin
   while not S.Failed do
   begin
-    if MatchPunctuator(S, '.') then
+    Optional := MatchPunctuator(S, '?.');
+    if Optional and MatchPunctuator(S, '[') then
+    begin
+      Key := ParseSequence(S);
+      if S.Failed then
+        Exit;
+      if not ExpectPunctuator(S, ']') then
+        Exit;
+      ANode := TGpJsNode.MakeMember(ANode, Key);
+      ANode.Operator := '?.';
+    end
+    else if Optional and AAllowCalls and MatchPunctuator(S, '(') then
+    begin
+      CallNode := MakeNode(gpJsNodeCall);
+      CallNode.Start := ANode.Start;
+      CallNode.Line := ANode.Line;
+      CallNode.Column := ANode.Column;
+      CallNode.Operator := '?.';
+      AppendChildInline(CallNode, ANode);
+      ParseArgumentList(S, CallNode);
+      if S.Failed then
+        Exit;
+      ANode := CallNode;
+    end
+    else if Optional or MatchPunctuator(S, '.') then
     begin
       T := Current(S);
       if (T.Kind <> gpJsTokenIdentifier) and (T.Kind <> gpJsTokenKeyword) then
@@ -441,6 +496,8 @@ begin
       Key := TGpJsNode.MakeLiteralString(T.Text, T.Start, T.EndPos, T.Line, T.Column);
       ANode := TGpJsNode.MakeMember(ANode, Key);
       ANode.EndPos := T.EndPos;
+      if Optional then
+        ANode.Operator := '?.';
     end
     else if MatchPunctuator(S, '[') then
     begin
@@ -459,29 +516,30 @@ begin
       CallNode.Line := ANode.Line;
       CallNode.Column := ANode.Column;
       AppendChildInline(CallNode, ANode);
-      if not ((Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = ')')) then
-      begin
-        repeat
-          if MatchPunctuator(S, '...') then
-          begin
-            SpreadTok := S.Tokens[S.Index - 1];
-            var SpreadNode := MakeNode(gpJsNodeSpread);
-            SpreadNode.Start := SpreadTok.Start;
-            SpreadNode.EndPos := SpreadTok.EndPos;
-            SpreadNode.Line := SpreadTok.Line;
-            SpreadNode.Column := SpreadTok.Column;
-            AppendChildInline(SpreadNode, ParseAssignment(S));
-            AppendChildInline(CallNode, SpreadNode);
-          end
-          else
-            AppendChildInline(CallNode, ParseAssignment(S));
-          if S.Failed then
-            Exit;
-        until not MatchPunctuator(S, ',');
-      end;
-      if not ExpectPunctuator(S, ')') then
+      ParseArgumentList(S, CallNode);
+      if S.Failed then
         Exit;
       ANode := CallNode;
+    end
+    else if (Current(S).Kind = gpJsTokenPunctuator) and
+      ((Current(S).Text = '++') or (Current(S).Text = '--')) then
+    begin
+      T := Current(S);
+      if (ANode.Kind <> gpJsNodeIdentifier) and (ANode.Kind <> gpJsNodeMember) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Invalid postfix update target');
+        Exit;
+      end;
+      Advance(S);
+      UpdateNode := MakeNode(gpJsNodeUpdate);
+      UpdateNode.Start := ANode.Start;
+      UpdateNode.EndPos := T.EndPos;
+      UpdateNode.Line := ANode.Line;
+      UpdateNode.Column := ANode.Column;
+      UpdateNode.Text := 'postfix';
+      UpdateNode.Operator := T.Text;
+      AppendChildInline(UpdateNode, ANode);
+      ANode := UpdateNode;
     end
     else
       Break;
@@ -559,8 +617,31 @@ function ParseUnary(var S: TGpJsParseState): TGpJsNode;
 var
   Op: TGpJsToken;
   Argument: TGpJsNode;
+  UpdateNode: TGpJsNode;
 begin
   Op := Current(S);
+  if (Op.Kind = gpJsTokenPunctuator) and ((Op.Text = '++') or (Op.Text = '--')) then
+  begin
+    Advance(S);
+    Argument := ParseUnary(S);
+    if S.Failed then
+      Exit;
+    if (Argument.Kind <> gpJsNodeIdentifier) and (Argument.Kind <> gpJsNodeMember) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Invalid update target');
+      Exit;
+    end;
+    UpdateNode := MakeNode(gpJsNodeUpdate);
+    UpdateNode.Start := Op.Start;
+    UpdateNode.EndPos := Argument.EndPos;
+    UpdateNode.Line := Op.Line;
+    UpdateNode.Column := Op.Column;
+    UpdateNode.Text := 'prefix';
+    UpdateNode.Operator := Op.Text;
+    SetLength(UpdateNode.Children, 1);
+    UpdateNode.Children[0] := Argument;
+    Exit(UpdateNode);
+  end;
   if (Op.Kind = gpJsTokenPunctuator) and
      ((Op.Text = '+') or (Op.Text = '-') or (Op.Text = '!') or (Op.Text = '~')) then
   begin
@@ -881,6 +962,9 @@ end;
 function ParseAssignment(var S: TGpJsParseState): TGpJsNode;
 var
   Target, Value: TGpJsNode;
+  AssignOp: string;
+  I: Integer;
+  CompoundOps: TArray<string>;
 begin
   if IsArrowHead(S) then
   begin
@@ -890,10 +974,25 @@ begin
   Target := ParseConditional(S);
   if S.Failed then
     Exit(Target);
-  if not MatchPunctuator(S, '=') then
+  // 43.d compound and logical assignment operators (right-associative;
+  // the operator text is kept on the Assign node, '' means plain '=').
+  CompoundOps := TArray<string>.Create(
+    '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=',
+    '&&=', '||=', '??=');
+  AssignOp := '';
+  for I := 0 to High(CompoundOps) do
+    if MatchPunctuator(S, CompoundOps[I]) then
+    begin
+      AssignOp := CompoundOps[I];
+      Break;
+    end;
+  if AssignOp = '' then
   begin
-    Result := Target;
-    Exit;
+    if not MatchPunctuator(S, '=') then
+    begin
+      Result := Target;
+      Exit;
+    end;
   end;
   if (Target.Kind <> gpJsNodeIdentifier) and (Target.Kind <> gpJsNodeMember) then
   begin
@@ -904,6 +1003,7 @@ begin
   if S.Failed then
     Exit(MakeNode(gpJsNodeInvalid));
   Result := TGpJsNode.MakeAssign(Target, Value);
+  Result.Operator := AssignOp;
 end;
 
 function ParseSequence(var S: TGpJsParseState): TGpJsNode;

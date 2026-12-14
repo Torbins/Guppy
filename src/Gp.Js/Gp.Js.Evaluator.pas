@@ -493,14 +493,172 @@ begin
     Result.SetProperty(IntToStr(I), AArgs[I]);
 end;
 
+// 43.d: arithmetic/bitwise binary ops shared by binary expressions and
+// compound assignment. Returns False for non-arithmetic operators.
+function ApplyBinaryOp(const AOp: string; const ALeft, ARight: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+var
+  LInt, LShift: Integer;
+  LUint: Cardinal;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if AOp = '+' then
+  begin
+    if ALeft.IsString or ARight.IsString then
+      AResult := TGpJsValue.MakeString(ALeft.ToJsString + ARight.ToJsString)
+    else
+      AResult := TGpJsValue.MakeNumber(ALeft.ToNumber + ARight.ToNumber);
+  end
+  else if AOp = '-' then
+    AResult := TGpJsValue.MakeNumber(ALeft.ToNumber - ARight.ToNumber)
+  else if AOp = '*' then
+    AResult := TGpJsValue.MakeNumber(ALeft.ToNumber * ARight.ToNumber)
+  else if AOp = '/' then
+    AResult := TGpJsValue.MakeNumber(JsDiv(ALeft.ToNumber, ARight.ToNumber))
+  else if AOp = '%' then
+    AResult := TGpJsValue.MakeNumber(JsMod(ALeft.ToNumber, ARight.ToNumber))
+  else if AOp = '**' then
+    AResult := TGpJsValue.MakeNumber(JsPow(ALeft.ToNumber, ARight.ToNumber))
+  else if AOp = '&' then
+    AResult := TGpJsValue.MakeNumber(ToInt32(ALeft.ToNumber) and ToInt32(ARight.ToNumber))
+  else if AOp = '|' then
+    AResult := TGpJsValue.MakeNumber(ToInt32(ALeft.ToNumber) or ToInt32(ARight.ToNumber))
+  else if AOp = '^' then
+    AResult := TGpJsValue.MakeNumber(ToInt32(ALeft.ToNumber) xor ToInt32(ARight.ToNumber))
+  else if AOp = '<<' then
+  begin
+    LInt := ToInt32(ALeft.ToNumber);
+    LShift := ToUint32(ARight.ToNumber) and 31;
+    AResult := TGpJsValue.MakeNumber(LInt shl LShift);
+  end
+  else if AOp = '>>' then
+  begin
+    // Delphi shr is logical even for signed operands, so sign-extend
+    // manually (the old not/shr/not trick is wrong under logical shr).
+    LInt := ToInt32(ALeft.ToNumber);
+    LShift := ToUint32(ARight.ToNumber) and 31;
+    if LShift = 0 then
+      AResult := TGpJsValue.MakeNumber(LInt)
+    else if LInt >= 0 then
+      AResult := TGpJsValue.MakeNumber(LInt shr LShift)
+    else
+      AResult := TGpJsValue.MakeNumber(Integer((Cardinal(LInt) shr LShift) or
+        (Cardinal(-1) shl (32 - LShift))));
+  end
+  else if AOp = '>>>' then
+  begin
+    LUint := ToUint32(ALeft.ToNumber);
+    LShift := ToUint32(ARight.ToNumber) and 31;
+    AResult := TGpJsValue.MakeNumber(LUint shr LShift);
+  end
+  else
+    Result := False;
+end;
+
+// 43.d: member/call chains evaluated left-to-right so that an optional
+// link (?,. / ?.[]) on a nullish base short-circuits the *rest* of the
+// chain (including plain . accesses and calls, without evaluating
+// their keys/arguments), and an optional call on a nullish callee
+// skips its arguments. The base for a plain member call becomes this;
+// any other call gets undefined this (staged; paren-loss of this is not
+// modeled because the AST has no paren node).
+function EvalChainNode(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+  out Value: TGpJsValue): Boolean;
+var
+  Segments: TArray<TGpJsNode>;
+  Cur, Seg: TGpJsNode;
+  Current, ThisVal, KeyVal, ArgVal, ResVal: TGpJsValue;
+  Args, Items: TArray<TGpJsValue>;
+  Obj: TGpJsObject;
+  FuncObj: TGpJsFunction;
+  I, J, K: Integer;
+begin
+  Value := TGpJsValue.MakeUndefined;
+  Result := False;
+  Segments := nil;
+  Cur := Node;
+  while (Cur.Kind = gpJsNodeMember) or (Cur.Kind = gpJsNodeCall) do
+  begin
+    SetLength(Segments, Length(Segments) + 1);
+    Segments[High(Segments)] := Cur;
+    Cur := Cur.Children[0];
+  end;
+  if not EvalNode(Cur, Env, Current) then
+    Exit;
+  ThisVal := TGpJsValue.MakeUndefined;
+  for I := High(Segments) downto 0 do
+  begin
+    Seg := Segments[I];
+    if Seg.Kind = gpJsNodeMember then
+    begin
+      if (Seg.Operator = '?.') and Current.IsNullish then
+      begin
+        Value := TGpJsValue.MakeUndefined;
+        Exit(True);
+      end;
+      if not Current.IsObject then
+        Exit;
+      if not (Current.ObjectValue is TGpJsObject) then
+        Exit;
+      Obj := Current.ObjectValue as TGpJsObject;
+      if not EvalNode(Seg.Children[1], Env, KeyVal) then
+        Exit;
+      ThisVal := Current;
+      if not Obj.TryGet(KeyVal.ToJsString, Current) then
+        Current := TGpJsValue.MakeUndefined;
+    end
+    else
+    begin
+      if (Seg.Operator = '?.') and Current.IsNullish then
+      begin
+        Value := TGpJsValue.MakeUndefined;
+        Exit(True);
+      end;
+      Args := nil;
+      for J := 1 to High(Seg.Children) do
+      begin
+        if Seg.Children[J].Kind = gpJsNodeSpread then
+        begin
+          if not EvalNode(Seg.Children[J].Children[0], Env, ArgVal) then
+            Exit;
+          if not CollectIterableValues(ArgVal, Items) then
+            Exit;
+          for K := 0 to High(Items) do
+          begin
+            SetLength(Args, Length(Args) + 1);
+            Args[High(Args)] := Items[K];
+          end;
+        end
+        else
+        begin
+          if not EvalNode(Seg.Children[J], Env, ArgVal) then
+            Exit;
+          SetLength(Args, Length(Args) + 1);
+          Args[High(Args)] := ArgVal;
+        end;
+      end;
+      if not Current.IsObject then
+        Exit;
+      if not (Current.ObjectValue is TGpJsFunction) then
+        Exit;
+      FuncObj := Current.ObjectValue as TGpJsFunction;
+      if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
+        Exit;
+      Current := ResVal;
+      ThisVal := TGpJsValue.MakeUndefined;
+    end;
+  end;
+  Value := Current;
+  Result := True;
+end;
+
 function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean;
 var
-  I, N, Shift: Integer;
+  I, N: Integer;
   Left, Right, Cond, ThenValue, ElseValue, Arg, Last: TGpJsValue;
   Op, TypeName: string;
   B: Boolean;
-  LeftInt, RightInt: Integer;
-  LeftUint, RightUint: Cardinal;
   ProtoValue: TGpJsValue;
   Ctor, TargetProto, ProtoNode: TGpJsObject;
   KeyStr: string;
@@ -662,23 +820,10 @@ begin
         if not EvalNode(Node.Children[1], Env, Right) then
           Exit(False);
 
-        if Op = '+' then
+        if ApplyBinaryOp(Op, Left, Right, Value) then
         begin
-          if Left.IsString or Right.IsString then
-            Value := TGpJsValue.MakeString(Left.ToJsString + Right.ToJsString)
-          else
-            Value := TGpJsValue.MakeNumber(Left.ToNumber + Right.ToNumber);
+          // arithmetic/bitwise handled above
         end
-        else if Op = '-' then
-          Value := TGpJsValue.MakeNumber(Left.ToNumber - Right.ToNumber)
-        else if Op = '*' then
-          Value := TGpJsValue.MakeNumber(Left.ToNumber * Right.ToNumber)
-        else if Op = '/' then
-          Value := TGpJsValue.MakeNumber(JsDiv(Left.ToNumber, Right.ToNumber))
-        else if Op = '%' then
-          Value := TGpJsValue.MakeNumber(JsMod(Left.ToNumber, Right.ToNumber))
-        else if Op = '**' then
-          Value := TGpJsValue.MakeNumber(JsPow(Left.ToNumber, Right.ToNumber))
         else if Op = '===' then
           Value := TGpJsValue.MakeBoolean(StrictEqual(Left, Right))
         else if Op = '!==' then
@@ -731,43 +876,6 @@ begin
           end;
           Value := TGpJsValue.MakeBoolean(B);
         end
-        else if Op = '&' then
-        begin
-          LeftInt := ToInt32(Left.ToNumber);
-          RightInt := ToInt32(Right.ToNumber);
-          Value := TGpJsValue.MakeNumber(LeftInt and RightInt);
-        end
-        else if Op = '|' then
-        begin
-          LeftInt := ToInt32(Left.ToNumber);
-          RightInt := ToInt32(Right.ToNumber);
-          Value := TGpJsValue.MakeNumber(LeftInt or RightInt);
-        end
-        else if Op = '^' then
-        begin
-          LeftInt := ToInt32(Left.ToNumber);
-          RightInt := ToInt32(Right.ToNumber);
-          Value := TGpJsValue.MakeNumber(LeftInt xor RightInt);
-        end
-        else if Op = '<<' then
-        begin
-          LeftInt := ToInt32(Left.ToNumber);
-          Shift := ToUint32(Right.ToNumber) and 31;
-          Value := TGpJsValue.MakeNumber(LeftInt shl Shift);
-        end
-        else if Op = '>>' then
-        begin
-          LeftInt := ToInt32(Left.ToNumber);
-          Shift := ToUint32(Right.ToNumber) and 31;
-          Value := TGpJsValue.MakeNumber(not ((not LeftInt) shr Shift));
-        end
-        else if Op = '>>>' then
-        begin
-          LeftUint := ToUint32(Left.ToNumber);
-          Shift := ToUint32(Right.ToNumber) and 31;
-          RightUint := LeftUint shr Shift;
-          Value := TGpJsValue.MakeNumber(RightUint);
-        end
         else
           Exit(False);
       end;
@@ -790,58 +898,7 @@ begin
       end;
     gpJsNodeCall:
       begin
-        // Callee first (member calls bind this to the base object),
-        // then arguments in order, then the callable check (staged
-        // [[Call]]: JS functions only, passthrough this/arguments).
-        CallThis := TGpJsValue.MakeUndefined;
-        if Node.Children[0].Kind = gpJsNodeMember then
-        begin
-          if not EvalNode(Node.Children[0].Children[0], Env, Left) then
-            Exit(False);
-          if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
-            Exit(False);
-          if not Left.IsObject then
-            Exit(False);
-          if not (Left.ObjectValue is TGpJsObject) then
-            Exit(False);
-          CallThis := Left;
-          if not (Left.ObjectValue as TGpJsObject).TryGet(KeyVal.ToJsString, CallFuncVal) then
-            CallFuncVal := TGpJsValue.MakeUndefined;
-        end
-        else
-        begin
-          if not EvalNode(Node.Children[0], Env, CallFuncVal) then
-            Exit(False);
-        end;
-        CallArgs := nil;
-        for I := 1 to High(Node.Children) do
-        begin
-          if Node.Children[I].Kind = gpJsNodeSpread then
-          begin
-            if not EvalNode(Node.Children[I].Children[0], Env, CallArg) then
-              Exit(False);
-            if not CollectIterableValues(CallArg, Items) then
-              Exit(False);
-            for Idx := 0 to High(Items) do
-            begin
-              SetLength(CallArgs, Length(CallArgs) + 1);
-              CallArgs[High(CallArgs)] := Items[Idx];
-            end;
-          end
-          else
-          begin
-            if not EvalNode(Node.Children[I], Env, CallArg) then
-              Exit(False);
-            SetLength(CallArgs, Length(CallArgs) + 1);
-            CallArgs[High(CallArgs)] := CallArg;
-          end;
-        end;
-        if not CallFuncVal.IsObject then
-          Exit(False);
-        if not (CallFuncVal.ObjectValue is TGpJsFunction) then
-          Exit(False);
-        CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
-        if not TGpJsEvaluator.CallFunction(CallFunc, CallThis, CallArgs, Value) then
+        if not EvalChainNode(Node, Env, Value) then
           Exit(False);
       end;
     gpJsNodeNew:
@@ -996,46 +1053,136 @@ begin
       end;
     gpJsNodeMember:
       begin
-        if not EvalNode(Node.Children[0], Env, Left) then
+        if not EvalChainNode(Node, Env, Value) then
           Exit(False);
-        if not EvalNode(Node.Children[1], Env, Right) then
-          Exit(False);
-        if not Left.IsObject then
-          Exit(False);
-        if not (Left.ObjectValue is TGpJsObject) then
-          Exit(False);
-        KeyStr := Right.ToJsString;
-        if not (Left.ObjectValue as TGpJsObject).TryGet(KeyStr, Value) then
-          Value := TGpJsValue.MakeUndefined;
       end;
     gpJsNodeAssign:
       begin
-        if Node.Children[0].Kind = gpJsNodeMember then
+        if Node.Operator = '' then
         begin
-          // member target: eval object, then key, then RHS; set own property
-          if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+          if Node.Children[0].Kind = gpJsNodeMember then
+          begin
+            // member target: eval object, then key, then RHS; set own property
+            if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+              Exit(False);
+            if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
+              Exit(False);
+            if not EvalNode(Node.Children[1], Env, Right) then
+              Exit(False);
+            if not Left.IsObject then
+              Exit(False);
+            if not (Left.ObjectValue is TGpJsObject) then
+              Exit(False);
+            KeyStr := KeyVal.ToJsString;
+            (Left.ObjectValue as TGpJsObject).SetProperty(KeyStr, Right);
+            Value := Right;
+          end
+          else
+          begin
+            // identifier target; assignment to undeclared name is an error (no sloppy-global)
+            if not EvalNode(Node.Children[1], Env, Right) then
+              Exit(False);
+            if not Env.Assign(Node.Children[0].Text, Right) then
+              Exit(False);
+            Value := Right;
+          end;
+        end
+        else
+        begin
+          // 43.d compound (+=, **=, <<=, ...) and logical (&&=, ||=, ??=)
+          // assignment: read target once, maybe short-circuit, else
+          // evaluate RHS, combine, write back.
+          var IsMemberTarget := Node.Children[0].Kind = gpJsNodeMember;
+          var CurVal, NewVal: TGpJsValue;
+          var DoWrite := True;
+          if IsMemberTarget then
+          begin
+            if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+              Exit(False);
+            if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
+              Exit(False);
+            if not Left.IsObject then
+              Exit(False);
+            if not (Left.ObjectValue is TGpJsObject) then
+              Exit(False);
+            DelObj := Left.ObjectValue as TGpJsObject;
+            KeyStr := KeyVal.ToJsString;
+            if not DelObj.TryGet(KeyStr, CurVal) then
+              CurVal := TGpJsValue.MakeUndefined;
+          end
+          else
+          begin
+            if not Env.TryGet(Node.Children[0].Text, CurVal) then
+              CurVal := TGpJsValue.MakeUndefined;
+          end;
+          if Node.Operator = '&&=' then
+            DoWrite := CurVal.ToBoolean
+          else if Node.Operator = '||=' then
+            DoWrite := not CurVal.ToBoolean
+          else if Node.Operator = '??=' then
+            DoWrite := CurVal.IsNullish;
+          if not DoWrite then
+          begin
+            Value := CurVal;
+          end
+          else
+          begin
+            if not EvalNode(Node.Children[1], Env, Right) then
+              Exit(False);
+            if (Node.Operator = '&&=') or (Node.Operator = '||=') or (Node.Operator = '??=') then
+              NewVal := Right
+            else if not ApplyBinaryOp(Copy(Node.Operator, 1, Length(Node.Operator) - 1),
+              CurVal, Right, NewVal) then
+              Exit(False);
+            if IsMemberTarget then
+              DelObj.SetProperty(KeyStr, NewVal)
+            else if not Env.Assign(Node.Children[0].Text, NewVal) then
+              Exit(False);
+            Value := NewVal;
+          end;
+        end;
+      end;
+    gpJsNodeUpdate:
+      begin
+        // 43.d ++/--: read once (base/key evaluated once for members),
+        // numeric increment, write back; prefix yields the new value,
+        // postfix the old numeric value.
+        var Target := Node.Children[0];
+        var CurVal2, NewNum: Double;
+        var IsMemberU := Target.Kind = gpJsNodeMember;
+        if IsMemberU then
+        begin
+          if not EvalNode(Target.Children[0], Env, Left) then
             Exit(False);
-          if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
-            Exit(False);
-          if not EvalNode(Node.Children[1], Env, Right) then
+          if not EvalNode(Target.Children[1], Env, KeyVal) then
             Exit(False);
           if not Left.IsObject then
             Exit(False);
           if not (Left.ObjectValue is TGpJsObject) then
             Exit(False);
+          DelObj := Left.ObjectValue as TGpJsObject;
           KeyStr := KeyVal.ToJsString;
-          (Left.ObjectValue as TGpJsObject).SetProperty(KeyStr, Right);
-          Value := Right;
+          if not DelObj.TryGet(KeyStr, Arg) then
+            Arg := TGpJsValue.MakeUndefined;
         end
         else
         begin
-          // identifier target; assignment to undeclared name is an error (no sloppy-global)
-          if not EvalNode(Node.Children[1], Env, Right) then
-            Exit(False);
-          if not Env.Assign(Node.Children[0].Text, Right) then
-            Exit(False);
-          Value := Right;
+          if not Env.TryGet(Target.Text, Arg) then
+            Arg := TGpJsValue.MakeUndefined;
         end;
+        CurVal2 := Arg.ToNumber;
+        if Node.Operator = '++' then
+          NewNum := CurVal2 + 1
+        else
+          NewNum := CurVal2 - 1;
+        if IsMemberU then
+          DelObj.SetProperty(KeyStr, TGpJsValue.MakeNumber(NewNum))
+        else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
+          Exit(False);
+        if Node.Text = 'prefix' then
+          Value := TGpJsValue.MakeNumber(NewNum)
+        else
+          Value := TGpJsValue.MakeNumber(CurVal2);
       end;
     gpJsNodeSequence:
       begin

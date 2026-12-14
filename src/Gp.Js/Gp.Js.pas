@@ -650,6 +650,16 @@ begin
             Continue;
           end;
         end;
+        // ?. is a single punctuator only when not followed by a decimal
+        // digit (so `a?.5:b` lexes as ? .5 :).
+        if (C = '?') and (I < Len4) and (Source[I + 1] = '.') and
+          ((I + 2 > Len4) or (not IsAsciiDigit(Source[I + 2]))) then
+        begin
+          Tokens.Add(MakeToken(gpJsTokenPunctuator, '?.', '', 0, Start, I + 1, TokenLine, TokenColumn));
+          Inc(I, 2);
+          Inc(Column, 2);
+          Continue;
+        end;
         if I < Len4 then
         begin
           S := Copy(Source, I, 2);
@@ -657,7 +667,7 @@ begin
              (S = '>=') or (S = '++') or (S = '--') or (S = '+=') or
              (S = '-=') or (S = '*=') or (S = '%=') or (S = '&=') or
              (S = '|=') or (S = '^=') or (S = '/=') or (S = '&&') or
-             (S = '||') or (S = '??') or (S = '?.') or (S = '**') or
+             (S = '||') or (S = '??') or (S = '**') or
              (S = '<<') or (S = '>>') then
           begin
             Tokens.Add(MakeToken(gpJsTokenPunctuator, S, '', 0, Start, I + 1, TokenLine, TokenColumn));
