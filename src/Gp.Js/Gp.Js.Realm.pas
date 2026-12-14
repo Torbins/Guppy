@@ -58,6 +58,9 @@ begin
   FHeap.AddRoot(FGlobalObject);
   FHeap.AddRoot(FGlobalScope);
   FGlobalScope.Define('globalThis', TGpJsValue.MakeObject(FGlobalObject));
+  // 44.d: top-level `this` is the global object (script semantics);
+  // `this` keyword resolution walks the scope chain to here.
+  FGlobalScope.Define('this', TGpJsValue.MakeObject(FGlobalObject));
 end;
 
 destructor TGpJsRealm.Destroy;

@@ -673,6 +673,10 @@ begin
     Result.SetAsync(True);
   if OpHasFlag(Node.Operator, 'gen') then
     Result.SetGenerator(True);
+  // 44.d: own length/name (non-enumerable, non-writable,
+  // configurable); name inference for anonymous assignments is staged.
+  Result.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
+  Result.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
   // Ordinary (and generator) functions get a prototype object;
   // arrows/methods/accessors/async functions do not.
   if (Node.Operator = '') or (Node.Operator = 'gen') then
@@ -1120,6 +1124,8 @@ begin
       ProtoObj.TrySetPrototype(SuperVal.ObjectValue as TGpJsObject);
     AClassFunc.TrySetPrototype(SuperFunc);
   end;
+  AClassFunc.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
+  AClassFunc.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
   AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), True, False, False);
   if Node.Text <> '' then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(AClassFunc));
@@ -1532,8 +1538,8 @@ begin
         if not (CallFuncVal.ObjectValue is TGpJsFunction) then
           Exit(False);
         CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
-        if CallFunc.IsArrow or CallFunc.IsMethod then
-          Exit(False); // non-constructors (staged TypeError)
+        if not CallFunc.IsConstructor then
+          Exit(False); // arrows/methods/generators/async/non-constructible natives (staged TypeError)
         NewProto := nil;
         if CallFunc.TryGet('prototype', LitVal) and LitVal.IsObject and
           (LitVal.ObjectValue is TGpJsObject) then
@@ -3216,7 +3222,7 @@ begin
       if Length(AArgs2) > 0 then
         SendVal := AArgs2[0];
       Result := Self.NextCalling(SendVal, AResult2);
-    end)), True, False, True);
+    end, 1)), True, False, True);
   DefineOwnProperty('throw', TGpJsValue.MakeObject(TGpJsNativeFunction.Create('throw',
     function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
       out AResult2: TGpJsValue): Boolean
@@ -3227,7 +3233,7 @@ begin
       if Length(AArgs2) > 0 then
         ThrownVal := AArgs2[0];
       Result := Self.ThrowCalling(ThrownVal, AResult2);
-    end)), True, False, True);
+    end, 1)), True, False, True);
   DefineOwnProperty('return', TGpJsValue.MakeObject(TGpJsNativeFunction.Create('return',
     function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
       out AResult2: TGpJsValue): Boolean
@@ -3238,7 +3244,7 @@ begin
       if Length(AArgs2) > 0 then
         RetVal := AArgs2[0];
       Result := Self.ReturnCalling(RetVal, AResult2);
-    end)), True, False, True);
+    end, 1)), True, False, True);
 end;
 
 destructor TGpJsGeneratorObject.Destroy;
@@ -3480,7 +3486,18 @@ begin
     ACallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
     if not Func.IsArrow then
     begin
-      ACallEnv.Define('this', AThis);
+      // 44.d OrdinaryCallBindThis (sloppy substitution): a nullish
+      // thisArg becomes the global object found through the captured
+      // scope chain. Strict-mode runtime differentiation is staged
+      // (strict is parse-time only), so substitution always applies.
+      var ThisVal := AThis;
+      if (ThisVal.IsNullish) and (Func.Scope <> nil) then
+      begin
+        var GlobalVal: TGpJsValue;
+        if Func.Scope.TryGet('globalThis', GlobalVal) and GlobalVal.IsObject then
+          ThisVal := GlobalVal;
+      end;
+      ACallEnv.Define('this', ThisVal);
       ACallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
     end;
     // 43.f class environment bindings (super lookup starts at

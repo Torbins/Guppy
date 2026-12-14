@@ -38,7 +38,7 @@ begin
     Check(Realm.GlobalObject <> nil, 'global object');
     Check(Realm.GlobalScope <> nil, 'global scope');
     Check(Realm.GlobalScope.Parent = nil, 'global scope root');
-    Check(Realm.GlobalScope.BindingCount = 1, 'globalThis binding count');
+    Check(Realm.GlobalScope.BindingCount = 2, 'globalThis+this binding count');
     Check(Realm.GlobalScope.Has('globalThis'), 'globalThis binding');
     Check(Realm.GlobalScope.TryGet('globalThis', V), 'globalThis value');
     Check(V.Kind = gpJsValueObject, 'globalThis object kind');

@@ -78,6 +78,10 @@ type
     property Body: TGpJsAst read FBody;
     property Scope: TGpJsScope read FScope;
     function Arity: Integer; inline;
+    // 44.d [[Construct]] eligibility: ordinary functions and classes
+    // qualify; arrows, methods, generators and async functions do
+    // not. Natives override (constructible only when opted in).
+    function IsConstructor: Boolean; virtual;
     // 44.c.1: closure/superclass/home edges in addition to properties.
     procedure TraceGC(const ATracer: IGpJsGCTracer); override;
     procedure ClearGCEdges; override;
@@ -91,9 +95,16 @@ type
   TGpJsNativeFunction = class(TGpJsFunction)
   private
     FNativeImpl: TGpJsNativeFunc;
+    FConstructible: Boolean;
   public
-    constructor Create(const AName: string; const AImpl: TGpJsNativeFunc);
+    constructor Create(const AName: string; const AImpl: TGpJsNativeFunc;
+      const ALength: Integer = 0);
     property NativeImpl: TGpJsNativeFunc read FNativeImpl;
+    // 44.d: natives are non-constructors unless explicitly made so
+    // (e.g. future built-in constructors); [[Construct]] then runs
+    // the impl with the freshly allocated instance as `this`.
+    procedure SetConstructible(const AValue: Boolean);
+    function IsConstructor: Boolean; override;
   end;
 
 implementation
@@ -150,11 +161,33 @@ begin
   FIsGenerator := AValue;
 end;
 
+function TGpJsFunction.IsConstructor: Boolean;
+begin
+  Result := (not FIsArrow) and (not FIsMethod) and (not FIsGenerator) and
+    (not FIsAsync);
+end;
+
 constructor TGpJsNativeFunction.Create(const AName: string;
-  const AImpl: TGpJsNativeFunc);
+  const AImpl: TGpJsNativeFunc; const ALength: Integer);
 begin
   inherited Create(AName, nil, Default(TGpJsAst), nil);
   FNativeImpl := AImpl;
+  FConstructible := False;
+  FFunctionLength := ALength;
+  // 44.d: function own length/name (non-enumerable, non-writable,
+  // configurable), as for evaluator-built functions.
+  DefineOwnProperty('length', TGpJsValue.MakeNumber(ALength), False, False, True);
+  DefineOwnProperty('name', TGpJsValue.MakeString(AName), False, False, True);
+end;
+
+procedure TGpJsNativeFunction.SetConstructible(const AValue: Boolean);
+begin
+  FConstructible := AValue;
+end;
+
+function TGpJsNativeFunction.IsConstructor: Boolean;
+begin
+  Result := FConstructible;
 end;
 
 function TGpJsFunction.IsFunction: Boolean;
