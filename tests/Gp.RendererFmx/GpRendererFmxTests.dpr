@@ -16,6 +16,7 @@ uses
   FMX.Types,
   FMX.Graphics,
   Gp.RendererFmx in '..\..\src\Gp.RendererSoft\Gp.RendererFmx.pas',
+  Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
@@ -115,6 +116,23 @@ begin
     finally EmptyBmp.Free; end;
     Check(not TGpRendererFmx.RenderToBitmap(Default(TGpDisplayList), 4, 4, TGpRgba.Create(0, 0, 0), nil), 'nil bitmap false');
   finally Box.Free; Sheet.Free; Doc.Free; end;
+
+  // ---- 41.b sink parity scene (all display-list kinds from 39) ----
+  var ParityList: TGpDisplayList;
+  GpBuildParityList(ParityList);
+  var ParityBmp := FMX.Graphics.TBitmap.Create;
+  try
+    Check(TGpRendererFmx.RenderToBitmap(ParityList, GP_PARITY_W, GP_PARITY_H, TGpRgba.Create(255, 255, 255), ParityBmp), 'parity RenderToBitmap true');
+    GpCheckParityScene(
+      function(const AX, AY: Integer): TGpRgba
+      var
+        Col: TAlphaColor;
+      begin
+        Col := PixelAt(ParityBmp, AX, AY);
+        Result := TGpRgba.Create(Red(Col), Green(Col), Blue(Col), Byte((Col shr 24) and $FF));
+      end,
+      procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
+  finally ParityBmp.Free; end;
 
   Writeln('GpRendererFmxTests PASS');
 end.

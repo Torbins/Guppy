@@ -14,6 +14,7 @@ uses
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Vcl.Graphics,
   Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
+  Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
@@ -105,6 +106,24 @@ begin
     finally EmptyBmp.Free; end;
     Check(not TGpRendererVcl.RenderToBitmap(Default(TGpDisplayList), 4, 4, TGpRgba.Create(0, 0, 0), nil), 'nil bitmap false');
   finally Box.Free; Sheet.Free; Doc.Free; end;
+
+  // ---- 41.b sink parity scene (VCL sink delegates to the software
+  // renderer; pf24bit so only RGB is checked) ----
+  var ParityList: TGpDisplayList;
+  GpBuildParityList(ParityList);
+  var ParityBmp := TBitmap.Create;
+  try
+    Check(TGpRendererVcl.RenderToBitmap(ParityList, GP_PARITY_W, GP_PARITY_H, TGpRgba.Create(255, 255, 255), ParityBmp), 'parity RenderToBitmap true');
+    GpCheckParityScene(
+      function(const AX, AY: Integer): TGpRgba
+      var
+        Col: TColor;
+      begin
+        Col := ParityBmp.Canvas.Pixels[AX, AY];
+        Result := TGpRgba.Create(Red(Col), Green(Col), Blue(Col));
+      end,
+      procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
+  finally ParityBmp.Free; end;
 
   Writeln('GpRendererVclTests PASS');
 end.

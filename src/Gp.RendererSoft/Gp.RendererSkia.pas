@@ -8,9 +8,14 @@ unit Gp.RendererSkia;
 // Renders a Gp.Render display list onto a System.Skia.ISkCanvas; uses Gp.Color, existing
 // VCL Skia4Delphi bindings (Vcl.Skia / System.Skia, Skia.Package.VCL).
 // FMX also provides Skia (FMX.Skia + Skia.Package.FMX + backend selection).
-// Output only; not engine. Staged (39.a-c): backgrounds/borders/
+// Output only; not engine. Staged: backgrounds/borders/
 // decorations via fills, text via DrawSimpleText, images via decoded
-// 1x1 fills (slow, staged). Compile-only until 41.a (no runner project).
+// 1x1 fills (slow, staged), SVG shapes via stepped 1px segments and
+// center-sampled fills (41.b parity with the software sink).
+// 41.a: exercised at runtime by tests/Gp.RendererSkia (dcc64 console
+// program over System.Skia/Vcl.Skia from the RTL Skia packages; no IDE
+// project needed) - RenderToCanvas onto a raster surface and
+// RenderToBitmap via Vcl.Skia.SkiaDraw, plus the image-decoder sink.
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -322,6 +327,204 @@ begin
   end;
 end;
 
+// 41.b: gpRenderSvgShape parity with Gp.RendererSoft.PaintSvgShape
+// (staged: 1px stepped strokes, center-sampled fills (no 4x4 AA),
+// gradient rects as per-column strips, ellipse stroke band 0.85<V<=1.15).
+function LerpRgbaSkia(const A, B: TGpRgba; const AT: Double): TGpRgba;
+var
+  T: Double;
+begin
+  T := AT;
+  if T < 0 then T := 0;
+  if T > 1 then T := 1;
+  Result := TGpRgba.Create(
+    Round(A.R + (B.R - A.R) * T), Round(A.G + (B.G - A.G) * T),
+    Round(A.B + (B.B - A.B) * T), Round(A.A + (B.A - A.A) * T));
+end;
+
+procedure PaintSvgSegSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AX0, AY0, AX1, AY1: Double; const AColor: TGpRgba;
+  const AClip: TGpRectF; const AHasClip: Boolean);
+var
+  Steps, S: Integer;
+  DX, DY: Double;
+  PX, PY: Integer;
+begin
+  DX := AX1 - AX0;
+  DY := AY1 - AY0;
+  Steps := Round(Max(Abs(DX), Abs(DY)));
+  if Steps < 1 then Steps := 1;
+  for S := 0 to Steps do
+  begin
+    PX := Round(AX0 + DX * S / Steps);
+    PY := Round(AY0 + DY * S / Steps);
+    SkFillRectC(ACanvas, APaint, TGpRectF.Create(PX, PY, 1, 1), nil, 0, AColor, AClip, AHasClip);
+  end;
+end;
+
+procedure PaintSvgShapeSkia(const ACanvas: System.Skia.ISkCanvas; const APaint: System.Skia.ISkPaint;
+  const AItem: TGpRenderItem; const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double);
+var
+  FillCol, StrokeCol, ColA, ColB: TGpRgba;
+  HasFill, HasStroke, IsGrad, Closed, Inside: Boolean;
+  R: TGpRectF;
+  Pts: TArray<TGpPointF>;
+  X, Y, X0, Y0, X1, Y1, I: Integer;
+  CX, CY, RX, RY, V: Double;
+  MinX, MinY, MaxX, MaxY: Double;
+
+  function ColorAt(const AX: Double): TGpRgba;
+  begin
+    if IsGrad and (R.Width > 0) then
+      Result := LerpRgbaSkia(ColA, ColB, (AX - R.Left) / R.Width)
+    else
+      Result := FillCol;
+  end;
+
+  procedure ClipBounds(var AX0, AY0, AX1, AY1: Integer);
+  begin
+    if AHasClip then
+    begin
+      AX0 := Max(AX0, Round(AClip.Left));
+      AY0 := Max(AY0, Round(AClip.Top));
+      AX1 := Min(AX1, Round(AClip.Left + AClip.Width));
+      AY1 := Min(AY1, Round(AClip.Top + AClip.Height));
+    end;
+  end;
+
+begin
+  R := ItemAabbSkia(AItem);
+  SetLength(Pts, Length(AItem.Points));
+  for I := 0 to High(AItem.Points) do
+  begin
+    if AItem.HasTransform then
+      Pts[I] := TGpPointF.Create(
+        AItem.Transform.A * AItem.Points[I].X + AItem.Transform.C * AItem.Points[I].Y + AItem.Transform.E,
+        AItem.Transform.B * AItem.Points[I].X + AItem.Transform.D * AItem.Points[I].Y + AItem.Transform.F)
+    else
+      Pts[I] := TGpPointF.Create(AItem.Points[I].X, AItem.Points[I].Y);
+  end;
+  IsGrad := Copy(AItem.Color, 1, 5) = 'grad:';
+  HasFill := False;
+  HasStroke := False;
+  FillCol := TGpRgba.Create(0, 0, 0, 255);
+  StrokeCol := FillCol;
+  ColA := FillCol;
+  ColB := FillCol;
+  if IsGrad then
+  begin
+    var Rest := Copy(AItem.Color, 6, MaxInt);
+    var ColonP := Pos(':', Rest);
+    if ColonP > 0 then
+      HasFill := TGpColor.TryParseCssColorRgba(Trim(Copy(Rest, 1, ColonP - 1)), ColA) and
+        TGpColor.TryParseCssColorRgba(Trim(Copy(Rest, ColonP + 1, MaxInt)), ColB);
+  end
+  else if (AItem.Color <> '') and (not SameText(AItem.Color, 'none')) then
+    HasFill := TGpColor.TryParseCssColorRgba(AItem.Color, FillCol);
+  if (AItem.StrokeColor <> '') and (not SameText(AItem.StrokeColor, 'none')) then
+    HasStroke := TGpColor.TryParseCssColorRgba(AItem.StrokeColor, StrokeCol);
+  FillCol := AlphaMulSkia(FillCol, AAlpha);
+  StrokeCol := AlphaMulSkia(StrokeCol, AAlpha);
+  ColA := AlphaMulSkia(ColA, AAlpha);
+  ColB := AlphaMulSkia(ColB, AAlpha);
+  if AItem.Tag = 'rect' then
+  begin
+    if IsGrad and HasFill then
+    begin
+      X0 := Round(R.Left);
+      Y0 := Round(R.Top);
+      X1 := Round(R.Left + R.Width);
+      Y1 := Round(R.Top + R.Height);
+      ClipBounds(X0, Y0, X1, Y1);
+      for X := X0 to X1 - 1 do
+        SkFillRectC(ACanvas, APaint, TGpRectF.Create(X, R.Top, 1, R.Height), nil, 0, ColorAt(X), AClip, AHasClip);
+    end
+    else if HasFill then
+      SkFillRectC(ACanvas, APaint, R, nil, 0, FillCol, AClip, AHasClip);
+    if HasStroke then
+    begin
+      PaintSvgSegSkia(ACanvas, APaint, R.Left, R.Top, R.Left + R.Width, R.Top, StrokeCol, AClip, AHasClip);
+      PaintSvgSegSkia(ACanvas, APaint, R.Left + R.Width, R.Top, R.Left + R.Width, R.Top + R.Height, StrokeCol, AClip, AHasClip);
+      PaintSvgSegSkia(ACanvas, APaint, R.Left + R.Width, R.Top + R.Height, R.Left, R.Top + R.Height, StrokeCol, AClip, AHasClip);
+      PaintSvgSegSkia(ACanvas, APaint, R.Left, R.Top + R.Height, R.Left, R.Top, StrokeCol, AClip, AHasClip);
+    end;
+    Exit;
+  end;
+  if (AItem.Tag = 'circle') or (AItem.Tag = 'ellipse') then
+  begin
+    CX := R.Left + R.Width / 2;
+    CY := R.Top + R.Height / 2;
+    RX := R.Width / 2;
+    RY := R.Height / 2;
+    if (RX <= 0) or (RY <= 0) then Exit;
+    X0 := Round(R.Left);
+    Y0 := Round(R.Top);
+    X1 := Round(R.Left + R.Width);
+    Y1 := Round(R.Top + R.Height);
+    ClipBounds(X0, Y0, X1, Y1);
+    for Y := Y0 to Y1 - 1 do
+      for X := X0 to X1 - 1 do
+      begin
+        V := Sqr((X + 0.5 - CX) / RX) + Sqr((Y + 0.5 - CY) / RY);
+        if HasFill and (V <= 1) then
+          SkFillRectC(ACanvas, APaint, TGpRectF.Create(X, Y, 1, 1), nil, 0, ColorAt(X + 0.5), AClip, AHasClip);
+        if HasStroke and (V > 0.85) and (V <= 1.15) then
+          SkFillRectC(ACanvas, APaint, TGpRectF.Create(X, Y, 1, 1), nil, 0, StrokeCol, AClip, AHasClip);
+      end;
+    Exit;
+  end;
+  if Length(Pts) = 0 then Exit;
+  Closed := (AItem.Tag = 'polygon') or
+    ((Length(Pts) >= 2) and (Abs(Pts[0].X - Pts[High(Pts)].X) < 0.001) and
+     (Abs(Pts[0].Y - Pts[High(Pts)].Y) < 0.001));
+  if (HasFill and (AItem.Tag = 'polygon')) or (HasFill and (AItem.Tag = 'path') and Closed) then
+  begin
+    MinX := Pts[0].X;
+    MaxX := MinX;
+    MinY := Pts[0].Y;
+    MaxY := MinY;
+    for I := 1 to High(Pts) do
+    begin
+      if Pts[I].X < MinX then MinX := Pts[I].X;
+      if Pts[I].X > MaxX then MaxX := Pts[I].X;
+      if Pts[I].Y < MinY then MinY := Pts[I].Y;
+      if Pts[I].Y > MaxY then MaxY := Pts[I].Y;
+    end;
+    X0 := Round(MinX);
+    Y0 := Round(MinY);
+    X1 := Round(MaxX);
+    Y1 := Round(MaxY);
+    ClipBounds(X0, Y0, X1, Y1);
+    for Y := Y0 to Y1 - 1 do
+      for X := X0 to X1 - 1 do
+      begin
+        Inside := False;
+        for I := 0 to High(Pts) - 1 do
+        begin
+          var Xi := Pts[I].X;
+          var Yi := Pts[I].Y;
+          var Xj := Pts[I + 1].X;
+          var Yj := Pts[I + 1].Y;
+          if ((Yi > Y + 0.5) <> (Yj > Y + 0.5)) and
+             (X + 0.5 < (Xj - Xi) * (Y + 0.5 - Yi) / (Yj - Yi) + Xi) then
+            Inside := not Inside;
+        end;
+        if Inside then
+          SkFillRectC(ACanvas, APaint, TGpRectF.Create(X, Y, 1, 1), nil, 0, ColorAt(X + 0.5), AClip, AHasClip);
+      end;
+  end;
+  if HasStroke or ((AItem.Tag = 'line') and (not HasFill)) then
+  begin
+    var SegCol := StrokeCol;
+    if (AItem.Tag = 'line') and not HasStroke then
+      SegCol := FillCol;
+    for I := 1 to High(Pts) do
+      PaintSvgSegSkia(ACanvas, APaint, Pts[I - 1].X, Pts[I - 1].Y, Pts[I].X, Pts[I].Y, SegCol, AClip, AHasClip);
+    if Closed and (Length(Pts) >= 2) then
+      PaintSvgSegSkia(ACanvas, APaint, Pts[High(Pts)].X, Pts[High(Pts)].Y, Pts[0].X, Pts[0].Y, SegCol, AClip, AHasClip);
+  end;
+end;
+
 class function TGpRendererSkiaDelphi.RenderToCanvas(const ADisplayList: TGpDisplayList;
   const ACanvas: System.Skia.ISkCanvas; const AClear: TGpRgba): Boolean;
 var
@@ -364,6 +567,8 @@ begin
               AlphaMulSkia(Col, CurAlpha), CurClip, HasClip);
         gpRenderBorder:
           PaintBorderSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
+        gpRenderSvgShape:
+          PaintSvgShapeSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
         gpRenderText:
           PaintTextSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
         gpRenderImage:
@@ -416,7 +621,6 @@ begin
           if Length(AlphaStack) > 0 then
             SetLength(AlphaStack, Length(AlphaStack) - 1);
       end;
-      // gpRenderSvgShape: staged out in this sink (39.d)
     end;
     Result := True;
   except

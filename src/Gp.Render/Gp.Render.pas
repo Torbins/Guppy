@@ -140,6 +140,12 @@ type
     function Count: Integer; inline;
     function Item(Index: Integer): TGpRenderItem; inline;
     function Items: TArray<TGpRenderItem>; inline;
+    // 41.b: build/extend a list by hand (embedders, sink parity tests);
+    // BuildDisplayList remains the box-tree producer. Value copy shares
+    // the backing array until the next Append/Clear (managed-array COW
+    // is not guaranteed), so append before passing the list on.
+    procedure Append(const AItem: TGpRenderItem);
+    procedure Clear;
   end;
 
   TGpRender = record
@@ -587,6 +593,17 @@ end;
 function TGpDisplayList.Items: TArray<TGpRenderItem>;
 begin
   Result := FItems;
+end;
+
+procedure TGpDisplayList.Append(const AItem: TGpRenderItem);
+begin
+  SetLength(FItems, Length(FItems) + 1);
+  FItems[High(FItems)] := AItem;
+end;
+
+procedure TGpDisplayList.Clear;
+begin
+  FItems := nil;
 end;
 
 procedure AppendItem(var AList: TArray<TGpRenderItem>; const AItem: TGpRenderItem);

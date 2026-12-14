@@ -17,6 +17,7 @@ uses
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
+  Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
@@ -153,6 +154,15 @@ begin
       Check(CheckPng.Pixels[1, 1] = $FFFFFF, 'PNG roundtrip white');
     finally CheckPng.Free; end;
   finally PngStream.Free; end;
+
+  // ---- 41.b sink parity scene (reference sink: software renderer) ----
+  var ParityList: TGpDisplayList;
+  GpBuildParityList(ParityList);
+  Check(ParityList.Count >= 20, 'parity list built');
+  var ParityCanvas := TGpRendererSoft.Render(ParityList, GP_PARITY_W, GP_PARITY_H, TGpRgba.Create(255, 255, 255));
+  GpCheckParityScene(
+    function(const AX, AY: Integer): TGpRgba begin Result := ParityCanvas.Pixel(AX, AY); end,
+    procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
 
   Writeln('GpRendererSoftTests PASS');
 end.

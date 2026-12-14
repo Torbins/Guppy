@@ -15,6 +15,7 @@ uses
   Vcl.Graphics,
   Vcl.Direct2D,
   Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
+  Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
@@ -91,6 +92,24 @@ begin
       Check((Bmp.Width = 100) and (Bmp.Height = 100), 'bitmap size');
     finally Bmp.Free; end;
   finally Box.Free; Sheet.Free; Doc.Free; end;
+
+  // ---- 41.b sink parity scene (all display-list kinds from 39;
+  // pf32bit VCL bitmap pixels carry RGB, alpha ignored) ----
+  var ParityList: TGpDisplayList;
+  GpBuildParityList(ParityList);
+  var ParityBmp := TBitmap.Create;
+  try
+    Check(TGpRendererDirect2D.RenderToBitmap(ParityList, GP_PARITY_W, GP_PARITY_H, TGpRgba.Create(255, 255, 255), ParityBmp), 'parity RenderToBitmap true');
+    GpCheckParityScene(
+      function(const AX, AY: Integer): TGpRgba
+      var
+        Col: TColor;
+      begin
+        Col := ParityBmp.Canvas.Pixels[AX, AY];
+        Result := TGpRgba.Create(Byte(Col and $FF), Byte((Col shr 8) and $FF), Byte((Col shr 16) and $FF));
+      end,
+      procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
+  finally ParityBmp.Free; end;
 
   Writeln('GpRendererDirect2DTests PASS');
 end.

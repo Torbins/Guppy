@@ -601,6 +601,36 @@ var
   end;
 
 begin
+  // 41.b: honor the stamped transform (was ignored, unlike every other
+  // kind): repaint a copy with transformed rect/points, staged as the
+  // axis-aligned bounds of the transformed rect (shapes are sampled).
+  if AItem.HasTransform then
+  begin
+    var TItem := AItem;
+    var Pts: array[0..3] of TGpPointF;
+    Pts[0] := AItem.Transform.TransformPoint(TGpPointF.Create(AItem.Rect.Left, AItem.Rect.Top));
+    Pts[1] := AItem.Transform.TransformPoint(TGpPointF.Create(AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top));
+    Pts[2] := AItem.Transform.TransformPoint(TGpPointF.Create(AItem.Rect.Left, AItem.Rect.Top + AItem.Rect.Height));
+    Pts[3] := AItem.Transform.TransformPoint(TGpPointF.Create(AItem.Rect.Left + AItem.Rect.Width, AItem.Rect.Top + AItem.Rect.Height));
+    var TMinX := Pts[0].X;
+    var TMinY := Pts[0].Y;
+    var TMaxX := Pts[0].X;
+    var TMaxY := Pts[0].Y;
+    for var PI := 1 to 3 do
+    begin
+      if Pts[PI].X < TMinX then TMinX := Pts[PI].X;
+      if Pts[PI].Y < TMinY then TMinY := Pts[PI].Y;
+      if Pts[PI].X > TMaxX then TMaxX := Pts[PI].X;
+      if Pts[PI].Y > TMaxY then TMaxY := Pts[PI].Y;
+    end;
+    TItem.Rect := TGpLayoutRect.Create(TMinX, TMinY, TMaxX - TMinX, TMaxY - TMinY);
+    for I := 0 to High(TItem.Points) do
+      TItem.Points[I] := AItem.Transform.TransformPoint(TItem.Points[I]);
+    TItem.Transform := TGpMatrix.Identity;
+    TItem.HasTransform := False;
+    PaintSvgShape(ACanvas, TItem);
+    Exit;
+  end;
   R := AItem.Rect;
   IsGrad := Copy(AItem.Color, 1, 5) = 'grad:';
   HasFill := False;
