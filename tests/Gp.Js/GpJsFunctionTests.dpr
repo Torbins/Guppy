@@ -22,6 +22,11 @@ uses
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas';
 
+{ Standalone function-object API (unregistered, owner-Freed) below is
+  a deliberate layer pinning the Pascal-direct contract. The heap-backed
+  section at the end pins constructor registration + cycle reclaim
+  (the execution path is covered by GpJs44c*Tests). }
+
 procedure Check(Condition: Boolean; const Name: string);
 begin
   if not Condition then
@@ -50,6 +55,11 @@ var
   Params: TArray<string>;
   Body: TGpJsAst;
   V: TGpJsValue;
+  Heap: TGpJsGCHeap;
+  PrevHeap: TGpJsGCHeap;
+  HScope, HRootScope: TGpJsScope;
+  HFn, HRootFn: TGpJsFunction;
+  HeapBefore: Integer;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Scope := TGpJsScope.Create;
@@ -96,6 +106,36 @@ begin
     Check(Fn.Scope = nil, 'nil scope');
   finally
     Fn.Free;
+  end;
+
+  // ---- heap-backed: registration + closure/scope cycle reclaim ----
+  Heap := TGpJsGCHeap.Create;
+  PrevHeap := GpJsPushGCHeap(Heap);
+  try
+    HScope := TGpJsScope.Create(nil);
+    HFn := TGpJsFunction.Create('cf', nil, TGpJsNode.MakeLiteralNull(0, 0, 0, 0), HScope);
+    HScope.Define('cf', TGpJsValue.MakeObject(HFn)); // closure cycle
+    HRootScope := TGpJsScope.Create(nil);
+    HRootFn := TGpJsFunction.Create('rf', nil, TGpJsNode.MakeLiteralNull(0, 0, 0, 0), HRootScope);
+    HRootScope.Define('rf', TGpJsValue.MakeObject(HRootFn));
+    Check(Heap.IsRegistered(HFn) and Heap.IsRegistered(HScope),
+      'function+scope registered at construction');
+    Heap.AddRoot(HRootScope);
+    HeapBefore := Heap.RegisteredCount;
+    Check(HeapBefore = 4, 'two scope+function pairs registered');
+    Heap.CollectAll;
+    Check(Heap.RegisteredCount = 2, 'unrooted closure cycle reclaimed');
+    Check(Heap.IsRegistered(HRootFn), 'rooted closure survives');
+    HScope := nil;
+    HFn := nil; // reclaimed: never touch again
+    Heap.RemoveRoot(HRootScope);
+    Heap.CollectAll;
+    Check(Heap.RegisteredCount = 0, 'rooted pair reclaimed after unroot');
+    HRootScope := nil;
+    HRootFn := nil;
+  finally
+    GpJsPopGCHeap(PrevHeap);
+    Heap.Free;
   end;
 
   Writeln('GpJsFunctionTests PASS');

@@ -81,6 +81,7 @@ var
   A, B, Sum: Double;
   BadNode: TGpJsNode;
   NilEnv: TGpJsEnvironment;
+  HeapBefore: Integer;
 
   function EvalOrHalt(const Source: string): TGpJsValue;
   var
@@ -239,8 +240,18 @@ begin
     try
       NilEnv.Define('n', TGpJsValue.MakeNumber(5));
       Check(NilEnv.TryGet('n', V) and (V.Number = 5), 'nil-realm env works');
+      // Realm-less envs own a GC heap: executions register into it
+      // and collect through it (no heap-less execution path remains).
+      R := TGpJsEvaluator.ExecSource('var o = {}; o.self = o; o = undefined;', NilEnv);
+      Check(R.IsOk, 'nil-realm exec ok');
+      Check(NilEnv.Heap.RegisteredCount >= 3, 'nil-realm heap registered');
+      HeapBefore := NilEnv.Heap.RegisteredCount;
+      NilEnv.Heap.CollectAll;
+      Check(NilEnv.Heap.RegisteredCount < HeapBefore, 'nil-realm cycle reclaimed');
+      Check(NilEnv.TryGet('n', V) and (V.Number = 5), 'nil-realm binding survives collect');
     finally
-      NilEnv.Free;
+      NilEnv.Shutdown; // own-heap cycle must break first (ARC)
+      NilEnv := nil; // registered interfaced env: release, never Free
     end;
   finally
     Env.Free;

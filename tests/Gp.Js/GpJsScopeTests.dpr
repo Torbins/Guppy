@@ -13,7 +13,14 @@ uses
   System.SysUtils,
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas';
+
+{ Standalone scope API (unregistered scopes, owner-Freed) below is a
+  deliberate layer: it pins the Pascal-direct contract. The heap-backed
+  section at the end pins constructor registration into a current heap
+  (the execution path is covered by GpJs44c*Tests). }
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -27,6 +34,11 @@ end;
 var
   Parent, Child: TGpJsScope;
   V: TGpJsValue;
+  Heap: TGpJsGCHeap;
+  PrevHeap: TGpJsGCHeap;
+  HParent, HChild: TGpJsScope;
+  HObj: TGpJsObject;
+  HeapBefore: Integer;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Parent := TGpJsScope.Create;
@@ -100,6 +112,34 @@ begin
     end;
   finally
     Parent.Free;
+  end;
+
+  // ---- heap-backed: constructor registration + reclaim ----
+  Heap := TGpJsGCHeap.Create;
+  PrevHeap := GpJsPushGCHeap(Heap);
+  try
+    HParent := TGpJsScope.Create(nil);
+    HChild := HParent.CreateChild;
+    Check(HParent.GCOwned and HChild.GCOwned, 'scopes heap-owned under current heap');
+    Check(Heap.IsRegistered(HParent) and Heap.IsRegistered(HChild),
+      'scopes registered at construction');
+    HObj := TGpJsObject.Create;
+    HChild.Define('o', TGpJsValue.MakeObject(HObj));
+    Heap.AddRoot(HParent);
+    HeapBefore := Heap.RegisteredCount;
+    Check(HeapBefore = 3, 'parent+child+object registered');
+    Heap.CollectAll; // child is not traced from parent: swept with its binding
+    Check(Heap.RegisteredCount = 1, 'unrooted child scope and its object reclaimed');
+    Check(Heap.IsRegistered(HParent), 'rooted parent survives');
+    HChild := nil;
+    HObj := nil; // reclaimed: never touch again
+    Heap.RemoveRoot(HParent);
+    Heap.CollectAll;
+    Check(Heap.RegisteredCount = 0, 'parent reclaimed after unroot');
+    HParent := nil;
+  finally
+    GpJsPopGCHeap(PrevHeap);
+    Heap.Free;
   end;
 
   Writeln('GpJsScopeTests PASS');

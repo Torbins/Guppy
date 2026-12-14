@@ -167,9 +167,9 @@ threadvar
 // through the function->scope trace edge after the frame pops. (The
 // pre-44.c.3 immortal GExecEnvs/GStagedScopes registries are gone.)
 var
-  // Heap-less executions (realm-less envs, Pascal-direct calls on
-  // heap-less functions) keep pre-44.c.3 legacy lifetime: envs are
-  // retained here until unit finalization (pops are no-ops).
+  // Genuinely heap-less executions (Pascal-direct calls on functions
+  // whose scope chain reaches no registered heap) keep pre-44.c.3
+  // legacy lifetime: envs retained here until unit finalization.
   GLegacyEnvRoots: TList<IGpJsGCObject>;
 
 procedure PushEnvRoot(const E: TGpJsEnvironment);
@@ -179,6 +179,8 @@ begin
   if E = nil then
     Exit;
   H := GpJsCurrentGCHeap;
+  if H = nil then
+    H := E.GCHeap; // heap this env registered into, if any
   if H <> nil then
     H.AddRoot(E)
   else if GLegacyEnvRoots <> nil then
@@ -192,6 +194,8 @@ begin
   if E = nil then
     Exit;
   H := GpJsCurrentGCHeap;
+  if H = nil then
+    H := E.GCHeap;
   if H <> nil then
     H.RemoveRoot(E);
   // No heap: legacy retention (see GLegacyEnvRoots) — pop is a no-op.
@@ -3047,11 +3051,11 @@ begin
   Value := TGpJsValue.MakeUndefined;
   RootedEnv := False;
   // 44.c.2: collect only at execution boundaries (no traced locals).
-  if (Env <> nil) and (Env.Realm <> nil) then
-    Env.Realm.Heap.CollectIfNeeded;
+  if Env <> nil then
+    Env.Heap.CollectIfNeeded;
   Heap := nil;
-  if (Env <> nil) and (Env.Realm <> nil) then
-    Heap := Env.Realm.Heap;
+  if Env <> nil then
+    Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env) then
@@ -3111,11 +3115,8 @@ begin
     Exit;
   end;
   // 44.c.2: collect only at execution boundaries (no traced locals).
-  if Env.Realm <> nil then
-    Env.Realm.Heap.CollectIfNeeded;
-  Heap := nil;
-  if Env.Realm <> nil then
-    Heap := Env.Realm.Heap;
+  Env.Heap.CollectIfNeeded;
+  Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env) then
@@ -3348,6 +3349,9 @@ begin
     // PrepareCallEnv pushed the frame root on success; pop it while
     // this thread's heap is still current. No-op when not prepared.
     PopEnvRoot(CallEnv);
+    FCallEnv := nil;
+    if CallEnv <> nil then
+      CallEnv.Shutdown;
     GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
     FYieldEvent.SetEvent;
@@ -3569,11 +3573,16 @@ begin
   Result := False;
   if Func = nil then
     Exit;
-  // Direct Pascal calls run with no current heap: derive it from the
-  // function's captured scope so call frames register in its realm.
+  // Direct Pascal calls run with no current heap: derive it by
+  // walking the function's scope chain to a registered ancestor
+  // (e.g. the realm global scope) so frames register in its realm.
   DeriveHeap := GpJsCurrentGCHeap;
-  if (DeriveHeap = nil) and (Func.Scope <> nil) then
-    DeriveHeap := Func.Scope.GCHeap;
+  var ScopeCursor := Func.Scope;
+  while (DeriveHeap = nil) and (ScopeCursor <> nil) do
+  begin
+    DeriveHeap := ScopeCursor.GCHeap;
+    ScopeCursor := ScopeCursor.Parent;
+  end;
   PrevHeap := GpJsPushGCHeap(DeriveHeap);
   try
   try
