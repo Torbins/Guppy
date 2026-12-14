@@ -13,7 +13,7 @@ unit Gp.Stream;
 interface
 
 uses
-  System.SysUtils, System.Classes,
+  System.SysUtils, System.Classes, System.SyncObjs, System.Generics.Collections,
   Gp.Base, Gp.TextEncoding, Gp.Task;
 
 type
@@ -121,12 +121,23 @@ type
     function WriteString(const AValue: string; const AEncoding: TGpTextEncoding): Boolean;
   end;
 
-  { Async read/write over a TGpStream, dispatched to a background thread via TGpTask. }
+  { Async read/write over a TGpStream on a background thread.
+    The destructor waits for in-flight operations (pumping the
+    main-thread queue when destroyed there), so the wrapped stream
+    must be freed only after this TGpAsyncStream. Cancelling via the
+    returned promise does not stop already-running work; it runs to
+    completion against the still-live stream. }
   TGpAsyncStream = class
   strict private
     FStream: TGpStream;
+    FPending: TList<TEvent>;
+    FLock: TCriticalSection;
+    function RunOp(const ABuffer: TBytes; AOffset, ACount: Integer;
+      const AIsWrite: Boolean): TGpPromise<Integer>;
+    procedure PrunePending;
   public
     constructor Create(const AStream: TGpStream);
+    destructor Destroy; override;
     property Stream: TGpStream read FStream;
     function ReadAsync(const ABuffer: TBytes; AOffset, ACount: Integer): TGpPromise<Integer>;
     function WriteAsync(const ABuffer: TBytes; AOffset, ACount: Integer): TGpPromise<Integer>;
@@ -738,22 +749,119 @@ constructor TGpAsyncStream.Create(const AStream: TGpStream);
 begin
   inherited Create;
   FStream := AStream;
+  FPending := TList<TEvent>.Create;
+  FLock := TCriticalSection.Create;
+end;
+
+destructor TGpAsyncStream.Destroy;
+var
+  Done: TEvent;
+  I: Integer;
+  IsMain: Boolean;
+begin
+  IsMain := TThread.CurrentThread.ThreadID = MainThreadID;
+  for I := 0 to FPending.Count - 1 do
+  begin
+    Done := FPending[I];
+    // Wait for the worker to leave the stream. Pumping the main
+    // queue lets the queued completion run (it is cancellation-
+    // checked, so a promise freed by the caller stays safe) instead
+    // of stranding it (and its captures) in the thread queue.
+    while Done.WaitFor(5) = wrTimeout do
+      if IsMain then
+        CheckSynchronize(5);
+  end;
+  if IsMain then
+    CheckSynchronize(0);
+  for I := 0 to FPending.Count - 1 do
+    FPending[I].Free;
+  FPending.Free;
+  FLock.Free;
+  inherited Destroy;
+end;
+
+procedure TGpAsyncStream.PrunePending;
+var
+  I: Integer;
+begin
+  FLock.Enter;
+  try
+    for I := FPending.Count - 1 downto 0 do
+      if FPending[I].WaitFor(0) = wrSignaled then
+      begin
+        FPending[I].Free;
+        FPending.Delete(I);
+      end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TGpAsyncStream.RunOp(const ABuffer: TBytes; AOffset, ACount: Integer;
+  const AIsWrite: Boolean): TGpPromise<Integer>;
+var
+  Promise: TGpPromise<Integer>;
+  Cancellation: IGpPromiseCancellation;
+  Done: TEvent;
+  Stream: TGpStream;
+begin
+  Promise := TGpPromise<Integer>.Create;
+  Cancellation := Promise.Cancellation;
+  Result := Promise;
+  Done := TEvent.Create(nil, True, False, '');
+  PrunePending;
+  FLock.Enter;
+  try
+    FPending.Add(Done);
+  finally
+    FLock.Leave;
+  end;
+  Stream := FStream;
+  TThread.CreateAnonymousThread(
+    procedure
+    var
+      R: TGpResult<Integer, TGpError>;
+    begin
+      try
+        if Cancellation.IsCancelled then
+          Exit;
+        try
+          if AIsWrite then
+            R := TGpResult<Integer, TGpError>.Ok(Stream.Write(ABuffer, AOffset, ACount))
+          else
+            R := TGpResult<Integer, TGpError>.Ok(Stream.Read(ABuffer, AOffset, ACount));
+        except
+          on E: Exception do
+            R := TGpResult<Integer, TGpError>.Err(
+              TGpError.Create(GpStatusError, E.ClassName + ': ' + E.Message));
+        end;
+        try
+          TThread.Queue(nil,
+            procedure
+            begin
+              if Cancellation.IsCancelled then
+                Exit;
+              try
+                Promise.Complete(R); // no exception crosses thread
+              except
+              end;
+            end);
+        except
+        end;
+      finally
+        Done.SetEvent;
+      end;
+    end).Start;
 end;
 
 function TGpAsyncStream.ReadAsync(const ABuffer: TBytes; AOffset, ACount: Integer): TGpPromise<Integer>;
 begin
-  Result := TGpTask.Run<Integer>(function: Integer
-  begin
-    Result := FStream.Read(ABuffer, AOffset, ACount);
-  end);
+  Result := RunOp(ABuffer, AOffset, ACount, False);
 end;
 
 function TGpAsyncStream.WriteAsync(const ABuffer: TBytes; AOffset, ACount: Integer): TGpPromise<Integer>;
 begin
-  Result := TGpTask.Run<Integer>(function: Integer
-  begin
-    Result := FStream.Write(ABuffer, AOffset, ACount);
-  end);
+  Result := RunOp(ABuffer, AOffset, ACount, True);
 end;
 
 { TGpStreamingTextDecoder }

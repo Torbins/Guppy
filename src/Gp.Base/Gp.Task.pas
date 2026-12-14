@@ -66,7 +66,14 @@ type
   { Runs work on a background thread, never letting an exception cross. }
   TGpTask = class
   public
-    { Runs AWork on a thread; promise resolves to its TGpResult, or error. }
+    { Runs AWork on a thread; promise resolves to its TGpResult, or error.
+      Lifetime contract: everything AWork captures must stay valid until
+      the work finishes — cancelling (e.g. by freeing the promise) does
+      not stop already-running work, it only suppresses completion, and
+      completion is delivered via the main-thread queue, so the caller
+      must pump that queue or resolve before shutdown. Stream
+      operations should go through TGpAsyncStream, whose destructor
+      enforces this by waiting for in-flight work. }
     class function Run<T>(const AWork: TGpTryFunc<T>): TGpPromise<T>; static;
   end;
 
