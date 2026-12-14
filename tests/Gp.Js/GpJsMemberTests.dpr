@@ -53,7 +53,7 @@ begin
   end;
 end;
 
-function EvalOrHalt(const Source: string; const Env: TGpJsEnvironment): TGpJsValue;
+function EvalOrHalt(const Source: string; const Env: IGpJsEnvironment): TGpJsValue;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -73,7 +73,7 @@ begin
   Result := R.Value;
 end;
 
-function EvalIsError(const Source: string; const Env: TGpJsEnvironment): Boolean;
+function EvalIsError(const Source: string; const Env: IGpJsEnvironment): Boolean;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -92,8 +92,8 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  Obj, Inner, Proto: TGpJsObject;
+  Env: IGpJsEnvironment;
+  Obj, Inner, Proto: IGpJsObject;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
@@ -157,7 +157,7 @@ begin
     Check(EvalIsError('o.missing.x', Env), 'member on undefined-member error');
     Check(EvalIsError('o.a.x', Env), 'member on number-member error');
   finally
-    Env.Free; // releases Obj -> Inner; releases Proto (raw ref + 'protoKeep' both released)
+    Env := nil; // releases Obj -> Inner; releases Proto (raw ref + 'protoKeep' both released)
     Realm.Free;
   end;
 

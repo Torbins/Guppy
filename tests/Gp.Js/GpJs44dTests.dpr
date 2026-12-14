@@ -43,7 +43,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   R: TGpJsEvalResult;
   V: TGpJsValue;
   P: TGpJsProperty;
@@ -185,10 +185,11 @@ begin
     NatCtor := TGpJsNativeFunction.Create('natc',
       function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
         out AResult: TGpJsValue): Boolean
+      var
+        ThisObj: IGpJsObject;
       begin
-        if AThis.IsObject and (AThis.ObjectValue is TGpJsObject) then
-          (AThis.ObjectValue as TGpJsObject).SetProperty('made',
-            TGpJsValue.MakeNumber(42));
+        if AThis.IsObject and Supports(AThis.ObjectValue, IGpJsObject, ThisObj) then
+          ThisObj.SetProperty('made', TGpJsValue.MakeNumber(42));
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
       end, 3);
@@ -215,7 +216,7 @@ begin
       SomeObj := nil; // call-env binding still references it; realm teardown frees it
     end;
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

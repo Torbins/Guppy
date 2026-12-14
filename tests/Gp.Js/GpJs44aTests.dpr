@@ -45,7 +45,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   R: TGpJsEvalResult;
   V, W, Q, Rem: TGpJsValue;
   I64: Int64;
@@ -368,7 +368,7 @@ begin
     CheckExecError('s1 < s2', 'symbol relational');
     CheckExecError('`x${s1}`', 'symbol in template');
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

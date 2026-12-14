@@ -44,7 +44,7 @@ begin
   end;
 end;
 
-function EvalOrHalt(const Source: string; const Env: TGpJsEnvironment): TGpJsValue;
+function EvalOrHalt(const Source: string; const Env: IGpJsEnvironment): TGpJsValue;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -64,7 +64,7 @@ begin
   Result := R.Value;
 end;
 
-function EvalIsError(const Source: string; const Env: TGpJsEnvironment): Boolean;
+function EvalIsError(const Source: string; const Env: IGpJsEnvironment): Boolean;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -83,8 +83,8 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  Obj: TGpJsObject;
+  Env: IGpJsEnvironment;
+  Obj: IGpJsObject;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
@@ -153,7 +153,7 @@ begin
     Check(EvalIsError('null.a = 2', Env), 'member assign on null error');
     Check(EvalIsError('undefined.a = 2', Env), 'member assign on undefined error');
   finally
-    Env.Free; // releases Obj
+    Env := nil; // releases Obj
     Realm.Free;
   end;
 

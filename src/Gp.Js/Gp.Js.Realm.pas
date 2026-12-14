@@ -25,13 +25,13 @@ type
   TGpJsRealm = class
   private
     FGlobalObject: TGpJsObject;
-    FGlobalScope: TGpJsScope;
+    FGlobalScope: IGpJsScope;
     FHeap: TGpJsGCHeap;
   public
     constructor Create;
     destructor Destroy; override;
     property GlobalObject: TGpJsObject read FGlobalObject;
-    property GlobalScope: TGpJsScope read FGlobalScope;
+    property GlobalScope: IGpJsScope read FGlobalScope;
     // 44.c.1: this realm's GC heap (globals registered and rooted).
     property Heap: TGpJsGCHeap read FHeap;
   end;

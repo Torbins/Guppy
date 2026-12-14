@@ -73,14 +73,14 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  Obj, Proto: TGpJsObject;
+  Env: IGpJsEnvironment;
+  Obj, Proto: IGpJsObject;
   P: TGpJsProperty;
   V: TGpJsValue;
   R: TGpJsEvalResult;
   A, B, Sum: Double;
   BadNode: TGpJsNode;
-  NilEnv: TGpJsEnvironment;
+  NilEnv: IGpJsEnvironment;
   HeapBefore: Integer;
 
   function EvalOrHalt(const Source: string): TGpJsValue;
@@ -199,7 +199,7 @@ begin
         Env.Delete('o');
       end;
     finally
-      Proto.Free;
+      Proto := nil;
     end;
 
     // ---- SetProperty preserves attributes / respects writable ----
@@ -223,10 +223,10 @@ begin
         Obj.SetProperty('pnw', TGpJsValue.MakeNumber(3));
         Check(not Obj.HasOwn('pnw'), 'non-writable proto blocks create');
       finally
-        Proto.Free;
+        Proto := nil;
       end;
     finally
-      Obj.Free;
+      Obj := nil;
     end;
 
     // ---- evaluator boundary: malformed AST is Err, not an exception ----
@@ -254,7 +254,7 @@ begin
       NilEnv := nil; // registered interfaced env: release, never Free
     end;
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

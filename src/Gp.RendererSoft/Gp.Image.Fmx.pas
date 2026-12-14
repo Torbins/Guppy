@@ -93,7 +93,7 @@ initialization
   TGpImageDecoder.Sink := GImageSink;
 
 finalization
-  if TGpImageDecoder.Sink is TGpFmxImageSink then
+  if TGpImageDecoder.Sink = GImageSink then
     TGpImageDecoder.Sink := nil;
   GImageSink := nil;
 

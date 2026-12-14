@@ -26,7 +26,7 @@ begin
 end;
 
 var
-  Proto, Mid, Obj, Other: TGpJsObject;
+  Proto, Mid, Obj, Other: IGpJsObject;
   V: TGpJsValue;
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -95,10 +95,10 @@ begin
     Check(V.Kind = gpJsValueBoolean, 'reset inherited kind');
     Check(V.BooleanValue, 'reset inherited value');
   finally
-    Obj.Free;
-    Mid.Free;
-    Proto.Free;
-    Other.Free;
+    Obj := nil;
+    Mid := nil;
+    Proto := nil;
+    Other := nil;
   end;
 
   Writeln('GpJsPrototypeTests PASS');

@@ -44,7 +44,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   R: TGpJsEvalResult;
   Before: Integer;
 
@@ -118,6 +118,7 @@ begin
     Realm.Heap.CollectAll;
     CheckExecNum('first.v', 5, 'yielded local intact after collections');
     CheckExecNum('g2.next().value', 5, 'suspended generator resumes with locals');
+    CheckExecBool('g2.next().done', True, 'generator drained to completion');
 
     // Named-function-expression cycle is reclaimable now that no
     // registry roots it.

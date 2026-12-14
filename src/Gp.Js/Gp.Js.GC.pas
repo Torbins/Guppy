@@ -141,7 +141,9 @@ threadvar
   GCurrentGCHeap: TGpJsGCHeap;
 
 type
-  TGpJsGCMarker = class(TInterfacedObject, IGpJsGCTracer)
+  // Manual single-owner lifetime (created and Freed by CollectInternal
+  // only): TNoRefCountObject, since _AddRef/_Release are no-ops here.
+  TGpJsGCMarker = class(TNoRefCountObject, IGpJsGCTracer)
   private
     FHeap: TGpJsGCHeap;
     FMinor: Boolean;
@@ -178,8 +180,15 @@ begin
 end;
 
 destructor TGpJsGCHeap.Destroy;
+var
+  I: Integer;
 begin
-  FLock.Free;
+  // Clear edges while the heap is still fully alive: generator
+  // records join their threads here (their epilogues pop roots and
+  // may allocate through this heap), so no record destructor may
+  // touch the heap after its lists are freed.
+  for I := 0 to FRecords.Count - 1 do
+    FRecords[I].Obj.ClearGCEdges;
   FRecords.Free;
   FIndex.Free;
   FRoots.Free;
@@ -187,6 +196,7 @@ begin
   FRootCounts.Free;
   FRemembered.Free;
   FRememberedSet.Free;
+  FLock.Free;
   inherited Destroy;
 end;
 

@@ -44,7 +44,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   V: TGpJsValue;
   R: TGpJsEvalResult;
   P: TGpJsParseResult;
@@ -183,12 +183,13 @@ begin
     // ordinary functions carry a prototype object; arrows/methods do not
     Check(EvalOk('typeof Point.prototype').StringValue = 'object', 'Point.prototype exists');
     ExecOk('var af = () => 1;');
-    Check(Env.TryGet('af', V) and (V.ObjectValue is TGpJsFunction) and
+    var AfMarker: IGpJsThisIsFunction;
+    Check(Env.TryGet('af', V) and Supports(V.ObjectValue, IGpJsThisIsFunction, AfMarker) and
       (V.ObjectValue as TGpJsFunction).IsArrow and
       (not (V.ObjectValue as TGpJsFunction).HasOwn('prototype')),
       'arrow has no prototype property');
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

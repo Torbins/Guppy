@@ -23,7 +23,14 @@ const
   GpJsFunctionsUnitVersion = 1;
 
 type
-  TGpJsFunction = class(TGpJsObject)
+  // Marker for Supports-based type tests (Delphi `is` does not accept
+  // interface right operands): identifies TGpJsFunction instances
+  // behind a TGpJsValue without naming the class in checks.
+  IGpJsThisIsFunction = interface
+    ['{C44C0006-0001-4001-9001-000000000001}']
+  end;
+
+  TGpJsFunction = class(TGpJsObject, IGpJsThisIsFunction)
   private
     FName: string;
     FParameters: TArray<string>;
@@ -41,10 +48,12 @@ type
     FIsGenerator: Boolean;            // 43.f.x: generator function (calling returns a generator object)
     FFunctionLength: Integer;         // JS Function.length (before first default/rest)
     FBody: TGpJsAst;
-    FScope: TGpJsScope;
+    // Weak: scope bindings can reference this function (named FE,
+    // recursive vars), so a strong ref would cycle scope<->function.
+    [weak] FScope: IGpJsScope;
   public
     constructor Create(const AName: string; const AParameters: TArray<string>;
-      const ABody: TGpJsAst; AScope: TGpJsScope = nil);
+      const ABody: TGpJsAst; AScope: IGpJsScope = nil);
     function IsFunction: Boolean; inline;
     // 43.b: attach default-expression ASTs (aligned, Invalid = none),
     // rest index (-1 = none), arrow flag, and JS length. Evaluator-built
@@ -58,7 +67,7 @@ type
     procedure SetClassInfo(const ASuperConstructor: TGpJsObject;
       const ADerived: Boolean;
       const AFieldNames: TArray<string>; const AFieldInits: TArray<TGpJsAst>);
-    procedure SetHomePrototype(const AProto: TGpJsObject);
+    procedure SetHomePrototype(const AProto: IGpJsObject);
     procedure SetGenerator(const AValue: Boolean);
     property Name: string read FName;
     property Parameters: TArray<string> read FParameters;
@@ -76,12 +85,16 @@ type
     property IsGenerator: Boolean read FIsGenerator;
     property FunctionLength: Integer read FFunctionLength;
     property Body: TGpJsAst read FBody;
-    property Scope: TGpJsScope read FScope;
+    property Scope: IGpJsScope read FScope;
     function Arity: Integer; inline;
     // 44.d [[Construct]] eligibility: ordinary functions and classes
     // qualify; arrows, methods, generators and async functions do
     // not. Natives override (constructible only when opted in).
     function IsConstructor: Boolean; virtual;
+    // 44.d native dispatch without class checks/casts at call sites.
+    function IsNative: Boolean; virtual;
+    function InvokeNative(const AThis: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; virtual;
     // 44.c.1: closure/superclass/home edges in addition to properties.
     procedure TraceGC(const ATracer: IGpJsGCTracer); override;
     procedure ClearGCEdges; override;
@@ -105,12 +118,15 @@ type
     // the impl with the freshly allocated instance as `this`.
     procedure SetConstructible(const AValue: Boolean);
     function IsConstructor: Boolean; override;
+    function IsNative: Boolean; override;
+    function InvokeNative(const AThis: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; override;
   end;
 
 implementation
 
 constructor TGpJsFunction.Create(const AName: string; const AParameters: TArray<string>;
-  const ABody: TGpJsAst; AScope: TGpJsScope);
+  const ABody: TGpJsAst; AScope: IGpJsScope);
 begin
   inherited Create;
   FName := AName;
@@ -150,10 +166,13 @@ begin
   FFieldInits := AFieldInits;
 end;
 
-procedure TGpJsFunction.SetHomePrototype(const AProto: TGpJsObject);
+procedure TGpJsFunction.SetHomePrototype(const AProto: IGpJsObject);
 begin
-  FHomePrototype := AProto;
-  GpJsGCBarrierObject(Self, AProto);
+  if AProto <> nil then
+    FHomePrototype := AProto as TGpJsObject
+  else
+    FHomePrototype := nil;
+  GpJsGCBarrierObject(Self, FHomePrototype);
 end;
 
 procedure TGpJsFunction.SetGenerator(const AValue: Boolean);
@@ -188,6 +207,34 @@ end;
 function TGpJsNativeFunction.IsConstructor: Boolean;
 begin
   Result := FConstructible;
+end;
+
+function TGpJsFunction.IsNative: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpJsFunction.InvokeNative(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := False;
+end;
+
+function TGpJsNativeFunction.IsNative: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpJsNativeFunction.InvokeNative(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  if not Assigned(FNativeImpl) then
+  begin
+    AResult := TGpJsValue.MakeUndefined;
+    Exit(False);
+  end;
+  Result := FNativeImpl(AThis, AArgs, AResult);
 end;
 
 function TGpJsFunction.IsFunction: Boolean;

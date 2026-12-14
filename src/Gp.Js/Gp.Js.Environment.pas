@@ -22,27 +22,13 @@ const
   GpJsEnvironmentUnitVersion = 1;
 
 type
-  // 44.c.1: interfaced GC object tracing its scope edge. The scope
-  // is freed by the environment only when no GC heap owns it.
-  TGpJsEnvironment = class(TInterfacedObject, IGpJsGCObject)
-  private
-    FRealm: TGpJsRealm;
-    FScope: TGpJsScope;
-    // Keeps the (raw) scope pointer valid for the env's whole life;
-    // the pool may be the other owner, never the only one.
-    FScopeRef: IGpJsGCObject;
-    FGCHeap: TGpJsGCHeap;
-    // Realm-less trees own one heap (lazily materialized by Heap,
-    // shared with children via FInheritedHeap); realm envs use the
-    // realm heap. FOwnHeap is freed by this env's destructor only.
-    FOwnHeap: TGpJsGCHeap;
-    FInheritedHeap: TGpJsGCHeap;
-    FDestroying: Boolean;
-    function GetHeap: TGpJsGCHeap;
-  public
-    constructor Create(ARealm: TGpJsRealm; AParentScope: TGpJsScope = nil);
-    destructor Destroy; override;
-    function CreateChild: TGpJsEnvironment;
+  // Environment API for interface-typed holders: all interaction goes
+  // through this interface (construct via TGpJsEnvironment.Create).
+  // Extends the GC-object interface. Releases are by nil assignment,
+  // never .Free, once the env is heap-registered/rooted (ARC).
+  IGpJsEnvironment = interface(IGpJsGCObject)
+    ['{C44C0004-0001-4001-9001-000000000001}']
+    function CreateChild: IGpJsEnvironment;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
     procedure Define(const Name: string; const Value: TGpJsValue);
@@ -50,8 +36,44 @@ type
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
     function Delete(const Name: string): Boolean;
-    property Realm: TGpJsRealm read FRealm;
-    property Scope: TGpJsScope read FScope;
+    procedure Shutdown;
+    function GetRealm: TGpJsRealm;
+    function GetScope: IGpJsScope;
+    function GetHeap: TGpJsGCHeap;
+    property Realm: TGpJsRealm read GetRealm;
+    property Scope: IGpJsScope read GetScope;
+    property Heap: TGpJsGCHeap read GetHeap;
+  end;
+
+  // 44.c.1: interfaced GC object tracing its scope edge. The scope
+  // is freed by the environment only when no GC heap owns it.
+  TGpJsEnvironment = class(TInterfacedObject, IGpJsEnvironment, IGpJsGCObject)
+  private
+    FRealm: TGpJsRealm;
+    FScope: IGpJsScope; // interface field keeps the scope alive for the env's life
+    FGCHeap: TGpJsGCHeap;
+    // Realm-less trees own one heap (lazily materialized by Heap,
+    // shared with children via FInheritedHeap); realm envs use the
+    // realm heap. FOwnHeap is freed by this env's destructor only.
+    FOwnHeap: TGpJsGCHeap;
+    FInheritedHeap: TGpJsGCHeap;
+    FDestroying: Boolean;
+    function GetRealm: TGpJsRealm;
+    function GetScope: IGpJsScope;
+    function GetHeap: TGpJsGCHeap;
+  public
+    constructor Create(ARealm: TGpJsRealm; AParentScope: IGpJsScope = nil);
+    destructor Destroy; override;
+    function CreateChild: IGpJsEnvironment;
+    function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
+    function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
+    procedure Define(const Name: string; const Value: TGpJsValue);
+    procedure DefineConst(const Name: string; const Value: TGpJsValue);
+    function Assign(const Name: string; const Value: TGpJsValue): Boolean;
+    function Has(const Name: string): Boolean;
+    function Delete(const Name: string): Boolean;
+    property Realm: TGpJsRealm read GetRealm;
+    property Scope: IGpJsScope read GetScope;
     // Realm heap, or this tree's own heap for realm-less envs
     // (materialized on first access; env+scope registered+rooted).
     property Heap: TGpJsGCHeap read GetHeap;
@@ -70,7 +92,7 @@ type
 
 implementation
 
-constructor TGpJsEnvironment.Create(ARealm: TGpJsRealm; AParentScope: TGpJsScope);
+constructor TGpJsEnvironment.Create(ARealm: TGpJsRealm; AParentScope: IGpJsScope);
 begin
   inherited Create;
   FRealm := ARealm;
@@ -80,7 +102,6 @@ begin
     FScope := TGpJsScope.Create(ARealm.GlobalScope)
   else
     FScope := TGpJsScope.Create(nil); // realm-less environment: own root scope
-  FScopeRef := FScope;
   GpJsTryRegisterCurrent(Self);
 end;
 
@@ -104,7 +125,6 @@ begin
   Shutdown;
   // Releasing this reference destroys the scope when it was the last
   // owner (legacy scopes), or drops ours when a GC pool also owns it.
-  FScopeRef := nil;
   FScope := nil;
   inherited Destroy;
 end;
@@ -143,7 +163,6 @@ end;
 procedure TGpJsEnvironment.ClearGCEdges;
 begin
   FScope := nil;
-  FScopeRef := nil;
 end;
 
 function TGpJsEnvironment.GCHeap: TGpJsGCHeap;
@@ -156,22 +175,35 @@ begin
   FGCHeap := AHeap;
 end;
 
-function TGpJsEnvironment.CreateChild: TGpJsEnvironment;
+function TGpJsEnvironment.GetRealm: TGpJsRealm;
 begin
-  Result := TGpJsEnvironment.Create(FRealm, FScope);
+  Result := FRealm;
+end;
+
+function TGpJsEnvironment.GetScope: IGpJsScope;
+begin
+  Result := FScope;
+end;
+
+function TGpJsEnvironment.CreateChild: IGpJsEnvironment;
+var
+  Child: TGpJsEnvironment;
+begin
+  Child := TGpJsEnvironment.Create(FRealm, FScope);
+  Result := Child;
   // Propagate without materializing: the heap this env tree already
   // registered into (realm heap, or a materialized own heap).
   if FGCHeap <> nil then
-    Result.FInheritedHeap := FGCHeap
+    Child.FInheritedHeap := FGCHeap
   else
-    Result.FInheritedHeap := FOwnHeap;
+    Child.FInheritedHeap := FOwnHeap;
   // Constructor registration uses the threadvar heap, which is nil
   // in heap-less direct calls: register into the inherited heap so
   // the child is pool-owned instead of refcount-0 leaked.
-  if (Result.FInheritedHeap <> nil) and (Result.FScope.GCHeap = nil) then
-    Result.FInheritedHeap.Register(Result.FScope);
-  if (Result.FInheritedHeap <> nil) and (Result.GCHeap = nil) then
-    Result.FInheritedHeap.Register(Result);
+  if (Child.FInheritedHeap <> nil) and (Child.FScope.GCHeap = nil) then
+    Child.FInheritedHeap.Register(Child.FScope);
+  if (Child.FInheritedHeap <> nil) and (Child.GCHeap = nil) then
+    Child.FInheritedHeap.Register(Child);
 end;
 
 function TGpJsEnvironment.TryGet(const Name: string; out Value: TGpJsValue): Boolean;

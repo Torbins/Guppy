@@ -71,7 +71,7 @@ begin
   end;
 end;
 
-function EvalOrHalt(const Source: string; const Env: TGpJsEnvironment): TGpJsValue;
+function EvalOrHalt(const Source: string; const Env: IGpJsEnvironment): TGpJsValue;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -93,7 +93,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
 begin
@@ -188,7 +188,7 @@ begin
       R := TGpJsEvaluator.Eval(P.Value, Env);
       Check(R.IsError, 'instanceof non-object RHS error');
     finally
-      Env.Free;
+      Env := nil;
     end;
   finally
     Realm.Free;

@@ -713,7 +713,7 @@ initialization
   TGpImageDecoder.Sink := GSkiaImageSink;
 
 finalization
-  if TGpImageDecoder.Sink is TGpSkiaImageSink then
+  if TGpImageDecoder.Sink = GSkiaImageSink then
     TGpImageDecoder.Sink := nil;
   GSkiaImageSink := nil;
 

@@ -44,7 +44,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   V: TGpJsValue;
   R: TGpJsEvalResult;
   P: TGpJsParseResult;
@@ -100,11 +100,20 @@ begin
   Check(not TGpJsEvaluator.ExecSource(Source, Env).IsOk, Name);
 end;
 
+function TryAsFunction(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
+var
+  Marker: IGpJsThisIsFunction;
+begin
+  AFunc := nil;
+  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
+  if Result then
+    AFunc := AValue.ObjectValue as TGpJsFunction;
+end;
+
 function DefinedFunction(const AName: string): TGpJsFunction;
 begin
   Check(Env.TryGet(AName, V), 'defined: ' + AName);
-  Check(V.IsObject and (V.ObjectValue is TGpJsFunction), 'is function: ' + AName);
-  Result := V.ObjectValue as TGpJsFunction;
+  Check(TryAsFunction(V, Result), 'is function: ' + AName);
 end;
 
 function CallNum(const AFunc: TGpJsFunction; const AArgs: TArray<TGpJsValue>): Double;
@@ -263,7 +272,7 @@ begin
     CheckExecNum('var a' + Char($200C) + 'b = 6; a' + Char($200C) + 'b', 6,
       'ZWNJ inside identifier');
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

@@ -49,7 +49,7 @@ var
   V: TGpJsValue;
   I, Reclaimed, Before: Integer;
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   R: TGpJsEvalResult;
 
 function ExecOk(const Source: string): TGpJsValue;

@@ -45,8 +45,8 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  Obj, Arr: TGpJsObject;
+  Env: IGpJsEnvironment;
+  Obj, Arr: IGpJsObject;
   V: TGpJsValue;
   R: TGpJsEvalResult;
   P: TGpJsParseResult;
@@ -192,7 +192,7 @@ begin
     CheckExecNumber('return 5;', 5, 'top-level return yields value (staged)');
     CheckExecNumber('1; return 5; 2;', 5, 'return stops program');
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

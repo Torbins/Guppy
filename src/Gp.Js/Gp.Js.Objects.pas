@@ -64,7 +64,36 @@ type
     Configurable: Boolean;
   end;
 
-  TGpJsObject = class(TInterfacedObject, IGpJsValueObject, IGpJsGCObject)
+  // Object API for interface-typed holders (extends the value-object
+  // identity interface stored in TGpJsValue; the GC-object interface
+  // is implemented alongside it). Construct via TGpJsObject.Create;
+  // release by nil assignment, never .Free, once heap-registered.
+  IGpJsObject = interface(IGpJsValueObject)
+    ['{C44C0005-0001-4001-9001-000000000001}']
+    function HasOwn(const Name: string): Boolean;
+    function TryGetOwn(const Name: string; out PropertyValue: TGpJsProperty): Boolean;
+    function TryGetOwnValue(const Name: string; out Value: TGpJsValue): Boolean;
+    function DefineOwnProperty(const Name: string; const Value: TGpJsValue;
+      const Writable, Enumerable, Configurable: Boolean): Boolean;
+    function DefineAccessorProperty(const Name: string;
+      const AGetter, ASetter: TGpJsValue;
+      const Enumerable, Configurable: Boolean): Boolean;
+    function TryDefineOwnProperty(const Name: string;
+      const Desc: TGpJsPropertyDescriptor): Boolean;
+    function SetProperty(const Name: string; const Value: TGpJsValue): Boolean;
+    function Delete(const Name: string): Boolean;
+    procedure Clear;
+    function PropertyNames: TArray<string>;
+    function EnumerablePropertyNames: TArray<string>;
+    function OwnPropertyCount: Integer;
+    function TrySetPrototype(const APrototype: IGpJsObject): Boolean;
+    function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
+    function Has(const Name: string): Boolean;
+    function GetPrototype: IGpJsObject;
+    property Prototype: IGpJsObject read GetPrototype;
+  end;
+
+  TGpJsObject = class(TInterfacedObject, IGpJsObject, IGpJsValueObject, IGpJsGCObject)
   private
     // 44.b: insertion-ordered storage (10.a). Updating an existing
     // key keeps its position; removing drops it; re-adding appends.
@@ -107,9 +136,10 @@ type
     function PropertyNames: TArray<string>;
     function EnumerablePropertyNames: TArray<string>;
     function OwnPropertyCount: Integer;
-    function TrySetPrototype(const APrototype: TGpJsObject): Boolean;
+    function TrySetPrototype(const APrototype: IGpJsObject): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
+    function GetPrototype: IGpJsObject;
     // 44.c.1 GC tracing: property values (incl. accessor functions)
     // plus the prototype edge. Clear drops both without running JS.
     function GCSelf: TObject;
@@ -117,7 +147,7 @@ type
     procedure ClearGCEdges; virtual;
     function GCHeap: TGpJsGCHeap;
     procedure GCSetHeap(const AHeap: TGpJsGCHeap);
-    property Prototype: TGpJsObject read FPrototype;
+    property Prototype: IGpJsObject read GetPrototype;
   end;
 
   // ECMAScript array index: canonical decimal form of a UInt32 other
@@ -556,22 +586,32 @@ begin
   Result := FProperties.Count;
 end;
 
-function TGpJsObject.TrySetPrototype(const APrototype: TGpJsObject): Boolean;
+function TGpJsObject.GetPrototype: IGpJsObject;
+begin
+  Result := FPrototype;
+end;
+
+function TGpJsObject.TrySetPrototype(const APrototype: IGpJsObject): Boolean;
 var
-  Node: TGpJsObject;
+  Node, StartNode: TGpJsObject;
 begin
   Result := False;
-  if APrototype = Self then
+  if APrototype = nil then
+  begin
+    FPrototype := nil;
+    Result := True;
     Exit;
-  Node := APrototype;
+  end;
+  StartNode := APrototype as TGpJsObject;
+  Node := StartNode;
   while Node <> nil do
   begin
     if Node = Self then
       Exit;
     Node := Node.FPrototype;
   end;
-  FPrototype := APrototype;
-  GpJsGCBarrierObject(Self, APrototype);
+  FPrototype := StartNode;
+  GpJsGCBarrierObject(Self, StartNode);
   Result := True;
 end;
 

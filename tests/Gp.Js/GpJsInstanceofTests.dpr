@@ -43,7 +43,7 @@ begin
   end;
 end;
 
-function EvalOrHalt(const Source: string; const Env: TGpJsEnvironment): TGpJsValue;
+function EvalOrHalt(const Source: string; const Env: IGpJsEnvironment): TGpJsValue;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -63,7 +63,7 @@ begin
   Result := R.Value;
 end;
 
-function EvalIsError(const Source: string; const Env: TGpJsEnvironment): Boolean;
+function EvalIsError(const Source: string; const Env: IGpJsEnvironment): Boolean;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -77,8 +77,8 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  CtorB, ProtoB, OtherCtor, OtherProto, Obj, Other: TGpJsObject;
+  Env: IGpJsEnvironment;
+  CtorB, ProtoB, OtherCtor, OtherProto, Obj, Other: IGpJsObject;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
@@ -128,7 +128,7 @@ begin
     CtorB.SetProperty('prototype', TGpJsValue.MakeNumber(5));
     Check(EvalIsError('o instanceof B', Env), 'instanceof non-object prototype error');
   finally
-    Env.Free; // releases CtorB->ProtoB, OtherCtor->OtherProto, Obj, Other
+    Env := nil; // releases CtorB->ProtoB, OtherCtor->OtherProto, Obj, Other
     Realm.Free;
   end;
 

@@ -45,7 +45,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   R: TGpJsEvalResult;
 
 function ExecOk(const Source: string): TGpJsValue;
@@ -172,7 +172,7 @@ begin
     CheckExecNum('null ?? 5', 5, '?? nullish right');
     CheckExecNum('0 ?? 5', 0, '?? keeps 0');
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

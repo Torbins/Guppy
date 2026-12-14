@@ -43,7 +43,7 @@ begin
   end;
 end;
 
-function EvalOrHalt(const Source: string; const Env: TGpJsEnvironment): TGpJsValue;
+function EvalOrHalt(const Source: string; const Env: IGpJsEnvironment): TGpJsValue;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -63,7 +63,7 @@ begin
   Result := R.Value;
 end;
 
-function EvalIsError(const Source: string; const Env: TGpJsEnvironment): Boolean;
+function EvalIsError(const Source: string; const Env: IGpJsEnvironment): Boolean;
 var
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -77,8 +77,8 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  Obj, Proto: TGpJsObject;
+  Env: IGpJsEnvironment;
+  Obj, Proto: IGpJsObject;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
@@ -108,8 +108,8 @@ begin
 
     Check(not EvalIsError('''a'' in o', Env), 'in object ok');
   finally
-    Env.Free;   // releases 'o'; Obj freed here (raw prototype not touched)
-    Proto.Free;
+    Env := nil;   // releases 'o'; Obj freed here (raw prototype not touched)
+    Proto := nil;
     Realm.Free;
   end;
 

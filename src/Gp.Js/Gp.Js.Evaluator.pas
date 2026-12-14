@@ -51,12 +51,12 @@ type
   end;
 
   TGpJsEvaluator = record
-    class function Eval(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
-    class function EvalSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
+    class function Eval(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
+    class function EvalSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
     // 43.a: execute a statement/program AST. Uncaught throw and stray
     // break/continue map to Err; normal/return map to Ok(completion value).
-    class function Execute(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
-    class function ExecSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult; static;
+    class function Execute(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
+    class function ExecSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
     // 43.b: invoke a JS function value (call syntax is 43.c; [[Call]]
     // semantics proper are 44.d). False on throw/infrastructure failure.
     class function CallFunction(const Func: TGpJsFunction; const AThis: TGpJsValue;
@@ -127,7 +127,8 @@ type
     FFinalValue: TGpJsValue;
     FFinalIsThrow: Boolean;
     FGCHeap: TGpJsGCHeap; // 44.c.1: heap captured for the body thread
-    FCallEnv: TGpJsEnvironment; // 44.c.3: suspended frame (also rooted)
+    [weak] FCallEnv: IGpJsEnvironment; // 44.c.3: suspended frame (rooted separately)
+    procedure ShutdownThread;
     procedure ThreadMain;
     function ResultObject(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
   public
@@ -172,7 +173,7 @@ var
   // legacy lifetime: envs retained here until unit finalization.
   GLegacyEnvRoots: TList<IGpJsGCObject>;
 
-procedure PushEnvRoot(const E: TGpJsEnvironment);
+procedure PushEnvRoot(const E: IGpJsEnvironment);
 var
   H: TGpJsGCHeap;
 begin
@@ -187,7 +188,7 @@ begin
     GLegacyEnvRoots.Add(E);
 end;
 
-procedure PopEnvRoot(const E: TGpJsEnvironment);
+procedure PopEnvRoot(const E: IGpJsEnvironment);
 var
   H: TGpJsGCHeap;
 begin
@@ -201,13 +202,13 @@ begin
   // No heap: legacy retention (see GLegacyEnvRoots) — pop is a no-op.
 end;
 
-function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
-function RunFieldInits(const Func: TGpJsFunction; const Env: TGpJsEnvironment;
-  const AThisObj: TGpJsObject): Boolean; forward;
+function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
+function RunFieldInits(const Func: TGpJsFunction; const Env: IGpJsEnvironment;
+  const AThisObj: IGpJsObject): Boolean; forward;
 function BindPattern(const Target: TGpJsNode; const ASrc: TGpJsValue;
-  const Env: TGpJsEnvironment; const AIsAssign: Boolean;
+  const Env: IGpJsEnvironment; const AIsAssign: Boolean;
   const AIsConst: Boolean = False): Boolean; forward;
-function ExecStmt(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function ExecStmt(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   out Completion: TGpJsCompletion): Boolean; forward;
 
 function MakeEvalError(const Message: string; const Node: TGpJsNode): TGpJsError; inline;
@@ -576,6 +577,23 @@ begin
   Result := True;
 end;
 
+// Interface-based type tests (Delphi `is` rejects interface right
+// operands, so Supports does check+acquire in one QI).
+function TryAsJsObject(const AValue: TGpJsValue; out AObj: IGpJsObject): Boolean;
+begin
+  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsObject, AObj);
+end;
+
+function TryAsJsFunction(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
+var
+  Marker: IGpJsThisIsFunction;
+begin
+  AFunc := nil;
+  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
+  if Result then
+    AFunc := AValue.ObjectValue as TGpJsFunction;
+end;
+
 // 43.c: accessor invoker registered in Gp.Js.Objects at initialization.
 type
   TGpJsAccessorInvokerImpl = class(TInterfacedObject, IGpJsAccessorInvoker)
@@ -588,19 +606,22 @@ type
 
 function TGpJsAccessorInvokerImpl.InvokeGetter(const AGetter: TGpJsValue;
   const AThis: TGpJsValue; out AResult: TGpJsValue): Boolean;
+var
+  F: TGpJsFunction;
 begin
   AResult := TGpJsValue.MakeUndefined;
-  Result := AGetter.IsObject and (AGetter.ObjectValue is TGpJsFunction) and
-    TGpJsEvaluator.CallFunction(AGetter.ObjectValue as TGpJsFunction, AThis, nil, AResult);
+  Result := TryAsJsFunction(AGetter, F) and
+    TGpJsEvaluator.CallFunction(F, AThis, nil, AResult);
 end;
 
 function TGpJsAccessorInvokerImpl.InvokeSetter(const ASetter: TGpJsValue;
   const AThis: TGpJsValue; const AValue: TGpJsValue): Boolean;
 var
   Dummy: TGpJsValue;
+  F: TGpJsFunction;
 begin
-  Result := ASetter.IsObject and (ASetter.ObjectValue is TGpJsFunction) and
-    TGpJsEvaluator.CallFunction(ASetter.ObjectValue as TGpJsFunction, AThis,
+  Result := TryAsJsFunction(ASetter, F) and
+    TGpJsEvaluator.CallFunction(F, AThis,
       TArray<TGpJsValue>.Create(AValue), Dummy);
 end;
 
@@ -646,13 +667,13 @@ end;
 
 // 43.b: build a TGpJsFunction from a function/arrow AST node.
 // Children layout: [0] = body, [1..] = gpJsNodeParam nodes.
-function MakeFunctionObject(const Node: TGpJsNode; const Env: TGpJsEnvironment;
-  const AScopeOverride: TGpJsScope = nil): TGpJsFunction;
+function MakeFunctionObject(const Node: TGpJsNode; const Env: IGpJsEnvironment;
+  const AScopeOverride: IGpJsScope = nil): TGpJsFunction;
 var
   Names: TArray<string>;
   Defaults: TArray<TGpJsAst>;
   RestIndex, FuncLen: Integer;
-  CaptureScope: TGpJsScope;
+  CaptureScope: IGpJsScope;
 begin
   ExtractParams(Node, Names, Defaults, RestIndex, FuncLen);
   if AScopeOverride <> nil then
@@ -691,7 +712,7 @@ end;
 function CollectIterableValues(const ASrc: TGpJsValue;
   out AList: TArray<TGpJsValue>): Boolean;
 var
-  Obj: TGpJsObject;
+  Obj: IGpJsObject;
   LenVal: TGpJsValue;
   Ch: string;
   P, Count, I: Integer;
@@ -719,9 +740,8 @@ begin
     end;
     Exit;
   end;
-  if ASrc.IsObject and (ASrc.ObjectValue is TGpJsObject) then
+  if TryAsJsObject(ASrc, Obj) then
   begin
-    Obj := ASrc.ObjectValue as TGpJsObject;
     if Obj.TryGet('length', LenVal) and LenVal.IsNumber then
     begin
       if IsNan(LenVal.Number) or IsInfinite(LenVal.Number) or (LenVal.Number <= 0) then
@@ -739,7 +759,7 @@ begin
 end;
 
 // Array-like object for rest/arguments (true Arrays arrive with 43.c).
-function MakeArrayLike(const AArgs: TArray<TGpJsValue>): TGpJsObject;
+function MakeArrayLike(const AArgs: TArray<TGpJsValue>): IGpJsObject;
 var
   I: Integer;
 begin
@@ -874,15 +894,16 @@ end;
 // skips its arguments. The base for a plain member call becomes this;
 // any other call gets undefined this (staged; paren-loss of this is not
 // modeled because the AST has no paren node).
-function EvalChainNode(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function EvalChainNode(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   out Value: TGpJsValue): Boolean;
 var
   Segments: TArray<TGpJsNode>;
   Cur, Seg: TGpJsNode;
   Current, ThisVal, KeyVal, ArgVal, ResVal: TGpJsValue;
   Args, Items: TArray<TGpJsValue>;
-  Obj: TGpJsObject;
-  FuncObj: TGpJsFunction;
+  Obj: IGpJsObject;
+  FuncObj, SuperFuncObj, ClassFuncObj: TGpJsFunction;
+  ReceiverObj: IGpJsObject;
   I, J, K: Integer;
   SuperChain: Boolean;
   ReceiverVal, SuperFuncVal, DummyRes, ClassFuncVal: TGpJsValue;
@@ -921,9 +942,8 @@ begin
       end;
       if not Current.IsObject then
         Exit;
-      if not (Current.ObjectValue is TGpJsObject) then
+      if not TryAsJsObject(Current, Obj) then
         Exit;
-      Obj := Current.ObjectValue as TGpJsObject;
       if not EvalNode(Seg.Children[1], Env, KeyVal) then
         Exit;
       if SuperChain and (I = High(Segments)) then
@@ -946,9 +966,7 @@ begin
         // on the current this, then run this class's field initializers.
         if not Env.TryGet('__superCtor', SuperFuncVal) then
           Exit;
-        if not SuperFuncVal.IsObject then
-          Exit;
-        if not (SuperFuncVal.ObjectValue is TGpJsFunction) then
+        if not TryAsJsFunction(SuperFuncVal, SuperFuncObj) then
           Exit;
         Args := nil;
         for J := 1 to High(Seg.Children) do
@@ -974,16 +992,15 @@ begin
           end;
         end;
         if not TGpJsEvaluator.CallFunction(
-          SuperFuncVal.ObjectValue as TGpJsFunction, ReceiverVal, Args, DummyRes) then
+          SuperFuncObj, ReceiverVal, Args, DummyRes) then
           Exit;
         if not Env.TryGet('__fieldsDone', DummyRes) or (not DummyRes.ToBoolean) then
         begin
-          if Env.TryGet('__classFunc', ClassFuncVal) and ClassFuncVal.IsObject and
-            (ClassFuncVal.ObjectValue is TGpJsFunction) and
-            ReceiverVal.IsObject and (ReceiverVal.ObjectValue is TGpJsObject) then
+          if Env.TryGet('__classFunc', ClassFuncVal) and
+            TryAsJsFunction(ClassFuncVal, ClassFuncObj) and
+            TryAsJsObject(ReceiverVal, ReceiverObj) then
           begin
-            if not RunFieldInits(ClassFuncVal.ObjectValue as TGpJsFunction, Env,
-              ReceiverVal.ObjectValue as TGpJsObject) then
+            if not RunFieldInits(ClassFuncObj, Env, ReceiverObj) then
               Exit;
             Env.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
           end;
@@ -1015,11 +1032,8 @@ begin
           Args[High(Args)] := ArgVal;
         end;
       end;
-      if not Current.IsObject then
+      if not TryAsJsFunction(Current, FuncObj) then
         Exit;
-      if not (Current.ObjectValue is TGpJsFunction) then
-        Exit;
-      FuncObj := Current.ObjectValue as TGpJsFunction;
       if FuncObj.IsClass then
         Exit; // class constructors require new (staged TypeError)
       if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
@@ -1033,8 +1047,8 @@ begin
 end;
 
 // 43.f: instance field initializers for a class function, in order.
-function RunFieldInits(const Func: TGpJsFunction; const Env: TGpJsEnvironment;
-  const AThisObj: TGpJsObject): Boolean;
+function RunFieldInits(const Func: TGpJsFunction; const Env: IGpJsEnvironment;
+  const AThisObj: IGpJsObject): Boolean;
 var
   I: Integer;
   Val: TGpJsValue;
@@ -1052,20 +1066,20 @@ end;
 
 // 43.f: build a class constructor function object from a class AST node.
 // Children layout: [0] = extends expr or Invalid, [1..] = gpJsNodeClassMember.
-function MakeClassObject(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function MakeClassObject(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   out AClassFunc: TGpJsFunction): Boolean;
 var
   SuperNode, Member, KeyNode, FuncNode, CtorFuncNode: TGpJsNode;
   SuperVal, KeyVal, FV: TGpJsValue;
   SuperFunc: TGpJsFunction;
   IsDerived: Boolean;
-  CaptureScope: TGpJsScope;
-  ProtoObj, TargetObj: TGpJsObject;
+  CaptureScope: IGpJsScope;
+  ProtoObj, TargetObj, SuperProto: IGpJsObject;
   Names, FieldNames: TArray<string>;
   Defaults, FieldInits: TArray<TGpJsAst>;
   RestIndex, FuncLen, I, ParamCount: Integer;
   KeyStr: string;
-  StaticEnv: TGpJsEnvironment;
+  StaticEnv: IGpJsEnvironment;
   Completion: TGpJsCompletion;
   IsGetter, IsSetter: Boolean;
   StaticOk: Boolean;
@@ -1089,9 +1103,8 @@ begin
       begin
         // extends a null-valued expression: same staged treatment
       end
-      else if SuperVal.IsObject and (SuperVal.ObjectValue is TGpJsFunction) then
+      else if TryAsJsFunction(SuperVal, SuperFunc) then
       begin
-        SuperFunc := SuperVal.ObjectValue as TGpJsFunction;
         IsDerived := True;
       end
       else
@@ -1119,9 +1132,8 @@ begin
   ProtoObj := TGpJsObject.Create;
   if SuperFunc <> nil then
   begin
-    if SuperFunc.TryGet('prototype', SuperVal) and SuperVal.IsObject and
-      (SuperVal.ObjectValue is TGpJsObject) then
-      ProtoObj.TrySetPrototype(SuperVal.ObjectValue as TGpJsObject);
+    if SuperFunc.TryGet('prototype', SuperVal) and TryAsJsObject(SuperVal, SuperProto) then
+      ProtoObj.TrySetPrototype(SuperProto);
     AClassFunc.TrySetPrototype(SuperFunc);
   end;
   AClassFunc.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
@@ -1225,22 +1237,23 @@ begin
   Result := True;
 end;
 
-function EvalNode(const Node: TGpJsNode; const Env: TGpJsEnvironment; out Value: TGpJsValue): Boolean;
+function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean;
 var
   I, N: Integer;
   Left, Right, Cond, ThenValue, ElseValue, Arg, Last: TGpJsValue;
   Op, TypeName: string;
   B: Boolean;
   ProtoValue: TGpJsValue;
-  Ctor, TargetProto, ProtoNode: TGpJsObject;
+  Ctor, TargetProto, ProtoNode: IGpJsObject;
   KeyStr: string;
   KeyVal: TGpJsValue;
   DelProp: TGpJsProperty;
-  DelObj: TGpJsObject;
+  DelObj: IGpJsObject;
   CallThis, CallFuncVal, CallArg: TGpJsValue;
   CallArgs: TArray<TGpJsValue>;
   CallFunc: TGpJsFunction;
-  LitObj, LitSrc, NewObj, NewProto: TGpJsObject;
+  LitObj, LitSrc, NewObj, NewProto, YieldObj: IGpJsObject;
+  NextFunc: TGpJsFunction;
   LitVal, LitKeyVal: TGpJsValue;
   PartsArr: TArray<TGpJsValue>;
   StrBuf: string;
@@ -1290,11 +1303,8 @@ begin
               Exit(False);
             if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
               Exit(False);
-            if not Left.IsObject then
+            if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            if not (Left.ObjectValue is TGpJsObject) then
-              Exit(False);
-            DelObj := Left.ObjectValue as TGpJsObject;
             KeyStr := KeyVal.ToJsString;
             if not DelObj.TryGetOwn(KeyStr, DelProp) then
               Value := TGpJsValue.MakeBoolean(True) // inherited/absent: nothing own to delete
@@ -1445,30 +1455,22 @@ begin
         end
         else if Op = 'in' then
         begin
-          if not Right.IsObject then
+          if not TryAsJsObject(Right, Ctor) then
             Exit(False);
-          if not (Right.ObjectValue is TGpJsObject) then
-            Exit(False);
-          Value := TGpJsValue.MakeBoolean((Right.ObjectValue as TGpJsObject).Has(Left.ToJsString));
+          Value := TGpJsValue.MakeBoolean(Ctor.Has(Left.ToJsString));
         end
         else if Op = 'instanceof' then
         begin
-          if not Right.IsObject then
+          if not TryAsJsObject(Right, Ctor) then
             Exit(False);
-          if not (Right.ObjectValue is TGpJsObject) then
-            Exit(False);
-          Ctor := Right.ObjectValue as TGpJsObject;
           if not Ctor.TryGet('prototype', ProtoValue) then
             Exit(False);
-          if not ProtoValue.IsObject then
+          if not TryAsJsObject(ProtoValue, TargetProto) then
             Exit(False);
-          if not (ProtoValue.ObjectValue is TGpJsObject) then
-            Exit(False);
-          TargetProto := ProtoValue.ObjectValue as TGpJsObject;
           B := False;
-          if Left.IsObject and (Left.ObjectValue is TGpJsObject) then
+          if TryAsJsObject(Left, ProtoNode) then
           begin
-            ProtoNode := (Left.ObjectValue as TGpJsObject).Prototype;
+            ProtoNode := ProtoNode.Prototype;
             while ProtoNode <> nil do
             begin
               if ProtoNode = TargetProto then
@@ -1533,17 +1535,13 @@ begin
             CallArgs[High(CallArgs)] := CallArg;
           end;
         end;
-        if not CallFuncVal.IsObject then
+        if not TryAsJsFunction(CallFuncVal, CallFunc) then
           Exit(False);
-        if not (CallFuncVal.ObjectValue is TGpJsFunction) then
-          Exit(False);
-        CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
         if not CallFunc.IsConstructor then
           Exit(False); // arrows/methods/generators/async/non-constructible natives (staged TypeError)
         NewProto := nil;
-        if CallFunc.TryGet('prototype', LitVal) and LitVal.IsObject and
-          (LitVal.ObjectValue is TGpJsObject) then
-          NewProto := LitVal.ObjectValue as TGpJsObject;
+        if CallFunc.TryGet('prototype', LitVal) then
+          TryAsJsObject(LitVal, NewProto);
         NewObj := TGpJsObject.Create;
         if NewProto <> nil then
           NewObj.TrySetPrototype(NewProto);
@@ -1574,9 +1572,8 @@ begin
               for Idx := 0 to High(Items) do
                 LitObj.DefineOwnProperty(IntToStr(Idx), Items[Idx], True, True, True);
             end
-            else if LitVal.IsObject and (LitVal.ObjectValue is TGpJsObject) then
+            else if TryAsJsObject(LitVal, LitSrc) then
             begin
-              LitSrc := LitVal.ObjectValue as TGpJsObject;
               LitNames := LitSrc.PropertyNames;
               for LitName in LitNames do
               begin
@@ -1687,22 +1684,20 @@ begin
           // Throw/return injection is not forwarded into the inner
           // iterator (staged): it raises/returns at the yield* point.
           var Delegated := False;
-          if YieldSrc.IsObject and (YieldSrc.ObjectValue is TGpJsObject) and
-            (YieldSrc.ObjectValue as TGpJsObject).TryGet('next', CallFuncVal) and
-            CallFuncVal.IsObject and (CallFuncVal.ObjectValue is TGpJsFunction) then
+          if TryAsJsObject(YieldSrc, YieldObj) and
+            YieldObj.TryGet('next', CallFuncVal) and
+            TryAsJsFunction(CallFuncVal, NextFunc) then
           begin
             Delegated := True;
             SendVal := TGpJsValue.MakeUndefined;
             while True do
             begin
-              if not TGpJsEvaluator.CallFunction(CallFuncVal.ObjectValue as TGpJsFunction,
+              if not TGpJsEvaluator.CallFunction(NextFunc,
                 YieldSrc, TArray<TGpJsValue>.Create(SendVal), LitVal) then
                 Exit(False);
-              if not LitVal.IsObject then
+              var ResObj: IGpJsObject;
+              if not TryAsJsObject(LitVal, ResObj) then
                 Exit(False);
-              if not (LitVal.ObjectValue is TGpJsObject) then
-                Exit(False);
-              var ResObj := LitVal.ObjectValue as TGpJsObject;
               var DoneVal: TGpJsValue;
               if not ResObj.TryGet('value', LitKeyVal) then
                 LitKeyVal := TGpJsValue.MakeUndefined;
@@ -1805,12 +1800,10 @@ begin
             Exit(False);
           if not EvalNode(TagNode.Children[1], Env, KeyVal) then
             Exit(False);
-          if not Left.IsObject then
-            Exit(False);
-          if not (Left.ObjectValue is TGpJsObject) then
+          if not TryAsJsObject(Left, DelObj) then
             Exit(False);
           CallThis := Left;
-          if not (Left.ObjectValue as TGpJsObject).TryGet(KeyVal.ToJsString, CallFuncVal) then
+          if not DelObj.TryGet(KeyVal.ToJsString, CallFuncVal) then
             CallFuncVal := TGpJsValue.MakeUndefined;
         end
         else
@@ -1844,11 +1837,8 @@ begin
           SetLength(CallArgs, Length(CallArgs) + 1);
           CallArgs[High(CallArgs)] := CallArg;
         end;
-        if not CallFuncVal.IsObject then
+        if not TryAsJsFunction(CallFuncVal, CallFunc) then
           Exit(False);
-        if not (CallFuncVal.ObjectValue is TGpJsFunction) then
-          Exit(False);
-        CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
         if not TGpJsEvaluator.CallFunction(CallFunc, CallThis, CallArgs, Value) then
           Exit(False);
       end;
@@ -1912,12 +1902,10 @@ begin
               Exit(False);
             if not EvalNode(Node.Children[1], Env, Right) then
               Exit(False);
-            if not Left.IsObject then
-              Exit(False);
-            if not (Left.ObjectValue is TGpJsObject) then
+            if not TryAsJsObject(Left, DelObj) then
               Exit(False);
             KeyStr := KeyVal.ToJsString;
-            (Left.ObjectValue as TGpJsObject).SetProperty(KeyStr, Right);
+            DelObj.SetProperty(KeyStr, Right);
             Value := Right;
           end
           else
@@ -1944,11 +1932,8 @@ begin
               Exit(False);
             if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
               Exit(False);
-            if not Left.IsObject then
+            if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            if not (Left.ObjectValue is TGpJsObject) then
-              Exit(False);
-            DelObj := Left.ObjectValue as TGpJsObject;
             KeyStr := KeyVal.ToJsString;
             if not DelObj.TryGet(KeyStr, CurVal) then
               CurVal := TGpJsValue.MakeUndefined;
@@ -1999,11 +1984,8 @@ begin
             Exit(False);
           if not EvalNode(Target.Children[1], Env, KeyVal) then
             Exit(False);
-          if not Left.IsObject then
+          if not TryAsJsObject(Left, DelObj) then
             Exit(False);
-          if not (Left.ObjectValue is TGpJsObject) then
-            Exit(False);
-          DelObj := Left.ObjectValue as TGpJsObject;
           KeyStr := KeyVal.ToJsString;
           if not DelObj.TryGet(KeyStr, Arg) then
             Arg := TGpJsValue.MakeUndefined;
@@ -2076,7 +2058,7 @@ end;
 
 // ---------- 43.a statement execution (completion records) ----------
 
-function ExecLoop(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function ExecLoop(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   const ALabel: string; out Completion: TGpJsCompletion): Boolean; forward;
 
 function ThrowString(const AMessage: string): TGpJsCompletion;
@@ -2086,7 +2068,7 @@ end;
 
 // Evaluate an expression into a completion: failure becomes a Throw
 // completion carrying a staged string error value (no Error objects yet).
-function EvalToCompletion(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function EvalToCompletion(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   out Completion: TGpJsCompletion): Boolean;
 var
   V: TGpJsValue;
@@ -2117,7 +2099,7 @@ begin
   Result := True;
 end;
 
-function ExecStmtList(const Children: TArray<TGpJsNode>; const Env: TGpJsEnvironment;
+function ExecStmtList(const Children: TArray<TGpJsNode>; const Env: IGpJsEnvironment;
   out Completion: TGpJsCompletion): Boolean;
 var
   I: Integer;
@@ -2171,17 +2153,17 @@ end;
 // (declaration destructuring; const-ness is handled by callers via
 // fresh per-iteration envs for declarations in for heads).
 function BindPattern(const Target: TGpJsNode; const ASrc: TGpJsValue;
-  const Env: TGpJsEnvironment; const AIsAssign: Boolean;
+  const Env: IGpJsEnvironment; const AIsAssign: Boolean;
   const AIsConst: Boolean): Boolean;
 var
   I: Integer;
   Entry, KeyNode: TGpJsNode;
-  Obj: TGpJsObject;
+  Obj: IGpJsObject;
   Val, KeyVal: TGpJsValue;
   KeyStr: string;
   Handled: TArray<string>;
   Items: TArray<TgPJsValue>;
-  RestObj: TGpJsObject;
+  RestObj: IGpJsObject;
   Prop: TGpJsProperty;
   Names: TArray<string>;
   Name: string;
@@ -2210,11 +2192,9 @@ begin
           Exit;
         if not EvalNode(Target.Children[1], Env, KeyVal) then
           Exit;
-        if not Val.IsObject then
+        if not TryAsJsObject(Val, Obj) then
           Exit;
-        if not (Val.ObjectValue is TGpJsObject) then
-          Exit;
-        (Val.ObjectValue as TGpJsObject).SetProperty(KeyVal.ToJsString, ASrc);
+        Obj.SetProperty(KeyVal.ToJsString, ASrc);
         Result := True;
       end;
     gpJsNodeWithDefault:
@@ -2231,11 +2211,8 @@ begin
       begin
         if ASrc.IsNullish then
           Exit;
-        if not ASrc.IsObject then
+        if not TryAsJsObject(ASrc, Obj) then
           Exit;
-        if not (ASrc.ObjectValue is TGpJsObject) then
-          Exit;
-        Obj := ASrc.ObjectValue as TGpJsObject;
         Handled := nil;
         for I := 0 to High(Target.Children) do
         begin
@@ -2328,8 +2305,8 @@ begin
   end;
 end;
 
-function ExecVarDecl(const Node: TGpJsNode; const Env: TGpJsEnvironment;
-  const ATargetEnv: TGpJsEnvironment; out Completion: TGpJsCompletion): Boolean;
+function ExecVarDecl(const Node: TGpJsNode; const Env: IGpJsEnvironment;
+  const ATargetEnv: IGpJsEnvironment; out Completion: TGpJsCompletion): Boolean;
 var
   I: Integer;
   Decl: TGpJsNode;
@@ -2392,8 +2369,8 @@ end;
 
 // Bind a for-in/of target to AValue. ATargetEnv is used for declaration
 // targets (per-iteration env); expression targets evaluate in Env.
-function BindForTarget(const Target: TGpJsNode; const Env: TGpJsEnvironment;
-  const ATargetEnv: TGpJsEnvironment; const AValue: TGpJsValue;
+function BindForTarget(const Target: TGpJsNode; const Env: IGpJsEnvironment;
+  const ATargetEnv: IGpJsEnvironment; const AValue: TGpJsValue;
   out Completion: TGpJsCompletion): Boolean;
 var
   Base, KeyVal: TGpJsValue;
@@ -2452,23 +2429,19 @@ begin
       Exit;
     end;
     KeyVal := C.Value;
-    if not Base.IsObject then
+    var BaseObj: IGpJsObject;
+    if not TryAsJsObject(Base, BaseObj) then
     begin
       Completion := ThrowString('Member assignment on non-object (staged)');
       Exit;
     end;
-    if not (Base.ObjectValue is TGpJsObject) then
-    begin
-      Completion := ThrowString('Member assignment on non-object (staged)');
-      Exit;
-    end;
-    (Base.ObjectValue as TGpJsObject).SetProperty(KeyVal.ToJsString, AValue);
+    BaseObj.SetProperty(KeyVal.ToJsString, AValue);
     Exit;
   end;
   Completion := ThrowString('Invalid for-in/of target');
 end;
 
-function ExecLoop(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function ExecLoop(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   const ALabel: string; out Completion: TGpJsCompletion): Boolean;
 var
   C, InitC: TGpJsCompletion;
@@ -2476,12 +2449,12 @@ var
   BodyNode: TGpJsNode;
   Keys: TArray<TGpJsValue>;
   KeyCount, I: Integer;
-  Obj: TGpJsObject;
+  Obj: IGpJsObject;
   Seen: TDictionary<string, Boolean>;
   SeenVal: Boolean;
   Names: TArray<string>;
   Name: string;
-  IterEnv, ExecEnv: TGpJsEnvironment;
+  IterEnv, ExecEnv: IGpJsEnvironment;
   SrcVal: TGpJsValue;
   LenNum: Double;
   Ch: string;
@@ -2648,9 +2621,8 @@ begin
         KeyCount := 0;
         if Node.Kind = gpJsNodeForIn then
         begin
-          if SrcVal.IsObject and (SrcVal.ObjectValue is TGpJsObject) then
+          if TryAsJsObject(SrcVal, Obj) then
           begin
-            Obj := SrcVal.ObjectValue as TGpJsObject;
             Seen := TDictionary<string, Boolean>.Create;
             try
               while Obj <> nil do
@@ -2700,9 +2672,8 @@ begin
               Inc(KeyCount);
             end;
           end
-          else if SrcVal.IsObject and (SrcVal.ObjectValue is TGpJsObject) then
+          else if TryAsJsObject(SrcVal, Obj) then
           begin
-            Obj := SrcVal.ObjectValue as TGpJsObject;
             if Obj.TryGet('length', CondVal) and CondVal.IsNumber then
             begin
               LenNum := CondVal.Number;
@@ -2791,11 +2762,11 @@ begin
   end;
 end;
 
-function ExecStmt(const Node: TGpJsNode; const Env: TGpJsEnvironment;
+function ExecStmt(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   out Completion: TGpJsCompletion): Boolean;
 var
   C, FC: TGpJsCompletion;
-  ChildEnv: TGpJsEnvironment;
+  ChildEnv: IGpJsEnvironment;
   I, J, StartIdx, DefaultIdx: Integer;
   DiscVal, TestVal: TGpJsValue;
   CatchNode, FinallyNode, CaseNode: TGpJsNode;
@@ -3048,7 +3019,7 @@ begin
   end;
 end;
 
-class function TGpJsEvaluator.Eval(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult;
+class function TGpJsEvaluator.Eval(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult;
 var
   Value: TGpJsValue;
   PrevHeap, Heap: TGpJsGCHeap;
@@ -3064,7 +3035,7 @@ begin
     Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   try
-    if (Heap <> nil) and Heap.IsRegistered(Env) then
+    if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
       Heap.AddRoot(Env);
       RootedEnv := True;
@@ -3092,7 +3063,7 @@ begin
   end;
 end;
 
-class function TGpJsEvaluator.EvalSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult;
+class function TGpJsEvaluator.EvalSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult;
 var
   Parsed: TGpJsParseResult;
 begin
@@ -3105,7 +3076,7 @@ begin
   Result := Eval(Parsed.Value, Env);
 end;
 
-class function TGpJsEvaluator.Execute(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsEvalResult;
+class function TGpJsEvaluator.Execute(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult;
 var
   Completion: TGpJsCompletion;
   Ok: Boolean;
@@ -3125,7 +3096,7 @@ begin
   Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   try
-    if (Heap <> nil) and Heap.IsRegistered(Env) then
+    if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
       Heap.AddRoot(Env);
       RootedEnv := True;
@@ -3168,7 +3139,7 @@ begin
   end;
 end;
 
-class function TGpJsEvaluator.ExecSource(const Source: string; const Env: TGpJsEnvironment): TGpJsEvalResult;
+class function TGpJsEvaluator.ExecSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult;
 var
   Parsed: TGpJsParseResult;
 begin
@@ -3182,7 +3153,7 @@ begin
 end;
 
 function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;
-  const AArgs: TArray<TGpJsValue>; out ACallEnv: TGpJsEnvironment): Boolean; forward;
+  const AArgs: TArray<TGpJsValue>; out ACallEnv: IGpJsEnvironment): Boolean; forward;
 
 constructor TGpJsGeneratorThread.CreateSuspended(const AGen: TGpJsGeneratorObject);
 begin
@@ -3247,7 +3218,7 @@ begin
     end, 1)), True, False, True);
 end;
 
-destructor TGpJsGeneratorObject.Destroy;
+procedure TGpJsGeneratorObject.ShutdownThread;
 begin
   if FThread <> nil then
   begin
@@ -3261,6 +3232,11 @@ begin
     FThread.Free;
     FThread := nil;
   end;
+end;
+
+destructor TGpJsGeneratorObject.Destroy;
+begin
+  ShutdownThread;
   FResumeEvent.Free;
   FYieldEvent.Free;
   inherited Destroy;
@@ -3269,7 +3245,7 @@ end;
 function TGpJsGeneratorObject.ResultObject(const AValue: TGpJsValue;
   const ADone: Boolean): TGpJsValue;
 var
-  Obj: TGpJsObject;
+  Obj: IGpJsObject;
 begin
   Obj := TGpJsObject.Create;
   Obj.SetProperty('value', AValue);
@@ -3297,6 +3273,9 @@ end;
 procedure TGpJsGeneratorObject.ClearGCEdges;
 begin
   inherited ClearGCEdges;
+  // Join a suspended thread while the heap is still alive (its
+  // epilogue pops frame roots and may run finally-block JS).
+  ShutdownThread;
   FFunc := nil;
   FThis := TGpJsValue.MakeUndefined;
   FArgs := nil;
@@ -3308,7 +3287,7 @@ end;
 
 procedure TGpJsGeneratorObject.ThreadMain;
 var
-  CallEnv: TGpJsEnvironment;
+  CallEnv: IGpJsEnvironment;
   Completion: TGpJsCompletion;
   Prepared, OkExec: Boolean;
   PrevHeap: TGpJsGCHeap;
@@ -3322,7 +3301,7 @@ begin
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
       Prepared := PrepareCallEnv(FFunc, FThis, FArgs, CallEnv);
-      FCallEnv := CallEnv;
+      FCallEnv := CallEnv; // weak: no ref cycle through the frame
       if Prepared then
         OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
     except
@@ -3474,7 +3453,7 @@ begin
 end;
 
 function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;
-  const AArgs: TArray<TGpJsValue>; out ACallEnv: TGpJsEnvironment): Boolean;
+  const AArgs: TArray<TGpJsValue>; out ACallEnv: IGpJsEnvironment): Boolean;
 var
   ArgVal: TGpJsValue;
   RestArgs: TArray<TGpJsValue>;
@@ -3522,11 +3501,10 @@ begin
       end;
       if not Func.IsDerived then
       begin
-        if not AThis.IsObject then
+        var ThisObj: IGpJsObject;
+        if not TryAsJsObject(AThis, ThisObj) then
           Exit;
-        if not (AThis.ObjectValue is TGpJsObject) then
-          Exit;
-        if not RunFieldInits(Func, ACallEnv, AThis.ObjectValue as TGpJsObject) then
+        if not RunFieldInits(Func, ACallEnv, ThisObj) then
           Exit;
         ACallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
       end;
@@ -3582,7 +3560,7 @@ class function TGpJsEvaluator.CallFunction(const Func: TGpJsFunction;
   const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
   out AResult: TGpJsValue): Boolean;
 var
-  CallEnv: TGpJsEnvironment;
+  CallEnv: IGpJsEnvironment;
   Completion: TGpJsCompletion;
   PrevHeap, DeriveHeap: TGpJsGCHeap;
 begin
@@ -3603,9 +3581,9 @@ begin
   PrevHeap := GpJsPushGCHeap(DeriveHeap);
   try
   try
-    if Func is TGpJsNativeFunction then
+    if Func.IsNative then
     begin
-      Result := TGpJsNativeFunction(Func).NativeImpl(AThis, AArgs, AResult);
+      Result := Func.InvokeNative(AThis, AArgs, AResult);
       Exit;
     end;
     if Func.IsGenerator then

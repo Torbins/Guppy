@@ -46,8 +46,8 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
-  ObjA, ObjB: TGpJsObject;
+  Env: IGpJsEnvironment;
+  ObjA, ObjB: IGpJsObject;
   V, ArrowRes, InnerRes: TGpJsValue;
   P: TGpJsParseResult;
   R: TGpJsEvalResult;
@@ -70,8 +70,11 @@ begin
 end;
 
 function AsFunc(const AValue: TGpJsValue): TGpJsFunction;
+var
+  Marker: IGpJsThisIsFunction;
 begin
-  Check(AValue.IsObject and (AValue.ObjectValue is TGpJsFunction), 'value is function');
+  Check(AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker),
+    'value is function');
   Result := AValue.ObjectValue as TGpJsFunction;
 end;
 
@@ -205,7 +208,7 @@ begin
     Env.Define('oA', TGpJsValue.MakeObject(ObjA));
     R := TGpJsEvaluator.EvalSource('oA.getSelf()', Env);
     Check(R.IsOk, 'member call evaluates');
-    Check(R.Value.IsObject and ((R.Value.ObjectValue as TGpJsObject) = ObjA),
+    Check(R.Value.IsObject and ((R.Value.ObjectValue as IGpJsObject) = ObjA),
       'member call this is base object');
     Env.Delete('oA');
 
@@ -234,7 +237,7 @@ begin
     Check(TGpJsParser.ParseExpression('(a, b) => a + b').IsOk, 'paren arrow parses as expression');
     Check(TGpJsParser.ParseExpression('x => x').IsOk, 'bare arrow parses as expression');
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

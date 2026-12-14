@@ -55,7 +55,7 @@ begin
   end;
 end;
 
-procedure CheckNames(const Obj: TGpJsObject; const Expected, Name: string);
+procedure CheckNames(const Obj: IGpJsObject; const Expected, Name: string);
 var
   Got: string;
 begin
@@ -87,12 +87,12 @@ begin
 end;
 
 var
-  Obj, ProtoObj, Inj: TGpJsObject;
+  Obj, ProtoObj, Inj: IGpJsObject;
   P: TGpJsProperty;
   V: TGpJsValue;
   Idx: Cardinal;
   Realm: TGpJsRealm;
-  Env: TGpJsEnvironment;
+  Env: IGpJsEnvironment;
   R: TGpJsEvalResult;
   Desc: TGpJsPropertyDescriptor;
 
@@ -174,7 +174,7 @@ begin
     Obj.DefineOwnProperty('a', Num(2), True, True, True);
     CheckNames(Obj, 'b,c,a', 're-added key appends');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   Obj := TGpJsObject.Create;
@@ -196,7 +196,7 @@ begin
     CheckNames(Obj, '0,1,2,10,4294967294,b,01,4294967295,a,secret',
       'all names include non-enumerable');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   // ---- [[DefineOwnProperty]] validation: non-configurable data ----
@@ -220,7 +220,7 @@ begin
     Check(not Obj.Delete('ro'), 'delete non-configurable refused');
     Check(Obj.HasOwn('ro'), 'non-configurable kept after delete');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   Obj := TGpJsObject.Create;
@@ -237,7 +237,7 @@ begin
     Check(not Obj.DefineOwnProperty('rw', Num(4), False, True, False),
       'value change after locking rejected');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   // ---- [[DefineOwnProperty]] validation: SameValue edges ----
@@ -254,7 +254,7 @@ begin
     Check(Obj.DefineOwnProperty('nz', Num(-0.0), False, True, False),
       '-0 to -0 ok');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   // ---- conversions and accessors ----
@@ -286,7 +286,7 @@ begin
     Check(Obj.TryGetOwn('mg', P) and P.IsAccessor and
       (P.Getter.Number = 7) and (P.Setter.Number = 8), 'accessor sides merge');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   // ---- partial descriptors ----
@@ -317,7 +317,7 @@ begin
     Check(Obj.TryGetOwn('fresh', P) and (P.Value.Number = 9) and P.Enumerable,
       'fresh descriptor applied');
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   // ---- [[Set]] outcome reporting ----
@@ -345,10 +345,10 @@ begin
       Check(not Obj.SetProperty('pnw', Num(3)), 'set over non-writable proto fails');
       Check(not Obj.HasOwn('pnw'), 'no own created over non-writable proto');
     finally
-      ProtoObj.Free;
+      ProtoObj := nil;
     end;
   finally
-    Obj.Free;
+    Obj := nil;
   end;
 
   // ---- JS execution ----
@@ -392,7 +392,7 @@ begin
     // Literal get+set pair merges into one accessor descriptor.
     ExecOk('var oa = {get x() { return 1; }, set x(v) {}};');
     Check(Env.TryGet('oa', V) and V.IsObject, 'oa bound');
-    Check((V.ObjectValue as TGpJsObject).TryGetOwn('x', P) and P.IsAccessor and
+    Check((V.ObjectValue as IGpJsObject).TryGetOwn('x', P) and P.IsAccessor and
       P.Getter.IsObject and P.Setter.IsObject and P.Enumerable and P.Configurable,
       'literal get+set merged descriptor');
     // Pascal-injected locked properties enforced at JS level.
@@ -408,7 +408,7 @@ begin
     Env.Delete('oinj'); // drops the binding's interface ref; destroys Inj
     Inj := nil;
   finally
-    Env.Free;
+    Env := nil;
     Realm.Free;
   end;
 

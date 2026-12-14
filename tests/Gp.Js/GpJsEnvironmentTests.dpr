@@ -30,7 +30,7 @@ end;
 
 var
   Realm: TGpJsRealm;
-  Env, Child: TGpJsEnvironment;
+  Env, Child: IGpJsEnvironment;
   V: TGpJsValue;
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -88,10 +88,10 @@ begin
         Check(Child.Delete('x'), 'delete child local');
         Check(not Child.TryGetLocal('x', V), 'deleted child local');
       finally
-        Child.Free;
+        Child := nil;
       end;
     finally
-      Env.Free;
+      Env := nil;
     end;
   finally
     Realm.Free;

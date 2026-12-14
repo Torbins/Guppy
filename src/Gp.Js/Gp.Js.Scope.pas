@@ -21,19 +21,12 @@ const
   GpJsScopeUnitVersion = 1;
 
 type
-  // 44.c.1: interfaced so the GC heap pool can own registered scopes;
-  // unregistered scopes keep legacy raw lifetime (owner frees).
-  TGpJsScope = class(TInterfacedObject, IGpJsGCObject)
-  private
-    FParent: TGpJsScope;
-    FBindings: TDictionary<string, TGpJsValue>;
-    FConstNames: TDictionary<string, Boolean>;
-    FGCOwned: Boolean;
-    FGCHeap: TGpJsGCHeap;
-  public
-    constructor Create(AParent: TGpJsScope = nil);
-    destructor Destroy; override;
-    function CreateChild: TGpJsScope;
+  // Scope API for interface-typed holders (44.c.3+): all external
+  // interaction goes through this interface; the concrete class is
+  // only for construction. Extends the GC-object interface.
+  IGpJsScope = interface(IGpJsGCObject)
+    ['{C44C0003-0001-4001-9001-000000000001}']
+    function CreateChild: IGpJsScope;
     procedure Define(const Name: string; const Value: TGpJsValue);
     // 43.a: const binding (immutable assignment; Define clears the mark)
     procedure DefineConst(const Name: string; const Value: TGpJsValue);
@@ -44,10 +37,45 @@ type
     function Has(const Name: string): Boolean;
     function Delete(const Name: string): Boolean;
     procedure Clear;
-    property Parent: TGpJsScope read FParent;
+    function BindingCount: Integer;
+    function GetParent: IGpJsScope;
+    // True when a GC heap pool owns this scope (owner must not Free).
+    function GetGCOwned: Boolean;
+    property Parent: IGpJsScope read GetParent;
+    property GCOwned: Boolean read GetGCOwned;
+  end;
+
+  // 44.c.1: interfaced so the GC heap pool can own registered scopes;
+  // unregistered scopes keep legacy raw lifetime (owner frees).
+  TGpJsScope = class(TInterfacedObject, IGpJsScope, IGpJsGCObject)
+  private
+    // Weak parent edge (pool-traced): a strong ref here would cycle
+    // scope -> bindings -> closures -> scope for every closure;
+    // weak auto-nils when the parent dies instead of dangling.
+    [weak] FParent: IGpJsScope;
+    FBindings: TDictionary<string, TGpJsValue>;
+    FConstNames: TDictionary<string, Boolean>;
+    FGCOwned: Boolean;
+    FGCHeap: TGpJsGCHeap;
+    function GetParent: IGpJsScope;
+    function GetGCOwned: Boolean;
+  public
+    constructor Create(AParent: IGpJsScope = nil);
+    destructor Destroy; override;
+    function CreateChild: IGpJsScope;
+    procedure Define(const Name: string; const Value: TGpJsValue);
+    procedure DefineConst(const Name: string; const Value: TGpJsValue);
+    function IsConst(const Name: string): Boolean; // local binding only
+    function Assign(const Name: string; const Value: TGpJsValue): Boolean;
+    function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
+    function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
+    function Has(const Name: string): Boolean;
+    function Delete(const Name: string): Boolean;
+    procedure Clear;
+    property Parent: IGpJsScope read GetParent;
     function BindingCount: Integer;
     // True when a GC heap pool owns this scope (owner must not Free).
-    property GCOwned: Boolean read FGCOwned;
+    property GCOwned: Boolean read GetGCOwned;
     function GCSelf: TObject;
     procedure TraceGC(const ATracer: IGpJsGCTracer);
     procedure ClearGCEdges;
@@ -57,10 +85,10 @@ type
 
 implementation
 
-constructor TGpJsScope.Create(AParent: TGpJsScope);
+constructor TGpJsScope.Create(AParent: IGpJsScope);
 begin
   inherited Create;
-  FParent := AParent;
+  FParent := AParent; // weak: no AddRef, auto-nils on parent death
   FBindings := TDictionary<string, TGpJsValue>.Create;
   FConstNames := TDictionary<string, Boolean>.Create;
   FGCOwned := GpJsTryRegisterCurrent(Self);
@@ -105,7 +133,17 @@ begin
   inherited Destroy;
 end;
 
-function TGpJsScope.CreateChild: TGpJsScope;
+function TGpJsScope.GetParent: IGpJsScope;
+begin
+  Result := FParent;
+end;
+
+function TGpJsScope.GetGCOwned: Boolean;
+begin
+  Result := FGCOwned;
+end;
+
+function TGpJsScope.CreateChild: IGpJsScope;
 begin
   Result := TGpJsScope.Create(Self);
 end;

@@ -50,14 +50,14 @@ begin
 end;
 
 var
-  Scope: TGpJsScope;
+  Scope: IGpJsScope;
   Fn: TGpJsFunction;
   Params: TArray<string>;
   Body: TGpJsAst;
   V: TGpJsValue;
   Heap: TGpJsGCHeap;
   PrevHeap: TGpJsGCHeap;
-  HScope, HRootScope: TGpJsScope;
+  HScope, HRootScope: IGpJsScope;
   HFn, HRootFn: TGpJsFunction;
   HeapBefore: Integer;
 begin
@@ -95,7 +95,7 @@ begin
       Fn.Free;
     end;
   finally
-    Scope.Free;
+    Scope := nil;
   end;
 
   Fn := TGpJsFunction.Create('', nil, TGpJsNode.MakeLiteralNull(0, 0, 0, 0), nil);
@@ -118,14 +118,14 @@ begin
     HRootScope := TGpJsScope.Create(nil);
     HRootFn := TGpJsFunction.Create('rf', nil, TGpJsNode.MakeLiteralNull(0, 0, 0, 0), HRootScope);
     HRootScope.Define('rf', TGpJsValue.MakeObject(HRootFn));
-    Check(Heap.IsRegistered(HFn) and Heap.IsRegistered(HScope),
+    Check(Heap.IsRegistered(HFn.GCSelf) and Heap.IsRegistered(HScope.GCSelf),
       'function+scope registered at construction');
     Heap.AddRoot(HRootScope);
     HeapBefore := Heap.RegisteredCount;
     Check(HeapBefore = 4, 'two scope+function pairs registered');
     Heap.CollectAll;
     Check(Heap.RegisteredCount = 2, 'unrooted closure cycle reclaimed');
-    Check(Heap.IsRegistered(HRootFn), 'rooted closure survives');
+    Check(Heap.IsRegistered(HRootFn.GCSelf), 'rooted closure survives');
     HScope := nil;
     HFn := nil; // reclaimed: never touch again
     Heap.RemoveRoot(HRootScope);

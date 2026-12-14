@@ -30,7 +30,7 @@ end;
 var
   Realm: TGpJsRealm;
   V: TGpJsValue;
-  Child: TGpJsScope;
+  Child: IGpJsScope;
 begin
   ReportMemoryLeaksOnShutdown := True;
   Realm := TGpJsRealm.Create;
@@ -67,7 +67,7 @@ begin
       Check(Realm.GlobalScope.TryGet('y', V), 'global unchanged');
       Check(V.StringValue = 'hello', 'global unchanged value');
     finally
-      Child.Free;
+      Child := nil;
     end;
   finally
     Realm.Free;

@@ -149,7 +149,7 @@ initialization
   TGpImageDecoder.Sink := GImageSink;
 
 finalization
-  if TGpImageDecoder.Sink is TGpVclImageSink then
+  if TGpImageDecoder.Sink = GImageSink then
     TGpImageDecoder.Sink := nil;
   GImageSink := nil;
 

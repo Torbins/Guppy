@@ -37,7 +37,7 @@ begin
 end;
 
 var
-  Obj: TGpJsObject;
+  Obj: IGpJsObject;
   V: TGpJsValue;
   P: TGpJsProperty;
   Names: TArray<string>;

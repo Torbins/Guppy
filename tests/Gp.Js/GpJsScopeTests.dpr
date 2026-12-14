@@ -32,11 +32,11 @@ begin
 end;
 
 var
-  Parent, Child: TGpJsScope;
+  Parent, Child: IGpJsScope;
   V: TGpJsValue;
   Heap: TGpJsGCHeap;
   PrevHeap: TGpJsGCHeap;
-  HParent, HChild: TGpJsScope;
+  HParent, HChild: IGpJsScope;
   HObj: TGpJsObject;
   HeapBefore: Integer;
 begin
@@ -108,10 +108,10 @@ begin
       Check(Child.BindingCount = 0, 'child clear');
       Check(Parent.BindingCount = 1, 'child clear does not clear parent');
     finally
-      Child.Free;
+      Child := nil;
     end;
   finally
-    Parent.Free;
+    Parent := nil;
   end;
 
   // ---- heap-backed: constructor registration + reclaim ----
@@ -121,7 +121,7 @@ begin
     HParent := TGpJsScope.Create(nil);
     HChild := HParent.CreateChild;
     Check(HParent.GCOwned and HChild.GCOwned, 'scopes heap-owned under current heap');
-    Check(Heap.IsRegistered(HParent) and Heap.IsRegistered(HChild),
+    Check(Heap.IsRegistered(HParent.GCSelf) and Heap.IsRegistered(HChild.GCSelf),
       'scopes registered at construction');
     HObj := TGpJsObject.Create;
     HChild.Define('o', TGpJsValue.MakeObject(HObj));
@@ -130,7 +130,7 @@ begin
     Check(HeapBefore = 3, 'parent+child+object registered');
     Heap.CollectAll; // child is not traced from parent: swept with its binding
     Check(Heap.RegisteredCount = 1, 'unrooted child scope and its object reclaimed');
-    Check(Heap.IsRegistered(HParent), 'rooted parent survives');
+    Check(Heap.IsRegistered(HParent.GCSelf), 'rooted parent survives');
     HChild := nil;
     HObj := nil; // reclaimed: never touch again
     Heap.RemoveRoot(HParent);
