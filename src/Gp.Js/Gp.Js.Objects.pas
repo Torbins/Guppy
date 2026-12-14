@@ -20,11 +20,27 @@ const
   GpJsObjectUnitVersion = 1;
 
 type
+  // 43.c: accessor invocation hook. The evaluator registers an
+  // implementation (via CallFunction) at startup; without one (unit
+  // used standalone) accessors read as undefined and writes are no-ops.
+  IGpJsAccessorInvoker = interface
+    ['{9E2B5A41-7C3D-4E8F-A1B2-5D6C7E8F9012}']
+    function InvokeGetter(const AGetter: TGpJsValue; const AThis: TGpJsValue;
+      out AResult: TGpJsValue): Boolean;
+    function InvokeSetter(const ASetter: TGpJsValue; const AThis: TGpJsValue;
+      const AValue: TGpJsValue): Boolean;
+  end;
+
   TGpJsProperty = record
     Value: TGpJsValue;
     Writable: Boolean;
     Enumerable: Boolean;
     Configurable: Boolean;
+    // 43.c accessors: when IsAccessor, Getter/Setter hold the accessor
+    // functions (or undefined); Value/Writable are unused.
+    IsAccessor: Boolean;
+    Getter: TGpJsValue;
+    Setter: TGpJsValue;
   end;
 
   TGpJsObject = class(TInterfacedObject, IGpJsValueObject)
@@ -39,6 +55,9 @@ type
     function TryGetOwnValue(const Name: string; out Value: TGpJsValue): Boolean;
     procedure DefineOwnProperty(const Name: string; const Value: TGpJsValue;
       const Writable, Enumerable, Configurable: Boolean);
+    procedure DefineAccessorProperty(const Name: string;
+      const AGetter, ASetter: TGpJsValue;
+      const Enumerable, Configurable: Boolean);
     procedure SetProperty(const Name: string; const Value: TGpJsValue);
     function Delete(const Name: string): Boolean;
     procedure Clear;
@@ -49,6 +68,10 @@ type
     function Has(const Name: string): Boolean;
     property Prototype: TGpJsObject read FPrototype;
   end;
+
+var
+  // Set by Gp.Js.Evaluator at initialization (see class comment above).
+  GpJsAccessorInvoker: IGpJsAccessorInvoker;
 
 implementation
 
@@ -97,6 +120,39 @@ begin
   P.Writable := Writable;
   P.Enumerable := Enumerable;
   P.Configurable := Configurable;
+  P.IsAccessor := False;
+  P.Getter := TGpJsValue.MakeUndefined;
+  P.Setter := TGpJsValue.MakeUndefined;
+  FProperties.AddOrSetValue(Name, P);
+end;
+
+procedure TGpJsObject.DefineAccessorProperty(const Name: string;
+  const AGetter, ASetter: TGpJsValue;
+  const Enumerable, Configurable: Boolean);
+var
+  P: TGpJsProperty;
+begin
+  // Defining one side of an existing own accessor merges (so a literal
+  // {get x(){}, set x(v){}} keeps both); defining over a data property
+  // replaces it. An undefined side means "not provided here".
+  if FProperties.TryGetValue(Name, P) and P.IsAccessor then
+  begin
+    if not AGetter.IsUndefined then
+      P.Getter := AGetter;
+    if not ASetter.IsUndefined then
+      P.Setter := ASetter;
+    P.Enumerable := Enumerable;
+    P.Configurable := Configurable;
+    FProperties[Name] := P;
+    Exit;
+  end;
+  P.Value := TGpJsValue.MakeUndefined;
+  P.Writable := False;
+  P.Enumerable := Enumerable;
+  P.Configurable := Configurable;
+  P.IsAccessor := True;
+  P.Getter := AGetter;
+  P.Setter := ASetter;
   FProperties.AddOrSetValue(Name, P);
 end;
 
@@ -105,12 +161,18 @@ var
   P: TGpJsProperty;
   Node: TGpJsObject;
 begin
-  // Ordinary [[Set]] for data properties (staged: no accessors): an
-  // existing own property keeps its attributes and only writable ones
-  // change; a non-writable prototype property blocks creation; a new
-  // own property is created with all attributes true.
+  // Ordinary [[Set]]: own data properties keep attributes and only
+  // writable ones change; accessors (own or inherited) go through
+  // their setter with this = receiver; a non-writable prototype data
+  // property blocks creation; a new own property gets all attributes.
   if FProperties.TryGetValue(Name, P) then
   begin
+    if P.IsAccessor then
+    begin
+      if (not P.Setter.IsUndefined) and (GpJsAccessorInvoker <> nil) then
+        GpJsAccessorInvoker.InvokeSetter(P.Setter, TGpJsValue.MakeObject(Self), Value);
+      Exit;
+    end;
     if P.Writable then
     begin
       P.Value := Value;
@@ -123,6 +185,12 @@ begin
   begin
     if Node.FProperties.TryGetValue(Name, P) then
     begin
+      if P.IsAccessor then
+      begin
+        if (not P.Setter.IsUndefined) and (GpJsAccessorInvoker <> nil) then
+          GpJsAccessorInvoker.InvokeSetter(P.Setter, TGpJsValue.MakeObject(Self), Value);
+        Exit;
+      end;
       if not P.Writable then
         Exit;
       Break;
@@ -194,6 +262,23 @@ begin
   begin
     if Node.FProperties.TryGetValue(Name, P) then
     begin
+      if P.IsAccessor then
+      begin
+        if P.Getter.IsUndefined then
+        begin
+          Value := TGpJsValue.MakeUndefined;
+          Exit(True);
+        end;
+        if GpJsAccessorInvoker <> nil then
+        begin
+          if GpJsAccessorInvoker.InvokeGetter(P.Getter, TGpJsValue.MakeObject(Self), Value) then
+            Exit(True);
+          Value := TGpJsValue.MakeUndefined;
+          Exit(False); // getter threw / not callable (staged)
+        end;
+        Value := TGpJsValue.MakeUndefined;
+        Exit(True); // no invoker linked: staged read
+      end;
       Value := P.Value;
       Exit(True);
     end;

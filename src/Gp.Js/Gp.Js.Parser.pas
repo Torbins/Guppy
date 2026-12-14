@@ -59,7 +59,14 @@ type
     gpJsNodeFunctionDecl,  // like Function but a declaration statement; Text = name (required)
     gpJsNodeParam,         // Text = name; Operator '' | 'default' (Children[0] = expr) | 'rest'
     gpJsNodeThis,          // `this` (staged: env binding set by calls)
-    gpJsNodeCall           // Children[0] = callee, rest = arguments (landed early with 43.b; new/object/array/spread are 43.c)
+    gpJsNodeCall,          // Children[0] = callee, rest = arguments (landed early with 43.b)
+    // 43.c literals / new / spread
+    gpJsNodeNew,           // Children[0] = target, rest = arguments (possibly none)
+    gpJsNodeObjectLiteral, // Children = gpJsNodeObjectProperty / gpJsNodeSpread nodes
+    gpJsNodeArrayLiteral,  // Children = element exprs (gpJsNodeInvalid = hole) / gpJsNodeSpread
+    gpJsNodeObjectProperty,// Text = '' data | 'get' | 'set' | 'method'; Children = [keyNode, valueNode]
+    gpJsNodeSpread,        // Children[0] = source expression
+    gpJsNodeComputedKey    // Children[0] = key expression (object literal computed keys)
   );
 
   TGpJsNode = record
@@ -308,6 +315,8 @@ function ParseBlock(var S: TGpJsParseState): TGpJsNode; forward;
 function ParseArrowFunction(var S: TGpJsParseState): TGpJsNode; forward;
 function NewStmt(const AKind: TGpJsNodeKind; const T: TGpJsToken): TGpJsNode; forward;
 function ParseFunctionExpr(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseObjectLiteral(var S: TGpJsParseState): TGpJsNode; forward;
+function ParseArrayLiteral(var S: TGpJsParseState): TGpJsNode; forward;
 
 function ParsePrimary(var S: TGpJsParseState): TGpJsNode;
 var
@@ -365,7 +374,15 @@ begin
       end;
     gpJsTokenPunctuator:
       begin
-        if T.Text = '(' then
+        if T.Text = '{' then
+        begin
+          Result := ParseObjectLiteral(S);
+        end
+        else if T.Text = '[' then
+        begin
+          Result := ParseArrayLiteral(S);
+        end
+        else if T.Text = '(' then
         begin
           Advance(S);
           // Parenthesized Expression resets the [NoIn] context.
@@ -395,12 +412,21 @@ begin
   end;
 end;
 
-function ParseMember(var S: TGpJsParseState): TGpJsNode;
+procedure AppendChildInline(var ANode: TGpJsNode; const AChild: TGpJsNode);
+begin
+  SetLength(ANode.Children, Length(ANode.Children) + 1);
+  ANode.Children[High(ANode.Children)] := AChild;
+end;
+
+// Consumes .name / [expr] suffixes and, when AAllowCalls, (args) calls
+// (arguments may be gpJsNodeSpread-wrapped, 43.c).
+procedure ApplyMemberSuffixes(var S: TGpJsParseState; var ANode: TGpJsNode;
+  const AAllowCalls: Boolean);
 var
   T: TGpJsToken;
-  Key: TGpJsNode;
+  Key, Arg, CallNode: TGpJsNode;
+  SpreadTok: TGpJsToken;
 begin
-  Result := ParsePrimary(S);
   while not S.Failed do
   begin
     if MatchPunctuator(S, '.') then
@@ -413,8 +439,8 @@ begin
       end;
       Advance(S);
       Key := TGpJsNode.MakeLiteralString(T.Text, T.Start, T.EndPos, T.Line, T.Column);
-      Result := TGpJsNode.MakeMember(Result, Key);
-      Result.EndPos := T.EndPos;
+      ANode := TGpJsNode.MakeMember(ANode, Key);
+      ANode.EndPos := T.EndPos;
     end
     else if MatchPunctuator(S, '[') then
     begin
@@ -423,33 +449,110 @@ begin
         Exit;
       if not ExpectPunctuator(S, ']') then
         Exit;
-      Result := TGpJsNode.MakeMember(Result, Key);
+      ANode := TGpJsNode.MakeMember(ANode, Key);
       // EndPos from MakeMember (key end); close bracket not tracked.
     end
-    else if MatchPunctuator(S, '(') then
+    else if AAllowCalls and MatchPunctuator(S, '(') then
     begin
-      var CallNode := MakeNode(gpJsNodeCall);
-      CallNode.Start := Result.Start;
-      CallNode.Line := Result.Line;
-      CallNode.Column := Result.Column;
-      SetLength(CallNode.Children, 1);
-      CallNode.Children[0] := Result;
+      CallNode := MakeNode(gpJsNodeCall);
+      CallNode.Start := ANode.Start;
+      CallNode.Line := ANode.Line;
+      CallNode.Column := ANode.Column;
+      AppendChildInline(CallNode, ANode);
       if not ((Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = ')')) then
       begin
         repeat
-          SetLength(CallNode.Children, Length(CallNode.Children) + 1);
-          CallNode.Children[High(CallNode.Children)] := ParseAssignment(S);
+          if MatchPunctuator(S, '...') then
+          begin
+            SpreadTok := S.Tokens[S.Index - 1];
+            var SpreadNode := MakeNode(gpJsNodeSpread);
+            SpreadNode.Start := SpreadTok.Start;
+            SpreadNode.EndPos := SpreadTok.EndPos;
+            SpreadNode.Line := SpreadTok.Line;
+            SpreadNode.Column := SpreadTok.Column;
+            AppendChildInline(SpreadNode, ParseAssignment(S));
+            AppendChildInline(CallNode, SpreadNode);
+          end
+          else
+            AppendChildInline(CallNode, ParseAssignment(S));
           if S.Failed then
             Exit;
         until not MatchPunctuator(S, ',');
       end;
       if not ExpectPunctuator(S, ')') then
         Exit;
-      Result := CallNode;
+      ANode := CallNode;
     end
     else
       Break;
   end;
+end;
+
+// 43.c: NewExpression := 'new' NewExpression | 'new' MemberExpression Args?
+// The target is a primary plus ./[ suffixes (parenthesized primaries may
+// themselves be calls); the argument list is optional (`new X`).
+function ParseNewExpression(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  Target, Arg: TGpJsNode;
+  NewNode: TGpJsNode;
+begin
+  T := Current(S);
+  Advance(S); // new
+  if (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = 'new') then
+    Target := ParseNewExpression(S)
+  else
+  begin
+    Target := ParsePrimary(S);
+    if S.Failed then
+      Exit(Target);
+    ApplyMemberSuffixes(S, Target, False);
+    if S.Failed then
+      Exit(Target);
+  end;
+  NewNode := MakeNode(gpJsNodeNew);
+  NewNode.Start := T.Start;
+  NewNode.Line := T.Line;
+  NewNode.Column := T.Column;
+  AppendChildInline(NewNode, Target);
+  if MatchPunctuator(S, '(') then
+  begin
+    if not ((Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = ')')) then
+    begin
+      repeat
+        if MatchPunctuator(S, '...') then
+        begin
+          var SpreadNode := MakeNode(gpJsNodeSpread);
+          AppendChildInline(SpreadNode, ParseAssignment(S));
+          AppendChildInline(NewNode, SpreadNode);
+        end
+        else
+          AppendChildInline(NewNode, ParseAssignment(S));
+        if S.Failed then
+          Exit;
+      until not MatchPunctuator(S, ',');
+    end;
+    if not ExpectPunctuator(S, ')') then
+      Exit;
+  end;
+  Result := NewNode;
+end;
+
+function ParseMember(var S: TGpJsParseState): TGpJsNode;
+begin
+  if (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = 'new') then
+  begin
+    Result := ParseNewExpression(S);
+    if S.Failed then
+      Exit;
+  end
+  else
+  begin
+    Result := ParsePrimary(S);
+    if S.Failed then
+      Exit;
+  end;
+  ApplyMemberSuffixes(S, Result, True);
 end;
 
 function ParseUnary(var S: TGpJsParseState): TGpJsNode;
@@ -1372,6 +1475,260 @@ begin
   AddChild(Result, Body);
   for Param in Params do
     AddChild(Result, Param);
+end;
+
+// ---------- 43.c object/array literals ----------
+
+function AccessorKindAt(const S: TGpJsParseState): string;
+var
+  T, T2: TGpJsToken;
+  Idx, I, Depth: Integer;
+begin
+  Result := '';
+  T := Current(S);
+  if not (((T.Kind = gpJsTokenIdentifier) or (T.Kind = gpJsTokenKeyword)) and
+    ((T.Text = 'get') or (T.Text = 'set'))) then
+    Exit;
+  Idx := S.Index + 1;
+  if Idx > High(S.Tokens) then
+    Exit;
+  T2 := S.Tokens[Idx];
+  if (T2.Kind = gpJsTokenPunctuator) and (T2.Text = '[') then
+  begin
+    Depth := 0;
+    for I := Idx to High(S.Tokens) do
+    begin
+      if (S.Tokens[I].Kind = gpJsTokenPunctuator) and (S.Tokens[I].Text = '[') then
+        Inc(Depth)
+      else if (S.Tokens[I].Kind = gpJsTokenPunctuator) and (S.Tokens[I].Text = ']') then
+      begin
+        Dec(Depth);
+        if Depth = 0 then
+        begin
+          if (I + 1 <= High(S.Tokens)) and (S.Tokens[I + 1].Kind = gpJsTokenPunctuator) and
+            (S.Tokens[I + 1].Text = '(') then
+            Result := T.Text;
+          Exit;
+        end;
+      end;
+    end;
+    Exit;
+  end;
+  if (T2.Kind = gpJsTokenIdentifier) or (T2.Kind = gpJsTokenKeyword) or
+    (T2.Kind = gpJsTokenString) or (T2.Kind = gpJsTokenNumber) then
+  begin
+    if (Idx + 1 <= High(S.Tokens)) and (S.Tokens[Idx + 1].Kind = gpJsTokenPunctuator) and
+      (S.Tokens[Idx + 1].Text = '(') then
+      Result := T.Text;
+  end;
+end;
+
+procedure ParsePropertyKey(var S: TGpJsParseState; out AKeyNode: TGpJsNode;
+  out AKeyTok: TGpJsToken; out AIsComputed: Boolean);
+var
+  Expr: TGpJsNode;
+begin
+  AKeyNode := MakeNode(gpJsNodeInvalid);
+  AKeyTok := Current(S);
+  AIsComputed := False;
+  if MatchPunctuator(S, '[') then
+  begin
+    AIsComputed := True;
+    Expr := ParseAssignment(S);
+    if S.Failed then
+      Exit;
+    if not ExpectPunctuator(S, ']') then
+      Exit;
+    AKeyNode := NewStmt(gpJsNodeComputedKey, AKeyTok);
+    AddChild(AKeyNode, Expr);
+    Exit;
+  end;
+  case AKeyTok.Kind of
+    gpJsTokenIdentifier, gpJsTokenKeyword:
+      begin
+        Advance(S);
+        AKeyNode := TGpJsNode.MakeLiteralString(AKeyTok.Text,
+          AKeyTok.Start, AKeyTok.EndPos, AKeyTok.Line, AKeyTok.Column);
+      end;
+    gpJsTokenString:
+      begin
+        Advance(S);
+        AKeyNode := TGpJsNode.MakeLiteralString(AKeyTok.StringValue,
+          AKeyTok.Start, AKeyTok.EndPos, AKeyTok.Line, AKeyTok.Column);
+      end;
+    gpJsTokenNumber:
+      begin
+        Advance(S);
+        AKeyNode := TGpJsNode.MakeLiteralNumber(AKeyTok.Number,
+          AKeyTok.Start, AKeyTok.EndPos, AKeyTok.Line, AKeyTok.Column);
+      end;
+  else
+    Fail(S, gpJsErrorUnexpectedToken, 'Expected property name');
+  end;
+end;
+
+function ParseObjectLiteral(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  Entry, KeyNode, FuncNode, SpreadNode: TGpJsNode;
+  KeyTok: TGpJsToken;
+  IsComputed: Boolean;
+  AccKind: string;
+  ParamCount: Integer;
+begin
+  T := Current(S);
+  Advance(S); // {
+  Result := NewStmt(gpJsNodeObjectLiteral, T);
+  while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
+  begin
+    if Current(S).Kind = gpJsTokenEof then
+    begin
+      Fail(S, gpJsErrorUnexpectedEof, 'Expected } in object literal');
+      Exit;
+    end;
+    if MatchPunctuator(S, '...') then
+    begin
+      SpreadNode := NewStmt(gpJsNodeSpread, S.Tokens[S.Index - 1]);
+      AddChild(SpreadNode, ParseAssignment(S));
+      if S.Failed then
+        Exit;
+      AddChild(Result, SpreadNode);
+    end
+    else
+    begin
+      AccKind := AccessorKindAt(S);
+      Entry := NewStmt(gpJsNodeObjectProperty, Current(S));
+      if AccKind <> '' then
+      begin
+        Advance(S); // get | set
+        Entry.Text := AccKind;
+        ParsePropertyKey(S, KeyNode, KeyTok, IsComputed);
+        if S.Failed then
+          Exit;
+        FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
+        FuncNode.Operator := AccKind;
+        ParseFunctionParamsAndBody(S, FuncNode);
+        if S.Failed then
+          Exit;
+        ParamCount := Length(FuncNode.Children) - 1;
+        if (AccKind = 'get') and (ParamCount <> 0) then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Getter must have no parameters');
+          Exit;
+        end;
+        if (AccKind = 'set') and ((ParamCount <> 1) or
+          (FuncNode.Children[1].Operator <> '')) then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Setter must have one plain parameter');
+          Exit;
+        end;
+        AddChild(Entry, KeyNode);
+        AddChild(Entry, FuncNode);
+      end
+      else
+      begin
+        ParsePropertyKey(S, KeyNode, KeyTok, IsComputed);
+        if S.Failed then
+          Exit;
+        if CurrentIsPunctuator(S, '(') then
+        begin
+          Entry.Text := 'method';
+          FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
+          FuncNode.Operator := 'method';
+          ParseFunctionParamsAndBody(S, FuncNode);
+          if S.Failed then
+            Exit;
+          AddChild(Entry, KeyNode);
+          AddChild(Entry, FuncNode);
+        end
+        else if MatchPunctuator(S, ':') then
+        begin
+          Entry.Text := '';
+          AddChild(Entry, KeyNode);
+          AddChild(Entry, ParseAssignment(S));
+          if S.Failed then
+            Exit;
+        end
+        else if (not IsComputed) and (KeyTok.Kind = gpJsTokenIdentifier) and
+          (CurrentIsPunctuator(S, ',') or CurrentIsPunctuator(S, '}')) then
+        begin
+          Entry.Text := '';
+          AddChild(Entry, KeyNode);
+          AddChild(Entry, TGpJsNode.MakeIdentifier(KeyTok.Text,
+            KeyTok.Start, KeyTok.EndPos, KeyTok.Line, KeyTok.Column));
+        end
+        else
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Expected : in object literal');
+          Exit;
+        end;
+      end;
+      AddChild(Result, Entry);
+    end;
+    if not MatchPunctuator(S, ',') then
+    begin
+      if not CurrentIsPunctuator(S, '}') then
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected , or } in object literal');
+      Break;
+    end;
+    // trailing comma: loop condition re-checks '}'
+  end;
+  if not S.Failed then
+    ExpectPunctuator(S, '}');
+end;
+
+function ParseArrayLiteral(var S: TGpJsParseState): TGpJsNode;
+var
+  T: TGpJsToken;
+  SpreadNode: TGpJsNode;
+  Done: Boolean;
+begin
+  T := Current(S);
+  Advance(S); // [
+  Result := NewStmt(gpJsNodeArrayLiteral, T);
+  Done := False;
+  while (not S.Failed) and (not Done) do
+  begin
+    if Current(S).Kind = gpJsTokenEof then
+    begin
+      Fail(S, gpJsErrorUnexpectedEof, 'Expected ] in array literal');
+      Exit;
+    end;
+    if CurrentIsPunctuator(S, ']') then
+      Done := True
+    else if CurrentIsPunctuator(S, ',') then
+    begin
+      Advance(S); // hole
+      AddChild(Result, MakeNode(gpJsNodeInvalid));
+    end
+    else
+    begin
+      if MatchPunctuator(S, '...') then
+      begin
+        SpreadNode := NewStmt(gpJsNodeSpread, S.Tokens[S.Index - 1]);
+        AddChild(SpreadNode, ParseAssignment(S));
+        AddChild(Result, SpreadNode);
+      end
+      else
+        AddChild(Result, ParseAssignment(S));
+      if S.Failed then
+        Exit;
+      if MatchPunctuator(S, ',') then
+      begin
+        if CurrentIsPunctuator(S, ']') then
+          Done := True; // trailing comma adds no hole
+      end
+      else if CurrentIsPunctuator(S, ']') then
+        Done := True
+      else
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Expected , or ] in array literal');
+        Exit;
+      end;
+    end;
+  end;
+  if not S.Failed then
+    ExpectPunctuator(S, ']');
 end;
 
 function ParseStatement(var S: TGpJsParseState): TGpJsNode;

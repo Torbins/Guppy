@@ -28,6 +28,7 @@ type
     FParamDefaults: TArray<TGpJsAst>; // aligned with FParameters; gpJsNodeInvalid = no default
     FRestIndex: Integer;              // -1 when there is no rest parameter
     FIsArrow: Boolean;
+    FIsMethod: Boolean;               // object-literal method: no prototype, not a constructor
     FFunctionLength: Integer;         // JS Function.length (before first default/rest)
     FBody: TGpJsAst;
     FScope: TGpJsScope;
@@ -41,12 +42,13 @@ type
     // the no-defaults defaults (FunctionLength = Arity until set).
     procedure SetParamInfo(const ADefaults: TArray<TGpJsAst>;
       const ARestIndex: Integer; const AIsArrow: Boolean;
-      const AFunctionLength: Integer);
+      const AFunctionLength: Integer; const AIsMethod: Boolean = False);
     property Name: string read FName;
     property Parameters: TArray<string> read FParameters;
     property ParamDefaults: TArray<TGpJsAst> read FParamDefaults;
     property RestIndex: Integer read FRestIndex;
     property IsArrow: Boolean read FIsArrow;
+    property IsMethod: Boolean read FIsMethod;
     property FunctionLength: Integer read FFunctionLength;
     property Body: TGpJsAst read FBody;
     property Scope: TGpJsScope read FScope;
@@ -70,12 +72,13 @@ end;
 
 procedure TGpJsFunction.SetParamInfo(const ADefaults: TArray<TGpJsAst>;
   const ARestIndex: Integer; const AIsArrow: Boolean;
-  const AFunctionLength: Integer);
+  const AFunctionLength: Integer; const AIsMethod: Boolean);
 begin
   FParamDefaults := ADefaults;
   FRestIndex := ARestIndex;
   FIsArrow := AIsArrow;
   FFunctionLength := AFunctionLength;
+  FIsMethod := AIsMethod;
 end;
 
 function TGpJsFunction.IsFunction: Boolean;

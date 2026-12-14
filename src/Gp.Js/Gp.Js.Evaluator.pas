@@ -348,6 +348,34 @@ begin
   Result := True;
 end;
 
+// 43.c: accessor invoker registered in Gp.Js.Objects at initialization.
+type
+  TGpJsAccessorInvokerImpl = class(TInterfacedObject, IGpJsAccessorInvoker)
+  public
+    function InvokeGetter(const AGetter: TGpJsValue; const AThis: TGpJsValue;
+      out AResult: TGpJsValue): Boolean;
+    function InvokeSetter(const ASetter: TGpJsValue; const AThis: TGpJsValue;
+      const AValue: TGpJsValue): Boolean;
+  end;
+
+function TGpJsAccessorInvokerImpl.InvokeGetter(const AGetter: TGpJsValue;
+  const AThis: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := AGetter.IsObject and (AGetter.ObjectValue is TGpJsFunction) and
+    TGpJsEvaluator.CallFunction(AGetter.ObjectValue as TGpJsFunction, AThis, nil, AResult);
+end;
+
+function TGpJsAccessorInvokerImpl.InvokeSetter(const ASetter: TGpJsValue;
+  const AThis: TGpJsValue; const AValue: TGpJsValue): Boolean;
+var
+  Dummy: TGpJsValue;
+begin
+  Result := ASetter.IsObject and (ASetter.ObjectValue is TGpJsFunction) and
+    TGpJsEvaluator.CallFunction(ASetter.ObjectValue as TGpJsFunction, AThis,
+      TArray<TGpJsValue>.Create(AValue), Dummy);
+end;
+
 // 43.b: build a TGpJsFunction from a function/arrow AST node.
 // Children layout: [0] = body, [1..] = gpJsNodeParam nodes.
 function MakeFunctionObject(const Node: TGpJsNode; const Env: TGpJsEnvironment): TGpJsFunction;
@@ -393,9 +421,65 @@ begin
     RegisterStagedScope(CaptureScope);
   end;
   Result := TGpJsFunction.Create(Node.Text, Names, Node.Children[0], CaptureScope);
-  Result.SetParamInfo(Defaults, RestIndex, Node.Operator = 'arrow', FuncLen);
+  Result.SetParamInfo(Defaults, RestIndex, Node.Operator = 'arrow', FuncLen,
+    Node.Operator = 'method');
+  // Ordinary (non-arrow, non-method) functions get a prototype object.
+  if (Node.Operator <> 'arrow') and (Node.Operator <> 'method') then
+    Result.DefineOwnProperty('prototype',
+      TGpJsValue.MakeObject(TGpJsObject.Create), True, False, False);
   if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(Result));
+end;
+
+// 43.c: staged iterable snapshot for spread (strings by code point and
+// array-like length objects; true iterators arrive with later steps).
+function CollectIterableValues(const ASrc: TGpJsValue;
+  out AList: TArray<TGpJsValue>): Boolean;
+var
+  Obj: TGpJsObject;
+  LenVal: TGpJsValue;
+  Ch: string;
+  P, Count, I: Integer;
+begin
+  AList := nil;
+  Result := True;
+  if ASrc.IsString then
+  begin
+    Ch := ASrc.StringValue;
+    P := 1;
+    while P <= Length(Ch) do
+    begin
+      SetLength(AList, Length(AList) + 1);
+      if (P < Length(Ch)) and (Ch[P] >= #$D800) and (Ch[P] <= #$DBFF) and
+        (Ch[P + 1] >= #$DC00) and (Ch[P + 1] <= #$DFFF) then
+      begin
+        AList[High(AList)] := TGpJsValue.MakeString(Copy(Ch, P, 2));
+        Inc(P, 2);
+      end
+      else
+      begin
+        AList[High(AList)] := TGpJsValue.MakeString(Ch[P]);
+        Inc(P);
+      end;
+    end;
+    Exit;
+  end;
+  if ASrc.IsObject and (ASrc.ObjectValue is TGpJsObject) then
+  begin
+    Obj := ASrc.ObjectValue as TGpJsObject;
+    if Obj.TryGet('length', LenVal) and LenVal.IsNumber and
+      (LenVal.Number > 0) and (not IsNan(LenVal.Number)) and
+      (not IsInfinite(LenVal.Number)) then
+    begin
+      Count := Trunc(LenVal.Number);
+      SetLength(AList, Count);
+      for I := 0 to Count - 1 do
+        if not Obj.TryGet(IntToStr(I), AList[I]) then
+          AList[I] := TGpJsValue.MakeUndefined;
+      Exit;
+    end;
+  end;
+  Result := False;
 end;
 
 // Array-like object for rest/arguments (true Arrays arrive with 43.c).
@@ -426,6 +510,13 @@ var
   CallThis, CallFuncVal, CallArg: TGpJsValue;
   CallArgs: TArray<TGpJsValue>;
   CallFunc: TGpJsFunction;
+  LitObj, LitSrc, NewObj, NewProto: TGpJsObject;
+  LitVal, LitKeyVal: TGpJsValue;
+  LitProp: TGpJsProperty;
+  LitNames: TArray<string>;
+  LitName: string;
+  Items: TArray<TGpJsValue>;
+  Idx: Integer;
 begin
   Value := TGpJsValue.MakeUndefined;
   case Node.Kind of
@@ -725,10 +816,25 @@ begin
         CallArgs := nil;
         for I := 1 to High(Node.Children) do
         begin
-          if not EvalNode(Node.Children[I], Env, CallArg) then
-            Exit(False);
-          SetLength(CallArgs, Length(CallArgs) + 1);
-          CallArgs[High(CallArgs)] := CallArg;
+          if Node.Children[I].Kind = gpJsNodeSpread then
+          begin
+            if not EvalNode(Node.Children[I].Children[0], Env, CallArg) then
+              Exit(False);
+            if not CollectIterableValues(CallArg, Items) then
+              Exit(False);
+            for Idx := 0 to High(Items) do
+            begin
+              SetLength(CallArgs, Length(CallArgs) + 1);
+              CallArgs[High(CallArgs)] := Items[Idx];
+            end;
+          end
+          else
+          begin
+            if not EvalNode(Node.Children[I], Env, CallArg) then
+              Exit(False);
+            SetLength(CallArgs, Length(CallArgs) + 1);
+            CallArgs[High(CallArgs)] := CallArg;
+          end;
         end;
         if not CallFuncVal.IsObject then
           Exit(False);
@@ -737,6 +843,156 @@ begin
         CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
         if not TGpJsEvaluator.CallFunction(CallFunc, CallThis, CallArgs, Value) then
           Exit(False);
+      end;
+    gpJsNodeNew:
+      begin
+        if not EvalNode(Node.Children[0], Env, CallFuncVal) then
+          Exit(False);
+        CallArgs := nil;
+        for I := 1 to High(Node.Children) do
+        begin
+          if Node.Children[I].Kind = gpJsNodeSpread then
+          begin
+            if not EvalNode(Node.Children[I].Children[0], Env, CallArg) then
+              Exit(False);
+            if not CollectIterableValues(CallArg, Items) then
+              Exit(False);
+            for Idx := 0 to High(Items) do
+            begin
+              SetLength(CallArgs, Length(CallArgs) + 1);
+              CallArgs[High(CallArgs)] := Items[Idx];
+            end;
+          end
+          else
+          begin
+            if not EvalNode(Node.Children[I], Env, CallArg) then
+              Exit(False);
+            SetLength(CallArgs, Length(CallArgs) + 1);
+            CallArgs[High(CallArgs)] := CallArg;
+          end;
+        end;
+        if not CallFuncVal.IsObject then
+          Exit(False);
+        if not (CallFuncVal.ObjectValue is TGpJsFunction) then
+          Exit(False);
+        CallFunc := CallFuncVal.ObjectValue as TGpJsFunction;
+        if CallFunc.IsArrow or CallFunc.IsMethod then
+          Exit(False); // non-constructors (staged TypeError)
+        NewProto := nil;
+        if CallFunc.TryGet('prototype', LitVal) and LitVal.IsObject and
+          (LitVal.ObjectValue is TGpJsObject) then
+          NewProto := LitVal.ObjectValue as TGpJsObject;
+        NewObj := TGpJsObject.Create;
+        if NewProto <> nil then
+          NewObj.TrySetPrototype(NewProto);
+        if not TGpJsEvaluator.CallFunction(CallFunc,
+          TGpJsValue.MakeObject(NewObj), CallArgs, LitVal) then
+          Exit(False);
+        if LitVal.IsObject then
+          Value := LitVal
+        else
+          Value := TGpJsValue.MakeObject(NewObj);
+      end;
+    gpJsNodeObjectLiteral:
+      begin
+        LitObj := TGpJsObject.Create;
+        for I := 0 to High(Node.Children) do
+        begin
+          var Entry := Node.Children[I];
+          if Entry.Kind = gpJsNodeSpread then
+          begin
+            if not EvalNode(Entry.Children[0], Env, LitVal) then
+              Exit(False);
+            if LitVal.IsNullish then
+              Continue;
+            if LitVal.IsString then
+            begin
+              if not CollectIterableValues(LitVal, Items) then
+                Exit(False);
+              for Idx := 0 to High(Items) do
+                LitObj.DefineOwnProperty(IntToStr(Idx), Items[Idx], True, True, True);
+            end
+            else if LitVal.IsObject and (LitVal.ObjectValue is TGpJsObject) then
+            begin
+              LitSrc := LitVal.ObjectValue as TGpJsObject;
+              LitNames := LitSrc.PropertyNames;
+              for LitName in LitNames do
+              begin
+                if not LitSrc.TryGetOwn(LitName, LitProp) then
+                  Continue;
+                if not LitProp.Enumerable then
+                  Continue;
+                if LitProp.IsAccessor then
+                begin
+                  if not LitSrc.TryGet(LitName, LitKeyVal) then
+                    Continue;
+                  LitObj.DefineOwnProperty(LitName, LitKeyVal, True, True, True);
+                end
+                else
+                  LitObj.DefineOwnProperty(LitName, LitProp.Value,
+                    LitProp.Writable, True, LitProp.Configurable);
+              end;
+            end;
+            Continue;
+          end;
+          // ObjectProperty: Children = [key, value-or-function]
+          if Entry.Children[0].Kind = gpJsNodeComputedKey then
+          begin
+            if not EvalNode(Entry.Children[0].Children[0], Env, LitKeyVal) then
+              Exit(False);
+          end
+          else
+          begin
+            if not EvalNode(Entry.Children[0], Env, LitKeyVal) then
+              Exit(False);
+          end;
+          KeyStr := LitKeyVal.ToJsString;
+          if not EvalNode(Entry.Children[1], Env, LitVal) then
+            Exit(False);
+          if Entry.Text = 'get' then
+            LitObj.DefineAccessorProperty(KeyStr, LitVal,
+              TGpJsValue.MakeUndefined, True, True)
+          else if Entry.Text = 'set' then
+            LitObj.DefineAccessorProperty(KeyStr,
+              TGpJsValue.MakeUndefined, LitVal, True, True)
+          else
+            LitObj.DefineOwnProperty(KeyStr, LitVal, True, True, True);
+        end;
+        Value := TGpJsValue.MakeObject(LitObj);
+      end;
+    gpJsNodeArrayLiteral:
+      begin
+        LitObj := TGpJsObject.Create;
+        Idx := 0;
+        for I := 0 to High(Node.Children) do
+        begin
+          if Node.Children[I].Kind = gpJsNodeInvalid then
+          begin
+            Inc(Idx); // hole: no own property, length still advances
+            Continue;
+          end;
+          if Node.Children[I].Kind = gpJsNodeSpread then
+          begin
+            if not EvalNode(Node.Children[I].Children[0], Env, LitVal) then
+              Exit(False);
+            if not CollectIterableValues(LitVal, Items) then
+              Exit(False);
+            for var J := 0 to High(Items) do
+            begin
+              LitObj.SetProperty(IntToStr(Idx), Items[J]);
+              Inc(Idx);
+            end;
+          end
+          else
+          begin
+            if not EvalNode(Node.Children[I], Env, LitVal) then
+              Exit(False);
+            LitObj.SetProperty(IntToStr(Idx), LitVal);
+            Inc(Idx);
+          end;
+        end;
+        LitObj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Idx), True, False, False);
+        Value := TGpJsValue.MakeObject(LitObj);
       end;
     gpJsNodeMember:
       begin
@@ -1708,8 +1964,10 @@ end;
 initialization
   GExecEnvs := TList<TGpJsEnvironment>.Create;
   GStagedScopes := TList<TGpJsScope>.Create;
+  GpJsAccessorInvoker := TGpJsAccessorInvokerImpl.Create;
 
 finalization
+  GpJsAccessorInvoker := nil;
   if GExecEnvs <> nil then
   begin
     for var E2 in GExecEnvs do
