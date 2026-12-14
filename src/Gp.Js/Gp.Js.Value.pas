@@ -26,7 +26,10 @@ type
     gpJsValueBoolean,
     gpJsValueNumber,
     gpJsValueString,
-    gpJsValueObject
+    gpJsValueObject,
+    // 44.a: appended kinds; existing ordinals stay stable.
+    gpJsValueBigInt,
+    gpJsValueSymbol
   );
 
   TGpJsValue = record
@@ -35,12 +38,25 @@ type
     Number: Double;
     StringValue: string;
     ObjectValue: IGpJsValueObject;
+    // 44.a BigInt: sign + magnitude (little-endian base 2^32 limbs,
+    // no trailing zero limbs; zero is an empty magnitude, sign false).
+    BigIntLimbs: TArray<Cardinal>;
+    BigIntNegative: Boolean;
+    // 44.a Symbol: unique nonempty identity (0 unused) + description.
+    SymbolId: Int64;
+    SymbolDescription: string;
     class function MakeUndefined: TGpJsValue; static; inline;
     class function MakeNull: TGpJsValue; static; inline;
     class function MakeBoolean(const AValue: Boolean): TGpJsValue; static; inline;
     class function MakeNumber(const AValue: Double): TGpJsValue; static; inline;
     class function MakeString(const AValue: string): TGpJsValue; static; inline;
     class function MakeObject(const AValue: IGpJsValueObject): TGpJsValue; static; inline;
+    class function MakeBigInt64(const AValue: Int64): TGpJsValue; static;
+    // StringBigInt grammar: JS-trimmed, optional sign, then 0x/0b/0o or
+    // decimal digits (empty string parses to 0n per spec; underscores,
+    // fractions and exponents are rejected).
+    class function TryMakeBigInt(const AText: string; out AValue: TGpJsValue): Boolean; static;
+    class function MakeSymbol(const ADescription: string): TGpJsValue; static;
     function IsUndefined: Boolean; inline;
     function IsNull: Boolean; inline;
     function IsNullish: Boolean; inline;
@@ -48,10 +64,36 @@ type
     function IsNumber: Boolean; inline;
     function IsString: Boolean; inline;
     function IsObject: Boolean; inline;
+    function IsBigInt: Boolean; inline;
+    function IsSymbol: Boolean; inline;
+    function IsBigIntZero: Boolean; inline;
+    function BigIntToString: string;
     function ToBoolean: Boolean;
     function ToNumber: Double;
     function ToJsString: string;
   end;
+
+  // 44.a BigInt arithmetic over TGpJsValue operands. All functions
+  // return False without a result when an operand is not a BigInt or
+  // the operation is undefined (division by zero, negative exponent
+  // or shift count, shift count above the staged 1000000 cap, or a
+  // pow result estimated above ~10^6 bits).
+  function GpJsBigIntCompare(const A, B: TGpJsValue): Integer;
+  function GpJsBigIntAdd(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntSub(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntMul(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntDivMod(const A, B: TGpJsValue; out AQuotient, ARemainder: TGpJsValue): Boolean;
+  function GpJsBigIntPow(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntBitAnd(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntBitOr(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntBitXor(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntBitNot(const A: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntNegate(const A: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntShiftLeft(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntShiftRight(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+  function GpJsBigIntTryToInt64(const A: TGpJsValue; out AValue: Int64): Boolean;
+  // Exact conversion of a finite Double truncated toward zero.
+  function GpJsBigIntFromNumberTrunc(const AValue: Double; out AResult: TGpJsValue): Boolean;
 
 implementation
 
@@ -66,6 +108,10 @@ begin
   Result.Number := 0;
   Result.StringValue := '';
   Result.ObjectValue := nil;
+  Result.BigIntLimbs := nil;
+  Result.BigIntNegative := False;
+  Result.SymbolId := 0;
+  Result.SymbolDescription := '';
 end;
 
 class function TGpJsValue.MakeUndefined: TGpJsValue;
@@ -137,6 +183,21 @@ begin
   Result := Kind = gpJsValueObject;
 end;
 
+function TGpJsValue.IsBigInt: Boolean;
+begin
+  Result := Kind = gpJsValueBigInt;
+end;
+
+function TGpJsValue.IsSymbol: Boolean;
+begin
+  Result := Kind = gpJsValueSymbol;
+end;
+
+function TGpJsValue.IsBigIntZero: Boolean;
+begin
+  Result := IsBigInt and (Length(BigIntLimbs) = 0);
+end;
+
 function TGpJsValue.ToBoolean: Boolean;
 begin
   case Kind of
@@ -148,6 +209,10 @@ begin
       Result := (not IsNan(Number)) and (Number <> 0);
     gpJsValueString:
       Result := StringValue <> '';
+    gpJsValueBigInt:
+      Result := not IsBigIntZero;
+    gpJsValueSymbol:
+      Result := True;
     gpJsValueObject:
       Result := True;
   else
@@ -319,6 +384,805 @@ begin
     Result := Double.NaN;
 end;
 
+// ---- 44.a BigInt magnitude arithmetic (sign + base-2^32 limbs) ----
+
+type
+  TJsBigMag = TArray<Cardinal>;
+
+var
+  // Symbol identity source. JS execution is effectively
+  // single-threaded in this engine (generator threads hand off), so a
+  // plain counter is sufficient; ids start at 1 (0 means "no symbol").
+  GNextSymbolId: Int64 = 0;
+
+procedure BigMagNormalize(var M: TJsBigMag);
+begin
+  while (Length(M) > 0) and (M[High(M)] = 0) do
+    SetLength(M, Length(M) - 1);
+end;
+
+function BigMagBitLength(const M: TJsBigMag): Integer;
+var
+  Top: Cardinal;
+begin
+  if Length(M) = 0 then
+    Exit(0);
+  Top := M[High(M)];
+  Result := (Length(M) - 1) * 32;
+  while Top <> 0 do
+  begin
+    Inc(Result);
+    Top := Top shr 1;
+  end;
+end;
+
+function BigMagGetBit(const M: TJsBigMag; const ABit: Integer): Boolean;
+var
+  Limb: Integer;
+begin
+  Limb := ABit div 32;
+  if (Limb < 0) or (Limb >= Length(M)) then
+    Exit(False);
+  Result := ((M[Limb] shr (ABit mod 32)) and 1) <> 0;
+end;
+
+procedure BigMagSetBit(var M: TJsBigMag; const ABit: Integer);
+var
+  Limb: Integer;
+begin
+  Limb := ABit div 32;
+  if Limb >= Length(M) then
+    SetLength(M, Limb + 1);
+  M[Limb] := M[Limb] or (Cardinal(1) shl (ABit mod 32));
+end;
+
+function BigMagCmp(const A, B: TJsBigMag): Integer;
+var
+  I: Integer;
+begin
+  if Length(A) <> Length(B) then
+  begin
+    if Length(A) < Length(B) then
+      Exit(-1);
+    Exit(1);
+  end;
+  for I := High(A) downto 0 do
+    if A[I] <> B[I] then
+    begin
+      if A[I] < B[I] then
+        Exit(-1);
+      Exit(1);
+    end;
+  Result := 0;
+end;
+
+function BigMagAdd(const A, B: TJsBigMag): TJsBigMag;
+var
+  I, N: Integer;
+  Carry: UInt64;
+  Av, Bv: UInt64;
+begin
+  N := Length(A);
+  if Length(B) > N then
+    N := Length(B);
+  SetLength(Result, N + 1);
+  Carry := 0;
+  for I := 0 to N - 1 do
+  begin
+    Av := 0;
+    Bv := 0;
+    if I < Length(A) then
+      Av := A[I];
+    if I < Length(B) then
+      Bv := B[I];
+    Carry := Av + Bv + Carry;
+    Result[I] := Cardinal(Carry);
+    Carry := Carry shr 32;
+  end;
+  Result[N] := Cardinal(Carry);
+  BigMagNormalize(Result);
+end;
+
+function BigMagSub(const A, B: TJsBigMag): TJsBigMag;
+var
+  I: Integer;
+  Borrow: Int64;
+  Av, Bv: Int64;
+begin
+  // Caller guarantees A >= B.
+  SetLength(Result, Length(A));
+  Borrow := 0;
+  for I := 0 to High(A) do
+  begin
+    Av := A[I];
+    Bv := Borrow;
+    if I < Length(B) then
+      Bv := Bv + B[I];
+    Av := Av - Bv;
+    if Av < 0 then
+    begin
+      Av := Av + Int64(4294967296);
+      Borrow := 1;
+    end
+    else
+      Borrow := 0;
+    Result[I] := Cardinal(Av);
+  end;
+  BigMagNormalize(Result);
+end;
+
+function BigMagMul(const A, B: TJsBigMag): TJsBigMag;
+var
+  I, J: Integer;
+  Carry, Cur: UInt64;
+begin
+  if (Length(A) = 0) or (Length(B) = 0) then
+    Exit(nil);
+  SetLength(Result, Length(A) + Length(B));
+  for I := 0 to High(A) do
+  begin
+    Carry := 0;
+    for J := 0 to High(B) do
+    begin
+      Cur := UInt64(A[I]) * UInt64(B[J]) + UInt64(Result[I + J]) + Carry;
+      Result[I + J] := Cardinal(Cur);
+      Carry := Cur shr 32;
+    end;
+    J := I + Length(B);
+    while Carry <> 0 do
+    begin
+      Cur := UInt64(Result[J]) + Carry;
+      Result[J] := Cardinal(Cur);
+      Carry := Cur shr 32;
+      Inc(J);
+    end;
+  end;
+  BigMagNormalize(Result);
+end;
+
+function BigMagMulSmall(const A: TJsBigMag; const Mult: Cardinal): TJsBigMag;
+var
+  I: Integer;
+  Carry, Cur: UInt64;
+begin
+  if Length(A) = 0 then
+    Exit(nil);
+  SetLength(Result, Length(A) + 1);
+  Carry := 0;
+  for I := 0 to High(A) do
+  begin
+    Cur := UInt64(A[I]) * UInt64(Mult) + Carry;
+    Result[I] := Cardinal(Cur);
+    Carry := Cur shr 32;
+  end;
+  Result[Length(A)] := Cardinal(Carry);
+  BigMagNormalize(Result);
+end;
+
+function BigMagAddSmall(const A: TJsBigMag; const D: Cardinal): TJsBigMag;
+var
+  I: Integer;
+  Carry: UInt64;
+begin
+  SetLength(Result, Length(A) + 1);
+  for I := 0 to High(A) do
+    Result[I] := A[I];
+  Result[Length(A)] := 0;
+  Carry := D;
+  I := 0;
+  while Carry <> 0 do
+  begin
+    Carry := Carry + UInt64(Result[I]);
+    Result[I] := Cardinal(Carry);
+    Carry := Carry shr 32;
+    Inc(I);
+  end;
+  BigMagNormalize(Result);
+end;
+
+function BigMagDivModSmall(const A: TJsBigMag; const D: Cardinal;
+  out ARem: Cardinal): TJsBigMag;
+var
+  I: Integer;
+  Cur: UInt64;
+begin
+  SetLength(Result, Length(A));
+  Cur := 0;
+  for I := High(A) downto 0 do
+  begin
+    Cur := (Cur shl 32) or UInt64(A[I]);
+    Result[I] := Cardinal(Cur div UInt64(D));
+    Cur := Cur mod UInt64(D);
+  end;
+  ARem := Cardinal(Cur);
+  BigMagNormalize(Result);
+end;
+
+procedure BigMagDivMod(const A, B: TJsBigMag; out Q, R: TJsBigMag);
+var
+  Bit: Integer;
+begin
+  // Caller guarantees B is nonzero. Bitwise long division.
+  Q := nil;
+  R := nil;
+  if BigMagCmp(A, B) < 0 then
+  begin
+    if Length(A) > 0 then
+    begin
+      SetLength(R, Length(A));
+      Move(A[0], R[0], Length(A) * SizeOf(Cardinal));
+    end;
+    Exit;
+  end;
+  for Bit := BigMagBitLength(A) - 1 downto 0 do
+  begin
+    // R := (R shl 1) + bit A[Bit]
+    R := BigMagAddSmall(BigMagMulSmall(R, 2), Cardinal(Ord(BigMagGetBit(A, Bit))));
+    if BigMagCmp(R, B) >= 0 then
+    begin
+      R := BigMagSub(R, B);
+      BigMagSetBit(Q, Bit);
+    end;
+  end;
+  BigMagNormalize(Q);
+  BigMagNormalize(R);
+end;
+
+function BigMagShl(const A: TJsBigMag; const Bits: Integer): TJsBigMag;
+var
+  I, LimbShift, BitShift, N: Integer;
+  Cur: UInt64;
+begin
+  if Length(A) = 0 then
+    Exit(nil);
+  if Bits = 0 then
+  begin
+    SetLength(Result, Length(A));
+    Move(A[0], Result[0], Length(A) * SizeOf(Cardinal));
+    Exit;
+  end;
+  LimbShift := Bits div 32;
+  BitShift := Bits mod 32;
+  N := Length(A) + LimbShift + 1;
+  SetLength(Result, N);
+  for I := 0 to High(A) do
+  begin
+    Cur := UInt64(A[I]) shl UInt64(BitShift);
+    Result[I + LimbShift] := Result[I + LimbShift] or Cardinal(Cur);
+    Result[I + LimbShift + 1] := Result[I + LimbShift + 1] or Cardinal(Cur shr 32);
+  end;
+  BigMagNormalize(Result);
+end;
+
+function BigMagShr(const A: TJsBigMag; const Bits: Integer; out ALost: Boolean): TJsBigMag;
+var
+  I, LimbShift, BitShift, N: Integer;
+begin
+  // ALost reports whether any discarded bit below Bits was set.
+  ALost := False;
+  for I := 0 to Bits - 1 do
+    if BigMagGetBit(A, I) then
+    begin
+      ALost := True;
+      Break;
+    end;
+  if Length(A) = 0 then
+    Exit(nil);
+  LimbShift := Bits div 32;
+  BitShift := Bits mod 32;
+  if LimbShift >= Length(A) then
+    Exit(nil);
+  N := Length(A) - LimbShift;
+  SetLength(Result, N);
+  for I := 0 to N - 1 do
+  begin
+    Result[I] := A[I + LimbShift] shr Cardinal(BitShift);
+    if BitShift > 0 then
+      if I + LimbShift + 1 < Length(A) then
+        Result[I] := Result[I] or (A[I + LimbShift + 1] shl Cardinal(32 - BitShift));
+  end;
+  BigMagNormalize(Result);
+end;
+
+function BigMagFromUInt64(const V: UInt64): TJsBigMag;
+begin
+  if V = 0 then
+    Exit(nil);
+  if V <= UInt64($FFFFFFFF) then
+  begin
+    SetLength(Result, 1);
+    Result[0] := Cardinal(V);
+    Exit;
+  end;
+  SetLength(Result, 2);
+  Result[0] := Cardinal(V);
+  Result[1] := Cardinal(V shr 32);
+end;
+
+function BigFromLimbs(const ANegative: Boolean; const AMag: TJsBigMag): TGpJsValue;
+var
+  Mag: TJsBigMag;
+begin
+  Result := MakeValue(gpJsValueBigInt);
+  Mag := AMag;
+  BigMagNormalize(Mag);
+  Result.BigIntLimbs := Mag;
+  Result.BigIntNegative := ANegative and (Length(Mag) > 0);
+end;
+
+function BigSignedCmp(const A, B: TGpJsValue): Integer;
+begin
+  if A.BigIntNegative <> B.BigIntNegative then
+  begin
+    if A.BigIntNegative then
+      Exit(-1);
+    Exit(1);
+  end;
+  Result := BigMagCmp(A.BigIntLimbs, B.BigIntLimbs);
+  if A.BigIntNegative then
+    Result := -Result;
+end;
+
+function BigSignedAdd(const ANegative: Boolean; const AMag: TJsBigMag;
+  const BNegative: Boolean; const BMag: TJsBigMag): TGpJsValue;
+var
+  Cmp: Integer;
+begin
+  if ANegative = BNegative then
+    Exit(BigFromLimbs(ANegative, BigMagAdd(AMag, BMag)));
+  Cmp := BigMagCmp(AMag, BMag);
+  if Cmp = 0 then
+    Exit(BigFromLimbs(False, nil));
+  if Cmp > 0 then
+    Exit(BigFromLimbs(ANegative, BigMagSub(AMag, BMag)));
+  Result := BigFromLimbs(BNegative, BigMagSub(BMag, AMag));
+end;
+
+procedure BigToTwos(const A: TGpJsValue; const NLimbs: Integer; out ALimbs: TJsBigMag);
+var
+  I, N, CopyCount: Integer;
+  Carry: UInt64;
+begin
+  N := NLimbs;
+  SetLength(ALimbs, N);
+  CopyCount := Length(A.BigIntLimbs);
+  if CopyCount > N then
+    CopyCount := N;
+  if not A.BigIntNegative then
+  begin
+    if CopyCount > 0 then
+      Move(A.BigIntLimbs[0], ALimbs[0], CopyCount * SizeOf(Cardinal));
+    Exit;
+  end;
+  for I := 0 to N - 1 do
+  begin
+    if I < Length(A.BigIntLimbs) then
+      ALimbs[I] := not A.BigIntLimbs[I]
+    else
+      ALimbs[I] := Cardinal($FFFFFFFF);
+  end;
+  Carry := 1;
+  I := 0;
+  while (Carry <> 0) and (I < N) do
+  begin
+    Carry := Carry + UInt64(ALimbs[I]);
+    ALimbs[I] := Cardinal(Carry);
+    Carry := Carry shr 32;
+    Inc(I);
+  end;
+end;
+
+function BigFromTwos(const ALimbs: TJsBigMag): TGpJsValue;
+var
+  I, N: Integer;
+  Mag: TJsBigMag;
+  Carry: UInt64;
+begin
+  N := Length(ALimbs);
+  if N = 0 then
+    Exit(BigFromLimbs(False, nil));
+  SetLength(Mag, N);
+  if (ALimbs[High(ALimbs)] and Cardinal($80000000)) = 0 then
+  begin
+    Move(ALimbs[0], Mag[0], N * SizeOf(Cardinal));
+    Exit(BigFromLimbs(False, Mag));
+  end;
+  for I := 0 to N - 1 do
+    Mag[I] := not ALimbs[I];
+  Carry := 1;
+  I := 0;
+  while (Carry <> 0) and (I < N) do
+  begin
+    Carry := Carry + UInt64(Mag[I]);
+    Mag[I] := Cardinal(Carry);
+    Carry := Carry shr 32;
+    Inc(I);
+  end;
+  Result := BigFromLimbs(True, Mag);
+end;
+
+class function TGpJsValue.MakeBigInt64(const AValue: Int64): TGpJsValue;
+var
+  Mag: UInt64;
+begin
+  if AValue >= 0 then
+    Mag := UInt64(AValue)
+  else
+    Mag := UInt64(-(AValue + 1)) + 1;
+  Result := BigFromLimbs(AValue < 0, BigMagFromUInt64(Mag));
+end;
+
+function BigDigitValue(const C: Char): Integer;
+begin
+  if (C >= '0') and (C <= '9') then
+    Result := Ord(C) - Ord('0')
+  else if (C >= 'a') and (C <= 'f') then
+    Result := Ord(C) - Ord('a') + 10
+  else if (C >= 'A') and (C <= 'F') then
+    Result := Ord(C) - Ord('A') + 10
+  else
+    Result := -1;
+end;
+
+class function TGpJsValue.TryMakeBigInt(const AText: string; out AValue: TGpJsValue): Boolean;
+var
+  S, Digits: string;
+  I, Base, Digit: Integer;
+  Negative: Boolean;
+  Mag: TJsBigMag;
+begin
+  AValue := MakeValue(gpJsValueBigInt);
+  S := JsTrim(AText);
+  if S = '' then
+  begin
+    // StringToBigInt('') is 0n per spec.
+    Exit(True);
+  end;
+  Negative := False;
+  I := 1;
+  if S[I] = '+' then
+    Inc(I)
+  else if S[I] = '-' then
+  begin
+    Negative := True;
+    Inc(I);
+  end;
+  Base := 10;
+  Digits := Copy(S, I, MaxInt);
+  if (Length(Digits) >= 2) and (Digits[1] = '0') then
+  begin
+    case Digits[2] of
+      'x', 'X': Base := 16;
+      'b', 'B': Base := 2;
+      'o', 'O': Base := 8;
+    end;
+    if Base <> 10 then
+      Digits := Copy(Digits, 3, MaxInt);
+  end;
+  if Digits = '' then
+    Exit(False);
+  Mag := nil;
+  for I := 1 to Length(Digits) do
+  begin
+    Digit := BigDigitValue(Digits[I]);
+    if (Digit < 0) or (Digit >= Base) then
+      Exit(False);
+    Mag := BigMagAddSmall(BigMagMulSmall(Mag, Cardinal(Base)), Cardinal(Digit));
+  end;
+  AValue := BigFromLimbs(Negative, Mag);
+  Result := True;
+end;
+
+class function TGpJsValue.MakeSymbol(const ADescription: string): TGpJsValue;
+begin
+  Result := MakeValue(gpJsValueSymbol);
+  Inc(GNextSymbolId);
+  Result.SymbolId := GNextSymbolId;
+  Result.SymbolDescription := ADescription;
+end;
+
+function TGpJsValue.BigIntToString: string;
+var
+  Mag: TJsBigMag;
+  Chunks: TArray<Cardinal>;
+  Rem: Cardinal;
+  I: Integer;
+begin
+  if not IsBigInt then
+    Exit('');
+  if IsBigIntZero then
+    Exit('0');
+  Mag := BigIntLimbs;
+  Chunks := nil;
+  while Length(Mag) > 0 do
+  begin
+    Mag := BigMagDivModSmall(Mag, 1000000000, Rem);
+    SetLength(Chunks, Length(Chunks) + 1);
+    Chunks[High(Chunks)] := Rem;
+  end;
+  Result := IntToStr(Int64(Chunks[High(Chunks)]));
+  for I := High(Chunks) - 1 downto 0 do
+    Result := Result + Format('%.9d', [Int64(Chunks[I])]);
+  if BigIntNegative then
+    Result := '-' + Result;
+end;
+
+function GpJsBigIntCompare(const A, B: TGpJsValue): Integer;
+begin
+  if (not A.IsBigInt) or (not B.IsBigInt) then
+    Exit(0);
+  Result := BigSignedCmp(A, B);
+end;
+
+function GpJsBigIntAdd(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt;
+  if not Result then
+    Exit;
+  AResult := BigSignedAdd(A.BigIntNegative, A.BigIntLimbs, B.BigIntNegative, B.BigIntLimbs);
+end;
+
+function GpJsBigIntSub(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt;
+  if not Result then
+    Exit;
+  AResult := BigSignedAdd(A.BigIntNegative, A.BigIntLimbs, not B.BigIntNegative, B.BigIntLimbs);
+end;
+
+function GpJsBigIntMul(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt;
+  if not Result then
+    Exit;
+  AResult := BigFromLimbs(A.BigIntNegative xor B.BigIntNegative,
+    BigMagMul(A.BigIntLimbs, B.BigIntLimbs));
+end;
+
+function GpJsBigIntDivMod(const A, B: TGpJsValue; out AQuotient, ARemainder: TGpJsValue): Boolean;
+var
+  Q, R: TJsBigMag;
+begin
+  AQuotient := MakeValue(gpJsValueUndefined);
+  ARemainder := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt and (not B.IsBigIntZero);
+  if not Result then
+    Exit;
+  BigMagDivMod(A.BigIntLimbs, B.BigIntLimbs, Q, R);
+  // Truncation toward zero; remainder takes the dividend's sign.
+  AQuotient := BigFromLimbs(A.BigIntNegative xor B.BigIntNegative, Q);
+  ARemainder := BigFromLimbs(A.BigIntNegative, R);
+end;
+
+function GpJsBigIntPow(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+var
+  Exp: Int64;
+  Base, Acc: TGpJsValue;
+  Tmp: TGpJsValue;
+  BaseBits: Integer;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt and GpJsBigIntTryToInt64(B, Exp) and (Exp >= 0);
+  if not Result then
+    Exit;
+  if Exp = 0 then
+  begin
+    AResult := TGpJsValue.MakeBigInt64(1);
+    Exit;
+  end;
+  if A.IsBigIntZero then
+  begin
+    AResult := TGpJsValue.MakeBigInt64(0);
+    Exit;
+  end;
+  if GpJsBigIntCompare(A, TGpJsValue.MakeBigInt64(1)) = 0 then
+  begin
+    AResult := TGpJsValue.MakeBigInt64(1);
+    Exit;
+  end;
+  if GpJsBigIntCompare(A, TGpJsValue.MakeBigInt64(-1)) = 0 then
+  begin
+    if (Exp and 1) = 0 then
+      AResult := TGpJsValue.MakeBigInt64(1)
+    else
+      AResult := TGpJsValue.MakeBigInt64(-1);
+    Exit;
+  end;
+  // Staged resource guard: refuse results estimated above ~10^6 bits
+  // (the same cap as BigInt shifts) instead of allocating them.
+  BaseBits := BigMagBitLength(A.BigIntLimbs);
+  if (BaseBits > 0) and (Exp > 1000000 div BaseBits) then
+    Exit(False);
+  Acc := TGpJsValue.MakeBigInt64(1);
+  Base := A;
+  while Exp > 0 do
+  begin
+    if (Exp and 1) <> 0 then
+    begin
+      if not GpJsBigIntMul(Acc, Base, Tmp) then
+        Exit(False);
+      Acc := Tmp;
+    end;
+    Exp := Exp shr 1;
+    if Exp > 0 then
+    begin
+      if not GpJsBigIntMul(Base, Base, Tmp) then
+        Exit(False);
+      Base := Tmp;
+    end;
+  end;
+  AResult := Acc;
+end;
+
+function BigBitwiseOp(const A, B: TGpJsValue; const AOp: Integer; out AResult: TGpJsValue): Boolean;
+var
+  LA, LB: TJsBigMag;
+  I, N: Integer;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt;
+  if not Result then
+    Exit;
+  N := Length(A.BigIntLimbs);
+  if Length(B.BigIntLimbs) > N then
+    N := Length(B.BigIntLimbs);
+  Inc(N); // one extra limb carries the sign in two's complement
+  BigToTwos(A, N, LA);
+  BigToTwos(B, N, LB);
+  for I := 0 to N - 1 do
+    case AOp of
+      0: LA[I] := LA[I] and LB[I];
+      1: LA[I] := LA[I] or LB[I];
+    else
+      LA[I] := LA[I] xor LB[I];
+    end;
+  AResult := BigFromTwos(LA);
+end;
+
+function GpJsBigIntBitAnd(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  Result := BigBitwiseOp(A, B, 0, AResult);
+end;
+
+function GpJsBigIntBitOr(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  Result := BigBitwiseOp(A, B, 1, AResult);
+end;
+
+function GpJsBigIntBitXor(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  Result := BigBitwiseOp(A, B, 2, AResult);
+end;
+
+function GpJsBigIntBitNot(const A: TGpJsValue; out AResult: TGpJsValue): Boolean;
+var
+  LA: TJsBigMag;
+  I, N: Integer;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt;
+  if not Result then
+    Exit;
+  N := Length(A.BigIntLimbs) + 1;
+  BigToTwos(A, N, LA);
+  for I := 0 to N - 1 do
+    LA[I] := not LA[I];
+  AResult := BigFromTwos(LA);
+end;
+
+function GpJsBigIntNegate(const A: TGpJsValue; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt;
+  if not Result then
+    Exit;
+  AResult := BigFromLimbs(not A.BigIntNegative, A.BigIntLimbs);
+end;
+
+const
+  GpJsBigIntMaxShift = 1000000;
+
+function GpJsBigIntTryToInt64(const A: TGpJsValue; out AValue: Int64): Boolean;
+var
+  U: UInt64;
+begin
+  AValue := 0;
+  Result := A.IsBigInt and (Length(A.BigIntLimbs) <= 2);
+  if not Result then
+    Exit;
+  U := 0;
+  if Length(A.BigIntLimbs) = 2 then
+    U := UInt64(A.BigIntLimbs[1]) shl 32;
+  if Length(A.BigIntLimbs) >= 1 then
+    U := U or UInt64(A.BigIntLimbs[0]);
+  if A.BigIntNegative then
+  begin
+    if U > UInt64($7FFFFFFFFFFFFFFF) + 1 then
+      Exit(False);
+    if U = UInt64($7FFFFFFFFFFFFFFF) + 1 then
+      AValue := Low(Int64)
+    else
+      AValue := -Int64(U);
+  end
+  else
+  begin
+    if U > UInt64($7FFFFFFFFFFFFFFF) then
+      Exit(False);
+    AValue := Int64(U);
+  end;
+  Result := True;
+end;
+
+function GpJsBigIntShiftLeft(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+var
+  Count: Int64;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt and GpJsBigIntTryToInt64(B, Count) and
+    (Count >= 0) and (Count <= GpJsBigIntMaxShift);
+  if not Result then
+    Exit;
+  AResult := BigFromLimbs(A.BigIntNegative, BigMagShl(A.BigIntLimbs, Integer(Count)));
+end;
+
+function GpJsBigIntShiftRight(const A, B: TGpJsValue; out AResult: TGpJsValue): Boolean;
+var
+  Count: Int64;
+  Mag: TJsBigMag;
+  Lost: Boolean;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := A.IsBigInt and B.IsBigInt and GpJsBigIntTryToInt64(B, Count) and
+    (Count >= 0) and (Count <= GpJsBigIntMaxShift);
+  if not Result then
+    Exit;
+  Mag := BigMagShr(A.BigIntLimbs, Integer(Count), Lost);
+  if A.BigIntNegative and Lost then
+    // Arithmetic shift floors: magnitude rounds up when bits drop.
+    Mag := BigMagAddSmall(Mag, 1);
+  AResult := BigFromLimbs(A.BigIntNegative, Mag);
+end;
+
+function GpJsBigIntFromNumberTrunc(const AValue: Double; out AResult: TGpJsValue): Boolean;
+var
+  Bits: UInt64;
+  Mantissa: UInt64;
+  Biased, Exp2: Integer;
+  Mag: TJsBigMag;
+  Lost: Boolean;
+begin
+  AResult := MakeValue(gpJsValueUndefined);
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  if not Result then
+    Exit;
+  if AValue = 0 then
+  begin
+    AResult := BigFromLimbs(False, nil);
+    Exit;
+  end;
+  Move(AValue, Bits, SizeOf(Bits));
+  Biased := Integer((Bits shr 52) and $7FF);
+  if Biased = 0 then
+  begin
+    Mantissa := Bits and ((UInt64(1) shl 52) - 1);
+    Exp2 := -1074;
+  end
+  else
+  begin
+    Mantissa := (Bits and ((UInt64(1) shl 52) - 1)) or (UInt64(1) shl 52);
+    Exp2 := Biased - 1075;
+  end;
+  Mag := BigMagFromUInt64(Mantissa);
+  if Exp2 >= 0 then
+    Mag := BigMagShl(Mag, Exp2)
+  else
+    Mag := BigMagShr(Mag, -Exp2, Lost);
+  AResult := BigFromLimbs(AValue < 0, Mag);
+end;
+
 function TGpJsValue.ToNumber: Double;
 begin
   case Kind of
@@ -335,6 +1199,11 @@ begin
       Result := Number;
     gpJsValueString:
       Result := JsStringToNumber(StringValue);
+    gpJsValueBigInt, gpJsValueSymbol:
+      // Spec ToNumber throws TypeError for both; this Double-only
+      // helper has no error channel, so it yields NaN and callers
+      // that can raise (evaluator arithmetic/equality) guard first.
+      Result := Double.NaN;
     gpJsValueObject:
       Result := Double.NaN;
   else
@@ -546,6 +1415,10 @@ begin
       Result := NumberToJsString(Number);
     gpJsValueString:
       Result := StringValue;
+    gpJsValueBigInt:
+      Result := BigIntToString;
+    gpJsValueSymbol:
+      Result := 'Symbol(' + SymbolDescription + ')';
     gpJsValueObject:
       Result := '[object Object]';
   else

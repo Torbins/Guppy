@@ -124,7 +124,11 @@ begin
   CheckErr(TGpJsLexer.Tokenize('''\u12'''), gpJsErrorInvalidEscape, 'invalid unicode escape');
   CheckErr(TGpJsLexer.Tokenize('0x'), gpJsErrorInvalidNumber, 'invalid hex');
   CheckErr(TGpJsLexer.Tokenize('1e'), gpJsErrorInvalidNumber, 'invalid exponent');
-  CheckErr(TGpJsLexer.Tokenize('1n'), gpJsErrorInvalidNumber, 'bigint unsupported');
+  CheckOk(TGpJsLexer.Tokenize('1n'), 'bigint tokenizes (44.a)');
+  T := TGpJsLexer.Tokenize('1n').Value;
+  Check(T[0].Kind = gpJsTokenBigInt, 'bigint token kind');
+  Check(T[0].Text = '1', 'bigint token text');
+  CheckErr(TGpJsLexer.Tokenize('1.5n'), gpJsErrorInvalidNumber, 'fraction bigint invalid');
   CheckOk(TGpJsLexer.Tokenize('`x`'), 'template tokenizes');
   T := TGpJsLexer.Tokenize('`x`').Value;
   Check(T[0].Kind = gpJsTokenTemplateNoSub, 'template token kind');

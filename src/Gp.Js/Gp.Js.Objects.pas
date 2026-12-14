@@ -13,7 +13,7 @@ unit Gp.Js.Objects;
 interface
 
 uses
-  System.Generics.Collections,
+  Gp.Collections,
   Gp.Js.Value;
 
 const
@@ -22,7 +22,7 @@ const
 type
   // 43.c: accessor invocation hook. The evaluator registers an
   // implementation (via CallFunction) at startup; without one (unit
-  // used standalone) accessors read as undefined and writes are no-ops.
+  // used standalone) accessors read as undefined and writes fail.
   IGpJsAccessorInvoker = interface
     ['{9E2B5A41-7C3D-4E8F-A1B2-5D6C7E8F9012}']
     function InvokeGetter(const AGetter: TGpJsValue; const AThis: TGpJsValue;
@@ -43,9 +43,31 @@ type
     Setter: TGpJsValue;
   end;
 
+  // 44.b: partial property descriptor for [[DefineOwnProperty]]. A
+  // field with its Has* flag clear keeps the current value (or the
+  // default on creation: undefined/false). A descriptor carrying both
+  // data fields (Value/Writable) and accessor fields (Get/Set) is
+  // malformed and rejected.
+  TGpJsPropertyDescriptor = record
+    HasValue: Boolean;
+    Value: TGpJsValue;
+    HasWritable: Boolean;
+    Writable: Boolean;
+    HasGet: Boolean;
+    Getter: TGpJsValue;
+    HasSet: Boolean;
+    Setter: TGpJsValue;
+    HasEnumerable: Boolean;
+    Enumerable: Boolean;
+    HasConfigurable: Boolean;
+    Configurable: Boolean;
+  end;
+
   TGpJsObject = class(TInterfacedObject, IGpJsValueObject)
   private
-    FProperties: TDictionary<string, TGpJsProperty>;
+    // 44.b: insertion-ordered storage (10.a). Updating an existing
+    // key keeps its position; removing drops it; re-adding appends.
+    FProperties: TGpOrderedMap<string, TGpJsProperty>;
     FPrototype: TGpJsObject; // non-owning [[Prototype]] reference; must outlive this object
   public
     constructor Create;
@@ -53,21 +75,46 @@ type
     function HasOwn(const Name: string): Boolean;
     function TryGetOwn(const Name: string; out PropertyValue: TGpJsProperty): Boolean;
     function TryGetOwnValue(const Name: string; out Value: TGpJsValue): Boolean;
-    procedure DefineOwnProperty(const Name: string; const Value: TGpJsValue;
-      const Writable, Enumerable, Configurable: Boolean);
-    procedure DefineAccessorProperty(const Name: string;
+    // 44.b: full-descriptor defines with [[DefineOwnProperty]]
+    // validation against any existing property. False means the
+    // redefinition was rejected and the property is unchanged.
+    function DefineOwnProperty(const Name: string; const Value: TGpJsValue;
+      const Writable, Enumerable, Configurable: Boolean): Boolean;
+    // An undefined getter/setter side means "not provided" (keeps the
+    // existing side when merging into an accessor, as object/class
+    // literal get+set pairs need); use TryDefineOwnProperty to set a
+    // side explicitly to undefined.
+    function DefineAccessorProperty(const Name: string;
       const AGetter, ASetter: TGpJsValue;
-      const Enumerable, Configurable: Boolean);
-    procedure SetProperty(const Name: string; const Value: TGpJsValue);
+      const Enumerable, Configurable: Boolean): Boolean;
+    function TryDefineOwnProperty(const Name: string;
+      const Desc: TGpJsPropertyDescriptor): Boolean;
+    // Ordinary [[Set]]; returns whether the write took effect (own
+    // data updated/created, or a setter ran). Failing writes leave
+    // the object unchanged (strict-mode TypeError is staged out).
+    function SetProperty(const Name: string; const Value: TGpJsValue): Boolean;
+    // Removes the property only when it exists and is configurable;
+    // returns True iff removed. (The evaluator's `delete` operator
+    // maps an absent property to true at its own level.)
     function Delete(const Name: string): Boolean;
+    // Pascal-side reset (not a JS operation): removes every own
+    // property regardless of attributes.
     procedure Clear;
+    // Own keys in ECMAScript order: array-index keys ascending, then
+    // remaining string keys in insertion order.
     function PropertyNames: TArray<string>;
+    function EnumerablePropertyNames: TArray<string>;
     function OwnPropertyCount: Integer;
     function TrySetPrototype(const APrototype: TGpJsObject): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
     property Prototype: TGpJsObject read FPrototype;
   end;
+
+  // ECMAScript array index: canonical decimal form of a UInt32 other
+  // than 2^32-1 ('0' and '4294967294' qualify; '01', '4294967295',
+  // signs and spaces do not).
+  function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
 
 var
   // Set by Gp.Js.Evaluator at initialization (see class comment above).
@@ -76,12 +123,37 @@ var
 implementation
 
 uses
+  System.Math,
   System.SysUtils;
+
+function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
+var
+  I: Integer;
+  V: UInt64;
+begin
+  AIndex := 0;
+  Result := False;
+  if (S = '') or (Length(S) > 10) then
+    Exit;
+  if (Length(S) > 1) and (S[1] = '0') then
+    Exit;
+  V := 0;
+  for I := 1 to Length(S) do
+  begin
+    if (S[I] < '0') or (S[I] > '9') then
+      Exit;
+    V := V * 10 + UInt64(Ord(S[I]) - Ord('0'));
+  end;
+  if V > 4294967294 then
+    Exit;
+  AIndex := Cardinal(V);
+  Result := True;
+end;
 
 constructor TGpJsObject.Create;
 begin
   inherited Create;
-  FProperties := TDictionary<string, TGpJsProperty>.Create;
+  FProperties := TGpOrderedMap<string, TGpJsProperty>.Create;
 end;
 
 destructor TGpJsObject.Destroy;
@@ -111,52 +183,177 @@ begin
     Value := TGpJsValue.MakeUndefined;
 end;
 
-procedure TGpJsObject.DefineOwnProperty(const Name: string; const Value: TGpJsValue;
-  const Writable, Enumerable, Configurable: Boolean);
+function IsNegativeZero(const V: Double): Boolean;
 var
-  P: TGpJsProperty;
+  Bits: Int64;
 begin
-  P.Value := Value;
-  P.Writable := Writable;
-  P.Enumerable := Enumerable;
-  P.Configurable := Configurable;
-  P.IsAccessor := False;
-  P.Getter := TGpJsValue.MakeUndefined;
-  P.Setter := TGpJsValue.MakeUndefined;
-  FProperties.AddOrSetValue(Name, P);
+  Move(V, Bits, SizeOf(Bits));
+  Result := Bits < 0;
 end;
 
-procedure TGpJsObject.DefineAccessorProperty(const Name: string;
-  const AGetter, ASetter: TGpJsValue;
-  const Enumerable, Configurable: Boolean);
-var
-  P: TGpJsProperty;
+// ECMAScript SameValue: NaN equals NaN, +0 differs from -0.
+function JsSameValue(const A, B: TGpJsValue): Boolean;
 begin
-  // Defining one side of an existing own accessor merges (so a literal
-  // {get x(){}, set x(v){}} keeps both); defining over a data property
-  // replaces it. An undefined side means "not provided here".
-  if FProperties.TryGetValue(Name, P) and P.IsAccessor then
-  begin
-    if not AGetter.IsUndefined then
-      P.Getter := AGetter;
-    if not ASetter.IsUndefined then
-      P.Setter := ASetter;
-    P.Enumerable := Enumerable;
-    P.Configurable := Configurable;
-    FProperties[Name] := P;
-    Exit;
+  if A.Kind <> B.Kind then
+    Exit(False);
+  case A.Kind of
+    gpJsValueUndefined, gpJsValueNull:
+      Result := True;
+    gpJsValueBoolean:
+      Result := A.BooleanValue = B.BooleanValue;
+    gpJsValueNumber:
+      begin
+        if IsNan(A.Number) and IsNan(B.Number) then
+          Exit(True);
+        if A.Number <> B.Number then
+          Exit(False);
+        if A.Number = 0 then
+          Result := IsNegativeZero(A.Number) = IsNegativeZero(B.Number)
+        else
+          Result := True;
+      end;
+    gpJsValueString:
+      Result := A.StringValue = B.StringValue;
+    gpJsValueObject:
+      Result := A.ObjectValue = B.ObjectValue;
+    gpJsValueBigInt:
+      Result := GpJsBigIntCompare(A, B) = 0;
+    gpJsValueSymbol:
+      Result := A.SymbolId = B.SymbolId;
+  else
+    Result := False;
   end;
-  P.Value := TGpJsValue.MakeUndefined;
-  P.Writable := False;
-  P.Enumerable := Enumerable;
-  P.Configurable := Configurable;
-  P.IsAccessor := True;
-  P.Getter := AGetter;
-  P.Setter := ASetter;
-  FProperties.AddOrSetValue(Name, P);
 end;
 
-procedure TGpJsObject.SetProperty(const Name: string; const Value: TGpJsValue);
+function TGpJsObject.TryDefineOwnProperty(const Name: string;
+  const Desc: TGpJsPropertyDescriptor): Boolean;
+var
+  Cur, NewP: TGpJsProperty;
+  Has: Boolean;
+  DescIsData, DescIsAccessor: Boolean;
+begin
+  DescIsData := Desc.HasValue or Desc.HasWritable;
+  DescIsAccessor := Desc.HasGet or Desc.HasSet;
+  if DescIsData and DescIsAccessor then
+    Exit(False); // malformed descriptor (both kinds present)
+  Has := FProperties.TryGetValue(Name, Cur);
+  if Has and (not Cur.Configurable) then
+  begin
+    // ValidateAndApplyOwnProperty restrictions for a
+    // non-configurable current property.
+    if Desc.HasConfigurable and Desc.Configurable then
+      Exit(False);
+    if Desc.HasEnumerable and (Desc.Enumerable <> Cur.Enumerable) then
+      Exit(False);
+    if DescIsData and Cur.IsAccessor then
+      Exit(False);
+    if DescIsAccessor and (not Cur.IsAccessor) then
+      Exit(False);
+    if not Cur.IsAccessor then
+    begin
+      if Desc.HasWritable and (not Cur.Writable) and Desc.Writable then
+        Exit(False);
+      if Desc.HasValue and (not Cur.Writable) and
+        (not JsSameValue(Cur.Value, Desc.Value)) then
+        Exit(False);
+    end
+    else
+    begin
+      if Desc.HasGet and (not JsSameValue(Cur.Getter, Desc.Getter)) then
+        Exit(False);
+      if Desc.HasSet and (not JsSameValue(Cur.Setter, Desc.Setter)) then
+        Exit(False);
+    end;
+  end;
+  if Has then
+    NewP := Cur
+  else
+  begin
+    NewP.Value := TGpJsValue.MakeUndefined;
+    NewP.Writable := False;
+    NewP.Enumerable := False;
+    NewP.Configurable := False;
+    NewP.IsAccessor := DescIsAccessor;
+    NewP.Getter := TGpJsValue.MakeUndefined;
+    NewP.Setter := TGpJsValue.MakeUndefined;
+  end;
+  // Kind conversion (configurable current property): fields the
+  // descriptor does not mention fall back to the new kind's defaults.
+  if Has and DescIsAccessor and (not Cur.IsAccessor) then
+  begin
+    NewP.IsAccessor := True;
+    NewP.Value := TGpJsValue.MakeUndefined;
+    NewP.Writable := False;
+    NewP.Getter := TGpJsValue.MakeUndefined;
+    NewP.Setter := TGpJsValue.MakeUndefined;
+  end
+  else if Has and DescIsData and Cur.IsAccessor then
+  begin
+    NewP.IsAccessor := False;
+    NewP.Value := TGpJsValue.MakeUndefined;
+    NewP.Writable := False;
+    NewP.Getter := TGpJsValue.MakeUndefined;
+    NewP.Setter := TGpJsValue.MakeUndefined;
+  end;
+  if Desc.HasValue then
+    NewP.Value := Desc.Value;
+  if Desc.HasWritable then
+    NewP.Writable := Desc.Writable;
+  if Desc.HasGet then
+    NewP.Getter := Desc.Getter;
+  if Desc.HasSet then
+    NewP.Setter := Desc.Setter;
+  if Desc.HasEnumerable then
+    NewP.Enumerable := Desc.Enumerable;
+  if Desc.HasConfigurable then
+    NewP.Configurable := Desc.Configurable;
+  FProperties.AddOrSetValue(Name, NewP);
+  Result := True;
+end;
+
+function TGpJsObject.DefineOwnProperty(const Name: string; const Value: TGpJsValue;
+  const Writable, Enumerable, Configurable: Boolean): Boolean;
+var
+  Desc: TGpJsPropertyDescriptor;
+begin
+  Desc := Default(TGpJsPropertyDescriptor);
+  Desc.HasValue := True;
+  Desc.Value := Value;
+  Desc.HasWritable := True;
+  Desc.Writable := Writable;
+  Desc.HasEnumerable := True;
+  Desc.Enumerable := Enumerable;
+  Desc.HasConfigurable := True;
+  Desc.Configurable := Configurable;
+  Result := TryDefineOwnProperty(Name, Desc);
+end;
+
+function TGpJsObject.DefineAccessorProperty(const Name: string;
+  const AGetter, ASetter: TGpJsValue;
+  const Enumerable, Configurable: Boolean): Boolean;
+var
+  Desc: TGpJsPropertyDescriptor;
+begin
+  Desc := Default(TGpJsPropertyDescriptor);
+  // Merging later literal get/set entries: an undefined side means
+  // "not provided" and keeps the existing side (see interface note).
+  Desc.HasGet := not AGetter.IsUndefined;
+  Desc.Getter := AGetter;
+  Desc.HasSet := not ASetter.IsUndefined;
+  Desc.Setter := ASetter;
+  if (not Desc.HasGet) and (not Desc.HasSet) then
+  begin
+    Desc.HasGet := True;
+    Desc.Getter := TGpJsValue.MakeUndefined;
+  end;
+  Desc.HasEnumerable := True;
+  Desc.Enumerable := Enumerable;
+  Desc.HasConfigurable := True;
+  Desc.Configurable := Configurable;
+  Result := TryDefineOwnProperty(Name, Desc);
+end;
+
+function TGpJsObject.SetProperty(const Name: string; const Value: TGpJsValue): Boolean;
 var
   P: TGpJsProperty;
   Node: TGpJsObject;
@@ -169,16 +366,18 @@ begin
   begin
     if P.IsAccessor then
     begin
-      if (not P.Setter.IsUndefined) and (GpJsAccessorInvoker <> nil) then
-        GpJsAccessorInvoker.InvokeSetter(P.Setter, TGpJsValue.MakeObject(Self), Value);
-      Exit;
+      if P.Setter.IsUndefined then
+        Exit(False);
+      if GpJsAccessorInvoker = nil then
+        Exit(False); // standalone unit: no invoker linked (staged)
+      Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
+        TGpJsValue.MakeObject(Self), Value));
     end;
-    if P.Writable then
-    begin
-      P.Value := Value;
-      FProperties[Name] := P;
-    end;
-    Exit;
+    if not P.Writable then
+      Exit(False);
+    P.Value := Value;
+    FProperties.AddOrSetValue(Name, P);
+    Exit(True);
   end;
   Node := FPrototype;
   while Node <> nil do
@@ -187,24 +386,33 @@ begin
     begin
       if P.IsAccessor then
       begin
-        if (not P.Setter.IsUndefined) and (GpJsAccessorInvoker <> nil) then
-          GpJsAccessorInvoker.InvokeSetter(P.Setter, TGpJsValue.MakeObject(Self), Value);
-        Exit;
+        if P.Setter.IsUndefined then
+          Exit(False);
+        if GpJsAccessorInvoker = nil then
+          Exit(False); // standalone unit: no invoker linked (staged)
+        Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
+          TGpJsValue.MakeObject(Self), Value));
       end;
       if not P.Writable then
-        Exit;
+        Exit(False);
       Break;
     end;
     Node := Node.FPrototype;
   end;
-  DefineOwnProperty(Name, Value, True, True, True);
+  Result := DefineOwnProperty(Name, Value, True, True, True);
 end;
 
 function TGpJsObject.Delete(const Name: string): Boolean;
+var
+  P: TGpJsProperty;
 begin
-  Result := FProperties.ContainsKey(Name);
-  if Result then
-    FProperties.Remove(Name);
+  Result := False;
+  if not FProperties.TryGetValue(Name, P) then
+    Exit;
+  if not P.Configurable then
+    Exit;
+  FProperties.Remove(Name);
+  Result := True;
 end;
 
 procedure TGpJsObject.Clear;
@@ -214,19 +422,73 @@ end;
 
 function TGpJsObject.PropertyNames: TArray<string>;
 var
-  Names: TArray<string>;
-  I, N: Integer;
+  Keys, IdxNames: TArray<string>;
+  IdxVals: TArray<Cardinal>;
   K: string;
+  Idx: Cardinal;
+  I, J, N, IdxCount: Integer;
+  TmpName: string;
+  TmpVal: Cardinal;
 begin
-  N := FProperties.Count;
-  SetLength(Names, N);
-  I := 0;
-  for K in FProperties.Keys do
+  Keys := FProperties.Keys;
+  SetLength(IdxNames, Length(Keys));
+  SetLength(IdxVals, Length(Keys));
+  IdxCount := 0;
+  for K in Keys do
+    if GpJsIsArrayIndex(K, Idx) then
+    begin
+      IdxNames[IdxCount] := K;
+      IdxVals[IdxCount] := Idx;
+      Inc(IdxCount);
+    end;
+  // Insertion sort of the index keys ascending (count is typically
+  // small; names are unique because index spelling is canonical).
+  for I := 1 to IdxCount - 1 do
   begin
-    Names[I] := K;
-    Inc(I);
+    TmpName := IdxNames[I];
+    TmpVal := IdxVals[I];
+    J := I - 1;
+    while (J >= 0) and (IdxVals[J] > TmpVal) do
+    begin
+      IdxNames[J + 1] := IdxNames[J];
+      IdxVals[J + 1] := IdxVals[J];
+      Dec(J);
+    end;
+    IdxNames[J + 1] := TmpName;
+    IdxVals[J + 1] := TmpVal;
   end;
-  Result := Names;
+  SetLength(Result, Length(Keys));
+  N := 0;
+  for I := 0 to IdxCount - 1 do
+  begin
+    Result[N] := IdxNames[I];
+    Inc(N);
+  end;
+  for K in Keys do
+    if not GpJsIsArrayIndex(K, Idx) then
+    begin
+      Result[N] := K;
+      Inc(N);
+    end;
+end;
+
+function TGpJsObject.EnumerablePropertyNames: TArray<string>;
+var
+  Names: TArray<string>;
+  P: TGpJsProperty;
+  K: string;
+  N: Integer;
+begin
+  Names := PropertyNames;
+  SetLength(Result, Length(Names));
+  N := 0;
+  for K in Names do
+    if FProperties.TryGetValue(K, P) and P.Enumerable then
+    begin
+      Result[N] := K;
+      Inc(N);
+    end;
+  SetLength(Result, N);
 end;
 
 function TGpJsObject.OwnPropertyCount: Integer;
@@ -291,11 +553,12 @@ end;
 function TGpJsObject.Has(const Name: string): Boolean;
 var
   Node: TGpJsObject;
+  Dummy: TGpJsProperty;
 begin
   Node := Self;
   while Node <> nil do
   begin
-    if Node.FProperties.ContainsKey(Name) then
+    if Node.FProperties.TryGetValue(Name, Dummy) then
       Exit(True);
     Node := Node.FPrototype;
   end;

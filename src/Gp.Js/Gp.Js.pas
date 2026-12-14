@@ -32,7 +32,8 @@ type
     gpJsTokenTemplateHead,  // `...${
     gpJsTokenTemplateMiddle,// }...${
     gpJsTokenTemplateTail,  // }...`
-    gpJsTokenRegExp         // Text = pattern, StringValue = flags
+    gpJsTokenRegExp,        // Text = pattern, StringValue = flags
+    gpJsTokenBigInt         // 44.a: Text = digit text incl. base prefix, no 'n' suffix
   );
 
   TGpJsErrorCode = (
@@ -244,6 +245,7 @@ var
   TplDepths: TList<Integer>;
   BraceDepth: Integer;
   CurHasOctal: Boolean;
+  HasFracOrExp: Boolean; // 44.a: current numeric literal saw '.' frac/exp (not a BigInt)
   LexErr: TGpJsLexResult; // captured error slot for nested ScanTemplateChunk
   Tok: TGpJsToken;
 
@@ -256,7 +258,7 @@ var
       Exit;
     PT := Tokens[Tokens.Count - 1];
     case PT.Kind of
-      gpJsTokenIdentifier, gpJsTokenNumber, gpJsTokenString,
+      gpJsTokenIdentifier, gpJsTokenNumber, gpJsTokenString, gpJsTokenBigInt,
       gpJsTokenTemplateNoSub, gpJsTokenTemplateTail, gpJsTokenRegExp:
         Result := False;
       gpJsTokenKeyword:
@@ -763,9 +765,11 @@ begin
         begin
           NumberText := '';
           Base := 10;
+          HasFracOrExp := False;
 
           if C = '.' then
           begin
+            HasFracOrExp := True;
             NumberText := '.';
             Inc(I);
             Inc(Column);
@@ -822,6 +826,21 @@ begin
                 'Expected digit after numeric base prefix', Start, I, TokenLine, TokenColumn));
               Exit;
             end;
+            // 44.a: BigInt suffix on a base-prefixed integer literal.
+            if (I <= Len) and (Source[I] = 'n') then
+            begin
+              Inc(I);
+              Inc(Column);
+              if (I <= Len) and AtIDPart(Source, I) then
+              begin
+                Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
+                  'Invalid character in numeric literal', Start, I, TokenLine, TokenColumn));
+                Exit;
+              end;
+              Tokens.Add(MakeToken(gpJsTokenBigInt, NumberText, '',
+                0, Start, I - 2, TokenLine, TokenColumn));
+              Continue;
+            end;
             if (I <= Len) and AtIDPart(Source, I) then
             begin
               Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
@@ -842,6 +861,7 @@ begin
             end;
             if (I <= Len) and (Source[I] = '.') then
             begin
+              HasFracOrExp := True;
               NumberText := NumberText + '.';
               Inc(I);
               Inc(Column);
@@ -856,6 +876,7 @@ begin
 
           if (I <= Len) and ((Source[I] = 'e') or (Source[I] = 'E')) then
           begin
+            HasFracOrExp := True;
             NumberText := NumberText + Source[I];
             Inc(I);
             Inc(Column);
@@ -879,6 +900,29 @@ begin
                 'Expected digit in exponent', Start, I, TokenLine, TokenColumn));
               Exit;
             end;
+          end;
+
+          // 44.a: BigInt suffix on a plain decimal integer literal
+          // (no fraction/exponent; leading zero allowed only for 0n).
+          if (not HasFracOrExp) and (I <= Len) and (Source[I] = 'n') then
+          begin
+            if (Length(NumberText) > 1) and (NumberText[1] = '0') then
+            begin
+              Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
+                'Leading zero is not allowed in a BigInt literal', Start, I, TokenLine, TokenColumn));
+              Exit;
+            end;
+            Inc(I);
+            Inc(Column);
+            if (I <= Len) and AtIDPart(Source, I) then
+            begin
+              Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
+                'Invalid character in numeric literal', Start, I, TokenLine, TokenColumn));
+              Exit;
+            end;
+            Tokens.Add(MakeToken(gpJsTokenBigInt, NumberText, '',
+              0, Start, I - 2, TokenLine, TokenColumn));
+            Continue;
           end;
 
           if (I <= Len) and AtIDPart(Source, I) then

@@ -86,7 +86,8 @@ type
     gpJsNodeImport,          // Text = specifier; Children = gpJsNodeImportBinding
     gpJsNodeImportBinding,   // Text = local name; Operator = default|namespace|named; StringValue = imported name
     gpJsNodeExportBinding,   // Text = local name; StringValue = exported name
-    gpJsNodeYield            // 43.f: Operator '*' = yield*; Children[0] optional operand
+    gpJsNodeYield,           // 43.f: Operator '*' = yield*; Children[0] optional operand
+    gpJsNodeLiteralBigInt    // 44.a: StringValue = digit text incl. base prefix, no 'n'
   );
 
   TGpJsNode = record
@@ -107,6 +108,7 @@ type
     class function MakeLiteralNull(const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeLiteralBoolean(const AValue: Boolean; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeLiteralNumber(const AValue: Double; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
+    class function MakeLiteralBigInt(const AText: string; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeLiteralString(const AValue: string; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeIdentifier(const AName: string; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode; static; inline;
     class function MakeUnary(const AOperator: string; const AArgument: TGpJsNode;
@@ -186,6 +188,16 @@ class function TGpJsNode.MakeLiteralNumber(const AValue: Double; const AStart, A
 begin
   Result := MakeNode(gpJsNodeLiteralNumber);
   Result.Number := AValue;
+  Result.Start := AStart;
+  Result.EndPos := AEnd;
+  Result.Line := ALine;
+  Result.Column := AColumn;
+end;
+
+class function TGpJsNode.MakeLiteralBigInt(const AText: string; const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode;
+begin
+  Result := MakeNode(gpJsNodeLiteralBigInt);
+  Result.StringValue := AText;
   Result.Start := AStart;
   Result.EndPos := AEnd;
   Result.Line := ALine;
@@ -374,6 +386,11 @@ begin
           Exit(MakeNode(gpJsNodeInvalid));
         end;
         Result := TGpJsNode.MakeLiteralNumber(T.Number, T.Start, T.EndPos, T.Line, T.Column);
+      end;
+    gpJsTokenBigInt:
+      begin
+        Advance(S);
+        Result := TGpJsNode.MakeLiteralBigInt(T.Text, T.Start, T.EndPos, T.Line, T.Column);
       end;
     gpJsTokenString:
       begin
@@ -1771,6 +1788,55 @@ begin
     ExpectPunctuator(S, ')');
 end;
 
+// A leading string literal is a directive statement only when it stands
+// alone: a following expression-continuing token (binary/assignment
+// operator, '.', '[', '(', tagged template, 'in'/'instanceof') makes it
+// an expression statement instead. Postfix '++'/'--' continue the
+// expression only on the same line (restricted production). Otherwise
+// a directive ends at ';', '}'/EOF, or a line break (ASI).
+function IsLeadingDirective(var S: TGpJsParseState): Boolean;
+var
+  Cur, Nxt: TGpJsToken;
+begin
+  Result := False;
+  if Current(S).Kind <> gpJsTokenString then
+    Exit;
+  if S.Index + 1 > High(S.Tokens) then
+    Exit(True);
+  Cur := Current(S);
+  Nxt := S.Tokens[S.Index + 1];
+  if Nxt.Kind = gpJsTokenEof then
+    Exit(True);
+  if (Nxt.Kind = gpJsTokenTemplateNoSub) or (Nxt.Kind = gpJsTokenTemplateHead) then
+    Exit(False);
+  if (Nxt.Kind = gpJsTokenKeyword) and ((Nxt.Text = 'in') or (Nxt.Text = 'instanceof')) then
+    Exit(False);
+  if Nxt.Kind = gpJsTokenPunctuator then
+  begin
+    if (Nxt.Text = ';') or (Nxt.Text = '}') then
+      Exit(True);
+    if (Nxt.Text = '++') or (Nxt.Text = '--') then
+      Exit(Nxt.Line > Cur.Line);
+    if (Nxt.Text = '+') or (Nxt.Text = '-') or (Nxt.Text = '*') or
+      (Nxt.Text = '/') or (Nxt.Text = '%') or (Nxt.Text = '**') or
+      (Nxt.Text = '<<') or (Nxt.Text = '>>') or (Nxt.Text = '>>>') or
+      (Nxt.Text = '<') or (Nxt.Text = '>') or (Nxt.Text = '<=') or
+      (Nxt.Text = '>=') or (Nxt.Text = '==') or (Nxt.Text = '===') or
+      (Nxt.Text = '!=') or (Nxt.Text = '!==') or (Nxt.Text = '&') or
+      (Nxt.Text = '|') or (Nxt.Text = '^') or (Nxt.Text = '&&') or
+      (Nxt.Text = '||') or (Nxt.Text = '??') or (Nxt.Text = '.') or
+      (Nxt.Text = '?.') or (Nxt.Text = '[') or (Nxt.Text = '(') or
+      (Nxt.Text = '?') or (Nxt.Text = ',') or (Nxt.Text = '=') or
+      (Nxt.Text = '+=') or (Nxt.Text = '-=') or (Nxt.Text = '*=') or
+      (Nxt.Text = '/=') or (Nxt.Text = '%=') or (Nxt.Text = '**=') or
+      (Nxt.Text = '<<=') or (Nxt.Text = '>>=') or (Nxt.Text = '>>>=') or
+      (Nxt.Text = '&=') or (Nxt.Text = '|=') or (Nxt.Text = '^=') or
+      (Nxt.Text = '&&=') or (Nxt.Text = '||=') or (Nxt.Text = '??=') then
+      Exit(False);
+  end;
+  Result := Nxt.Line > Cur.Line;
+end;
+
 // Function body block with directive prologue ('use strict' detection);
 // strict mode is restored after the body (nested functions inherit it).
 function ParseFunctionBody(var S: TGpJsParseState): TGpJsNode;
@@ -1783,7 +1849,7 @@ begin
   if not ExpectPunctuator(S, '{') then
     Exit;
   SavedStrict := S.StrictMode;
-  while Current(S).Kind = gpJsTokenString do
+  while IsLeadingDirective(S) do
   begin
     if Current(S).StringValue = 'use strict' then
       S.StrictMode := True;
@@ -2047,6 +2113,12 @@ begin
       begin
         Advance(S);
         AKeyNode := TGpJsNode.MakeLiteralNumber(AKeyTok.Number,
+          AKeyTok.Start, AKeyTok.EndPos, AKeyTok.Line, AKeyTok.Column);
+      end;
+    gpJsTokenBigInt:
+      begin
+        Advance(S);
+        AKeyNode := TGpJsNode.MakeLiteralBigInt(AKeyTok.Text,
           AKeyTok.Start, AKeyTok.EndPos, AKeyTok.Line, AKeyTok.Column);
       end;
   else
@@ -3059,9 +3131,9 @@ begin
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
   else
     Prog := MakeNode(gpJsNodeProgram);
-  // Directive prologue: leading string-literal statements; a
+  // Directive prologue: leading bare string-literal statements; a
   // 'use strict' directive enables strict mode for the whole program.
-  while Current(S).Kind = gpJsTokenString do
+  while IsLeadingDirective(S) do
   begin
     if Current(S).StringValue = 'use strict' then
       S.StrictMode := True;

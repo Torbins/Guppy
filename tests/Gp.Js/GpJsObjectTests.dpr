@@ -13,6 +13,7 @@ uses
   System.Math,
   System.SysUtils,
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -84,12 +85,16 @@ begin
     Check(HasName(Names, 'hidden'), 'property name hidden');
     Check(HasName(Names, 'CaseSensitive'), 'property name CaseSensitive');
 
-    Check(Obj.Delete('hidden'), 'delete own');
-    Check(not Obj.HasOwn('hidden'), 'deleted own missing');
-    Check(not Obj.Delete('hidden'), 'delete missing');
-    Check(Obj.OwnPropertyCount = 2, 'own count after delete');
+    // 44.b: Delete respects Configurable ('hidden' above is not).
+    Check(not Obj.Delete('hidden'), 'delete non-configurable refused');
+    Check(Obj.HasOwn('hidden'), 'non-configurable kept');
+    Check(not Obj.Delete('missing'), 'delete missing');
+    Obj.DefineOwnProperty('gone', TGpJsValue.MakeNumber(1), True, True, True);
+    Check(Obj.Delete('gone'), 'delete configurable own');
+    Check(not Obj.HasOwn('gone'), 'deleted own missing');
+    Check(Obj.OwnPropertyCount = 3, 'own count after delete');
 
-    Obj.Clear;
+    Obj.Clear; // Pascal-side force reset (not a JS operation)
     Check(Obj.OwnPropertyCount = 0, 'clear');
     Check(not Obj.HasOwn('x'), 'clear removes x');
 

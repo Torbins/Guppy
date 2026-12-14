@@ -12,6 +12,7 @@ program GpJsPrototypeTests;
 uses
   System.SysUtils,
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

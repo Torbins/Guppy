@@ -198,6 +198,8 @@ begin
     gpJsValueBoolean: Result := 'boolean';
     gpJsValueNumber: Result := 'number';
     gpJsValueString: Result := 'string';
+    gpJsValueBigInt: Result := 'bigint';
+    gpJsValueSymbol: Result := 'symbol';
     gpJsValueObject: Result := 'object';
   else
     Result := 'undefined';
@@ -339,6 +341,10 @@ begin
       Result := (not IsNan(A.Number)) and (not IsNan(B.Number)) and (A.Number = B.Number);
     gpJsValueString:
       Result := A.StringValue = B.StringValue;
+    gpJsValueBigInt:
+      Result := GpJsBigIntCompare(A, B) = 0;
+    gpJsValueSymbol:
+      Result := A.SymbolId = B.SymbolId;
     gpJsValueObject:
       Result := A.ObjectValue = B.ObjectValue;
   else
@@ -347,6 +353,8 @@ begin
 end;
 
 function LooseEqual(const A, B: TGpJsValue): Boolean;
+var
+  Big, Other, OtherBig: TGpJsValue;
 begin
   if StrictEqual(A, B) then
     Exit(True);
@@ -356,6 +364,45 @@ begin
     Exit(True);
   if A.IsNullish or B.IsNullish then
     Exit(False);
+  // 44.a: a Symbol equals only the identical symbol (handled above).
+  if A.IsSymbol or B.IsSymbol then
+    Exit(False);
+  // 44.a: BigInt compares mathematically against BigInt, integral
+  // Number, String (via StringToBigInt) and Boolean; Object operands
+  // stay staged-false (ToPrimitive is 44.e).
+  if A.IsBigInt or B.IsBigInt then
+  begin
+    if A.IsBigInt then
+    begin
+      Big := A;
+      Other := B;
+    end
+    else
+    begin
+      Big := B;
+      Other := A;
+    end;
+    if Other.IsBigInt then
+      Exit(GpJsBigIntCompare(Big, Other) = 0);
+    if Other.IsNumber then
+    begin
+      if IsNan(Other.Number) or IsInfinite(Other.Number) or
+        (Other.Number <> Trunc(Other.Number)) then
+        Exit(False);
+      if not GpJsBigIntFromNumberTrunc(Other.Number, OtherBig) then
+        Exit(False);
+      Exit(GpJsBigIntCompare(Big, OtherBig) = 0);
+    end;
+    if Other.IsString then
+    begin
+      if not TGpJsValue.TryMakeBigInt(Other.StringValue, OtherBig) then
+        Exit(False);
+      Exit(GpJsBigIntCompare(Big, OtherBig) = 0);
+    end;
+    if Other.IsBoolean then
+      Exit(GpJsBigIntCompare(Big, TGpJsValue.MakeBigInt64(Ord(Other.BooleanValue))) = 0);
+    Exit(False);
+  end;
   if (A.Kind = gpJsValueNumber) and (B.Kind = gpJsValueString) then
     Exit(StrictEqual(A, TGpJsValue.MakeNumber(B.ToNumber)));
   if (A.Kind = gpJsValueString) and (B.Kind = gpJsValueNumber) then
@@ -369,8 +416,12 @@ end;
 
 function Compare(const A, B: TGpJsValue; const Op: string; var ResultValue: Boolean): Boolean;
 var
-  AN, BN: Double;
+  AN, BN, Num: Double;
+  Big, Other, OtherBig, FloorBig: TGpJsValue;
+  BigIsLeft, Less, Equal, Greater, Integral, SwapTmp: Boolean;
+  Cmp: Integer;
 begin
+  ResultValue := False;
   // Abstract relational comparison: two strings compare lexicographically
   // by UTF-16 code units (Delphi string comparison has the same order);
   // every other pairing goes through ToNumber (ToPrimitive for objects
@@ -385,6 +436,101 @@ begin
       ResultValue := A.StringValue > B.StringValue
     else
       ResultValue := A.StringValue >= B.StringValue;
+    Exit(True);
+  end;
+  // 44.a: a Symbol operand makes the abstract operation throw.
+  if A.IsSymbol or B.IsSymbol then
+    Exit(False);
+  // 44.a: BigInt compares mathematically (exactly) against BigInt,
+  // String (StringToBigInt; unparseable -> false), Boolean, and
+  // Number/null/undefined via the exact Double decomposition.
+  if A.IsBigInt or B.IsBigInt then
+  begin
+    if A.IsBigInt then
+    begin
+      Big := A;
+      Other := B;
+      BigIsLeft := True;
+    end
+    else
+    begin
+      Big := B;
+      Other := A;
+      BigIsLeft := False;
+    end;
+    Less := False;
+    Equal := False;
+    Greater := False;
+    if Other.IsBigInt then
+    begin
+      Cmp := GpJsBigIntCompare(Big, Other);
+      Less := Cmp < 0;
+      Equal := Cmp = 0;
+      Greater := Cmp > 0;
+    end
+    else if Other.IsString then
+    begin
+      if not TGpJsValue.TryMakeBigInt(Other.StringValue, OtherBig) then
+        Exit(True); // unparseable string: every relational is false
+      Cmp := GpJsBigIntCompare(Big, OtherBig);
+      Less := Cmp < 0;
+      Equal := Cmp = 0;
+      Greater := Cmp > 0;
+    end
+    else if Other.IsBoolean then
+    begin
+      Cmp := GpJsBigIntCompare(Big, TGpJsValue.MakeBigInt64(Ord(Other.BooleanValue)));
+      Less := Cmp < 0;
+      Equal := Cmp = 0;
+      Greater := Cmp > 0;
+    end
+    else if Other.IsNumber or Other.IsNull or Other.IsUndefined then
+    begin
+      Num := Other.ToNumber;
+      if IsNan(Num) then
+        Exit(True); // NaN: every relational is false
+      if IsInfinite(Num) then
+      begin
+        if Num > 0 then
+          Less := True
+        else
+          Greater := True;
+      end
+      else
+      begin
+        if not GpJsBigIntFromNumberTrunc(Num, OtherBig) then
+          Exit(True);
+        Integral := Num = Trunc(Num);
+        if (not Integral) and (Num < 0) then
+        begin
+          // floor(Num) = trunc(Num) - 1 for negative fractions.
+          if not GpJsBigIntSub(OtherBig, TGpJsValue.MakeBigInt64(1), FloorBig) then
+            Exit(True);
+          OtherBig := FloorBig;
+        end;
+        Cmp := GpJsBigIntCompare(Big, OtherBig);
+        Less := (Cmp < 0) or ((Cmp = 0) and (not Integral));
+        Equal := Integral and (Cmp = 0);
+        Greater := Cmp > 0;
+      end;
+    end
+    else
+      Exit(True); // object operand: staged (ToPrimitive is 44.e)
+    if not BigIsLeft then
+    begin
+      // Left is Other, right is Big: swap the less/greater outcomes.
+      SwapTmp := Less;
+      Less := Greater;
+      Greater := SwapTmp;
+    end;
+    if Op = '<' then
+      ResultValue := Less
+    else if Op = '<=' then
+      ResultValue := Less or Equal
+    else if Op = '>' then
+      ResultValue := Greater
+    else
+      ResultValue := Greater or Equal;
     Exit(True);
   end;
   AN := A.ToNumber;
@@ -575,6 +721,45 @@ begin
     Result.SetProperty(IntToStr(I), AArgs[I]);
 end;
 
+// 44.a: BigInt-BigInt arithmetic/bitwise ops (mixed operands and
+// >>> are rejected by the caller / here as evaluation failures).
+function ApplyBigIntBinaryOp(const AOp: string; const ALeft, ARight: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+var
+  Rem: TGpJsValue;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+  if AOp = '+' then
+    Result := GpJsBigIntAdd(ALeft, ARight, AResult)
+  else if AOp = '-' then
+    Result := GpJsBigIntSub(ALeft, ARight, AResult)
+  else if AOp = '*' then
+    Result := GpJsBigIntMul(ALeft, ARight, AResult)
+  else if AOp = '/' then
+    Result := GpJsBigIntDivMod(ALeft, ARight, AResult, Rem)
+  else if AOp = '%' then
+  begin
+    Result := GpJsBigIntDivMod(ALeft, ARight, Rem, AResult);
+    if not Result then
+      AResult := TGpJsValue.MakeUndefined;
+  end
+  else if AOp = '**' then
+    Result := GpJsBigIntPow(ALeft, ARight, AResult)
+  else if AOp = '&' then
+    Result := GpJsBigIntBitAnd(ALeft, ARight, AResult)
+  else if AOp = '|' then
+    Result := GpJsBigIntBitOr(ALeft, ARight, AResult)
+  else if AOp = '^' then
+    Result := GpJsBigIntBitXor(ALeft, ARight, AResult)
+  else if AOp = '<<' then
+    Result := GpJsBigIntShiftLeft(ALeft, ARight, AResult)
+  else if AOp = '>>' then
+    Result := GpJsBigIntShiftRight(ALeft, ARight, AResult)
+  else
+    Result := False;
+end;
+
 // 43.d: arithmetic/bitwise binary ops shared by binary expressions and
 // compound assignment. Returns False for non-arithmetic operators.
 function ApplyBinaryOp(const AOp: string; const ALeft, ARight: TGpJsValue;
@@ -585,6 +770,22 @@ var
 begin
   AResult := TGpJsValue.MakeUndefined;
   Result := True;
+  // 44.a: any arithmetic/concatenation on a Symbol throws; BigInt
+  // mixes only with BigInt, plus string concatenation for '+'.
+  // (>>> with a BigInt operand also throws, per spec.)
+  if ALeft.IsSymbol or ARight.IsSymbol then
+    Exit(False);
+  if ALeft.IsBigInt or ARight.IsBigInt then
+  begin
+    if (AOp = '+') and (ALeft.IsString or ARight.IsString) then
+    begin
+      AResult := TGpJsValue.MakeString(ALeft.ToJsString + ARight.ToJsString);
+      Exit(True);
+    end;
+    if ALeft.IsBigInt and ARight.IsBigInt then
+      Exit(ApplyBigIntBinaryOp(AOp, ALeft, ARight, AResult));
+    Exit(False);
+  end;
   if AOp = '+' then
   begin
     if ALeft.IsString or ARight.IsString then
@@ -1013,6 +1214,9 @@ begin
       Value := TGpJsValue.MakeBoolean(Node.BooleanValue);
     gpJsNodeLiteralNumber:
       Value := TGpJsValue.MakeNumber(Node.Number);
+    gpJsNodeLiteralBigInt:
+      if not TGpJsValue.TryMakeBigInt(Node.StringValue, Value) then
+        Exit(False);
     gpJsNodeLiteralString:
       Value := TGpJsValue.MakeString(Node.StringValue);
     gpJsNodeFunction:
@@ -1070,13 +1274,38 @@ begin
         if not EvalNode(Node.Children[0], Env, Arg) then
           Exit(False);
         if Op = '+' then
-          Value := TGpJsValue.MakeNumber(Arg.ToNumber)
+        begin
+          // 44.a: unary + on BigInt/Symbol throws.
+          if Arg.IsBigInt or Arg.IsSymbol then
+            Exit(False);
+          Value := TGpJsValue.MakeNumber(Arg.ToNumber);
+        end
         else if Op = '-' then
-          Value := TGpJsValue.MakeNumber(-Arg.ToNumber)
+        begin
+          if Arg.IsSymbol then
+            Exit(False);
+          if Arg.IsBigInt then
+          begin
+            if not GpJsBigIntNegate(Arg, Value) then
+              Exit(False);
+          end
+          else
+            Value := TGpJsValue.MakeNumber(-Arg.ToNumber);
+        end
         else if Op = '!' then
           Value := TGpJsValue.MakeBoolean(not Arg.ToBoolean)
         else if Op = '~' then
-          Value := TGpJsValue.MakeNumber(ToInt32(Arg.ToNumber) xor -1)
+        begin
+          if Arg.IsSymbol then
+            Exit(False);
+          if Arg.IsBigInt then
+          begin
+            if not GpJsBigIntBitNot(Arg, Value) then
+              Exit(False);
+          end
+          else
+            Value := TGpJsValue.MakeNumber(ToInt32(Arg.ToNumber) xor -1);
+        end
         else if Op = 'void' then
           Value := TGpJsValue.MakeUndefined
         else if Op = 'typeof' then
@@ -1164,7 +1393,10 @@ begin
         else if (Op = '<') or (Op = '<=') or (Op = '>') or (Op = '>=') then
         begin
           B := False;
-          Compare(Left, Right, Op, B);
+          // 44.a: Compare failure (Symbol operand) is a TypeError,
+          // not a false result.
+          if not Compare(Left, Right, Op, B) then
+            Exit(False);
           Value := TGpJsValue.MakeBoolean(B);
         end
         else if Op = 'in' then
@@ -1509,6 +1741,9 @@ begin
         begin
           if not EvalNode(Node.Children[I], Env, LitVal) then
             Exit(False);
+          // 44.a: implicit string conversion of a Symbol throws.
+          if LitVal.IsSymbol then
+            Exit(False);
           KeyStr := KeyStr + LitVal.ToJsString;
           if I + 1 < Length(Node.StringParts) then
             KeyStr := KeyStr + Node.StringParts[I + 1];
@@ -1734,19 +1969,45 @@ begin
           if not Env.TryGet(Target.Text, Arg) then
             Arg := TGpJsValue.MakeUndefined;
         end;
-        CurVal2 := Arg.ToNumber;
-        if Node.Operator = '++' then
-          NewNum := CurVal2 + 1
-        else
-          NewNum := CurVal2 - 1;
-        if IsMemberU then
-          DelObj.SetProperty(KeyStr, TGpJsValue.MakeNumber(NewNum))
-        else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
+        if Arg.IsSymbol then
           Exit(False);
-        if Node.Text = 'prefix' then
-          Value := TGpJsValue.MakeNumber(NewNum)
+        if Arg.IsBigInt then
+        begin
+          // 44.a: ++/-- on BigInt stays BigInt (prefix: new, postfix: old).
+          var NewBig: TGpJsValue;
+          var OneBig := TGpJsValue.MakeBigInt64(1);
+          if Node.Operator = '++' then
+          begin
+            if not GpJsBigIntAdd(Arg, OneBig, NewBig) then
+              Exit(False);
+          end
+          else if not GpJsBigIntSub(Arg, OneBig, NewBig) then
+            Exit(False);
+          if IsMemberU then
+            DelObj.SetProperty(KeyStr, NewBig)
+          else if not Env.Assign(Target.Text, NewBig) then
+            Exit(False);
+          if Node.Text = 'prefix' then
+            Value := NewBig
+          else
+            Value := Arg;
+        end
         else
-          Value := TGpJsValue.MakeNumber(CurVal2);
+        begin
+          CurVal2 := Arg.ToNumber;
+          if Node.Operator = '++' then
+            NewNum := CurVal2 + 1
+          else
+            NewNum := CurVal2 - 1;
+          if IsMemberU then
+            DelObj.SetProperty(KeyStr, TGpJsValue.MakeNumber(NewNum))
+          else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
+            Exit(False);
+          if Node.Text = 'prefix' then
+            Value := TGpJsValue.MakeNumber(NewNum)
+          else
+            Value := TGpJsValue.MakeNumber(CurVal2);
+        end;
       end;
     gpJsNodeSequence:
       begin
