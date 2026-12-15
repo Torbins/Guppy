@@ -1,0 +1,230 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+// Step 52: TGpScroll/TGpViewport/TGpDpi - viewport sizing, resize/zoom/
+// DPI changes with relayout + resize events, document scrolling with
+// clamping and scroll events, per-element container scrolling persisted
+// across relayouts, scroll metrics sync (client/scroll sizes), hit
+// testing (box tree -> element, elementFromPoint(s) delegation),
+// bounding client rects, scrollIntoView, and pointer dispatch.
+
+program GpViewport52Tests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils,
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas';
+
+var
+  ResizeCount, DocScrollCount, ContainerScrollCount, MouseDownCount: Integer;
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Halt(1);
+  end;
+end;
+
+function Near(A, B: Double): Boolean;
+begin
+  Result := Abs(A - B) < 0.5;
+end;
+
+var
+  Doc: TGpDocument;
+  VP: TGpViewport;
+  A, Inner, B, Scroller, K1, Tall: TGpElement;
+  SE: TGpElement;
+  All: TArray<TGpElement>;
+  I: Integer;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+
+  // TGpDpi basics.
+  Check(Near(TGpDpi.Create(192).ScaleFactor, 2), 'dpi 192 scale 2');
+  Check(Near(TGpDpi.Create(192).ToDevicePx(10), 20), 'dpi to device px');
+  Check(Near(TGpDpi.Create(192).ToCssPx(20), 10), 'dpi to css px');
+  Check(Near(TGpDpi.SystemDefault.Value, 96), 'dpi default 96');
+
+  Doc := TGpDocument.Parse(
+    '<style>' +
+    '#a { width: 100px; height: 50px; }' +
+    '#inner { width: 50px; height: 20px; margin-left: 10px; margin-top: 5px; }' +
+    '#b { width: 100px; height: 50px; margin-top: 10px; }' +
+    '#scroller { width: 100px; height: 60px; overflow-y: auto; }' +
+    '#k1 { width: 50px; height: 200px; }' +
+    '#tall { width: 50px; height: 300px; }' +
+    '#wide { width: 400px; height: 20px; }' +
+    '</style>' +
+    '<body>' +
+    '<div id="a"><div id="inner">in</div></div>' +
+    '<div id="b"></div>' +
+    '<div id="scroller"><div id="k1"></div></div>' +
+    '<div id="tall"></div>' +
+    '<div id="wide"></div>' +
+    '</body>');
+  try
+    A := Doc.GetElementById('a');
+    Inner := Doc.GetElementById('inner');
+    B := Doc.GetElementById('b');
+    Scroller := Doc.GetElementById('scroller');
+    K1 := Doc.GetElementById('k1');
+    Tall := Doc.GetElementById('tall');
+    SE := Doc.ScrollingElement;
+
+    Check(Doc.ElementFromPoint(20, 15) = nil, 'no viewport: elementFromPoint nil');
+
+    VP := TGpViewport.Create(200, 120);
+    try
+      ResizeCount := 0;
+      DocScrollCount := 0;
+      ContainerScrollCount := 0;
+      MouseDownCount := 0;
+      Doc.WindowTarget.AddEventListener('resize',
+        procedure(const E: TGpEvent) begin Inc(ResizeCount); end);
+      SE.AddEventListener('scroll',
+        procedure(const E: TGpEvent) begin Inc(DocScrollCount); end);
+      Scroller.AddEventListener('scroll',
+        procedure(const E: TGpEvent) begin Inc(ContainerScrollCount); end);
+
+      VP.AttachToDocument(Doc);
+      Check(VP.RootBox <> nil, 'layout built on attach');
+      Check(VP.Document = Doc, 'viewport document');
+      Check(SE.ClientWidth = 200, 'scrolling element clientWidth = viewport width');
+      Check(SE.ClientHeight = 120, 'scrolling element clientHeight = viewport height');
+      Check(SE.ScrollHeight > 400, 'scrolling element scrollHeight covers content');
+      Check(A.ClientWidth = 100, 'a clientWidth');
+      Check(A.ClientHeight = 50, 'a clientHeight');
+      Check(Scroller.ClientHeight = 60, 'scroller clientHeight');
+      Check(Scroller.ScrollHeight >= 200, 'scroller scrollHeight covers kids');
+      Check(Scroller.ScrollTopMax >= 140, 'scroller scrollTopMax');
+
+      // Hit testing (body margin 8px from the UA sheet).
+      Check(VP.ElementFromPoint(20, 15) = Inner, 'hit inner');
+      Check(VP.ElementFromPoint(90, 10) = A, 'hit a outside inner');
+      Check(VP.ElementFromPoint(20, 70) = B, 'hit b');
+      Check(Doc.ElementFromPoint(20, 15) = Inner, 'document elementFromPoint delegates');
+      All := VP.ElementsFromPoint(20, 15);
+      Check((Length(All) >= 3) and (All[0] = Inner) and (All[1] = A), 'elementsFromPoint order');
+      Check(Doc.ElementsFromPoint(20, 15)[0] = Inner, 'document elementsFromPoint delegates');
+
+      var R := VP.BoundingRectFor(Inner);
+      // Top is 8 (not 8+5): margin-top collapses through #a/body (37.a).
+      Check(Near(R.Left, 18) and Near(R.Top, 8) and Near(R.Width, 50) and Near(R.Height, 20),
+        'bounding rect inner');
+
+      Inner.AddEventListener('mousedown',
+        procedure(const E: TGpEvent) begin Inc(MouseDownCount); end);
+      Check(VP.DispatchPointerAt('mousedown', 20, 15), 'pointer dispatch handled');
+      Check(MouseDownCount = 1, 'mousedown reached hit element');
+
+      // Document scrolling with clamping + event.
+      VP.ScrollTo(0, 100000);
+      Check(VP.Scroll.Top = SE.ScrollTopMax, 'document scroll clamps to max');
+      Check(VP.Scroll.Top > 200, 'document scroll range large');
+      Check(DocScrollCount = 1, 'scroll event on scrolling element');
+      VP.ScrollTo(0, 50);
+      Check(Near(VP.Scroll.Top, 50), 'scroll to 50');
+      Check(VP.ElementFromPoint(20, 25) = B, 'hit test accounts document scroll');
+      Check(Near(VP.BoundingRectFor(Inner).Top, 8 - 50), 'client rect shifted by scroll');
+      VP.ScrollBy(0, 20);
+      Check(Near(VP.Scroll.Top, 70), 'scrollBy');
+      VP.ScrollTo(0, 0);
+      Check(Near(VP.Scroll.Top, 0), 'scroll back to top');
+
+      // Container scrolling persists across relayout (DOM field -> box).
+      Check(VP.ScrollContainerTo(Scroller, 0, 9999), 'container scroll ok');
+      Check(Scroller.ScrollTop = Scroller.ScrollTopMax, 'container scroll clamps');
+      Check(ContainerScrollCount = 1, 'container scroll event');
+      VP.Relayout; // container scroll applies at layout time (37.g)
+      var BeforeTop := VP.BoundingRectFor(K1).Top;
+      Check(BeforeTop < 100, 'scrolled kids shifted up');
+      VP.Relayout;
+      Check(Near(VP.BoundingRectFor(K1).Top, BeforeTop), 'container scroll persists relayout');
+      Check(VP.ScrollContainerTo(Scroller, 0, 0), 'container scroll reset');
+      VP.Relayout;
+
+      // scrollIntoView (align top) via the DOM method + hook.
+      Tall.ScrollIntoView(True);
+      Check(VP.Scroll.Top > 0, 'scrollIntoView scrolled the document');
+      Check(Near(VP.BoundingRectFor(Tall).Top, 0), 'align-top puts element at viewport top');
+      VP.ScrollTo(0, 0);
+
+      // Resize: relayout + resize event + new client size.
+      VP.Resize(300, 400);
+      Check(ResizeCount = 1, 'resize event fired');
+      Check(SE.ClientWidth = 300, 'clientWidth follows resize');
+      Check(SE.ClientHeight = 400, 'clientHeight follows resize');
+      Check(VP.RootBox <> nil, 'relayout on resize');
+
+      // Zoom halves the CSS viewport (physical size constant).
+      VP.SetZoom(2);
+      Check(Near(VP.WidthCss, 150) and Near(VP.Zoom, 2), 'zoom rescales css viewport');
+      Check(ResizeCount = 2, 'zoom fires resize');
+
+      // DPI change relayouts and fires resize.
+      VP.Dpi := TGpDpi.Create(192);
+      Check(Near(VP.Dpi.ScaleFactor, 2), 'dpi set');
+      Check(ResizeCount = 3, 'dpi change fires resize');
+      Check(VP.RootBox <> nil, 'layout alive after dpi change');
+    finally
+      VP.DetachDocument;
+      VP.Free;
+    end;
+    Check(Doc.ElementFromPoint(20, 15) = nil, 'detach clears hit-test hook');
+  finally
+    Doc.Free;
+  end;
+
+  // Pointer dispatch focuses via mousedown default (51+52 integration).
+  Doc := TGpDocument.Parse('<body><button id="btn" style="width:80px;height:40px;">B</button></body>');
+  try
+    VP := TGpViewport.Create(200, 120);
+    try
+      VP.AttachToDocument(Doc);
+      var Btn := Doc.GetElementById('btn');
+      var BR := VP.BoundingRectFor(Btn);
+      Check(BR.Width > 0, 'button has rect');
+      Check(VP.DispatchPointerAt('mousedown', BR.Left + 10, BR.Top + 10), 'pointer at button');
+      Check(Doc.ActiveElement = Btn, 'mousedown at button focuses it');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
+  Writeln('GpViewport52Tests PASS');
+end.

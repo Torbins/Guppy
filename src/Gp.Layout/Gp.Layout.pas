@@ -888,6 +888,13 @@ begin
   B.FElement := ATree.Element;
   B.FSourceNode := ATree.Node;
   B.FStyle := ATree.Style;
+  // 52: element scroll offsets seed the box (applied at layout time for
+  // overflow containers, 37.g).
+  if ATree.Element <> nil then
+  begin
+    B.FScrollLeft := ATree.Element.ScrollLeft;
+    B.FScrollTop := ATree.Element.ScrollTop;
+  end;
   B.FKind := BoxKindForStyle(ATree.Style, ATree.Element);
   if B.FKind = gpBoxNone then
     Exit(B); // display:none -> caller prunes/releases; no children built
@@ -3250,12 +3257,18 @@ begin
   // layout time (the box's own rect is unaffected).
   if (ABox.FScrollLeft <> 0) or (ABox.FScrollTop <> 0) then
   begin
-    var OvV := StyleLowerOf(S, 'overflow');
-    if (OvV = 'scroll') or (OvV = 'auto') or (OvV = 'hidden') or (OvV = 'clip') then
-    begin
+    // Per-axis overflow (52): longhands win, shorthand is the fallback.
+    var OvAll := StyleLowerOf(S, 'overflow');
+    var OvX := StyleLowerOf(S, 'overflow-x');
+    var OvY := StyleLowerOf(S, 'overflow-y');
+    if OvX = '' then
+      OvX := OvAll;
+    if OvY = '' then
+      OvY := OvAll;
+    if (OvX = 'scroll') or (OvX = 'auto') or (OvX = 'hidden') or (OvX = 'clip') then
       ContentX := ContentX - ABox.FScrollLeft;
+    if (OvY = 'scroll') or (OvY = 'auto') or (OvY = 'hidden') or (OvY = 'clip') then
       ContentY := ContentY - ABox.FScrollTop;
-    end;
   end;
   CurY := ContentY;
 

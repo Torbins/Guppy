@@ -234,6 +234,12 @@ type
     property Valid: Boolean index 10 read GetFlag;
   end;
 
+  // Viewport hooks (52): installed by TGpViewport; the DOM delegates
+  // scrollIntoView/elementFromPoint(s) through them when present.
+  TGpScrollIntoViewHook = reference to procedure(AElement: TGpElement; AAlignToTop: Boolean);
+  TGpElementFromPointHook = reference to function(AX, AY: Double): TGpElement;
+  TGpElementsFromPointHook = reference to function(AX, AY: Double): TArray<TGpElement>;
+
   // Script execution seam (50): the load pipeline calls the document's
   // executor for parser-inserted scripts; the JS bindings install one
   // that runs the source in the document's realm. ABaseUrl is the
@@ -1077,6 +1083,9 @@ type
     // changes are not DOM mutations).
     FCustomValidityMessage: string; // setCustomValidity storage (51)
     FValidityObj: TGpValidityState; // owned, lazy (51)
+    FScrollLeft, FScrollTop: Double; // scroll offsets (52)
+    FClientWidth, FClientHeight: Double; // layout-synced metrics (52)
+    FScrollWidthM, FScrollHeightM: Double; // layout-synced metrics (52)
     FHovered: Boolean;
     FActive: Boolean;
     FFocused: Boolean;
@@ -1158,16 +1167,29 @@ type
     function GetZeroInt: Integer;
     function GetOneDouble: Double;
     function GetNilObject: TObject;
-    property ScrollTop: Double read GetZeroDouble write SetIgnoredDouble;
-    property ScrollLeft: Double read GetZeroDouble write SetIgnoredDouble;
-    property ScrollWidth: Integer read GetZeroInt;
-    property ScrollHeight: Integer read GetZeroInt;
+    // Scroll offsets + layout-synced metrics (52). Sizes are 0 until a
+    // TGpViewport layout syncs them; setters clamp at 0 (max clamping is
+    // the viewport's job at scroll time).
+    function GetScrollTop: Double;
+    procedure SetScrollTop(const AValue: Double);
+    function GetScrollLeft: Double;
+    procedure SetScrollLeft(const AValue: Double);
+    function GetScrollWidth: Integer;
+    function GetScrollHeight: Integer;
+    function GetClientWidth: Integer;
+    function GetClientHeight: Integer;
+    function GetScrollTopMax: Double;
+    function GetScrollLeftMax: Double;
+    property ScrollTop: Double read GetScrollTop write SetScrollTop;
+    property ScrollLeft: Double read GetScrollLeft write SetScrollLeft;
+    property ScrollWidth: Integer read GetScrollWidth;
+    property ScrollHeight: Integer read GetScrollHeight;
     property ClientTop: Integer read GetZeroInt;
     property ClientLeft: Integer read GetZeroInt;
-    property ClientWidth: Integer read GetZeroInt;
-    property ClientHeight: Integer read GetZeroInt;
-    property ScrollTopMax: Double read GetZeroDouble;
-    property ScrollLeftMax: Double read GetZeroDouble;
+    property ClientWidth: Integer read GetClientWidth;
+    property ClientHeight: Integer read GetClientHeight;
+    property ScrollTopMax: Double read GetScrollTopMax;
+    property ScrollLeftMax: Double read GetScrollLeftMax;
     property CurrentCSSZoom: Double read GetOneDouble;
     property CustomElementRegistry: TObject read GetNilObject;
     function WebkitMatchesSelector(const ASelector: string): Boolean; // = Matches
@@ -1680,6 +1702,9 @@ type
     FBrowsingContextObj: TObject; // owning TGpBrowsingContext, non-owning (49)
     FScriptExecutor: TGpScriptExecutor; // installed by JS bindings / browsing context (50)
     FClipboardSink: IGpClipboardSink; // owned, lazy memory clipboard (51)
+    FScrollIntoViewHook: TGpScrollIntoViewHook; // installed by TGpViewport (52)
+    FElementFromPointHook: TGpElementFromPointHook;
+    FElementsFromPointHook: TGpElementsFromPointHook;
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
     // referenced as TObject here — see TGpStyleSheetList).
@@ -2310,6 +2335,13 @@ procedure GpSetDocumentImportResolver(ADocument: TGpDocument; const AResolver: T
 procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
 function GpElementSheetText(AElement: TGpElement): string;
 function GpElementSheetLoaded(AElement: TGpElement): Boolean;
+// Viewport hooks + layout-synced scroll metrics (52).
+procedure GpSetDocumentViewportHooks(ADocument: TGpDocument;
+  const AScrollIntoView: TGpScrollIntoViewHook;
+  const AElementFromPoint: TGpElementFromPointHook;
+  const AElementsFromPoint: TGpElementsFromPointHook);
+procedure GpSetElementScrollMetrics(AElement: TGpElement;
+  AClientW, AClientH, AScrollW, AScrollH: Double);
 
 implementation
 
@@ -6975,6 +7007,98 @@ begin
   // scrolling is 52
 end;
 
+function TGpElement.GetScrollTop: Double;
+begin
+  Result := FScrollTop;
+end;
+
+procedure TGpElement.SetScrollTop(const AValue: Double);
+var
+  V: Double;
+begin
+  V := AValue;
+  if V < 0 then
+    V := 0;
+  if V <> FScrollTop then
+  begin
+    FScrollTop := V;
+    NotifyStateChanged;
+  end;
+end;
+
+function TGpElement.GetScrollLeft: Double;
+begin
+  Result := FScrollLeft;
+end;
+
+procedure TGpElement.SetScrollLeft(const AValue: Double);
+var
+  V: Double;
+begin
+  V := AValue;
+  if V < 0 then
+    V := 0;
+  if V <> FScrollLeft then
+  begin
+    FScrollLeft := V;
+    NotifyStateChanged;
+  end;
+end;
+
+function TGpElement.GetScrollWidth: Integer;
+begin
+  if FScrollWidthM > 0 then
+    Result := Round(FScrollWidthM)
+  else
+    Result := Round(FClientWidth);
+end;
+
+function TGpElement.GetScrollHeight: Integer;
+begin
+  if FScrollHeightM > 0 then
+    Result := Round(FScrollHeightM)
+  else
+    Result := Round(FClientHeight);
+end;
+
+function TGpElement.GetClientWidth: Integer;
+begin
+  Result := Round(FClientWidth);
+end;
+
+function TGpElement.GetClientHeight: Integer;
+begin
+  Result := Round(FClientHeight);
+end;
+
+function TGpElement.GetScrollTopMax: Double;
+begin
+  Result := GetScrollHeight - GetClientHeight;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function TGpElement.GetScrollLeftMax: Double;
+begin
+  Result := GetScrollWidth - GetClientWidth;
+  if Result < 0 then
+    Result := 0;
+end;
+
+procedure FireElementScrollEvent(AElement: TGpElement);
+var
+  Ev: TGpEvent;
+begin
+  if AElement = nil then
+    Exit;
+  Ev := TGpEvent.Create('scroll', True, False, False);
+  try
+    AElement.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
 function TGpElement.GetZeroInt: Integer;
 begin
   Result := 0;
@@ -7097,19 +7221,36 @@ begin
 end;
 
 procedure TGpElement.ScrollIntoView(AAlignToTop: Boolean);
+var
+  Doc: TGpDocument;
 begin
+  // Delegates to the attached TGpViewport (52); without one there is no
+  // layout to scroll against (staged no-op).
+  Doc := OwnerDocument;
+  if (Doc <> nil) and Assigned(Doc.FScrollIntoViewHook) then
+    Doc.FScrollIntoViewHook(Self, AAlignToTop);
 end;
 
 procedure TGpElement.Scroll(AX, AY: Double);
 begin
+  ScrollTo(AX, AY);
 end;
 
 procedure TGpElement.ScrollTo(AX, AY: Double);
+var
+  OldL, OldT: Double;
 begin
+  OldL := FScrollLeft;
+  OldT := FScrollTop;
+  ScrollLeft := AX;
+  ScrollTop := AY;
+  if (FScrollLeft <> OldL) or (FScrollTop <> OldT) then
+    FireElementScrollEvent(Self);
 end;
 
 procedure TGpElement.ScrollBy(AX, AY: Double);
 begin
+  ScrollTo(FScrollLeft + AX, FScrollTop + AY);
 end;
 
 procedure TGpElement.RequestFullscreen;
@@ -9604,6 +9745,31 @@ begin
   Result := (AElement <> nil) and AElement.FHasSheetText;
 end;
 
+procedure GpSetDocumentViewportHooks(ADocument: TGpDocument;
+  const AScrollIntoView: TGpScrollIntoViewHook;
+  const AElementFromPoint: TGpElementFromPointHook;
+  const AElementsFromPoint: TGpElementsFromPointHook);
+begin
+  if ADocument <> nil then
+  begin
+    ADocument.FScrollIntoViewHook := AScrollIntoView;
+    ADocument.FElementFromPointHook := AElementFromPoint;
+    ADocument.FElementsFromPointHook := AElementsFromPoint;
+  end;
+end;
+
+procedure GpSetElementScrollMetrics(AElement: TGpElement;
+  AClientW, AClientH, AScrollW, AScrollH: Double);
+begin
+  if AElement <> nil then
+  begin
+    AElement.FClientWidth := AClientW;
+    AElement.FClientHeight := AClientH;
+    AElement.FScrollWidthM := AScrollW;
+    AElement.FScrollHeightM := AScrollH;
+  end;
+end;
+
 { ---- clipboard (51) ---- }
 
 function TGpMemoryClipboard.GetText: string;
@@ -10547,11 +10713,15 @@ end;
 function TGpDocument.ElementFromPoint(AX, AY: Double): TGpElement;
 begin
   Result := nil;
+  if Assigned(FElementFromPointHook) then
+    Result := FElementFromPointHook(AX, AY);
 end;
 
 function TGpDocument.ElementsFromPoint(AX, AY: Double): TGpElementList;
 begin
   Result := nil;
+  if Assigned(FElementsFromPointHook) then
+    Result := FElementsFromPointHook(AX, AY);
 end;
 
 function TGpDocument.GetAnimations: TArray<TObject>;
