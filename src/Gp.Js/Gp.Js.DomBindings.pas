@@ -38,7 +38,8 @@ uses
   Gp.Js.GC,
   Gp.Js.Realm,
   Gp.Js.Value,
-  Gp.Net;
+  Gp.Net,
+  Gp.BrowsingContext; // 49: session-history sync + hook-routed navigation
 
 const
   GpJsDomBindingsUnitVersion = 1;
@@ -320,6 +321,14 @@ type
       const AProto: IGpJsObject): Boolean;
     function CurrentLocationUrl(out AUrl: TGpUrl): Boolean;
     function ResolveHref(const ARef: string; out AHref: string): Boolean;
+    // Step 49: owning browsing context (nil without one) and best-effort
+    // session-history sync for JS history ops. JS arrays stay authoritative
+    // for history.state values; the context mirrors URLs/entries and its
+    // traversal fires popstate (reaching JS listeners via the event bridge).
+    function BrowsingCtx: TGpBrowsingContext;
+    procedure SyncCtxPush(const AHref: string);
+    procedure SyncCtxReplace(const AHref: string);
+    procedure SyncCtxGo(const ADelta: Integer);
     procedure SyncParamsFromUrl(const AHolder: TUrlHolder);
     procedure SyncUrlFromParams(const AHolder: TUrlHolder);
     function WrapNodeInternal(ANode: TGpNode): TGpJsValue;
@@ -1291,6 +1300,40 @@ end;
 function TGpJsDomBindingState.CurrentLocationUrl(out AUrl: TGpUrl): Boolean;
 begin
   Result := ParseAbsoluteUrl(FLocationHref, AUrl);
+end;
+
+function TGpJsDomBindingState.BrowsingCtx: TGpBrowsingContext;
+begin
+  Result := nil;
+  if (FDocument <> nil) and not FDisposed then
+    Result := TGpBrowsingContext(GpDocumentBrowsingContext(FDocument));
+end;
+
+procedure TGpJsDomBindingState.SyncCtxPush(const AHref: string);
+var
+  Ctx: TGpBrowsingContext;
+begin
+  Ctx := BrowsingCtx;
+  if Ctx <> nil then
+    Ctx.PushSameDocumentEntry(AHref);
+end;
+
+procedure TGpJsDomBindingState.SyncCtxReplace(const AHref: string);
+var
+  Ctx: TGpBrowsingContext;
+begin
+  Ctx := BrowsingCtx;
+  if Ctx <> nil then
+    Ctx.ReplaceCurrentEntryUrl(AHref);
+end;
+
+procedure TGpJsDomBindingState.SyncCtxGo(const ADelta: Integer);
+var
+  Ctx: TGpBrowsingContext;
+begin
+  Ctx := BrowsingCtx;
+  if (Ctx <> nil) and (ADelta <> 0) then
+    Ctx.Go(ADelta);
 end;
 
 function TGpJsDomBindingState.ResolveHref(const ARef: string;
@@ -3428,11 +3471,23 @@ begin
     begin
       if ResolveHref(S, Href) then
       begin
-        FLocationHref := Href;
-        if FDocument <> nil then
+        // Step 49: with a browsing context the navigation goes through its
+        // hook (the context then owns the new document; these bindings are
+        // stale afterwards and the embedder reinstalls them). Without one,
+        // keep the staged local behavior + PendingNavigationUrl sink.
+        if (FDocument <> nil) and
+           GpRequestDocumentNavigation(FDocument, Href, '', FLocationHref) then
         begin
-          FDocument.URL := Href;
-          FDocument.PendingNavigationUrl := Href;
+          FLocationHref := Href;
+        end
+        else
+        begin
+          FLocationHref := Href;
+          if FDocument <> nil then
+          begin
+            FDocument.URL := Href;
+            FDocument.PendingNavigationUrl := Href;
+          end;
         end;
       end
       else
@@ -3598,8 +3653,22 @@ begin
       out AResult: TGpJsValue): Boolean
     var
       Setter: TGpJsNativeFunc;
+      UrlStr, Href: string;
     begin
       AResult := TGpJsValue.MakeUndefined;
+      // Step 49: with a browsing context, replace navigates with the
+      // replace kind instead of pushing a new entry.
+      if (FDocument <> nil) and not FDisposed and
+         GpHasDocumentNavigationHook(FDocument) then
+      begin
+        if not StrArg(AArgs, 0, UrlStr) then
+          Exit(False);
+        if not ResolveHref(UrlStr, Href) then
+          Exit(ThrowNamed('TypeError', 'Invalid URL'));
+        GpRequestDocumentNavigation(FDocument, Href, '', FLocationHref, gpNavKindReplace);
+        FLocationHref := Href;
+        Exit(True);
+      end;
       Setter := LocationSetterFor('href');
       Result := Setter(AThis, AArgs, AResult);
       if Result and (FDocument <> nil) then
@@ -3612,7 +3681,7 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
       if (FDocument <> nil) and not FDisposed then
-        FDocument.PendingNavigationUrl := FLocationHref;
+        GpRequestDocumentNavigation(FDocument, FLocationHref, '', FLocationHref, gpNavKindReload);
     end, 0);
   DefMethod(FLocationObj, 'toString',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -3672,6 +3741,7 @@ begin
       FLocationHref := Href;
       if FDocument <> nil then
         FDocument.URL := Href;
+      SyncCtxPush(Href);
     end, 3);
   DefMethod(FHistoryObj, 'replaceState',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -3701,6 +3771,7 @@ begin
       FLocationHref := Href;
       if FDocument <> nil then
         FDocument.URL := Href;
+      SyncCtxReplace(Href);
     end, 3);
   DefMethod(FHistoryObj, 'back',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -3714,6 +3785,7 @@ begin
         FLocationHref := FHistoryUrls[FHistoryIndex];
         if FDocument <> nil then
           FDocument.URL := FLocationHref;
+        SyncCtxGo(-1);
       end;
     end, 0);
   DefMethod(FHistoryObj, 'forward',
@@ -3728,6 +3800,7 @@ begin
         FLocationHref := FHistoryUrls[FHistoryIndex];
         if FDocument <> nil then
           FDocument.URL := FLocationHref;
+        SyncCtxGo(1);
       end;
     end, 0);
   DefMethod(FHistoryObj, 'go',
@@ -3749,6 +3822,7 @@ begin
         FLocationHref := FHistoryUrls[NI];
         if FDocument <> nil then
           FDocument.URL := FLocationHref;
+        SyncCtxGo(Delta);
       end;
     end, 0);
 

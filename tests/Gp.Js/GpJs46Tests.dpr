@@ -46,6 +46,11 @@ uses
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
   Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
+  Gp.Stream in '..\..\src\Gp.Base\Gp.Stream.pas',
+  Gp.MimeType in '..\..\src\Gp.Base\Gp.MimeType.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
+  Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
+  Gp.BrowsingContext in '..\..\src\Gp.Web\Gp.BrowsingContext.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
@@ -176,6 +181,35 @@ begin
     Result := False
   else
     AResp.Body := TGpTextEncoding.Utf8.Encode('hello fetch');
+end;
+
+{ Canned sink for the step-49 browsing-context phase below. }
+type
+  TGp49Sink = class(TInterfacedObject, IGpHttpSink)
+  public
+    function Send(const ARequest: TGpRequest;
+      const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+  end;
+
+function TGp49Sink.Send(const ARequest: TGpRequest;
+  const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+var
+  Resp: TGpResponse;
+begin
+  Resp := Default(TGpResponse);
+  Resp.StatusCode := 200;
+  Resp.StatusText := 'OK';
+  Resp.Url := ARequest.Url;
+  Resp.Headers := Default(TGpHeaders);
+  Resp.Headers.Add('Content-Type', 'text/html');
+  Resp.Body := TGpTextEncoding.Utf8.Encode(
+    '<title>ctx49</title><p>' + ARequest.Url.Serialize + '</p>');
+  Result := TGpResult<TGpResponse, TGpNetError>.Ok(Resp);
+end;
+
+function TGp49SinkFactory: IGpHttpSink;
+begin
+  Result := TGp49Sink.Create;
 end;
 
 begin
@@ -565,6 +599,60 @@ begin
     Bindings.Free;
     Doc.Free;
     Realm.Free;
+  end;
+
+  // ---- step 49: browsing-context integration ----
+  var Loader49 := TGpLoader.Create(TGp49SinkFactory);
+  var Ctx49 := TGpBrowsingContext.Create(Loader49);
+  try
+    Check(Ctx49.Navigate('https://example.test/start').IsOk, '49 ctx navigate start');
+    Realm := TGpJsRealm.Create;
+    Doc := Ctx49.Document; // owned by Ctx49; freed with it below
+    Bindings := TGpJsDomBindings.Create(Realm, Doc, FetchHandler);
+    Env := TGpJsEnvironment.Create(Realm);
+    try
+      Bindings.Install;
+      ExecOk('var pops = 0;');
+      ExecOk('window.addEventListener(''popstate'', function() { pops = pops + 1; });');
+      CheckNum('history.length', 1, '49 js history initial length');
+      ExecOk('history.pushState({n: 7}, '''', ''/next'');');
+      CheckNum('history.state.n', 7, '49 js pushState state');
+      Check(Ctx49.HistoryLength = 3, '49 ctx history length after pushState');
+      Check(Ctx49.Url = 'https://example.test/next', '49 ctx URL after pushState');
+      Check(Ctx49.HistoryIndex = 2, '49 ctx index after pushState');
+      ExecOk('history.back();');
+      CheckStr('location.pathname', '/start', '49 js back pathname');
+      Check(Ctx49.HistoryIndex = 1, '49 ctx index after js back');
+      Check(Ctx49.Url = 'https://example.test/start', '49 ctx URL after js back');
+      CheckNum('pops', 1, '49 popstate fired by ctx traversal');
+      ExecOk('history.forward();');
+      CheckNum('pops', 2, '49 popstate on js forward');
+      CheckStr('location.pathname', '/next', '49 js forward pathname');
+      ExecOk('history.replaceState({n: 8}, '''', ''/replaced'');');
+      Check(Ctx49.Url = 'https://example.test/replaced', '49 ctx URL after replaceState');
+      Check(Ctx49.HistoryLength = 3, '49 ctx length after replaceState');
+      // Full navigations route through the context hook (49).
+      ExecOk('location.assign(''/assigned'');');
+      Check(Ctx49.Url = 'https://example.test/assigned', '49 ctx URL after assign');
+      Check(Ctx49.HistoryLength = 4, '49 ctx length after assign');
+      CheckStr('location.pathname', '/assigned', '49 js location after assign');
+      ExecOk('location.replace(''/replaced2'');');
+      Check(Ctx49.Url = 'https://example.test/replaced2', '49 ctx URL after location.replace');
+      Check(Ctx49.HistoryLength = 4, '49 ctx length after location.replace');
+      ExecOk('location.reload();');
+      Check(Ctx49.Url = 'https://example.test/replaced2', '49 ctx URL after reload');
+      Check(Ctx49.HistoryLength = 4, '49 ctx length after reload');
+    finally
+      Env := nil;
+      Bindings.Free;
+      Bindings := nil;
+      Realm.Free;
+      Realm := nil;
+      Doc := nil; // owned by Ctx49
+    end;
+  finally
+    Ctx49.Free;
+    Loader49.Free;
   end;
   Writeln('GpJs46Tests PASS');
 end.

@@ -188,6 +188,22 @@ type
 
   TGpDocumentFragment = class;
 
+  // Navigation seam (49): a browsing context installs a hook on every
+  // document it owns; activation behavior (anchor/form/JS location) calls
+  // GpRequestDocumentNavigation, which falls back to the document's
+  // PendingNavigationUrl sink (28.e) when no hook is installed. Free
+  // functions keep this off TGpDocument's WebIDL-visible surface.
+  TGpNavigationKind = (gpNavKindNavigate, gpNavKindReplace, gpNavKindReload);
+
+  TGpNavigationRequest = record
+    Url: string;      // already resolved absolute by the caller
+    Target: string;   // raw target attribute ('' = _self)
+    Referrer: string;
+    Kind: TGpNavigationKind;
+  end;
+
+  TGpNavigationHook = reference to procedure(const ARequest: TGpNavigationRequest);
+
   TGpNodeList = TArray<TGpNode>;
 
   TGpElementList = TArray<TGpElement>;
@@ -1569,7 +1585,9 @@ type
     FURL: string;
     FWindow: TGpEventTarget; // lazily created window event target (28.d)
     FSelection: TGpSelection; // owned, lazy (39.e)
-    FPendingNavigationUrl: string; // staged navigation sink (28.e; real navigation is 49)
+    FPendingNavigationUrl: string; // navigation sink fallback (28.e) when no browsing context hook (49)
+    FNavigationHook: TGpNavigationHook; // installed by the owning TGpBrowsingContext (49)
+    FBrowsingContextObj: TObject; // owning TGpBrowsingContext, non-owning (49)
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
     // referenced as TObject here — see TGpStyleSheetList).
@@ -1652,9 +1670,10 @@ type
     // Window event target at the top of every dispatch path in this
     // document (28.d; lazily created, document-owned).
     property WindowTarget: TGpEventTarget read GetWindowTarget;
-    // Staged navigation sink: activation behavior (anchor click, form
-    // submission) records the resolved URL here until browsing-context
-    // navigation exists (49).
+    // Navigation sink fallback: activation behavior (anchor click, form
+    // submission) records the resolved URL here when the document has no
+    // browsing context (49; with one, GpRequestDocumentNavigation routes
+    // through the context hook instead).
     property PendingNavigationUrl: string read FPendingNavigationUrl write FPendingNavigationUrl;
     // ---- Document (W1). Browsing-context-dependent members are staged:
     // location/defaultView (W7), cookies (49/57), focus/selection (51,
@@ -2156,6 +2175,19 @@ function GpDomMutationSerial: UInt64;
 
 function GpRegisterDomInvalidationHook(AHook: TGpDomInvalidationHook): Integer;
 procedure GpUnregisterDomInvalidationHook(AId: Integer);
+
+// Browsing-context navigation seam (49). GpSetDocumentNavigationHook
+// installs the owning context's hook (nil clears). GpRequestDocument-
+// Navigation dispatches through the hook when present and returns True;
+// otherwise it records the URL in PendingNavigationUrl (28.e fallback)
+// and returns False. The TGpBrowsingContext back-pointer is set by the
+// owning context so JS bindings can sync JS history with session history.
+procedure GpSetDocumentNavigationHook(ADocument: TGpDocument; const AHook: TGpNavigationHook);
+function GpHasDocumentNavigationHook(ADocument: TGpDocument): Boolean;
+function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget, AReferrer: string;
+  AKind: TGpNavigationKind = gpNavKindNavigate): Boolean;
+procedure GpSetDocumentBrowsingContext(ADocument: TGpDocument; AContext: TObject);
+function GpDocumentBrowsingContext(ADocument: TGpDocument): TObject;
 
 implementation
 
@@ -9207,6 +9239,51 @@ begin
   if FWindow = nil then
     FWindow := TGpWindowEventTarget.Create;
   Result := FWindow;
+end;
+
+procedure GpSetDocumentNavigationHook(ADocument: TGpDocument; const AHook: TGpNavigationHook);
+begin
+  if ADocument <> nil then
+    ADocument.FNavigationHook := AHook;
+end;
+
+function GpHasDocumentNavigationHook(ADocument: TGpDocument): Boolean;
+begin
+  Result := (ADocument <> nil) and Assigned(ADocument.FNavigationHook);
+end;
+
+function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget, AReferrer: string;
+  AKind: TGpNavigationKind): Boolean;
+var
+  Req: TGpNavigationRequest;
+begin
+  Result := False;
+  if ADocument = nil then
+    Exit;
+  if Assigned(ADocument.FNavigationHook) then
+  begin
+    Req.Url := AUrl;
+    Req.Target := ATarget;
+    Req.Referrer := AReferrer;
+    Req.Kind := AKind;
+    ADocument.FNavigationHook(Req);
+    Result := True;
+  end
+  else
+    ADocument.FPendingNavigationUrl := AUrl;
+end;
+
+procedure GpSetDocumentBrowsingContext(ADocument: TGpDocument; AContext: TObject);
+begin
+  if ADocument <> nil then
+    ADocument.FBrowsingContextObj := AContext;
+end;
+
+function GpDocumentBrowsingContext(ADocument: TGpDocument): TObject;
+begin
+  Result := nil;
+  if ADocument <> nil then
+    Result := ADocument.FBrowsingContextObj;
 end;
 
 procedure TGpDocument.FinishParsing;

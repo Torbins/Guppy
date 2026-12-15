@@ -1725,7 +1725,9 @@ begin
     else
       Result.HasPort := False;
     if Result.HasPort then
-      Result.Port := FParts.Port;
+      Result.Port := FParts.Port
+    else
+      Result.Port := -1; // normalized: explicit default port == no port
   end;
 end;
 

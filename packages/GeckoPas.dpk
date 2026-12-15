@@ -67,6 +67,7 @@ contains
   Gp.Events in '..\src\Gp.Events\Gp.Events.pas',
   Gp.Net in '..\src\Gp.Net\Gp.Net.pas',
   Gp.Loader in '..\src\Gp.Net\Gp.Loader.pas',
+  Gp.BrowsingContext in '..\src\Gp.Web\Gp.BrowsingContext.pas',
   Gp.Net.Sink.HttpClient in '..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas';
 
 end.

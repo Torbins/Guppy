@@ -16,6 +16,10 @@ uses
   System.SysUtils, Gp.Dom, Gp.Events;
 
 type
+  // Frame load seam (49): installed by the TGpBrowsingContext that owns
+  // this frame element; src/srcdoc setters report the new raw attribute
+  // value through it. ASrcDoc selects the srcdoc document algorithm.
+  TGpFrameLoadHook = reference to procedure(const ASource: string; ASrcDoc: Boolean);
 
     // Tag-specific element interfaces (26.b), created by CreateForTag for
   // HTML-namespace elements. Reflected attributes not listed here (form,
@@ -1161,6 +1165,11 @@ type
 
   TGpHTMLFrameElement = class(TGpElement)
   private
+    // Browsing context attachment (49); managed via the Gp*FrameContext
+    // free functions below. All pointers non-owning (context owns its docs).
+    FContentDocument: TGpDocument;
+    FContentWindow: TObject;
+    FFrameLoadHook: TGpFrameLoadHook;
     function GetScrolling: string;
     procedure SetScrolling(const AValue: string);
     function GetSrc: string;
@@ -1267,6 +1276,11 @@ type
 
   TGpHTMLIFrameElement = class(TGpElement)
   private
+    // Browsing context attachment (49); managed via the Gp*FrameContext
+    // free functions below. All pointers non-owning (context owns its docs).
+    FContentDocument: TGpDocument;
+    FContentWindow: TObject;
+    FFrameLoadHook: TGpFrameLoadHook;
     function GetSrc: string;
     procedure SetSrc(const AValue: string);
     function GetSrcDoc: string;
@@ -2113,6 +2127,17 @@ type
 function GpCreateHtmlElementForTag(const ATagName: string;
   const ANamespaceURI: string = ''): TGpElement;
 
+// Frame browsing-context attachment (49). AContext is the owning
+// TGpBrowsingContext (stored as TObject to avoid a unit cycle);
+// ADocument is its current document. Detach clears all three slots.
+// The frame element must not be freed while attached.
+procedure GpAttachFrameContext(AElement: TGpElement; AContext: TObject; ADocument: TGpDocument;
+  const ALoadHook: TGpFrameLoadHook);
+procedure GpDetachFrameContext(AElement: TGpElement);
+procedure GpSetFrameContentDocument(AElement: TGpElement; ADocument: TGpDocument);
+function GpFrameContentDocument(AElement: TGpElement): TGpDocument;
+function GpFrameContextObject(AElement: TGpElement): TObject;
+
 implementation
 
 uses
@@ -2755,8 +2780,9 @@ var
   Doc: TGpDocument;
   Href: string;
 begin
-  // 28.e: follow the link (staged: recorded on the document until
-  // browsing-context navigation exists, step 49).
+  // 28.e/49: follow the link through the document's browsing-context
+  // hook when present; GpRequestDocumentNavigation falls back to the
+  // PendingNavigationUrl sink without one.
   if (AEvent = nil) or (AEvent.&Type <> 'click') then
     Exit;
   Href := GetHref;
@@ -2765,7 +2791,7 @@ begin
   Visited := True; // 31.a: activation puts the link in history
   Doc := OwnerDocument;
   if Doc <> nil then
-    Doc.PendingNavigationUrl := Href;
+    GpRequestDocumentNavigation(Doc, Href, Target, Doc.URL);
 end;
 
 procedure TGpHTMLAnchorElement.SetHref(const AValue: string);
@@ -4069,7 +4095,11 @@ function TGpHTMLFrameElement.GetSrc: string;
 begin Result := ResolvedURLAttr(Self, 'src'); end;
 
 procedure TGpHTMLFrameElement.SetSrc(const AValue: string);
-begin ReflectSetString(Self, 'src', AValue); end;
+begin
+  ReflectSetString(Self, 'src', AValue);
+  if Assigned(FFrameLoadHook) then
+    FFrameLoadHook(AValue, False);
+end;
 
 function TGpHTMLFrameElement.GetFrameBorder: string;
 begin Result := ReflectString(Self, 'frameborder'); end;
@@ -4159,13 +4189,21 @@ function TGpHTMLIFrameElement.GetSrc: string;
 begin Result := ResolvedURLAttr(Self, 'src'); end;
 
 procedure TGpHTMLIFrameElement.SetSrc(const AValue: string);
-begin ReflectSetString(Self, 'src', AValue); end;
+begin
+  ReflectSetString(Self, 'src', AValue);
+  if Assigned(FFrameLoadHook) then
+    FFrameLoadHook(AValue, False);
+end;
 
 function TGpHTMLIFrameElement.GetSrcDoc: string;
 begin Result := ReflectString(Self, 'srcdoc'); end;
 
 procedure TGpHTMLIFrameElement.SetSrcDoc(const AValue: string);
-begin ReflectSetString(Self, 'srcdoc', AValue); end;
+begin
+  ReflectSetString(Self, 'srcdoc', AValue);
+  if Assigned(FFrameLoadHook) then
+    FFrameLoadHook(AValue, True);
+end;
 
 function TGpHTMLIFrameElement.GetAllowFullscreen: Boolean;
 begin Result := ReflectBoolAttr(Self, 'allowfullscreen'); end;
@@ -5466,15 +5504,15 @@ var
   Doc: TGpDocument;
   Target: string;
 begin
-  // Legacy submit(): navigates without firing the submit event (28.e).
-  // Staged: no validation, no data construction; real navigation is 49.
+  // Legacy submit(): navigates without firing the submit event (28.e/49).
+  // Staged: no validation, no data construction (51).
   Doc := OwnerDocument;
   if Doc <> nil then
   begin
     Target := Action; // resolved absolute, '' when no action attribute resolves
     if Target = '' then
       Target := Doc.URL;
-    Doc.PendingNavigationUrl := Target;
+    GpRequestDocumentNavigation(Doc, Target, Self.Target, Doc.URL);
   end;
 end;
 
@@ -5485,9 +5523,9 @@ var
   Doc: TGpDocument;
   Target: string;
 begin
-  // 28.e: interactive submission (staged: validation skipped) fires a
-  // cancelable bubbling submit event; unless prevented, navigation is
-  // recorded on the document (real navigation is step 49).
+  // 28.e/49: interactive submission (staged: validation skipped) fires a
+  // cancelable bubbling submit event; unless prevented, navigation goes
+  // through the document's browsing-context hook when present.
   Init := TGpSubmitEventInit.Default;
   Init.Bubbles := True;
   Init.Cancelable := True;
@@ -5505,7 +5543,7 @@ begin
     Target := Action;
     if Target = '' then
       Target := Doc.URL;
-    Doc.PendingNavigationUrl := Target;
+    GpRequestDocumentNavigation(Doc, Target, Self.Target, Doc.URL);
   end;
 end;
 
@@ -5525,22 +5563,70 @@ end;
 
 function TGpHTMLFrameElement.GetContentDocument: TGpDocument;
 begin
-  Result := nil;
+  Result := FContentDocument;
 end;
 
 function TGpHTMLFrameElement.GetContentWindow: TObject;
 begin
-  Result := nil;
+  Result := FContentWindow;
 end;
 
 function TGpHTMLIFrameElement.GetContentDocument: TGpDocument;
 begin
-  Result := nil;
+  Result := FContentDocument;
 end;
 
 function TGpHTMLIFrameElement.GetContentWindow: TObject;
 begin
+  Result := FContentWindow;
+end;
+
+procedure GpAttachFrameContext(AElement: TGpElement; AContext: TObject; ADocument: TGpDocument;
+  const ALoadHook: TGpFrameLoadHook);
+begin
+  if AElement is TGpHTMLIFrameElement then
+  begin
+    TGpHTMLIFrameElement(AElement).FContentWindow := AContext;
+    TGpHTMLIFrameElement(AElement).FContentDocument := ADocument;
+    TGpHTMLIFrameElement(AElement).FFrameLoadHook := ALoadHook;
+  end
+  else if AElement is TGpHTMLFrameElement then
+  begin
+    TGpHTMLFrameElement(AElement).FContentWindow := AContext;
+    TGpHTMLFrameElement(AElement).FContentDocument := ADocument;
+    TGpHTMLFrameElement(AElement).FFrameLoadHook := ALoadHook;
+  end;
+end;
+
+procedure GpDetachFrameContext(AElement: TGpElement);
+begin
+  GpAttachFrameContext(AElement, nil, nil, nil);
+end;
+
+procedure GpSetFrameContentDocument(AElement: TGpElement; ADocument: TGpDocument);
+begin
+  if AElement is TGpHTMLIFrameElement then
+    TGpHTMLIFrameElement(AElement).FContentDocument := ADocument
+  else if AElement is TGpHTMLFrameElement then
+    TGpHTMLFrameElement(AElement).FContentDocument := ADocument;
+end;
+
+function GpFrameContentDocument(AElement: TGpElement): TGpDocument;
+begin
   Result := nil;
+  if AElement is TGpHTMLIFrameElement then
+    Result := TGpHTMLIFrameElement(AElement).FContentDocument
+  else if AElement is TGpHTMLFrameElement then
+    Result := TGpHTMLFrameElement(AElement).FContentDocument;
+end;
+
+function GpFrameContextObject(AElement: TGpElement): TObject;
+begin
+  Result := nil;
+  if AElement is TGpHTMLIFrameElement then
+    Result := TGpHTMLIFrameElement(AElement).FContentWindow
+  else if AElement is TGpHTMLFrameElement then
+    Result := TGpHTMLFrameElement(AElement).FContentWindow;
 end;
 
 function TGpHTMLIFrameElement.GetFeaturePolicy: TObject;
