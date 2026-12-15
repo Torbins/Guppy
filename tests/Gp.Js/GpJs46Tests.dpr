@@ -540,10 +540,14 @@ begin
     V2 := Bindings.WrapNode(Doc.Body);
     Check(V1.IsObject and V2.IsObject and (V1.ObjectValue = V2.ObjectValue),
       'Pascal WrapNode identity');
-    ExecOk('var keepEl = document.body;');
+    // Pin in the realm global scope (the child Env scope is only
+    // traced while executing — the 44.c Pascal-pin contract).
+    Realm.GlobalScope.Define('keepEl', Bindings.WrapNode(Doc.Body));
     Realm.Heap.CollectAll;
     CheckBool('keepEl === document.body', True,
       'rooted wrapper survives CollectAll');
+    CheckStr('keepEl.tagName', 'BODY',
+      'rooted wrapper still functional after CollectAll');
     ExecOk('(function() { var e = document.getElementById(''txt''); })();');
     var CountBefore: Integer := Realm.Heap.RegisteredCount;
     Realm.Heap.CollectAll;

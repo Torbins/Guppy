@@ -2666,7 +2666,11 @@ begin
                 DelObj.TypedArraySetNumber(TaIdx2, TaNum2);
               end
               else
+              begin
                 DelObj.SetByKey(KeyVal, Right);
+                if GpJsHasPendingThrow then
+                  Exit(False);
+              end;
             end;
             Value := Right;
           end
@@ -2749,7 +2753,11 @@ begin
                 DelObj.TypedArraySetNumber(TaIdxW, TaNumW);
               end
               else
+              begin
                 DelObj.SetByKey(KeyVal, NewVal);
+                if GpJsHasPendingThrow then
+                  Exit(False);
+              end;
             end
             else if not Env.Assign(Node.Children[0].Text, NewVal) then
               Exit(False);
@@ -2815,7 +2823,11 @@ begin
           else if not GpJsBigIntSub(Arg, OneBig, NewBig) then
             Exit(False);
           if IsMemberU then
-            DelObj.SetByKey(KeyVal, NewBig)
+          begin
+            DelObj.SetByKey(KeyVal, NewBig);
+            if GpJsHasPendingThrow then
+              Exit(False);
+          end
           else if not Env.Assign(Target.Text, NewBig) then
             Exit(False);
           if Node.Text = 'prefix' then
@@ -2836,7 +2848,11 @@ begin
             if TypedElementIndex(DelObj, KeyVal, TaIdxW2) then
               DelObj.TypedArraySetNumber(TaIdxW2, NewNum)
             else
+            begin
               DelObj.SetByKey(KeyVal, TGpJsValue.MakeNumber(NewNum));
+              if GpJsHasPendingThrow then
+                Exit(False);
+            end;
           end
           else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
             Exit(False);
@@ -3015,6 +3031,8 @@ begin
         if not TryAsJsObject(Val, Obj) then
           Exit;
         Obj.SetByKey(KeyVal, ASrc);
+        if GpJsHasPendingThrow then
+          Exit;
         Result := True;
       end;
     gpJsNodeWithDefault:
@@ -3299,6 +3317,9 @@ begin
       Exit;
     end;
     BaseObj.SetByKey(KeyVal, AValue);
+    var PendingVal2: TGpJsValue;
+    if GpJsTakePendingThrow(PendingVal2) then
+      Completion := TGpJsCompletion.Throw(PendingVal2);
     Exit;
   end;
   Completion := ThrowString('Invalid for-in/of target');

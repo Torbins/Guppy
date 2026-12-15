@@ -58,6 +58,7 @@ contains
   Gp.Js.RegExp in '..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.Builtins in '..\src\Gp.Js\Gp.Js.Builtins.pas',
   Gp.Js.DomBindings in '..\src\Gp.Js\Gp.Js.DomBindings.pas',
+  Gp.JsNative in '..\src\Gp.Js\Gp.JsNative.pas',
 
 
 
