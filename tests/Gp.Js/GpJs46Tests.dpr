@@ -202,8 +202,25 @@ begin
   Resp.Url := ARequest.Url;
   Resp.Headers := Default(TGpHeaders);
   Resp.Headers.Add('Content-Type', 'text/html');
-  Resp.Body := TGpTextEncoding.Utf8.Encode(
-    '<title>ctx49</title><p>' + ARequest.Url.Serialize + '</p>');
+  var UrlStr := ARequest.Url.Serialize;
+  var BodyText: string;
+  if Pos('/scriptpage', UrlStr) > 0 then
+    BodyText := '<link rel="stylesheet" href="/s50.css">' +
+      '<script>window.__order = [''b'']; document.title = ''Ran'';' +
+      'document.addEventListener(''DOMContentLoaded'', function() { window.__dcl = document.readyState; });' +
+      'window.addEventListener(''load'', function() { window.__load = document.readyState; });</script>' +
+      '<script src="/ext50.js"></script>' +
+      '<script async src="/async50.js"></script>' +
+      '<script defer>window.__order.push(''d'');</script><p>body</p>'
+  else if Pos('/ext50.js', UrlStr) > 0 then
+    BodyText := 'window.__order.push(''x'');'
+  else if Pos('/async50.js', UrlStr) > 0 then
+    BodyText := 'window.__order.push(''a'');'
+  else if Pos('/s50.css', UrlStr) > 0 then
+    BodyText := 'p { color: blue; }'
+  else
+    BodyText := '<title>ctx49</title><p>' + UrlStr + '</p>';
+  Resp.Body := TGpTextEncoding.Utf8.Encode(BodyText);
   Result := TGpResult<TGpResponse, TGpNetError>.Ok(Resp);
 end;
 
@@ -653,6 +670,42 @@ begin
   finally
     Ctx49.Free;
     Loader49.Free;
+  end;
+
+  // ---- step 50: load pipeline with real JS script execution ----
+  var Loader50 := TGpLoader.Create(TGp49SinkFactory);
+  var Ctx50 := TGpBrowsingContext.Create(Loader50);
+  var Host50 := TGpJsDocumentScripts.Create;
+  try
+    Host50.InstallOn(Ctx50);
+    Check(Ctx50.Navigate('https://example.test/scriptpage').IsOk, '50 ctx navigate scriptpage');
+    Check(Ctx50.Title = 'Ran', '50 blocking script mutated title during load');
+
+    var RR50: TGpJsEvalResult;
+    RR50 := Host50.RunScript(Ctx50.Document, 'window.__order.join('','')');
+    Check(RR50.IsOk and (RR50.Value.StringValue = 'b,x,a,d'),
+      '50 script order b,x,a,d');
+    RR50 := Host50.RunScript(Ctx50.Document, 'window.__dcl');
+    Check(RR50.IsOk and (RR50.Value.StringValue = 'interactive'),
+      '50 readyState at DOMContentLoaded');
+    RR50 := Host50.RunScript(Ctx50.Document, 'window.__load');
+    Check(RR50.IsOk and (RR50.Value.StringValue = 'complete'),
+      '50 readyState at load');
+    RR50 := Host50.RunScript(Ctx50.Document, 'document.readyState');
+    Check(RR50.IsOk and (RR50.Value.StringValue = 'complete'),
+      '50 readyState after load');
+    var Link50 := TGpHTMLLinkElement(Ctx50.Document.QuerySelector('link'));
+    Check((Link50 <> nil) and (Link50.Sheet <> nil), '50 link stylesheet loaded by pipeline');
+
+    // A new document gets a fresh realm through the same host.
+    Check(Ctx50.Navigate('https://example.test/other50').IsOk, '50 ctx navigate other');
+    RR50 := Host50.RunScript(Ctx50.Document, 'typeof window.__order');
+    Check(RR50.IsOk and (RR50.Value.StringValue = 'undefined'),
+      '50 fresh realm per document');
+  finally
+    Host50.Free; // frees realm/bindings for the current doc first
+    Ctx50.Free;
+    Loader50.Free;
   end;
   Writeln('GpJs46Tests PASS');
 end.

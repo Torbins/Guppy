@@ -1404,7 +1404,8 @@ type
     function GetDisabled: Boolean;
     procedure SetDisabled(const AValue: Boolean);
   public
-    // LinkStyle (W2): external style sheets are not loaded yet (17/50): nil.
+    // LinkStyle (W2/50): the loaded external sheet, nil until the load
+    // pipeline loads this link's stylesheet.
     function GetSheet: TObject;
     property Sheet: TObject read GetSheet;
     property Href: string read GetHref write SetHref;
@@ -2423,8 +2424,14 @@ begin
 end;
 
 function TGpHTMLLinkElement.GetSheet: TObject;
+var
+  D: TGpDocument;
 begin
+  // Loaded by the load pipeline (50); nil until then (or when disconnected).
   Result := nil;
+  D := OwnerDocument;
+  if D <> nil then
+    Result := D.SheetForElement(Self);
 end;
 
 function TGpHTMLStyleElement.GetSheet: TObject;

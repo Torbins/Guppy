@@ -21,6 +21,10 @@ unit Gp.Js.DomBindings;
 // upgrade() is a no-op (registry record-keeping only); dataset and
 // named CSSStyleDeclaration properties beyond the common table are
 // not proxied; AbortSignal options on addEventListener are ignored.
+// Step 50: Install also installs the document script executor used by
+// the load pipeline (parser-inserted scripts run in a per-document
+// realm env); TGpJsDocumentScripts hosts one realm+bindings per
+// document for TGpBrowsingContext pipelines.
 
 {$ALIGN 8}
 {$MINENUMSIZE 4}
@@ -39,7 +43,10 @@ uses
   Gp.Js.Realm,
   Gp.Js.Value,
   Gp.Net,
-  Gp.BrowsingContext; // 49: session-history sync + hook-routed navigation
+  Gp.BrowsingContext, // 49: session-history sync + hook-routed navigation
+  Gp.Js.Environment,  // 50: per-document script environment
+  Gp.Js.Evaluator,    // 50: script execution (TGpJsEvalResult)
+  Gp.Js;              // 50: TGpJsError
 
 const
   GpJsDomBindingsUnitVersion = 1;
@@ -83,7 +90,34 @@ type
     function WrapNode(ANode: TGpNode): TGpJsValue;
     function WrapEventTarget(ATarget: TObject): TGpJsValue;
     function WrapEvent(AEvent: TObject): TGpJsValue;
+    { Step 50: run script source in this document's realm environment
+      (the same environment the load pipeline executor uses). }
+    function RunScript(const ASource: string): TGpJsEvalResult;
     property MediaContext: TGpMediaContext read GetMediaContext write SetMediaContext;
+  end;
+
+  { Step 50: embedder script host for load pipelines. Owns one realm +
+    bindings per document (recreated when the document changes, e.g.
+    after navigation) and installs itself as a TGpBrowsingContext's
+    script executor via InstallOn. Shutdown (or freeing) must happen
+    before the context/documents are freed. }
+  TGpJsDocumentScripts = class
+  private
+    FFetchHandler: TGpJsFetchHandler;
+    FDocument: TGpDocument; // non-owning (current script document)
+    FRealm: TGpJsRealm;     // owned
+    FBindings: TGpJsDomBindings; // owned
+    function ExecuteScript(ADocument: TGpDocument;
+      const ASource, ABaseUrl: string): TGpScriptResult;
+  public
+    constructor Create(const AFetchHandler: TGpJsFetchHandler = nil);
+    destructor Destroy; override;
+    procedure Shutdown;
+    { Installs this host as AContext's script executor (50). }
+    procedure InstallOn(AContext: TGpBrowsingContext);
+    { Runs source against the current document's bindings (creating
+      them on first use for ADocument). }
+    function RunScript(ADocument: TGpDocument; const ASource: string): TGpJsEvalResult;
   end;
 
 implementation
@@ -94,7 +128,6 @@ uses
   Gp.Base,
   Gp.Events,
   Gp.Js.Builtins,
-  Gp.Js.Evaluator,
   Gp.Js.Functions,
   Gp.Js.Objects,
   Gp.Js.Promise,
@@ -256,6 +289,7 @@ type
     FHistoryStates: TArray<TGpJsValue>;
     FHistoryIndex: Integer;
     FLocationHref: string;
+    FScriptEnv: IGpJsEnvironment; // lazy per-document script env (50)
     FCustomDefs: TDictionary<string, TGpJsValue>;
     FWhenDefined: TArray<TWhenDefinedRec>;
     FNodeProto: IGpJsObject;
@@ -329,6 +363,7 @@ type
     procedure SyncCtxPush(const AHref: string);
     procedure SyncCtxReplace(const AHref: string);
     procedure SyncCtxGo(const ADelta: Integer);
+    function ExecuteScriptSource(const ASource: string): TGpScriptResult;
     procedure SyncParamsFromUrl(const AHolder: TUrlHolder);
     procedure SyncUrlFromParams(const AHolder: TUrlHolder);
     function WrapNodeInternal(ANode: TGpNode): TGpJsValue;
@@ -416,6 +451,8 @@ type
     function WrapNode(ANode: TGpNode): TGpJsValue;
     function WrapTargetObj(ATarget: TObject): TGpJsValue;
     function WrapEventPub(AEvent: TObject): TGpJsValue;
+    // Step 50: run a script's source in this document's realm env.
+    function RunScriptSource(const ASource: string): TGpJsEvalResult;
     property Realm: TGpJsRealm read FRealm;
     property Document: TGpDocument read FDocument;
     property MediaContext: TGpMediaContext read FMediaContext write FMediaContext;
@@ -802,6 +839,13 @@ begin
   if FCustomDefs <> nil then
     FCustomDefs.Clear;
   FWhenDefined := nil;
+  // Step 50: detach the script executor installed by Install.
+  GpSetDocumentScriptExecutor(FDocument, nil);
+  if FScriptEnv <> nil then
+  begin
+    FScriptEnv.Shutdown;
+    FScriptEnv := nil;
+  end;
   H := FHeap;
   if H <> nil then
     H.RemoveRoot(Self);
@@ -1334,6 +1378,28 @@ begin
   Ctx := BrowsingCtx;
   if (Ctx <> nil) and (ADelta <> 0) then
     Ctx.Go(ADelta);
+end;
+
+function TGpJsDomBindingState.RunScriptSource(const ASource: string): TGpJsEvalResult;
+begin
+  if FDisposed or (FRealm = nil) then
+    Exit(TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
+      'script execution on disposed bindings', 0, 0, 0, 0)));
+  if FScriptEnv = nil then
+    FScriptEnv := TGpJsEnvironment.Create(FRealm);
+  Result := TGpJsEvaluator.ExecSource(ASource, FScriptEnv);
+end;
+
+function TGpJsDomBindingState.ExecuteScriptSource(const ASource: string): TGpScriptResult;
+var
+  R: TGpJsEvalResult;
+begin
+  R := RunScriptSource(ASource);
+  Result.Ok := R.IsOk;
+  if R.IsOk then
+    Result.ErrorMessage := ''
+  else
+    Result.ErrorMessage := R.Error.Message;
 end;
 
 function TGpJsDomBindingState.ResolveHref(const ARef: string;
@@ -5773,6 +5839,14 @@ begin
     BuildObserverType;
     BuildSingletons;
     InstallGlobals;
+    // Step 50: the load pipeline runs parser-inserted scripts through
+    // this document's executor (captures this state; cleared on Shutdown).
+    if FDocument <> nil then
+      GpSetDocumentScriptExecutor(FDocument,
+        function(ADoc: TGpDocument; const ASource, ABaseUrl: string): TGpScriptResult
+        begin
+          Result := ExecuteScriptSource(ASource);
+        end);
   finally
     GpJsPopGCHeap(PrevHeap);
   end;
@@ -5831,6 +5905,76 @@ end;
 procedure TGpJsDomBindings.SetMediaContext(const AValue: TGpMediaContext);
 begin
   TGpJsDomBindingState(FState as TGpJsDomBindingState).MediaContext := AValue;
+end;
+
+function TGpJsDomBindings.RunScript(const ASource: string): TGpJsEvalResult;
+begin
+  Result := TGpJsDomBindingState(FState as TGpJsDomBindingState).RunScriptSource(ASource);
+end;
+
+{ ---- TGpJsDocumentScripts (50) ---- }
+
+constructor TGpJsDocumentScripts.Create(const AFetchHandler: TGpJsFetchHandler = nil);
+begin
+  inherited Create;
+  FFetchHandler := AFetchHandler;
+end;
+
+destructor TGpJsDocumentScripts.Destroy;
+begin
+  Shutdown;
+  inherited Destroy;
+end;
+
+procedure TGpJsDocumentScripts.Shutdown;
+begin
+  FreeAndNil(FBindings);
+  FreeAndNil(FRealm);
+  FDocument := nil;
+end;
+
+function TGpJsDocumentScripts.ExecuteScript(ADocument: TGpDocument;
+  const ASource, ABaseUrl: string): TGpScriptResult;
+var
+  R: TGpJsEvalResult;
+begin
+  R := RunScript(ADocument, ASource);
+  Result.Ok := R.IsOk;
+  if R.IsOk then
+    Result.ErrorMessage := ''
+  else
+    Result.ErrorMessage := R.Error.Message;
+end;
+
+procedure TGpJsDocumentScripts.InstallOn(AContext: TGpBrowsingContext);
+begin
+  if AContext = nil then
+    Exit;
+  AContext.SetScriptExecutor(
+    function(ADoc: TGpDocument; const ASource, ABaseUrl: string): TGpScriptResult
+    begin
+      Result := ExecuteScript(ADoc, ASource, ABaseUrl);
+    end);
+end;
+
+function TGpJsDocumentScripts.RunScript(ADocument: TGpDocument;
+  const ASource: string): TGpJsEvalResult;
+begin
+  if ADocument = nil then
+    Exit(TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,
+      'script execution with no document', 0, 0, 0, 0)));
+  if ADocument <> FDocument then
+  begin
+    // New document: retire the old realm/bindings first (bindings
+    // contract: freed before their document; the old document itself
+    // is retained by browsing-context history and outlives them here).
+    Shutdown;
+    FDocument := ADocument;
+    FRealm := TGpJsRealm.Create;
+    FBindings := TGpJsDomBindings.Create(FRealm, ADocument, FFetchHandler);
+    FBindings.Install;
+  end;
+  Result := FBindings.RunScript(ASource);
 end;
 
 end.

@@ -204,6 +204,18 @@ type
 
   TGpNavigationHook = reference to procedure(const ARequest: TGpNavigationRequest);
 
+  // Script execution seam (50): the load pipeline calls the document's
+  // executor for parser-inserted scripts; the JS bindings install one
+  // that runs the source in the document's realm. ABaseUrl is the
+  // script's URL (external) or the document URL (inline).
+  TGpScriptResult = record
+    Ok: Boolean;
+    ErrorMessage: string;
+  end;
+
+  TGpScriptExecutor = reference to function(ADocument: TGpDocument;
+    const ASource, ABaseUrl: string): TGpScriptResult;
+
   TGpNodeList = TArray<TGpNode>;
 
   TGpElementList = TArray<TGpElement>;
@@ -991,6 +1003,8 @@ type
   TGpElement = class(TGpNode)
   private
     FStyleDecl: TGpCSSStyleDeclaration;
+    FSheetText: string; // loaded <link rel=stylesheet> CSS text (50)
+    FHasSheetText: Boolean;
     FRetainedAttrs: TArray<TGpAttr>; // detached, exposed Attrs owned by this element (ADR-0007)
     FClassListObj: TGpDOMTokenList; // owned; bound to this element (29.b)
     FDatasetObj: TGpDOMStringMap;   // owned; bound to this element (29.a)
@@ -1588,6 +1602,7 @@ type
     FPendingNavigationUrl: string; // navigation sink fallback (28.e) when no browsing context hook (49)
     FNavigationHook: TGpNavigationHook; // installed by the owning TGpBrowsingContext (49)
     FBrowsingContextObj: TObject; // owning TGpBrowsingContext, non-owning (49)
+    FScriptExecutor: TGpScriptExecutor; // installed by JS bindings / browsing context (50)
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
     // referenced as TObject here — see TGpStyleSheetList).
@@ -2188,6 +2203,18 @@ function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget
   AKind: TGpNavigationKind = gpNavKindNavigate): Boolean;
 procedure GpSetDocumentBrowsingContext(ADocument: TGpDocument; AContext: TObject);
 function GpDocumentBrowsingContext(ADocument: TGpDocument): TObject;
+
+// Script executor seam (50). GpExecuteDocumentScript returns Ok=False
+// when no executor is installed; script errors never throw across it.
+procedure GpSetDocumentScriptExecutor(ADocument: TGpDocument; const AExecutor: TGpScriptExecutor);
+function GpDocumentScriptExecutor(ADocument: TGpDocument): TGpScriptExecutor;
+function GpExecuteDocumentScript(ADocument: TGpDocument; const ASource, ABaseUrl: string): TGpScriptResult;
+// @import resolver setter (the ImportResolver property is the read side).
+procedure GpSetDocumentImportResolver(ADocument: TGpDocument; const AResolver: TGpImportResolver);
+// Loaded <link rel=stylesheet> text storage (50), read by EnsureStyleSheets.
+procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
+function GpElementSheetText(AElement: TGpElement): string;
+function GpElementSheetLoaded(AElement: TGpElement): Boolean;
 
 implementation
 
@@ -7782,17 +7809,59 @@ end;
 
 // ---------- stylesheets + computed style (29.d/e) ----------
 
+// True when ARel (a whitespace-separated token list, case-insensitive)
+// contains AToken.
+function RelHasToken(const ARel, AToken: string): Boolean;
+var
+  S: string;
+  I, J: Integer;
+begin
+  Result := False;
+  I := 1;
+  while I <= Length(ARel) do
+  begin
+    while (I <= Length(ARel)) and (ARel[I] <= ' ') do
+      Inc(I);
+    if I > Length(ARel) then
+      Break;
+    J := I;
+    while (J <= Length(ARel)) and (ARel[J] > ' ') do
+      Inc(J);
+    S := Copy(ARel, I, J - I);
+    if SameText(S, AToken) then
+      Exit(True);
+    I := J;
+  end;
+end;
+
+function IsHTMLSheetElement(ANode: TGpNode): Boolean;
+begin
+  Result := (ANode.Kind = gpNodeElement) and
+    ((ANode.NamespaceURI = '') or SameText(ANode.NamespaceURI, 'http://www.w3.org/1999/xhtml'));
+end;
+
 procedure CollectStyleElements(ANode: TGpNode; var AList: TArray<TGpElement>);
 var
   C: TGpNode;
+  El: TGpElement;
 begin
   if ANode = nil then
     Exit;
-  if (ANode.Kind = gpNodeElement) and SameText(ANode.Name, 'style') and
-     ((ANode.NamespaceURI = '') or SameText(ANode.NamespaceURI, 'http://www.w3.org/1999/xhtml')) then
+  if IsHTMLSheetElement(ANode) then
   begin
-    SetLength(AList, System.Length(AList) + 1);
-    AList[High(AList)] := TGpElement(ANode);
+    El := TGpElement(ANode);
+    // <style> sheets and loaded <link rel=stylesheet> sheets (50), in
+    // document order. Unloaded/disabled/alternate links are not applied.
+    if SameText(ANode.Name, 'style') or
+       ((SameText(ANode.Name, 'link') and GpElementSheetLoaded(El) and
+        (El.GetAttributeOrDefault('href', '') <> '') and
+        RelHasToken(El.GetAttributeOrDefault('rel', ''), 'stylesheet') and
+        not RelHasToken(El.GetAttributeOrDefault('rel', ''), 'alternate') and
+        not El.HasAttribute('disabled'))) then
+    begin
+      SetLength(AList, System.Length(AList) + 1);
+      AList[High(AList)] := El;
+    end;
   end;
   for C in ANode.ChildNodes do
     CollectStyleElements(C, AList);
@@ -7834,7 +7903,10 @@ begin
   NewSources := nil;
   for E in Collected do
   begin
-    Source := E.TextContent;
+    if SameText(E.Name, 'link') then
+      Source := GpElementSheetText(E) // loaded external CSS (50)
+    else
+      Source := E.TextContent;
     Found := False;
     SourceChanged := False;
     Sheet := nil;
@@ -9284,6 +9356,66 @@ begin
   Result := nil;
   if ADocument <> nil then
     Result := ADocument.FBrowsingContextObj;
+end;
+
+procedure GpSetDocumentScriptExecutor(ADocument: TGpDocument; const AExecutor: TGpScriptExecutor);
+begin
+  if ADocument <> nil then
+    ADocument.FScriptExecutor := AExecutor;
+end;
+
+function GpDocumentScriptExecutor(ADocument: TGpDocument): TGpScriptExecutor;
+begin
+  Result := nil;
+  if ADocument <> nil then
+    Result := ADocument.FScriptExecutor;
+end;
+
+function GpExecuteDocumentScript(ADocument: TGpDocument; const ASource, ABaseUrl: string): TGpScriptResult;
+begin
+  Result.Ok := False;
+  Result.ErrorMessage := '';
+  if (ADocument <> nil) and Assigned(ADocument.FScriptExecutor) then
+  begin
+    try
+      Result := ADocument.FScriptExecutor(ADocument, ASource, ABaseUrl);
+    except
+      on E: Exception do
+      begin
+        Result.Ok := False;
+        Result.ErrorMessage := E.Message;
+      end;
+    end;
+  end
+  else
+    Result.ErrorMessage := 'no script executor installed for this document';
+end;
+
+procedure GpSetDocumentImportResolver(ADocument: TGpDocument; const AResolver: TGpImportResolver);
+begin
+  if ADocument <> nil then
+    ADocument.FImportResolver := AResolver;
+end;
+
+procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
+begin
+  if AElement <> nil then
+  begin
+    AElement.FSheetText := AText;
+    AElement.FHasSheetText := True;
+  end;
+end;
+
+function GpElementSheetText(AElement: TGpElement): string;
+begin
+  Result := '';
+  if AElement <> nil then
+    Result := AElement.FSheetText;
+end;
+
+function GpElementSheetLoaded(AElement: TGpElement): Boolean;
+begin
+  Result := (AElement <> nil) and AElement.FHasSheetText;
 end;
 
 procedure TGpDocument.FinishParsing;

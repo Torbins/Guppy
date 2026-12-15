@@ -24,9 +24,26 @@
 // elements must not be freed while attached (SyncFrames/destruction
 // detach first). Documents handed out (Document, Navigate results,
 // history entries) are non-owning views tied to entry lifetime.
-// No load-pipeline events yet (DOMContentLoaded/load are step 50);
-// traversal fires popstate and fragment changes fire hashchange on the
+// Traversal fires popstate and fragment changes fire hashchange on the
 // document's window event target.
+//
+// Load pipeline (step 50): full navigations are chunk-fed through
+// TGpLoader.LoadChunked with an incremental UTF-8 decoder; when a
+// ProgressCallback is installed, each chunk reparses the accumulated
+// prefix into a snapshot document for progressive paint (token-level
+// resumable tree construction remains staged; the final document is
+// authoritative and identical). After commit, the pipeline loads
+// <link rel=stylesheet> sheets (before scripts), forces <style> sheets,
+// executes parser-inserted scripts in blocking -> async -> defer order
+// through the document script executor (Gp.Dom seam; the JS bindings
+// install a realm executor), and fires readystatechange (loading ->
+// interactive -> complete), DOMContentLoaded and load/pageshow.
+// Navigating away fires cancelable beforeunload (prevents the navigation
+// when canceled) then pagehide/unload on the old document; history
+// traversal fires pagehide/pageshow with persisted=True. Deviations:
+// scripts run after the full parse rather than parser-blocking at their
+// parse point (document.write is unsupported), module scripts are
+// skipped, and snapshot decoding assumes UTF-8.
 
 unit Gp.BrowsingContext;
 
@@ -40,10 +57,16 @@ interface
 
 uses
   System.SysUtils, System.Generics.Collections,
-  Gp.Base, Gp.Url, Gp.Loader, Gp.Dom, Gp.Dom.HtmlElements, Gp.Events;
+  Gp.Base, Gp.Url, Gp.Loader, Gp.Dom, Gp.Dom.HtmlElements, Gp.Events,
+  Gp.TextEncoding;
 
 const
   GpBrowsingContextUnitVersion = 1;
+
+  // Script classes for the load pipeline's ordered execution (50).
+  GpScriptBlocking = 0;
+  GpScriptAsync = 1;
+  GpScriptDefer = 2;
 
 type
   TGpNavErrorCode = (gpNavErrNone, gpNavErrInvalidUrl, gpNavErrUnsupportedScheme,
@@ -90,6 +113,16 @@ type
     Document: TGpDocument;
   end;
 
+  TGpLoadPhase = (gpLoadPhaseLoading, gpLoadPhaseParsed,
+    gpLoadPhaseInteractive, gpLoadPhaseComplete);
+
+  { Load-pipeline progress (50). ADocument is the current (or snapshot)
+    document; Loading snapshots exist only during the callback. Must not
+    raise (raises are swallowed). ABytesTotal is -1 while streaming. }
+  TGpLoadProgressProc = reference to procedure(AContext: TGpBrowsingContext;
+    ADocument: TGpDocument; APhase: TGpLoadPhase;
+    ABytesDone, ABytesTotal: Int64);
+
   TGpBrowsingContext = class
   strict private
     type
@@ -112,6 +145,9 @@ type
       FSandbox: string;              // raw sandbox attribute; enforcement is 57
       FDataNavigationAllowed: Boolean;
       FJavascriptHandler: TGpJavascriptHandler;
+      FScriptExecutor: TGpScriptExecutor; // copied onto owned documents (50)
+      FProgressCallback: TGpLoadProgressProc;
+      FLoadChunkSize: Integer;
       FInheritedOrigin: TGpUrlOrigin;
       FHasInheritedOrigin: Boolean;
     function GetDocument: TGpDocument;
@@ -140,6 +176,20 @@ type
     procedure LoadFrameSource(const ASource: string; ASrcDoc: Boolean);
     procedure FirePopState(ADocument: TGpDocument);
     procedure FireHashChange(ADocument: TGpDocument; const AOldUrl, ANewUrl: string);
+    // Load pipeline (50).
+    procedure NotifyProgress(ADocument: TGpDocument; APhase: TGpLoadPhase;
+      ABytesDone, ABytesTotal: Int64);
+    procedure FireReadyStateChange(ADocument: TGpDocument);
+    procedure SetReadyState(ADocument: TGpDocument; AState: TGpReadyState);
+    procedure FireDOMContentLoaded(ADocument: TGpDocument);
+    procedure FireWindowEvent(ADocument: TGpDocument; const AType: string);
+    procedure FirePageShow(ADocument: TGpDocument; APersisted: Boolean);
+    procedure FirePageHide(ADocument: TGpDocument; APersisted: Boolean);
+    function BeforeUnloadCancelled(ADocument: TGpDocument): Boolean;
+    procedure LoadStylesheets(ADocument: TGpDocument);
+    procedure ExecuteScripts(ADocument: TGpDocument; AClass: Integer);
+    procedure RunLoadPipeline(ADocument: TGpDocument);
+    function ScriptingEnabled: Boolean;
   public
     { ALoader nil = this context owns a fresh TGpLoader; otherwise the
       loader is borrowed (children/popups share it and never free it). }
@@ -206,6 +256,15 @@ type
     property Loader: TGpLoader read FLoader;
     property DataNavigationAllowed: Boolean read FDataNavigationAllowed write FDataNavigationAllowed;
     property JavascriptHandler: TGpJavascriptHandler read FJavascriptHandler write FJavascriptHandler;
+    { Script executor installed on every document this context loads
+      (50). Set via SetScriptExecutor (direct-argument form) or the
+      property; nil = scripts are not executed during load. }
+    property ScriptExecutor: TGpScriptExecutor read FScriptExecutor write FScriptExecutor;
+    procedure SetScriptExecutor(const AExecutor: TGpScriptExecutor);
+    { Progressive-paint progress callback (50); nil = no snapshots. }
+    property ProgressCallback: TGpLoadProgressProc read FProgressCallback write FProgressCallback;
+    { Chunk size for LoadChunked snapshot delivery (50); default 65536. }
+    property LoadChunkSize: Integer read FLoadChunkSize write FLoadChunkSize;
   end;
 
 implementation
@@ -294,6 +353,7 @@ begin
   FEntries := TList<TEntry>.Create;
   FIndex := -1;
   FDataNavigationAllowed := True;
+  FLoadChunkSize := 65536;
   if ALoader <> nil then
   begin
     FLoader := ALoader;
@@ -365,6 +425,28 @@ begin
           Ctx.HandleDocumentRequest(ARequest);
         end);
     GpSetDocumentBrowsingContext(ADocument, Self);
+    // Load pipeline (50): context script executor + loader-backed
+    // @import resolver for style sheets loaded by this context.
+    if Assigned(FScriptExecutor) then
+      GpSetDocumentScriptExecutor(ADocument, FScriptExecutor);
+    GpSetDocumentImportResolver(ADocument,
+      function(const AUrl: string): TGpImportResult
+        var
+          Res: TGpLoadResult;
+          Txt: string;
+        begin
+          Res := Ctx.FLoader.Load(AUrl);
+          if Res.IsOk and Res.Value.TryDecodeText(Txt) then
+          begin
+            Result.Ok := True;
+            Result.Text := Txt;
+          end
+          else
+          begin
+            Result.Ok := False;
+            Result.Text := '';
+          end;
+        end);
   end;
 end;
 
@@ -374,7 +456,19 @@ begin
   begin
     GpSetDocumentNavigationHook(ADocument, nil);
     GpSetDocumentBrowsingContext(ADocument, nil);
+    GpSetDocumentScriptExecutor(ADocument, nil);
+    GpSetDocumentImportResolver(ADocument, nil);
   end;
+end;
+
+procedure TGpBrowsingContext.SetScriptExecutor(const AExecutor: TGpScriptExecutor);
+begin
+  FScriptExecutor := AExecutor;
+end;
+
+function TGpBrowsingContext.ScriptingEnabled: Boolean;
+begin
+  Result := Assigned(FScriptExecutor);
 end;
 
 procedure TGpBrowsingContext.HandleDocumentRequest(const ARequest: TGpNavigationRequest);
@@ -478,19 +572,319 @@ begin
   if AResource.IsHtml then
   begin
     if AResource.TryDecodeText(Text) then
-      Result := TGpDocument.Parse(Text)
+      Result := TGpDocument.Parse(Text, ScriptingEnabled)
     else
-      Result := TGpDocument.Parse('');
+      Result := TGpDocument.Parse('', ScriptingEnabled);
   end
   else if Pos('text/', AResource.Essence) = 1 then
   begin
     if AResource.TryDecodeText(Text) then
-      Result := TGpDocument.Parse('<pre>' + EscapeText(Text) + '</pre>')
+      Result := TGpDocument.Parse('<pre>' + EscapeText(Text) + '</pre>', ScriptingEnabled)
     else
-      Result := TGpDocument.Parse('');
+      Result := TGpDocument.Parse('', ScriptingEnabled);
   end
   else
-    Result := TGpDocument.Parse('');
+    Result := TGpDocument.Parse('', ScriptingEnabled);
+end;
+
+{ ---- load pipeline (50) ---- }
+
+procedure TGpBrowsingContext.NotifyProgress(ADocument: TGpDocument;
+  APhase: TGpLoadPhase; ABytesDone, ABytesTotal: Int64);
+var
+  Cap: TGpResult<Integer, TGpError>;
+begin
+  if not Assigned(FProgressCallback) then
+    Exit;
+  Cap := TGpTry.Capture<Integer>(function: Integer
+    begin
+      FProgressCallback(Self, ADocument, APhase, ABytesDone, ABytesTotal);
+      Result := 0;
+    end);
+  // Progress callback raises are swallowed (must not break the load).
+end;
+
+procedure TGpBrowsingContext.FireReadyStateChange(ADocument: TGpDocument);
+var
+  Ev: TGpEvent;
+begin
+  if ADocument = nil then
+    Exit;
+  Ev := TGpEvent.Create('readystatechange', False, False, False);
+  try
+    ADocument.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+procedure TGpBrowsingContext.SetReadyState(ADocument: TGpDocument; AState: TGpReadyState);
+begin
+  if (ADocument <> nil) and (ADocument.ReadyState <> AState) then
+  begin
+    ADocument.ReadyState := AState;
+    FireReadyStateChange(ADocument);
+  end;
+end;
+
+procedure TGpBrowsingContext.FireDOMContentLoaded(ADocument: TGpDocument);
+var
+  Ev: TGpEvent;
+begin
+  if ADocument = nil then
+    Exit;
+  Ev := TGpEvent.Create('DOMContentLoaded', True, False, False);
+  try
+    ADocument.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+procedure TGpBrowsingContext.FireWindowEvent(ADocument: TGpDocument; const AType: string);
+var
+  Ev: TGpEvent;
+begin
+  if ADocument = nil then
+    Exit;
+  Ev := TGpEvent.Create(AType, False, False, False);
+  try
+    ADocument.WindowTarget.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+procedure TGpBrowsingContext.FirePageShow(ADocument: TGpDocument; APersisted: Boolean);
+var
+  Init: TGpPageTransitionEventInit;
+  Ev: TGpPageTransitionEvent;
+begin
+  if ADocument = nil then
+    Exit;
+  Init := TGpPageTransitionEventInit.Default;
+  Init.Persisted := APersisted;
+  Ev := TGpPageTransitionEvent.Create('pageshow', Init);
+  try
+    ADocument.WindowTarget.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+procedure TGpBrowsingContext.FirePageHide(ADocument: TGpDocument; APersisted: Boolean);
+var
+  Init: TGpPageTransitionEventInit;
+  Ev: TGpPageTransitionEvent;
+begin
+  if ADocument = nil then
+    Exit;
+  Init := TGpPageTransitionEventInit.Default;
+  Init.Persisted := APersisted;
+  Ev := TGpPageTransitionEvent.Create('pagehide', Init);
+  try
+    ADocument.WindowTarget.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+function TGpBrowsingContext.BeforeUnloadCancelled(ADocument: TGpDocument): Boolean;
+var
+  Ev: TGpBeforeUnloadEvent;
+begin
+  Result := False;
+  if ADocument = nil then
+    Exit;
+  Ev := TGpBeforeUnloadEvent.Create('beforeunload', False, True, False);
+  try
+    ADocument.WindowTarget.DispatchEvent(Ev);
+    Result := Ev.DefaultPrevented;
+  finally
+    Ev.Free;
+  end;
+end;
+
+function PipelineRelHasToken(const ARel, AToken: string): Boolean;
+var
+  S: string;
+  I, J: Integer;
+begin
+  Result := False;
+  I := 1;
+  while I <= Length(ARel) do
+  begin
+    while (I <= Length(ARel)) and (ARel[I] <= ' ') do
+      Inc(I);
+    if I > Length(ARel) then
+      Break;
+    J := I;
+    while (J <= Length(ARel)) and (ARel[J] > ' ') do
+      Inc(J);
+    S := Copy(ARel, I, J - I);
+    if SameText(S, AToken) then
+      Exit(True);
+    I := J;
+  end;
+end;
+
+procedure TGpBrowsingContext.LoadStylesheets(ADocument: TGpDocument);
+var
+  Elems: TArray<TGpElement>;
+  El: TGpElement;
+  Link: TGpHTMLLinkElement;
+  Rel, Href, Txt: string;
+  Res: TGpLoadResult;
+
+  procedure Collect(const ATag: string);
+  var
+    Prep: TGpHTMLCollection;
+    E: TGpElement;
+  begin
+    Prep := ADocument.GetElementsByTagName(ATag);
+    try
+      for E in Prep do
+      begin
+        SetLength(Elems, Length(Elems) + 1);
+        Elems[High(Elems)] := E;
+      end;
+    finally
+      Prep.Free;
+    end;
+  end;
+
+begin
+  if ADocument = nil then
+    Exit;
+  // External sheets first (they block script execution in browsers).
+  Elems := nil;
+  Collect('link');
+  for El in Elems do
+  begin
+    if not (El is TGpHTMLLinkElement) then
+      Continue;
+    Link := TGpHTMLLinkElement(El);
+    if Link.Disabled then
+      Continue;
+    Rel := Link.GetAttributeOrDefault('rel', '');
+    if not PipelineRelHasToken(Rel, 'stylesheet') or
+       PipelineRelHasToken(Rel, 'alternate') then
+      Continue;
+    if GpElementSheetLoaded(Link) then
+      Continue;
+    Href := Link.Href; // resolved against the document base
+    if Href = '' then
+      Continue;
+    Txt := '';
+    Res := FLoader.Load(Href);
+    if Res.IsOk then
+      Res.Value.TryDecodeText(Txt);
+    // Mark loaded even on failure (empty sheet; no retry in this load).
+    GpSetElementSheetText(Link, Txt);
+  end;
+  // Force <style> and <link> sheet creation incl. @import resolution.
+  Elems := nil;
+  Collect('style');
+  for El in Elems do
+    ADocument.SheetForElement(El);
+  Elems := nil;
+  Collect('link');
+  for El in Elems do
+    ADocument.SheetForElement(El);
+end;
+
+function PipelineIsJavaScriptType(const AType: string): Boolean;
+var
+  E: string;
+  P: Integer;
+begin
+  E := LowerCase(Trim(AType));
+  P := Pos(';', E);
+  if P > 0 then
+    E := Trim(Copy(E, 1, P - 1));
+  Result := (E = 'text/javascript') or (E = 'application/javascript') or
+    (E = 'text/ecmascript') or (E = 'application/ecmascript') or
+    (E = 'text/x-javascript') or (E = 'application/x-javascript') or
+    (E = 'text/x-ecmascript') or (E = 'application/x-ecmascript') or
+    (E = 'text/jscript');
+end;
+
+procedure TGpBrowsingContext.ExecuteScripts(ADocument: TGpDocument; AClass: Integer);
+var
+  Prep: TGpHTMLCollection;
+  Elems: TArray<TGpElement>;
+  El: TGpElement;
+  S: TGpHTMLScriptElement;
+  Kind: Integer;
+  SrcUrl, SrcText, BaseUrl: string;
+  Res: TGpLoadResult;
+  TypeAttr: string;
+begin
+  if (ADocument = nil) or
+     (not Assigned(FScriptExecutor) and (GpDocumentScriptExecutor(ADocument) = nil)) then
+    Exit;
+  Elems := nil;
+  Prep := ADocument.GetElementsByTagName('script');
+  try
+    for El in Prep do
+    begin
+      SetLength(Elems, Length(Elems) + 1);
+      Elems[High(Elems)] := El;
+    end;
+  finally
+    Prep.Free;
+  end;
+  for El in Elems do
+  begin
+    if not (El is TGpHTMLScriptElement) then
+      Continue;
+    S := TGpHTMLScriptElement(El);
+    if S.HasAttribute('nomodule') then
+      Continue;
+    TypeAttr := Trim(S.&Type);
+    if (TypeAttr <> '') and not PipelineIsJavaScriptType(TypeAttr) then
+      Continue; // includes type=module (staged: modules not executed)
+    Kind := GpScriptBlocking;
+    if S.Async then
+      Kind := GpScriptAsync
+    else if S.Defer then
+      Kind := GpScriptDefer;
+    if Kind <> AClass then
+      Continue;
+    SrcUrl := S.Src; // resolved
+    if SrcUrl <> '' then
+    begin
+      Res := FLoader.Load(SrcUrl);
+      if Res.IsError then
+        Continue; // load failure: script does not run (error event staged)
+      if not Res.Value.TryDecodeText(SrcText) then
+        SrcText := TEncoding.UTF8.GetString(Res.Value.Body);
+      BaseUrl := SrcUrl;
+    end
+    else
+    begin
+      SrcText := S.TextContent;
+      BaseUrl := ADocument.URL;
+    end;
+    GpExecuteDocumentScript(ADocument, SrcText, BaseUrl);
+  end;
+end;
+
+procedure TGpBrowsingContext.RunLoadPipeline(ADocument: TGpDocument);
+begin
+  if ADocument = nil then
+    Exit;
+  LoadStylesheets(ADocument);
+  ExecuteScripts(ADocument, GpScriptBlocking);
+  ExecuteScripts(ADocument, GpScriptAsync);
+  SetReadyState(ADocument, gpReadyInteractive);
+  ExecuteScripts(ADocument, GpScriptDefer);
+  FireDOMContentLoaded(ADocument);
+  NotifyProgress(ADocument, gpLoadPhaseInteractive, -1, -1);
+  SetReadyState(ADocument, gpReadyComplete);
+  FireWindowEvent(ADocument, 'load');
+  FirePageShow(ADocument, False);
+  NotifyProgress(ADocument, gpLoadPhaseComplete, -1, -1);
 end;
 
 function TGpBrowsingContext.NavigateJavascript(const AResolved: TGpUrl;
@@ -521,7 +915,7 @@ begin
     Exit(TGpNavResult.Ok(GetDocument));
   // A string result replaces the current document; the URL is unchanged.
   CurrentUrl := GetUrl;
-  Doc := TGpDocument.Parse(R.Text);
+  Doc := TGpDocument.Parse(R.Text, ScriptingEnabled);
   Doc.URL := CurrentUrl;
   if AOptions.Referrer <> '' then
     Doc.Referrer := AOptions.Referrer;
@@ -539,6 +933,10 @@ var
   FinalUrl: string;
   E: TEntry;
   OldUrl: string;
+  OldDoc: TGpDocument;
+  SnapText: string;
+  BytesDone: Int64;
+  Decoder: TGpTextDecoder;
 begin
   UrlStr := AResolved.Serialize;
   case AResolved.SchemeKind of
@@ -549,12 +947,21 @@ begin
         if AResolved.Opaque <> 'blank' then
           Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrUnsupportedScheme,
             'unsupported about: URL: ' + UrlStr)));
-        Doc := TGpDocument.Parse('');
+        OldDoc := GetDocument;
+        if BeforeUnloadCancelled(OldDoc) then
+          Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrBlocked,
+            'navigation cancelled by beforeunload handler')));
+        Doc := TGpDocument.Parse('', ScriptingEnabled);
         Doc.URL := UrlStr;
         if AOptions.Referrer <> '' then
           Doc.Referrer := AOptions.Referrer;
+        SetReadyState(Doc, gpReadyLoading);
+        FirePageHide(OldDoc, False);
+        FireWindowEvent(OldDoc, 'unload');
         CommitDocument(Doc, UrlStr, AOptions.ReplaceCurrent);
-        Exit(TGpNavResult.Ok(Doc));
+        NotifyProgress(Doc, gpLoadPhaseParsed, 0, 0);
+        RunLoadPipeline(Doc);
+        Exit(TGpNavResult.Ok(GetDocument));
       end;
     gpUrlSchemeData, gpUrlSchemeFile, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeBlob:
       ;
@@ -594,7 +1001,35 @@ begin
     Exit(TGpNavResult.Ok(Doc));
   end;
 
-  LoadRes := FLoader.Load(UrlStr);
+  OldDoc := GetDocument;
+  if BeforeUnloadCancelled(OldDoc) then
+    Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrBlocked,
+      'navigation cancelled by beforeunload handler')));
+
+  // Chunk-fed load (50): snapshots for progressive paint when a progress
+  // callback is installed; the chunked result is authoritative.
+  SnapText := '';
+  BytesDone := 0;
+  Decoder := TGpTextDecoder.Create(TGpTextEncoding.Utf8, gpDecodeReplacement);
+  try
+    LoadRes := FLoader.LoadChunked(UrlStr, nil,
+      procedure(const AChunk: TBytes)
+      var
+        Snap: TGpDocument;
+      begin
+        Inc(BytesDone, Length(AChunk));
+        if Assigned(FProgressCallback) then
+        begin
+          SnapText := SnapText + Decoder.Feed(AChunk);
+          Snap := TGpDocument.Parse(SnapText, ScriptingEnabled);
+          Snap.URL := UrlStr;
+          NotifyProgress(Snap, gpLoadPhaseLoading, BytesDone, -1);
+          Snap.Free;
+        end;
+      end, FLoadChunkSize);
+  finally
+    Decoder.Free;
+  end;
   if LoadRes.IsError then
     Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrLoadFailed,
       'load failed for ' + UrlStr + ': ' + LoadRes.Error.Message, LoadRes.Error.Code)));
@@ -606,8 +1041,13 @@ begin
   Doc.URL := FinalUrl;
   if AOptions.Referrer <> '' then
     Doc.Referrer := AOptions.Referrer;
+  SetReadyState(Doc, gpReadyLoading);
+  FirePageHide(OldDoc, False);
+  FireWindowEvent(OldDoc, 'unload');
   CommitDocument(Doc, FinalUrl, AOptions.ReplaceCurrent);
-  Result := TGpNavResult.Ok(Doc);
+  NotifyProgress(Doc, gpLoadPhaseParsed, Length(Resource.Body), Length(Resource.Body));
+  RunLoadPipeline(Doc);
+  Result := TGpNavResult.Ok(GetDocument);
 end;
 
 function TGpBrowsingContext.Navigate(const AUrl: string): TGpNavResult;
@@ -689,7 +1129,7 @@ end;
 function TGpBrowsingContext.Go(const ADelta: Integer): Boolean;
 var
   NI: Integer;
-  Doc: TGpDocument;
+  Doc, OldDoc: TGpDocument;
 begin
   Result := False;
   if ADelta = 0 then
@@ -697,11 +1137,18 @@ begin
   NI := FIndex + ADelta;
   if (NI < 0) or (NI >= FEntries.Count) then
     Exit;
+  OldDoc := GetDocument;
   FIndex := NI;
   Doc := FEntries[NI].Doc;
   if Doc <> nil then
     Doc.URL := FEntries[NI].Url;
   UpdateFrameContent;
+  if Doc <> OldDoc then
+  begin
+    // Retained documents restore from cache: persisted page transitions.
+    FirePageHide(OldDoc, True);
+    FirePageShow(Doc, True);
+  end;
   FirePopState(Doc);
   Result := True;
 end;
