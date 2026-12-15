@@ -1149,7 +1149,16 @@ begin
     if Canonical <> '' then
       for Root in FFileRoots do
       begin
-        CanonRoot := CanonicalPath(Root);
+        // Drive-letter roots are stored slashless ('C:'); canonicalize
+        // 'C:\' instead - 'C:' alone resolves drive-relative to the
+        // process cwd (53 file: navigation fix).
+        if (Length(Root) = 2) and (Root[2] = ':') then
+          CanonRoot := CanonicalPath(Root + '\')
+        else
+          CanonRoot := CanonicalPath(Root);
+        // Prefix-compare against the slashless root ('C:' + separator).
+        if CanonRoot <> '' then
+          CanonRoot := ExcludeTrailingPathDelimiter(CanonRoot);
         if (CanonRoot <> '') and
            (SameText(Canonical, CanonRoot) or
             ((Length(Canonical) > Length(CanonRoot)) and

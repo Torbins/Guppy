@@ -251,6 +251,34 @@ begin
     finally
       Browser.Free;
     end;
+
+    // Own-loader browser: file: URLs load by default (53 fix); the
+    // AllowLocalFileAccess toggle re-denies them.
+    var TempHtml := IncludeTrailingPathDelimiter(TPath.GetTempPath) + 'gp53file.html';
+    TFile.WriteAllText(TempHtml, '<title>FileWin</title><p>f</p>');
+    try
+      var B2 := TGpBrowser.Create(nil, 200, 120);
+      try
+        B2.OnError := procedure(const AMessage: string)
+          begin
+            LastError := AMessage;
+          end;
+        var FileUrl := 'file:///' + StringReplace(TempHtml, '\', '/', [rfReplaceAll]);
+        Check(B2.AllowLocalFileAccess, 'own-loader file access default on');
+        Check(B2.Navigate(FileUrl), 'own-loader file navigate');
+        Check(B2.Title = 'FileWin', 'own-loader file title');
+        B2.AllowLocalFileAccess := False;
+        LastError := '';
+        Check(not B2.Navigate(FileUrl), 'file denied when toggled off');
+        Check(LastError <> '', 'file deny fires OnError');
+        B2.AllowLocalFileAccess := True;
+        Check(B2.Navigate(FileUrl), 'file navigate after re-enable');
+      finally
+        B2.Free;
+      end;
+    finally
+      DeleteFile(TempHtml);
+    end;
   finally
     Loader.Free;
   end;

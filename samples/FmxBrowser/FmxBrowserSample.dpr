@@ -77,6 +77,7 @@ type
     procedure GoClick(Sender: TObject);
     procedure BackClick(Sender: TObject);
     procedure TitleChanged(Sender: TObject);
+    procedure ErrorShown(Sender: TObject; const AMessage: string);
   public
     constructor Create(AOwner: TComponent); override;
   end;
@@ -119,6 +120,7 @@ begin
   FBrowser.Parent := Self;
   FBrowser.Align := TAlignLayout.Client;
   FBrowser.OnTitleChange := TitleChanged;
+  FBrowser.OnError := ErrorShown;
   FBrowser.LoadHTML(
     '<!doctype html><title>GeckoPas FMX Sample</title>' +
     '<h1 style="color:#204060">Hello from TGeckoPasBrowserFmx</h1>' +
@@ -135,6 +137,11 @@ end;
 procedure TMainForm.BackClick(Sender: TObject);
 begin
   FBrowser.Back;
+end;
+
+procedure TMainForm.ErrorShown(Sender: TObject; const AMessage: string);
+begin
+  Caption := 'Load error: ' + AMessage;
 end;
 
 procedure TMainForm.TitleChanged(Sender: TObject);

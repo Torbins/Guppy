@@ -1153,6 +1153,13 @@ begin
         CheckInt(Ord(Loader.FileAccessMode), Ord(gpFileAccessDeny), 'clear roots denies');
         R := Loader.Load(FileUrl(HtmlPath));
         CheckInt(R.Error.Code, GpLoadForbidden, 'cleared roots forbid file');
+
+        { ---------- drive-letter root (53 fix) ---------- }
+        // 'C:' canonicalizes drive-relative; the loader resolves 'C:\'.
+        Check(Loader.AddFileRoot(ExtractFileDrive(RootDir) + '\'), 'add drive root');
+        R := Loader.Load(FileUrl(HtmlPath));
+        Check(R.IsOk, 'file under drive root loads');
+        Loader.ClearFileRoots;
       finally
         CleanTestDirs(RootDir, OutsideDir);
       end;

@@ -50,6 +50,7 @@ type
     FViewport: TGpViewport; // owned
     FHost: TGpJsDocumentScripts; // owned; freed before context/viewport
     FEnableJavaScript: Boolean;
+    FAllowLocalFileAccess: Boolean;
     FBusy: Boolean;
     FLastTitle, FLastUrl: string;
     FOnLoad, FOnDOMReady: TGpBrowserNotifyEvent;
@@ -59,6 +60,8 @@ type
     function GetLocation: string;
     function GetTitle: string;
     procedure SetEnableJavaScript(AValue: Boolean);
+    procedure SetAllowLocalFileAccess(AValue: Boolean);
+    procedure ApplyFileAccessPolicy;
     procedure HandleProgress(AContext: TGpBrowsingContext;
       ADocument: TGpDocument; APhase: TGpLoadPhase;
       ABytesDone, ABytesTotal: Int64);
@@ -105,6 +108,12 @@ type
     property CanGoForward: Boolean read GetCanGoForward;
     property Busy: Boolean read FBusy;
     property EnableJavaScript: Boolean read FEnableJavaScript write SetEnableJavaScript;
+    { Local file: access (53 fix). Default True: a browser-owned loader
+      gets every existing drive root so file: URLs typed by the user
+      load (like a desktop browser); embedder-supplied loaders keep
+      their own deny-by-default policy until this is set. False clears
+      all file roots on the loader. }
+    property AllowLocalFileAccess: Boolean read FAllowLocalFileAccess write SetAllowLocalFileAccess;
     property OnLoad: TGpBrowserNotifyEvent read FOnLoad write FOnLoad;
     property OnDOMReady: TGpBrowserNotifyEvent read FOnDOMReady write FOnDOMReady;
     property OnLocationChange: TGpBrowserTextEvent read FOnLocationChange write FOnLocationChange;
@@ -127,6 +136,7 @@ begin
   inherited Create;
   Ctx := Self;
   FEnableJavaScript := True;
+  FAllowLocalFileAccess := True;
   FLastTitle := '';
   FLastUrl := 'about:blank';
   if ALoader <> nil then
@@ -138,6 +148,7 @@ begin
   begin
     FLoader := TGpLoader.Create;
     FOwnLoader := True;
+    ApplyFileAccessPolicy; // drive roots for file: URLs (53 fix)
   end;
   FContext := TGpBrowsingContext.Create(FLoader);
   FContext.ProgressCallback := procedure(AContext: TGpBrowsingContext;
@@ -166,6 +177,32 @@ begin
   if FOwnLoader then
     FLoader.Free;
   inherited Destroy;
+end;
+
+procedure TGpBrowser.ApplyFileAccessPolicy;
+var
+  C: Char;
+  Root: string;
+begin
+  if FAllowLocalFileAccess then
+  begin
+    for C := 'A' to 'Z' do
+    begin
+      Root := C + ':\';
+      if DirectoryExists(Root) then
+        FLoader.AddFileRoot(Root);
+    end;
+  end
+  else
+    FLoader.ClearFileRoots;
+end;
+
+procedure TGpBrowser.SetAllowLocalFileAccess(AValue: Boolean);
+begin
+  if FAllowLocalFileAccess = AValue then
+    Exit;
+  FAllowLocalFileAccess := AValue;
+  ApplyFileAccessPolicy;
 end;
 
 procedure TGpBrowser.SetEnableJavaScript(AValue: Boolean);
