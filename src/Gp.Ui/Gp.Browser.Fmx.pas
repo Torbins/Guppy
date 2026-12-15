@@ -18,7 +18,7 @@ unit Gp.Browser.Fmx;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.UITypes,
+  System.SysUtils, System.Classes, System.UITypes, System.Types, System.UIConsts,
   FMX.Controls, FMX.Graphics, FMX.Types,
   Gp.Base, Gp.Types, Gp.Dom, Gp.Browser, Gp.BrowsingContext, Gp.Loader,
   Gp.Viewport, Gp.Render, Gp.RendererFmx;
@@ -329,9 +329,15 @@ begin
     FBrowser.Resize(W, H);
   if FBrowser.Viewport.RootBox = nil then
     Exit;
+  // Paint inside the framework's scene WITHOUT the sink's full-canvas
+  // Clear (that would erase siblings painted earlier this frame):
+  // fill only our own rect, then render with ADoClear=False. The
+  // sink's nested BeginScene/EndScene is balanced (FMX counts scenes).
   // TGpDisplayList is a managed record (auto-finalized).
+  Canvas.Fill.Color := claWhite;
+  Canvas.FillRect(LocalRect, 1);
   List := TGpRender.BuildDisplayList(FBrowser.Viewport.RootBox);
-  TGpRendererFmx.RenderToCanvas(List, Canvas, W, H, TGpRgba.Create(255, 255, 255));
+  TGpRendererFmx.RenderToCanvas(List, Canvas, W, H, TGpRgba.Create(255, 255, 255), False);
 end;
 
 procedure TGeckoPasBrowserFmx.Resize;

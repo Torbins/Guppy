@@ -27,9 +27,11 @@ uses
 type
   TGpRendererFmx = record
   public
-    // render display list onto an FMX canvas; framework picks rendering backend; false on failure
+    // render display list onto an FMX canvas; framework picks rendering backend; false on failure.
+    // ADoClear=False skips the full-canvas Clear (for controls painting
+    // inside a framework frame - clearing would erase siblings).
     class function RenderToCanvas(const ADisplayList: TGpDisplayList; const ACanvas: FMX.Graphics.TCanvas;
-      const AWidth, AHeight: Integer; const AClear: TGpRgba): Boolean; static;
+      const AWidth, AHeight: Integer; const AClear: TGpRgba; const ADoClear: Boolean = True): Boolean; static;
     // render display list into an existing FMX bitmap (its canvas); width/height set; false on failure
     class function RenderToBitmap(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
       const AClear: TGpRgba; const ABitmap: FMX.Graphics.TBitmap): Boolean; static;
@@ -543,7 +545,7 @@ begin
 end;
 
 class function TGpRendererFmx.RenderToCanvas(const ADisplayList: TGpDisplayList; const ACanvas: FMX.Graphics.TCanvas;
-  const AWidth, AHeight: Integer; const AClear: TGpRgba): Boolean;
+  const AWidth, AHeight: Integer; const AClear: TGpRgba; const ADoClear: Boolean): Boolean;
 var
   I: Integer;
   It: TGpRenderItem;
@@ -561,7 +563,8 @@ begin
   try
     if not ACanvas.BeginScene then Exit;
     try
-      ACanvas.Clear(FmxColor(AClear));
+      if ADoClear then
+        ACanvas.Clear(FmxColor(AClear));
       ClipStack := nil;
       AlphaStack := nil;
       // staged paint order: display-list order (39.d kinds added;

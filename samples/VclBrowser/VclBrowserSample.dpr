@@ -151,6 +151,6 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
   Application.Initialize;
-  Form := TMainForm.Create(Application);
+  Application.CreateForm(TMainForm, Form);
   Application.Run;
 end.
