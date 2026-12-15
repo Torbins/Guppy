@@ -75,12 +75,17 @@ type
     const ARequest: TGpJsFetchRequest;
     out AResponse: TGpJsFetchResponse): Boolean;
 
+  // Step 53: Pascal sink for JS console.* calls (nil = silent).
+  TGpJsConsoleProc = reference to procedure(const ALevel, AMessage: string);
+
   TGpJsDomBindings = class
   private
     FState: IGpJsDomBindingState;
     FInstalled: Boolean;
     function GetMediaContext: TGpMediaContext;
     procedure SetMediaContext(const AValue: TGpMediaContext);
+    function GetConsoleProc: TGpJsConsoleProc;
+    procedure SetConsoleProc(const AValue: TGpJsConsoleProc);
   public
     constructor Create(const ARealm: TGpJsRealm; ADocument: TGpDocument;
       const AFetchHandler: TGpJsFetchHandler = nil);
@@ -93,6 +98,8 @@ type
     { Step 50: run script source in this document's realm environment
       (the same environment the load pipeline executor uses). }
     function RunScript(const ASource: string): TGpJsEvalResult;
+    { Step 53: JS console.* sink (nil = silent). }
+    property ConsoleProc: TGpJsConsoleProc read GetConsoleProc write SetConsoleProc;
     property MediaContext: TGpMediaContext read GetMediaContext write SetMediaContext;
   end;
 
@@ -104,9 +111,11 @@ type
   TGpJsDocumentScripts = class
   private
     FFetchHandler: TGpJsFetchHandler;
+    FConsoleProc: TGpJsConsoleProc;
     FDocument: TGpDocument; // non-owning (current script document)
     FRealm: TGpJsRealm;     // owned
     FBindings: TGpJsDomBindings; // owned
+    procedure SetConsoleProc(const AValue: TGpJsConsoleProc);
     function ExecuteScript(ADocument: TGpDocument;
       const ASource, ABaseUrl: string): TGpScriptResult;
   public
@@ -118,6 +127,8 @@ type
     { Runs source against the current document's bindings (creating
       them on first use for ADocument). }
     function RunScript(ADocument: TGpDocument; const ASource: string): TGpJsEvalResult;
+    { Step 53: console sink applied to every document's bindings. }
+    property ConsoleProc: TGpJsConsoleProc read FConsoleProc write SetConsoleProc;
   end;
 
 implementation
@@ -290,6 +301,8 @@ type
     FHistoryIndex: Integer;
     FLocationHref: string;
     FScriptEnv: IGpJsEnvironment; // lazy per-document script env (50)
+    FConsoleProc: TGpJsConsoleProc; // JS console.* sink (53)
+    FConsoleObj: IGpJsObject;
     FCustomDefs: TDictionary<string, TGpJsValue>;
     FWhenDefined: TArray<TWhenDefinedRec>;
     FNodeProto: IGpJsObject;
@@ -437,6 +450,7 @@ type
     procedure BuildTextTypes;
     procedure BuildFetchTypes;
     procedure BuildObserverType;
+    function ConsoleMethodFor(const ALevel: string): TGpJsNativeFunc;
     function LocationGetterFor(const AProp: string): TGpJsNativeFunc;
     function LocationSetterFor(const AProp: string): TGpJsNativeFunc;
     function CloneRecordsToJs(const ARecords: TGpMutationRecords;
@@ -453,6 +467,7 @@ type
     function WrapEventPub(AEvent: TObject): TGpJsValue;
     // Step 50: run a script's source in this document's realm env.
     function RunScriptSource(const ASource: string): TGpJsEvalResult;
+    property ConsoleProc: TGpJsConsoleProc read FConsoleProc write FConsoleProc;
     property Realm: TGpJsRealm read FRealm;
     property Document: TGpDocument read FDocument;
     property MediaContext: TGpMediaContext read FMediaContext write FMediaContext;
@@ -3453,6 +3468,33 @@ end;
 
 { ---- Location ---- }
 
+function TGpJsDomBindingState.ConsoleMethodFor(const ALevel: string): TGpJsNativeFunc;
+var
+  L: string;
+begin
+  L := ALevel;
+  Result := function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+    out AResult: TGpJsValue): Boolean
+  var
+    Msg: string;
+    I: Integer;
+  begin
+    AResult := TGpJsValue.MakeUndefined;
+    Result := True;
+    if FDisposed then
+      Exit;
+    Msg := '';
+    for I := 0 to High(AArgs) do
+    begin
+      if I > 0 then
+        Msg := Msg + ' ';
+      Msg := Msg + AArgs[I].ToJsString;
+    end;
+    if Assigned(FConsoleProc) then
+      FConsoleProc(L, Msg);
+  end;
+end;
+
 function TGpJsDomBindingState.LocationGetterFor(const AProp: string): TGpJsNativeFunc;
 var
   N: string;
@@ -5626,6 +5668,16 @@ begin
     True, False, True);
   MirrorGlobal('customElements', TGpJsValue.MakeObject(FCustomElObj),
     True, False, True);
+  // Step 53: console object (host sink via ConsoleProc; silent without).
+  FConsoleObj := NewObj(Builtins.ObjectPrototype);
+  DefMethod(FConsoleObj, 'log', ConsoleMethodFor('log'), 0);
+  DefMethod(FConsoleObj, 'info', ConsoleMethodFor('info'), 0);
+  DefMethod(FConsoleObj, 'debug', ConsoleMethodFor('debug'), 0);
+  DefMethod(FConsoleObj, 'warn', ConsoleMethodFor('warn'), 0);
+  DefMethod(FConsoleObj, 'error', ConsoleMethodFor('error'), 0);
+  MirrorGlobal('console', TGpJsValue.MakeObject(FConsoleObj),
+    True, False, True);
+
   MirrorGlobal('window', TGpJsValue.MakeObject(FRealm.GlobalObject),
     True, False, True);
   MirrorGlobal('self', TGpJsValue.MakeObject(FRealm.GlobalObject),
@@ -5912,6 +5964,16 @@ begin
   Result := TGpJsDomBindingState(FState as TGpJsDomBindingState).RunScriptSource(ASource);
 end;
 
+function TGpJsDomBindings.GetConsoleProc: TGpJsConsoleProc;
+begin
+  Result := TGpJsDomBindingState(FState as TGpJsDomBindingState).ConsoleProc;
+end;
+
+procedure TGpJsDomBindings.SetConsoleProc(const AValue: TGpJsConsoleProc);
+begin
+  TGpJsDomBindingState(FState as TGpJsDomBindingState).ConsoleProc := AValue;
+end;
+
 { ---- TGpJsDocumentScripts (50) ---- }
 
 constructor TGpJsDocumentScripts.Create(const AFetchHandler: TGpJsFetchHandler = nil);
@@ -5931,6 +5993,13 @@ begin
   FreeAndNil(FBindings);
   FreeAndNil(FRealm);
   FDocument := nil;
+end;
+
+procedure TGpJsDocumentScripts.SetConsoleProc(const AValue: TGpJsConsoleProc);
+begin
+  FConsoleProc := AValue;
+  if FBindings <> nil then
+    FBindings.ConsoleProc := AValue;
 end;
 
 function TGpJsDocumentScripts.ExecuteScript(ADocument: TGpDocument;
@@ -5972,6 +6041,7 @@ begin
     FDocument := ADocument;
     FRealm := TGpJsRealm.Create;
     FBindings := TGpJsDomBindings.Create(FRealm, ADocument, FFetchHandler);
+    FBindings.ConsoleProc := FConsoleProc;
     FBindings.Install;
   end;
   Result := FBindings.RunScript(ASource);

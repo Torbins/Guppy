@@ -1,0 +1,154 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+// FMX sample (step 53): TGeckoPasBrowserFmx in a hand-built form
+// (no .fmx resource). Type a URL and press Go; the window caption
+// tracks the page title via OnTitleChange.
+
+program FmxBrowserSample;
+
+{$APPTYPE GUI}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils, System.Classes,
+  FMX.Forms, FMX.Controls, FMX.StdCtrls, FMX.Layouts, FMX.Types, FMX.Edit,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
+  Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
+  Gp.Stream in '..\..\src\Gp.Base\Gp.Stream.pas',
+  Gp.MimeType in '..\..\src\Gp.Base\Gp.MimeType.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
+  Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
+  Gp.BrowsingContext in '..\..\src\Gp.Web\Gp.BrowsingContext.pas',
+  Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
+  Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
+  Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
+  Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
+  Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
+  Gp.Js.DomBindings in '..\..\src\Gp.Js\Gp.Js.DomBindings.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
+  Gp.RendererFmx in '..\..\src\Gp.RendererSoft\Gp.RendererFmx.pas',
+  Gp.Browser in '..\..\src\Gp.Web\Gp.Browser.pas',
+  Gp.Browser.Fmx in '..\..\src\Gp.Ui\Gp.Browser.Fmx.pas';
+
+type
+  TMainForm = class(TForm)
+  private
+    FBrowser: TGeckoPasBrowserFmx;
+    FAddr: TEdit;
+    procedure GoClick(Sender: TObject);
+    procedure BackClick(Sender: TObject);
+    procedure TitleChanged(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent); override;
+  end;
+
+constructor TMainForm.Create(AOwner: TComponent);
+var
+  Bar: TLayout;
+  GoBtn, BackBtn: TButton;
+begin
+  inherited CreateNew(AOwner);
+  Caption := 'GeckoPas FMX Browser Sample';
+  Width := 900;
+  Height := 620;
+
+  Bar := TLayout.Create(Self);
+  Bar.Parent := Self;
+  Bar.Align := TAlignLayout.Top;
+  Bar.Height := 32;
+
+  BackBtn := TButton.Create(Self);
+  BackBtn.Parent := Bar;
+  BackBtn.Align := TAlignLayout.Left;
+  BackBtn.Width := 60;
+  BackBtn.Text := '< Back';
+  BackBtn.OnClick := BackClick;
+
+  GoBtn := TButton.Create(Self);
+  GoBtn.Parent := Bar;
+  GoBtn.Align := TAlignLayout.Right;
+  GoBtn.Width := 60;
+  GoBtn.Text := 'Go';
+  GoBtn.OnClick := GoClick;
+
+  FAddr := TEdit.Create(Self);
+  FAddr.Parent := Bar;
+  FAddr.Align := TAlignLayout.Client;
+  FAddr.Text := 'about:blank';
+
+  FBrowser := TGeckoPasBrowserFmx.Create(Self);
+  FBrowser.Parent := Self;
+  FBrowser.Align := TAlignLayout.Client;
+  FBrowser.OnTitleChange := TitleChanged;
+  FBrowser.LoadHTML(
+    '<!doctype html><title>GeckoPas FMX Sample</title>' +
+    '<h1 style="color:#204060">Hello from TGeckoPasBrowserFmx</h1>' +
+    '<p id="msg">Edit the address bar and press Go.</p>' +
+    '<script>document.getElementById(''msg'').textContent = ''JavaScript ran during load.'';' +
+    'console.log(''sample loaded'');</script>');
+end;
+
+procedure TMainForm.GoClick(Sender: TObject);
+begin
+  FBrowser.Navigate(FAddr.Text);
+end;
+
+procedure TMainForm.BackClick(Sender: TObject);
+begin
+  FBrowser.Back;
+end;
+
+procedure TMainForm.TitleChanged(Sender: TObject);
+begin
+  if FBrowser.Title <> '' then
+    Caption := FBrowser.Title + ' - GeckoPas FMX Sample';
+end;
+
+var
+  Form: TMainForm;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+  Application.Initialize;
+  Form := TMainForm.Create(Application);
+  Application.Run;
+end.

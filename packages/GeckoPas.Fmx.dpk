@@ -23,6 +23,7 @@ requires
 contains
   Gp.RendererFmx in '..\src\Gp.RendererSoft\Gp.RendererFmx.pas',
   Gp.PngImage.Fmx in '..\src\Gp.RendererSoft\Gp.PngImage.Fmx.pas',
-  Gp.Image.Fmx in '..\src\Gp.RendererSoft\Gp.Image.Fmx.pas';
+  Gp.Image.Fmx in '..\src\Gp.RendererSoft\Gp.Image.Fmx.pas',
+  Gp.Browser.Fmx in '..\src\Gp.Ui\Gp.Browser.Fmx.pas';
 
 end.

@@ -1,3 +1,26 @@
 # Samples
 
-Empty. Planned: VCL `TGeckoPasBrowser`, FMX, headless render URL→PNG, JS bridge, `data:`/local `file:`, screenshot. No Gecko runtime.
+All samples are single-file programs (forms built in code; no .dfm/.fmx
+resources) with explicit unit paths, compiled like the tests: from the
+sample directory with
+`dcc64 -B -Q -NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;FMX;Data <Sample>.dpr`
+(run it from the sample's own directory so the relative unit paths
+resolve). No Gecko runtime.
+
+- `VclBrowser/VclBrowserSample.dpr` — `TGeckoPasBrowser` (VCL) filling
+  a form with an address bar (back/go); the caption tracks the page
+  title via `OnTitleChange`. Scripts run during load.
+- `FmxBrowser/FmxBrowserSample.dpr` — the FMX sibling
+  `TGeckoPasBrowserFmx` with the same shell shape.
+- `HeadlessScreenshot/HeadlessScreenshot.dpr` — console program over
+  the framework-free `TGpBrowser` core: loads HTML (script mutates the
+  DOM, `console.log` goes to stdout via `OnConsole`), evaluates JS,
+  and writes a PNG screenshot. Usage: `HeadlessScreenshot [out.png]`
+  (default `headless.png` in the current directory).
+
+The controls and the core share the API from `docs/SCOPE.md` (step 53):
+`Navigate`, `LoadHTML`/`SetHTML`, `Back`/`Forward`/`Reload`, `EvalJS`,
+`GetHTML`, `InsertCSS`, `SaveScreenshot`, and `OnLoad`, `OnDOMReady`,
+`OnLocationChange`, `OnProgress`, `OnConsole`, `OnError`,
+`OnTitleChange` events. Try `data:text/html,<h1>hi</h1>` or a local
+`file:` URL in the address bar.

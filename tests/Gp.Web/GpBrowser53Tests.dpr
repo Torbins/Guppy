@@ -1,0 +1,258 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+// Step 53: TGpBrowser core - navigation events (location/title/progress/
+// DOM ready/load/errors), JS EvalJS + console sink, GetHTML/InsertCSS,
+// screenshot PNG output, history traversal, LoadHTML, resize/dispatch.
+
+program GpBrowser53Tests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils, System.Classes, System.IOUtils,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
+  Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
+  Gp.Stream in '..\..\src\Gp.Base\Gp.Stream.pas',
+  Gp.MimeType in '..\..\src\Gp.Base\Gp.MimeType.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
+  Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
+  Gp.BrowsingContext in '..\..\src\Gp.Web\Gp.BrowsingContext.pas',
+  Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
+  Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
+  Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
+  Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
+  Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
+  Gp.Js.DomBindings in '..\..\src\Gp.Js\Gp.Js.DomBindings.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
+  Gp.Browser in '..\..\src\Gp.Web\Gp.Browser.pas';
+
+type
+  TMockSink = class(TInterfacedObject, IGpHttpSink)
+  public
+    function Send(const ARequest: TGpRequest;
+      const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+  end;
+
+function MockFactory: IGpHttpSink;
+begin
+  Result := TMockSink.Create;
+end;
+
+function TMockSink.Send(const ARequest: TGpRequest;
+  const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
+var
+  Resp: TGpResponse;
+  UrlStr, Body: string;
+begin
+  UrlStr := ARequest.Url.Serialize;
+  Resp := Default(TGpResponse);
+  Resp.StatusCode := 200;
+  Resp.StatusText := 'OK';
+  Resp.Url := ARequest.Url;
+  Resp.Headers := Default(TGpHeaders);
+  Resp.Headers.Add('Content-Type', 'text/html');
+  if Pos('/page2', UrlStr) > 0 then
+    Body := '<title>P2</title><p>two</p>'
+  else if Pos('/fail', UrlStr) > 0 then
+    Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+      TGpNetError.Create(GpNetConnectionFailed, 'mock failure')))
+  else
+    Body := '<title>Orig</title>' +
+      '<script>document.title = ''Scripted''; console.log(''hello'', 42);</script>' +
+      '<p id="p">text</p><input id="t" type="text">';
+  Resp.Body := TEncoding.UTF8.GetBytes(Body);
+  Result := TGpResult<TGpResponse, TGpNetError>.Ok(Resp);
+end;
+
+var
+  LoadCount, ReadyCount, ProgressCount: Integer;
+  LastLocation, LastTitle, LastError, LastConsole: string;
+  SawCompletePhase: Boolean;
+
+procedure Check(Condition: Boolean; const Name: string);
+begin
+  if not Condition then
+  begin
+    Writeln('FAIL ', Name);
+    Halt(1);
+  end;
+end;
+
+var
+  Loader: TGpLoader;
+  Browser: TGpBrowser;
+  ShotPath: string;
+  Bytes: TBytes;
+  ColorBefore, ColorAfter: string;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+  LoadCount := 0;
+  ReadyCount := 0;
+  ProgressCount := 0;
+  LastLocation := '';
+  LastTitle := '';
+  LastError := '';
+  LastConsole := '';
+  SawCompletePhase := False;
+
+  Loader := TGpLoader.Create(MockFactory);
+  try
+    Browser := TGpBrowser.Create(Loader, 200, 120);
+    try
+      Browser.OnLoad := procedure begin Inc(LoadCount); end;
+      Browser.OnDOMReady := procedure begin Inc(ReadyCount); end;
+      Browser.OnProgress := procedure(AReadPhase: TGpLoadPhase; ADone, ATotal: Int64)
+        begin
+          Inc(ProgressCount);
+          if AReadPhase = gpLoadPhaseComplete then
+            SawCompletePhase := True;
+        end;
+      Browser.OnLocationChange := procedure(const AValue: string)
+        begin
+          LastLocation := AValue;
+        end;
+      Browser.OnTitleChange := procedure(const AValue: string)
+        begin
+          LastTitle := AValue;
+        end;
+      Browser.OnError := procedure(const AMessage: string)
+        begin
+          LastError := AMessage;
+        end;
+      Browser.OnConsole := procedure(const ALevel, AMessage: string)
+        begin
+          LastConsole := ALevel + ':' + AMessage;
+        end;
+
+      Check(Browser.Navigate('http://example.test/page'), 'navigate ok');
+      Check(Browser.Location = 'http://example.test/page', 'location after navigate');
+      Check(LastLocation = 'http://example.test/page', 'OnLocationChange fired');
+      Check(Browser.Title = 'Scripted', 'script changed title during load');
+      Check(LastTitle = 'Scripted', 'OnTitleChange fired');
+      Check(ReadyCount >= 1, 'OnDOMReady fired');
+      Check(LoadCount >= 1, 'OnLoad fired');
+      Check(ProgressCount >= 2, 'OnProgress fired');
+      Check(SawCompletePhase, 'progress saw complete phase');
+      Check(LastConsole = 'log:hello 42', 'console.log reaches OnConsole, got [' + LastConsole + ']');
+
+      Check(Browser.EvalJS('1+2') = '3', 'EvalJS arithmetic');
+      Check(Browser.EvalJS('document.title') = 'Scripted', 'EvalJS reads DOM');
+      LastError := '';
+      Check(Browser.EvalJS('this is not js (') = '', 'EvalJS error returns empty');
+      Check(LastError <> '', 'EvalJS error fires OnError');
+      Check(Pos('Scripted', Browser.GetHTML) > 0, 'GetHTML contains scripted title');
+
+      var PEl := Browser.Document.GetElementById('p');
+      var CS1 := Browser.Document.GetComputedStyle(PEl);
+      try
+        ColorBefore := CS1.GetPropertyValue('color');
+      finally
+        CS1.Free;
+      end;
+      Browser.InsertCSS('p { color: rgb(255, 0, 0); }');
+      var CS2 := Browser.Document.GetComputedStyle(PEl);
+      try
+        ColorAfter := CS2.GetPropertyValue('color');
+      finally
+        CS2.Free;
+      end;
+      Check(ColorAfter <> ColorBefore, 'InsertCSS changes computed style');
+      Check(Pos('255', ColorAfter) > 0, 'inserted color applied: ' + ColorAfter);
+
+      ShotPath := IncludeTrailingPathDelimiter(TPath.GetTempPath) + 'gp53shot.png';
+      Check(Browser.SaveScreenshot(ShotPath), 'SaveScreenshot ok');
+      Bytes := TFile.ReadAllBytes(ShotPath);
+      DeleteFile(ShotPath);
+      Check(Length(Bytes) > 100, 'screenshot has content');
+      Check((Bytes[0] = $89) and (Bytes[1] = $50) and (Bytes[2] = $4E) and (Bytes[3] = $47),
+        'screenshot is PNG');
+
+      // History traversal + title/location change events.
+      Check(Browser.Navigate('http://example.test/page2'), 'navigate page2');
+      Check(Browser.Title = 'P2', 'page2 title');
+      Check(Browser.CanGoBack, 'can go back');
+      Check(Browser.Back, 'back');
+      Check(Browser.Location = 'http://example.test/page', 'back location');
+      Check(Browser.Forward, 'forward');
+      Check(Browser.Location = 'http://example.test/page2', 'forward location');
+
+      // Failed navigation fires OnError and keeps location.
+      LastError := '';
+      Check(not Browser.Navigate('http://example.test/fail'), 'failed navigate false');
+      Check(LastError <> '', 'failed navigate OnError');
+      Check(Browser.Location = 'http://example.test/page2', 'failed navigate keeps location');
+
+      // LoadHTML with explicit base.
+      Check(Browser.LoadHTML('<title>Loaded</title><p>x</p>', 'https://example.test/loaded'),
+        'LoadHTML ok');
+      Check(Browser.Location = 'https://example.test/loaded', 'LoadHTML base location');
+      Check(Browser.Title = 'Loaded', 'LoadHTML title');
+
+      // Keyboard dispatch into the loaded input.
+      Browser.LoadHTML('<input id="t" type="text">', 'https://example.test/keys');
+      var TIn := TGpHTMLInputElement(Browser.Document.GetElementById('t'));
+      TIn.Focus;
+      var KI: TGpKeyInput;
+      KI.Key := 'x';
+      KI.Code := 'KeyX';
+      Check(Browser.DispatchKey(KI, True), 'key dispatch');
+      Check(TIn.Value = 'x', 'key insertion through browser');
+
+      // Resize + JavaScript toggle.
+      Browser.Resize(300, 200);
+      Check(Browser.Document.DocumentElement.ClientWidth = 300, 'resize syncs viewport');
+      Browser.EnableJavaScript := False;
+      LastError := '';
+      Check(Browser.EvalJS('1+1') = '', 'EvalJS blocked when JS disabled');
+      Check(LastError <> '', 'disabled JS fires OnError');
+      Browser.EnableJavaScript := True;
+      Check(Browser.EvalJS('1+1') = '2', 'EvalJS re-enabled');
+    finally
+      Browser.Free;
+    end;
+  finally
+    Loader.Free;
+  end;
+  Writeln('GpBrowser53Tests PASS');
+end.

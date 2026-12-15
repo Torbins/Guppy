@@ -205,6 +205,9 @@ type
     function Navigate(const AUrl: string; const AOptions: TGpNavigationOptions): TGpNavResult; overload;
     { Reloads the current entry URL, replacing its document. }
     function Reload: TGpNavResult;
+    { Loads an in-memory HTML string as a new entry at ABaseUrl (53;
+      '' = about:blank), running the full load pipeline. }
+    function LoadHtmlDocument(const AHtml: string; const ABaseUrl: string = ''): TGpNavResult;
     { Session-history traversal; restores the entry's document and fires
       popstate on its window target. Go(0) reloads. False when out of range. }
     function Go(const ADelta: Integer): Boolean;
@@ -892,6 +895,31 @@ begin
   FireWindowEvent(ADocument, 'load');
   FirePageShow(ADocument, False);
   NotifyProgress(ADocument, gpLoadPhaseComplete, -1, -1);
+end;
+
+function TGpBrowsingContext.LoadHtmlDocument(const AHtml: string;
+  const ABaseUrl: string = ''): TGpNavResult;
+var
+  Doc, OldDoc: TGpDocument;
+  UrlStr: string;
+begin
+  UrlStr := ABaseUrl;
+  if UrlStr = '' then
+    UrlStr := 'about:blank';
+  OldDoc := GetDocument;
+  if BeforeUnloadCancelled(OldDoc) then
+    Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrBlocked,
+      'navigation cancelled by beforeunload handler')));
+  Doc := TGpDocument.Parse(AHtml, ScriptingEnabled);
+  Doc.URL := UrlStr;
+  Doc.Referrer := GetUrl;
+  SetReadyState(Doc, gpReadyLoading);
+  FirePageHide(OldDoc, False);
+  FireWindowEvent(OldDoc, 'unload');
+  CommitDocument(Doc, UrlStr, False);
+  NotifyProgress(Doc, gpLoadPhaseParsed, Length(AHtml), Length(AHtml));
+  RunLoadPipeline(Doc);
+  Result := TGpNavResult.Ok(GetDocument);
 end;
 
 function TGpBrowsingContext.NavigateJavascript(const AResolved: TGpUrl;
