@@ -128,6 +128,10 @@ type
     property PromiseConstructor: IGpJsObject read FPromiseCtor;
     // 45: the heap's job/timer loop (pump from Pascal).
     property EventLoop: TGpEventLoop read FEventLoop;
+    // 46: array/buffer constructors shared with the DOM bindings.
+    function MakeArrayValue(const AItems: TArray<TGpJsValue>): TGpJsValue;
+    function MakeUint8ArrayValue(const ABytes: TArray<Byte>): TGpJsValue;
+    function MakeArrayBufferValue(const ABytes: TArray<Byte>): TGpJsValue;
     property ArrayBufferPrototype: IGpJsObject read FArrayBufferProto;
     property TypedArrayPrototype: IGpJsObject read FTypedArrayProto;
     property DataViewPrototype: IGpJsObject read FDataViewProto;
@@ -9260,6 +9264,25 @@ begin
   var NewBuf := MakeArrayBufferVal(Self, Bytes);
   AResult := MakeTypedViewVal(Self, AKind, NewBuf, 0, ALength,
     AThisObj.Prototype);
+end;
+
+function TGpJsBuiltins.MakeArrayValue(
+  const AItems: TArray<TGpJsValue>): TGpJsValue;
+begin
+  Result := MakeArrayVal(Self, AItems);
+end;
+
+function TGpJsBuiltins.MakeArrayBufferValue(
+  const ABytes: TArray<Byte>): TGpJsValue;
+begin
+  Result := MakeArrayBufferVal(Self, ABytes);
+end;
+
+function TGpJsBuiltins.MakeUint8ArrayValue(
+  const ABytes: TArray<Byte>): TGpJsValue;
+begin
+  Result := MakeTypedViewVal(Self, 1,
+    MakeArrayBufferVal(Self, ABytes), 0, Length(ABytes));
 end;
 
 procedure TGpJsBuiltins.InstallTypedArrays;
