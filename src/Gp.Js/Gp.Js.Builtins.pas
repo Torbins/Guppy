@@ -670,17 +670,49 @@ begin
   Result := TGpJsValue.MakeObject(Obj);
 end;
 
-// Small iterator collector duplicated from the evaluator's
-// CollectIterableValues (iterator protocol only).
-function CollectViaIterator(const ASrc: TGpJsValue;
-  out AList: TArray<TGpJsValue>): Boolean;
+type
+  TGpJsIteratorCallback = reference to function(
+    const AValue: TGpJsValue): Boolean;
+
+// IteratorClose: call the iterator's `return` method if present,
+// discarding its errors; an in-flight pending throw (the abrupt
+// completion being propagated) is preserved across the close.
+procedure CloseIteratorValue(const AIterObj: IGpJsObject);
+var
+  Orig, RetVal, Dummy: TGpJsValue;
+  HasOrig: Boolean;
+  RetFn: TGpJsFunction;
+  Got: Boolean;
+begin
+  HasOrig := GpJsTakePendingThrow(Orig);
+  Got := False;
+  try
+    Got := AIterObj.TryGet('return', RetVal);
+  except
+    Got := False;
+  end;
+  if Got and TryAsFunc(RetVal, RetFn) then
+    TGpJsEvaluator.CallFunction(RetFn, TGpJsValue.MakeObject(AIterObj),
+      nil, Dummy);
+  GpJsTakePendingThrow(Dummy);
+  if HasOrig then
+    GpJsSetPendingThrow(Orig);
+end;
+
+// Streaming iterator consumption: ACallback returning False means
+// abrupt completion during processing (pending throw already set)
+// and the iterator is closed before propagating. abrupt `next`
+// results are not closed (spec IteratorStep); abrupt `done`/`value`
+// reads and callback abrupts are closed.
+function ForEachViaIterator(const ASrc: TGpJsValue;
+  const ACallback: TGpJsIteratorCallback): Boolean;
 var
   SrcObj, IterObj, StepObj: IGpJsObject;
-  IterFnVal, IterVal, NextVal, StepVal, DoneVal: TGpJsValue;
+  IterFnVal, IterVal, NextVal, StepVal, DoneVal, Val: TGpJsValue;
   IterFn, NextFn: TGpJsFunction;
   Count: Integer;
+  TE: TGpJsValue;
 begin
-  AList := nil;
   Result := False;
   if not TryAsObj(ASrc, SrcObj) then
     Exit;
@@ -693,7 +725,6 @@ begin
   if not TryAsObj(IterVal, IterObj) then
     Exit;
   Count := 0;
-  Result := True;
   while Count < 1000000 do
   begin
     if (not IterObj.TryGet('next', NextVal)) or (not TryAsFunc(NextVal, NextFn)) then
@@ -703,14 +734,49 @@ begin
       Exit(False);
     if not TryAsObj(StepVal, StepObj) then
       Exit(False);
-    if StepObj.TryGet('done', DoneVal) and DoneVal.ToBoolean then
+    if not StepObj.TryGet('done', DoneVal) then
+    begin
+      if GpJsHasPendingThrow then
+        CloseIteratorValue(IterObj);
+      Exit(False);
+    end;
+    if DoneVal.ToBoolean then
       Exit(True);
-    SetLength(AList, Count + 1);
-    if not StepObj.TryGet('value', AList[Count]) then
-      AList[Count] := TGpJsValue.MakeUndefined;
+    if not StepObj.TryGet('value', Val) then
+    begin
+      if GpJsHasPendingThrow then
+        CloseIteratorValue(IterObj);
+      Exit(False);
+    end;
+    if not ACallback(Val) then
+    begin
+      CloseIteratorValue(IterObj);
+      Exit(False);
+    end;
     Inc(Count);
   end;
+  CloseIteratorValue(IterObj);
+  if GpJsMakeTypeErrorValue('Iterator has too many entries (staged cap)', TE) then
+    GpJsSetPendingThrow(TE);
   Result := False;
+end;
+
+// Small iterator collector duplicated from the evaluator's
+// CollectIterableValues (iterator protocol only).
+function CollectViaIterator(const ASrc: TGpJsValue;
+  out AList: TArray<TGpJsValue>): Boolean;
+var
+  List: TArray<TGpJsValue>;
+begin
+  List := nil;
+  Result := ForEachViaIterator(ASrc,
+    function(const AValue: TGpJsValue): Boolean
+    begin
+      SetLength(List, Length(List) + 1);
+      List[High(List)] := AValue;
+      Result := True;
+    end);
+  AList := List;
 end;
 
 // Snapshot iterator internal data (44.f): immutable item list
@@ -5547,6 +5613,12 @@ begin
         end;
         if Obj.IsArrayBrand then
         begin
+          for var SVA in Stack do
+            if StrictEqual(SVA, V) then
+              Exit(False); // circular
+          SetLength(Stack, Length(Stack) + 1);
+          Stack[High(Stack)] := V;
+          try
           var Len: Int64;
           if not ToLength(Obj, Len) then
             Exit(False);
@@ -5573,6 +5645,9 @@ begin
             AOut := AOut + #10 + AIndent + ']'
           else
             AOut := AOut + ']';
+          finally
+            SetLength(Stack, Length(Stack) - 1);
+          end;
         end
         else
         begin
@@ -7062,28 +7137,36 @@ begin
       Result := True;
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
-      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
-        Exit(False);
-      for V in Items do
-      begin
-        if not TryAsObj(V, EntryObj) then
-          Exit(False);
-        EntryObj.TryGet('0', K);
-        var V2: TGpJsValue;
-        EntryObj.TryGet('1', V2);
-        if K.IsNumber and (K.Number = 0) then
-          K := TGpJsValue.MakeNumber(0);
-        Idx := D.Find(K);
-        if Idx >= 0 then
-          D.Vals[Idx] := V2
-        else
+      var SelfRef := Self;
+      if not ForEachViaIterator(ArgAt(AArgs, 0),
+        function(const V: TGpJsValue): Boolean
+        var
+          EntryObj2: IGpJsObject;
+          K2, V2: TGpJsValue;
+          Idx2: Integer;
         begin
-          SetLength(D.Keys, Length(D.Keys) + 1);
-          SetLength(D.Vals, Length(D.Vals) + 1);
-          D.Keys[High(D.Keys)] := K;
-          D.Vals[High(D.Vals)] := V2;
-        end;
-      end;
+          Result := True;
+          if not TryAsObj(V, EntryObj2) then
+            Exit(SelfRef.FailWithError('TypeError',
+              'Iterator value is not an object'));
+          if not EntryObj2.TryGet('0', K2) then
+            Exit(False);
+          if not EntryObj2.TryGet('1', V2) then
+            Exit(False);
+          if K2.IsNumber and (K2.Number = 0) then
+            K2 := TGpJsValue.MakeNumber(0);
+          Idx2 := D.Find(K2);
+          if Idx2 >= 0 then
+            D.Vals[Idx2] := V2
+          else
+          begin
+            SetLength(D.Keys, Length(D.Keys) + 1);
+            SetLength(D.Vals, Length(D.Vals) + 1);
+            D.Keys[High(D.Keys)] := K2;
+            D.Vals[High(D.Vals)] := V2;
+          end;
+        end) then
+        Exit(False);
       Result := True;
     end, 1, True, FFunctionProto);
   FinishCtor(FMapCtor, FMapProto, FObjectProto);
@@ -7117,19 +7200,22 @@ begin
       Result := True;
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
-      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
-        Exit(False);
-      for V in Items do
-      begin
-        var VV := V;
-        if VV.IsNumber and (VV.Number = 0) then
-          VV := TGpJsValue.MakeNumber(0);
-        if D.Find(VV) < 0 then
+      if not ForEachViaIterator(ArgAt(AArgs, 0),
+        function(const V: TGpJsValue): Boolean
+        var
+          VV: TGpJsValue;
         begin
-          SetLength(D.Items, Length(D.Items) + 1);
-          D.Items[High(D.Items)] := VV;
-        end;
-      end;
+          VV := V;
+          Result := True;
+          if VV.IsNumber and (VV.Number = 0) then
+            VV := TGpJsValue.MakeNumber(0);
+          if D.Find(VV) < 0 then
+          begin
+            SetLength(D.Items, Length(D.Items) + 1);
+            D.Items[High(D.Items)] := VV;
+          end;
+        end) then
+        Exit(False);
       Result := True;
     end, 1, True, FFunctionProto);
   FinishCtor(FSetCtor, FSetProto, FObjectProto);
@@ -7168,28 +7254,37 @@ begin
       Result := True;
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
-      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
-        Exit(False);
-      for V2 in Items do
-      begin
-        if not TryAsObj(V2, EntryObj) then
-          Exit(False);
-        EntryObj.TryGet('0', K);
-        if not TryAsObj(K, KeyObj) then
-          Exit(False);
-        var Val2: TGpJsValue;
-        EntryObj.TryGet('1', Val2);
-        Idx := D.Find(KeyObj);
-        if Idx >= 0 then
-          D.Entries[Idx].Value := Val2
-        else
+      var SelfRef2 := Self;
+      if not ForEachViaIterator(ArgAt(AArgs, 0),
+        function(const V2: TGpJsValue): Boolean
+        var
+          EntryObj2, KeyObj2: IGpJsObject;
+          K2, Val2: TGpJsValue;
+          Idx2: Integer;
         begin
-          SetLength(D.Entries, Length(D.Entries) + 1);
-          D.Entries[High(D.Entries)] := TJsWeakMapEntry.Create;
-          D.Entries[High(D.Entries)].Key.Reset(KeyObj);
-          D.Entries[High(D.Entries)].Value := Val2;
-        end;
-      end;
+          Result := True;
+          if not TryAsObj(V2, EntryObj2) then
+            Exit(SelfRef2.FailWithError('TypeError',
+              'Iterator value is not an object'));
+          if not EntryObj2.TryGet('0', K2) then
+            Exit(False);
+          if not TryAsObj(K2, KeyObj2) then
+            Exit(SelfRef2.FailWithError('TypeError',
+              'WeakMap keys must be objects'));
+          if not EntryObj2.TryGet('1', Val2) then
+            Exit(False);
+          Idx2 := D.Find(KeyObj2);
+          if Idx2 >= 0 then
+            D.Entries[Idx2].Value := Val2
+          else
+          begin
+            SetLength(D.Entries, Length(D.Entries) + 1);
+            D.Entries[High(D.Entries)] := TJsWeakMapEntry.Create;
+            D.Entries[High(D.Entries)].Key.Reset(KeyObj2);
+            D.Entries[High(D.Entries)].Value := Val2;
+          end;
+        end) then
+        Exit(False);
       Result := True;
     end, 1, True, FFunctionProto);
   // Fix the constructor's prototype link (FinishCtor needs the
@@ -7225,19 +7320,24 @@ begin
       Result := True;
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
-      if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
-        Exit(False);
-      for V2 in Items do
-      begin
-        if not TryAsObj(V2, KeyObj) then
-          Exit(False);
-        if D.Find(KeyObj) < 0 then
+      var SelfRef3 := Self;
+      if not ForEachViaIterator(ArgAt(AArgs, 0),
+        function(const V2: TGpJsValue): Boolean
+        var
+          KeyObj2: IGpJsObject;
         begin
-          SetLength(D.Keys, Length(D.Keys) + 1);
-          D.Keys[High(D.Keys)] := TJsWeakSetEntry.Create;
-          D.Keys[High(D.Keys)].Key.Reset(KeyObj);
-        end;
-      end;
+          Result := True;
+          if not TryAsObj(V2, KeyObj2) then
+            Exit(SelfRef3.FailWithError('TypeError',
+              'WeakSet values must be objects'));
+          if D.Find(KeyObj2) < 0 then
+          begin
+            SetLength(D.Keys, Length(D.Keys) + 1);
+            D.Keys[High(D.Keys)] := TJsWeakSetEntry.Create;
+            D.Keys[High(D.Keys)].Key.Reset(KeyObj2);
+          end;
+        end) then
+        Exit(False);
       Result := True;
     end, 1, True, FFunctionProto);
   var WSCtorObj: IGpJsObject;

@@ -280,6 +280,8 @@ begin
     CheckExecBool('JSON.stringify({a: 1}, null, 2).indexOf("\n") >= 0', True, 'stringify indent');
     CheckExecType('JSON.stringify(undefined)', 'undefined', 'stringify undefined root');
     CheckExecError('var circ = {}; circ.self = circ; JSON.stringify(circ)', 'stringify circular throws');
+    CheckExecError('var circA = []; circA.push(circA); JSON.stringify(circA)', 'stringify circular array throws');
+    CheckExecError('var circI = []; circI.push([[circI]]); JSON.stringify(circI)', 'stringify indirect circular array throws');
     CheckExecNum('JSON.parse(''{"a":[1,2,3]}'').a[2]', 3, 'parse nested');
     CheckExecStr('JSON.parse(''"a\\u0041"'')', 'aA', 'parse unicode escape');
     CheckExecNum('JSON.parse("42")', 42, 'parse number');

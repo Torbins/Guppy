@@ -8,9 +8,12 @@ Data-driven runs of imported upstream test data against GeckoPas. They report co
 | `GpHtml5libTreeTests` | `data/html5lib-tree/*.dat` (html5lib tree construction) | `expectations/html5lib-tree.txt` | 23.a |
 | `GpHtml5libTokenizerTests` | `data/html5lib-tokenizer/*.test` (html5lib tokenizer) | `expectations/html5lib-tokenizer.txt` | 21.a |
 | `GpCssParsingTests` | `data/css-parsing/*.json` (css-parsing-tests, CSS Syntax 3) | `expectations/css-parsing.txt` | 30.a |
+| `GpTest262Tests` | test262 tree at runtime (`firefox/js/src/tests/test262`, not imported; subset below) | `expectations/test262.txt` | 48 |
 | `GpConformanceHarnessTests` | — (self-tests of the harness) | — | R8 |
 
-Shared code: `Gp.Conformance.pas` (results, expectations, report, CLI), `Gp.Conformance.Html5lib.pas` (`.dat` reader, `Gp.Dom` → html5lib tree dump, canonical token form for expected output and for `Gp.Html.Tokenizer` output), `Gp.Conformance.CssParsing.pas` (token → component-value dump + CSS Syntax algorithm walkers over `Gp.Css` tokens), `Gp.Conformance.WebIdl.pas` (WebIDL reader + `webidl/COVERAGE.md` manifest loader for `GpWebIdlConformanceTests`; self-tested by `GpWebIdlParserTests`, PLAN W0). Test support only, not engine code.
+Shared code: `Gp.Conformance.pas` (results, expectations, report, CLI), `Gp.Conformance.Html5lib.pas` (`.dat` reader, `Gp.Dom` → html5lib tree dump, canonical token form for expected output and for `Gp.Html.Tokenizer` output), `Gp.Conformance.CssParsing.pas` (token → component-value dump + CSS Syntax algorithm walkers over `Gp.Css` tokens), `Gp.Conformance.WebIdl.pas` (WebIDL reader + `webidl/COVERAGE.md` manifest loader for `GpWebIdlConformanceTests`; self-tested by `GpWebIdlParserTests`, PLAN W0), `Gp.Conformance.Test262.pas` (frontmatter parser + per-test runner + minimal harness prelude; real `harness/` includes are loaded when listed). Test support only, not engine code.
+
+Test262 (48): the tree is **not imported** (tens of thousands of files); the runner reads it at runtime from the `firefox/` checkout (`firefox/js/src/tests/test262`, test262 commit `ebf6ae6` in `GIT-INFO`), or `--test262=DIR`. Absent tree → one recorded skip. The default subset is whole small directories (~1,110 tests: `language/types|asi|comments|white-space|line-terminators|punctuators|keywords|source-text|global-code|statementList|directive-prologue`, `built-ins/Boolean|Error|JSON|Map`); `--area=prefix` and `--max=N` bound manual runs, `--echo` prints per-test keys with millisecond timings. Async/module/$262-host tests and unsupported features skip with reasons; negative parse tests verdict on `TGpJsParser.ParseProgram` (staged-unsupported rejections skip, not pass). Report only (PLAN 48): counts are reported and recorded passes are regression-guarded; no conformance claim. Two engine bugs were found and fixed by this suite: `JSON.stringify` circular-array recursion (stack overflow → TypeError cycle detection) and Map/Set/WeakMap/WeakSet constructors collecting iterators non-streamingly (abrupt `value`/entry getters looped to the 1M cap, ~40–107 s per test → streaming consumption with `IteratorClose`).
 
 ## Rules
 
@@ -40,5 +43,6 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 | html5lib tree construction | 39 | 1853 | 81 | 1973 | 2026-12-02 |
 | html5lib tokenizer | 5935 | 1111 | 0 | 7046 | 2026-12-10 |
 | css-parsing-tests (CSS Syntax 3) | 305 | 0 | 0 | 305 | 2026-12-13 |
+| test262 (bounded subset above, runtime tree) | 655 | 236 | 219 | 1110 | 2026-12-15 |
 
 URL failures: mostly `href` serialization differences and 244 inputs the spec rejects but `Gp.Url` accepts. Tree construction (2026-12-12): 1967 pass / 0 fail / 6 skip of 1973 — the skips are `scripted_*` cases requiring inline script execution; no full-conformance claim beyond the html5lib tree suite. Tokenizer failures: none in the current suite (7046/7046); `namedEntities` is clean; no initial-state skips.

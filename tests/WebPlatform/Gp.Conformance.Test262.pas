@@ -1,0 +1,508 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Conformance.Test262;
+
+// Test-support runner for a bounded test262 subset (PLAN 48).
+// Data is read at runtime from a test262 checkout (the firefox/
+// vendored tree by default); nothing is imported into the repo.
+// Report only: counts are printed and the R8 expectations file
+// guards recorded passes against regressions; no conformance
+// claim is made. Staged: async and module tests skip, host $262
+// usage skips, features outside the supported list skip, and the
+// harness prelude is a local minimal implementation (the firefox
+// tree ships a generated shell prelude rather than assert.js).
+
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils,
+  System.Generics.Collections,
+  Gp.Conformance;
+
+type
+  TGpTest262Meta = record
+    Description: string;
+    NegativePhase: string; // '' when not a negative test
+    NegativeType: string;
+    Flags: TArray<string>;
+    Features: TArray<string>;
+    Includes: TArray<string>;
+    HasMeta: Boolean;
+  end;
+
+  TGpTest262Runner = class
+  private
+    FRoot: string; // directory holding harness\ and the area dirs
+    FIncludeCache: TDictionary<string, string>;
+    function LoadInclude(const AName: string; out AText: string): Boolean;
+    function RunOne(const ASource: string; out ADetail: string): TGpConfStatus;
+  public
+    constructor Create(const ARoot: string);
+    destructor Destroy; override;
+    // Runs one test file's source; AKey is only for diagnostics.
+    function RunFile(const AFile: string; out ADescription,
+      ADetail: string): TGpConfStatus;
+    property Root: string read FRoot;
+    class function ParseFrontmatter(const ASource: string;
+      out AMeta: TGpTest262Meta): Boolean; static;
+    class function HasFlag(const AMeta: TGpTest262Meta;
+      const AFlag: string): Boolean; static;
+  end;
+
+implementation
+
+uses
+  System.IOUtils,
+  Gp.Base,
+  Gp.Js,
+  Gp.Js.Environment,
+  Gp.Js.Evaluator,
+  Gp.Js.Parser,
+  Gp.Js.Realm,
+  Gp.Js.Value;
+
+const
+  Test262Prelude: string =
+    'function Test262Error(message) {' +
+    '  if (!(this instanceof Test262Error)) return new Test262Error(message);' +
+    '  this.message = message === undefined ? "" : String(message);' +
+    '  this.name = "Test262Error";' +
+    '}' +
+    'Test262Error.prototype.toString = function() {' +
+    '  return "Test262Error: " + this.message;' +
+    '};' +
+    'Test262Error.thrower = function(message) { throw new Test262Error(message); };' +
+    'function $DONOTEVALUATE() {' +
+    '  throw new Test262Error("$DONOTEVALUATE should not be called");' +
+    '}' +
+    'function $DONE(error) { if (error) throw error; }' +
+    'function isNegativeZero(value) {' +
+    '  return value === 0 && 1 / value === -Infinity;' +
+    '}' +
+    'function isPrimitive(value) {' +
+    '  return !value || (typeof value !== "object" && typeof value !== "function");' +
+    '}' +
+    'function sameValue(a, b) {' +
+    '  if (a === b) {' +
+    '    if (a === 0) return 1 / a === 1 / b;' +
+    '    return true;' +
+    '  }' +
+    '  return a !== a && b !== b;' +
+    '}' +
+    'function assert(condition, message) {' +
+    '  if (!condition) throw new Test262Error(message || "assertion failed");' +
+    '}' +
+    'assert.sameValue = function(actual, expected, message) {' +
+    '  if (!sameValue(actual, expected))' +
+    '    throw new Test262Error((message || "assert.sameValue") +' +
+    '      ": expected " + String(expected) + ", got " + String(actual));' +
+    '};' +
+    'assert.notSameValue = function(actual, expected, message) {' +
+    '  if (sameValue(actual, expected))' +
+    '    throw new Test262Error(message || "assert.notSameValue");' +
+    '};' +
+    'assert.throws = function(expected, fn, message) {' +
+    '  var thrown; var didThrow = false;' +
+    '  try { fn(); } catch (e) { thrown = e; didThrow = true; }' +
+    '  if (!didThrow)' +
+    '    throw new Test262Error((message || "assert.throws") +' +
+    '      ": expected " + expected.name + " but no error was thrown");' +
+    '  if (!(thrown instanceof expected))' +
+    '    throw new Test262Error((message || "assert.throws") +' +
+    '      ": expected " + expected.name + ", got " +' +
+    '      (thrown && thrown.constructor ? thrown.constructor.name : typeof thrown));' +
+    '};' +
+    'function compareArray(actual, expected, message) {' +
+    '  message = message || "compareArray";' +
+    '  if (!actual || typeof actual.length !== "number" ||' +
+    '      actual.length !== expected.length)' +
+    '    throw new Test262Error(message + ": length mismatch");' +
+    '  for (var i = 0; i < actual.length; i++)' +
+    '    if (!sameValue(actual[i], expected[i]))' +
+    '      throw new Test262Error(message + ": element " + i + " mismatch");' +
+    '}' +
+    'assert.compareArray = compareArray;' +
+    'function reportCompare(a, b) { assert.sameValue(a, b, "reportCompare"); }' +
+    'var nativeErrors = {' +
+    '  EvalError: typeof EvalError !== "undefined" ? EvalError : undefined,' +
+    '  RangeError: RangeError, ReferenceError: ReferenceError,' +
+    '  SyntaxError: SyntaxError, TypeError: TypeError, URIError: URIError,' +
+    '  AggregateError: typeof AggregateError !== "undefined" ? AggregateError : undefined' +
+    '};' +
+    'var $262 = {' +
+    '  evalScript: function(src) { return eval(src); },' +
+    '  gc: function() {},' +
+    '  detachArrayBuffer: function(ab) {' +
+    '    throw new Test262Error("$262.detachArrayBuffer not supported by host");' +
+    '  },' +
+    '  createRealm: function() {' +
+    '    throw new Test262Error("$262.createRealm not supported by host");' +
+    '  }' +
+    '};' +
+    'function verifyProperty(obj, name, options, optionsFail, optionsPass) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  if (!desc) throw new Test262Error("verifyProperty: property not found: " + name);' +
+    '  options = options || {};' +
+    '  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }' +
+    '  if (has(options, "value")) {' +
+    '    assert.sameValue(desc.value, options.value, "verifyProperty value for " + name);' +
+    '  }' +
+    '  if (has(options, "get")) {' +
+    '    assert.sameValue(desc.get, options.get, "verifyProperty get for " + name);' +
+    '  }' +
+    '  if (has(options, "set")) {' +
+    '    assert.sameValue(desc.set, options.set, "verifyProperty set for " + name);' +
+    '  }' +
+    '  if (has(options, "writable"))' +
+    '    assert.sameValue(desc.writable, options.writable, "verifyProperty writable for " + name);' +
+    '  if (has(options, "enumerable"))' +
+    '    assert.sameValue(desc.enumerable, options.enumerable, "verifyProperty enumerable for " + name);' +
+    '  if (has(options, "configurable"))' +
+    '    assert.sameValue(desc.configurable, options.configurable, "verifyProperty configurable for " + name);' +
+    '  if (optionsPass) optionsPass();' +
+    '}' +
+    'function verifyWritable(obj, name, errorCondition) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  assert(!!desc, "verifyWritable: missing " + name);' +
+    '  assert.sameValue(desc.writable, true, "verifyWritable for " + name);' +
+    '}' +
+    'function verifyNotWritable(obj, name, errorCondition) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  assert(!!desc, "verifyNotWritable: missing " + name);' +
+    '  assert.sameValue(desc.writable, false, "verifyNotWritable for " + name);' +
+    '}' +
+    'function verifyEnumerable(obj, name) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  assert(!!desc, "verifyEnumerable: missing " + name);' +
+    '  assert.sameValue(desc.enumerable, true, "verifyEnumerable for " + name);' +
+    '}' +
+    'function verifyNotEnumerable(obj, name) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  assert(!!desc, "verifyNotEnumerable: missing " + name);' +
+    '  assert.sameValue(desc.enumerable, false, "verifyNotEnumerable for " + name);' +
+    '}' +
+    'function verifyConfigurable(obj, name) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  assert(!!desc, "verifyConfigurable: missing " + name);' +
+    '  assert.sameValue(desc.configurable, true, "verifyConfigurable for " + name);' +
+    '}' +
+    'function verifyNotConfigurable(obj, name) {' +
+    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  assert(!!desc, "verifyNotConfigurable: missing " + name);' +
+    '  assert.sameValue(desc.configurable, false, "verifyNotConfigurable for " + name);' +
+    '}';
+
+  SupportedFeatures: array[0..29] of string = (
+    '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
+    'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
+    'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
+    'Symbol.unscopables', 'template-literal', 'TypedArray', 'WeakMap',
+    'WeakSet', 'ArrayBuffer', 'DataView', 'generators', 'async-await',
+    'logical-assignment', 'nullish-coalescing', 'optional-chaining',
+    'unicode-codepoint-escapes', 'regexp-named-groups',
+    'regexp-property-escapes', 'error-cause');
+
+  // Includes satisfied by the prelude (tree copies are generated/absent).
+  PreludeIncludes: array[0..1] of string = (
+    'compareArray.js', 'propertyHelper.js');
+
+{ TGpTest262Runner }
+
+constructor TGpTest262Runner.Create(const ARoot: string);
+begin
+  inherited Create;
+  FRoot := ARoot;
+  FIncludeCache := TDictionary<string, string>.Create;
+end;
+
+destructor TGpTest262Runner.Destroy;
+begin
+  FIncludeCache.Free;
+  inherited Destroy;
+end;
+
+class function TGpTest262Runner.HasFlag(const AMeta: TGpTest262Meta;
+  const AFlag: string): Boolean;
+var
+  F: string;
+begin
+  Result := False;
+  for F in AMeta.Flags do
+    if F = AFlag then
+      Exit(True);
+end;
+
+function FlowList(const S: string): TArray<string>;
+var
+  Parts: TArray<string>;
+  P: string;
+begin
+  Result := nil;
+  if (Length(S) >= 2) and (S[1] = '[') and (S[Length(S)] = ']') then
+  begin
+    Parts := Copy(S, 2, Length(S) - 2).Split([',']);
+    for var I := 0 to High(Parts) do
+    begin
+      P := Parts[I].Trim;
+      if (Length(P) >= 2) and
+        (((P[1] = '"') and (P[Length(P)] = '"')) or
+         ((P[1] = '''') and (P[Length(P)] = ''''))) then
+        P := Copy(P, 2, Length(P) - 2);
+      if P <> '' then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := P;
+      end;
+    end;
+  end;
+end;
+
+class function TGpTest262Runner.ParseFrontmatter(const ASource: string;
+  out AMeta: TGpTest262Meta): Boolean;
+var
+  StartPos, EndPos: Integer;
+  Body, Line, Key, Rest: string;
+  InNegative: Boolean;
+  Lines: TArray<string>;
+begin
+  AMeta := Default(TGpTest262Meta);
+  Result := False;
+  StartPos := Pos('/*---', ASource);
+  if StartPos = 0 then
+    Exit;
+  EndPos := Pos('---*/', ASource);
+  if (EndPos = 0) or (EndPos < StartPos) then
+    Exit;
+  Body := Copy(ASource, StartPos + 5, EndPos - (StartPos + 5));
+  Lines := Body.Split([#10]);
+  InNegative := False;
+  for Line in Lines do
+  begin
+    var L := Line.TrimRight([#13]);
+    var Trimmed := L.Trim;
+    if (Trimmed = '') or Trimmed.StartsWith('#') then
+      Continue;
+    if Trimmed.StartsWith('- ') then
+      Continue; // block list items under description/info (ignored)
+    var Colon := Pos(':', Trimmed);
+    if Colon = 0 then
+      Continue;
+    Key := Copy(Trimmed, 1, Colon - 1).Trim;
+    Rest := Copy(Trimmed, Colon + 1, MaxInt).Trim;
+    if InNegative and (Key = 'phase') then
+    begin
+      AMeta.NegativePhase := Rest;
+      Continue;
+    end;
+    if InNegative and (Key = 'type') then
+    begin
+      AMeta.NegativeType := Rest;
+      Continue;
+    end;
+    InNegative := False;
+    if Key = 'description' then
+      AMeta.Description := Rest
+    else if Key = 'flags' then
+      AMeta.Flags := FlowList(Rest)
+    else if Key = 'features' then
+      AMeta.Features := FlowList(Rest)
+    else if Key = 'includes' then
+      AMeta.Includes := FlowList(Rest)
+    else if Key = 'negative' then
+      InNegative := True;
+    // info/esid/locale etc ignored
+  end;
+  AMeta.HasMeta := True;
+  Result := True;
+end;
+
+function TGpTest262Runner.LoadInclude(const AName: string;
+  out AText: string): Boolean;
+var
+  Path: string;
+begin
+  AText := '';
+  Result := False;
+  if FIncludeCache.TryGetValue(AName, AText) then
+    Exit(AText <> '');
+  Path := TPath.Combine(TPath.Combine(FRoot, 'harness'), AName);
+  if not TFile.Exists(Path) then
+  begin
+    FIncludeCache.Add(AName, '');
+    Exit(False);
+  end;
+  AText := TGpConformance.ReadUtf8File(Path);
+  FIncludeCache.Add(AName, AText);
+  Result := True;
+end;
+
+function IsPreludeInclude(const AName: string): Boolean;
+var
+  S: string;
+begin
+  Result := False;
+  for S in PreludeIncludes do
+    if S = AName then
+      Exit(True);
+end;
+
+function IsSupportedFeature(const AFeature: string): Boolean;
+var
+  S: string;
+begin
+  Result := False;
+  for S in SupportedFeatures do
+    if S = AFeature then
+      Exit(True);
+end;
+
+function TGpTest262Runner.RunFile(const AFile: string; out ADescription,
+  ADetail: string): TGpConfStatus;
+var
+  Source: string;
+begin
+  ADescription := '';
+  ADetail := '';
+  Source := TGpConformance.ReadUtf8File(AFile);
+  Result := RunOne(Source, ADetail);
+  var Meta: TGpTest262Meta;
+  if ParseFrontmatter(Source, Meta) then
+    ADescription := Meta.Description;
+end;
+
+function TGpTest262Runner.RunOne(const ASource: string;
+  out ADetail: string): TGpConfStatus;
+var
+  Meta: TGpTest262Meta;
+  Feature: string;
+  IncName, IncText: string;
+  Realm: TGpJsRealm;
+  Env: IGpJsEnvironment;
+  R: TGpJsEvalResult;
+  ParseRes: TGpJsParseResult;
+  Src: string;
+  Caught: TGpJsValue;
+  CheckSrc: string;
+begin
+  ADetail := '';
+  ParseFrontmatter(ASource, Meta);
+  if HasFlag(Meta, 'async') then
+  begin
+    ADetail := 'async tests are staged out';
+    Exit(gpConfSkip);
+  end;
+  if HasFlag(Meta, 'module') then
+  begin
+    ADetail := 'module execution is staged out';
+    Exit(gpConfSkip);
+  end;
+  for Feature in Meta.Features do
+    if not IsSupportedFeature(Feature) then
+    begin
+      ADetail := 'unsupported feature: ' + Feature;
+      Exit(gpConfSkip);
+    end;
+  if Pos('$262.', ASource) > 0 then
+  begin
+    ADetail := 'host $262 API not supported';
+    Exit(gpConfSkip);
+  end;
+  Src := ASource;
+  if HasFlag(Meta, 'onlyStrict') then
+    Src := '"use strict";' + #10 + Src;
+
+  // Negative parse/early tests: parse-only verdict.
+  if (Meta.NegativePhase = 'parse') or (Meta.NegativePhase = 'early') then
+  begin
+    if Meta.NegativeType <> 'SyntaxError' then
+    begin
+      ADetail := 'negative parse type not mapped: ' + Meta.NegativeType;
+      Exit(gpConfSkip);
+    end;
+    ParseRes := TGpJsParser.ParseProgram(Src);
+    if ParseRes.IsOk then
+    begin
+      ADetail := 'expected SyntaxError at parse time';
+      Exit(gpConfFail);
+    end;
+    if ParseRes.Error.Code = gpJsErrorUnsupported then
+    begin
+      ADetail := 'staged parse rejection (' + ParseRes.Error.Message + ')';
+      Exit(gpConfSkip);
+    end;
+    Exit(gpConfPass);
+  end;
+
+  Realm := TGpJsRealm.Create;
+  try
+    Env := TGpJsEnvironment.Create(Realm);
+    try
+      if not HasFlag(Meta, 'raw') then
+      begin
+        R := TGpJsEvaluator.ExecSource(Test262Prelude, Env);
+        if not R.IsOk then
+        begin
+          ADetail := 'harness prelude failed: ' + R.Error.Message;
+          Exit(gpConfFail);
+        end;
+        for IncName in Meta.Includes do
+        begin
+          if IsPreludeInclude(IncName) then
+            Continue;
+          if not LoadInclude(IncName, IncText) then
+          begin
+            ADetail := 'harness include unavailable: ' + IncName;
+            Exit(gpConfSkip);
+          end;
+          R := TGpJsEvaluator.ExecSource(IncText, Env);
+          if not R.IsOk then
+          begin
+            ADetail := 'harness include failed (' + IncName + '): ' +
+              R.Error.Message;
+            Exit(gpConfSkip);
+          end;
+        end;
+      end;
+
+      if Meta.NegativePhase = 'runtime' then
+      begin
+        var Wrapped := 'var __negCaught = null;' + #10 +
+          'try {' + #10 + Src + #10 +
+          '} catch (__negE) { __negCaught = __negE; }';
+        R := TGpJsEvaluator.ExecSource(Wrapped, Env);
+        if not R.IsOk then
+        begin
+          ADetail := 'negative runtime wrapper failed: ' + R.Error.Message;
+          Exit(gpConfFail);
+        end;
+        CheckSrc := '(__negCaught !== null && __negCaught !== undefined) &&' +
+          ' (typeof __negCaught === "object" || typeof __negCaught === "function") &&' +
+          ' __negCaught.constructor &&' +
+          ' __negCaught.constructor.name === "' + Meta.NegativeType + '"';
+        R := TGpJsEvaluator.EvalSource(CheckSrc, Env);
+        if R.IsOk and R.Value.IsBoolean and R.Value.BooleanValue then
+          Exit(gpConfPass);
+        ADetail := 'expected thrown ' + Meta.NegativeType;
+        Exit(gpConfFail);
+      end;
+
+      R := TGpJsEvaluator.ExecSource(Src, Env);
+      if R.IsOk then
+        Exit(gpConfPass);
+      ADetail := 'threw: ' + R.Error.Message;
+      Result := gpConfFail;
+    finally
+      Env := nil;
+    end;
+  finally
+    Realm.Free;
+  end;
+end;
+
+end.
