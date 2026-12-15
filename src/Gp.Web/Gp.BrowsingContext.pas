@@ -90,6 +90,9 @@ type
     UseSourceReferrer: Boolean; // True (Default): '' Referrer = source URL;
                                 // False: keep Referrer exactly (noreferrer)
     ReplaceCurrent: Boolean; // replace the current entry instead of pushing
+    Method: string;          // form submission method (51); '' = GET
+    Body: string;            // urlencoded form body (51); POST bodies are
+                             // carried but not yet sent (loader is GET-only)
     class function Default: TGpNavigationOptions; static;
   end;
 
@@ -329,6 +332,8 @@ begin
   Result.Referrer := '';
   Result.UseSourceReferrer := True;
   Result.ReplaceCurrent := False;
+  Result.Method := '';
+  Result.Body := '';
 end;
 
 class function TGpBrowsingContext.IsSameOrigin(const ALeft, ARight: TGpUrlOrigin): Boolean;
@@ -478,6 +483,8 @@ var
 begin
   Opts := TGpNavigationOptions.Default;
   Opts.Referrer := ARequest.Referrer;
+  Opts.Method := ARequest.Method;
+  Opts.Body := ARequest.Body;
   TargetCtx := ResolveTarget(ARequest.Target);
   if ARequest.Kind = gpNavKindReload then
     TargetCtx.Reload

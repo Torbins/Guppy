@@ -21,6 +21,13 @@ type
   // value through it. ASrcDoc selects the srcdoc document algorithm.
   TGpFrameLoadHook = reference to procedure(const ASource: string; ASrcDoc: Boolean);
 
+  // One successful-control entry of a constructed form data set (51).
+  TGpFormDataEntry = record
+    Name: string;
+    Value: string;
+    Filename: string; // '' unless a file control (staged: always '')
+  end;
+
     // Tag-specific element interfaces (26.b), created by CreateForTag for
   // HTML-namespace elements. Reflected attributes not listed here (form,
   // validity, files, ...) are staged — see webidl/MAPPING.md.
@@ -177,6 +184,9 @@ type
     FValueDirty: Boolean;
     FChecked: Boolean;
     FCheckedDirty: Boolean;
+    FSelStart: Integer; // caret/selection (51); fields, not attributes
+    FSelEnd: Integer;
+    FUserEditedSinceFocus: Boolean; // pending change event (51)
     function GetInputType: string;
     procedure SetInputType(const AValue: string);
     function GetValue: string;
@@ -229,7 +239,10 @@ type
     procedure SetWidth(const AValue: Integer);
     function GetHeight: Integer;
     procedure SetHeight(const AValue: Integer);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     // PopoverInvokerElement (W2): target resolved from the `popovertarget`
     // IDREF in this element's tree; setting writes the target's id (an
     // element without an id is skipped: staged). Action: toggle/show/hide.
@@ -386,6 +399,12 @@ type
     function SelectorValue: string; override;
     function IsValidityCandidate: Boolean; override;
     function IsValid: Boolean; override;
+    // Forms + input (51).
+    function ComputeValidityFlags: TGpValidityStateFlags; override;
+    procedure CommitPendingChange; override;
+    function ExecEditingCommand(const ACommand: string; AShowUI: Boolean; const AValue: string): Boolean; override;
+    function SupportsEditingCommand(const ACommand: string): Boolean; override;
+    function DropText(const AText: string): Boolean; override;
   end;
 
   TGpHTMLButtonElement = class(TGpElement)
@@ -407,7 +426,10 @@ type
     procedure SetFormNoValidate(const AValue: Boolean);
     function GetFormTarget: string;
     procedure SetFormTarget(const AValue: string);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     // PopoverInvokerElement (W2): target resolved from the `popovertarget`
     // IDREF in this element's tree; setting writes the target's id (an
     // element without an id is skipped: staged). Action: toggle/show/hide.
@@ -452,6 +474,9 @@ type
   private
     FValue: string;
     FValueDirty: Boolean;
+    FSelStart: Integer; // caret/selection (51)
+    FSelEnd: Integer;
+    FUserEditedSinceFocus: Boolean; // pending change event (51)
     function GetValue: string;
     procedure SetValue(const AValue: string);
     function GetDefaultValue: string;
@@ -478,7 +503,10 @@ type
     procedure SetAutoComplete(const AValue: string);
     function GetDirName: string;
     procedure SetDirName(const AValue: string);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     property Value: string read GetValue write SetValue;
     property DefaultValue: string read GetDefaultValue write SetDefaultValue;
     property Disabled: Boolean read GetDisabled write SetDisabled;
@@ -535,6 +563,13 @@ type
     function SelectorValue: string; override;
     function IsValidityCandidate: Boolean; override;
     function IsValid: Boolean; override;
+    // Forms + input (51).
+    function ComputeValidityFlags: TGpValidityStateFlags; override;
+    procedure CommitPendingChange; override;
+    function ExecEditingCommand(const ACommand: string; AShowUI: Boolean; const AValue: string): Boolean; override;
+    function SupportsEditingCommand(const ACommand: string): Boolean; override;
+    function DropText(const AText: string): Boolean; override;
+    procedure ActivationBehavior(AEvent: TGpEvent); override;
   end;
 
   TGpHTMLOptionElement = class(TGpElement)
@@ -590,7 +625,10 @@ type
     function GetSelectType: string;
     function GetAutoComplete: string;
     procedure SetAutoComplete(const AValue: string);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     property Value: string read GetValue write SetValue;
     property SelectedIndex: Integer read GetSelectedIndex write SetSelectedIndex;
     property Disabled: Boolean read GetDisabled write SetDisabled;
@@ -635,6 +673,8 @@ type
     function SelectorValue: string; override;
     function IsValidityCandidate: Boolean; override;
     function IsValid: Boolean; override;
+    // Forms + input (51).
+    function ComputeValidityFlags: TGpValidityStateFlags; override;
     function GetListItems(AGroup: TGpHTMLOptGroupElement = nil): TGpElementList;
     function GetAutocompleteInfo: TObject;
     function GetLength: Integer;
@@ -1086,7 +1126,10 @@ type
   private
     function GetDisabled: Boolean;
     procedure SetDisabled(const AValue: Boolean);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     property Disabled: Boolean read GetDisabled write SetDisabled;
     function GetForm: TGpElement;
     property Form: TGpElement read GetForm;
@@ -1121,6 +1164,10 @@ type
   TGpHTMLFormElement = class(TGpElement)
   private
     FElementsColl: TGpHTMLFormControlsCollection; // owned, lazy (W1)
+    // Forms + input (51): fires invalid events in tree order and
+    // returns the first invalid candidate (nil when valid).
+    function ValidateFormInteractive: TGpElement;
+    procedure SubmitForm(ASubmitter: TGpElement);
     function GetAcceptCharset: string;
     procedure SetAcceptCharset(const AValue: string);
     function GetAction: string;
@@ -1139,7 +1186,10 @@ type
     procedure SetTarget(const AValue: string);
     function GetRel: string;
     procedure SetRel(const AValue: string);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     property AcceptCharset: string read GetAcceptCharset write SetAcceptCharset;
     property Action: string read GetAction write SetAction;
     property AutoComplete: string read GetAutoComplete write SetAutoComplete;
@@ -1161,6 +1211,8 @@ type
     procedure Reset;
     function CheckValidity: Boolean;
     function ReportValidity: Boolean;
+    // Constructed form data set (51): successful controls in tree order.
+    function GetFormData(ASubmitter: TGpElement = nil): TArray<TGpFormDataEntry>;
   end;
 
   TGpHTMLFrameElement = class(TGpElement)
@@ -1346,6 +1398,8 @@ type
     property Form: TGpElement read GetForm;
     function GetControl: TGpElement;
     property Control: TGpElement read GetControl;
+    // Click forwards to the labeled control (51).
+    procedure ActivationBehavior(AEvent: TGpEvent); override;
   end;
 
   TGpHTMLLegendElement = class(TGpElement)
@@ -1570,7 +1624,10 @@ type
     procedure SetCodeType(const AValue: string);
     function GetBorder: string;
     procedure SetBorder(const AValue: string);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     property Data: string read GetData write SetData;
     property &Type: string read GetType write SetType;
     property UseMap: string read GetUseMap write SetUseMap;
@@ -1642,7 +1699,10 @@ type
     procedure SetValue(const AValue: string);
     function GetDefaultValue: string;
     procedure SetDefaultValue(const AValue: string);
+    function GetName: string;
+    procedure SetName(const AValue: string);
   public
+    property Name: string read GetName write SetName; // content attribute (51); shadows TGpNode.Name
     property Value: string read GetValue write SetValue;
     property DefaultValue: string read GetDefaultValue write SetDefaultValue;
     function GetHtmlFor: TObject;
@@ -2128,6 +2188,14 @@ type
 function GpCreateHtmlElementForTag(const ATagName: string;
   const ANamespaceURI: string = ''): TGpElement;
 
+// Simulated user editing (51): sets an input/textarea value as if typed
+// (caret to end, pending-change marked) and fires an `input` event;
+// the matching `change` fires on blur. No-op for other elements.
+procedure GpUserEditControl(AElement: TGpElement; const ANewValue: string);
+// Simulated user selection change (51): sets a select's SelectedIndex
+// and fires `input` then `change`. False when AIndex is out of range.
+function GpUserSelectOption(ASelect: TGpElement; AIndex: Integer): Boolean;
+
 // Frame browsing-context attachment (49). AContext is the owning
 // TGpBrowsingContext (stored as TObject to avoid a unit cycle);
 // ADocument is its current document. Detach clears all three slots.
@@ -2143,6 +2211,9 @@ implementation
 
 uses
   Gp.Url, // resolved href/src reflection
+  System.Generics.Collections, // TList for listed-element walks (51)
+  System.Math, // Min/Max clamping (51)
+  System.StrUtils, // IfThen (51)
   System.RegularExpressions; // :valid pattern constraint (31.a)
 
 function HtmlAsciiLower(const S: string): string;
@@ -2906,6 +2977,310 @@ begin
     Exit(False);
 end;
 
+// ---- forms + input helpers (51) ----
+
+function ClampSelection(AValue, AMax: Integer): Integer;
+begin
+  if AValue < 0 then
+    Result := 0
+  else if AValue > AMax then
+    Result := AMax
+  else
+    Result := AValue;
+end;
+
+function ValidityFlagsValid(const F: TGpValidityStateFlags): Boolean;
+begin
+  Result := not (F.ValueMissing or F.TypeMismatch or F.PatternMismatch or
+    F.TooLong or F.TooShort or F.RangeUnderflow or F.RangeOverflow or
+    F.StepMismatch or F.BadInput or F.CustomError);
+end;
+
+procedure FireControlInputEvent(AElement: TGpElement; const AData, AInputType: string);
+var
+  Init: TGpInputEventInit;
+  Ev: TGpInputEvent;
+begin
+  if AElement = nil then
+    Exit;
+  Init := TGpInputEventInit.Default;
+  Init.Bubbles := True;
+  Init.Data := AData;
+  Init.InputType := AInputType;
+  Ev := TGpInputEvent.Create('input', Init);
+  try
+    AElement.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+procedure FireControlChangeEvent(AElement: TGpElement);
+var
+  Ev: TGpEvent;
+begin
+  if AElement = nil then
+    Exit;
+  Ev := TGpEvent.Create('change', True, False, False);
+  try
+    AElement.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+function InputIsTextLike(const AType: string): Boolean;
+begin
+  Result := (AType = 'text') or (AType = 'search') or (AType = 'tel') or
+    (AType = 'url') or (AType = 'email') or (AType = 'password') or
+    (AType = 'number');
+end;
+
+// Reads value+caret from an input/textarea; False for other elements.
+function EditableParts(AElement: TGpElement; out AValue: string;
+  out AStart, AEnd: Integer): Boolean;
+begin
+  Result := False;
+  if AElement is TGpHTMLInputElement then
+  begin
+    AValue := TGpHTMLInputElement(AElement).Value;
+    AStart := TGpHTMLInputElement(AElement).SelectionStart;
+    AEnd := TGpHTMLInputElement(AElement).SelectionEnd;
+    Result := True;
+  end
+  else if AElement is TGpHTMLTextAreaElement then
+  begin
+    AValue := TGpHTMLTextAreaElement(AElement).Value;
+    AStart := TGpHTMLTextAreaElement(AElement).SelectionStart;
+    AEnd := TGpHTMLTextAreaElement(AElement).SelectionEnd;
+    Result := True;
+  end;
+end;
+
+function EditableIsReadOnly(AElement: TGpElement): Boolean;
+begin
+  Result := False;
+  if AElement is TGpHTMLInputElement then
+    Result := TGpHTMLInputElement(AElement).ReadOnly or
+      TGpHTMLInputElement(AElement).Disabled;
+  if AElement is TGpHTMLTextAreaElement then
+    Result := TGpHTMLTextAreaElement(AElement).ReadOnly or
+      TGpHTMLTextAreaElement(AElement).Disabled;
+end;
+
+procedure EditableSetValue(AElement: TGpElement; const AValue: string;
+  AStart, AEnd: Integer);
+begin
+  if AElement is TGpHTMLInputElement then
+  begin
+    var I := TGpHTMLInputElement(AElement);
+    I.Value := AValue;
+    I.FUserEditedSinceFocus := True;
+    I.SelectionStart := AStart;
+    I.SelectionEnd := AEnd;
+  end
+  else if AElement is TGpHTMLTextAreaElement then
+  begin
+    var T := TGpHTMLTextAreaElement(AElement);
+    T.Value := AValue;
+    T.FUserEditedSinceFocus := True;
+    T.SelectionStart := AStart;
+    T.SelectionEnd := AEnd;
+  end;
+end;
+
+function EditableInsertAtCaret(AElement: TGpElement; const AText: string;
+  const AInputType: string): Boolean;
+var
+  V: string;
+  S, E: Integer;
+begin
+  Result := False;
+  if (AText = '') or EditableIsReadOnly(AElement) then
+    Exit;
+  if not EditableParts(AElement, V, S, E) then
+    Exit;
+  var NewV := Copy(V, 1, S) + AText + Copy(V, E + 1);
+  EditableSetValue(AElement, NewV, S + Length(AText), S + Length(AText));
+  FireControlInputEvent(AElement, AText, AInputType);
+  Result := True;
+end;
+
+function EditableDeleteAtCaret(AElement: TGpElement; ABackward: Boolean): Boolean;
+var
+  V, NewV, IT: string;
+  S, E, Caret: Integer;
+begin
+  Result := False;
+  if EditableIsReadOnly(AElement) then
+    Exit;
+  if not EditableParts(AElement, V, S, E) then
+    Exit;
+  Caret := S;
+  if E > S then
+  begin
+    NewV := Copy(V, 1, S) + Copy(V, E + 1);
+    IT := 'deleteContent';
+  end
+  else if ABackward and (S > 0) then
+  begin
+    NewV := Copy(V, 1, S - 1) + Copy(V, S + 1);
+    Caret := S - 1;
+    IT := 'deleteContentBackward';
+  end
+  else if (not ABackward) and (S < Length(V)) then
+  begin
+    NewV := Copy(V, 1, S) + Copy(V, S + 2);
+    IT := 'deleteContentForward';
+  end
+  else
+    Exit;
+  if IT = 'deleteContent' then
+    IT := IfThen(ABackward, 'deleteContentBackward', 'deleteContentForward');
+  EditableSetValue(AElement, NewV, Caret, Caret);
+  FireControlInputEvent(AElement, '', IT);
+  Result := True;
+end;
+
+function EditableSelectedText(AElement: TGpElement): string;
+var
+  V: string;
+  S, E: Integer;
+begin
+  Result := '';
+  if EditableParts(AElement, V, S, E) and (E > S) then
+    Result := Copy(V, S + 1, E - S);
+end;
+
+function FireClipboardEventOn(AElement: TGpElement; const AType: string;
+  ATransfer: TGpDataTransfer): Boolean;
+var
+  Init: TGpClipboardEventInit;
+  Ev: TGpClipboardEvent;
+begin
+  Init.Bubbles := True;
+  Init.Cancelable := True;
+  Init.Composed := False;
+  Init.View := nil;
+  Init.Detail := 0;
+  Init.DataTransfer := ATransfer;
+  Ev := TGpClipboardEvent.Create(AType, Init);
+  try
+    Result := AElement.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+// Shared copy/cut/paste/selectAll implementation (51). The clipboard
+// event fires first (cancelable); the default action then moves text
+// between the selection and the document clipboard sink.
+function EditableExecCommand(AElement: TGpElement; const ACommand: string): Boolean;
+var
+  Doc: TGpDocument;
+  Sink: IGpClipboardSink;
+  Transfer: TGpDataTransfer;
+  V: string;
+  S, E: Integer;
+begin
+  Result := False;
+  Doc := AElement.OwnerDocument;
+  if Doc = nil then
+    Exit;
+  Sink := GpDocumentClipboard(Doc);
+  if ACommand = 'selectall' then
+  begin
+    if not EditableParts(AElement, V, S, E) then
+      Exit;
+    if AElement is TGpHTMLInputElement then
+    begin
+      TGpHTMLInputElement(AElement).SelectionStart := 0;
+      TGpHTMLInputElement(AElement).SelectionEnd := Length(V);
+    end
+    else if AElement is TGpHTMLTextAreaElement then
+    begin
+      TGpHTMLTextAreaElement(AElement).SelectionStart := 0;
+      TGpHTMLTextAreaElement(AElement).SelectionEnd := Length(V);
+    end
+    else
+      Exit;
+    Exit(True);
+  end;
+  if (ACommand = 'copy') or (ACommand = 'cut') then
+  begin
+    if (ACommand = 'cut') and EditableIsReadOnly(AElement) then
+      Exit;
+    Transfer := TGpDataTransfer.Create;
+    try
+      Transfer.SetData('text/plain', EditableSelectedText(AElement));
+      if not FireClipboardEventOn(AElement, ACommand, Transfer) then
+        Exit(False);
+      Sink.SetText(Transfer.GetData('text/plain'));
+      if ACommand = 'cut' then
+      begin
+        if not EditableParts(AElement, V, S, E) then
+          Exit(False);
+        if E > S then
+        begin
+          EditableSetValue(AElement, Copy(V, 1, S) + Copy(V, E + 1), S, S);
+          FireControlInputEvent(AElement, '', 'deleteByCut');
+        end;
+      end;
+      Result := True;
+    finally
+      Transfer.Free;
+    end;
+    Exit;
+  end;
+  if ACommand = 'paste' then
+  begin
+    if EditableIsReadOnly(AElement) then
+      Exit;
+    Transfer := TGpDataTransfer.Create;
+    try
+      Transfer.SetData('text/plain', Sink.GetText);
+      if not FireClipboardEventOn(AElement, 'paste', Transfer) then
+        Exit(False);
+      Result := EditableInsertAtCaret(AElement,
+        Transfer.GetData('text/plain'), 'insertFromPaste');
+    finally
+      Transfer.Free;
+    end;
+  end;
+end;
+
+// Keydown default action for editable controls (51). Returns True when
+// the key was handled (text inserted/deleted, or Enter submitted).
+function EditableKeyDownDefault(AElement: TGpElement; const AKey: string): Boolean;
+var
+  IsArea: Boolean;
+begin
+  Result := False;
+  IsArea := AElement is TGpHTMLTextAreaElement;
+  if (AElement is TGpHTMLInputElement) and
+     not InputIsTextLike(TGpHTMLInputElement(AElement).&Type) then
+    Exit;
+  if Length(AKey) = 1 then
+    Exit(EditableInsertAtCaret(AElement, AKey, 'insertText'));
+  if AKey = 'Backspace' then
+    Exit(EditableDeleteAtCaret(AElement, True));
+  if AKey = 'Delete' then
+    Exit(EditableDeleteAtCaret(AElement, False));
+  if AKey = 'Enter' then
+  begin
+    if IsArea then
+      Exit(EditableInsertAtCaret(AElement, #10, 'insertParagraph'));
+    var F: TGpElement := nil;
+    if AElement is TGpHTMLInputElement then
+      F := TGpHTMLInputElement(AElement).Form;
+    if F is TGpHTMLFormElement then
+    begin
+      TGpHTMLFormElement(F).RequestSubmit(nil); // implicit submission (51)
+      Result := True;
+    end;
+  end;
+end;
+
 function TGpHTMLInputElement.GetInputType: string;
 var
   Raw: string;
@@ -3048,40 +3423,68 @@ begin
   Result := True;
 end;
 
-function TGpHTMLInputElement.IsValid: Boolean;
+function TGpHTMLInputElement.ComputeValidityFlags: TGpValidityStateFlags;
 var
-  T, V: string;
-  Num, Bound: Double;
+  T, V, StepStr: string;
+  Num, Bound, Step, Base, Q: Double;
   U: TGpUrl;
 begin
-  Result := True;
+  Result := Default(TGpValidityStateFlags);
+  Result.CustomError := GetCustomValidityMessage <> '';
   T := GetInputType;
   V := GetValue;
   if (T = 'checkbox') or (T = 'radio') then
-    Exit(not GetRequired or GetChecked);
+  begin
+    Result.ValueMissing := GetRequired and not GetChecked;
+    Exit;
+  end;
   if GetRequired and (V = '') then
-    Exit(False);
+    Result.ValueMissing := True;
   if V = '' then
     Exit;
   if (T = 'email') and not EmailLooksValid(V) then
-    Exit(False);
+    Result.TypeMismatch := True;
   if (T = 'url') and not (TGpUrl.TryParseAbsolute(V, U) and (U.Scheme <> '')) then
-    Exit(False);
+    Result.TypeMismatch := True;
   if ((T = 'number') or (T = 'range')) then
   begin
     if not TryStrToFloat(V, Num) then
-      Exit(False);
-    if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound) and (Num < Bound) then
-      Exit(False);
-    if TryStrToFloat(GetAttributeOrDefault('max', ''), Bound) and (Num > Bound) then
-      Exit(False);
+      Result.BadInput := True
+    else
+    begin
+      if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound) and (Num < Bound) then
+        Result.RangeUnderflow := True;
+      if TryStrToFloat(GetAttributeOrDefault('max', ''), Bound) and (Num > Bound) then
+        Result.RangeOverflow := True;
+      StepStr := GetAttributeOrDefault('step', '');
+      if not SameText(Trim(StepStr), 'any') then
+      begin
+        Step := 1;
+        if TryStrToFloat(StepStr, Bound) and (Bound > 0) then
+          Step := Bound;
+        Base := 0;
+        if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound) then
+          Base := Bound;
+        Q := (Num - Base) / Step;
+        if Abs(Q - Round(Q)) > 1e-9 then
+          Result.StepMismatch := True;
+      end;
+    end;
   end;
   if ((T = 'text') or (T = 'search') or (T = 'tel') or (T = 'url') or
     (T = 'email') or (T = 'password')) and HasAttribute('pattern') and
     not PatternValueMatches(GetPattern, V) then
-    Exit(False);
-  if not LengthConstraintOk(V, GetMaxLength, GetMinLength) then
-    Exit(False);
+    Result.PatternMismatch := True;
+  if (GetMaxLength >= 0) and (Length(V) > GetMaxLength) then
+    Result.TooLong := True;
+  if (GetMinLength >= 0) and (Length(V) < GetMinLength) then
+    Result.TooShort := True;
+end;
+
+function TGpHTMLInputElement.IsValid: Boolean;
+begin
+  // 31.a/51: flags-based (barred controls are handled by CheckValidity).
+  Result := ValidityFlagsValid(ComputeValidityFlags);
 end;
 
 function TGpHTMLTextAreaElement.SelectorValue: string;
@@ -3094,17 +3497,26 @@ begin
   Result := not HasAttribute('disabled') and not GetReadOnly;
 end;
 
-function TGpHTMLTextAreaElement.IsValid: Boolean;
+function TGpHTMLTextAreaElement.ComputeValidityFlags: TGpValidityStateFlags;
 var
   V: string;
 begin
-  Result := True;
+  Result := Default(TGpValidityStateFlags);
+  Result.CustomError := GetCustomValidityMessage <> '';
   V := GetValue;
   if GetRequired and (V = '') then
-    Exit(False);
+    Result.ValueMissing := True;
   if V = '' then
     Exit;
-  Result := LengthConstraintOk(V, GetMaxLength, GetMinLength);
+  if (GetMaxLength >= 0) and (Length(V) > GetMaxLength) then
+    Result.TooLong := True;
+  if (GetMinLength >= 0) and (Length(V) < GetMinLength) then
+    Result.TooShort := True;
+end;
+
+function TGpHTMLTextAreaElement.IsValid: Boolean;
+begin
+  Result := ValidityFlagsValid(ComputeValidityFlags);
 end;
 
 function TGpHTMLOptionElement.IsChecked: Boolean;
@@ -3127,10 +3539,17 @@ begin
   Result := not HasAttribute('disabled');
 end;
 
+function TGpHTMLSelectElement.ComputeValidityFlags: TGpValidityStateFlags;
+begin
+  Result := Default(TGpValidityStateFlags);
+  Result.CustomError := GetCustomValidityMessage <> '';
+  // valueMissing for a required select with no (non-empty) selection.
+  Result.ValueMissing := GetRequired and (GetValue = '');
+end;
+
 function TGpHTMLSelectElement.IsValid: Boolean;
 begin
-  // valueMissing for a required select with no (non-empty) selection.
-  Result := not GetRequired or (GetValue <> '');
+  Result := ValidityFlagsValid(ComputeValidityFlags);
 end;
 
 function TGpHTMLButtonElement.GetDisabled: Boolean;
@@ -5276,29 +5695,38 @@ procedure TGpHTMLButtonElement.ActivationBehavior(AEvent: TGpEvent);
 var
   F: TGpElement;
 begin
-  // 28.e: a submit button requests submission of its form owner.
-  if (AEvent = nil) or (AEvent.&Type <> 'click') or Disabled then
+  // 28.e/51: mousedown focuses; submit/reset buttons act on click.
+  if (AEvent = nil) or Disabled then
     Exit;
-  if &Type <> 'submit' then
+  if AEvent.&Type = 'mousedown' then
+  begin
+    inherited ActivationBehavior(AEvent);
+    Exit;
+  end;
+  if AEvent.&Type <> 'click' then
     Exit;
   F := FormOwnerOf(Self);
-  if F is TGpHTMLFormElement then
-    TGpHTMLFormElement(F).RequestSubmit(Self);
+  if not (F is TGpHTMLFormElement) then
+    Exit;
+  if &Type = 'submit' then
+    TGpHTMLFormElement(F).RequestSubmit(Self)
+  else if &Type = 'reset' then
+    TGpHTMLFormElement(F).Reset;
 end;
 
 function TGpHTMLButtonElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := False; // barred from constraint validation
 end;
 
 function TGpHTMLButtonElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLButtonElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLButtonElement.GetLabels: TGpNodeList;
@@ -5338,6 +5766,7 @@ end;
 
 procedure TGpHTMLButtonElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 function TGpHTMLCanvasElement.GetMozOpaque: Boolean;
@@ -5432,17 +5861,17 @@ end;
 
 function TGpHTMLFieldSetElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := False; // barred from constraint validation
 end;
 
 function TGpHTMLFieldSetElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLFieldSetElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLFieldSetElement.CheckValidity: Boolean;
@@ -5457,6 +5886,7 @@ end;
 
 procedure TGpHTMLFieldSetElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 function TGpHTMLFontElement.GetColor: string;
@@ -5506,33 +5936,305 @@ begin
   Result := ReflectLongAttr(Self, 'length', 0);
 end;
 
-procedure TGpHTMLFormElement.Submit;
+// name content-attribute reflections (51). These shadow TGpNode.Name
+// (the node name) on form-associated elements, whose WebIDL `name` is
+// the content attribute.
+function TGpHTMLInputElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLInputElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLSelectElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLSelectElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLTextAreaElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLTextAreaElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLButtonElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLButtonElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLOutputElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLOutputElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLFieldSetElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLFieldSetElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLObjectElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLObjectElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+function TGpHTMLFormElement.GetName: string;
+begin Result := ReflectString(Self, 'name'); end;
+
+procedure TGpHTMLFormElement.SetName(const AValue: string);
+begin ReflectSetString(Self, 'name', AValue); end;
+
+// Listed elements of AForm in tree order (51).
+procedure CollectListedControls(ANode: TGpNode; AList: TList<TGpElement>);
+var
+  C: TGpNode;
+begin
+  if ANode = nil then
+    Exit;
+  if (ANode.Kind = gpNodeElement) and
+     ((ANode is TGpHTMLInputElement) or (ANode is TGpHTMLSelectElement) or
+      (ANode is TGpHTMLTextAreaElement) or (ANode is TGpHTMLButtonElement) or
+      (ANode is TGpHTMLOutputElement)) then
+    AList.Add(TGpElement(ANode));
+  for C in ANode.ChildNodes do
+    CollectListedControls(C, AList);
+end;
+
+function TGpHTMLFormElement.ValidateFormInteractive: TGpElement;
+var
+  List: TList<TGpElement>;
+  El: TGpElement;
+  Ev: TGpEvent;
+begin
+  Result := nil;
+  List := TList<TGpElement>.Create;
+  try
+    CollectListedControls(Self, List);
+    for El in List do
+    begin
+      if El.IsValidityCandidate and not El.IsValid then
+      begin
+        Ev := TGpEvent.Create('invalid', False, True, False);
+        try
+          El.DispatchEvent(Ev);
+        finally
+          Ev.Free;
+        end;
+        if Result = nil then
+          Result := El;
+      end;
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+procedure AddFormEntry(var AResult: TArray<TGpFormDataEntry>;
+  const AName, AValue: string);
+begin
+  SetLength(AResult, Length(AResult) + 1);
+  AResult[High(AResult)].Name := AName;
+  AResult[High(AResult)].Value := AValue;
+  AResult[High(AResult)].Filename := '';
+end;
+
+function TGpHTMLFormElement.GetFormData(ASubmitter: TGpElement = nil): TArray<TGpFormDataEntry>;
+var
+  List: TList<TGpElement>;
+  El: TGpElement;
+  I: Integer;
+
+begin
+  Result := nil;
+  List := TList<TGpElement>.Create;
+  try
+    CollectListedControls(Self, List);
+    for El in List do
+    begin
+      if El is TGpHTMLInputElement then
+      begin
+        var Inp := TGpHTMLInputElement(El);
+        if Inp.Disabled or (Inp.Name = '') then
+          Continue;
+        var T := Inp.&Type;
+        if (T = 'checkbox') or (T = 'radio') then
+        begin
+          if Inp.Checked then
+          begin
+            if Inp.HasAttribute('value') then
+              AddFormEntry(Result, Inp.Name, Inp.Value)
+            else
+              AddFormEntry(Result, Inp.Name, 'on');
+          end;
+        end
+        else if (T = 'submit') or (T = 'button') or (T = 'reset') then
+        begin
+          if El = ASubmitter then
+            AddFormEntry(Result, Inp.Name, Inp.Value);
+        end
+        else if T = 'image' then
+        begin
+          if El = ASubmitter then
+          begin
+            AddFormEntry(Result, Inp.Name + '.x', '0'); // click coordinates staged
+            AddFormEntry(Result, Inp.Name + '.y', '0');
+          end;
+        end
+        else if T = 'file' then
+          AddFormEntry(Result, Inp.Name, '') // file contents staged (no picker)
+        else
+          AddFormEntry(Result, Inp.Name, Inp.Value);
+      end
+      else if El is TGpHTMLSelectElement then
+      begin
+        var Sel := TGpHTMLSelectElement(El);
+        if Sel.Disabled or (Sel.Name = '') then
+          Continue;
+        var Opts := Sel.GetElementsByTagName('option');
+        try
+          for I := 0 to Opts.Length - 1 do
+          begin
+            var Opt := TGpHTMLOptionElement(Opts.Item(I));
+            if Opt.Selected then
+              AddFormEntry(Result, Sel.Name, Opt.Value);
+          end;
+        finally
+          Opts.Free;
+        end;
+      end
+      else if El is TGpHTMLTextAreaElement then
+      begin
+        var TA := TGpHTMLTextAreaElement(El);
+        if TA.Disabled or (TA.Name = '') then
+          Continue;
+        var V := StringReplace(TA.Value, #13#10, #10, [rfReplaceAll]);
+        V := StringReplace(V, #10, #13#10, [rfReplaceAll]);
+        AddFormEntry(Result, TA.Name, V);
+      end
+      else if El is TGpHTMLButtonElement then
+      begin
+        var Btn := TGpHTMLButtonElement(El);
+        if (El <> ASubmitter) or Btn.Disabled or (Btn.Name = '') then
+          Continue;
+        AddFormEntry(Result, Btn.Name, Btn.Value);
+      end
+      else if El is TGpHTMLOutputElement then
+      begin
+        if El.GetAttributeOrDefault('name', '') <> '' then
+          AddFormEntry(Result, El.GetAttributeOrDefault('name', ''), El.TextContent);
+      end;
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+procedure TGpHTMLFormElement.SubmitForm(ASubmitter: TGpElement);
 var
   Doc: TGpDocument;
-  Target: string;
+  Method, ActionUrl, TargetUrl, Encoded: string;
+  Entries: TArray<TGpFormDataEntry>;
+  Params: TGpUrlSearchParams;
+  Entry: TGpFormDataEntry;
+  Base, Resolved: TGpUrl;
 begin
-  // Legacy submit(): navigates without firing the submit event (28.e/49).
-  // Staged: no validation, no data construction (51).
   Doc := OwnerDocument;
-  if Doc <> nil then
+  if Doc = nil then
+    Exit;
+  Method := LowerCase(Trim(GetMethod));
+  ActionUrl := Action; // resolved absolute, '' when no action resolves
+  TargetUrl := Self.Target;
+  if ASubmitter is TGpHTMLInputElement then
   begin
-    Target := Action; // resolved absolute, '' when no action attribute resolves
-    if Target = '' then
-      Target := Doc.URL;
-    GpRequestDocumentNavigation(Doc, Target, Self.Target, Doc.URL);
+    var MI := TGpHTMLInputElement(ASubmitter);
+    if MI.FormMethod <> '' then
+      Method := LowerCase(Trim(MI.FormMethod));
+    if MI.FormAction <> '' then
+    begin
+      ActionUrl := MI.FormAction;
+      if TGpUrl.TryParse(Doc.URL, Base) and TGpUrl.TryResolve(Base, ActionUrl, Resolved) then
+        ActionUrl := Resolved.Serialize;
+    end;
+    if MI.FormTarget <> '' then
+      TargetUrl := MI.FormTarget;
+  end
+  else if ASubmitter is TGpHTMLButtonElement then
+  begin
+    var MB := TGpHTMLButtonElement(ASubmitter);
+    if MB.FormMethod <> '' then
+      Method := LowerCase(Trim(MB.FormMethod));
+    if MB.FormAction <> '' then
+    begin
+      ActionUrl := MB.FormAction;
+      if TGpUrl.TryParse(Doc.URL, Base) and TGpUrl.TryResolve(Base, ActionUrl, Resolved) then
+        ActionUrl := Resolved.Serialize;
+    end;
+    if MB.FormTarget <> '' then
+      TargetUrl := MB.FormTarget;
   end;
+  if ActionUrl = '' then
+    ActionUrl := Doc.URL;
+  if Method = 'dialog' then
+    Exit; // dialog submission staged (no navigation)
+  if Method <> 'post' then
+    Method := 'get';
+  Entries := GetFormData(ASubmitter);
+  Params := TGpUrlSearchParams.Create;
+  try
+    for Entry in Entries do
+      Params.Append(Entry.Name, Entry.Value);
+    Encoded := Params.Serialize;
+  finally
+    Params.Free;
+  end;
+  if Method = 'get' then
+  begin
+    if Encoded <> '' then
+    begin
+      if Pos('?', ActionUrl) > 0 then
+        ActionUrl := ActionUrl + '&' + Encoded
+      else
+        ActionUrl := ActionUrl + '?' + Encoded;
+    end;
+    GpRequestDocumentNavigation(Doc, ActionUrl, TargetUrl, Doc.URL);
+  end
+  else
+    // POST: the body rides on the navigation request (51); the loader
+    // itself is GET-only today, so the browsing context loads the
+    // action URL and the body is staged (see BrowsingContext).
+    GpRequestDocumentNavigation(Doc, ActionUrl, TargetUrl, Doc.URL,
+      gpNavKindNavigate, 'POST', Encoded);
+end;
+
+procedure TGpHTMLFormElement.Submit;
+begin
+  // Legacy submit(): navigates without validation or the submit event.
+  SubmitForm(nil);
 end;
 
 procedure TGpHTMLFormElement.RequestSubmit(ASubmitter: TGpElement = nil);
 var
   Init: TGpSubmitEventInit;
   Ev: TGpSubmitEvent;
-  Doc: TGpDocument;
-  Target: string;
+  FirstInvalid: TGpElement;
+  SkipValidation: Boolean;
 begin
-  // 28.e/49: interactive submission (staged: validation skipped) fires a
-  // cancelable bubbling submit event; unless prevented, navigation goes
-  // through the document's browsing-context hook when present.
+  // 28.e/49/51: interactive validation (unless novalidate), then the
+  // cancelable bubbling submit event, then navigation with form data.
+  SkipValidation := NoValidate or
+    ((ASubmitter <> nil) and ASubmitter.HasAttribute('formnovalidate'));
+  if not SkipValidation then
+  begin
+    FirstInvalid := ValidateFormInteractive;
+    if FirstInvalid <> nil then
+    begin
+      FirstInvalid.Focus;
+      Exit;
+    end;
+  end;
   Init := TGpSubmitEventInit.Default;
   Init.Bubbles := True;
   Init.Cancelable := True;
@@ -5544,27 +6246,90 @@ begin
   finally
     Ev.Free;
   end;
-  Doc := OwnerDocument;
-  if Doc <> nil then
-  begin
-    Target := Action;
-    if Target = '' then
-      Target := Doc.URL;
-    GpRequestDocumentNavigation(Doc, Target, Self.Target, Doc.URL);
-  end;
+  SubmitForm(ASubmitter);
 end;
 
 procedure TGpHTMLFormElement.Reset;
+var
+  Ev: TGpEvent;
+  List: TList<TGpElement>;
+  El: TGpElement;
+
+  procedure ResetOptions(ASelect: TGpHTMLSelectElement);
+  var
+    Opts: TGpHTMLCollection;
+    I: Integer;
+  begin
+    Opts := ASelect.GetElementsByTagName('option');
+    try
+      for I := 0 to Opts.Length - 1 do
+      begin
+        var Opt := TGpHTMLOptionElement(Opts.Item(I));
+        Opt.Selected := Opt.DefaultSelected;
+      end;
+    finally
+      Opts.Free;
+    end;
+  end;
+
 begin
+  // 51: cancelable reset event first, then restore default values.
+  Ev := TGpEvent.Create('reset', True, True, False);
+  try
+    if not DispatchEvent(Ev) then
+      Exit;
+  finally
+    Ev.Free;
+  end;
+  List := TList<TGpElement>.Create;
+  try
+    CollectListedControls(Self, List);
+    for El in List do
+    begin
+      if El is TGpHTMLInputElement then
+      begin
+        var Inp := TGpHTMLInputElement(El);
+        Inp.Value := Inp.DefaultValue;
+        Inp.Checked := Inp.DefaultChecked;
+        Inp.FUserEditedSinceFocus := False;
+        Inp.SelectionStart := Inp.SelectionStart; // clamp to new length
+        Inp.SelectionEnd := Inp.SelectionEnd;
+      end
+      else if El is TGpHTMLTextAreaElement then
+      begin
+        var TA := TGpHTMLTextAreaElement(El);
+        TA.Value := TA.DefaultValue;
+        TA.FUserEditedSinceFocus := False;
+        TA.SelectionStart := TA.SelectionStart;
+        TA.SelectionEnd := TA.SelectionEnd;
+      end
+      else if El is TGpHTMLSelectElement then
+        ResetOptions(TGpHTMLSelectElement(El));
+    end;
+  finally
+    List.Free;
+  end;
 end;
 
 function TGpHTMLFormElement.CheckValidity: Boolean;
 begin
-  Result := True;
+  // Fires invalid events on invalid candidates (51); novalidate does
+  // not bar programmatic checkValidity.
+  Result := ValidateFormInteractive = nil;
 end;
 
 function TGpHTMLFormElement.ReportValidity: Boolean;
+var
+  FirstInvalid: TGpElement;
 begin
+  if NoValidate then
+    Exit(True);
+  FirstInvalid := ValidateFormInteractive;
+  if FirstInvalid <> nil then
+  begin
+    FirstInvalid.Focus;
+    Exit(False);
+  end;
   Result := True;
 end;
 
@@ -5755,25 +6520,55 @@ procedure TGpHTMLInputElement.ActivationBehavior(AEvent: TGpEvent);
 var
   T: string;
   F: TGpElement;
+  WasChecked: Boolean;
 begin
-  // 28.e activation behavior for click.
-  if (AEvent = nil) or (AEvent.&Type <> 'click') or Disabled then
+  // 28.e/51 activation behavior: mousedown focuses (inherited), keydown
+  // edits text-like controls, click toggles/submits/resets.
+  if (AEvent = nil) or Disabled then
+    Exit;
+  if AEvent.&Type = 'mousedown' then
+  begin
+    inherited ActivationBehavior(AEvent);
+    Exit;
+  end;
+  if (AEvent.&Type = 'keydown') and (AEvent is TGpKeyboardEvent) then
+  begin
+    EditableKeyDownDefault(Self, TGpKeyboardEvent(AEvent).Key);
+    Exit;
+  end;
+  if AEvent.&Type <> 'click' then
     Exit;
   T := &Type;
   if T = 'checkbox' then
-    Checked := not Checked
+  begin
+    Checked := not Checked;
+    FireControlInputEvent(Self, '', '');
+    FireControlChangeEvent(Self);
+  end
   else if T = 'radio' then
   begin
+    WasChecked := GetChecked;
     Checked := True;
     UncheckRadioGroup(Self);
+    if not WasChecked then
+    begin
+      FireControlInputEvent(Self, '', '');
+      FireControlChangeEvent(Self);
+    end;
   end
   else if (T = 'submit') or (T = 'image') then
   begin
     F := FormOwnerOf(Self);
     if F is TGpHTMLFormElement then
       TGpHTMLFormElement(F).RequestSubmit(Self);
+  end
+  else if T = 'reset' then
+  begin
+    F := FormOwnerOf(Self);
+    if F is TGpHTMLFormElement then
+      TGpHTMLFormElement(F).Reset;
   end;
-  // reset/button/file etc.: activation staged (no form reset / picker).
+  // button/file etc.: activation staged (no picker).
 end;
 
 function TGpHTMLInputElement.GetFiles: TObject;
@@ -5873,17 +6668,17 @@ end;
 
 function TGpHTMLInputElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := IsValidityCandidate;
 end;
 
 function TGpHTMLInputElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLInputElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLInputElement.GetLabels: TGpNodeList;
@@ -5893,22 +6688,27 @@ end;
 
 function TGpHTMLInputElement.GetSelectionStart: Integer;
 begin
-  Result := ReflectLongAttr(Self, 'selectionstart', 0);
+  // Caret fields (51), clamped to the current value length.
+  Result := ClampSelection(FSelStart, Length(GetValue));
 end;
 
 procedure TGpHTMLInputElement.SetSelectionStart(const AValue: Integer);
 begin
-  ReflectSetLongAttr(Self, 'selectionstart', AValue);
+  FSelStart := ClampSelection(AValue, Length(GetValue));
+  if FSelEnd < FSelStart then
+    FSelEnd := FSelStart;
 end;
 
 function TGpHTMLInputElement.GetSelectionEnd: Integer;
 begin
-  Result := ReflectLongAttr(Self, 'selectionend', 0);
+  Result := ClampSelection(FSelEnd, Length(GetValue));
 end;
 
 procedure TGpHTMLInputElement.SetSelectionEnd(const AValue: Integer);
 begin
-  ReflectSetLongAttr(Self, 'selectionend', AValue);
+  FSelEnd := ClampSelection(AValue, Length(GetValue));
+  if FSelStart > FSelEnd then
+    FSelStart := FSelEnd;
 end;
 
 function TGpHTMLInputElement.GetSelectionDirection: string;
@@ -6022,6 +6822,7 @@ end;
 
 procedure TGpHTMLInputElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 procedure TGpHTMLInputElement.Select;
@@ -6038,6 +6839,37 @@ end;
 
 procedure TGpHTMLInputElement.SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
 begin
+  // Direction is staged (always forward); out-of-range clamps.
+  SelectionStart := AStart;
+  SelectionEnd := AEnd;
+  if SelectionStart > SelectionEnd then
+    SelectionEnd := SelectionStart;
+end;
+
+procedure TGpHTMLInputElement.CommitPendingChange;
+begin
+  if FUserEditedSinceFocus then
+  begin
+    FUserEditedSinceFocus := False;
+    FireControlChangeEvent(Self);
+  end;
+end;
+
+function TGpHTMLInputElement.ExecEditingCommand(const ACommand: string;
+  AShowUI: Boolean; const AValue: string): Boolean;
+begin
+  Result := EditableExecCommand(Self, ACommand);
+end;
+
+function TGpHTMLInputElement.SupportsEditingCommand(const ACommand: string): Boolean;
+begin
+  Result := InputIsTextLike(GetInputType) and not Disabled and
+    ((ACommand = 'copy') or (ACommand = 'selectall') or not GetReadOnly);
+end;
+
+function TGpHTMLInputElement.DropText(const AText: string): Boolean;
+begin
+  Result := EditableInsertAtCaret(Self, AText, 'insertFromDrop');
 end;
 
 procedure TGpHTMLInputElement.ShowPicker;
@@ -6134,14 +6966,130 @@ procedure TGpHTMLInputElement.SetUserInputColor(AAColor: TObject);
 begin
 end;
 
-function TGpHTMLLabelElement.GetForm: TGpElement;
+function IsLabelableElement(AElement: TGpElement): Boolean;
+var
+  LName, T: string;
+begin
+  Result := False;
+  if AElement = nil then
+    Exit;
+  LName := LowerCase(AElement.LocalName);
+  if (LName = 'button') or (LName = 'select') or (LName = 'textarea') or
+     (LName = 'meter') or (LName = 'output') or (LName = 'progress') then
+    Exit(True);
+  if LName = 'input' then
+  begin
+    T := LowerCase(AElement.GetAttributeOrDefault('type', 'text'));
+    Result := T <> 'hidden';
+  end;
+end;
+
+function FindLabelableDescendant(ANode: TGpNode): TGpElement;
+var
+  C: TGpNode;
 begin
   Result := nil;
+  for C in ANode.ChildNodes do
+  begin
+    if (C.Kind = gpNodeElement) and IsLabelableElement(TGpElement(C)) then
+      Exit(TGpElement(C));
+    Result := FindLabelableDescendant(C);
+    if Result <> nil then
+      Exit;
+  end;
 end;
 
 function TGpHTMLLabelElement.GetControl: TGpElement;
+var
+  Doc: TGpDocument;
+  ForId: string;
 begin
   Result := nil;
+  ForId := GetAttributeOrDefault('for', '');
+  if ForId <> '' then
+  begin
+    Doc := OwnerDocument;
+    if Doc <> nil then
+    begin
+      var Found := Doc.GetElementById(ForId);
+      if IsLabelableElement(Found) then
+        Exit(Found);
+    end;
+    Exit(nil); // for= present but no labelable match: no control
+  end;
+  Result := FindLabelableDescendant(Self);
+end;
+
+function TGpHTMLLabelElement.GetForm: TGpElement;
+var
+  Ctl: TGpElement;
+  E: TGpElement;
+begin
+  // The labeled control's form owner when it has one, else the label's
+  // own ancestor form (51).
+  Result := nil;
+  Ctl := GetControl;
+  E := Ctl;
+  while E <> nil do
+  begin
+    if E is TGpHTMLFormElement then
+      Exit(E);
+    E := E.ParentElement;
+  end;
+  E := Self;
+  while E <> nil do
+  begin
+    if E is TGpHTMLFormElement then
+      Exit(E);
+    E := E.ParentElement;
+  end;
+end;
+
+procedure TGpHTMLLabelElement.ActivationBehavior(AEvent: TGpEvent);
+var
+  Ctl: TGpElement;
+begin
+  // 51: clicking a label fires a click on its labeled control, unless
+  // the click already targeted the control itself.
+  if (AEvent = nil) or (AEvent.&Type <> 'click') then
+    Exit;
+  Ctl := GetControl;
+  if (Ctl = nil) or (AEvent.Target = Ctl) then
+    Exit;
+  if Ctl.HasAttribute('disabled') then
+    Exit;
+  Ctl.Click;
+end;
+
+procedure GpUserEditControl(AElement: TGpElement; const ANewValue: string);
+var
+  V: string;
+  S, E: Integer;
+begin
+  // Simulated typing (51): replace the whole value, caret to the end,
+  // mark pending-change, fire input (never change - that waits for blur).
+  if AElement = nil then
+    Exit;
+  if not EditableParts(AElement, V, S, E) then
+    Exit;
+  EditableSetValue(AElement, ANewValue, Length(ANewValue), Length(ANewValue));
+  FireControlInputEvent(AElement, '', 'insertText');
+end;
+
+function GpUserSelectOption(ASelect: TGpElement; AIndex: Integer): Boolean;
+var
+  Sel: TGpHTMLSelectElement;
+begin
+  Result := False;
+  if not (ASelect is TGpHTMLSelectElement) then
+    Exit;
+  Sel := TGpHTMLSelectElement(ASelect);
+  if (AIndex < 0) or (AIndex >= Sel.Length) then
+    Exit;
+  Sel.SelectedIndex := AIndex;
+  FireControlInputEvent(Sel, '', '');
+  FireControlChangeEvent(Sel);
+  Result := True;
 end;
 
 function TGpHTMLLegendElement.GetForm: TGpElement;
@@ -6676,17 +7624,17 @@ end;
 
 function TGpHTMLObjectElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := False; // barred from constraint validation
 end;
 
 function TGpHTMLObjectElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLObjectElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLObjectElement.CheckValidity: Boolean;
@@ -6701,6 +7649,7 @@ end;
 
 procedure TGpHTMLObjectElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 function TGpHTMLObjectElement.GetSVGDocument: TGpDocument;
@@ -6742,17 +7691,17 @@ end;
 
 function TGpHTMLOutputElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := False; // barred from constraint validation
 end;
 
 function TGpHTMLOutputElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLOutputElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLOutputElement.GetLabels: TGpNodeList;
@@ -6772,6 +7721,7 @@ end;
 
 procedure TGpHTMLOutputElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 function TGpHTMLProgressElement.GetLabels: TGpNodeList;
@@ -6811,17 +7761,17 @@ end;
 
 function TGpHTMLSelectElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := IsValidityCandidate;
 end;
 
 function TGpHTMLSelectElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLSelectElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLSelectElement.GetLabels: TGpNodeList;
@@ -6897,6 +7847,7 @@ end;
 
 procedure TGpHTMLSelectElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 procedure TGpHTMLSelectElement.ShowPicker;
@@ -7042,17 +7993,17 @@ end;
 
 function TGpHTMLTextAreaElement.GetWillValidate: Boolean;
 begin
-  Result := ReflectBoolAttr(Self, 'willvalidate');
+  Result := IsValidityCandidate;
 end;
 
 function TGpHTMLTextAreaElement.GetValidity: TObject;
 begin
-  Result := nil;
+  Result := ValidityStateObject;
 end;
 
 function TGpHTMLTextAreaElement.GetValidationMessage: string;
 begin
-  Result := ReflectString(Self, 'validationmessage');
+  Result := GpValidationMessageFor(Self);
 end;
 
 function TGpHTMLTextAreaElement.GetLabels: TGpNodeList;
@@ -7062,22 +8013,26 @@ end;
 
 function TGpHTMLTextAreaElement.GetSelectionStart: Integer;
 begin
-  Result := ReflectLongAttr(Self, 'selectionstart', 0);
+  Result := ClampSelection(FSelStart, Length(GetValue));
 end;
 
 procedure TGpHTMLTextAreaElement.SetSelectionStart(const AValue: Integer);
 begin
-  ReflectSetLongAttr(Self, 'selectionstart', AValue);
+  FSelStart := ClampSelection(AValue, Length(GetValue));
+  if FSelEnd < FSelStart then
+    FSelEnd := FSelStart;
 end;
 
 function TGpHTMLTextAreaElement.GetSelectionEnd: Integer;
 begin
-  Result := ReflectLongAttr(Self, 'selectionend', 0);
+  Result := ClampSelection(FSelEnd, Length(GetValue));
 end;
 
 procedure TGpHTMLTextAreaElement.SetSelectionEnd(const AValue: Integer);
 begin
-  ReflectSetLongAttr(Self, 'selectionend', AValue);
+  FSelEnd := ClampSelection(AValue, Length(GetValue));
+  if FSelStart > FSelEnd then
+    FSelStart := FSelEnd;
 end;
 
 function TGpHTMLTextAreaElement.GetSelectionDirection: string;
@@ -7127,6 +8082,7 @@ end;
 
 procedure TGpHTMLTextAreaElement.SetCustomValidity(AError: string);
 begin
+  SetCustomValidityMessage(AError);
 end;
 
 procedure TGpHTMLTextAreaElement.Select;
@@ -7143,6 +8099,50 @@ end;
 
 procedure TGpHTMLTextAreaElement.SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
 begin
+  SelectionStart := AStart;
+  SelectionEnd := AEnd;
+  if SelectionStart > SelectionEnd then
+    SelectionEnd := SelectionStart;
+end;
+
+procedure TGpHTMLTextAreaElement.CommitPendingChange;
+begin
+  if FUserEditedSinceFocus then
+  begin
+    FUserEditedSinceFocus := False;
+    FireControlChangeEvent(Self);
+  end;
+end;
+
+function TGpHTMLTextAreaElement.ExecEditingCommand(const ACommand: string;
+  AShowUI: Boolean; const AValue: string): Boolean;
+begin
+  Result := EditableExecCommand(Self, ACommand);
+end;
+
+function TGpHTMLTextAreaElement.SupportsEditingCommand(const ACommand: string): Boolean;
+begin
+  Result := not Disabled and
+    ((ACommand = 'copy') or (ACommand = 'selectall') or not GetReadOnly);
+end;
+
+function TGpHTMLTextAreaElement.DropText(const AText: string): Boolean;
+begin
+  Result := EditableInsertAtCaret(Self, AText, 'insertFromDrop');
+end;
+
+procedure TGpHTMLTextAreaElement.ActivationBehavior(AEvent: TGpEvent);
+begin
+  // 51: mousedown focuses (inherited); keydown edits text.
+  if (AEvent = nil) or Disabled then
+    Exit;
+  if AEvent.&Type = 'mousedown' then
+  begin
+    inherited ActivationBehavior(AEvent);
+    Exit;
+  end;
+  if (AEvent.&Type = 'keydown') and (AEvent is TGpKeyboardEvent) then
+    EditableKeyDownDefault(Self, TGpKeyboardEvent(AEvent).Key);
 end;
 
 function TGpHTMLTextAreaElement.GetAutocompleteInfo: TObject;

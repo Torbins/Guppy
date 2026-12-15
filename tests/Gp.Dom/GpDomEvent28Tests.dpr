@@ -240,7 +240,7 @@ begin
     SB.Click();
     Check(SubmitCount = 1, 'submit button fires submit');
     Check(SeenSubmitter = SB, 'submitter is the button');
-    Check(Doc2.PendingNavigationUrl = 'https://example.test/submit', 'unprevented submit navigates (staged sink)');
+    Check(Doc2.PendingNavigationUrl = 'https://example.test/submit?g=on', 'unprevented submit navigates with form data (51)');
     var PreventL: TGpEventListener := procedure(const E: TGpEvent) begin E.PreventDefault; end;
     Form.AddEventListener('submit', PreventL, True);
     Doc2.PendingNavigationUrl := '';
@@ -260,7 +260,7 @@ begin
     Doc2.PendingNavigationUrl := '';
     Form.Submit();
     Check(SubmitCount = 3, 'form.submit() fires no submit event');
-    Check(Doc2.PendingNavigationUrl = 'https://example.test/submit', 'form.submit() navigates');
+    Check(Doc2.PendingNavigationUrl = 'https://example.test/submit?g=on', 'form.submit() navigates');
   finally
     Doc2.Free;
   end;

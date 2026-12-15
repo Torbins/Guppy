@@ -600,6 +600,49 @@ type
       ADataTransfer: TObject);
   end;
 
+  // DataTransfer (51): the drag/clipboard data store. Formats are
+  // normalized ('text' -> 'text/plain', 'url' -> 'text/uri-list',
+  // lowercased otherwise). Files are staged (always empty).
+  TGpDataTransfer = class
+  private
+    type
+      TItem = record
+        Format: string;
+        Data: string;
+      end;
+    var
+      FItems: TArray<TItem>;
+      FEffectAllowed: string;
+      FDropEffect: string;
+    function FindItem(const AFormat: string): Integer;
+  public
+    constructor Create;
+    procedure SetData(const AFormat, AData: string);
+    function GetData(const AFormat: string): string;
+    procedure ClearData(const AFormat: string = '');
+    function Types: TArray<string>;
+    function Files: TArray<TObject>;
+    property EffectAllowed: string read FEffectAllowed write FEffectAllowed;
+    property DropEffect: string read FDropEffect write FDropEffect;
+  end;
+
+  TGpClipboardEventInit = record
+    Bubbles: Boolean;
+    Cancelable: Boolean;
+    Composed: Boolean;
+    View: TObject;
+    Detail: Integer;
+    DataTransfer: TGpDataTransfer;
+  end;
+
+  TGpClipboardEvent = class(TGpUIEvent)
+  private
+    FDataTransfer: TGpDataTransfer; // non-owning
+  public
+    constructor Create(const AType: string; const AInit: TGpClipboardEventInit); overload;
+    property DataTransfer: TGpDataTransfer read FDataTransfer;
+  end;
+
   TGpErrorEventInit = record
     Bubbles, Cancelable, Composed: Boolean;
     Message: string;
@@ -2099,6 +2142,104 @@ begin
   InitMouseEvent(AType, ABubbles, ACancelable, AView, ADetail, AScreenX, AScreenY, AClientX, AClientY,
     ACtrlKey, AAltKey, AShiftKey, AMetaKey, AButton, ARelatedTarget);
   FDataTransfer := ADataTransfer;
+end;
+
+function NormalizeDataFormat(const AFormat: string): string;
+begin
+  Result := LowerCase(Trim(AFormat));
+  if Result = 'text' then
+    Result := 'text/plain'
+  else if Result = 'url' then
+    Result := 'text/uri-list';
+end;
+
+constructor TGpDataTransfer.Create;
+begin
+  inherited Create;
+  FEffectAllowed := 'uninitialized';
+  FDropEffect := 'none';
+end;
+
+function TGpDataTransfer.FindItem(const AFormat: string): Integer;
+var
+  I: Integer;
+  F: string;
+begin
+  F := NormalizeDataFormat(AFormat);
+  Result := -1;
+  for I := 0 to High(FItems) do
+    if FItems[I].Format = F then
+      Exit(I);
+end;
+
+procedure TGpDataTransfer.SetData(const AFormat, AData: string);
+var
+  I: Integer;
+begin
+  I := FindItem(AFormat);
+  if I >= 0 then
+    FItems[I].Data := AData
+  else
+  begin
+    SetLength(FItems, Length(FItems) + 1);
+    FItems[High(FItems)].Format := NormalizeDataFormat(AFormat);
+    FItems[High(FItems)].Data := AData;
+  end;
+end;
+
+function TGpDataTransfer.GetData(const AFormat: string): string;
+var
+  I: Integer;
+begin
+  I := FindItem(AFormat);
+  if I >= 0 then
+    Result := FItems[I].Data
+  else
+    Result := '';
+end;
+
+procedure TGpDataTransfer.ClearData(const AFormat: string = '');
+var
+  I, J: Integer;
+begin
+  if AFormat = '' then
+  begin
+    FItems := nil;
+    Exit;
+  end;
+  I := FindItem(AFormat);
+  if I < 0 then
+    Exit;
+  for J := I to High(FItems) - 1 do
+    FItems[J] := FItems[J + 1];
+  SetLength(FItems, Length(FItems) - 1);
+end;
+
+function TGpDataTransfer.Types: TArray<string>;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(FItems));
+  for I := 0 to High(FItems) do
+    Result[I] := FItems[I].Format;
+end;
+
+function TGpDataTransfer.Files: TArray<TObject>;
+begin
+  Result := nil; // file drags staged
+end;
+
+constructor TGpClipboardEvent.Create(const AType: string; const AInit: TGpClipboardEventInit);
+var
+  UI: TGpUIEventInit;
+begin
+  UI.Bubbles := AInit.Bubbles;
+  UI.Cancelable := AInit.Cancelable;
+  UI.Composed := AInit.Composed;
+  UI.View := AInit.View;
+  UI.Detail := AInit.Detail;
+  inherited Create(AType, UI);
+  FDataTransfer := AInit.DataTransfer;
 end;
 
 constructor TGpErrorEvent.Create(const AType: string; const AInit: TGpErrorEventInit);

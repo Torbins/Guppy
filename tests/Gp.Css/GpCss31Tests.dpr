@@ -61,7 +61,7 @@ var
 begin
   Doc := TGpDocument.Parse(
     '<body>' +
-    '<div id="wrap"><span id="inner">x</span></div>' +
+    '<div id="wrap"><span id="inner" tabindex="-1">x</span></div>' +
     '<input id="cb" type="checkbox" checked>' +
     '<input id="cb2" type="checkbox">' +
     '<input id="rad" type="radio" checked>' +

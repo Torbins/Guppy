@@ -200,9 +200,39 @@ type
     Target: string;   // raw target attribute ('' = _self)
     Referrer: string;
     Kind: TGpNavigationKind;
+    Method: string;   // form submission method, '' = GET (51)
+    Body: string;     // urlencoded form body, '' unless POST (51)
   end;
 
   TGpNavigationHook = reference to procedure(const ARequest: TGpNavigationRequest);
+
+  // Constraint-validation flags (51; defined early for TGpElement).
+  TGpValidityStateFlags = record
+    ValueMissing, TypeMismatch, PatternMismatch, TooLong, TooShort,
+    RangeUnderflow, RangeOverflow, StepMismatch, BadInput, CustomError: Boolean;
+  end;
+
+  // Live ValidityState view over a control (51): every read recomputes
+  // from the owner's ComputeValidityFlags, so it never goes stale.
+  TGpValidityState = class
+  private
+    FOwner: TGpElement; // non-owning
+    function GetFlag(AIndex: Integer): Boolean;
+  public
+    constructor Create(AOwner: TGpElement);
+    function Flags: TGpValidityStateFlags;
+    property ValueMissing: Boolean index 0 read GetFlag;
+    property TypeMismatch: Boolean index 1 read GetFlag;
+    property PatternMismatch: Boolean index 2 read GetFlag;
+    property TooLong: Boolean index 3 read GetFlag;
+    property TooShort: Boolean index 4 read GetFlag;
+    property RangeUnderflow: Boolean index 5 read GetFlag;
+    property RangeOverflow: Boolean index 6 read GetFlag;
+    property StepMismatch: Boolean index 7 read GetFlag;
+    property BadInput: Boolean index 8 read GetFlag;
+    property CustomError: Boolean index 9 read GetFlag;
+    property Valid: Boolean index 10 read GetFlag;
+  end;
 
   // Script execution seam (50): the load pipeline calls the document's
   // executor for parser-inserted scripts; the JS bindings install one
@@ -215,6 +245,33 @@ type
 
   TGpScriptExecutor = reference to function(ADocument: TGpDocument;
     const ASource, ABaseUrl: string): TGpScriptResult;
+
+  // Clipboard sink (51): embedder/OS clipboard behind text get/set.
+  // The default TGpMemoryClipboard keeps one in-memory string.
+  IGpClipboardSink = interface(IInterface)
+    ['{51C1B0A9-51C1-51C1-51C1-012345678951}']
+    function GetText: string;
+    procedure SetText(const AText: string);
+  end;
+
+  TGpMemoryClipboard = class(TInterfacedObject, IGpClipboardSink)
+  private
+    FText: string;
+  public
+    function GetText: string;
+    procedure SetText(const AText: string);
+  end;
+
+  // Trusted keyboard input record for GpDispatchKeyEvent (51).
+  TGpKeyInput = record
+    Key: string;
+    Code: string;
+    CtrlKey: Boolean;
+    AltKey: Boolean;
+    ShiftKey: Boolean;
+    MetaKey: Boolean;
+    &Repeat: Boolean;
+  end;
 
   TGpNodeList = TArray<TGpNode>;
 
@@ -1018,6 +1075,8 @@ type
     // every change bumps the mutation serial and dirties ancestors, so
     // selector/computed-style caches refresh (no MutationRecord: state
     // changes are not DOM mutations).
+    FCustomValidityMessage: string; // setCustomValidity storage (51)
+    FValidityObj: TGpValidityState; // owned, lazy (51)
     FHovered: Boolean;
     FActive: Boolean;
     FFocused: Boolean;
@@ -1362,6 +1421,23 @@ type
     function SelectorValue: string; virtual; // current value (:placeholder-shown, validity)
     function IsValidityCandidate: Boolean; virtual; // barred from validation -> neither :valid nor :invalid
     function IsValid: Boolean; virtual; // meaningful only when IsValidityCandidate
+    // Constraint-validation flags (51); default is custom-error only.
+    function ComputeValidityFlags: TGpValidityStateFlags; virtual;
+    // Live ValidityState object (51), owned by this element.
+    function ValidityStateObject: TGpValidityState;
+    // Accessor pair, not a property: a public property here would surface
+    // as an unexpected reflected member on every element subclass (W0).
+    function GetCustomValidityMessage: string;
+    procedure SetCustomValidityMessage(const AValue: string);
+    // Fired on blur when the user edited the control since focus (51).
+    procedure CommitPendingChange; virtual;
+    // execCommand copy/cut/paste/selectAll for editable controls (51).
+    function ExecEditingCommand(const ACommand: string; AShowUI: Boolean; const AValue: string): Boolean; virtual;
+    function SupportsEditingCommand(const ACommand: string): Boolean; virtual;
+    // Text drop target default action (51): insert dropped text.
+    function DropText(const AText: string): Boolean; virtual;
+    // Mousedown focuses the nearest focusable ancestor (51).
+    procedure ActivationBehavior(AEvent: TGpEvent); override;
     function Matches(const ASelector: string): Boolean;
     function Closest(const ASelector: string): TGpElement; // self or nearest ancestor element
     function QuerySelector(const ASelector: string): TGpElement;    // descendants only
@@ -1603,6 +1679,7 @@ type
     FNavigationHook: TGpNavigationHook; // installed by the owning TGpBrowsingContext (49)
     FBrowsingContextObj: TObject; // owning TGpBrowsingContext, non-owning (49)
     FScriptExecutor: TGpScriptExecutor; // installed by JS bindings / browsing context (50)
+    FClipboardSink: IGpClipboardSink; // owned, lazy memory clipboard (51)
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
     // referenced as TObject here — see TGpStyleSheetList).
@@ -2060,11 +2137,6 @@ type
     property Size: Integer read GetSize;
   end;
 
-  TGpValidityStateFlags = record
-    ValueMissing, TypeMismatch, PatternMismatch, TooLong, TooShort,
-    RangeUnderflow, RangeOverflow, StepMismatch, BadInput, CustomError: Boolean;
-  end;
-
   // ElementInternals (W2): form-associated custom elements are staged with
   // custom elements (46), so Element.AttachInternals still returns nil; the
   // type is usable directly. ARIA values are internal (not attributes);
@@ -2200,9 +2272,32 @@ procedure GpUnregisterDomInvalidationHook(AId: Integer);
 procedure GpSetDocumentNavigationHook(ADocument: TGpDocument; const AHook: TGpNavigationHook);
 function GpHasDocumentNavigationHook(ADocument: TGpDocument): Boolean;
 function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget, AReferrer: string;
-  AKind: TGpNavigationKind = gpNavKindNavigate): Boolean;
+  AKind: TGpNavigationKind = gpNavKindNavigate; const AMethod: string = ''; const ABody: string = ''): Boolean;
 procedure GpSetDocumentBrowsingContext(ADocument: TGpDocument; AContext: TObject);
 function GpDocumentBrowsingContext(ADocument: TGpDocument): TObject;
+
+// Forms + input (51). Clipboard sink per document (lazy memory default).
+function GpDocumentClipboard(ADocument: TGpDocument): IGpClipboardSink;
+procedure GpSetDocumentClipboard(ADocument: TGpDocument; ASink: IGpClipboardSink);
+// Default validation message for a control's current flags (51).
+function GpValidationMessageFor(AElement: TGpElement): string;
+// Focusability + sequential (Tab) navigation (51).
+function GpIsFocusableElement(AElement: TGpElement): Boolean;
+function GpFocusNextElement(ADocument: TGpDocument; AForward: Boolean): Boolean;
+// Trusted input dispatch (51): keyboard targets the focused element
+// (else body); keydown default actions (insert/backspace/enter-submit)
+// run in editable controls' ActivationBehavior.
+function GpDispatchKeyEvent(ADocument: TGpDocument; const AInput: TGpKeyInput; AKeyDown: Boolean): Boolean;
+function GpDispatchMouseEvent(ATarget: TGpElement; const AType: string;
+  AButton: Integer = 0; AX: Double = 0; AY: Double = 0): Boolean;
+function GpDispatchCompositionEvent(ADocument: TGpDocument;
+  const AType, AData: string): Boolean;
+// Drag and drop (51): drop is allowed only when dragover is canceled;
+// GpDropOnElement then runs the drop event + editable text default.
+function GpBeginDrag(ASource: TGpElement; ATransfer: TGpDataTransfer): Boolean;
+function GpDispatchDragOver(ATarget: TGpElement; ATransfer: TGpDataTransfer): Boolean;
+function GpDropOnElement(ATarget: TGpElement; ATransfer: TGpDataTransfer): Boolean;
+procedure GpEndDrag(ASource: TGpElement; ATransfer: TGpDataTransfer);
 
 // Script executor seam (50). GpExecuteDocumentScript returns Ok=False
 // when no executor is installed; script errors never throw across it.
@@ -7147,27 +7242,115 @@ begin
     ClearFocusInTree(C);
 end;
 
-procedure TGpElement.Focus;
+function FindFocusedInTree(ARoot: TGpNode): TGpElement;
+var
+  C: TGpNode;
+begin
+  Result := nil;
+  if ARoot = nil then
+    Exit;
+  if (ARoot.Kind = gpNodeElement) and TGpElement(ARoot).FFocused then
+    Exit(TGpElement(ARoot));
+  for C in ARoot.ChildNodes do
+  begin
+    Result := FindFocusedInTree(C);
+    if Result <> nil then
+      Exit;
+  end;
+end;
+
+procedure FireFocusEventAt(AElement: TGpElement; const AType: string;
+  ABubbles: Boolean; ARelated: TGpElement);
+var
+  Init: TGpFocusEventInit;
+  Ev: TGpFocusEvent;
+begin
+  if AElement = nil then
+    Exit;
+  Init := TGpFocusEventInit.Default;
+  Init.Bubbles := ABubbles;
+  Init.RelatedTarget := ARelated;
+  Ev := TGpFocusEvent.Create(AType, Init);
+  try
+    AElement.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+// Blur sequence (51): pending user change, then focusout, then blur.
+procedure UnfocusElement(AElement, ANewFocus: TGpElement);
+begin
+  if AElement = nil then
+    Exit;
+  AElement.CommitPendingChange;
+  FireFocusEventAt(AElement, 'focusout', True, ANewFocus);
+  FireFocusEventAt(AElement, 'blur', False, ANewFocus);
+  AElement.FFocused := False;
+  AElement.FFocusVisible := False;
+  AElement.NotifyStateChanged;
+end;
+
+procedure DoFocusElement(AElement: TGpElement; AVisibleFocus: Boolean);
 var
   Root: TGpNode;
+  Old: TGpElement;
 begin
-  // One focused element per tree (31.a state model; navigation and
-  // focus/blur events are step 51). Document.ActiveElement finds the
-  // focused element by scanning the tree, so no document-side pointer
-  // can dangle when the focused element is freed.
-  Root := Self;
+  if (AElement = nil) or not GpIsFocusableElement(AElement) then
+    Exit;
+  if AElement.FFocused then
+    Exit;
+  Root := AElement;
   while Root.Parent <> nil do
     Root := Root.Parent;
+  Old := FindFocusedInTree(Root);
+  if (Old <> nil) and (Old <> AElement) then
+    UnfocusElement(Old, AElement);
   ClearFocusInTree(Root);
-  FFocused := True;
-  NotifyStateChanged;
+  AElement.FFocused := True;
+  AElement.FFocusVisible := AVisibleFocus;
+  AElement.NotifyStateChanged;
+  FireFocusEventAt(AElement, 'focus', False, Old);
+  FireFocusEventAt(AElement, 'focusin', True, Old);
+end;
+
+procedure TGpElement.Focus;
+begin
+  // Programmatic focus is not focus-visible (51; sequential navigation
+  // via GpFocusNextElement sets the flag). Focus/blur events fire here.
+  DoFocusElement(Self, False);
 end;
 
 procedure TGpElement.Blur;
 begin
-  FFocused := False;
-  FFocusVisible := False;
-  NotifyStateChanged;
+  if FFocused then
+    UnfocusElement(Self, nil)
+  else
+  begin
+    FFocused := False;
+    FFocusVisible := False;
+    NotifyStateChanged;
+  end;
+end;
+
+procedure TGpElement.ActivationBehavior(AEvent: TGpEvent);
+var
+  E: TGpElement;
+begin
+  // Mousedown focuses the nearest focusable ancestor (51), unless the
+  // mousedown was canceled (DispatchEvent skips us when prevented).
+  if (AEvent = nil) or (AEvent.&Type <> 'mousedown') then
+    Exit;
+  E := Self;
+  while E <> nil do
+  begin
+    if GpIsFocusableElement(E) then
+    begin
+      DoFocusElement(E, False);
+      Exit;
+    end;
+    E := E.ParentElement;
+  end;
 end;
 
 function TGpElement.IsChecked: Boolean;
@@ -7192,6 +7375,7 @@ end;
 
 destructor TGpElement.Destroy;
 begin
+  FValidityObj.Free;
   FStyleDecl.Free;
   FClassListObj.Free;
   FPartList.Free;
@@ -9325,7 +9509,7 @@ begin
 end;
 
 function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget, AReferrer: string;
-  AKind: TGpNavigationKind): Boolean;
+  AKind: TGpNavigationKind; const AMethod: string; const ABody: string): Boolean;
 var
   Req: TGpNavigationRequest;
 begin
@@ -9338,6 +9522,8 @@ begin
     Req.Target := ATarget;
     Req.Referrer := AReferrer;
     Req.Kind := AKind;
+    Req.Method := AMethod;
+    Req.Body := ABody;
     ADocument.FNavigationHook(Req);
     Result := True;
   end
@@ -9416,6 +9602,466 @@ end;
 function GpElementSheetLoaded(AElement: TGpElement): Boolean;
 begin
   Result := (AElement <> nil) and AElement.FHasSheetText;
+end;
+
+{ ---- clipboard (51) ---- }
+
+function TGpMemoryClipboard.GetText: string;
+begin
+  Result := FText;
+end;
+
+procedure TGpMemoryClipboard.SetText(const AText: string);
+begin
+  FText := AText;
+end;
+
+function GpDocumentClipboard(ADocument: TGpDocument): IGpClipboardSink;
+begin
+  Result := nil;
+  if ADocument <> nil then
+  begin
+    if ADocument.FClipboardSink = nil then
+      ADocument.FClipboardSink := TGpMemoryClipboard.Create;
+    Result := ADocument.FClipboardSink;
+  end;
+end;
+
+procedure GpSetDocumentClipboard(ADocument: TGpDocument; ASink: IGpClipboardSink);
+begin
+  if ADocument <> nil then
+    ADocument.FClipboardSink := ASink;
+end;
+
+{ ---- constraint validation (51) ---- }
+
+constructor TGpValidityState.Create(AOwner: TGpElement);
+begin
+  inherited Create;
+  FOwner := AOwner;
+end;
+
+function TGpValidityState.Flags: TGpValidityStateFlags;
+begin
+  Result := Default(TGpValidityStateFlags);
+  if FOwner <> nil then
+    Result := FOwner.ComputeValidityFlags;
+end;
+
+function TGpValidityState.GetFlag(AIndex: Integer): Boolean;
+var
+  F: TGpValidityStateFlags;
+begin
+  F := Flags;
+  case AIndex of
+    0: Result := F.ValueMissing;
+    1: Result := F.TypeMismatch;
+    2: Result := F.PatternMismatch;
+    3: Result := F.TooLong;
+    4: Result := F.TooShort;
+    5: Result := F.RangeUnderflow;
+    6: Result := F.RangeOverflow;
+    7: Result := F.StepMismatch;
+    8: Result := F.BadInput;
+    9: Result := F.CustomError;
+  else
+    Result := not (F.ValueMissing or F.TypeMismatch or F.PatternMismatch or
+      F.TooLong or F.TooShort or F.RangeUnderflow or F.RangeOverflow or
+      F.StepMismatch or F.BadInput or F.CustomError);
+  end;
+end;
+
+function TGpElement.ComputeValidityFlags: TGpValidityStateFlags;
+begin
+  Result := Default(TGpValidityStateFlags);
+  Result.CustomError := FCustomValidityMessage <> '';
+end;
+
+function TGpElement.GetCustomValidityMessage: string;
+begin
+  Result := FCustomValidityMessage;
+end;
+
+procedure TGpElement.SetCustomValidityMessage(const AValue: string);
+begin
+  FCustomValidityMessage := AValue;
+end;
+
+function TGpElement.ValidityStateObject: TGpValidityState;
+begin
+  if FValidityObj = nil then
+    FValidityObj := TGpValidityState.Create(Self);
+  Result := FValidityObj;
+end;
+
+procedure TGpElement.CommitPendingChange;
+begin
+  // Default: no pending user edit (editable controls override).
+end;
+
+function TGpElement.ExecEditingCommand(const ACommand: string; AShowUI: Boolean;
+  const AValue: string): Boolean;
+begin
+  Result := False; // editable controls override (51)
+end;
+
+function TGpElement.SupportsEditingCommand(const ACommand: string): Boolean;
+begin
+  Result := False; // editable controls override (51)
+end;
+
+function TGpElement.DropText(const AText: string): Boolean;
+begin
+  Result := False; // editable controls override (51)
+end;
+
+function GpValidationMessageFor(AElement: TGpElement): string;
+var
+  F: TGpValidityStateFlags;
+begin
+  Result := '';
+  if AElement = nil then
+    Exit;
+  F := AElement.ComputeValidityFlags;
+  if F.CustomError then
+    Exit(AElement.GetCustomValidityMessage);
+  if F.ValueMissing then
+    Result := 'Please fill out this field.'
+  else if F.TypeMismatch then
+    Result := 'Please enter a valid value.'
+  else if F.PatternMismatch then
+    Result := 'Please match the requested format.'
+  else if F.TooLong then
+    Result := 'Please shorten this text.'
+  else if F.TooShort then
+    Result := 'Please lengthen this text.'
+  else if F.RangeUnderflow then
+    Result := 'Please enter a larger value.'
+  else if F.RangeOverflow then
+    Result := 'Please enter a smaller value.'
+  else if F.StepMismatch then
+    Result := 'Please enter a valid value.'
+  else if F.BadInput then
+    Result := 'Please enter a valid value.';
+end;
+
+{ ---- focusability + sequential navigation (51) ---- }
+
+function IsNativelyFocusableByTag(AElement: TGpElement): Boolean;
+var
+  LName: string;
+begin
+  Result := False;
+  if AElement = nil then
+    Exit;
+  LName := LowerCase(AElement.LocalName);
+  if (LName = 'button') or (LName = 'select') or (LName = 'textarea') or
+     (LName = 'summary') or (LName = 'iframe') then
+    Exit(True);
+  if LName = 'input' then
+    Exit(LowerCase(AElement.GetAttributeOrDefault('type', 'text')) <> 'hidden');
+  if ((LName = 'a') or (LName = 'area')) and AElement.HasAttribute('href') then
+    Exit(True);
+end;
+
+function ElementTabIndex(AElement: TGpElement): Integer;
+var
+  Raw: string;
+begin
+  // Sequential-order key (51): explicit tabindex parsed (unparseable
+  // treated as 0), natively focusable without tabindex = 0, else -1
+  // (not in sequential navigation).
+  if AElement = nil then
+    Exit(-1);
+  if AElement.HasAttribute('tabindex') then
+  begin
+    Raw := AElement.GetAttributeOrDefault('tabindex', '');
+    if not TryStrToInt(Trim(Raw), Result) then
+      Result := 0;
+    Exit;
+  end;
+  if IsNativelyFocusableByTag(AElement) then
+    Result := 0
+  else
+    Result := -1;
+end;
+
+function GpIsFocusableElement(AElement: TGpElement): Boolean;
+begin
+  Result := False;
+  if (AElement = nil) or AElement.HasAttribute('hidden') then
+    Exit;
+  if AElement.HasAttribute('disabled') and
+     (AElement is TGpElement) and IsNativelyFocusableByTag(AElement) then
+    Exit;
+  if IsNativelyFocusableByTag(AElement) then
+    Exit(True);
+  if AElement.HasAttribute('tabindex') then
+    Exit(True);
+end;
+
+procedure CollectFocusable(ANode: TGpNode; AList: TList<TGpElement>);
+var
+  C: TGpNode;
+begin
+  if ANode = nil then
+    Exit;
+  if (ANode.Kind = gpNodeElement) and GpIsFocusableElement(TGpElement(ANode)) then
+  begin
+    var TI := ElementTabIndex(TGpElement(ANode));
+    if TI >= 0 then
+      AList.Add(TGpElement(ANode));
+  end;
+  for C in ANode.ChildNodes do
+    CollectFocusable(C, AList);
+end;
+
+function GpFocusNextElement(ADocument: TGpDocument; AForward: Boolean): Boolean;
+var
+  List: TList<TGpElement>;
+  Positive: TList<TGpElement>;
+  Ordered: TList<TGpElement>;
+  El: TGpElement;
+  Current, Next: TGpElement;
+  Idx, I, J, BestTI: Integer;
+begin
+  Result := False;
+  if ADocument = nil then
+    Exit;
+  List := TList<TGpElement>.Create;
+  Positive := TList<TGpElement>.Create;
+  Ordered := TList<TGpElement>.Create;
+  try
+    CollectFocusable(ADocument, List);
+    if List.Count = 0 then
+      Exit;
+    // Positive tabindex first (ascending, tree order tiebreak, stable),
+    // then tabindex 0 / absent in tree order.
+    for I := 0 to List.Count - 1 do
+      if ElementTabIndex(List[I]) > 0 then
+        Positive.Add(List[I]);
+    for I := 1 to Positive.Count - 1 do
+    begin
+      El := Positive[I];
+      BestTI := ElementTabIndex(El);
+      J := I - 1;
+      while (J >= 0) and (ElementTabIndex(Positive[J]) > BestTI) do
+      begin
+        Positive[J + 1] := Positive[J];
+        Dec(J);
+      end;
+      Positive[J + 1] := El;
+    end;
+    for El in Positive do
+      Ordered.Add(El);
+    for El in List do
+      if ElementTabIndex(El) = 0 then
+        Ordered.Add(El);
+    Current := FindFocusedInTree(ADocument);
+    Idx := -1;
+    for I := 0 to Ordered.Count - 1 do
+      if Ordered[I] = Current then
+      begin
+        Idx := I;
+        Break;
+      end;
+    if AForward then
+    begin
+      if Idx < 0 then
+        Next := Ordered[0]
+      else
+        Next := Ordered[(Idx + 1) mod Ordered.Count];
+    end
+    else
+    begin
+      if Idx < 0 then
+        Next := Ordered[Ordered.Count - 1]
+      else
+        Next := Ordered[(Idx - 1 + Ordered.Count) mod Ordered.Count];
+    end;
+    DoFocusElement(Next, True);
+    Result := True;
+  finally
+    List.Free;
+    Positive.Free;
+    Ordered.Free;
+  end;
+end;
+
+{ ---- trusted input dispatch (51) ---- }
+
+function FocusedOrBodyElement(ADocument: TGpDocument): TGpElement;
+begin
+  Result := nil;
+  if ADocument = nil then
+    Exit;
+  Result := FindFocusedInTree(ADocument);
+  if Result = nil then
+    Result := ADocument.Body;
+  if Result = nil then
+    Result := ADocument.DocumentElement;
+end;
+
+function GpDispatchKeyEvent(ADocument: TGpDocument; const AInput: TGpKeyInput;
+  AKeyDown: Boolean): Boolean;
+var
+  Target: TGpElement;
+  Init: TGpKeyboardEventInit;
+  Ev: TGpKeyboardEvent;
+begin
+  Result := True;
+  Target := FocusedOrBodyElement(ADocument);
+  if Target = nil then
+    Exit;
+  Init := TGpKeyboardEventInit.Default;
+  Init.Bubbles := True;
+  Init.Cancelable := True;
+  Init.Key := AInput.Key;
+  Init.Code := AInput.Code;
+  Init.CtrlKey := AInput.CtrlKey;
+  Init.AltKey := AInput.AltKey;
+  Init.ShiftKey := AInput.ShiftKey;
+  Init.MetaKey := AInput.MetaKey;
+  Init.&Repeat := AInput.&Repeat;
+  if AKeyDown then
+    Ev := TGpKeyboardEvent.Create('keydown', Init)
+  else
+    Ev := TGpKeyboardEvent.Create('keyup', Init);
+  try
+    Ev.MarkTrusted;
+    Result := Target.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+function GpDispatchMouseEvent(ATarget: TGpElement; const AType: string;
+  AButton: Integer; AX: Double; AY: Double): Boolean;
+var
+  Init: TGpMouseEventInit;
+  Ev: TGpMouseEvent;
+begin
+  Result := True;
+  if ATarget = nil then
+    Exit(False);
+  Init := TGpMouseEventInit.Default;
+  Init.Bubbles := True;
+  Init.Cancelable := True;
+  Init.Button := AButton;
+  Init.ClientX := AX;
+  Init.ClientY := AY;
+  Ev := TGpMouseEvent.Create(AType, Init);
+  try
+    Ev.MarkTrusted;
+    Result := ATarget.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+function GpDispatchCompositionEvent(ADocument: TGpDocument;
+  const AType, AData: string): Boolean;
+var
+  Target: TGpElement;
+  Init: TGpCompositionEventInit;
+  Ev: TGpCompositionEvent;
+begin
+  Result := True;
+  Target := FocusedOrBodyElement(ADocument);
+  if Target = nil then
+    Exit;
+  Init.Bubbles := True;
+  Init.Cancelable := True;
+  Init.Composed := False;
+  Init.View := nil;
+  Init.Detail := 0;
+  Init.Data := AData;
+  Ev := TGpCompositionEvent.Create(AType, Init);
+  try
+    Ev.MarkTrusted;
+    Result := Target.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+{ ---- drag and drop (51) ---- }
+
+function MakeDragEvent(const AType: string; ATransfer: TGpDataTransfer): TGpDragEvent;
+var
+  Init: TGpDragEventInit;
+begin
+  Init.Mouse := TGpMouseEventInit.Default;
+  Init.Mouse.Bubbles := True;
+  Init.Mouse.Cancelable := True;
+  Init.DataTransfer := ATransfer;
+  Result := TGpDragEvent.Create(AType, Init);
+end;
+
+function GpBeginDrag(ASource: TGpElement; ATransfer: TGpDataTransfer): Boolean;
+var
+  Ev: TGpDragEvent;
+begin
+  Result := False;
+  if (ASource = nil) or (ATransfer = nil) then
+    Exit;
+  Ev := MakeDragEvent('dragstart', ATransfer);
+  try
+    Ev.MarkTrusted;
+    Result := ASource.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+function GpDispatchDragOver(ATarget: TGpElement; ATransfer: TGpDataTransfer): Boolean;
+var
+  Ev: TGpDragEvent;
+begin
+  Result := False;
+  if (ATarget = nil) or (ATransfer = nil) then
+    Exit;
+  Ev := MakeDragEvent('dragover', ATransfer);
+  try
+    Ev.MarkTrusted;
+    ATarget.DispatchEvent(Ev);
+    Result := Ev.DefaultPrevented; // drop allowed only when canceled
+  finally
+    Ev.Free;
+  end;
+end;
+
+function GpDropOnElement(ATarget: TGpElement; ATransfer: TGpDataTransfer): Boolean;
+var
+  Ev: TGpDragEvent;
+begin
+  Result := False;
+  if (ATarget = nil) or (ATransfer = nil) then
+    Exit;
+  Ev := MakeDragEvent('drop', ATransfer);
+  try
+    Ev.MarkTrusted;
+    if not ATarget.DispatchEvent(Ev) then
+      Exit;
+  finally
+    Ev.Free;
+  end;
+  Result := ATarget.DropText(ATransfer.GetData('text/plain'));
+end;
+
+procedure GpEndDrag(ASource: TGpElement; ATransfer: TGpDataTransfer);
+var
+  Ev: TGpDragEvent;
+begin
+  if (ASource = nil) or (ATransfer = nil) then
+    Exit;
+  Ev := MakeDragEvent('dragend', ATransfer);
+  try
+    Ev.MarkTrusted;
+    ASource.DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
 procedure TGpDocument.FinishParsing;
@@ -10059,13 +10705,25 @@ begin
 end;
 
 function TGpDocument.ExecCommand(const ACommandId: string; AShowUI: Boolean; const AValue: string): Boolean;
+var
+  El: TGpElement;
 begin
-  Result := False; // editing commands are W13/51
+  // copy/cut/paste/selectAll on the focused editable control (51);
+  // other commands remain unsupported (W13).
+  Result := False;
+  El := FindFocusedInTree(Self);
+  if El <> nil then
+    Result := El.ExecEditingCommand(LowerCase(Trim(ACommandId)), AShowUI, AValue);
 end;
 
 function TGpDocument.QueryCommandEnabled(const ACommandId: string): Boolean;
+var
+  El: TGpElement;
 begin
   Result := False;
+  El := FindFocusedInTree(Self);
+  if El <> nil then
+    Result := El.SupportsEditingCommand(LowerCase(Trim(ACommandId)));
 end;
 
 function TGpDocument.QueryCommandIndeterm(const ACommandId: string): Boolean;
