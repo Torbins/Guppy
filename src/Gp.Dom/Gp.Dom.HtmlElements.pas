@@ -1222,6 +1222,7 @@ type
     FContentDocument: TGpDocument;
     FContentWindow: TObject;
     FFrameLoadHook: TGpFrameLoadHook;
+    FFrameDestroyHook: TProc;
     function GetScrolling: string;
     procedure SetScrolling(const AValue: string);
     function GetSrc: string;
@@ -1237,6 +1238,7 @@ type
     function GetMarginWidth: string;
     procedure SetMarginWidth(const AValue: string);
   public
+    destructor Destroy; override;
     property Scrolling: string read GetScrolling write SetScrolling;
     property Src: string read GetSrc write SetSrc;
     property FrameBorder: string read GetFrameBorder write SetFrameBorder;
@@ -1333,6 +1335,7 @@ type
     FContentDocument: TGpDocument;
     FContentWindow: TObject;
     FFrameLoadHook: TGpFrameLoadHook;
+    FFrameDestroyHook: TProc;
     function GetSrc: string;
     procedure SetSrc(const AValue: string);
     function GetSrcDoc: string;
@@ -1364,6 +1367,7 @@ type
     function GetAllow: string;
     procedure SetAllow(const AValue: string);
   public
+    destructor Destroy; override;
     property Src: string read GetSrc write SetSrc;
     property SrcDoc: string read GetSrcDoc write SetSrcDoc;
     property AllowFullscreen: Boolean read GetAllowFullscreen write SetAllowFullscreen;
@@ -2201,7 +2205,7 @@ function GpUserSelectOption(ASelect: TGpElement; AIndex: Integer): Boolean;
 // ADocument is its current document. Detach clears all three slots.
 // The frame element must not be freed while attached.
 procedure GpAttachFrameContext(AElement: TGpElement; AContext: TObject; ADocument: TGpDocument;
-  const ALoadHook: TGpFrameLoadHook);
+  const ALoadHook: TGpFrameLoadHook; const ADestroyHook: TProc = nil);
 procedure GpDetachFrameContext(AElement: TGpElement);
 procedure GpSetFrameContentDocument(AElement: TGpElement; ADocument: TGpDocument);
 function GpFrameContentDocument(AElement: TGpElement): TGpDocument;
@@ -6353,20 +6357,36 @@ begin
   Result := FContentWindow;
 end;
 
+destructor TGpHTMLFrameElement.Destroy;
+begin
+  if Assigned(FFrameDestroyHook) then
+    FFrameDestroyHook();
+  inherited Destroy;
+end;
+
+destructor TGpHTMLIFrameElement.Destroy;
+begin
+  if Assigned(FFrameDestroyHook) then
+    FFrameDestroyHook();
+  inherited Destroy;
+end;
+
 procedure GpAttachFrameContext(AElement: TGpElement; AContext: TObject; ADocument: TGpDocument;
-  const ALoadHook: TGpFrameLoadHook);
+  const ALoadHook: TGpFrameLoadHook; const ADestroyHook: TProc);
 begin
   if AElement is TGpHTMLIFrameElement then
   begin
     TGpHTMLIFrameElement(AElement).FContentWindow := AContext;
     TGpHTMLIFrameElement(AElement).FContentDocument := ADocument;
     TGpHTMLIFrameElement(AElement).FFrameLoadHook := ALoadHook;
+    TGpHTMLIFrameElement(AElement).FFrameDestroyHook := ADestroyHook;
   end
   else if AElement is TGpHTMLFrameElement then
   begin
     TGpHTMLFrameElement(AElement).FContentWindow := AContext;
     TGpHTMLFrameElement(AElement).FContentDocument := ADocument;
     TGpHTMLFrameElement(AElement).FFrameLoadHook := ALoadHook;
+    TGpHTMLFrameElement(AElement).FFrameDestroyHook := ADestroyHook;
   end;
 end;
 

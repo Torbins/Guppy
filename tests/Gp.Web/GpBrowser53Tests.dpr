@@ -94,8 +94,28 @@ begin
   Resp.StatusText := 'OK';
   Resp.Url := ARequest.Url;
   Resp.Headers := Default(TGpHeaders);
-  Resp.Headers.Add('Content-Type', 'text/html');
-  if Pos('/page2', UrlStr) > 0 then
+  if UrlStr.EndsWith('/guide/index.html') then
+    Body := '<!doctype html><title>Guide</title><base href="/manual/">' +
+      '<link rel="stylesheet" href="guide.css"><div class="main">' + sLineBreak +
+      '<a id="sidebar" href="sections/second.html" target="manual">Next section</a>' + sLineBreak +
+      '<div class="pane">' + sLineBreak +
+      '<iframe name="manual" src="sections/first.html"></iframe>' + sLineBreak +
+      '</div></div>'
+  else if UrlStr.EndsWith('/manual/guide.css') then
+  begin
+    Resp.Headers.Add('Content-Type', 'text/css');
+    Body := 'body { margin: 0; } .main { position: absolute; top: 20px; bottom: 30px; width: 100%; }' +
+      '.pane { position: absolute; left: 100px; right: 20px; height: 100%; }' +
+      '.pane iframe { width: 100%; height: 100%; border: none; }';
+  end
+  else if UrlStr.EndsWith('/manual/sections/first.html') then
+    Body := '<title>First</title><body style="margin:0">' +
+      '<div style="width:500px;height:400px;background-color:#00bb00"></div>'
+  else if UrlStr.EndsWith('/manual/sections/second.html') then
+    Body := '<title>Second</title><body style="margin:0">' +
+      '<div style="width:500px;height:400px;background-color:#0000bb">' +
+      '<a id="inner-link" href="first.html">First section</a></div>'
+  else if Pos('/page2', UrlStr) > 0 then
     Body := '<title>P2</title><p>two</p>'
   else if Pos('/fail', UrlStr) > 0 then
     Exit(TGpResult<TGpResponse, TGpNetError>.Err(
@@ -104,17 +124,11 @@ begin
     Body := '<title>Orig</title>' +
       '<script>document.title = ''Scripted''; console.log(''hello'', 42);</script>' +
       '<p id="p">text</p><input id="t" type="text">';
+  if not UrlStr.EndsWith('/manual/guide.css') then
+    Resp.Headers.Add('Content-Type', 'text/html');
   Resp.Body := TEncoding.UTF8.GetBytes(Body);
   Result := TGpResult<TGpResponse, TGpNetError>.Ok(Resp);
 end;
-
-var
-  LoadCount, ReadyCount, ProgressCount: Integer;
-  LastLocation, LastTitle, LastError, LastConsole: string;
-  SawCompletePhase: Boolean;
-  LoadedWindow: TGpWindow;
-  WindowAtParse: TGpWindow;
-  ResizeCount: Integer;
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -124,6 +138,84 @@ begin
     Halt(1);
   end;
 end;
+
+procedure CheckNamedFrame(ALoader: TGpLoader);
+const
+  GuideUrl = 'http://example.test/guide/index.html';
+var
+  Frame: TGpHTMLIFrameElement;
+  Child: TGpBrowsingContext;
+  Bounds, LinkRect: TGpRectF;
+  Canvas: TGpCanvas;
+  Pixel: TGpRgba;
+  X, Y: Double;
+begin
+  var B := TGpBrowser.Create(ALoader, 320, 210);
+  try
+    Check(B.Navigate(GuideUrl), 'navigate to guide');
+    Frame := B.Document.QuerySelector('iframe') as TGpHTMLIFrameElement;
+    Child := B.BrowsingContext.FindByName('manual');
+    Check((Child <> nil) and (Frame.ContentDocument = Child.Document) and
+      (Child.Url = 'http://example.test/manual/sections/first.html'), 'frame src uses parent base URL');
+    Bounds := B.Viewport.BoundingRectFor(Frame);
+    Check((Bounds.Left = 100) and (Bounds.Top = 20) and (Bounds.Width = 200) and
+      (Bounds.Height = 160), 'frame uses the available width and height');
+
+    Canvas := TGpRendererSoft.Render(B.BuildDisplayList, 320, 210, TGpRgba.Create(255, 255, 255));
+    Pixel := Canvas.Pixel(280, 160);
+    Check((Pixel.R = 0) and (Pixel.G = $BB) and (Pixel.B = 0), 'initial frame content paints');
+    Pixel := Canvas.Pixel(303, 160);
+    Check((Pixel.R = 255) and (Pixel.G = 255) and (Pixel.B = 255), 'child overflow clipped on right');
+    Pixel := Canvas.Pixel(280, 185);
+    Check((Pixel.R = 255) and (Pixel.G = 255) and (Pixel.B = 255), 'child overflow clipped below');
+
+    LinkRect := B.Viewport.BoundingRectFor(B.Document.GetElementById('sidebar'));
+    X := LinkRect.Left + LinkRect.Width / 2;
+    Y := LinkRect.Top + LinkRect.Height / 2;
+    B.DispatchPointer('mouseup', X, Y);
+    B.DispatchPointer('mousedown', X, Y, 1);
+    B.DispatchPointer('mouseup', X, Y, 1);
+    B.DispatchPointer('mousedown', X, Y);
+    B.DispatchPointer('mouseup', 280, 160);
+    Check(Child.Title = 'First', 'unpaired, non-primary or mismatched release does not activate link');
+    B.DispatchPointer('mousedown', X, Y);
+    B.DispatchPointer('mouseup', X, Y);
+    Check((Child.Title = 'Second') and (B.Location = GuideUrl) and
+      (Length(B.BrowsingContext.Spawned) = 0), 'primary click navigates the named frame in place');
+    Canvas := TGpRendererSoft.Render(B.BuildDisplayList, 320, 210, TGpRgba.Create(255, 255, 255));
+    Pixel := Canvas.Pixel(280, 160);
+    Check((Pixel.R = 0) and (Pixel.G = 0) and (Pixel.B = $BB), 'frame repaint uses the new document');
+
+    Check(B.Navigate('about:blank') and (B.BrowsingContext.FindByName('manual') = nil),
+      'inactive frame is not a named target');
+    Check(B.Back and (B.BrowsingContext.FindByName('manual') = Child) and (Child.Title = 'Second'),
+      'back restores the frame and its navigation');
+    LinkRect := Child.FrameViewport(Bounds.Width, Bounds.Height)
+      .BoundingRectFor(Child.Document.GetElementById('inner-link'));
+    X := Bounds.Left + LinkRect.Left + LinkRect.Width / 2;
+    Y := Bounds.Top + LinkRect.Top + LinkRect.Height / 2;
+    B.DispatchPointer('mousedown', X, Y);
+    B.DispatchPointer('mouseup', X, Y);
+    Check(Child.Title = 'First', 'pointer coordinates reach a link inside the frame');
+    Frame.Src := 'sections/second.html';
+    Check(Child.Title = 'Second', 'setting a relative src still resolves against the parent base');
+
+    Frame.Parent.RemoveChild(Frame);
+    Frame.Free;
+    B.BrowsingContext.SyncFrames;
+    Check(B.BrowsingContext.FindByName('manual') = nil, 'removed and freed frame is not retained');
+  finally
+    B.Free;
+  end;
+end;
+
+var
+  LoadCount, ReadyCount, ProgressCount: Integer;
+  LastLocation, LastTitle, LastError, LastConsole: string;
+  SawCompletePhase: Boolean;
+  LoadedWindow: TGpWindow;
+  WindowAtParse: TGpWindow;
+  ResizeCount: Integer;
 
 var
   Loader: TGpLoader;
@@ -293,6 +385,8 @@ begin
     finally
       Browser.Free;
     end;
+
+    CheckNamedFrame(Loader);
 
     // Own-loader browser: file: URLs load by default (53 fix); the
     // AllowLocalFileAccess toggle re-denies them.

@@ -184,6 +184,7 @@ begin
   inherited Create(AOwner);
   CanFocus := True;
   FBrowser := TGpBrowser.Create(nil, Width, Height);
+  FBrowser.OnRepaint := procedure begin Repaint; end;
   FBrowser.OnLoad := procedure
     begin
       Repaint;
@@ -392,7 +393,7 @@ begin
   // TGpDisplayList is a managed record (auto-finalized).
   Canvas.Fill.Color := claWhite;
   Canvas.FillRect(LocalRect, 1);
-  List := TGpRender.BuildDisplayList(FBrowser.Viewport.RootBox);
+  List := FBrowser.BuildDisplayList;
   TGpRendererFmx.RenderToCanvas(List, Canvas, W, H, TGpRgba.Create(255, 255, 255), False);
 end;
 

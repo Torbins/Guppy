@@ -20,9 +20,8 @@
 //
 // Ownership: a context owns its child (iframe/frame) contexts and the
 // popups it spawns via target=_blank/window.open; returned child/spawned
-// contexts are borrowed and must not be freed by the caller. Frame
-// elements must not be freed while attached (SyncFrames/destruction
-// detach first). Documents handed out (Document, Navigate results,
+// contexts are borrowed and must not be freed by the caller.
+// Documents handed out (Document, Navigate results,
 // history entries) are non-owning views tied to entry lifetime.
 // Traversal fires popstate and fragment changes fire hashchange on the
 // document's window event target.
@@ -58,7 +57,7 @@ interface
 uses
   System.SysUtils, System.Generics.Collections,
   Gp.Base, Gp.Url, Gp.Loader, Gp.Dom, Gp.Dom.HtmlElements, Gp.Events,
-  Gp.TextEncoding, Gp.Window;
+  Gp.TextEncoding, Gp.Window, Gp.Viewport;
 
 const
   GpBrowsingContextUnitVersion = 1;
@@ -126,6 +125,7 @@ type
     ADocument: TGpDocument; APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64);
   TGpContextDocumentEvent = procedure(ADocument: TGpDocument) of object;
+  TGpFrameChangeEvent = procedure of object;
   TGpNewWindowRequest = reference to function(const AUrl, ATarget,
     AFeatures: string): Boolean;
 
@@ -148,6 +148,9 @@ type
       FChildren: TList<TGpBrowsingContext>;  // owned (iframe/frame)
       FSpawned: TList<TGpBrowsingContext>;   // owned (window.open/_blank)
       FFrameElement: TGpElement;     // non-owning; nil for non-frame contexts
+      FFrameOwner: TGpDocument;      // owned by the parent's history
+      FFrameViewport: TGpViewport;   // owned, created when the frame is displayed
+      FOnFrameChange: TGpFrameChangeEvent;
       FSandbox: string;              // raw sandbox attribute; enforcement is 57
       FDataNavigationAllowed: Boolean;
       FJavascriptHandler: TGpJavascriptHandler;
@@ -182,6 +185,9 @@ type
     procedure CommitDocument(ADocument: TGpDocument; const AUrl: string;
       AReplace: Boolean);
     procedure UpdateFrameContent;
+    procedure NotifyFrameChange;
+    procedure ReleaseFrameViewport;
+    function IsFrameIn(ADocument: TGpDocument): Boolean;
     procedure InstallFrameHook;
     procedure LoadFrameSource(const ASource: string; ASrcDoc: Boolean);
     procedure FirePopState(ADocument: TGpDocument);
@@ -240,13 +246,15 @@ type
     function OpenWindow(const AUrl: string = ''; const ATarget: string = '';
       const AFeatures: string = ''): TGpBrowsingContext;
     function FindByName(const AName: string): TGpBrowsingContext;
-    { Creates (or returns) the child context for a frame element and
-      navigates it to src/srcdoc. The child is owned by this context. }
+    { Creates (or returns) the child context for a frame element.
+      The child is owned by this context. }
     function CreateChildForFrame(AFrameElement: TGpElement): TGpBrowsingContext;
     { Reconciles child contexts with the current document's iframe/frame
       elements: creates contexts for new frames, loads their sources,
       and frees contexts whose frame left the document. }
     procedure SyncFrames;
+    function FrameViewport(AWidth, AHeight: Double): TGpViewport;
+    property OnFrameChange: TGpFrameChangeEvent read FOnFrameChange write FOnFrameChange;
     function OriginString: string;
     { True when both origins are non-opaque and equal; opaque origins are
       only same-origin with themselves (the identical context). }
@@ -401,6 +409,7 @@ var
 begin
   if FFrameElement <> nil then
     GpDetachFrameContext(FFrameElement);
+  ReleaseFrameViewport;
   // Spawned popups survive conceptually in browsers; here the opener owns
   // them, so sever their back-reference before freeing.
   for I := High(FSpawned.ToArray) downto 0 do
@@ -536,6 +545,13 @@ procedure TGpBrowsingContext.FreeEntryDoc(const AEntry: TEntry);
 begin
   if AEntry.DocOwned and (AEntry.Doc <> nil) then
   begin
+    for var I := FChildren.Count - 1 downto 0 do
+      if FChildren[I].FFrameOwner = AEntry.Doc then
+      begin
+        var Child := FChildren[I];
+        FChildren.Delete(I);
+        Child.Free;
+      end;
     if Assigned(FOnDocumentRelease) then
       FOnDocumentRelease(AEntry.Doc);
     DetachDocument(AEntry.Doc);
@@ -556,8 +572,40 @@ end;
 
 procedure TGpBrowsingContext.UpdateFrameContent;
 begin
+  if (FFrameViewport <> nil) and (FFrameViewport.Document <> GetDocument) then
+    ReleaseFrameViewport;
   if FFrameElement <> nil then
     GpSetFrameContentDocument(FFrameElement, GetDocument);
+end;
+
+procedure TGpBrowsingContext.NotifyFrameChange;
+begin
+  if FFrameElement = nil then
+    Exit;
+  var Root := Top;
+  if Assigned(Root.FOnFrameChange) then
+    Root.FOnFrameChange;
+end;
+
+procedure TGpBrowsingContext.ReleaseFrameViewport;
+begin
+  if FFrameViewport = nil then
+    Exit;
+  TGpWindow(FFrameViewport.Document.WindowTarget).Viewport := nil;
+  FreeAndNil(FFrameViewport);
+end;
+
+function TGpBrowsingContext.FrameViewport(AWidth, AHeight: Double): TGpViewport;
+begin
+  if FFrameViewport = nil then
+  begin
+    FFrameViewport := TGpViewport.Create(AWidth, AHeight);
+    GetWindow.Viewport := FFrameViewport;
+    FFrameViewport.AttachToDocument(GetDocument);
+  end
+  else
+    FFrameViewport.Resize(AWidth, AHeight);
+  Result := FFrameViewport;
 end;
 
 procedure TGpBrowsingContext.CommitDocument(ADocument: TGpDocument; const AUrl: string;
@@ -922,16 +970,21 @@ begin
   if ADocument = nil then
     Exit;
   LoadStylesheets(ADocument);
+  SyncFrames;
   ExecuteScripts(ADocument, GpScriptBlocking);
   ExecuteScripts(ADocument, GpScriptAsync);
   SetReadyState(ADocument, gpReadyInteractive);
   ExecuteScripts(ADocument, GpScriptDefer);
+  SyncFrames;
   FireDOMContentLoaded(ADocument);
   NotifyProgress(ADocument, gpLoadPhaseInteractive, -1, -1);
+  if FFrameViewport <> nil then
+    FFrameViewport.Relayout;
   SetReadyState(ADocument, gpReadyComplete);
   FireWindowEvent(ADocument, 'load');
   FirePageShow(ADocument, False);
   NotifyProgress(ADocument, gpLoadPhaseComplete, -1, -1);
+  NotifyFrameChange;
 end;
 
 function TGpBrowsingContext.LoadHtmlDocument(const AHtml: string;
@@ -992,6 +1045,8 @@ begin
   if AOptions.Referrer <> '' then
     Doc.Referrer := AOptions.Referrer;
   CommitDocument(Doc, CurrentUrl, True);
+  SyncFrames;
+  NotifyFrameChange;
   Result := TGpNavResult.Ok(Doc);
 end;
 
@@ -1070,6 +1125,7 @@ begin
     end;
     UpdateFrameContent;
     FireHashChange(Doc, OldUrl, UrlStr);
+    NotifyFrameChange;
     Exit(TGpNavResult.Ok(Doc));
   end;
 
@@ -1224,9 +1280,11 @@ begin
     // Retained documents restore from cache: persisted page transitions.
     if Assigned(FOnDocumentChange) then
       FOnDocumentChange(Doc);
+    SyncFrames;
     FirePageShow(Doc, True);
   end;
   FirePopState(Doc);
+  NotifyFrameChange;
   Result := True;
 end;
 
@@ -1368,7 +1426,14 @@ end;
 
 function TGpBrowsingContext.Children: TArray<TGpBrowsingContext>;
 begin
-  Result := FChildren.ToArray;
+  Result := nil;
+  var Doc := GetDocument;
+  for var Child in FChildren do
+    if Child.IsFrameIn(Doc) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Child;
+    end;
 end;
 
 function TGpBrowsingContext.Spawned: TArray<TGpBrowsingContext>;
@@ -1443,6 +1508,8 @@ begin
     Exit(Self);
   for C in FChildren do
   begin
+    if not C.IsFrameIn(GetDocument) then
+      Continue;
     Result := C.FindInTree(AName);
     if Result <> nil then
       Exit;
@@ -1604,6 +1671,10 @@ begin
     procedure(const ASource: string; ASrcDoc: Boolean)
       begin
         Ctx.LoadFrameSource(ASource, ASrcDoc);
+      end,
+    procedure
+      begin
+        Ctx.FFrameElement := nil;
       end);
 end;
 
@@ -1613,13 +1684,15 @@ var
   Opts: TGpNavigationOptions;
   U: TGpUrl;
 begin
+  if not IsFrameIn(FParent.Document) then
+    Exit;
   if ASrcDoc then
   begin
-    Doc := TGpDocument.Parse(ASource);
+    Doc := TGpDocument.Parse(ASource, ScriptingEnabled);
     Doc.URL := 'about:srcdoc';
-    if FParent <> nil then
-      Doc.Referrer := FParent.GetUrl;
+    Doc.Referrer := FParent.GetUrl;
     CommitDocument(Doc, 'about:srcdoc', True);
+    RunLoadPipeline(Doc);
   end
   else if Trim(ASource) = '' then
   begin
@@ -1631,19 +1704,48 @@ begin
     end;
   end
   else
-    Navigate(ASource);
+  begin
+    var Base: TGpUrl;
+    if not (TGpUrl.TryParse(FFrameOwner.BaseURI, Base) and
+      TGpUrl.TryResolve(Base, ASource, U)) and not TGpUrl.TryParse(ASource, U) then
+      Exit;
+    var Ancestor := FParent;
+    while Ancestor <> nil do
+    begin
+      if StripFragment(Ancestor.Url) = StripFragment(U.Serialize) then
+        Exit; // avoid recursive loads from a frame's src
+      Ancestor := Ancestor.Parent;
+    end;
+    Opts := TGpNavigationOptions.Default;
+    Opts.Referrer := FFrameOwner.URL;
+    NavigateResolved(U, Opts);
+  end;
 end;
 
 function TGpBrowsingContext.CreateChildForFrame(AFrameElement: TGpElement): TGpBrowsingContext;
+const
+  MaxFrameDepth = 32;
 begin
   Result := nil;
-  if AFrameElement = nil then
+  if (AFrameElement = nil) or (AFrameElement.OwnerDocument <> GetDocument) or
+    not ((AFrameElement is TGpHTMLIFrameElement) or (AFrameElement is TGpHTMLFrameElement)) then
     Exit;
   if GpFrameContextObject(AFrameElement) <> nil then
     Exit(TGpBrowsingContext(GpFrameContextObject(AFrameElement)));
+  // Bound synchronous nesting even when frame URLs redirect.
+  var Ancestor := Self;
+  for var Depth := 1 to MaxFrameDepth do
+  begin
+    Ancestor := Ancestor.Parent;
+    if Ancestor = nil then
+      Break;
+  end;
+  if Ancestor <> nil then
+    Exit;
   Result := TGpBrowsingContext.Create(FLoader);
   Result.FParent := Self;
   Result.FFrameElement := AFrameElement;
+  Result.FFrameOwner := GetDocument;
   Result.FName := AFrameElement.GetAttributeOrDefault('name', '');
   Result.FSandbox := AFrameElement.GetAttributeOrDefault('sandbox', '');
   Result.FInheritedOrigin := Origin;
@@ -1652,30 +1754,28 @@ begin
   Result.InstallFrameHook;
 end;
 
+function TGpBrowsingContext.IsFrameIn(ADocument: TGpDocument): Boolean;
+begin
+  Result := (FFrameElement <> nil) and (FFrameOwner = ADocument) and
+    (FFrameElement.OwnerDocument = ADocument) and FFrameElement.IsConnected;
+end;
+
 procedure TGpBrowsingContext.SyncFrames;
 var
   Doc: TGpDocument;
   Present: TArray<TGpElement>;
   Child: TGpBrowsingContext;
   SrcDoc, Src: string;
-  IsPresent: Boolean;
   I: Integer;
 
   procedure Collect(const ATag: string);
   var
     Prep: TGpHTMLCollection;
     El: TGpElement;
-    Tmp: TArray<TGpElement>;
   begin
     Prep := Doc.GetElementsByTagName(ATag);
     try
-      Tmp := nil;
       for El in Prep do
-      begin
-        SetLength(Tmp, Length(Tmp) + 1);
-        Tmp[High(Tmp)] := El;
-      end;
-      for El in Tmp do
       begin
         SetLength(Present, Length(Present) + 1);
         Present[High(Present)] := El;
@@ -1692,22 +1792,14 @@ begin
   Present := nil;
   Collect('iframe');
   Collect('frame');
-  // Free contexts whose frame left the document.
-  for I := High(FChildren.ToArray) downto 0 do
+  // Inactive history documents keep their own contexts until eviction.
+  for I := FChildren.Count - 1 downto 0 do
   begin
     Child := FChildren[I];
-    if Child.FFrameElement = nil then
-      Continue;
-    IsPresent := False;
-    for var El in Present do
-      if El = Child.FFrameElement then
-      begin
-        IsPresent := True;
-        Break;
-      end;
-    if not IsPresent then
+    if (Child.FFrameElement = nil) or ((Child.FFrameOwner = Doc) and
+      not Child.IsFrameIn(Doc)) then
     begin
-      FChildren.Remove(Child);
+      FChildren.Delete(I);
       Child.Free;
     end;
   end;

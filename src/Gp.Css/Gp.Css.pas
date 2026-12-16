@@ -5029,7 +5029,7 @@ end;
 function ResolveImportsInto(const ASheet: TGpCssStyleSheet; const ABaseUrl: string;
   const ALoadFunc: TGpCssImportLoadFunc; var AVisited: TArray<string>): Boolean;
 var
-  I, J: Integer;
+  J: Integer;
   InPhase: Boolean;
   R: TGpCssRule;
   AR: TGpCssAtRule;
@@ -5044,10 +5044,9 @@ begin
     Exit;
   InPhase := True;
   NewRules := TGpCssRuleList.Create(True);
-  I := 0;
-  while I < ASheet.FRules.Count do
+  while ASheet.FRules.Count > 0 do
   begin
-    R := ASheet.FRules[I];
+    R := ASheet.FRules[0];
     AR := nil;
     LName := '';
     if R.Kind = gpCssRuleAt then
@@ -5103,6 +5102,7 @@ begin
           end;
         end;
         // the @import rule itself is consumed by resolution
+        ASheet.FRules.Delete(0);
       end
       else
         NewRules.Add(TGpCssRule(ASheet.FRules.Extract(R)));
@@ -5112,7 +5112,6 @@ begin
       InPhase := False;
       NewRules.Add(TGpCssRule(ASheet.FRules.Extract(R)));
     end;
-    Inc(I);
   end;
   ASheet.FRules.Free;
   ASheet.FRules := NewRules;

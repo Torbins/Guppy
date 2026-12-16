@@ -168,6 +168,7 @@ begin
   // raises on a handle-less control (no parent window). Embedders set
   // TabStop := True when parenting.
   FBrowser := TGpBrowser.Create(nil, Width, Height);
+  FBrowser.OnRepaint := procedure begin Invalidate; end;
   FBrowser.OnLoad := procedure
     begin
       Invalidate;
@@ -383,7 +384,7 @@ begin
   if FBrowser.Viewport.RootBox = nil then
     Exit;
   // TGpDisplayList is a managed record (auto-finalized).
-  List := TGpRender.BuildDisplayList(FBrowser.Viewport.RootBox);
+  List := FBrowser.BuildDisplayList;
   Bmp := TGpRendererVcl.CreateBitmap(List, W, H, TGpRgba.Create(255, 255, 255));
   try
     Canvas.Draw(0, 0, Bmp);

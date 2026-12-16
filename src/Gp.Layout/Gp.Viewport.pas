@@ -502,7 +502,7 @@ begin
     Styled.Free;
   end;
   FRootBox := Box;
-  TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0);
+  TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss);
   SyncScrollMetrics;
   // Re-clamp the scroll position into the new range (fires scroll on
   // change via ScrollTo).

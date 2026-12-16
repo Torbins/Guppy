@@ -30,7 +30,7 @@ interface
 uses
   System.SysUtils, System.Classes,
   Gp.Base, Gp.Dom, Gp.Loader, Gp.BrowsingContext, Gp.Viewport,
-  Gp.Js.DomBindings, Gp.Render, Gp.RendererSoft, Gp.Window;
+  Gp.Js.DomBindings, Gp.Render, Gp.RendererSoft, Gp.Window, Gp.Layout, Gp.Types;
 
 const
   GpBrowserUnitVersion = 1;
@@ -48,12 +48,13 @@ type
     FContext: TGpBrowsingContext; // owned
     FViewport: TGpViewport; // owned
     FWindow: TGpWindow; // borrowed from the displayed document
+    FPressedTarget: TGpElement; // identity only; never dereferenced
     FHost: TGpJsDocumentScripts; // owned; freed before context/viewport
     FEnableJavaScript: Boolean;
     FAllowLocalFileAccess: Boolean;
     FBusy: Boolean;
     FLastTitle, FLastUrl: string;
-    FOnLoad, FOnDOMReady: TGpBrowserNotifyEvent;
+    FOnLoad, FOnDOMReady, FOnRepaint: TGpBrowserNotifyEvent;
     FOnLocationChange, FOnTitleChange, FOnError: TGpBrowserTextEvent;
     FOnProgress: TGpBrowserProgressEvent;
     FOnConsole: TGpBrowserConsoleEvent;
@@ -73,6 +74,10 @@ type
     procedure CheckTitleAndLocation;
     procedure FireError(const AMessage: string);
     procedure FollowDocument(ADocument: TGpDocument);
+    procedure FrameChanged;
+    function ViewportForFrame(ABox: TGpBox): TGpViewport;
+    function FramePaintSource(const ABox: TGpBox; out AScroll: TGpPointF): TGpBox;
+    function PointerViewport(var AX, AY: Double): TGpViewport;
   public
     { ALoader nil = owned fresh TGpLoader; otherwise borrowed (the
       context shares it; the caller keeps its lifetime past this browser). }
@@ -96,6 +101,7 @@ type
     { Renders the current layout to a PNG file at CSS size. }
     function SaveScreenshot(const AFileName: string): Boolean;
     function ScreenshotPng: RawByteString;
+    function BuildDisplayList: TGpDisplayList;
     procedure Resize(AWidthCss, AHeightCss: Double);
     { Trusted input (the platform shells translate OS events here). }
     function DispatchKey(const AInput: TGpKeyInput; AKeyDown: Boolean): Boolean;
@@ -123,6 +129,7 @@ type
     property AllowLocalFileAccess: Boolean read FAllowLocalFileAccess write SetAllowLocalFileAccess;
     property OnLoad: TGpBrowserNotifyEvent read FOnLoad write FOnLoad;
     property OnDOMReady: TGpBrowserNotifyEvent read FOnDOMReady write FOnDOMReady;
+    property OnRepaint: TGpBrowserNotifyEvent read FOnRepaint write FOnRepaint;
     property OnLocationChange: TGpBrowserTextEvent read FOnLocationChange write FOnLocationChange;
     property OnTitleChange: TGpBrowserTextEvent read FOnTitleChange write FOnTitleChange;
     property OnError: TGpBrowserTextEvent read FOnError write FOnError;
@@ -139,7 +146,7 @@ type
 implementation
 
 uses
-  Gp.Types, Gp.Url, Gp.Js.Evaluator;
+  Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements;
 
 constructor TGpBrowser.Create(const ALoader: TGpLoader = nil;
   AWidthCss: Double = 1024; AHeightCss: Double = 768);
@@ -179,6 +186,7 @@ begin
   FHost.InstallOn(FContext);
   FViewport := TGpViewport.Create(AWidthCss, AHeightCss);
   FContext.OnDocumentChange := FollowDocument;
+  FContext.OnFrameChange := FrameChanged;
   FContext.OnDocumentRelease := FHost.ReleaseDocument;
   FContext.OnNewWindowRequest := function(const AUrl, ATarget, AFeatures: string): Boolean
     begin
@@ -192,6 +200,7 @@ begin
   if FContext <> nil then
   begin
     FContext.OnDocumentChange := nil;
+    FContext.OnFrameChange := nil;
     FContext.OnDocumentRelease := nil;
   end;
   FollowDocument(nil);
@@ -295,6 +304,7 @@ procedure TGpBrowser.FollowDocument(ADocument: TGpDocument);
 var
   Browser: TGpBrowser;
 begin
+  FPressedTarget := nil;
   if FWindow <> nil then
   begin
     FWindow.Viewport := nil;
@@ -329,6 +339,13 @@ begin
       if Assigned(Browser.FOnPrint) then
         Browser.FOnPrint();
     end;
+end;
+
+procedure TGpBrowser.FrameChanged;
+begin
+  FPressedTarget := nil;
+  if Assigned(FOnRepaint) then
+    FOnRepaint;
 end;
 
 function TGpBrowser.GetLocation: string;
@@ -476,6 +493,32 @@ begin
   FViewport.Relayout; // same document: refresh styles/layout
 end;
 
+function TGpBrowser.ViewportForFrame(ABox: TGpBox): TGpViewport;
+begin
+  Result := nil;
+  if (ABox = nil) or (ABox.FrameRect.Width <= 0) or (ABox.FrameRect.Height <= 0) then
+    Exit;
+  var Context := GpFrameContextObject(ABox.Element);
+  if Context is TGpBrowsingContext then
+    Result := TGpBrowsingContext(Context).FrameViewport(ABox.FrameRect.Width, ABox.FrameRect.Height);
+end;
+
+function TGpBrowser.FramePaintSource(const ABox: TGpBox; out AScroll: TGpPointF): TGpBox;
+begin
+  Result := nil;
+  var View := ViewportForFrame(ABox);
+  if View = nil then
+    Exit;
+  var Scroll := View.Scroll;
+  AScroll := TGpPointF.Create(Scroll.Left, Scroll.Top);
+  Result := View.RootBox;
+end;
+
+function TGpBrowser.BuildDisplayList: TGpDisplayList;
+begin
+  Result := TGpRender.BuildDisplayList(FViewport.RootBox, FramePaintSource);
+end;
+
 function TGpBrowser.ScreenshotPng: RawByteString;
 var
   List: TGpDisplayList;
@@ -492,7 +535,7 @@ begin
   if (W <= 0) or (H <= 0) then
     Exit;
   // TGpDisplayList/TGpCanvas are managed records (auto-finalized).
-  List := TGpRender.BuildDisplayList(FViewport.RootBox);
+  List := BuildDisplayList;
   Canvas := TGpRendererSoft.Render(List, W, H, TGpRgba.Create(255, 255, 255));
   Result := Canvas.ToPNG;
 end;
@@ -531,10 +574,58 @@ begin
     CheckTitleAndLocation;
 end;
 
+function TGpBrowser.PointerViewport(var AX, AY: Double): TGpViewport;
+var
+  Box: TGpBox;
+  Scroll: TGpScroll;
+  Child: TGpViewport;
+begin
+  Result := FViewport;
+  while True do
+  begin
+    Box := Result.HitTest(AX, AY);
+    if Box = nil then
+      Exit;
+    Scroll := Result.Scroll;
+    if not Box.FrameRect.Contains(AX + Scroll.Left, AY + Scroll.Top) then
+      Exit;
+    Child := ViewportForFrame(Box);
+    if Child = nil then
+      Exit;
+    AX := AX + Scroll.Left - Box.FrameRect.Left;
+    AY := AY + Scroll.Top - Box.FrameRect.Top;
+    Result := Child;
+  end;
+end;
+
 function TGpBrowser.DispatchPointer(const AType: string; AX, AY: Double;
   AButton: Integer = 0): Boolean;
+var
+  X, Y: Double;
+  Target: TGpElement;
 begin
-  Result := FViewport.DispatchPointerAt(AType, AX, AY, AButton);
+  X := AX;
+  Y := AY;
+  Target := PointerViewport(X, Y).ElementFromPoint(X, Y);
+  if (AButton = 0) and (AType = 'mousedown') then
+    FPressedTarget := Target;
+  Result := GpDispatchMouseEvent(Target, AType, AButton, X, Y);
+  if (AButton = 0) and (AType = 'mouseup') then
+  begin
+    var Pressed := FPressedTarget;
+    FPressedTarget := nil;
+    if (Pressed = nil) or (Target <> Pressed) then
+      Exit;
+    X := AX;
+    Y := AY;
+    Target := PointerViewport(X, Y).ElementFromPoint(X, Y);
+    if Target = Pressed then
+    begin
+      if not GpDispatchMouseEvent(Target, 'click', AButton, X, Y) then
+        Result := False;
+      CheckTitleAndLocation;
+    end;
+  end;
 end;
 
 end.
