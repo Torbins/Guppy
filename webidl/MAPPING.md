@@ -288,5 +288,25 @@ stopPropagation between them stops the second group).
 | `Element.computedStyleMap` | `TGpElement.ComputedStyleMap` (`Gp.Dom`) | element-owned `TGpStylePropertyMap` | — |
 | `HTMLElement.attributeStyleMap` | `TGpElement.AttributeStyleMap` (`Gp.Dom`) | element-owned `TGpStylePropertyMap` | — |
 
+## Geometry and viewport (PLAN W6)
+
+| WebIDL | Delphi type | Real behavior | Staged (presence only) |
+|---|---|---|---|
+| `DOMRectReadOnly` / `DOMRect` | `TGpDOMRectReadOnly` / `TGpDOMRect` (`Gp.Geometry`) | x/y/width/height, top/right/bottom/left computed, constructor, `fromRect`, `toJSON` | `toJSON` serialization |
+| `DOMRectList` | `TGpDOMRectList` (`Gp.Geometry`) | `length`, `item(index)` | — |
+| `DOMPointReadOnly` / `DOMPoint` | `TGpDOMPointReadOnly` / `TGpDOMPoint` (`Gp.Geometry`) | x/y/z/w, constructor, `fromPoint`, `matrixTransform`, `toJSON` | `matrixTransform` (needs full DOMMatrix, 39) |
+| `DOMMatrixReadOnly` / `DOMMatrix` | `TGpDOMMatrixReadOnly` / `TGpDOMMatrix` (`Gp.Geometry`) | a-f, m11-m44, is2D/isIdentity, translate/scale/rotate/multiply/inverse, `transformPoint`, `toFloat32Array`/`toFloat64Array`, `toJSON`/stringifier | 3D methods (m13/m14/m31/m32/m33/m34/m43/m44) and `setMatrixValue` |
+| `DOMQuad` | `TGpDOMQuad` (`Gp.Geometry`) | p1-p4 (`DOMPoint`), constructor, `fromRect`/`fromQuad`, `getBounds`, `toJSON` | — |
+| `BarProp` | `TGpBarProp` (`Gp.Viewport`) | `visible` | — |
+| `Screen` | `TGpScreen` (`Gp.Viewport`) | availWidth/Height, width/height, colorDepth/pixelDepth, top/left, availTop/availLeft, `orientation` | `moz*` deprecated members, `colorGamut`/`luminance` |
+| `ScreenOrientation` | `TGpScreenOrientation` (`Gp.Viewport`) | `type`/`angle`, `onchange` | `lock`/`unlock` (needs platform, W7) |
+| `VisualViewport` | `TGpVisualViewport` (`Gp.Viewport`) | offsetLeft/Top, pageLeft/Top, width/height, scale, onresize/onscroll/onscrollend | pinch/scale semantics (52) |
+| `ResizeObserver` | `TGpResizeObserver` (`Gp.Viewport`) | `observe`/`unobserve`/`disconnect` | delivery to callbacks (needs event loop integration, 52) |
+| `IntersectionObserver` | `TGpIntersectionObserver` (`Gp.Viewport`) | `root`/`rootMargin`/`scrollMargin`/`thresholds`, `observe`/`unobserve`/`disconnect`/`takeRecords` | intersection timing/delivery (52) |
+| `Element.getClientRects()` | `TGpElement` (`Gp.Dom`) | — | returns nil until layout provides boxes (52) |
+| `Element.getBoundingClientRect()` | `TGpElement` (`Gp.Dom`) | `TGpDOMRect` from `TGpViewport.BoundingRectFor` when a viewport is attached, else zero rect | — |
+| `Range.getClientRects()`/`getBoundingClientRect()` | `TGpRange` (`Gp.Dom`) | — | nil (W6) |
+| `GeometryUtils.getBoxQuads()`/`convert*FromNode()` | `TGpNode` (`Gp.Dom`) | — | nil (W6/52) |
+
 Rule additions: WebIDL escaped identifiers (`_any` → `any`) are unescaped
 by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).

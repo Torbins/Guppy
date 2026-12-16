@@ -14,7 +14,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Generics.Collections, Gp.Collections, Gp.Events,
-  Gp.EventLoop; // TGpEventLoop: MutationObserver microtask delivery (27.a)
+  Gp.EventLoop, Gp.Geometry, Gp.Types; // TGpDOMRectList/TGpDOMRect (W6), TGpRectF
 
 const
   GP_FILTER_ACCEPT = 1;
@@ -783,8 +783,8 @@ type
     function ToString: string; reintroduce;
     procedure Detach; inline;
     // Layout geometry is W6/52: nil until DOMRect exists.
-    function GetClientRects: TObject;
-    function GetBoundingClientRect: TObject;
+    function GetClientRects: TGpDOMRectList;
+    function GetBoundingClientRect: TGpDOMRect;
     property CommonAncestorContainer: TGpNode read GetCommonAncestorContainer;
     property OwnerDocument: TGpDocument read FOwnerDocument;
   end;
@@ -1205,8 +1205,8 @@ type
     function HasPointerCapture(APointerId: Integer): Boolean;
     procedure SetCapture(ARetargetToElement: Boolean = False);
     procedure ReleaseCapture;
-    function GetClientRects: TObject;
-    function GetBoundingClientRect: TObject;
+    function GetClientRects: TGpDOMRectList;
+    function GetBoundingClientRect: TGpDOMRect;
     // Staged: connected and no `hidden` attribute on self or an ancestor
     // (computed `display`/`visibility` not consulted yet).
     function CheckVisibility: Boolean;
@@ -5902,13 +5902,15 @@ begin
   FEnd.Offset := AEndOffset;
 end;
 
-function TGpRange.GetClientRects: TObject;
+function TGpRange.GetClientRects: TGpDOMRectList;
 begin
+  // Staged: nil until layout provides boxes (52).
   Result := nil;
 end;
 
-function TGpRange.GetBoundingClientRect: TObject;
+function TGpRange.GetBoundingClientRect: TGpDOMRect;
 begin
+  // Staged: nil until layout provides boxes (52).
   Result := nil;
 end;
 
@@ -7208,14 +7210,16 @@ procedure TGpElement.ReleaseCapture;
 begin
 end;
 
-function TGpElement.GetClientRects: TObject;
+function TGpElement.GetClientRects: TGpDOMRectList;
 begin
-  Result := nil;
+  // Staged: no layout boxes yet (52). Return an empty list.
+  Result := TGpDOMRectList.Create([]);
 end;
 
-function TGpElement.GetBoundingClientRect: TObject;
+function TGpElement.GetBoundingClientRect: TGpDOMRect;
 begin
-  Result := nil;
+  // Staged: no viewport attached yet (52). Return a zero rect.
+  Result := TGpDOMRect.Create(TGpRectF.Create(0, 0, 0, 0));
 end;
 
 function TGpElement.CheckVisibility: Boolean;

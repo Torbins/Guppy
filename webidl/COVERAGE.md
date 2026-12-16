@@ -47,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (steps 26, W1, W2, W3, W4, W5)
+## Imported (steps 26, W1, W2, W3, W4, W5, W6)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -70,14 +70,15 @@ HTMLTableCellElement HTMLTableColElement HTMLTableElement
 HTMLTableRowElement HTMLTableSectionElement HTMLTemplateElement
 HTMLTextAreaElement HTMLTimeElement HTMLTitleElement HTMLTrackElement
 HTMLUListElement HTMLVideoElement
-AbstractRange Attr CDATASection CharacterData ChildNode Comment
-DOMException DOMImplementation DOMStringList DOMStringMap DOMTokenList
+AbstractRange Attr BarProp CDATASection CharacterData ChildNode Comment
+DOMException DOMImplementation DOMMatrix DOMPoint DOMQuad DOMRect DOMRectList DOMStringList DOMStringMap DOMTokenList
 Document DocumentFragment DocumentOrShadowRoot DocumentType Element
 HTMLAllCollection HTMLCollection HTMLFormControlsCollection
-HTMLOptionsCollection HyperlinkElementUtils MutationObserver NamedNodeMap
+HTMLOptionsCollection HyperlinkElementUtils IntersectionObserver MutationObserver NamedNodeMap
 Node NodeFilter NodeIterator NodeList NonElementParentNode ParentNode
-ProcessingInstruction QuotaExceededError RadioNodeList Range ShadowRoot
-StaticRange Text TreeWalker XMLDocument
+ProcessingInstruction QuotaExceededError RadioNodeList Range ResizeObserver
+Screen ScreenOrientation ShadowRoot StaticRange Text TreeWalker VisualViewport
+XMLDocument
 ARIAMixin ARIANotifyMixin CaretPosition CustomElementRegistry DOMParser
 ElementInternals FragmentDirective GeometryUtils LinkStyle
 PopoverInvokerElement Sanitizer XMLSerializer
@@ -185,10 +186,7 @@ Imported in W5 (2026-12-16); its names are in the Imported list.
 
 ## W6 — Geometry, viewport, observers [14.d, 52]
 
-```
-BarProp DOMMatrix DOMPoint DOMQuad DOMRect DOMRectList IntersectionObserver
-ResizeObserver Screen ScreenOrientation VisualViewport
-```
+Imported in W6 (2026-12-16); its names are in the Imported list.
 
 ## W7 — Window, navigation, global scope [45, 46, 49]
 

@@ -31,7 +31,7 @@ interface
 
 uses
   System.SysUtils, System.Math, System.Generics.Collections,
-  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events;
+  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry;
 
 const
   GpViewportUnitVersion = 1;
@@ -123,6 +123,182 @@ type
     property Dpi: TGpDpi read FDpi write SetDpiValue;
     property Zoom: Double read FZoom write SetZoomValue;
     property Scroll: TGpScroll read GetScroll write SetScroll;
+  end;
+
+// ---- W6: Screen / ScreenOrientation / VisualViewport / ResizeObserver /
+// IntersectionObserver / BarProp (presence stubs; real behavior owned by
+// step 52 / W7) ----
+
+  // BarProp (W6): browser UI bar visibility (e.g. window.locationbar).
+  TGpBarProp = class(TObject)
+  strict private
+    FVisible: Boolean;
+  public
+    constructor Create(AVisible: Boolean = True);
+    property Visible: Boolean read FVisible write FVisible;
+  end;
+
+  // ScreenLuminance (W6): screen luminance (staged).
+  TGpScreenLuminance = class(TObject)
+  strict private
+    FMin, FMax, FMaxAverage: Double;
+  public
+    constructor Create(const AMin, AMax, AMaxAverage: Double);
+    property Min: Double read FMin;
+    property Max: Double read FMax;
+    property MaxAverage: Double read FMaxAverage;
+  end;
+
+  // ScreenOrientation (W6): screen orientation state.
+  TGpScreenOrientation = class(TGpEventTarget)
+  strict private
+    FType_: string;
+    FAngle: Integer;
+    FOnChange: TGpEventHandler;
+  public
+    constructor Create;
+    property Type_: string read FType_;
+    property Angle: Integer read FAngle;
+    property OnChange: TGpEventHandler read FOnChange write FOnChange;
+    function Lock(const AOrientation: string): Boolean;
+    procedure Unlock;
+  end;
+
+  // Screen (W6): screen dimensions. Extends EventTarget per WebIDL.
+  TGpScreen = class(TGpEventTarget)
+  strict private
+    FAvailWidth, FAvailHeight, FWidth, FHeight: Integer;
+    FColorDepth, FPixelDepth: Integer;
+    FTop, FLeft, FAvailTop, FAvailLeft: Integer;
+    FOrientation: TGpScreenOrientation;
+    FColorGamut: string;
+    FLuminance: TGpScreenLuminance;
+    FOnChange: TGpEventHandler;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    property AvailWidth: Integer read FAvailWidth;
+    property AvailHeight: Integer read FAvailHeight;
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    property ColorDepth: Integer read FColorDepth;
+    property PixelDepth: Integer read FPixelDepth;
+    property Top: Integer read FTop;
+    property Left: Integer read FLeft;
+    property AvailTop: Integer read FAvailTop;
+    property AvailLeft: Integer read FAvailLeft;
+    property Orientation: TGpScreenOrientation read FOrientation;
+    property ColorGamut: string read FColorGamut;
+    property Luminance: TGpScreenLuminance read FLuminance;
+    property OnChange: TGpEventHandler read FOnChange write FOnChange;
+  end;
+
+  // VisualViewport (W6): visual viewport geometry.
+  TGpVisualViewport = class(TGpEventTarget)
+  strict private
+    FOffsetLeft, FOffsetTop: Double;
+    FPageLeft, FPageTop: Double;
+    FWidth, FHeight: Double;
+    FScale: Double;
+    FOnResize, FOnScroll, FOnScrollEnd: TGpEventHandler;
+  public
+    constructor Create;
+    property OffsetLeft: Double read FOffsetLeft;
+    property OffsetTop: Double read FOffsetTop;
+    property PageLeft: Double read FPageLeft;
+    property PageTop: Double read FPageTop;
+    property Width: Double read FWidth;
+    property Height: Double read FHeight;
+    property Scale: Double read FScale;
+    property OnResize: TGpEventHandler read FOnResize write FOnResize;
+    property OnScroll: TGpEventHandler read FOnScroll write FOnScroll;
+    property OnScrollEnd: TGpEventHandler read FOnScrollEnd write FOnScrollEnd;
+  end;
+
+  // ResizeObserver (W6): observes element size changes.
+  TGpResizeObserver = class(TObject)
+  strict private
+    FCallback: TProc;
+  public
+    constructor Create(const ACallback: TProc);
+    procedure Observe(ATarget: TGpElement; const AOptions: string = '');
+    procedure Unobserve(ATarget: TGpElement);
+    procedure Disconnect;
+  end;
+
+  // ResizeObserverEntry (W6): observation result.
+  TGpResizeObserverEntry = class(TObject)
+  strict private
+    FTarget: TGpElement;
+    FContentRect: TGpDOMRectReadOnly;
+    FBorderBoxSize: TArray<TGpDOMRectReadOnly>;
+    FContentBoxSize: TArray<TGpDOMRectReadOnly>;
+    FDevicePixelContentBoxSize: TArray<TGpDOMRectReadOnly>;
+  public
+    constructor Create(const ATarget: TGpElement; const AContentRect: TGpDOMRectReadOnly);
+    destructor Destroy; override;
+    property Target: TGpElement read FTarget;
+    property ContentRect: TGpDOMRectReadOnly read FContentRect;
+    property BorderBoxSize: TArray<TGpDOMRectReadOnly> read FBorderBoxSize;
+    property ContentBoxSize: TArray<TGpDOMRectReadOnly> read FContentBoxSize;
+    property DevicePixelContentBoxSize: TArray<TGpDOMRectReadOnly> read FDevicePixelContentBoxSize;
+  end;
+
+  // ResizeObserverSize (W6): box size.
+  TGpResizeObserverSize = class(TObject)
+  strict private
+    FInlineSize, FBlockSize: Double;
+  public
+    constructor Create(const AInlineSize, ABlockSize: Double);
+    property InlineSize: Double read FInlineSize;
+    property BlockSize: Double read FBlockSize;
+  end;
+
+  // IntersectionObserverEntry (W6): intersection observation result.
+  TGpIntersectionObserverEntry = class(TObject)
+  strict private
+    FTime: Double;
+    FRootBounds: TGpDOMRectReadOnly;
+    FBoundingClientRect: TGpDOMRectReadOnly;
+    FIntersectionRect: TGpDOMRectReadOnly;
+    FIsIntersecting: Boolean;
+    FIntersectionRatio: Double;
+    FTarget: TGpElement;
+  public
+    constructor Create(const ATime: Double; const ARootBounds, ABoundingClientRect,
+      AIntersectionRect: TGpDOMRectReadOnly; const AIsIntersecting: Boolean;
+      const AIntersectionRatio: Double; const ATarget: TGpElement);
+    destructor Destroy; override;
+    property Time: Double read FTime;
+    property RootBounds: TGpDOMRectReadOnly read FRootBounds;
+    property BoundingClientRect: TGpDOMRectReadOnly read FBoundingClientRect;
+    property IntersectionRect: TGpDOMRectReadOnly read FIntersectionRect;
+    property IsIntersecting: Boolean read FIsIntersecting;
+    property IntersectionRatio: Double read FIntersectionRatio;
+    property Target: TGpElement read FTarget;
+  end;
+
+  // IntersectionObserver (W6): observes element intersection with root.
+  TGpIntersectionObserver = class(TObject)
+  strict private
+    FRoot: TGpElement;
+    FRootMargin: string;
+    FScrollMargin: string;
+    FThresholds: TArray<Double>;
+    FDelay: Integer;
+    FRecords: TArray<TGpIntersectionObserverEntry>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    property Root: TGpElement read FRoot;
+    property RootMargin: string read FRootMargin;
+    property ScrollMargin: string read FScrollMargin;
+    property Thresholds: TArray<Double> read FThresholds;
+    property Delay: Integer read FDelay;
+    procedure Observe(ATarget: TGpElement);
+    procedure Unobserve(ATarget: TGpElement);
+    procedure Disconnect;
+    function TakeRecords: TArray<TGpIntersectionObserverEntry>;
   end;
 
 implementation
@@ -810,6 +986,167 @@ begin
   if El = nil then
     Exit;
   Result := GpDispatchMouseEvent(El, AType, AButton, AX, AY);
+end;
+
+// ---- W6 implementations ----
+
+constructor TGpBarProp.Create(AVisible: Boolean = True);
+begin
+  inherited Create;
+  FVisible := AVisible;
+end;
+
+constructor TGpScreen.Create;
+begin
+  inherited Create;
+  FWidth := 1920;
+  FHeight := 1080;
+  FAvailWidth := 1920;
+  FAvailHeight := 1040;
+  FColorDepth := 24;
+  FPixelDepth := 24;
+  FTop := 0;
+  FLeft := 0;
+  FAvailTop := 0;
+  FAvailLeft := 0;
+  FOrientation := TGpScreenOrientation.Create;
+end;
+
+destructor TGpScreen.Destroy;
+begin
+  FOrientation.Free;
+  inherited Destroy;
+end;
+
+constructor TGpScreenOrientation.Create;
+begin
+  inherited Create;
+  FType_ := 'landscape-primary';
+  FAngle := 0;
+end;
+
+function TGpScreenOrientation.Lock(const AOrientation: string): Boolean;
+begin
+  Result := False;
+end;
+
+procedure TGpScreenOrientation.Unlock;
+begin
+end;
+
+constructor TGpVisualViewport.Create;
+begin
+  inherited Create;
+  FOffsetLeft := 0;
+  FOffsetTop := 0;
+  FPageLeft := 0;
+  FPageTop := 0;
+  FWidth := 1024;
+  FHeight := 768;
+  FScale := 1;
+end;
+
+constructor TGpResizeObserver.Create(const ACallback: TProc);
+begin
+  inherited Create;
+  FCallback := ACallback;
+end;
+
+procedure TGpResizeObserver.Observe(ATarget: TGpElement; const AOptions: string = '');
+begin
+  // Staged: no delivery loop yet (52).
+end;
+
+procedure TGpResizeObserver.Unobserve(ATarget: TGpElement);
+begin
+end;
+
+procedure TGpResizeObserver.Disconnect;
+begin
+end;
+
+constructor TGpIntersectionObserverEntry.Create(const ATime: Double;
+  const ARootBounds, ABoundingClientRect, AIntersectionRect: TGpDOMRectReadOnly;
+  const AIsIntersecting: Boolean; const AIntersectionRatio: Double;
+  const ATarget: TGpElement);
+begin
+  inherited Create;
+  FTime := ATime;
+  FRootBounds := ARootBounds;
+  FBoundingClientRect := ABoundingClientRect;
+  FIntersectionRect := AIntersectionRect;
+  FIsIntersecting := AIsIntersecting;
+  FIntersectionRatio := AIntersectionRatio;
+  FTarget := ATarget;
+end;
+
+destructor TGpIntersectionObserverEntry.Destroy;
+begin
+  FRootBounds.Free;
+  FBoundingClientRect.Free;
+  FIntersectionRect.Free;
+  inherited Destroy;
+end;
+
+constructor TGpIntersectionObserver.Create;
+begin
+  inherited Create;
+end;
+
+destructor TGpIntersectionObserver.Destroy;
+var
+  R: TGpIntersectionObserverEntry;
+begin
+  for R in FRecords do
+    R.Free;
+  inherited Destroy;
+end;
+
+procedure TGpIntersectionObserver.Observe(ATarget: TGpElement);
+begin
+end;
+
+procedure TGpIntersectionObserver.Unobserve(ATarget: TGpElement);
+begin
+end;
+
+procedure TGpIntersectionObserver.Disconnect;
+begin
+end;
+
+function TGpIntersectionObserver.TakeRecords: TArray<TGpIntersectionObserverEntry>;
+begin
+  Result := FRecords;
+  FRecords := nil;
+end;
+
+constructor TGpResizeObserverEntry.Create(const ATarget: TGpElement;
+  const AContentRect: TGpDOMRectReadOnly);
+begin
+  inherited Create;
+  FTarget := ATarget;
+  FContentRect := AContentRect;
+end;
+
+destructor TGpResizeObserverEntry.Destroy;
+begin
+  FContentRect.Free;
+  inherited Destroy;
+end;
+
+constructor TGpResizeObserverSize.Create(const AInlineSize, ABlockSize: Double);
+begin
+  inherited Create;
+  FInlineSize := AInlineSize;
+  FBlockSize := ABlockSize;
+end;
+
+constructor TGpScreenLuminance.Create(const AMin, AMax, AMaxAverage: Double);
+begin
+  inherited Create;
+  FMin := AMin;
+  FMax := AMax;
+  FMaxAverage := AMaxAverage;
 end;
 
 end.

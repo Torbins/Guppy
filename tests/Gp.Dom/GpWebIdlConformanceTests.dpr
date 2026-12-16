@@ -56,7 +56,9 @@ uses
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
-  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas';
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas';
 
 var
   SoftFailures: Integer = 0;
@@ -157,6 +159,9 @@ begin
   // W5: `unit` is a Delphi reserved word.
   else if SameText(AIface, 'CSSUnitValue') and SameText(AWebIdlName, 'unit') then
     Result := 'unit_'
+  // ScreenOrientation.type: `type` is a Delphi reserved word.
+  else if SameText(AIface, 'ScreenOrientation') and SameText(AWebIdlName, 'type') then
+    Result := 'type_'
   else
     Result := LowerCase(AWebIdlName);
 end;
@@ -396,7 +401,7 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..86] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+  LinkedForRtti: array[0..102] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
     TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
     TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer,
     TGpAbortController, TGpInputEvent, TGpPageTransitionEvent, TGpPointerEvent, TGpProgressEvent,
@@ -418,7 +423,14 @@ const
     TGpCSSTranslate, TGpCSSRotate, TGpCSSScale, TGpCSSSkew, TGpCSSSkewX,
     TGpCSSSkewY, TGpCSSPerspective,
     TGpCSSNumericArray,
-    TGpStylePropertyMapReadOnly, TGpStylePropertyMap);
+    TGpStylePropertyMapReadOnly, TGpStylePropertyMap,
+    TGpDOMRectReadOnly, TGpDOMRect, TGpDOMRectList,
+    TGpDOMPointReadOnly, TGpDOMPoint,
+    TGpDOMMatrixReadOnly, TGpDOMMatrix,
+    TGpDOMQuad,
+    TGpScreen, TGpScreenOrientation, TGpVisualViewport,
+    TGpResizeObserver, TGpIntersectionObserver, TGpBarProp,
+    TGpResizeObserverEntry, TGpResizeObserverSize);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;
