@@ -34,6 +34,12 @@ type
     FMediaContext: TGpMediaContext;
     function GetSiblingIndex: Integer;
     function GetParentStyled: TGpStyledTree;
+    // Recursive worker: styles are computed top-down, reusing the
+    // parent's already-computed style instead of recomputing the
+    // whole ancestor chain for every node (ComputedStyleCtx).
+    class function BuildInternal(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle;
+      const AHasParent: Boolean): TGpStyledTree; static;
   public
     class function Build(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
       const AMediaContext: TGpMediaContext): TGpStyledTree; static;
@@ -165,6 +171,33 @@ end;
 class function TGpStyledTree.Build(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
   const AMediaContext: TGpMediaContext): TGpStyledTree;
 var
+  ParentStyle: TGpComputedStyle;
+  HasParent: Boolean;
+  P: TGpNode;
+begin
+  ParentStyle := TGpComputedStyle.Create(nil);
+  HasParent := False;
+  if AElement <> nil then
+  begin
+    // Subtree roots keep their DOM ancestors' styles (as
+    // ComputedStyleCtx would compute them); descendants reuse the
+    // styles computed along the way via BuildInternal.
+    P := AElement.Parent;
+    while (P <> nil) and (P.Kind <> gpNodeElement) do
+      P := P.Parent;
+    if (P <> nil) and (P.Kind = gpNodeElement) then
+    begin
+      ParentStyle := TGpStyle.ComputedStyleCtx(TGpElement(P), ASheets, AMediaContext);
+      HasParent := True;
+    end;
+  end;
+  Result := BuildInternal(AElement, ASheets, AMediaContext, ParentStyle, HasParent);
+end;
+
+class function TGpStyledTree.BuildInternal(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle;
+  const AHasParent: Boolean): TGpStyledTree;
+var
   N: TGpNode;
   I: Integer;
   ChildTree: TGpStyledTree;
@@ -179,13 +212,13 @@ begin
     Result.FStyle := TGpComputedStyle.Create(nil);
     Exit;
   end;
-  Result.FStyle := TGpStyle.ComputedStyleCtx(AElement, ASheets, AMediaContext);
+  Result.FStyle := TGpStyle.ComputedStyleFromCtx(AElement, ASheets, AMediaContext, AParentStyle, AHasParent);
   for I := 0 to AElement.ChildCount - 1 do
   begin
     N := AElement.Child[I];
     if N.Kind = gpNodeElement then
     begin
-      ChildTree := TGpStyledTree.Build(TGpElement(N), ASheets, AMediaContext);
+      ChildTree := BuildInternal(TGpElement(N), ASheets, AMediaContext, Result.FStyle, True);
       Result.BaseAddChild(ChildTree);
     end
     else if (N.Kind = gpNodeText) or (N.Kind = gpNodeCData) then

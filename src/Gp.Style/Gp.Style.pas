@@ -46,14 +46,34 @@ type
 
   TGpStyledPropertyList = TArray<TGpStyledProperty>;
 
+  // O(1) name -> position index over a computed style's items (first
+  // occurrence wins, matching the linear-scan semantics). Held through
+  // an interface so records can be copied freely without ownership
+  // hazards; built by TGpComputedStyle.Create for larger styles.
+  IGpComputedStyleIndex = interface
+    ['{7E3A9C21-4B5D-4E8F-9A01-2C3D4E5F6071}']
+    function TryGetIndex(const AKey: string; out AIndex: Integer): Boolean;
+  end;
+
+  TGpComputedStyleIndex = class(TInterfacedObject, IGpComputedStyleIndex)
+  private
+    FMap: TDictionary<string, Integer>;
+  public
+    constructor Create(const AItems: TGpStyledPropertyList);
+    destructor Destroy; override;
+    function TryGetIndex(const AKey: string; out AIndex: Integer): Boolean;
+  end;
+
   TGpComputedStyle = record
   private
     FItems: TGpStyledPropertyList;
+    FIndex: IGpComputedStyleIndex;
   public
     class function Create(const AItems: TGpStyledPropertyList): TGpComputedStyle; static;
     function Count: Integer; inline;
     function HasProperty(const AName: string): Boolean;
     function GetPropertyValue(const AName: string): string; // '' when absent
+    function TryGetPropertyValue(const AName: string; out AValue: string): Boolean;
     property Items: TGpStyledPropertyList read FItems;
   end;
 
@@ -123,6 +143,65 @@ begin
     Result := Name
   else
     Result := AsciiLower(Name);
+end;
+
+// Allocation-free equivalent of PropKey(A) = PropKey(B).
+function PropNameEquals(const A, B: string): Boolean; inline;
+var
+  I, N: Integer;
+  Ca, Cb: Char;
+begin
+  if IsCustomProperty(A) or IsCustomProperty(B) then
+    Exit(A = B);
+  N := Length(A);
+  if N <> Length(B) then
+    Exit(False);
+  for I := 1 to N do
+  begin
+    Ca := A[I];
+    Cb := B[I];
+    if Ca = Cb then
+      Continue;
+    if (Ca >= 'A') and (Ca <= 'Z') then
+      Ca := Char(Ord(Ca) + 32);
+    if (Cb >= 'A') and (Cb <= 'Z') then
+      Cb := Char(Ord(Cb) + 32);
+    if Ca <> Cb then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
+// Cached staged-property table + name index (built once from the
+// Gp.Css registry; see TGpStyle.StagedProperties).
+var
+  GStagedCache: TArray<TGpStylePropInfo> = nil;
+  GStagedIndex: TDictionary<string, Integer> = nil;
+
+constructor TGpComputedStyleIndex.Create(const AItems: TGpStyledPropertyList);
+var
+  I: Integer;
+  Key: string;
+begin
+  inherited Create;
+  FMap := TDictionary<string, Integer>.Create(Length(AItems));
+  for I := 0 to High(AItems) do
+  begin
+    Key := PropKey(AItems[I].Name);
+    if not FMap.ContainsKey(Key) then
+      FMap.Add(Key, I);
+  end;
+end;
+
+destructor TGpComputedStyleIndex.Destroy;
+begin
+  FMap.Free;
+  inherited Destroy;
+end;
+
+function TGpComputedStyleIndex.TryGetIndex(const AKey: string; out AIndex: Integer): Boolean;
+begin
+  Result := FMap.TryGetValue(AKey, AIndex);
 end;
 
 // ---------- typed length evaluation (33.b) ----------
@@ -567,49 +646,67 @@ end;
 class function TGpStyle.StagedProperties: TArray<TGpStylePropInfo>;
 var
   Reg: TGpCssPropertyInfoList;
-  I: Integer;
+  I, N: Integer;
 begin
   // Single source of truth (33.c): the Gp.Css property registry;
-  // Staged entries are the subset emitted in computed style.
+  // Staged entries are the subset emitted in computed style. The
+  // registry is immutable after first build, so cache the projection
+  // (and a name index) instead of rebuilding it on every call --
+  // computed style runs this per element.
+  if GStagedCache <> nil then
+    Exit(GStagedCache);
   Reg := TGpCss.PropertyRegistry;
-  Result := nil;
+  N := 0;
+  for I := 0 to High(Reg) do
+    if Reg[I].Staged then
+      Inc(N);
+  SetLength(Result, N);
+  GStagedIndex := TDictionary<string, Integer>.Create(N);
+  N := 0;
   for I := 0 to High(Reg) do
     if Reg[I].Staged then
     begin
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := MakeProp(Reg[I].Name, Reg[I].Initial, Reg[I].IsInherited);
+      Result[N] := MakeProp(Reg[I].Name, Reg[I].Initial, Reg[I].IsInherited);
+      if not GStagedIndex.ContainsKey(Result[N].Name) then
+        GStagedIndex.Add(Result[N].Name, N);
+      Inc(N);
     end;
+  GStagedCache := Result;
+end;
+
+function StagedIndexOf(const AName: string): Integer;
+begin
+  Result := -1;
+  if GStagedIndex = nil then
+    TGpStyle.StagedProperties; // builds cache + index
+  if GStagedIndex.TryGetValue(AName, Result) then
+    Exit;
+  // Non-canonical casing: fall back to the normalized key.
+  if not GStagedIndex.TryGetValue(PropKey(AName), Result) then
+    Result := -1;
 end;
 
 class function TGpStyle.IsInheritedProperty(const AName: string): Boolean;
 var
-  I: Integer;
-  Props: TArray<TGpStylePropInfo>;
-  Key: string;
+  Idx: Integer;
 begin
-  Key := PropKey(AName);
-  if IsCustomProperty(Key) then
+  if IsCustomProperty(AName) then
     Exit(True); // custom properties inherit
-  Props := StagedProperties;
-  for I := 0 to High(Props) do
-    if PropKey(Props[I].Name) = Key then
-      Exit(Props[I].Inherit);
+  Idx := StagedIndexOf(AName);
+  if Idx >= 0 then
+    Exit(GStagedCache[Idx].Inherit);
   Result := False; // unknown props: not inherited (CSS default for unknown)
 end;
 
 class function TGpStyle.InitialValue(const AName: string): string;
 var
-  I: Integer;
-  Props: TArray<TGpStylePropInfo>;
-  Key: string;
+  Idx: Integer;
 begin
-  Key := PropKey(AName);
-  if IsCustomProperty(Key) then
+  if IsCustomProperty(AName) then
     Exit(''); // custom property initial = guaranteed-invalid
-  Props := StagedProperties;
-  for I := 0 to High(Props) do
-    if PropKey(Props[I].Name) = Key then
-      Exit(Props[I].Initial);
+  Idx := StagedIndexOf(AName);
+  if Idx >= 0 then
+    Exit(GStagedCache[Idx].Initial);
   Result := ''; // unknown prop: no known initial
 end;
 
@@ -618,6 +715,12 @@ end;
 class function TGpComputedStyle.Create(const AItems: TGpStyledPropertyList): TGpComputedStyle;
 begin
   Result.FItems := AItems;
+  Result.FIndex := nil;
+  // Styles are typically ~140 entries and are queried heavily by
+  // layout/paint; small styles (custom-property providers) stay on
+  // the linear path where a hash build would not pay off.
+  if Length(AItems) > 16 then
+    Result.FIndex := TGpComputedStyleIndex.Create(AItems);
 end;
 
 function TGpComputedStyle.Count: Integer;
@@ -625,28 +728,41 @@ begin
   Result := Length(FItems);
 end;
 
-function TGpComputedStyle.HasProperty(const AName: string): Boolean;
+function TGpComputedStyle.TryGetPropertyValue(const AName: string; out AValue: string): Boolean;
 var
-  I: Integer;
-  Key: string;
+  I, Idx: Integer;
 begin
-  Key := PropKey(AName);
-  for I := 0 to High(FItems) do
-    if PropKey(FItems[I].Name) = Key then
+  if FIndex <> nil then
+  begin
+    if FIndex.TryGetIndex(PropKey(AName), Idx) then
+    begin
+      AValue := FItems[Idx].Value;
       Exit(True);
+    end;
+    AValue := '';
+    Exit(False);
+  end;
+  for I := 0 to High(FItems) do
+    if PropNameEquals(FItems[I].Name, AName) then
+    begin
+      AValue := FItems[I].Value;
+      Exit(True);
+    end;
+  AValue := '';
   Result := False;
 end;
 
-function TGpComputedStyle.GetPropertyValue(const AName: string): string;
+function TGpComputedStyle.HasProperty(const AName: string): Boolean;
 var
-  I: Integer;
-  Key: string;
+  V: string;
 begin
-  Key := PropKey(AName);
-  for I := 0 to High(FItems) do
-    if PropKey(FItems[I].Name) = Key then
-      Exit(FItems[I].Value);
-  Result := '';
+  Result := TryGetPropertyValue(AName, V);
+end;
+
+function TGpComputedStyle.GetPropertyValue(const AName: string): string;
+begin
+  if not TryGetPropertyValue(AName, Result) then
+    Result := '';
 end;
 
 // ---------- var() resolution ----------
@@ -712,23 +828,30 @@ end;
 // and callers apply unset). AResolving is the dependency chain.
 function FindVarCall(const S: string; const AStart: Integer): Integer;
 var
-  Lower: string;
-  P: Integer;
+  P, N: Integer;
+  function LowerChar(C: Char): Char; inline;
+  begin
+    if (C >= 'A') and (C <= 'Z') then
+      Result := Char(Ord(C) + 32)
+    else
+      Result := C;
+  end;
 begin
   Result := 0;
-  Lower := AsciiLower(S);
+  N := Length(S);
   P := AStart;
-  while P <= Length(S) do
+  while P + 3 <= N do
   begin
-    P := Pos('var(', Lower, P);
-    if P = 0 then
-      Exit;
-    // token boundary: preceding char must not be an ident char
-    if (P <= 1) or not (((S[P - 1] >= 'a') and (S[P - 1] <= 'z')) or
-      ((S[P - 1] >= 'A') and (S[P - 1] <= 'Z')) or ((S[P - 1] >= '0') and (S[P - 1] <= '9')) or
-      (S[P - 1] = '-') or (S[P - 1] = '_')) then
-      Exit(P);
-    Inc(P, 4);
+    if (LowerChar(S[P]) = 'v') and (LowerChar(S[P + 1]) = 'a') and
+      (LowerChar(S[P + 2]) = 'r') and (S[P + 3] = '(') then
+    begin
+      // token boundary: preceding char must not be an ident char
+      if (P <= 1) or not (((S[P - 1] >= 'a') and (S[P - 1] <= 'z')) or
+        ((S[P - 1] >= 'A') and (S[P - 1] <= 'Z')) or ((S[P - 1] >= '0') and (S[P - 1] <= '9')) or
+        (S[P - 1] = '-') or (S[P - 1] = '_')) then
+        Exit(P);
+    end;
+    Inc(P);
   end;
 end;
 
@@ -834,22 +957,11 @@ end;
 function HasPropName(const Items: TGpCssDeclarationList; const Name: string): Boolean;
 var
   K: Integer;
-  Key: string;
 begin
-  Key := PropKey(Name);
   Result := False;
   for K := 0 to High(Items) do
-    if PropKey(Items[K].Name) = Key then
+    if PropNameEquals(Items[K].Name, Name) then
       Exit(True);
-end;
-
-function CssItemGet(const CS: TGpCssComputedStyle; const Name: string; out Value: string): Boolean;
-begin
-  Result := CS.HasProperty(Name);
-  if Result then
-    Value := CS.GetPropertyValue(Name)
-  else
-    Value := '';
 end;
 
 // split top-level whitespace (not inside parens/strings)
@@ -936,7 +1048,7 @@ begin
 end;
 
 // `margin`/`padding` 4-value shorthand -> longhands; explicit longhands win
-// (originals first; expanded appended; CssItemGet returns first match).
+// (originals first; expanded appended; lookups return first match).
 // staged subset; no shorthand-vs-longhand ordering across origins/orders.
 function ExpandShorthands(const CS: TGpCssComputedStyle): TGpCssComputedStyle;
 var
@@ -1141,12 +1253,20 @@ var
   // container size cache (35.c): computed once per element style
   ContainerCacheW, ContainerCacheH: Double;
   ContainerCacheDone: Boolean;
+  // Per-element lookup maps (built once from Base / parent style /
+  // registrations below): keys are PropKey()s, first occurrence wins.
+  // Replaces repeated linear Has/Get scans over ~140 staged props.
+  ItemCount: Integer;
+  BaseMap, ParentMap: TDictionary<string, string>;
+  RegMap: TDictionary<string, Integer>;
 
   procedure AddItem(const AName, AValue: string);
   begin
-    SetLength(Items, Length(Items) + 1);
-    Items[High(Items)].Name := AName;
-    Items[High(Items)].Value := AValue;
+    if ItemCount = Length(Items) then
+      SetLength(Items, Length(Items) + 64); // amortized growth, trimmed at the end
+    Items[ItemCount].Name := AName;
+    Items[ItemCount].Value := AValue;
+    Inc(ItemCount);
   end;
 
   function IsCascadeKeyword(const V: string): Boolean;
@@ -1161,6 +1281,12 @@ var
     RI: Integer;
   begin
     Result := -1;
+    if RegMap <> nil then
+    begin
+      if not RegMap.TryGetValue(AName, Result) then
+        Result := -1;
+      Exit;
+    end;
     for RI := 0 to High(Regs) do
       if Regs[RI].Name = AName then
         Exit(RI);
@@ -1272,6 +1398,10 @@ var
 
 begin
   Items := nil;
+  ItemCount := 0;
+  BaseMap := nil;
+  ParentMap := nil;
+  RegMap := nil;
   Props := TGpStyle.StagedProperties;
   if AElement = nil then
     Exit(TGpComputedStyle.Create(nil));
@@ -1282,10 +1412,32 @@ begin
     Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
   Base := ExpandShorthands(Base);
 
+  // Lookup maps for the passes below (freed before returning).
+  BaseMap := TDictionary<string, string>.Create(Base.Count + 16);
+  for var BI := 0 to Base.Count - 1 do
+  begin
+    var BKey := PropKey(Base.Items[BI].Name);
+    if not BaseMap.ContainsKey(BKey) then
+      BaseMap.Add(BKey, Base.Items[BI].Value);
+  end;
+  ParentMap := TDictionary<string, string>.Create(AParentStyle.Count + 16);
+  if AHasParent then
+    for var PI2 := 0 to AParentStyle.Count - 1 do
+    begin
+      var PKey2 := PropKey(AParentStyle.Items[PI2].Name);
+      if not ParentMap.ContainsKey(PKey2) then
+        ParentMap.Add(PKey2, AParentStyle.Items[PI2].Value);
+    end;
+
   // ---- custom properties first (inherited unless @property says otherwise;
   // inherit/initial/unset keywords; @property registration 32.e) ----
   Regs := TGpCss.RegisteredProperties(ASheets);
+  RegMap := TDictionary<string, Integer>.Create(Length(Regs) + 16);
+  for var RI2 := 0 to High(Regs) do
+    if not RegMap.ContainsKey(Regs[RI2].Name) then
+      RegMap.Add(Regs[RI2].Name, RI2);
   // gather custom-property names from base + parent + registrations
+  // (dedup against BaseMap/ParentMap instead of rescanning CustomKeys)
   CustomKeys := nil;
   CustomCount := 0;
   for var CI := 0 to Base.Count - 1 do
@@ -1300,11 +1452,7 @@ begin
       if IsCustomProperty(AParentStyle.Items[PI].Name) then
       begin
         var K := AParentStyle.Items[PI].Name;
-        var Seen := False;
-        for var SI := 0 to CustomCount - 1 do
-          if CustomKeys[SI] = K then
-            Seen := True;
-        if not Seen then
+        if not BaseMap.ContainsKey(K) then
         begin
           SetLength(CustomKeys, CustomCount + 1);
           CustomKeys[CustomCount] := K;
@@ -1314,11 +1462,7 @@ begin
   for var RG := 0 to High(Regs) do
   begin
     var RK := Regs[RG].Name;
-    var RSeen := False;
-    for var SI2 := 0 to CustomCount - 1 do
-      if CustomKeys[SI2] = RK then
-        RSeen := True;
-    if not RSeen then
+    if not BaseMap.ContainsKey(RK) and not ParentMap.ContainsKey(RK) then
     begin
       SetLength(CustomKeys, CustomCount + 1);
       CustomKeys[CustomCount] := RK;
@@ -1332,15 +1476,14 @@ begin
   begin
     var CKName := CustomKeys[CK];
     var RawVal: string;
-    var Owned := Base.HasProperty(CKName);
     var OwnedVal: string;
-    CssItemGet(Base, CKName, OwnedVal);
+    var Owned := BaseMap.TryGetValue(CKName, OwnedVal);
     var InheritedVal := '';
+    var InheritedPresent := False;
     if AHasParent then
-      InheritedVal := AParentStyle.GetPropertyValue(CKName);
+      InheritedPresent := ParentMap.TryGetValue(CKName, InheritedVal);
     var Keyword := AsciiLower(Trim(OwnedVal));
     var RegIdx := FindReg(CKName);
-    var InheritedPresent := AHasParent and AParentStyle.HasProperty(CKName);
     if Owned and (Keyword = 'inherit') then
     begin
       // no parent value: fall back to the registered initial (32.e)
@@ -1412,11 +1555,15 @@ begin
   // ---- staged known properties ----
   // provider for var(): custom props + (for resolution) we use custom-only provider
   ParentFontPx := 16;
-  if AHasParent and AParentStyle.HasProperty('font-size') then
+  if AHasParent then
   begin
-    var PF := FontSizeValueToPx(AParentStyle.GetPropertyValue('font-size'), 16, 16, AMediaContext.Width, AMediaContext.Height);
-    if PF >= 0 then
-      ParentFontPx := PF;
+    var ParentFont: string;
+    if ParentMap.TryGetValue('font-size', ParentFont) then
+    begin
+      var PF := FontSizeValueToPx(ParentFont, 16, 16, AMediaContext.Width, AMediaContext.Height);
+      if PF >= 0 then
+        ParentFontPx := PF;
+    end;
   end;
   OwnFontPx := ParentFontPx;
   RemPxCache := -1;
@@ -1429,56 +1576,61 @@ begin
     var PKey := PropKey(PName);
     var Declared: Boolean;
     var RawValue: string;
-    Declared := CssItemGet(Base, PKey, RawValue);
+    Declared := BaseMap.TryGetValue(PKey, RawValue);
     var Kw := AsciiLower(Trim(RawValue));
     var FinalValue: string;
+    var ParentVal: string := '';
+    var HasParentVal := AHasParent and ParentMap.TryGetValue(PKey, ParentVal);
 
     // var() resolution on declared value
     var ResolvedValue := RawValue;
     if Declared then
       ResolvedValue := TGpStyle.ResolveValue(RawValue, CustomResolved, 0);
+    var ResolvedKw := '';
+    if Declared then
+      ResolvedKw := AsciiLower(Trim(ResolvedValue));
 
-    if Declared and (AsciiLower(Trim(ResolvedValue)) = 'inherit') or Declared and (Kw = 'inherit') then
+    if Declared and ((ResolvedKw = 'inherit') or (Kw = 'inherit')) then
     begin
-      if AHasParent and AParentStyle.HasProperty(PKey) then
-        FinalValue := AParentStyle.GetPropertyValue(PKey)
+      if HasParentVal then
+        FinalValue := ParentVal
       else
         FinalValue := Props[I].Initial;
     end
-    else if Declared and ((AsciiLower(Trim(ResolvedValue)) = 'initial') or (Kw = 'initial')) then
+    else if Declared and ((ResolvedKw = 'initial') or (Kw = 'initial')) then
       FinalValue := Props[I].Initial
     else if Declared and (Kw = 'revert') then
     begin
       // 32.b: literal `revert` is resolved by the Gp.Css cascade (origin
       // rollback); reaching here with a raw `revert` means it came from a
       // caller-built base — fall back as `unset` (next-best behavior).
-      if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then
-        FinalValue := AParentStyle.GetPropertyValue(PKey)
+      if Props[I].Inherit and HasParentVal then
+        FinalValue := ParentVal
       else
         FinalValue := Props[I].Initial;
     end
-    else if Declared and ((AsciiLower(Trim(ResolvedValue)) = 'unset') or (Kw = 'unset') or
-      (AsciiLower(Trim(ResolvedValue)) = 'revert')) then
+    else if Declared and ((ResolvedKw = 'unset') or (Kw = 'unset') or
+      (ResolvedKw = 'revert')) then
     begin
       // final clause: a var()-produced `revert` is invalid per spec
       // (revert cannot be produced by var()) -> unset behavior (32.b)
-      if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then
-        FinalValue := AParentStyle.GetPropertyValue(PKey)
+      if Props[I].Inherit and HasParentVal then
+        FinalValue := ParentVal
       else
         FinalValue := Props[I].Initial;
     end
     else if Declared then
       FinalValue := ResolvedValue
-    else if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then
-      FinalValue := AParentStyle.GetPropertyValue(PKey)
+    else if Props[I].Inherit and HasParentVal then
+      FinalValue := ParentVal
     else
       FinalValue := Props[I].Initial;
 
     // invalid var() -> treat as unset
     if Declared and (Trim(ResolvedValue) = '') and (Trim(RawValue) <> '') and not IsCascadeKeyword(RawValue) then
     begin
-      if Props[I].Inherit and AHasParent and AParentStyle.HasProperty(PKey) then
-        FinalValue := AParentStyle.GetPropertyValue(PKey)
+      if Props[I].Inherit and HasParentVal then
+        FinalValue := ParentVal
       else
         FinalValue := Props[I].Initial;
     end;
@@ -1498,16 +1650,21 @@ begin
     var UKey := PropKey(UName);
     if IsCustomProperty(UName) then
       Continue;
-    var Known := False;
-    for var KI := 0 to High(Props) do
-      if PropKey(Props[KI].Name) = UKey then
-        Known := True;
-    if not Known then
+    if StagedIndexOf(UKey) < 0 then
       AddItem(UName, TypedValue(UName, TGpStyle.ResolveValue(Base.Items[UI].Value, CustomResolved, 0)));
   end;
 
+  SetLength(Items, ItemCount);
+  FreeAndNil(BaseMap);
+  FreeAndNil(ParentMap);
+  FreeAndNil(RegMap);
   Result := TGpComputedStyle.Create(Items);
 end;
+
+initialization
+
+finalization
+  FreeAndNil(GStagedIndex);
 
 end.
 

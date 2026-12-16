@@ -318,6 +318,7 @@ type
     function Count: Integer; inline;
     function HasProperty(const AName: string): Boolean;
     function GetPropertyValue(const AName: string): string; // '' when absent
+    function TryGetPropertyValue(const AName: string; out AValue: string): Boolean;
     property Items: TGpCssDeclarationList read FItems;
   end;
 
@@ -5284,28 +5285,59 @@ begin
     Result := AsciiLower(Name);
 end;
 
-function TGpCssComputedStyle.HasProperty(const AName: string): Boolean;
+// Allocation-free equivalent of PropKey(A) = PropKey(B): custom
+// properties compare case-sensitively, others ASCII case-insensitively.
+function PropNameEquals(const A, B: string): Boolean; inline;
+var
+  I, N: Integer;
+  Ca, Cb: Char;
+begin
+  if IsCustomProperty(A) or IsCustomProperty(B) then
+    Exit(A = B);
+  N := Length(A);
+  if N <> Length(B) then
+    Exit(False);
+  for I := 1 to N do
+  begin
+    Ca := A[I];
+    Cb := B[I];
+    if Ca = Cb then
+      Continue;
+    if (Ca >= 'A') and (Ca <= 'Z') then
+      Ca := Char(Ord(Ca) + 32);
+    if (Cb >= 'A') and (Cb <= 'Z') then
+      Cb := Char(Ord(Cb) + 32);
+    if Ca <> Cb then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
+function TGpCssComputedStyle.TryGetPropertyValue(const AName: string; out AValue: string): Boolean;
 var
   I: Integer;
-  Key: string;
 begin
-  Key := PropKey(AName);
   for I := 0 to High(FItems) do
-    if PropKey(FItems[I].Name) = Key then
+    if PropNameEquals(FItems[I].Name, AName) then
+    begin
+      AValue := FItems[I].Value;
       Exit(True);
+    end;
+  AValue := '';
   Result := False;
 end;
 
-function TGpCssComputedStyle.GetPropertyValue(const AName: string): string;
+function TGpCssComputedStyle.HasProperty(const AName: string): Boolean;
 var
-  I: Integer;
-  Key: string;
+  V: string;
 begin
-  Key := PropKey(AName);
-  for I := 0 to High(FItems) do
-    if PropKey(FItems[I].Name) = Key then
-      Exit(FItems[I].Value);
-  Result := '';
+  Result := TryGetPropertyValue(AName, V);
+end;
+
+function TGpCssComputedStyle.GetPropertyValue(const AName: string): string;
+begin
+  if not TryGetPropertyValue(AName, Result) then
+    Result := '';
 end;
 
 function AllShorthandPropertyNames: TArray<string>; forward;
@@ -7701,33 +7733,53 @@ begin
   Result := Pos('var(', AsciiLower(AValue)) > 0;
 end;
 
+var
+  GAllShorthandNamesCache: TArray<string> = nil;
+
 // Properties the `all` shorthand sets (32.c/33.c): the registry minus
 // direction/unicode-bidi (spec-excluded) and `all` itself. Custom
 // properties are never set by `all`.
 function AllShorthandPropertyNames: TArray<string>;
 var
   Reg: TGpCssPropertyInfoList;
-  I: Integer;
+  I, N: Integer;
   Name: string;
 begin
-  Result := nil;
+  if GAllShorthandNamesCache <> nil then
+    Exit(GAllShorthandNamesCache);
   Reg := TGpCss.PropertyRegistry;
+  N := 0;
   for I := 0 to High(Reg) do
   begin
     Name := Reg[I].Name;
     if (Name = 'direction') or (Name = 'unicode-bidi') or (Name = 'all') then
       Continue;
-    SetLength(Result, Length(Result) + 1);
-    Result[High(Result)] := Name;
+    Inc(N);
   end;
+  SetLength(Result, N);
+  N := 0;
+  for I := 0 to High(Reg) do
+  begin
+    Name := Reg[I].Name;
+    if (Name = 'direction') or (Name = 'unicode-bidi') or (Name = 'all') then
+      Continue;
+    Result[N] := Name;
+    Inc(N);
+  end;
+  GAllShorthandNamesCache := Result;
 end;
 
 // ---------- property registry (33.c) ----------
 
 var
   GPropertyRegistryCache: TGpCssPropertyInfoList = nil;
+  // lowercased name -> registry index; built lazily with the registry so
+  // FindProperty is O(1) instead of a linear scan on every call.
+  GPropertyIndex: TDictionary<string, Integer> = nil;
 
 class function TGpCss.PropertyRegistry: TGpCssPropertyInfoList;
+var
+  I: Integer;
   procedure Add(const AName, AInitial: string; const AKind: TGpCssPropertyKind;
     const AInherited, AAnimatable, ALayout, AStaged: Boolean; const AKeywords: string = '');
   var
@@ -7957,26 +8009,40 @@ begin
   Add('column-rule-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
   Add('column-rule', '', gpCssPropAny, False, True, False, False);
   GPropertyRegistryCache := Result;
+  GPropertyIndex := TDictionary<string, Integer>.Create(Length(Result));
+  for I := 0 to High(Result) do
+    if not GPropertyIndex.ContainsKey(Result[I].Name) then
+      GPropertyIndex.Add(Result[I].Name, I);
 end;
 
 class function TGpCss.FindProperty(const AName: string; out AInfo: TGpCssPropertyInfo): Boolean;
 var
   Reg: TGpCssPropertyInfoList;
-  I: Integer;
+  Idx: Integer;
   Key: string;
 begin
   Result := False;
   AInfo := Default(TGpCssPropertyInfo);
+  if (AName = '') or ((Length(AName) >= 2) and (AName[1] = '-') and (AName[2] = '-')) then
+    Exit;
+  Reg := PropertyRegistry; // also builds GPropertyIndex on first call
+  if GPropertyIndex = nil then
+    Exit; // defensive: index unavailable (registry changed concurrently)
+  // Fast path: canonical (already trimmed/lowercase) names hit directly,
+  // avoiding the Trim+Lower allocations of the general path.
+  if GPropertyIndex.TryGetValue(AName, Idx) then
+  begin
+    AInfo := Reg[Idx];
+    Exit(True);
+  end;
   Key := AsciiLower(Trim(AName));
   if (Key = '') or ((Length(Key) >= 2) and (Key[1] = '-') and (Key[2] = '-')) then
     Exit;
-  Reg := PropertyRegistry;
-  for I := 0 to High(Reg) do
-    if Reg[I].Name = Key then
-    begin
-      AInfo := Reg[I];
-      Exit(True);
-    end;
+  if GPropertyIndex.TryGetValue(Key, Idx) then
+  begin
+    AInfo := Reg[Idx];
+    Exit(True);
+  end;
 end;
 
 class function TGpCss.ValidatePropertyValue(const AInfo: TGpCssPropertyInfo; const AValue: string): Boolean;
@@ -9144,6 +9210,7 @@ initialization
 
 finalization
   FreeAndNil(GUASheet);
+  FreeAndNil(GPropertyIndex);
 
 end.
 
