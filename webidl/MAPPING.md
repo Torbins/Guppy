@@ -310,3 +310,40 @@ stopPropagation between them stops the second group).
 
 Rule additions: WebIDL escaped identifiers (`_any` → `any`) are unescaped
 by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).
+
+## Window, navigation, global scope (PLAN W7)
+
+| WebIDL | Delphi type | Real behavior | Staged (presence only) |
+|---|---|---|---|
+| `Window` | `TGpWindow` (`Gp.Window`) | window/self/document/location/history/navigator/screen/external, alert/confirm/prompt/print, open/close/focus/blur, postMessage, scroll*/move*/resize*, matchMedia, requestAnimationFrame/cancelAnimationFrame, setTimeout/clearTimeout/setInterval/clearInterval, queueMicrotask, btoa/atob, fetch, requestIdleCallback/cancelIdleCallback | most method behavior (staged until 46/49/50) |
+| `WindowProxy` | `TGpWindowProxy` (`Gp.Window`) | window reference | — |
+| `Location` | `TGpLocation` (`Gp.Window`) | href/protocol/host/hostname/port/pathname/search/hash, assign/replace/reload | subject-principal checks staged |
+| `History` | `TGpHistory` (`Gp.Window`) | length/scrollRestoration/state, go/back/forward/pushState/replaceState | session-history integration staged (49) |
+| `Navigator` | `TGpNavigator` (`Gp.Window`) | appCodeName/appName/appVersion/platform/userAgent/product/language/languages/onLine/cookieEnabled/hardwareConcurrency, javaEnabled/taintEnabled, mimeTypes/plugins/userAgent | storage/permissions/clipboard/wakeLock/keyboard staged |
+| `Storage` | `TGpStorage` (`Gp.Window`) | length/key/getItem/setItem/removeItem/clear | subject-principal checks staged |
+| `External` | `TGpExternal` (`Gp.Window`) | addSearchProvider/isSearchProviderInstalled | — |
+| `UserActivation` | `TGpUserActivation` (`Gp.Window`) | hasBeenActive/isActive | — |
+| `IdleDeadline` | `TGpIdleDeadline` (`Gp.Window`) | timeRemaining/didTimeout | — |
+| `CloseWatcher` | `TGpCloseWatcher` (`Gp.Window`) | requestClose/close/destroy, oncancel/onclose | — |
+| `MimeType` | `TGpMimeType` (`Gp.Window`) | type/description/suffixes | — |
+| `MimeTypeArray` | `TGpMimeTypeArray` (`Gp.Window`) | length/item/namedItem | — |
+| `Plugin` | `TGpPlugin` (`Gp.Window`) | description/filename/name, length/item/namedItem | — |
+| `PluginArray` | `TGpPluginArray` (`Gp.Window`) | refresh/length/item/namedItem | — |
+| `Navigation` | `TGpNavigation` (`Gp.Window`) | entries/currentEntry/canGoBack/canGoForward, navigate/reload/traverseTo/back/forward | behavior staged (49) |
+| `NavigationHistoryEntry` | `TGpNavigationHistoryEntry` (`Gp.Window`) | url/key/id/index/sameDocument, getState | — |
+| `NavigationActivation` | `TGpNavigationActivation` (`Gp.Window`) | from/entry/navigationType | — |
+| `NavigationTransition` | `TGpNavigationTransition` (`Gp.Window`) | navigationType/from/to/committed/finished | — |
+| `NavigationDestination` | `TGpNavigationDestination` (`Gp.Window`) | url/key/id/index/sameDocument, getState | — |
+| `NavigationCurrentEntryChangeEvent` | `TGpNavigationCurrentEntryChangeEvent` (`Gp.Window`) | navigationType/from | — |
+| `NavigationPrecommitController` | `TGpNavigationPrecommitController` (`Gp.Window`) | redirect/addHandler | — |
+| `BarProp` | `TGpBarProp` (`Gp.Viewport`) | `visible` | — |
+| `Screen` | `TGpScreen` (`Gp.Viewport`) | availWidth/Height, width/height, colorDepth/pixelDepth, top/left, availTop/availLeft, `orientation` | `moz*` deprecated members |
+| `ScreenOrientation` | `TGpScreenOrientation` (`Gp.Viewport`) | `type`/`angle`, `onchange` | `lock`/`unlock` |
+| `VisualViewport` | `TGpVisualViewport` (`Gp.Viewport`) | offsetLeft/Top, pageLeft/Top, width/height, scale, onresize/onscroll/onscrollend | pinch/scale semantics |
+| `ResizeObserver` | `TGpResizeObserver` (`Gp.Viewport`) | `observe`/`unobserve`/`disconnect` | delivery staged |
+| `IntersectionObserver` | `TGpIntersectionObserver` (`Gp.Viewport`) | `root`/`rootMargin`/`scrollMargin`/`thresholds`, `observe`/`unobserve`/`disconnect`/`takeRecords` | timing/delivery staged |
+| `Function` | callback | `Function = any(any... arguments)` | — |
+| `ReferrerPolicy` | enum | enum values | — |
+
+Rule additions: WebIDL escaped identifiers (`_any` → `any`) are unescaped
+by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).

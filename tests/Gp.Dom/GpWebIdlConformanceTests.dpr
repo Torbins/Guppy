@@ -58,7 +58,8 @@ uses
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
   Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
-  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas';
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas';
 
 var
   SoftFailures: Integer = 0;
@@ -401,7 +402,7 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..102] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+  LinkedForRtti: array[0..123] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
     TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
     TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer,
     TGpAbortController, TGpInputEvent, TGpPageTransitionEvent, TGpPointerEvent, TGpProgressEvent,
@@ -430,7 +431,13 @@ const
     TGpDOMQuad,
     TGpScreen, TGpScreenOrientation, TGpVisualViewport,
     TGpResizeObserver, TGpIntersectionObserver, TGpBarProp,
-    TGpResizeObserverEntry, TGpResizeObserverSize);
+    TGpResizeObserverEntry, TGpResizeObserverSize,
+    TGpWindow, TGpWindowProxy, TGpLocation, TGpHistory, TGpNavigator,
+    TGpStorage, TGpExternal, TGpUserActivation, TGpIdleDeadline, TGpCloseWatcher,
+    TGpMimeType, TGpMimeTypeArray, TGpPlugin, TGpPluginArray,
+    TGpNavigation, TGpNavigationHistoryEntry, TGpNavigationActivation,
+    TGpNavigationTransition, TGpNavigationDestination,
+    TGpNavigationCurrentEntryChangeEvent, TGpNavigationPrecommitController);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;

@@ -47,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (steps 26, W1, W2, W3, W4, W5, W6)
+## Imported (steps 26, W1, W2, W3, W4, W5, W6, W7)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -70,26 +70,30 @@ HTMLTableCellElement HTMLTableColElement HTMLTableElement
 HTMLTableRowElement HTMLTableSectionElement HTMLTemplateElement
 HTMLTextAreaElement HTMLTimeElement HTMLTitleElement HTMLTrackElement
 HTMLUListElement HTMLVideoElement
-AbstractRange Attr BarProp CDATASection CharacterData ChildNode Comment
-DOMException DOMImplementation DOMMatrix DOMPoint DOMQuad DOMRect DOMRectList DOMStringList DOMStringMap DOMTokenList
-Document DocumentFragment DocumentOrShadowRoot DocumentType Element
-HTMLAllCollection HTMLCollection HTMLFormControlsCollection
-HTMLOptionsCollection HyperlinkElementUtils IntersectionObserver MutationObserver NamedNodeMap
-Node NodeFilter NodeIterator NodeList NonElementParentNode ParentNode
-ProcessingInstruction QuotaExceededError RadioNodeList Range ResizeObserver
-Screen ScreenOrientation ShadowRoot StaticRange Text TreeWalker VisualViewport
-XMLDocument
+AbstractRange Attr AnimationFrameProvider BarProp CDATASection CharacterData
+ChildNode CloseWatcher Comment Console DOMException DOMImplementation
+DOMMatrix DOMPoint DOMQuad DOMRect DOMRectList DOMStringList DOMStringMap
+DOMTokenList Document DocumentFragment DocumentOrShadowRoot DocumentType
+Element Event External Function History IdleDeadline Location MimeType
+MimeTypeArray Navigation NavigationActivation NavigationCurrentEntryChangeEvent
+NavigationDestination NavigationHistoryEntry NavigateEvent NavigationPrecommitController
+NavigationTransition Navigator QuotaExceededError RadioNodeList Range
+ShadowRoot StaticRange Text HTMLAllCollection HTMLCollection
+HTMLFormControlsCollection HTMLOptionsCollection HyperlinkElementUtils
+IntersectionObserver IterableIterator MutationObserver ResizeObserver NamedNodeMap Node NodeFilter
+NodeIterator NodeList NonElementParentNode ParentNode TreeWalker
+ProcessingInstruction Plugin PluginArray Promise PromiseRejectionEvent
+ReferrerPolicy Storage StorageEvent SubmitEvent TaskPriorityChangeEvent TextEvent ToggleEvent Touch TouchEvent TouchList TrackEvent TransitionEvent UIEvent UserActivation WheelEvent WebTaskScheduling
+Window WindowOrWorkerGlobalScope Screen ScreenOrientation VisualViewport XMLDocument
 ARIAMixin ARIANotifyMixin CaretPosition CustomElementRegistry DOMParser
 ElementInternals FragmentDirective GeometryUtils LinkStyle
 PopoverInvokerElement Sanitizer XMLSerializer
 AbortController AbortSignal AnimationEvent BeforeUnloadEvent CloseEvent
 CommandEvent CompositionEvent ContentVisibilityAutoStateChangeEvent
-CustomEvent DragEvent ErrorEvent Event EventHandler EventListener
+CustomEvent DragEvent ErrorEvent EventHandler EventListener
 EventTarget FocusEvent FormDataEvent HashChangeEvent InputEvent KeyEvent
 KeyboardEvent MessageEvent MouseEvent PageRevealEvent PageSwapEvent
 PageTransitionEvent PointerEvent PopStateEvent ProgressEvent
-PromiseRejectionEvent StorageEvent SubmitEvent TextEvent ToggleEvent Touch
-TouchEvent TouchList TrackEvent TransitionEvent UIEvent WheelEvent
 CSS CSSConditionRule CSSContainerRule CSSCustomMediaRule CSSFontFaceRule
 CSSFontFeatureValuesRule CSSFontPaletteValuesRule CSSGroupingRule
 CSSImportRule CSSKeyframeRule CSSKeyframesRule CSSLayerBlockRule
@@ -97,7 +101,7 @@ CSSLayerStatementRule CSSMarginRule CSSMediaRule CSSNamespaceRule
 CSSNestedDeclarations CSSPageRule CSSPositionTryRule CSSPropertyRule
 CSSPseudoElement CSSRule CSSRuleList CSSScopeRule CSSStartingStyleRule
 CSSStyleDeclaration CSSStyleRule CSSStyleSheet CSSSupportsRule
-CSSViewTransitionRule FontFace FontFaceSet FontFaceSetLoadEvent
+CSSViewTransitionRule FontFace FontFaceSet FontFaceSetLoadEvent FinalizationRegistry
 FontFaceSource MediaList MediaQueryList MediaQueryListEvent StyleSheet
 StyleSheetList CSSColor CSSColorValue CSSHSL CSSHWB CSSImageValue
 CSSKeywordValue CSSLCH CSSLab CSSMathClamp CSSMathInvert CSSMathMax
@@ -190,16 +194,7 @@ Imported in W6 (2026-12-16); its names are in the Imported list.
 
 ## W7 — Window, navigation, global scope [45, 46, 49]
 
-```
-AnimationFrameProvider CloseWatcher Console External FinalizationRegistry
-Function History IdleDeadline IterableIterator Location MimeType
-MimeTypeArray NavigateEvent Navigation NavigationActivation
-NavigationCurrentEntryChangeEvent NavigationDestination
-NavigationHistoryEntry NavigationPrecommitController NavigationTransition
-Navigator Plugin PluginArray Promise ReferrerPolicy Storage
-TaskPriorityChangeEvent UserActivation WebTaskScheduling Window
-WindowOrWorkerGlobalScope
-```
+Imported in W7 (2026-12-16); its names are in the Imported list.
 
 ## W8 — Performance timeline [58]
 

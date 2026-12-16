@@ -73,6 +73,7 @@ contains
   Gp.Loader in '..\src\Gp.Net\Gp.Loader.pas',
   Gp.BrowsingContext in '..\src\Gp.Web\Gp.BrowsingContext.pas',
   Gp.Browser in '..\src\Gp.Web\Gp.Browser.pas',
+  Gp.Window in '..\src\Gp.Web\Gp.Window.pas',
   Gp.Net.Sink.HttpClient in '..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas';
 
 end.
