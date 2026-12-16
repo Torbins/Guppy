@@ -12,7 +12,7 @@
 // Element scroll offsets seed box scroll at build time (Gp.Layout), so
 // overflow containers keep their scroll position across relayouts.
 //
-// Staged: scrollbar geometry (overlay only), pixel snapping of metrics,
+// Staged: pixel snapping of metrics,
 // stacking-order-aware hit testing (reverse tree order approximates
 // paint order), SVG shape-accurate hit testing (bounds only), text
 // fragment-accurate hit testing (box rects), system DPI auto-detection
@@ -56,6 +56,8 @@ type
     function ToCssPx(const ADevicePx: Double): Double; inline;
   end;
 
+  TGpViewportScrollEvent = procedure of object;
+
   TGpViewport = class
   strict private
     type
@@ -70,6 +72,9 @@ type
       FZoom: Double;
       FScrollPos: TGpScroll;
       FRootBox: TGpBox; // owned
+      FOverflow: array[TGpScrollAxis] of string;
+      FOverflowBody: TGpElement; // body whose overflow propagates to the viewport
+      FOnScroll: TGpViewportScrollEvent;
     function GetScroll: TGpScroll;
     procedure SetScroll(const AValue: TGpScroll);
     procedure SetZoomValue(const AValue: Double);
@@ -79,10 +84,14 @@ type
     procedure InstallHooks;
     procedure ClearHooks;
     procedure SyncScrollMetrics;
+    procedure SyncViewportOverflow;
+    function ScrollLimit: TGpScroll;
+    function SetDocumentScroll(AX, AY: Double): Boolean;
+    function SetContainerScroll(AElement: TGpElement; AX, AY: Double): Boolean;
     procedure FireResizeEvent;
-    procedure FireScrollEventOn(AElement: TGpElement);
-    function HitBoxAt(ABox: TGpBox; AX, AY: Double): TGpBox;
-    function UnionRectFor(AElement: TGpElement; out AFound: Boolean): TGpRectF;
+    procedure FireScrollEventOn(AElement: TGpElement; ABubbles: Boolean = True);
+    function HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll): TGpBox;
+    function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
     constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768);
     destructor Destroy; override;
@@ -103,6 +112,10 @@ type
       on the scrolling element when the position changes. }
     procedure ScrollTo(AX, AY: Double);
     procedure ScrollBy(ADx, ADy: Double);
+    function ScrollByUser(ADx, ADy: Double): Boolean;
+    function WheelScrollTarget(AX, AY, ADx, ADy: Double; AViewportOnly: Boolean;
+      out AScroll: TGpScroll): TGpElement;
+    function Scrollbar(AAxis: TGpScrollAxis; out ABar: TGpScrollbarGeometry): Boolean;
     { Scrolls an overflow container element (clamped by its synced
       metrics) and fires scroll on it. }
     function ScrollContainerTo(AElement: TGpElement; AX, AY: Double): Boolean;
@@ -113,16 +126,19 @@ type
     function ElementsFromPoint(AX, AY: Double): TArray<TGpElement>;
     { Union of the element's box rects, viewport-relative. }
     function BoundingRectFor(AElement: TGpElement): TGpRectF;
+    function BoxRectInViewport(ABox: TGpBox; const ARect: TGpRectF): TGpRectF;
     { Hit-tests and dispatches a trusted mouse event at a viewport
       point (the embedder input loop hook, 53). }
     function DispatchPointerAt(const AType: string; AX, AY: Double; AButton: Integer = 0): Boolean;
     property Document: TGpDocument read FDocument;
     property RootBox: TGpBox read FRootBox;
+    property OverflowBody: TGpElement read FOverflowBody;
     property WidthCss: Double read FWidthCss;
     property HeightCss: Double read FHeightCss;
     property Dpi: TGpDpi read FDpi write SetDpiValue;
     property Zoom: Double read FZoom write SetZoomValue;
     property Scroll: TGpScroll read GetScroll write SetScroll;
+    property OnScroll: TGpViewportScrollEvent read FOnScroll write FOnScroll;
   end;
 
 // ---- W6: Screen / ScreenOrientation / VisualViewport / ResizeObserver /
@@ -419,6 +435,8 @@ procedure TGpViewport.DetachDocument;
 begin
   ClearHooks;
   FDocument := nil;
+  FOverflowBody := nil;
+  FScrollPos := Default(TGpScroll);
   FreeAndNil(FRootBox);
 end;
 
@@ -476,6 +494,42 @@ begin
     Result := TGpElement(ABox.SourceNode.Parent);
 end;
 
+procedure TGpViewport.SyncViewportOverflow;
+var
+  BodyBox, Box: TGpBox;
+begin
+  FOverflowBody := nil;
+  BodyBox := nil;
+  for var I := 0 to FRootBox.ChildCount - 1 do
+  begin
+    Box := FRootBox.Child(I);
+    if (Box.Element <> nil) and (Box.Element = FDocument.Body) then
+    begin
+      BodyBox := Box;
+      Break;
+    end;
+  end;
+  for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+    FOverflow[Axis] := FRootBox.OverflowFor(Axis);
+  if (BodyBox <> nil) and (FOverflow[gpScrollHorizontal] = 'visible') and
+    (FOverflow[gpScrollVertical] = 'visible') then
+  begin
+    FOverflowBody := BodyBox.Element;
+    for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+      FOverflow[Axis] := BodyBox.OverflowFor(Axis);
+  end;
+
+  // The viewport applies its scrolling independently of element layout.
+  FRootBox.ScrollLeft := 0;
+  FRootBox.ScrollTop := 0;
+  if (BodyBox <> nil) and ((BodyBox.Element = FOverflowBody) or
+    (BodyBox.Element = ScrollingElement)) then
+  begin
+    BodyBox.ScrollLeft := 0;
+    BodyBox.ScrollTop := 0;
+  end;
+end;
+
 procedure TGpViewport.Relayout;
 var
   Sheets: TArray<TGpCssStyleSheet>;
@@ -485,6 +539,7 @@ var
   I: Integer;
 begin
   FreeAndNil(FRootBox);
+  FOverflowBody := nil;
   if (FDocument = nil) or (FDocument.DocumentElement = nil) then
     Exit;
   Sheets := nil;
@@ -502,30 +557,13 @@ begin
     Styled.Free;
   end;
   FRootBox := Box;
+  SyncViewportOverflow;
   TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss);
   SyncScrollMetrics;
   // Re-clamp the scroll position into the new range (fires scroll on
   // change via ScrollTo).
   var Cur := GetScroll;
   ScrollTo(Cur.Left, Cur.Top);
-end;
-
-procedure ExtentOf(ABox: TGpBox; var AMaxRight, AMaxBottom: Double);
-var
-  I: Integer;
-  C: TGpBox;
-begin
-  if ABox = nil then
-    Exit;
-  if ABox.Rect.Right > AMaxRight then
-    AMaxRight := ABox.Rect.Right;
-  if ABox.Rect.Bottom > AMaxBottom then
-    AMaxBottom := ABox.Rect.Bottom;
-  for I := 0 to ABox.ChildCount - 1 do
-  begin
-    C := ABox.Child(I);
-    ExtentOf(C, AMaxRight, AMaxBottom);
-  end;
 end;
 
 type
@@ -543,7 +581,7 @@ var
   var
     El: TGpElement;
     BL, BR, BT, BB, PL, PR, PT, PB: Double;
-    ClientW, ClientH, ScrollW, ScrollH, ExtR, ExtB: Double;
+    ClientW, ClientH, ScrollW, ScrollH: Double;
     I: Integer;
     Found: Boolean;
   begin
@@ -564,13 +602,9 @@ var
       ClientH := ABox.Rect.Height - BT - BB;
       if ClientW < 0 then ClientW := 0;
       if ClientH < 0 then ClientH := 0;
-      ExtR := ABox.Rect.Right;
-      ExtB := ABox.Rect.Bottom;
-      ExtentOf(ABox, ExtR, ExtB);
-      // Unscrolled content extent from the padding edge (children are
-      // shifted by -scroll at layout, 37.g): staged approximation.
-      var ExtentW := (ExtR + ABox.ScrollLeft) - (ABox.Rect.Left + BL + PL);
-      var ExtentH := (ExtB + ABox.ScrollTop) - (ABox.Rect.Top + BT + PT);
+      var Extent := ABox.ScrollExtent;
+      var ExtentW := Extent.X - (ABox.Rect.Left + BL + PL);
+      var ExtentH := Extent.Y - (ABox.Rect.Top + BT + PT);
       ScrollW := ClientW;
       if PL + ExtentW + PR > ScrollW then
         ScrollW := PL + ExtentW + PR;
@@ -620,9 +654,7 @@ begin
     SE := ScrollingElement;
     if SE <> nil then
     begin
-      var ExtR: Double := FRootBox.Rect.Right;
-      var ExtB: Double := FRootBox.Rect.Bottom;
-      ExtentOf(FRootBox, ExtR, ExtB);
+      var Extent := FRootBox.ScrollExtent(FOverflowBody);
       var Found := False;
       for I := 0 to Metrics.Count - 1 do
         if Metrics[I].Element = SE then
@@ -631,10 +663,8 @@ begin
           var MSE := Metrics[I];
           MSE.ClientW := FWidthCss;
           MSE.ClientH := FHeightCss;
-          if ExtR > MSE.ScrollW then
-            MSE.ScrollW := ExtR;
-          if ExtB > MSE.ScrollH then
-            MSE.ScrollH := ExtB;
+          MSE.ScrollW := Max(FWidthCss, Extent.X);
+          MSE.ScrollH := Max(FHeightCss, Extent.Y);
           Metrics[I] := MSE;
         end;
       if not Found then
@@ -642,8 +672,8 @@ begin
         M.Element := SE;
         M.ClientW := FWidthCss;
         M.ClientH := FHeightCss;
-        M.ScrollW := Max(FWidthCss, ExtR);
-        M.ScrollH := Max(FHeightCss, ExtB);
+        M.ScrollW := Max(FWidthCss, Extent.X);
+        M.ScrollH := Max(FHeightCss, Extent.Y);
         Metrics.Add(M);
       end;
     end;
@@ -743,13 +773,13 @@ begin
   ScrollTo(AValue.Left, AValue.Top);
 end;
 
-procedure TGpViewport.FireScrollEventOn(AElement: TGpElement);
+procedure TGpViewport.FireScrollEventOn(AElement: TGpElement; ABubbles: Boolean);
 var
   Ev: TGpEvent;
 begin
   if AElement = nil then
     Exit;
-  Ev := TGpEvent.Create('scroll', True, False, False);
+  Ev := TGpEvent.Create('scroll', ABubbles, False, False);
   try
     AElement.DispatchEvent(Ev);
   finally
@@ -757,34 +787,46 @@ begin
   end;
 end;
 
-procedure TGpViewport.ScrollTo(AX, AY: Double);
+function TGpViewport.ScrollLimit: TGpScroll;
+begin
+  Result := Default(TGpScroll);
+  var SE := ScrollingElement;
+  if SE <> nil then
+    Result := TGpScroll.Create(SE.ScrollLeftMax, SE.ScrollTopMax);
+end;
+
+function TGpViewport.SetDocumentScroll(AX, AY: Double): Boolean;
 var
   SE: TGpElement;
-  MaxL, MaxT, NL, NT: Double;
-  Cur: TGpScroll;
+  Next: TGpScroll;
+  Limit: TGpScroll;
 begin
   SE := ScrollingElement;
-  Cur := GetScroll;
-  NL := AX;
-  NT := AY;
-  if NL < 0 then NL := 0;
-  if NT < 0 then NT := 0;
+  Next := TGpScroll.Create(Max(AX, 0), Max(AY, 0));
   if SE <> nil then
   begin
-    MaxL := SE.ScrollLeftMax;
-    MaxT := SE.ScrollTopMax;
-    if NL > MaxL then NL := MaxL;
-    if NT > MaxT then NT := MaxT;
+    Limit := ScrollLimit;
+    Next.Left := Min(Next.Left, Limit.Left);
+    Next.Top := Min(Next.Top, Limit.Top);
   end;
-  if (NL = Cur.Left) and (NT = Cur.Top) then
+  Result := Next <> GetScroll;
+  if not Result then
     Exit;
-  FScrollPos := TGpScroll.Create(NL, NT);
+  FScrollPos := Next;
+  var ScrollEvent := FOnScroll;
   if SE <> nil then
   begin
-    SE.ScrollLeft := NL;
-    SE.ScrollTop := NT;
+    SE.ScrollLeft := Next.Left;
+    SE.ScrollTop := Next.Top;
     FireScrollEventOn(SE);
   end;
+  if Assigned(ScrollEvent) then
+    ScrollEvent();
+end;
+
+procedure TGpViewport.ScrollTo(AX, AY: Double);
+begin
+  SetDocumentScroll(AX, AY);
 end;
 
 procedure TGpViewport.ScrollBy(ADx, ADy: Double);
@@ -795,25 +837,147 @@ begin
   ScrollTo(Cur.Left + ADx, Cur.Top + ADy);
 end;
 
-function TGpViewport.ScrollContainerTo(AElement: TGpElement; AX, AY: Double): Boolean;
+function TGpViewport.ScrollByUser(ADx, ADy: Double): Boolean;
+begin
+  if ScrollingElement = nil then
+    Exit(False);
+  if (FOverflow[gpScrollHorizontal] = 'hidden') or (FOverflow[gpScrollHorizontal] = 'clip') then
+    ADx := 0;
+  if (FOverflow[gpScrollVertical] = 'hidden') or (FOverflow[gpScrollVertical] = 'clip') then
+    ADy := 0;
+  var Cur := GetScroll;
+  Result := SetDocumentScroll(Cur.Left + ADx, Cur.Top + ADy);
+end;
+
+function TGpViewport.WheelScrollTarget(AX, AY, ADx, ADy: Double; AViewportOnly: Boolean;
+  out AScroll: TGpScroll): TGpElement;
+var
+  Box: TGpBox;
+  Element, SE: TGpElement;
+
+  function AllowsWheel(const AOverflow: string): Boolean;
+  begin
+    Result := (AOverflow = 'auto') or (AOverflow = 'scroll');
+  end;
+
+  function CanMove(AElement: TGpElement; ACanX, ACanY: Boolean): Boolean;
+  begin
+    var Cur := TGpScroll.Create(AElement.ScrollLeft, AElement.ScrollTop);
+    AScroll := Cur;
+    if ACanX and (ADx <> 0) then
+      AScroll.Left := EnsureRange(Cur.Left + ADx, 0, AElement.ScrollLeftMax);
+    if ACanY and (ADy <> 0) then
+      AScroll.Top := EnsureRange(Cur.Top + ADy, 0, AElement.ScrollTopMax);
+    Result := AScroll <> Cur;
+  end;
+
+begin
+  Result := nil;
+  AScroll := Default(TGpScroll);
+  SE := ScrollingElement;
+  if not AViewportOnly then
+  begin
+    Box := HitTest(AX, AY);
+    while (Box <> nil) and (Box <> FRootBox) do
+    begin
+      Element := Box.Element;
+      if (Element <> nil) and (Element <> SE) and (Element <> FOverflowBody) and
+        CanMove(Element, AllowsWheel(Box.OverflowFor(gpScrollHorizontal)),
+          AllowsWheel(Box.OverflowFor(gpScrollVertical))) then
+        Exit(Element);
+      Box := Box.ParentBox;
+    end;
+  end;
+  if (SE <> nil) and
+    CanMove(SE, AllowsWheel(FOverflow[gpScrollHorizontal]) or (FOverflow[gpScrollHorizontal] = 'visible'),
+      AllowsWheel(FOverflow[gpScrollVertical]) or (FOverflow[gpScrollVertical] = 'visible')) then
+    Result := SE;
+end;
+
+function TGpViewport.Scrollbar(AAxis: TGpScrollAxis; out ABar: TGpScrollbarGeometry): Boolean;
+const
+  Thickness = 15;
+var
+  Limits, Cur: TGpScroll;
+  HasHorizontal, HasVertical: Boolean;
+  TrackLength, ClientLength, ThumbLength, Offset, ThumbStart: Double;
+
+  function Visible(AOrientation: TGpScrollAxis; AMax: Double): Boolean;
+  begin
+    Result := (FOverflow[AOrientation] = 'scroll') or
+      ((FOverflow[AOrientation] <> 'hidden') and (FOverflow[AOrientation] <> 'clip') and (AMax > 0));
+  end;
+
+begin
+  ABar := Default(TGpScrollbarGeometry);
+  Result := False;
+  if (FRootBox = nil) or (FWidthCss <= 0) or (FHeightCss <= 0) then
+    Exit;
+  Limits := ScrollLimit;
+  Cur := GetScroll;
+  HasHorizontal := Visible(gpScrollHorizontal, Limits.Left);
+  HasVertical := Visible(gpScrollVertical, Limits.Top);
+  if AAxis = gpScrollVertical then
+  begin
+    if not HasVertical then
+      Exit;
+    ClientLength := FHeightCss;
+    TrackLength := ClientLength - Ord(HasHorizontal) * Thickness;
+    ABar.MaxOffset := Limits.Top;
+    Offset := Cur.Top;
+  end
+  else
+  begin
+    if not HasHorizontal then
+      Exit;
+    ClientLength := FWidthCss;
+    TrackLength := ClientLength - Ord(HasVertical) * Thickness;
+    ABar.MaxOffset := Limits.Left;
+    Offset := Cur.Left;
+  end;
+  if TrackLength <= 0 then
+    Exit;
+  ThumbLength := Min(TrackLength, Max(Thickness, TrackLength * ClientLength / (ClientLength + ABar.MaxOffset)));
+  ThumbStart := 0;
+  if ABar.MaxOffset > 0 then
+    ThumbStart := (TrackLength - ThumbLength) * EnsureRange(Offset / ABar.MaxOffset, 0, 1);
+  if AAxis = gpScrollVertical then
+  begin
+    ABar.Track := TGpRectF.Create(Max(0, FWidthCss - Thickness), 0, Min(FWidthCss, Thickness), TrackLength);
+    ABar.Thumb := TGpRectF.Create(ABar.Track.Left, ThumbStart, ABar.Track.Width, ThumbLength);
+  end
+  else
+  begin
+    ABar.Track := TGpRectF.Create(0, Max(0, FHeightCss - Thickness), TrackLength, Min(FHeightCss, Thickness));
+    ABar.Thumb := TGpRectF.Create(ThumbStart, ABar.Track.Top, ThumbLength, ABar.Track.Height);
+  end;
+  Result := True;
+end;
+
+function TGpViewport.SetContainerScroll(AElement: TGpElement; AX, AY: Double): Boolean;
 var
   NL, NT: Double;
 begin
-  Result := False;
-  if AElement = nil then
+  NL := EnsureRange(AX, 0, AElement.ScrollLeftMax);
+  NT := EnsureRange(AY, 0, AElement.ScrollTopMax);
+  Result := (NL <> AElement.ScrollLeft) or (NT <> AElement.ScrollTop);
+  if not Result then
     Exit;
-  NL := AX;
-  NT := AY;
-  if NL < 0 then NL := 0;
-  if NT < 0 then NT := 0;
-  if NL > AElement.ScrollLeftMax then NL := AElement.ScrollLeftMax;
-  if NT > AElement.ScrollTopMax then NT := AElement.ScrollTopMax;
-  if (NL = AElement.ScrollLeft) and (NT = AElement.ScrollTop) then
-    Exit(True);
   AElement.ScrollLeft := NL;
   AElement.ScrollTop := NT;
-  FireScrollEventOn(AElement);
-  Result := True;
+  var ScrollEvent := FOnScroll;
+  if AElement.OwnerDocument = FDocument then
+    Relayout;
+  FireScrollEventOn(AElement, False);
+  if Assigned(ScrollEvent) then
+    ScrollEvent();
+end;
+
+function TGpViewport.ScrollContainerTo(AElement: TGpElement; AX, AY: Double): Boolean;
+begin
+  Result := AElement <> nil;
+  if Result then
+    SetContainerScroll(AElement, AX, AY);
 end;
 
 procedure TGpViewport.ScrollElementIntoView(AElement: TGpElement; AAlignToTop: Boolean);
@@ -824,7 +988,7 @@ var
 begin
   if AElement = nil then
     Exit;
-  R := UnionRectFor(AElement, Found);
+  R := UnionRectFor(AElement, Default(TGpScroll), Found);
   if not Found then
     Exit;
   Cur := GetScroll;
@@ -836,21 +1000,7 @@ end;
 
 { ---- hit testing ---- }
 
-function BoxClipsOverflow(ABox: TGpBox): Boolean;
-var
-  VX, VY: string;
-begin
-  VX := LowerCase(BoxStyleValue(ABox, 'overflow-x'));
-  VY := LowerCase(BoxStyleValue(ABox, 'overflow-y'));
-  if VX = '' then
-    VX := LowerCase(BoxStyleValue(ABox, 'overflow'));
-  if VY = '' then
-    VY := VX;
-  Result := (VX = 'hidden') or (VX = 'scroll') or (VX = 'auto') or (VX = 'clip') or
-            (VY = 'hidden') or (VY = 'scroll') or (VY = 'auto') or (VY = 'clip');
-end;
-
-function TGpViewport.HitBoxAt(ABox: TGpBox; AX, AY: Double): TGpBox;
+function TGpViewport.HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll): TGpBox;
 var
   I: Integer;
   Hit: TGpBox;
@@ -858,27 +1008,29 @@ begin
   Result := nil;
   if (ABox = nil) or (ABox.Kind = gpBoxNone) then
     Exit;
-  if BoxClipsOverflow(ABox) and not ABox.Rect.Contains(AX, AY) then
+  var Scroll := AScroll;
+  if ABox.Kind = gpBoxFixed then
+    Scroll := Default(TGpScroll);
+  var Inside := ABox.Rect.Contains(AX + Scroll.Left, AY + Scroll.Top);
+  if not Inside and (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) and
+    ABox.ClipsOverflow then
     Exit;
   for I := ABox.ChildCount - 1 downto 0 do
   begin
-    Hit := HitBoxAt(ABox.Child(I), AX, AY);
+    Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll);
     if Hit <> nil then
       Exit(Hit);
   end;
-  if ABox.Rect.Contains(AX, AY) then
+  if Inside then
     Result := ABox;
 end;
 
 function TGpViewport.HitTest(AX, AY: Double): TGpBox;
-var
-  Cur: TGpScroll;
 begin
   Result := nil;
-  if FRootBox = nil then
+  if (FRootBox = nil) or (AX < 0) or (AY < 0) or (AX >= FWidthCss) or (AY >= FHeightCss) then
     Exit;
-  Cur := GetScroll;
-  Result := HitBoxAt(FRootBox, AX + Cur.Left, AY + Cur.Top);
+  Result := HitBoxAt(FRootBox, AX, AY, GetScroll);
 end;
 
 function TGpViewport.ElementFromPoint(AX, AY: Double): TGpElement;
@@ -921,7 +1073,7 @@ begin
 end;
 
 procedure UnionBoxRects(ABox: TGpBox; AElement: TGpElement;
-  var AUnion: TGpRectF; var AFound: Boolean);
+  var AUnion: TGpRectF; var AFound: Boolean; const AScroll: TGpScroll);
 var
   I: Integer;
   R: TGpRectF;
@@ -929,9 +1081,12 @@ var
 begin
   if ABox = nil then
     Exit;
+  var Scroll := AScroll;
+  if ABox.Kind = gpBoxFixed then
+    Scroll := Default(TGpScroll);
   if EffectiveBoxElement(ABox) = AElement then
   begin
-    R := ABox.Rect;
+    R := ABox.Rect.Offset(-Scroll.Left, -Scroll.Top);
     if not AFound then
     begin
       AUnion := R;
@@ -948,32 +1103,32 @@ begin
   for I := 0 to ABox.ChildCount - 1 do
   begin
     C := ABox.Child(I);
-    UnionBoxRects(C, AElement, AUnion, AFound);
+    UnionBoxRects(C, AElement, AUnion, AFound, Scroll);
   end;
 end;
 
-function TGpViewport.UnionRectFor(AElement: TGpElement; out AFound: Boolean): TGpRectF;
+function TGpViewport.UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
 begin
   Result := TGpRectF.Create(0, 0, 0, 0);
   AFound := False;
   if (AElement = nil) or (FRootBox = nil) then
     Exit;
-  UnionBoxRects(FRootBox, AElement, Result, AFound);
+  UnionBoxRects(FRootBox, AElement, Result, AFound, AScroll);
 end;
 
 function TGpViewport.BoundingRectFor(AElement: TGpElement): TGpRectF;
 var
   Found: Boolean;
-  Cur: TGpScroll;
 begin
-  Result := TGpRectF.Create(0, 0, 0, 0);
-  if AElement = nil then
-    Exit;
-  Result := UnionRectFor(AElement, Found);
-  if not Found then
-    Exit;
-  Cur := GetScroll;
-  Result := Result.Offset(-Cur.Left, -Cur.Top);
+  Result := UnionRectFor(AElement, GetScroll, Found);
+end;
+
+function TGpViewport.BoxRectInViewport(ABox: TGpBox; const ARect: TGpRectF): TGpRectF;
+begin
+  if ABox.IsFixedToViewport then
+    Exit(ARect);
+  var Scroll := GetScroll;
+  Result := ARect.Offset(-Scroll.Left, -Scroll.Top);
 end;
 
 function TGpViewport.DispatchPointerAt(const AType: string; AX, AY: Double;

@@ -148,13 +148,23 @@ type
     procedure Clear;
   end;
 
-  TGpFramePaintSource = function(const ABox: TGpBox; out AScroll: TGpPointF): TGpBox of object;
+  TGpViewportPaintInfo = record
+    Bounds: TGpLayoutRect;
+    Scroll: TGpPointF;
+    Root: TGpBox;
+    OverflowBody: TGpElement;
+    Scrollbars: array[TGpScrollAxis] of TGpScrollbarGeometry;
+  end;
+
+  TGpFramePaintSource = function(const ABox: TGpBox; out APaint: TGpViewportPaintInfo): TGpBox of object;
 
   TGpRender = record
   public
     // flatten box tree (pre-order) into display list; skip gpBoxNone; no paint
     class function BuildDisplayList(const ABox: TGpBox;
       AFrameSource: TGpFramePaintSource = nil): TGpDisplayList; static;
+    class function BuildViewportDisplayList(const ABox: TGpBox; const APaint: TGpViewportPaintInfo;
+      AFrameSource: TGpFramePaintSource): TGpDisplayList; static;
     class function CollectRects(const ABox: TGpBox): TArray<TGpLayoutRect>; static;
     // 39.f deterministic textual dump for snapshot tests (one line per item)
     class function Dump(const AList: TGpDisplayList): string; static;
@@ -1351,15 +1361,6 @@ begin
   Result := AsciiLowerLocal(Trim(S.GetPropertyValue(AProp)));
 end;
 
-function OverflowAxisOf(const S: TGpComputedStyle; const AAxis: string): string;
-begin
-  Result := StyleLowerOfR(S, 'overflow-' + AAxis);
-  if Result = '' then
-    Result := StyleLowerOfR(S, 'overflow');
-  if Result = '' then
-    Result := 'visible';
-end;
-
 function SelectionRangeOf(const ABox: TGpBox): TGpRange;
 var
   Doc: TGpDocument;
@@ -1393,78 +1394,51 @@ begin
   Result := (FirstCmp = 0) or (LastCmp = 0) or ((FirstCmp < 0) and (LastCmp > 0));
 end;
 
-function MaxDescendantRight(const ABox: TGpBox): Double;
-var
-  I: Integer;
-  ChildR: Double;
-begin
-  Result := ABox.Rect.Left + ABox.Rect.Width;
-  for I := 0 to ABox.ChildCount - 1 do
-  begin
-    ChildR := MaxDescendantRight(ABox.Child(I));
-    if ChildR > Result then
-      Result := ChildR;
-  end;
-end;
-
-function MaxDescendantBottom(const ABox: TGpBox): Double;
-var
-  I: Integer;
-  ChildB: Double;
-begin
-  Result := ABox.Rect.Top + ABox.Rect.Height;
-  for I := 0 to ABox.ChildCount - 1 do
-  begin
-    ChildB := MaxDescendantBottom(ABox.Child(I));
-    if ChildB > Result then
-      Result := ChildB;
-  end;
-end;
-
 procedure AppendScrollbars(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox;
   const ATotal: TGpMatrix; const AHasTotal: Boolean);
 var
   Pad: TGpLayoutRect;
   OvX, OvY: string;
   ScrollableW, ScrollableH, ClientW, ClientH: Double;
-  TrackW: Double;
+  Thickness, TrackW, TrackH: Double;
   ThumbW, ThumbH, ThumbX, ThumbY: Double;
   HasV, HasH: Boolean;
 begin
+  if ABox.Element = nil then
+    Exit;
+  OvX := ABox.OverflowFor(gpScrollHorizontal);
+  OvY := ABox.OverflowFor(gpScrollVertical);
+  HasH := (OvX = 'scroll') or (OvX = 'auto');
+  HasV := (OvY = 'scroll') or (OvY = 'auto');
+  if not (HasH or HasV) then
+    Exit;
   Pad := PaddingRectOf(ABox);
-  OvX := OverflowAxisOf(ABox.Style, 'x');
-  OvY := OverflowAxisOf(ABox.Style, 'y');
-  ScrollableW := MaxDescendantRight(ABox) - Pad.Left;
-  ScrollableH := MaxDescendantBottom(ABox) - Pad.Top;
+  var Extent := ABox.ScrollExtent;
+  ScrollableW := Extent.X - Pad.Left;
+  ScrollableH := Extent.Y - Pad.Top;
   ClientW := Pad.Width;
   ClientH := Pad.Height;
-  HasV := ((OvY = 'scroll') or (OvY = 'auto')) and (ScrollableH > ClientH + 0.5);
-  HasH := ((OvX = 'scroll') or (OvX = 'auto')) and (ScrollableW > ClientW + 0.5);
-  TrackW := 15; // staged classic scrollbar thickness
-  if HasV then
+  HasV := HasV and (ScrollableH > ClientH + 0.5);
+  HasH := HasH and (ScrollableW > ClientW + 0.5);
+  Thickness := 15;
+  TrackW := ClientW - Ord(HasV) * Thickness;
+  TrackH := ClientH - Ord(HasH) * Thickness;
+  if HasV and (TrackH > 0) then
   begin
-    ThumbH := Max(TrackW, ClientH * ClientH / ScrollableH);
-    if ThumbH > ClientH then ThumbH := ClientH;
-    ThumbY := Pad.Top;
-    if ScrollableH > ClientH then
-      ThumbY := Pad.Top + (ABox.ScrollTop / (ScrollableH - ClientH)) * (ClientH - ThumbH);
+    ThumbH := Min(TrackH, Max(Thickness, TrackH * ClientH / ScrollableH));
+    ThumbY := Pad.Top + EnsureRange(ABox.ScrollTop / (ScrollableH - ClientH), 0, 1) * (TrackH - ThumbH);
     AppendStamped(AOut, TGpRenderItem.CreateScrollbar(
-      TGpLayoutRect.Create(Pad.Left + Pad.Width - TrackW, Pad.Top, TrackW,
-        ClientH - (Ord(HasH) * TrackW)),
-      TGpLayoutRect.Create(Pad.Left + Pad.Width - TrackW, ThumbY, TrackW, ThumbH),
+      TGpLayoutRect.Create(Pad.Right - Thickness, Pad.Top, Thickness, TrackH),
+      TGpLayoutRect.Create(Pad.Right - Thickness, ThumbY, Thickness, ThumbH),
       'v', 'rgb(240,240,240)', 'rgb(160,160,160)'), ATotal, AHasTotal, nil);
   end;
-  if HasH then
+  if HasH and (TrackW > 0) then
   begin
-    ThumbW := Max(TrackW, ClientW * ClientW / ScrollableW);
-    if ThumbW > ClientW then ThumbW := ClientW;
-    ThumbX := Pad.Left;
-    if ScrollableW > ClientW then
-      ThumbX := Pad.Left + (ABox.ScrollLeft / (ScrollableW - ClientW)) * (ClientW - ThumbW);
+    ThumbW := Min(TrackW, Max(Thickness, TrackW * ClientW / ScrollableW));
+    ThumbX := Pad.Left + EnsureRange(ABox.ScrollLeft / (ScrollableW - ClientW), 0, 1) * (TrackW - ThumbW);
     AppendStamped(AOut, TGpRenderItem.CreateScrollbar(
-      TGpLayoutRect.Create(Pad.Left, Pad.Top + Pad.Height - TrackW,
-        ClientW - (Ord(HasV) * TrackW), TrackW),
-      TGpLayoutRect.Create(ThumbX, Pad.Top + Pad.Height - TrackW, ThumbW, TrackW),
+      TGpLayoutRect.Create(Pad.Left, Pad.Bottom - Thickness, TrackW, Thickness),
+      TGpLayoutRect.Create(ThumbX, Pad.Bottom - Thickness, ThumbW, Thickness),
       'h', 'rgb(240,240,240)', 'rgb(160,160,160)'), ATotal, AHasTotal, nil);
   end;
 end;
@@ -1653,22 +1627,6 @@ begin
   end;
 end;
 
-function OverflowClips(const ABox: TGpBox): Boolean;
-var
-  V: string;
-begin
-  V := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('overflow')));
-  Result := (V = 'hidden') or (V = 'scroll') or (V = 'auto') or (V = 'clip');
-  if Result then
-    Exit;
-  V := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('overflow-x')));
-  Result := (V = 'hidden') or (V = 'scroll') or (V = 'auto') or (V = 'clip');
-  if Result then
-    Exit;
-  V := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('overflow-y')));
-  Result := (V = 'hidden') or (V = 'scroll') or (V = 'auto') or (V = 'clip');
-end;
-
 function PaddingRectOf(const ABox: TGpBox): TGpLayoutRect;
 var
   BL, BR, BT, BB, PW: Double;
@@ -1750,33 +1708,18 @@ end;
 
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const AParentM: TGpMatrix; const AHasParentM: Boolean;
-  AFrameSource: TGpFramePaintSource); forward;
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource); forward;
 
-procedure CollectFrame(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
-  const AParentM: TGpMatrix; const AHasParentM: Boolean;
-  AFrameSource: TGpFramePaintSource);
+procedure OffsetPaintItems(var AOut: TArray<TGpRenderItem>; AFirst: Integer;
+  DX, DY: Double; const AParentM: TGpMatrix; AHasParentM: Boolean);
 var
-  Scroll: TGpPointF;
-  Bounds: TGpLayoutRect;
-  Child: TGpBox;
-  First: Integer;
-  DX, DY: Double;
   ToParent, ToChild: TGpMatrix;
 begin
-  Bounds := ABox.FrameRect;
-  if (Bounds.Width <= 0) or (Bounds.Height <= 0) then
+  if (DX = 0) and (DY = 0) and not AHasParentM then
     Exit;
-  Child := AFrameSource(ABox, Scroll);
-  if Child = nil then
-    Exit;
-  AppendStamped(AOut, TGpRenderItem.CreateClip(Bounds), AParentM, AHasParentM, nil);
-  First := Length(AOut);
-  CollectBox(Child, AOut, TGpMatrix.Identity, False, AFrameSource);
-  DX := Bounds.Left - Scroll.X;
-  DY := Bounds.Top - Scroll.Y;
   ToParent := TGpMatrix.Translation(DX, DY);
   ToChild := TGpMatrix.Translation(-DX, -DY);
-  for var I := First to High(AOut) do
+  for var I := AFirst to High(AOut) do
   begin
     var Item := AOut[I];
     // Clips and text use their actual item coordinates on all renderer sinks.
@@ -1801,12 +1744,49 @@ begin
     end;
     AOut[I] := Item;
   end;
-  AppendStamped(AOut, TGpRenderItem.CreateClipEnd, AParentM, AHasParentM, nil);
+end;
+
+procedure CollectViewport(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource);
+const
+  AxisTag: array[TGpScrollAxis] of string = ('h', 'v');
+begin
+  if (ABox = nil) or (APaint.Bounds.Width <= 0) or (APaint.Bounds.Height <= 0) then
+    Exit;
+  AppendItem(AOut, TGpRenderItem.CreateClip(APaint.Bounds));
+  var First := Length(AOut);
+  CollectBox(ABox, AOut, TGpMatrix.Identity, False, APaint, AFrameSource);
+  OffsetPaintItems(AOut, First, -APaint.Scroll.X, -APaint.Scroll.Y, TGpMatrix.Identity, False);
+  for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+  begin
+    var Bar := APaint.Scrollbars[Axis];
+    if (Bar.Track.Width > 0) and (Bar.Track.Height > 0) then
+      AppendItem(AOut, TGpRenderItem.CreateScrollbar(Bar.Track, Bar.Thumb, AxisTag[Axis],
+        'rgb(240,240,240)', 'rgb(160,160,160)'));
+  end;
+  AppendItem(AOut, TGpRenderItem.CreateClipEnd);
+end;
+
+procedure CollectFrame(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
+  const AParentM: TGpMatrix; const AHasParentM: Boolean;
+  AFrameSource: TGpFramePaintSource);
+var
+  Paint: TGpViewportPaintInfo;
+begin
+  var Bounds := ABox.FrameRect;
+  if (Bounds.Width <= 0) or (Bounds.Height <= 0) then
+    Exit;
+  var Child := AFrameSource(ABox, Paint);
+  if Child = nil then
+    Exit;
+  var First := Length(AOut);
+  CollectViewport(Child, AOut, Paint, AFrameSource);
+  OffsetPaintItems(AOut, First, Bounds.Left, Bounds.Top, AParentM, AHasParentM);
 end;
 
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const AParentM: TGpMatrix; const AHasParentM: Boolean;
-  AFrameSource: TGpFramePaintSource);
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource);
 var
   I, J: Integer;
   Tag, Bg, Fill, Stroke: string;
@@ -1814,12 +1794,21 @@ var
   GroupA, GroupB, ZA, ZB: Integer;
   TmpBox: TGpBox;
   OwnM, TotalM: TGpMatrix;
-  HasOwn, HasTotal, Grouped, Clipped: Boolean;
+  HasOwn, HasTotal, Grouped, Clipped, UsesViewportOverflow: Boolean;
   Alpha: Double;
   Radius: TArray<Double>;
   Shadows: TArray<TGpRenderItem>;
 begin
   if (ABox = nil) or (ABox.Kind = gpBoxNone) then Exit;
+  if (ABox.Kind = gpBoxFixed) and ((APaint.Scroll.X <> 0) or (APaint.Scroll.Y <> 0)) then
+  begin
+    var First := Length(AOut);
+    var FixedPaint := APaint;
+    FixedPaint.Scroll := Default(TGpPointF);
+    CollectBox(ABox, AOut, AParentM, AHasParentM, FixedPaint, AFrameSource);
+    OffsetPaintItems(AOut, First, APaint.Scroll.X, APaint.Scroll.Y, TGpMatrix.Identity, False);
+    Exit;
+  end;
   // 39.d: accumulated CSS transform (own transform over ancestors)
   HasOwn := ParseTransformMatrix(ABox.Style, ABox.Rect, OwnM);
   if AHasParentM and HasOwn then
@@ -1922,7 +1911,9 @@ begin
   if (ABox.Kind = gpBoxReplaced) and ((Tag = 'input') or (Tag = 'textarea')) then
     AppendInputSelectionItems(AOut, ABox, Tag, TotalM, HasTotal);
   // 37.g/39.d: overflow clipping wraps descendants (both axes staged)
-  Clipped := OverflowClips(ABox);
+  UsesViewportOverflow := (ABox = APaint.Root) or
+    ((APaint.OverflowBody <> nil) and (ABox.Element = APaint.OverflowBody));
+  Clipped := not UsesViewportOverflow and ABox.ClipsOverflow;
   if Clipped then
     AppendStamped(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox)), TotalM, HasTotal, Radius);
   if Assigned(AFrameSource) and ((Tag = 'iframe') or (Tag = 'frame')) then
@@ -1945,11 +1936,12 @@ begin
       end;
     end;
   for I := 0 to High(Order) do
-    CollectBox(Order[I], AOut, TotalM, HasTotal, AFrameSource);
+    CollectBox(Order[I], AOut, TotalM, HasTotal, APaint, AFrameSource);
   if Clipped then
     AppendStamped(AOut, TGpRenderItem.CreateClipEnd, TotalM, HasTotal, nil);
   // 39.e scrollbars paint over the content (outside the clip)
-  AppendScrollbars(AOut, ABox, TotalM, HasTotal);
+  if not UsesViewportOverflow then
+    AppendScrollbars(AOut, ABox, TotalM, HasTotal);
   if Grouped then
     AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
 end;
@@ -1958,7 +1950,14 @@ class function TGpRender.BuildDisplayList(const ABox: TGpBox;
   AFrameSource: TGpFramePaintSource): TGpDisplayList;
 begin
   Result.FItems := nil;
-  CollectBox(ABox, Result.FItems, TGpMatrix.Identity, False, AFrameSource);
+  CollectBox(ABox, Result.FItems, TGpMatrix.Identity, False, Default(TGpViewportPaintInfo), AFrameSource);
+end;
+
+class function TGpRender.BuildViewportDisplayList(const ABox: TGpBox;
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource): TGpDisplayList;
+begin
+  Result.FItems := nil;
+  CollectViewport(ABox, Result.FItems, APaint, AFrameSource);
 end;
 
 class function TGpRender.CollectRects(const ABox: TGpBox): TArray<TGpLayoutRect>;

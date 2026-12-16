@@ -83,6 +83,14 @@ type
 
   TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
+  TGpScrollAxis = (gpScrollHorizontal, gpScrollVertical);
+
+  TGpScrollbarGeometry = record
+    Track: TGpLayoutRect;
+    Thumb: TGpLayoutRect;
+    MaxOffset: Double;
+  end;
+
   // 39.b: one placed run of text from the IFC (a word/marker atom);
   // a text box may fragment across lines, so paint uses fragments.
   TGpTextFragment = record
@@ -114,6 +122,7 @@ type
     class procedure ReleaseBox(const APool: TGpPool<TGpBox>; const ABox: TGpBox); static;
     class procedure ResetBox(const ABox: TGpBox); static;
     function GetParentBox: TGpBox;
+    function ContentScroll: TGpPointF;
   public
     // Builds the box tree (36.a fix-up + 36.b kinds/generated content).
     class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
@@ -147,6 +156,10 @@ type
     property ScrollLeft: Double read FScrollLeft write FScrollLeft;
     property ScrollTop: Double read FScrollTop write FScrollTop;
     property ParentBox: TGpBox read GetParentBox;
+    function IsFixedToViewport: Boolean;
+    function OverflowFor(AAxis: TGpScrollAxis): string;
+    function ClipsOverflow: Boolean;
+    function ScrollExtent(AViewportBody: TGpElement = nil): TGpPointF;
     // 37.j: transformed paint points (viewBox + transforms applied)
     property SvgPoints: TArray<TGpPointF> read FSvgPoints;
     function ChildCount: Integer; inline;
@@ -170,6 +183,12 @@ implementation
 
 uses
   Gp.Dom.HtmlElements, Gp.Url;
+
+function ClipsAxis(const AOverflow: string): Boolean; inline;
+begin
+  Result := (AOverflow = 'auto') or (AOverflow = 'scroll') or
+    (AOverflow = 'hidden') or (AOverflow = 'clip');
+end;
 
 function IsFrameElement(AElement: TGpElement): Boolean; inline;
 begin
@@ -934,6 +953,70 @@ begin
     TGpUrl.TryDecodeData(Src, MimeType, Result, IsBase64)
   else if (AElement is TGpHTMLImageElement) and (AElement.OwnerDocument <> nil) then
     AElement.OwnerDocument.TryGetImageResource(TGpHTMLImageElement(AElement).Src, Result);
+end;
+
+function TGpBox.IsFixedToViewport: Boolean;
+begin
+  var Box := Self;
+  while Box <> nil do
+  begin
+    if Box.Kind = gpBoxFixed then
+      Exit(True);
+    Box := Box.ParentBox;
+  end;
+  Result := False;
+end;
+
+function TGpBox.OverflowFor(AAxis: TGpScrollAxis): string;
+const
+  AxisProperty: array[TGpScrollAxis] of string = ('overflow-x', 'overflow-y');
+begin
+  Result := LowerCase(Trim(FStyle.GetPropertyValue(AxisProperty[AAxis])));
+  if Result = '' then
+    Result := LowerCase(Trim(FStyle.GetPropertyValue('overflow')));
+  if Result = '' then
+    Result := 'visible';
+end;
+
+function TGpBox.ClipsOverflow: Boolean;
+begin
+  Result := (FElement <> nil) and
+    (ClipsAxis(OverflowFor(gpScrollHorizontal)) or ClipsAxis(OverflowFor(gpScrollVertical)));
+end;
+
+function TGpBox.ContentScroll: TGpPointF;
+begin
+  Result := Default(TGpPointF);
+  if (FScrollLeft <> 0) and ClipsAxis(OverflowFor(gpScrollHorizontal)) then
+    Result.X := FScrollLeft;
+  if (FScrollTop <> 0) and ClipsAxis(OverflowFor(gpScrollVertical)) then
+    Result.Y := FScrollTop;
+end;
+
+function TGpBox.ScrollExtent(AViewportBody: TGpElement): TGpPointF;
+var
+  Right, Bottom: Double;
+
+  procedure IncludeBox(ABox: TGpBox);
+  begin
+    if ABox.Kind = gpBoxFixed then
+      Exit;
+    Right := Max(Right, ABox.Rect.Right);
+    Bottom := Max(Bottom, ABox.Rect.Bottom);
+    if ABox.ClipsOverflow and ((AViewportBody = nil) or (ABox.Element <> AViewportBody)) then
+      Exit; // a nested scroll container contributes its box, not its clipped contents
+    for var I := 0 to ABox.ChildCount - 1 do
+      IncludeBox(ABox.Child(I));
+  end;
+
+begin
+  var Scroll := ContentScroll;
+  // The box itself stays in place; only the descendants include the scroll offset.
+  Right := FRect.Right - Scroll.X;
+  Bottom := FRect.Bottom - Scroll.Y;
+  for var I := 0 to ChildCount - 1 do
+    IncludeBox(Child(I));
+  Result := TGpPointF.Create(Right + Scroll.X, Bottom + Scroll.Y);
 end;
 
 class function TGpBox.BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox;
@@ -3276,21 +3359,9 @@ begin
   ContentY := AY + MT + BT + PT;
   // 37.g: scroll containers shift their content by -scroll offset at
   // layout time (the box's own rect is unaffected).
-  if (ABox.FScrollLeft <> 0) or (ABox.FScrollTop <> 0) then
-  begin
-    // Per-axis overflow (52): longhands win, shorthand is the fallback.
-    var OvAll := StyleLowerOf(S, 'overflow');
-    var OvX := StyleLowerOf(S, 'overflow-x');
-    var OvY := StyleLowerOf(S, 'overflow-y');
-    if OvX = '' then
-      OvX := OvAll;
-    if OvY = '' then
-      OvY := OvAll;
-    if (OvX = 'scroll') or (OvX = 'auto') or (OvX = 'hidden') or (OvX = 'clip') then
-      ContentX := ContentX - ABox.FScrollLeft;
-    if (OvY = 'scroll') or (OvY = 'auto') or (OvY = 'hidden') or (OvY = 'clip') then
-      ContentY := ContentY - ABox.FScrollTop;
-  end;
+  var BoxScroll := ABox.ContentScroll;
+  ContentX := ContentX - BoxScroll.X;
+  ContentY := ContentY - BoxScroll.Y;
   CurY := ContentY;
 
   // definite content height (declared px) for flex/grid distribution
@@ -3623,7 +3694,8 @@ begin
       begin
         if (Anc.Element <> nil) and (StyleLowerOf(Anc.Style, 'position') <> 'static') then
         begin
-          CB := PaddingBoxOf(Anc);
+          var Scroll := Anc.ContentScroll;
+          CB := PaddingBoxOf(Anc).Offset(-Scroll.X, -Scroll.Y);
           Break;
         end;
         Anc := Anc.ParentBox;

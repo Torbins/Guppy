@@ -43,12 +43,28 @@ type
   TGpBrowserConsoleEvent = reference to procedure(const ALevel, AMessage: string);
   TGpBrowser = class
   strict private
+    type
+      TScrollbarPress = record
+        Active, Dragging: Boolean;
+        Document: TGpDocument; // identity only; reacquire the viewport on every drag
+        Axis: TGpScrollAxis;
+        Origin: TGpPointF;
+        GrabOffset: Double;
+      end;
+      TWheelTarget = record
+        Viewport: TGpViewport;
+        Element: TGpElement;
+        ClientX, ClientY: Double;
+        Scroll: TGpScroll;
+      end;
+    var
     FLoader: TGpLoader;
     FOwnLoader: Boolean;
     FContext: TGpBrowsingContext; // owned
     FViewport: TGpViewport; // owned
     FWindow: TGpWindow; // borrowed from the displayed document
     FPressedTarget: TGpElement; // identity only; never dereferenced
+    FScrollbarPress: TScrollbarPress;
     FHost: TGpJsDocumentScripts; // owned; freed before context/viewport
     FEnableJavaScript: Boolean;
     FAllowLocalFileAccess: Boolean;
@@ -75,9 +91,14 @@ type
     procedure FireError(const AMessage: string);
     procedure FollowDocument(ADocument: TGpDocument);
     procedure FrameChanged;
+    procedure RequestRepaint;
     function ViewportForFrame(ABox: TGpBox): TGpViewport;
-    function FramePaintSource(const ABox: TGpBox; out AScroll: TGpPointF): TGpBox;
+    function FramePaintSource(const ABox: TGpBox; out APaint: TGpViewportPaintInfo): TGpBox;
+    function FrameUnderPointer(AView: TGpViewport; var AX, AY: Double): TGpViewport;
     function PointerViewport(var AX, AY: Double): TGpViewport;
+    function FindWheelTarget(AView: TGpViewport; AX, AY, ADx, ADy: Double; ARefreshLayout: Boolean;
+      out ATarget: TWheelTarget): Boolean;
+    function HandleScrollbar(const AType: string; AX, AY: Double; AButton: Integer): Boolean;
   public
     { ALoader nil = owned fresh TGpLoader; otherwise borrowed (the
       context shares it; the caller keeps its lifetime past this browser). }
@@ -106,6 +127,8 @@ type
     { Trusted input (the platform shells translate OS events here). }
     function DispatchKey(const AInput: TGpKeyInput; AKeyDown: Boolean): Boolean;
     function DispatchPointer(const AType: string; AX, AY: Double; AButton: Integer = 0): Boolean;
+    function DispatchWheel(AX, AY: Double; AWheelDelta: Integer; AHorizontal: Boolean = False;
+      ACtrlKey: Boolean = False; AAltKey: Boolean = False): Boolean;
     property Location: string read GetLocation;
     property Title: string read GetTitle;
     function GetDocument: TGpDocument;
@@ -146,7 +169,7 @@ type
 implementation
 
 uses
-  Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements;
+  Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements, Gp.Events;
 
 constructor TGpBrowser.Create(const ALoader: TGpLoader = nil;
   AWidthCss: Double = 1024; AHeightCss: Double = 768);
@@ -185,6 +208,7 @@ begin
     end;
   FHost.InstallOn(FContext);
   FViewport := TGpViewport.Create(AWidthCss, AHeightCss);
+  FViewport.OnScroll := RequestRepaint;
   FContext.OnDocumentChange := FollowDocument;
   FContext.OnFrameChange := FrameChanged;
   FContext.OnDocumentRelease := FHost.ReleaseDocument;
@@ -305,6 +329,7 @@ var
   Browser: TGpBrowser;
 begin
   FPressedTarget := nil;
+  FScrollbarPress.Active := False;
   if FWindow <> nil then
   begin
     FWindow.Viewport := nil;
@@ -344,6 +369,12 @@ end;
 procedure TGpBrowser.FrameChanged;
 begin
   FPressedTarget := nil;
+  FScrollbarPress.Active := False;
+  RequestRepaint;
+end;
+
+procedure TGpBrowser.RequestRepaint;
+begin
   if Assigned(FOnRepaint) then
     FOnRepaint;
 end;
@@ -500,23 +531,38 @@ begin
     Exit;
   var Context := GpFrameContextObject(ABox.Element);
   if Context is TGpBrowsingContext then
+  begin
     Result := TGpBrowsingContext(Context).FrameViewport(ABox.FrameRect.Width, ABox.FrameRect.Height);
+    Result.OnScroll := RequestRepaint;
+  end;
 end;
 
-function TGpBrowser.FramePaintSource(const ABox: TGpBox; out AScroll: TGpPointF): TGpBox;
+function PaintInfoFor(AView: TGpViewport): TGpViewportPaintInfo;
+begin
+  Result := Default(TGpViewportPaintInfo);
+  Result.Bounds := TGpRectF.Create(0, 0, AView.WidthCss, AView.HeightCss);
+  var Scroll := AView.Scroll;
+  Result.Scroll := TGpPointF.Create(Scroll.Left, Scroll.Top);
+  Result.Root := AView.RootBox;
+  Result.OverflowBody := AView.OverflowBody;
+  for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+    if not AView.Scrollbar(Axis, Result.Scrollbars[Axis]) then
+      Result.Scrollbars[Axis] := Default(TGpScrollbarGeometry);
+end;
+
+function TGpBrowser.FramePaintSource(const ABox: TGpBox; out APaint: TGpViewportPaintInfo): TGpBox;
 begin
   Result := nil;
   var View := ViewportForFrame(ABox);
   if View = nil then
     Exit;
-  var Scroll := View.Scroll;
-  AScroll := TGpPointF.Create(Scroll.Left, Scroll.Top);
+  APaint := PaintInfoFor(View);
   Result := View.RootBox;
 end;
 
 function TGpBrowser.BuildDisplayList: TGpDisplayList;
 begin
-  Result := TGpRender.BuildDisplayList(FViewport.RootBox, FramePaintSource);
+  Result := TGpRender.BuildViewportDisplayList(FViewport.RootBox, PaintInfoFor(FViewport), FramePaintSource);
 end;
 
 function TGpBrowser.ScreenshotPng: RawByteString;
@@ -574,28 +620,211 @@ begin
     CheckTitleAndLocation;
 end;
 
-function TGpBrowser.PointerViewport(var AX, AY: Double): TGpViewport;
+function ScrollbarAt(AView: TGpViewport; AX, AY: Double; out AAxis: TGpScrollAxis;
+  out ABar: TGpScrollbarGeometry): Boolean;
+begin
+  for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+    if AView.Scrollbar(Axis, ABar) and ABar.Track.Contains(AX, AY) then
+    begin
+      AAxis := Axis;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function TGpBrowser.FrameUnderPointer(AView: TGpViewport; var AX, AY: Double): TGpViewport;
 var
   Box: TGpBox;
-  Scroll: TGpScroll;
-  Child: TGpViewport;
+  Bounds: TGpRectF;
+  Axis: TGpScrollAxis;
+  Bar: TGpScrollbarGeometry;
+begin
+  Result := nil;
+  if ScrollbarAt(AView, AX, AY, Axis, Bar) then
+    Exit;
+  Box := AView.HitTest(AX, AY);
+  if (Box = nil) or (Box.FrameRect.Width <= 0) or (Box.FrameRect.Height <= 0) then
+    Exit;
+  Bounds := AView.BoxRectInViewport(Box, Box.FrameRect);
+  if not Bounds.Contains(AX, AY) then
+    Exit;
+  Result := ViewportForFrame(Box);
+  if Result <> nil then
+  begin
+    AX := AX - Bounds.Left;
+    AY := AY - Bounds.Top;
+  end;
+end;
+
+function TGpBrowser.PointerViewport(var AX, AY: Double): TGpViewport;
 begin
   Result := FViewport;
   while True do
   begin
-    Box := Result.HitTest(AX, AY);
-    if Box = nil then
-      Exit;
-    Scroll := Result.Scroll;
-    if not Box.FrameRect.Contains(AX + Scroll.Left, AY + Scroll.Top) then
-      Exit;
-    Child := ViewportForFrame(Box);
+    var Child := FrameUnderPointer(Result, AX, AY);
     if Child = nil then
       Exit;
-    AX := AX + Scroll.Left - Box.FrameRect.Left;
-    AY := AY + Scroll.Top - Box.FrameRect.Top;
     Result := Child;
   end;
+end;
+
+function TGpBrowser.FindWheelTarget(AView: TGpViewport; AX, AY, ADx, ADy: Double;
+  ARefreshLayout: Boolean; out ATarget: TWheelTarget): Boolean;
+var
+  Axis: TGpScrollAxis;
+  Bar: TGpScrollbarGeometry;
+begin
+  if ARefreshLayout then
+    AView.Relayout;
+  var OverScrollbar := ScrollbarAt(AView, AX, AY, Axis, Bar);
+  if not OverScrollbar then
+  begin
+    var ChildX: Double := AX;
+    var ChildY: Double := AY;
+    var Child := FrameUnderPointer(AView, ChildX, ChildY);
+    if (Child <> nil) and FindWheelTarget(Child, ChildX, ChildY, ADx, ADy, ARefreshLayout, ATarget) then
+      Exit(True);
+  end;
+  ATarget.Viewport := AView;
+  ATarget.ClientX := AX;
+  ATarget.ClientY := AY;
+  ATarget.Element := AView.WheelScrollTarget(AX, AY, ADx, ADy, OverScrollbar, ATarget.Scroll);
+  Result := ATarget.Element <> nil;
+end;
+
+function TGpBrowser.DispatchWheel(AX, AY: Double; AWheelDelta: Integer; AHorizontal, ACtrlKey,
+  AAltKey: Boolean): Boolean;
+const
+  WheelDeltaPerNotch = 120;
+  PixelsPerNotch = 100;
+var
+  Target, Current: TWheelTarget;
+begin
+  if (AWheelDelta = 0) or not TGpRectF.Create(0, 0, FViewport.WidthCss, FViewport.HeightCss).Contains(AX, AY) then
+    Exit(False);
+
+  var Delta := -(AWheelDelta / WheelDeltaPerNotch) * PixelsPerNotch;
+  var Init := TGpWheelEventInit.Default;
+  Init.Cancelable := True;
+  Init.ShiftKey := AHorizontal;
+  Init.CtrlKey := ACtrlKey;
+  Init.AltKey := AAltKey;
+  if AHorizontal then
+    Init.DeltaX := Delta
+  else
+    Init.DeltaY := Delta;
+  if not FindWheelTarget(FViewport, AX, AY, Init.DeltaX, Init.DeltaY, False, Target) then
+    Exit(False);
+
+  Init.ClientX := Target.ClientX;
+  Init.ClientY := Target.ClientY;
+  var TargetDocument := Target.Viewport.Document;
+  var DomSerial := GpDomMutationSerial;
+  var Event := TGpWheelEvent.Create('wheel', Init);
+  try
+    Event.MarkTrusted;
+    if not Target.Element.DispatchEvent(Event, True) then
+      Exit(True); // preventDefault consumes the wheel without scrolling
+  finally
+    Event.Free;
+  end;
+
+  // Reacquire after handlers run. This wheel must not move a different scroller,
+  // even if the handler scrolls, removes, or navigates away from the original.
+  if FindWheelTarget(FViewport, AX, AY, Init.DeltaX, Init.DeltaY,
+    GpDomMutationSerial <> DomSerial, Current) and
+    (Current.Viewport.Document = TargetDocument) and (Current.Element = Target.Element) then
+  begin
+    if Current.Element = TargetDocument.ScrollingElement then
+      Current.Viewport.ScrollTo(Current.Scroll.Left, Current.Scroll.Top)
+    else
+      Current.Viewport.ScrollContainerTo(Current.Element, Current.Scroll.Left, Current.Scroll.Top);
+  end;
+  Result := True;
+end;
+
+function TGpBrowser.HandleScrollbar(const AType: string; AX, AY: Double; AButton: Integer): Boolean;
+var
+  View: TGpViewport;
+  Axis: TGpScrollAxis;
+  Bar: TGpScrollbarGeometry;
+  X, Y, AxisOffset, ThumbStart, Travel: Double;
+begin
+  if (AType = 'mouseup') and (AButton = 0) then
+  begin
+    Result := FScrollbarPress.Active;
+    FScrollbarPress.Active := False;
+    Exit;
+  end;
+  if (AType = 'mousemove') and FScrollbarPress.Active then
+  begin
+    Result := True;
+    if not FScrollbarPress.Dragging then
+      Exit;
+    X := FScrollbarPress.Origin.X;
+    Y := FScrollbarPress.Origin.Y;
+    View := PointerViewport(X, Y);
+    Axis := FScrollbarPress.Axis;
+    if (View.Document <> FScrollbarPress.Document) or not View.Scrollbar(Axis, Bar) then
+    begin
+      FScrollbarPress.Dragging := False;
+      Exit;
+    end;
+    var Cur := View.Scroll;
+    if Axis = gpScrollVertical then
+    begin
+      Travel := Bar.Track.Height - Bar.Thumb.Height;
+      AxisOffset := Y + AY - FScrollbarPress.Origin.Y - FScrollbarPress.GrabOffset - Bar.Track.Top;
+      if Travel > 0 then
+        View.ScrollTo(Cur.Left, AxisOffset * Bar.MaxOffset / Travel);
+    end
+    else
+    begin
+      Travel := Bar.Track.Width - Bar.Thumb.Width;
+      AxisOffset := X + AX - FScrollbarPress.Origin.X - FScrollbarPress.GrabOffset - Bar.Track.Left;
+      if Travel > 0 then
+        View.ScrollTo(AxisOffset * Bar.MaxOffset / Travel, Cur.Top);
+    end;
+    Exit;
+  end;
+
+  Result := False;
+  if (AType <> 'mousedown') or (AButton <> 0) then
+    Exit;
+  FScrollbarPress.Active := False;
+  X := AX;
+  Y := AY;
+  View := PointerViewport(X, Y);
+  if not ScrollbarAt(View, X, Y, Axis, Bar) then
+    Exit;
+  FPressedTarget := nil;
+  FScrollbarPress.Active := True;
+  FScrollbarPress.Dragging := Bar.Thumb.Contains(X, Y);
+  FScrollbarPress.Document := View.Document;
+  FScrollbarPress.Axis := Axis;
+  FScrollbarPress.Origin := TGpPointF.Create(AX, AY);
+  if Axis = gpScrollVertical then
+  begin
+    ThumbStart := Bar.Thumb.Top;
+    AxisOffset := Y;
+  end
+  else
+  begin
+    ThumbStart := Bar.Thumb.Left;
+    AxisOffset := X;
+  end;
+  FScrollbarPress.GrabOffset := AxisOffset - ThumbStart;
+  if not FScrollbarPress.Dragging then
+  begin
+    var Direction := 1;
+    if AxisOffset < ThumbStart then
+      Direction := -1;
+    if Axis = gpScrollVertical then
+      View.ScrollByUser(0, Direction * View.HeightCss)
+    else
+      View.ScrollByUser(Direction * View.WidthCss, 0);
+  end;
+  Result := True;
 end;
 
 function TGpBrowser.DispatchPointer(const AType: string; AX, AY: Double;
@@ -604,6 +833,8 @@ var
   X, Y: Double;
   Target: TGpElement;
 begin
+  if HandleScrollbar(AType, AX, AY, AButton) then
+    Exit(True);
   X := AX;
   Y := AY;
   Target := PointerViewport(X, Y).ElementFromPoint(X, Y);

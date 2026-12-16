@@ -121,6 +121,9 @@ procedure Register;
 
 implementation
 
+uses
+  FMX.Platform;
+
 // VK_* values (Winapi.Windows) kept literal: the FMX unit must not
 // depend on the VCL/Winapi key names beyond the platform headers FMX
 // already pulls in; these are the stable Win32 virtual-key codes.
@@ -183,6 +186,7 @@ constructor TGeckoPasBrowserFmx.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   CanFocus := True;
+  AutoCapture := True;
   FBrowser := TGpBrowser.Create(nil, Width, Height);
   FBrowser.OnRepaint := procedure begin Repaint; end;
   FBrowser.OnLoad := procedure
@@ -424,14 +428,17 @@ begin
 end;
 
 procedure TGeckoPasBrowserFmx.MouseWheel(Shift: TShiftState; WheelDelta: Integer; var Handled: Boolean);
+var
+  MouseService: IFMXMouseService;
 begin
-  if Abs(WheelDelta) >= 120 then
-    FBrowser.Window.ScrollBy(0, -(WheelDelta div 120) * 100)
-  else if WheelDelta <> 0 then
-    FBrowser.Window.ScrollBy(0, -WheelDelta);
-  Repaint;
-  Handled := True;
   inherited MouseWheel(Shift, WheelDelta, Handled);
+  if not Handled and (FBrowser <> nil) and
+    TPlatformServices.Current.SupportsPlatformService(IFMXMouseService, MouseService) then
+  begin
+    var Local := ScreenToLocal(MouseService.GetMousePos);
+    Handled := FBrowser.DispatchWheel(Local.X, Local.Y, WheelDelta, ssShift in Shift,
+      ssCtrl in Shift, ssAlt in Shift);
+  end;
 end;
 
 procedure TGeckoPasBrowserFmx.KeyDown(var Key: Word; var KeyChar: WideChar; Shift: TShiftState);

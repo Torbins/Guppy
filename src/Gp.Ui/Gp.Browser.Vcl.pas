@@ -19,7 +19,7 @@ unit Gp.Browser.Vcl;
 interface
 
 uses
-  System.SysUtils, System.Classes, Winapi.Windows, Winapi.Messages, Vcl.Graphics, Vcl.Controls,
+  System.SysUtils, System.Classes, System.Types, Winapi.Windows, Vcl.Graphics, Vcl.Controls,
   Gp.Base, Gp.Types, Gp.Dom, Gp.Browser, Gp.BrowsingContext, Gp.Loader,
   Gp.Viewport, Gp.Render, Gp.RendererVcl, Gp.Window;
 
@@ -63,7 +63,7 @@ type
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
-    procedure WMMouseWheel(var AMessage: TMessage); message WM_MOUSEWHEEL;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure KeyUp(var Key: Word; Shift: TShiftState); override;
   public
@@ -419,14 +419,17 @@ begin
   inherited MouseUp(Button, Shift, X, Y);
 end;
 
-procedure TGeckoPasBrowser.WMMouseWheel(var AMessage: TMessage);
+function TGeckoPasBrowser.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
 begin
+  Result := False;
   if FBrowser <> nil then
   begin
-    FBrowser.Window.ScrollBy(0, -(Smallint(AMessage.WParam shr 16) div 120) * 100);
-    Invalidate;
+    var Local := ScreenToClient(MousePos);
+    Result := FBrowser.DispatchWheel(Local.X, Local.Y, WheelDelta, ssShift in Shift,
+      ssCtrl in Shift, ssAlt in Shift);
   end;
-  AMessage.Result := 1;
+  if not Result then
+    Result := inherited DoMouseWheel(Shift, WheelDelta, MousePos);
 end;
 
 procedure TGeckoPasBrowser.KeyDown(var Key: Word; Shift: TShiftState);

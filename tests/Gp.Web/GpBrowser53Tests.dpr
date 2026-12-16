@@ -304,6 +304,177 @@ begin
   end;
 end;
 
+procedure CheckViewportScrolling;
+const
+  TallMarkup = '<style>body { margin: 0; }</style>' +
+    '<div style="width:250px;height:100px;background-color:#bb0000"></div>' +
+    '<div style="width:250px;height:350px;background-color:#0000bb">' +
+    '<a id="link" href="about:blank">Scrolled link</a></div>' +
+    '<div style="position:fixed;left:0;top:0;width:15px;height:15px;background-color:#00bb00"></div>';
+var
+  Browser: TGpBrowser;
+  Bar, ScrolledBar: TGpScrollbarGeometry;
+  Child: TGpBrowsingContext;
+  View: TGpViewport;
+  Bounds, LinkRect: TGpRectF;
+  Canvas: TGpCanvas;
+  Pixel: TGpRgba;
+  X, Y: Double;
+  Repaints, Bars: Integer;
+begin
+  Browser := TGpBrowser.Create(nil, 200, 100);
+  try
+    Repaints := 0;
+    Browser.OnRepaint := procedure begin Inc(Repaints); end;
+    Check(Browser.LoadHTML('<!doctype html>' + TallMarkup), 'load scrollable page');
+    Repaints := 0;
+    Check(Browser.Viewport.Scrollbar(gpScrollVertical, Bar), 'vertical viewport scrollbar');
+    Check(Browser.DispatchWheel(70, 30, -120) and (Browser.Viewport.Scroll.Top = 100) and
+      (Repaints = 1), 'wheel updates main viewport and requests repaint');
+    Check(Browser.Viewport.Scrollbar(gpScrollVertical, ScrolledBar) and
+      (ScrolledBar.Track.Top = Bar.Track.Top) and (ScrolledBar.Thumb.Top > Bar.Thumb.Top),
+      'track stays in place and thumb follows scroll');
+    Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 200, 100, TGpRgba.Create(255, 255, 255));
+    Pixel := Canvas.Pixel(70, 30);
+    Check((Pixel.R = 0) and (Pixel.G = 0) and (Pixel.B = $BB), 'viewport paint follows scroll');
+    Pixel := Canvas.Pixel(5, 5);
+    Check((Pixel.R = 0) and (Pixel.G = $BB) and (Pixel.B = 0), 'fixed content stays in place');
+    var Link := Browser.Document.GetElementById('link');
+    LinkRect := Browser.Viewport.BoundingRectFor(Link);
+    Check(Browser.Viewport.ElementFromPoint(LinkRect.Left + LinkRect.Width / 2,
+      LinkRect.Top + LinkRect.Height / 2) = Link, 'hit testing follows painted page offset');
+
+    Browser.Resize(200, 101);
+    Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 200, 101, TGpRgba.Create(255, 255, 255));
+    Pixel := Canvas.Pixel(70, 30);
+    Check(Pixel.B = $BB, 'scroll remains applied once after relayout');
+    Check(Browser.Viewport.Scrollbar(gpScrollVertical, Bar), 'vertical bar after resize');
+    X := Bar.Thumb.Left + Bar.Thumb.Width / 2;
+    Y := Bar.Thumb.Top + Bar.Thumb.Height / 2;
+    Browser.DispatchPointer('mousedown', X, Y);
+    Browser.DispatchPointer('mousemove', X, Bar.Track.Bottom + 10, -1);
+    Browser.DispatchPointer('mouseup', X, Bar.Track.Bottom + 10);
+    Check(Browser.Viewport.Scroll.Top = Bar.MaxOffset, 'thumb drag reaches bottom and survives leaving track');
+    Check(Browser.DispatchWheel(70, 30, -120, True) and (Browser.Viewport.Scroll.Left > 0),
+      'horizontal wheel scrolls wide document');
+
+    Check(Browser.LoadHTML('<!doctype html><style>html,body{margin:0}iframe{display:block;border:0}</style>' +
+      '<div style="height:20px"></div><iframe name="viewer" width="160" height="60" srcdoc="' +
+      TallMarkup.Replace('"', '&quot;') + '"></iframe><div style="height:400px"></div>'),
+      'load overflow in both frame and parent');
+    Child := Browser.BrowsingContext.FindByName('viewer');
+    Check(Child <> nil, 'scrollable frame attached');
+    Bounds := Browser.Viewport.BoundingRectFor(Child.FrameElement);
+    View := Child.FrameViewport(Bounds.Width, Bounds.Height);
+    Check(Browser.DispatchWheel(70, 45, -120) and (View.Scroll.Top = 100) and
+      (Browser.Viewport.Scroll.Top = 0), 'wheel scrolls the frame under pointer before its parent');
+    Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 200, 101, TGpRgba.Create(255, 255, 255));
+    Pixel := Canvas.Pixel(70, 50);
+    Check(Pixel.B = $BB, 'frame paint follows wheel');
+    Bars := 0;
+    for var Item in Browser.BuildDisplayList.Items do
+      if (Item.Kind = gpRenderScrollbar) and (Item.Tag = 'v') then
+        Inc(Bars);
+    Check(Bars = 2, 'both document and frame draw their vertical scrollbar');
+    Check(View.Scrollbar(gpScrollVertical, Bar), 'frame scrollbar geometry');
+    X := Bounds.Left + Bar.Track.Left + Bar.Track.Width / 2;
+    Y := Bounds.Top + Bar.Track.Bottom - 1;
+    Browser.DispatchPointer('mousedown', X, Y);
+    Browser.DispatchPointer('mouseup', X, Y);
+    Check(View.Scroll.Top = 100 + View.HeightCss, 'clicking frame track pages its document');
+    View.ScrollTo(0, Bar.MaxOffset);
+    Check(Browser.DispatchWheel(70, 45, -120) and (Browser.Viewport.Scroll.Top = 100),
+      'wheel chains to parent when the frame reaches its edge');
+
+    Check(Browser.LoadHTML('<!doctype html><style>html { overflow:hidden }</style>' + TallMarkup),
+      'load page with hidden viewport overflow');
+    Check(not Browser.DispatchWheel(70, 30, -120) and
+      not Browser.Viewport.Scrollbar(gpScrollVertical, Bar), 'hidden overflow has no wheel scroll or bar');
+
+    Check(Browser.LoadHTML('<!doctype html><style>body { height:100px; overflow:auto }</style>' + TallMarkup),
+      'load page with viewport overflow on body');
+    Check(Browser.DispatchWheel(70, 30, -120), 'body overflow supplies viewport scrolling');
+    Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 200, 101, TGpRgba.Create(255, 255, 255));
+    Pixel := Canvas.Pixel(70, 30);
+    Check(Pixel.B = $BB, 'body overflow does not clip page content a second time');
+  finally
+    Browser.Free;
+  end;
+end;
+
+procedure CheckWheelRouting;
+var
+  Browser: TGpBrowser;
+  Inner, Outer, Leaf, Root: TGpElement;
+  InnerCount, OuterCount, RootCount, LeafCount, OuterCaptureCount, OuterScrollCount: Integer;
+  Canvas: TGpCanvas;
+begin
+  Browser := TGpBrowser.Create(nil, 230, 140);
+  try
+    Check(Browser.LoadHTML('<!doctype html><style>body { margin:0 }' +
+      '#outer { overflow:auto; width:140px; height:100px }' +
+      '#inner { position:relative; overflow:auto; width:100px; height:60px }</style>' +
+      '<div id="outer"><div id="inner"><div id="leaf" style="height:60px;background-color:#bb0000"></div>' +
+      '<div style="position:absolute;left:0;top:60px;width:100px;height:50px;background-color:#0000bb">' +
+      '</div></div><div style="height:200px"></div></div>' +
+      '<div style="height:400px"></div>'), 'load nested scroll containers');
+    Inner := Browser.Document.GetElementById('inner');
+    Outer := Browser.Document.GetElementById('outer');
+    Leaf := Browser.Document.GetElementById('leaf');
+    Root := Browser.Document.ScrollingElement;
+    InnerCount := 0;
+    OuterCount := 0;
+    RootCount := 0;
+    LeafCount := 0;
+    OuterCaptureCount := 0;
+    OuterScrollCount := 0;
+    Check((Inner.ScrollTopMax = 50) and (Outer.ScrollTopMax = 160), 'nested scroll ranges exclude clipped contents');
+    Leaf.AddEventListener('wheel', procedure(const E: TGpEvent) begin Inc(LeafCount); end);
+    Outer.AddEventListener('wheel', procedure(const E: TGpEvent) begin Inc(OuterCaptureCount); end, True);
+    Outer.AddEventListener('wheel', procedure(const E: TGpEvent) begin Inc(OuterCount); end);
+    Outer.AddEventListener('scroll', procedure(const E: TGpEvent) begin Inc(OuterScrollCount); end);
+    Root.AddEventListener('wheel', procedure(const E: TGpEvent) begin Inc(RootCount); end);
+    Inner.AddEventListener('wheel',
+      procedure(const E: TGpEvent)
+      begin
+        Check((E is TGpWheelEvent) and (E.Target = Inner) and (E.CurrentTarget = Inner) and
+          E.IsTrusted and not E.Bubbles, 'wheel is delivered only to the selected scroller');
+        Check((Abs(TGpWheelEvent(E).DeltaY) = 100) and (TGpWheelEvent(E).DeltaMode = 0) and
+          (TGpWheelEvent(E).ClientX = 30) and (TGpWheelEvent(E).ClientY = 30), 'wheel payload');
+        Inc(InnerCount);
+        Inner.SetAttribute('data-wheel-count', IntToStr(InnerCount));
+      end);
+
+    Browser.EvalJS('var wheelSeen; document.getElementById("inner").addEventListener("wheel", function(e) {' +
+      'wheelSeen = e.target.id + ":" + e.deltaY; e.preventDefault(); }, {once:true});');
+    Check(Browser.DispatchWheel(30, 30, -120) and
+      (Browser.EvalJS('wheelSeen') = 'inner:100') and (Inner.ScrollTop = 0) and
+      (Outer.ScrollTop = 0), 'canceling selected wheel prevents fallback and scrolling');
+
+    Check(Browser.DispatchWheel(30, 30, -120) and (Inner.ScrollTop = 50) and (Outer.ScrollTop = 0) and
+      (InnerCount = 2) and (OuterCount = 0) and (LeafCount = 0) and (OuterCaptureCount = 0) and
+      (OuterScrollCount = 0), 'overshoot is clamped without notifying or scrolling its parent');
+    Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 230, 140, TGpRgba.Create(255, 255, 255));
+    Check(Canvas.Pixel(30, 30).B = $BB, 'wheel moves painted content inside overflow container');
+
+    Check(Browser.DispatchWheel(30, 30, 120) and (Inner.ScrollTop = 0) and (InnerCount = 3) and
+      (OuterCount = 0), 'at the bottom, reversing direction still scrolls the inner element');
+    Check(not Browser.DispatchWheel(30, 30, 120) and (InnerCount = 3) and (OuterCount = 0) and
+      (RootCount = 0), 'no wheel recipient when all scrollers are at the leading edge');
+
+    Browser.DispatchWheel(30, 30, -120);
+    Check(Browser.DispatchWheel(30, 30, -120) and (Inner.ScrollTop = 50) and
+      (Outer.ScrollTop = 100) and (InnerCount = 4) and (OuterCount = 1) and
+      (RootCount = 0), 'following downward event goes only to the parent');
+    Browser.DispatchWheel(30, 30, -120);
+    Check((Outer.ScrollTop = 160) and (RootCount = 0), 'parent consumes the event that reaches its end');
+    Check(Browser.DispatchWheel(30, 30, -120) and (Browser.Viewport.Scroll.Top = 100) and
+      (OuterCount = 2) and (RootCount = 1), 'viewport receives the next event after parent reaches its end');
+  finally
+    Browser.Free;
+  end;
+end;
+
 var
   LoadCount, ReadyCount, ProgressCount: Integer;
   LastLocation, LastTitle, LastError, LastConsole: string;
@@ -483,6 +654,8 @@ begin
 
     CheckNamedFrame(Loader);
     CheckLocalImages;
+    CheckViewportScrolling;
+    CheckWheelRouting;
 
     // Own-loader browser: file: URLs load by default (53 fix); the
     // AllowLocalFileAccess toggle re-denies them.

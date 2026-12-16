@@ -950,7 +950,8 @@ type
     // that position; setting nil deactivates it (listener removed).
     procedure SetEventHandler(const AType: string; const AHandler: TGpEventHandler);
     function GetEventHandler(const AType: string): TGpEventHandler;
-    function DispatchEvent(const AEvent: TGpEvent): Boolean; // False if cancelable+defaultPrevented
+    // Target-only dispatch skips both ancestor phases. False if default is canceled.
+    function DispatchEvent(const AEvent: TGpEvent; ATargetOnly: Boolean = False): Boolean;
     function ParentEventTarget: TGpEventTarget; virtual;
     // Event-aware parent in the dispatch path: shadow roots cross to
     // their host only for composed events (28.c). Default: ParentEventTarget.
@@ -1719,7 +1720,7 @@ begin
   end;
 end;
 
-function TGpEventTarget.DispatchEvent(const AEvent: TGpEvent): Boolean;
+function TGpEventTarget.DispatchEvent(const AEvent: TGpEvent; ATargetOnly: Boolean): Boolean;
 var
   Path: TArray<TGpEventTarget>;
   P: TGpEventTarget;
@@ -1735,7 +1736,9 @@ begin
   // shadow roots cross to their host only for composed events (28.c),
   // and the window target tops the path (28.d)
   Path := nil;
-  P := Self;
+  P := nil;
+  if not ATargetOnly then
+    P := Self;
   while P <> nil do
   begin
     var Next := P.ParentEventTargetForEvent(AEvent);

@@ -318,6 +318,7 @@ type
     FEventTargetProto: IGpJsObject;
     FEventProto: IGpJsObject;
     FCustomEventProto: IGpJsObject;
+    FWheelEventProto: IGpJsObject;
     FClassListProto: IGpJsObject;
     FStyleProto: IGpJsObject;
     FNodeListProto: IGpJsObject;
@@ -1315,6 +1316,8 @@ begin
   end;
   if AEvent is TGpCustomEvent then
     Proto := FCustomEventProto
+  else if AEvent is TGpWheelEvent then
+    Proto := FWheelEventProto
   else
     Proto := FEventProto;
   Obj := NewObj(Proto);
@@ -2199,6 +2202,28 @@ begin
       for I := 0 to High(Path) do
         Items[I] := WrapTargetObj(Path[I]);
       AResult := ArrayOf(Items);
+    end
+    else if E is TGpWheelEvent then
+    begin
+      var Wheel := TGpWheelEvent(E);
+      if N = 'deltaX' then
+        AResult := TGpJsValue.MakeNumber(Wheel.DeltaX)
+      else if N = 'deltaY' then
+        AResult := TGpJsValue.MakeNumber(Wheel.DeltaY)
+      else if N = 'deltaZ' then
+        AResult := TGpJsValue.MakeNumber(Wheel.DeltaZ)
+      else if N = 'deltaMode' then
+        AResult := TGpJsValue.MakeNumber(Wheel.DeltaMode)
+      else if N = 'clientX' then
+        AResult := TGpJsValue.MakeNumber(Wheel.ClientX)
+      else if N = 'clientY' then
+        AResult := TGpJsValue.MakeNumber(Wheel.ClientY)
+      else if N = 'shiftKey' then
+        AResult := TGpJsValue.MakeBoolean(Wheel.ShiftKey)
+      else if N = 'ctrlKey' then
+        AResult := TGpJsValue.MakeBoolean(Wheel.CtrlKey)
+      else if N = 'altKey' then
+        AResult := TGpJsValue.MakeBoolean(Wheel.AltKey);
     end;
   end;
 end;
@@ -3023,6 +3048,7 @@ begin
   FEventTargetProto := NewObj(ObjProto);
   FEventProto := NewObj(ObjProto);
   FCustomEventProto := NewObj(FEventProto);
+  FWheelEventProto := NewObj(FEventProto);
   FClassListProto := NewObj(ObjProto);
   FStyleProto := NewObj(ObjProto);
   FNodeListProto := NewObj(ObjProto);
@@ -3372,6 +3398,8 @@ begin
         H.Event.ReturnValue := ArgAt(AArgs, 0).ToBoolean;
     end);
   DefGetter(FCustomEventProto, 'detail', EventGetterFor('detail'));
+  for Name in ['deltaX', 'deltaY', 'deltaZ', 'deltaMode', 'clientX', 'clientY', 'shiftKey', 'ctrlKey', 'altKey'] do
+    DefGetter(FWheelEventProto, Name, EventGetterFor(Name));
 
   DefMethod(FEventProto, 'preventDefault',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
