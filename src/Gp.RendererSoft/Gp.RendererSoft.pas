@@ -815,6 +815,7 @@ var
   ZS: TZDecompressionStream;
   Buf: array[0..8191] of Byte;
   NRead, RowBytes, Bpp, X, Y: Integer;
+  ExpectedSize, PackedRowBytes: Int64;
   PrevRow, CurRow: TBytes;
   FType, LeftB, UpB, UpLeftB, P: Integer;
   function SampleRaw(const ARow, AChan: Integer): Integer;
@@ -860,11 +861,10 @@ begin
   if (ABytes[4] <> $0D) or (ABytes[5] <> $0A) or (ABytes[6] <> $1A) or (ABytes[7] <> $0A) then Exit;
   W := 0; H := 0; Depth := 8; ColorType := 6; Interlace := 0;
   Pos := 8;
-  while Pos + 12 <= Length(ABytes) do
+  while Pos <= Length(ABytes) - 12 do
   begin
     Len := PngBe32At(ABytes, Pos);
-    if Len < 0 then Exit;
-    if Pos + 8 + Len > Length(ABytes) then Exit;
+    if (Len < 0) or (Len > Length(ABytes) - Pos - 12) then Exit;
     if PngChunkIs(ABytes, Pos + 4, 'IHDR') and (Len >= 13) then
     begin
       W := PngBe32At(ABytes, Pos + 8);
@@ -876,14 +876,16 @@ begin
     else if PngChunkIs(ABytes, Pos + 4, 'PLTE') then
     begin
       SetLength(Palette, Len);
-      Move(ABytes[Pos + 8], Palette[0], Len);
+      if Len > 0 then
+        Move(ABytes[Pos + 8], Palette[0], Len);
     end
     else if PngChunkIs(ABytes, Pos + 4, 'tRNS') then
     begin
       SetLength(Trns, Len);
-      Move(ABytes[Pos + 8], Trns[0], Len);
+      if Len > 0 then
+        Move(ABytes[Pos + 8], Trns[0], Len);
     end
-    else if PngChunkIs(ABytes, Pos + 4, 'IDAT') then
+    else if (Len > 0) and PngChunkIs(ABytes, Pos + 4, 'IDAT') then
     begin
       NRead := Length(Idat);
       SetLength(Idat, NRead + Len);
@@ -893,7 +895,7 @@ begin
       Break;
     Pos := Pos + 8 + Len + 4;
   end;
-  if (W <= 0) or (H <= 0) or (Interlace <> 0) then Exit;
+  if (W <= 0) or (H <= 0) or (Interlace <> 0) or (Length(Idat) = 0) then Exit;
   case ColorType of
     0: Channels := 1;
     2: Channels := 3;
@@ -905,33 +907,41 @@ begin
   end;
   if not (Depth in [1, 2, 4, 8, 16]) then Exit;
   if (ColorType = 3) and (Length(Palette) = 0) then Exit;
+  PackedRowBytes := (Int64(W) * Channels * Depth + 7) div 8;
+  if (PackedRowBytes + 1 > High(Integer) div H) or
+    (Int64(W) * H > High(Integer) div SizeOf(TGpRgba)) then Exit;
+  ExpectedSize := (PackedRowBytes + 1) * H;
+  RowBytes := Integer(PackedRowBytes);
+  Bpp := Max(1, (Channels * Depth + 7) div 8);
   Raw := nil;
   MS := TMemoryStream.Create;
   try
-    if Length(Idat) > 0 then
-      MS.WriteBuffer(Idat[0], Length(Idat));
-    MS.Position := 0;
-    ZS := TZDecompressionStream.Create(MS);
     try
-      repeat
-        NRead := ZS.Read(Buf, SizeOf(Buf));
-        if NRead > 0 then
-        begin
-          var OldLen := Length(Raw);
-          SetLength(Raw, OldLen + NRead);
-          Move(Buf[0], Raw[OldLen], NRead);
-        end;
-      until NRead = 0;
-    finally
-      ZS.Free;
+      MS.WriteBuffer(Idat[0], Length(Idat));
+      MS.Position := 0;
+      ZS := TZDecompressionStream.Create(MS);
+      try
+        repeat
+          NRead := ZS.Read(Buf, SizeOf(Buf));
+          if NRead > 0 then
+          begin
+            var OldLen := Length(Raw);
+            if NRead > ExpectedSize - OldLen then
+              Exit;
+            SetLength(Raw, OldLen + NRead);
+            Move(Buf[0], Raw[OldLen], NRead);
+          end;
+        until NRead = 0;
+      finally
+        ZS.Free;
+      end;
+    except
+      Exit; // corrupt zlib stream: decode failure
     end;
-  except
-    Exit; // corrupt zlib stream: decode failure (no exception escapes)
+  finally
+    MS.Free;
   end;
-  MS.Free;
-  RowBytes := (W * Channels * Depth + 7) div 8;
-  Bpp := Max(1, (Channels * Depth + 7) div 8);
-  if Length(Raw) < (RowBytes + 1) * H then Exit;
+  if Length(Raw) <> ExpectedSize then Exit;
   SetLength(APixels, W * H);
   PrevRow := nil;
   SetLength(PrevRow, RowBytes);

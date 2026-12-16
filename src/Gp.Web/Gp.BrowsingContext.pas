@@ -203,6 +203,7 @@ type
     procedure FirePageHide(ADocument: TGpDocument; APersisted: Boolean);
     function BeforeUnloadCancelled(ADocument: TGpDocument): Boolean;
     procedure LoadStylesheets(ADocument: TGpDocument);
+    procedure LoadImages(ADocument: TGpDocument);
     procedure ExecuteScripts(ADocument: TGpDocument; AClass: Integer);
     procedure RunLoadPipeline(ADocument: TGpDocument);
     function ScriptingEnabled: Boolean;
@@ -888,6 +889,40 @@ begin
     ADocument.SheetForElement(El);
 end;
 
+procedure TGpBrowsingContext.LoadImages(ADocument: TGpDocument);
+var
+  Images: TGpHTMLCollection;
+  Element: TGpElement;
+  Src: string;
+  Url: TGpUrl;
+  Bytes: TBytes;
+  Res: TGpLoadResult;
+begin
+  Images := ADocument.GetElementsByTagName('img');
+  try
+    for Element in Images do
+    begin
+      if not (Element is TGpHTMLImageElement) or
+        (Trim(Element.GetAttributeOrDefault('src', '')) = '') then
+        Continue;
+      Src := TGpHTMLImageElement(Element).Src;
+      if not TGpUrl.TryParse(Src, Url) or
+        not (Url.SchemeKind in [gpUrlSchemeFile, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeBlob]) then
+        Continue; // layout decodes inline data: URLs directly
+      if ADocument.TryGetImageResource(Src, Bytes) then
+        Continue;
+      Res := FLoader.Load(Src);
+      if Res.IsOk and Res.Value.IsImage and (Res.Value.StatusCode div 100 = 2) then
+        Bytes := Res.Value.Body
+      else
+        Bytes := nil;
+      ADocument.StoreImageResource(Src, Bytes);
+    end;
+  finally
+    Images.Free;
+  end;
+end;
+
 function PipelineIsJavaScriptType(const AType: string): Boolean;
 var
   E: string;
@@ -977,6 +1012,7 @@ begin
   ExecuteScripts(ADocument, GpScriptDefer);
   SyncFrames;
   FireDOMContentLoaded(ADocument);
+  LoadImages(ADocument);
   NotifyProgress(ADocument, gpLoadPhaseInteractive, -1, -1);
   if FFrameViewport <> nil then
     FFrameViewport.Relayout;
@@ -1046,6 +1082,7 @@ begin
     Doc.Referrer := AOptions.Referrer;
   CommitDocument(Doc, CurrentUrl, True);
   SyncFrames;
+  LoadImages(Doc);
   NotifyFrameChange;
   Result := TGpNavResult.Ok(Doc);
 end;

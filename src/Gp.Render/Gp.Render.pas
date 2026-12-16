@@ -25,7 +25,7 @@ type
     gpRenderClip,      // 37.g: clip rect of an overflow-clipping box (painters may ignore staged)
     gpRenderSvgShape,  // 37.j: SVG shape with Rect=bounds, Points=paint points
     gpRenderText,      // 39.b: Rect=placed fragment, Text/Glyphs/Advances=shaped run
-    gpRenderImage,     // 39.c: Rect=content rect, ImageBytes=data: payload ('' bytes for non-data src)
+    gpRenderImage,     // 39.c: Rect=content rect, ImageBytes=encoded image
     gpRenderClipEnd,   // 39.d: ends the subtree clipped by the matching gpRenderClip
     gpRenderOpacityGroup, // 39.d: begin group; Opacity field; matching gpRenderOpacityEnd
     gpRenderOpacityEnd,   // 39.d: end opacity group
@@ -83,7 +83,7 @@ type
     DecorationThicknessPx: Double;   // 0 = painter default (1px staged)
     UnderlineOffsetPx: Double;       // resolved from text-underline-offset
     // 39.c image (gpRenderImage only)
-    ImageBytes: TBytes;   // decoded data: payload; nil for non-data: src
+    ImageBytes: TBytes;   // encoded resource bytes; nil if unavailable
     Src: string;
     ObjectFit: string;    // computed object-fit (painters stage 'fill')
     // 39.d corner radii (TLh,TLv,TRh,TRv,BRh,BRv,BLh,BLv px, scaled to fit);
@@ -910,64 +910,6 @@ begin
       LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)),
       ATotal, AHasTotal, nil);
   end;
-end;
-
-function DecodeBase64BytesLocal(const S: string): TBytes;
-var
-  Acc, NBits, I, V: Integer;
-  Ch: Char;
-begin
-  Result := nil;
-  Acc := 0;
-  NBits := 0;
-  for I := 1 to Length(S) do
-  begin
-    Ch := S[I];
-    if Ch = '=' then
-      Break;
-    V := -1;
-    if (Ch >= 'A') and (Ch <= 'Z') then
-      V := Ord(Ch) - Ord('A')
-    else if (Ch >= 'a') and (Ch <= 'z') then
-      V := Ord(Ch) - Ord('a') + 26
-    else if (Ch >= '0') and (Ch <= '9') then
-      V := Ord(Ch) - Ord('0') + 52
-    else if Ch = '+' then
-      V := 62
-    else if Ch = '/' then
-      V := 63;
-    if V < 0 then
-      Continue;
-    Acc := (Acc shl 6) or V;
-    Inc(NBits, 6);
-    if NBits >= 8 then
-    begin
-      Dec(NBits, 8);
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := Byte((Acc shr NBits) and $FF);
-    end;
-  end;
-end;
-
-// 39.c: data: payload bytes for an <img> src (nil for staged-out sources:
-// non-base64 data:, file:, http(s): — loader resolution is a later step)
-function ImageBytesOf(const ABox: TGpBox): TBytes;
-var
-  Src, Low: string;
-  CommaPos: Integer;
-begin
-  Result := nil;
-  if (ABox.Element = nil) or (not ABox.Element.GetAttribute('src', Src)) then
-    Exit;
-  Low := AsciiLowerLocal(Trim(Src));
-  if Copy(Low, 1, 5) <> 'data:' then
-    Exit;
-  CommaPos := Pos(',', Src);
-  if CommaPos = 0 then
-    Exit;
-  if Pos(';base64', AsciiLowerLocal(Copy(Src, 1, CommaPos))) = 0 then
-    Exit;
-  Result := DecodeBase64BytesLocal(Copy(Src, CommaPos + 1, MaxInt));
 end;
 
 // content rect of a replaced box (border + padding inset; staged like
@@ -1965,7 +1907,7 @@ begin
       TotalM, HasTotal, Radius);
   end;
   // 39.c image: <img> replaced boxes paint their content rect
-  if (ABox.Kind = gpBoxReplaced) and (Tag = 'img') then
+  if Tag = 'img' then
   begin
     var ImgSrc: string := '';
     if ABox.Element <> nil then
@@ -1974,7 +1916,7 @@ begin
     if Fit = '' then
       Fit := 'fill';
     AppendStamped(AOut, TGpRenderItem.CreateImage(ContentRectOf(ABox), Trim(ImgSrc),
-      ImageBytesOf(ABox), Fit), TotalM, HasTotal, Radius);
+      ABox.ImageBytes, Fit), TotalM, HasTotal, Radius);
   end;
   // 39.e input/textarea selection highlight + caret (inside any clip)
   if (ABox.Kind = gpBoxReplaced) and ((Tag = 'input') or (Tag = 'textarea')) then

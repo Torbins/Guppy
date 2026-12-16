@@ -1720,6 +1720,7 @@ type
     FCachedSheets: TArray<TObject>;
     FCachedSheetSources: TArray<string>;
     FImportResolver: TGpImportResolver; // nil = @import unresolved (30.b)
+    FImageResources: TDictionary<string, TBytes>;
     // W1
     FImplementation: TGpDOMImplementation; // owned, lazy
     FCollections: array[0..7] of TGpHTMLCollection; // owned, lazy (images..applets)
@@ -1782,6 +1783,10 @@ type
     // @import resolver used when (re)building <style> sheets (30.b);
     // assign before first StyleSheets/computed-style access.
     property ImportResolver: TGpImportResolver read FImportResolver write FImportResolver;
+    // Encoded image subresources, keyed by their resolved request URL.
+    // A nil body records a failed request. Callers treat the bytes as read-only.
+    function TryGetImageResource(const AUrl: string; out ABytes: TBytes): Boolean;
+    procedure StoreImageResource(const AUrl: string; const ABytes: TBytes);
     { Parser-facing: called by the tree builder when parsing finishes.
       DocumentElement/Title/Head/Body are computed live, so this is a no-op. }
     procedure FinishParsing;
@@ -9673,7 +9678,21 @@ begin
   FCachedSheets := nil;
   FCachedSheetElements := nil;
   FCachedSheetSources := nil;
+  FImageResources.Free;
   inherited Destroy;
+end;
+
+function TGpDocument.TryGetImageResource(const AUrl: string; out ABytes: TBytes): Boolean;
+begin
+  ABytes := nil;
+  Result := (FImageResources <> nil) and FImageResources.TryGetValue(AUrl, ABytes);
+end;
+
+procedure TGpDocument.StoreImageResource(const AUrl: string; const ABytes: TBytes);
+begin
+  if FImageResources = nil then
+    FImageResources := TDictionary<string, TBytes>.Create;
+  FImageResources.AddOrSetValue(AUrl, ABytes);
 end;
 
 function TGpDocument.GetWindowTarget: TGpEventTarget;

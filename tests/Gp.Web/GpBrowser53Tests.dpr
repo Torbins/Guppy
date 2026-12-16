@@ -209,6 +209,101 @@ begin
   end;
 end;
 
+procedure CheckLocalImages;
+var
+  Dir, MainPath, FramePath, ImagePath, BadPath, BaseUrl: string;
+  Image: RawByteString;
+  Stream: TFileStream;
+  Browser: TGpBrowser;
+  List: TGpDisplayList;
+  Canvas: TGpCanvas;
+  Pixel: TGpRgba;
+  FoundLogo, FoundScaled, FoundFrame, FoundMissing: Boolean;
+begin
+  Dir := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  TDirectory.CreateDirectory(Dir);
+  MainPath := TPath.Combine(Dir, 'index.html');
+  FramePath := TPath.Combine(Dir, 'section.html');
+  ImagePath := TPath.Combine(Dir, 'logo file.png');
+  BadPath := TPath.Combine(Dir, 'incomplete.png');
+  BaseUrl := 'file:///' + StringReplace(MainPath, '\', '/', [rfReplaceAll]);
+  try
+    Image := TGpCanvas.Create(10, 6, TGpRgba.Create(234, 17, 91)).ToPNG;
+    Stream := TFileStream.Create(ImagePath, fmCreate);
+    try
+      Stream.WriteBuffer(Image[1], Length(Image));
+    finally
+      Stream.Free;
+    end;
+    Stream := TFileStream.Create(BadPath, fmCreate);
+    try
+      Stream.WriteBuffer(Image[1], 33); // PNG header, no pixel data
+    finally
+      Stream.Free;
+    end;
+    TFile.WriteAllText(MainPath, '<!doctype html><body style="margin:0">' +
+      '<img src="logo%20file.png" style="float:left">' +
+      '<img src="logo%20file.png" width="20">' +
+      '<img src="missing.png" width="5" height="5">' +
+      '<img src="incomplete.png" width="5" height="5">' +
+      '<iframe src="section.html" width="50" height="40"></iframe>');
+    TFile.WriteAllText(FramePath, '<!doctype html><body style="margin:0">' +
+      '<img src="./logo%20file.png">');
+
+    Browser := TGpBrowser.Create(nil, 240, 120);
+    try
+      Check(Browser.Navigate(BaseUrl), 'navigate to local image fixture');
+      List := Browser.BuildDisplayList;
+      Canvas := TGpRendererSoft.Render(List, 240, 120, TGpRgba.Create(255, 255, 255));
+      FoundLogo := False;
+      FoundScaled := False;
+      FoundFrame := False;
+      FoundMissing := False;
+      for var Item in List.Items do
+      begin
+        if Item.Kind <> gpRenderImage then
+          Continue;
+        if Item.Src = 'missing.png' then
+        begin
+          FoundMissing := Length(Item.ImageBytes) = 0;
+          Continue;
+        end;
+        if Item.Src = 'incomplete.png' then
+          Continue;
+        Check(Length(Item.ImageBytes) = Length(Image), 'image bytes delivered to painter');
+        Pixel := Canvas.Pixel(Trunc(Item.Rect.Left + Item.Rect.Width / 2),
+          Trunc(Item.Rect.Top + Item.Rect.Height / 2));
+        Check((Pixel.R = 234) and (Pixel.G = 17) and (Pixel.B = 91), 'loaded image paints its pixels');
+        if Item.Src = './logo%20file.png' then
+          FoundFrame := (Item.Rect.Width = 10) and (Item.Rect.Height = 6)
+        else if Item.Rect.Width = 20 then
+          FoundScaled := Item.Rect.Height = 12
+        else
+          FoundLogo := (Item.Rect.Width = 10) and (Item.Rect.Height = 6);
+      end;
+      Check(FoundLogo and FoundScaled and FoundFrame and FoundMissing,
+        'floated, scaled, frame-relative and missing images');
+
+      Browser.AllowLocalFileAccess := False;
+      Check(Browser.LoadHTML('<img src="logo%20file.png" width="10" height="6">', BaseUrl),
+        'local image denial does not fail HTML load');
+      FoundMissing := False;
+      for var Item in Browser.BuildDisplayList.Items do
+        if Item.Kind = gpRenderImage then
+          FoundMissing := Length(Item.ImageBytes) = 0;
+      Check(FoundMissing, 'image loader honors file access policy');
+    finally
+      Browser.Free;
+    end;
+  finally
+    DeleteFile(BadPath);
+    DeleteFile(ImagePath);
+    DeleteFile(FramePath);
+    DeleteFile(MainPath);
+    RemoveDir(Dir);
+  end;
+end;
+
 var
   LoadCount, ReadyCount, ProgressCount: Integer;
   LastLocation, LastTitle, LastError, LastConsole: string;
@@ -387,6 +482,7 @@ begin
     end;
 
     CheckNamedFrame(Loader);
+    CheckLocalImages;
 
     // Own-loader browser: file: URLs load by default (53 fix); the
     // AllowLocalFileAccess toggle re-denies them.
