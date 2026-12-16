@@ -19,6 +19,8 @@ uses
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
+  Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
   Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',

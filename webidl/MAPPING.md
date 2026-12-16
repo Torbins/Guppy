@@ -243,11 +243,11 @@ stopPropagation between them stops the second group).
 | Animation, Transition, Close, Command, Composition, ContentVisibilityAutoStateChange, Drag, Error, FormData, HashChange, Message, PageReveal, PageSwap, PopState, PromiseRejection, Storage, Text, Toggle, Track, BeforeUnload, Key events | `TGp…Event` (`Gp.Events`) with `TGp…EventInit` records | constructors + legacy `init…Event` methods; `document.createEvent` accepts the spec's legacy names for them | object members (`any`, CSSAnimation, DataTransfer, FormData, MessagePort, Storage, ViewTransition, tracks) are non-owning `TObject` until their W steps / JS values |
 | `Touch` / `TouchList` / `TouchEvent` | `TGpTouch` / `TGpTouchList` / `TGpTouchEvent` | value object; list; event owns its three lists (not the touches) | — |
 
-## CSSOM and fonts (PLAN W4)
+## CSSOM and fonts (PLAN W4/W5)
 
 | WebIDL | Delphi type | Real behavior | Staged (presence only) |
 |---|---|---|---|
-| `CSS` namespace | `TGpCssGlobal` (`Gp.Cssom`) | `supports`, `supportsPropertyValue`, `escape`, `registerProperty` real | `highlights` nil (W13); Typed OM factories return nil (W5) |
+| `CSS` namespace | `TGpCssGlobal` (`Gp.Cssom`) | `supports`, `supportsPropertyValue`, `escape`, `registerProperty` real | `highlights` nil (W13) |
 | `CSSRule` | `TGpCssRule` (`Gp.Css`) | `type`, `cssText`, `parentRule`, `parentStyleSheet` | `supportsDeclarations` (chrome-only) |
 | `CSSStyleRule` | `TGpCssStyleRule` (`Gp.Css`) | `selectorText`, `cssText`, `cssRules`/`insertRule`/`deleteRule` (nested), `keyText` (keyframe blocks), `styleMap` (nil stub) | `selectorCount`/`selectorTextAt`/… (Chrome-only) |
 | `CSSAtRule` variants (media/supports/container/scope/starting-style/import/font-face/keyframes/layer/namespace/page/property/…) | `TGpCssAtRule` (`Gp.Css`) | `type`, `cssText`, `conditionText`, `href`/`layerName`/`supportsText` (import), `name`/`cssRules`/`insertRule`/`deleteRule`/`appendRule`/`deleteRule(select)`/`findRule` (keyframes), descriptor-block `Style`, `selectorText` (page), `fontFamily`/`valueText` (font-feature-values), `containerName`/`containerQuery`/`Conditions` (container), `namespaceURI`/`prefix`, `syntax`/`inherits`/`initialValue` (property), `navigation`/`types` (view-transition) | `queryContainerFor`/`queryConditionMatchesElement` (Chrome-only) |
@@ -262,8 +262,31 @@ stopPropagation between them stops the second group).
 | `FontFaceSet` | `TGpCssFontFaceSet` (`Gp.Cssom`) | `size`/`status`/`ready`/`onloading*`/`add`/`has`/`delete`/`clear`/`entries`/`values`/`forEach`/`load`/`check` | constructor, `onloading*` attributes are `TGpEventHandler` |
 | `FontFaceSetIterator` | `TGpCssFontFaceSetIterator` (`Gp.Cssom`) | `next` | — |
 | `FontFaceSetLoadEvent` | `TGpCssFontFaceSetLoadEvent` (`Gp.Cssom`) | `fontfaces` | — |
-| `StyleSheet` | `TGpCssStyleSheet` (`Gp.Css`) | `type`/`href`/`ownerNode`/`parentStyleSheet`/`title`/`media`/`disabled` | `sourceMapURL`/`sourceURL`/`associatedDocument`/`constructed` (Chrome-only) |
+| `StyleSheet` | `TGpCssStyleSheet` (`Gp.Css`) | `type`/`href`/`title`/`disabled`/`media`/`ownerRule`/`parentStyleSheet`/`ownerNode`/`cssRules`/`insertRule`/`deleteRule`/`replaceSync`/`replace` promise / `addRule`/`removeRule` | `rules`/`addRule` (WebKit alias), `parsingMode`, `ownerRule` binary name |
 | `StyleSheetList` | (document-owned `TGpStyleSheetList` in `Gp.Dom`, exposed as `TObject`) | `length`/`item` | — |
+| `CSSStyleValue` | `TGpCSSStyleValue` (`Gp.CssTypedOM`) | `CssText`, `Parse`, `ParseAll` | — |
+| `CSSNumericValue` | `TGpCSSNumericValue` (`Gp.CssTypedOM`) | `add`/`sub`/`mul`/`div`/`min`/`max`/`equals`/`to`/`toSum`/`type`/`Parse` | — |
+| `CSSUnitValue` | `TGpCSSUnitValue` (`Gp.CssTypedOM`) | `value`/`unit` constructor | — |
+| `CSSMathValue` | `TGpCSSMathValue` (`Gp.CssTypedOM`) | `operator` | — |
+| `CSSMathSum/Product/Min/Max` | `TGpCSSMathSum/Product/Min/Max` (`Gp.CssTypedOM`) | `values` | — |
+| `CSSMathNegate/Invert` | `TGpCSSMathNegate/Invert` (`Gp.CssTypedOM`) | `value` | — |
+| `CSSMathClamp` | `TGpCSSMathClamp` (`Gp.CssTypedOM`) | `lower`/`value`/`upper` | — |
+| `CSSColorValue` | `TGpCSSColorValue` (`Gp.CssTypedOM`) | `Parse` | — |
+| `CSSColor` | `TGpCSSColor` (`Gp.CssTypedOM`) | `colorSpace`/`channels`/`alpha` | — |
+| `CSSRGB/HSL/HWB/Lab/LCh/OKLab/OKLCh` | `TGpCSSRGB/HSL/HWB/Lab/LCh/OKLab/OKLCh` (`Gp.CssTypedOM`) | component attributes + `alpha` | — |
+| `CSSKeywordValue` | `TGpCSSKeywordValue` (`Gp.CssTypedOM`) | `value` | — |
+| `CSSImageValue` | `TGpCSSImageValue` (`Gp.CssTypedOM`) | — | — |
+| `CSSUnparsedValue` | `TGpCSSUnparsedValue` (`Gp.CssTypedOM`) | `length`/`item` | — |
+| `CSSVariableReferenceValue` | `TGpCSSVariableReferenceValue` (`Gp.CssTypedOM`) | `variable`/`fallback` | — |
+| `CSSTransformComponent` | `TGpCSSTransformComponent` (`Gp.CssTypedOM`) | `cssText`/`is2D`/`toMatrix` | — |
+| `CSSTransformValue` | `TGpCSSTransformValue` (`Gp.CssTypedOM`) | `length`/`item`/`is2D`/`toMatrix` | — |
+| `CSSMatrixComponent` | `TGpCSSMatrixComponent` (`Gp.CssTypedOM`) | `matrix` | — |
+| `CSSTranslate/Rotate/Scale/Skew/SkewX/SkewY/Perspective` | `TGpCSSTranslate/Rotate/Scale/Skew/SkewX/SkewY/Perspective` (`Gp.CssTypedOM`) | component attributes | — |
+| `CSSNumericArray` | `TGpCSSNumericArray` (`Gp.CssTypedOM`) | `length`/`item` | — |
+| `StylePropertyMapReadOnly` | `TGpStylePropertyMapReadOnly` (`Gp.CssTypedOM`) | `size`/`get`/`getAll`/`has` | — |
+| `StylePropertyMap` | `TGpStylePropertyMap` (`Gp.CssTypedOM`) | `set`/`append`/`delete`/`clear` | — |
+| `Element.computedStyleMap` | `TGpElement.ComputedStyleMap` (`Gp.Dom`) | element-owned `TGpStylePropertyMap` | — |
+| `HTMLElement.attributeStyleMap` | `TGpElement.AttributeStyleMap` (`Gp.Dom`) | element-owned `TGpStylePropertyMap` | — |
 
 Rule additions: WebIDL escaped identifiers (`_any` → `any`) are unescaped
 by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).

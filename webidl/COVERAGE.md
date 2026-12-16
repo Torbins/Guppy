@@ -47,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (steps 26, W1, W2, W3, W4)
+## Imported (steps 26, W1, W2, W3, W4, W5)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -98,7 +98,13 @@ CSSPseudoElement CSSRule CSSRuleList CSSScopeRule CSSStartingStyleRule
 CSSStyleDeclaration CSSStyleRule CSSStyleSheet CSSSupportsRule
 CSSViewTransitionRule FontFace FontFaceSet FontFaceSetLoadEvent
 FontFaceSource MediaList MediaQueryList MediaQueryListEvent StyleSheet
-StyleSheetList
+StyleSheetList CSSColor CSSColorValue CSSHSL CSSHWB CSSImageValue
+CSSKeywordValue CSSLCH CSSLab CSSMathClamp CSSMathInvert CSSMathMax
+CSSMathMin CSSMathNegate CSSMathProduct CSSMathSum CSSMathValue
+CSSMatrixComponent CSSNumericArray CSSNumericValue CSSOKLCH CSSOKLab
+CSSPerspective CSSRGB CSSRotate CSSScale CSSSkew CSSSkewX CSSSkewY
+CSSStyleValue CSSTransformComponent CSSTransformValue CSSTranslate
+CSSUnitValue CSSUnparsedValue CSSVariableReferenceValue StylePropertyMap StylePropertyMapReadOnly
 ```
 
 ## Type map
@@ -175,15 +181,7 @@ Imported in W4 (2026-12-16); its names are in the Imported list.
 
 ## W5 — CSS Typed OM [33.b, 33.c]
 
-```
-CSSColor CSSColorValue CSSHSL CSSHWB CSSImageValue CSSKeywordValue CSSLCH
-CSSLab CSSMathClamp CSSMathInvert CSSMathMax CSSMathMin CSSMathNegate
-CSSMathProduct CSSMathSum CSSMathValue CSSMatrixComponent CSSNumericArray
-CSSNumericValue CSSOKLCH CSSOKLab CSSPerspective CSSRGB CSSRotate CSSScale
-CSSSkew CSSSkewX CSSSkewY CSSStyleValue CSSTransformComponent
-CSSTransformValue CSSTranslate CSSUnitValue CSSUnparsedValue
-CSSVariableReferenceValue StylePropertyMap StylePropertyMapReadOnly
-```
+Imported in W5 (2026-12-16); its names are in the Imported list.
 
 ## W6 — Geometry, viewport, observers [14.d, 52]
 

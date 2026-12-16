@@ -12,6 +12,8 @@ program GpCss32Tests;
 uses
   System.SysUtils,
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
+  Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
   Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',

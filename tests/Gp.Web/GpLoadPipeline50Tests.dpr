@@ -44,6 +44,8 @@ uses
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
+  Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
   Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',

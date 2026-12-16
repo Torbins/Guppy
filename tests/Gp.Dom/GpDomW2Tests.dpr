@@ -36,6 +36,8 @@ uses
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
+  Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
   Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas';

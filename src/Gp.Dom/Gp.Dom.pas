@@ -1076,6 +1076,8 @@ type
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
     FEditContext: TObject;
+    FComputedStyleMap: TObject; // owned TGpStylePropertyMap (Gp.CssTypedOM), lazy (W5)
+    FAttributeStyleMap: TObject; // owned TGpStylePropertyMap (Gp.CssTypedOM), lazy (W5)
     // Element state for selector matching (31.a). Set by the UA/input
     // layer (hit testing, focus management) or directly by embedders;
     // every change bumps the mutation serial and dirties ancestors, so
@@ -1219,6 +1221,8 @@ type
     procedure SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject = nil);
     function GetHTML: string;
     function ComputedStyleMap: TObject;
+    function GetAttributeStyleMap: TObject;
+    property AttributeStyleMap: TObject read GetAttributeStyleMap;
     // ---- HTMLElement members staged onto TGpElement (W1) ----
     function GetAutofocus: Boolean;
     procedure SetAutofocus(const AValue: Boolean);
@@ -1228,7 +1232,6 @@ type
     function GetTabIndex: Integer;
     procedure SetTabIndex(const AValue: Integer);
     property TabIndex: Integer read GetTabIndex write SetTabIndex;
-    property AttributeStyleMap: TObject read GetNilObject;
     // Minimal focus state (31.a): sets Focused, clears the previously
     // focused element in the same tree, and feeds Document.ActiveElement.
     // Full focus navigation/events/ring heuristics are step 51.
@@ -2357,6 +2360,7 @@ implementation
 
 uses
   Gp.Css, // selector engine + declaration parser; Gp.Css interface uses Gp.Dom (implementation-level cycle)
+  Gp.CssTypedOM, // CSS Typed OM value types + StylePropertyMap (W5: interface uses Gp.Dom)
   Gp.Style, // computed style for getComputedStyle (29.e)
   Gp.Html.TreeBuilder, // direct Dom building for Parse/fragment parsing (PLAN 23.g)
   Gp.Url, // URL resolution for reflected href/src and document baseURI (26.b/26.c)
@@ -7291,7 +7295,9 @@ end;
 
 function TGpElement.ComputedStyleMap: TObject;
 begin
-  Result := nil;
+  if FComputedStyleMap = nil then
+    FComputedStyleMap := TGpStylePropertyMap.Create;
+  Result := FComputedStyleMap;
 end;
 
 function TGpElement.GetAutofocus: Boolean;
@@ -7531,6 +7537,8 @@ begin
   FClassListObj.Free;
   FPartList.Free;
   FDatasetObj.Free;
+  FComputedStyleMap.Free;
+  FAttributeStyleMap.Free;
   FShadowRoot.Free;
   while System.Length(FAttributes) > 0 do
   begin
@@ -8712,6 +8720,13 @@ end;
 function TGpElement.TogglePopover(AOptions: Boolean = False): Boolean;
 begin
   Result := False;
+end;
+
+function TGpElement.GetAttributeStyleMap: TObject;
+begin
+  if FAttributeStyleMap = nil then
+    FAttributeStyleMap := TGpStylePropertyMap.Create;
+  Result := FAttributeStyleMap;
 end;
 
 function TGpTemplateElement.GetHtmlFor: string;

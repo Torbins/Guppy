@@ -44,6 +44,7 @@ uses
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
   Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
@@ -153,6 +154,9 @@ begin
     Result := 'sheettype'
   else if SameText(AIface, 'CSSPseudoElement') and SameText(AWebIdlName, 'type') then
     Result := 'pseudotype'
+  // W5: `unit` is a Delphi reserved word.
+  else if SameText(AIface, 'CSSUnitValue') and SameText(AWebIdlName, 'unit') then
+    Result := 'unit_'
   else
     Result := LowerCase(AWebIdlName);
 end;
@@ -161,10 +165,19 @@ function ExpectedMethodName(const AWebIdlName: string): string;
 begin
   // WebIDL slot.assign() is AssignSlotNodes in Delphi; input getStep() is
   // GetStepAsDouble (GetStep is the Step property accessor).
+  // Delphi reserved words: div→idiv, set→setvalue, to→tounit, type→type_.
   if SameText(AWebIdlName, 'assign') then
     Result := 'assignslotnodes'
   else if SameText(AWebIdlName, 'getstep') then
     Result := 'getstepasdouble'
+  else if SameText(AWebIdlName, 'div') then
+    Result := 'idiv'
+  else if SameText(AWebIdlName, 'set') then
+    Result := 'setvalue'
+  else if SameText(AWebIdlName, 'to') then
+    Result := 'tounit'
+  else if SameText(AWebIdlName, 'type') then
+    Result := 'type_'
   else
     Result := LowerCase(AWebIdlName);
 end;
@@ -203,7 +216,7 @@ end;
 const
   // Properties inherited from TGpNode/TGpElement/TObject that RTTI reports
   // on every element class (allowed extras in the reverse check).
-  InheritedPropAllowlist: array[0..72] of string = (
+  InheritedPropAllowlist: array[0..74] of string = (
     'classname', 'tagname', 'id', 'classnameattr', 'hidden', 'title', 'lang',
     'dir', 'attributes', 'style', 'shadowroot', 'kind', 'name', 'namespaceuri',
     'prefix', 'localname', 'data', 'parent', 'childnodes', 'children',
@@ -219,7 +232,10 @@ const
     'ontouchcancel', 'autocorrect', 'styledirty', 'layoutdirty',
     'classlist', 'dataset',
     // element-state model (31.a): UA/input state, not WebIDL members
-    'hovered', 'active', 'focused', 'focusvisible', 'visited');
+    'hovered', 'active', 'focused', 'focusvisible', 'visited',
+    // W5: computedStyleMap/attributeStyleMap on TGpElement, inherited by
+    // all HTML elements but not in per-interface WebIDL.
+    'computedstylemap', 'attributestylemap');
 
 procedure CheckDocumentRtti(ACtx: TRttiContext);
 var
@@ -380,7 +396,7 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..49] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+  LinkedForRtti: array[0..86] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
     TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
     TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer,
     TGpAbortController, TGpInputEvent, TGpPageTransitionEvent, TGpPointerEvent, TGpProgressEvent,
@@ -391,7 +407,18 @@ const
     TGpToggleEvent, TGpTouch, TGpTouchEvent, TGpTouchList, TGpTrackEvent, TGpTransitionEvent,
     TGpCssomRuleList, TGpCSSPseudoElement, TGpCssMediaQueryList, TGpMediaQueryListEvent,
     TGpCssFontFace, TGpCssFontFaceSet, TGpCssFontFaceSetIterator,
-    TGpCssFontFaceSetLoadEvent, TGpMediaList, TGpCssGlobal);
+    TGpCssFontFaceSetLoadEvent, TGpMediaList, TGpCssGlobal,
+    TGpCSSStyleValue, TGpCSSNumericValue, TGpCSSUnitValue, TGpCSSMathValue,
+    TGpCSSMathSum, TGpCSSMathProduct, TGpCSSMathNegate, TGpCSSMathInvert,
+    TGpCSSMathMin, TGpCSSMathMax, TGpCSSMathClamp,
+    TGpCSSColorValue, TGpCSSColor, TGpCSSRGB, TGpCSSHSL, TGpCSSHWB,
+    TGpCSSLab, TGpCSSLCH, TGpCSSOKLab, TGpCSSOKLCH,
+    TGpCSSKeywordValue, TGpCSSImageValue, TGpCSSUnparsedValue, TGpCSSVariableReferenceValue,
+    TGpCSSTransformComponent, TGpCSSTransformValue, TGpCSSMatrixComponent,
+    TGpCSSTranslate, TGpCSSRotate, TGpCSSScale, TGpCSSSkew, TGpCSSSkewX,
+    TGpCSSSkewY, TGpCSSPerspective,
+    TGpCSSNumericArray,
+    TGpStylePropertyMapReadOnly, TGpStylePropertyMap);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;
