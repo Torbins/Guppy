@@ -243,5 +243,27 @@ stopPropagation between them stops the second group).
 | Animation, Transition, Close, Command, Composition, ContentVisibilityAutoStateChange, Drag, Error, FormData, HashChange, Message, PageReveal, PageSwap, PopState, PromiseRejection, Storage, Text, Toggle, Track, BeforeUnload, Key events | `TGp…Event` (`Gp.Events`) with `TGp…EventInit` records | constructors + legacy `init…Event` methods; `document.createEvent` accepts the spec's legacy names for them | object members (`any`, CSSAnimation, DataTransfer, FormData, MessagePort, Storage, ViewTransition, tracks) are non-owning `TObject` until their W steps / JS values |
 | `Touch` / `TouchList` / `TouchEvent` | `TGpTouch` / `TGpTouchList` / `TGpTouchEvent` | value object; list; event owns its three lists (not the touches) | — |
 
+## CSSOM and fonts (PLAN W4)
+
+| WebIDL | Delphi type | Real behavior | Staged (presence only) |
+|---|---|---|---|
+| `CSS` namespace | `TGpCssGlobal` (`Gp.Cssom`) | `supports`, `supportsPropertyValue`, `escape`, `registerProperty` real | `highlights` nil (W13); Typed OM factories return nil (W5) |
+| `CSSRule` | `TGpCssRule` (`Gp.Css`) | `type`, `cssText`, `parentRule`, `parentStyleSheet` | `supportsDeclarations` (chrome-only) |
+| `CSSStyleRule` | `TGpCssStyleRule` (`Gp.Css`) | `selectorText`, `cssText`, `cssRules`/`insertRule`/`deleteRule` (nested), `keyText` (keyframe blocks), `styleMap` (nil stub) | `selectorCount`/`selectorTextAt`/… (Chrome-only) |
+| `CSSAtRule` variants (media/supports/container/scope/starting-style/import/font-face/keyframes/layer/namespace/page/property/…) | `TGpCssAtRule` (`Gp.Css`) | `type`, `cssText`, `conditionText`, `href`/`layerName`/`supportsText` (import), `name`/`cssRules`/`insertRule`/`deleteRule`/`appendRule`/`deleteRule(select)`/`findRule` (keyframes), descriptor-block `Style`, `selectorText` (page), `fontFamily`/`valueText` (font-feature-values), `containerName`/`containerQuery`/`Conditions` (container), `namespaceURI`/`prefix`, `syntax`/`inherits`/`initialValue` (property), `navigation`/`types` (view-transition) | `queryContainerFor`/`queryConditionMatchesElement` (Chrome-only) |
+| `CSSRuleList` | `TGpCssomRuleList` (`Gp.Cssom`) | live `Length`/`Item` view over sheet or grouping-rule rules | — |
+| `CSSStyleDeclaration` | `TGpCSSStyleDeclaration` (`Gp.Dom`) / `TGpCssRuleStyleDeclaration` / `TGpCssAtRuleStyleDeclaration` (`Gp.Css`) | `cssText`/`length`/`item`/`getPropertyValue`/`getPropertyPriority`/`setProperty`/`removeProperty`/`parentRule` | `parentRule` nil for element/computed-bound |
+| `CSSStyleSheet` | `TGpCssStyleSheet` (`Gp.Css`) | `type`/`href`/`title`/`disabled`/`media`/`ownerRule`/`parentStyleSheet`/`ownerNode`/`cssRules`/`insertRule`/`deleteRule`/`replaceSync`/`replace` promise / `addRule`/`removeRule` | `rules`/`addRule` (WebKit alias), `parsingMode`, `ownerRule` binary name |
+| `MediaList` | `TGpMediaList` (`Gp.Css`) | `mediaText`/`length`/`item`/`appendMedium`/`deleteMedium` (bound to sheet/media rule/custom-media or detached) | — |
+| `MediaQueryList` | `TGpCssMediaQueryList` (`Gp.Cssom`) | `media`/`matches`/`addListener`/`removeListener`/`onchange`; `updateMatches` flips + dispatches `change` | no live viewport source (52) |
+| `MediaQueryListEvent` | `TGpMediaQueryListEvent` (`Gp.Cssom`) | `media`/`matches` | — |
+| `CSSPseudoElement` | `TGpCSSPseudoElement` (`Gp.Cssom`) | `type`/`element` | — |
+| `FontFace` | `TGpCssFontFace` (`Gp.Css`) | descriptor attributes (`family`/`style`/`weight`/`width`/`stretch`/…), `status`, `loaded` promise, `load` (staged: data: URL / bytes only) | — |
+| `FontFaceSet` | `TGpCssFontFaceSet` (`Gp.Cssom`) | `size`/`status`/`ready`/`onloading*`/`add`/`has`/`delete`/`clear`/`entries`/`values`/`forEach`/`load`/`check` | constructor, `onloading*` attributes are `TGpEventHandler` |
+| `FontFaceSetIterator` | `TGpCssFontFaceSetIterator` (`Gp.Cssom`) | `next` | — |
+| `FontFaceSetLoadEvent` | `TGpCssFontFaceSetLoadEvent` (`Gp.Cssom`) | `fontfaces` | — |
+| `StyleSheet` | `TGpCssStyleSheet` (`Gp.Css`) | `type`/`href`/`ownerNode`/`parentStyleSheet`/`title`/`media`/`disabled` | `sourceMapURL`/`sourceURL`/`associatedDocument`/`constructed` (Chrome-only) |
+| `StyleSheetList` | (document-owned `TGpStyleSheetList` in `Gp.Dom`, exposed as `TObject`) | `length`/`item` | — |
+
 Rule additions: WebIDL escaped identifiers (`_any` → `any`) are unescaped
 by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).

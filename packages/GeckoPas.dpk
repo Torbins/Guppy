@@ -38,6 +38,7 @@ contains
   Gp.Dom.Markup in '..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.Css in '..\src\Gp.Css\Gp.Css.pas',
+  Gp.Cssom in '..\src\Gp.Css\Gp.Cssom.pas',
   Gp.Style in '..\src\Gp.Style\Gp.Style.pas',
   Gp.Layout in '..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\src\Gp.Layout\Gp.Viewport.pas',

@@ -1592,6 +1592,9 @@ type
   protected
     function ReadText: string; virtual;
     procedure WriteText(const AText: string); virtual;
+    // CSSStyleDeclaration.parentRule (W4): the TGpCssRule this
+    // declaration is bound to (rule-bound subclass in Gp.Css), else nil.
+    function GetParentRule: TObject; virtual;
   public
     constructor Create(AElement: TGpElement);
     function GetPropertyValue(const AName: string): string;   // '' when absent
@@ -1601,6 +1604,7 @@ type
     function Item(AIndex: Integer): string; // property name at index, '' out of range
     property Length: Integer read GetLength;
     property CssText: string read GetCssText write SetCssText;
+    property ParentRule: TObject read GetParentRule; // TGpCssRule or nil (W4)
   end;
 
   // Read-only computed style (29.e): live snapshot refreshed from
@@ -1706,6 +1710,7 @@ type
     FElementFromPointHook: TGpElementFromPointHook;
     FElementsFromPointHook: TGpElementsFromPointHook;
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
+    FFonts: TObject; // owned TGpCssFontFaceSet (Gp.Css), lazy (W4 FontFaceSource)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
     // referenced as TObject here — see TGpStyleSheetList).
     FCachedSheetElements: TArray<TGpElement>;
@@ -1726,6 +1731,7 @@ type
     FWriteOpen: Boolean;
     function GetWindowTarget: TGpEventTarget;
     function GetStyleSheetsList: TGpStyleSheetList;
+    function GetFonts: TObject;
     procedure EnsureStyleSheets; // rebuilds the <style> sheet cache (29.d)
     function GetDocumentElement: TGpElement;
     function GetHead: TGpElement;
@@ -1761,6 +1767,10 @@ type
     function CreateTreeWalker(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil): TGpTreeWalker;
     // <style> element stylesheets in document order (29.d).
     property StyleSheets: TGpStyleSheetList read GetStyleSheetsList;
+    // FontFaceSource.fonts (W4): the document's TGpCssFontFaceSet
+    // (Gp.Css), lazily created and seeded from @font-face rules in the
+    // document's sheets; same instance on every access (document-owned).
+    property Fonts: TObject read GetFonts;
     // Computed style for AElement via Gp.Style over this document's
     // sheets (29.e); APseudo (31.b) accepts '::before' / ':before' /
     // 'before' (case-insensitive) and returns that pseudo-element's style.
@@ -7928,6 +7938,11 @@ begin
   FElement := AElement;
 end;
 
+function TGpCSSStyleDeclaration.GetParentRule: TObject;
+begin
+  Result := nil; // element/computed-bound declarations have no parent rule
+end;
+
 function TGpCSSStyleDeclaration.ReadText: string;
 begin
   // Normalized serialization (33.d): cssText reads return the parsed
@@ -8293,6 +8308,13 @@ begin
   if FStyleSheetsList = nil then
     FStyleSheetsList := TGpStyleSheetList.Create(Self);
   Result := FStyleSheetsList;
+end;
+
+function TGpDocument.GetFonts: TObject;
+begin
+  if FFonts = nil then
+    FFonts := TGpCssFontFaceSet.FromSheets(SheetsForDocument(Self));
+  Result := FFonts;
 end;
 
 function TGpDocument.GetComputedStyle(AElement: TGpElement; const APseudo: string): TGpComputedStyleDeclaration;
@@ -9618,6 +9640,7 @@ begin
   FreeAndNil(FWindow);
   FreeAndNil(FSelection);
   FreeAndNil(FStyleSheetsList);
+  FreeAndNil(FFonts);
   FreeAndNil(FImplementation);
   for I := 0 to High(FCollections) do
     FreeAndNil(FCollections[I]);

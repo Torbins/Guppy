@@ -20,6 +20,7 @@ uses
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',

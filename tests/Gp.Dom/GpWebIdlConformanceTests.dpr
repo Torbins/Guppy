@@ -44,6 +44,7 @@ uses
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
@@ -53,7 +54,8 @@ uses
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
-  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas';
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas';
 
 var
   SoftFailures: Integer = 0;
@@ -144,6 +146,13 @@ begin
   // `type` is a reserved word; the mutation record field is MutationType.
   else if SameText(AIface, 'MutationRecord') and SameText(AWebIdlName, 'type') then
     Result := 'mutationtype'
+  // W4: CSSOM `type` attributes are reserved-word properties too.
+  else if SameText(AIface, 'CSSRule') and SameText(AWebIdlName, 'type') then
+    Result := 'ruletype'
+  else if SameText(AIface, 'StyleSheet') and SameText(AWebIdlName, 'type') then
+    Result := 'sheettype'
+  else if SameText(AIface, 'CSSPseudoElement') and SameText(AWebIdlName, 'type') then
+    Result := 'pseudotype'
   else
     Result := LowerCase(AWebIdlName);
 end;
@@ -371,7 +380,7 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..39] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+  LinkedForRtti: array[0..49] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
     TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
     TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer,
     TGpAbortController, TGpInputEvent, TGpPageTransitionEvent, TGpPointerEvent, TGpProgressEvent,
@@ -379,7 +388,10 @@ const
     TGpCompositionEvent, TGpContentVisibilityAutoStateChangeEvent, TGpDragEvent, TGpErrorEvent,
     TGpFormDataEvent, TGpHashChangeEvent, TGpKeyEvent, TGpMessageEvent, TGpPageRevealEvent,
     TGpPageSwapEvent, TGpPopStateEvent, TGpPromiseRejectionEvent, TGpStorageEvent, TGpTextEvent,
-    TGpToggleEvent, TGpTouch, TGpTouchEvent, TGpTouchList, TGpTrackEvent, TGpTransitionEvent);
+    TGpToggleEvent, TGpTouch, TGpTouchEvent, TGpTouchList, TGpTrackEvent, TGpTransitionEvent,
+    TGpCssomRuleList, TGpCSSPseudoElement, TGpCssMediaQueryList, TGpMediaQueryListEvent,
+    TGpCssFontFace, TGpCssFontFaceSet, TGpCssFontFaceSetIterator,
+    TGpCssFontFaceSetLoadEvent, TGpMediaList, TGpCssGlobal);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;

@@ -27,7 +27,8 @@ unit Gp.Css;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Dom;
+  System.SysUtils, System.Classes, System.Generics.Collections, Gp.Dom, Gp.Events,
+  Gp.Base, Gp.Task; // TGpEventTarget/TGpEvent (CSSOM events, W4), TGpPromise (replace/load)
 
 type
   TGpCssTokenKind = (gpCssEof, gpCssIdent, gpCssFunction, gpCssAtKeyword, gpCssHash,        // Value = name; Flag = 'id' or 'unrestricted'
@@ -73,12 +74,33 @@ type
 
   TGpCssRuleKind = (gpCssRuleStyle, gpCssRuleAt);
 
+  TGpCssStyleSheet = class; // fwd (CSSOM parent links, W4)
+
   TGpCssRule = class
   private
     FKind: TGpCssRuleKind;
+    FParentRule: TGpCssRule; // non-owning (W4 CSSOM); nil at top level
+    FParentSheet: TGpCssStyleSheet; // non-owning (W4 CSSOM)
+    function GetCssText: string;
+    procedure SetCssText(const AValue: string);
+  protected
+    // CSSRule.type constant for this rule (W4); 0 = no legacy constant.
+    function CssomTypeWord: Word; virtual;
+    // Copy a freshly parsed rule's payload into Self (same class only);
+    // backs the CssText setter.
+    procedure CopyFromParsed(const AParsed: TGpCssRule); virtual;
   public
     constructor Create(const AKind: TGpCssRuleKind);
     property Kind: TGpCssRuleKind read FKind;
+    // CSSOM (W4): CSSRule.type / cssText / parentRule / parentStyleSheet.
+    // The cssText setter accepts a same-kind replacement only (staged:
+    // a rule cannot change its class in place).
+    property RuleType: Word read CssomTypeWord;
+    property CssText: string read GetCssText write SetCssText;
+    property ParentRule: TGpCssRule read FParentRule;
+    property ParentStyleSheet: TGpCssStyleSheet read FParentSheet;
+    procedure SetParentRule(const AParent: TGpCssRule); // internal, non-owning
+    procedure SetParentSheet(const ASheet: TGpCssStyleSheet); // internal, non-owning
   end;
 
   TGpCssRuleList = TObjectList<TGpCssRule>;
@@ -164,6 +186,12 @@ type
     FStyleDecl: TGpCSSStyleDeclaration; // lazily created, owned by the rule (29.d)
     function GetStyle: TGpCSSStyleDeclaration;
     procedure SetSelectorText(const AValue: string);
+    function GetKeyText: string;
+    procedure SetKeyText(const AValue: string);
+    function GetStyleMap: TObject;
+  protected
+    function CssomTypeWord: Word; override;
+    procedure CopyFromParsed(const AParsed: TGpCssRule); override;
   public
     constructor Create(const ASelectorText: string; const ADeclarations: TGpCssDeclarationList);
     destructor Destroy; override;
@@ -175,6 +203,16 @@ type
     property NestedRules: TGpCssRuleList read FNestedRules;
     // CSSOM style object bound to this rule's declarations (29.c/d).
     property Style: TGpCSSStyleDeclaration read GetStyle;
+    // CSSOM grouping surface (W4): nested rules are the cssRules of a
+    // style rule (CSS Nesting); insert/delete operate on NestedRules.
+    property CssRules: TGpCssRuleList read FNestedRules;
+    function InsertRule(const ARuleText: string; AIndex: Integer = -1): Integer;
+    procedure DeleteRule(AIndex: Integer);
+    // CSSKeyframeRule.keyText (W4): keyframe blocks are style rules
+    // whose selector text is the key text (from / 50% / to).
+    property KeyText: string read GetKeyText write SetKeyText;
+    // CSSStyleRule.styleMap (W4 presence; Typed OM itself is W5).
+    property StyleMap: TObject read GetStyleMap;
   end;
 
   // CSSStyleDeclaration bound to a style rule's declaration list (29.d):
@@ -185,8 +223,33 @@ type
   protected
     function ReadText: string; override;
     procedure WriteText(const AText: string); override;
+    function GetParentRule: TObject; override; // W4: CSSStyleDeclaration.parentRule
   public
     constructor Create(ARule: TGpCssStyleRule);
+  end;
+
+  TGpCssAtRule = class; // fwd (at-rule-bound style declaration, W4)
+
+  // CSSStyleDeclaration bound to an at-rule's descriptor declaration
+  // list (@font-face/@page/@property/... blocks; W4): reads/writes go
+  // through TGpCssAtRule.Declarations.
+  TGpCssAtRuleStyleDeclaration = class(TGpCSSStyleDeclaration)
+  private
+    FRule: TGpCssAtRule; // non-owning
+  protected
+    function ReadText: string; override;
+    procedure WriteText(const AText: string); override;
+    function GetParentRule: TObject; override; // W4
+  public
+    constructor Create(ARule: TGpCssAtRule);
+  end;
+
+  TGpMediaList = class; // fwd (W4 CSSOM)
+
+  // One @container condition (W4 CSSOM): name + query text.
+  TGpCssContainerCondition = record
+    Name: string;
+    Query: string;
   end;
 
   TGpCssAtRule = class(TGpCssRule)
@@ -197,6 +260,44 @@ type
     FHasBlock: Boolean;
     FDeclarations: TGpCssDeclarationList; // best-effort declaration list of block
     FNestedRules: TGpCssRuleList;         // best-effort nested rule list of block
+    FLinkedSheet: TGpCssStyleSheet;       // non-owning (@import target, W4)
+    FStyleDecl: TGpCssAtRuleStyleDeclaration; // lazily created, owned (W4)
+    FMediaList: TGpMediaList;             // lazily created, owned (W4)
+    FQueryList: TGpMediaList;             // lazily created, owned (W4)
+    function GetStyle: TGpCSSStyleDeclaration;
+    function GetMedia: TGpMediaList;
+    function GetQuery: TGpMediaList;
+    function GetCssomName: string;
+    function GetHref: string;
+    function GetLayerName: string;
+    function GetSupportsText: string;
+    function GetConditionText: string;
+    procedure SetConditionText(const AValue: string);
+    function GetSelectorText: string;
+    procedure SetSelectorText(const AValue: string);
+    function GetFontFamily: string;
+    procedure SetFontFamily(const AValue: string);
+    function GetValueText: string;
+    procedure SetValueText(const AValue: string);
+    function GetBasePalette: string;
+    function GetOverrideColors: string;
+    function GetContainerName: string;
+    function GetContainerQuery: string;
+    function GetNamespaceURI: string;
+    function GetPrefix: string;
+    function GetSyntax: string;
+    function GetInherits: Boolean;
+    function GetInitialValue: string;
+    function GetNavigation: string;
+    function GetLength: Integer;
+    function GetConditions: TArray<TGpCssContainerCondition>;
+    function GetNameList: TArray<string>;
+    function GetScopeStart: string;
+    function GetScopeEnd: string;
+    function GetTypes: TArray<string>;
+  protected
+    function CssomTypeWord: Word; override;
+    procedure CopyFromParsed(const AParsed: TGpCssRule); override;
   public
     constructor Create(const AName, APrelude: string);
     destructor Destroy; override;
@@ -213,6 +314,65 @@ type
     function AnimationName: string;
     // @property registered name (prelude custom-property name), else ''.
     function PropertyRuleName: string;
+    // ---- CSSOM surface (W4) ----
+    // The WebIDL `name` of the specific rule type this at-rule stands
+    // for (layer name, keyframes name, @property name, ...); `Name`
+    // above stays the at-keyword for every at-rule.
+    property CssomName: string read GetCssomName;
+    // CSSGroupingRule: cssRules + insertRule/deleteRule over NestedRules.
+    property CssRules: TGpCssRuleList read FNestedRules;
+    function InsertRule(const ARuleText: string; AIndex: Integer = -1): Integer;
+    procedure DeleteRule(AIndex: Integer); overload;
+    // CSSConditionRule.conditionText (media/supports/container prelude).
+    property ConditionText: string read GetConditionText write SetConditionText;
+    // CSSMediaRule.media / CSSImportRule.media: live MediaList over the
+    // rule's media text (see TGpMediaList binding rules).
+    property Media: TGpMediaList read GetMedia;
+    // CSSImportRule.href/layerName/supportsText/styleSheet (W4).
+    property Href: string read GetHref;
+    property LayerName: string read GetLayerName;
+    property SupportsText: string read GetSupportsText;
+    property StyleSheet: TGpCssStyleSheet read FLinkedSheet;
+    procedure SetLinkedSheet(const ASheet: TGpCssStyleSheet); // internal, non-owning
+    // CSSKeyframesRule (W4): length/item/appendRule/deleteRule/findRule
+    // over the keyframe blocks (nested style rules).
+    property Length: Integer read GetLength;
+    function Item(AIndex: Integer): TGpCssRule;
+    procedure AppendRule(const ARuleText: string);
+    procedure DeleteRule(const ASelect: string); overload;
+    function FindRule(const ASelect: string): TGpCssRule;
+    // Descriptor-block rules (font-face/page/margin/property/...):
+    // bound style declaration over Declarations + descriptor reads.
+    property Style: TGpCSSStyleDeclaration read GetStyle;
+    // CSSPageRule.selectorText (the @page prelude).
+    property SelectorText: string read GetSelectorText write SetSelectorText;
+    // CSSFontFeatureValuesRule.fontFamily/valueText (prelude / raw block).
+    property FontFamily: string read GetFontFamily write SetFontFamily;
+    property ValueText: string read GetValueText write SetValueText;
+    // CSSFontPaletteValuesRule descriptors.
+    property BasePalette: string read GetBasePalette;
+    property OverrideColors: string read GetOverrideColors;
+    // CSSContainerRule (single-condition staged): name/query split of
+    // the prelude; Conditions returns that one condition (or none).
+    property ContainerName: string read GetContainerName;
+    property ContainerQuery: string read GetContainerQuery;
+    property Conditions: TArray<TGpCssContainerCondition> read GetConditions;
+    // CSSNamespaceRule: @namespace prelude split into prefix + URI.
+    property NamespaceURI: string read GetNamespaceURI;
+    property Prefix: string read GetPrefix;
+    // CSSPropertyRule descriptors (syntax unquoted, inherits, initial).
+    property Syntax: string read GetSyntax;
+    property Inherits: Boolean read GetInherits;
+    property InitialValue: string read GetInitialValue;
+    // CSSCustomMediaRule.query: MediaList over the prelude after the name.
+    property Query: TGpMediaList read GetQuery;
+    // CSSLayerStatementRule.nameList / CSSScopeRule.start/end.
+    property NameList: TArray<string> read GetNameList;
+    property Start: string read GetScopeStart;
+    property &End: string read GetScopeEnd;
+    // CSSViewTransitionRule descriptors.
+    property Navigation: string read GetNavigation;
+    property Types: TArray<string> read GetTypes;
   end;
 
   TGpCssNamespace = record
@@ -269,16 +429,65 @@ type
 
   TGpCssPropertyInfoList = TArray<TGpCssPropertyInfo>;
 
+  // MediaList (W4 CSSOM), a comma-separated list of media queries.
+  // Detached lists own their text; bound lists (ForSheet/ForAtRule)
+  // read/write the owner's media text live: the sheet's media text,
+  // a media/supports/container rule's prelude, an @import rule's media
+  // part (layer/supports dropped on write, staged), or a
+  // @custom-media query remainder. Owners are non-owning references.
+  TGpMediaList = class
+  private
+    FItems: TArray<string>;
+    FOwnerSheet: TGpCssStyleSheet; // non-owning; XOR FOwnerRule
+    FOwnerRule: TGpCssAtRule;      // non-owning
+    FQueryMode: Boolean;           // bound to a @custom-media query remainder
+    function GetMediaText: string;
+    procedure SetMediaText(const AValue: string);
+    function GetLength: Integer;
+    procedure RefreshFromOwner;
+    procedure WriteBackToOwner;
+  public
+    constructor Create(const AText: string = '');
+    destructor Destroy; override;
+    class function ForSheet(const ASheet: TGpCssStyleSheet): TGpMediaList; static;
+    class function ForAtRule(const ARule: TGpCssAtRule; const AAsQuery: Boolean = False): TGpMediaList; static;
+    property MediaText: string read GetMediaText write SetMediaText;
+    property Length: Integer read GetLength;
+    function Item(AIndex: Integer): string; // '' out of range
+    procedure AppendMedium(const AMedium: string); // no-op when already present
+    procedure DeleteMedium(const AMedium: string); // no-op when absent
+  end;
+
+  // CSSStyleSheetInit dictionary (W4 CSSOM): media/disabled/baseURL.
+  TGpCssStyleSheetInit = record
+    Media: string;     // media list text ('' = empty list)
+    Disabled: Boolean;
+    BaseURL: string;   // becomes the sheet href
+    class function Default: TGpCssStyleSheetInit; static;
+  end;
+
   TGpCssStyleSheet = class
   private
     FRules: TGpCssRuleList;
     FSource: string;
     FNamespaces: TArray<TGpCssNamespace>; // @namespace declarations (30.b)
     FOrigin: TGpCssOrigin;
+    FHref: string;                       // W4 CSSOM (StyleSheet.href)
+    FTitle: string;                      // W4 CSSOM (StyleSheet.title)
+    FDisabled: Boolean;                  // W4 CSSOM (StyleSheet.disabled)
+    FMediaText: string;                  // W4 CSSOM backing for Media
+    FMediaList: TGpMediaList;            // lazily created, owned (W4)
+    FOwnerNode: TGpNode;                 // non-owning (W4)
+    FParentSheet: TGpCssStyleSheet;      // non-owning (W4)
+    FOwnerRule: TGpCssRule;              // non-owning (W4)
+    function GetSheetType: string;
+    function GetMedia: TGpMediaList;
   public
     constructor Create;
     destructor Destroy; override;
     class function Parse(const ASource: string): TGpCssStyleSheet; static;
+    // CSSStyleSheet constructor with CSSStyleSheetInit (W4).
+    class function CreateWithInit(const AInit: TGpCssStyleSheetInit): TGpCssStyleSheet; static;
     property Origin: TGpCssOrigin read FOrigin write FOrigin;
     property Rules: TGpCssRuleList read FRules;
     // CSSOM alias for Rules (29.d).
@@ -294,6 +503,187 @@ type
     procedure DeleteRule(AIndex: Integer);
     // CSSOM: replace all rules by parsing AText (29.d).
     procedure ReplaceSync(const AText: string);
+    // ---- CSSOM surface (W4): StyleSheet + CSSStyleSheet ----
+    property SheetType: string read GetSheetType; // StyleSheet.type ('text/css')
+    property Href: string read FHref write FHref; // '' when not applicable
+    property OwnerNode: TGpNode read FOwnerNode;
+    procedure SetOwnerNode(const ANode: TGpNode); // internal, non-owning
+    property ParentStyleSheet: TGpCssStyleSheet read FParentSheet;
+    procedure SetParentStyleSheet(const ASheet: TGpCssStyleSheet); // internal, non-owning
+    property OwnerRule: TGpCssRule read FOwnerRule;
+    procedure SetOwnerRule(const ARule: TGpCssRule); // internal, non-owning
+    property Title: string read FTitle write FTitle;
+    property Media: TGpMediaList read GetMedia;
+    property Disabled: Boolean read FDisabled write FDisabled;
+    // Promise form of ReplaceSync (W4): resolves with this sheet.
+    function Replace(const AText: string): TGpPromise<TGpCssStyleSheet>;
+    // WebKit aliases (W4): removeRule = deleteRule(0 by default);
+    // addRule(selector, style[, index]) inserts "selector { style }".
+    procedure RemoveRule(AIndex: Integer = 0);
+    function AddRule(const ASelector: string = 'undefined';
+      const AStyle: string = 'undefined'; AIndex: Integer = -1): Integer;
+  end;
+
+  // FontFaceDescriptors dictionary (W4 CSSOM / CSS Font Loading):
+  // descriptor defaults per spec.
+  TGpCssFontFaceDescriptors = record
+    Style: string;            // 'normal'
+    Weight: string;           // 'normal'
+    Width: string;            // '' = unset
+    Stretch: string;          // 'normal'; alias of Width when set
+    UnicodeRange: string;     // 'U+0-10FFFF'
+    Variant: string;          // 'normal'
+    FeatureSettings: string;  // 'normal'
+    VariationSettings: string; // 'normal'
+    Display: string;          // 'auto'
+    AscentOverride: string;   // 'normal'
+    DescentOverride: string;  // 'normal'
+    LineGapOverride: string;  // 'normal'
+    SizeAdjust: string;       // '100%'
+    class function Default: TGpCssFontFaceDescriptors; static;
+  end;
+
+  // FontFace (W4 CSSOM), named TGpCssFontFace to avoid clashing with
+  // the Gp.Text font-face metrics record of the same WebIDL name.
+  // The source is kept as text (URL/CSS src descriptor) and/or bytes;
+  // Load() is staged: byte sources and data: URLs load, anything else
+  // errors (no network fetch here; embedders load via Gp.Text 38.d).
+  TGpCssFontFace = class
+  private
+    FFamily, FStyle, FWeight, FWidth, FUnicodeRange: string;
+    FVariant, FFeatureSettings, FVariationSettings, FDisplay: string;
+    FAscentOverride, FDescentOverride, FLineGapOverride, FSizeAdjust: string;
+    FSourceText: string;
+    FSourceBytes: TBytes;
+    FStatus: string; // unloaded | loading | loaded | error
+    FLoadedPromise: TGpPromise<TGpCssFontFace>;
+    function GetStretch: string;
+    procedure SetStretch(const AValue: string);
+    function GetLoaded: TGpPromise<TGpCssFontFace>;
+    function GetHasSourceBytes: Boolean;
+    procedure ApplyDescriptors(const ADescriptors: TGpCssFontFaceDescriptors);
+  public
+    constructor Create(const AFamily, ASource: string;
+      const ADescriptors: TGpCssFontFaceDescriptors); overload;
+    constructor Create(const AFamily: string; const ASourceBytes: TBytes;
+      const ADescriptors: TGpCssFontFaceDescriptors); overload;
+    destructor Destroy; override;
+    // Build a face from an @font-face rule (W4).
+    class function FromFontFaceRule(const ARule: TGpCssAtRule): TGpCssFontFace; static;
+    property Family: string read FFamily write FFamily;
+    property Style: string read FStyle write FStyle;
+    property Weight: string read FWeight write FWeight;
+    property Width: string read FWidth write FWidth;
+    property Stretch: string read GetStretch write SetStretch; // alias of Width
+    property UnicodeRange: string read FUnicodeRange write FUnicodeRange;
+    property Variant: string read FVariant write FVariant;
+    property FeatureSettings: string read FFeatureSettings write FFeatureSettings;
+    property VariationSettings: string read FVariationSettings write FVariationSettings;
+    property Display: string read FDisplay write FDisplay;
+    property AscentOverride: string read FAscentOverride write FAscentOverride;
+    property DescentOverride: string read FDescentOverride write FDescentOverride;
+    property LineGapOverride: string read FLineGapOverride write FLineGapOverride;
+    property SizeAdjust: string read FSizeAdjust write FSizeAdjust;
+    property Status: string read FStatus;
+    property Loaded: TGpPromise<TGpCssFontFace> read GetLoaded;
+    property SourceText: string read FSourceText;
+    property HasSourceBytes: Boolean read GetHasSourceBytes;
+    function Load: TGpPromise<TGpCssFontFace>;
+  end;
+
+  TGpCssFontFaceSet = class; // fwd
+
+  // FontFaceSetIteratorResult dictionary (W4): one next() step.
+  TGpCssFontFaceSetIteratorResult = record
+    Value: TGpCssFontFace; // non-owning; nil when Done
+    Done: Boolean;
+  end;
+
+  TGpCssFontFaceSetForEachCallback = reference to procedure(
+    const AValue, AKey: TGpCssFontFace; const ASet: TGpCssFontFaceSet);
+
+  // FontFaceSetIterator (W4): staged snapshot iterator over the set's
+  // faces at creation time (faces are non-owning references).
+  TGpCssFontFaceSetIterator = class
+  private
+    FItems: TArray<TGpCssFontFace>;
+    FIndex: Integer;
+  public
+    constructor Create(const AItems: TArray<TGpCssFontFace>);
+    function Next: TGpCssFontFaceSetIteratorResult;
+  end;
+
+  // FontFaceSetLoadEventInit dictionary (W4).
+  TGpFontFaceSetLoadEventInit = record
+    Bubbles: Boolean;
+    Cancelable: Boolean;
+    Composed: Boolean;
+    Fontfaces: TArray<TGpCssFontFace>;
+    class function Default: TGpFontFaceSetLoadEventInit; static;
+  end;
+
+  // FontFaceSetLoadEvent (W4).
+  TGpCssFontFaceSetLoadEvent = class(TGpEvent)
+  private
+    FFontfaces: TArray<TGpCssFontFace>;
+  public
+    constructor Create(const AType: string; const AInit: TGpFontFaceSetLoadEventInit); overload;
+    property Fontfaces: TArray<TGpCssFontFace> read FFontfaces;
+  end;
+
+  // FontFaceSet (W4 CSSOM): a set of TGpCssFontFace (non-owning; the
+  // caller owns the faces, except faces created by FromSheets which
+  // the set owns). check/load matching is staged to set contents:
+  // the font shorthand's family tokens are matched
+  // (case-insensitively) against face families; system fonts and
+  // unicode-range/text shaping are not consulted (38.d owns loading
+  // into Gp.Text).
+  TGpCssFontFaceSet = class(TGpEventTarget)
+  private
+    FItems: TArray<TGpCssFontFace>;
+    FOwnedFaces: TArray<TGpCssFontFace>; // faces created by FromSheets, freed here
+    FOnLoading, FOnLoadingDone, FOnLoadingError: TGpEventHandler;
+    function GetSize: Integer;
+    function GetStatus: string;
+    function GetReady: TGpPromise<TObject>;
+    procedure SetOnLoading(const AValue: TGpEventHandler);
+    procedure SetOnLoadingDone(const AValue: TGpEventHandler);
+    procedure SetOnLoadingError(const AValue: TGpEventHandler);
+    function MatchingFaces(const AFont: string): TArray<TGpCssFontFace>;
+    procedure FireLoadEvent(const AType: string; const AFaces: TArray<TGpCssFontFace>);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    // Collect faces from @font-face rules in the given sheets (W4).
+    // The set owns the faces it creates here (freed with the set);
+    // faces passed to Add() stay caller-owned.
+    class function FromSheets(const ASheets: TArray<TGpCssStyleSheet>): TGpCssFontFaceSet; static;
+    property Size: Integer read GetSize;
+    property Status: string read GetStatus; // 'loaded' (loading is not modelled)
+    property Ready: TGpPromise<TObject> read GetReady; // Promise<undefined>, resolved
+    property OnLoading: TGpEventHandler read FOnLoading write SetOnLoading;
+    property OnLoadingDone: TGpEventHandler read FOnLoadingDone write SetOnLoadingDone;
+    property OnLoadingError: TGpEventHandler read FOnLoadingError write SetOnLoadingError;
+    procedure Add(const AFont: TGpCssFontFace);
+    function Has(const AFont: TGpCssFontFace): Boolean;
+    function Delete(const AFont: TGpCssFontFace): Boolean;
+    procedure Clear;
+    function Entries: TGpCssFontFaceSetIterator;
+    function Values: TGpCssFontFaceSetIterator;
+    procedure ForEach(const ACallback: TGpCssFontFaceSetForEachCallback; const AThisArg: TObject = nil);
+    function Load(const AFont: string; const AText: string = ' '): TGpPromise<TArray<TGpCssFontFace>>;
+    function Check(const AFont: string; const AText: string = ' '): Boolean;
+  end;
+
+  // PropertyDefinition dictionary (W4 CSSOM namespace): a
+  // CSS.registerProperty() definition.
+  TGpPropertyDefinition = record
+    Name: string;          // custom property name (--x)
+    Syntax: string;        // default '*'
+    Inherits: Boolean;
+    InitialValue: string;  // '' unless HasInitialValue
+    HasInitialValue: Boolean;
+    class function Default: TGpPropertyDefinition; static;
   end;
 
   // CSS Syntax Level 3 parser with error recovery (garbage dropped, never raises).
@@ -502,6 +892,12 @@ type
     // resolution|color|image|url|transform-list>', custom-idents, '|'
     // alternatives, single '+'/'#' multipliers).
     class function RegisteredValueValid(const ASyntax, AValue: string): Boolean; static;
+    // CSS.registerProperty() backing store (W4): validates a
+    // PropertyDefinition like an @property rule (name must be a
+    // custom property, non-universal syntax requires a valid
+    // initial-value) and, when accepted, merges it into
+    // RegisteredProperties after the sheet registrations (later wins).
+    class function TryRegisterProperty(const ADefinition: TGpPropertyDefinition): Boolean; static;
     // Property registry (33.c): all staged properties in canonical order.
     class function PropertyRegistry: TGpCssPropertyInfoList; static;
     class function FindProperty(const AName: string; out AInfo: TGpCssPropertyInfo): Boolean; static;
@@ -534,6 +930,9 @@ var
   // (35.c): @container rules are skipped then, so container-type and
   // container size come from base (non-container) rules only.
   GContainerEvalDepth: Integer = 0;
+  // CSS.registerProperty() registrations (W4): merged into
+  // RegisteredProperties after sheet @property rules (later wins).
+  GRegisteredGlobals: TGpCssRegisteredPropertyList = nil;
 
 function TGpCssMutationSerial: UInt64;
 begin
@@ -546,6 +945,17 @@ begin
 end;
 
 procedure CollectNamespaces(ASheet: TGpCssStyleSheet); forward;
+
+// W4 CSSOM helpers defined further down (declared here so the rule
+// CSSOM methods near the rule classes can use them).
+procedure ParseImportPrelude(const APrelude: string; out ATarget, ALayerName, ASupportsCond, AMedia: string;
+  out ALayerPresent, ALayerAnonymous: Boolean); forward;
+function ParseNamespacePrelude(const APrelude: string; out ANs: TGpCssNamespace): Boolean; forward;
+function SplitTopLevelChar(const S: string; const ACh: Char): TArray<string>; forward;
+function UnquoteCssString(const S: string): string; forward;
+procedure LinkRuleParents(const ARule: TGpCssRule; const AParentRule: TGpCssRule;
+  const ASheet: TGpCssStyleSheet); forward;
+procedure LinkSheetParents(const ASheet: TGpCssStyleSheet); forward;
 
 // ---- UA stylesheet singleton (32.a) ----
 
@@ -1717,6 +2127,9 @@ end;
 
 destructor TGpCssAtRule.Destroy;
 begin
+  FreeAndNil(FStyleDecl);
+  FreeAndNil(FMediaList);
+  FreeAndNil(FQueryList);
   FNestedRules.Free;
   inherited Destroy;
 end;
@@ -1731,6 +2144,7 @@ end;
 
 destructor TGpCssStyleSheet.Destroy;
 begin
+  FreeAndNil(FMediaList);
   FRules.Free;
   inherited Destroy;
 end;
@@ -1761,6 +2175,7 @@ begin
   if AIndex > FRules.Count then
     AIndex := FRules.Count;
   FRules.Insert(AIndex, Rule);
+  LinkRuleParents(Rule, nil, Self);
   BumpCssSerial;
   Result := AIndex;
 end;
@@ -1785,6 +2200,7 @@ begin
   Parsed.Free;
   FSource := AText;
   CollectNamespaces(Self);
+  LinkSheetParents(Self);
   BumpCssSerial;
 end;
 
@@ -1831,6 +2247,1446 @@ begin
     FRule.FDeclarations := TGpCss.ParseDeclarations(AText);
     BumpCssSerial;
   end;
+end;
+
+function TGpCssRuleStyleDeclaration.GetParentRule: TObject;
+begin
+  Result := FRule;
+end;
+
+constructor TGpCssAtRuleStyleDeclaration.Create(ARule: TGpCssAtRule);
+begin
+  inherited Create(nil);
+  FRule := ARule;
+end;
+
+function TGpCssAtRuleStyleDeclaration.ReadText: string;
+begin
+  if FRule = nil then
+    Result := ''
+  else
+    Result := TGpCss.SerializeDeclarations(FRule.FDeclarations);
+end;
+
+procedure TGpCssAtRuleStyleDeclaration.WriteText(const AText: string);
+begin
+  if FRule <> nil then
+  begin
+    FRule.FDeclarations := TGpCss.ParseDeclarations(AText);
+    FRule.FRawBlock := ''; // force cssText reserialization from declarations
+    BumpCssSerial;
+  end;
+end;
+
+function TGpCssAtRuleStyleDeclaration.GetParentRule: TObject;
+begin
+  Result := FRule;
+end;
+
+// ---------- CSSOM rule surface (W4) ----------
+
+function FirstPreludeToken(const APrelude: string): string;
+var
+  T: TGpCssToken;
+begin
+  Result := '';
+  for T in TGpCss.Tokenize(APrelude) do
+  begin
+    if T.Kind = gpCssWhitespace then
+      Continue;
+    if (T.Kind = gpCssIdent) or (T.Kind = gpCssString) or (T.Kind = gpCssUrl) then
+      Exit(T.Value);
+    Exit('');
+  end;
+end;
+
+function SerializeCssRuleText(const ARule: TGpCssRule): string;
+var
+  SR: TGpCssStyleRule;
+  AR: TGpCssAtRule;
+  I: Integer;
+  Inner: string;
+begin
+  Result := '';
+  if ARule = nil then
+    Exit;
+  if ARule.Kind = gpCssRuleStyle then
+  begin
+    SR := TGpCssStyleRule(ARule);
+    Inner := TGpCss.SerializeDeclarations(SR.FDeclarations);
+    for I := 0 to SR.FNestedRules.Count - 1 do
+    begin
+      if Inner <> '' then
+        Inner := Inner + ' ';
+      Inner := Inner + SerializeCssRuleText(SR.FNestedRules[I]);
+    end;
+    Result := SR.FSelectorText + ' {' + Inner + '}';
+  end
+  else
+  begin
+    AR := TGpCssAtRule(ARule);
+    Result := '@' + AR.FName;
+    if AR.FPrelude <> '' then
+      Result := Result + ' ' + AR.FPrelude;
+    if AR.FHasBlock then
+    begin
+      if AR.FRawBlock <> '' then
+        Inner := AR.FRawBlock
+      else
+      begin
+        Inner := TGpCss.SerializeDeclarations(AR.FDeclarations);
+        for I := 0 to AR.FNestedRules.Count - 1 do
+        begin
+          if Inner <> '' then
+            Inner := Inner + ' ';
+          Inner := Inner + SerializeCssRuleText(AR.FNestedRules[I]);
+        end;
+      end;
+      Result := Result + ' {' + Inner + '}';
+    end
+    else
+      Result := Result + ';';
+  end;
+end;
+
+procedure LinkRuleParents(const ARule: TGpCssRule; const AParentRule: TGpCssRule;
+  const ASheet: TGpCssStyleSheet);
+var
+  I: Integer;
+  List: TGpCssRuleList;
+begin
+  if ARule = nil then
+    Exit;
+  ARule.FParentRule := AParentRule;
+  ARule.FParentSheet := ASheet;
+  if ARule.Kind = gpCssRuleStyle then
+    List := TGpCssStyleRule(ARule).FNestedRules
+  else
+    List := TGpCssAtRule(ARule).FNestedRules;
+  if List <> nil then
+    for I := 0 to List.Count - 1 do
+      LinkRuleParents(List[I], ARule, ASheet);
+end;
+
+procedure LinkSheetParents(const ASheet: TGpCssStyleSheet);
+var
+  I: Integer;
+begin
+  if ASheet = nil then
+    Exit;
+  for I := 0 to ASheet.FRules.Count - 1 do
+    LinkRuleParents(ASheet.FRules[I], nil, ASheet);
+end;
+
+function InsertParsedRuleInto(const AList: TGpCssRuleList; const AText: string;
+  AIndex: Integer; const AParentRule: TGpCssRule; const ASheet: TGpCssStyleSheet): Integer;
+var
+  Parsed: TGpCssStyleSheet;
+  Rule: TGpCssRule;
+begin
+  Result := -1;
+  if AList = nil then
+    Exit;
+  Parsed := TGpCss.ParseStyleSheet(AText);
+  try
+    if Parsed.FRules.Count = 0 then
+      Exit;
+    Rule := Parsed.FRules.Extract(Parsed.FRules[0]);
+  finally
+    Parsed.Free;
+  end;
+  if Rule = nil then
+    Exit;
+  if AIndex < 0 then
+    AIndex := AList.Count;
+  if AIndex > AList.Count then
+    AIndex := AList.Count;
+  AList.Insert(AIndex, Rule);
+  LinkRuleParents(Rule, AParentRule, ASheet);
+  BumpCssSerial;
+  Result := AIndex;
+end;
+
+procedure DeleteRuleFromList(const AList: TGpCssRuleList; AIndex: Integer);
+begin
+  if (AList <> nil) and (AIndex >= 0) and (AIndex < AList.Count) then
+  begin
+    AList.Delete(AIndex);
+    BumpCssSerial;
+  end;
+end;
+
+// TGpCssRule CSSOM
+
+function TGpCssRule.CssomTypeWord: Word;
+begin
+  if FKind = gpCssRuleStyle then
+    Result := 1 // STYLE_RULE
+  else
+    Result := 0;
+end;
+
+procedure TGpCssRule.CopyFromParsed(const AParsed: TGpCssRule);
+begin
+  // base: nothing shared to copy
+end;
+
+function TGpCssRule.GetCssText: string;
+begin
+  Result := SerializeCssRuleText(Self);
+end;
+
+procedure TGpCssRule.SetCssText(const AValue: string);
+var
+  Parsed: TGpCssStyleSheet;
+  NewRule: TGpCssRule;
+  Ok: Boolean;
+begin
+  Parsed := TGpCss.ParseStyleSheet(AValue);
+  try
+    if Parsed.FRules.Count = 0 then
+      Exit;
+    NewRule := Parsed.FRules[0];
+    Ok := False;
+    if (Kind = gpCssRuleStyle) and (NewRule.Kind = gpCssRuleStyle) then
+    begin
+      CopyFromParsed(NewRule);
+      Ok := True;
+    end
+    else if (Kind = gpCssRuleAt) and (NewRule.Kind = gpCssRuleAt) and
+      SameText(TGpCssAtRule(NewRule).FName, TGpCssAtRule(Self).FName) then
+    begin
+      CopyFromParsed(NewRule);
+      Ok := True;
+    end;
+    if Ok then
+    begin
+      LinkRuleParents(Self, FParentRule, FParentSheet);
+      BumpCssSerial;
+    end;
+  finally
+    Parsed.Free;
+  end;
+end;
+
+procedure TGpCssRule.SetParentRule(const AParent: TGpCssRule);
+begin
+  FParentRule := AParent;
+end;
+
+procedure TGpCssRule.SetParentSheet(const ASheet: TGpCssStyleSheet);
+begin
+  FParentSheet := ASheet;
+end;
+
+// TGpCssStyleRule CSSOM
+
+function TGpCssStyleRule.CssomTypeWord: Word;
+var
+  P: TGpCssRule;
+  PN: string;
+begin
+  Result := 1; // STYLE_RULE
+  P := ParentRule;
+  if P <> nil then
+  begin
+    PN := AsciiLower(TGpCssAtRule(P).FName);
+    if (PN = 'keyframes') or ((System.Length(PN) >= 10) and (Copy(PN, System.Length(PN) - 8, 9) = 'keyframes')) then
+      Result := 8; // KEYFRAME_RULE: blocks inside @keyframes
+  end;
+end;
+
+procedure TGpCssStyleRule.CopyFromParsed(const AParsed: TGpCssRule);
+var
+  Other: TGpCssStyleRule;
+begin
+  if not (AParsed is TGpCssStyleRule) then
+    Exit;
+  Other := TGpCssStyleRule(AParsed);
+  FSelectorText := Other.FSelectorText;
+  FSelectors := Other.FSelectors;
+  FDeclarations := Other.FDeclarations;
+  FInvalidSelector := Other.FInvalidSelector;
+  FNestedRules.Free;
+  FNestedRules := Other.FNestedRules;
+  Other.FNestedRules := nil;
+end;
+
+function TGpCssStyleRule.GetKeyText: string;
+begin
+  Result := FSelectorText;
+end;
+
+procedure TGpCssStyleRule.SetKeyText(const AValue: string);
+begin
+  SetSelectorText(AValue);
+end;
+
+function TGpCssStyleRule.GetStyleMap: TObject;
+begin
+  Result := nil; // W5 owns StylePropertyMap
+end;
+
+function TGpCssStyleRule.InsertRule(const ARuleText: string; AIndex: Integer): Integer;
+begin
+  Result := InsertParsedRuleInto(FNestedRules, ARuleText, AIndex, Self, FParentSheet);
+end;
+
+procedure TGpCssStyleRule.DeleteRule(AIndex: Integer);
+begin
+  DeleteRuleFromList(FNestedRules, AIndex);
+end;
+
+// TGpCssAtRule CSSOM
+
+function TGpCssAtRule.CssomTypeWord: Word;
+var
+  N: string;
+begin
+  N := AsciiLower(FName);
+  if N = 'import' then
+    Result := 3 // IMPORT_RULE
+  else if N = 'media' then
+    Result := 4 // MEDIA_RULE
+  else if N = 'font-face' then
+    Result := 5 // FONT_FACE_RULE
+  else if N = 'page' then
+    Result := 6 // PAGE_RULE
+  else if (N = 'keyframes') or ((System.Length(N) >= 10) and (Copy(N, System.Length(N) - 8, 9) = 'keyframes')) then
+    Result := 7 // KEYFRAMES_RULE
+  else if N = 'namespace' then
+    Result := 10 // NAMESPACE_RULE
+  else if N = 'supports' then
+    Result := 12 // SUPPORTS_RULE
+  else if N = 'font-feature-values' then
+    Result := 14 // FONT_FEATURE_VALUES_RULE
+  else
+    Result := 0; // no legacy constant staged for newer at-rules
+end;
+
+procedure TGpCssAtRule.CopyFromParsed(const AParsed: TGpCssRule);
+var
+  Other: TGpCssAtRule;
+begin
+  if not (AParsed is TGpCssAtRule) then
+    Exit;
+  Other := TGpCssAtRule(AParsed);
+  FPrelude := Other.FPrelude;
+  FRawBlock := Other.FRawBlock;
+  FHasBlock := Other.FHasBlock;
+  FDeclarations := Other.FDeclarations;
+  FNestedRules.Free;
+  FNestedRules := Other.FNestedRules;
+  Other.FNestedRules := nil;
+end;
+
+function TGpCssAtRule.GetStyle: TGpCSSStyleDeclaration;
+begin
+  if FStyleDecl = nil then
+    FStyleDecl := TGpCssAtRuleStyleDeclaration.Create(Self);
+  Result := FStyleDecl;
+end;
+
+function TGpCssAtRule.GetMedia: TGpMediaList;
+begin
+  if FMediaList = nil then
+    FMediaList := TGpMediaList.ForAtRule(Self);
+  Result := FMediaList;
+end;
+
+function TGpCssAtRule.GetQuery: TGpMediaList;
+begin
+  if FQueryList = nil then
+    FQueryList := TGpMediaList.ForAtRule(Self, True);
+  Result := FQueryList;
+end;
+
+function TGpCssAtRule.GetCssomName: string;
+var
+  PN: string;
+begin
+  Result := '';
+  if (FName = 'layer') or (FName = 'font-palette-values') or
+    (FName = 'custom-media') or (FName = 'position-try') then
+    Result := FirstPreludeToken(FPrelude)
+  else if (FName = 'keyframes') or ((System.Length(FName) >= 10) and (Copy(FName, System.Length(FName) - 8, 9) = 'keyframes')) then
+    Result := UnquoteCssString(Trim(AnimationName))
+  else if FName = 'property' then
+    Result := PropertyRuleName
+  else if FName = 'page' then
+    Result := Trim(FPrelude)
+  else if ParentRule <> nil then
+  begin
+    PN := AsciiLower(TGpCssAtRule(ParentRule).FName);
+    if PN = 'page' then
+      Result := FName; // margin-rule name (@top-center etc.)
+  end;
+end;
+
+function TGpCssAtRule.GetHref: string;
+var
+  Target, LayerName, SupportsCond, Media: string;
+  LayerPresent, LayerAnonymous: Boolean;
+begin
+  Result := '';
+  if FName <> 'import' then
+    Exit;
+  ParseImportPrelude(FPrelude, Target, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+  Result := Target;
+end;
+
+function TGpCssAtRule.GetLayerName: string;
+var
+  Target, LayerName, SupportsCond, Media: string;
+  LayerPresent, LayerAnonymous: Boolean;
+begin
+  Result := '';
+  if FName <> 'import' then
+    Exit;
+  ParseImportPrelude(FPrelude, Target, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+  Result := LayerName;
+end;
+
+function TGpCssAtRule.GetSupportsText: string;
+var
+  Target, LayerName, SupportsCond, Media: string;
+  LayerPresent, LayerAnonymous: Boolean;
+begin
+  Result := '';
+  if FName <> 'import' then
+    Exit;
+  ParseImportPrelude(FPrelude, Target, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+  Result := SupportsCond;
+end;
+
+procedure TGpCssAtRule.SetLinkedSheet(const ASheet: TGpCssStyleSheet);
+begin
+  FLinkedSheet := ASheet;
+  if (ASheet <> nil) and (FParentSheet <> nil) and (ASheet.ParentStyleSheet = nil) then
+    ASheet.SetParentStyleSheet(FParentSheet);
+end;
+
+function TGpCssAtRule.GetConditionText: string;
+begin
+  Result := FPrelude;
+end;
+
+procedure TGpCssAtRule.SetConditionText(const AValue: string);
+begin
+  FPrelude := AValue;
+  BumpCssSerial;
+end;
+
+function TGpCssAtRule.GetSelectorText: string;
+begin
+  Result := FPrelude;
+end;
+
+procedure TGpCssAtRule.SetSelectorText(const AValue: string);
+begin
+  FPrelude := AValue;
+  BumpCssSerial;
+end;
+
+function TGpCssAtRule.GetFontFamily: string;
+begin
+  Result := UnquoteCssString(FirstPreludeToken(FPrelude));
+end;
+
+procedure TGpCssAtRule.SetFontFamily(const AValue: string);
+begin
+  FPrelude := AValue;
+  BumpCssSerial;
+end;
+
+function TGpCssAtRule.GetValueText: string;
+begin
+  Result := FRawBlock;
+end;
+
+procedure TGpCssAtRule.SetValueText(const AValue: string);
+begin
+  FRawBlock := AValue;
+  FDeclarations := TGpCss.ParseDeclarations(AValue);
+  BumpCssSerial;
+end;
+
+function TGpCssAtRule.GetBasePalette: string;
+begin
+  Result := DescriptorValue('base-palette');
+end;
+
+function TGpCssAtRule.GetOverrideColors: string;
+begin
+  Result := DescriptorValue('override-colors');
+end;
+
+function TGpCssAtRule.GetContainerName: string;
+var
+  S: string;
+begin
+  S := Trim(FPrelude);
+  Result := '';
+  if (S <> '') and (S[1] <> '(') then
+    Result := FirstPreludeToken(S);
+end;
+
+function TGpCssAtRule.GetContainerQuery: string;
+var
+  N: string;
+  P: Integer;
+begin
+  Result := Trim(FPrelude);
+  N := GetContainerName;
+  if N <> '' then
+  begin
+    P := Pos(N, FPrelude);
+    if P > 0 then
+      Result := Trim(Copy(FPrelude, P + System.Length(N), MaxInt));
+  end;
+end;
+
+function TGpCssAtRule.GetConditions: TArray<TGpCssContainerCondition>;
+begin
+  Result := nil;
+  if Trim(FPrelude) = '' then
+    Exit;
+  SetLength(Result, 1);
+  Result[0].Name := GetContainerName;
+  Result[0].Query := GetContainerQuery;
+end;
+
+function TGpCssAtRule.GetNamespaceURI: string;
+var
+  Ns: TGpCssNamespace;
+begin
+  Result := '';
+  if ParseNamespacePrelude(FPrelude, Ns) then
+    Result := Ns.Url;
+end;
+
+function TGpCssAtRule.GetPrefix: string;
+var
+  Ns: TGpCssNamespace;
+begin
+  Result := '';
+  if ParseNamespacePrelude(FPrelude, Ns) then
+    Result := Ns.Prefix;
+end;
+
+function TGpCssAtRule.GetSyntax: string;
+begin
+  Result := UnquoteCssString(Trim(DescriptorValue('syntax')));
+end;
+
+function TGpCssAtRule.GetInherits: Boolean;
+begin
+  Result := SameText(Trim(DescriptorValue('inherits')), 'true');
+end;
+
+function TGpCssAtRule.GetInitialValue: string;
+begin
+  Result := DescriptorValue('initial-value');
+end;
+
+function TGpCssAtRule.GetNavigation: string;
+begin
+  Result := DescriptorValue('navigation');
+end;
+
+function TGpCssAtRule.GetLength: Integer;
+begin
+  Result := FNestedRules.Count;
+end;
+
+function TGpCssAtRule.Item(AIndex: Integer): TGpCssRule;
+begin
+  if (AIndex >= 0) and (AIndex < FNestedRules.Count) then
+    Result := FNestedRules[AIndex]
+  else
+    Result := nil;
+end;
+
+function TGpCssAtRule.InsertRule(const ARuleText: string; AIndex: Integer): Integer;
+begin
+  Result := InsertParsedRuleInto(FNestedRules, ARuleText, AIndex, Self, FParentSheet);
+  if Result >= 0 then
+    FRawBlock := '';
+end;
+
+procedure TGpCssAtRule.DeleteRule(AIndex: Integer);
+begin
+  DeleteRuleFromList(FNestedRules, AIndex);
+  FRawBlock := '';
+end;
+
+procedure TGpCssAtRule.AppendRule(const ARuleText: string);
+begin
+  if InsertRule(ARuleText, -1) >= 0 then
+    FRawBlock := '';
+end;
+
+function KeyTextMatches(const ARule: TGpCssRule; const ASelect: string): Boolean;
+var
+  SR: TGpCssStyleRule;
+  Parts: TArray<string>;
+  Part: string;
+begin
+  Result := False;
+  if (ARule = nil) or (ARule.Kind <> gpCssRuleStyle) then
+    Exit;
+  SR := TGpCssStyleRule(ARule);
+  if SameText(Trim(SR.SelectorText), Trim(ASelect)) then
+    Exit(True);
+  Parts := SplitTopLevelChar(Trim(SR.SelectorText), ',');
+  for Part in Parts do
+    if SameText(Trim(Part), Trim(ASelect)) then
+      Exit(True);
+end;
+
+function TGpCssAtRule.FindRule(const ASelect: string): TGpCssRule;
+var
+  I: Integer;
+begin
+  Result := nil;
+  for I := 0 to FNestedRules.Count - 1 do
+    if KeyTextMatches(FNestedRules[I], ASelect) then
+      Exit(FNestedRules[I]);
+end;
+
+procedure TGpCssAtRule.DeleteRule(const ASelect: string);
+var
+  I: Integer;
+begin
+  for I := 0 to FNestedRules.Count - 1 do
+    if KeyTextMatches(FNestedRules[I], ASelect) then
+    begin
+      DeleteRuleFromList(FNestedRules, I);
+      FRawBlock := '';
+      Exit;
+    end;
+end;
+
+function TGpCssAtRule.GetNameList: TArray<string>;
+var
+  Parts: TArray<string>;
+  Part, T: string;
+begin
+  Result := nil;
+  Parts := SplitTopLevelChar(FPrelude, ',');
+  for Part in Parts do
+  begin
+    T := Trim(Part);
+    if T <> '' then
+    begin
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := T;
+    end;
+  end;
+end;
+
+procedure SplitScopePrelude(const APrelude: string; out AStart, AEnd: string);
+var
+  I, N, Depth: Integer;
+begin
+  AStart := Trim(APrelude);
+  AEnd := '';
+  N := System.Length(APrelude);
+  Depth := 0;
+  I := 1;
+  while I + 3 <= N do
+  begin
+    if APrelude[I] = '(' then
+      Inc(Depth)
+    else if APrelude[I] = ')' then
+      Dec(Depth)
+    else if (Depth = 0) and (APrelude[I] <= ' ') and
+      SameText(Copy(APrelude, I + 1, 2), 'to') and (APrelude[I + 3] <= ' ') then
+    begin
+      AStart := Trim(Copy(APrelude, 1, I - 1));
+      AEnd := Trim(Copy(APrelude, I + 4, MaxInt));
+      Exit;
+    end;
+    Inc(I);
+  end;
+end;
+
+function TGpCssAtRule.GetScopeStart: string;
+var
+  S, E: string;
+begin
+  SplitScopePrelude(FPrelude, S, E);
+  Result := S;
+end;
+
+function TGpCssAtRule.GetScopeEnd: string;
+var
+  S, E: string;
+begin
+  SplitScopePrelude(FPrelude, S, E);
+  Result := E;
+end;
+
+function TGpCssAtRule.GetTypes: TArray<string>;
+var
+  Parts: TArray<string>;
+  Part, T: string;
+begin
+  Result := nil;
+  Parts := SplitTopLevelChar(DescriptorValue('types'), ',');
+  for Part in Parts do
+  begin
+    T := Trim(Part);
+    if T <> '' then
+    begin
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := T;
+    end;
+  end;
+end;
+
+// TGpMediaList (W4)
+
+function ParseMediaItems(const AText: string): TArray<string>;
+var
+  Parts: TArray<string>;
+  Part, T: string;
+begin
+  Result := nil;
+  Parts := SplitTopLevelChar(AText, ',');
+  for Part in Parts do
+  begin
+    T := Trim(Part);
+    if T <> '' then
+    begin
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := T;
+    end;
+  end;
+end;
+
+function JoinMediaItems(const AItems: TArray<string>): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(AItems) do
+  begin
+    if I > 0 then
+      Result := Result + ', ';
+    Result := Result + AItems[I];
+  end;
+end;
+
+function AtRuleMediaText(const ARule: TGpCssAtRule; AQueryMode: Boolean): string;
+var
+  Target, LayerName, SupportsCond, Media: string;
+  LayerPresent, LayerAnonymous: Boolean;
+  First: string;
+  P: Integer;
+begin
+  Result := '';
+  if ARule = nil then
+    Exit;
+  if AQueryMode then
+  begin
+    First := FirstPreludeToken(ARule.FPrelude);
+    Result := Trim(ARule.FPrelude);
+    if First <> '' then
+    begin
+      P := Pos(First, ARule.FPrelude);
+      if P > 0 then
+        Result := Trim(Copy(ARule.FPrelude, P + System.Length(First), MaxInt));
+    end;
+  end
+  else if SameText(ARule.FName, 'import') then
+  begin
+    ParseImportPrelude(ARule.FPrelude, Target, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+    Result := Media;
+  end
+  else
+    Result := ARule.FPrelude;
+end;
+
+constructor TGpMediaList.Create(const AText: string);
+begin
+  inherited Create;
+  FItems := ParseMediaItems(AText);
+end;
+
+destructor TGpMediaList.Destroy;
+begin
+  inherited Destroy;
+end;
+
+class function TGpMediaList.ForSheet(const ASheet: TGpCssStyleSheet): TGpMediaList;
+begin
+  Result := TGpMediaList.Create('');
+  Result.FOwnerSheet := ASheet;
+  Result.RefreshFromOwner;
+end;
+
+class function TGpMediaList.ForAtRule(const ARule: TGpCssAtRule; const AAsQuery: Boolean): TGpMediaList;
+begin
+  Result := TGpMediaList.Create('');
+  Result.FOwnerRule := ARule;
+  Result.FQueryMode := AAsQuery;
+  Result.RefreshFromOwner;
+end;
+
+procedure TGpMediaList.RefreshFromOwner;
+begin
+  if FOwnerSheet <> nil then
+    FItems := ParseMediaItems(FOwnerSheet.FMediaText)
+  else if FOwnerRule <> nil then
+    FItems := ParseMediaItems(AtRuleMediaText(FOwnerRule, FQueryMode));
+end;
+
+procedure TGpMediaList.WriteBackToOwner;
+var
+  Text: string;
+  Target, LayerName, SupportsCond, Media: string;
+  LayerPresent, LayerAnonymous: Boolean;
+  First: string;
+begin
+  Text := JoinMediaItems(FItems);
+  if FOwnerSheet <> nil then
+  begin
+    FOwnerSheet.FMediaText := Text;
+    BumpCssSerial;
+  end
+  else if FOwnerRule <> nil then
+  begin
+    if FQueryMode then
+    begin
+      First := FirstPreludeToken(FOwnerRule.FPrelude);
+      if Text <> '' then
+        FOwnerRule.FPrelude := First + ' ' + Text
+      else
+        FOwnerRule.FPrelude := First;
+    end
+    else if SameText(FOwnerRule.FName, 'import') then
+    begin
+      ParseImportPrelude(FOwnerRule.FPrelude, Target, LayerName, SupportsCond, Media, LayerPresent, LayerAnonymous);
+      FOwnerRule.FPrelude := '"' + Target + '"';
+      if Text <> '' then
+        FOwnerRule.FPrelude := FOwnerRule.FPrelude + ' ' + Text;
+    end
+    else
+      FOwnerRule.FPrelude := Text;
+    BumpCssSerial;
+  end;
+end;
+
+function TGpMediaList.GetMediaText: string;
+begin
+  if (FOwnerSheet <> nil) or (FOwnerRule <> nil) then
+    RefreshFromOwner;
+  Result := JoinMediaItems(FItems);
+end;
+
+procedure TGpMediaList.SetMediaText(const AValue: string);
+begin
+  FItems := ParseMediaItems(AValue);
+  WriteBackToOwner;
+end;
+
+function TGpMediaList.GetLength: Integer;
+begin
+  if (FOwnerSheet <> nil) or (FOwnerRule <> nil) then
+    RefreshFromOwner;
+  Result := System.Length(FItems);
+end;
+
+function TGpMediaList.Item(AIndex: Integer): string;
+begin
+  if (FOwnerSheet <> nil) or (FOwnerRule <> nil) then
+    RefreshFromOwner;
+  if (AIndex >= 0) and (AIndex < System.Length(FItems)) then
+    Result := FItems[AIndex]
+  else
+    Result := '';
+end;
+
+procedure TGpMediaList.AppendMedium(const AMedium: string);
+var
+  M: string;
+  I: Integer;
+begin
+  M := Trim(AMedium);
+  if M = '' then
+    Exit;
+  if (FOwnerSheet <> nil) or (FOwnerRule <> nil) then
+    RefreshFromOwner;
+  for I := 0 to High(FItems) do
+    if SameText(FItems[I], M) then
+      Exit;
+  SetLength(FItems, System.Length(FItems) + 1);
+  FItems[High(FItems)] := M;
+  WriteBackToOwner;
+end;
+
+procedure TGpMediaList.DeleteMedium(const AMedium: string);
+var
+  M: string;
+  I, J: Integer;
+begin
+  M := Trim(AMedium);
+  if (FOwnerSheet <> nil) or (FOwnerRule <> nil) then
+    RefreshFromOwner;
+  for I := 0 to High(FItems) do
+    if SameText(FItems[I], M) then
+    begin
+      for J := I to High(FItems) - 1 do
+        FItems[J] := FItems[J + 1];
+      SetLength(FItems, System.Length(FItems) - 1);
+      WriteBackToOwner;
+      Exit;
+    end;
+end;
+
+// TGpCssStyleSheet CSSOM (W4)
+
+class function TGpCssStyleSheetInit.Default: TGpCssStyleSheetInit;
+begin
+  Result.Media := '';
+  Result.Disabled := False;
+  Result.BaseURL := '';
+end;
+
+class function TGpCssStyleSheet.CreateWithInit(const AInit: TGpCssStyleSheetInit): TGpCssStyleSheet;
+begin
+  Result := TGpCssStyleSheet.Create;
+  Result.FMediaText := AInit.Media;
+  Result.FDisabled := AInit.Disabled;
+  Result.FHref := AInit.BaseURL;
+end;
+
+function TGpCssStyleSheet.GetSheetType: string;
+begin
+  Result := 'text/css';
+end;
+
+function TGpCssStyleSheet.GetMedia: TGpMediaList;
+begin
+  if FMediaList = nil then
+    FMediaList := TGpMediaList.ForSheet(Self);
+  Result := FMediaList;
+end;
+
+procedure TGpCssStyleSheet.SetOwnerNode(const ANode: TGpNode);
+begin
+  FOwnerNode := ANode;
+end;
+
+procedure TGpCssStyleSheet.SetParentStyleSheet(const ASheet: TGpCssStyleSheet);
+begin
+  FParentSheet := ASheet;
+end;
+
+procedure TGpCssStyleSheet.SetOwnerRule(const ARule: TGpCssRule);
+begin
+  FOwnerRule := ARule;
+end;
+
+function TGpCssStyleSheet.Replace(const AText: string): TGpPromise<TGpCssStyleSheet>;
+begin
+  ReplaceSync(AText);
+  Result := TGpPromise<TGpCssStyleSheet>.Resolved(Self);
+end;
+
+procedure TGpCssStyleSheet.RemoveRule(AIndex: Integer);
+begin
+  DeleteRule(AIndex);
+end;
+
+function TGpCssStyleSheet.AddRule(const ASelector: string; const AStyle: string; AIndex: Integer): Integer;
+begin
+  Result := InsertRule(ASelector + '{' + AStyle + '}', AIndex);
+end;
+
+// TGpCssFontFaceDescriptors / TGpPropertyDefinition defaults (W4)
+
+class function TGpCssFontFaceDescriptors.Default: TGpCssFontFaceDescriptors;
+begin
+  Result.Style := 'normal';
+  Result.Weight := 'normal';
+  Result.Width := '';
+  Result.Stretch := 'normal';
+  Result.UnicodeRange := 'U+0-10FFFF';
+  Result.Variant := 'normal';
+  Result.FeatureSettings := 'normal';
+  Result.VariationSettings := 'normal';
+  Result.Display := 'auto';
+  Result.AscentOverride := 'normal';
+  Result.DescentOverride := 'normal';
+  Result.LineGapOverride := 'normal';
+  Result.SizeAdjust := '100%';
+end;
+
+class function TGpPropertyDefinition.Default: TGpPropertyDefinition;
+begin
+  Result.Name := '';
+  Result.Syntax := '*';
+  Result.Inherits := False;
+  Result.InitialValue := '';
+  Result.HasInitialValue := False;
+end;
+
+// TGpCssFontFace (W4)
+
+procedure TGpCssFontFace.ApplyDescriptors(const ADescriptors: TGpCssFontFaceDescriptors);
+begin
+  FStyle := ADescriptors.Style;
+  FWeight := ADescriptors.Weight;
+  if ADescriptors.Width <> '' then
+    FWidth := ADescriptors.Width
+  else
+    FWidth := ADescriptors.Stretch;
+  FUnicodeRange := ADescriptors.UnicodeRange;
+  FVariant := ADescriptors.Variant;
+  FFeatureSettings := ADescriptors.FeatureSettings;
+  FVariationSettings := ADescriptors.VariationSettings;
+  FDisplay := ADescriptors.Display;
+  FAscentOverride := ADescriptors.AscentOverride;
+  FDescentOverride := ADescriptors.DescentOverride;
+  FLineGapOverride := ADescriptors.LineGapOverride;
+  FSizeAdjust := ADescriptors.SizeAdjust;
+end;
+
+constructor TGpCssFontFace.Create(const AFamily, ASource: string;
+  const ADescriptors: TGpCssFontFaceDescriptors);
+begin
+  inherited Create;
+  FFamily := AFamily;
+  FSourceText := ASource;
+  FStatus := 'unloaded';
+  ApplyDescriptors(ADescriptors);
+end;
+
+constructor TGpCssFontFace.Create(const AFamily: string; const ASourceBytes: TBytes;
+  const ADescriptors: TGpCssFontFaceDescriptors);
+begin
+  inherited Create;
+  FFamily := AFamily;
+  FSourceBytes := Copy(ASourceBytes);
+  FStatus := 'unloaded';
+  ApplyDescriptors(ADescriptors);
+end;
+
+destructor TGpCssFontFace.Destroy;
+begin
+  FreeAndNil(FLoadedPromise);
+  inherited Destroy;
+end;
+
+function TGpCssFontFace.GetStretch: string;
+begin
+  Result := FWidth;
+end;
+
+procedure TGpCssFontFace.SetStretch(const AValue: string);
+begin
+  FWidth := AValue;
+end;
+
+function TGpCssFontFace.GetHasSourceBytes: Boolean;
+begin
+  Result := System.Length(FSourceBytes) > 0;
+end;
+
+function TGpCssFontFace.GetLoaded: TGpPromise<TGpCssFontFace>;
+begin
+  if FLoadedPromise = nil then
+  begin
+    FLoadedPromise := TGpPromise<TGpCssFontFace>.Create;
+    if FStatus = 'loaded' then
+      FLoadedPromise.Resolve(Self);
+  end;
+  Result := FLoadedPromise;
+end;
+
+function TGpCssFontFace.Load: TGpPromise<TGpCssFontFace>;
+begin
+  if FStatus = 'loaded' then
+    Exit(GetLoaded);
+  if (System.Length(FSourceBytes) > 0) or (Pos('data:', AsciiLower(Trim(FSourceText))) = 1) then
+  begin
+    FStatus := 'loaded';
+    Result := GetLoaded;
+    Result.Resolve(Self);
+  end
+  else
+  begin
+    FStatus := 'error';
+    if FLoadedPromise <> nil then
+      FLoadedPromise.Reject(TGpError.Create(GpStatusInvalidArgument,
+        'FontFace source cannot be loaded (staged)'));
+    Result := TGpPromise<TGpCssFontFace>.Rejected(TGpError.Create(GpStatusInvalidArgument,
+      'FontFace source cannot be loaded (staged)'));
+  end;
+end;
+
+class function TGpCssFontFace.FromFontFaceRule(const ARule: TGpCssAtRule): TGpCssFontFace;
+var
+  D: TGpCssFontFaceDescriptors;
+  V: string;
+begin
+  Result := nil;
+  if ARule = nil then
+    Exit;
+  D := TGpCssFontFaceDescriptors.Default;
+  V := Trim(ARule.DescriptorValue('font-style'));
+  if V <> '' then D.Style := V;
+  V := Trim(ARule.DescriptorValue('font-weight'));
+  if V <> '' then D.Weight := V;
+  V := Trim(ARule.DescriptorValue('font-stretch'));
+  if V <> '' then D.Stretch := V;
+  V := Trim(ARule.DescriptorValue('width'));
+  if V <> '' then D.Width := V;
+  V := Trim(ARule.DescriptorValue('unicode-range'));
+  if V <> '' then D.UnicodeRange := V;
+  V := Trim(ARule.DescriptorValue('font-variant'));
+  if V <> '' then D.Variant := V;
+  V := Trim(ARule.DescriptorValue('font-feature-settings'));
+  if V <> '' then D.FeatureSettings := V;
+  V := Trim(ARule.DescriptorValue('font-variation-settings'));
+  if V <> '' then D.VariationSettings := V;
+  V := Trim(ARule.DescriptorValue('font-display'));
+  if V <> '' then D.Display := V;
+  V := Trim(ARule.DescriptorValue('ascent-override'));
+  if V <> '' then D.AscentOverride := V;
+  V := Trim(ARule.DescriptorValue('descent-override'));
+  if V <> '' then D.DescentOverride := V;
+  V := Trim(ARule.DescriptorValue('line-gap-override'));
+  if V <> '' then D.LineGapOverride := V;
+  V := Trim(ARule.DescriptorValue('size-adjust'));
+  if V <> '' then D.SizeAdjust := V;
+  Result := TGpCssFontFace.Create(
+    UnquoteCssString(Trim(ARule.DescriptorValue('font-family'))),
+    Trim(ARule.DescriptorValue('src')), D);
+end;
+
+// TGpCssFontFaceSetIterator (W4)
+
+constructor TGpCssFontFaceSetIterator.Create(const AItems: TArray<TGpCssFontFace>);
+begin
+  inherited Create;
+  FItems := AItems;
+  FIndex := 0;
+end;
+
+function TGpCssFontFaceSetIterator.Next: TGpCssFontFaceSetIteratorResult;
+begin
+  if FIndex < System.Length(FItems) then
+  begin
+    Result.Value := FItems[FIndex];
+    Result.Done := False;
+    Inc(FIndex);
+  end
+  else
+  begin
+    Result.Value := nil;
+    Result.Done := True;
+  end;
+end;
+
+// TGpFontFaceSetLoadEventInit / TGpCssFontFaceSetLoadEvent (W4)
+
+class function TGpFontFaceSetLoadEventInit.Default: TGpFontFaceSetLoadEventInit;
+begin
+  Result.Bubbles := False;
+  Result.Cancelable := False;
+  Result.Composed := False;
+  Result.Fontfaces := nil;
+end;
+
+constructor TGpCssFontFaceSetLoadEvent.Create(const AType: string;
+  const AInit: TGpFontFaceSetLoadEventInit);
+begin
+  inherited Create(AType, AInit.Bubbles, AInit.Cancelable, AInit.Composed);
+  FFontfaces := AInit.Fontfaces;
+end;
+
+// TGpCssFontFaceSet (W4)
+
+constructor TGpCssFontFaceSet.Create;
+begin
+  inherited Create;
+end;
+
+destructor TGpCssFontFaceSet.Destroy;
+var
+  F: TGpCssFontFace;
+begin
+  for F in FOwnedFaces do
+    F.Free;
+  inherited Destroy;
+end;
+
+class function TGpCssFontFaceSet.FromSheets(const ASheets: TArray<TGpCssStyleSheet>): TGpCssFontFaceSet;
+var
+  ResultSet: TGpCssFontFaceSet;
+
+  procedure WalkRules(const ARules: TGpCssRuleList);
+  var
+    I: Integer;
+    R: TGpCssRule;
+    Face: TGpCssFontFace;
+  begin
+    if ARules = nil then
+      Exit;
+    for I := 0 to ARules.Count - 1 do
+    begin
+      R := ARules[I];
+      if R = nil then
+        Continue;
+      if R.Kind = gpCssRuleStyle then
+      begin
+        WalkRules(TGpCssStyleRule(R).NestedRules);
+        Continue;
+      end;
+      if SameText(TGpCssAtRule(R).Name, 'font-face') then
+      begin
+        Face := TGpCssFontFace.FromFontFaceRule(TGpCssAtRule(R));
+        if Face <> nil then
+        begin
+          SetLength(ResultSet.FOwnedFaces, System.Length(ResultSet.FOwnedFaces) + 1);
+          ResultSet.FOwnedFaces[High(ResultSet.FOwnedFaces)] := Face;
+          ResultSet.Add(Face);
+        end;
+      end;
+      WalkRules(TGpCssAtRule(R).NestedRules);
+    end;
+  end;
+
+var
+  I: Integer;
+begin
+  ResultSet := TGpCssFontFaceSet.Create;
+  for I := 0 to High(ASheets) do
+    if ASheets[I] <> nil then
+      WalkRules(ASheets[I].Rules);
+  Result := ResultSet;
+end;
+
+function TGpCssFontFaceSet.GetSize: Integer;
+begin
+  Result := System.Length(FItems);
+end;
+
+function TGpCssFontFaceSet.GetStatus: string;
+begin
+  Result := 'loaded'; // staged: no asynchronous loading is modelled
+end;
+
+function TGpCssFontFaceSet.GetReady: TGpPromise<TObject>;
+begin
+  Result := TGpPromise<TObject>.Resolved(nil);
+end;
+
+procedure TGpCssFontFaceSet.SetOnLoading(const AValue: TGpEventHandler);
+begin
+  FOnLoading := AValue;
+  SetEventHandler('loading', AValue);
+end;
+
+procedure TGpCssFontFaceSet.SetOnLoadingDone(const AValue: TGpEventHandler);
+begin
+  FOnLoadingDone := AValue;
+  SetEventHandler('loadingdone', AValue);
+end;
+
+procedure TGpCssFontFaceSet.SetOnLoadingError(const AValue: TGpEventHandler);
+begin
+  FOnLoadingError := AValue;
+  SetEventHandler('loadingerror', AValue);
+end;
+
+procedure TGpCssFontFaceSet.Add(const AFont: TGpCssFontFace);
+var
+  I: Integer;
+begin
+  if AFont = nil then
+    Exit;
+  for I := 0 to High(FItems) do
+    if FItems[I] = AFont then
+      Exit;
+  SetLength(FItems, System.Length(FItems) + 1);
+  FItems[High(FItems)] := AFont;
+end;
+
+function TGpCssFontFaceSet.Has(const AFont: TGpCssFontFace): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(FItems) do
+    if FItems[I] = AFont then
+      Exit(True);
+end;
+
+function TGpCssFontFaceSet.Delete(const AFont: TGpCssFontFace): Boolean;
+var
+  I, J: Integer;
+begin
+  Result := False;
+  for I := 0 to High(FItems) do
+    if FItems[I] = AFont then
+    begin
+      for J := I to High(FItems) - 1 do
+        FItems[J] := FItems[J + 1];
+      SetLength(FItems, System.Length(FItems) - 1);
+      Exit(True);
+    end;
+end;
+
+procedure TGpCssFontFaceSet.Clear;
+begin
+  FItems := nil;
+end;
+
+function TGpCssFontFaceSet.Entries: TGpCssFontFaceSetIterator;
+begin
+  Result := TGpCssFontFaceSetIterator.Create(FItems);
+end;
+
+function TGpCssFontFaceSet.Values: TGpCssFontFaceSetIterator;
+begin
+  Result := TGpCssFontFaceSetIterator.Create(FItems);
+end;
+
+procedure TGpCssFontFaceSet.ForEach(const ACallback: TGpCssFontFaceSetForEachCallback;
+  const AThisArg: TObject);
+var
+  F: TGpCssFontFace;
+begin
+  if not Assigned(ACallback) then
+    Exit;
+  for F in FItems do
+    ACallback(F, F, Self);
+end;
+
+function TGpCssFontFaceSet.MatchingFaces(const AFont: string): TArray<TGpCssFontFace>;
+var
+  Haystack, Fam: string;
+  F: TGpCssFontFace;
+begin
+  Result := nil;
+  Haystack := AsciiLower(AFont);
+  for F in FItems do
+  begin
+    Fam := AsciiLower(Trim(UnquoteCssString(F.Family)));
+    if (Fam <> '') and (Pos(Fam, Haystack) > 0) then
+    begin
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := F;
+    end;
+  end;
+end;
+
+procedure TGpCssFontFaceSet.FireLoadEvent(const AType: string;
+  const AFaces: TArray<TGpCssFontFace>);
+var
+  Init: TGpFontFaceSetLoadEventInit;
+  Ev: TGpCssFontFaceSetLoadEvent;
+begin
+  Init := TGpFontFaceSetLoadEventInit.Default;
+  Init.Fontfaces := AFaces;
+  Ev := TGpCssFontFaceSetLoadEvent.Create(AType, Init);
+  try
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
+end;
+
+function TGpCssFontFaceSet.Load(const AFont: string; const AText: string): TGpPromise<TArray<TGpCssFontFace>>;
+var
+  Matched: TArray<TGpCssFontFace>;
+  F: TGpCssFontFace;
+  P: TGpPromise<TGpCssFontFace>;
+  AnyError: Boolean;
+begin
+  Matched := MatchingFaces(AFont);
+  AnyError := False;
+  for F in Matched do
+  begin
+    P := F.Load;
+    if F.Status = 'error' then
+    begin
+      AnyError := True;
+      P.Free; // rejected promise created by Load; loaded promises are face-owned
+    end;
+  end;
+  if System.Length(Matched) > 0 then
+  begin
+    if AnyError then
+      FireLoadEvent('loadingerror', Matched)
+    else
+      FireLoadEvent('loadingdone', Matched);
+  end;
+  Result := TGpPromise<TArray<TGpCssFontFace>>.Resolved(Matched);
+end;
+
+function TGpCssFontFaceSet.Check(const AFont: string; const AText: string): Boolean;
+var
+  Matched: TArray<TGpCssFontFace>;
+  F: TGpCssFontFace;
+begin
+  Matched := MatchingFaces(AFont);
+  Result := System.Length(Matched) > 0;
+  if not Result then
+    Exit;
+  for F in Matched do
+    if F.Status <> 'loaded' then
+      Exit(False);
+end;
+
+// TGpCss.TryRegisterProperty (W4, CSS.registerProperty backing)
+
+class function TGpCss.TryRegisterProperty(const ADefinition: TGpPropertyDefinition): Boolean;
+var
+  Reg: TGpCssRegisteredProperty;
+  I: Integer;
+  NameText, SyntaxText, InitialText: string;
+  Universal: Boolean;
+begin
+  Result := False;
+  NameText := Trim(ADefinition.Name);
+  if (System.Length(NameText) < 2) or (NameText[1] <> '-') or (NameText[2] <> '-') then
+    Exit;
+  SyntaxText := Trim(ADefinition.Syntax);
+  if SyntaxText = '' then
+    SyntaxText := '*';
+  Universal := SyntaxText = '*';
+  Reg.Name := NameText;
+  Reg.Syntax := SyntaxText;
+  Reg.Inherits := ADefinition.Inherits;
+  Reg.HasInitialValue := ADefinition.HasInitialValue;
+  Reg.InitialValue := '';
+  if not Universal and not Reg.HasInitialValue then
+    Exit;
+  if Reg.HasInitialValue then
+  begin
+    InitialText := Trim(ADefinition.InitialValue);
+    if Pos('var(', AsciiLower(InitialText)) > 0 then
+      Exit;
+    if not TGpCss.RegisteredValueValid(Reg.Syntax, InitialText) then
+      Exit;
+    Reg.InitialValue := InitialText;
+  end;
+  for I := 0 to High(GRegisteredGlobals) do
+    if GRegisteredGlobals[I].Name = Reg.Name then
+    begin
+      GRegisteredGlobals[I] := Reg;
+      BumpCssSerial;
+      Exit(True);
+    end;
+  SetLength(GRegisteredGlobals, System.Length(GRegisteredGlobals) + 1);
+  GRegisteredGlobals[High(GRegisteredGlobals)] := Reg;
+  BumpCssSerial;
+  Result := True;
 end;
 
 // ---------- parser ----------
@@ -2342,6 +4198,7 @@ begin
 
   Result.FRules := TGpCssParser.ParseStyleSheetTokens(Toks);
   CollectNamespaces(Result);
+  LinkSheetParents(Result);
 end;
 
 class function TGpCss.ParseDeclarations(const ASource: string): TGpCssDeclarationList;
@@ -2926,12 +4783,30 @@ end;
 
 class function TGpCss.RegisteredProperties(const ASheets: TArray<TGpCssStyleSheet>): TGpCssRegisteredPropertyList;
 var
-  I: Integer;
+  I, J: Integer;
+  Replaced: Boolean;
 begin
   Result := nil;
   for I := 0 to High(ASheets) do
     if ASheets[I] <> nil then
       CollectRegistrationsFromRules(ASheets[I].Rules, Result);
+  // CSS.registerProperty() registrations (W4) merge last (later wins).
+  for I := 0 to High(GRegisteredGlobals) do
+  begin
+    Replaced := False;
+    for J := 0 to High(Result) do
+      if Result[J].Name = GRegisteredGlobals[I].Name then
+      begin
+        Result[J] := GRegisteredGlobals[I];
+        Replaced := True;
+        Break;
+      end;
+    if not Replaced then
+    begin
+      SetLength(Result, System.Length(Result) + 1);
+      Result[High(Result)] := GRegisteredGlobals[I];
+    end;
+  end;
 end;
 
 function ParseNamespacePrelude(const APrelude: string; out ANs: TGpCssNamespace): Boolean;
@@ -3023,8 +4898,27 @@ begin
     Exit;
   if (Toks[I].Kind = gpCssUrl) or (Toks[I].Kind = gpCssString) then
   begin
-    ATarget := Toks[I].Value;
+    ATarget := UnquoteCssString(Toks[I].Value);
     Inc(I);
+  end
+  else if (Toks[I].Kind = gpCssFunction) and SameText(Toks[I].Value, 'url') then
+  begin
+    // url("...") form: extract the string argument
+    Inc(I);
+    while (I < N) and (Toks[I].Kind = gpCssWhitespace) do
+      Inc(I);
+    if (I < N) and (Toks[I].Kind = gpCssString) then
+    begin
+      ATarget := UnquoteCssString(Toks[I].Value);
+      Inc(I);
+    end
+    else
+      Exit;
+    // skip past closing paren and whitespace
+    while (I < N) and (Toks[I].Kind = gpCssWhitespace) do
+      Inc(I);
+    if (I < N) and (Toks[I].Kind = gpCssCloseParen) then
+      Inc(I);
   end
   else
     Exit;
@@ -3222,6 +5116,7 @@ begin
   end;
   ASheet.FRules.Free;
   ASheet.FRules := NewRules;
+  LinkSheetParents(ASheet);
   if Result then
     BumpCssSerial;
 end;

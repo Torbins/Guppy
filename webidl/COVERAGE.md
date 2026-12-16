@@ -47,7 +47,7 @@ in `webidl/MAPPING.md` (and the `Type map` when the name is not `TGp` +
 interface), and the test then covers them. Behavior stays owned by the step
 named in brackets.
 
-## Imported (steps 26, W1, W2, W3)
+## Imported (steps 26, W1, W2, W3, W4)
 
 ```
 HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBRElement
@@ -89,6 +89,16 @@ KeyboardEvent MessageEvent MouseEvent PageRevealEvent PageSwapEvent
 PageTransitionEvent PointerEvent PopStateEvent ProgressEvent
 PromiseRejectionEvent StorageEvent SubmitEvent TextEvent ToggleEvent Touch
 TouchEvent TouchList TrackEvent TransitionEvent UIEvent WheelEvent
+CSS CSSConditionRule CSSContainerRule CSSCustomMediaRule CSSFontFaceRule
+CSSFontFeatureValuesRule CSSFontPaletteValuesRule CSSGroupingRule
+CSSImportRule CSSKeyframeRule CSSKeyframesRule CSSLayerBlockRule
+CSSLayerStatementRule CSSMarginRule CSSMediaRule CSSNamespaceRule
+CSSNestedDeclarations CSSPageRule CSSPositionTryRule CSSPropertyRule
+CSSPseudoElement CSSRule CSSRuleList CSSScopeRule CSSStartingStyleRule
+CSSStyleDeclaration CSSStyleRule CSSStyleSheet CSSSupportsRule
+CSSViewTransitionRule FontFace FontFaceSet FontFaceSetLoadEvent
+FontFaceSource MediaList MediaQueryList MediaQueryListEvent StyleSheet
+StyleSheetList
 ```
 
 ## Type map
@@ -102,6 +112,45 @@ HTMLTemplateElement TGpTemplateElement
 CDATASection TGpCData
 NodeList TGpChildNodes
 Exception -
+StyleSheet TGpCssStyleSheet
+StyleSheetList TGpStyleSheetList
+CSSRuleList TGpCssomRuleList
+CSSGroupingRule TGpCssAtRule
+CSSConditionRule TGpCssAtRule
+CSSMediaRule TGpCssAtRule
+CSSSupportsRule TGpCssAtRule
+CSSContainerRule TGpCssAtRule
+CSSScopeRule TGpCssAtRule
+CSSStartingStyleRule TGpCssAtRule
+CSSLayerBlockRule TGpCssAtRule
+CSSLayerStatementRule TGpCssAtRule
+CSSImportRule TGpCssAtRule
+CSSFontFaceRule TGpCssAtRule
+CSSFontFeatureValuesRule TGpCssAtRule
+CSSFontPaletteValuesRule TGpCssAtRule
+CSSKeyframesRule TGpCssAtRule
+CSSMarginRule TGpCssAtRule
+CSSNamespaceRule TGpCssAtRule
+CSSPageRule TGpCssAtRule
+CSSPositionTryRule TGpCssAtRule
+CSSPropertyRule TGpCssAtRule
+CSSCustomMediaRule TGpCssAtRule
+CSSViewTransitionRule TGpCssAtRule
+CSSKeyframeRule TGpCssStyleRule
+CSSNestedDeclarations TGpCssStyleRule
+MediaQueryList TGpCssMediaQueryList
+FontFace TGpCssFontFace
+FontFaceSet TGpCssFontFaceSet
+FontFaceSetIterator TGpCssFontFaceSetIterator
+FontFaceSetLoadEvent TGpCssFontFaceSetLoadEvent
+FontFaceDescriptors TGpCssFontFaceDescriptors
+FontFaceSetIteratorResult TGpCssFontFaceSetIteratorResult
+FontFaceSetLoadEventInit TGpFontFaceSetLoadEventInit
+MediaQueryListEventInit TGpMediaQueryListEventInit
+PropertyDefinition TGpPropertyDefinition
+CSSStyleSheetInit TGpCssStyleSheetInit
+CSSContainerCondition TGpCssContainerCondition
+CSS TGpCssGlobal
 ```
 
 `-` means intentionally no Delphi type. `Exception` (in `DOMException.webidl`)
@@ -122,18 +171,7 @@ Imported in W3 (2026-12-13); its names are in the Imported list.
 
 ## W4 — CSSOM and fonts [29, 30, 32, 34, 38.d]
 
-```
-CSS CSSConditionRule CSSContainerRule CSSCustomMediaRule CSSFontFaceRule
-CSSFontFeatureValuesRule CSSFontPaletteValuesRule CSSGroupingRule
-CSSImportRule CSSKeyframeRule CSSKeyframesRule CSSLayerBlockRule
-CSSLayerStatementRule CSSMarginRule CSSMediaRule CSSNamespaceRule
-CSSNestedDeclarations CSSPageRule CSSPositionTryRule CSSPropertyRule
-CSSPseudoElement CSSRule CSSRuleList CSSScopeRule CSSStartingStyleRule
-CSSStyleDeclaration CSSStyleRule CSSStyleSheet CSSSupportsRule
-CSSViewTransitionRule FontFace FontFaceSet FontFaceSetLoadEvent
-FontFaceSource MediaList MediaQueryList MediaQueryListEvent StyleSheet
-StyleSheetList
-```
+Imported in W4 (2026-12-16); its names are in the Imported list.
 
 ## W5 — CSS Typed OM [33.b, 33.c]
 

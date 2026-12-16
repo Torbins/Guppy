@@ -12,6 +12,7 @@ program GpCssCascadeTests;
 uses
   System.SysUtils,
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
