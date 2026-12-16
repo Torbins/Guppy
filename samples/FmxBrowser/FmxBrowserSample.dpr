@@ -64,6 +64,8 @@ uses
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',

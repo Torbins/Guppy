@@ -63,6 +63,8 @@ uses
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
@@ -110,6 +112,9 @@ var
   LoadCount, ReadyCount, ProgressCount: Integer;
   LastLocation, LastTitle, LastError, LastConsole: string;
   SawCompletePhase: Boolean;
+  LoadedWindow: TGpWindow;
+  WindowAtParse: TGpWindow;
+  ResizeCount: Integer;
 
 procedure Check(Condition: Boolean; const Name: string);
 begin
@@ -142,11 +147,17 @@ begin
   try
     Browser := TGpBrowser.Create(Loader, 200, 120);
     try
-      Browser.OnLoad := procedure begin Inc(LoadCount); end;
+      Browser.OnLoad := procedure
+        begin
+          Inc(LoadCount);
+          LoadedWindow := Browser.Window;
+        end;
       Browser.OnDOMReady := procedure begin Inc(ReadyCount); end;
       Browser.OnProgress := procedure(AReadPhase: TGpLoadPhase; ADone, ATotal: Int64)
         begin
           Inc(ProgressCount);
+          if AReadPhase = gpLoadPhaseParsed then
+            WindowAtParse := Browser.Window;
           if AReadPhase = gpLoadPhaseComplete then
             SawCompletePhase := True;
         end;
@@ -168,6 +179,14 @@ begin
         end;
 
       Check(Browser.Navigate('http://example.test/page'), 'navigate ok');
+      var FirstWindow := Browser.Window;
+      Check((FirstWindow = WindowAtParse) and (FirstWindow = LoadedWindow) and
+        (FirstWindow.Document = Browser.Document) and
+        (FirstWindow = Browser.Document.WindowTarget) and
+        (FirstWindow = Browser.Document.DefaultView) and
+        (Browser.Viewport.Document = Browser.Document), 'load uses document window and viewport');
+      Check(FirstWindow.Window = FirstWindow.Self, 'window and self share proxy');
+      Check(FirstWindow.Location.Href = Browser.Location, 'window location reflects navigation');
       Check(Browser.Location = 'http://example.test/page', 'location after navigate');
       Check(LastLocation = 'http://example.test/page', 'OnLocationChange fired');
       Check(Browser.Title = 'Scripted', 'script changed title during load');
@@ -212,11 +231,14 @@ begin
 
       // History traversal + title/location change events.
       Check(Browser.Navigate('http://example.test/page2'), 'navigate page2');
+      Check(Browser.Window <> FirstWindow, 'full navigation changes window');
       Check(Browser.Title = 'P2', 'page2 title');
       Check(Browser.CanGoBack, 'can go back');
       Check(Browser.Back, 'back');
+      Check(Browser.Window = FirstWindow, 'back restores document window');
       Check(Browser.Location = 'http://example.test/page', 'back location');
       Check(Browser.Forward, 'forward');
+      var SecondWindow := Browser.Window;
       Check(Browser.Location = 'http://example.test/page2', 'forward location');
 
       // Failed navigation fires OnError and keeps location.
@@ -224,6 +246,18 @@ begin
       Check(not Browser.Navigate('http://example.test/fail'), 'failed navigate false');
       Check(LastError <> '', 'failed navigate OnError');
       Check(Browser.Location = 'http://example.test/page2', 'failed navigate keeps location');
+      Check(Browser.Window = SecondWindow, 'failed navigation keeps window');
+
+      Check(Browser.Navigate('#part'), 'fragment navigation');
+      Check((Browser.Window = SecondWindow) and
+        (Browser.Window.Location.Href = 'http://example.test/page2#part'), 'fragment keeps window');
+      Check(Browser.Back, 'back to fragment document owner');
+      Browser.EvalJS('addEventListener("resize", function () {});');
+      Check(Browser.Reload, 'reload with active realm');
+      Check(Browser.Window <> SecondWindow, 'reload replaces window');
+      Check(Browser.Forward and (Browser.Window = SecondWindow),
+        'reload preserves window still referenced by a forward entry');
+      Check(Browser.Reload, 'reload current owner');
 
       // LoadHTML with explicit base.
       Check(Browser.LoadHTML('<title>Loaded</title><p>x</p>', 'https://example.test/loaded'),
@@ -242,7 +276,13 @@ begin
       Check(TIn.Value = 'x', 'key insertion through browser');
 
       // Resize + JavaScript toggle.
+      Browser.Window.OnResize := procedure(const AEvent: TGpEvent)
+        begin
+          Inc(ResizeCount);
+        end;
       Browser.Resize(300, 200);
+      Check((ResizeCount = 1) and (Browser.Window.InnerWidth = 300) and
+        (Browser.Window.InnerHeight = 200), 'resize updates window and dispatches once');
       Check(Browser.Document.DocumentElement.ClientWidth = 300, 'resize syncs viewport');
       Browser.EnableJavaScript := False;
       LastError := '';

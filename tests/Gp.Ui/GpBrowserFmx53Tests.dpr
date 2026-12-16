@@ -64,6 +64,8 @@ uses
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
@@ -80,20 +82,69 @@ begin
   end;
 end;
 
+type
+  TWindowEvents = class
+    Alerts, Prints: Integer;
+    procedure Alert(Sender: TObject; const AMessage: string);
+    procedure Confirm(Sender: TObject; const AMessage: string; var AAccepted: Boolean);
+    procedure Prompt(Sender: TObject; const AMessage: string; var AValue: string;
+      var AAccepted: Boolean);
+    procedure Print(Sender: TObject);
+  end;
+
+procedure TWindowEvents.Alert(Sender: TObject; const AMessage: string);
+begin
+  Check((Sender is TGeckoPasBrowserFmx) and (AMessage = 'loaded'), 'fmx alert event');
+  Inc(Alerts);
+end;
+
+procedure TWindowEvents.Confirm(Sender: TObject; const AMessage: string; var AAccepted: Boolean);
+begin
+  AAccepted := AMessage = 'continue?';
+end;
+
+procedure TWindowEvents.Prompt(Sender: TObject; const AMessage: string; var AValue: string;
+  var AAccepted: Boolean);
+begin
+  Check(AValue = 'default', 'fmx prompt gets supplied default');
+  AAccepted := AMessage = 'name?';
+  AValue := '';
+end;
+
+procedure TWindowEvents.Print(Sender: TObject);
+begin
+  Inc(Prints);
+end;
+
 var
   C: TGeckoPasBrowserFmx;
+  Events: TWindowEvents;
   ShotPath: string;
   Bytes: TBytes;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
   C := TGeckoPasBrowserFmx.Create(nil);
+  Events := TWindowEvents.Create;
   try
     C.Width := 250;
     C.Height := 180;
     Check(Abs(C.Viewport.WidthCss - 250) < 0.5, 'fmx resize syncs viewport width');
+    C.OnAlert := Events.Alert;
+    C.OnConfirm := Events.Confirm;
+    C.OnPrompt := Events.Prompt;
+    C.OnPrint := Events.Print;
     Check(C.LoadHTML('<title>V</title><p>hi</p>' +
-      '<script>document.title = ''Ran'';</script>'), 'fmx LoadHTML');
+      '<script>window.alert("loaded"); document.title = "Ran";</script>'), 'fmx LoadHTML');
+    Check((Events.Alerts = 1) and (C.Window = C.Browser.Window) and
+      (C.Window.Document = C.Document) and (C.Window.InnerWidth = 250),
+      'fmx exposes the current window during load');
+    Check(C.EvalJS('confirm("continue?")') = 'true', 'fmx confirm result');
+    Check(C.EvalJS('window.prompt("name?", "default") === ""') = 'true',
+      'fmx prompt accepts an empty response');
+    Check(C.EvalJS('prompt("cancel", "default") === null') = 'true', 'fmx prompt cancellation');
+    C.EvalJS('print()');
+    Check(Events.Prints = 1, 'fmx print event');
     Check(C.Title = 'Ran', 'fmx script ran during load');
     Check(C.Location = 'about:blank', 'fmx LoadHTML base location');
     Check(C.EvalJS('1+2') = '3', 'fmx EvalJS');
@@ -108,6 +159,7 @@ begin
     Check((Length(Bytes) > 8) and (Bytes[0] = $89), 'fmx screenshot PNG');
   finally
     C.Free;
+    Events.Free;
   end;
   Writeln('GpBrowserFmx53Tests PASS');
 end.

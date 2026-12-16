@@ -58,7 +58,7 @@ interface
 uses
   System.SysUtils, System.Generics.Collections,
   Gp.Base, Gp.Url, Gp.Loader, Gp.Dom, Gp.Dom.HtmlElements, Gp.Events,
-  Gp.TextEncoding;
+  Gp.TextEncoding, Gp.Window;
 
 const
   GpBrowsingContextUnitVersion = 1;
@@ -125,6 +125,9 @@ type
   TGpLoadProgressProc = reference to procedure(AContext: TGpBrowsingContext;
     ADocument: TGpDocument; APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64);
+  TGpContextDocumentEvent = procedure(ADocument: TGpDocument) of object;
+  TGpNewWindowRequest = reference to function(const AUrl, ATarget,
+    AFeatures: string): Boolean;
 
   TGpBrowsingContext = class
   strict private
@@ -150,10 +153,13 @@ type
       FJavascriptHandler: TGpJavascriptHandler;
       FScriptExecutor: TGpScriptExecutor; // copied onto owned documents (50)
       FProgressCallback: TGpLoadProgressProc;
+      FOnDocumentChange, FOnDocumentRelease: TGpContextDocumentEvent;
+      FOnNewWindowRequest: TGpNewWindowRequest;
       FLoadChunkSize: Integer;
       FInheritedOrigin: TGpUrlOrigin;
       FHasInheritedOrigin: Boolean;
     function GetDocument: TGpDocument;
+    function GetWindow: TGpWindow;
     function GetUrl: string;
     function GetTitle: string;
     function GetTop: TGpBrowsingContext;
@@ -163,6 +169,7 @@ type
     procedure DetachDocument(ADocument: TGpDocument);
     procedure HandleDocumentRequest(const ARequest: TGpNavigationRequest);
     function ResolveInputUrl(const AInput: string; out AUrl: TGpUrl): Boolean;
+    function RequestNewWindow(const AUrl, ATarget, AFeatures: string): Boolean;
     function NavigateResolved(const AResolved: TGpUrl;
       const AOptions: TGpNavigationOptions): TGpNavResult;
     function NavigateJavascript(const AResolved: TGpUrl;
@@ -250,6 +257,7 @@ type
     function Children: TArray<TGpBrowsingContext>;
     function Spawned: TArray<TGpBrowsingContext>;
     property Document: TGpDocument read GetDocument;
+    property Window: TGpWindow read GetWindow;
     property Url: string read GetUrl;
     property Title: string read GetTitle;
     property &Name: string read FName write FName;
@@ -269,6 +277,10 @@ type
     procedure SetScriptExecutor(const AExecutor: TGpScriptExecutor);
     { Progressive-paint progress callback (50); nil = no snapshots. }
     property ProgressCallback: TGpLoadProgressProc read FProgressCallback write FProgressCallback;
+    property OnDocumentChange: TGpContextDocumentEvent read FOnDocumentChange write FOnDocumentChange;
+    property OnDocumentRelease: TGpContextDocumentEvent read FOnDocumentRelease write FOnDocumentRelease;
+    { Returning True means the host took responsibility for the fresh target. }
+    property OnNewWindowRequest: TGpNewWindowRequest read FOnNewWindowRequest write FOnNewWindowRequest;
     { Chunk size for LoadChunked snapshot delivery (50); default 65536. }
     property LoadChunkSize: Integer read FLoadChunkSize write FLoadChunkSize;
   end;
@@ -421,6 +433,7 @@ end;
 procedure TGpBrowsingContext.AttachDocument(ADocument: TGpDocument);
 var
   Ctx: TGpBrowsingContext;
+  PageWindow: TGpWindow;
 begin
   if ADocument <> nil then
   begin
@@ -433,6 +446,17 @@ begin
           Ctx.HandleDocumentRequest(ARequest);
         end);
     GpSetDocumentBrowsingContext(ADocument, Self);
+    PageWindow := TGpWindow.Create(ADocument);
+    GpSetDocumentWindowTarget(ADocument, PageWindow);
+    PageWindow.OpenHandler := function(const AUrl, ATarget, AFeatures: string): TGpWindowProxy
+      begin
+        Result := nil;
+        if Ctx.Document <> ADocument then
+          Exit;
+        var TargetContext := Ctx.OpenWindow(AUrl, ATarget, AFeatures);
+        if TargetContext <> nil then
+          Result := TargetContext.Window.Window;
+      end;
     // Load pipeline (50): context script executor + loader-backed
     // @import resolver for style sheets loaded by this context.
     if Assigned(FScriptExecutor) then
@@ -482,20 +506,18 @@ end;
 procedure TGpBrowsingContext.HandleDocumentRequest(const ARequest: TGpNavigationRequest);
 var
   Opts: TGpNavigationOptions;
-  TargetCtx: TGpBrowsingContext;
 begin
   Opts := TGpNavigationOptions.Default;
   Opts.Referrer := ARequest.Referrer;
   Opts.Method := ARequest.Method;
   Opts.Body := ARequest.Body;
-  TargetCtx := ResolveTarget(ARequest.Target);
   if ARequest.Kind = gpNavKindReload then
-    TargetCtx.Reload
+    ResolveTarget(ARequest.Target).Reload
   else
   begin
     Opts.ReplaceCurrent := ARequest.Kind = gpNavKindReplace;
-    Opts.Target := ''; // already resolved above; Navigate would re-resolve
-    TargetCtx.Navigate(ARequest.Url, Opts);
+    Opts.Target := ARequest.Target;
+    Navigate(ARequest.Url, Opts);
   end;
 end;
 
@@ -514,6 +536,8 @@ procedure TGpBrowsingContext.FreeEntryDoc(const AEntry: TEntry);
 begin
   if AEntry.DocOwned and (AEntry.Doc <> nil) then
   begin
+    if Assigned(FOnDocumentRelease) then
+      FOnDocumentRelease(AEntry.Doc);
     DetachDocument(AEntry.Doc);
     AEntry.Doc.Free;
   end;
@@ -539,27 +563,40 @@ end;
 procedure TGpBrowsingContext.CommitDocument(ADocument: TGpDocument; const AUrl: string;
   AReplace: Boolean);
 var
-  E: TEntry;
+  E, Replaced, Shared: TEntry;
 begin
   AttachDocument(ADocument);
+  Replaced := Default(TEntry);
+  E.Url := AUrl;
+  E.Doc := ADocument;
+  E.DocOwned := True;
   if AReplace and (FIndex >= 0) and (FIndex < FEntries.Count) then
   begin
-    FreeEntryDoc(FEntries[FIndex]);
-    E.Url := AUrl;
-    E.Doc := ADocument;
-    E.DocOwned := True;
+    Replaced := FEntries[FIndex];
     FEntries[FIndex] := E;
+    // A later same-document entry may still reference the replaced document.
+    if Replaced.DocOwned then
+      for var I := FIndex + 1 to FEntries.Count - 1 do
+      begin
+        Shared := FEntries[I];
+        if Shared.Doc <> Replaced.Doc then
+          Continue;
+        Shared.DocOwned := True;
+        FEntries[I] := Shared;
+        Replaced.DocOwned := False;
+        Break;
+      end;
   end
   else
   begin
     TruncateForward;
-    E.Url := AUrl;
-    E.Doc := ADocument;
-    E.DocOwned := True;
     FEntries.Add(E);
     FIndex := FEntries.Count - 1;
   end;
   UpdateFrameContent;
+  if Assigned(FOnDocumentChange) then
+    FOnDocumentChange(ADocument);
+  FreeEntryDoc(Replaced);
 end;
 
 { ---- navigation ---- }
@@ -1100,6 +1137,8 @@ begin
   if not ResolveInputUrl(AUrl, Resolved) then
     Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrInvalidUrl,
       'invalid navigation URL: ' + AUrl)));
+  if RequestNewWindow(Resolved.Serialize, AOptions.Target, '') then
+    Exit(TGpNavResult.Ok(GetDocument));
   TargetCtx := ResolveTarget(AOptions.Target);
   Opts := AOptions;
   Opts.Target := '';
@@ -1173,15 +1212,18 @@ begin
   if (NI < 0) or (NI >= FEntries.Count) then
     Exit;
   OldDoc := GetDocument;
-  FIndex := NI;
   Doc := FEntries[NI].Doc;
+  if Doc <> OldDoc then
+    FirePageHide(OldDoc, True);
+  FIndex := NI;
   if Doc <> nil then
     Doc.URL := FEntries[NI].Url;
   UpdateFrameContent;
   if Doc <> OldDoc then
   begin
     // Retained documents restore from cache: persisted page transitions.
-    FirePageHide(OldDoc, True);
+    if Assigned(FOnDocumentChange) then
+      FOnDocumentChange(Doc);
     FirePageShow(Doc, True);
   end;
   FirePopState(Doc);
@@ -1290,6 +1332,11 @@ var
 begin
   E := CurrentEntry;
   Result := E.Doc;
+end;
+
+function TGpBrowsingContext.GetWindow: TGpWindow;
+begin
+  Result := TGpWindow(GetDocument.WindowTarget);
 end;
 
 function TGpBrowsingContext.GetUrl: string;
@@ -1449,6 +1496,22 @@ begin
   end;
 end;
 
+function TGpBrowsingContext.RequestNewWindow(const AUrl, ATarget,
+  AFeatures: string): Boolean;
+var
+  Target: string;
+begin
+  Result := False;
+  if not Assigned(FOnNewWindowRequest) then
+    Exit;
+  Target := Trim(ATarget);
+  if (Target = '') or SameText(Target, '_self') or SameText(Target, '_parent') or
+    SameText(Target, '_top') then
+    Exit;
+  if SameText(Target, '_blank') or (FindByName(Target) = nil) then
+    Result := FOnNewWindowRequest(AUrl, Target, AFeatures);
+end;
+
 function FeatureEnabled(const AFeatures, AName: string): Boolean;
 var
   Rest, Tok: string;
@@ -1490,7 +1553,16 @@ begin
     FeatureEnabled(AFeatures, 'noreferrer');
   Fresh := False;
   T := Trim(ATarget);
-  if (T = '') or SameText(T, '_blank') then
+  if T = '' then
+    T := '_blank';
+  var Url := AUrl;
+  if Url = '' then
+    Url := 'about:blank';
+  if not ResolveInputUrl(Url, Resolved) then
+    Exit(nil);
+  if RequestNewWindow(Resolved.Serialize, T, AFeatures) then
+    Exit(nil);
+  if SameText(T, '_blank') then
   begin
     Result := Spawn('', Self);
     Fresh := True;
@@ -1517,13 +1589,7 @@ begin
     Opts.UseSourceReferrer := False
   else
     Opts.Referrer := GetUrl;
-  if AUrl = '' then
-  begin
-    if TGpUrl.TryParse('about:blank', Resolved) then
-      Result.NavigateResolved(Resolved, Opts);
-  end
-  else
-    Result.Navigate(AUrl, Opts);
+  Result.NavigateResolved(Resolved, Opts);
 end;
 
 { ---- frames ---- }

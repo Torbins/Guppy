@@ -122,6 +122,7 @@ type
     constructor Create(const AFetchHandler: TGpJsFetchHandler = nil);
     destructor Destroy; override;
     procedure Shutdown;
+    procedure ReleaseDocument(ADocument: TGpDocument);
     { Installs this host as AContext's script executor (50). }
     procedure InstallOn(AContext: TGpBrowsingContext);
     { Runs source against the current document's bindings (creating
@@ -145,7 +146,8 @@ uses
   Gp.Js.Scope,
   Gp.Net.Sink.HttpClient,
   Gp.TextEncoding,
-  Gp.Url;
+  Gp.Url,
+  Gp.Window;
 
 type
   TNodeHolder = class(TGpJsInternalData)
@@ -5643,6 +5645,49 @@ var
     end;
   end;
 
+  function WindowHostMethod(const AName: string): TGpJsNativeFunc;
+  begin
+    Result := function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      MessageText, DefaultValue, Value: string;
+      PageWindow: TGpWindow;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      if FDisposed then
+        Exit(True);
+      if (AName <> 'print') and (Length(AArgs) > 0) and
+        not JsToString(AArgs[0], MessageText) then
+        Exit(False);
+      if (AName = 'prompt') and (Length(AArgs) > 1) and
+        not JsToString(AArgs[1], DefaultValue) then
+        Exit(False);
+      if FDisposed or (FDocument = nil) then
+        Exit(True);
+      if not (FDocument.WindowTarget is TGpWindow) then
+        Exit(True);
+      PageWindow := TGpWindow(FDocument.WindowTarget);
+      try
+        if AName = 'alert' then
+          PageWindow.Alert(MessageText)
+        else if AName = 'confirm' then
+          AResult := TGpJsValue.MakeBoolean(PageWindow.Confirm(MessageText))
+        else if AName = 'prompt' then
+        begin
+          AResult := TGpJsValue.MakeNull;
+          if PageWindow.TryPrompt(MessageText, DefaultValue, Value) then
+            AResult := TGpJsValue.MakeString(Value);
+        end
+        else
+          PageWindow.Print;
+      except
+        on E: Exception do
+          Exit(ThrowNamed('Error', E.Message));
+      end;
+      Result := True;
+    end;
+  end;
+
 begin
   GO := FRealm.GlobalObject;
   // Window event-target methods live on the global object itself;
@@ -5682,6 +5727,14 @@ begin
     True, False, True);
   MirrorGlobal('self', TGpJsValue.MakeObject(FRealm.GlobalObject),
     True, False, True);
+
+  if (FDocument <> nil) and (FDocument.WindowTarget is TGpWindow) then
+  begin
+    MirrorGlobal('alert', NativeVal('alert', WindowHostMethod('alert'), 0), True, False, True);
+    MirrorGlobal('confirm', NativeVal('confirm', WindowHostMethod('confirm'), 0), True, False, True);
+    MirrorGlobal('prompt', NativeVal('prompt', WindowHostMethod('prompt'), 0), True, False, True);
+    MirrorGlobal('print', NativeVal('print', WindowHostMethod('print'), 0), True, False, True);
+  end;
 
   DefData(GO, 'document', DocVal, True, False, True);
 
@@ -5993,6 +6046,12 @@ begin
   FreeAndNil(FBindings);
   FreeAndNil(FRealm);
   FDocument := nil;
+end;
+
+procedure TGpJsDocumentScripts.ReleaseDocument(ADocument: TGpDocument);
+begin
+  if FDocument = ADocument then
+    Shutdown;
 end;
 
 procedure TGpJsDocumentScripts.SetConsoleProc(const AValue: TGpJsConsoleProc);

@@ -2,11 +2,7 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// Gp.Window - Window / global scope WebIDL surface (PLAN W6/W7).
-// Real behavior is owned by bracketed steps (46 DOM bindings, 49 browsing
-// context); this unit provides the Delphi type surface so every WebIDL
-// attribute/operation is present via RTTI (checked by
-// GpWebIdlConformanceTests). Staged members return defaults/nil.
+// Gp.Window - Window / global scope WebIDL surface and embedder hooks.
 
 unit Gp.Window;
 
@@ -19,11 +15,20 @@ unit Gp.Window;
 interface
 
 uses
-  System.SysUtils, System.Generics.Collections,
-  Gp.Base, Gp.Dom, Gp.Events, Gp.Viewport, Gp.Cssom, Gp.Geometry;
+  System.SysUtils,
+  Gp.Dom, Gp.Events, Gp.Viewport, Gp.Cssom;
 
 type
   TGpWindow = class;
+  TGpWindowProxy = class;
+
+  { Optional host operations for an embedded window. }
+  TGpWindowAlertHandler = reference to procedure(const AMessage: string);
+  TGpWindowConfirmHandler = reference to function(const AMessage: string): Boolean;
+  TGpWindowPromptHandler = reference to function(const AMessage, ADefault: string;
+    out AValue: string): Boolean;
+  TGpWindowPrintHandler = reference to procedure;
+  TGpWindowOpenHandler = reference to function(const AUrl, ATarget, AFeatures: string): TGpWindowProxy;
 
   TGpWindowProxy = class(TGpEventTarget)
   strict private
@@ -36,10 +41,12 @@ type
   TGpLocation = class(TObject)
   strict private
     FHref: string;
+    FDocument: TGpDocument;
+    function GetHref: string;
   public
-    constructor Create;
-    property Href: string read FHref write FHref;
+    constructor Create(const ADocument: TGpDocument = nil);
     procedure Assign(const AUrl: string);
+    property Href: string read GetHref write Assign;
   end;
 
   TGpHistory = class(TObject)
@@ -273,11 +280,11 @@ type
     function Forward(const AOptions: string = ''): TObject;
   end;
 
-  TGpWindow = class(TGpEventTarget)
+  TGpWindow = class(TGpWindowEventTarget)
   strict private
     FWindowProxy: TGpWindowProxy;
-    FSelfProxy: TGpWindowProxy;
     FDocument: TGpDocument;
+    FViewport: TGpViewport; // borrowed while this window is displayed
     FLocation: TGpLocation;
     FHistory: TGpHistory;
     FNavigator: TGpNavigator;
@@ -293,25 +300,23 @@ type
     FOpener: TObject;
     FFrameElement: TGpElement;
     FClientInformation: TGpNavigator;
-    FInnerWidth: Double;
-    FInnerHeight: Double;
     FOrigin: string;
     FCrossOriginIsolated: Boolean;
     FIsSecureContext: Boolean;
-    FOnAbort: TGpEventHandler;
-    FOnBlur: TGpEventHandler;
-    FOnError: TGpEventHandler;
-    FOnFocus: TGpEventHandler;
-    FOnClick: TGpEventHandler;
-    FOnLoad: TGpEventHandler;
-    FOnResize: TGpEventHandler;
-    FOnScroll: TGpEventHandler;
-    FOnUnload: TGpEventHandler;
+    FAlertHandler: TGpWindowAlertHandler;
+    FConfirmHandler: TGpWindowConfirmHandler;
+    FPromptHandler: TGpWindowPromptHandler;
+    FPrintHandler: TGpWindowPrintHandler;
+    FOpenHandler: TGpWindowOpenHandler;
+    function GetInnerWidth: Double;
+    function GetInnerHeight: Double;
+    function GetHandler(AIndex: Integer): TGpEventHandler;
+    procedure SetHandler(AIndex: Integer; const AValue: TGpEventHandler);
   public
     constructor Create(const ADocument: TGpDocument);
     destructor Destroy; override;
     property Window: TGpWindowProxy read FWindowProxy;
-    property Self: TGpWindowProxy read FSelfProxy;
+    property Self: TGpWindowProxy read FWindowProxy;
     property Document: TGpDocument read FDocument;
     property Name: string read FName write FName;
     property Location: TGpLocation read FLocation;
@@ -328,24 +333,31 @@ type
     property Parent: TGpWindowProxy read FParent;
     property Opener: TObject read FOpener;
     property FrameElement: TGpElement read FFrameElement;
-    property InnerWidth: Double read FInnerWidth;
-    property InnerHeight: Double read FInnerHeight;
+    property InnerWidth: Double read GetInnerWidth;
+    property InnerHeight: Double read GetInnerHeight;
     property Origin: string read FOrigin;
     property CrossOriginIsolated: Boolean read FCrossOriginIsolated;
     property IsSecureContext: Boolean read FIsSecureContext;
-    property OnAbort: TGpEventHandler read FOnAbort write FOnAbort;
-    property OnBlur: TGpEventHandler read FOnBlur write FOnBlur;
-    property OnError: TGpEventHandler read FOnError write FOnError;
-    property OnFocus: TGpEventHandler read FOnFocus write FOnFocus;
-    property OnClick: TGpEventHandler read FOnClick write FOnClick;
-    property OnLoad: TGpEventHandler read FOnLoad write FOnLoad;
-    property OnResize: TGpEventHandler read FOnResize write FOnResize;
-    property OnScroll: TGpEventHandler read FOnScroll write FOnScroll;
-    property OnUnload: TGpEventHandler read FOnUnload write FOnUnload;
+    property OnAbort: TGpEventHandler index 0 read GetHandler write SetHandler;
+    property OnBlur: TGpEventHandler index 1 read GetHandler write SetHandler;
+    property OnError: TGpEventHandler index 2 read GetHandler write SetHandler;
+    property OnFocus: TGpEventHandler index 3 read GetHandler write SetHandler;
+    property OnClick: TGpEventHandler index 4 read GetHandler write SetHandler;
+    property OnLoad: TGpEventHandler index 5 read GetHandler write SetHandler;
+    property OnResize: TGpEventHandler index 6 read GetHandler write SetHandler;
+    property OnScroll: TGpEventHandler index 7 read GetHandler write SetHandler;
+    property OnUnload: TGpEventHandler index 8 read GetHandler write SetHandler;
+    property Viewport: TGpViewport read FViewport write FViewport;
+    property AlertHandler: TGpWindowAlertHandler read FAlertHandler write FAlertHandler;
+    property ConfirmHandler: TGpWindowConfirmHandler read FConfirmHandler write FConfirmHandler;
+    property PromptHandler: TGpWindowPromptHandler read FPromptHandler write FPromptHandler;
+    property PrintHandler: TGpWindowPrintHandler read FPrintHandler write FPrintHandler;
+    property OpenHandler: TGpWindowOpenHandler read FOpenHandler write FOpenHandler;
     procedure Alert; overload;
     procedure Alert(const AMessage: string); overload;
     function Confirm(const AMessage: string = ''): Boolean;
     function Prompt(const AMessage: string = ''; const ADefault: string = ''): string;
+    function TryPrompt(const AMessage, ADefault: string; out AValue: string): Boolean;
     procedure Print;
     function Open(const AUrl: string = ''; const ATarget: string = '';
       const AFeatures: string = ''): TGpWindowProxy;
@@ -399,15 +411,27 @@ begin
   FWindow := AWindow;
 end;
 
-constructor TGpLocation.Create;
+constructor TGpLocation.Create(const ADocument: TGpDocument);
 begin
   inherited Create;
+  FDocument := ADocument;
   FHref := 'about:blank';
+end;
+
+function TGpLocation.GetHref: string;
+begin
+  if GpHasDocumentNavigationHook(FDocument) then
+    Result := FDocument.URL
+  else
+    Result := FHref;
 end;
 
 procedure TGpLocation.Assign(const AUrl: string);
 begin
-  FHref := AUrl;
+  if GpHasDocumentNavigationHook(FDocument) then
+    GpRequestDocumentNavigation(FDocument, AUrl, '', FDocument.URL, gpNavKindNavigate)
+  else
+    FHref := AUrl;
 end;
 
 constructor TGpHistory.Create;
@@ -660,9 +684,8 @@ constructor TGpWindow.Create(const ADocument: TGpDocument);
 begin
   inherited Create;
   FWindowProxy := TGpWindowProxy.Create(Self);
-  FSelfProxy := TGpWindowProxy.Create(Self);
   FDocument := ADocument;
-  FLocation := TGpLocation.Create;
+  FLocation := TGpLocation.Create(ADocument);
   FHistory := TGpHistory.Create;
   FNavigator := TGpNavigator.Create;
   FExternal := TGpExternal.Create;
@@ -677,26 +700,14 @@ begin
   FOpener := nil;
   FFrameElement := nil;
   FClientInformation := FNavigator;
-  FInnerWidth := 1024;
-  FInnerHeight := 768;
   FOrigin := 'null';
   FCrossOriginIsolated := False;
   FIsSecureContext := False;
-  FOnAbort := nil;
-  FOnBlur := nil;
-  FOnError := nil;
-  FOnFocus := nil;
-  FOnClick := nil;
-  FOnLoad := nil;
-  FOnResize := nil;
-  FOnScroll := nil;
-  FOnUnload := nil;
 end;
 
 destructor TGpWindow.Destroy;
 begin
   FWindowProxy.Free;
-  FSelfProxy.Free;
   FLocation.Free;
   FHistory.Free;
   FNavigator.Free;
@@ -706,31 +717,80 @@ begin
   inherited Destroy;
 end;
 
+const
+  WindowEventTypes: array[0..8] of string = (
+    'abort', 'blur', 'error', 'focus', 'click', 'load', 'resize', 'scroll', 'unload');
+
+function TGpWindow.GetHandler(AIndex: Integer): TGpEventHandler;
+begin
+  Result := GetEventHandler(WindowEventTypes[AIndex]);
+end;
+
+procedure TGpWindow.SetHandler(AIndex: Integer; const AValue: TGpEventHandler);
+begin
+  SetEventHandler(WindowEventTypes[AIndex], AValue);
+end;
+
+function TGpWindow.GetInnerWidth: Double;
+begin
+  if FViewport <> nil then
+    Result := FViewport.WidthCss
+  else
+    Result := 1024;
+end;
+
+function TGpWindow.GetInnerHeight: Double;
+begin
+  if FViewport <> nil then
+    Result := FViewport.HeightCss
+  else
+    Result := 768;
+end;
+
 procedure TGpWindow.Alert;
 begin
+  Alert('');
 end;
 
 procedure TGpWindow.Alert(const AMessage: string);
 begin
+  if Assigned(FAlertHandler) then
+    FAlertHandler(AMessage);
 end;
 
 function TGpWindow.Confirm(const AMessage: string): Boolean;
 begin
-  Result := True;
+  if Assigned(FConfirmHandler) then
+    Result := FConfirmHandler(AMessage)
+  else
+    Result := True; // staged default: accept when no platform dialog
 end;
 
 function TGpWindow.Prompt(const AMessage, ADefault: string): string;
 begin
-  Result := ADefault;
+  if not Assigned(FPromptHandler) then
+    Exit(ADefault);
+  if not TryPrompt(AMessage, ADefault, Result) then
+    Result := '';
+end;
+
+function TGpWindow.TryPrompt(const AMessage, ADefault: string; out AValue: string): Boolean;
+begin
+  AValue := '';
+  Result := Assigned(FPromptHandler) and FPromptHandler(AMessage, ADefault, AValue);
 end;
 
 procedure TGpWindow.Print;
 begin
+  if Assigned(FPrintHandler) then
+    FPrintHandler;
 end;
 
 function TGpWindow.Open(const AUrl, ATarget, AFeatures: string): TGpWindowProxy;
 begin
   Result := nil;
+  if Assigned(FOpenHandler) then
+    Result := FOpenHandler(AUrl, ATarget, AFeatures);
 end;
 
 procedure TGpWindow.Close;
@@ -807,6 +867,8 @@ end;
 
 procedure TGpWindow.ScrollTo(const AX, AY: Double);
 begin
+  if FViewport <> nil then
+    FViewport.ScrollTo(AX, AY);
 end;
 
 procedure TGpWindow.ScrollTo(const AOptions: string);
@@ -815,6 +877,8 @@ end;
 
 procedure TGpWindow.ScrollBy(const AX, AY: Double);
 begin
+  if FViewport <> nil then
+    FViewport.ScrollBy(AX, AY);
 end;
 
 procedure TGpWindow.ScrollBy(const AOptions: string);

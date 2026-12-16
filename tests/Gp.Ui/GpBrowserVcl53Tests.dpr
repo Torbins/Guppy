@@ -64,6 +64,8 @@ uses
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
@@ -80,14 +82,35 @@ begin
   end;
 end;
 
+type
+  TWindowEvents = class
+    Requests: Integer;
+    Features: string;
+    procedure NewWindow(Sender: TObject; const AUrl, ATarget, AFeatures: string;
+      var AHandled: Boolean);
+  end;
+
+procedure TWindowEvents.NewWindow(Sender: TObject;
+  const AUrl, ATarget, AFeatures: string; var AHandled: Boolean);
+begin
+  Check(Sender is TGeckoPasBrowser, 'vcl new-window sender');
+  Check((AUrl = 'https://example.test/details') and (ATarget = '_blank'),
+    'vcl new-window request URL and target');
+  Inc(Requests);
+  Features := AFeatures;
+  AHandled := True;
+end;
+
 var
   C: TGeckoPasBrowser;
+  Events: TWindowEvents;
   ShotPath: string;
   Bytes: TBytes;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
   C := TGeckoPasBrowser.Create(nil);
+  Events := TWindowEvents.Create;
   try
     C.Width := 250;
     C.Height := 180;
@@ -102,6 +125,22 @@ begin
     Check(Pos('Ran', C.GetHTML) > 0, 'vcl GetHTML');
     C.InsertCSS('p { color: rgb(0, 128, 0); }');
     Check(C.Browser <> nil, 'core browser exposed');
+    Check((C.Window = C.Browser.Window) and (C.Window.InnerWidth = 250),
+      'vcl exposes the sized document window');
+    C.OnBlankWindowRequest := Events.NewWindow;
+    Check(C.LoadHTML('<a id="link" href="details" target="_blank">details</a>',
+      'https://example.test/index'), 'vcl load popup source');
+    C.Document.GetElementById('link').Click;
+    Check((Events.Requests = 1) and (Events.Features = '') and
+      (Length(C.BrowsingContext.Spawned) = 0), 'vcl host handles link popup');
+    Check(C.Window.Open('details', '_blank', 'noopener') = nil,
+      'vcl host handles Delphi open');
+    Check((Events.Requests = 2) and (Events.Features = 'noopener') and
+      (Length(C.BrowsingContext.Spawned) = 0), 'vcl passes open features to host');
+    C.OnBlankWindowRequest := nil;
+    var Popup := C.Window.Open('about:blank', 'popup');
+    Check((Popup <> nil) and (Popup.Window.Document = C.BrowsingContext.Spawned[0].Document),
+      'unhandled open uses an engine-owned window');
     Check(C.Navigate('about:blank'), 'vcl Navigate about:blank');
     ShotPath := IncludeTrailingPathDelimiter(TPath.GetTempPath) + 'gp53vcl.png';
     Check(C.SaveScreenshot(ShotPath), 'vcl SaveScreenshot');
@@ -110,6 +149,7 @@ begin
     Check((Length(Bytes) > 8) and (Bytes[0] = $89), 'vcl screenshot PNG');
   finally
     C.Free;
+    Events.Free;
   end;
   Writeln('GpBrowserVcl53Tests PASS');
 end.

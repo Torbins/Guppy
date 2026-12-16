@@ -30,7 +30,7 @@ interface
 uses
   System.SysUtils, System.Classes,
   Gp.Base, Gp.Dom, Gp.Loader, Gp.BrowsingContext, Gp.Viewport,
-  Gp.Js.DomBindings, Gp.Render, Gp.RendererSoft;
+  Gp.Js.DomBindings, Gp.Render, Gp.RendererSoft, Gp.Window;
 
 const
   GpBrowserUnitVersion = 1;
@@ -41,13 +41,13 @@ type
   TGpBrowserProgressEvent = reference to procedure(APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64);
   TGpBrowserConsoleEvent = reference to procedure(const ALevel, AMessage: string);
-
   TGpBrowser = class
   strict private
     FLoader: TGpLoader;
     FOwnLoader: Boolean;
     FContext: TGpBrowsingContext; // owned
     FViewport: TGpViewport; // owned
+    FWindow: TGpWindow; // borrowed from the displayed document
     FHost: TGpJsDocumentScripts; // owned; freed before context/viewport
     FEnableJavaScript: Boolean;
     FAllowLocalFileAccess: Boolean;
@@ -57,6 +57,11 @@ type
     FOnLocationChange, FOnTitleChange, FOnError: TGpBrowserTextEvent;
     FOnProgress: TGpBrowserProgressEvent;
     FOnConsole: TGpBrowserConsoleEvent;
+    FOnAlert: TGpBrowserTextEvent;
+    FOnConfirm: TGpWindowConfirmHandler;
+    FOnPrompt: TGpWindowPromptHandler;
+    FOnPrint: TGpBrowserNotifyEvent;
+    FOnWindowOpen: TGpNewWindowRequest;
     function GetLocation: string;
     function GetTitle: string;
     procedure SetEnableJavaScript(AValue: Boolean);
@@ -67,7 +72,7 @@ type
       ABytesDone, ABytesTotal: Int64);
     procedure CheckTitleAndLocation;
     procedure FireError(const AMessage: string);
-    procedure FollowDocument;
+    procedure FollowDocument(ADocument: TGpDocument);
   public
     { ALoader nil = owned fresh TGpLoader; otherwise borrowed (the
       context shares it; the caller keeps its lifetime past this browser). }
@@ -102,6 +107,8 @@ type
     property BrowsingContext: TGpBrowsingContext read FContext;
     property Viewport: TGpViewport read FViewport;
     property Loader: TGpLoader read FLoader;
+    { Borrowed from the current document. Reacquire after navigation. }
+    property Window: TGpWindow read FWindow;
     function GetCanGoBack: Boolean;
     property CanGoBack: Boolean read GetCanGoBack;
     function GetCanGoForward: Boolean;
@@ -121,6 +128,12 @@ type
     property OnError: TGpBrowserTextEvent read FOnError write FOnError;
     property OnProgress: TGpBrowserProgressEvent read FOnProgress write FOnProgress;
     property OnConsole: TGpBrowserConsoleEvent read FOnConsole write FOnConsole;
+    { Host callbacks for the active window. A handled open is owned by the host. }
+    property OnAlert: TGpBrowserTextEvent read FOnAlert write FOnAlert;
+    property OnConfirm: TGpWindowConfirmHandler read FOnConfirm write FOnConfirm;
+    property OnPrompt: TGpWindowPromptHandler read FOnPrompt write FOnPrompt;
+    property OnPrint: TGpBrowserNotifyEvent read FOnPrint write FOnPrint;
+    property OnWindowOpen: TGpNewWindowRequest read FOnWindowOpen write FOnWindowOpen;
   end;
 
 implementation
@@ -165,14 +178,25 @@ begin
     end;
   FHost.InstallOn(FContext);
   FViewport := TGpViewport.Create(AWidthCss, AHeightCss);
-  FViewport.AttachToDocument(FContext.Document);
+  FContext.OnDocumentChange := FollowDocument;
+  FContext.OnDocumentRelease := FHost.ReleaseDocument;
+  FContext.OnNewWindowRequest := function(const AUrl, ATarget, AFeatures: string): Boolean
+    begin
+      Result := Assigned(Ctx.FOnWindowOpen) and Ctx.FOnWindowOpen(AUrl, ATarget, AFeatures);
+    end;
+  FollowDocument(FContext.Document);
 end;
 
 destructor TGpBrowser.Destroy;
 begin
-  // Host first: its bindings/realms must die before the documents.
+  if FContext <> nil then
+  begin
+    FContext.OnDocumentChange := nil;
+    FContext.OnDocumentRelease := nil;
+  end;
+  FollowDocument(nil);
   FHost.Free;
-  FViewport.Free; // detach + box tree (context docs still alive here)
+  FViewport.Free;
   FContext.Free;
   if FOwnLoader then
     FLoader.Free;
@@ -233,6 +257,7 @@ begin
       end;
     gpLoadPhaseComplete:
       begin
+        FViewport.Relayout;
         CheckTitleAndLocation;
         if Assigned(FOnLoad) then
           FOnLoad;
@@ -266,11 +291,44 @@ begin
     FOnError(AMessage);
 end;
 
-procedure TGpBrowser.FollowDocument;
+procedure TGpBrowser.FollowDocument(ADocument: TGpDocument);
+var
+  Browser: TGpBrowser;
 begin
-  // The viewport follows the browsing context's current document
-  // (re-attach lays out the new tree; same-document is a no-op).
-  FViewport.AttachToDocument(FContext.Document);
+  if FWindow <> nil then
+  begin
+    FWindow.Viewport := nil;
+    FWindow.AlertHandler := nil;
+    FWindow.ConfirmHandler := nil;
+    FWindow.PromptHandler := nil;
+    FWindow.PrintHandler := nil;
+    FWindow := nil;
+  end;
+  if FViewport <> nil then
+    FViewport.AttachToDocument(ADocument);
+  if ADocument = nil then
+    Exit;
+  FWindow := FContext.Window;
+  FWindow.Viewport := FViewport;
+  Browser := Self;
+  FWindow.AlertHandler := procedure(const AMessage: string)
+    begin
+      if Assigned(Browser.FOnAlert) then
+        Browser.FOnAlert(AMessage);
+    end;
+  FWindow.ConfirmHandler := function(const AMessage: string): Boolean
+    begin
+      Result := Assigned(Browser.FOnConfirm) and Browser.FOnConfirm(AMessage);
+    end;
+  FWindow.PromptHandler := function(const AMessage, ADefault: string; out AValue: string): Boolean
+    begin
+      Result := Assigned(Browser.FOnPrompt) and Browser.FOnPrompt(AMessage, ADefault, AValue);
+    end;
+  FWindow.PrintHandler := procedure
+    begin
+      if Assigned(Browser.FOnPrint) then
+        Browser.FOnPrint();
+    end;
 end;
 
 function TGpBrowser.GetLocation: string;
@@ -310,9 +368,7 @@ begin
   end;
   Result := Res.IsOk;
   if not Result then
-    FireError(Res.Error.Message)
-  else
-    FollowDocument;
+    FireError(Res.Error.Message);
   CheckTitleAndLocation;
 end;
 
@@ -328,9 +384,7 @@ begin
   end;
   Result := Res.IsOk;
   if not Result then
-    FireError(Res.Error.Message)
-  else
-    FollowDocument;
+    FireError(Res.Error.Message);
   CheckTitleAndLocation;
 end;
 
@@ -343,20 +397,14 @@ function TGpBrowser.Back: Boolean;
 begin
   Result := FContext.Back;
   if Result then
-  begin
-    FollowDocument;
     CheckTitleAndLocation;
-  end;
 end;
 
 function TGpBrowser.Forward: Boolean;
 begin
   Result := FContext.Forward;
   if Result then
-  begin
-    FollowDocument;
     CheckTitleAndLocation;
-  end;
 end;
 
 function TGpBrowser.Reload: Boolean;
@@ -371,9 +419,7 @@ begin
   end;
   Result := Res.IsOk;
   if not Result then
-    FireError(Res.Error.Message)
-  else
-    FollowDocument;
+    FireError(Res.Error.Message);
   CheckTitleAndLocation;
 end;
 

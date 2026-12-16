@@ -21,13 +21,19 @@ interface
 uses
   System.SysUtils, System.Classes, Winapi.Windows, Winapi.Messages, Vcl.Graphics, Vcl.Controls,
   Gp.Base, Gp.Types, Gp.Dom, Gp.Browser, Gp.BrowsingContext, Gp.Loader,
-  Gp.Viewport, Gp.Render, Gp.RendererVcl;
+  Gp.Viewport, Gp.Render, Gp.RendererVcl, Gp.Window;
 
 type
   TGeckoPasErrorEvent = procedure(Sender: TObject; const AMessage: string) of object;
   TGeckoPasProgressEvent = procedure(Sender: TObject; APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64) of object;
   TGeckoPasConsoleEvent = procedure(Sender: TObject; const ALevel, AMessage: string) of object;
+  TGeckoPasAlertEvent = procedure(Sender: TObject; const AMessage: string) of object;
+  TGeckoPasConfirmEvent = procedure(Sender: TObject; const AMessage: string; var AResult: Boolean) of object;
+  TGeckoPasPromptEvent = procedure(Sender: TObject; const AMessage: string;
+    var AValue: string; var AAccepted: Boolean) of object;
+  TGeckoPasWindowRequestEvent = procedure(Sender: TObject;
+    const AUrl, ATarget, AFeatures: string; var AHandled: Boolean) of object;
 
   TGeckoPasBrowser = class(TCustomControl)
   private
@@ -39,9 +45,15 @@ type
     FOnError: TGeckoPasErrorEvent;
     FOnProgress: TGeckoPasProgressEvent;
     FOnConsole: TGeckoPasConsoleEvent;
+    FOnAlert: TGeckoPasAlertEvent;
+    FOnConfirm: TGeckoPasConfirmEvent;
+    FOnPrompt: TGeckoPasPromptEvent;
+    FOnPrint: TNotifyEvent;
+    FOnBlankWindowRequest: TGeckoPasWindowRequestEvent;
     function GetLocation: string;
     procedure SetLocation(const AValue: string);
     function GetTitle: string;
+    function GetWindow: TGpWindow;
     // VCL does not dispatch Resize for a parentless control; sync the
     // viewport size at API entry points as well as in Resize/Paint.
     procedure SyncSize;
@@ -77,6 +89,8 @@ type
     property Viewport: TGpViewport read GetViewport;
     function GetDocument: TGpDocument;
     property Document: TGpDocument read GetDocument;
+    { Borrowed from the current document. Reacquire after navigation. }
+    property Window: TGpWindow read GetWindow;
     property Location: string read GetLocation write SetLocation;
     property Title: string read GetTitle;
     function GetCanGoBack: Boolean;
@@ -94,6 +108,11 @@ type
     property OnError: TGeckoPasErrorEvent read FOnError write FOnError;
     property OnProgress: TGeckoPasProgressEvent read FOnProgress write FOnProgress;
     property OnConsole: TGeckoPasConsoleEvent read FOnConsole write FOnConsole;
+    property OnAlert: TGeckoPasAlertEvent read FOnAlert write FOnAlert;
+    property OnConfirm: TGeckoPasConfirmEvent read FOnConfirm write FOnConfirm;
+    property OnPrompt: TGeckoPasPromptEvent read FOnPrompt write FOnPrompt;
+    property OnPrint: TNotifyEvent read FOnPrint write FOnPrint;
+    property OnBlankWindowRequest: TGeckoPasWindowRequestEvent read FOnBlankWindowRequest write FOnBlankWindowRequest;
   end;
 
 procedure Register;
@@ -151,6 +170,7 @@ begin
   FBrowser := TGpBrowser.Create(nil, Width, Height);
   FBrowser.OnLoad := procedure
     begin
+      Invalidate;
       if Assigned(FOnLoad) then
         FOnLoad(Self);
     end;
@@ -184,6 +204,35 @@ begin
     begin
       if Assigned(FOnConsole) then
         FOnConsole(Self, ALevel, AMessage);
+    end;
+  FBrowser.OnAlert := procedure(const AMessage: string)
+    begin
+      if Assigned(FOnAlert) then
+        FOnAlert(Self, AMessage);
+    end;
+  FBrowser.OnConfirm := function(const AMessage: string): Boolean
+    begin
+      Result := False;
+      if Assigned(FOnConfirm) then
+        FOnConfirm(Self, AMessage, Result);
+    end;
+  FBrowser.OnPrompt := function(const AMessage, ADefault: string; out AValue: string): Boolean
+    begin
+      Result := False;
+      AValue := ADefault;
+      if Assigned(FOnPrompt) then
+        FOnPrompt(Self, AMessage, AValue, Result);
+    end;
+  FBrowser.OnPrint := procedure
+    begin
+      if Assigned(FOnPrint) then
+        FOnPrint(Self);
+    end;
+  FBrowser.OnWindowOpen := function(const AUrl, ATarget, AFeatures: string): Boolean
+    begin
+      Result := False;
+      if Assigned(FOnBlankWindowRequest) then
+        FOnBlankWindowRequest(Self, AUrl, ATarget, AFeatures, Result);
     end;
 end;
 
@@ -221,6 +270,12 @@ end;
 function TGeckoPasBrowser.GetDocument: TGpDocument;
 begin
   Result := FBrowser.Document;
+end;
+
+function TGeckoPasBrowser.GetWindow: TGpWindow;
+begin
+  SyncSize;
+  Result := FBrowser.Window;
 end;
 
 function TGeckoPasBrowser.GetCanGoBack: Boolean;
@@ -366,7 +421,10 @@ end;
 procedure TGeckoPasBrowser.WMMouseWheel(var AMessage: TMessage);
 begin
   if FBrowser <> nil then
-    FBrowser.Viewport.ScrollBy(0, -(Smallint(AMessage.WParam shr 16) div 120) * 100);
+  begin
+    FBrowser.Window.ScrollBy(0, -(Smallint(AMessage.WParam shr 16) div 120) * 100);
+    Invalidate;
+  end;
   AMessage.Result := 1;
 end;
 

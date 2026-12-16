@@ -24,3 +24,15 @@ The controls and the core share the API from `docs/SCOPE.md` (step 53):
 `OnLocationChange`, `OnProgress`, `OnConsole`, `OnError`,
 `OnTitleChange` events. Try `data:text/html,<h1>hi</h1>` or a local
 `file:` URL in the address bar.
+
+Both controls expose `Window`, the current document's `TGpWindow`.
+Reacquire it after navigation. Its `Location.Href` and inner dimensions
+follow the document and control viewport.
+
+Assign `OnAlert`, `OnConfirm`, `OnPrompt`, or `OnPrint` to handle those
+page requests in the application. Confirm and prompt cancel by default;
+the prompt handler receives the initial text in `AValue` and sets
+`AAccepted` to return it. For links targeting a new window and Delphi
+calls to `Window.Open`, `OnBlankWindowRequest` receives the resolved URL,
+target, and features. Set `AHandled` if the application opens its own tab
+or window. Otherwise the engine uses its browsing-context handling.

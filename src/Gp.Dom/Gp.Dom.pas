@@ -1733,6 +1733,7 @@ type
     FWriteBuffer: string;
     FWriteOpen: Boolean;
     function GetWindowTarget: TGpEventTarget;
+    function GetDefaultView: TObject;
     function GetStyleSheetsList: TGpStyleSheetList;
     function GetFonts: TObject;
     procedure EnsureStyleSheets; // rebuilds the <style> sheet cache (29.d)
@@ -1861,7 +1862,7 @@ type
     property Anchors: TGpHTMLCollection index 6 read GetCollection;
     property Applets: TGpHTMLCollection index 7 read GetCollection; // always empty
     property All: TGpHTMLAllCollection read GetAll;
-    property DefaultView: TObject read GetNilObject;
+    property DefaultView: TObject read GetDefaultView;
     property DesignMode: string read FDesignMode write FDesignMode; // 'off'/'on', editing staged
     property CurrentScript: TGpElement read GetNilElement;
     // GlobalEventHandlers + TouchEventHandlers + document handlers (W3).
@@ -2313,6 +2314,8 @@ function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget
   AKind: TGpNavigationKind = gpNavKindNavigate; const AMethod: string = ''; const ABody: string = ''): Boolean;
 procedure GpSetDocumentBrowsingContext(ADocument: TGpDocument; AContext: TObject);
 function GpDocumentBrowsingContext(ADocument: TGpDocument): TObject;
+{ Transfers ownership of ATarget to the document before it is published. }
+procedure GpSetDocumentWindowTarget(ADocument: TGpDocument; ATarget: TGpEventTarget);
 
 // Forms + input (51). Clipboard sink per document (lazy memory default).
 function GpDocumentClipboard(ADocument: TGpDocument): IGpClipboardSink;
@@ -9678,6 +9681,21 @@ begin
   if FWindow = nil then
     FWindow := TGpWindowEventTarget.Create;
   Result := FWindow;
+end;
+
+function TGpDocument.GetDefaultView: TObject;
+begin
+  Result := nil;
+  if FBrowsingContextObj <> nil then
+    Result := FWindow;
+end;
+
+procedure GpSetDocumentWindowTarget(ADocument: TGpDocument; ATarget: TGpEventTarget);
+begin
+  if ADocument.FWindow = ATarget then
+    Exit;
+  ADocument.FWindow.Free;
+  ADocument.FWindow := ATarget;
 end;
 
 procedure GpSetDocumentNavigationHook(ADocument: TGpDocument; const AHook: TGpNavigationHook);
