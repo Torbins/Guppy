@@ -226,13 +226,28 @@ language\white-space\S7.2_A5_T3.js	Use FORM FEED (U+000C)
 language\white-space\S7.2_A5_T4.js	Use SPACE (U+0020)
 language\white-space\S7.2_A5_T5.js	Use NO-BREAK SPACE (U+00A0)
 language\white-space\after-regular-expression-literal-carriage-return.js	U+000D CARRIAGE RETURN <CR> (after regular expression literal)
+language\white-space\after-regular-expression-literal-em-quad.js	U+2001 EM QUAD (after regular expression literal)
+language\white-space\after-regular-expression-literal-em-space.js	U+2003 EM SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-en-quad.js	U+2000 EN QUAD (after regular expression literal)
+language\white-space\after-regular-expression-literal-en-space.js	U+2002 EN SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-figure-space.js	U+2007 FIGURE SPACE (after regular expression literal)
 language\white-space\after-regular-expression-literal-form-feed.js	U+000C FORM FEED <FF> (after regular expression literal)
+language\white-space\after-regular-expression-literal-four-per-em-space.js	U+2005 FOUR-PER-EM SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-hair-space.js	U+200A HAIR SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-ideographic-space.js	U+3000 IDEOGRAPHIC SPACE (after regular expression literal)
 language\white-space\after-regular-expression-literal-line-feed.js	U+000A LINE FEED <LF> (after regular expression literal)
 language\white-space\after-regular-expression-literal-line-separator.js	U+2028 LINE SEPARATOR <LS> (after regular expression literal)
+language\white-space\after-regular-expression-literal-medium-mathematical-space.js	U+205F MEDIUM MATHEMATICAL SPACE (after regular expression literal)
 language\white-space\after-regular-expression-literal-nbsp.js	U+00A0 NO-BREAK SPACE <NBSP> (after regular expression literal)
+language\white-space\after-regular-expression-literal-nnbsp.js	U+202F NARROW NO-BREAK SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-ogham-space.js	U+1680 OGHAM SPACE MARK (after regular expression literal)
 language\white-space\after-regular-expression-literal-paragraph-separator.js	U+2029 PARAGRAPH SEPARATOR <PS> (after regular expression literal)
+language\white-space\after-regular-expression-literal-punctuation-space.js	U+2008 PUNCTUATION SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-six-per-em-space.js	U+2006 SIX-PER-EM SPACE (after regular expression literal)
 language\white-space\after-regular-expression-literal-space.js	U+0020 SPACE <SP> (after regular expression literal)
 language\white-space\after-regular-expression-literal-tab.js	U+0009 CHARACTER TABULATION <TAB> (after regular expression literal)
+language\white-space\after-regular-expression-literal-thin-space.js	U+2009 THIN SPACE (after regular expression literal)
+language\white-space\after-regular-expression-literal-three-per-em-space.js	U+2004 THREE-PER-EM SPACE (after regular expression literal)
 language\white-space\after-regular-expression-literal-vertical-tab.js	U+000B LINE TABULATION <VT> (after regular expression literal)
 language\white-space\after-regular-expression-literal-zwnbsp.js	U+FEFF ZERO WIDTH NO-BREAK SPACE <ZWNBSP> (after regular expression literal)
 language\white-space\between-form-feed.js	Insert real FORM FEED between tokens of var x=1
@@ -533,6 +548,8 @@ built-ins\JSON\stringify\value-tojson-result.js	>
 built-ins\Map\bigint-number-same-value.js	>
 built-ins\Map\constructor.js	>
 built-ins\Map\does-not-throw-when-set-is-not-callable.js	>
+built-ins\Map\get-set-method-failure.js	>
+built-ins\Map\iterable-calls-set.js	>
 built-ins\Map\iterator-is-undefined-throws.js	>
 built-ins\Map\iterator-item-first-entry-returns-abrupt.js	>
 built-ins\Map\iterator-item-second-entry-returns-abrupt.js	>
@@ -541,6 +558,7 @@ built-ins\Map\iterator-items-are-not-object.js	>
 built-ins\Map\iterator-next-failure.js	>
 built-ins\Map\iterator-value-failure.js	>
 built-ins\Map\map-iterable-empty-does-not-call-set.js	>
+built-ins\Map\map-iterable-throws-when-set-is-not-callable.js	>
 built-ins\Map\map-iterable.js	>
 built-ins\Map\map-no-iterable-does-not-call-set.js	>
 built-ins\Map\map-no-iterable.js	>

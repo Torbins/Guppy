@@ -114,6 +114,7 @@ type
   function GpJsNumberToExponentialString(const AValue: Double;
     const ADigits: Integer; const AHasDigits: Boolean;
     out AResult: string): Boolean;
+  function IsJsWhitespaceChar(const C: Char): Boolean; inline;
 
 implementation
 

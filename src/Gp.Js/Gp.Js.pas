@@ -13,7 +13,8 @@ unit Gp.Js;
 interface
 
 uses
-  Gp.Base;
+  Gp.Base,
+  Gp.Js.Value;
 
 const
   GpJsUnitVersion = 1;
@@ -170,13 +171,6 @@ begin
     Result := Ord(C) - Ord('a') + 10
   else
     Result := Ord(C) - Ord('A') + 10;
-end;
-
-function IsJsWhitespace(const C: Char): Boolean; inline;
-begin
-  Result := (C = ' ') or (C = #9) or (C = #10) or (C = #13) or
-    (C = #12) or (C = #11) or (C = #$FEFF) or (C = #$00A0) or
-    (C = #$2028) or (C = #$2029);
 end;
 
 function IsLineTerminator(const C: Char): Boolean; inline;
@@ -482,7 +476,7 @@ begin
       while I <= Len do
       begin
         C := Source[I];
-        if IsJsWhitespace(C) then
+        if IsJsWhitespaceChar(C) then
         begin
           if C = #13 then
           begin
