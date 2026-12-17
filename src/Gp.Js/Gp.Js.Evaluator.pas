@@ -79,6 +79,12 @@ type
     // 45: call a callable JS value (promise reactions/handlers).
     class function CallValue(const AFunc: TGpJsValue; const AThis: TGpJsValue;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
+    // 25.4.1.5 NewPromiseCapability: Construct(C, «executor») — create
+    // a new object with C's prototype, call C as a constructor with
+    // this = new object, return the result (or the new object if C
+    // returns a non-object). C must have IsConstructor = True.
+    class function Construct(const Ctor: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
   end;
 
 function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
@@ -1897,6 +1903,7 @@ begin
   end;
   AClassFunc.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
   AClassFunc.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
+  ProtoObj.DefineOwnProperty('constructor', TGpJsValue.MakeObject(AClassFunc), True, False, True);
   AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), True, False, False);
   if Node.Text <> '' then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(AClassFunc));
@@ -5212,6 +5219,44 @@ begin
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
   end;
+end;
+
+// 25.4.1.5 NewPromiseCapability: Construct(C, «executor») — create a
+// new object with C's prototype, call C as a constructor with this =
+// new object, return the result (or the new object if C returns a
+// non-object). C must have IsConstructor = True.
+class function TGpJsEvaluator.Construct(const Ctor: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  CtorFunc: TGpJsFunction;
+  NewObj: IGpJsObject;
+  NewProto: IGpJsObject;
+  ProtoVal: TGpJsValue;
+  LitVal: TGpJsValue;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := False;
+  if not TryAsJsFunction(Ctor, CtorFunc) then
+    Exit;
+  if not CtorFunc.IsConstructor then
+  begin
+    FailTypeError('Constructor is not constructible');
+    Exit;
+  end;
+  NewProto := nil;
+  if CtorFunc.TryGet('prototype', ProtoVal) then
+    TryAsJsObject(ProtoVal, NewProto);
+  NewObj := TGpJsObject.Create;
+  if NewProto <> nil then
+    NewObj.TrySetPrototype(NewProto);
+  if not TGpJsEvaluator.CallFunction(CtorFunc,
+    TGpJsValue.MakeObject(NewObj), AArgs, LitVal) then
+    Exit;
+  if LitVal.IsObject then
+    AResult := LitVal
+  else
+    AResult := TGpJsValue.MakeObject(NewObj);
+  Result := True;
 end;
 
 class function TGpJsEvaluator.CallValue(const AFunc: TGpJsValue;

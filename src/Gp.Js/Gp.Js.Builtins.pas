@@ -11611,8 +11611,23 @@ begin
           'Promise executor is not callable');
         Exit;
       end;
-      if not TryAsObj(AThis, ThisObj) or
-        (ThisObj.Prototype <> Self.FPromiseProto) then
+      if not TryAsObj(AThis, ThisObj) then
+      begin
+        Result := Self.FailWithError('TypeError',
+          'Promise constructor cannot be invoked without new');
+        Exit;
+      end;
+      // Walk the prototype chain to accept subclasses (class SubPromise
+      // extends Promise): this.Prototype is SubPromise.prototype, whose
+      // chain eventually reaches Promise.prototype.
+      var ProtoChain: IGpJsObject := ThisObj.Prototype;
+      while ProtoChain <> nil do
+      begin
+        if ProtoChain = Self.FPromiseProto then
+          Break;
+        ProtoChain := ProtoChain.Prototype;
+      end;
+      if ProtoChain <> Self.FPromiseProto then
       begin
         Result := Self.FailWithError('TypeError',
           'Promise constructor cannot be invoked without new');
@@ -11798,32 +11813,147 @@ begin
         out AResult: TGpJsValue): Boolean
       var
         X: TGpJsValue;
-        Existing: TGpJsPromise;
+        CtorFunc: TGpJsFunction;
+        StoredResolve, StoredReject, Dummy: TGpJsValue;
+        ExecFn: TGpJsNativeFunction;
+        ResolveFn, RejectFn: TGpJsFunction;
+        PromiseObj: TGpJsValue;
       begin
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
-        X := ArgAt(AArgs, 0);
-        if GpJsTryPromise(X, Existing) and
-          (Existing.Prototype = Self.FPromiseProto) then
+        // 25.4.4.3 Promise.resolve ( x )
+        // 1. Let C be the this value.
+        // 2. Let promiseCapability be ? NewPromiseCapability(C).
+        if not TryAsFunc(AThis, CtorFunc) then
         begin
-          AResult := X;
+          Result := Self.FailWithError('TypeError',
+            'Promise.resolve: this is not callable');
           Exit;
         end;
-        AResult := GpJsPromiseResolveValue(X, Self.FPromiseProto);
+        if not CtorFunc.IsConstructor then
+        begin
+          Result := Self.FailWithError('TypeError',
+            'Promise.resolve: this is not constructible');
+          Exit;
+        end;
+        // Executor closure: stores resolve/reject for later use.
+        StoredResolve := TGpJsValue.MakeUndefined;
+        StoredReject := TGpJsValue.MakeUndefined;
+        ExecFn := TGpJsNativeFunction.Create('executor',
+          function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+            out AResult2: TGpJsValue): Boolean
+          begin
+            AResult2 := TGpJsValue.MakeUndefined;
+            Result := True;
+            if Length(AArgs2) > 0 then
+              StoredResolve := AArgs2[0];
+            if Length(AArgs2) > 1 then
+              StoredReject := AArgs2[1];
+          end, 2);
+        if not TGpJsEvaluator.Construct(AThis,
+          TArray<TGpJsValue>.Create(TGpJsValue.MakeObject(ExecFn)),
+          PromiseObj) then
+        begin
+          Result := False; // Construct threw — propagate pending throw
+          Exit;
+        end;
+        // 3. Let x be the first argument.
+        X := ArgAt(AArgs, 0);
+        // 4. ReturnIfAbrupt(x). (x is a value, never abrupt)
+        // 5. If SameValue(x, promiseCapability.[[Promise]]) is true, throw TypeError.
+        if X.IsObject then
+        begin
+          if X.ObjectValue = PromiseObj.ObjectValue then
+          begin
+            Result := Self.FailWithError('TypeError',
+              'Promise.resolve: cannot resolve to itself');
+            Exit;
+          end;
+          // Promise.resolve(x) where x is a promise returns x itself.
+          var XPromise: TGpJsPromise;
+          if GpJsTryPromise(X, XPromise) then
+          begin
+            AResult := X;
+            Exit;
+          end;
+        end;
+        // 6. NewPromiseCapability requires the resolve/reject functions to
+        // be callable. They are stored by the executor closure during
+        // Construct; check them here so empty iterables also fail fast.
+        if not TryAsFunc(StoredResolve, ResolveFn) then
+          Exit(Self.FailWithError('TypeError',
+            'Promise.resolve: stored resolve is not callable'));
+        // 7. PerformPromiseResolve(capability, x) -> call storedResolve(x)
+        if not TGpJsEvaluator.CallFunction(ResolveFn,
+          TGpJsValue.MakeUndefined,
+          TArray<TGpJsValue>.Create(X), Dummy) then
+        begin
+          Result := False; // resolve threw — propagate pending throw
+          Exit;
+        end;
+        AResult := PromiseObj;
       end, 1), True, False, True);
   DefData(FPromiseCtor, 'reject',
     NativeVal('reject',
       function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
         out AResult: TGpJsValue): Boolean
       var
-        P: TGpJsPromise;
+        R: TGpJsValue;
+        CtorFunc: TGpJsFunction;
+        StoredResolve, StoredReject, Dummy: TGpJsValue;
+        ExecFn: TGpJsNativeFunction;
+        ResolveFn, RejectFn: TGpJsFunction;
+        PromiseObj: TGpJsValue;
       begin
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
-        P := TGpJsPromise.CreateWithProto(Self.FPromiseProto,
-          Self.FEventLoop);
-        P.RejectValue(ArgAt(AArgs, 0));
-        AResult := TGpJsValue.MakeObject(P);
+        // 25.4.4.4 Promise.reject ( r )
+        // 1. Let C be the this value.
+        // 2. Let promiseCapability be ? NewPromiseCapability(C).
+        if not TryAsFunc(AThis, CtorFunc) then
+        begin
+          Result := Self.FailWithError('TypeError',
+            'Promise.reject: this is not callable');
+          Exit;
+        end;
+        if not CtorFunc.IsConstructor then
+        begin
+          Result := Self.FailWithError('TypeError',
+            'Promise.reject: this is not constructible');
+          Exit;
+        end;
+        StoredResolve := TGpJsValue.MakeUndefined;
+        StoredReject := TGpJsValue.MakeUndefined;
+        ExecFn := TGpJsNativeFunction.Create('executor',
+          function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
+            out AResult2: TGpJsValue): Boolean
+          begin
+            AResult2 := TGpJsValue.MakeUndefined;
+            Result := True;
+            if Length(AArgs2) > 0 then
+              StoredResolve := AArgs2[0];
+            if Length(AArgs2) > 1 then
+              StoredReject := AArgs2[1];
+          end, 2);
+        if not TGpJsEvaluator.Construct(AThis,
+          TArray<TGpJsValue>.Create(TGpJsValue.MakeObject(ExecFn)),
+          PromiseObj) then
+        begin
+          Result := False; // Construct threw — propagate pending throw
+          Exit;
+        end;
+        R := ArgAt(AArgs, 0);
+        if not TryAsFunc(StoredReject, RejectFn) then
+          Exit(Self.FailWithError('TypeError',
+            'Promise.reject: stored reject is not callable'));
+        if not TGpJsEvaluator.CallFunction(RejectFn,
+          TGpJsValue.MakeUndefined,
+          TArray<TGpJsValue>.Create(R), Dummy) then
+        begin
+          Result := False; // reject threw — propagate pending throw
+          Exit;
+        end;
+        AResult := PromiseObj;
       end, 1), True, False, True);
   DefData(FPromiseCtor, 'all',
     NativeVal('all',
