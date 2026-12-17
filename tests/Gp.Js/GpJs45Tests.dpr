@@ -225,6 +225,27 @@ begin
     CheckNum('allv[1]', 2, 'Promise.all result [1]');
     CheckNum('allv[2]', 3, 'Promise.all result [2]');
     CheckStr('all1', '1,2,3', 'Promise.all order + plain values');
+    // Spec streaming: Invoke(then) abrupt closes the iterator
+    // synchronously and rejects the capability.
+    ExecOk('var rcP = 0; var pp = new Promise(function() {});' +
+      ' var pitP = {}; pitP[Symbol.iterator] = function() { return {' +
+      ' next: function() { return {done: false, value: pp}; },' +
+      ' return: function() { rcP = rcP + 1; return {}; } }; };' +
+      ' Object.defineProperty(pp, ''then'', {value: function() { throw new Error(''t''); }});' +
+      ' var allPRej = ''no''; Promise.all(pitP).catch(function(e) { allPRej = ''yes''; });');
+    CheckNum('rcP', 1, 'Promise.all closes iterator when then invoke throws');
+    CheckStr('allPRej', 'yes', 'Promise.all rejects on then abrupt');
+    // Overridden Promise.resolve abrupt likewise closes (race).
+    ExecOk('var rcP2 = 0; var pitP2 = {};' +
+      ' pitP2[Symbol.iterator] = function() { return {' +
+      ' next: function() { return {done: false, value: null}; },' +
+      ' return: function() { rcP2 = rcP2 + 1; } }; };' +
+      ' var origResolve = Promise.resolve;' +
+      ' Promise.resolve = function() { throw new Error(''r''); };' +
+      ' var racePRej = ''no''; Promise.race(pitP2).catch(function(e) { racePRej = ''yes''; });' +
+      ' Promise.resolve = origResolve;');
+    CheckNum('rcP2', 1, 'Promise.race closes iterator when resolve throws');
+    CheckStr('racePRej', 'yes', 'Promise.race rejects on resolve abrupt');
     ExecOk('var allEmpty = ''no''; Promise.all([]).then(function(v) {' +
       ' allEmpty = v.length; });');
     CheckNum('allEmpty', 0, 'Promise.all empty');

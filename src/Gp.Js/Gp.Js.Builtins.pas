@@ -679,24 +679,31 @@ type
 // completion being propagated) is preserved across the close.
 procedure CloseIteratorValue(const AIterObj: IGpJsObject);
 var
-  Orig, RetVal, Dummy: TGpJsValue;
-  HasOrig: Boolean;
+  Orig, RetVal, Dummy, Discard, TE: TGpJsValue;
+  HasOrig, CallOk: Boolean;
   RetFn: TGpJsFunction;
   Got: Boolean;
 begin
   HasOrig := GpJsTakePendingThrow(Orig);
   Got := False;
+  CallOk := False;
+  Dummy := TGpJsValue.MakeUndefined;
   try
     Got := AIterObj.TryGet('return', RetVal);
   except
     Got := False;
   end;
   if Got and TryAsFunc(RetVal, RetFn) then
-    TGpJsEvaluator.CallFunction(RetFn, TGpJsValue.MakeObject(AIterObj),
-      nil, Dummy);
-  GpJsTakePendingThrow(Dummy);
+    CallOk := TGpJsEvaluator.CallFunction(RetFn,
+      TGpJsValue.MakeObject(AIterObj), nil, Dummy);
+  GpJsTakePendingThrow(Discard);
   if HasOrig then
-    GpJsSetPendingThrow(Orig);
+    GpJsSetPendingThrow(Orig)
+  else if CallOk and not Dummy.IsObject then
+  begin
+    if GpJsMakeTypeErrorValue('Iterator return result is not an object', TE) then
+      GpJsSetPendingThrow(TE);
+  end;
 end;
 
 // Streaming iterator consumption: ACallback returning False means
@@ -7138,12 +7145,21 @@ begin
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
       var SelfRef := Self;
+      var AdderVal: TGpJsValue;
+      var AdderFn: TGpJsFunction;
+      if not O.TryGet('set', AdderVal) then
+      begin
+        if GpJsHasPendingThrow then
+          Exit(False);
+        Exit(SelfRef.FailWithError('TypeError', 'Map set is not callable'));
+      end;
+      if not TryAsFunc(AdderVal, AdderFn) then
+        Exit(SelfRef.FailWithError('TypeError', 'Map set is not callable'));
       if not ForEachViaIterator(ArgAt(AArgs, 0),
         function(const V: TGpJsValue): Boolean
         var
           EntryObj2: IGpJsObject;
-          K2, V2: TGpJsValue;
-          Idx2: Integer;
+          K2, V2, Dummy: TGpJsValue;
         begin
           Result := True;
           if not TryAsObj(V, EntryObj2) then
@@ -7153,18 +7169,9 @@ begin
             Exit(False);
           if not EntryObj2.TryGet('1', V2) then
             Exit(False);
-          if K2.IsNumber and (K2.Number = 0) then
-            K2 := TGpJsValue.MakeNumber(0);
-          Idx2 := D.Find(K2);
-          if Idx2 >= 0 then
-            D.Vals[Idx2] := V2
-          else
-          begin
-            SetLength(D.Keys, Length(D.Keys) + 1);
-            SetLength(D.Vals, Length(D.Vals) + 1);
-            D.Keys[High(D.Keys)] := K2;
-            D.Vals[High(D.Vals)] := V2;
-          end;
+          if not TGpJsEvaluator.CallFunction(AdderFn, AThis,
+            TArray<TGpJsValue>.Create(K2, V2), Dummy) then
+            Exit(False);
         end) then
         Exit(False);
       Result := True;
@@ -7200,20 +7207,26 @@ begin
       Result := True;
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
+      var SelfRefS := Self;
+      var AdderValS: TGpJsValue;
+      var AdderFnS: TGpJsFunction;
+      if not O.TryGet('add', AdderValS) then
+      begin
+        if GpJsHasPendingThrow then
+          Exit(False);
+        Exit(SelfRefS.FailWithError('TypeError', 'Set add is not callable'));
+      end;
+      if not TryAsFunc(AdderValS, AdderFnS) then
+        Exit(SelfRefS.FailWithError('TypeError', 'Set add is not callable'));
       if not ForEachViaIterator(ArgAt(AArgs, 0),
         function(const V: TGpJsValue): Boolean
         var
-          VV: TGpJsValue;
+          Dummy: TGpJsValue;
         begin
-          VV := V;
           Result := True;
-          if VV.IsNumber and (VV.Number = 0) then
-            VV := TGpJsValue.MakeNumber(0);
-          if D.Find(VV) < 0 then
-          begin
-            SetLength(D.Items, Length(D.Items) + 1);
-            D.Items[High(D.Items)] := VV;
-          end;
+          if not TGpJsEvaluator.CallFunction(AdderFnS, AThis,
+            TArray<TGpJsValue>.Create(V), Dummy) then
+            Exit(False);
         end) then
         Exit(False);
       Result := True;
@@ -7255,12 +7268,21 @@ begin
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
       var SelfRef2 := Self;
+      var AdderValW: TGpJsValue;
+      var AdderFnW: TGpJsFunction;
+      if not O.TryGet('set', AdderValW) then
+      begin
+        if GpJsHasPendingThrow then
+          Exit(False);
+        Exit(SelfRef2.FailWithError('TypeError', 'WeakMap set is not callable'));
+      end;
+      if not TryAsFunc(AdderValW, AdderFnW) then
+        Exit(SelfRef2.FailWithError('TypeError', 'WeakMap set is not callable'));
       if not ForEachViaIterator(ArgAt(AArgs, 0),
         function(const V2: TGpJsValue): Boolean
         var
-          EntryObj2, KeyObj2: IGpJsObject;
-          K2, Val2: TGpJsValue;
-          Idx2: Integer;
+          EntryObj2: IGpJsObject;
+          K2, Val2, Dummy: TGpJsValue;
         begin
           Result := True;
           if not TryAsObj(V2, EntryObj2) then
@@ -7268,21 +7290,11 @@ begin
               'Iterator value is not an object'));
           if not EntryObj2.TryGet('0', K2) then
             Exit(False);
-          if not TryAsObj(K2, KeyObj2) then
-            Exit(SelfRef2.FailWithError('TypeError',
-              'WeakMap keys must be objects'));
           if not EntryObj2.TryGet('1', Val2) then
             Exit(False);
-          Idx2 := D.Find(KeyObj2);
-          if Idx2 >= 0 then
-            D.Entries[Idx2].Value := Val2
-          else
-          begin
-            SetLength(D.Entries, Length(D.Entries) + 1);
-            D.Entries[High(D.Entries)] := TJsWeakMapEntry.Create;
-            D.Entries[High(D.Entries)].Key.Reset(KeyObj2);
-            D.Entries[High(D.Entries)].Value := Val2;
-          end;
+          if not TGpJsEvaluator.CallFunction(AdderFnW, AThis,
+            TArray<TGpJsValue>.Create(K2, Val2), Dummy) then
+            Exit(False);
         end) then
         Exit(False);
       Result := True;
@@ -7321,21 +7333,25 @@ begin
       if ArgAt(AArgs, 0).IsNullish then
         Exit;
       var SelfRef3 := Self;
+      var AdderVal3: TGpJsValue;
+      var AdderFn3: TGpJsFunction;
+      if not O.TryGet('add', AdderVal3) then
+      begin
+        if GpJsHasPendingThrow then
+          Exit(False);
+        Exit(SelfRef3.FailWithError('TypeError', 'WeakSet add is not callable'));
+      end;
+      if not TryAsFunc(AdderVal3, AdderFn3) then
+        Exit(SelfRef3.FailWithError('TypeError', 'WeakSet add is not callable'));
       if not ForEachViaIterator(ArgAt(AArgs, 0),
         function(const V2: TGpJsValue): Boolean
         var
-          KeyObj2: IGpJsObject;
+          Dummy: TGpJsValue;
         begin
           Result := True;
-          if not TryAsObj(V2, KeyObj2) then
-            Exit(SelfRef3.FailWithError('TypeError',
-              'WeakSet values must be objects'));
-          if D.Find(KeyObj2) < 0 then
-          begin
-            SetLength(D.Keys, Length(D.Keys) + 1);
-            D.Keys[High(D.Keys)] := TJsWeakSetEntry.Create;
-            D.Keys[High(D.Keys)].Key.Reset(KeyObj2);
-          end;
+          if not TGpJsEvaluator.CallFunction(AdderFn3, AThis,
+            TArray<TGpJsValue>.Create(V2), Dummy) then
+            Exit(False);
         end) then
         Exit(False);
       Result := True;
@@ -11183,13 +11199,15 @@ type
   // combinator local and the handler closures): typed as the raw
   // class, assignments would not AddRef and the state would leak.
   IGpJsPromiseCombState = interface
-    ['{B45C0001-0001-4001-9001-000000000045}']
+    ['{B45C0001-0001-4001-9001-000000000046}']
     function GetKind: Integer;
     procedure SetKind(const AValue: Integer);
     function GetRemaining: Integer;
     procedure SetRemaining(const AValue: Integer);
     function GetTotal: Integer;
     procedure SetTotal(const AValue: Integer);
+    function GetIteratorDone: Boolean;
+    procedure SetIteratorDone(const AValue: Boolean);
     function GetCapability: TGpJsPromise;
     procedure SetCapability(const AValue: TGpJsPromise);
     function GetResults: IGpJsObject;
@@ -11199,6 +11217,10 @@ type
     function GetBuiltins: TGpJsBuiltins;
     procedure SetBuiltins(const AValue: TGpJsBuiltins);
     procedure FinishArray;
+    // Resolve/reject once the iterator is exhausted and every
+    // registered item has settled (streaming combinators may
+    // settle items synchronously mid-iteration via thenables).
+    procedure MaybeFinish;
     // Drop every strong edge once the capability has settled, so
     // the state (captured by the per-item handlers) can die with
     // them instead of forming a retention cycle through Results.
@@ -11206,6 +11228,7 @@ type
     property Kind: Integer read GetKind write SetKind;
     property Remaining: Integer read GetRemaining write SetRemaining;
     property Total: Integer read GetTotal write SetTotal;
+    property IteratorDone: Boolean read GetIteratorDone write SetIteratorDone;
     property Capability: TGpJsPromise read GetCapability write SetCapability;
     property Results: IGpJsObject read GetResults write SetResults;
     property Errors: TArray<TGpJsValue> read GetErrors write SetErrors;
@@ -11217,6 +11240,7 @@ type
     FKind: Integer;
     FRemaining: Integer;
     FTotal: Integer;
+    FIteratorDone: Boolean;
     FCapability: TGpJsPromise;
     FResults: IGpJsObject;
     FErrors: TArray<TGpJsValue>;
@@ -11227,6 +11251,8 @@ type
     procedure SetRemaining(const AValue: Integer);
     function GetTotal: Integer;
     procedure SetTotal(const AValue: Integer);
+    function GetIteratorDone: Boolean;
+    procedure SetIteratorDone(const AValue: Boolean);
     function GetCapability: TGpJsPromise;
     procedure SetCapability(const AValue: TGpJsPromise);
     function GetResults: IGpJsObject;
@@ -11237,10 +11263,12 @@ type
     procedure SetBuiltins(const AValue: TGpJsBuiltins);
   public
     procedure FinishArray;
+    procedure MaybeFinish;
     procedure Detach;
     property Kind: Integer read GetKind write SetKind;
     property Remaining: Integer read GetRemaining write SetRemaining;
     property Total: Integer read GetTotal write SetTotal;
+    property IteratorDone: Boolean read GetIteratorDone write SetIteratorDone;
     property Capability: TGpJsPromise read GetCapability write SetCapability;
     property Results: IGpJsObject read GetResults write SetResults;
     property Errors: TArray<TGpJsValue> read GetErrors write SetErrors;
@@ -11275,6 +11303,16 @@ end;
 procedure TJsPromiseCombState.SetTotal(const AValue: Integer);
 begin
   FTotal := AValue;
+end;
+
+function TJsPromiseCombState.GetIteratorDone: Boolean;
+begin
+  Result := FIteratorDone;
+end;
+
+procedure TJsPromiseCombState.SetIteratorDone(const AValue: Boolean);
+begin
+  FIteratorDone := AValue;
 end;
 
 function TJsPromiseCombState.GetCapability: TGpJsPromise;
@@ -11317,6 +11355,24 @@ begin
   FBuiltins := AValue;
 end;
 
+procedure TJsPromiseCombState.MaybeFinish;
+begin
+  if (FCapability = nil) or (not FIteratorDone) or (FRemaining <> 0) then
+    Exit;
+  case FKind of
+    0, 2:
+      begin
+        FinishArray;
+        FCapability.ResolveValue(TGpJsValue.MakeObject(FResults));
+      end;
+    3:
+      FCapability.RejectValue(FBuiltins.MakeAggregateError(FErrors));
+  else
+    Exit;
+  end;
+  Detach;
+end;
+
 procedure TJsPromiseCombState.Detach;
 begin
   Results := nil;
@@ -11351,12 +11407,7 @@ begin
           begin
             St.Results.SetProperty(IntToStr(Idx), V);
             St.Remaining := St.Remaining - 1;
-            if St.Remaining = 0 then
-            begin
-              St.FinishArray;
-              St.Capability.ResolveValue(TGpJsValue.MakeObject(St.Results));
-              St.Detach;
-            end;
+            St.MaybeFinish;
           end;
         1, 3:
           begin
@@ -11371,12 +11422,7 @@ begin
             Entry.DefineOwnProperty('value', V, True, True, True);
             St.Results.SetProperty(IntToStr(Idx), TGpJsValue.MakeObject(Entry));
             St.Remaining := St.Remaining - 1;
-            if St.Remaining = 0 then
-            begin
-              St.FinishArray;
-              St.Capability.ResolveValue(TGpJsValue.MakeObject(St.Results));
-              St.Detach;
-            end;
+            St.MaybeFinish;
           end;
       end;
     end, 1);
@@ -11409,23 +11455,13 @@ begin
             Entry.DefineOwnProperty('reason', Reason, True, True, True);
             St.Results.SetProperty(IntToStr(Idx), TGpJsValue.MakeObject(Entry));
             St.Remaining := St.Remaining - 1;
-            if St.Remaining = 0 then
-            begin
-              St.FinishArray;
-              St.Capability.ResolveValue(TGpJsValue.MakeObject(St.Results));
-              St.Detach;
-            end;
+            St.MaybeFinish;
           end;
         3:
           begin
             St.Errors[Idx] := Reason;
             St.Remaining := St.Remaining - 1;
-            if St.Remaining = 0 then
-            begin
-              St.Capability.RejectValue(
-                St.Builtins.MakeAggregateError(St.Errors));
-              St.Detach;
-            end;
+            St.MaybeFinish;
           end;
       end;
     end, 1);
@@ -11456,22 +11492,80 @@ function TGpJsBuiltins.PromiseCombinator(const AKind: Integer;
   const AArgs: TArray<TGpJsValue>;
     out AResult: TGpJsValue): Boolean;
   var
-    Items: TArray<TGpJsValue>;
     Cap: TGpJsPromise;
     S: IGpJsPromiseCombState;
-    I: Integer;
-    ItemPromise: TGpJsPromise;
-    ItemVal: TGpJsValue;
+    CtorObj: IGpJsObject;
+    SelfB: TGpJsBuiltins;
   begin
     Result := False;
     AResult := TGpJsValue.MakeUndefined;
     Cap := TGpJsPromise.CreateWithProto(FPromiseProto, FEventLoop);
     AResult := TGpJsValue.MakeObject(Cap);
     Result := True;
-    if not CollectViaIterator(ArgAt(AArgs, 0), Items) then
+    S := TJsPromiseCombState.Create;
+    S.Kind := AKind;
+    S.Total := 0;
+    S.Remaining := 0;
+    S.IteratorDone := False;
+    S.Capability := Cap;
+    S.Builtins := Self;
+    if AKind <> 1 then
     begin
-      // Spec: iterator failure rejects the capability (the
-      // native call itself does not throw).
+      var ArrVal := MakeArrayVal(Self, nil);
+      var ArrObj: IGpJsObject := nil;
+      if TryAsObj(ArrVal, ArrObj) then
+        S.Results := ArrObj;
+    end;
+    CtorObj := FPromiseCtor;
+    SelfB := Self;
+    // Streaming PerformPromise*: per item Invoke(constructor,
+    // 'resolve', item) then Invoke(nextPromise, 'then', ...). An
+    // abrupt from either propagates out of the callback, which
+    // closes the iterator and rejects the capability below.
+    if not ForEachViaIterator(ArgAt(AArgs, 0),
+      function(const V: TGpJsValue): Boolean
+      var
+        ResolveVal, ResolvedVal, ThenVal, Dummy: TGpJsValue;
+        ResolveFn, ThenFn: TGpJsFunction;
+        ResObj: IGpJsObject;
+        Errs: TArray<TGpJsValue>;
+        Idx: Integer;
+      begin
+        Result := True;
+        Idx := S.Total;
+        S.Total := Idx + 1;
+        S.Remaining := S.Remaining + 1;
+        if S.Kind = 3 then
+        begin
+          Errs := S.Errors;
+          SetLength(Errs, Idx + 1);
+          S.Errors := Errs;
+        end;
+        if not CtorObj.TryGet('resolve', ResolveVal) then
+          Exit(False);
+        if not TryAsFunc(ResolveVal, ResolveFn) then
+          Exit(SelfB.FailWithError('TypeError',
+            'Promise.resolve is not callable'));
+        if not TGpJsEvaluator.CallFunction(ResolveFn,
+          TGpJsValue.MakeObject(CtorObj),
+          TArray<TGpJsValue>.Create(V), ResolvedVal) then
+          Exit(False);
+        if not TryAsObj(ResolvedVal, ResObj) then
+          Exit(SelfB.FailWithError('TypeError',
+            'Promise resolve result is not an object'));
+        if not ResObj.TryGet('then', ThenVal) then
+          Exit(False);
+        if not TryAsFunc(ThenVal, ThenFn) then
+          Exit(SelfB.FailWithError('TypeError',
+            'Promise then is not callable'));
+        if not TGpJsEvaluator.CallFunction(ThenFn, ResolvedVal,
+          TArray<TGpJsValue>.Create(MakeCombFulfilled(S, Idx),
+            MakeCombRejected(S, Idx)), Dummy) then
+          Exit(False);
+      end) then
+    begin
+      // Spec: iterator/combinator failure rejects the capability
+      // (the native call itself does not throw).
       var Reason: TGpJsValue;
       if GpJsTakePendingThrow(Reason) then
         Cap.RejectValue(Reason)
@@ -11486,40 +11580,8 @@ function TGpJsBuiltins.PromiseCombinator(const AKind: Integer;
       end;
       Exit;
     end;
-    if Length(Items) = 0 then
-    begin
-      case AKind of
-        0, 2: Cap.ResolveValue(MakeArrayVal(Self, nil));
-        3: Cap.RejectValue(MakeAggregateError(nil));
-      else
-        // race with no items stays pending
-      end;
-      Exit;
-    end;
-    S := TJsPromiseCombState.Create;
-    S.Kind := AKind;
-    S.Total := Length(Items);
-    S.Remaining := Length(Items);
-    S.Capability := Cap;
-    S.Builtins := Self;
-    var ErrArr: TArray<TGpJsValue>;
-    SetLength(ErrArr, Length(Items));
-    S.Errors := ErrArr;
-    if AKind <> 1 then
-    begin
-      var ArrVal := MakeArrayVal(Self, nil);
-      var ArrObj: IGpJsObject := nil;
-      if TryAsObj(ArrVal, ArrObj) then
-        S.Results := ArrObj;
-    end;
-    for I := 0 to High(Items) do
-    begin
-      var ItemResolved := GpJsPromiseResolveValue(Items[I], FPromiseProto);
-      if not GpJsTryPromise(ItemResolved, ItemPromise) then
-        Continue;
-      ItemPromise.ThenValue(MakeCombFulfilled(S, I),
-        MakeCombRejected(S, I), FPromiseProto);
-    end;
+    S.IteratorDone := True;
+    S.MaybeFinish;
   end;
 
 procedure TGpJsBuiltins.InstallPromise;

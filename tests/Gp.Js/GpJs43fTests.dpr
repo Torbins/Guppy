@@ -240,6 +240,40 @@ begin
       'function* inner1() { yield 1; yield 2; } function* outer1() { yield* inner1(); yield 3; } ' +
       'var og = outer1(); og.next().value + og.next().value * 10 + og.next().value * 100',
       321, 'yield* sequence');
+    // yield* forwards throw() into the inner iterator; a non-done
+    // inner result is yielded without reading its value.
+    CheckExecNum(
+      'var spyN = 0; var spyObj = Object.defineProperty({done: false}, ''value'', ' +
+      '{get: function() { spyN = spyN + 1; return 9; }}); ' +
+      'var badIt = {}; badIt[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false, value: 1}; }, ' +
+      'throw: function() { return spyObj; } }; }; ' +
+      'var delegDone = false; function* gg() { yield* badIt; delegDone = true; } ' +
+      'var git = gg(); git.next(); git.throw(); var midOk = (spyN === 0) && !delegDone; ' +
+      'spyObj.done = true; git.throw(); (midOk && spyN === 1 && delegDone) ? 1 : 0',
+      1, 'yield* forwards throw, value untouched while not done');
+    // yield* forwards return(); inner done completes as return.
+    CheckExecNum(
+      'var spyN2 = 0; var spyObj2 = Object.defineProperty({done: false}, ''value'', ' +
+      '{get: function() { spyN2 = spyN2 + 1; return 7; }}); ' +
+      'var badIt2 = {}; badIt2[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false}; }, ' +
+      'return: function() { return spyObj2; } }; }; ' +
+      'var fin2 = false; var norm2 = false; ' +
+      'function* gg2() { try { yield* badIt2; norm2 = true; } finally { fin2 = true; } } ' +
+      'var git2 = gg2(); git2.next(); git2.return(); var midOk2 = (spyN2 === 0) && !fin2; ' +
+      'spyObj2.done = true; git2.return(); (midOk2 && fin2 && !norm2 && spyN2 === 1) ? 1 : 0',
+      1, 'yield* forwards return, forced return on inner done');
+    // Inner return() returning a non-object throws TypeError inside
+    // the generator (real TypeError identity on the body thread).
+    CheckExecNum(
+      'var badIt3 = {}; badIt3[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false}; }, ' +
+      'return: function() { return 23; } }; }; ' +
+      'var caughtC = null; function* gg3() { try { yield* badIt3; } catch (e) { caughtC = e; } } ' +
+      'var git3 = gg3(); git3.next(); var rr3 = git3.return(); ' +
+      '(rr3.done === true && caughtC !== null && caughtC.constructor === TypeError) ? 1 : 0',
+      1, 'yield* inner return non-object is TypeError');
     Check(TGpJsParser.ParseProgram('async function* ag() { yield 1; }').IsOk,
       'async generator parses (execution staged as generator)');
     Check(not TGpJsParser.ParseProgram('function gy() { yield 1; }').IsOk,

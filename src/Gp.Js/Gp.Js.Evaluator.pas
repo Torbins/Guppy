@@ -163,6 +163,9 @@ type
     FYieldEvent: TEvent;
     FState: Integer; // 0 new, 1 suspended/running, 2 completed
     FYieldValue: TGpJsValue;
+    // yield* sync delegation: inner iterator result returned to
+    // the resuming caller verbatim (its value is not read here).
+    FYieldPassthrough: IGpJsObject;
     FResumeValue: TGpJsValue;
     FResumeMode: Integer; // 0 send, 1 throw, 2 return
     FFinalValue: TGpJsValue;
@@ -172,12 +175,15 @@ type
     procedure ShutdownThread;
     procedure ThreadMain;
     function ResultObject(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
+    function YieldedResult: TGpJsValue;
   public
     constructor Create(const AFunc: TGpJsFunction; const AThis: TGpJsValue;
       const AArgs: TArray<TGpJsValue>);
     destructor Destroy; override;
     function Suspend(const AValue: TGpJsValue; out ASendValue: TGpJsValue;
       out AMode: Integer): Boolean;
+    function SuspendResult(const AResultObj: IGpJsObject;
+      out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
     function NextCalling(const ASend: TGpJsValue; out AResult: TGpJsValue): Boolean;
     function ThrowCalling(const AThrown: TGpJsValue; out AResult: TGpJsValue): Boolean;
     function ReturnCalling(const AValue: TGpJsValue; out AResult: TGpJsValue): Boolean;
@@ -1229,6 +1235,76 @@ begin
   TmpEnv := nil;
 end;
 
+// IteratorClose primitive: GetMethod(iterator, 'return') and call
+// it if present. Close errors are reported via AThrown instead of
+// the pending-throw channel so callers can apply completion rules.
+procedure CallIteratorReturn(const AIterObj: IGpJsObject;
+  out AThrown: TGpJsValue; out AHasThrown: Boolean);
+var
+  RetVal, Dummy: TGpJsValue;
+  RetFn: TGpJsFunction;
+begin
+  AThrown := TGpJsValue.MakeUndefined;
+  AHasThrown := False;
+  if not AIterObj.TryGet('return', RetVal) then
+  begin
+    if GpJsTakePendingThrow(AThrown) then
+      AHasThrown := True;
+    Exit;
+  end;
+  if not TryAsJsFunction(RetVal, RetFn) then
+  begin
+    if not RetVal.IsUndefined and not RetVal.IsNull then
+    begin
+      if not GpJsMakeTypeErrorValue('Iterator return is not callable', AThrown) then
+        AThrown := TGpJsValue.MakeString('Iterator return is not callable');
+      AHasThrown := True;
+    end;
+    Exit;
+  end;
+  if not TGpJsEvaluator.CallFunction(RetFn,
+    TGpJsValue.MakeObject(AIterObj), nil, Dummy) then
+  begin
+    if not GpJsTakePendingThrow(AThrown) then
+      AThrown := TGpJsValue.MakeString('Iterator return failed');
+    AHasThrown := True;
+  end
+  else if not Dummy.IsObject then
+  begin
+    if not GpJsMakeTypeErrorValue('Iterator return result is not an object', AThrown) then
+      AThrown := TGpJsValue.MakeString('Iterator return result is not an object');
+    AHasThrown := True;
+  end;
+end;
+
+// Close for infrastructure abrupts: an in-flight pending throw is
+// preserved; otherwise a close error becomes the pending throw.
+procedure CloseIteratorPreservingPending(const AIterObj: IGpJsObject);
+var
+  Orig, Thrown: TGpJsValue;
+  HasOrig, HasThrown: Boolean;
+begin
+  HasOrig := GpJsTakePendingThrow(Orig);
+  CallIteratorReturn(AIterObj, Thrown, HasThrown);
+  if HasOrig then
+    GpJsSetPendingThrow(Orig)
+  else if HasThrown then
+    GpJsSetPendingThrow(Thrown);
+end;
+
+// Close for statement completions: a throw completion suppresses
+// close errors; otherwise a close error replaces the completion.
+procedure CloseIteratorForCompletion(const AIterObj: IGpJsObject;
+  var ACompletion: TGpJsCompletion);
+var
+  Thrown: TGpJsValue;
+  HasThrown: Boolean;
+begin
+  CallIteratorReturn(AIterObj, Thrown, HasThrown);
+  if HasThrown and (ACompletion.Kind <> gpJsCompletionThrow) then
+    ACompletion := TGpJsCompletion.Throw(Thrown);
+end;
+
 // 43.c/44.f: iterable snapshot for spread/for-of/destructuring:
 // strings by code point, objects with an @@iterator method via the
 // iterator protocol, then array-like length objects (staged).
@@ -1285,11 +1361,30 @@ begin
           Exit(False);
         if not TryAsJsObject(StepVal, Obj) then
           Exit(False);
-        if Obj.TryGet('done', DoneVal) and DoneVal.ToBoolean then
+        if not Obj.TryGet('done', DoneVal) then
+        begin
+          // Abrupt done read: close the iterator and propagate
+          // (never substitute and keep stepping a poisoned result).
+          // Absent done (no pending throw) reads as undefined/false.
+          if GpJsHasPendingThrow then
+          begin
+            CloseIteratorPreservingPending(IterObj);
+            Exit(False);
+          end;
+          DoneVal := TGpJsValue.MakeUndefined;
+        end;
+        if DoneVal.ToBoolean then
           Exit(True);
         SetLength(AList, Count + 1);
         if not Obj.TryGet('value', AList[Count]) then
+        begin
+          if GpJsHasPendingThrow then
+          begin
+            CloseIteratorPreservingPending(IterObj);
+            Exit(False);
+          end;
           AList[Count] := TGpJsValue.MakeUndefined;
+        end;
         Inc(Count);
       end;
       Exit(False); // staged guard: unbounded iterator
@@ -2391,47 +2486,142 @@ begin
         end;
         if Node.Operator = '*' then
         begin
-          // Iterator delegation when the source has a callable next;
-          // otherwise snapshot via the staged iterable collector.
-          // Throw/return injection is not forwarded into the inner
-          // iterator (staged): it raises/returns at the yield* point.
+          // Iterator delegation (GeneratorYield): forward the
+          // received completion (next/throw/return) into the inner
+          // iterator per resume; done is read before value. Sources
+          // without an iterator fall back to the staged snapshot.
           var Delegated := False;
-          if TryAsJsObject(YieldSrc, YieldObj) and
-            YieldObj.TryGet('next', CallFuncVal) and
-            TryAsJsFunction(CallFuncVal, NextFunc) then
+          var IterObjD: IGpJsObject := nil;
+          var IterValD: TGpJsValue;
+          var IterFnValD: TGpJsValue;
+          var IterFnD: TGpJsFunction;
+          if TryAsJsObject(YieldSrc, YieldObj) then
           begin
-            Delegated := True;
-            SendVal := TGpJsValue.MakeUndefined;
+            if YieldObj.TryGetByKey(GpJsWellKnownSymbol('iterator'), IterFnValD) and
+              TryAsJsFunction(IterFnValD, IterFnD) then
+            begin
+              if not TGpJsEvaluator.CallFunction(IterFnD, YieldSrc, nil, IterValD) then
+                Exit(False);
+              if TryAsJsObject(IterValD, IterObjD) then
+                Delegated := True;
+            end
+            else if YieldObj.TryGet('next', CallFuncVal) and
+              TryAsJsFunction(CallFuncVal, NextFunc) then
+            begin
+              IterObjD := YieldObj;
+              IterValD := YieldSrc;
+              Delegated := True;
+            end;
+          end;
+          if Delegated then
+          begin
+            var ReceivedKind := 0; // 0 next, 1 throw, 2 return
+            var ReceivedValue: TGpJsValue := TGpJsValue.MakeUndefined;
+            var MethodValD, DoneValD: TGpJsValue;
+            var MethodFnD: TGpJsFunction;
+            var ResObjD: IGpJsObject;
+            var ThrownD: TGpJsValue;
+            var HasThrownD: Boolean;
             while True do
             begin
-              if not TGpJsEvaluator.CallFunction(NextFunc,
-                YieldSrc, TArray<TGpJsValue>.Create(SendVal), LitVal) then
-                Exit(False);
-              var ResObj: IGpJsObject;
-              if not TryAsJsObject(LitVal, ResObj) then
-                Exit(False);
-              var DoneVal: TGpJsValue;
-              if not ResObj.TryGet('value', LitKeyVal) then
-                LitKeyVal := TGpJsValue.MakeUndefined;
-              if ResObj.TryGet('done', DoneVal) and DoneVal.ToBoolean then
+              if ReceivedKind = 1 then
               begin
+                if not IterObjD.TryGet('throw', MethodValD) then
+                begin
+                  if GpJsHasPendingThrow then
+                    Exit(False);
+                  // No inner throw: close, then throw a TypeError.
+                  CallIteratorReturn(IterObjD, ThrownD, HasThrownD);
+                  if HasThrownD then
+                  begin
+                    GThrowPending := True;
+                    GThrowValue := ThrownD;
+                    Exit(False);
+                  end;
+                  Exit(FailTypeError('Iterator does not have a throw method'));
+                end;
+                if not TryAsJsFunction(MethodValD, MethodFnD) then
+                begin
+                  if MethodValD.IsUndefined then
+                  begin
+                    CallIteratorReturn(IterObjD, ThrownD, HasThrownD);
+                    if HasThrownD then
+                    begin
+                      GThrowPending := True;
+                      GThrowValue := ThrownD;
+                      Exit(False);
+                    end;
+                    Exit(FailTypeError('Iterator does not have a throw method'));
+                  end;
+                  Exit(FailTypeError('Iterator throw is not callable'));
+                end;
+              end
+              else if ReceivedKind = 2 then
+              begin
+                if not IterObjD.TryGet('return', MethodValD) then
+                begin
+                  if GpJsHasPendingThrow then
+                    Exit(False);
+                  GReturnPending := True;
+                  GReturnValue := ReceivedValue;
+                  Exit(False);
+                end;
+                if not TryAsJsFunction(MethodValD, MethodFnD) then
+                begin
+                  if MethodValD.IsUndefined then
+                  begin
+                    GReturnPending := True;
+                    GReturnValue := ReceivedValue;
+                    Exit(False);
+                  end;
+                  Exit(FailTypeError('Iterator return is not callable'));
+                end;
+              end
+              else
+              begin
+                if (not IterObjD.TryGet('next', MethodValD)) or
+                  (not TryAsJsFunction(MethodValD, MethodFnD)) then
+                begin
+                  if GpJsHasPendingThrow then
+                    Exit(False);
+                  Exit(FailTypeError('Iterator next is not callable'));
+                end;
+              end;
+              if not TGpJsEvaluator.CallFunction(MethodFnD, IterValD,
+                TArray<TGpJsValue>.Create(ReceivedValue), LitVal) then
+                Exit(False);
+              if not TryAsJsObject(LitVal, ResObjD) then
+                Exit(FailTypeError('Iterator result is not an object'));
+              if not ResObjD.TryGet('done', DoneValD) then
+              begin
+                if GpJsHasPendingThrow then
+                  Exit(False);
+                DoneValD := TGpJsValue.MakeUndefined;
+              end;
+              if DoneValD.ToBoolean then
+              begin
+                if not ResObjD.TryGet('value', LitKeyVal) then
+                begin
+                  if GpJsHasPendingThrow then
+                    Exit(False);
+                  LitKeyVal := TGpJsValue.MakeUndefined;
+                end;
+                if ReceivedKind = 2 then
+                begin
+                  // Inner return completed: forced generator return.
+                  GReturnPending := True;
+                  GReturnValue := LitKeyVal;
+                  Exit(False);
+                end;
                 Value := LitKeyVal; // yield* result is the inner return value
                 Break;
               end;
-              if not Gen.Suspend(LitKeyVal, SendVal, Mode) then
+              // Not done: yield without reading value (the inner
+              // result object becomes the outer result verbatim).
+              if not Gen.SuspendResult(ResObjD, SendVal, Mode) then
                 Exit(False);
-              if Mode = 1 then
-              begin
-                GThrowPending := True;
-                GThrowValue := SendVal;
-                Exit(False);
-              end;
-              if Mode = 2 then
-              begin
-                GReturnPending := True;
-                GReturnValue := SendVal;
-                Exit(False);
-              end;
+              ReceivedValue := SendVal;
+              ReceivedKind := Mode;
             end;
           end;
           if not Delegated then
@@ -3163,33 +3353,153 @@ begin
       end;
     gpJsNodeArrayPattern:
       begin
-        if not CollectIterableValues(ASrc, Items) then
-          Exit;
-        for I := 0 to High(Target.Children) do
+        // Streaming iterator destructuring when the source offers
+        // @@iterator: step per element and bind immediately, so
+        // binding abrupts (e.g. default expressions) close the
+        // iterator instead of an upfront snapshot looping forever.
+        // Completion of the pattern alone does not close it.
+        var IterObjB: IGpJsObject := nil;
+        var IterValB, IterFnValB: TGpJsValue;
+        var IterFnB: TGpJsFunction;
+        var StreamB := False;
+        if TryAsJsObject(ASrc, Obj) and
+          Obj.TryGetByKey(GpJsWellKnownSymbol('iterator'), IterFnValB) and
+          TryAsJsFunction(IterFnValB, IterFnB) then
         begin
-          if Target.Children[I].Kind = gpJsNodeInvalid then
-            Continue;
-          if Target.Children[I].Kind = gpJsNodeSpread then
-          begin
-            SliceVals := nil;
-            for var J := I to High(Items) do
-            begin
-              SetLength(SliceVals, Length(SliceVals) + 1);
-              SliceVals[High(SliceVals)] := Items[J];
-            end;
-            if not BindPattern(Target.Children[I].Children[0],
-              TGpJsValue.MakeObject(MakeArrayLike(SliceVals)), Env, AIsAssign, AIsConst) then
-              Exit;
-            Break;
-          end;
-          if I <= High(Items) then
-            Val := Items[I]
-          else
-            Val := TGpJsValue.MakeUndefined;
-          if not BindPattern(Target.Children[I], Val, Env, AIsAssign, AIsConst) then
-            Exit;
+          if not TGpJsEvaluator.CallFunction(IterFnB, ASrc, nil, IterValB) then
+            Exit(False);
+          if not TryAsJsObject(IterValB, IterObjB) then
+            Exit(FailTypeError('Iterator is not an object'));
+          StreamB := True;
         end;
-        Result := True;
+        if StreamB then
+        begin
+          var DoneB := False;
+          var NextValB, StepValB, DoneValB, ItemValB: TGpJsValue;
+          var NextFnB: TGpJsFunction;
+          var StepObjB: IGpJsObject;
+          for I := 0 to High(Target.Children) do
+          begin
+            if Target.Children[I].Kind = gpJsNodeSpread then
+            begin
+              SliceVals := nil;
+              while not DoneB do
+              begin
+                if (not IterObjB.TryGet('next', NextValB)) or
+                  (not TryAsJsFunction(NextValB, NextFnB)) then
+                  Exit(False);
+                if not TGpJsEvaluator.CallFunction(NextFnB, IterValB,
+                  TArray<TGpJsValue>.Create(TGpJsValue.MakeUndefined), StepValB) then
+                  Exit(False);
+                if not TryAsJsObject(StepValB, StepObjB) then
+                  Exit(FailTypeError('Iterator result is not an object'));
+                if not StepObjB.TryGet('done', DoneValB) then
+                begin
+                  if GpJsHasPendingThrow then
+                    Exit(False);
+                  DoneValB := TGpJsValue.MakeUndefined;
+                end;
+                if DoneValB.ToBoolean then
+                begin
+                  DoneB := True;
+                  Break;
+                end;
+                if not StepObjB.TryGet('value', ItemValB) then
+                begin
+                  if GpJsHasPendingThrow then
+                  begin
+                    CloseIteratorPreservingPending(IterObjB);
+                    Exit(False);
+                  end;
+                  ItemValB := TGpJsValue.MakeUndefined;
+                end;
+                SetLength(SliceVals, Length(SliceVals) + 1);
+                SliceVals[High(SliceVals)] := ItemValB;
+              end;
+              if not BindPattern(Target.Children[I].Children[0],
+                TGpJsValue.MakeObject(MakeArrayLike(SliceVals)), Env, AIsAssign, AIsConst) then
+              begin
+                if not DoneB then
+                  CloseIteratorPreservingPending(IterObjB);
+                Exit;
+              end;
+              Break;
+            end;
+            Val := TGpJsValue.MakeUndefined;
+            if not DoneB then
+            begin
+              if (not IterObjB.TryGet('next', NextValB)) or
+                (not TryAsJsFunction(NextValB, NextFnB)) then
+                Exit(False);
+              if not TGpJsEvaluator.CallFunction(NextFnB, IterValB,
+                TArray<TGpJsValue>.Create(TGpJsValue.MakeUndefined), StepValB) then
+                Exit(False);
+              if not TryAsJsObject(StepValB, StepObjB) then
+                Exit(FailTypeError('Iterator result is not an object'));
+              if not StepObjB.TryGet('done', DoneValB) then
+              begin
+                if GpJsHasPendingThrow then
+                  Exit(False);
+                DoneValB := TGpJsValue.MakeUndefined;
+              end;
+              if DoneValB.ToBoolean then
+                DoneB := True
+              else
+              begin
+                if not StepObjB.TryGet('value', ItemValB) then
+                begin
+                  if GpJsHasPendingThrow then
+                  begin
+                    CloseIteratorPreservingPending(IterObjB);
+                    Exit(False);
+                  end;
+                  ItemValB := TGpJsValue.MakeUndefined;
+                end;
+                Val := ItemValB;
+              end;
+            end;
+            if Target.Children[I].Kind <> gpJsNodeInvalid then
+            begin
+              if not BindPattern(Target.Children[I], Val, Env, AIsAssign, AIsConst) then
+              begin
+                if not DoneB then
+                  CloseIteratorPreservingPending(IterObjB);
+                Exit;
+              end;
+            end;
+          end;
+          Result := True;
+        end
+        else
+        begin
+          if not CollectIterableValues(ASrc, Items) then
+            Exit;
+          for I := 0 to High(Target.Children) do
+          begin
+            if Target.Children[I].Kind = gpJsNodeInvalid then
+              Continue;
+            if Target.Children[I].Kind = gpJsNodeSpread then
+            begin
+              SliceVals := nil;
+              for var J := I to High(Items) do
+              begin
+                SetLength(SliceVals, Length(SliceVals) + 1);
+                SliceVals[High(SliceVals)] := Items[J];
+              end;
+              if not BindPattern(Target.Children[I].Children[0],
+                TGpJsValue.MakeObject(MakeArrayLike(SliceVals)), Env, AIsAssign, AIsConst) then
+                Exit;
+              Break;
+            end;
+            if I <= High(Items) then
+              Val := Items[I]
+            else
+              Val := TGpJsValue.MakeUndefined;
+            if not BindPattern(Target.Children[I], Val, Env, AIsAssign, AIsConst) then
+              Exit;
+          end;
+          Result := True;
+        end;
       end;
   else
     Result := False;
@@ -3526,6 +3836,164 @@ begin
           Exit;
         end;
         SrcVal := C.Value;
+        if Node.Kind = gpJsNodeForOf then
+        begin
+          // Streaming for-of over the iterator protocol: step the
+          // iterator per iteration (never snapshot-collect, so
+          // unbounded iterators and break/return/throw interruption
+          // work) and IteratorClose on abrupt body completions.
+          // Non-iterator sources fall through to the snapshot path.
+          var IterObjOf: IGpJsObject := nil;
+          var IterFnValOf, IterValOf: TGpJsValue;
+          var IterFnOf: TGpJsFunction;
+          var NextValOf, StepValOf, DoneValOf, ItemValOf: TGpJsValue;
+          var NextFnOf: TGpJsFunction;
+          var StepObjOf: IGpJsObject;
+          var ThrOf: TGpJsValue;
+          var StepCountOf: Integer;
+          if TryAsJsObject(SrcVal, Obj) and
+            Obj.TryGetByKey(GpJsWellKnownSymbol('iterator'), IterFnValOf) and
+            TryAsJsFunction(IterFnValOf, IterFnOf) then
+          begin
+            if not TGpJsEvaluator.CallFunction(IterFnOf, SrcVal, nil, IterValOf) then
+            begin
+              if GpJsTakePendingThrow(ThrOf) then
+              begin
+                Completion := TGpJsCompletion.Throw(ThrOf);
+                Exit;
+              end;
+              Exit(False);
+            end;
+            if not TryAsJsObject(IterValOf, IterObjOf) then
+            begin
+              FailTypeError('Iterator is not an object');
+              GpJsTakePendingThrow(ThrOf);
+              Completion := TGpJsCompletion.Throw(ThrOf);
+              Exit;
+            end;
+            StepCountOf := 0;
+            while StepCountOf < 1000000 do
+            begin
+              if (not IterObjOf.TryGet('next', NextValOf)) or
+                (not TryAsJsFunction(NextValOf, NextFnOf)) then
+              begin
+                if GpJsTakePendingThrow(ThrOf) then
+                begin
+                  Completion := TGpJsCompletion.Throw(ThrOf);
+                  Exit;
+                end;
+                FailTypeError('Iterator next is not callable');
+                GpJsTakePendingThrow(ThrOf);
+                Completion := TGpJsCompletion.Throw(ThrOf);
+                Exit;
+              end;
+              if not TGpJsEvaluator.CallFunction(NextFnOf, IterValOf,
+                TArray<TGpJsValue>.Create(TGpJsValue.MakeUndefined), StepValOf) then
+              begin
+                if GpJsTakePendingThrow(ThrOf) then
+                begin
+                  Completion := TGpJsCompletion.Throw(ThrOf);
+                  Exit;
+                end;
+                Exit(False);
+              end;
+              if not TryAsJsObject(StepValOf, StepObjOf) then
+              begin
+                FailTypeError('Iterator result is not an object');
+                GpJsTakePendingThrow(ThrOf);
+                Completion := TGpJsCompletion.Throw(ThrOf);
+                Exit;
+              end;
+              if not StepObjOf.TryGet('done', DoneValOf) then
+              begin
+                // IteratorStep abrupt: propagate without closing.
+                if GpJsTakePendingThrow(ThrOf) then
+                begin
+                  Completion := TGpJsCompletion.Throw(ThrOf);
+                  Exit;
+                end;
+                DoneValOf := TGpJsValue.MakeUndefined;
+              end;
+              if DoneValOf.ToBoolean then
+              begin
+                Completion := TGpJsCompletion.Normal(Last);
+                Exit;
+              end;
+              if not StepObjOf.TryGet('value', ItemValOf) then
+              begin
+                // IteratorValue abrupt: propagate without closing.
+                if GpJsTakePendingThrow(ThrOf) then
+                begin
+                  Completion := TGpJsCompletion.Throw(ThrOf);
+                  Exit;
+                end;
+                ItemValOf := TGpJsValue.MakeUndefined;
+              end;
+              IterEnv := nil;
+              if Node.Children[0].Kind = gpJsNodeVarDecl then
+              begin
+                IterEnv := Env.CreateChild;
+                PushEnvRoot(IterEnv);
+                if not BindForTarget(Node.Children[0], Env, IterEnv, ItemValOf, C) then
+                begin
+                  PopEnvRoot(IterEnv);
+                  CloseIteratorPreservingPending(IterObjOf);
+                  if GpJsTakePendingThrow(ThrOf) then
+                  begin
+                    Completion := TGpJsCompletion.Throw(ThrOf);
+                    Exit;
+                  end;
+                  Exit(False);
+                end;
+              end
+              else if not BindForTarget(Node.Children[0], Env, Env, ItemValOf, C) then
+              begin
+                CloseIteratorPreservingPending(IterObjOf);
+                if GpJsTakePendingThrow(ThrOf) then
+                begin
+                  Completion := TGpJsCompletion.Throw(ThrOf);
+                  Exit;
+                end;
+                Exit(False);
+              end;
+              if C.Kind = gpJsCompletionNormal then
+              begin
+                if IterEnv <> nil then
+                  ExecEnv := IterEnv
+                else
+                  ExecEnv := Env;
+                if not ExecStmt(BodyNode, ExecEnv, C) then
+                begin
+                  PopEnvRoot(IterEnv);
+                  Exit(False);
+                end;
+              end;
+              PopEnvRoot(IterEnv);
+              if C.Kind = gpJsCompletionNormal then
+              begin
+                Last := C.Value;
+                Inc(StepCountOf);
+                Continue;
+              end;
+              if ConsumesContinue(C, ALabel) then
+              begin
+                Last := C.Value;
+                Inc(StepCountOf);
+                Continue;
+              end;
+              CloseIteratorForCompletion(IterObjOf, C);
+              if ConsumesBreak(C, ALabel) then
+              begin
+                Completion := TGpJsCompletion.Normal(C.Value);
+                Exit;
+              end;
+              Completion := C;
+              Exit;
+            end;
+            CloseIteratorPreservingPending(IterObjOf);
+            Exit(False); // staged guard: unbounded iterator
+          end;
+        end;
         Keys := nil;
         KeyCount := 0;
         if Node.Kind = gpJsNodeForIn then
@@ -4102,6 +4570,7 @@ begin
   FResumeMode := 0;
   FFinalIsThrow := False;
   FYieldValue := TGpJsValue.MakeUndefined;
+  FYieldPassthrough := nil;
   FResumeValue := TGpJsValue.MakeUndefined;
   FFinalValue := TGpJsValue.MakeUndefined;
   FResumeEvent := TEvent.Create(nil, False, False, '');
@@ -4195,7 +4664,7 @@ begin
   ATracer.VisitValue(FThis);
   for Arg in FArgs do
     ATracer.VisitValue(Arg);
-  ATracer.VisitValue(FYieldValue);
+  ATracer.VisitValue(FYieldValue); // also traces the passthrough result
   ATracer.VisitValue(FResumeValue);
   ATracer.VisitValue(FFinalValue);
   if FCallEnv <> nil then
@@ -4212,6 +4681,7 @@ begin
   FThis := TGpJsValue.MakeUndefined;
   FArgs := nil;
   FYieldValue := TGpJsValue.MakeUndefined;
+  FYieldPassthrough := nil;
   FResumeValue := TGpJsValue.MakeUndefined;
   FFinalValue := TGpJsValue.MakeUndefined;
   FCallEnv := nil;
@@ -4223,9 +4693,13 @@ var
   Completion: TGpJsCompletion;
   Prepared, OkExec: Boolean;
   PrevHeap: TGpJsGCHeap;
+  PrevErrVal: TGpJsValue;
+  PrevErrSet: Boolean;
 begin
   GCurrentGenerator := Self;
   CallEnv := nil;
+  PrevErrVal := TGpJsValue.MakeUndefined;
+  PrevErrSet := False;
   PrevHeap := GpJsPushGCHeap(FGCHeap);
   try
     Prepared := False;
@@ -4235,7 +4709,10 @@ begin
       Prepared := PrepareCallEnv(FFunc, FThis, FArgs, CallEnv);
       FCallEnv := CallEnv; // weak: no ref cycle through the frame
       if Prepared then
+      begin
+        PushErrorCtorFromEnv(CallEnv, PrevErrVal, PrevErrSet);
         OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
+      end;
     except
       OkExec := False;
     end;
@@ -4269,6 +4746,7 @@ begin
     FCallEnv := nil;
     if CallEnv <> nil then
       CallEnv.Shutdown;
+    PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
     FYieldEvent.SetEvent;
@@ -4292,10 +4770,14 @@ var
   Completion: TGpJsCompletion;
   Prepared, OkExec: Boolean;
   PrevHeap: TGpJsGCHeap;
+  PrevErrVal: TGpJsValue;
+  PrevErrSet: Boolean;
   Reason: TGpJsValue;
 begin
   GCurrentAsync := FPromise;
   CallEnv := nil;
+  PrevErrVal := TGpJsValue.MakeUndefined;
+  PrevErrSet := False;
   PrevHeap := GpJsPushGCHeap(FPromise.GCHeap);
   try
     Prepared := False;
@@ -4307,7 +4789,10 @@ begin
       if Prepared then
         FPromise.AsyncSetCallEnv(CallEnv);
       if Prepared then
+      begin
+        PushErrorCtorFromEnv(CallEnv, PrevErrVal, PrevErrSet);
         OkExec := ExecStmt(FPromise.AsyncFunc.Body, CallEnv, Completion);
+      end;
     except
       OkExec := False;
     end;
@@ -4352,6 +4837,7 @@ begin
     FPromise.AsyncSetCallEnv(nil);
     if CallEnv <> nil then
       CallEnv.Shutdown;
+    PopErrorCtor(PrevErrVal, PrevErrSet);
     GCurrentAsync := nil;
     GpJsPopGCHeap(PrevHeap);
     FPromise.AsyncSignalDone;
@@ -4362,12 +4848,37 @@ function TGpJsGeneratorObject.Suspend(const AValue: TGpJsValue;
   out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
 begin
   FYieldValue := AValue;
+  FYieldPassthrough := nil;
   FState := 1;
   FYieldEvent.SetEvent;
   FResumeEvent.WaitFor(INFINITE);
   ASendValue := FResumeValue;
   AMode := FResumeMode;
   Result := True;
+end;
+
+function TGpJsGeneratorObject.SuspendResult(const AResultObj: IGpJsObject;
+  out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
+begin
+  FYieldValue := TGpJsValue.MakeObject(AResultObj);
+  FYieldPassthrough := AResultObj;
+  FState := 1;
+  FYieldEvent.SetEvent;
+  FResumeEvent.WaitFor(INFINITE);
+  ASendValue := FResumeValue;
+  AMode := FResumeMode;
+  Result := True;
+end;
+
+function TGpJsGeneratorObject.YieldedResult: TGpJsValue;
+begin
+  if FYieldPassthrough <> nil then
+  begin
+    Result := TGpJsValue.MakeObject(FYieldPassthrough);
+    FYieldPassthrough := nil;
+  end
+  else
+    Result := ResultObject(FYieldValue, False);
 end;
 
 function TGpJsGeneratorObject.NextCalling(const ASend: TGpJsValue;
@@ -4404,7 +4915,7 @@ begin
       AResult := ResultObject(FFinalValue, True);
   end
   else
-    AResult := ResultObject(FYieldValue, False);
+    AResult := YieldedResult;
 end;
 
 function TGpJsGeneratorObject.ThrowCalling(const AThrown: TGpJsValue;
@@ -4437,7 +4948,7 @@ begin
       AResult := ResultObject(FFinalValue, True);
   end
   else
-    AResult := ResultObject(FYieldValue, False);
+    AResult := YieldedResult;
 end;
 
 function TGpJsGeneratorObject.ReturnCalling(const AValue: TGpJsValue;
@@ -4461,10 +4972,15 @@ begin
   FResumeValue := AValue;
   FResumeEvent.SetEvent;
   FYieldEvent.WaitFor(INFINITE);
-  if FFinalIsThrow then
-    Result := False
+  if FState = 2 then
+  begin
+    if FFinalIsThrow then
+      Result := False
+    else
+      AResult := ResultObject(FFinalValue, True);
+  end
   else
-    AResult := ResultObject(FFinalValue, True);
+    AResult := YieldedResult;
 end;
 
 function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;

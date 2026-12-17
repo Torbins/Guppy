@@ -306,6 +306,26 @@ begin
     CheckExecNum('var ss = new Set([1, 2, 2, 3]); ss.size', 3, 'Set dedup');
     CheckExecBool('new Set([1]).has(1)', True, 'Set has');
     CheckExecNum('var ssum = 0; for (var sv of new Set([1, 2, 3])) ssum += sv; ssum', 6, 'Set for-of');
+    // Set/Map constructors call the adder method; a throwing
+    // override abrupts and closes the source iterator.
+    CheckExecBool(
+      'var sCloseN = 0; var sIter = {}; sIter[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false, value: null}; }, ' +
+      'return: function() { sCloseN = sCloseN + 1; } }; }; ' +
+      'var sPrevAdd = Set.prototype.add; ' +
+      'Set.prototype.add = function() { throw new Error(''x''); }; ' +
+      'var sCaught = false; try { new Set(sIter); } catch (e) { sCaught = e instanceof Error; } ' +
+      'Set.prototype.add = sPrevAdd; sCaught && sCloseN === 1',
+      True, 'Set ctor closes iterator when adder throws');
+    CheckExecBool(
+      'var mCloseN = 0; var mIter = {}; mIter[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false, value: [null, null]}; }, ' +
+      'return: function() { mCloseN = mCloseN + 1; } }; }; ' +
+      'var mPrevSet = Map.prototype.set; ' +
+      'Map.prototype.set = function() { throw new Error(''x''); }; ' +
+      'var mCaught = false; try { new Map(mIter); } catch (e) { mCaught = e instanceof Error; } ' +
+      'Map.prototype.set = mPrevSet; mCaught && mCloseN === 1',
+      True, 'Map ctor closes iterator when adder throws');
     CheckExecNum('var wm = new WeakMap(); var wk = {}; wm.set(wk, 9); wm.get(wk)', 9, 'WeakMap basic');
     CheckExecError('Map()', 'Map plain call throws');
     CheckExecError('Set()', 'Set plain call throws');

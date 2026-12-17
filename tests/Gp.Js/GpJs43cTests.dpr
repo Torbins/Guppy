@@ -160,6 +160,43 @@ begin
     CheckExecStr('var asp3 = [...''ab'']; asp3[0] + asp3[1]', 'ab', 'string spread into array');
     CheckExecNum('var ssum = 0; for (var v of [10, 20, 12]) ssum = ssum + v; ssum', 42,
       'for-of over array literal');
+    // Streaming for-of: break closes an unbounded iterator once.
+    CheckExecNum(
+      'var rcB = 0; var itB = {}; itB[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false, value: null}; }, ' +
+      'return: function() { rcB = rcB + 1; return {}; } }; }; ' +
+      'for (var xB of itB) { break; } rcB', 1, 'for-of break closes iterator');
+    // Throw in body closes; a throwing return getter is suppressed.
+    CheckExecStr(
+      'var itT = {}; itT[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false, value: null}; }, ' +
+      'get return() { throw ''inner''; } }; }; ' +
+      'var caughtT = ''''; try { for (var xT of itT) { throw ''orig''; } } catch (e) { caughtT = e; } caughtT',
+      'orig', 'for-of throw closes, close error suppressed');
+    // IteratorValue abrupt in for-of propagates without closing.
+    CheckExecNum(
+      'var rcV = 0; var itV = {}; itV[Symbol.iterator] = function() { return { ' +
+      'next: function() { return {done: false, get value() { throw ''poison''; }}; }, ' +
+      'return: function() { rcV = rcV + 1; return {}; } }; }; ' +
+      'var caughtV = ''''; try { for (var xV of itV) { } } catch (e) { caughtV = e; } ' +
+      '(caughtV === ''poison'' && rcV === 0) ? 1 : 0', 1,
+      'for-of value abrupt propagates unclosed');
+    // Spread: throwing value getter abrupts instead of looping.
+    CheckExecStr(
+      'var itS = {}; itS[Symbol.iterator] = function() { return { ' +
+      'next: function() { return Object.defineProperty({}, ''value'', ' +
+      '{get: function() { throw ''poison''; }}); } }; }; ' +
+      'var caughtS = ''''; try { var arrS = [...itS]; } catch (e) { caughtS = e; } caughtS',
+      'poison', 'spread value abrupt propagates');
+    // Destructuring: default throw closes iterator, close getter
+    // error suppressed in favour of the binding abrupt.
+    CheckExecStr(
+      'var rgD = 0; var itD = {}; itD[Symbol.iterator] = function() { return this; }; ' +
+      'itD.next = function() { return {done: false}; }; ' +
+      'Object.defineProperty(itD, ''return'', {get: function() { rgD = rgD + 1; throw ''bad''; }}); ' +
+      'var caughtD = ''''; try { var aD; ([aD = (function() { throw ''mine''; })()] = itD); } ' +
+      'catch (e) { caughtD = e; } caughtD + '':'' + rgD',
+      'mine:1', 'destructuring binding abrupt closes iterator');
 
     // ---- spread in calls ----
     CheckExecNum('function sub(a, b) { return a - b; } var rr = sub(...[10, 3]); rr', 7,
