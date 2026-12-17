@@ -4486,6 +4486,19 @@ begin
         begin
           if Completion.Value.IsString then
             Msg := Completion.Value.StringValue
+          else if Completion.Value.IsObject then
+          begin
+            // Surface a meaningful message for thrown objects (e.g. a
+            // Test262Error carries it in the 'message' property) instead
+            // of the unhelpful '[object Object]' stringification.
+            var Obj: IGpJsObject;
+            var MsgVal: TGpJsValue;
+            if Supports(Completion.Value.ObjectValue, IGpJsObject, Obj) and
+              Obj.TryGetOwnValue('message', MsgVal) and MsgVal.IsString then
+              Msg := MsgVal.StringValue
+            else
+              Msg := Completion.Value.ToJsString;
+          end
           else
             Msg := Completion.Value.ToJsString;
           Result := TGpJsEvalResult.Err(TGpJsError.Create(gpJsErrorUnsupported,

@@ -5589,6 +5589,15 @@ begin
       Exit(False);
     V := R;
   end;
+  // Unwrap Boolean/Number/String wrapper objects to their primitive values
+  // (spec SerializeJSONProperty: unwrap after toJSON/replacer, before the
+  // type dispatch below).
+  if V.IsObject and TryAsObj(V, Obj) then
+  begin
+    var Prim: TGpJsValue;
+    if Obj.TryGetInternalValue(Prim) then
+      V := Prim;
+  end;
   case V.Kind of
     gpJsValueNull:
       AOut := 'null';
@@ -6065,7 +6074,9 @@ begin
       Parser := TJsJsonParser.Create(Self, S);
       try
         if not Parser.Parse(AResult) then
-          Exit(False);
+          // JSON.parse must throw a SyntaxError (not a TypeError) for
+          // invalid JSON input.
+          Exit(Self.FailWithError('SyntaxError', 'Invalid JSON'));
       finally
         Parser.Free;
       end;
