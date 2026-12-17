@@ -10,14 +10,24 @@ program GpTest262Tests;
 {$INLINE ON}
 
 { PLAN 48: test262 conformance harness via R8, report only.
-  Runs a bounded subset (whole small directories) of the test262
-  tree vendored in the firefox/ checkout against Gp.Js, counts
-  pass/fail/skip, and guards the recorded passes in
-  expectations/test262.txt against regressions. No conformance
-  claim. When the test262 tree is absent the suite reports a
-  single skip. Options: the TGpConformance flags plus
-  --test262=DIR (tree root holding harness\ and area dirs) and
-  --max=N (cap enumerated tests after sorting). }
+  By default runs a bounded subset (whole small directories) of
+  the test262 tree vendored in the firefox/ checkout against
+  Gp.Js, counts pass/fail/skip, and guards the recorded passes
+  in expectations/test262.txt against regressions. --all (alias
+  --full) enumerates the whole runtime tree instead (every area
+  directory, excluding harness\ and the browser.js/shell.js
+  wrappers) and guards the separate expectations/test262-all.txt
+  (recorded only by a complete --all --update run); the full set
+  is never run by default and takes minutes to far longer. No
+  conformance claim. When the test262 tree is absent the suite
+  reports a single skip. Options: the TGpConformance flags plus
+  --test262=DIR (tree root holding harness\ and area dirs),
+  --area=PREFIX (restrict to relative paths with that prefix),
+  --max=N (cap enumerated tests after sorting) and
+  --timeout-ms=N (per-test cooperative deadline, default 10000;
+  0 disables; expiry fails the test instead of hanging the run.
+  Parser/native spins that never re-enter the evaluator are not
+  covered). }
 
 uses
   Winapi.Windows,
@@ -104,7 +114,10 @@ var
   F: string;
   Status: TGpConfStatus;
   MaxN: Integer;
+  TimeoutMs: Integer;
   Echo: Boolean;
+  FullAll: Boolean;
+  ExpectationsName: string;
   AreaFilter: string;
   I: Integer;
 
@@ -113,7 +126,9 @@ begin
   Opts := TGpConfOptions.FromCommandLine;
   Root := '';
   MaxN := 0;
+  TimeoutMs := 10000;
   Echo := False;
+  FullAll := False;
   AreaFilter := '';
   for I := 1 to ParamCount do
   begin
@@ -122,13 +137,32 @@ begin
       Root := A.Substring(Length('--test262='));
     if A.StartsWith('--max=') then
       MaxN := StrToIntDef(A.Substring(Length('--max=')), 0);
+    if A.StartsWith('--timeout-ms=') then
+      TimeoutMs := StrToIntDef(A.Substring(Length('--timeout-ms=')), 10000);
     if A = '--echo' then
       Echo := True;
     if A.StartsWith('--area=') then
       AreaFilter := A.Substring(Length('--area='));
+    if (A = '--all') or (A = '--full') then
+      FullAll := True;
   end;
+  AreaFilter := AreaFilter.Replace('/', '\');
   Root := FindTest262Root(Root);
-  Conf := TGpConformance.Create('GpTest262Tests', 'test262.txt', Opts);
+  ExpectationsName := 'test262.txt';
+  if FullAll then
+  begin
+    // Full-set passes are recorded separately so a subset run can
+    // never report them missing (and vice versa); a partial --all
+    // run (--area=/--max=) must not overwrite the full record.
+    ExpectationsName := 'test262-all.txt';
+    if Opts.Update and ((AreaFilter <> '') or (MaxN > 0)) then
+    begin
+      Writeln('note: --update ignored for a partial --all run (--area=/--max=); ' +
+        'record expectations only with a complete --all run');
+      Opts.Update := False;
+    end;
+  end;
+  Conf := TGpConformance.Create('GpTest262Tests', ExpectationsName, Opts);
   try
     if Root = '' then
     begin
@@ -139,27 +173,58 @@ begin
       Exit;
     end;
     Runner := TGpTest262Runner.Create(Root);
+    Runner.TimeoutMs := TimeoutMs;
     try
       AllFiles := TList<string>.Create;
       try
-        for Area in Areas do
+        if FullAll then
         begin
-          if (AreaFilter <> '') and not Area.StartsWith(AreaFilter) then
-            Continue;
-          var AreaDir := TPath.Combine(Root, Area);
-          if not TDirectory.Exists(AreaDir) then
-            Continue;
-          Files := TDirectory.GetFiles(AreaDir, '*.js',
+          Files := TDirectory.GetFiles(Root, '*.js',
             TSearchOption.soAllDirectories);
           TArray.Sort<string>(Files);
           for F in Files do
           begin
+            var Rel := ExtractRelativePath(Root + '\', F);
+            if Rel.StartsWith('harness\') then
+              Continue;
+            if (AreaFilter <> '') and not Rel.StartsWith(AreaFilter) then
+              Continue;
             BaseName := TPath.GetFileName(F);
             if (BaseName = 'browser.js') or (BaseName = 'shell.js') then
               Continue;
             AllFiles.Add(F);
           end;
+        end
+        else
+          for Area in Areas do
+          begin
+            if (AreaFilter <> '') and not Area.StartsWith(AreaFilter) then
+              Continue;
+            var AreaDir := TPath.Combine(Root, Area);
+            if not TDirectory.Exists(AreaDir) then
+              Continue;
+            Files := TDirectory.GetFiles(AreaDir, '*.js',
+              TSearchOption.soAllDirectories);
+            TArray.Sort<string>(Files);
+            for F in Files do
+            begin
+              BaseName := TPath.GetFileName(F);
+              if (BaseName = 'browser.js') or (BaseName = 'shell.js') then
+                Continue;
+              AllFiles.Add(F);
+            end;
+          end;
+        if FullAll then
+        begin
+          Writeln('GpTest262Tests: enumerated ', AllFiles.Count,
+            ' test262 files (--all; before --max cap)');
+          Flush(Output);
         end;
+        if TimeoutMs > 0 then
+          Writeln('GpTest262Tests: per-test timeout ', TimeoutMs, ' ms')
+        else
+          Writeln('GpTest262Tests: per-test timeout disabled');
+        Flush(Output);
         if MaxN > 0 then
         begin
           while AllFiles.Count > MaxN do
@@ -172,7 +237,10 @@ begin
           var T0 := GetTickCount64;
           Status := Runner.RunFile(FileName, Description, Detail);
           if Echo then
+          begin
             Writeln(RelKey, #9, GetTickCount64 - T0, 'ms');
+            Flush(Output);
+          end;
           Conf.AddResult(RelKey, Description, Status, Detail);
         end;
       finally

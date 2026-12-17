@@ -81,6 +81,15 @@ type
     // EventLoop getter and freed with the heap. One loop per heap
     // is one loop per realm (realms own one heap).
     FEventLoop: TGpEventLoop;
+    // Cooperative execution deadline (evaluator timeout): tick
+    // count (GetTickCount64) at which evaluator checks start
+    // failing; 0 = no deadline. Sticky once expired until the
+    // host sets a new deadline or clears it. Written by the host
+    // between executions; read by the executing thread(s) of this
+    // heap (JS hand-off between main/generator/async threads
+    // synchronizes through events).
+    FExecutionDeadline: Int64;
+    FExecutionTimedOut: Boolean;
     FYoungCount: Integer;
     FOldCount: Integer;
     FYoungThreshold: Integer;
@@ -116,6 +125,16 @@ type
     // Threshold check used at evaluator entry boundaries: minor GC
     // over the young threshold, major GC over the old threshold.
     function CollectIfNeeded: Integer;
+    // Cooperative execution deadline: SetExecutionDeadline arms it
+    // (and clears any sticky timeout), 0 disarms. ExecutionExpired
+    // is the evaluator's per-node check: once the tick is reached
+    // it latches ExecutionTimedOut and stays true until re-armed
+    // or cleared, so expiry unwinds past JS catch handlers.
+    procedure SetExecutionDeadline(const ADeadlineTick: Int64);
+    procedure ClearExecutionDeadline;
+    function ExecutionExpired: Boolean;
+    property ExecutionDeadline: Int64 read FExecutionDeadline;
+    property ExecutionTimedOut: Boolean read FExecutionTimedOut;
     function GetRegisteredCount: Integer;
     function GetRootCount: Integer;
     property RegisteredCount: Integer read GetRegisteredCount;
@@ -154,6 +173,7 @@ type
 implementation
 
 uses
+  Winapi.Windows,
   System.SysUtils;
 
 threadvar
@@ -214,6 +234,8 @@ begin
   FOldCount := 0;
   FYoungThreshold := 16384;
   FOldThreshold := 65536;
+  FExecutionDeadline := 0;
+  FExecutionTimedOut := False;
 end;
 
 destructor TGpJsGCHeap.Destroy;
@@ -429,6 +451,31 @@ begin
     Result := CollectYoung;
   if FOldCount > FOldThreshold then
     Inc(Result, CollectAll);
+end;
+
+procedure TGpJsGCHeap.SetExecutionDeadline(const ADeadlineTick: Int64);
+begin
+  FExecutionDeadline := ADeadlineTick;
+  FExecutionTimedOut := False;
+end;
+
+procedure TGpJsGCHeap.ClearExecutionDeadline;
+begin
+  SetExecutionDeadline(0);
+end;
+
+function TGpJsGCHeap.ExecutionExpired: Boolean;
+begin
+  Result := FExecutionTimedOut;
+  if Result then
+    Exit;
+  if FExecutionDeadline = 0 then
+    Exit;
+  if GetTickCount64 >= UInt64(FExecutionDeadline) then
+  begin
+    FExecutionTimedOut := True;
+    Result := True;
+  end;
 end;
 
 function TGpJsGCHeap.CollectInternal(const AMinor: Boolean): Integer;

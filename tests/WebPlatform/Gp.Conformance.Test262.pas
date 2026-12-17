@@ -4,15 +4,22 @@
 
 unit Gp.Conformance.Test262;
 
-// Test-support runner for a bounded test262 subset (PLAN 48).
-// Data is read at runtime from a test262 checkout (the firefox/
-// vendored tree by default); nothing is imported into the repo.
+// Test-support runner for test262 (PLAN 48). The program runs a
+// bounded subset by default; its --all mode hands this runner the
+// whole runtime tree. Data is read at runtime from a test262
+// checkout (the firefox/ vendored tree by default); nothing is
+// imported into the repo.
 // Report only: counts are printed and the R8 expectations file
 // guards recorded passes against regressions; no conformance
-// claim is made. Staged: async and module tests skip, host $262
-// usage skips, features outside the supported list skip, and the
+// claim is made. TimeoutMs>0 arms a cooperative per-test deadline
+// on the realm heap (budget covers prelude + includes + body):
+// expiry fails the test with a timeout detail instead of hanging
+// the run. Staged: async and module tests skip, host $262 usage
+// skips, features outside the supported list skip, and the
 // harness prelude is a local minimal implementation (the firefox
 // tree ships a generated shell prelude rather than assert.js).
+// Parser/native (incl. RegExp) spins never re-enter the evaluator
+// and are not covered by the deadline.
 
 {$ZEROBASEDSTRINGS OFF}
 {$HIGHCHARUNICODE ON}
@@ -39,6 +46,7 @@ type
   TGpTest262Runner = class
   private
     FRoot: string; // directory holding harness\ and the area dirs
+    FTimeoutMs: Integer; // per-test deadline budget; 0 = disabled
     FIncludeCache: TDictionary<string, string>;
     function LoadInclude(const AName: string; out AText: string): Boolean;
     function RunOne(const ASource: string; out ADetail: string): TGpConfStatus;
@@ -49,6 +57,7 @@ type
     function RunFile(const AFile: string; out ADescription,
       ADetail: string): TGpConfStatus;
     property Root: string read FRoot;
+    property TimeoutMs: Integer read FTimeoutMs write FTimeoutMs;
     class function ParseFrontmatter(const ASource: string;
       out AMeta: TGpTest262Meta): Boolean; static;
     class function HasFlag(const AMeta: TGpTest262Meta;
@@ -58,9 +67,11 @@ type
 implementation
 
 uses
+  Winapi.Windows,
   System.IOUtils,
   Gp.Base,
   Gp.Js,
+  Gp.Js.GC,
   Gp.Js.Environment,
   Gp.Js.Evaluator,
   Gp.Js.Parser,
@@ -384,6 +395,7 @@ var
   IncName, IncText: string;
   Realm: TGpJsRealm;
   Env: IGpJsEnvironment;
+  Heap: TGpJsGCHeap;
   R: TGpJsEvalResult;
   ParseRes: TGpJsParseResult;
   Src: string;
@@ -391,6 +403,7 @@ var
   CheckSrc: string;
 begin
   ADetail := '';
+  Heap := nil;
   ParseFrontmatter(ASource, Meta);
   if HasFlag(Meta, 'async') then
   begin
@@ -443,9 +456,17 @@ begin
   try
     Env := TGpJsEnvironment.Create(Realm);
     try
+      Heap := Env.Heap;
+      if (FTimeoutMs > 0) and (Heap <> nil) then
+        Heap.SetExecutionDeadline(Int64(GetTickCount64) + FTimeoutMs);
       if not HasFlag(Meta, 'raw') then
       begin
         R := TGpJsEvaluator.ExecSource(Test262Prelude, Env);
+        if (Heap <> nil) and Heap.ExecutionExpired then
+        begin
+          ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
+          Exit(gpConfFail);
+        end;
         if not R.IsOk then
         begin
           ADetail := 'harness prelude failed: ' + R.Error.Message;
@@ -461,6 +482,11 @@ begin
             Exit(gpConfSkip);
           end;
           R := TGpJsEvaluator.ExecSource(IncText, Env);
+          if (Heap <> nil) and Heap.ExecutionExpired then
+          begin
+            ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
+            Exit(gpConfFail);
+          end;
           if not R.IsOk then
           begin
             ADetail := 'harness include failed (' + IncName + '): ' +
@@ -476,6 +502,11 @@ begin
           'try {' + #10 + Src + #10 +
           '} catch (__negE) { __negCaught = __negE; }';
         R := TGpJsEvaluator.ExecSource(Wrapped, Env);
+        if (Heap <> nil) and Heap.ExecutionExpired then
+        begin
+          ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
+          Exit(gpConfFail);
+        end;
         if not R.IsOk then
         begin
           ADetail := 'negative runtime wrapper failed: ' + R.Error.Message;
@@ -486,6 +517,11 @@ begin
           ' __negCaught.constructor &&' +
           ' __negCaught.constructor.name === "' + Meta.NegativeType + '"';
         R := TGpJsEvaluator.EvalSource(CheckSrc, Env);
+        if (Heap <> nil) and Heap.ExecutionExpired then
+        begin
+          ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
+          Exit(gpConfFail);
+        end;
         if R.IsOk and R.Value.IsBoolean and R.Value.BooleanValue then
           Exit(gpConfPass);
         ADetail := 'expected thrown ' + Meta.NegativeType;
@@ -493,11 +529,20 @@ begin
       end;
 
       R := TGpJsEvaluator.ExecSource(Src, Env);
+      if (Heap <> nil) and Heap.ExecutionExpired then
+      begin
+        ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
+        Exit(gpConfFail);
+      end;
       if R.IsOk then
         Exit(gpConfPass);
       ADetail := 'threw: ' + R.Error.Message;
       Result := gpConfFail;
     finally
+      // Clear before the realm frees the heap: generator/async
+      // shutdown during teardown must not see a sticky expiry.
+      if Heap <> nil then
+        Heap.ClearExecutionDeadline;
       Env := nil;
     end;
   finally

@@ -331,6 +331,22 @@ begin
   GErrorCtorSet := APrevSet;
 end;
 
+// Cooperative execution deadline (host-armed on the current heap
+// via SetExecutionDeadline): checked at EvalNode/ExecStmt entries
+// and in EvalToCompletion. Expiry is sticky and unwinds as an
+// infrastructure failure (False), never as a JS Throw completion,
+// so JS catch/finally handlers cannot swallow it and loop on.
+// Generator/async body threads push the same heap as current, so
+// they observe the same deadline. Native/parser spins that never
+// re-enter the evaluator are not covered (staged).
+function ExecutionDeadlineExpired: Boolean;
+var
+  H: TGpJsGCHeap;
+begin
+  H := GpJsCurrentGCHeap;
+  Result := (H <> nil) and H.ExecutionExpired;
+end;
+
 procedure PushErrorCtorFromEnv(const Env: IGpJsEnvironment;
   out APrevVal: TGpJsValue; out APrevSet: Boolean);
 begin
@@ -1914,6 +1930,8 @@ var
   Idx: Integer;
 begin
   Value := TGpJsValue.MakeUndefined;
+  if ExecutionDeadlineExpired then
+    Exit(False);
   case Node.Kind of
     gpJsNodeLiteralNull:
       Value := TGpJsValue.MakeNull;
@@ -2908,6 +2926,13 @@ begin
   except
     Ok := False;
   end;
+  // Deadline expiry must not become a (catchable) Throw completion:
+  // propagate the infrastructure failure so try/catch unwinds.
+  if ExecutionDeadlineExpired then
+  begin
+    Result := False;
+    Exit;
+  end;
   if Ok then
     Completion := TGpJsCompletion.Normal(V)
   else if GReturnPending then
@@ -3616,6 +3641,8 @@ begin
   Result := True;
   if Env = nil then
     Exit(False);
+  if ExecutionDeadlineExpired then
+    Exit(False);
   case Node.Kind of
     gpJsNodeProgram:
       Result := ExecStmtList(Node.Children, Env, Completion);
@@ -3866,7 +3893,7 @@ end;
 procedure DrainJobsAtBoundary(const AHeap: TGpJsGCHeap);
 begin
   if (AHeap <> nil) and (GCurrentAsync = nil) and
-    (GCurrentGenerator = nil) then
+    (GCurrentGenerator = nil) and not AHeap.ExecutionExpired then
     AHeap.EventLoop.RunMicrotasks;
 end;
 
@@ -4555,6 +4582,8 @@ begin
   AResult := TGpJsValue.MakeUndefined;
   Result := False;
   if Func = nil then
+    Exit;
+  if ExecutionDeadlineExpired then
     Exit;
   // Direct Pascal calls run with no current heap: derive it by
   // walking the function's scope chain to a registered ancestor

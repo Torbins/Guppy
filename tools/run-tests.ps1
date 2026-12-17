@@ -6,6 +6,10 @@
 # No -U search path: each test must name its units, so a missing unit fails.
 # Exit code 0 only if every package builds, every test builds, exits 0,
 # prints no FAIL line, and reports no memory leak.
+# -Test262All forwards --all to GpTest262Tests only (whole test262
+# runtime tree instead of the default bounded subset; slow, and the
+# default -TimeoutSec will not cover it - raise it or run the exe
+# directly). Without the switch the test262 subset runs as before.
 
 [CmdletBinding()]
 param(
@@ -14,7 +18,8 @@ param(
   [int]$TimeoutSec = 120,
   [switch]$SkipPackages,
   [switch]$SkipChecks,
-  [switch]$Keep
+  [switch]$Keep,
+  [switch]$Test262All
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,8 +141,10 @@ try {
         $Failures.Add("$name ($passName)"); continue
       }
       $outFile = Join-Path $Bin "$name$exeSuffix.out.txt"
-      $proc = Start-Process -FilePath $exe -WorkingDirectory $dir -NoNewWindow -PassThru `
-        -RedirectStandardOutput $outFile -RedirectStandardError "$outFile.err"
+      $procArgs = @{ FilePath = $exe; WorkingDirectory = $dir; NoNewWindow = $true; PassThru = $true;
+                     RedirectStandardOutput = $outFile; RedirectStandardError = "$outFile.err" }
+      if ($Test262All -and $name -eq 'GpTest262Tests') { $procArgs['ArgumentList'] = @('--all') }
+      $proc = Start-Process @procArgs
       $null = $proc.Handle  # PS 5.1: ExitCode stays $null unless the handle is opened while running
       if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
         $proc.Kill()
