@@ -1389,6 +1389,103 @@ begin
   until not MatchPunctuator(S, ',');
 end;
 
+// Block static-semantics early errors (sec-block-static-semantics-early-errors):
+//   * It is a Syntax Error if the LexicallyDeclaredNames of a block contain a
+//     duplicate entry (e.g. `{ let f; let f; }`, `{ const f; let f; }`).
+//   * It is a Syntax Error if a lexically declared name also occurs in the
+//     VarDeclaredNames of the same block, where VarDeclaredNames recurses into
+//     nested blocks (e.g. `{ { var f; } class f {}; }`, `{ var f; let f; }`).
+// let/const/class and block-level function declarations are lexical; `var` is
+// not. Destructuring bindings (no single name) are not tracked here.
+procedure CheckBlockDeclaredNames(var S: TGpJsParseState; const Block: TGpJsNode);
+  function Collect(const Block: TGpJsNode; out ASubtreeVars: TArray<string>): TArray<string>;
+  // Result = direct lexical names in Block's StatementList.
+  // ASubtreeVars = all `var` names declared in Block's subtree (nested blocks included).
+  var
+    Lex, Vars: TArray<string>;
+    procedure AddLexical(const AName: string);
+    var I: Integer;
+    begin
+      for I := 0 to High(Lex) do
+        if Lex[I] = AName then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Duplicate lexical declaration: ' + AName);
+          Exit;
+        end;
+      SetLength(Lex, Length(Lex) + 1);
+      Lex[High(Lex)] := AName;
+    end;
+    procedure AddVar(const AName: string);
+    var I: Integer;
+    begin
+      for I := 0 to High(Vars) do
+        if Vars[I] = AName then
+          Exit;
+      SetLength(Vars, Length(Vars) + 1);
+      Vars[High(Vars)] := AName;
+    end;
+    function HasVar(const AName: string): Boolean;
+    var I: Integer;
+    begin
+      Result := False;
+      for I := 0 to High(Vars) do
+        if Vars[I] = AName then
+          Exit(True);
+    end;
+  var
+    I: Integer;
+    Child: TGpJsNode;
+    D: TGpJsNode;
+    Sub: TArray<string>;
+    V: string;
+  begin
+    Result := nil;
+    ASubtreeVars := nil;
+    if S.Failed then
+      Exit;
+    for I := 0 to High(Block.Children) do
+    begin
+      Child := Block.Children[I];
+      case Child.Kind of
+        gpJsNodeVarDecl:
+          for D in Child.Children do
+            if D.Text <> '' then // simple identifier binding; destructuring has no name
+              if Child.Text = 'var' then
+                AddVar(D.Text)
+              else // let / const
+                AddLexical(D.Text);
+        gpJsNodeClassDecl,
+        gpJsNodeFunctionDecl:
+          AddLexical(Child.Text);
+        gpJsNodeBlock:
+          begin
+            Collect(Child, Sub);
+            if S.Failed then
+              Exit;
+            for V in Sub do
+              if not HasVar(V) then
+                AddVar(V);
+          end;
+      end;
+    end;
+    // A direct lexical name may not be a `var` name in this block's subtree.
+    for I := 0 to High(Lex) do
+      if HasVar(Lex[I]) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'Lexical declaration conflicts with var: ' + Lex[I]);
+        Exit;
+      end;
+    Result := Lex;
+    ASubtreeVars := Vars;
+  end;
+var
+  Dummy: TArray<string>;
+begin
+  if S.Failed then
+    Exit;
+  Collect(Block, Dummy);
+end;
+
 function ParseBlock(var S: TGpJsParseState): TGpJsNode;
 var
   T: TGpJsToken;
@@ -1406,6 +1503,8 @@ begin
     end;
     AddChild(Result, ParseStatement(S));
   end;
+  if not S.Failed then
+    CheckBlockDeclaredNames(S, Result);
   if not S.Failed then
     ExpectPunctuator(S, '}');
 end;
@@ -1552,6 +1651,27 @@ begin
   end;
   if IsForInOf then
   begin
+    // For-in head restrictions (sec-for-in-of-statements-runtime-semantics):
+    //   * a for-in declaration may not have multiple lexical bindings
+    //   * a for-in declaration may not have an initializer
+    if (InitNode.Kind = gpJsNodeVarDecl) and
+       ((InitNode.Text = 'let') or (InitNode.Text = 'const')) then
+    begin
+      if Length(InitNode.Children) > 1 then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'For-in declaration cannot have multiple bindings');
+        Exit;
+      end;
+      if Length(InitNode.Children) = 1 then
+      begin
+        var Decl := InitNode.Children[0];
+        if Length(Decl.Children) > 0 then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'For-in declaration cannot have an initializer');
+          Exit;
+        end;
+      end;
+    end;
     ObjNode := ParseSequence(S);
     if S.Failed then
       Exit;
@@ -1877,6 +1997,8 @@ begin
     end;
     AddChild(Result, ParseStatement(S));
   end;
+  if not S.Failed then
+    CheckBlockDeclaredNames(S, Result);
   if not S.Failed then
     ExpectPunctuator(S, '}');
   S.StrictMode := SavedStrict;
