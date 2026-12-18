@@ -14,8 +14,8 @@ program GpJs43dTests;
   compound assignment reads the current value through the ordinary
   [[Get]] (getters run) and writes through [[Set]]; parentheses do
   not break `this` binding in member calls (AST has no paren node);
-  undeclared identifiers read as undefined (existing staged model),
-  so ++/compound on them fails at the write. }
+  undeclared identifiers throw ReferenceError on read (so
+  ++/compound on them fails at the read). }
 
 uses
   System.Math,

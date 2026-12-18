@@ -195,6 +195,33 @@ begin
     Check(TGpJsEvaluator.ExecSource('var xa = 1; ''use strict''; var xb = 077;', Env).IsOk,
       'string after first statement is not a directive');
 
+    // ---- identifier resolution (unresolvable names, strict this) ----
+    CheckExecError('nosuchname48', 'read unresolvable is an error');
+    CheckExecStr('typeof nosuchname48', 'undefined', 'typeof unresolvable');
+    CheckExecError('''use strict''; nosuchname48 = 1;', 'strict assign undeclared rejected');
+    CheckExecNum('sloppyGlobal48 = 7; sloppyGlobal48', 7, 'sloppy assign creates global');
+    CheckExecNum('globalThis.sloppyGlobal48', 7, 'sloppy global lands on globalThis');
+    CheckExecError('function fs48() { ''use strict''; nosuchname48 = 1; } fs48();',
+      'strict function assign undeclared rejected');
+    CheckExecNum('function fs49() { sloppyGlobal49 = 9; } fs49(); sloppyGlobal49', 9,
+      'sloppy function assign creates global');
+    CheckExecError('''use strict''; eval(''evalStrict48 = 1'');',
+      'direct eval inherits strict');
+    CheckExecNum('Object.getPrototypeOf(globalThis) === Object.prototype ? 1 : 0', 1,
+      'global object prototype is Object.prototype');
+    CheckExecStr('var ts48 = (function () { ''use strict''; return typeof this; }).call(undefined); ts48',
+      'undefined', 'strict this stays undefined');
+    CheckExecNum('var ts49 = (function () { return this; }).call(undefined) === globalThis ? 1 : 0; ts49',
+      1, 'sloppy this becomes globalThis');
+    CheckExecNum('var ts50 = (function () { ''use strict''; return this; }).call(null); ts50 === null ? 1 : 0',
+      1, 'strict this stays null');
+    CheckExecStr('var gv51 = 3; this.hasOwnProperty(''gv51'') ? ''own'' : ''no''', 'own',
+      'program var lands on globalThis');
+    CheckExecStr('let lv51 = 3; this.hasOwnProperty(''lv51'') ? ''own'' : ''no''', 'no',
+      'program let stays off globalThis');
+    CheckExecNum('hoisted51; var hoisted51 = 5; hoisted51', 5,
+      'var read before declaration is undefined not error');
+
     // ---- line terminators in tokens ----
     CheckExecNum('// comment' + #13 + #10 + 'var lc = 3; lc', 3, 'CRLF line comment');
     Lexed := TGpJsLexer.Tokenize('/* a' + #10 + 'b */ x');

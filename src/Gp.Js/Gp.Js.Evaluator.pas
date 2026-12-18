@@ -85,6 +85,9 @@ type
     // returns a non-object). C must have IsConstructor = True.
     class function Construct(const Ctor: TGpJsValue;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
+    // Effective strict context of the code currently executing on
+    // this thread (direct eval inherits it).
+    class function CurrentStrictMode: Boolean; static;
   end;
 
 function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
@@ -285,6 +288,7 @@ threadvar
   GPendingThrowSet: Boolean;
   GErrorCtorVal: TGpJsValue;
   GErrorCtorSet: Boolean;
+  GStrictMode: Boolean; // effective strict context of running code
 
 procedure GpJsSetPendingThrow(const AValue: TGpJsValue);
 begin
@@ -341,6 +345,25 @@ procedure PopErrorCtor(const APrevVal: TGpJsValue;
 begin
   GErrorCtorVal := APrevVal;
   GErrorCtorSet := APrevSet;
+end;
+
+// Strict context stack: pushed at program/function entry from the
+// AST node's recorded effective strictness (parser directive
+// prologues; class bodies are strict).
+procedure PushStrictMode(const AValue: Boolean; out APrev: Boolean);
+begin
+  APrev := GStrictMode;
+  GStrictMode := AValue;
+end;
+
+procedure PopStrictMode(const APrev: Boolean);
+begin
+  GStrictMode := APrev;
+end;
+
+class function TGpJsEvaluator.CurrentStrictMode: Boolean;
+begin
+  Result := GStrictMode;
 end;
 
 // Cooperative execution deadline (host-armed on the current heap
@@ -871,6 +894,196 @@ begin
   if GPendingThrowSet then
     Exit(False);
   Result := FailTypeError(AMsg);
+end;
+
+// ReferenceError twin of FailTypeError: resolve the realm
+// ReferenceError constructor through the environment scope chain.
+function FailReferenceError(const Env: IGpJsEnvironment;
+  const AMsg: string): Boolean;
+var
+  F: TGpJsFunction;
+  Res, CtorVal: TGpJsValue;
+begin
+  GPendingThrow := TGpJsValue.MakeString(AMsg);
+  GPendingThrowSet := True;
+  if (Env <> nil) and (Env.Scope <> nil) and
+    Env.Scope.TryGet('ReferenceError', CtorVal) and
+    TryAsJsFunction(CtorVal, F) then
+  begin
+    if TGpJsEvaluator.CallFunction(F, TGpJsValue.MakeUndefined,
+      TArray<TGpJsValue>.Create(TGpJsValue.MakeString(AMsg)), Res) and
+      Res.IsObject then
+    begin
+      GPendingThrow := Res;
+      GPendingThrowSet := True;
+    end;
+  end;
+  Result := False;
+end;
+
+// The realm global object, when this scope chain names one.
+function GlobalObjectOf(const Env: IGpJsEnvironment;
+  out AObj: IGpJsObject): Boolean;
+var
+  V: TGpJsValue;
+begin
+  AObj := nil;
+  Result := (Env <> nil) and (Env.Scope <> nil) and
+    Env.Scope.TryGet('globalThis', V) and TryAsJsObject(V, AObj);
+end;
+
+// Whether Env is the program-level environment (the global scope
+// itself or its direct child): only there do var/function
+// declarations also create properties of the global object.
+function IsGlobalProgramEnv(const Env: IGpJsEnvironment): Boolean;
+var
+  S: IGpJsScope;
+  V: TGpJsValue;
+begin
+  Result := False;
+  if (Env = nil) or (Env.Scope = nil) then
+    Exit;
+  S := Env.Scope;
+  Result := S.TryGetLocal('globalThis', V) or
+    ((S.Parent <> nil) and S.Parent.TryGetLocal('globalThis', V));
+end;
+
+// Create-or-update the global-object property for a program-level
+// var binding (writable enumerable, non-configurable). Function
+// declarations use their own attributes at the call site.
+procedure SyncGlobalVar(const Env: IGpJsEnvironment; const AName: string;
+  const AValue: TGpJsValue);
+var
+  GO: IGpJsObject;
+begin
+  if (not IsGlobalProgramEnv(Env)) or (not GlobalObjectOf(Env, GO)) then
+    Exit;
+  if GO.HasOwn(AName) then
+    GO.SetByKey(TGpJsValue.MakeString(AName), AValue)
+  else
+    GO.DefineOwnProperty(AName, AValue, True, True, False);
+end;
+
+// Identifier resolution for reads: scope chain, then the global
+// object record (own properties), then ReferenceError. `undefined`
+// is the one name that reads as undefined without a binding.
+function ReadIdentifier(const Env: IGpJsEnvironment; const AName: string;
+  out AValue: TGpJsValue): Boolean;
+var
+  GO: IGpJsObject;
+begin
+  AValue := TGpJsValue.MakeUndefined;
+  if (Env <> nil) and Env.TryGet(AName, AValue) then
+    Exit(True);
+  if AName = 'undefined' then
+    Exit(True);
+  if GlobalObjectOf(Env, GO) and GO.TryGetOwnValue(AName, AValue) then
+    Exit(True);
+  Result := FailReferenceError(Env, AName + ' is not defined');
+end;
+
+function IdentifierResolvable(const Env: IGpJsEnvironment;
+  const AName: string): Boolean;
+var
+  GO: IGpJsObject;
+begin
+  Result := (AName = 'undefined') or ((Env <> nil) and Env.Has(AName));
+  if not Result then
+    Result := GlobalObjectOf(Env, GO) and GO.HasOwn(AName);
+end;
+
+function BindingIsConst(const Env: IGpJsEnvironment;
+  const AName: string): Boolean;
+var
+  S: IGpJsScope;
+  V: TGpJsValue;
+begin
+  S := nil;
+  if Env <> nil then
+    S := Env.Scope;
+  while S <> nil do
+  begin
+    if S.TryGetLocal(AName, V) then
+      Exit(S.IsConst(AName));
+    S := S.Parent;
+  end;
+  Result := False;
+end;
+
+// Whether a binding exists in the scope chain before the global
+// scope (the one locally holding `globalThis`): used so a no-init
+// var declaration does not shadow a parameter/outer local, while
+// still shadowing a global built-in at program level.
+function BindingExistsBeforeGlobal(const Env: IGpJsEnvironment;
+  const AName: string): Boolean;
+var
+  S: IGpJsScope;
+  V: TGpJsValue;
+begin
+  S := nil;
+  if Env <> nil then
+    S := Env.Scope;
+  while S <> nil do
+  begin
+    if S.TryGetLocal(AName, V) then
+      Exit(True);
+    if S.TryGetLocal('globalThis', V) then
+      Exit(False);
+    S := S.Parent;
+  end;
+  Result := False;
+end;
+
+// PutValue for identifier references: const bindings are TypeErrors;
+// a scope miss falls to the global object record (existing own
+// property is set there); a fully unresolvable name is a
+// ReferenceError in strict code and creates a global binding in
+// sloppy code (on the global object, or the root scope for
+// realm-less environments).
+function AssignIdentifier(const Env: IGpJsEnvironment; const AName: string;
+  const AValue: TGpJsValue): Boolean;
+var
+  GO: IGpJsObject;
+  Prop: TGpJsProperty;
+  RootScope: IGpJsScope;
+begin
+  Result := False;
+  if Env = nil then
+    Exit;
+  if BindingIsConst(Env, AName) then
+    Exit(FailTypeError('Assignment to constant variable.'));
+  if Env.Assign(AName, AValue) then
+    Exit(True);
+  if GlobalObjectOf(Env, GO) then
+  begin
+    if GO.TryGetOwn(AName, Prop) then
+    begin
+      if (not Prop.IsAccessor) and (not Prop.Writable) then
+      begin
+        if GStrictMode then
+          Exit(FailTypeError('Cannot assign to read only property ''' + AName + ''''));
+        Exit(True); // sloppy: silently ignored
+      end;
+      GO.SetByKey(TGpJsValue.MakeString(AName), AValue);
+      if GpJsHasPendingThrow then
+        Exit(False);
+      Exit(True);
+    end;
+    if GStrictMode then
+      Exit(FailReferenceError(Env, AName + ' is not defined'));
+    GO.SetByKey(TGpJsValue.MakeString(AName), AValue);
+    if GpJsHasPendingThrow then
+      Exit(False);
+    Exit(True);
+  end;
+  if GStrictMode then
+    Exit(FailReferenceError(Env, AName + ' is not defined'));
+  RootScope := Env.Scope;
+  while (RootScope <> nil) and (RootScope.Parent <> nil) do
+    RootScope := RootScope.Parent;
+  if RootScope <> nil then
+    RootScope.Define(AName, AValue);
+  Result := True;
 end;
 
 function GpJsMakeTypeErrorValue(const AMsg: string;
@@ -2053,10 +2266,8 @@ begin
         Value := TGpJsValue.MakeUndefined;
     gpJsNodeIdentifier:
       begin
-        if Node.Text = 'undefined' then
-          Value := TGpJsValue.MakeUndefined
-        else if not Env.TryGet(Node.Text, Value) then
-          Value := TGpJsValue.MakeUndefined;
+        if not ReadIdentifier(Env, Node.Text, Value) then
+          Exit(False);
       end;
     gpJsNodeUnary:
       begin
@@ -2090,11 +2301,39 @@ begin
           end;
           if Node.Children[0].Kind = gpJsNodeIdentifier then
           begin
-            if not EvalNode(Node.Children[0], Env, Arg) then
-              Exit(False);
-            Value := TGpJsValue.MakeBoolean(Env.Delete(Node.Children[0].Text));
+            // Delete checks resolvability without reading the value:
+            // scope bindings delete through the scope model, global
+            // object properties through the object record, and an
+            // unresolvable name deletes vacuously (strict-mode
+            // delete of an identifier is a parse-time error).
+            var DelName := Node.Children[0].Text;
+            var DelGO: IGpJsObject;
+            if Env.Has(DelName) then
+              // Declarative bindings (var/let/const/class/params and
+              // the fixed global bindings) are not deletable; only
+              // configurable global-object properties are, below.
+              Value := TGpJsValue.MakeBoolean(False)
+            else if GlobalObjectOf(Env, DelGO) and DelGO.HasOwn(DelName) then
+            begin
+              var DelOwn: TGpJsProperty;
+              if DelGO.TryGetOwn(DelName, DelOwn) and (not DelOwn.Configurable) then
+                Value := TGpJsValue.MakeBoolean(False)
+              else
+              begin
+                DelGO.Delete(DelName);
+                Value := TGpJsValue.MakeBoolean(True);
+              end;
+            end
+            else
+              Value := TGpJsValue.MakeBoolean(True);
             Exit(True);
           end;
+        end;
+        if (Op = 'typeof') and (Node.Children[0].Kind = gpJsNodeIdentifier) and
+          (not IdentifierResolvable(Env, Node.Children[0].Text)) then
+        begin
+          Value := TGpJsValue.MakeString('undefined');
+          Exit(True);
         end;
         if not EvalNode(Node.Children[0], Env, Arg) then
           Exit(False);
@@ -2138,11 +2377,9 @@ begin
           Value := TGpJsValue.MakeUndefined
         else if Op = 'typeof' then
         begin
-          if (Node.Children[0].Kind = gpJsNodeIdentifier) and (not Env.Has(Node.Children[0].Text)) and
-             (Node.Children[0].Text <> 'undefined') then
-            TypeName := 'undefined'
-          else
-            TypeName := TypeOfValue(Arg);
+          // Unresolvable identifiers were handled before evaluation
+          // above; a resolvable operand evaluates normally here.
+          TypeName := TypeOfValue(Arg);
           Value := TGpJsValue.MakeString(TypeName);
         end
         else if Op = 'delete' then
@@ -2891,10 +3128,12 @@ begin
           end
           else
           begin
-            // identifier target; assignment to undeclared name is an error (no sloppy-global)
+            // identifier target: PutValue via AssignIdentifier
+            // (const TypeError; unresolvable strict ReferenceError /
+            // sloppy global creation)
             if not EvalNode(Node.Children[1], Env, Right) then
               Exit(False);
-            if not Env.Assign(Node.Children[0].Text, Right) then
+            if not AssignIdentifier(Env, Node.Children[0].Text, Right) then
               Exit(False);
             Value := Right;
           end;
@@ -2935,8 +3174,11 @@ begin
           end
           else
           begin
-            if not Env.TryGet(Node.Children[0].Text, CurVal) then
-              CurVal := TGpJsValue.MakeUndefined;
+            // compound/logical assignment reads the target first:
+            // an unresolvable name is a ReferenceError even in
+            // sloppy code (no global is created by the read).
+            if not ReadIdentifier(Env, Node.Children[0].Text, CurVal) then
+              Exit(False);
           end;
           if Node.Operator = '&&=' then
             DoWrite := CurVal.ToBoolean
@@ -2974,7 +3216,7 @@ begin
                   Exit(False);
               end;
             end
-            else if not Env.Assign(Node.Children[0].Text, NewVal) then
+            else if not AssignIdentifier(Env, Node.Children[0].Text, NewVal) then
               Exit(False);
             Value := NewVal;
           end;
@@ -3016,8 +3258,8 @@ begin
         end
         else
         begin
-          if not Env.TryGet(Target.Text, Arg) then
-            Arg := TGpJsValue.MakeUndefined;
+          if not ReadIdentifier(Env, Target.Text, Arg) then
+            Exit(False);
         end;
         // 44.e: update converts the old value through ToNumeric
         // (object valueOf/toString included); a Symbol result fails.
@@ -3043,7 +3285,7 @@ begin
             if GpJsHasPendingThrow then
               Exit(False);
           end
-          else if not Env.Assign(Target.Text, NewBig) then
+          else if not AssignIdentifier(Env, Target.Text, NewBig) then
             Exit(False);
           if Node.Text = 'prefix' then
             Value := NewBig
@@ -3069,7 +3311,7 @@ begin
                 Exit(False);
             end;
           end
-          else if not Env.Assign(Target.Text, TGpJsValue.MakeNumber(NewNum)) then
+          else if not AssignIdentifier(Env, Target.Text, TGpJsValue.MakeNumber(NewNum)) then
             Exit(False);
           if Node.Text = 'prefix' then
             Value := TGpJsValue.MakeNumber(NewNum)
@@ -3230,7 +3472,7 @@ begin
     gpJsNodeIdentifier:
       begin
         if AIsAssign then
-          Result := Env.Assign(Target.Text, ASrc)
+          Result := AssignIdentifier(Env, Target.Text, ASrc)
         else if AIsConst then
         begin
           Env.DefineConst(Target.Text, ASrc);
@@ -3513,6 +3755,79 @@ begin
   end;
 end;
 
+// Bound names of a declaration pattern (destructuring targets).
+procedure CollectBoundNames(const Pattern: TGpJsNode;
+  const Names: TDictionary<string, Boolean>);
+var
+  Child: TGpJsNode;
+begin
+  case Pattern.Kind of
+    gpJsNodeIdentifier:
+      Names.AddOrSetValue(Pattern.Text, True);
+    gpJsNodeObjectPattern:
+      for Child in Pattern.Children do
+        if (Child.Kind = gpJsNodePatternProperty) and
+          (Length(Child.Children) >= 2) then
+          CollectBoundNames(Child.Children[1], Names);
+    gpJsNodeArrayPattern:
+      for Child in Pattern.Children do
+        CollectBoundNames(Child, Names);
+    gpJsNodeWithDefault:
+      if Length(Pattern.Children) > 0 then
+        CollectBoundNames(Pattern.Children[0], Names);
+    gpJsNodeSpread:
+      if Length(Pattern.Children) > 0 then
+        CollectBoundNames(Pattern.Children[0], Names);
+  end;
+end;
+
+// Every `var`-declared name in a body, excluding nested function
+// and class bodies (their vars belong to their own scopes).
+procedure CollectVarNames(const Node: TGpJsNode;
+  const Names: TDictionary<string, Boolean>);
+var
+  Child, Decl: TGpJsNode;
+begin
+  if (Node.Kind = gpJsNodeFunction) or (Node.Kind = gpJsNodeFunctionDecl) or
+    (Node.Kind = gpJsNodeClassDecl) or (Node.Kind = gpJsNodeClassExpr) then
+    Exit;
+  if (Node.Kind = gpJsNodeVarDecl) and (Node.Text = 'var') then
+    for Decl in Node.Children do
+      if Decl.Text <> '' then
+        Names.AddOrSetValue(Decl.Text, True)
+      else if Length(Decl.Children) > 0 then
+        CollectBoundNames(Decl.Children[0], Names);
+  for Child in Node.Children do
+    CollectVarNames(Child, Names);
+end;
+
+// Var hoisting: instantiate every var binding of the body as
+// undefined before its first statement runs (skipping names the
+// environment already binds locally, e.g. parameters).
+procedure HoistVarNames(const Body: TGpJsNode;
+  const Env: IGpJsEnvironment);
+var
+  Names: TDictionary<string, Boolean>;
+  Name: string;
+  Dummy: TGpJsValue;
+begin
+  if Env = nil then
+    Exit;
+  Names := TDictionary<string, Boolean>.Create;
+  try
+    CollectVarNames(Body, Names);
+    for Name in Names.Keys do
+      if not Env.TryGetLocal(Name, Dummy) then
+      begin
+        Env.Define(Name, TGpJsValue.MakeUndefined);
+        if Body.Kind = gpJsNodeProgram then
+          SyncGlobalVar(Env, Name, TGpJsValue.MakeUndefined);
+      end;
+  finally
+    Names.Free;
+  end;
+end;
+
 function ExecVarDecl(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   const ATargetEnv: IGpJsEnvironment; out Completion: TGpJsCompletion): Boolean;
 var
@@ -3573,8 +3888,23 @@ begin
     end;
     if Node.Text = 'const' then
       ATargetEnv.DefineConst(Decl.Text, Val)
+    else if (Node.Text = 'var') and (Length(Decl.Children) = 0) then
+    begin
+      // A var declaration without initializer does not assign: an
+      // existing local binding (parameter, hoisted var) keeps its
+      // value.
+      if not BindingExistsBeforeGlobal(ATargetEnv, Decl.Text) then
+      begin
+        ATargetEnv.Define(Decl.Text, Val);
+        SyncGlobalVar(ATargetEnv, Decl.Text, Val);
+      end;
+    end
     else
+    begin
       ATargetEnv.Define(Decl.Text, Val);
+      if Node.Text = 'var' then
+        SyncGlobalVar(ATargetEnv, Decl.Text, Val);
+    end;
     Completion := TGpJsCompletion.Normal(Val);
   end;
 end;
@@ -3619,8 +3949,14 @@ begin
   end;
   if Target.Kind = gpJsNodeIdentifier then
   begin
-    if not Env.Assign(Target.Text, AValue) then
-      Completion := ThrowString('Assignment to undeclared or const variable (staged)');
+    if not AssignIdentifier(Env, Target.Text, AValue) then
+    begin
+      var PendVal: TGpJsValue;
+      if GpJsTakePendingThrow(PendVal) then
+        Completion := TGpJsCompletion.Throw(PendVal)
+      else
+        Completion := ThrowString('Assignment to undeclared or const variable (staged)');
+    end;
     Exit;
   end;
   if Target.Kind = gpJsNodeMember then
@@ -4120,7 +4456,10 @@ begin
     Exit(False);
   case Node.Kind of
     gpJsNodeProgram:
-      Result := ExecStmtList(Node.Children, Env, Completion);
+      begin
+        HoistVarNames(Node, Env);
+        Result := ExecStmtList(Node.Children, Env, Completion);
+      end;
     gpJsNodeBlock:
       begin
         ChildEnv := Env.CreateChild;
@@ -4138,6 +4477,16 @@ begin
         var FnObj := MakeFunctionObject(Node, Env);
         var FnVal := TGpJsValue.MakeObject(FnObj);
         Env.Define(Node.Text, FnVal);
+        // Program-level function declarations also create a global
+        // object property (writable, non-enumerable, configurable).
+        var FnGO: IGpJsObject;
+        if IsGlobalProgramEnv(Env) and GlobalObjectOf(Env, FnGO) then
+        begin
+          if FnGO.HasOwn(Node.Text) then
+            FnGO.SetByKey(TGpJsValue.MakeString(Node.Text), FnVal)
+          else
+            FnGO.DefineOwnProperty(Node.Text, FnVal, True, False, True);
+        end;
         Completion := TGpJsCompletion.Normal(FnVal);
       end;
     gpJsNodeClassDecl:
@@ -4390,6 +4739,8 @@ begin
   var PrevErrVal: TGpJsValue;
   var PrevErrSet: Boolean;
   PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
+  var PrevStrict: Boolean;
+  PushStrictMode(Node.StrictMode, PrevStrict);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
@@ -4416,6 +4767,7 @@ begin
     if RootedEnv then
       Heap.RemoveRoot(Env);
     DrainJobsAtBoundary(Heap);
+    PopStrictMode(PrevStrict);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     ClearPendingThrow;
     GpJsPopGCHeap(PrevHeap);
@@ -4457,6 +4809,8 @@ begin
   var PrevErrVal: TGpJsValue;
   var PrevErrSet: Boolean;
   PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
+  var PrevStrict: Boolean;
+  PushStrictMode(Node.StrictMode, PrevStrict);
   try
     if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
@@ -4511,6 +4865,7 @@ begin
     if RootedEnv then
       Heap.RemoveRoot(Env);
     DrainJobsAtBoundary(Heap);
+    PopStrictMode(PrevStrict);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
   end;
@@ -4532,6 +4887,8 @@ begin
   Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
+  var PrevStrict2: Boolean;
+  PushStrictMode(Node.StrictMode, PrevStrict2);
   try
     RootedEnv := (Heap <> nil) and Heap.IsRegistered(Env.GCSelf);
     if RootedEnv then
@@ -4544,6 +4901,7 @@ begin
   finally
     if RootedEnv then
       Heap.RemoveRoot(Env);
+    PopStrictMode(PrevStrict2);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     ClearPendingThrow;
     GpJsPopGCHeap(PrevHeap);
@@ -4731,7 +5089,13 @@ begin
       if Prepared then
       begin
         PushErrorCtorFromEnv(CallEnv, PrevErrVal, PrevErrSet);
-        OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
+        var PrevStrictG: Boolean;
+        PushStrictMode(FFunc.Body.StrictMode, PrevStrictG);
+        try
+          OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
+        finally
+          PopStrictMode(PrevStrictG);
+        end;
       end;
     except
       OkExec := False;
@@ -4811,7 +5175,13 @@ begin
       if Prepared then
       begin
         PushErrorCtorFromEnv(CallEnv, PrevErrVal, PrevErrSet);
-        OkExec := ExecStmt(FPromise.AsyncFunc.Body, CallEnv, Completion);
+        var PrevStrictA: Boolean;
+        PushStrictMode(FPromise.AsyncFunc.Body.StrictMode, PrevStrictA);
+        try
+          OkExec := ExecStmt(FPromise.AsyncFunc.Body, CallEnv, Completion);
+        finally
+          PopStrictMode(PrevStrictA);
+        end;
       end;
     except
       OkExec := False;
@@ -5016,12 +5386,12 @@ begin
     ACallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
     if not Func.IsArrow then
     begin
-      // 44.d OrdinaryCallBindThis (sloppy substitution): a nullish
-      // thisArg becomes the global object found through the captured
-      // scope chain. Strict-mode runtime differentiation is staged
-      // (strict is parse-time only), so substitution always applies.
+      // 44.d OrdinaryCallBindThis: in sloppy code a nullish thisArg
+      // becomes the global object found through the captured scope
+      // chain; strict code (recorded on the body node) keeps it.
       var ThisVal := AThis;
-      if (ThisVal.IsNullish) and (Func.Scope <> nil) then
+      if (ThisVal.IsNullish) and (not Func.Body.StrictMode) and
+        (Func.Scope <> nil) then
       begin
         var GlobalVal: TGpJsValue;
         if Func.Scope.TryGet('globalThis', GlobalVal) and GlobalVal.IsObject then
@@ -5097,6 +5467,7 @@ begin
         ArgVal := TGpJsValue.MakeUndefined;
       ACallEnv.Define(Func.Parameters[I], ArgVal);
     end;
+    HoistVarNames(Func.Body, ACallEnv);
     // 44.c.3: the caller owns the matching PopEnvRoot (CallFunction
     // pops in its finally; the generator thread pops at thread end).
     // Pushed only on success so failure exits above stay root-free.
@@ -5183,8 +5554,11 @@ begin
       Result := True;
       Exit;
     end;
+    var PrevStrict: Boolean;
+    PushStrictMode(Func.Body.StrictMode, PrevStrict);
     if not PrepareCallEnv(Func, AThis, AArgs, CallEnv) then
     begin
+      PopStrictMode(PrevStrict);
       EnsurePendingTypeError('Function call preparation failed');
       Exit;
     end;
@@ -5223,6 +5597,7 @@ begin
       end;
     finally
       PopEnvRoot(CallEnv);
+      PopStrictMode(PrevStrict);
     end;
   except
     EnsurePendingTypeError('Function execution failed');

@@ -102,6 +102,10 @@ type
     Line: Integer;
     Column: Integer;
     Children: TArray<TGpJsNode>;
+    // Effective strict mode for program/function-body nodes (the
+    // directive prologue is otherwise parse-time only); the
+    // evaluator pushes this as its current strict context.
+    StrictMode: Boolean;
     // 43.e template literal parts (nil for non-template nodes)
     StringParts: TArray<string>;
     RawParts: TArray<string>;
@@ -161,6 +165,7 @@ begin
   Result.Line := 0;
   Result.Column := 0;
   Result.Children := nil;
+  Result.StrictMode := False;
   Result.StringParts := nil;
   Result.RawParts := nil;
 end;
@@ -1851,7 +1856,7 @@ begin
   SavedStrict := S.StrictMode;
   while IsLeadingDirective(S) do
   begin
-    if Current(S).StringValue = 'use strict' then
+    if (Current(S).StringValue = 'use strict') and (not Current(S).HasEscape) then
       S.StrictMode := True;
     Advance(S);
     ExpectSemicolon(S);
@@ -1861,6 +1866,7 @@ begin
       Exit;
     end;
   end;
+  Result.StrictMode := S.StrictMode; // effective strictness of this body
   while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
   begin
     if Current(S).Kind = gpJsTokenEof then
@@ -2009,6 +2015,7 @@ begin
   begin
     // Concise body: synthetic block containing a single return.
     Body := NewStmt(gpJsNodeBlock, T);
+    Body.StrictMode := S.StrictMode; // concise body inherits enclosing strictness
     Ret := NewStmt(gpJsNodeReturn, T);
     AddChild(Ret, ParseAssignment(S));
     if S.Failed then
@@ -2505,6 +2512,7 @@ var
   IsComputed, IsStatic, CtorFound: Boolean;
   AccKind: string;
   ParamCount: Integer;
+  SavedStrict: Boolean;
 begin
   T := Current(S);
   Advance(S); // class
@@ -2532,6 +2540,8 @@ begin
   AddChild(Result, SuperNode);
   if not ExpectPunctuator(S, '{') then
     Exit;
+  SavedStrict := S.StrictMode;
+  S.StrictMode := True; // class body code is strict
   CtorFound := False;
   while (not S.Failed) and (not CurrentIsPunctuator(S, '}')) do
   begin
@@ -2645,6 +2655,7 @@ begin
   end;
   if not S.Failed then
     ExpectPunctuator(S, '}');
+  S.StrictMode := SavedStrict;
   if S.Failed then
     Exit;
   if not CtorFound then
@@ -2652,6 +2663,7 @@ begin
     // Synthesized default constructor member.
     FuncNode := NewStmt(gpJsNodeFunction, T);
     var BodyNode := NewStmt(gpJsNodeBlock, T);
+    BodyNode.StrictMode := True; // synthesized constructor is class-strict
     if (SuperNode.Kind <> gpJsNodeInvalid) and (SuperNode.Kind <> gpJsNodeLiteralNull) then
     begin
       var RestParam := NewStmt(gpJsNodeParam, T);
@@ -3135,13 +3147,14 @@ begin
   // 'use strict' directive enables strict mode for the whole program.
   while IsLeadingDirective(S) do
   begin
-    if Current(S).StringValue = 'use strict' then
+    if (Current(S).StringValue = 'use strict') and (not Current(S).HasEscape) then
       S.StrictMode := True;
     Advance(S);
     ExpectSemicolon(S);
     if S.Failed then
       Break;
   end;
+  Prog.StrictMode := S.StrictMode; // effective strictness of the program
   while (not S.Failed) and (Current(S).Kind <> gpJsTokenEof) do
     AddChild(Prog, ParseStatement(S));
   if S.Failed then

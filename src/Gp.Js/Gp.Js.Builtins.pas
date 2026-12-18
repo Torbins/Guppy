@@ -12013,6 +12013,9 @@ procedure TGpJsBuiltins.InstallGlobals(const AScope: IGpJsScope;
 var
   I: Integer;
 begin
+  // The global object's [[Prototype]] is %Object.prototype% (so
+  // globalThis.hasOwnProperty/toString resolve through it).
+  AGlobalObject.TrySetPrototype(FObjectProto);
   FParseIntVal := NativeVal('parseInt',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
@@ -12183,7 +12186,13 @@ begin
         Exit;
       end;
       EvalEnv := TGpJsEnvironment.FromScope(Self.FGlobalScope);
-      var Ok := TGpJsEvaluator.ExecCompletion(Parsed.Value, EvalEnv, Completion);
+      // Direct-eval strict inheritance: eval code parsed without
+      // its own directive still runs strict when the caller is
+      // strict (the env itself remains the global scope, staged).
+      var ProgNode := Parsed.Value;
+      ProgNode.StrictMode := ProgNode.StrictMode or
+        TGpJsEvaluator.CurrentStrictMode;
+      var Ok := TGpJsEvaluator.ExecCompletion(ProgNode, EvalEnv, Completion);
       // Realm-less envs own a heap that pools the env itself;
       // Shutdown breaks the cycle before release (44.c.3).
       EvalEnv.Shutdown;

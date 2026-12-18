@@ -10,9 +10,8 @@ program GpJs44dTests;
 {$INLINE ON}
 
 { 44.d: callable invocation ([[Call]]/[[Construct]]), `this` binding,
-  native functions. Staged: sloppy global-this substitution also
-  applies in strict code (strict is parse-time only in this engine);
-  function name inference for anonymous assignments; new.target;
+  native functions. Staged: sloppy primitive-this boxing; function
+  name inference for anonymous assignments; new.target;
   Function.prototype call/apply/bind and other built-ins (44.f). }
 
 uses
@@ -119,8 +118,8 @@ begin
       'plain call this substitutes globalThis (sloppy)');
     CheckExecStr('(function() { return typeof this; })()', 'object',
       'plain call typeof this');
-    CheckExecBool('''use strict''; (function() { return this; })() === globalThis', True,
-      'strict plain-call substitution staged (still sloppy)');
+    CheckExecBool('''use strict''; (function() { return this; })() === undefined', True,
+      'strict plain-call this stays undefined');
     CheckExecNum('var o = {x: 7, m() { return this.x; }}; o.m()', 7,
       'member call this is base');
     Check(ExecOk('var o2 = {x: 7, m() { return this.x; }}; var m2 = o2.m; m2()').IsUndefined,

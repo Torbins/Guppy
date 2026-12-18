@@ -69,6 +69,7 @@ type
     Line: Integer;
     Column: Integer;
     HasOctal: Boolean; // 43.e: legacy octal literal/escape (strict-mode error)
+    HasEscape: Boolean; // string literal contained a backslash escape/continuation
   end;
 
   TGpJsLexResult = TGpResult<TArray<TGpJsToken>, TGpJsError>;
@@ -200,6 +201,7 @@ begin
   Result.Line := Line;
   Result.Column := Column;
   Result.HasOctal := False;
+  Result.HasEscape := False;
 end;
 
 function MakeError(const Code: TGpJsErrorCode; const Message: string;
@@ -239,6 +241,7 @@ var
   TplDepths: TList<Integer>;
   BraceDepth: Integer;
   CurHasOctal: Boolean;
+  CurHasEscape: Boolean; // current string literal saw a backslash escape
   HasFracOrExp: Boolean; // 44.a: current numeric literal saw '.' frac/exp (not a BigInt)
   LexErr: TGpJsLexResult; // captured error slot for nested ScanTemplateChunk
   Tok: TGpJsToken;
@@ -949,6 +952,7 @@ begin
           SB := TStringBuilder.Create;
           Found := False;
           CurHasOctal := False;
+          CurHasEscape := False;
           try
             while I <= Len do
             begin
@@ -960,6 +964,7 @@ begin
                 Tok := MakeToken(gpJsTokenString, Copy(Source, Start + 1, I - Start - 1),
                   SB.ToString, 0, Start, I - 1, TokenLine, TokenColumn);
                 Tok.HasOctal := CurHasOctal;
+                Tok.HasEscape := CurHasEscape;
                 Tokens.Add(Tok);
                 Found := True;
                 Break;
@@ -972,6 +977,7 @@ begin
               end;
               if C = '\' then
               begin
+                CurHasEscape := True;
                 Inc(I);
                 Inc(Column);
                 if I > Len then

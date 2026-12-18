@@ -149,8 +149,14 @@ begin
     Check(not ParseIsOk('(x + 1) = 2'), 'invalid target expr');
     Check(not ParseIsOk('x = 1 = 2'), 'invalid nested target');
 
-    // assignment to undeclared name -> eval error (no sloppy-global)
-    Check(EvalIsError('zzz = 1', Env), 'assign undeclared error');
+    // assignment to an undeclared name in sloppy code creates a
+    // global binding (property of the global object); reading an
+    // unresolvable name is a ReferenceError, `typeof` stays safe.
+    CheckNumber(EvalOrHalt('zzz = 1', Env), 1, 'assign undeclared sloppy returns');
+    CheckNumber(EvalOrHalt('zzz', Env), 1, 'assign undeclared sloppy readable');
+    CheckNumber(EvalOrHalt('globalThis.zzz', Env), 1, 'assign undeclared lands on globalThis');
+    Check(EvalIsError('missingName', Env), 'read undeclared is error');
+    Check(EvalOrHalt('typeof missingName', Env).Kind = gpJsValueString, 'typeof undeclared ok');
 
     // 44.f: member assign on a primitive base is a sloppy no-op
     // (returns the RHS); nullish bases still error.
