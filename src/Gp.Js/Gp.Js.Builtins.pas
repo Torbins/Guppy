@@ -282,6 +282,9 @@ function ReceiverPrim(const AThis: TGpJsValue; const AKind: TGpJsValueKind;
   out APrim: TGpJsValue): Boolean;
 var
   Obj: IGpJsObject;
+  Prim: TGpJsValue;
+  S: string;
+  N: Double;
 begin
   APrim := AThis;
   Result := True;
@@ -289,12 +292,48 @@ begin
   begin
     if not TryAsObj(AThis, Obj) then
       Exit(False);
-    Result := Obj.TryGetInternalValue(APrim);
-    if Result and (AKind <> gpJsValueUndefined) and (APrim.Kind <> AKind) then
-      Result := False;
+    // Obtain the receiver's primitive value (the internal value for wrapper
+    // objects, otherwise the object itself) and coerce it to the requested
+    // kind (ToString/ToNumber). Symbol/BigInt/Boolean receivers are not
+    // coerced: spec throws TypeError for them, which is preserved by the
+    // pending throw set by JsToString/JsToNumber and re-emitted by the caller.
+    if Obj.TryGetInternalValue(Prim) then
+      APrim := Prim;
+    if (AKind <> gpJsValueUndefined) and (APrim.Kind <> AKind) then
+    begin
+      case AKind of
+        gpJsValueString:
+          if JsToString(APrim, S) then
+            APrim := TGpJsValue.MakeString(S)
+          else
+            Exit(False);
+        gpJsValueNumber:
+          if JsToNumber(APrim, N) then
+            APrim := TGpJsValue.MakeNumber(N)
+          else
+            Exit(False);
+        else
+          Exit(False);
+      end;
+    end;
   end
   else if (AKind <> gpJsValueUndefined) and (AThis.Kind <> AKind) then
-    Result := False;
+  begin
+    case AKind of
+      gpJsValueString:
+        if JsToString(AThis, S) then
+          APrim := TGpJsValue.MakeString(S)
+          else
+            Exit(False);
+      gpJsValueNumber:
+        if JsToNumber(AThis, N) then
+          APrim := TGpJsValue.MakeNumber(N)
+          else
+            Exit(False);
+      else
+        Exit(False);
+    end;
+  end;
 end;
 
 function IsFreshWrapperReceiver(const AThis: TGpJsValue;
