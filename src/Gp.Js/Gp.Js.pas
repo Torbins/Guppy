@@ -240,6 +240,19 @@ var
   // 43.e template substitution stack: saved brace depths per nesting level
   TplDepths: TList<Integer>;
   BraceDepth: Integer;
+  // Brace-context stack: True = block / function body / class body (a / after
+  // the closing } starts a regex literal), False = object literal (a / after
+  // the closing } is division). Used to distinguish {} blocks from {} object
+  // literals, both lexed with { ... }.
+  FBraceStack: TList<Boolean>;
+  // True when the next token begins a statement (used to classify { as block
+  // vs object literal).
+  FAtStatementStart: Boolean;
+  // True when a class keyword was seen and its class-body { is pending.
+  FPendingClassBody: Boolean;
+  // Remembers whether the most recently closed } was a block/body, so
+  // RegexAllowedHere can decide / after }.
+  FLastCloseBraceBlock: Boolean;
   CurHasOctal: Boolean;
   CurHasEscape: Boolean; // current string literal saw a backslash escape
   HasFracOrExp: Boolean; // 44.a: current numeric literal saw '.' frac/exp (not a BigInt)
@@ -261,8 +274,11 @@ var
       gpJsTokenKeyword:
         Result := PT.Text <> 'this';
       gpJsTokenPunctuator:
-        Result := not ((PT.Text = ')') or (PT.Text = ']') or (PT.Text = '}') or
-          (PT.Text = '++') or (PT.Text = '--'));
+        if PT.Text = '}' then
+          Result := FLastCloseBraceBlock
+        else
+          Result := not ((PT.Text = ')') or (PT.Text = ']') or
+            (PT.Text = '++') or (PT.Text = '--'));
     end;
   end;
 
@@ -464,7 +480,11 @@ begin
   Tokens := nil;
   SB := nil;
   TplDepths := nil;
+  FBraceStack := nil;
   BraceDepth := 0;
+  FAtStatementStart := True;
+  FPendingClassBody := False;
+  FLastCloseBraceBlock := False;
   CurHasOctal := False;
   Len := Length(Source);
   Line := 1;
@@ -473,6 +493,7 @@ begin
     try
       Tokens := TList<TGpJsToken>.Create;
       TplDepths := TList<Integer>.Create;
+      FBraceStack := TList<Boolean>.Create;
       I := 1;
       FS := TFormatSettings.Invariant;
 
@@ -755,6 +776,35 @@ begin
             Tokens.Add(MakeToken(gpJsTokenKeyword, Word, '', 0, Start, I - 1, TokenLine, TokenColumn))
           else
             Tokens.Add(MakeToken(gpJsTokenIdentifier, Word, '', 0, Start, I - 1, TokenLine, TokenColumn));
+          // Track lexical statement position so { can be classified as a block
+          // (regex allowed after its closing }) or an object literal.
+          if Word = 'class' then
+          begin
+            FAtStatementStart := True;
+            FPendingClassBody := True;
+          end
+          else if Word = 'if' then
+            FAtStatementStart := True
+          else if Word = 'else' then
+            FAtStatementStart := True
+          else if Word = 'for' then
+            FAtStatementStart := True
+          else if Word = 'while' then
+            FAtStatementStart := True
+          else if Word = 'do' then
+            FAtStatementStart := True
+          else if Word = 'switch' then
+            FAtStatementStart := True
+          else if Word = 'with' then
+            FAtStatementStart := True
+          else if Word = 'try' then
+            FAtStatementStart := True
+          else if Word = 'catch' then
+            FAtStatementStart := True
+          else if Word = 'finally' then
+            FAtStatementStart := True
+          else
+            FAtStatementStart := False;
           Continue;
         end;
 
@@ -1174,9 +1224,72 @@ begin
           end;
         end;
 
+        // Brace/statement tracking: distinguish block/function/class-body {
+        // (regex allowed after the matching }) from object-literal { (division
+        // after the matching }). Also track statement position for { } ( ).
+        if C = '{' then
+        begin
+          if FPendingClassBody then
+          begin
+            FPendingClassBody := False;
+            FBraceStack.Add(True); // class body: regex allowed after close
+          end
+          else if FAtStatementStart then
+            FBraceStack.Add(True) // block statement
+          else
+            FBraceStack.Add(False); // object literal
+          FAtStatementStart := False;
+          Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
+          Inc(I);
+          Inc(Column);
+          Continue;
+        end;
+        if C = '}' then
+        begin
+          if FBraceStack.Count > 0 then
+          begin
+            FLastCloseBraceBlock := FBraceStack[FBraceStack.Count - 1];
+            FBraceStack.Delete(FBraceStack.Count - 1);
+            if FLastCloseBraceBlock then
+              FAtStatementStart := True
+            else
+              FAtStatementStart := False;
+          end
+          else
+            FLastCloseBraceBlock := False;
+          Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
+          Inc(I);
+          Inc(Column);
+          Continue;
+        end;
+        if C = '(' then
+        begin
+          FAtStatementStart := False;
+          Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
+          Inc(I);
+          Inc(Column);
+          Continue;
+        end;
+        if C = ')' then
+        begin
+          FAtStatementStart := True;
+          Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
+          Inc(I);
+          Inc(Column);
+          Continue;
+        end;
+        if C = ';' then
+        begin
+          FAtStatementStart := True;
+          FPendingClassBody := False;
+          Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
+          Inc(I);
+          Inc(Column);
+          Continue;
+        end;
         case C of
-          '{', '}', '(', ')', '[', ']', ';', ',', '<', '>', '+', '-', '*',
-          '%', '&', '|', '^', '!', '~', '?', ':', '=', '.', '/', '#':
+          '[', ']', ',', '<', '>', '+', '-', '*', '%', '&', '|', '^', '!',
+          '~', '?', ':', '=', '.', '/', '#':
             begin
               Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
               Inc(I);
@@ -1210,6 +1323,7 @@ begin
     SB.Free;
     Tokens.Free;
     TplDepths.Free;
+    FBraceStack.Free;
   end;
 end;
 

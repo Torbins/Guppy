@@ -367,7 +367,10 @@ begin
   FPrototype := nil;
   FInternalValue := TGpJsValue.MakeUndefined;
   FHasInternalValue := False;
-  FExtensible := True;
+  // The heap is being torn down; drop the back-reference so that any
+  // object escaping the heap (e.g. an eval result returned to the
+  // caller) does not dereference a freed heap in GC barrier calls.
+  FGCHeap := nil;
   if FInternalData is TGpJsInternalData then
     TGpJsInternalData(FInternalData).ClearGCRefs;
 end;

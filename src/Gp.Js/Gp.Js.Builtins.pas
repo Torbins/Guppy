@@ -12193,10 +12193,41 @@ begin
       ProgNode.StrictMode := ProgNode.StrictMode or
         TGpJsEvaluator.CurrentStrictMode;
       var Ok := TGpJsEvaluator.ExecCompletion(ProgNode, EvalEnv, Completion);
+      // The eval heap is torn down right after and ClearGCEdges wipes every
+      // object's prototype and own properties. An object returned as the eval
+      // result escapes the heap, so snapshot its edges and restore them below.
+      var ResObj: IGpJsObject;
+      var SavedProps: TArray<TGpJsProperty>;
+      var SavedNames: TArray<string>;
+      var SavedProto: IGpJsObject;
+      var Name: string;
+      var Prop: TGpJsProperty;
+      if Ok and Completion.Value.IsObject and
+        Supports(Completion.Value.ObjectValue, IGpJsObject, ResObj) then
+      begin
+        SavedProto := ResObj.GetPrototype;
+        for Name in ResObj.PropertyNames do
+          if ResObj.TryGetOwn(Name, Prop) then
+          begin
+            SetLength(SavedNames, Length(SavedNames) + 1);
+            SavedNames[High(SavedNames)] := Name;
+            SetLength(SavedProps, Length(SavedProps) + 1);
+            SavedProps[High(SavedProps)] := Prop;
+          end;
+      end;
       // Realm-less envs own a heap that pools the env itself;
       // Shutdown breaks the cycle before release (44.c.3).
       EvalEnv.Shutdown;
       EvalEnv := nil;
+      // Restore the escaped result object's edges wiped by heap teardown.
+      if Assigned(ResObj) then
+      begin
+        for var I := 0 to High(SavedNames) do
+          ResObj.DefineOwnProperty(SavedNames[I], SavedProps[I].Value,
+            SavedProps[I].Writable, SavedProps[I].Enumerable,
+            SavedProps[I].Configurable);
+        ResObj.TrySetPrototype(SavedProto);
+      end;
       if not Ok then
       begin
         Result := False;
