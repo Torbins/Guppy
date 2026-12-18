@@ -7617,7 +7617,7 @@ begin
             Exit(False);
       end;
       if not TGpJsRegExp.TryCreate(PatStr, FlagsStr, Compiled) then
-        Exit(False);
+        Exit(Self.FailWithError('SyntaxError', 'Invalid regular expression'));
       Obj := NewPlainObject(Self.FRegExpProto);
       Obj.SetInternalData(Compiled);
       Obj.DefineOwnProperty('lastIndex', TGpJsValue.MakeNumber(0),

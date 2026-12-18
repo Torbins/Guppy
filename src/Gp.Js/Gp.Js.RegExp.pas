@@ -289,6 +289,16 @@ begin
   Result := -1;
 end;
 
+// Syntax characters that may be escaped with a backslash even in unicode
+// mode (Annex B identity escapes are not applied there).
+function IsSyntaxChar(const C: Integer): Boolean;
+begin
+  Result := (C = Ord('^')) or (C = Ord('$')) or (C = Ord('\')) or
+    (C = Ord('.')) or (C = Ord('*')) or (C = Ord('+')) or (C = Ord('?')) or
+    (C = Ord('(')) or (C = Ord(')')) or (C = Ord('[')) or (C = Ord(']')) or
+    (C = Ord('{')) or (C = Ord('}')) or (C = Ord('|')) or (C = Ord('/'));
+end;
+
 function NormalizePropName(const AName: string): string;
 var
   I: Integer;
@@ -447,7 +457,18 @@ begin
         end;
       end;
   else
-    ACp := C; // Annex B: identity escape for other characters
+    // Annex B identity escape outside u/v modes. In unicode mode only a
+    // syntax character may be escaped; any other backslash escape is a
+    // legacy extension and must be a SyntaxError.
+    if not (FUnicode or FSetMode) then
+      ACp := C
+    else if IsSyntaxChar(C) then
+      ACp := C
+    else
+    begin
+      FPos := -1;
+      Exit(False);
+    end;
   end;
 end;
 
@@ -864,6 +885,13 @@ begin
       end;
   else
     begin
+      // In unicode mode the Annex B compatibility extensions are not applied:
+      // a closing bracket/brace/paren is not a valid standalone Atom.
+      if FUnicode and ((C = Ord(')')) or (C = Ord(']')) or (C = Ord('}'))) then
+      begin
+        FPos := -1;
+        Exit;
+      end;
       Result := TReNode.Create(reChar);
       Result.Cp := C;
     end;
@@ -875,17 +903,44 @@ var
   Atom: TReNode;
   MinC, MaxC: Integer;
   C: Integer;
+  Quantified: Boolean;
+  AtomIsAssertion: Boolean;
 begin
   Result := nil;
+  // A quantifier cannot be the first thing in a term (nothing to repeat).
+  // In unicode mode the Annex B compatibility extensions are not applied, so a
+  // standalone '{' is also invalid here.
+  C := Peek;
+  if (C = Ord('*')) or (C = Ord('+')) or (C = Ord('?')) then
+  begin
+    FPos := -1;
+    Exit;
+  end;
+  if FUnicode and (C = Ord('{')) then
+  begin
+    FPos := -1;
+    Exit;
+  end;
   Atom := ParseAtom;
   if Atom = nil then
     Exit;
   Result := Atom;
+  AtomIsAssertion := (Atom.Kind = reLookahead) or (Atom.Kind = reLookbehind);
+  Quantified := False;
   while True do
   begin
     MinC := -2;
     MaxC := -2;
     C := Peek;
+    if Quantified then
+    begin
+      // Two quantifiers in a row are not allowed.
+      if (C = Ord('*')) or (C = Ord('+')) or (C = Ord('?')) or (C = Ord('{')) then
+      begin
+        FPos := -1;
+        Exit;
+      end;
+    end;
     if C = Ord('*') then
     begin
       Inc(FPos);
@@ -914,6 +969,12 @@ begin
       end;
       if not Any1 then
       begin
+        // '{' that does not start a quantifier.
+        if FUnicode then
+        begin
+          FPos := -1;
+          Exit;
+        end;
         FPos := Save;
         Break;
       end;
@@ -936,12 +997,23 @@ begin
             N2 := N2 * 10 + (Next - Ord('0'));
             Any2 := True;
           end;
-          if Any2 and Eat(Ord('}')) and (N2 >= N1) then
+          if Any2 and Eat(Ord('}')) then
           begin
+            if N2 < N1 then
+            begin
+              FPos := -1;
+              Exit;
+            end;
             MinC := N1; MaxC := N2;
           end
           else
           begin
+            // Incomplete quantifier '{n,'.
+            if FUnicode then
+            begin
+              FPos := -1;
+              Exit;
+            end;
             FPos := Save;
             Break;
           end;
@@ -949,17 +1021,30 @@ begin
       end
       else
       begin
+        // Incomplete quantifier '{n'.
+        if FUnicode then
+        begin
+          FPos := -1;
+          Exit;
+        end;
         FPos := Save;
         Break;
       end;
     end
     else
       Break;
+    // A lookahead/lookbehind assertion cannot be quantified in unicode mode.
+    if FUnicode and AtomIsAssertion then
+    begin
+      FPos := -1;
+      Exit;
+    end;
     var Node := TReNode.Create(reRepeat);
     Node.Child := Result;
     Node.MinCount := MinC;
     Node.MaxCount := MaxC;
     Node.Lazy := Eat(Ord('?'));
+    Quantified := True;
     Result := Node;
   end;
 end;
