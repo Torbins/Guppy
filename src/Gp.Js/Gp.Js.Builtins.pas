@@ -933,10 +933,14 @@ end;
 function GetSubstitution(const ASubject, AReplacement: string;
   const APos, AMatchLen: Integer;
   const ACaptures: TArray<string>;
-  const ACaptureHas: TArray<Boolean>): string;
+  const ACaptureHas: TArray<Boolean>;
+  const AGroupNames: TArray<string>;
+  const ANamedCaptures: IGpJsObject): string;
 var
-  I, CapNum, Digit2: Integer;
+  I, CapNum, Digit2, J: Integer;
   CapText: string;
+  GName: string;
+  GVal: TGpJsValue;
 begin
   Result := '';
   I := 1;
@@ -973,6 +977,43 @@ begin
     begin
       Result := Result + Copy(ASubject, APos + AMatchLen + 1, MaxInt);
       Inc(I, 2);
+    end
+    else if C = '<' then
+    // $<name> named-group substitution (RegExp named captures).
+    // If namedCaptures is undefined, "$<" is a literal string (spec:
+    // GetSubstitution table: "the replacement text is the literal string $<").
+    // Otherwise $<name> is a named reference: lookup the name; missing/empty
+    // name yields the empty string.
+    begin
+      if ANamedCaptures = nil then
+      begin
+        Result := Result + '$';
+        Inc(I);
+        Continue;
+      end;
+      J := I + 2;
+      GName := '';
+      while (J <= Length(AReplacement)) and (AReplacement[J] <> '>') do
+      begin
+        GName := GName + AReplacement[J];
+        Inc(J);
+      end;
+      if J <= Length(AReplacement) then
+      begin
+        // Closing '>' found: named reference. Look up the name; an absent or
+        // empty name yields the empty string.
+        CapText := '';
+        if ANamedCaptures.TryGetByKey(TGpJsValue.MakeString(GName), GVal) and
+          (not GVal.IsUndefined) then
+          if not JsToString(GVal, CapText) then
+            Exit('');
+        Result := Result + CapText;
+        Inc(I, J - I + 1); // consume through '>'
+        Continue;
+      end;
+      // No closing '>': literal '$'.
+      Result := Result + '$';
+      Inc(I);
     end
     else if (C >= '1') and (C <= '9') then
     begin
@@ -3040,7 +3081,7 @@ begin
       begin
         if not JsToString(ArgAt(AArgs, 1), ReplStr) then
           Exit(False);
-        Matched := GetSubstitution(S, ReplStr, AtPos - 1, Length(Search), nil, nil);
+        Matched := GetSubstitution(S, ReplStr, AtPos - 1, Length(Search), nil, nil, nil, nil);
       end;
       AResult := TGpJsValue.MakeString(
         Copy(S, 1, AtPos - 1) + Matched +
@@ -3101,7 +3142,7 @@ begin
             Out := Out + FuncRes;
           end
           else
-            Out := Out + GetSubstitution(S, ReplStr, I - 1, 0, nil, nil);
+            Out := Out + GetSubstitution(S, ReplStr, I - 1, 0, nil, nil, nil, nil);
           if I <= Length(S) then
             Out := Out + S[I];
         end;
@@ -3129,7 +3170,7 @@ begin
           Out := Out + FuncRes;
         end
         else
-          Out := Out + GetSubstitution(S, ReplStr, AtPos - 1, Length(Search), nil, nil);
+          Out := Out + GetSubstitution(S, ReplStr, AtPos - 1, Length(Search), nil, nil, nil, nil);
         FromPos := AtPos + Length(Search);
       end;
       AResult := TGpJsValue.MakeString(Out);
@@ -7559,22 +7600,74 @@ procedure TGpJsBuiltins.InstallRegExp;
           out AResult: TGpJsValue): Boolean
         var
           Compiled: TGpJsRegExp;
+          O: IGpJsObject;
+          P: TGpJsProperty;
+          GV: TGpJsValue;
+          Flags: string;
         begin
           AResult := TGpJsValue.MakeUndefined;
-          if not RegExpCompiledOf(AThis, Compiled) then
-            Exit(False);
-          case AKind of
-            0: AResult := TGpJsValue.MakeString(SourceEscaped(Compiled.Pattern));
-            1: AResult := TGpJsValue.MakeString(Compiled.Flags);
-            2: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('g'));
-            3: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('i'));
-            4: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('m'));
-            5: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('s'));
-            6: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('u'));
-            7: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('y'));
-            8: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('d'));
-          end;
           Result := True;
+          // 1. Let R be the this value.
+          // 2. If Type(R) is not Object, throw a TypeError exception.
+          if not AThis.IsObject then
+            Exit(Self.FailWithError('TypeError',
+              'RegExp prototype getter requires an object this value'));
+          if RegExpCompiledOf(AThis, Compiled) then
+          begin
+            case AKind of
+              0: AResult := TGpJsValue.MakeString(SourceEscaped(Compiled.Pattern));
+              1: AResult := TGpJsValue.MakeString(Compiled.Flags);
+              2: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('g'));
+              3: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('i'));
+              4: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('m'));
+              5: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('s'));
+              6: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('u'));
+              7: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('y'));
+              8: AResult := TGpJsValue.MakeBoolean(Compiled.HasFlag('d'));
+            end;
+            Exit;
+          end;
+          // Not a compiled RegExp: RegExp.prototype itself, or a plain object.
+          if TryAsObj(AThis, O) and (O = Self.FRegExpProto) then
+          begin
+            case AKind of
+              0: AResult := TGpJsValue.MakeString('(?:)');
+              1: AResult := TGpJsValue.MakeString('');
+              2, 3, 4, 5, 6, 7, 8: AResult := TGpJsValue.MakeUndefined;
+            end;
+            Exit;
+          end;
+          // Plain object or other non-RegExp object.
+          case AKind of
+            1:
+              // The flags getter reads Get(R, "global") etc. for any object.
+              begin
+                Flags := '';
+                if TryAsObj(AThis, O) then
+                begin
+                  if O.TryGetOwn('global', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 'g';
+                  if O.TryGetOwn('ignoreCase', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 'i';
+                  if O.TryGetOwn('multiline', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 'm';
+                  if O.TryGetOwn('dotAll', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 's';
+                  if O.TryGetOwn('unicode', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 'u';
+                  if O.TryGetOwn('sticky', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 'y';
+                  if O.TryGetOwn('hasIndices', P) and (not P.IsAccessor) and P.Value.ToBoolean then
+                    Flags := Flags + 'd';
+                end;
+                AResult := TGpJsValue.MakeString(Flags);
+              end;
+            else
+              // 3. If R does not have [[OriginalFlags]] and R is not
+              // RegExp.prototype, throw a TypeError exception.
+              Exit(Self.FailWithError('TypeError',
+                'RegExp prototype getter called on a non-RegExp object'));
+          end;
         end, 0),
       TGpJsValue.MakeUndefined, False, True);
   end;
@@ -7597,11 +7690,13 @@ begin
       Result := True;
       PatVal := ArgAt(AArgs, 0);
       FlagsVal := ArgAt(AArgs, 1);
+      // 21.2.3.1: if pattern is a RegExp and flags is undefined, return it
+      // unchanged (the same object).
       if (Length(AArgs) > 0) and RegExpCompiledOf(PatVal, Existing) and
         FlagsVal.IsUndefined then
       begin
-        PatStr := Existing.Pattern;
-        FlagsStr := Existing.Flags;
+        AResult := PatVal;
+        Exit(True);
       end
       else
       begin
@@ -7772,6 +7867,8 @@ begin
       CallArgs: TArray<TGpJsValue>;
       RV: TGpJsValue;
       MatchText: string;
+      HasNamed: Boolean;
+      GroupsObj: IGpJsObject;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not JsToString(ArgAt(AArgs, 0), S) then
@@ -7789,9 +7886,31 @@ begin
       while Compiled.Exec(S, Pos0, False, M) do
       begin
         Out := Out + Copy(S, LastEnd + 1, M.Index - LastEnd);
+        // Build the named-captures object (spec: groups is ObjectCreate(null)).
+        HasNamed := False;
+        for var GN in M.GroupNames do
+          if GN <> '' then
+          begin
+            HasNamed := True;
+            Break;
+          end;
+        if HasNamed then
+        begin
+          GroupsObj := NewPlainObject(nil);
+          for var GI := 0 to High(M.GroupNames) do
+            if M.GroupNames[GI] <> '' then
+              if M.GroupHas[GI] then
+                GroupsObj.DefineOwnProperty(M.GroupNames[GI],
+                  TGpJsValue.MakeString(M.Groups[GI]), True, True, True)
+              else
+                GroupsObj.DefineOwnProperty(M.GroupNames[GI],
+                  TGpJsValue.MakeUndefined, True, True, True);
+        end
+        else
+          GroupsObj := nil;
         if HasFn then
         begin
-          SetLength(CallArgs, 1 + Length(M.Groups) + 2);
+          SetLength(CallArgs, 1 + Length(M.Groups) + 2 + Ord(HasNamed));
           CallArgs[0] := TGpJsValue.MakeString(M.Text);
           for I := 0 to High(M.Groups) do
             if M.GroupHas[I] then
@@ -7800,6 +7919,8 @@ begin
               CallArgs[I + 1] := TGpJsValue.MakeUndefined;
           CallArgs[Length(M.Groups) + 1] := TGpJsValue.MakeNumber(M.Index);
           CallArgs[Length(M.Groups) + 2] := TGpJsValue.MakeString(S);
+          if HasNamed then
+            CallArgs[Length(M.Groups) + 3] := TGpJsValue.MakeObject(GroupsObj);
           if not TGpJsEvaluator.CallFunction(ReplFn, TGpJsValue.MakeUndefined,
             CallArgs, RV) then
             Exit(False);
@@ -7809,7 +7930,7 @@ begin
         end
         else
           Out := Out + GetSubstitution(S, ReplStr, M.Index,
-            Length(M.Text), M.Groups, M.GroupHas);
+            Length(M.Text), M.Groups, M.GroupHas, M.GroupNames, GroupsObj);
         LastEnd := M.Index + Length(M.Text);
         if not Compiled.HasFlag('g') then
           Break;
