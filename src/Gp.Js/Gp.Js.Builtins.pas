@@ -7625,6 +7625,17 @@ begin
       AResult := TGpJsValue.MakeObject(Obj);
     end, 2, True, FFunctionProto);
   FinishCtor(FRegExpCtor, FRegExpProto, FObjectProto);
+  // 22.2.4.1 RegExp[Symbol.species]: accessor returning this (the RegExp ctor).
+  FRegExpCtor.DefineAccessorByKey(GpJsWellKnownSymbol('species'),
+    NativeVal('get [Symbol.species]',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        AResult := AThis;
+        Result := True;
+      end, 0),
+    TGpJsValue.MakeUndefined,
+    False, True);
   RP := FRegExpProto;
   DefGetter('source', 0);
   DefGetter('flags', 1);

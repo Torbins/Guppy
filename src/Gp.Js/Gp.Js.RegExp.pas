@@ -544,7 +544,9 @@ begin
       FreeAll;
       Exit(nil);
     end;
-    if (Peek = Ord(']')) and (not First) then
+    // An empty class `[]` (or `[^]`) is valid: it matches nothing
+    // (everything when negated). Stop at `]` even when no range was read.
+    if Peek = Ord(']') then
       Break;
     if Peek < 0 then
     begin
@@ -829,9 +831,15 @@ begin
         var B := Peek;
         if (B >= Ord('1')) and (B <= Ord('9')) then
         begin
+          // DecimalEscape: greedy digits; a back-reference when the value
+          // denotes an existing capture group (forward references included),
+          // otherwise a legacy octal/identity escape staged below.
           Inc(FPos);
+          var CV := B - Ord('0');
+          while (Peek >= Ord('0')) and (Peek <= Ord('9')) do
+            CV := CV * 10 + (Next - Ord('0'));
           Result := TReNode.Create(reBackref);
-          Result.Capture := B - Ord('0');
+          Result.Capture := CV;
           Exit;
         end;
         if B = Ord('k') then
@@ -1111,7 +1119,7 @@ begin
   Folded := Cp;
   if ACaseI then
     Folded := FoldCp(Cp);
-  for I := 0 to High(Node.Ranges) div 2 do
+  for I := 0 to (Length(Node.Ranges) div 2) - 1 do
   begin
     if (Folded >= Node.Ranges[I * 2]) and (Folded <= Node.Ranges[I * 2 + 1]) then
       Inc(Hit);
@@ -1382,7 +1390,12 @@ begin
         CapStart := FCaps[(GroupIdx - 1) * 2];
         CapEnd := FCaps[(GroupIdx - 1) * 2 + 1];
         if CapStart < 0 then
-          Exit; // uncaptured group: backreference fails
+        begin
+          // Unset capture group (incl. a forward reference) matches the
+          // empty string; it does not fail the match.
+          Result := ACont(APos);
+          Exit;
+        end; // uncaptured group: backreference matches empty
         var Len := CapEnd - CapStart;
         if APos + Len > Length(FCps) then
           Exit;
