@@ -417,6 +417,28 @@ begin
         end;
         ACp := H1 * 16 + H2;
       end;
+    Ord('c'):
+      // \c ControlLetter: A-Z/a-z -> control char 1..26.
+      // In u/v modes \c must be followed by a ControlLetter (else SyntaxError,
+      // \c alone included); outside u/v (Annex B) \c<letter> -> control char,
+      // \c<other> -> legacy literal 'c'.
+      begin
+        var Ctl := Peek;
+        var IsCtl := ((Ctl >= Ord('A')) and (Ctl <= Ord('Z'))) or
+          ((Ctl >= Ord('a')) and (Ctl <= Ord('z')));
+        if IsCtl then
+        begin
+          Inc(FPos);
+          ACp := Ctl and $1F; // 1..26
+        end
+        else if not (FUnicode or FSetMode) then
+          ACp := Ord('c')    // \c<other>: legacy literal 'c' (other unconsumed)
+        else
+        begin
+          FPos := -1;        // \c without ControlLetter in u/v: SyntaxError
+          Exit(False);
+        end;
+      end;
     Ord('u'):
       begin
         if Eat(Ord('{')) then

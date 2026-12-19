@@ -7479,7 +7479,7 @@ begin
       HasNamed := True;
   if HasNamed then
   begin
-    GroupsObj := NewPlainObject(B.ObjectPrototype);
+    GroupsObj := NewPlainObject(nil); // spec: ObjectCreate(*null*) — null prototype
     for I := 0 to High(AMatch.GroupNames) do
       if AMatch.GroupNames[I] <> '' then
       begin
@@ -7491,11 +7491,11 @@ begin
             TGpJsValue.MakeUndefined, True, True, True);
       end;
     ArrObj.DefineOwnProperty('groups', TGpJsValue.MakeObject(GroupsObj),
-      True, False, True);
+      True, True, True);
   end
   else
     ArrObj.DefineOwnProperty('groups', TGpJsValue.MakeUndefined,
-      True, False, True);
+      True, True, True);
 end;
 
 // Shared RegExp exec (spec [[RegExpExec]] staged to branded
