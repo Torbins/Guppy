@@ -2000,7 +2000,7 @@ begin
         end;
       end;
       if not TryAsJsFunction(Current, FuncObj) then
-        Exit;
+        Exit(FailTypeError('... is not a function'));
       if FuncObj.IsClass then
         Exit; // class constructors require new (staged TypeError)
       if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
@@ -2557,7 +2557,7 @@ begin
           end;
         end;
         if not TryAsJsFunction(CallFuncVal, CallFunc) then
-          Exit(False);
+          Exit(FailTypeError('Constructor is not a function'));
         if not CallFunc.IsConstructor then
           Exit(False); // arrows/methods/generators/async/non-constructible natives (staged TypeError)
         NewProto := nil;
@@ -5625,7 +5625,10 @@ begin
   AResult := TGpJsValue.MakeUndefined;
   Result := False;
   if not TryAsJsFunction(Ctor, CtorFunc) then
+  begin
+    FailTypeError('Constructor is not a function');
     Exit;
+  end;
   if not CtorFunc.IsConstructor then
   begin
     FailTypeError('Constructor is not constructible');

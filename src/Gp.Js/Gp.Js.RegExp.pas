@@ -1129,7 +1129,7 @@ function ClassMatches(const Node: TReNode; const Cp: Integer;
   const ACaseI: Boolean): Boolean;
 var
   I: Integer;
-  Hit, Folded: Integer;
+  Hit, Folded, LoCp, HiCp, FoldLo, FoldHi, T: Integer;
 begin
   if Node.PropName <> '' then
   begin
@@ -1143,11 +1143,23 @@ begin
     Folded := FoldCp(Cp);
   for I := 0 to (Length(Node.Ranges) div 2) - 1 do
   begin
-    if (Folded >= Node.Ranges[I * 2]) and (Folded <= Node.Ranges[I * 2 + 1]) then
+    LoCp := Node.Ranges[I * 2];
+    HiCp := Node.Ranges[I * 2 + 1];
+    if (Cp >= LoCp) and (Cp <= HiCp) then
       Inc(Hit);
-    if ACaseI and (Cp <> Folded) and (Cp >= Node.Ranges[I * 2]) and
-      (Cp <= Node.Ranges[I * 2 + 1]) then
-      Inc(Hit);
+    if ACaseI then
+    begin
+      if (Folded >= LoCp) and (Folded <= HiCp) then
+        Inc(Hit);
+      FoldLo := FoldCp(LoCp);
+      FoldHi := FoldCp(HiCp);
+      if FoldLo > FoldHi then
+      begin
+        T := FoldLo; FoldLo := FoldHi; FoldHi := T;
+      end;
+      if (Folded >= FoldLo) and (Folded <= FoldHi) then
+        Inc(Hit);
+    end;
   end;
   if Node.SetDigit and IsDigitCp(Cp) then Inc(Hit);
   if Node.SetNotDigit and (not IsDigitCp(Cp)) then Inc(Hit);

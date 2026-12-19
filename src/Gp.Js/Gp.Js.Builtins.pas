@@ -7695,8 +7695,16 @@ begin
       if (Length(AArgs) > 0) and RegExpCompiledOf(PatVal, Existing) and
         FlagsVal.IsUndefined then
       begin
-        AResult := PatVal;
-        Exit(True);
+        // 21.2.3.1: if pattern is a RegExp and flags is undefined, return it
+        // unchanged only when the active function is pattern's constructor.
+        var PCons: TGpJsValue;
+        var CtorObj: IGpJsObject;
+        if TryAsObj(PatVal, CtorObj) and CtorObj.TryGet('constructor', PCons) and
+          SameValueZero(TGpJsValue.MakeObject(Self.FRegExpCtor), PCons) then
+        begin
+          AResult := PatVal;
+          Exit(True);
+        end;
       end
       else
       begin
