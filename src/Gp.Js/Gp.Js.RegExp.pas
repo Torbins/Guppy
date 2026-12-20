@@ -793,8 +793,56 @@ begin
               IsLook := 4
             else
             begin
+              // Read the group name, processing \uXXXX / \u{...} escapes to
+              // actual code points (raw backslash escapes are kept literal).
               while (Peek >= 0) and (Peek <> Ord('>')) do
-                Name := Name + Char(Next);
+              begin
+                if Peek = Ord('\') then
+                begin
+                  Inc(FPos); // consume backslash
+                  var Esc := Peek;
+                  Inc(FPos); // consume the escape character
+                  if Esc = Ord('u') then
+                  begin
+                    var V: Integer;
+                    if Eat(Ord('{')) then
+                    begin
+                      V := 0;
+                      while (Peek >= 0) and (Peek <> Ord('}')) do
+                      begin
+                        var H := HexVal(Next);
+                        if H < 0 then
+                          Break;
+                        V := V * 16 + H;
+                      end;
+                      Eat(Ord('}'));
+                    end
+                    else
+                    begin
+                      V := 0;
+                      for var J := 0 to 3 do
+                      begin
+                        var H := HexVal(Next);
+                        if H < 0 then
+                          Break;
+                        V := V * 16 + H;
+                      end;
+                    end;
+                    if V <= $FFFF then
+                      Name := Name + Char(V)
+                    else
+                    begin
+                      var SurrogateCP := V - $10000;
+                      Name := Name + Char($D800 + (SurrogateCP shr 10));
+                      Name := Name + Char($DC00 + (SurrogateCP and $3FF));
+                    end;
+                    Continue;
+                  end;
+                  Name := Name + Char(Esc);
+                end
+                else
+                  Name := Name + Char(Next);
+              end;
               if not Eat(Ord('>')) or (Name = '') then
               begin
                 FPos := -1;
@@ -875,15 +923,40 @@ begin
         NextIsDigit := (FPos + 1 < Length(FCps)) and
           (FCps[FPos + 1] >= Ord('0')) and (FCps[FPos + 1] <= Ord('9'));
         // LegacyOctalEscapeSequence / DecimalEscape are Annex B compatibility
+        // LegacyOctalEscapeSequence / DecimalEscape are Annex B compatibility
         // extensions and are not applied in Unicode (u) or Unicode sets (v)
         // mode. \0 not followed by a decimal digit is a valid NullEscape
         // even in u mode.
         if (FUnicode or FSetMode) and (B >= Ord('0')) and (B <= Ord('9')) then
-          if (B <> Ord('0')) or NextIsDigit then
+        begin
+          if B = Ord('0') then
           begin
-            FPos := -1;
-            Exit;
+            // \0 followed by a decimal digit is a legacy octal escape.
+            if NextIsDigit then
+            begin
+              FPos := -1;
+              Exit; // SyntaxError in u/v mode
+            end;
+            // \0 alone is a valid NullEscape (NUL); fall through to ParseEscapeCp.
+          end
+          else
+          begin
+            // \1-\9 (and multi-digit) is a back-reference; only valid when the
+            // referenced capturing group has already been defined.
+            var CV: Int64 := B - Ord('0');
+            var PP := FPos + 1;
+            while (PP < Length(FCps)) and (FCps[PP] >= Ord('0')) and (FCps[PP] <= Ord('9')) do
+            begin
+              CV := CV * 10 + (FCps[PP] - Ord('0'));
+              Inc(PP);
+            end;
+            if CV > FGroupCount then
+            begin
+              FPos := -1;
+              Exit; // SyntaxError in u/v mode
+            end;
           end;
+        end;
         if (B >= Ord('1')) and (B <= Ord('9')) then
         begin
           // DecimalEscape: greedy digits; a back-reference when the value
