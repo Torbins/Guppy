@@ -1023,13 +1023,15 @@ begin
     begin
       var Save := FPos;
       Inc(FPos);
-      var N1 := 0;
+      var N1: Int64 := 0;
       var Any1 := False;
       while IsDigitCp(Peek) do
       begin
         N1 := N1 * 10 + (Next - Ord('0'));
         Any1 := True;
       end;
+      if N1 > High(Integer) then
+        N1 := High(Integer); // clamp huge quantifiers; engines cannot iterate that far
       if not Any1 then
       begin
         // '{' that does not start a quantifier.
@@ -1043,23 +1045,25 @@ begin
       end;
       if Eat(Ord('}')) then
       begin
-        MinC := N1; MaxC := N1;
+        MinC := Integer(N1); MaxC := Integer(N1);
       end
       else if Eat(Ord(',')) then
       begin
         if Eat(Ord('}')) then
         begin
-          MinC := N1; MaxC := -1;
+          MinC := Integer(N1); MaxC := -1;
         end
         else
         begin
-          var N2 := 0;
+          var N2: Int64 := 0;
           var Any2 := False;
           while IsDigitCp(Peek) do
           begin
             N2 := N2 * 10 + (Next - Ord('0'));
             Any2 := True;
           end;
+          if N2 > High(Integer) then
+            N2 := High(Integer);
           if Any2 and Eat(Ord('}')) then
           begin
             if N2 < N1 then
@@ -1067,7 +1071,7 @@ begin
               FPos := -1;
               Exit;
             end;
-            MinC := N1; MaxC := N2;
+            MinC := Integer(N1); MaxC := Integer(N2);
           end
           else
           begin
