@@ -3068,6 +3068,14 @@ begin
             NormFlags := NormFlags + FC2;
         LitObj.DefineOwnProperty('flags', TGpJsValue.MakeString(NormFlags), True, False, True);
         LitObj.DefineOwnProperty('lastIndex', TGpJsValue.MakeNumber(0), True, False, False);
+        // RegExp instances expose the flag properties as own non-writable
+        // data properties (shadowing the prototype accessors).
+        LitObj.DefineOwnProperty('global', TGpJsValue.MakeBoolean(CompiledRe.HasFlag('g')),
+          False, False, True);
+        LitObj.DefineOwnProperty('ignoreCase', TGpJsValue.MakeBoolean(CompiledRe.HasFlag('i')),
+          False, False, True);
+        LitObj.DefineOwnProperty('multiline', TGpJsValue.MakeBoolean(CompiledRe.HasFlag('m')),
+          False, False, True);
         Value := TGpJsValue.MakeObject(LitObj);
       end;
     gpJsNodeMember:

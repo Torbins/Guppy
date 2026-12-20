@@ -7740,6 +7740,14 @@ begin
       Obj.SetInternalData(Compiled);
       Obj.DefineOwnProperty('lastIndex', TGpJsValue.MakeNumber(0),
         True, False, False);
+      // RegExp instances expose the flag properties as own non-writable
+      // data properties (shadowing the prototype accessors).
+      Obj.DefineOwnProperty('global', TGpJsValue.MakeBoolean(Compiled.HasFlag('g')),
+        False, False, True);
+      Obj.DefineOwnProperty('ignoreCase', TGpJsValue.MakeBoolean(Compiled.HasFlag('i')),
+        False, False, True);
+      Obj.DefineOwnProperty('multiline', TGpJsValue.MakeBoolean(Compiled.HasFlag('m')),
+        False, False, True);
       AResult := TGpJsValue.MakeObject(Obj);
     end, 2, True, FFunctionProto);
   FinishCtor(FRegExpCtor, FRegExpProto, FObjectProto);
