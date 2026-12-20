@@ -380,7 +380,17 @@ begin
     Ord('t'): ACp := 9;
     Ord('f'): ACp := 12;
     Ord('v'): ACp := 11;
-    Ord('0'): ACp := 0;
+    Ord('0'):
+      begin
+        ACp := 0;
+        // \0 followed by a decimal digit is a legacy octal escape, not
+        // allowed in Unicode (u) or Unicode sets (v) mode.
+        if (FUnicode or FSetMode) and (Peek >= Ord('0')) and (Peek <= Ord('9')) then
+        begin
+          FPos := -1;
+          Exit(False);
+        end;
+      end;
     Ord('p'), Ord('P'):
       begin
         if not (FUnicode or FSetMode) then
@@ -627,6 +637,16 @@ begin
     end;
     if LoSet <> 0 then
     begin
+      // In unicode mode, a CharacterClassEscape cannot be a range boundary:
+      // \d-a (left side) is a SyntaxError. The right side ([a-\d]) is
+      // rejected below in the range handler when SetKind <> 0.
+      if (FUnicode or FSetMode) and (Peek = Ord('-')) and
+        (FPos + 1 < Length(FCps)) and (FCps[FPos + 1] <> Ord(']')) then
+      begin
+        FPos := -1;
+        FreeAll;
+        Exit(nil);
+      end;
       case LoSet of
         1: Leaf.SetDigit := True;
         2: Leaf.SetNotDigit := True;
@@ -851,6 +871,19 @@ begin
       begin
         var SavePos := FPos;
         var B := Peek;
+        var NextIsDigit: Boolean;
+        NextIsDigit := (FPos + 1 < Length(FCps)) and
+          (FCps[FPos + 1] >= Ord('0')) and (FCps[FPos + 1] <= Ord('9'));
+        // LegacyOctalEscapeSequence / DecimalEscape are Annex B compatibility
+        // extensions and are not applied in Unicode (u) or Unicode sets (v)
+        // mode. \0 not followed by a decimal digit is a valid NullEscape
+        // even in u mode.
+        if (FUnicode or FSetMode) and (B >= Ord('0')) and (B <= Ord('9')) then
+          if (B <> Ord('0')) or NextIsDigit then
+          begin
+            FPos := -1;
+            Exit;
+          end;
         if (B >= Ord('1')) and (B <= Ord('9')) then
         begin
           // DecimalEscape: greedy digits; a back-reference when the value
