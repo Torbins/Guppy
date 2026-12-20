@@ -1352,7 +1352,12 @@ begin
       end;
     if MatchNode(Node.Child, APos, ChildCont) then
       Exit(True);
-    RestoreCaps(Saved);
+    // A min=0 repeat that matched zero iterations (empty match) leaves the
+    // child's capturing groups unset (reGroup cleared them). Restoring the
+    // pre-iteration captures would resurrect stale values from an earlier
+    // iteration of an enclosing repeat, so keep the empty-match state.
+    if not ((ACount = 0) and (Node.MinCount = 0)) then
+      RestoreCaps(Saved);
   end;
   if (not Node.Lazy) and (ACount >= Node.MinCount) then
     Exit(ACont(APos));
@@ -1449,11 +1454,13 @@ begin
         begin
           var CapIdx := Node.Capture;
           var StartPos := APos;
+          var ChildOk := False; // True only if the group's child matched
           Result := MatchAlt(Node.Child, APos,
             function(AEndPos: Integer): Boolean
             var
               OldStart, OldEnd: Integer;
             begin
+              ChildOk := True;
               OldStart := Self.FCaps[(CapIdx - 1) * 2];
               OldEnd := Self.FCaps[(CapIdx - 1) * 2 + 1];
               Self.FCaps[(CapIdx - 1) * 2] := StartPos;
@@ -1461,10 +1468,19 @@ begin
               Result := ACont(AEndPos);
               if not Result then
               begin
+                // Backtrack: the group tentatively took part, restore its
+                // previous capture (a higher repeat restores on failure).
                 Self.FCaps[(CapIdx - 1) * 2] := OldStart;
                 Self.FCaps[(CapIdx - 1) * 2 + 1] := OldEnd;
               end;
             end);
+          if not ChildOk then
+          begin
+            // The group's child did not match, so this group did not take
+            // part in this attempt: its capture is undefined (-1).
+            Self.FCaps[(CapIdx - 1) * 2] := -1;
+            Self.FCaps[(CapIdx - 1) * 2 + 1] := -1;
+          end;
         end
         else
           Result := MatchAlt(Node.Child, APos, ACont);
