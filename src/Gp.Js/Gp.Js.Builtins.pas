@@ -7552,6 +7552,7 @@ var
   Start: Integer;
   LV: TGpJsValue;
   D: Double;
+  Global, Sticky: Boolean;
 begin
   AResult := TGpJsValue.MakeNull;
   AMatched := False;
@@ -7559,34 +7560,47 @@ begin
   if not RegExpCompiledOf(AThis, Compiled) then
     Exit;
   TryAsObj(AThis, O);
+  // 21.2.5.2.2: always ToLength(Get(R, "lastIndex")), regardless of flags.
   Start := 0;
-  if Compiled.HasFlag('g') or Compiled.HasFlag('y') then
+  if O.TryGet('lastIndex', LV) then
   begin
-    if O.TryGet('lastIndex', LV) then
-    begin
-      if not JsToNumber(LV, D) then
-        Exit(False);
-      if IsNan(D) then
-        Start := 0
-      else
-        Start := Trunc(D);
-      if Start < 0 then
-        Start := 0;
-    end;
+    if not JsToNumber(LV, D) then
+      Exit(False);
+    if IsNan(D) then
+      Start := 0
+    else if D > High(Integer) then
+      Start := High(Integer) // ToLength clamps to 2^53-1; any value > string length
+    else if D < 0 then      // is out of range and handled below.
+      Start := 0
+    else
+      Start := Trunc(D);
   end;
-  if Compiled.Exec(ASubject, Start, Compiled.HasFlag('y'), M) then
+  Global := Compiled.HasFlag('g');
+  Sticky := Compiled.HasFlag('y');
+  // 8.a: if lastIndex > length and (global or sticky), reset lastIndex to 0.
+  if Start > Length(ASubject) then
+  begin
+    if Global or Sticky then
+      if not O.SetProperty('lastIndex', TGpJsValue.MakeNumber(0)) then
+        Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
+    Result := True;
+    Exit;
+  end;
+  if Compiled.Exec(ASubject, Start, Sticky, M) then
   begin
     AMatched := True;
     AResult := MakeMatchArray(B, M, ASubject);
-    if Compiled.HasFlag('g') or Compiled.HasFlag('y') then
-      O.SetProperty('lastIndex',
-        TGpJsValue.MakeNumber(M.Index + Length(M.Text)));
+    if Global or Sticky then
+      if not O.SetProperty('lastIndex',
+        TGpJsValue.MakeNumber(M.Index + Length(M.Text))) then
+        Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
     Result := True;
   end
   else
   begin
-    if Compiled.HasFlag('g') or Compiled.HasFlag('y') then
-      O.SetProperty('lastIndex', TGpJsValue.MakeNumber(0));
+    if Global or Sticky then
+      if not O.SetProperty('lastIndex', TGpJsValue.MakeNumber(0)) then
+        Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
     Result := True;
   end;
 end;
