@@ -2559,7 +2559,7 @@ begin
         if not TryAsJsFunction(CallFuncVal, CallFunc) then
           Exit(FailTypeError('Constructor is not a function'));
         if not CallFunc.IsConstructor then
-          Exit(False); // arrows/methods/generators/async/non-constructible natives (staged TypeError)
+          Exit(FailTypeError('Object is not a constructor')); // arrows/non-methods/generators/non-constructible natives
         NewProto := nil;
         if CallFunc.TryGet('prototype', LitVal) then
           TryAsJsObject(LitVal, NewProto);
