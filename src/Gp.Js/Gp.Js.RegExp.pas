@@ -71,7 +71,8 @@ implementation
 
 uses
   System.Classes,
-  System.Character;
+  System.Character,
+  Gp.Unicode;
 
 // The AST types are implementation-private; interface signatures
 // use TObject and are cast at the implementation seam.
@@ -313,6 +314,80 @@ begin
     if (C >= 'A') and (C <= 'Z') then
       C := Char(Ord(C) + 32);
     Result := Result + C;
+  end;
+end;
+
+// A RegExp named-capture GroupSpecifier must be an IdentifierName:
+// first code point ID_Start ($, _, or Unicode ID_Start), subsequent
+// code points ID_Continue (additionally $, _, U+200C, U+200D).
+function IsIDStartCP(const ACp: Cardinal): Boolean; inline;
+begin
+  Result := (ACp = Ord('$')) or (ACp = Ord('_')) or
+    TGpUnicode.IsIDStartCodePoint(ACp);
+end;
+
+function IsIDPartCP(const ACp: Cardinal): Boolean; inline;
+begin
+  Result := (ACp = Ord('$')) or (ACp = $200C) or (ACp = $200D) or
+    TGpUnicode.IsIDContinueCodePoint(ACp);
+end;
+
+function DecodeCpAt(const S: string; var APos: Integer; out ACp: Cardinal): Boolean;
+var
+  Lo: Integer;
+begin
+  Result := False;
+  ACp := 0;
+  if (APos < 1) or (APos > Length(S)) then
+    Exit;
+  ACp := Ord(S[APos]);
+  if (ACp >= $D800) and (ACp <= $DBFF) and (APos < Length(S)) then
+  begin
+    Lo := Ord(S[APos + 1]);
+    if (Lo >= $DC00) and (Lo <= $DFFF) then
+    begin
+      ACp := $10000 + ((ACp - $D800) shl 10) + (Lo - $DC00);
+      Inc(APos);
+    end;
+  end;
+  Result := True;
+end;
+
+function IsValidIdentifierName(const S: string): Boolean;
+var
+  P: Integer;
+  Cp: Cardinal;
+begin
+  Result := False;
+  if S = '' then
+    Exit;
+  P := 1;
+  if not DecodeCpAt(S, P, Cp) then
+    Exit;
+  if not IsIDStartCP(Cp) then
+    Exit;
+  Inc(P);
+  while P <= Length(S) do
+  begin
+    if not DecodeCpAt(S, P, Cp) then
+      Exit;
+    if not IsIDPartCP(Cp) then
+      Exit;
+    Inc(P);
+  end;
+  Result := True;
+end;
+
+// Append code point ACp as UTF-16 (surrogate pair for supplementary planes).
+procedure AppendCp(var AName: string; const ACp: Integer); inline;
+begin
+  if ACp <= $FFFF then
+    AName := AName + Char(ACp)
+  else
+  begin
+    var SurrogateCP := ACp - $10000;
+    AName := AName + Char($D800 + (SurrogateCP shr 10));
+    AName := AName + Char($DC00 + (SurrogateCP and $3FF));
   end;
 end;
 
@@ -841,9 +916,10 @@ begin
                   Name := Name + Char(Esc);
                 end
                 else
-                  Name := Name + Char(Next);
+                  AppendCp(Name, Next);
               end;
-              if not Eat(Ord('>')) or (Name = '') then
+              if not Eat(Ord('>')) or (Name = '') or
+                not IsValidIdentifierName(Name) then
               begin
                 FPos := -1;
                 Exit;
