@@ -242,7 +242,8 @@ end;
 procedure FinishCtor(const ACtor: IGpJsObject; const AProto: IGpJsObject;
   const AProtoParent: IGpJsObject);
 begin
-  DefData(ACtor, 'prototype', TGpJsValue.MakeObject(AProto), True, False, False);
+  // All built-in constructor `.prototype` properties are non-writable per spec.
+  DefData(ACtor, 'prototype', TGpJsValue.MakeObject(AProto), False, False, False);
   if AProtoParent <> nil then
     AProto.TrySetPrototype(AProtoParent);
   DefData(AProto, 'constructor', TGpJsValue.MakeObject(ACtor), True, False, True);
@@ -8068,9 +8069,7 @@ begin
         Sticky.Free;
       end;
     end, 2);
-  RP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('RegExp'), True, False, True);
-end;
+  end;
 
 // ---- Date helpers (44.f) ----
 
