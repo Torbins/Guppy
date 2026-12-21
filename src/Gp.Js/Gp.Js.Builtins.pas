@@ -48,6 +48,7 @@ type
     FErrorProto: IGpJsObject;
     FRegExpCtor: IGpJsObject;
     FRegExpProto: IGpJsObject;
+    FRegExpExecNative: TGpJsValue; // native RegExp.prototype.exec, for override detection
     FMapCtor: IGpJsObject;
     FMapProto: IGpJsObject;
     FSetCtor: IGpJsObject;
@@ -7553,6 +7554,15 @@ var
   LV: TGpJsValue;
   D: Double;
   Global, Sticky: Boolean;
+  ExecVal: TGpJsValue;
+  ExecFn: TGpJsFunction;
+  CallArgs: TArray<TGpJsValue>;
+  ExecRes: TGpJsValue;
+  ExecObj: IGpJsObject;
+  NativeExecObj: IGpJsObject;
+  ExecObjValue: IGpJsObject;
+  MatchLen: Integer;
+  MatchText: string;
 begin
   AResult := TGpJsValue.MakeNull;
   AMatched := False;
@@ -7569,8 +7579,8 @@ begin
     if IsNan(D) then
       Start := 0
     else if D > High(Integer) then
-      Start := High(Integer) // ToLength clamps to 2^53-1; any value > string length
-    else if D < 0 then      // is out of range and handled below.
+      Start := High(Integer)
+    else if D < 0 then
       Start := 0
     else
       Start := Trunc(D);
@@ -7586,6 +7596,45 @@ begin
     Result := True;
     Exit;
   end;
+  // Per spec, RegExpExec calls R.exec(S). If exec is overridden (not the
+  // native RegExp.prototype.exec), invoke the override and use its return
+  // value directly as the match result. Otherwise use the compiled matcher.
+  ExecVal := TGpJsValue.MakeUndefined;
+  if O.TryGet('exec', ExecVal) and TryAsFunc(ExecVal, ExecFn) then
+  begin
+    TryAsObj(ExecVal, ExecObjValue);
+    TryAsObj(B.FRegExpExecNative, NativeExecObj);
+    if ExecObjValue <> NativeExecObj then
+    begin
+      // exec is overridden: call it and use its return value directly.
+      CallArgs := nil;
+      SetLength(CallArgs, 1);
+      CallArgs[0] := TGpJsValue.MakeString(ASubject);
+      if not TGpJsEvaluator.CallFunction(ExecFn, AThis, CallArgs, ExecRes) then
+        Exit(False);
+      if not ExecRes.IsObject then
+        Exit(B.FailWithError('TypeError', 'RegExp exec must return an object'));
+      AMatched := True;
+      AResult := ExecRes;
+      if Global or Sticky then
+      begin
+        MatchLen := 0;
+        if TryAsObj(ExecRes, ExecObj) then
+        begin
+          if ExecObj.TryGet('index', LV) and JsToNumber(LV, D) then
+            Start := Trunc(D);
+          if ExecObj.TryGet('0', LV) and JsToString(LV, MatchText) then
+            MatchLen := Length(MatchText);
+        end;
+        if not O.SetProperty('lastIndex',
+          TGpJsValue.MakeNumber(Start + MatchLen)) then
+          Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
+      end;
+      Result := True;
+      Exit;
+    end;
+  end;
+  // Native exec: use the compiled matcher directly.
   if Compiled.Exec(ASubject, Start, Sticky, M) then
   begin
     AMatched := True;
@@ -7784,6 +7833,10 @@ begin
         Exit(False);
       Result := DoRegExpExec(Self, AThis, S, AResult, Matched);
     end, 1);
+  // Keep a reference to the native exec so DoRegExpExec can detect when a
+  // subclass overrides RegExp.prototype.exec (and must call the override
+  // instead of the compiled matcher).
+  FRegExpProto.TryGet('exec', FRegExpExecNative);
   DefMethod(RP, 'test',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean

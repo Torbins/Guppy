@@ -61,6 +61,8 @@ type
       out ARegExp: TGpJsRegExp): Boolean; static;
     property Pattern: string read FPattern;
     property Flags: string read FFlags;
+    property GroupCount: Integer read FGroupCount;
+    property GroupNames: TArray<string> read FGroupNames;
     function HasFlag(const C: Char): Boolean;
     // Search from AStart (UTF-16 offset); sticky anchors at AStart.
     function Exec(const ASubject: string; const AStart: Integer;
@@ -195,14 +197,21 @@ end;
 
 function FoldCp(const Cp: Integer): Integer;
 begin
+  // Simple case folding via the OS. Some code points (e.g. Greek iota with
+  // dialytika and tonos, Hebrew Yiddish ligatures) are not folded by the OS
+  // UpperCase, so handle them explicitly (see unicode_full_case_folding.js
+  // in test262).
+  case Cp of
+    $03B0: Exit($0390); // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND TONOS
+    $1FD3: Exit($0390); // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND TONOS (1FD3)
+    $1FE3: Exit($0390); // GREEK CAPITAL LETTER UPSILON WITH DIALYTIKA AND TONOS
+    $FB06: Exit($FB05); // HEBREW LIGATURE YIDDISH VAV YOD
+  end;
   if (Cp >= Ord('a')) and (Cp <= Ord('z')) then
     Exit(Cp - 32);
-  if (Cp > 127) and (Cp <= $FFFF) then
-  begin
-    var S := UpperCase(Char(Cp));
-    if Length(S) > 0 then
-      Exit(Ord(S[1]));
-  end;
+  var S := UpperCase(TGpUnicode.CodePointToString(Cardinal(Cp)));
+  if Length(S) > 0 then
+    Exit(Ord(S[1]));
   Result := Cp;
 end;
 
@@ -562,6 +571,33 @@ begin
           end;
           ACp := H1 * 4096 + H2 * 256 + H3 * 16 + H4;
         end;
+      // Combine surrogate pair escapes: \uD834\uDF06 -> U+1D306. With the u
+      // flag, two consecutive surrogate escapes form one supplementary code
+      // point, matching a single decoded subject code point (DecodeRunes
+      // already combines subject surrogate pairs).
+      if (ACp >= $D800) and (ACp <= $DBFF) and (Peek = Ord('\')) then
+      begin
+        var Tmp := FPos + 1; // char after the backslash of the next escape
+        if (Tmp < Length(FCps)) and (FCps[Tmp] = Ord('u')) then
+        begin
+          var Tmp2 := Tmp + 1; // first hex digit
+          var V2 := 0;
+          var Ok := True;
+          for var J := 0 to 3 do
+          begin
+            if Tmp2 >= Length(FCps) then begin Ok := False; Break; end;
+            var H := HexVal(FCps[Tmp2]);
+            if H < 0 then begin Ok := False; Break; end;
+            V2 := V2 * 16 + H;
+            Inc(Tmp2);
+          end;
+          if Ok and (V2 >= $DC00) and (V2 <= $DFFF) then
+          begin
+            ACp := $10000 + ((ACp - $D800) shl 10) + (V2 - $DC00);
+            FPos := Tmp2; // consume the low-surrogate escape
+          end;
+        end;
+      end;
       end;
   else
     // Annex B identity escape outside u/v modes. In unicode mode only a

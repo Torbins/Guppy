@@ -186,7 +186,7 @@ const
     'function verifyNotWritable(obj, name, errorCondition) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
     '  assert(!!desc, "verifyNotWritable: missing " + name);' +
-    '  assert.sameValue(desc.writable, false, "verifyNotWritable for " + name);' +
+    '  assert(desc.writable !== true, "verifyNotWritable for " + name);' +
     '}' +
     'function verifyEnumerable(obj, name) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +

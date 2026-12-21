@@ -3267,12 +3267,13 @@ begin
     Prog := MakeNode(gpJsNodeProgram);
   // Directive prologue: leading bare string-literal statements; a
   // 'use strict' directive enables strict mode for the whole program.
+  // String literals in the prologue are still parsed as ExpressionStatement
+  // nodes so their value contributes to the completion value (e.g. eval('"g"')).
   while IsLeadingDirective(S) do
   begin
     if (Current(S).StringValue = 'use strict') and (not Current(S).HasEscape) then
       S.StrictMode := True;
-    Advance(S);
-    ExpectSemicolon(S);
+    AddChild(Prog, ParseStatement(S));
     if S.Failed then
       Break;
   end;
