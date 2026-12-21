@@ -7554,6 +7554,7 @@ var
   LV: TGpJsValue;
   D: Double;
   Global, Sticky: Boolean;
+  ExecOverridden: Boolean;
   ExecVal: TGpJsValue;
   ExecFn: TGpJsFunction;
   CallArgs: TArray<TGpJsValue>;
@@ -7567,9 +7568,9 @@ begin
   AResult := TGpJsValue.MakeNull;
   AMatched := False;
   Result := False;
-  if not RegExpCompiledOf(AThis, Compiled) then
-    Exit;
   TryAsObj(AThis, O);
+  if not (O <> nil) then
+    Exit;
   // 21.2.5.2.2: always ToLength(Get(R, "lastIndex")), regardless of flags.
   Start := 0;
   if O.TryGet('lastIndex', LV) then
@@ -7585,6 +7586,69 @@ begin
     else
       Start := Trunc(D);
   end;
+  // Determine whether exec is overridden *before* requiring a compiled
+  // matcher: a subclass (e.g. new FakeRegExp()) may override exec without
+  // any compiled pattern, and RegExpBuiltinExec must call the override.
+  ExecOverridden := False;
+  ExecVal := TGpJsValue.MakeUndefined;
+  if O.TryGet('exec', ExecVal) and TryAsFunc(ExecVal, ExecFn) then
+  begin
+    TryAsObj(ExecVal, ExecObjValue);
+    TryAsObj(B.FRegExpExecNative, NativeExecObj);
+    ExecOverridden := ExecObjValue <> NativeExecObj;
+  end;
+  if ExecOverridden then
+  begin
+    // Overridden exec: call it directly; no compiled matcher required.
+    if RegExpCompiledOf(AThis, Compiled) then
+    begin
+      Global := Compiled.HasFlag('g');
+      Sticky := Compiled.HasFlag('y');
+    end
+    else
+    begin
+      Compiled := nil;
+      Global := False;
+      Sticky := False;
+    end;
+    // 8.a: if lastIndex > length and (global or sticky), reset lastIndex to 0.
+    if Start > Length(ASubject) then
+    begin
+      if Global or Sticky then
+        if not O.SetProperty('lastIndex', TGpJsValue.MakeNumber(0)) then
+          Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
+      Result := True;
+      Exit;
+    end;
+    CallArgs := nil;
+    SetLength(CallArgs, 1);
+    CallArgs[0] := TGpJsValue.MakeString(ASubject);
+    if not TGpJsEvaluator.CallFunction(ExecFn, AThis, CallArgs, ExecRes) then
+      Exit(False);
+    if not ExecRes.IsObject then
+      Exit(B.FailWithError('TypeError', 'RegExp exec must return an object'));
+    AMatched := True;
+    AResult := ExecRes;
+    if Global or Sticky then
+    begin
+      MatchLen := 0;
+      if TryAsObj(ExecRes, ExecObj) then
+      begin
+        if ExecObj.TryGet('index', LV) and JsToNumber(LV, D) then
+          Start := Trunc(D);
+        if ExecObj.TryGet('0', LV) and JsToString(LV, MatchText) then
+          MatchLen := Length(MatchText);
+      end;
+      if not O.SetProperty('lastIndex',
+        TGpJsValue.MakeNumber(Start + MatchLen)) then
+        Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
+    end;
+    Result := True;
+    Exit;
+  end;
+  // Native exec path: requires a compiled matcher.
+  if not RegExpCompiledOf(AThis, Compiled) then
+    Exit;
   Global := Compiled.HasFlag('g');
   Sticky := Compiled.HasFlag('y');
   // 8.a: if lastIndex > length and (global or sticky), reset lastIndex to 0.
@@ -7595,44 +7659,6 @@ begin
         Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
     Result := True;
     Exit;
-  end;
-  // Per spec, RegExpExec calls R.exec(S). If exec is overridden (not the
-  // native RegExp.prototype.exec), invoke the override and use its return
-  // value directly as the match result. Otherwise use the compiled matcher.
-  ExecVal := TGpJsValue.MakeUndefined;
-  if O.TryGet('exec', ExecVal) and TryAsFunc(ExecVal, ExecFn) then
-  begin
-    TryAsObj(ExecVal, ExecObjValue);
-    TryAsObj(B.FRegExpExecNative, NativeExecObj);
-    if ExecObjValue <> NativeExecObj then
-    begin
-      // exec is overridden: call it and use its return value directly.
-      CallArgs := nil;
-      SetLength(CallArgs, 1);
-      CallArgs[0] := TGpJsValue.MakeString(ASubject);
-      if not TGpJsEvaluator.CallFunction(ExecFn, AThis, CallArgs, ExecRes) then
-        Exit(False);
-      if not ExecRes.IsObject then
-        Exit(B.FailWithError('TypeError', 'RegExp exec must return an object'));
-      AMatched := True;
-      AResult := ExecRes;
-      if Global or Sticky then
-      begin
-        MatchLen := 0;
-        if TryAsObj(ExecRes, ExecObj) then
-        begin
-          if ExecObj.TryGet('index', LV) and JsToNumber(LV, D) then
-            Start := Trunc(D);
-          if ExecObj.TryGet('0', LV) and JsToString(LV, MatchText) then
-            MatchLen := Length(MatchText);
-        end;
-        if not O.SetProperty('lastIndex',
-          TGpJsValue.MakeNumber(Start + MatchLen)) then
-          Exit(B.FailWithError('TypeError', 'lastIndex is non-writable'));
-      end;
-      Result := True;
-      Exit;
-    end;
   end;
   // Native exec: use the compiled matcher directly.
   if Compiled.Exec(ASubject, Start, Sticky, M) then
@@ -7943,68 +7969,102 @@ begin
     var
       S, ReplStr, Out: string;
       Compiled: TGpJsRegExp;
-      M: TGpJsRegExpMatch;
+      O: IGpJsObject;
       ReplFn: TGpJsFunction;
       HasFn: Boolean;
       ReplVal: TGpJsValue;
-      Pos0, LastEnd, I: Integer;
+      LastEnd, I, MIndex: Integer;
       CallArgs: TArray<TGpJsValue>;
       RV: TGpJsValue;
       MatchText: string;
-      HasNamed: Boolean;
       GroupsObj: IGpJsObject;
+      MatchResult: TGpJsValue;
+      AMatched: Boolean;
+      MatchObj: IGpJsObject;
+      M0Val, IdxVal, GroupsVal, CapVal: TGpJsValue;
+      D: Double;
+      GlobalFlag: Boolean;
+      MatchLen: Integer;
+      ACaptures: TArray<string>;
+      ACaptureHas: TArray<Boolean>;
+      CapStr: string;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not JsToString(ArgAt(AArgs, 0), S) then
         Exit(False);
-      if not RegExpCompiledOf(AThis, Compiled) then
-        Exit(False);
+      TryAsObj(AThis, O);
       ReplVal := ArgAt(AArgs, 1);
       HasFn := TryAsFunc(ReplVal, ReplFn);
       if not HasFn then
         if not JsToString(ReplVal, ReplStr) then
           Exit(False);
       Out := '';
-      Pos0 := 0;
       LastEnd := 0;
-      while Compiled.Exec(S, Pos0, False, M) do
+      // Global flag only matters for compiled RegExps; an overridden exec on
+      // a subclass (e.g. new FakeRegExp()) is not global unless it has 'g'.
+      if RegExpCompiledOf(AThis, Compiled) then
+        GlobalFlag := Compiled.HasFlag('g')
+      else
+        GlobalFlag := False;
+      while True do
       begin
-        Out := Out + Copy(S, LastEnd + 1, M.Index - LastEnd);
-        // Build the named-captures object (spec: groups is ObjectCreate(null)).
-        HasNamed := False;
-        for var GN in M.GroupNames do
-          if GN <> '' then
-          begin
-            HasNamed := True;
-            Break;
-          end;
-        if HasNamed then
+        // RegExpBuiltinExec: honor an overridden exec (e.g. a RegExp subclass
+        // whose exec returns a custom match result with its own groups).
+        if not DoRegExpExec(Self, AThis, S, MatchResult, AMatched) then Exit(False);
+        if not AMatched then Break;
+        if not TryAsObj(MatchResult, MatchObj) then
+          Exit(Self.FailWithError('TypeError', 'RegExp exec must return an object'));
+        // matched text (result[0])
+        if not MatchObj.TryGet('0', M0Val) or
+          not JsToString(M0Val, MatchText) then
+          Exit(Self.FailWithError('TypeError', 'RegExp exec result has no matched text'));
+        MatchLen := Length(MatchText);
+        // result.index
+        MIndex := 0;
+        if MatchObj.TryGet('index', IdxVal) and JsToNumber(IdxVal, D) then
+          MIndex := Trunc(D);
+        // result.groups (object or nil) for $<name> substitution.
+        GroupsObj := nil;
+        if MatchObj.TryGet('groups', GroupsVal) and GroupsVal.IsObject then
+          TryAsObj(GroupsVal, GroupsObj);
+        // numbered captures result[1..result.length-1].
+        ACaptures := nil;
+        ACaptureHas := nil;
+        I := 1;
+        while True do
         begin
-          GroupsObj := NewPlainObject(nil);
-          for var GI := 0 to High(M.GroupNames) do
-            if M.GroupNames[GI] <> '' then
-              if M.GroupHas[GI] then
-                GroupsObj.DefineOwnProperty(M.GroupNames[GI],
-                  TGpJsValue.MakeString(M.Groups[GI]), True, True, True)
-              else
-                GroupsObj.DefineOwnProperty(M.GroupNames[GI],
-                  TGpJsValue.MakeUndefined, True, True, True);
-        end
-        else
-          GroupsObj := nil;
+          if not MatchObj.TryGet(IntToStr(I), CapVal) then Break;
+          if CapVal.IsUndefined then
+          begin
+            SetLength(ACaptures, Length(ACaptures) + 1);
+            ACaptures[High(ACaptures)] := '';
+            SetLength(ACaptureHas, Length(ACaptureHas) + 1);
+            ACaptureHas[High(ACaptureHas)] := False;
+          end
+          else
+          begin
+            if not JsToString(CapVal, CapStr) then Exit(False);
+            SetLength(ACaptures, Length(ACaptures) + 1);
+            ACaptures[High(ACaptures)] := CapStr;
+            SetLength(ACaptureHas, Length(ACaptureHas) + 1);
+            ACaptureHas[High(ACaptureHas)] := True;
+          end;
+          Inc(I);
+        end;
+        Out := Out + Copy(S, LastEnd + 1, MIndex - LastEnd);
         if HasFn then
         begin
-          SetLength(CallArgs, 1 + Length(M.Groups) + 2 + Ord(HasNamed));
-          CallArgs[0] := TGpJsValue.MakeString(M.Text);
-          for I := 0 to High(M.Groups) do
-            if M.GroupHas[I] then
-              CallArgs[I + 1] := TGpJsValue.MakeString(M.Groups[I])
+          SetLength(CallArgs, 1 + Length(ACaptures) + 2 + Ord(GroupsObj <> nil));
+          CallArgs[0] := TGpJsValue.MakeString(MatchText);
+          for I := 0 to High(ACaptures) do
+            if ACaptureHas[I] then
+              CallArgs[I + 1] := TGpJsValue.MakeString(ACaptures[I])
             else
               CallArgs[I + 1] := TGpJsValue.MakeUndefined;
-          CallArgs[Length(M.Groups) + 1] := TGpJsValue.MakeNumber(M.Index);
-          CallArgs[Length(M.Groups) + 2] := TGpJsValue.MakeString(S);
-          if HasNamed then
-            CallArgs[Length(M.Groups) + 3] := TGpJsValue.MakeObject(GroupsObj);
+          CallArgs[Length(ACaptures) + 1] := TGpJsValue.MakeNumber(MIndex);
+          CallArgs[Length(ACaptures) + 2] := TGpJsValue.MakeString(S);
+          if GroupsObj <> nil then
+            CallArgs[Length(ACaptures) + 3] := TGpJsValue.MakeObject(GroupsObj);
           if not TGpJsEvaluator.CallFunction(ReplFn, TGpJsValue.MakeUndefined,
             CallArgs, RV) then
             Exit(False);
@@ -8013,17 +8073,18 @@ begin
           Out := Out + MatchText;
         end
         else
-          Out := Out + GetSubstitution(S, ReplStr, M.Index,
-            Length(M.Text), M.Groups, M.GroupHas, M.GroupNames, GroupsObj);
-        LastEnd := M.Index + Length(M.Text);
-        if not Compiled.HasFlag('g') then
-          Break;
-        if Length(M.Text) = 0 then
-          Pos0 := M.Index + 1
-        else
-          Pos0 := LastEnd;
-        if Pos0 > Length(S) then
-          Break;
+          Out := Out + GetSubstitution(S, ReplStr, MIndex,
+            Length(MatchText), ACaptures, ACaptureHas, nil, GroupsObj);
+        LastEnd := MIndex + MatchLen;
+        if not GlobalFlag then Break;
+        if Length(MatchText) = 0 then
+        begin
+          // Advance past the zero-length match to avoid an infinite loop.
+          if not O.SetProperty('lastIndex',
+            TGpJsValue.MakeNumber(MIndex + 1)) then
+            Exit(Self.FailWithError('TypeError', 'lastIndex is non-writable'));
+        end;
+        if LastEnd > Length(S) then Break;
       end;
       Out := Out + Copy(S, LastEnd + 1, MaxInt);
       AResult := TGpJsValue.MakeString(Out);

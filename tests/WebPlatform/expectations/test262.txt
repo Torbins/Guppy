@@ -42,6 +42,7 @@ language\types\object\S8.6.2_A5_T2.js	>
 language\types\object\S8.6.2_A5_T3.js	>
 language\types\object\S8.6.2_A5_T4.js	>
 language\types\object\S8.6.2_A6.js	Create a few Objects via the new operator
+language\types\object\S8.6.2_A7.js	Checking if execution of "var objMath=new Math" passes
 language\types\object\S8.6_A2_T1.js	Try to implement postincrement for custom property
 language\types\object\S8.6_A2_T2.js	Try to implement postincrement for not declared custom property
 language\types\object\S8.6_A3_T1.js	Try to implement pefixincrement for custom property
@@ -281,6 +282,11 @@ language\white-space\comment-single-horizontal-tab.js	Use HORIZONTAL TAB(\\u0009
 language\white-space\comment-single-nbsp.js	Use NO-BREAK SPACE(\\u00A0)
 language\white-space\comment-single-space.js	Use SPACE(\\u0020)
 language\white-space\comment-single-vertical-tab.js	Use VERTICAL TAB(\\u000B)
+language\white-space\string-form-feed.js	Use FORM FEED(\\u000C and \\f)
+language\white-space\string-horizontal-tab.js	Use HORIZONTAL TAB(\\u0009 and \\t)
+language\white-space\string-nbsp.js	Use NO-BREAK SPACE(\\u00A0)
+language\white-space\string-space.js	Use SPACE(\\u0020)
+language\white-space\string-vertical-tab.js	Use VERTICAL TAB(\\u000B and \\v)
 language\line-terminators\7.3-15.js	7.3 - ES5 recognize <BOM> (\\uFFFF) as a whitespace character
 language\line-terminators\7.3-5.js	>
 language\line-terminators\7.3-6.js	>
@@ -512,6 +518,7 @@ built-ins\Boolean\S9.2_A5_T1.js	"\\"\\" is converted to Boolean by explicit tran
 built-ins\Boolean\S9.2_A5_T3.js	Any nonempty string convert to Boolean by explicit transformation
 built-ins\Boolean\S9.2_A6_T1.js	Different objects convert to Boolean by explicit transformation
 built-ins\Boolean\prop-desc.js	Property descriptor for Boolean
+built-ins\Boolean\prototype\S15.6.3.1_A2.js	Checking if varying the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.3.1_A4.js	Checking if enumerating the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.4_A2.js	Checking Object.prototype.isPrototypeOf(Boolean.prototype)
 built-ins\Boolean\prototype\constructor\S15.6.4.1_A1.js	Compare Boolean.prototype.constructor with Boolean
@@ -532,14 +539,18 @@ built-ins\Boolean\prototype\valueOf\name.js	>
 built-ins\Boolean\symbol-coercion.js	>
 built-ins\Error\error-message-tostring-symbol.js	>
 built-ins\Error\error-message-tostring-toprimitive.js	>
+built-ins\Error\instance-prototype.js	>
 built-ins\Error\internal-prototype.js	>
 built-ins\Error\name.js	>
 built-ins\Error\prop-desc.js	Property descriptor for Error
 built-ins\Error\prototype\S15.11.3.1_A1_T1.js	Checking if deleting the Error.prototype property fails
 built-ins\Error\prototype\S15.11.3.1_A2_T1.js	Checking if enumerating the Error.prototype property fails
+built-ins\Error\prototype\S15.11.3.1_A3_T1.js	Checking if varying the Error.prototype property fails
 built-ins\Error\prototype\S15.11.3.1_A4_T1.js	Checking Error.hasOwnProperty('prototype')
 built-ins\Error\prototype\S15.11.4_A1.js	Get Error.prototype and compare with Object.prototype
 built-ins\Error\prototype\S15.11.4_A2.js	>
+built-ins\Error\prototype\S15.11.4_A3.js	Checking if call of Error prototype as a function fails
+built-ins\Error\prototype\S15.11.4_A4.js	Checking if creating "new Error.prototype" fails
 built-ins\Error\prototype\constructor\S15.11.4.1_A1_T2.js	>
 built-ins\Error\prototype\constructor\prop-desc.js	Property descriptor of Error.prototype.constructor
 built-ins\Error\prototype\message\prop-desc.js	Property descriptor of Error.prototype.message
@@ -561,6 +572,8 @@ built-ins\Error\the-initial-value-of-errorprototypemessage-is-the-empty-string.j
 built-ins\Error\tostring-1.js	>
 built-ins\Error\tostring-2.js	>
 built-ins\JSON\15.12-0-1.js	JSON must be a built-in object
+built-ins\JSON\15.12-0-2.js	JSON must not support the [[Construct]] method
+built-ins\JSON\15.12-0-3.js	JSON must not support the [[Call]] method
 built-ins\JSON\15.12-0-4.js	JSON object's properties must be non enumerable
 built-ins\JSON\parse\15.12.1.1-0-1.js	The JSON lexical grammar treats whitespace as a token seperator
 built-ins\JSON\parse\15.12.1.1-0-2.js	>
@@ -619,6 +632,7 @@ built-ins\JSON\parse\text-negative-zero.js	>
 built-ins\JSON\parse\text-non-string-primitive.js	>
 built-ins\JSON\parse\text-object-abrupt.js	>
 built-ins\JSON\parse\text-object.js	>
+built-ins\JSON\prop-desc.js	>
 built-ins\JSON\stringify\length.js	>
 built-ins\JSON\stringify\name.js	>
 built-ins\JSON\stringify\prop-desc.js	>
@@ -695,6 +709,7 @@ built-ins\Map\prototype\delete\length.js	>
 built-ins\Map\prototype\delete\name.js	>
 built-ins\Map\prototype\delete\returns-false.js	>
 built-ins\Map\prototype\delete\returns-true-for-deleted-entry.js	>
+built-ins\Map\prototype\descriptor.js	Map.prototype property attributes.
 built-ins\Map\prototype\entries\does-not-have-mapdata-internal-slot-set.js	>
 built-ins\Map\prototype\entries\does-not-have-mapdata-internal-slot-weakmap.js	>
 built-ins\Map\prototype\entries\does-not-have-mapdata-internal-slot.js	>

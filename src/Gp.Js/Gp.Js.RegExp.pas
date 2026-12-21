@@ -1092,7 +1092,7 @@ begin
           end;
           var BN := '';
           while (Peek >= 0) and (Peek <> Ord('>')) do
-            BN := BN + Char(Next);
+            AppendCp(BN, Next);
           if not Eat(Ord('>')) then
           begin
             FPos := -1;
