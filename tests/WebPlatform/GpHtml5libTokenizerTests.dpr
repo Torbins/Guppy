@@ -29,6 +29,7 @@ uses
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',

@@ -25,6 +25,7 @@ uses
   Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
   Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',

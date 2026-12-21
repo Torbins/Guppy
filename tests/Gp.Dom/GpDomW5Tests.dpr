@@ -22,6 +22,7 @@ uses
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',

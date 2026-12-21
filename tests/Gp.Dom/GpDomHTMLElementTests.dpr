@@ -37,6 +37,7 @@ uses
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
   Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
@@ -52,8 +53,33 @@ begin
 end;
 
 const
-  Tags: array[0..57] of string = ('area', 'audio', 'base', 'body', 'br', 'canvas', 'caption', 'col', 'data', 'datalist', 'del', 'details', 'dialog', 'dir', 'dl', 'embed', 'fieldset', 'font', 'form', 'frame', 'frameset', 'h1', 'head', 'hr', 'html', 'iframe', 'ins', 'label', 'legend', 'li', 'link', 'map', 'marquee', 'menu', 'meta', 'meter', 'object', 'ol', 'optgroup', 'output', 'param', 'picture', 'pre', 'progress', 'q', 'script', 'selectedcontent', 'slot', 'source', 'span', 'style', 'table', 'tbody', 'td', 'time', 'title', 'track', 'video');
-  Classes26: array[0..57] of string = ('TGpHTMLAreaElement', 'TGpHTMLAudioElement', 'TGpHTMLBaseElement', 'TGpHTMLBodyElement', 'TGpHTMLBRElement', 'TGpHTMLCanvasElement', 'TGpHTMLTableCaptionElement', 'TGpHTMLTableColElement', 'TGpHTMLDataElement', 'TGpHTMLDataListElement', 'TGpHTMLModElement', 'TGpHTMLDetailsElement', 'TGpHTMLDialogElement', 'TGpHTMLDirectoryElement', 'TGpHTMLDListElement', 'TGpHTMLEmbedElement', 'TGpHTMLFieldSetElement', 'TGpHTMLFontElement', 'TGpHTMLFormElement', 'TGpHTMLFrameElement', 'TGpHTMLFrameSetElement', 'TGpHTMLHeadingElement', 'TGpHTMLHeadElement', 'TGpHTMLHRElement', 'TGpHTMLHtmlElement', 'TGpHTMLIFrameElement', 'TGpHTMLModElement', 'TGpHTMLLabelElement', 'TGpHTMLLegendElement', 'TGpHTMLLIElement', 'TGpHTMLLinkElement', 'TGpHTMLMapElement', 'TGpHTMLMarqueeElement', 'TGpHTMLMenuElement', 'TGpHTMLMetaElement', 'TGpHTMLMeterElement', 'TGpHTMLObjectElement', 'TGpHTMLOListElement', 'TGpHTMLOptGroupElement', 'TGpHTMLOutputElement', 'TGpHTMLParamElement', 'TGpHTMLPictureElement', 'TGpHTMLPreElement', 'TGpHTMLProgressElement', 'TGpHTMLQuoteElement', 'TGpHTMLScriptElement', 'TGpHTMLSelectedContentElement', 'TGpHTMLSlotElement', 'TGpHTMLSourceElement', 'TGpHTMLSpanElement', 'TGpHTMLStyleElement', 'TGpHTMLTableElement', 'TGpHTMLTableSectionElement', 'TGpHTMLTableCellElement', 'TGpHTMLTimeElement', 'TGpHTMLTitleElement', 'TGpHTMLTrackElement', 'TGpHTMLVideoElement');
+  Tags: array[0..57] of string = (
+    'area', 'audio', 'base', 'body', 'br', 'canvas', 'caption', 'col', 'data', 'datalist', 'del',
+    'details', 'dialog', 'dir', 'dl', 'embed', 'fieldset', 'font', 'form', 'frame', 'frameset',
+    'h1', 'head', 'hr', 'html', 'iframe', 'ins', 'label', 'legend', 'li', 'link', 'map',
+    'marquee', 'menu', 'meta', 'meter', 'object', 'ol', 'optgroup', 'output', 'param',
+    'picture', 'pre', 'progress', 'q', 'script', 'selectedcontent', 'slot', 'source', 'span',
+    'style', 'table', 'tbody', 'td', 'time', 'title', 'track', 'video');
+  Classes26: array[0..57] of string = (
+    'TGpHTMLAreaElement', 'TGpHTMLAudioElement', 'TGpHTMLBaseElement', 'TGpHTMLBodyElement',
+    'TGpHTMLBRElement', 'TGpHTMLCanvasElement', 'TGpHTMLTableCaptionElement',
+    'TGpHTMLTableColElement', 'TGpHTMLDataElement', 'TGpHTMLDataListElement',
+    'TGpHTMLModElement', 'TGpHTMLDetailsElement', 'TGpHTMLDialogElement',
+    'TGpHTMLDirectoryElement', 'TGpHTMLDListElement', 'TGpHTMLEmbedElement',
+    'TGpHTMLFieldSetElement', 'TGpHTMLFontElement', 'TGpHTMLFormElement',
+    'TGpHTMLFrameElement', 'TGpHTMLFrameSetElement', 'TGpHTMLHeadingElement',
+    'TGpHTMLHeadElement', 'TGpHTMLHRElement', 'TGpHTMLHtmlElement',
+    'TGpHTMLIFrameElement', 'TGpHTMLModElement', 'TGpHTMLLabelElement',
+    'TGpHTMLLegendElement', 'TGpHTMLLIElement', 'TGpHTMLLinkElement',
+    'TGpHTMLMapElement', 'TGpHTMLMarqueeElement', 'TGpHTMLMenuElement',
+    'TGpHTMLMetaElement', 'TGpHTMLMeterElement', 'TGpHTMLObjectElement',
+    'TGpHTMLOListElement', 'TGpHTMLOptGroupElement', 'TGpHTMLOutputElement',
+    'TGpHTMLParamElement', 'TGpHTMLPictureElement', 'TGpHTMLPreElement',
+    'TGpHTMLProgressElement', 'TGpHTMLQuoteElement', 'TGpHTMLScriptElement',
+    'TGpHTMLSelectedContentElement', 'TGpHTMLSlotElement', 'TGpHTMLSourceElement',
+    'TGpHTMLSpanElement', 'TGpHTMLStyleElement', 'TGpHTMLTableElement',
+    'TGpHTMLTableSectionElement', 'TGpHTMLTableCellElement', 'TGpHTMLTimeElement',
+    'TGpHTMLTitleElement', 'TGpHTMLTrackElement', 'TGpHTMLVideoElement');
 
 var
   Doc: TGpDocument;
