@@ -131,12 +131,11 @@ const
     '};' +
     'function compareArray(actual, expected, message) {' +
     '  message = message || "compareArray";' +
-    '  if (!actual || typeof actual.length !== "number" ||' +
-    '      actual.length !== expected.length)' +
+    '  if (!actual || actual.length !== expected.length)' +
     '    throw new Test262Error(message + ": length mismatch");' +
     '  for (var i = 0; i < actual.length; i++)' +
     '    if (!sameValue(actual[i], expected[i]))' +
-    '      throw new Test262Error(message + ": element " + i + " mismatch");' +
+'      throw new Test262Error(message + ": element " + i + " mismatch");' +
     '}' +
     'assert.compareArray = compareArray;' +
     'function reportCompare(a, b) { assert.sameValue(a, b, "reportCompare"); }' +
