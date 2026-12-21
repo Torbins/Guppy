@@ -184,28 +184,28 @@ const
     '}' +
     'function verifyNotWritable(obj, name, errorCondition) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  assert(!!desc, "verifyNotWritable: missing " + name);' +
-    '  assert(desc.writable !== true, "verifyNotWritable for " + name);' +
+    '  assert(!!desc, "verifyNotWritable: missing");' +
+    '  assert(desc.writable !== true, "verifyNotWritable");' +
     '}' +
     'function verifyEnumerable(obj, name) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  assert(!!desc, "verifyEnumerable: missing " + name);' +
-    '  assert.sameValue(desc.enumerable, true, "verifyEnumerable for " + name);' +
+    '  assert(!!desc, "verifyEnumerable: missing");' +
+    '  assert.sameValue(desc.enumerable, true, "verifyEnumerable");' +
     '}' +
     'function verifyNotEnumerable(obj, name) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  assert(!!desc, "verifyNotEnumerable: missing " + name);' +
-    '  assert.sameValue(desc.enumerable, false, "verifyNotEnumerable for " + name);' +
+    '  assert(!!desc, "verifyNotEnumerable: missing");' +
+    '  assert.sameValue(desc.enumerable, false, "verifyNotEnumerable");' +
     '}' +
     'function verifyConfigurable(obj, name) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  assert(!!desc, "verifyConfigurable: missing " + name);' +
-    '  assert.sameValue(desc.configurable, true, "verifyConfigurable for " + name);' +
+    '  assert(!!desc, "verifyConfigurable: missing");' +
+    '  assert.sameValue(desc.configurable, true, "verifyConfigurable");' +
     '}' +
     'function verifyNotConfigurable(obj, name) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  assert(!!desc, "verifyNotConfigurable: missing " + name);' +
-    '  assert.sameValue(desc.configurable, false, "verifyNotConfigurable for " + name);' +
+    '  assert(!!desc, "verifyNotConfigurable: missing");' +
+    '  assert.sameValue(desc.configurable, false, "verifyNotConfigurable");' +
     '}';
 
   SupportedFeatures: array[0..29] of string = (
