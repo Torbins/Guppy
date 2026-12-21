@@ -1960,7 +1960,7 @@ begin
     if N.K = FKey then
       Exit(N.C);
   if Length(FKey) = 1 then
-    Result := Ord(UpperCase(FKey)[1])
+    Result := Ord(AnsiUpperCase(FKey)[1])
   else
     Result := 0;
 end;

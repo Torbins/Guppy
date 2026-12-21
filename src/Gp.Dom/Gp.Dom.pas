@@ -4926,7 +4926,7 @@ begin
     // (TagName keeps the stored case; see webidl/MAPPING.md).
     gpNodeElement:
       if IsHTMLSerializationNamespace(FNamespaceURI) then
-        Result := UpperCase(FName)
+        Result := AnsiUpperCase(FName)
       else
         Result := FName;
     gpNodeText: Result := '#text';
@@ -9442,7 +9442,7 @@ begin
   begin
     if (Suffix[I] = '-') and (I < System.Length(Suffix)) and (Suffix[I + 1] >= 'a') and (Suffix[I + 1] <= 'z') then
     begin
-      Result := Result + UpperCase(Suffix[I + 1]);
+      Result := Result + AnsiUpperCase(Suffix[I + 1]);
       Inc(I, 2);
     end
     else

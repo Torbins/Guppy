@@ -2855,7 +2855,7 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if not StrReceiver(AThis, S) then
         Exit(False);
-      AResult := TGpJsValue.MakeString(UpperCase(S));
+      AResult := TGpJsValue.MakeString(AnsiUpperCase(S));
       Result := True;
     end, 0);
   DefMethod(SP, 'toLowerCase',
@@ -2867,7 +2867,7 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if not StrReceiver(AThis, S) then
         Exit(False);
-      AResult := TGpJsValue.MakeString(LowerCase(S));
+      AResult := TGpJsValue.MakeString(AnsiLowerCase(S));
       Result := True;
     end, 0);
   DefMethod(SP, 'trim',
@@ -8607,7 +8607,7 @@ var
 begin
   AOffsetMin := 0;
   AIsUTC := False;
-  T := UpperCase(ATok);
+  T := AnsiUpperCase(ATok);
   if (T = 'GMT') or (T = 'UT') or (T = 'UTC') or (T = 'Z') then
   begin
     AIsUTC := True;

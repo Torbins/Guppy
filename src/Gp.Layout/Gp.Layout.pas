@@ -837,7 +837,7 @@ begin
   else if (AType = 'lower-alpha') or (AType = 'lower-latin') then
     Result := FormatAlpha(AValue)
   else if (AType = 'upper-alpha') or (AType = 'upper-latin') then
-    Result := UpperCase(FormatAlpha(AValue))
+    Result := AnsiUpperCase(FormatAlpha(AValue))
   else
     Result := IntToStr(AValue); // decimal and staged fallback types
 end;

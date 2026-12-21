@@ -1670,7 +1670,7 @@ begin
     begin
       if (El.NamespaceURI = '') or
         (El.NamespaceURI = 'http://www.w3.org/1999/xhtml') then
-        AResult := TGpJsValue.MakeString(UpperCase(El.TagName))
+        AResult := TGpJsValue.MakeString(AnsiUpperCase(El.TagName))
       else
         AResult := TGpJsValue.MakeString(El.TagName);
     end
@@ -2666,7 +2666,7 @@ begin
   if not ParseAbsoluteUrl(AReq.Url, U) then
     Exit;
   Req := Default(TGpRequest);
-  M := UpperCase(AReq.Method);
+  M := AnsiUpperCase(AReq.Method);
   if M = 'HEAD' then
     Req.Method := hmHead
   else if M = 'POST' then
@@ -5372,7 +5372,7 @@ begin
         else
           BytesFromValue(BodyVal, BodyBytes);
       end;
-      MethodStr := UpperCase(MethodStr);
+      MethodStr := AnsiUpperCase(MethodStr);
       if (MethodStr = 'GET') or (MethodStr = 'HEAD') then
         if HasBody then
           Exit(ThrowNamed('TypeError',

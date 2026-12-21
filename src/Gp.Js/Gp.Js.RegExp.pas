@@ -199,7 +199,7 @@ function FoldCp(const Cp: Integer): Integer;
 begin
   // Simple case folding via the OS. Some code points (e.g. Greek iota with
   // dialytika and tonos, Hebrew Yiddish ligatures) are not folded by the OS
-  // UpperCase, so handle them explicitly (see unicode_full_case_folding.js
+  // AnsiUpperCase, so handle them explicitly (see unicode_full_case_folding.js
   // in test262).
   case Cp of
     $03B0: Exit($0390); // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND TONOS
@@ -209,7 +209,7 @@ begin
   end;
   if (Cp >= Ord('a')) and (Cp <= Ord('z')) then
     Exit(Cp - 32);
-  var S := UpperCase(TGpUnicode.CodePointToString(Cardinal(Cp)));
+  var S := AnsiUpperCase(TGpUnicode.CodePointToString(Cardinal(Cp)));
   if Length(S) > 0 then
     Exit(Ord(S[1]));
   Result := Cp;

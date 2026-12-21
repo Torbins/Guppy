@@ -259,7 +259,7 @@ var
   I: Integer;
   Dot: Integer;
 begin
-  Name := UpperCase(AName);
+  Name := AnsiUpperCase(AName);
   { Windows ignores trailing dots and spaces. }
   while (Name <> '') and ((Name[Length(Name)] = '.') or (Name[Length(Name)] = ' ')) do
     SetLength(Name, Length(Name) - 1);
