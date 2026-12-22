@@ -95,6 +95,42 @@ type
     function GetEnumerator: TGpProbeEnumerator; inline;
   end;
 
+  TGpDefaultInner = record
+    Text: string;
+    Items: TArray<Integer>;
+  end;
+
+  { Default(T) must zero-fill every field kind: managed (string, dynamic
+    array, interface, anonymous method) and unmanaged (scalar, class
+    reference, pointer) alike, nested records included. }
+  TGpDefaultProbe = record
+    Text: string;
+    Number: Integer;
+    Flag: Boolean;
+    Items: TArray<string>;
+    Inner: TGpDefaultInner;
+    Obj: TObject;
+    Ptr: Pointer;
+    Iface: IInterface;
+    Method: TProc;
+  end;
+
+  { Custom-operator record with a non-zero Initialize default: the compiler
+    runs Initialize/Finalize/Assign automatically, so locals never hold
+    garbage. Default() on such records is NOT used project-wide: dcc64 37.0
+    leaks the Initialize-created string of the Default temporary (scratch
+    probe verified; this leak-checked program would catch it). }
+  TGpCustomInitProbe = record
+    Text: string;
+    Number: Integer;
+    class operator Initialize(out Dest: TGpCustomInitProbe);
+    class operator Finalize(var Dest: TGpCustomInitProbe);
+    class operator Assign(var Dest: TGpCustomInitProbe; const [ref] Src: TGpCustomInitProbe);
+  end;
+
+  TGpDefaultIntfImpl = class(TInterfacedObject)
+  end;
+
 procedure Check(Condition: Boolean; const Name: string);
 begin
   if not Condition then
@@ -117,6 +153,23 @@ begin
 end;
 
 class operator TGpManagedProbe.Assign(var Dest: TGpManagedProbe; const [ref] Src: TGpManagedProbe);
+begin
+  Dest.Text := Src.Text;
+  Dest.Number := Src.Number;
+end;
+
+class operator TGpCustomInitProbe.Initialize(out Dest: TGpCustomInitProbe);
+begin
+  Dest.Text := 'CUSTOM-INIT';
+  Dest.Number := 7;
+end;
+
+class operator TGpCustomInitProbe.Finalize(var Dest: TGpCustomInitProbe);
+begin
+  Dest.Text := '';
+end;
+
+class operator TGpCustomInitProbe.Assign(var Dest: TGpCustomInitProbe; const [ref] Src: TGpCustomInitProbe);
 begin
   Dest.Text := Src.Text;
   Dest.Number := Src.Number;
@@ -323,6 +376,78 @@ begin
   end;
 end;
 
+function MakeDefaultProbe: TGpDefaultProbe;
+begin
+  Result := Default(TGpDefaultProbe);
+  Result.Text := 'from-func';
+  Result.Number := 42;
+end;
+
+procedure TestDefaultOperator;
+var
+  D: TGpDefaultProbe;
+  F: TGpDefaultProbe;
+  C: TGpCustomInitProbe;
+  Copy1: TGpCustomInitProbe;
+  HeldObj: TObject;
+  HeldIntf: IInterface;
+  Captured: string;
+begin
+  // Custom-operator records are initialized automatically at declaration.
+  Check(C.Text = 'CUSTOM-INIT', 'Default: custom-operator record auto-initializes');
+  Check(C.Number = 7, 'Default: custom-operator Initialize value');
+
+  // Default zero-fills every field kind.
+  D := Default(TGpDefaultProbe);
+  Check((D.Text = '') and (D.Number = 0) and (not D.Flag) and
+    (System.Length(D.Items) = 0) and (D.Inner.Text = '') and
+    (System.Length(D.Inner.Items) = 0) and (D.Obj = nil) and (D.Ptr = nil) and
+    (D.Iface = nil) and (not Assigned(D.Method)),
+    'Default zero-fills managed + unmanaged + nested fields');
+
+  // Fill everything, then re-Default: the old managed values must be
+  // finalized exactly once (the shutdown leak report catches misses).
+  D.Text := 'probe';
+  SetLength(D.Items, 2);
+  D.Items[0] := 'a';
+  D.Items[1] := 'b';
+  D.Inner.Text := 'inner';
+  SetLength(D.Inner.Items, 1);
+  D.Inner.Items[0] := 9;
+  HeldObj := TObject.Create;
+  D.Obj := HeldObj;
+  D.Ptr := @Captured;
+  HeldIntf := TGpDefaultIntfImpl.Create;
+  D.Iface := HeldIntf;
+  Captured := 'cap';
+  D.Method :=
+    procedure
+    begin
+      if Captured = '' then
+        Captured := 'unset';
+    end;
+  D := Default(TGpDefaultProbe);
+  Check((D.Text = '') and (System.Length(D.Items) = 0) and (D.Inner.Text = '') and
+    (D.Obj = nil) and (D.Iface = nil) and (not Assigned(D.Method)),
+    'Default re-zeroes a fully populated record (old values finalized)');
+  HeldIntf := nil;
+  HeldObj.Free;
+
+  // Function result built from Default.
+  F := MakeDefaultProbe;
+  Check((F.Text = 'from-func') and (F.Number = 42) and (not F.Flag) and
+    (System.Length(F.Items) = 0) and (F.Iface = nil),
+    'Default as function-result initialization');
+
+  // Custom-operator record: plain assignment keeps working. Default()
+  // itself is deliberately not exercised here (see the type comment).
+  C.Text := 'set';
+  C.Number := 99;
+  Copy1 := C;
+  Check((Copy1.Text = 'set') and (Copy1.Number = 99),
+    'Default: custom-operator record plain copy');
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   Writeln('CompilerVersion=', CompilerVersion:0:2);
@@ -414,6 +539,8 @@ begin
 
   AnonymousProbe;
   Check(Captured = 'x7', 'anonymous method + inline var + inline const');
+
+  TestDefaultOperator;
 
   var QueueProc: TThreadProcedure :=
     procedure
