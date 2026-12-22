@@ -102,7 +102,7 @@ type
   TGpBox = class(TGpTree)
   private
     FKind: TGpBoxKind;
-    FElement: TGpElement;
+    FElement: TGpElement; // non-owning; layout/render dereference it - the element's document must outlive the box tree
     FSourceNode: TGpNode; // non-owning source DOM node (39.e selection mapping)
     FStyle: TGpComputedStyle;
     FRect: TGpLayoutRect;

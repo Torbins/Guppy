@@ -93,8 +93,11 @@ begin
 end;
 
 function RenderDoc(const AHtml, ACss: string; out ABox: TGpBox): TGpDisplayList;
-// Builds + lays out + renders while the document is alive (box Element
-// pointers are only dereferenced by the display-list builder).
+// Builds + lays out + renders while the document is alive. Box Element
+// pointers are borrowed and every layout pass dereferences them (frame/
+// replaced + img checks, SVG/table attribute reads), so a document must
+// outlive all layout/render passes over its box tree; afterwards only
+// box-local data (Kind/Rect/Child) may be read, and the tree may be freed.
 var
   Doc: TGpDocument;
   Sheet: TGpCssStyleSheet;
@@ -144,6 +147,9 @@ end;
 var
   Root: TGpBox;
   DL: TGpDisplayList;
+  DocG: TGpDocument;
+  SheetG: TGpCssStyleSheet;
+  SheetsG: TArray<TGpCssStyleSheet>;
   I, ClipCount: Integer;
 
 begin
@@ -213,21 +219,36 @@ begin
   CheckNear(Root.Child(0).Child(0).Rect.Height, 12, '37g percent height with indefinite parent is auto');
 
   // ---- 37.g overflow clip + scroll offset ----
-  DL := RenderDoc(
-    '<div id="root"><div class="tall"></div></div>',
+  // The document must outlive every layout pass over its box tree: each
+  // layout dereferences the boxes' borrowed Element pointers (see the
+  // RenderDoc comment), so the ScrollTop relayout below runs before DocG
+  // is freed. Freeing it earlier is a use-after-free SafeMM flags at the
+  // first `is` check (System.@IsClass reads the freed element's VMT).
+  DocG := TGpDocument.Parse(
+    '<div id="root"><div class="tall"></div></div>');
+  SheetG := TGpCss.ParseStyleSheet(
     '#root { display: block; width: 200px; height: 100px; overflow: hidden; margin: 0; padding: 0; border: 0; }' +
-    '.tall { display: block; height: 300px; margin: 0; padding: 0; border: 0; }', Root);
-  CheckNear(Root.Rect.Height, 100, '37g overflow container keeps declared height');
-  CheckNear(Root.Child(0).Rect.Height, 300, '37g overflowing child extends beyond');
-  ClipCount := 0;
-  for I := 0 to DL.Count - 1 do
-    if DL.Item(I).Kind = gpRenderClip then
-      Inc(ClipCount);
-  Check(ClipCount = 1, '37g clip item emitted for overflow hidden');
+    '.tall { display: block; height: 300px; margin: 0; padding: 0; border: 0; }');
+  SheetsG := TArray<TGpCssStyleSheet>.Create(SheetG);
+  try
+    Root := BuildBox(DocG.QuerySelector('#root'), SheetsG);
+    TGpLayout.LayoutBlock(Root, 800, 0, 0);
+    DL := TGpRender.BuildDisplayList(Root);
+    CheckNear(Root.Rect.Height, 100, '37g overflow container keeps declared height');
+    CheckNear(Root.Child(0).Rect.Height, 300, '37g overflowing child extends beyond');
+    ClipCount := 0;
+    for I := 0 to DL.Count - 1 do
+      if DL.Item(I).Kind = gpRenderClip then
+        Inc(ClipCount);
+    Check(ClipCount = 1, '37g clip item emitted for overflow hidden');
 
-  Root.ScrollTop := 50;
-  TGpLayout.LayoutBlock(Root, 800, 0, 0);
-  CheckNear(Root.Child(0).Rect.Top, -50, '37g scrollTop shifts content up on relayout');
+    Root.ScrollTop := 50;
+    TGpLayout.LayoutBlock(Root, 800, 0, 0);
+    CheckNear(Root.Child(0).Rect.Top, -50, '37g scrollTop shifts content up on relayout');
+  finally
+    SheetG.Free;
+    DocG.Free;
+  end;
 
   // ---- 37.h fixed table layout ----
   Root := LayoutDoc(
