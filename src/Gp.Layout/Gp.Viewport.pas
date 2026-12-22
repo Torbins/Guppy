@@ -85,7 +85,6 @@ type
     procedure ClearHooks;
     procedure SyncScrollMetrics;
     procedure SyncViewportOverflow;
-    function ScrollLimit: TGpScroll;
     function SetDocumentScroll(AX, AY: Double): Boolean;
     function SetContainerScroll(AElement: TGpElement; AX, AY: Double): Boolean;
     procedure FireResizeEvent;
@@ -112,6 +111,8 @@ type
       on the scrolling element when the position changes. }
     procedure ScrollTo(AX, AY: Double);
     procedure ScrollBy(ADx, ADy: Double);
+    { Maximum scrollable document position (window.scrollMaxX/scrollMaxY). }
+    function ScrollLimit: TGpScroll;
     function ScrollByUser(ADx, ADy: Double): Boolean;
     function WheelScrollTarget(AX, AY, ADx, ADy: Double; AViewportOnly: Boolean;
       out AScroll: TGpScroll): TGpElement;

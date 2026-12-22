@@ -165,16 +165,24 @@ begin
   // ScreenOrientation.type: `type` is a Delphi reserved word.
   else if SameText(AIface, 'ScreenOrientation') and SameText(AWebIdlName, 'type') then
     Result := 'type_'
+  // W7: MimeType.type and NavigationTransition.to are reserved words too.
+  else if SameText(AIface, 'MimeType') and SameText(AWebIdlName, 'type') then
+    Result := 'type_'
+  else if SameText(AIface, 'NavigationTransition') and SameText(AWebIdlName, 'to') then
+    Result := 'to_'
   else
     Result := LowerCase(AWebIdlName);
 end;
 
-function ExpectedMethodName(const AWebIdlName: string): string;
+function ExpectedMethodName(const AWebIdlName, AIface: string): string;
 begin
   // WebIDL slot.assign() is AssignSlotNodes in Delphi; input getStep() is
-  // GetStepAsDouble (GetStep is the Step property accessor).
+  // GetStepAsDouble (GetStep is the Step property accessor). Location's
+  // assign() keeps its own Delphi name.
   // Delphi reserved words: div→idiv, set→setvalue, to→tounit, type→type_.
-  if SameText(AWebIdlName, 'assign') then
+  if SameText(AIface, 'Location') and SameText(AWebIdlName, 'assign') then
+    Result := 'assign'
+  else if SameText(AWebIdlName, 'assign') then
     Result := 'assignslotnodes'
   else if SameText(AWebIdlName, 'getstep') then
     Result := 'getstepasdouble'
@@ -404,7 +412,7 @@ begin
 end;
 
 const
-  LinkedForRtti: array[0..123] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
+  LinkedForRtti: array[0..129] of TClass = (TGpDOMException, TGpQuotaExceededError, TGpStaticRange,
     TGpCaretPosition, TGpCustomElementRegistry, TGpElementInternals, TGpCustomStateSet,
     TGpFragmentDirective, TGpDOMParser, TGpXMLSerializer,
     TGpAbortController, TGpInputEvent, TGpPageTransitionEvent, TGpPointerEvent, TGpProgressEvent,
@@ -439,7 +447,9 @@ const
     TGpMimeType, TGpMimeTypeArray, TGpPlugin, TGpPluginArray,
     TGpNavigation, TGpNavigationHistoryEntry, TGpNavigationActivation,
     TGpNavigationTransition, TGpNavigationDestination,
-    TGpNavigationCurrentEntryChangeEvent, TGpNavigationPrecommitController);
+    TGpNavigationCurrentEntryChangeEvent, TGpNavigationPrecommitController,
+    TGpNavigateEvent, TGpScheduler, TGpTaskController, TGpTaskSignal,
+    TGpTaskPriorityChangeEvent, TGpPromiseNativeHandler);
 
 var
   TypeIndex: TDictionary<string, TRttiType>;
@@ -498,7 +508,7 @@ begin
       SoftCheck(ContainsName(PropNames, PascalPropName(A, AIface)), 'rtti property ' + AIface + '.' + A);
   end;
   for A in Ops do
-    SoftCheck(ContainsName(MethNames, ExpectedMethodName(A)), 'rtti method ' + AIface + '.' + A);
+    SoftCheck(ContainsName(MethNames, ExpectedMethodName(A, AIface)), 'rtti method ' + AIface + '.' + A);
   Inc(NChecked);
   Inc(NMembers, Length(Attrs) + Length(Ops));
 

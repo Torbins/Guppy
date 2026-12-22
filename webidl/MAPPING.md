@@ -315,27 +315,33 @@ by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).
 
 | WebIDL | Delphi type | Real behavior | Staged (presence only) |
 |---|---|---|---|
-| `Window` | `TGpWindow` (`Gp.Window`) | window/self/document/location/history/navigator/screen/external, alert/confirm/prompt/print, open/close/focus/blur, postMessage, scroll*/move*/resize*, matchMedia, requestAnimationFrame/cancelAnimationFrame, setTimeout/clearTimeout/setInterval/clearInterval, queueMicrotask, btoa/atob, fetch, requestIdleCallback/cancelIdleCallback | most method behavior (staged until 46/49/50) |
+| `Window` | `TGpWindow` (`Gp.Window`) | window/self/document/location/history/navigator/screen/external, alert/confirm/prompt/print, open/close/focus/blur, postMessage, scroll*/move*/resize*, matchMedia, requestAnimationFrame/cancelAnimationFrame, setTimeout/clearTimeout/setInterval/clearInterval, queueMicrotask, fetch, requestIdleCallback/cancelIdleCallback, scrollX/Y + pageX/YOffset + screenX/Y aliases, devicePixelRatio, scrollMaxX/Y (viewport), navigation/customElements/bar props/sessionStorage/localStorage/scheduler (owned) | most method behavior (staged until 46/49/50): btoa/atob (atob renamed from Atox), getDefaultComputedStyle, scrollByLines/Pages, updateCommands, find, dump, setResizable, reportError, createImageBitmap, event/frames/performance, InstallTrigger/orientation/paintWorklet/cookieStore/documentPictureInPicture/speechSynthesis/indexedDB/caches/trustedTypes, fullScreen/originAgentCluster, outerWidth/Height, 125 `on*` handler slots (GlobalEventHandlers/WindowEventHandlers mixins) |
 | `WindowProxy` | `TGpWindowProxy` (`Gp.Window`) | window reference | — |
-| `Location` | `TGpLocation` (`Gp.Window`) | href/protocol/host/hostname/port/pathname/search/hash, assign/replace/reload | subject-principal checks staged |
-| `History` | `TGpHistory` (`Gp.Window`) | length/scrollRestoration/state, go/back/forward/pushState/replaceState | session-history integration staged (49) |
-| `Navigator` | `TGpNavigator` (`Gp.Window`) | appCodeName/appName/appVersion/platform/userAgent/product/language/languages/onLine/cookieEnabled/hardwareConcurrency, javaEnabled/taintEnabled, mimeTypes/plugins/userAgent | storage/permissions/clipboard/wakeLock/keyboard staged |
-| `Storage` | `TGpStorage` (`Gp.Window`) | length/key/getItem/setItem/removeItem/clear | subject-principal checks staged |
+| `Location` | `TGpLocation` (`Gp.Window`) | href/assign/replace/reload (document navigation hook), origin/protocol/host/hostname/port/pathname/search/hash getters (parse the current URL) | component setters (no-op until 49), ancestorOrigins (empty), subject-principal checks staged |
+| `History` | `TGpHistory` (`Gp.Window`) | length, scrollRestoration ('auto') | state, go/back/forward/pushState/replaceState (session-history integration staged, 49) |
+| `Navigator` | `TGpNavigator` (`Gp.Window`) | appCodeName/appName/appVersion/platform/userAgent/product/language/languages/onLine/cookieEnabled, taintEnabled (constant false) | vendor/vendorSub/productSub/buildID/oscpu/doNotTrack/maxTouchPoints/hardwareConcurrency/webdriver/globalPrivacyControl/pdfViewerEnabled/testTrialGatedAttribute, service objects (mediaCapabilities/connection/activeVRDisplays/xr/serial/mediaDevices/serviceWorker/credentials/clipboard/mediaSession/audioSession/wakeLock/login/modelContext/geolocation/locks) and methods (javaEnabled/vibrate/getGamepads/getVRDisplays/requestVRServiceTest/requestMIDIAccess/sendBeacon/requestMediaKeySystemAccess/share/canShare/getAutoplayPolicy/registerProtocolHandler) staged; storage/permissions staged |
+| `Storage` | `TGpStorage` (`Gp.Window`) | length/key/getItem/setItem/removeItem/clear (ordered entry list) | null vs '' staged, subject-principal checks staged |
 | `External` | `TGpExternal` (`Gp.Window`) | addSearchProvider/isSearchProviderInstalled | — |
 | `UserActivation` | `TGpUserActivation` (`Gp.Window`) | hasBeenActive/isActive | — |
 | `IdleDeadline` | `TGpIdleDeadline` (`Gp.Window`) | timeRemaining/didTimeout | — |
 | `CloseWatcher` | `TGpCloseWatcher` (`Gp.Window`) | requestClose/close/destroy, oncancel/onclose | — |
-| `MimeType` | `TGpMimeType` (`Gp.Window`) | type/description/suffixes | — |
+| `MimeType` | `TGpMimeType` (`Gp.Window`) | type/description/suffixes | enabledPlugin (staged nil) |
 | `MimeTypeArray` | `TGpMimeTypeArray` (`Gp.Window`) | length/item/namedItem | — |
 | `Plugin` | `TGpPlugin` (`Gp.Window`) | description/filename/name, length/item/namedItem | — |
 | `PluginArray` | `TGpPluginArray` (`Gp.Window`) | refresh/length/item/namedItem | — |
-| `Navigation` | `TGpNavigation` (`Gp.Window`) | entries/currentEntry/canGoBack/canGoForward, navigate/reload/traverseTo/back/forward | behavior staged (49) |
-| `NavigationHistoryEntry` | `TGpNavigationHistoryEntry` (`Gp.Window`) | url/key/id/index/sameDocument, getState | — |
+| `Navigation` | `TGpNavigation` (`Gp.Window`) | entries/currentEntry/canGoBack/canGoForward, navigate/reload/traverseTo/back/forward, onnavigate/onnavigatesuccess/onnavigateerror/oncurrententrychange (real via EventTarget) | behavior staged (49) |
+| `NavigationHistoryEntry` | `TGpNavigationHistoryEntry` (`Gp.Window`) | url/key/id/index/sameDocument, getState, ondispose (real via EventTarget) | — |
 | `NavigationActivation` | `TGpNavigationActivation` (`Gp.Window`) | from/entry/navigationType | — |
-| `NavigationTransition` | `TGpNavigationTransition` (`Gp.Window`) | navigationType/from/to/committed/finished | — |
+| `NavigationTransition` | `TGpNavigationTransition` (`Gp.Window`) | navigationType/from/to | committed/finished (staged false) |
 | `NavigationDestination` | `TGpNavigationDestination` (`Gp.Window`) | url/key/id/index/sameDocument, getState | — |
 | `NavigationCurrentEntryChangeEvent` | `TGpNavigationCurrentEntryChangeEvent` (`Gp.Window`) | navigationType/from | — |
 | `NavigationPrecommitController` | `TGpNavigationPrecommitController` (`Gp.Window`) | redirect/addHandler | — |
+| `NavigateEvent` | `TGpNavigateEvent` (`Gp.Window`) | — | all members (49 constructs and dispatches) |
+| `Scheduler` | `TGpScheduler` (`Gp.Window`) | — | postTask/yield (staged nil) |
+| `TaskController` | `TGpTaskController` (`Gp.Window`) | — | setPriority (staged no-op) |
+| `TaskSignal` | `TGpTaskSignal` (`Gp.Window`) | — | priority/onprioritychange/Any (staged) |
+| `TaskPriorityChangeEvent` | `TGpTaskPriorityChangeEvent` (`Gp.Window`) | — | previousPriority (staged) |
+| `PromiseNativeHandler` | `TGpPromiseNativeHandler` (`Gp.Window`) | — | no members (marker) |
 | `BarProp` | `TGpBarProp` (`Gp.Viewport`) | `visible` | — |
 | `Screen` | `TGpScreen` (`Gp.Viewport`) | availWidth/Height, width/height, colorDepth/pixelDepth, top/left, availTop/availLeft, `orientation` | `moz*` deprecated members |
 | `ScreenOrientation` | `TGpScreenOrientation` (`Gp.Viewport`) | `type`/`angle`, `onchange` | `lock`/`unlock` |

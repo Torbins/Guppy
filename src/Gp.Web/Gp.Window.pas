@@ -16,11 +16,12 @@ interface
 
 uses
   System.SysUtils,
-  Gp.Dom, Gp.Events, Gp.Viewport, Gp.Cssom;
+  Gp.Dom, Gp.Events, Gp.Url, Gp.Viewport, Gp.Cssom;
 
 type
   TGpWindow = class;
   TGpWindowProxy = class;
+  TGpPlugin = class;
 
   { Optional host operations for an embedded window. }
   TGpWindowAlertHandler = reference to procedure(const AMessage: string);
@@ -42,19 +43,60 @@ type
   strict private
     FHref: string;
     FDocument: TGpDocument;
+    FAncestorOrigins: TGpDOMStringList;
     function GetHref: string;
+    function GetOrigin: string;
+    function GetProtocol: string;
+    function GetHost: string;
+    function GetHostName: string;
+    function GetPort: string;
+    function GetPathName: string;
+    function GetSearch: string;
+    function GetHash: string;
+    procedure SetProtocol(const AValue: string);
+    procedure SetHost(const AValue: string);
+    procedure SetHostName(const AValue: string);
+    procedure SetPort(const AValue: string);
+    procedure SetPathName(const AValue: string);
+    procedure SetSearch(const AValue: string);
+    procedure SetHash(const AValue: string);
   public
     constructor Create(const ADocument: TGpDocument = nil);
+    destructor Destroy; override;
     procedure Assign(const AUrl: string);
+    procedure Replace(const AUrl: string);
+    procedure Reload;
     property Href: string read GetHref write Assign;
+    property Origin: string read GetOrigin;
+    property Protocol: string read GetProtocol write SetProtocol;
+    property Host: string read GetHost write SetHost;
+    property HostName: string read GetHostName write SetHostName;
+    property Port: string read GetPort write SetPort;
+    property PathName: string read GetPathName write SetPathName;
+    property Search: string read GetSearch write SetSearch;
+    property Hash: string read GetHash write SetHash;
+    property AncestorOrigins: TGpDOMStringList read FAncestorOrigins;
   end;
 
   TGpHistory = class(TObject)
   strict private
     FLength: Cardinal;
+    FScrollRestoration: string;
+    FState: TObject;
   public
     constructor Create;
+    // Session-history integration is staged (step 49): navigation methods
+    // are no-ops until the browsing context owns the history stack.
+    procedure Go(const ADelta: Integer = 0);
+    procedure Back;
+    procedure Forward;
+    procedure PushState(const AData: TObject; const ATitle: string;
+      const AUrl: string = '');
+    procedure ReplaceState(const AData: TObject; const ATitle: string;
+      const AUrl: string = '');
     property Length: Cardinal read FLength;
+    property ScrollRestoration: string read FScrollRestoration write FScrollRestoration;
+    property State: TObject read FState;
   end;
 
   TGpStorageManager = class(TObject) end;
@@ -73,9 +115,17 @@ type
   TGpMimeType = class(TObject)
   strict private
     FType_: string;
+    FDescription: string;
+    FSuffixes: string;
+    FEnabledPlugin: TGpPlugin;
   public
-    constructor Create(const AType: string);
+    constructor Create(const AType: string; const ADescription: string = '';
+      const ASuffixes: string = '');
+    // WebIDL `type` is a Delphi reserved word; the conformance test maps it.
     property Type_: string read FType_;
+    property Description: string read FDescription;
+    property Suffixes: string read FSuffixes;
+    property EnabledPlugin: TGpPlugin read FEnabledPlugin;
   end;
 
   TGpMimeTypeArray = class(TObject)
@@ -84,15 +134,27 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    // Staged: the embedded list is not populated yet.
+    function Item(AIndex: Integer): TGpMimeType;
+    function NamedItem(const AName: string): TGpMimeType;
     property Length: Cardinal read FCount;
   end;
 
   TGpPlugin = class(TObject)
   strict private
     FName: string;
+    FDescription: string;
+    FFilename: string;
+    FLength: Cardinal;
   public
-    constructor Create(const AName: string);
+    constructor Create(const AName: string; const ADescription: string = '';
+      const AFilename: string = '');
     property Name: string read FName;
+    property Description: string read FDescription;
+    property Filename: string read FFilename;
+    property Length: Cardinal read FLength; // staged: embedded mimeTypes not modeled
+    function Item(AIndex: Integer): TGpMimeType;
+    function NamedItem(const AName: string): TGpMimeType;
   end;
 
   TGpPluginArray = class(TObject)
@@ -101,6 +163,9 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    procedure Refresh;
+    function Item(AIndex: Integer): TGpPlugin;
+    function NamedItem(const AName: string): TGpPlugin;
     property Length: Cardinal read FCount;
   end;
 
@@ -108,40 +173,130 @@ type
   strict private
     FAppCodeName: string;
     FAppName: string;
+    FAppVersion: string;
     FUserAgent: string;
     FProduct: string;
+    FProductSub: string;
     FLanguage: string;
+    FLanguages: TGpDOMStringList;
+    FPlatform: string;
+    FVendor: string;
+    FVendorSub: string;
+    FBuildID: string;
+    FOscpu: string;
     FOnLine: Boolean;
     FCookieEnabled: Boolean;
+    FDoNotTrack: string;
+    FMaxTouchPoints: Integer;
+    FHardwareConcurrency: Cardinal;
+    FWebdriver: Boolean;
+    FGlobalPrivacyControl: Boolean;
+    FPdfViewerEnabled: Boolean;
+    FTestTrialGatedAttribute: Boolean;
     FStorage: TGpStorageManager;
     FPermissions: TGpPermissions;
     FMimeTypes: TGpMimeTypeArray;
     FPlugins: TGpPluginArray;
     FUserActivation: TGpUserActivation;
+    // Staged service objects (presence only; real types land with their specs):
+    FMediaCapabilities: TObject;
+    FConnection: TObject;
+    FActiveVRDisplays: TObject;
+    FXr: TObject;
+    FSerial: TObject;
+    FMediaDevices: TObject;
+    FServiceWorker: TObject;
+    FCredentials: TObject;
+    FClipboard: TObject;
+    FMediaSession: TObject;
+    FAudioSession: TObject;
+    FWakeLock: TObject;
+    FLogin: TObject;
+    FModelContext: TObject;
+    FGeolocation: TObject;
+    FLocks: TObject;
   public
     constructor Create;
     destructor Destroy; override;
+    procedure RegisterProtocolHandler(const AScheme, AUrl: string);
+    function TaintEnabled: Boolean;
+    function JavaEnabled: Boolean;
+    function Vibrate(const APattern: TObject): Boolean;
+    function GetGamepads: TArray<TObject>;
+    function GetVRDisplays: TObject;
+    function RequestVRServiceTest: TObject;
+    function RequestMIDIAccess(const AOptions: string = ''): TObject;
+    function SendBeacon(const AUrl: string; const AData: TObject = nil): Boolean;
+    function RequestMediaKeySystemAccess(const AKeySystem: string;
+      const AConfigurations: TArray<TObject>): TObject;
+    function Share(const AData: TObject = nil): TObject;
+    function CanShare(const AData: TObject = nil): Boolean;
+    function GetAutoplayPolicy(const ATarget: TObject): TObject;
     property AppCodeName: string read FAppCodeName;
     property AppName: string read FAppName;
+    property AppVersion: string read FAppVersion;
     property UserAgent: string read FUserAgent;
     property Product: string read FProduct;
+    property ProductSub: string read FProductSub;
     property Language: string read FLanguage;
+    property Languages: TGpDOMStringList read FLanguages;
+    property Platform: string read FPlatform;
+    property Vendor: string read FVendor;
+    property VendorSub: string read FVendorSub;
+    property BuildID: string read FBuildID;
+    property Oscpu: string read FOscpu;
     property OnLine: Boolean read FOnLine;
     property CookieEnabled: Boolean read FCookieEnabled;
+    property DoNotTrack: string read FDoNotTrack;
+    property MaxTouchPoints: Integer read FMaxTouchPoints;
+    property HardwareConcurrency: Cardinal read FHardwareConcurrency;
+    property Webdriver: Boolean read FWebdriver;
+    property GlobalPrivacyControl: Boolean read FGlobalPrivacyControl;
+    property PdfViewerEnabled: Boolean read FPdfViewerEnabled;
+    property TestTrialGatedAttribute: Boolean read FTestTrialGatedAttribute;
     property Storage: TGpStorageManager read FStorage;
     property Permissions: TGpPermissions read FPermissions;
     property MimeTypes: TGpMimeTypeArray read FMimeTypes;
     property Plugins: TGpPluginArray read FPlugins;
     property UserActivation: TGpUserActivation read FUserActivation;
+    property MediaCapabilities: TObject read FMediaCapabilities;
+    property Connection: TObject read FConnection;
+    property ActiveVRDisplays: TObject read FActiveVRDisplays;
+    property Xr: TObject read FXr;
+    property Serial: TObject read FSerial;
+    property MediaDevices: TObject read FMediaDevices;
+    property ServiceWorker: TObject read FServiceWorker;
+    property Credentials: TObject read FCredentials;
+    property Clipboard: TObject read FClipboard;
+    property MediaSession: TObject read FMediaSession;
+    property AudioSession: TObject read FAudioSession;
+    property WakeLock: TObject read FWakeLock;
+    property Login: TObject read FLogin;
+    property ModelContext: TObject read FModelContext;
+    property Geolocation: TObject read FGeolocation;
+    property Locks: TObject read FLocks;
+  end;
+
+  TGpStorageEntry = record
+    Key: string;
+    Value: string;
   end;
 
   TGpStorage = class(TObject)
   strict private
-    FCount: Cardinal;
+    FEntries: TArray<TGpStorageEntry>;
+    function GetLength: Integer;
+    function FindIndex(const AKey: string): Integer;
   public
     constructor Create;
     destructor Destroy; override;
-    property Length: Cardinal read FCount;
+    property Length: Integer read GetLength;
+    // IDL key(index): '' when out of range (DOMString? null staged as '').
+    function Key(AIndex: Integer): string;
+    function GetItem(const AKey: string): string;
+    procedure SetItem(const AKey, AValue: string);
+    procedure RemoveItem(const AKey: string);
+    procedure Clear;
   end;
 
   TGpExternal = class(TObject)
@@ -184,6 +339,8 @@ type
     FId: string;
     FIndex: Int64;
     FSameDocument: Boolean;
+    function GetOnDispose: TGpEventHandler;
+    procedure SetOnDispose(const AValue: TGpEventHandler);
   public
     constructor Create(const AUrl, AKey, AId: string; const AIndex: Int64;
       const ASameDocument: Boolean);
@@ -192,6 +349,7 @@ type
     property Id: string read FId;
     property Index: Int64 read FIndex;
     property SameDocument: Boolean read FSameDocument;
+    property OnDispose: TGpEventHandler read GetOnDispose write SetOnDispose;
     function GetState: TObject;
   end;
 
@@ -248,13 +406,18 @@ type
     FNavigationType: string;
     FFrom: TGpNavigationHistoryEntry;
     FTo: TGpNavigationDestination;
+    FCommitted: Boolean;
+    FFinished: Boolean;
   public
     constructor Create(const ANavigationType: string;
       const AFrom: TGpNavigationHistoryEntry;
       const ATo: TGpNavigationDestination);
     property NavigationType: string read FNavigationType;
     property From: TGpNavigationHistoryEntry read FFrom;
+    // WebIDL `to` is a Delphi reserved word; the conformance test maps it.
     property To_: TGpNavigationDestination read FTo;
+    property Committed: Boolean read FCommitted;
+    property Finished: Boolean read FFinished;
   end;
 
   TGpNavigation = class(TGpEventTarget)
@@ -264,6 +427,14 @@ type
     FActivation: TGpNavigationActivation;
     FCanGoBack: Boolean;
     FCanGoForward: Boolean;
+    function GetOnNavigate: TGpEventHandler;
+    procedure SetOnNavigate(const AValue: TGpEventHandler);
+    function GetOnNavigateSuccess: TGpEventHandler;
+    procedure SetOnNavigateSuccess(const AValue: TGpEventHandler);
+    function GetOnNavigateError: TGpEventHandler;
+    procedure SetOnNavigateError(const AValue: TGpEventHandler);
+    function GetOnCurrentEntryChange: TGpEventHandler;
+    procedure SetOnCurrentEntryChange(const AValue: TGpEventHandler);
   public
     constructor Create;
     function Entries: TArray<TGpNavigationHistoryEntry>;
@@ -273,12 +444,88 @@ type
     property Activation: TGpNavigationActivation read FActivation;
     property CanGoBack: Boolean read FCanGoBack;
     property CanGoForward: Boolean read FCanGoForward;
+    property OnNavigate: TGpEventHandler read GetOnNavigate write SetOnNavigate;
+    property OnNavigateSuccess: TGpEventHandler read GetOnNavigateSuccess write SetOnNavigateSuccess;
+    property OnNavigateError: TGpEventHandler read GetOnNavigateError write SetOnNavigateError;
+    property OnCurrentEntryChange: TGpEventHandler read GetOnCurrentEntryChange write SetOnCurrentEntryChange;
     function Navigate(const AUrl: string; const AOptions: string = ''): TObject;
     function Reload(const AOptions: string = ''): TObject;
     function TraverseTo(const AKey: string; const AOptions: string = ''): TObject;
     function Back(const AOptions: string = ''): TObject;
     function Forward(const AOptions: string = ''): TObject;
   end;
+
+  // NavigateEvent (Navigation API, W7; staged: step 49 constructs and
+  // dispatches it).
+  TGpNavigateEvent = class(TGpEvent)
+  strict private
+    FNavigationType: string;
+    FDestination: TGpNavigationDestination;
+    FCanIntercept: Boolean;
+    FUserInitiated: Boolean;
+    FHashChange: Boolean;
+    FSignal: TGpAbortSignal;
+    FFormData: TObject; // the FormData class lands with the Fetch specs
+    FDownloadRequest: string;
+    FInfo: TObject;
+    FHasUAVisualTransition: Boolean;
+    FSourceElement: TGpElement;
+  public
+    procedure Intercept(const AOptions: string = '');
+    procedure Scroll;
+    property NavigationType: string read FNavigationType;
+    property Destination: TGpNavigationDestination read FDestination;
+    property CanIntercept: Boolean read FCanIntercept;
+    property UserInitiated: Boolean read FUserInitiated;
+    property HashChange: Boolean read FHashChange;
+    property Signal: TGpAbortSignal read FSignal;
+    property FormData: TObject read FFormData;
+    property DownloadRequest: string read FDownloadRequest;
+    property Info: TObject read FInfo;
+    property HasUAVisualTransition: Boolean read FHasUAVisualTransition;
+    property SourceElement: TGpElement read FSourceElement;
+  end;
+
+  // ==== Task scheduling (W7, staged: dom.enable_web_task_scheduling) =====
+
+  TGpTaskSignal = class(TGpAbortSignal)
+  strict private
+    FPriority: string;
+    function GetOnPriorityChange: TGpEventHandler;
+    procedure SetOnPriorityChange(const AValue: TGpEventHandler);
+  public
+    constructor Create;
+    // TaskSignal._any: staged - nil until the scheduler lands.
+    class function Any(const ASignals: TArray<TGpAbortSignal>;
+      const AInit: string = ''): TGpTaskSignal; static;
+    property Priority: string read FPriority;
+    property OnPriorityChange: TGpEventHandler read GetOnPriorityChange write SetOnPriorityChange;
+  end;
+
+  TGpScheduler = class(TObject)
+  public
+    // Staged: no task queue yet; both return nil (Promise stubs).
+    function PostTask(const ACallback: TObject;
+      const AOptions: string = ''): TObject;
+    function Yield: TObject;
+  end;
+
+  TGpTaskController = class(TGpAbortController)
+  public
+    // Staged: accepted but not acted on until the scheduler lands.
+    procedure SetPriority(const APriority: string);
+  end;
+
+  TGpTaskPriorityChangeEvent = class(TGpEvent)
+  strict private
+    FPreviousPriority: string;
+  public
+    property PreviousPriority: string read FPreviousPriority;
+  end;
+
+  // PromiseNativeHandler (Promise.webidl): marker for JS-owned native
+  // promise handlers; no members.
+  TGpPromiseNativeHandler = class(TObject) end;
 
   TGpWindow = class(TGpWindowEventTarget)
   strict private
@@ -303,6 +550,26 @@ type
     FOrigin: string;
     FCrossOriginIsolated: Boolean;
     FIsSecureContext: Boolean;
+    FNavigation: TGpNavigation;
+    FCustomElements: TGpCustomElementRegistry;
+    FLocationBar, FMenuBar, FPersonalBar, FScrollBars, FStatusBar, FToolBar: TGpBarProp;
+    FEvent: TGpEvent;
+    FFrames: TGpWindowProxy;
+    FPerformance: TObject;
+    FSessionStorage: TGpStorage;
+    FLocalStorage: TGpStorage;
+    FScheduler: TGpScheduler;
+    FInstallTrigger: TObject;
+    FPaintWorklet: TObject;
+    FCookieStore: TObject;
+    FDocumentPictureInPicture: TObject;
+    FSpeechSynthesis: TObject;
+    FIndexedDB: TObject;
+    FCaches: TObject;
+    FTrustedTypes: TObject;
+    FFullScreen: Boolean;
+    FOrientation: Integer;
+    FOriginAgentCluster: Boolean;
     FAlertHandler: TGpWindowAlertHandler;
     FConfirmHandler: TGpWindowConfirmHandler;
     FPromptHandler: TGpWindowPromptHandler;
@@ -312,6 +579,19 @@ type
     function GetInnerHeight: Double;
     function GetHandler(AIndex: Integer): TGpEventHandler;
     procedure SetHandler(AIndex: Integer; const AValue: TGpEventHandler);
+    function GetScrollX: Double;
+    function GetPageXOffset: Double;
+    function GetScrollY: Double;
+    function GetPageYOffset: Double;
+    function GetScreenX: Double;
+    function GetScreenY: Double;
+    function GetScreenLeft: Double;
+    function GetScreenTop: Double;
+    function GetOuterWidth: Double;
+    function GetOuterHeight: Double;
+    function GetDevicePixelRatio: Double;
+    function GetScrollMaxX: Integer;
+    function GetScrollMaxY: Integer;
   public
     constructor Create(const ADocument: TGpDocument);
     destructor Destroy; override;
@@ -338,6 +618,44 @@ type
     property Origin: string read FOrigin;
     property CrossOriginIsolated: Boolean read FCrossOriginIsolated;
     property IsSecureContext: Boolean read FIsSecureContext;
+    property Navigation: TGpNavigation read FNavigation;
+    property CustomElements: TGpCustomElementRegistry read FCustomElements;
+    property LocationBar: TGpBarProp read FLocationBar;
+    property MenuBar: TGpBarProp read FMenuBar;
+    property PersonalBar: TGpBarProp read FPersonalBar;
+    property ScrollBars: TGpBarProp read FScrollBars;
+    property StatusBar: TGpBarProp read FStatusBar;
+    property ToolBar: TGpBarProp read FToolBar;
+    property Event: TGpEvent read FEvent;
+    property Frames: TGpWindowProxy read FFrames;
+    property ScrollX: Double read GetScrollX;
+    property PageXOffset: Double read GetPageXOffset;
+    property ScrollY: Double read GetScrollY;
+    property PageYOffset: Double read GetPageYOffset;
+    property ScreenX: Double read GetScreenX;
+    property ScreenY: Double read GetScreenY;
+    property ScreenLeft: Double read GetScreenLeft;
+    property ScreenTop: Double read GetScreenTop;
+    property OuterWidth: Double read GetOuterWidth;
+    property OuterHeight: Double read GetOuterHeight;
+    property Performance: TObject read FPerformance;
+    property DevicePixelRatio: Double read GetDevicePixelRatio;
+    property ScrollMaxX: Integer read GetScrollMaxX;
+    property ScrollMaxY: Integer read GetScrollMaxY;
+    property FullScreen: Boolean read FFullScreen write FFullScreen;
+    property InstallTrigger: TObject read FInstallTrigger;
+    property Orientation: Integer read FOrientation;
+    property PaintWorklet: TObject read FPaintWorklet;
+    property CookieStore: TObject read FCookieStore;
+    property OriginAgentCluster: Boolean read FOriginAgentCluster;
+    property DocumentPictureInPicture: TObject read FDocumentPictureInPicture;
+    property SessionStorage: TGpStorage read FSessionStorage;
+    property LocalStorage: TGpStorage read FLocalStorage;
+    property SpeechSynthesis: TObject read FSpeechSynthesis;
+    property IndexedDB: TObject read FIndexedDB;
+    property Caches: TObject read FCaches;
+    property Scheduler: TGpScheduler read FScheduler;
+    property TrustedTypes: TObject read FTrustedTypes;
     property OnAbort: TGpEventHandler index 0 read GetHandler write SetHandler;
     property OnBlur: TGpEventHandler index 1 read GetHandler write SetHandler;
     property OnError: TGpEventHandler index 2 read GetHandler write SetHandler;
@@ -347,6 +665,131 @@ type
     property OnResize: TGpEventHandler index 6 read GetHandler write SetHandler;
     property OnScroll: TGpEventHandler index 7 read GetHandler write SetHandler;
     property OnUnload: TGpEventHandler index 8 read GetHandler write SetHandler;
+    property OnDeviceMotion: TGpEventHandler index 9 read GetHandler write SetHandler;
+    property OnDeviceOrientation: TGpEventHandler index 10 read GetHandler write SetHandler;
+    property OnDeviceOrientationAbsolute: TGpEventHandler index 11 read GetHandler write SetHandler;
+    property OnUserProximity: TGpEventHandler index 12 read GetHandler write SetHandler;
+    property OnDeviceLight: TGpEventHandler index 13 read GetHandler write SetHandler;
+    property OnOrientationChange: TGpEventHandler index 14 read GetHandler write SetHandler;
+    property OnVRDisplayConnect: TGpEventHandler index 15 read GetHandler write SetHandler;
+    property OnVRDisplayDisconnect: TGpEventHandler index 16 read GetHandler write SetHandler;
+    property OnVRDisplayActivate: TGpEventHandler index 17 read GetHandler write SetHandler;
+    property OnVRDisplayDeactivate: TGpEventHandler index 18 read GetHandler write SetHandler;
+    property OnVRDisplayPresentChange: TGpEventHandler index 19 read GetHandler write SetHandler;
+    property OnCancel: TGpEventHandler index 20 read GetHandler write SetHandler;
+    property OnAuxClick: TGpEventHandler index 21 read GetHandler write SetHandler;
+    property OnBeforeInput: TGpEventHandler index 22 read GetHandler write SetHandler;
+    property OnBeforeMatch: TGpEventHandler index 23 read GetHandler write SetHandler;
+    property OnBeforeToggle: TGpEventHandler index 24 read GetHandler write SetHandler;
+    property OnCanPlay: TGpEventHandler index 25 read GetHandler write SetHandler;
+    property OnCanPlayThrough: TGpEventHandler index 26 read GetHandler write SetHandler;
+    property OnChange: TGpEventHandler index 27 read GetHandler write SetHandler;
+    property OnClose: TGpEventHandler index 28 read GetHandler write SetHandler;
+    property OnContentVisibilityAutoStateChange: TGpEventHandler index 29 read GetHandler write SetHandler;
+    property OnContextLost: TGpEventHandler index 30 read GetHandler write SetHandler;
+    property OnContextMenu: TGpEventHandler index 31 read GetHandler write SetHandler;
+    property OnCommand: TGpEventHandler index 32 read GetHandler write SetHandler;
+    property OnContextRestored: TGpEventHandler index 33 read GetHandler write SetHandler;
+    property OnCopy: TGpEventHandler index 34 read GetHandler write SetHandler;
+    property OnCueChange: TGpEventHandler index 35 read GetHandler write SetHandler;
+    property OnCut: TGpEventHandler index 36 read GetHandler write SetHandler;
+    property OnDblClick: TGpEventHandler index 37 read GetHandler write SetHandler;
+    property OnDrag: TGpEventHandler index 38 read GetHandler write SetHandler;
+    property OnDragEnd: TGpEventHandler index 39 read GetHandler write SetHandler;
+    property OnDragEnter: TGpEventHandler index 40 read GetHandler write SetHandler;
+    property OnDragExit: TGpEventHandler index 41 read GetHandler write SetHandler;
+    property OnDragLeave: TGpEventHandler index 42 read GetHandler write SetHandler;
+    property OnDragOver: TGpEventHandler index 43 read GetHandler write SetHandler;
+    property OnDragStart: TGpEventHandler index 44 read GetHandler write SetHandler;
+    property OnDrop: TGpEventHandler index 45 read GetHandler write SetHandler;
+    property OnDurationChange: TGpEventHandler index 46 read GetHandler write SetHandler;
+    property OnEmptied: TGpEventHandler index 47 read GetHandler write SetHandler;
+    property OnEnded: TGpEventHandler index 48 read GetHandler write SetHandler;
+    property OnFormData: TGpEventHandler index 49 read GetHandler write SetHandler;
+    property OnInput: TGpEventHandler index 50 read GetHandler write SetHandler;
+    property OnInvalid: TGpEventHandler index 51 read GetHandler write SetHandler;
+    property OnKeyDown: TGpEventHandler index 52 read GetHandler write SetHandler;
+    property OnKeyPress: TGpEventHandler index 53 read GetHandler write SetHandler;
+    property OnKeyUp: TGpEventHandler index 54 read GetHandler write SetHandler;
+    property OnLoadedData: TGpEventHandler index 55 read GetHandler write SetHandler;
+    property OnLoadedMetadata: TGpEventHandler index 56 read GetHandler write SetHandler;
+    property OnLoadStart: TGpEventHandler index 57 read GetHandler write SetHandler;
+    property OnMouseDown: TGpEventHandler index 58 read GetHandler write SetHandler;
+    property OnMouseEnter: TGpEventHandler index 59 read GetHandler write SetHandler;
+    property OnMouseLeave: TGpEventHandler index 60 read GetHandler write SetHandler;
+    property OnMouseMove: TGpEventHandler index 61 read GetHandler write SetHandler;
+    property OnMouseOut: TGpEventHandler index 62 read GetHandler write SetHandler;
+    property OnMouseOver: TGpEventHandler index 63 read GetHandler write SetHandler;
+    property OnMouseUp: TGpEventHandler index 64 read GetHandler write SetHandler;
+    property OnWheel: TGpEventHandler index 65 read GetHandler write SetHandler;
+    property OnPaste: TGpEventHandler index 66 read GetHandler write SetHandler;
+    property OnPause: TGpEventHandler index 67 read GetHandler write SetHandler;
+    property OnPlay: TGpEventHandler index 68 read GetHandler write SetHandler;
+    property OnPlaying: TGpEventHandler index 69 read GetHandler write SetHandler;
+    property OnProgress: TGpEventHandler index 70 read GetHandler write SetHandler;
+    property OnRateChange: TGpEventHandler index 71 read GetHandler write SetHandler;
+    property OnReset: TGpEventHandler index 72 read GetHandler write SetHandler;
+    property OnScrollEnd: TGpEventHandler index 73 read GetHandler write SetHandler;
+    property OnSecurityPolicyViolation: TGpEventHandler index 74 read GetHandler write SetHandler;
+    property OnSeeked: TGpEventHandler index 75 read GetHandler write SetHandler;
+    property OnSeeking: TGpEventHandler index 76 read GetHandler write SetHandler;
+    property OnSelect: TGpEventHandler index 77 read GetHandler write SetHandler;
+    property OnSlotChange: TGpEventHandler index 78 read GetHandler write SetHandler;
+    property OnStalled: TGpEventHandler index 79 read GetHandler write SetHandler;
+    property OnSubmit: TGpEventHandler index 80 read GetHandler write SetHandler;
+    property OnSuspend: TGpEventHandler index 81 read GetHandler write SetHandler;
+    property OnTimeUpdate: TGpEventHandler index 82 read GetHandler write SetHandler;
+    property OnVolumeChange: TGpEventHandler index 83 read GetHandler write SetHandler;
+    property OnWaiting: TGpEventHandler index 84 read GetHandler write SetHandler;
+    property OnSelectStart: TGpEventHandler index 85 read GetHandler write SetHandler;
+    property OnSelectionChange: TGpEventHandler index 86 read GetHandler write SetHandler;
+    property OnToggle: TGpEventHandler index 87 read GetHandler write SetHandler;
+    property OnPointerCancel: TGpEventHandler index 88 read GetHandler write SetHandler;
+    property OnPointerDown: TGpEventHandler index 89 read GetHandler write SetHandler;
+    property OnPointerUp: TGpEventHandler index 90 read GetHandler write SetHandler;
+    property OnPointerMove: TGpEventHandler index 91 read GetHandler write SetHandler;
+    property OnPointerOut: TGpEventHandler index 92 read GetHandler write SetHandler;
+    property OnPointerOver: TGpEventHandler index 93 read GetHandler write SetHandler;
+    property OnPointerEnter: TGpEventHandler index 94 read GetHandler write SetHandler;
+    property OnPointerLeave: TGpEventHandler index 95 read GetHandler write SetHandler;
+    property OnPointerRawUpdate: TGpEventHandler index 96 read GetHandler write SetHandler;
+    property OnGotPointerCapture: TGpEventHandler index 97 read GetHandler write SetHandler;
+    property OnLostPointerCapture: TGpEventHandler index 98 read GetHandler write SetHandler;
+    property OnAnimationCancel: TGpEventHandler index 99 read GetHandler write SetHandler;
+    property OnAnimationEnd: TGpEventHandler index 100 read GetHandler write SetHandler;
+    property OnAnimationIteration: TGpEventHandler index 101 read GetHandler write SetHandler;
+    property OnAnimationStart: TGpEventHandler index 102 read GetHandler write SetHandler;
+    property OnTransitionCancel: TGpEventHandler index 103 read GetHandler write SetHandler;
+    property OnTransitionEnd: TGpEventHandler index 104 read GetHandler write SetHandler;
+    property OnTransitionRun: TGpEventHandler index 105 read GetHandler write SetHandler;
+    property OnTransitionStart: TGpEventHandler index 106 read GetHandler write SetHandler;
+    property OnWebKitAnimationEnd: TGpEventHandler index 107 read GetHandler write SetHandler;
+    property OnWebKitAnimationIteration: TGpEventHandler index 108 read GetHandler write SetHandler;
+    property OnWebKitAnimationStart: TGpEventHandler index 109 read GetHandler write SetHandler;
+    property OnWebKitTransitionEnd: TGpEventHandler index 110 read GetHandler write SetHandler;
+    property OnAfterPrint: TGpEventHandler index 111 read GetHandler write SetHandler;
+    property OnBeforePrint: TGpEventHandler index 112 read GetHandler write SetHandler;
+    property OnBeforeUnload: TGpEventHandler index 113 read GetHandler write SetHandler;
+    property OnHashChange: TGpEventHandler index 114 read GetHandler write SetHandler;
+    property OnLanguageChange: TGpEventHandler index 115 read GetHandler write SetHandler;
+    property OnMessage: TGpEventHandler index 116 read GetHandler write SetHandler;
+    property OnMessageError: TGpEventHandler index 117 read GetHandler write SetHandler;
+    property OnOffline: TGpEventHandler index 118 read GetHandler write SetHandler;
+    property OnOnline: TGpEventHandler index 119 read GetHandler write SetHandler;
+    property OnPageHide: TGpEventHandler index 120 read GetHandler write SetHandler;
+    property OnPageReveal: TGpEventHandler index 121 read GetHandler write SetHandler;
+    property OnPageShow: TGpEventHandler index 122 read GetHandler write SetHandler;
+    property OnPageSwap: TGpEventHandler index 123 read GetHandler write SetHandler;
+    property OnPopState: TGpEventHandler index 124 read GetHandler write SetHandler;
+    property OnRejectionHandled: TGpEventHandler index 125 read GetHandler write SetHandler;
+    property OnStorage: TGpEventHandler index 126 read GetHandler write SetHandler;
+    property OnUnhandledRejection: TGpEventHandler index 127 read GetHandler write SetHandler;
+    property OnGamepadConnected: TGpEventHandler index 128 read GetHandler write SetHandler;
+    property OnGamepadDisconnected: TGpEventHandler index 129 read GetHandler write SetHandler;
+    property OnTouchStart: TGpEventHandler index 130 read GetHandler write SetHandler;
+    property OnTouchEnd: TGpEventHandler index 131 read GetHandler write SetHandler;
+    property OnTouchMove: TGpEventHandler index 132 read GetHandler write SetHandler;
+    property OnTouchCancel: TGpEventHandler index 133 read GetHandler write SetHandler;
     property Viewport: TGpViewport read FViewport write FViewport;
     property AlertHandler: TGpWindowAlertHandler read FAlertHandler write FAlertHandler;
     property ConfirmHandler: TGpWindowConfirmHandler read FConfirmHandler write FConfirmHandler;
@@ -393,7 +836,20 @@ type
     procedure ClearInterval(const AHandle: Integer = 0);
     procedure QueueMicrotask(const ACallback: TProc);
     function Btoa(const ABtoa: string): string;
-    function Atox(const AAtox: string): string;
+    function Atob(const AAtob: string): string;
+    function GetDefaultComputedStyle(const AElt: TGpElement;
+      const APseudoElt: string = ''): TObject;
+    procedure ScrollByLines(const ACount: Integer; const AOptions: string = '');
+    procedure ScrollByPages(const ACount: Integer; const AOptions: string = '');
+    procedure UpdateCommands(const AAction: string);
+    function Find(const AText: string = ''; const AWholeWord: Boolean = False;
+      const ASearchInFrames: Boolean = False; const ACaseSensitive: Boolean = False;
+      const AForwards: Boolean = True): Boolean;
+    procedure Dump(const AStr: string);
+    procedure SetResizable(const AResizable: Boolean);
+    procedure ReportError(const AError: TObject);
+    function CreateImageBitmap(const AInput: TObject;
+      const AOptions: string = ''): TObject;
     function StructuredClone(const AValue: TObject;
       const AOptions: string = ''): TObject;
     function Fetch(const AInput: string;
@@ -416,6 +872,13 @@ begin
   inherited Create;
   FDocument := ADocument;
   FHref := 'about:blank';
+  FAncestorOrigins := TGpDOMStringList.Create(nil);
+end;
+
+destructor TGpLocation.Destroy;
+begin
+  FAncestorOrigins.Free;
+  inherited Destroy;
 end;
 
 function TGpLocation.GetHref: string;
@@ -426,6 +889,130 @@ begin
     Result := FHref;
 end;
 
+// Component getters parse the current URL; opaque URLs (about:, data:)
+// have no host/port and an opaque path.
+function TGpLocation.GetOrigin: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.HasAuthority then
+    Result := Url.OriginString
+  else
+    Result := 'null';
+end;
+
+function TGpLocation.GetProtocol: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.Scheme <> '' then
+    Result := Url.Scheme + ':'
+  else
+    Result := '';
+end;
+
+function TGpLocation.GetHost: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if not Url.HasAuthority then
+    Result := ''
+  else if Url.HasPort and (Url.Port >= 0) then
+    Result := Url.Host + ':' + IntToStr(Url.Port)
+  else
+    Result := Url.Host;
+end;
+
+function TGpLocation.GetHostName: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.HasAuthority then
+    Result := Url.HostName
+  else
+    Result := '';
+end;
+
+function TGpLocation.GetPort: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.HasPort and (Url.Port >= 0) then
+    Result := IntToStr(Url.Port)
+  else
+    Result := '';
+end;
+
+function TGpLocation.GetPathName: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.Opaque <> '' then
+    Result := Url.Opaque
+  else if Url.HasAuthority and (Url.Path = '') then
+    Result := '/'
+  else
+    Result := Url.Path;
+end;
+
+function TGpLocation.GetSearch: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.HasQuery then
+    Result := '?' + Url.Query
+  else
+    Result := '';
+end;
+
+function TGpLocation.GetHash: string;
+var
+  Url: TGpUrl;
+begin
+  Url := TGpUrl.Parse(GetHref);
+  if Url.HasFragment then
+    Result := '#' + Url.Fragment
+  else
+    Result := '';
+end;
+
+// Component setters are staged (step 49): a write needs a re-parse and
+// re-navigate round-trip through the browsing context; discarded for now.
+procedure TGpLocation.SetProtocol(const AValue: string);
+begin
+end;
+
+procedure TGpLocation.SetHost(const AValue: string);
+begin
+end;
+
+procedure TGpLocation.SetHostName(const AValue: string);
+begin
+end;
+
+procedure TGpLocation.SetPort(const AValue: string);
+begin
+end;
+
+procedure TGpLocation.SetPathName(const AValue: string);
+begin
+end;
+
+procedure TGpLocation.SetSearch(const AValue: string);
+begin
+end;
+
+procedure TGpLocation.SetHash(const AValue: string);
+begin
+end;
+
 procedure TGpLocation.Assign(const AUrl: string);
 begin
   if GpHasDocumentNavigationHook(FDocument) then
@@ -434,10 +1021,49 @@ begin
     FHref := AUrl;
 end;
 
+procedure TGpLocation.Replace(const AUrl: string);
+begin
+  if GpHasDocumentNavigationHook(FDocument) then
+    GpRequestDocumentNavigation(FDocument, AUrl, '', GetHref, gpNavKindReplace)
+  else
+    FHref := AUrl;
+end;
+
+procedure TGpLocation.Reload;
+begin
+  if GpHasDocumentNavigationHook(FDocument) then
+    GpRequestDocumentNavigation(FDocument, GetHref, '', GetHref, gpNavKindReload);
+end;
+
 constructor TGpHistory.Create;
 begin
   inherited Create;
   FLength := 1;
+  FScrollRestoration := 'auto';
+end;
+
+// Staged (step 49): session-history integration lands with the browsing
+// context; navigation methods are no-ops.
+procedure TGpHistory.Go(const ADelta: Integer);
+begin
+end;
+
+procedure TGpHistory.Back;
+begin
+end;
+
+procedure TGpHistory.Forward;
+begin
+end;
+
+procedure TGpHistory.PushState(const AData: TObject; const ATitle: string;
+  const AUrl: string);
+begin
+end;
+
+procedure TGpHistory.ReplaceState(const AData: TObject; const ATitle: string;
+  const AUrl: string);
+begin
 end;
 
 constructor TGpUserActivation.Create;
@@ -447,10 +1073,12 @@ begin
   FIsActive := False;
 end;
 
-constructor TGpMimeType.Create(const AType: string);
+constructor TGpMimeType.Create(const AType, ADescription, ASuffixes: string);
 begin
   inherited Create;
   FType_ := AType;
+  FDescription := ADescription;
+  FSuffixes := ASuffixes;
 end;
 
 constructor TGpMimeTypeArray.Create;
@@ -464,10 +1092,33 @@ begin
   inherited Destroy;
 end;
 
-constructor TGpPlugin.Create(const AName: string);
+function TGpMimeTypeArray.Item(AIndex: Integer): TGpMimeType;
+begin
+  Result := nil;
+end;
+
+function TGpMimeTypeArray.NamedItem(const AName: string): TGpMimeType;
+begin
+  Result := nil;
+end;
+
+constructor TGpPlugin.Create(const AName, ADescription, AFilename: string);
 begin
   inherited Create;
   FName := AName;
+  FDescription := ADescription;
+  FFilename := AFilename;
+  FLength := 0; // staged: embedded mimeTypes not modeled
+end;
+
+function TGpPlugin.Item(AIndex: Integer): TGpMimeType;
+begin
+  Result := nil;
+end;
+
+function TGpPlugin.NamedItem(const AName: string): TGpMimeType;
+begin
+  Result := nil;
 end;
 
 constructor TGpPluginArray.Create;
@@ -481,14 +1132,32 @@ begin
   inherited Destroy;
 end;
 
+procedure TGpPluginArray.Refresh;
+begin
+end;
+
+function TGpPluginArray.Item(AIndex: Integer): TGpPlugin;
+begin
+  Result := nil;
+end;
+
+function TGpPluginArray.NamedItem(const AName: string): TGpPlugin;
+begin
+  Result := nil;
+end;
+
 constructor TGpNavigator.Create;
 begin
   inherited Create;
   FAppCodeName := 'Mozilla';
   FAppName := 'Netscape';
+  FAppVersion := '5.0 (GeckoPas)';
   FUserAgent := 'GeckoPas';
   FProduct := 'Gecko';
+  FProductSub := '';
   FLanguage := 'en-US';
+  FLanguages := TGpDOMStringList.Create(['en-US']);
+  FPlatform := 'Win64';
   FOnLine := True;
   FCookieEnabled := True;
   FStorage := TGpStorageManager.Create;
@@ -500,6 +1169,7 @@ end;
 
 destructor TGpNavigator.Destroy;
 begin
+  FLanguages.Free;
   FStorage.Free;
   FPermissions.Free;
   FMimeTypes.Free;
@@ -508,15 +1178,141 @@ begin
   inherited Destroy;
 end;
 
+procedure TGpNavigator.RegisterProtocolHandler(const AScheme, AUrl: string);
+begin
+end;
+
+function TGpNavigator.TaintEnabled: Boolean;
+begin
+  Result := False; // constant false (per the WebIDL)
+end;
+
+function TGpNavigator.JavaEnabled: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpNavigator.Vibrate(const APattern: TObject): Boolean;
+begin
+  Result := False; // staged: no vibration hardware hookup
+end;
+
+function TGpNavigator.GetGamepads: TArray<TObject>;
+begin
+  Result := nil;
+end;
+
+function TGpNavigator.GetVRDisplays: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNavigator.RequestVRServiceTest: TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNavigator.RequestMIDIAccess(const AOptions: string): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNavigator.SendBeacon(const AUrl: string; const AData: TObject): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpNavigator.RequestMediaKeySystemAccess(const AKeySystem: string;
+  const AConfigurations: TArray<TObject>): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNavigator.Share(const AData: TObject): TObject;
+begin
+  Result := nil;
+end;
+
+function TGpNavigator.CanShare(const AData: TObject): Boolean;
+begin
+  Result := False;
+end;
+
+function TGpNavigator.GetAutoplayPolicy(const ATarget: TObject): TObject;
+begin
+  Result := nil;
+end;
+
 constructor TGpStorage.Create;
 begin
   inherited Create;
-  FCount := 0;
+  FEntries := nil;
 end;
 
 destructor TGpStorage.Destroy;
 begin
   inherited Destroy;
+end;
+
+function TGpStorage.GetLength: Integer;
+begin
+  Result := System.Length(FEntries);
+end;
+
+function TGpStorage.FindIndex(const AKey: string): Integer;
+begin
+  for Result := 0 to High(FEntries) do
+    if FEntries[Result].Key = AKey then
+      Exit;
+  Result := -1;
+end;
+
+function TGpStorage.Key(AIndex: Integer): string;
+begin
+  if (AIndex >= 0) and (AIndex < System.Length(FEntries)) then
+    Result := FEntries[AIndex].Key
+  else
+    Result := ''; // DOMString? null staged as ''
+end;
+
+function TGpStorage.GetItem(const AKey: string): string;
+var
+  Idx: Integer;
+begin
+  Idx := FindIndex(AKey);
+  if Idx >= 0 then
+    Result := FEntries[Idx].Value
+  else
+    Result := '';
+end;
+
+procedure TGpStorage.SetItem(const AKey, AValue: string);
+var
+  Idx: Integer;
+begin
+  Idx := FindIndex(AKey);
+  if Idx >= 0 then
+    FEntries[Idx].Value := AValue
+  else
+  begin
+    SetLength(FEntries, System.Length(FEntries) + 1);
+    FEntries[High(FEntries)].Key := AKey;
+    FEntries[High(FEntries)].Value := AValue;
+  end;
+end;
+
+procedure TGpStorage.RemoveItem(const AKey: string);
+var
+  Idx: Integer;
+begin
+  Idx := FindIndex(AKey);
+  if Idx >= 0 then
+    Delete(FEntries, Idx, 1);
+end;
+
+procedure TGpStorage.Clear;
+begin
+  FEntries := nil;
 end;
 
 procedure TGpExternal.AddSearchProvider;
@@ -569,6 +1365,16 @@ end;
 function TGpNavigationHistoryEntry.GetState: TObject;
 begin
   Result := nil;
+end;
+
+function TGpNavigationHistoryEntry.GetOnDispose: TGpEventHandler;
+begin
+  Result := GetEventHandler('ondispose');
+end;
+
+procedure TGpNavigationHistoryEntry.SetOnDispose(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('ondispose', AValue);
 end;
 
 { ---- TGpNavigationActivation ---- }
@@ -632,6 +1438,97 @@ begin
   FNavigationType := ANavigationType;
   FFrom := AFrom;
   FTo := ATo;
+  FCommitted := False;
+  FFinished := False;
+end;
+
+function TGpNavigation.GetOnNavigate: TGpEventHandler;
+begin
+  Result := GetEventHandler('onnavigate');
+end;
+
+procedure TGpNavigation.SetOnNavigate(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('onnavigate', AValue);
+end;
+
+function TGpNavigation.GetOnNavigateSuccess: TGpEventHandler;
+begin
+  Result := GetEventHandler('onnavigatesuccess');
+end;
+
+procedure TGpNavigation.SetOnNavigateSuccess(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('onnavigatesuccess', AValue);
+end;
+
+function TGpNavigation.GetOnNavigateError: TGpEventHandler;
+begin
+  Result := GetEventHandler('onnavigateerror');
+end;
+
+procedure TGpNavigation.SetOnNavigateError(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('onnavigateerror', AValue);
+end;
+
+function TGpNavigation.GetOnCurrentEntryChange: TGpEventHandler;
+begin
+  Result := GetEventHandler('oncurrententrychange');
+end;
+
+procedure TGpNavigation.SetOnCurrentEntryChange(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('oncurrententrychange', AValue);
+end;
+
+{ ---- TGpNavigateEvent (staged: step 49 constructs and dispatches) ---- }
+
+procedure TGpNavigateEvent.Intercept(const AOptions: string);
+begin
+end;
+
+procedure TGpNavigateEvent.Scroll;
+begin
+end;
+
+{ ---- Task scheduling (staged) ---- }
+
+constructor TGpTaskSignal.Create;
+begin
+  inherited Create;
+  FPriority := 'user-visible';
+end;
+
+class function TGpTaskSignal.Any(const ASignals: TArray<TGpAbortSignal>;
+  const AInit: string): TGpTaskSignal;
+begin
+  Result := nil; // staged: no scheduler integration
+end;
+
+function TGpTaskSignal.GetOnPriorityChange: TGpEventHandler;
+begin
+  Result := GetEventHandler('onprioritychange');
+end;
+
+procedure TGpTaskSignal.SetOnPriorityChange(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('onprioritychange', AValue);
+end;
+
+function TGpScheduler.PostTask(const ACallback: TObject;
+  const AOptions: string): TObject;
+begin
+  Result := nil; // staged: no task queue
+end;
+
+function TGpScheduler.Yield: TObject;
+begin
+  Result := nil;
+end;
+
+procedure TGpTaskController.SetPriority(const APriority: string);
+begin
 end;
 
 { ---- TGpNavigation ---- }
@@ -691,6 +1588,17 @@ begin
   FExternal := TGpExternal.Create;
   FScreen := TGpScreen.Create;
   FVisualViewport := TGpVisualViewport.Create;
+  FNavigation := TGpNavigation.Create;
+  FCustomElements := TGpCustomElementRegistry.Create;
+  FLocationBar := TGpBarProp.Create;
+  FMenuBar := TGpBarProp.Create;
+  FPersonalBar := TGpBarProp.Create;
+  FScrollBars := TGpBarProp.Create;
+  FStatusBar := TGpBarProp.Create;
+  FToolBar := TGpBarProp.Create;
+  FSessionStorage := TGpStorage.Create;
+  FLocalStorage := TGpStorage.Create;
+  FScheduler := TGpScheduler.Create;
   FStatus := '';
   FClosed := False;
   FName := '';
@@ -714,12 +1622,148 @@ begin
   FExternal.Free;
   FScreen.Free;
   FVisualViewport.Free;
+  FNavigation.Free;
+  FCustomElements.Free;
+  FLocationBar.Free;
+  FMenuBar.Free;
+  FPersonalBar.Free;
+  FScrollBars.Free;
+  FStatusBar.Free;
+  FToolBar.Free;
+  FSessionStorage.Free;
+  FLocalStorage.Free;
+  FScheduler.Free;
   inherited Destroy;
 end;
 
 const
-  WindowEventTypes: array[0..8] of string = (
-    'abort', 'blur', 'error', 'focus', 'click', 'load', 'resize', 'scroll', 'unload');
+  WindowEventTypes: array[0..133] of string = (
+    'abort', 'blur', 'error', 'focus', 'click', 'load', 'resize', 'scroll', 'unload',
+    'ondevicemotion',
+    'ondeviceorientation',
+    'ondeviceorientationabsolute',
+    'onuserproximity',
+    'ondevicelight',
+    'onorientationchange',
+    'onvrdisplayconnect',
+    'onvrdisplaydisconnect',
+    'onvrdisplayactivate',
+    'onvrdisplaydeactivate',
+    'onvrdisplaypresentchange',
+    'oncancel',
+    'onauxclick',
+    'onbeforeinput',
+    'onbeforematch',
+    'onbeforetoggle',
+    'oncanplay',
+    'oncanplaythrough',
+    'onchange',
+    'onclose',
+    'oncontentvisibilityautostatechange',
+    'oncontextlost',
+    'oncontextmenu',
+    'oncommand',
+    'oncontextrestored',
+    'oncopy',
+    'oncuechange',
+    'oncut',
+    'ondblclick',
+    'ondrag',
+    'ondragend',
+    'ondragenter',
+    'ondragexit',
+    'ondragleave',
+    'ondragover',
+    'ondragstart',
+    'ondrop',
+    'ondurationchange',
+    'onemptied',
+    'onended',
+    'onformdata',
+    'oninput',
+    'oninvalid',
+    'onkeydown',
+    'onkeypress',
+    'onkeyup',
+    'onloadeddata',
+    'onloadedmetadata',
+    'onloadstart',
+    'onmousedown',
+    'onmouseenter',
+    'onmouseleave',
+    'onmousemove',
+    'onmouseout',
+    'onmouseover',
+    'onmouseup',
+    'onwheel',
+    'onpaste',
+    'onpause',
+    'onplay',
+    'onplaying',
+    'onprogress',
+    'onratechange',
+    'onreset',
+    'onscrollend',
+    'onsecuritypolicyviolation',
+    'onseeked',
+    'onseeking',
+    'onselect',
+    'onslotchange',
+    'onstalled',
+    'onsubmit',
+    'onsuspend',
+    'ontimeupdate',
+    'onvolumechange',
+    'onwaiting',
+    'onselectstart',
+    'onselectionchange',
+    'ontoggle',
+    'onpointercancel',
+    'onpointerdown',
+    'onpointerup',
+    'onpointermove',
+    'onpointerout',
+    'onpointerover',
+    'onpointerenter',
+    'onpointerleave',
+    'onpointerrawupdate',
+    'ongotpointercapture',
+    'onlostpointercapture',
+    'onanimationcancel',
+    'onanimationend',
+    'onanimationiteration',
+    'onanimationstart',
+    'ontransitioncancel',
+    'ontransitionend',
+    'ontransitionrun',
+    'ontransitionstart',
+    'onwebkitanimationend',
+    'onwebkitanimationiteration',
+    'onwebkitanimationstart',
+    'onwebkittransitionend',
+    'onafterprint',
+    'onbeforeprint',
+    'onbeforeunload',
+    'onhashchange',
+    'onlanguagechange',
+    'onmessage',
+    'onmessageerror',
+    'onoffline',
+    'ononline',
+    'onpagehide',
+    'onpagereveal',
+    'onpageshow',
+    'onpageswap',
+    'onpopstate',
+    'onrejectionhandled',
+    'onstorage',
+    'onunhandledrejection',
+    'ongamepadconnected',
+    'ongamepaddisconnected',
+    'ontouchstart',
+    'ontouchend',
+    'ontouchmove',
+    'ontouchcancel');
 
 function TGpWindow.GetHandler(AIndex: Integer): TGpEventHandler;
 begin
@@ -745,6 +1789,86 @@ begin
     Result := FViewport.HeightCss
   else
     Result := 768;
+end;
+
+function TGpWindow.GetScrollX: Double;
+begin
+  if FViewport <> nil then
+    Result := FViewport.Scroll.Left
+  else
+    Result := 0;
+end;
+
+function TGpWindow.GetPageXOffset: Double;
+begin
+  Result := GetScrollX; // spec alias
+end;
+
+function TGpWindow.GetScrollY: Double;
+begin
+  if FViewport <> nil then
+    Result := FViewport.Scroll.Top
+  else
+    Result := 0;
+end;
+
+function TGpWindow.GetPageYOffset: Double;
+begin
+  Result := GetScrollY; // spec alias
+end;
+
+function TGpWindow.GetScreenX: Double;
+begin
+  Result := 0; // staged: no platform window position yet
+end;
+
+function TGpWindow.GetScreenY: Double;
+begin
+  Result := 0;
+end;
+
+function TGpWindow.GetScreenLeft: Double;
+begin
+  Result := GetScreenX; // spec alias
+end;
+
+function TGpWindow.GetScreenTop: Double;
+begin
+  Result := GetScreenY; // spec alias
+end;
+
+function TGpWindow.GetOuterWidth: Double;
+begin
+  Result := GetInnerWidth; // staged: no browser chrome in the embedder
+end;
+
+function TGpWindow.GetOuterHeight: Double;
+begin
+  Result := GetInnerHeight;
+end;
+
+function TGpWindow.GetDevicePixelRatio: Double;
+begin
+  if FViewport <> nil then
+    Result := FViewport.Dpi.ScaleFactor
+  else
+    Result := 1;
+end;
+
+function TGpWindow.GetScrollMaxX: Integer;
+begin
+  if FViewport <> nil then
+    Result := Round(FViewport.ScrollLimit.Left)
+  else
+    Result := 0;
+end;
+
+function TGpWindow.GetScrollMaxY: Integer;
+begin
+  if FViewport <> nil then
+    Result := Round(FViewport.ScrollLimit.Top)
+  else
+    Result := 0;
 end;
 
 procedure TGpWindow.Alert;
@@ -923,9 +2047,54 @@ begin
   Result := '';
 end;
 
-function TGpWindow.Atox(const AAtox: string): string;
+function TGpWindow.Atob(const AAtob: string): string;
 begin
   Result := '';
+end;
+
+function TGpWindow.GetDefaultComputedStyle(const AElt: TGpElement;
+  const APseudoElt: string): TObject;
+begin
+  Result := GetComputedStyle(AElt, APseudoElt);
+end;
+
+procedure TGpWindow.ScrollByLines(const ACount: Integer;
+  const AOptions: string);
+begin
+end;
+
+procedure TGpWindow.ScrollByPages(const ACount: Integer;
+  const AOptions: string);
+begin
+end;
+
+procedure TGpWindow.UpdateCommands(const AAction: string);
+begin
+end;
+
+function TGpWindow.Find(const AText: string; const AWholeWord: Boolean;
+  const ASearchInFrames: Boolean; const ACaseSensitive: Boolean;
+  const AForwards: Boolean): Boolean;
+begin
+  Result := False; // staged: no find-in-page UI
+end;
+
+procedure TGpWindow.Dump(const AStr: string);
+begin
+end;
+
+procedure TGpWindow.SetResizable(const AResizable: Boolean);
+begin
+end;
+
+procedure TGpWindow.ReportError(const AError: TObject);
+begin
+end;
+
+function TGpWindow.CreateImageBitmap(const AInput: TObject;
+  const AOptions: string): TObject;
+begin
+  Result := nil; // staged: image decoding lands with the image specs
 end;
 
 function TGpWindow.StructuredClone(const AValue: TObject;
