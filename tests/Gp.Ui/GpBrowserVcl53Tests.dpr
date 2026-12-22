@@ -141,6 +141,13 @@ begin
     var Popup := C.Window.Open('about:blank', 'popup');
     Check((Popup <> nil) and (Popup.Window.Document = C.BrowsingContext.Spawned[0].Document),
       'unhandled open uses an engine-owned window');
+    var VclHashSeen := False;
+    C.Window.OnHashChange := procedure(const E: TGpEvent)
+      begin
+        VclHashSeen := True;
+      end;
+    Check(C.Navigate('https://example.test/index#vcl'), 'vcl fragment navigate');
+    Check(VclHashSeen, 'vcl window hashchange handler fires');
     Check(C.Navigate('about:blank'), 'vcl Navigate about:blank');
     ShotPath := IncludeTrailingPathDelimiter(TPath.GetTempPath) + 'gp53vcl.png';
     Check(C.SaveScreenshot(ShotPath), 'vcl SaveScreenshot');

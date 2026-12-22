@@ -151,6 +151,14 @@ begin
     Check(Pos('Ran', C.GetHTML) > 0, 'fmx GetHTML');
     C.InsertCSS('p { color: rgb(0, 128, 0); }');
     Check(C.Browser <> nil, 'core browser exposed');
+    var FmxHashSeen := False;
+    Check(C.LoadHTML('<p>fmx</p>', 'https://example.test/fmx'), 'fmx load hash base');
+    C.Window.OnHashChange := procedure(const E: TGpEvent)
+      begin
+        FmxHashSeen := True;
+      end;
+    Check(C.Navigate('https://example.test/fmx#fmx'), 'fmx fragment navigate');
+    Check(FmxHashSeen, 'fmx window hashchange handler fires');
     Check(C.Navigate('about:blank'), 'fmx Navigate about:blank');
     ShotPath := IncludeTrailingPathDelimiter(TPath.GetTempPath) + 'gp53fmx.png';
     Check(C.SaveScreenshot(ShotPath), 'fmx SaveScreenshot');

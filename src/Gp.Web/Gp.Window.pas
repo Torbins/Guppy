@@ -1369,12 +1369,12 @@ end;
 
 function TGpNavigationHistoryEntry.GetOnDispose: TGpEventHandler;
 begin
-  Result := GetEventHandler('ondispose');
+  Result := GetEventHandler('dispose');
 end;
 
 procedure TGpNavigationHistoryEntry.SetOnDispose(const AValue: TGpEventHandler);
 begin
-  SetEventHandler('ondispose', AValue);
+  SetEventHandler('dispose', AValue);
 end;
 
 { ---- TGpNavigationActivation ---- }
@@ -1444,42 +1444,42 @@ end;
 
 function TGpNavigation.GetOnNavigate: TGpEventHandler;
 begin
-  Result := GetEventHandler('onnavigate');
+  Result := GetEventHandler('navigate');
 end;
 
 procedure TGpNavigation.SetOnNavigate(const AValue: TGpEventHandler);
 begin
-  SetEventHandler('onnavigate', AValue);
+  SetEventHandler('navigate', AValue);
 end;
 
 function TGpNavigation.GetOnNavigateSuccess: TGpEventHandler;
 begin
-  Result := GetEventHandler('onnavigatesuccess');
+  Result := GetEventHandler('navigatesuccess');
 end;
 
 procedure TGpNavigation.SetOnNavigateSuccess(const AValue: TGpEventHandler);
 begin
-  SetEventHandler('onnavigatesuccess', AValue);
+  SetEventHandler('navigatesuccess', AValue);
 end;
 
 function TGpNavigation.GetOnNavigateError: TGpEventHandler;
 begin
-  Result := GetEventHandler('onnavigateerror');
+  Result := GetEventHandler('navigateerror');
 end;
 
 procedure TGpNavigation.SetOnNavigateError(const AValue: TGpEventHandler);
 begin
-  SetEventHandler('onnavigateerror', AValue);
+  SetEventHandler('navigateerror', AValue);
 end;
 
 function TGpNavigation.GetOnCurrentEntryChange: TGpEventHandler;
 begin
-  Result := GetEventHandler('oncurrententrychange');
+  Result := GetEventHandler('currententrychange');
 end;
 
 procedure TGpNavigation.SetOnCurrentEntryChange(const AValue: TGpEventHandler);
 begin
-  SetEventHandler('oncurrententrychange', AValue);
+  SetEventHandler('currententrychange', AValue);
 end;
 
 { ---- TGpNavigateEvent (staged: step 49 constructs and dispatches) ---- }
@@ -1508,12 +1508,12 @@ end;
 
 function TGpTaskSignal.GetOnPriorityChange: TGpEventHandler;
 begin
-  Result := GetEventHandler('onprioritychange');
+  Result := GetEventHandler('prioritychange');
 end;
 
 procedure TGpTaskSignal.SetOnPriorityChange(const AValue: TGpEventHandler);
 begin
-  SetEventHandler('onprioritychange', AValue);
+  SetEventHandler('prioritychange', AValue);
 end;
 
 function TGpScheduler.PostTask(const ACallback: TObject;
@@ -1637,133 +1637,136 @@ begin
 end;
 
 const
+  // Event type names as dispatched (WebIDL event handler IDL attributes
+  // minus the "on" prefix). SetEventHandler keys must match the event's
+  // Type exactly, or the handler silently never fires.
   WindowEventTypes: array[0..133] of string = (
     'abort', 'blur', 'error', 'focus', 'click', 'load', 'resize', 'scroll', 'unload',
-    'ondevicemotion',
-    'ondeviceorientation',
-    'ondeviceorientationabsolute',
-    'onuserproximity',
-    'ondevicelight',
-    'onorientationchange',
-    'onvrdisplayconnect',
-    'onvrdisplaydisconnect',
-    'onvrdisplayactivate',
-    'onvrdisplaydeactivate',
-    'onvrdisplaypresentchange',
-    'oncancel',
-    'onauxclick',
-    'onbeforeinput',
-    'onbeforematch',
-    'onbeforetoggle',
-    'oncanplay',
-    'oncanplaythrough',
-    'onchange',
-    'onclose',
-    'oncontentvisibilityautostatechange',
-    'oncontextlost',
-    'oncontextmenu',
-    'oncommand',
-    'oncontextrestored',
-    'oncopy',
-    'oncuechange',
-    'oncut',
-    'ondblclick',
-    'ondrag',
-    'ondragend',
-    'ondragenter',
-    'ondragexit',
-    'ondragleave',
-    'ondragover',
-    'ondragstart',
-    'ondrop',
-    'ondurationchange',
-    'onemptied',
-    'onended',
-    'onformdata',
-    'oninput',
-    'oninvalid',
-    'onkeydown',
-    'onkeypress',
-    'onkeyup',
-    'onloadeddata',
-    'onloadedmetadata',
-    'onloadstart',
-    'onmousedown',
-    'onmouseenter',
-    'onmouseleave',
-    'onmousemove',
-    'onmouseout',
-    'onmouseover',
-    'onmouseup',
-    'onwheel',
-    'onpaste',
-    'onpause',
-    'onplay',
-    'onplaying',
-    'onprogress',
-    'onratechange',
-    'onreset',
-    'onscrollend',
-    'onsecuritypolicyviolation',
-    'onseeked',
-    'onseeking',
-    'onselect',
-    'onslotchange',
-    'onstalled',
-    'onsubmit',
-    'onsuspend',
-    'ontimeupdate',
-    'onvolumechange',
-    'onwaiting',
-    'onselectstart',
-    'onselectionchange',
-    'ontoggle',
-    'onpointercancel',
-    'onpointerdown',
-    'onpointerup',
-    'onpointermove',
-    'onpointerout',
-    'onpointerover',
-    'onpointerenter',
-    'onpointerleave',
-    'onpointerrawupdate',
-    'ongotpointercapture',
-    'onlostpointercapture',
-    'onanimationcancel',
-    'onanimationend',
-    'onanimationiteration',
-    'onanimationstart',
-    'ontransitioncancel',
-    'ontransitionend',
-    'ontransitionrun',
-    'ontransitionstart',
-    'onwebkitanimationend',
-    'onwebkitanimationiteration',
-    'onwebkitanimationstart',
-    'onwebkittransitionend',
-    'onafterprint',
-    'onbeforeprint',
-    'onbeforeunload',
-    'onhashchange',
-    'onlanguagechange',
-    'onmessage',
-    'onmessageerror',
-    'onoffline',
-    'ononline',
-    'onpagehide',
-    'onpagereveal',
-    'onpageshow',
-    'onpageswap',
-    'onpopstate',
-    'onrejectionhandled',
-    'onstorage',
-    'onunhandledrejection',
-    'ongamepadconnected',
-    'ongamepaddisconnected',
-    'ontouchstart',
-    'ontouchend',
-    'ontouchmove',
-    'ontouchcancel');
+    'devicemotion',
+    'deviceorientation',
+    'deviceorientationabsolute',
+    'userproximity',
+    'devicelight',
+    'orientationchange',
+    'vrdisplayconnect',
+    'vrdisplaydisconnect',
+    'vrdisplayactivate',
+    'vrdisplaydeactivate',
+    'vrdisplaypresentchange',
+    'cancel',
+    'auxclick',
+    'beforeinput',
+    'beforematch',
+    'beforetoggle',
+    'canplay',
+    'canplaythrough',
+    'change',
+    'close',
+    'contentvisibilityautostatechange',
+    'contextlost',
+    'contextmenu',
+    'command',
+    'contextrestored',
+    'copy',
+    'cuechange',
+    'cut',
+    'dblclick',
+    'drag',
+    'dragend',
+    'dragenter',
+    'dragexit',
+    'dragleave',
+    'dragover',
+    'dragstart',
+    'drop',
+    'durationchange',
+    'emptied',
+    'ended',
+    'formdata',
+    'input',
+    'invalid',
+    'keydown',
+    'keypress',
+    'keyup',
+    'loadeddata',
+    'loadedmetadata',
+    'loadstart',
+    'mousedown',
+    'mouseenter',
+    'mouseleave',
+    'mousemove',
+    'mouseout',
+    'mouseover',
+    'mouseup',
+    'wheel',
+    'paste',
+    'pause',
+    'play',
+    'playing',
+    'progress',
+    'ratechange',
+    'reset',
+    'scrollend',
+    'securitypolicyviolation',
+    'seeked',
+    'seeking',
+    'select',
+    'slotchange',
+    'stalled',
+    'submit',
+    'suspend',
+    'timeupdate',
+    'volumechange',
+    'waiting',
+    'selectstart',
+    'selectionchange',
+    'toggle',
+    'pointercancel',
+    'pointerdown',
+    'pointerup',
+    'pointermove',
+    'pointerout',
+    'pointerover',
+    'pointerenter',
+    'pointerleave',
+    'pointerrawupdate',
+    'gotpointercapture',
+    'lostpointercapture',
+    'animationcancel',
+    'animationend',
+    'animationiteration',
+    'animationstart',
+    'transitioncancel',
+    'transitionend',
+    'transitionrun',
+    'transitionstart',
+    'webkitanimationend',
+    'webkitanimationiteration',
+    'webkitanimationstart',
+    'webkittransitionend',
+    'afterprint',
+    'beforeprint',
+    'beforeunload',
+    'hashchange',
+    'languagechange',
+    'message',
+    'messageerror',
+    'offline',
+    'online',
+    'pagehide',
+    'pagereveal',
+    'pageshow',
+    'pageswap',
+    'popstate',
+    'rejectionhandled',
+    'storage',
+    'unhandledrejection',
+    'gamepadconnected',
+    'gamepaddisconnected',
+    'touchstart',
+    'touchend',
+    'touchmove',
+    'touchcancel');
 
 function TGpWindow.GetHandler(AIndex: Integer): TGpEventHandler;
 begin

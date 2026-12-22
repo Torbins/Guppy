@@ -331,6 +331,9 @@ begin
     Check(Browser.Viewport.Scrollbar(gpScrollVertical, Bar), 'vertical viewport scrollbar');
     Check(Browser.DispatchWheel(70, 30, -120) and (Browser.Viewport.Scroll.Top = 100) and
       (Repaints = 1), 'wheel updates main viewport and requests repaint');
+    Check((Browser.Window.ScrollY = 100) and (Browser.Window.ScrollMaxY > 0) and
+      (Browser.Window.DevicePixelRatio = 1),
+      'window geometry mirrors the live viewport');
     Check(Browser.Viewport.Scrollbar(gpScrollVertical, ScrolledBar) and
       (ScrolledBar.Track.Top = Bar.Track.Top) and (ScrolledBar.Thumb.Top > Bar.Thumb.Top),
       'track stays in place and thumb follows scroll');
@@ -470,6 +473,121 @@ begin
     Check((Outer.ScrollTop = 160) and (RootCount = 0), 'parent consumes the event that reaches its end');
     Check(Browser.DispatchWheel(30, 30, -120) and (Browser.Viewport.Scroll.Top = 100) and
       (OuterCount = 2) and (RootCount = 1), 'viewport receives the next event after parent reaches its end');
+  finally
+    Browser.Free;
+  end;
+end;
+
+procedure CheckWindowHandlerWiring(ALoader: TGpLoader);
+var
+  Browser: TGpBrowser;
+  Win, WinB, WinC: TGpWindow;
+  HashCount, PopCount, BeforeUnloadCount, PageHideCount, PageShowCount,
+    UnloadCount, LoadSlotCount: Integer;
+  CancelUnload: Boolean;
+  LastPersisted: Boolean;
+  ErrorMsg: string;
+  LenBefore: Integer;
+begin
+  Browser := TGpBrowser.Create(ALoader, 200, 120);
+  try
+    HashCount := 0;
+    PopCount := 0;
+    BeforeUnloadCount := 0;
+    PageHideCount := 0;
+    PageShowCount := 0;
+    UnloadCount := 0;
+    LoadSlotCount := 0;
+    CancelUnload := False;
+    LastPersisted := False;
+    ErrorMsg := '';
+    // The parsed phase fires after commit and before the window's load
+    // event: install the load handler on the fresh window right there.
+    Browser.OnProgress := procedure(APhase: TGpLoadPhase; ADone, ATotal: Int64)
+      begin
+        if (APhase = gpLoadPhaseParsed) and (Browser.Window <> nil) then
+          Browser.Window.OnLoad := procedure(const E: TGpEvent)
+            begin
+              Inc(LoadSlotCount);
+            end;
+      end;
+    Check(Browser.LoadHTML('<title>A</title><p>a</p>', 'https://example.test/a'),
+      'window wiring: load page A');
+    Check(LoadSlotCount = 1, 'window OnLoad slot fires during load');
+    Win := Browser.Window;
+    Win.OnHashChange := procedure(const E: TGpEvent)
+      begin
+        Inc(HashCount);
+      end;
+    Win.OnPopState := procedure(const E: TGpEvent)
+      begin
+        Inc(PopCount);
+      end;
+    Win.OnBeforeUnload := procedure(const E: TGpEvent)
+      begin
+        Inc(BeforeUnloadCount);
+        if CancelUnload then
+          E.PreventDefault;
+      end;
+    Win.OnPageHide := procedure(const E: TGpEvent)
+      begin
+        Inc(PageHideCount);
+      end;
+    Win.OnPageShow := procedure(const E: TGpEvent)
+      begin
+        Inc(PageShowCount);
+        LastPersisted := TGpPageTransitionEvent(E).Persisted;
+      end;
+    Win.OnUnload := procedure(const E: TGpEvent)
+      begin
+        Inc(UnloadCount);
+      end;
+
+    Check(Browser.Navigate('https://example.test/b'), 'window wiring: navigate to B');
+    Check((BeforeUnloadCount = 1) and (PageHideCount = 1) and (UnloadCount = 1),
+      'window handler slots receive the unload pipeline');
+
+    Check(Browser.Back, 'window wiring: back');
+    Check((PopCount = 1) and (PageShowCount = 1) and LastPersisted and
+      (Browser.Window = Win), 'window handler slots receive traversal events');
+
+    Check(Browser.Navigate('https://example.test/a#frag'), 'window wiring: fragment navigate');
+    Check((HashCount = 1) and (Browser.Window = Win),
+      'window OnHashChange fires on fragment navigation');
+    Check((Win.Location.Href = 'https://example.test/a#frag') and
+      (Win.Location.Protocol = 'https:') and (Win.Location.Host = 'example.test') and
+      (Win.Location.HostName = 'example.test') and (Win.Location.Port = '') and
+      (Win.Location.PathName = '/a') and (Win.Location.Search = '') and
+      (Win.Location.Hash = '#frag') and (Win.Location.Origin = 'https://example.test'),
+      'window location components read the live document URL');
+
+    CancelUnload := True;
+    Browser.OnError := procedure(const AMessage: string)
+      begin
+        ErrorMsg := AMessage;
+      end;
+    Check(not Browser.Navigate('https://example.test/blocked'),
+      'window wiring: canceled beforeunload blocks navigation');
+    Check((BeforeUnloadCount = 2) and (ErrorMsg <> '') and
+      (Browser.Location = 'https://example.test/a#frag') and (Browser.Window = Win),
+      'canceled beforeunload keeps document and reports the error');
+    CancelUnload := False;
+
+    Check(Browser.Navigate('https://example.test/b'), 'window wiring: navigate to B again');
+    WinB := Browser.Window;
+    WinB.Location.Assign('https://example.test/c');
+    Check((Browser.Location = 'https://example.test/c') and (Browser.Window <> WinB),
+      'location.assign navigates through the document hook');
+    WinC := Browser.Window;
+    LenBefore := Browser.BrowsingContext.HistoryLength;
+    WinC.Location.Replace('https://example.test/d');
+    Check((Browser.Location = 'https://example.test/d') and
+      (Browser.BrowsingContext.HistoryLength = LenBefore),
+      'location.replace swaps the current history entry');
+    LoadSlotCount := 0;
+    Browser.Window.Location.Reload;
+    Check((LoadSlotCount = 1) and (Browser.Location = 'https://example.test/d'),
+      'location.reload reloads and the load slot fires again');
   finally
     Browser.Free;
   end;
@@ -656,6 +774,7 @@ begin
     CheckLocalImages;
     CheckViewportScrolling;
     CheckWheelRouting;
+    CheckWindowHandlerWiring(Loader);
 
     // Own-loader browser: file: URLs load by default (53 fix); the
     // AllowLocalFileAccess toggle re-denies them.
