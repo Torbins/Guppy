@@ -133,6 +133,9 @@ type
   TGpBrowsingContext = class
   strict private
     type
+      { Start from Default(TEntry) and assign the fields you need: TObject
+        fields are unmanaged pointers the compiler does NOT zero for record
+        locals, so any field you skip keeps stack garbage. }
       TEntry = record
         Url: string;
         Doc: TGpDocument;   // owned iff DocOwned
@@ -401,10 +404,10 @@ begin
   Doc := TGpDocument.Parse('');
   Doc.URL := 'about:blank';
   AttachDocument(Doc);
+  E := Default(TEntry);
   E.Url := 'about:blank';
   E.Doc := Doc;
   E.DocOwned := True;
-  E.State := nil; // TObject fields are not managed: initialize explicitly
   FEntries.Add(E);
   FIndex := 0;
 end;
@@ -566,10 +569,7 @@ end;
 
 function TGpBrowsingContext.CurrentEntry: TEntry;
 begin
-  Result.Url := '';
-  Result.Doc := nil;
-  Result.DocOwned := False;
-  Result.State := nil;
+  Result := Default(TEntry);
   if (FIndex >= 0) and (FIndex < FEntries.Count) then
     Result := FEntries[FIndex];
 end;
@@ -648,10 +648,10 @@ var
 begin
   AttachDocument(ADocument);
   Replaced := Default(TEntry);
+  E := Default(TEntry);
   E.Url := AUrl;
   E.Doc := ADocument;
   E.DocOwned := True;
-  E.State := nil; // navigated entries carry no pushState state
   if AReplace and (FIndex >= 0) and (FIndex < FEntries.Count) then
   begin
     Replaced := FEntries[FIndex];
@@ -1187,10 +1187,10 @@ begin
     else
     begin
       TruncateForward;
+      E := Default(TEntry);
       E.Url := UrlStr;
       E.Doc := Doc;
       E.DocOwned := False;
-      E.State := nil; // fragment pushes carry no pushState state
       FEntries.Add(E);
       FIndex := FEntries.Count - 1;
     end;
@@ -1391,10 +1391,7 @@ end;
 
 function TGpBrowsingContext.Entry(AIndex: Integer): TGpHistoryEntry;
 begin
-  Result.Url := '';
-  Result.Title := '';
-  Result.Document := nil;
-  Result.State := nil;
+  Result := Default(TGpHistoryEntry);
   if (AIndex >= 0) and (AIndex < FEntries.Count) then
   begin
     Result.Url := FEntries[AIndex].Url;
@@ -1423,6 +1420,7 @@ begin
     Exit(TGpNavResult.Err(TGpNavError.Create(gpNavErrNoHistoryEntry,
       'pushState with no current document')));
   TruncateForward;
+  E := Default(TEntry);
   E.Url := Resolved.Serialize;
   E.Doc := Doc;
   E.DocOwned := False;
