@@ -4,6 +4,10 @@
 
 # Clean out-of-tree build + run of every tests/**/*.dpr and packages/*.dpk.
 # No -U search path: each test must name its units, so a missing unit fails.
+# Every *.dcu/*.dcp in the repo tree (and this run's OutDir) is deleted
+# before anything is built, so stale IDE/manual-build artifacts can never
+# poison a run; the ignored upstream firefox/ checkout and .git are never
+# touched.
 # Exit code 0 only if every package builds, every test builds, exits 0,
 # prints no FAIL line, and reports no memory leak.
 # -Test262All forwards --all to GpTest262Tests only (whole test262
@@ -86,6 +90,39 @@ function Invoke-Check([string]$Check, [string[]]$CheckArgs) {
   $Results.Add([pscustomobject]@{ Name = $label; Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); Detail = '' })
   if (-not $ok) { $Failures.Add($Check) }
 }
+
+# ************************************************************************
+function Clear-StaleDcus([string]$Path) {
+  # Delete every *.dcu/*.dcp under $Path (recursive), skipping .git and the
+  # ignored upstream firefox/ checkout. Old compiled units left by IDE or
+  # manual builds must never be able to poison a test run.
+  $stack = New-Object System.Collections.Generic.Stack[string]
+  $stack.Push($Path)
+  $removed = 0
+  while ($stack.Count -gt 0) {
+    $dir = $stack.Pop()
+    foreach ($f in (Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
+      if (($f.Extension -ieq '.dcu') -or ($f.Extension -ieq '.dcp')) {
+        Remove-Item -LiteralPath $f.FullName -Force
+        $removed++
+      }
+    }
+    foreach ($d in (Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+      # Skip reparse points (junctions/symlinks): they can cycle or point outside
+      # the repo, and .git/firefox are never cleaned.
+      if ((($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and
+          ($d.Name -ne '.git') -and ($d.Name -ne 'firefox')) { $stack.Push($d.FullName) }
+    }
+  }
+  return $removed
+}
+# ************************************************************************
+
+# Stale compiled units are removed before anything is built (IDE/manual
+# builds, reused -OutDir and leftover scratch dirs can all leave them).
+$staleCount = Clear-StaleDcus $Root
+$staleCount += Clear-StaleDcus $OutDir
+if ($staleCount -gt 0) { Write-Host "removed $staleCount stale DCU/DCP file(s) before building" }
 
 Push-Location $Root
 try {
