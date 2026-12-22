@@ -184,12 +184,14 @@ end;
 
 class function TGpSanitizerName.Element(const AName, ANamespaceURI: string): TGpSanitizerName;
 begin
+  Result := Default(TGpSanitizerName);
   Result.Name := AName;
   Result.NamespaceURI := ANamespaceURI;
 end;
 
 class function TGpSanitizerName.Attribute(const AName, ANamespaceURI: string): TGpSanitizerName;
 begin
+  Result := Default(TGpSanitizerName);
   Result.Name := AName;
   Result.NamespaceURI := ANamespaceURI;
 end;

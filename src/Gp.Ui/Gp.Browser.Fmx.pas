@@ -143,6 +143,7 @@ const
 
 function MapFmxKey(AKey: Word; AKeyChar: WideChar; AShift: TShiftState): TGpKeyInput;
 begin
+  Result := Default(TGpKeyInput);
   Result.Key := '';
   Result.Code := '';
   Result.CtrlKey := ssCtrl in AShift;

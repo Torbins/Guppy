@@ -56,6 +56,7 @@ implementation
 
 class function TGpColor.Create(const AR, AG, AB: Double; const AA: Double): TGpColor;
 begin
+  Result := Default(TGpColor);
   Result.R := AR;
   Result.G := AG;
   Result.B := AB;

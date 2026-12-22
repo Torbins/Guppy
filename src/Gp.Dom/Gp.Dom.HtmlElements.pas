@@ -3162,6 +3162,7 @@ var
   Init: TGpClipboardEventInit;
   Ev: TGpClipboardEvent;
 begin
+  Init := Default(TGpClipboardEventInit);
   Init.Bubbles := True;
   Init.Cancelable := True;
   Init.Composed := False;

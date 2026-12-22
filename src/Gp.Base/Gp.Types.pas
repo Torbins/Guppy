@@ -324,6 +324,7 @@ end;
 
 class function TGpSize.Create(const AWidth, AHeight: Integer): TGpSize;
 begin
+  Result := Default(TGpSize);
   Result.Width := AWidth;
   Result.Height := AHeight;
 end;
@@ -369,6 +370,7 @@ end;
 
 class function TGpPoint.Create(const AX, AY: Integer): TGpPoint;
 begin
+  Result := Default(TGpPoint);
   Result.X := AX;
   Result.Y := AY;
 end;
@@ -397,6 +399,7 @@ end;
 
 class function TGpRect.Create(const ALeft, ATop, AWidth, AHeight: Integer): TGpRect;
 begin
+  Result := Default(TGpRect);
   Result.Left := ALeft;
   Result.Top := ATop;
   Result.Width := AWidth;
@@ -451,6 +454,7 @@ end;
 
 class function TGpLength.Create(const AValue: Double; const AUnit: TGpLengthUnit): TGpLength;
 begin
+  Result := Default(TGpLength);
   Result.Value := AValue;
   Result.LengthUnit := AUnit;
 end;
@@ -552,6 +556,7 @@ end;
 
 class function TGpPointF.Create(const AX, AY: Double): TGpPointF;
 begin
+  Result := Default(TGpPointF);
   Result.X := AX;
   Result.Y := AY;
 end;
@@ -580,6 +585,7 @@ end;
 
 class function TGpMatrix.Create(const AA, AB, AC, AD, AE, AF: Double): TGpMatrix;
 begin
+  Result := Default(TGpMatrix);
   Result.A := AA;
   Result.B := AB;
   Result.C := AC;
@@ -641,12 +647,14 @@ end;
 
 function TGpMatrix.TransformPoint(const APoint: TGpPointF): TGpPointF;
 begin
+  Result := Default(TGpPointF);
   Result.X := A * APoint.X + C * APoint.Y + E;
   Result.Y := B * APoint.X + D * APoint.Y + F;
 end;
 
 function TGpMatrix.TransformVector(const AVector: TGpPointF): TGpPointF;
 begin
+  Result := Default(TGpPointF);
   Result.X := A * AVector.X + C * AVector.Y;
   Result.Y := B * AVector.X + D * AVector.Y;
 end;
@@ -684,6 +692,7 @@ end;
 
 class function TGpRectF.Create(const ALeft, ATop, AWidth, AHeight: Double): TGpRectF;
 begin
+  Result := Default(TGpRectF);
   Result.Left := ALeft;
   Result.Top := ATop;
   Result.Width := AWidth;
@@ -744,6 +753,7 @@ end;
 
 class function TGpInsets.Create(const ALeft, ATop, ARight, ABottom: Double): TGpInsets;
 begin
+  Result := Default(TGpInsets);
   Result.Left := ALeft;
   Result.Top := ATop;
   Result.Right := ARight;
@@ -778,6 +788,7 @@ end;
 
 class function TGpRgba.Create(const AR, AG, AB: Byte; const AA: Byte): TGpRgba;
 begin
+  Result := Default(TGpRgba);
   Result.R := AR;
   Result.G := AG;
   Result.B := AB;

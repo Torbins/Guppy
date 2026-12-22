@@ -1456,6 +1456,7 @@ var
   N: Integer;
   E: TGpEventListenerEntry;
 begin
+  E := Default(TGpEventListenerEntry);
   if not Assigned(AListener) then
     Exit;
   // already-aborted signal: never add (DOM semantic)
@@ -1514,6 +1515,7 @@ var
   Owner: TGpEventTarget;
   EType: string;
 begin
+  Slot := Default(TGpEventHandlerSlot);
   for I := 0 to High(FHandlerSlots) do
     if FHandlerSlots[I].EventType = AType then
     begin
@@ -1563,6 +1565,7 @@ var
   N: Integer;
   R: TGpAbortRegistration;
 begin
+  R := Default(TGpAbortRegistration);
   R.Target := ATarget;
   R.EventType := AType;
   R.Listener := AListener;
@@ -2236,6 +2239,7 @@ constructor TGpClipboardEvent.Create(const AType: string; const AInit: TGpClipbo
 var
   UI: TGpUIEventInit;
 begin
+  UI := Default(TGpUIEventInit);
   UI.Bubbles := AInit.Bubbles;
   UI.Cancelable := AInit.Cancelable;
   UI.Composed := AInit.Composed;

@@ -124,6 +124,7 @@ uses
 
 class function TGpJsCompletion.Normal(const AValue: TGpJsValue): TGpJsCompletion;
 begin
+  Result := Default(TGpJsCompletion);
   Result.Kind := gpJsCompletionNormal;
   Result.Value := AValue;
   Result.LabelName := '';
@@ -131,6 +132,7 @@ end;
 
 class function TGpJsCompletion.Break(const ALabel: string): TGpJsCompletion;
 begin
+  Result := Default(TGpJsCompletion);
   Result.Kind := gpJsCompletionBreak;
   Result.Value := TGpJsValue.MakeUndefined;
   Result.LabelName := ALabel;
@@ -138,6 +140,7 @@ end;
 
 class function TGpJsCompletion.Continue(const ALabel: string): TGpJsCompletion;
 begin
+  Result := Default(TGpJsCompletion);
   Result.Kind := gpJsCompletionContinue;
   Result.Value := TGpJsValue.MakeUndefined;
   Result.LabelName := ALabel;
@@ -145,6 +148,7 @@ end;
 
 class function TGpJsCompletion.Return(const AValue: TGpJsValue): TGpJsCompletion;
 begin
+  Result := Default(TGpJsCompletion);
   Result.Kind := gpJsCompletionReturn;
   Result.Value := AValue;
   Result.LabelName := '';
@@ -152,6 +156,7 @@ end;
 
 class function TGpJsCompletion.Throw(const AValue: TGpJsValue): TGpJsCompletion;
 begin
+  Result := Default(TGpJsCompletion);
   Result.Kind := gpJsCompletionThrow;
   Result.Value := AValue;
   Result.LabelName := '';

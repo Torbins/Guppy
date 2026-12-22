@@ -123,6 +123,7 @@ implementation
 
 function MapVclKey(AKey: Word; AShift: TShiftState): TGpKeyInput;
 begin
+  Result := Default(TGpKeyInput);
   Result.Key := '';
   Result.Code := '';
   Result.CtrlKey := ssCtrl in AShift;

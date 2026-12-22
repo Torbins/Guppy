@@ -273,6 +273,7 @@ function MakeParseErrorFor(const S: string; const ACode: string; AOffset: Intege
 var
   I, Line, Col: Integer;
 begin
+  Result := Default(TGpHtmlParseError);
   if AOffset < 1 then
     AOffset := 1;
   if AOffset > Length(S) + 1 then
@@ -1066,6 +1067,7 @@ function TDataTokenizer.MakeError(const ACode: string; AOffset: Integer): TGpHtm
 var
   I, Line, Col: Integer;
 begin
+  Result := Default(TGpHtmlParseError);
   if AOffset < 1 then
     AOffset := 1;
   if AOffset > FL + 1 then

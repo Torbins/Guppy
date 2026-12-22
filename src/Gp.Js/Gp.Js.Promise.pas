@@ -432,6 +432,7 @@ begin
     // Adoption: an identity then-reaction on the other promise
     // settles this one in a job, fulfilled or already settled.
     var R: TReaction;
+      R := Default(TReaction);
     R.Kind := 0;
     R.OnFulfilled := TGpJsValue.MakeUndefined;
     R.OnRejected := TGpJsValue.MakeUndefined;
@@ -532,6 +533,7 @@ var
   Cap: TGpJsPromise;
   R: TReaction;
 begin
+  R := Default(TReaction);
   Cap := TGpJsPromise.CreateWithProto(AProto, FLoop);
   R.Kind := 0;
   R.OnFulfilled := AOnFulfilled;
@@ -546,6 +548,7 @@ procedure TGpJsPromise.AwaitValue(const AAsyncPromise: TGpJsPromise);
 var
   R: TReaction;
 begin
+  R := Default(TReaction);
   R.Kind := 1;
   R.OnFulfilled := TGpJsValue.MakeUndefined;
   R.OnRejected := TGpJsValue.MakeUndefined;

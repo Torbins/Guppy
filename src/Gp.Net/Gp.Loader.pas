@@ -850,6 +850,7 @@ var
   Entry: TGpLoaderBlobEntry;
   Mime: TGpMimeType;
 begin
+  Entry := Default(TGpLoaderBlobEntry);
   Result := 'blob:loader/' + GuidToString(TGUID.NewGuid);
   Key := LowerCase(Result);
   Entry.Body := Copy(ABody, 0, Length(ABody));

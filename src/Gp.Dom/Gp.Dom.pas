@@ -5636,6 +5636,7 @@ end;
 
 function MakePoint(ANode: TGpNode; AOffset: Integer): TGpRangePoint;
 begin
+  Result := Default(TGpRangePoint);
   Result.Node := ANode;
   Result.Offset := AOffset;
 end;
@@ -9723,6 +9724,7 @@ function GpRequestDocumentNavigation(ADocument: TGpDocument; const AUrl, ATarget
 var
   Req: TGpNavigationRequest;
 begin
+  Req := Default(TGpNavigationRequest);
   Result := False;
   if ADocument = nil then
     Exit;
@@ -10201,6 +10203,7 @@ var
   Init: TGpCompositionEventInit;
   Ev: TGpCompositionEvent;
 begin
+  Init := Default(TGpCompositionEventInit);
   Result := True;
   Target := FocusedOrBodyElement(ADocument);
   if Target = nil then
@@ -10226,6 +10229,7 @@ function MakeDragEvent(const AType: string; ATransfer: TGpDataTransfer): TGpDrag
 var
   Init: TGpDragEventInit;
 begin
+  Init := Default(TGpDragEventInit);
   Init.Mouse := TGpMouseEventInit.Default;
   Init.Mouse.Bubbles := True;
   Init.Mouse.Cancelable := True;

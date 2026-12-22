@@ -2051,6 +2051,7 @@ end;
 
 class function TGpCssSpecificity.Create(const AA, AB, AC: Integer): TGpCssSpecificity;
 begin
+  Result := Default(TGpCssSpecificity);
   Result.A := AA;
   Result.B := AB;
   Result.C := AC;
@@ -3654,6 +3655,7 @@ var
   NameText, SyntaxText, InitialText: string;
   Universal: Boolean;
 begin
+  Reg := Default(TGpCssRegisteredProperty);
   Result := False;
   NameText := Trim(ADefinition.Name);
   if (System.Length(NameText) < 2) or (NameText[1] <> '-') or (NameText[2] <> '-') then
@@ -6620,6 +6622,7 @@ var
   ScopeCompound: TGpCssCompoundSelector;
   ScopeSimple: TGpCssSimpleSelector;
 begin
+  ScopeCompound := Default(TGpCssCompoundSelector);
   Result := False;
   if E = nil then
     Exit;
@@ -7127,6 +7130,7 @@ class function TGpCss.SnapshotMatches(const ARoot: TGpElement; const Sels: TGpCs
 var
   I: Integer;
 begin
+  Result := Default(TGpCssInvalidationSnapshot);
   Result.Elements := nil;
   Result.Matched := nil;
   CollectSubtreeElements(ARoot, Result.Elements);
@@ -7165,6 +7169,7 @@ end;
 
 class function TGpCssComputedStyle.Create(const AItems: TGpCssDeclarationList): TGpCssComputedStyle;
 begin
+  Result := Default(TGpCssComputedStyle);
   Result.FItems := AItems;
 end;
 
@@ -8329,6 +8334,7 @@ end;
 
 class function TGpCss.MatchMedia(const AQuery: string; const AContext: TGpMediaContext): TGpMediaQueryList;
 begin
+  Result := Default(TGpMediaQueryList);
   Result.Media := Trim(AQuery);
   Result.Matches := MediaMatches(AQuery, AContext);
 end;
@@ -8860,6 +8866,7 @@ begin
       if ParseScopePrelude(AR.Prelude, AParentText, SText, EText, IsDocRoot) then
       begin
         var NewCtx: TGpCssScopeContext;
+          NewCtx := Default(TGpCssScopeContext);
         NewCtx.StartIsDocumentRoot := IsDocRoot;
         if IsDocRoot then
           NewCtx.StartSels := nil
@@ -9681,6 +9688,7 @@ var
   var
     Info: TGpCssPropertyInfo;
   begin
+    Info := Default(TGpCssPropertyInfo);
     Info.Name := AName;
     Info.Kind := AKind;
     Info.IsInherited := AInherited;

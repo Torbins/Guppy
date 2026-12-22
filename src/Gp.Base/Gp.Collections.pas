@@ -1901,6 +1901,7 @@ var
   L: Integer;
   P: PAnsiChar;
 begin
+  Result := Default(TGpUtf8Span);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
@@ -1925,6 +1926,7 @@ class function TGpUtf8Span.Create(const ABytes: TBytes; const AStart, ALength: I
 var
   L: Integer;
 begin
+  Result := Default(TGpUtf8Span);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
@@ -1948,6 +1950,7 @@ end;
 
 class function TGpUtf8Span.CreatePointer(const AData: PByte; const ALength: Integer): TGpUtf8Span;
 begin
+  Result := Default(TGpUtf8Span);
   Result.FSpan := TGpReadOnlySpan<Byte>.CreatePointer(Pointer(AData), ALength);
 end;
 
@@ -1958,6 +1961,7 @@ end;
 
 function TGpUtf8Span.Slice(const AStart, ALength: Integer): TGpUtf8Span;
 begin
+  Result := Default(TGpUtf8Span);
   Result.FSpan := FSpan.Slice(AStart, ALength);
 end;
 
@@ -1997,6 +2001,7 @@ var
   L: Integer;
   P: PChar;
 begin
+  Result := Default(TGpUtf16Span);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
@@ -2019,6 +2024,7 @@ end;
 
 class function TGpUtf16Span.CreatePointer(const AData: PChar; const ALength: Integer): TGpUtf16Span;
 begin
+  Result := Default(TGpUtf16Span);
   Result.FSpan := TGpReadOnlySpan<Char>.CreatePointer(Pointer(AData), ALength);
 end;
 
@@ -2029,6 +2035,7 @@ end;
 
 function TGpUtf16Span.Slice(const AStart, ALength: Integer): TGpUtf16Span;
 begin
+  Result := Default(TGpUtf16Span);
   Result.FSpan := FSpan.Slice(AStart, ALength);
 end;
 

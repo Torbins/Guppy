@@ -324,6 +324,7 @@ implementation
 
 class function TGpScroll.Create(const ALeft, ATop: Double): TGpScroll;
 begin
+  Result := Default(TGpScroll);
   Result.Left := ALeft;
   Result.Top := ATop;
 end;
@@ -340,6 +341,7 @@ end;
 
 class function TGpDpi.Create(const AValue: Double = 96): TGpDpi;
 begin
+  Result := Default(TGpDpi);
   Result.Value := AValue;
 end;
 

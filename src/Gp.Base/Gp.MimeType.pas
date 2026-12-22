@@ -425,6 +425,7 @@ end;
 
 class function TGpContentType.Parse(const AValue: string): TGpContentType;
 begin
+  Result := Default(TGpContentType);
   Result.Mime := TGpMimeType.Parse(AValue);
 end;
 

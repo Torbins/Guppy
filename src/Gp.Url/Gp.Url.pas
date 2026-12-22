@@ -961,6 +961,7 @@ var
   I, P, Start, L: Integer;
   Item: TGpUrlSearchParam;
 begin
+  Item := Default(TGpUrlSearchParam);
   Create;
   Q := AQuery;
   if Q = '' then
@@ -1009,6 +1010,7 @@ procedure TGpUrlSearchParams.Append(const AName, AValue: string);
 var
   Item: TGpUrlSearchParam;
 begin
+  Item := Default(TGpUrlSearchParam);
   Item.Name := AName;
   Item.Value := AValue;
   FItems.Add(Item);

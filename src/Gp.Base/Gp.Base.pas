@@ -204,6 +204,7 @@ uses
 
 class function TGpError.Create(const ACode: TGpStatus; const AMessage: string): TGpError;
 begin
+  Result := Default(TGpError);
   Result.Code := ACode;
   Result.Message := AMessage;
 end;

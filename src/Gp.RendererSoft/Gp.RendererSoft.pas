@@ -128,6 +128,7 @@ class function TGpCanvas.Create(const AWidth, AHeight: Integer; const AClear: TG
 var
   I, N: Integer;
 begin
+  Result := Default(TGpCanvas);
   Result.FWidth := AWidth;
   Result.FHeight := AHeight;
   Result.FClips := nil;
@@ -198,6 +199,7 @@ var
   Top: TGpClipRect;
   L, T, Rr, B: Double;
 begin
+  Top := Default(TGpClipRect);
   Top.Rect := ARect;
   Top.CornerRadius := ARadius;
   if Length(FClips) > 0 then

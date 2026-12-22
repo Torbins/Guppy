@@ -1414,6 +1414,7 @@ function TGpJsDomBindingState.ExecuteScriptSource(const ASource: string): TGpScr
 var
   R: TGpJsEvalResult;
 begin
+  Result := Default(TGpScriptResult);
   R := RunScriptSource(ASource);
   Result.Ok := R.IsOk;
   if R.IsOk then
@@ -2249,6 +2250,7 @@ begin
       Tg: TGpEventTarget;
       St: TGpJsDomBindingState;
     begin
+      Rec := Default(TListenerRec);
       AResult := TGpJsValue.MakeUndefined;
       St := Self;
       Result := ResolveTarget(AThis, Target, ThisVal);
@@ -4050,6 +4052,7 @@ begin
       Rec: TWhenDefinedRec;
       ErrVal: TGpJsValue;
     begin
+      Rec := Default(TWhenDefinedRec);
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
       if not StrArg(AArgs, 0, NameStr) then
@@ -5584,6 +5587,7 @@ begin
       Rec: TObserverRec;
       CbVal: TGpJsValue;
     begin
+      Rec := Default(TObserverRec);
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
       if FDisposed then

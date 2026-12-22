@@ -588,6 +588,7 @@ procedure TGpCache.Put(const AUrl: TGpUrl; const AResponse: TGpResponse;
 var
   E: TGpCacheEntry;
 begin
+  E := Default(TGpCacheEntry);
   E.Response := AResponse;
   E.Response.Url := AUrl;  // key by the URL we were given
   E.Expires := AExpires;

@@ -154,6 +154,7 @@ type
 
 function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
 begin
+  Result := Default(TGpJsNode);
   Result.Kind := Kind;
   Result.Text := '';
   Result.Operator := '';

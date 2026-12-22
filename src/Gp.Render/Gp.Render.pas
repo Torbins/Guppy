@@ -315,6 +315,7 @@ end;
 
 class function TGpRenderItem.CreateClip(const ARect: TGpLayoutRect): TGpRenderItem;
 begin
+  Result := Default(TGpRenderItem);
   Result.Kind := gpRenderClip;
   Result.BoxKind := gpBoxBlock;
   Result.Rect := ARect;

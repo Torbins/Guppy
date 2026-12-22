@@ -639,6 +639,7 @@ end;
 
 function MakeProp(const N, Init: string; const Inh: Boolean): TGpStylePropInfo; inline;
 begin
+  Result := Default(TGpStylePropInfo);
   Result.Name := N;
   Result.Initial := Init;
   Result.Inherit := Inh;
@@ -715,6 +716,7 @@ end;
 
 class function TGpComputedStyle.Create(const AItems: TGpStyledPropertyList): TGpComputedStyle;
 begin
+  Result := Default(TGpComputedStyle);
   Result.FItems := AItems;
   Result.FIndex := nil;
   // Styles are typically ~140 entries and are queried heavily by
@@ -1339,6 +1341,7 @@ var
     Col: TGpColor;
     LV: string;
   begin
+    Ctx := Default(TGpLengthContext);
     Result := AValue;
     if not TGpCss.FindProperty(AName, Info) then
       Exit;

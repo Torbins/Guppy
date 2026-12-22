@@ -276,6 +276,7 @@ function TGpJsGCHeap.Register(const AObj: IGpJsGCObject): Boolean;
 var
   Rec: TGpJsGCRecord;
 begin
+  Rec := Default(TGpJsGCRecord);
   Result := False;
   if AObj = nil then
     Exit;

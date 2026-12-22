@@ -124,6 +124,7 @@ uses
 
 function MakeValue(const Kind: TGpJsValueKind): TGpJsValue; inline;
 begin
+  Result := Default(TGpJsValue);
   Result.Kind := Kind;
   Result.BooleanValue := False;
   Result.Number := 0;

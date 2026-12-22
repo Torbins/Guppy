@@ -136,6 +136,7 @@ function TGpEventLoop.AddTimer(const ACallback: TTask; const ADelayMs,
 var
   T: TTimer;
 begin
+  T := Default(TTimer);
   FLock.Enter;
   try
     Inc(FNextTimerId);
