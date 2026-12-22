@@ -25,12 +25,18 @@ type
   // interaction goes through this interface; the concrete class is
   // only for construction. Extends the GC-object interface.
   IGpJsScope = interface(IGpJsGCObject)
-    ['{C44C0003-0001-4001-9001-000000000001}']
+    ['{1DCF6223-4D57-4953-AA9C-2E37264BCE00}']
     function CreateChild: IGpJsScope;
     procedure Define(const Name: string; const Value: TGpJsValue);
     // 43.a: const binding (immutable assignment; Define clears the mark)
     procedure DefineConst(const Name: string; const Value: TGpJsValue);
     function IsConst(const Name: string): Boolean; // local binding only
+    // 48: program-level `var`/function bindings mirrored as global-object
+    // own properties (evaluator SyncGlobalVar). Marked here so identifier
+    // assignment - which updates the scope binding - can re-mirror the
+    // property instead of letting the two stores diverge.
+    procedure MarkGlobalVar(const Name: string);
+    function IsGlobalVarMarked(const Name: string): Boolean; // local only
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
@@ -55,6 +61,7 @@ type
     [weak] FParent: IGpJsScope;
     FBindings: TDictionary<string, TGpJsValue>;
     FConstNames: TDictionary<string, Boolean>;
+    FGlobalVarNames: TDictionary<string, Boolean>;
     FGCOwned: Boolean;
     FGCHeap: TGpJsGCHeap;
     function GetParent: IGpJsScope;
@@ -66,6 +73,8 @@ type
     procedure Define(const Name: string; const Value: TGpJsValue);
     procedure DefineConst(const Name: string; const Value: TGpJsValue);
     function IsConst(const Name: string): Boolean; // local binding only
+    procedure MarkGlobalVar(const Name: string);
+    function IsGlobalVarMarked(const Name: string): Boolean;
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
@@ -91,6 +100,7 @@ begin
   FParent := AParent; // weak: no AddRef, auto-nils on parent death
   FBindings := TDictionary<string, TGpJsValue>.Create;
   FConstNames := TDictionary<string, Boolean>.Create;
+  FGlobalVarNames := TDictionary<string, Boolean>.Create;
   FGCOwned := GpJsTryRegisterCurrent(Self);
 end;
 
@@ -113,6 +123,7 @@ procedure TGpJsScope.ClearGCEdges;
 begin
   FBindings.Clear;
   FConstNames.Clear;
+  FGlobalVarNames.Clear;
   FParent := nil;
 end;
 
@@ -130,6 +141,7 @@ destructor TGpJsScope.Destroy;
 begin
   FBindings.Free;
   FConstNames.Free;
+  FGlobalVarNames.Free;
   inherited Destroy;
 end;
 
@@ -165,6 +177,16 @@ end;
 function TGpJsScope.IsConst(const Name: string): Boolean;
 begin
   Result := FConstNames.ContainsKey(Name);
+end;
+
+procedure TGpJsScope.MarkGlobalVar(const Name: string);
+begin
+  FGlobalVarNames.AddOrSetValue(Name, True);
+end;
+
+function TGpJsScope.IsGlobalVarMarked(const Name: string): Boolean;
+begin
+  Result := FGlobalVarNames.ContainsKey(Name);
 end;
 
 function TGpJsScope.Assign(const Name: string; const Value: TGpJsValue): Boolean;
@@ -220,6 +242,7 @@ procedure TGpJsScope.Clear;
 begin
   FBindings.Clear;
   FConstNames.Clear;
+  FGlobalVarNames.Clear;
 end;
 
 function TGpJsScope.BindingCount: Integer;

@@ -221,6 +221,17 @@ begin
       'program let stays off globalThis');
     CheckExecNum('hoisted51; var hoisted51 = 5; hoisted51', 5,
       'var read before declaration is undefined not error');
+    // 48 follow-up: the global-object mirror of a program-level var
+    // binding must not go stale when the binding is assigned.
+    CheckExecNum('var gv52 = 1; gv52 = 2; globalThis.gv52', 2,
+      'assignment to program var updates globalThis mirror');
+    CheckExecNum('function gfv52() { return 1; } gfv52 = 5; globalThis.gfv52', 5,
+      'assignment to program function decl updates globalThis mirror');
+    CheckExecNum('var gv53 = 1; function gset53() { gv53 = 7; } gset53(); globalThis.gv53', 7,
+      'assignment inside a function updates globalThis mirror');
+    CheckExecNum('var gv54 = 1; function gshadow54() { var gv54 = 99; gv54 = 3; } ' +
+      'gshadow54(); globalThis.gv54', 1,
+      'assignment to a shadowing function-local var leaves globalThis alone');
 
     // ---- line terminators in tokens ----
     CheckExecNum('// comment' + #13 + #10 + 'var lc = 3; lc', 3, 'CRLF line comment');

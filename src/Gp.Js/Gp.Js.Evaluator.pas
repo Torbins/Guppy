@@ -962,6 +962,42 @@ begin
     GO.SetByKey(TGpJsValue.MakeString(AName), AValue)
   else
     GO.DefineOwnProperty(AName, AValue, True, True, False);
+  // Mark the scope binding as the mirror of the global-object property
+  // so AssignIdentifier re-syncs the property on assignment (48).
+  if Env.Scope <> nil then
+    Env.Scope.MarkGlobalVar(AName);
+end;
+
+// 48: a program-level `var`/function binding is mirrored as a
+// global-object own property (SyncGlobalVar); identifier assignment
+// updates only the scope binding. Re-mirror the property for marked
+// bindings so the two stores cannot diverge: a stale mirror would
+// pin superseded objects through the global-object GC root and make
+// globalThis reads observe pre-assignment values.
+procedure SyncGlobalVarMirror(const Env: IGpJsEnvironment; const AName: string;
+  const AValue: TGpJsValue);
+var
+  S: IGpJsScope;
+  GO: IGpJsObject;
+  Prop: TGpJsProperty;
+  Dummy: TGpJsValue;
+begin
+  if (Env = nil) or (Env.Scope = nil) then
+    Exit;
+  S := Env.Scope;
+  while S <> nil do
+  begin
+    if S.TryGetLocal(AName, Dummy) then
+    begin
+      // First local binding: the one Scope.Assign just updated.
+      if S.IsGlobalVarMarked(AName) and GlobalObjectOf(Env, GO) and
+        GO.TryGetOwn(AName, Prop) and (not Prop.IsAccessor) and
+        Prop.Writable then
+        GO.SetByKey(TGpJsValue.MakeString(AName), AValue);
+      Exit;
+    end;
+    S := S.Parent;
+  end;
 end;
 
 // Identifier resolution for reads: scope chain, then the global
@@ -1053,7 +1089,10 @@ begin
   if BindingIsConst(Env, AName) then
     Exit(FailTypeError('Assignment to constant variable.'));
   if Env.Assign(AName, AValue) then
+  begin
+    SyncGlobalVarMirror(Env, AName, AValue);
     Exit(True);
+  end;
   if GlobalObjectOf(Env, GO) then
   begin
     if GO.TryGetOwn(AName, Prop) then
@@ -4494,6 +4533,9 @@ begin
             FnGO.SetByKey(TGpJsValue.MakeString(Node.Text), FnVal)
           else
             FnGO.DefineOwnProperty(Node.Text, FnVal, True, False, True);
+          // Mirror mark so assignments to the name update the property (48).
+          if Env.Scope <> nil then
+            Env.Scope.MarkGlobalVar(Node.Text);
         end;
         Completion := TGpJsCompletion.Normal(FnVal);
       end;
