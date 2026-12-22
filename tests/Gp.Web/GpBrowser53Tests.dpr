@@ -593,6 +593,56 @@ begin
   end;
 end;
 
+procedure CheckWindowHistory(ALoader: TGpLoader);
+var
+  Browser: TGpBrowser;
+  Win: TGpWindow;
+  StateA: TObject;
+  LenBefore: Cardinal;
+begin
+  Browser := TGpBrowser.Create(ALoader, 200, 120);
+  try
+    Check(Browser.LoadHTML('<title>H</title><p>h</p>', 'https://example.test/h'),
+      'history: load page');
+    Win := Browser.Window;
+    Check((Win.History.Length = Browser.BrowsingContext.HistoryLength) and
+      (Win.History.State = nil), 'history length/state mirror the context');
+    StateA := TObject.Create;
+    try
+      Win.History.PushState(StateA, '', 'https://example.test/pushed');
+      Check((Browser.Location = 'https://example.test/pushed') and
+        (Win.History.Length = Browser.BrowsingContext.HistoryLength) and
+        (Win.History.State = StateA), 'window.history pushState pushes entry and state');
+      Win.History.Go(-1);
+      Check((Browser.Location = 'https://example.test/h') and
+        (Win.History.State = nil) and (Browser.Window = Win),
+        'window.history go(-1) traverses back on the same document');
+      Win.History.Forward;
+      Check((Browser.Location = 'https://example.test/pushed') and
+        (Win.History.State = StateA), 'window.history forward restores entry state');
+      Win.History.Back;
+      Check(Browser.Location = 'https://example.test/h', 'window.history back traverses');
+      LenBefore := Win.History.Length;
+      Win.History.PushState(nil, '', 'https://other.test/cross');
+      Check((Win.History.Length = LenBefore) and
+        (Browser.Location = 'https://example.test/h'),
+        'cross-origin pushState rejected without effect');
+      Win.History.PushState(nil, 'ignored', '');
+      Check((Browser.Location = 'https://example.test/h') and (Browser.Window = Win),
+        'pushState with empty URL keeps the current URL');
+      Win.History.Go(0);
+      Check((Browser.Window <> Win) and (Browser.Location = 'https://example.test/h'),
+        'window.history go(0) reloads the current entry');
+      Check(Browser.Window.History.Length = Browser.BrowsingContext.HistoryLength,
+        'reloaded window history is wired');
+    finally
+      StateA.Free;
+    end;
+  finally
+    Browser.Free;
+  end;
+end;
+
 var
   LoadCount, ReadyCount, ProgressCount: Integer;
   LastLocation, LastTitle, LastError, LastConsole: string;
@@ -775,6 +825,7 @@ begin
     CheckViewportScrolling;
     CheckWheelRouting;
     CheckWindowHandlerWiring(Loader);
+    CheckWindowHistory(Loader);
 
     // Own-loader browser: file: URLs load by default (53 fix); the
     // AllowLocalFileAccess toggle re-denies them.

@@ -113,6 +113,7 @@ type
     Url: string;
     Title: string;
     Document: TGpDocument;
+    State: TObject; // borrowed pushState/replaceState state; never freed
   end;
 
   TGpLoadPhase = (gpLoadPhaseLoading, gpLoadPhaseParsed,
@@ -136,6 +137,7 @@ type
         Url: string;
         Doc: TGpDocument;   // owned iff DocOwned
         DocOwned: Boolean;
+        State: TObject;     // borrowed history state; never freed here
       end;
     var
       FLoader: TGpLoader;
@@ -234,9 +236,12 @@ type
     function Entry(AIndex: Integer): TGpHistoryEntry;
     { Same-document history mutations for the JS layer (step 46): push a
       new entry sharing the current document, or rewrite the current
-      entry's URL. Cross-origin URLs are rejected. }
-    function PushSameDocumentEntry(const AUrl: string): TGpNavResult;
-    function ReplaceCurrentEntryUrl(const AUrl: string): TGpNavResult;
+      entry's URL. Cross-origin URLs are rejected. AState replaces the
+      entry's borrowed state (nil = null state). }
+    function PushSameDocumentEntry(const AUrl: string;
+      const AState: TObject = nil): TGpNavResult;
+    function ReplaceCurrentEntryUrl(const AUrl: string;
+      const AState: TObject = nil): TGpNavResult;
     { Chooses the target context for ATarget, creating it for _blank and
       unknown names (spawned contexts are owned by this context). }
     function ResolveTarget(const ATarget: string): TGpBrowsingContext;
@@ -399,6 +404,7 @@ begin
   E.Url := 'about:blank';
   E.Doc := Doc;
   E.DocOwned := True;
+  E.State := nil; // TObject fields are not managed: initialize explicitly
   FEntries.Add(E);
   FIndex := 0;
 end;
@@ -467,6 +473,31 @@ begin
         if TargetContext <> nil then
           Result := TargetContext.Window.Window;
       end;
+    // Session history (49): window.history routes to this context's entry
+    // stack. The hooks borrow Ctx, which outlives every attached document.
+    PageWindow.History.InstallSessionHistory(
+      procedure(const ADelta: Integer)
+        begin
+          Ctx.Go(ADelta);
+        end,
+      function: Integer
+        begin
+          Result := Ctx.HistoryLength;
+        end,
+      function: TObject
+        begin
+          Result := nil;
+          if (Ctx.HistoryIndex >= 0) and (Ctx.HistoryIndex < Ctx.HistoryLength) then
+            Result := Ctx.Entry(Ctx.HistoryIndex).State;
+        end,
+      function(const AUrl: string; const AState: TObject): Boolean
+        begin
+          Result := Ctx.PushSameDocumentEntry(AUrl, AState).IsOk;
+        end,
+      function(const AUrl: string; const AState: TObject): Boolean
+        begin
+          Result := Ctx.ReplaceCurrentEntryUrl(AUrl, AState).IsOk;
+        end);
     // Load pipeline (50): context script executor + loader-backed
     // @import resolver for style sheets loaded by this context.
     if Assigned(FScriptExecutor) then
@@ -538,6 +569,7 @@ begin
   Result.Url := '';
   Result.Doc := nil;
   Result.DocOwned := False;
+  Result.State := nil;
   if (FIndex >= 0) and (FIndex < FEntries.Count) then
     Result := FEntries[FIndex];
 end;
@@ -619,6 +651,7 @@ begin
   E.Url := AUrl;
   E.Doc := ADocument;
   E.DocOwned := True;
+  E.State := nil; // navigated entries carry no pushState state
   if AReplace and (FIndex >= 0) and (FIndex < FEntries.Count) then
   begin
     Replaced := FEntries[FIndex];
@@ -1157,6 +1190,7 @@ begin
       E.Url := UrlStr;
       E.Doc := Doc;
       E.DocOwned := False;
+      E.State := nil; // fragment pushes carry no pushState state
       FEntries.Add(E);
       FIndex := FEntries.Count - 1;
     end;
@@ -1360,16 +1394,19 @@ begin
   Result.Url := '';
   Result.Title := '';
   Result.Document := nil;
+  Result.State := nil;
   if (AIndex >= 0) and (AIndex < FEntries.Count) then
   begin
     Result.Url := FEntries[AIndex].Url;
     Result.Document := FEntries[AIndex].Doc;
+    Result.State := FEntries[AIndex].State;
     if Result.Document <> nil then
       Result.Title := Result.Document.Title;
   end;
 end;
 
-function TGpBrowsingContext.PushSameDocumentEntry(const AUrl: string): TGpNavResult;
+function TGpBrowsingContext.PushSameDocumentEntry(const AUrl: string;
+  const AState: TObject): TGpNavResult;
 var
   Resolved: TGpUrl;
   E: TEntry;
@@ -1389,6 +1426,7 @@ begin
   E.Url := Resolved.Serialize;
   E.Doc := Doc;
   E.DocOwned := False;
+  E.State := AState;
   FEntries.Add(E);
   FIndex := FEntries.Count - 1;
   Doc.URL := E.Url;
@@ -1396,7 +1434,8 @@ begin
   Result := TGpNavResult.Ok(Doc);
 end;
 
-function TGpBrowsingContext.ReplaceCurrentEntryUrl(const AUrl: string): TGpNavResult;
+function TGpBrowsingContext.ReplaceCurrentEntryUrl(const AUrl: string;
+  const AState: TObject): TGpNavResult;
 var
   Resolved: TGpUrl;
   Doc: TGpDocument;
@@ -1412,6 +1451,7 @@ begin
       'replaceState with no current entry')));
   var E := FEntries[FIndex];
   E.Url := Resolved.Serialize;
+  E.State := AState;
   FEntries[FIndex] := E;
   Doc := GetDocument;
   if Doc <> nil then

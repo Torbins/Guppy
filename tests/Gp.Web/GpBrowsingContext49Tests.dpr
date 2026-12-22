@@ -161,6 +161,7 @@ var
   Kid, Popup, Named1, Named2, W1, W2: TGpBrowsingContext;
   FrameEl: TGpHTMLIFrameElement;
   AnchDoc: TGpDocument;
+  StateA, StateB: TObject;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -482,6 +483,27 @@ begin
       Check(Nav.IsError and (Nav.Error.Code = gpNavErrCrossOrigin), 'pushState cross-origin rejected');
       Nav := Ctx.ReplaceCurrentEntryUrl('/replacedstate');
       Check(Nav.IsOk and (Ctx.Url = 'http://example.test/replacedstate'), 'replaceState URL');
+
+      // Entry state: borrowed storage carried by the entry (window.history).
+      StateA := TObject.Create;
+      StateB := TObject.Create;
+      try
+        Nav := Ctx.PushSameDocumentEntry('/stateful', StateA);
+        Check(Nav.IsOk and (Ctx.Entry(Ctx.HistoryIndex).State = StateA),
+          'pushState stores entry state');
+        Nav := Ctx.PushSameDocumentEntry('/stateful2', StateB);
+        Check(Nav.IsOk and (Ctx.Entry(Ctx.HistoryIndex).State = StateB),
+          'second pushState entry state');
+        Ctx.Go(-1);
+        Check(Ctx.Entry(Ctx.HistoryIndex).State = StateA,
+          'traversal restores entry state');
+        Nav := Ctx.ReplaceCurrentEntryUrl('/replacedstate', StateB);
+        Check(Nav.IsOk and (Ctx.Entry(Ctx.HistoryIndex).State = StateB),
+          'replaceState replaces entry state');
+      finally
+        StateA.Free;
+        StateB.Free;
+      end;
     finally
       Ctx.Free;
     end;

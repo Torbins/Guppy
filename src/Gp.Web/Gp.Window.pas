@@ -78,25 +78,48 @@ type
     property AncestorOrigins: TGpDOMStringList read FAncestorOrigins;
   end;
 
+  { Session history hooks (49). The owning browsing context installs them
+    when it attaches the document; the context outlives every document of
+    its history, so the borrowed references stay valid. Without hooks the
+    methods are no-ops and Length reports 1 (standalone document). }
+  TGpHistoryGoProc = reference to procedure(const ADelta: Integer);
+  TGpHistoryLengthProc = reference to function: Integer;
+  TGpHistoryStateProc = reference to function: TObject;
+  TGpHistorySameDocumentProc = reference to function(const AUrl: string;
+    const AState: TObject): Boolean;
+
   TGpHistory = class(TObject)
   strict private
-    FLength: Cardinal;
     FScrollRestoration: string;
-    FState: TObject;
+    FGo: TGpHistoryGoProc;
+    FGetLength: TGpHistoryLengthProc;
+    FGetState: TGpHistoryStateProc;
+    FPush: TGpHistorySameDocumentProc;
+    FReplace: TGpHistorySameDocumentProc;
+    function GetLength: Cardinal;
+    function GetState: TObject;
   public
     constructor Create;
-    // Session-history integration is staged (step 49): navigation methods
-    // are no-ops until the browsing context owns the history stack.
+    procedure InstallSessionHistory(const AGo: TGpHistoryGoProc;
+      const ALength: TGpHistoryLengthProc; const AState: TGpHistoryStateProc;
+      const APush: TGpHistorySameDocumentProc;
+      const AReplace: TGpHistorySameDocumentProc);
+    { Go(0) reloads the current entry (the context's Go contract). }
     procedure Go(const ADelta: Integer = 0);
     procedure Back;
     procedure Forward;
+    { AUrl '' keeps the current URL; cross-origin URLs are rejected by the
+      context and ignored here (the IDL throw is not modeled). ATitle is
+      accepted and ignored, as browsers do. State objects are borrowed:
+      the caller keeps them alive for the entry's lifetime; nothing frees
+      them. }
     procedure PushState(const AData: TObject; const ATitle: string;
       const AUrl: string = '');
     procedure ReplaceState(const AData: TObject; const ATitle: string;
       const AUrl: string = '');
-    property Length: Cardinal read FLength;
+    property Length: Cardinal read GetLength;
     property ScrollRestoration: string read FScrollRestoration write FScrollRestoration;
-    property State: TObject read FState;
+    property State: TObject read GetState;
   end;
 
   TGpStorageManager = class(TObject) end;
@@ -1038,32 +1061,66 @@ end;
 constructor TGpHistory.Create;
 begin
   inherited Create;
-  FLength := 1;
   FScrollRestoration := 'auto';
 end;
 
-// Staged (step 49): session-history integration lands with the browsing
-// context; navigation methods are no-ops.
+procedure TGpHistory.InstallSessionHistory(const AGo: TGpHistoryGoProc;
+  const ALength: TGpHistoryLengthProc; const AState: TGpHistoryStateProc;
+  const APush: TGpHistorySameDocumentProc;
+  const AReplace: TGpHistorySameDocumentProc);
+begin
+  FGo := AGo;
+  FGetLength := ALength;
+  FGetState := AState;
+  FPush := APush;
+  FReplace := AReplace;
+end;
+
 procedure TGpHistory.Go(const ADelta: Integer);
 begin
+  if Assigned(FGo) then
+    FGo(ADelta);
 end;
 
 procedure TGpHistory.Back;
 begin
+  Go(-1);
 end;
 
 procedure TGpHistory.Forward;
 begin
+  Go(1);
 end;
 
 procedure TGpHistory.PushState(const AData: TObject; const ATitle: string;
   const AUrl: string);
 begin
+  // ATitle is accepted and ignored, as browsers do.
+  if Assigned(FPush) then
+    FPush(AUrl, AData);
 end;
 
 procedure TGpHistory.ReplaceState(const AData: TObject; const ATitle: string;
   const AUrl: string);
 begin
+  if Assigned(FReplace) then
+    FReplace(AUrl, AData);
+end;
+
+function TGpHistory.GetLength: Cardinal;
+begin
+  if Assigned(FGetLength) then
+    Result := FGetLength()
+  else
+    Result := 1; // standalone document: one entry
+end;
+
+function TGpHistory.GetState: TObject;
+begin
+  if Assigned(FGetState) then
+    Result := FGetState()
+  else
+    Result := nil;
 end;
 
 constructor TGpUserActivation.Create;
