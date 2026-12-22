@@ -1407,6 +1407,7 @@ begin
   if not HasInv then Exit;
   // bounds: transformed base corners expanded by blur (staged padding)
   var BoundsRect: TGpLayoutRect;
+  BoundsRect := Default(TGpLayoutRect);
   BoundsRect.Left := Base.Left - Expand;
   BoundsRect.Top := Base.Top - Expand;
   BoundsRect.Width := Base.Width + 2 * Expand;
@@ -1586,6 +1587,7 @@ begin
         begin
           SetGraphicsMode(MemDC, GM_ADVANCED);
           var XF: TXform;
+          XF := Default(TXform);
           XF.eM11 := AItem.Transform.A;
           XF.eM12 := AItem.Transform.B;
           XF.eM21 := AItem.Transform.C;

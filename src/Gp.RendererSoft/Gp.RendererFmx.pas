@@ -70,6 +70,7 @@ end;
 
 function IntersectRectF(const A, B: TRectF): TRectF;
 begin
+  Result := Default(TRectF);
   Result.Left := Max(A.Left, B.Left);
   Result.Top := Max(A.Top, B.Top);
   Result.Right := Min(A.Right, B.Right);

@@ -1708,6 +1708,7 @@ class function TGpSpan<T>.Create(const AData: TArray<T>; const AStart, ALength: 
 var
   L: Integer;
 begin
+  Result := Default(TGpSpan<T>);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
@@ -1718,7 +1719,6 @@ begin
   if ALength > L - AStart then
     raise EArgumentOutOfRangeException.Create('ALength');
 
-  Result.FData := nil;
   Result.FLength := ALength;
   if ALength > 0 then
     Result.FData := @AData[AStart];
@@ -1726,7 +1726,7 @@ end;
 
 class function TGpSpan<T>.Create(const AData: TArray<T>): TGpSpan<T>;
 begin
-  Result.FData := nil;
+  Result := Default(TGpSpan<T>);
   Result.FLength := System.Length(AData);
   if Result.FLength > 0 then
     Result.FData := @AData[0];
@@ -1734,6 +1734,7 @@ end;
 
 class function TGpSpan<T>.CreatePointer(const AData: Pointer; const ALength: Integer): TGpSpan<T>;
 begin
+  Result := Default(TGpSpan<T>);
   if ALength < 0 then
     raise EArgumentOutOfRangeException.Create('ALength');
   Result.FData := PT(AData);
@@ -1747,6 +1748,7 @@ end;
 
 function TGpSpan<T>.Slice(const AStart, ALength: Integer): TGpSpan<T>;
 begin
+  Result := Default(TGpSpan<T>);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
@@ -1807,6 +1809,7 @@ class function TGpReadOnlySpan<T>.Create(const AData: TArray<T>; const AStart, A
 var
   L: Integer;
 begin
+  Result := Default(TGpReadOnlySpan<T>);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then
@@ -1817,7 +1820,6 @@ begin
   if ALength > L - AStart then
     raise EArgumentOutOfRangeException.Create('ALength');
 
-  Result.FData := nil;
   Result.FLength := ALength;
   if ALength > 0 then
     Result.FData := @AData[AStart];
@@ -1825,7 +1827,7 @@ end;
 
 class function TGpReadOnlySpan<T>.Create(const AData: TArray<T>): TGpReadOnlySpan<T>;
 begin
-  Result.FData := nil;
+  Result := Default(TGpReadOnlySpan<T>);
   Result.FLength := System.Length(AData);
   if Result.FLength > 0 then
     Result.FData := @AData[0];
@@ -1833,6 +1835,7 @@ end;
 
 class function TGpReadOnlySpan<T>.CreatePointer(const AData: Pointer; const ALength: Integer): TGpReadOnlySpan<T>;
 begin
+  Result := Default(TGpReadOnlySpan<T>);
   if ALength < 0 then
     raise EArgumentOutOfRangeException.Create('ALength');
   Result.FData := PT(AData);
@@ -1846,6 +1849,7 @@ end;
 
 function TGpReadOnlySpan<T>.Slice(const AStart, ALength: Integer): TGpReadOnlySpan<T>;
 begin
+  Result := Default(TGpReadOnlySpan<T>);
   if AStart < 0 then
     raise EArgumentOutOfRangeException.Create('AStart');
   if ALength < 0 then

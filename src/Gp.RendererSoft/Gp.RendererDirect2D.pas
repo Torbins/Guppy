@@ -124,6 +124,8 @@ var
   I: Integer;
   Rounded: TD2D1RoundedRect;
 begin
+  DR := Default(TD2D1RectF);
+  Rounded := Default(TD2D1RoundedRect);
   R := ARect;
   if AHasClip then
     R := IntersectRectGp(R, AClip);
@@ -165,6 +167,7 @@ procedure D2DFillRect(const ACanvas: Vcl.Direct2D.TDirect2DCanvas;
 var
   R: TD2D1RectF;
 begin
+  R := Default(TD2D1RectF);
   if (AW <= 0) or (AH <= 0) then Exit;
   R.left := AX; R.top := AY; R.right := AX + AW; R.bottom := AY + AH;
   ACanvas.Brush.Style := bsSolid;

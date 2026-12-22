@@ -211,12 +211,14 @@ end;
 
 class function TGpResult<T, E>.Ok(const AValue: T): TGpResult<T, E>;
 begin
+  Result := Default(TGpResult<T, E>);
   Result.FKind := gpResultOk;
   Result.FValue := AValue;
 end;
 
 class function TGpResult<T, E>.Err(const AError: E): TGpResult<T, E>;
 begin
+  Result := Default(TGpResult<T, E>);
   Result.FKind := gpResultError;
   Result.FError := AError;
 end;
@@ -251,12 +253,14 @@ end;
 
 class function TGpOption<T>.Some(const AValue: T): TGpOption<T>;
 begin
+  Result := Default(TGpOption<T>);
   Result.FKind := gpSome;
   Result.FValue := AValue;
 end;
 
 class function TGpOption<T>.None: TGpOption<T>;
 begin
+  Result := Default(TGpOption<T>);
   Result.FKind := gpNone;
 end;
 
