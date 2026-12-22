@@ -364,6 +364,30 @@ begin
       if Assigned(Browser.FOnPrint) then
         Browser.FOnPrint();
     end;
+  { Same-document location tracking. Fragment navigation (anchor clicks,
+    location.hash/href from script or a gesture) fires 'hashchange';
+    traversal (history.go/back/forward, the Navigation API) fires
+    'popstate' on the destination document's window (context.Go). None
+    of these paths passes through TGpBrowser's own methods, so without
+    these hooks OnLocationChange would stay stale for embedders.
+    CheckTitleAndLocation is idempotent (fires only on a real change),
+    and AddEventListener de-duplicates by code pointer: traversal back
+    to a retained document re-enters FollowDocument with the same
+    window, and the second registration is ignored — no accumulation,
+    no removal bookkeeping. The listeners need no explicit teardown:
+    every window belongs to a document of this browser's context, and
+    the documents die with the context in ~TGpBrowser, before any
+    further dispatch can reach a listener. }
+  FWindow.AddEventListener('hashchange',
+    procedure(const AEvent: TGpEvent)
+    begin
+      Browser.CheckTitleAndLocation;
+    end);
+  FWindow.AddEventListener('popstate',
+    procedure(const AEvent: TGpEvent)
+    begin
+      Browser.CheckTitleAndLocation;
+    end);
 end;
 
 procedure TGpBrowser.FrameChanged;

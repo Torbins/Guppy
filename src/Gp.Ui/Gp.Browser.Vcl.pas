@@ -50,6 +50,7 @@ type
     FOnPrompt: TGeckoPasPromptEvent;
     FOnPrint: TNotifyEvent;
     FOnBlankWindowRequest: TGeckoPasWindowRequestEvent;
+    procedure InitBrowser(const ALoader: TGpLoader);
     function GetLocation: string;
     procedure SetLocation(const AValue: string);
     function GetTitle: string;
@@ -67,7 +68,11 @@ type
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure KeyUp(var Key: Word; Shift: TShiftState); override;
   public
-    constructor Create(AOwner: TComponent); override;
+    constructor Create(AOwner: TComponent); overload; override;
+    { ALoader <> nil: the core borrows it — the caller owns it, keeps it
+      alive past this control, and its own policy applies (no drive roots
+      are added); nil: the core owns a fresh loader. }
+    constructor Create(AOwner: TComponent; const ALoader: TGpLoader); overload;
     destructor Destroy; override;
     { Full navigation (synchronous). }
     function Navigate(const AUrl: string): Boolean;
@@ -81,6 +86,19 @@ type
     function GetHTML: string;
     procedure InsertCSS(const ACssText: string);
     function SaveScreenshot(const AFileName: string): Boolean;
+    { PNG bytes of the current layout at CSS size (no file). }
+    function ScreenshotPng: RawByteString;
+    { The core's loader (owned when created without one). }
+    function GetLoader: TGpLoader;
+    property Loader: TGpLoader read GetLoader;
+    { True only inside load callbacks (loads are synchronous). }
+    function GetBusy: Boolean;
+    property Busy: Boolean read GetBusy;
+    { file: URL access policy — see TGpBrowser.AllowLocalFileAccess. }
+    function GetAllowLocalFileAccess: Boolean;
+    procedure SetAllowLocalFileAccess(AValue: Boolean);
+    property AllowLocalFileAccess: Boolean read GetAllowLocalFileAccess
+      write SetAllowLocalFileAccess;
     { The framework-free core (borrowed view owned by this control). }
     property Browser: TGpBrowser read FBrowser;
     function GetBrowsingContext: TGpBrowsingContext;
@@ -156,8 +174,6 @@ begin
         Result.Key := LowerCase(Chr(AKey));
     end;
   end;
-  if Result.Key = '' then
-    Result.Key := '';
 end;
 
 { ---- TGeckoPasBrowser ---- }
@@ -165,10 +181,21 @@ end;
 constructor TGeckoPasBrowser.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  InitBrowser(nil);
+end;
+
+constructor TGeckoPasBrowser.Create(AOwner: TComponent; const ALoader: TGpLoader);
+begin
+  inherited Create(AOwner);
+  InitBrowser(ALoader);
+end;
+
+procedure TGeckoPasBrowser.InitBrowser(const ALoader: TGpLoader);
+begin
   // TabStop is left at the TCustomControl default: setting it here
   // raises on a handle-less control (no parent window). Embedders set
   // TabStop := True when parenting.
-  FBrowser := TGpBrowser.Create(nil, Width, Height);
+  FBrowser := TGpBrowser.Create(ALoader, Width, Height);
   FBrowser.OnRepaint := procedure begin Invalidate; end;
   FBrowser.OnLoad := procedure
     begin
@@ -366,6 +393,31 @@ end;
 function TGeckoPasBrowser.SaveScreenshot(const AFileName: string): Boolean;
 begin
   Result := FBrowser.SaveScreenshot(AFileName);
+end;
+
+function TGeckoPasBrowser.ScreenshotPng: RawByteString;
+begin
+  Result := FBrowser.ScreenshotPng;
+end;
+
+function TGeckoPasBrowser.GetLoader: TGpLoader;
+begin
+  Result := FBrowser.Loader;
+end;
+
+function TGeckoPasBrowser.GetBusy: Boolean;
+begin
+  Result := FBrowser.Busy;
+end;
+
+function TGeckoPasBrowser.GetAllowLocalFileAccess: Boolean;
+begin
+  Result := FBrowser.AllowLocalFileAccess;
+end;
+
+procedure TGeckoPasBrowser.SetAllowLocalFileAccess(AValue: Boolean);
+begin
+  FBrowser.AllowLocalFileAccess := AValue;
 end;
 
 procedure TGeckoPasBrowser.Paint;

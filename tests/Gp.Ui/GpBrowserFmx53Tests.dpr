@@ -85,11 +85,15 @@ end;
 type
   TWindowEvents = class
     Alerts, Prints: Integer;
+    LocationChanges: Integer;
+    BusyDuringLoad: Boolean;
     procedure Alert(Sender: TObject; const AMessage: string);
     procedure Confirm(Sender: TObject; const AMessage: string; var AAccepted: Boolean);
     procedure Prompt(Sender: TObject; const AMessage: string; var AValue: string;
       var AAccepted: Boolean);
     procedure Print(Sender: TObject);
+    procedure LocationChanged(Sender: TObject);
+    procedure LoadDone(Sender: TObject);
   end;
 
 procedure TWindowEvents.Alert(Sender: TObject; const AMessage: string);
@@ -114,6 +118,18 @@ end;
 procedure TWindowEvents.Print(Sender: TObject);
 begin
   Inc(Prints);
+end;
+
+procedure TWindowEvents.LocationChanged(Sender: TObject);
+begin
+  Check(Sender is TGeckoPasBrowserFmx, 'fmx location-change sender');
+  Inc(LocationChanges);
+end;
+
+procedure TWindowEvents.LoadDone(Sender: TObject);
+begin
+  if Sender is TGeckoPasBrowserFmx then
+    BusyDuringLoad := TGeckoPasBrowserFmx(Sender).Busy;
 end;
 
 var
@@ -165,6 +181,78 @@ begin
     Bytes := TFile.ReadAllBytes(ShotPath);
     DeleteFile(ShotPath);
     Check((Length(Bytes) > 8) and (Bytes[0] = $89), 'fmx screenshot PNG');
+
+    // ---- same-document location tracking + surface completion ----
+    C.OnLocationChange := Events.LocationChanged;
+    C.OnLoad := Events.LoadDone;
+    Events.BusyDuringLoad := False;
+    Check(C.LoadHTML('<title>Pa</title><p>page a</p>', 'https://example.test/pa'),
+      'fmx load pa');
+    Check(Events.BusyDuringLoad, 'fmx Busy true inside load callbacks');
+    Check((not C.Busy) and (C.Busy = C.Browser.Busy), 'fmx Busy idle mirrors core');
+    Check(C.LoadHTML('<title>Pb</title><p>page b</p>', 'https://example.test/pb'),
+      'fmx load pb');
+    Check(C.CanGoBack and (not C.CanGoForward), 'fmx history state after pb');
+    Check(C.Back, 'fmx Back');
+    Check((C.Location = 'https://example.test/pa') and (C.Title = 'Pa'),
+      'fmx Back restores pa');
+    Check(C.CanGoForward, 'fmx CanGoForward after Back');
+    Check(C.Forward, 'fmx Forward');
+    Check(C.Location = 'https://example.test/pb', 'fmx Forward restores pb');
+
+    // Fragment click: hashchange raised by the document machinery must
+    // reach OnLocationChange (the core hooks it; the click path does not
+    // pass through TGpBrowser's own methods).
+    var LocBefore := Events.LocationChanges;
+    Check(C.LoadHTML('<a id="frag" href="#x">x</a>', 'https://example.test/fragbase'),
+      'fmx load fragbase');
+    C.Document.GetElementById('frag').Click;
+    Check((Events.LocationChanges > LocBefore) and
+      (C.Location = 'https://example.test/fragbase#x'),
+      'fmx fragment click updates location + event');
+
+    // window.history traversal from the Pascal side bypasses
+    // TGpBrowser.Back/Forward, so the popstate raised by context.Go must
+    // reach OnLocationChange through the core's hook. (NOTE: JS-side
+    // history.back()/go() currently no-op after a Pascal-driven load —
+    // the realm shadow history is seeded with one entry and never synced
+    // from the context; pre-existing engine gap, documented in
+    // PROGRESS.md.)
+    Check(C.LoadHTML('<title>Pc</title><p>page c</p>', 'https://example.test/pc'),
+      'fmx load pc');
+    LocBefore := Events.LocationChanges;
+    C.Window.History.Back;
+    Check((Events.LocationChanges > LocBefore) and
+      (C.Location = 'https://example.test/fragbase#x'),
+      'fmx history traversal popstate updates location + event');
+
+    // pushState through EvalJS updates the location and fires the event.
+    LocBefore := Events.LocationChanges;
+    C.EvalJS('history.pushState(null, "", "/pushed")');
+    Check((C.Location = 'https://example.test/pushed') and
+      (Events.LocationChanges > LocBefore),
+      'fmx pushState updates location + event');
+
+    // Surface completion: file-access policy, PNG bytes, borrowed loader.
+    C.AllowLocalFileAccess := False;
+    Check((not C.AllowLocalFileAccess) and (not C.Browser.AllowLocalFileAccess),
+      'fmx file-access toggle delegates');
+    C.AllowLocalFileAccess := True;
+    var Png: RawByteString := C.ScreenshotPng;
+    Check((Length(Png) > 8) and (PByte(Pointer(Png))^ = $89),
+      'fmx ScreenshotPng PNG magic');
+    var LoanLoader := TGpLoader.Create;
+    try
+      var C2 := TGeckoPasBrowserFmx.Create(nil, LoanLoader);
+      try
+        Check((C2.Browser.Loader = LoanLoader) and (C2.Loader = LoanLoader),
+          'fmx borrowed loader injected');
+      finally
+        C2.Free;
+      end;
+    finally
+      LoanLoader.Free;
+    end;
   finally
     C.Free;
     Events.Free;
