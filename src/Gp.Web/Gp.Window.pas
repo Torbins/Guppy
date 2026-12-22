@@ -16,7 +16,7 @@ interface
 
 uses
   System.SysUtils,
-  Gp.Dom, Gp.Events, Gp.Url, Gp.Viewport, Gp.Cssom;
+  Gp.Dom, Gp.Events, Gp.Url, Gp.Viewport, Gp.Cssom, Gp.Css, Gp.EventLoop;
 
 type
   TGpWindow = class;
@@ -342,18 +342,47 @@ type
 
   TGpCloseWatcher = class(TGpEventTarget)
   strict private
-    FOnCancel: TGpEventHandler;
-    FOnClose: TGpEventHandler;
+    FActive: Boolean;
+    FSignal: TGpAbortSignal; // borrowed; must outlive the watcher
+    function GetOnCancel: TGpEventHandler;
+    procedure SetOnCancel(const AValue: TGpEventHandler);
+    function GetOnClose: TGpEventHandler;
+    procedure SetOnClose(const AValue: TGpEventHandler);
   public
     constructor Create(const AOptions: TGpCloseWatcherOptions);
     procedure RequestClose;
     procedure Close;
+    { WebIDL destroy(): deactivates the watcher (no events fire). This is
+      a plain method shadowing the destructor name; Free still runs the
+      inherited destructor. }
     procedure Destroy;
-    property OnCancel: TGpEventHandler read FOnCancel write FOnCancel;
-    property OnClose: TGpEventHandler read FOnClose write FOnClose;
+    property OnCancel: TGpEventHandler read GetOnCancel write SetOnCancel;
+    property OnClose: TGpEventHandler read GetOnClose write SetOnClose;
   end;
 
   // ==== Navigation API =================================================
+
+  { Session-navigation hooks (49). The owning browsing context installs
+    them via TGpNavigation.InstallSessionNavigation when it attaches the
+    document; the context outlives every attached document, so the
+    borrowed references stay valid. Without hooks the methods are no-ops
+    and Entries is empty. }
+  TGpNavigationEntryView = record
+    Url: string;
+    Key: string;
+    Index: Int64;
+    SameDocument: Boolean;
+    State: TObject; // borrowed history state; never freed here
+  end;
+
+  TGpNavigationSnapshotProc =
+    reference to function(out ACurrentIndex: Integer): TArray<TGpNavigationEntryView>;
+  TGpNavigationCanGoProc = reference to function: Boolean;
+  TGpNavigationGoProc = reference to function(const ADelta: Integer): Boolean;
+  TGpNavigationLoadProc = reference to function(const AUrl: string;
+    AReplace: Boolean): Boolean;
+  TGpNavigationRunProc = reference to function: Boolean;
+  TGpNavigationStateProc = reference to procedure(const AState: TObject);
 
   TGpNavigationHistoryEntry = class(TGpEventTarget)
   strict private
@@ -362,11 +391,18 @@ type
     FId: string;
     FIndex: Int64;
     FSameDocument: Boolean;
+    FState: TObject; // borrowed history state; never freed here
     function GetOnDispose: TGpEventHandler;
     procedure SetOnDispose(const AValue: TGpEventHandler);
   public
     constructor Create(const AUrl, AKey, AId: string; const AIndex: Int64;
-      const ASameDocument: Boolean);
+      const ASameDocument: Boolean; const AState: TObject = nil);
+    { Engine-side resync: mirror the latest session snapshot into this view
+      object so references handed out by TGpNavigation.Entries/CurrentEntry
+      stay valid across resyncs (no free/recreate churn). Not a WebIDL
+      member. }
+    procedure Update(const AUrl, AKey, AId: string; const AIndex: Int64;
+      const ASameDocument: Boolean; const AState: TObject);
     property Url: string read FUrl;
     property Key: string read FKey;
     property Id: string read FId;
@@ -445,11 +481,21 @@ type
 
   TGpNavigation = class(TGpEventTarget)
   strict private
-    FCurrentEntry: TGpNavigationHistoryEntry;
+    { Owned entry views, mirrored from the context snapshot on every
+      access (in place, so handed-out references stay valid): ondispose
+      delivery is staged. }
+    FEntries: TArray<TGpNavigationHistoryEntry>;
+    FCurrentIndex: Integer;
+    FLastDestination: TGpNavigationDestination; // owned; replaced per event
     FTransition: TGpNavigationTransition;
     FActivation: TGpNavigationActivation;
-    FCanGoBack: Boolean;
-    FCanGoForward: Boolean;
+    FSnapshot: TGpNavigationSnapshotProc;
+    FCanGoBackProc: TGpNavigationCanGoProc;
+    FCanGoForwardProc: TGpNavigationCanGoProc;
+    FGoProc: TGpNavigationGoProc;
+    FLoadProc: TGpNavigationLoadProc;
+    FReloadProc: TGpNavigationRunProc;
+    FStateProc: TGpNavigationStateProc;
     function GetOnNavigate: TGpEventHandler;
     procedure SetOnNavigate(const AValue: TGpEventHandler);
     function GetOnNavigateSuccess: TGpEventHandler;
@@ -458,15 +504,30 @@ type
     procedure SetOnNavigateError(const AValue: TGpEventHandler);
     function GetOnCurrentEntryChange: TGpEventHandler;
     procedure SetOnCurrentEntryChange(const AValue: TGpEventHandler);
+    procedure SyncEntries;
+    function FindEntryIndex(const AKey: string): Integer;
+    function GetCurrentEntry: TGpNavigationHistoryEntry;
+    function GetCanGoBack: Boolean;
+    function GetCanGoForward: Boolean;
+    function FireNavigateEvent(const ANavigationType, ADestUrl,
+      ADestKey: string; const ADestIndex: Int64;
+      const ADestSameDocument: Boolean; ACanIntercept: Boolean): Boolean;
+    procedure RunTraverse(const ADelta: Integer);
   public
     constructor Create;
+    destructor Destroy; override;
+    procedure InstallSessionNavigation(const ASnapshot: TGpNavigationSnapshotProc;
+      const ACanGoBack, ACanGoForward: TGpNavigationCanGoProc;
+      const AGo: TGpNavigationGoProc; const ALoad: TGpNavigationLoadProc;
+      const AReload: TGpNavigationRunProc;
+      const AUpdateState: TGpNavigationStateProc);
     function Entries: TArray<TGpNavigationHistoryEntry>;
-    property CurrentEntry: TGpNavigationHistoryEntry read FCurrentEntry;
+    property CurrentEntry: TGpNavigationHistoryEntry read GetCurrentEntry;
     procedure UpdateCurrentEntry(const AState: TObject);
     property Transition: TGpNavigationTransition read FTransition;
     property Activation: TGpNavigationActivation read FActivation;
-    property CanGoBack: Boolean read FCanGoBack;
-    property CanGoForward: Boolean read FCanGoForward;
+    property CanGoBack: Boolean read GetCanGoBack;
+    property CanGoForward: Boolean read GetCanGoForward;
     property OnNavigate: TGpEventHandler read GetOnNavigate write SetOnNavigate;
     property OnNavigateSuccess: TGpEventHandler read GetOnNavigateSuccess write SetOnNavigateSuccess;
     property OnNavigateError: TGpEventHandler read GetOnNavigateError write SetOnNavigateError;
@@ -478,8 +539,8 @@ type
     function Forward(const AOptions: string = ''): TObject;
   end;
 
-  // NavigateEvent (Navigation API, W7; staged: step 49 constructs and
-  // dispatches it).
+  // NavigateEvent (Navigation API, W7; step 49 constructs and dispatches
+  // it from TGpNavigation's navigation methods).
   TGpNavigateEvent = class(TGpEvent)
   strict private
     FNavigationType: string;
@@ -493,7 +554,14 @@ type
     FInfo: TObject;
     FHasUAVisualTransition: Boolean;
     FSourceElement: TGpElement;
+  private
+    { Engine-side interception state set by intercept(); read by the
+      TGpNavigation dispatcher (same unit). Not a WebIDL member. }
+    FIntercepted: Boolean;
   public
+    constructor Create(const AType: string; const AInit: TGpEventInit;
+      const ANavigationType: string; ADestination: TGpNavigationDestination;
+      ACanIntercept, AUserInitiated, AHashChange: Boolean);
     procedure Intercept(const AOptions: string = '');
     procedure Scroll;
     property NavigationType: string read FNavigationType;
@@ -598,6 +666,13 @@ type
     FPromptHandler: TGpWindowPromptHandler;
     FPrintHandler: TGpWindowPrintHandler;
     FOpenHandler: TGpWindowOpenHandler;
+    { Timer handles this window created (timeouts/intervals/rAF/idle);
+      cancelled on destruction so pending callbacks cannot outlive it. }
+    FOwnedTimerHandles: TArray<Integer>;
+    { matchMedia lists this window created; re-evaluated when the
+      viewport fires 'resize' and freed with the window. }
+    FMediaQueryLists: TArray<TGpCssMediaQueryList>;
+    FMediaResizeHooked: Boolean;
     function GetInnerWidth: Double;
     function GetInnerHeight: Double;
     function GetHandler(AIndex: Integer): TGpEventHandler;
@@ -615,6 +690,9 @@ type
     function GetDevicePixelRatio: Double;
     function GetScrollMaxX: Integer;
     function GetScrollMaxY: Integer;
+    procedure TrackTimer(AHandle: Integer);
+    procedure UntrackTimer(AHandle: Integer);
+    function WindowMediaContext: TGpMediaContext;
   public
     constructor Create(const ADocument: TGpDocument);
     destructor Destroy; override;
@@ -835,7 +913,7 @@ type
     procedure PostMessage2(const AMessage: string; const AOptions: string = ''); overload;
     procedure CaptureEvents;
     procedure ReleaseEvents;
-    function GetSelection: TGpAbstractRange;
+    function GetSelection: TGpSelection;
     function GetComputedStyle(const AElt: TGpElement;
       const APseudoElt: string = ''): TObject;
     function MatchMedia(const AQuery: string): TGpCssMediaQueryList;
@@ -844,6 +922,7 @@ type
     procedure ResizeTo(const AX, AY: Integer);
     procedure ResizeBy(const AX, AY: Integer);
     procedure Scroll; overload;
+    procedure Scroll(AX, AY: Double); overload;
     procedure Scroll(const AOptions: string); overload;
     procedure ScrollTo(const AX, AY: Double); overload;
     procedure ScrollTo(const AOptions: string); overload;
@@ -883,6 +962,380 @@ type
   end;
 
 implementation
+
+{ ---- Minimal flat-object JSON reader ----
+  The IDL option dictionaries (ScrollOptions, NavigationNavigateOptions)
+  reach this unit as plain strings. GpTryGetFlatJsonValue locates AKey
+  (quoted or bare key, case-sensitive) and returns its raw value text;
+  the typed wrappers below accept only values matching the IDL type (no
+  JS-style coercion). Tolerant of whitespace and of non-JSON shapes;
+  malformed input simply misses keys and callers keep their defaults. }
+
+function GpJsonIsWs(C: Char): Boolean; inline;
+begin
+  Result := C in [#9, #10, #12, #13, #32];
+end;
+
+function GpTryGetFlatJsonValue(const AJson, AKey: string; out AText: string;
+  out AIsString: Boolean): Boolean;
+var
+  P, N, Start: Integer;
+  Key, Token: string;
+  InString: Boolean;
+begin
+  Result := False;
+  AText := '';
+  AIsString := False;
+  N := Length(AJson);
+  P := 1;
+  // Skip an object wrapper's opening brace (tolerant of missing braces).
+  while (P <= N) and GpJsonIsWs(AJson[P]) do
+    Inc(P);
+  if (P <= N) and (AJson[P] = '{') then
+    Inc(P);
+  while True do
+  begin
+    while (P <= N) and GpJsonIsWs(AJson[P]) do
+      Inc(P);
+    if P > N then
+      Exit;
+    // key: quoted string or bare token
+    if AJson[P] = '"' then
+    begin
+      Inc(P);
+      Key := '';
+      while (P <= N) and (AJson[P] <> '"') do
+      begin
+        if (AJson[P] = '\') and (P < N) then
+          Inc(P);
+        Key := Key + AJson[P];
+        Inc(P);
+      end;
+      if P > N then
+        Exit; // unterminated string
+      Inc(P); // past the closing quote
+    end
+    else
+    begin
+      Start := P;
+      while (P <= N) and not (AJson[P] in [':', ' ', #9, #10, #12, #13, ',', '}']) do
+        Inc(P);
+      Key := Copy(AJson, Start, P - Start);
+    end;
+    while (P <= N) and GpJsonIsWs(AJson[P]) do
+      Inc(P);
+    if (P > N) or (AJson[P] <> ':') then
+      Exit; // malformed pair: stop scanning
+    Inc(P);
+    while (P <= N) and GpJsonIsWs(AJson[P]) do
+      Inc(P);
+    if P > N then
+      Exit;
+    // value: string token or bare token (number/true/false/null)
+    InString := AJson[P] = '"';
+    AIsString := InString;
+    if InString then
+    begin
+      Inc(P);
+      Token := '';
+      while (P <= N) and (AJson[P] <> '"') do
+      begin
+        if (AJson[P] = '\') and (P < N) then
+        begin
+          Inc(P);
+          case AJson[P] of
+            'n': Token := Token + #10;
+            'r': Token := Token + #13;
+            't': Token := Token + #9;
+            'b': Token := Token + #8;
+            'f': Token := Token + #12;
+          else
+            Token := Token + AJson[P];
+          end;
+        end
+        else
+          Token := Token + AJson[P];
+        Inc(P);
+      end;
+      if P <= N then
+        Inc(P); // past the closing quote
+    end
+    else
+    begin
+      Start := P;
+      while (P <= N) and not (AJson[P] in [',', '}', ' ', #9, #10, #12, #13, ':']) do
+        Inc(P);
+      Token := Copy(AJson, Start, P - Start);
+    end;
+    if Key = AKey then
+    begin
+      AText := Token;
+      Result := True;
+      Exit;
+    end;
+    // advance to the next ',' or '}'
+    while (P <= N) and not (AJson[P] in [',', '}']) do
+      Inc(P);
+    if (P <= N) and (AJson[P] = ',') then
+      Inc(P)
+    else
+      Exit;
+  end;
+end;
+
+function GpTryGetFlatJsonNumber(const AJson, AKey: string;
+  out AValue: Double): Boolean;
+var
+  Token: string;
+  IsString: Boolean;
+  D: Double;
+  Code: Integer;
+begin
+  Result := False;
+  if not GpTryGetFlatJsonValue(AJson, AKey, Token, IsString) then
+    Exit;
+  if IsString or (Token = '') then
+    Exit; // IDL double members do not accept strings (no coercion)
+  Val(Token, D, Code);
+  if Code <> 0 then
+    Exit;
+  AValue := D;
+  Result := True;
+end;
+
+function GpTryGetFlatJsonBoolean(const AJson, AKey: string;
+  out AValue: Boolean): Boolean;
+var
+  Token: string;
+  IsString: Boolean;
+begin
+  Result := False;
+  if not GpTryGetFlatJsonValue(AJson, AKey, Token, IsString) then
+    Exit;
+  if IsString then
+    Exit;
+  if Token = 'true' then
+    AValue := True
+  else if Token = 'false' then
+    AValue := False
+  else
+    Exit;
+  Result := True;
+end;
+
+function GpTryGetFlatJsonString(const AJson, AKey: string;
+  out AValue: string): Boolean;
+var
+  Token: string;
+  IsString: Boolean;
+begin
+  Result := False;
+  if not GpTryGetFlatJsonValue(AJson, AKey, Token, IsString) then
+    Exit;
+  if not IsString then
+    Exit; // IDL DOMString/enum members do not coerce other types
+  AValue := Token;
+  Result := True;
+end;
+
+{ ---- Computed CSS length parsing (scrollByLines line metrics) ----
+  Staged: a small value parser over computed-style strings, not the full
+  Gp.Style resolver. Keyword font sizes use a UA default table; a
+  'normal' line-height resolves to 1.2 x font-size (Gecko derives the
+  exact line-scroll amount from font metrics; this is the UA default). }
+
+function GpParseFontSizePx(const AValue: string): Double;
+var
+  T: string;
+  D: Double;
+  Code: Integer;
+begin
+  Result := 16; // UA default when the value is absent or unparseable
+  T := Trim(LowerCase(AValue));
+  if (T = '') or (T = 'medium') or (T = 'normal') then
+    Exit;
+  if T = 'small' then
+    Exit(13)
+  else if T = 'large' then
+    Exit(18)
+  else if T = 'x-small' then
+    Exit(10)
+  else if T = 'x-large' then
+    Exit(24)
+  else if T = 'xx-small' then
+    Exit(9)
+  else if T = 'xx-large' then
+    Exit(32)
+  else if T = 'xxx-large' then
+    Exit(48);
+  if T.EndsWith('px') then
+    T := Trim(Copy(T, 1, Length(T) - 2));
+  Val(T, D, Code);
+  if (Code = 0) and (D > 0) then
+    Result := D;
+end;
+
+function GpParseLineHeightPx(const AValue: string; AFontSizePx: Double): Double;
+var
+  T, Num: string;
+  D: Double;
+  Code: Integer;
+begin
+  Result := AFontSizePx * 1.2; // 'normal'/absent/unparseable: UA multiplier
+  T := Trim(LowerCase(AValue));
+  if (T = '') or SameText(T, 'normal') then
+    Exit;
+  if T.EndsWith('px') then
+  begin
+    Num := Trim(Copy(T, 1, Length(T) - 2));
+    Val(Num, D, Code);
+    if (Code = 0) and (D >= 0) then
+      Result := D;
+    Exit;
+  end;
+  if T.EndsWith('%') then
+  begin
+    Num := Trim(Copy(T, 1, Length(T) - 1));
+    Val(Num, D, Code);
+    if (Code = 0) and (D >= 0) then
+      Result := AFontSizePx * D / 100;
+    Exit;
+  end;
+  if T.EndsWith('em') or T.EndsWith('rem') then
+  begin
+    Num := Trim(Copy(T, 1, Length(T) - 2));
+    Val(Num, D, Code);
+    if (Code = 0) and (D >= 0) then
+      Result := AFontSizePx * D; // rem == em against this font-size (staged)
+    Exit;
+  end;
+  // Unitless: a multiplier of the font-size.
+  Val(T, D, Code);
+  if (Code = 0) and (D >= 0) then
+    Result := AFontSizePx * D;
+end;
+
+{ ---- Base64 (btoa/atob) ----
+  Standard alphabet with '=' padding, no line breaks. Failures follow
+  the engine's no-exception convention (callers receive ''); the spec
+  throws InvalidCharacterError. }
+
+const
+  GpBase64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function GpBase64Encode(const ABytes: TBytes): string;
+var
+  I, N: Integer;
+  B0, B1, B2: Byte;
+  Has1, Has2: Boolean;
+begin
+  Result := '';
+  N := Length(ABytes);
+  I := 0;
+  while I < N do
+  begin
+    B0 := ABytes[I];
+    B1 := 0;
+    B2 := 0;
+    Has1 := I + 1 < N;
+    Has2 := I + 2 < N;
+    if Has1 then
+      B1 := ABytes[I + 1];
+    if Has2 then
+      B2 := ABytes[I + 2];
+    Result := Result + GpBase64Alphabet[(B0 shr 2) + 1];
+    Result := Result + GpBase64Alphabet[(((B0 and $03) shl 4) or (B1 shr 4)) + 1];
+    if Has1 then
+      Result := Result + GpBase64Alphabet[(((B1 and $0F) shl 2) or (B2 shr 6)) + 1]
+    else
+      Result := Result + '=';
+    if Has2 then
+      Result := Result + GpBase64Alphabet[(B2 and $3F) + 1]
+    else
+      Result := Result + '=';
+    Inc(I, 3);
+  end;
+end;
+
+function GpBase64DecodeValue(C: Char): Integer;
+begin
+  if (C >= 'A') and (C <= 'Z') then
+    Result := Ord(C) - Ord('A')
+  else if (C >= 'a') and (C <= 'z') then
+    Result := Ord(C) - Ord('a') + 26
+  else if (C >= '0') and (C <= '9') then
+    Result := Ord(C) - Ord('0') + 52
+  else if C = '+' then
+    Result := 62
+  else if C = '/' then
+    Result := 63
+  else
+    Result := -1;
+end;
+
+function GpTryBase64Decode(const AInput: string; out ABytes: TBytes): Boolean;
+var
+  S: string;
+  I, N, Padding, DataLen, Full, Extra, O, Q: Integer;
+  V0, V1, V2, V3: Integer;
+begin
+  Result := False;
+  ABytes := nil;
+  // Strip ASCII whitespace (HTML atob step).
+  S := '';
+  for var C in AInput do
+    if not (C in [#9, #10, #12, #13, #32]) then
+      S := S + C;
+  N := Length(S);
+  if (N mod 4) = 1 then
+    Exit; // invalid length
+  Padding := 0;
+  if (N >= 2) and (S[N] = '=') and (S[N - 1] = '=') then
+    Padding := 2
+  else if (N >= 1) and (S[N] = '=') then
+    Padding := 1;
+  DataLen := N - Padding;
+  if (DataLen mod 4) = 1 then
+    Exit; // leftover character cannot encode anything
+  // Every data character must be in the alphabet ('=' elsewhere fails).
+  for I := 1 to DataLen do
+    if GpBase64DecodeValue(S[I]) < 0 then
+      Exit;
+  Full := DataLen div 4;
+  Extra := DataLen mod 4; // 0, 2 or 3
+  case Extra of
+    2: SetLength(ABytes, Full * 3 + 1);
+    3: SetLength(ABytes, Full * 3 + 2);
+  else
+    SetLength(ABytes, Full * 3);
+  end;
+  O := 0;
+  for Q := 0 to Full - 1 do
+  begin
+    V0 := GpBase64DecodeValue(S[Q * 4 + 1]);
+    V1 := GpBase64DecodeValue(S[Q * 4 + 2]);
+    V2 := GpBase64DecodeValue(S[Q * 4 + 3]);
+    V3 := GpBase64DecodeValue(S[Q * 4 + 4]);
+    ABytes[O] := Byte((V0 shl 2) or (V1 shr 4));
+    ABytes[O + 1] := Byte(((V1 and $0F) shl 4) or (V2 shr 2));
+    ABytes[O + 2] := Byte(((V2 and $03) shl 6) or V3);
+    Inc(O, 3);
+  end;
+  if Extra >= 2 then
+  begin
+    V0 := GpBase64DecodeValue(S[Full * 4 + 1]);
+    V1 := GpBase64DecodeValue(S[Full * 4 + 2]);
+    ABytes[O] := Byte((V0 shl 2) or (V1 shr 4));
+    Inc(O);
+    if Extra = 3 then
+    begin
+      V2 := GpBase64DecodeValue(S[Full * 4 + 3]);
+      ABytes[O] := Byte(((V1 and $0F) shl 4) or (V2 shr 2));
+      Inc(O);
+    end;
+  end;
+  Result := True;
+end;
 
 constructor TGpWindowProxy.Create(const AWindow: TGpWindow);
 begin
@@ -1006,34 +1459,274 @@ begin
     Result := '';
 end;
 
-// Component setters are staged (step 49): a write needs a re-parse and
-// re-navigate round-trip through the browsing context; discarded for now.
+{ ---- Location component setters ----
+  Per the WHATWG Location setter steps: each setter mutates a copy of the
+  current URL through the matching basic-URL-parse state, then navigates
+  (Location-object navigate). The state machines are approximated by
+  rebuilding the absolute URL string and re-parsing it with TGpUrl, so
+  host/path normalization and percent-encoding come from the URL parser.
+  Documented deviations: values that only make sense inside a state
+  machine's continuation (host values with '/', pathname values starting
+  '//' or carrying '?'/'#') follow the resolver's reading, not the
+  state-machine one; parse failures are silent no-ops (the spec throws
+  SyntaxError; the engine convention is no exception across the boundary).
+  The cross-origin same-origin-domain SecurityError checks are staged
+  (no cross-origin Location wrappers here). }
+
 procedure TGpLocation.SetProtocol(const AValue: string);
+var
+  Url, New: TGpUrl;
+  Scheme, S: string;
+  I: Integer;
 begin
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  if not Url.HasAuthority or (Url.Opaque <> '') then
+    Exit; // no authority to keep the URL together (about:/data: pages)
+  // Scheme start state over "value + ':'": leading scheme characters,
+  // then the first colon ends the scheme (extra colons are ignored).
+  Scheme := '';
+  I := 1;
+  while (I <= Length(AValue)) and (AValue[I] <> ':') do
+  begin
+    if (I = 1) and not (AValue[I] in ['a'..'z', 'A'..'Z']) then
+      Exit; // the scheme must start with an ASCII alpha
+    if not (AValue[I] in ['a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.']) then
+      Exit; // invalid character: parse failure
+    Scheme := Scheme + AValue[I];
+    Inc(I);
+  end;
+  if Scheme = '' then
+    Exit; // empty scheme: failure
+  if not SameText(Scheme, 'http') and not SameText(Scheme, 'https') then
+    Exit; // the result scheme must be HTTP(S)
+  S := Scheme + '://' + Url.Authority + Url.Path;
+  if Url.HasQuery then
+    S := S + '?' + Url.Query;
+  if Url.HasFragment then
+    S := S + '#' + Url.Fragment;
+  // Identical result: the spec navigates to the unchanged copy (a
+  // same-document no-op); staged as a silent no-op - in this engine an
+  // identical-URL navigation would reload instead.
+  if TGpUrl.TryParse(S, New) and (New.Serialize <> GetHref) then
+    Assign(New.Serialize);
 end;
 
 procedure TGpLocation.SetHost(const AValue: string);
+var
+  Url, New: TGpUrl;
+  S: string;
 begin
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  if (Url.Opaque <> '') or not Url.HasAuthority then
+    Exit; // opaque path: return
+  if (AValue = '') or (Pos('@', AValue) > 0) or (Pos('?', AValue) > 0) or
+    (Pos('#', AValue) > 0) or (Pos('\', AValue) > 0) then
+    Exit; // host-missing or not host-parsable: no navigation
+  S := Url.Scheme + '://';
+  if Url.UserInfo <> '' then
+    S := S + Url.UserInfo + '@';
+  S := S + AValue + Url.Path; // the value may carry a port ('host:8080')
+  if Url.HasQuery then
+    S := S + '?' + Url.Query;
+  if Url.HasFragment then
+    S := S + '#' + Url.Fragment;
+  if TGpUrl.TryParse(S, New) and (New.Serialize <> GetHref) then
+    Assign(New.Serialize);
 end;
 
 procedure TGpLocation.SetHostName(const AValue: string);
+var
+  Url, New: TGpUrl;
+  S: string;
+  InBrackets: Boolean;
+  C: Char;
 begin
+  // Hostname state over the value: a ':' outside brackets fails (the
+  // state override is hostname state); brackets keep IPv6 colons intact.
+  InBrackets := False;
+  for C in AValue do
+  begin
+    if C = '[' then
+      InBrackets := True
+    else if C = ']' then
+      InBrackets := False
+    else if (C = ':') and not InBrackets then
+      Exit;
+  end;
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  if (Url.Opaque <> '') or not Url.HasAuthority then
+    Exit; // opaque path: return
+  if (AValue = '') or (Pos('@', AValue) > 0) or (Pos('?', AValue) > 0) or
+    (Pos('#', AValue) > 0) or (Pos('\', AValue) > 0) then
+    Exit; // host-missing or not host-parsable: no navigation
+  // Hostname state replaces the host only: credentials and port survive.
+  S := Url.Scheme + '://';
+  if Url.UserInfo <> '' then
+    S := S + Url.UserInfo + '@';
+  S := S + AValue;
+  if Url.HasPort then
+    S := S + ':' + IntToStr(Url.Port);
+  S := S + Url.Path;
+  if Url.HasQuery then
+    S := S + '?' + Url.Query;
+  if Url.HasFragment then
+    S := S + '#' + Url.Fragment;
+  if TGpUrl.TryParse(S, New) and (New.Serialize <> GetHref) then
+    Assign(New.Serialize);
 end;
 
 procedure TGpLocation.SetPort(const AValue: string);
+var
+  Url, New: TGpUrl;
+  S, Auth, NumStr: string;
+  PortVal: Integer;
+  I: Integer;
 begin
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  if (Url.Opaque <> '') or not Url.HasAuthority then
+    Exit; // cannot have a username/password/port
+  if (Url.SchemeKind = gpUrlSchemeFile) and (Url.Host = '') then
+    Exit; // file URLs with an empty host cannot have a port
+  Auth := Url.Host;
+  if Url.UserInfo <> '' then
+    Auth := Url.UserInfo + '@' + Url.Host;
+  if AValue = '' then
+  begin
+    S := Url.Scheme + '://' + Auth + Url.Path; // port := null
+  end
+  else
+  begin
+    { Port state: ASCII digits accumulate; the first non-digit ends the
+      accumulation and the state override returns (the rest of the value
+      is not consumed). An empty accumulation fails; the accumulated
+      value must be a 16-bit unsigned integer. }
+    NumStr := '';
+    for I := 1 to Length(AValue) do
+      if AValue[I] in ['0'..'9'] then
+        NumStr := NumStr + AValue[I]
+      else
+        Break;
+    PortVal := StrToIntDef(NumStr, -1);
+    if (NumStr = '') or (PortVal < 0) or (PortVal > 65535) then
+      Exit; // empty accumulation or port-out-of-range: no navigation
+    // A port equal to the scheme's default port is stored as null
+    // (the serialized URL drops it).
+    if PortVal = TGpUrl.DefaultPort(Url.Scheme) then
+      S := Url.Scheme + '://' + Auth + Url.Path
+    else
+      S := Url.Scheme + '://' + Auth + ':' + NumStr + Url.Path;
+  end;
+  if Url.HasQuery then
+    S := S + '?' + Url.Query;
+  if Url.HasFragment then
+    S := S + '#' + Url.Fragment;
+  if TGpUrl.TryParse(S, New) and (New.Serialize <> GetHref) then
+    Assign(New.Serialize);
 end;
 
 procedure TGpLocation.SetPathName(const AValue: string);
+var
+  Url, Base, Res, New: TGpUrl;
+  S: string;
 begin
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  if (Url.Opaque <> '') or not Url.HasAuthority then
+    Exit; // opaque path: return
+  // Path start state over the value with the path emptied: resolving
+  // against "authority + /" yields the same normalized path for the
+  // values the resolver models (dot segments, percent-encoding).
+  if not TGpUrl.TryParse(Url.Scheme + '://' + Url.Authority + '/', Base) then
+    Exit;
+  if not TGpUrl.TryResolve(Base, AValue, Res) then
+    Exit;
+  S := Url.Scheme + '://' + Url.Authority + Res.Path;
+  if Url.HasQuery then
+    S := S + '?' + Url.Query;
+  if Url.HasFragment then
+    S := S + '#' + Url.Fragment;
+  if TGpUrl.TryParse(S, New) and (New.Serialize <> GetHref) then
+    Assign(New.Serialize);
 end;
 
 procedure TGpLocation.SetSearch(const AValue: string);
+var
+  Url, New: TGpUrl;
+  Input, S: string;
+  P: Integer;
 begin
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  S := Url.Scheme;
+  if Url.HasAuthority then
+    S := S + '://' + Url.Authority
+  else
+    S := S + ':' + Url.Opaque;
+  S := S + Url.Path;
+  if AValue = '' then
+  begin
+    // query := null
+    if Url.HasFragment then
+      S := S + '#' + Url.Fragment;
+  end
+  else
+  begin
+    Input := AValue;
+    if (Input <> '') and (Input[1] = '?') then
+      Delete(Input, 1, 1);
+    P := Pos('#', Input);
+    if P > 0 then
+    begin
+      // Query state hands everything after the first '#' to fragment
+      // state: the old fragment is replaced.
+      S := S + '?' + Copy(Input, 1, P - 1) + '#' + Copy(Input, P + 1);
+    end
+    else
+    begin
+      S := S + '?' + Input;
+      if Url.HasFragment then
+        S := S + '#' + Url.Fragment;
+    end;
+  end;
+  if TGpUrl.TryParse(S, New) and (New.Serialize <> GetHref) then
+    Assign(New.Serialize);
 end;
 
 procedure TGpLocation.SetHash(const AValue: string);
+var
+  Url, New: TGpUrl;
+  Input, S, OldFragment, NewFragment: string;
 begin
+  if not TGpUrl.TryParse(GetHref, Url) then
+    Exit;
+  OldFragment := '';
+  if Url.HasFragment then
+    OldFragment := Url.Fragment;
+  Input := AValue;
+  if (Input <> '') and (Input[1] = '#') then
+    Delete(Input, 1, 1);
+  // Fragment state over the input: everything after the leading '#' is
+  // the fragment (the re-parse percent-encodes it).
+  S := Url.Scheme;
+  if Url.HasAuthority then
+    S := S + '://' + Url.Authority + Url.Path
+  else
+    S := S + ':' + Url.Opaque;
+  if Url.HasQuery then
+    S := S + '?' + Url.Query;
+  S := S + '#' + Input;
+  if not TGpUrl.TryParse(S, New) then
+    Exit;
+  NewFragment := '';
+  if New.HasFragment then
+    NewFragment := New.Fragment;
+  if NewFragment = OldFragment then
+    Exit; // unchanged-fragment bailout (spec step 8)
+  Assign(New.Serialize);
 end;
 
 procedure TGpLocation.Assign(const AUrl: string);
@@ -1386,42 +2079,120 @@ begin
   Result := 0;
 end;
 
+{ ---- TGpCloseWatcher ----
+  Per dom/closewatcher/CloseWatcher.cpp: an optional AbortSignal deactivates
+  the watcher (born inactive when the signal is already aborted). The engine
+  dispatches 'abort' on the signal itself, not on registered targets, so the
+  signal state is checked lazily in RequestClose/Close instead of via an
+  'abort' listener - observationally identical (the watcher goes inactive and
+  no events fire) without a listener whose lifetime could dangle. The signal
+  must outlive the watcher (same convention as AddEventListener signals). }
+
 constructor TGpCloseWatcher.Create(const AOptions: TGpCloseWatcherOptions);
 begin
   inherited Create;
-  FOnCancel := nil;
-  FOnClose := nil;
+  FActive := True;
+  FSignal := TGpAbortSignal(AOptions.Signal);
+  if (FSignal <> nil) and FSignal.Aborted then
+    FActive := False; // already-aborted signal: born inactive
+end;
+
+function TGpCloseWatcher.GetOnCancel: TGpEventHandler;
+begin
+  Result := GetEventHandler('cancel');
+end;
+
+procedure TGpCloseWatcher.SetOnCancel(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('cancel', AValue);
+end;
+
+function TGpCloseWatcher.GetOnClose: TGpEventHandler;
+begin
+  Result := GetEventHandler('close');
+end;
+
+procedure TGpCloseWatcher.SetOnClose(const AValue: TGpEventHandler);
+begin
+  SetEventHandler('close', AValue);
 end;
 
 procedure TGpCloseWatcher.RequestClose;
+var
+  Ev: TGpEvent;
 begin
+  if not FActive then
+    Exit;
+  if (FSignal <> nil) and FSignal.Aborted then
+  begin
+    FActive := False; // signal aborted after creation: deactivate, no events
+    Exit;
+  end;
+  // Cancelable, non-bubbling 'cancel'; a canceled request keeps the
+  // watcher active (no 'close' follows).
+  Ev := TGpEvent.Create('cancel', False, True, False);
+  Ev.MarkTrusted;
+  try
+    if not DispatchEvent(Ev) then
+      Exit;
+  finally
+    Ev.Free;
+  end;
+  Close;
 end;
 
 procedure TGpCloseWatcher.Close;
+var
+  Ev: TGpEvent;
 begin
+  if not FActive then
+    Exit;
+  if (FSignal <> nil) and FSignal.Aborted then
+  begin
+    FActive := False; // signal aborted after creation: deactivate, no events
+    Exit;
+  end;
+  Destroy; // deactivate first: a re-entrant RequestClose is then a no-op
+  // Non-cancelable, non-bubbling 'close' dispatched after deactivation.
+  Ev := TGpEvent.Create('close', False, False, False);
+  Ev.MarkTrusted;
+  try
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
+{ WebIDL destroy(): deactivates without events. This plain method shadows
+  the inherited virtual destructor name; Free still runs the destructor. }
 procedure TGpCloseWatcher.Destroy;
 begin
-  inherited Destroy;
+  FActive := False;
 end;
 
 { ---- TGpNavigationHistoryEntry ---- }
 
 constructor TGpNavigationHistoryEntry.Create(const AUrl, AKey, AId: string;
-  const AIndex: Int64; const ASameDocument: Boolean);
+  const AIndex: Int64; const ASameDocument: Boolean; const AState: TObject);
 begin
   inherited Create;
+  Update(AUrl, AKey, AId, AIndex, ASameDocument, AState);
+end;
+
+procedure TGpNavigationHistoryEntry.Update(const AUrl, AKey, AId: string;
+  const AIndex: Int64; const ASameDocument: Boolean; const AState: TObject);
+begin
   FUrl := AUrl;
   FKey := AKey;
   FId := AId;
   FIndex := AIndex;
   FSameDocument := ASameDocument;
+  FState := AState;
 end;
 
 function TGpNavigationHistoryEntry.GetState: TObject;
 begin
-  Result := nil;
+  Result := FState;
 end;
 
 function TGpNavigationHistoryEntry.GetOnDispose: TGpEventHandler;
@@ -1539,12 +2310,45 @@ begin
   SetEventHandler('currententrychange', AValue);
 end;
 
-{ ---- TGpNavigateEvent (staged: step 49 constructs and dispatches) ---- }
+{ ---- TGpNavigateEvent ---- }
 
-procedure TGpNavigateEvent.Intercept(const AOptions: string);
+constructor TGpNavigateEvent.Create(const AType: string;
+  const AInit: TGpEventInit; const ANavigationType: string;
+  ADestination: TGpNavigationDestination;
+  ACanIntercept, AUserInitiated, AHashChange: Boolean);
 begin
+  inherited Create(AType, AInit);
+  FNavigationType := ANavigationType;
+  FDestination := ADestination;
+  FCanIntercept := ACanIntercept;
+  FUserInitiated := AUserInitiated;
+  FHashChange := AHashChange;
+  FIntercepted := False;
+  // Staged: signal wiring and user activation tracking land with the
+  // Fetch/user-activation specs; form data with the FormData specs.
+  FSignal := nil;
+  FFormData := nil;
+  FDownloadRequest := '';
+  FInfo := nil;
+  FHasUAVisualTransition := False;
+  FSourceElement := nil;
 end;
 
+{ intercept(): marks the navigation as intercepted (prevents the default
+  and records engine-side state so TGpNavigation aborts the navigation).
+  No-op when the event is not cancelable-interceptable, already prevented,
+  or already intercepted. }
+procedure TGpNavigateEvent.Intercept(const AOptions: string);
+begin
+  if not FCanIntercept or DefaultPrevented or FIntercepted then
+    Exit;
+  FIntercepted := True;
+  PreventDefault;
+end;
+
+{ Scroll: stages scroll restoration for an intercepted navigation. The
+  scroll behavior needs the interception's committed state, which is
+  staged; documented no-op. }
 procedure TGpNavigateEvent.Scroll;
 begin
 end;
@@ -1588,50 +2392,362 @@ procedure TGpTaskController.SetPriority(const APriority: string);
 begin
 end;
 
-{ ---- TGpNavigation ---- }
+{ ---- TGpNavigation ----
+  Session navigation (49). All operations route through the hooks the
+  owning browsing context installs in AttachDocument; without hooks the
+  methods are no-ops and Entries/CurrentEntry are empty.
+
+  Event flow (HTML nav-history-apis):
+  - navigate (cancelable, trusted) fires before every navigation action;
+    preventDefault (or intercept()) aborts the navigation.
+  - Traversal (Back/Forward/TraverseTo) is post-event-safe: the context
+    retains every entry document, so after the context move we dispatch
+    currententrychange (from = the entry we left) then navigatesuccess.
+  - Cross-document Navigate/Reload replace the current document; the
+    replace path can free this window's document (and with it this
+    window/navigation), so after a successful context call we touch no
+    members at all. Failure keeps the old document alive, so the
+    navigateerror dispatch + resync there is safe.
+  - Navigatesuccess/entry objects are views mirrored from the context
+    snapshot on every public access (in place; handed-out references
+    stay valid). }
 
 constructor TGpNavigation.Create;
 begin
   inherited Create;
-  FCurrentEntry := nil;
+  FEntries := nil;
+  FCurrentIndex := -1;
+  FLastDestination := nil;
   FTransition := nil;
   FActivation := nil;
-  FCanGoBack := False;
-  FCanGoForward := False;
+end;
+
+destructor TGpNavigation.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FEntries) do
+    if FEntries[I] <> nil then
+      FEntries[I].Free;
+  FLastDestination.Free;
+  FTransition.Free;
+  FActivation.Free;
+  inherited Destroy;
+end;
+
+procedure TGpNavigation.InstallSessionNavigation(
+  const ASnapshot: TGpNavigationSnapshotProc;
+  const ACanGoBack, ACanGoForward: TGpNavigationCanGoProc;
+  const AGo: TGpNavigationGoProc; const ALoad: TGpNavigationLoadProc;
+  const AReload: TGpNavigationRunProc;
+  const AUpdateState: TGpNavigationStateProc);
+begin
+  FSnapshot := ASnapshot;
+  FCanGoBackProc := ACanGoBack;
+  FCanGoForwardProc := ACanGoForward;
+  FGoProc := AGo;
+  FLoadProc := ALoad;
+  FReloadProc := AReload;
+  FStateProc := AUpdateState;
+end;
+
+procedure TGpNavigation.SyncEntries;
+var
+  Idx: Integer;
+  Views: TArray<TGpNavigationEntryView>;
+  I, NewLen: Integer;
+begin
+  if not Assigned(FSnapshot) then
+  begin
+    for I := 0 to High(FEntries) do
+      if FEntries[I] <> nil then
+        FEntries[I].Free;
+    FEntries := nil;
+    FCurrentIndex := -1;
+    Exit;
+  end;
+  Views := FSnapshot(Idx);
+  // Resync mirrors the snapshot into the existing view objects instead of
+  // free/recreate: references handed out by earlier Entries/CurrentEntry
+  // calls stay valid (a freed view would dangle; SafeMM maps freed blocks
+  // PAGE_NOACCESS and traps the read). Nil slots are either growth or a
+  // checked-out entry (RunTraverse) - both receive a fresh object; a
+  // checked-out object is still freed by RunTraverse after dispatch.
+  FCurrentIndex := Idx;
+  NewLen := Length(Views);
+  for I := NewLen to High(FEntries) do
+    if FEntries[I] <> nil then
+      FEntries[I].Free; // session truncation: drop the surplus tail
+  if Length(FEntries) <> NewLen then
+    SetLength(FEntries, NewLen);
+  for I := 0 to High(Views) do
+    // Id stages as the entry key: every session entry carries a unique
+    // key, which satisfies the id contract (unique per session).
+    if FEntries[I] = nil then
+      FEntries[I] := TGpNavigationHistoryEntry.Create(Views[I].Url,
+        Views[I].Key, Views[I].Key, Views[I].Index, Views[I].SameDocument,
+        Views[I].State)
+    else
+      FEntries[I].Update(Views[I].Url, Views[I].Key, Views[I].Key,
+        Views[I].Index, Views[I].SameDocument, Views[I].State);
+end;
+
+function TGpNavigation.FindEntryIndex(const AKey: string): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  if AKey = '' then
+    Exit;
+  for I := 0 to High(FEntries) do
+    if (FEntries[I] <> nil) and (FEntries[I].Key = AKey) then
+      Exit(I);
 end;
 
 function TGpNavigation.Entries: TArray<TGpNavigationHistoryEntry>;
 begin
-  Result := nil;
+  SyncEntries;
+  Result := Copy(FEntries);
+end;
+
+function TGpNavigation.GetCurrentEntry: TGpNavigationHistoryEntry;
+begin
+  SyncEntries;
+  if (FCurrentIndex >= 0) and (FCurrentIndex < Length(FEntries)) then
+    Result := FEntries[FCurrentIndex]
+  else
+    Result := nil;
+end;
+
+function TGpNavigation.GetCanGoBack: Boolean;
+begin
+  // The context hook is the source of truth; no cache resync needed.
+  Result := False;
+  if Assigned(FCanGoBackProc) then
+    Result := FCanGoBackProc;
+end;
+
+function TGpNavigation.GetCanGoForward: Boolean;
+begin
+  Result := False;
+  if Assigned(FCanGoForwardProc) then
+    Result := FCanGoForwardProc;
+end;
+
+function TGpNavigation.FireNavigateEvent(const ANavigationType, ADestUrl,
+  ADestKey: string; const ADestIndex: Int64;
+  const ADestSameDocument: Boolean; ACanIntercept: Boolean): Boolean;
+var
+  Init: TGpEventInit;
+  Ev: TGpNavigateEvent;
+begin
+  // True when the navigation must abort: prevented or intercepted.
+  Result := False;
+  FLastDestination.Free;
+  FLastDestination := TGpNavigationDestination.Create(ADestUrl, ADestKey,
+    ADestKey, ADestIndex, ADestSameDocument);
+  Init := TGpEventInit.Default;
+  Init.Bubbles := False;
+  Init.Cancelable := True;
+  Ev := TGpNavigateEvent.Create('navigate', Init, ANavigationType,
+    FLastDestination, ACanIntercept, False, False);
+  Ev.MarkTrusted;
+  try
+    DispatchEvent(Ev);
+    Result := Ev.DefaultPrevented or Ev.FIntercepted;
+  finally
+    Ev.Free;
+  end;
+end;
+
+procedure TGpNavigation.RunTraverse(const ADelta: Integer);
+var
+  Target: Integer;
+  OldEntry: TGpNavigationHistoryEntry;
+  DestUrl, DestKey: string;
+  DestIndex: Int64;
+  DestSameDoc: Boolean;
+  Ev: TGpEvent;
+  CeEv: TGpNavigationCurrentEntryChangeEvent;
+begin
+  if (ADelta = 0) or not Assigned(FGoProc) then
+    Exit; // delta 0 / no session: no-op
+  SyncEntries;
+  if (FCurrentIndex < 0) or (FCurrentIndex >= Length(FEntries)) then
+    Exit; // no current entry: nothing to traverse
+  Target := FCurrentIndex + ADelta;
+  if (Target < 0) or (Target >= Length(FEntries)) then
+    Exit; // out of range: no-op
+  OldEntry := FEntries[FCurrentIndex];
+  DestUrl := FEntries[Target].Url;
+  DestKey := FEntries[Target].Key;
+  DestIndex := FEntries[Target].Index;
+  DestSameDoc := FEntries[Target].SameDocument;
+  if FireNavigateEvent('traverse', DestUrl, DestKey, DestIndex,
+    DestSameDoc, True) then
+    Exit; // intercepted/prevented: abort
+  if not FGoProc(ADelta) then
+  begin
+    Ev := TGpEvent.Create('navigateerror', False, False, False);
+    Ev.MarkTrusted;
+    try
+      DispatchEvent(Ev);
+    finally
+      Ev.Free;
+    end;
+    SyncEntries;
+    Exit;
+  end;
+  { Traversal succeeded (documents retained). Check the old current
+    entry out of the cache so the resync cannot free it while handlers
+    may still read event.From; free it once currententrychange ends. }
+  FEntries[FCurrentIndex] := nil;
+  CeEv := TGpNavigationCurrentEntryChangeEvent.Create('currententrychange',
+    'traverse', OldEntry);
+  try
+    DispatchEvent(CeEv);
+  finally
+    CeEv.Free;
+    OldEntry.Free;
+  end;
+  Ev := TGpEvent.Create('navigatesuccess', False, False, False);
+  Ev.MarkTrusted;
+  try
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
 procedure TGpNavigation.UpdateCurrentEntry(const AState: TObject);
 begin
+  if not Assigned(FStateProc) then
+    Exit;
+  SyncEntries;
+  if (FCurrentIndex < 0) or (FCurrentIndex >= Length(FEntries)) then
+    Exit; // no current entry: nothing to update
+  { The context rewrites the current entry's URL (unchanged) and state;
+    no events fire for updateCurrentEntry. }
+  FStateProc(AState);
+  SyncEntries;
 end;
 
 function TGpNavigation.Navigate(const AUrl, AOptions: string): TObject;
+var
+  Resolved, Base: TGpUrl;
+  Replace: Boolean;
+  DestIndex: Int64;
+  NavType: string;
+  Ok: Boolean;
+  Ev: TGpEvent;
 begin
+  // Staged: the NavigationResult object lands with the result spec;
+  // 'info'/'state' options and user-activation tracking are staged too.
   Result := nil;
+  if not Assigned(FLoadProc) then
+    Exit;
+  SyncEntries;
+  Replace := False;
+  GpTryGetFlatJsonBoolean(AOptions, 'replace', Replace);
+  // Resolve against the current entry URL so the navigate event carries
+  // the absolute destination (the context resolves again internally).
+  if TGpUrl.TryParse(AUrl, Resolved) then
+    // absolute: keep
+  else if (FCurrentIndex >= 0) and (FCurrentIndex < Length(FEntries)) and
+    TGpUrl.TryParse(FEntries[FCurrentIndex].Url, Base) then
+  begin
+    if not TGpUrl.TryResolve(Base, AUrl, Resolved) then
+      Exit; // unparseable: silent no-op (staged; spec fires nothing)
+  end
+  else
+    Exit;
+  if Replace then
+    NavType := 'replace'
+  else
+    NavType := 'push';
+  DestIndex := FCurrentIndex;
+  if not Replace then
+    Inc(DestIndex); // staged estimate: the index the new entry will get
+  if FireNavigateEvent(NavType, Resolved.Serialize, '', DestIndex,
+    False, True) then
+    Exit; // intercepted/prevented: abort
+  Ok := FLoadProc(Resolved.Serialize, Replace);
+  if not Ok then
+  begin
+    // Failure: the old document/window/navigation are still alive.
+    Ev := TGpEvent.Create('navigateerror', False, False, False);
+    Ev.MarkTrusted;
+    try
+      DispatchEvent(Ev);
+    finally
+      Ev.Free;
+    end;
+    SyncEntries;
+    Exit;
+  end;
+  { Success: a replace navigation may free this document (and with it
+    this window/navigation). Touch no members from here on. }
 end;
 
 function TGpNavigation.Reload(const AOptions: string): TObject;
+var
+  Url, Key: string;
+  Ok: Boolean;
+  Ev: TGpEvent;
 begin
-  Result := nil;
+  Result := nil; // staged: the NavigationResult object
+  if not Assigned(FReloadProc) then
+    Exit;
+  SyncEntries;
+  if (FCurrentIndex < 0) or (FCurrentIndex >= Length(FEntries)) then
+    Exit; // nothing to reload
+  Url := FEntries[FCurrentIndex].Url;
+  Key := FEntries[FCurrentIndex].Key;
+  if FireNavigateEvent('reload', Url, Key, FCurrentIndex, False,
+    True) then
+    Exit; // intercepted/prevented: abort
+  Ok := FReloadProc;
+  if not Ok then
+  begin
+    Ev := TGpEvent.Create('navigateerror', False, False, False);
+    Ev.MarkTrusted;
+    try
+      DispatchEvent(Ev);
+    finally
+      Ev.Free;
+    end;
+    SyncEntries;
+    Exit;
+  end;
+  // Success: the replaced document may free this window/navigation;
+  // touch no members from here on.
 end;
 
 function TGpNavigation.TraverseTo(const AKey, AOptions: string): TObject;
+var
+  Idx: Integer;
 begin
-  Result := nil;
+  Result := nil; // staged: the NavigationResult object
+  if not Assigned(FGoProc) then
+    Exit;
+  SyncEntries;
+  Idx := FindEntryIndex(AKey);
+  if Idx < 0 then
+    Exit; // unknown key: no-op
+  // Delta 0 (the key names the current entry) is a no-op.
+  RunTraverse(Idx - FCurrentIndex);
 end;
 
 function TGpNavigation.Back(const AOptions: string): TObject;
 begin
-  Result := nil;
+  Result := nil; // staged: the NavigationResult object
+  RunTraverse(-1);
 end;
 
 function TGpNavigation.Forward(const AOptions: string): TObject;
 begin
-  Result := nil;
+  Result := nil; // staged: the NavigationResult object
+  RunTraverse(1);
 end;
 
 constructor TGpWindow.Create(const ADocument: TGpDocument);
@@ -1668,10 +2784,23 @@ begin
   FOrigin := 'null';
   FCrossOriginIsolated := False;
   FIsSecureContext := False;
+  FOwnedTimerHandles := nil;
+  FMediaQueryLists := nil;
+  FMediaResizeHooked := False;
 end;
 
 destructor TGpWindow.Destroy;
+var
+  I: Integer;
 begin
+  { Cancel every timer handle this window created so pending callbacks
+    cannot outlive it (handles already fired are no-ops). }
+  for I := 0 to High(FOwnedTimerHandles) do
+    GpDefaultEventLoop.ClearTimeout(FOwnedTimerHandles[I]);
+  FOwnedTimerHandles := nil;
+  for I := 0 to High(FMediaQueryLists) do
+    FMediaQueryLists[I].Free;
+  FMediaQueryLists := nil;
   FWindowProxy.Free;
   FLocation.Free;
   FHistory.Free;
@@ -1691,6 +2820,42 @@ begin
   FLocalStorage.Free;
   FScheduler.Free;
   inherited Destroy;
+end;
+
+procedure TGpWindow.TrackTimer(AHandle: Integer);
+var
+  N: Integer;
+begin
+  if AHandle = 0 then
+    Exit; // 0 is not a valid event-loop handle
+  N := System.Length(FOwnedTimerHandles);
+  SetLength(FOwnedTimerHandles, N + 1);
+  FOwnedTimerHandles[N] := AHandle;
+end;
+
+procedure TGpWindow.UntrackTimer(AHandle: Integer);
+var
+  I: Integer;
+begin
+  for I := 0 to High(FOwnedTimerHandles) do
+    if FOwnedTimerHandles[I] = AHandle then
+    begin
+      Delete(FOwnedTimerHandles, I + 1, 1); // dynamic arrays are 1-based
+      Exit;
+    end;
+end;
+
+function TGpWindow.WindowMediaContext: TGpMediaContext;
+begin
+  // Mirror of TGpViewport.MediaContext (strict private there): default
+  // context overridden with the viewport's size and effective DPI.
+  Result := TGpCss.DefaultMediaContext;
+  if FViewport <> nil then
+  begin
+    Result.Width := FViewport.WidthCss;
+    Result.Height := FViewport.HeightCss;
+    Result.ResolutionDpi := FViewport.Dpi.Value * FViewport.Zoom;
+  end;
 end;
 
 const
@@ -1979,74 +3144,136 @@ end;
 
 procedure TGpWindow.Close;
 begin
+  { The context has no close API (the embedder owns teardown); record
+    the closed flag so later close()-dependent behavior can observe it. }
+  FClosed := True;
 end;
 
 procedure TGpWindow.Stop;
 begin
+  // staged: no loader-cancellation API on the window surface
 end;
 
 procedure TGpWindow.Focus;
 begin
+  // staged: no focus subsystem
 end;
 
 procedure TGpWindow.Blur;
 begin
+  // staged: no focus subsystem
 end;
 
 procedure TGpWindow.PostMessage(const AMessage, ATargetOrigin: string);
 begin
+  // staged: no cross-document message wiring
 end;
 
 procedure TGpWindow.PostMessage2(const AMessage: string; const AOptions: string);
 begin
+  // staged: no cross-document message wiring
 end;
 
 procedure TGpWindow.CaptureEvents;
 begin
+  // staged: legacy capture-events surface
 end;
 
 procedure TGpWindow.ReleaseEvents;
 begin
+  // staged: legacy capture-events surface
 end;
 
-function TGpWindow.GetSelection: TGpAbstractRange;
+function TGpWindow.GetSelection: TGpSelection;
 begin
-  Result := nil;
+  // The document owns/creates the selection on demand; nil without one.
+  if FDocument <> nil then
+    Result := FDocument.GetSelection
+  else
+    Result := nil;
 end;
 
 function TGpWindow.GetComputedStyle(const AElt: TGpElement;
   const APseudoElt: string): TObject;
 begin
+  // Caller-owned declaration (the document creates it on demand).
   Result := nil;
+  if (FDocument <> nil) and (AElt <> nil) then
+    Result := FDocument.GetComputedStyle(AElt, APseudoElt);
 end;
 
 function TGpWindow.MatchMedia(const AQuery: string): TGpCssMediaQueryList;
+var
+  N: Integer;
 begin
-  Result := nil;
+  Result := TGpCssMediaQueryList.Create(AQuery, WindowMediaContext);
+  // Tracked for resize-driven re-evaluation and window-owned cleanup.
+  N := System.Length(FMediaQueryLists);
+  SetLength(FMediaQueryLists, N + 1);
+  FMediaQueryLists[N] := Result;
+  if not FMediaResizeHooked then
+  begin
+    FMediaResizeHooked := True;
+    // TGpViewport.FireResizeEvent dispatches 'resize' to the document's
+    // window target (this window); re-evaluate every tracked list.
+    AddEventListener('resize',
+      procedure(const AEvent: TGpEvent)
+      var
+        I: Integer;
+        Ctx: TGpMediaContext;
+      begin
+        Ctx := WindowMediaContext;
+        for I := 0 to High(FMediaQueryLists) do
+          if FMediaQueryLists[I] <> nil then
+            FMediaQueryLists[I].UpdateMatches(Ctx);
+      end);
+  end;
 end;
 
 procedure TGpWindow.MoveTo(const AX, AY: Integer);
 begin
+  // staged: no OS-window control on the window surface
 end;
 
 procedure TGpWindow.MoveBy(const AX, AY: Integer);
 begin
+  // staged: no OS-window control on the window surface
 end;
 
 procedure TGpWindow.ResizeTo(const AX, AY: Integer);
 begin
+  // staged: no OS-window control on the window surface
 end;
 
 procedure TGpWindow.ResizeBy(const AX, AY: Integer);
 begin
+  // staged: no OS-window control on the window surface
 end;
 
 procedure TGpWindow.Scroll;
 begin
+  // scroll() with no arguments: no scrolling target, no-op (CSSOM-View).
+end;
+
+procedure TGpWindow.Scroll(AX, AY: Double);
+begin
+  ScrollTo(AX, AY);
 end;
 
 procedure TGpWindow.Scroll(const AOptions: string);
+var
+  X, Y: Double;
 begin
+  // scroll(options): ScrollToOptions — an unspecified left/top keeps the
+  // current position; 'behavior' is accepted but ignored (no smooth
+  // scrolling yet).
+  if FViewport = nil then
+    Exit;
+  X := GetScrollX;
+  Y := GetScrollY;
+  GpTryGetFlatJsonNumber(AOptions, 'left', X);
+  GpTryGetFlatJsonNumber(AOptions, 'top', Y);
+  ScrollTo(X, Y);
 end;
 
 procedure TGpWindow.ScrollTo(const AX, AY: Double);
@@ -2056,7 +3283,18 @@ begin
 end;
 
 procedure TGpWindow.ScrollTo(const AOptions: string);
+var
+  X, Y: Double;
 begin
+  // scrollTo(options): an unspecified left/top keeps the current
+  // position; 'behavior' is accepted but ignored.
+  if FViewport = nil then
+    Exit;
+  X := GetScrollX;
+  Y := GetScrollY;
+  GpTryGetFlatJsonNumber(AOptions, 'left', X);
+  GpTryGetFlatJsonNumber(AOptions, 'top', Y);
+  ScrollTo(X, Y);
 end;
 
 procedure TGpWindow.ScrollBy(const AX, AY: Double);
@@ -2066,50 +3304,138 @@ begin
 end;
 
 procedure TGpWindow.ScrollBy(const AOptions: string);
+var
+  DX, DY: Double;
 begin
+  // scrollBy(options): the deltas are options.left/options.top; a
+  // missing or zero delta is a no-op (CSSOM-View).
+  if FViewport = nil then
+    Exit;
+  DX := 0;
+  DY := 0;
+  GpTryGetFlatJsonNumber(AOptions, 'left', DX);
+  GpTryGetFlatJsonNumber(AOptions, 'top', DY);
+  if (DX = 0) and (DY = 0) then
+    Exit;
+  ScrollBy(DX, DY);
 end;
 
 function TGpWindow.RequestAnimationFrame(const ACallback: TProc): Cardinal;
+var
+  Handle: Integer;
 begin
   Result := 0;
+  if not Assigned(ACallback) then
+    Exit;
+  { Staged: one frame at 16 ms (60 Hz). A self-rescheduling PostTask
+    loop would hang RunUntilIdle (tasks never run out), so the frame is
+    a timer: re-arming from a due time in the future drains safely.
+    Real vsync timing lands with the compositor. The callback receives
+    no timestamp argument yet. }
+  Handle := GpDefaultEventLoop.SetTimeout(ACallback, 16);
+  Result := Cardinal(Handle);
+  TrackTimer(Handle);
 end;
 
 procedure TGpWindow.CancelAnimationFrame(const AHandle: Cardinal);
 begin
+  GpDefaultEventLoop.ClearTimeout(Integer(AHandle));
+  UntrackTimer(Integer(AHandle));
 end;
 
 function TGpWindow.SetTimeout(const AHandler: TProc; const ATimeout: Integer;
   const AArgs: array of const): Integer;
+var
+  Delay: UInt64;
+  Handle: Integer;
 begin
+  // AArgs is accepted for IDL parity but ignored: AHandler is a
+  // parameterless TProc, so there are no arguments to forward.
   Result := 0;
+  if not Assigned(AHandler) then
+    Exit; // JS throws a TypeError; 0 = invalid handle here
+  // JS-style delay clamping: negative delays run as soon as possible.
+  // (Integer bounds already cap at 2147483647.)
+  if ATimeout < 0 then
+    Delay := 0
+  else
+    Delay := UInt64(ATimeout);
+  Handle := GpDefaultEventLoop.SetTimeout(AHandler, Delay);
+  Result := Handle;
+  TrackTimer(Handle);
 end;
 
 procedure TGpWindow.ClearTimeout(const AHandle: Integer);
 begin
+  GpDefaultEventLoop.ClearTimeout(AHandle);
+  UntrackTimer(AHandle);
 end;
 
 function TGpWindow.SetInterval(const AHandler: TProc; const ATimeout: Integer;
   const AArgs: array of const): Integer;
+var
+  Delay: UInt64;
+  Handle: Integer;
 begin
+  // AArgs is accepted for IDL parity but ignored (see SetTimeout).
+  // JS nesting clamps (4 ms past 5 levels) are staged: the loop's own
+  // 0 -> 1 ms floor applies.
   Result := 0;
+  if not Assigned(AHandler) then
+    Exit;
+  if ATimeout < 0 then
+    Delay := 0
+  else
+    Delay := UInt64(ATimeout);
+  Handle := GpDefaultEventLoop.SetInterval(AHandler, Delay);
+  Result := Handle;
+  TrackTimer(Handle);
 end;
 
 procedure TGpWindow.ClearInterval(const AHandle: Integer);
 begin
+  GpDefaultEventLoop.ClearTimeout(AHandle);
+  UntrackTimer(AHandle);
 end;
 
 procedure TGpWindow.QueueMicrotask(const ACallback: TProc);
 begin
+  if Assigned(ACallback) then
+    GpDefaultEventLoop.QueueMicrotask(ACallback);
 end;
 
 function TGpWindow.Btoa(const ABtoa: string): string;
+var
+  Bytes: TBytes;
+  I: Integer;
 begin
-  Result := '';
+  // HTML btoa: the input is a DOMString whose code points must all be
+  // <= 255 (Latin-1); otherwise InvalidCharacterError. Staged: '' per
+  // the engine's no-exception convention.
+  for var C in ABtoa do
+    if Ord(C) > 255 then
+      Exit('');
+  SetLength(Bytes, System.Length(ABtoa));
+  for I := 1 to System.Length(ABtoa) do
+    Bytes[I - 1] := Byte(Ord(ABtoa[I]));
+  Result := GpBase64Encode(Bytes);
 end;
 
 function TGpWindow.Atob(const AAtob: string): string;
+var
+  Bytes: TBytes;
+  I: Integer;
 begin
+  // HTML atob: standard base64 (ASCII whitespace stripped, '=' padding
+  // validated); invalid input is an InvalidCharacterError — staged as ''
+  // per the engine's no-exception convention. Each decoded byte maps to
+  // the same code point in the result (Latin-1 reading).
   Result := '';
+  if not GpTryBase64Decode(AAtob, Bytes) then
+    Exit;
+  SetLength(Result, System.Length(Bytes));
+  for I := 0 to High(Bytes) do
+    Result[I + 1] := Char(Bytes[I]);
 end;
 
 function TGpWindow.GetDefaultComputedStyle(const AElt: TGpElement;
@@ -2120,16 +3446,49 @@ end;
 
 procedure TGpWindow.ScrollByLines(const ACount: Integer;
   const AOptions: string);
+var
+  Elt: TGpElement;
+  Style: TGpComputedStyleDeclaration;
+  FontSize, LineHeight: Double;
 begin
+  // Vertical line scrolling: ACount x the line height from the scrolling
+  // element's computed style (falling back to body, then documentElement).
+  // 'behavior' is accepted but ignored.
+  if (FViewport = nil) or (ACount = 0) or (FDocument = nil) then
+    Exit;
+  Elt := FDocument.ScrollingElement;
+  if Elt = nil then
+    Elt := FDocument.Body;
+  if Elt = nil then
+    Elt := FDocument.DocumentElement;
+  if Elt = nil then
+    Exit;
+  Style := FDocument.GetComputedStyle(Elt);
+  if Style = nil then
+    Exit;
+  try
+    FontSize := GpParseFontSizePx(Style.GetPropertyValue('font-size'));
+    LineHeight := GpParseLineHeightPx(Style.GetPropertyValue('line-height'),
+      FontSize);
+  finally
+    Style.Free; // caller-owned (the document creates it per call)
+  end;
+  ScrollBy(0, ACount * LineHeight);
 end;
 
 procedure TGpWindow.ScrollByPages(const ACount: Integer;
   const AOptions: string);
 begin
+  // Vertical page scrolling: ACount x the viewport height. 'behavior'
+  // is accepted but ignored.
+  if (FViewport = nil) or (ACount = 0) then
+    Exit;
+  ScrollBy(0, ACount * FViewport.HeightCss);
 end;
 
 procedure TGpWindow.UpdateCommands(const AAction: string);
 begin
+  // staged: no command manager
 end;
 
 function TGpWindow.Find(const AText: string; const AWholeWord: Boolean;
@@ -2141,14 +3500,33 @@ end;
 
 procedure TGpWindow.Dump(const AStr: string);
 begin
+  // staged: no output sink
 end;
 
 procedure TGpWindow.SetResizable(const AResizable: Boolean);
 begin
+  // staged: no OS-window control on the window surface
 end;
 
 procedure TGpWindow.ReportError(const AError: TObject);
+var
+  Init: TGpErrorEventInit;
+  Ev: TGpErrorEvent;
 begin
+  // Report an error to the window: a cancelable, non-bubbling, trusted
+  // 'error' event carrying the error object; the OnError handler slot
+  // (event type 'error') fires automatically with it.
+  Init := Default(TGpErrorEventInit);
+  Init.Bubbles := False;
+  Init.Cancelable := True;
+  Init.Error := AError;
+  Ev := TGpErrorEvent.Create('error', Init);
+  Ev.MarkTrusted;
+  try
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
 function TGpWindow.CreateImageBitmap(const AInput: TObject;
@@ -2160,22 +3538,35 @@ end;
 function TGpWindow.StructuredClone(const AValue: TObject;
   const AOptions: string): TObject;
 begin
-  Result := nil;
+  Result := nil; // staged: the structured clone lands with the serialization specs
 end;
 
 function TGpWindow.Fetch(const AInput, AInit: string): TObject;
 begin
-  Result := nil;
+  Result := nil; // staged: no fetch implementation
 end;
 
 function TGpWindow.RequestIdleCallback(const ACallback: TProc;
   const AOptions: string): Integer;
+var
+  Handle: Integer;
 begin
   Result := 0;
+  if not Assigned(ACallback) then
+    Exit;
+  { Staged: runs at the next loop drain (timeout 0). A real IdleDeadline
+    (TimeRemaining/DidTimeout) and idle scheduling land with the
+    scheduler; the callback receives no deadline argument yet, and the
+    'timeout' option is ignored. }
+  Handle := GpDefaultEventLoop.SetTimeout(ACallback, 0);
+  Result := Handle;
+  TrackTimer(Handle);
 end;
 
 procedure TGpWindow.CancelIdleCallback(const AHandle: Integer);
 begin
+  GpDefaultEventLoop.ClearTimeout(AHandle);
+  UntrackTimer(AHandle);
 end;
 
 end.

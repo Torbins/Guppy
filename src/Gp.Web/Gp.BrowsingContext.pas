@@ -138,6 +138,7 @@ type
         locals, so any field you skip keeps stack garbage. }
       TEntry = record
         Url: string;
+        Key: string;         // unique session-history entry key (Navigation API)
         Doc: TGpDocument;   // owned iff DocOwned
         DocOwned: Boolean;
         State: TObject;     // borrowed history state; never freed here
@@ -306,6 +307,18 @@ implementation
 
 { ---- helpers ---- }
 
+{ Unique session-history entry keys (Navigation API): a unit-level counter
+  keeps keys unique across every context in the process, which satisfies
+  the per-session uniqueness contract as a superset. }
+var
+  GpNextEntryKey: Integer = 0;
+
+function NextEntryKey: string;
+begin
+  Result := 'gpnav-' + IntToStr(GpNextEntryKey);
+  Inc(GpNextEntryKey);
+end;
+
 function StripFragment(const AUrl: string): string;
 var
   P: Integer;
@@ -406,6 +419,7 @@ begin
   AttachDocument(Doc);
   E := Default(TEntry);
   E.Url := 'about:blank';
+  E.Key := NextEntryKey;
   E.Doc := Doc;
   E.DocOwned := True;
   FEntries.Add(E);
@@ -500,6 +514,66 @@ begin
       function(const AUrl: string; const AState: TObject): Boolean
         begin
           Result := Ctx.ReplaceCurrentEntryUrl(AUrl, AState).IsOk;
+        end);
+    // Navigation API (49): window.navigation routes to this context's
+    // session history. The hooks borrow Ctx, which outlives every
+    // attached document. Entry views are mirrored from the context
+    // snapshot per access.
+    PageWindow.Navigation.InstallSessionNavigation(
+      function(out ACurrentIndex: Integer): TArray<TGpNavigationEntryView>
+        var
+          I: Integer;
+          Arr: TArray<TEntry>;
+          V: TGpNavigationEntryView;
+        begin
+          ACurrentIndex := Ctx.FIndex;
+          Arr := Ctx.FEntries.ToArray;
+          SetLength(Result, Length(Arr));
+          for I := 0 to High(Arr) do
+          begin
+            V := Default(TGpNavigationEntryView);
+            V.Url := Arr[I].Url;
+            V.Key := Arr[I].Key;
+            V.Index := I;
+            // An entry shares its document with the previous entry when
+            // the previous entry did not load a document of its own
+            // (fragment/pushState entries reuse the current document).
+            V.SameDocument := (I > 0) and (Arr[I].Doc = Arr[I - 1].Doc);
+            V.State := Arr[I].State;
+            Result[I] := V;
+          end;
+        end,
+      function: Boolean
+        begin
+          Result := Ctx.CanGoBack;
+        end,
+      function: Boolean
+        begin
+          Result := Ctx.CanGoForward;
+        end,
+      function(const ADelta: Integer): Boolean
+        begin
+          Result := Ctx.Go(ADelta);
+        end,
+      function(const AUrl: string; AReplace: Boolean): Boolean
+        var
+          Opts: TGpNavigationOptions;
+          Res: TGpNavResult;
+        begin
+          Opts := TGpNavigationOptions.Default;
+          Opts.ReplaceCurrent := AReplace;
+          Res := Ctx.Navigate(AUrl, Opts);
+          Result := Res.IsOk;
+        end,
+      function: Boolean
+        begin
+          Result := Ctx.Reload.IsOk;
+        end,
+      procedure(const AState: TObject)
+        begin
+          // updateCurrentEntry: rewrite the current entry's URL
+          // (unchanged) and swap its borrowed state.
+          Ctx.ReplaceCurrentEntryUrl(Ctx.Url, AState);
         end);
     // Load pipeline (50): context script executor + loader-backed
     // @import resolver for style sheets loaded by this context.
@@ -655,6 +729,7 @@ begin
   if AReplace and (FIndex >= 0) and (FIndex < FEntries.Count) then
   begin
     Replaced := FEntries[FIndex];
+    E.Key := Replaced.Key; // a replacement keeps the entry's key
     FEntries[FIndex] := E;
     // A later same-document entry may still reference the replaced document.
     if Replaced.DocOwned then
@@ -672,6 +747,7 @@ begin
   else
   begin
     TruncateForward;
+    E.Key := NextEntryKey;
     FEntries.Add(E);
     FIndex := FEntries.Count - 1;
   end;
@@ -1189,6 +1265,7 @@ begin
       TruncateForward;
       E := Default(TEntry);
       E.Url := UrlStr;
+      E.Key := NextEntryKey;
       E.Doc := Doc;
       E.DocOwned := False;
       FEntries.Add(E);
@@ -1422,6 +1499,7 @@ begin
   TruncateForward;
   E := Default(TEntry);
   E.Url := Resolved.Serialize;
+  E.Key := NextEntryKey;
   E.Doc := Doc;
   E.DocOwned := False;
   E.State := AState;
