@@ -1665,7 +1665,12 @@ begin
       if Length(InitNode.Children) = 1 then
       begin
         var Decl := InitNode.Children[0];
-        if Length(Decl.Children) > 0 then
+        // Simple binding (Text <> ''): Children[0] is the initializer.
+        // Destructuring binding (Text = ''): Children = [pattern, init?],
+        // so only Children[1] would be an initializer.
+        var HasInit := ((Decl.Text <> '') and (Length(Decl.Children) > 0)) or
+          ((Decl.Text = '') and (Length(Decl.Children) >= 2));
+        if HasInit then
         begin
           Fail(S, gpJsErrorUnexpectedToken, 'For-in declaration cannot have an initializer');
           Exit;
