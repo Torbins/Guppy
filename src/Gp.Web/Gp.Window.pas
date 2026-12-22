@@ -964,7 +964,7 @@ type
 implementation
 
 uses
-  System.JSON;
+  System.JSON, System.NetEncoding;
 
 { ---- IDL option-dictionary reader (System.JSON) ----
   The IDL option dictionaries (ScrollOptions, NavigationNavigateOptions)
@@ -1105,46 +1105,20 @@ begin
 end;
 
 { ---- Base64 (btoa/atob) ----
-  Standard alphabet with '=' padding, no line breaks. Failures follow
-  the engine's no-exception convention (callers receive ''); the spec
-  throws InvalidCharacterError. }
-
-const
-  GpBase64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-function GpBase64Encode(const ABytes: TBytes): string;
-var
-  I, N: Integer;
-  B0, B1, B2: Byte;
-  Has1, Has2: Boolean;
-begin
-  Result := '';
-  N := Length(ABytes);
-  I := 0;
-  while I < N do
-  begin
-    B0 := ABytes[I];
-    B1 := 0;
-    B2 := 0;
-    Has1 := I + 1 < N;
-    Has2 := I + 2 < N;
-    if Has1 then
-      B1 := ABytes[I + 1];
-    if Has2 then
-      B2 := ABytes[I + 2];
-    Result := Result + GpBase64Alphabet[(B0 shr 2) + 1];
-    Result := Result + GpBase64Alphabet[(((B0 and $03) shl 4) or (B1 shr 4)) + 1];
-    if Has1 then
-      Result := Result + GpBase64Alphabet[(((B1 and $0F) shl 2) or (B2 shr 6)) + 1]
-    else
-      Result := Result + '=';
-    if Has2 then
-      Result := Result + GpBase64Alphabet[(B2 and $3F) + 1]
-    else
-      Result := Result + '=';
-    Inc(I, 3);
-  end;
-end;
+  The codec itself is the RTL one (System.NetEncoding) — the same decoder
+  Gp.Url uses for data: URLs; nothing here hand-rolls base64 any more.
+  What remains is the HTML btoa/atob envelope around it: btoa validates
+  Latin-1 code points and encodes via TNetEncoding.Base64String (standard
+  alphabet, '=' padding, no line breaks); atob validates per the Infra
+  "parse a base64" steps (strip ASCII whitespace, reject lengths that
+  cannot encode anything, standard alphabet, at most two trailing '=')
+  because the RTL decoder is lenient — it silently skips characters it
+  does not know — then delegates the decode. On validated input the RTL
+  decoder is an exact inverse of the encoder: it skips the trailing '='
+  and truncates the partial final group, which is the HTML atob
+  semantics (padded and unpadded alike). Failures follow the engine's
+  no-exception convention (callers receive ''); the spec throws
+  InvalidCharacterError. }
 
 function GpBase64DecodeValue(C: Char): Integer;
 begin
@@ -1165,8 +1139,7 @@ end;
 function GpTryBase64Decode(const AInput: string; out ABytes: TBytes): Boolean;
 var
   S: string;
-  I, N, Padding, DataLen, Full, Extra, O, Q: Integer;
-  V0, V1, V2, V3: Integer;
+  I, N, Padding, DataLen: Integer;
 begin
   Result := False;
   ABytes := nil;
@@ -1190,39 +1163,7 @@ begin
   for I := 1 to DataLen do
     if GpBase64DecodeValue(S[I]) < 0 then
       Exit;
-  Full := DataLen div 4;
-  Extra := DataLen mod 4; // 0, 2 or 3
-  case Extra of
-    2: SetLength(ABytes, Full * 3 + 1);
-    3: SetLength(ABytes, Full * 3 + 2);
-  else
-    SetLength(ABytes, Full * 3);
-  end;
-  O := 0;
-  for Q := 0 to Full - 1 do
-  begin
-    V0 := GpBase64DecodeValue(S[Q * 4 + 1]);
-    V1 := GpBase64DecodeValue(S[Q * 4 + 2]);
-    V2 := GpBase64DecodeValue(S[Q * 4 + 3]);
-    V3 := GpBase64DecodeValue(S[Q * 4 + 4]);
-    ABytes[O] := Byte((V0 shl 2) or (V1 shr 4));
-    ABytes[O + 1] := Byte(((V1 and $0F) shl 4) or (V2 shr 2));
-    ABytes[O + 2] := Byte(((V2 and $03) shl 6) or V3);
-    Inc(O, 3);
-  end;
-  if Extra >= 2 then
-  begin
-    V0 := GpBase64DecodeValue(S[Full * 4 + 1]);
-    V1 := GpBase64DecodeValue(S[Full * 4 + 2]);
-    ABytes[O] := Byte((V0 shl 2) or (V1 shr 4));
-    Inc(O);
-    if Extra = 3 then
-    begin
-      V2 := GpBase64DecodeValue(S[Full * 4 + 3]);
-      ABytes[O] := Byte(((V1 and $0F) shl 4) or (V2 shr 2));
-      Inc(O);
-    end;
-  end;
+  ABytes := TNetEncoding.Base64.DecodeStringToBytes(S);
   Result := True;
 end;
 
@@ -3307,7 +3248,10 @@ begin
   SetLength(Bytes, System.Length(ABtoa));
   for I := 1 to System.Length(ABtoa) do
     Bytes[I - 1] := Byte(Ord(ABtoa[I]));
-  Result := GpBase64Encode(Bytes);
+  // Encode with the RTL: standard alphabet, '=' padding, single line —
+  // btoa's output form (TNetEncoding.Base64 would wrap at 76 chars;
+  // Base64String does not).
+  Result := TNetEncoding.Base64String.EncodeBytesToString(Bytes);
 end;
 
 function TGpWindow.Atob(const AAtob: string): string;

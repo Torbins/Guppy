@@ -142,7 +142,7 @@ type
 implementation
 
 uses
-  System.Math, Winapi.Windows;
+  System.Math, System.NetEncoding, Winapi.Windows;
 
 {$I GpTextBreakTables.inc}
 
@@ -1286,44 +1286,6 @@ begin
       WalkRules(ASheets[SI].Rules);
 end;
 
-function DecodeBase64BytesT(const S: string): TBytes;
-var
-  Acc: Integer;
-  NBits, I, V: Integer;
-  Ch: Char;
-begin
-  Result := nil;
-  Acc := 0;
-  NBits := 0;
-  for I := 1 to Length(S) do
-  begin
-    Ch := S[I];
-    if Ch = '=' then
-      Break;
-    V := -1;
-    if (Ch >= 'A') and (Ch <= 'Z') then
-      V := Ord(Ch) - Ord('A')
-    else if (Ch >= 'a') and (Ch <= 'z') then
-      V := Ord(Ch) - Ord('a') + 26
-    else if (Ch >= '0') and (Ch <= '9') then
-      V := Ord(Ch) - Ord('0') + 52
-    else if Ch = '+' then
-      V := 62
-    else if Ch = '/' then
-      V := 63;
-    if V < 0 then
-      Continue;
-    Acc := (Acc shl 6) or V;
-    Inc(NBits, 6);
-    if NBits >= 8 then
-    begin
-      Dec(NBits, 8);
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := Byte((Acc shr NBits) and $FF);
-    end;
-  end;
-end;
-
 procedure TGpFontDatabase.LoadRegisteredFaces(const ALoadFunc: TGpFontLoadFunc);
 var
   I, J: Integer;
@@ -1343,7 +1305,7 @@ begin
       begin
         CommaPos := Pos(',', Url);
         if (CommaPos > 0) and (Pos(';base64', LowerCase(Copy(Url, 1, CommaPos))) > 0) then
-          Bytes := DecodeBase64BytesT(Copy(Url, CommaPos + 1, MaxInt));
+          Bytes := TNetEncoding.Base64.DecodeStringToBytes(Copy(Url, CommaPos + 1, MaxInt));
       end
       else if Assigned(ALoadFunc) then
         Bytes := ALoadFunc(Url);

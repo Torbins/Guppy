@@ -178,6 +178,21 @@ begin
         S := S + Chr(I);
       CheckStr('btoa/atob roundtrip 1..255', S, W.Atob(W.Btoa(S)));
 
+      // RTL-decoder delegation locked in: '+'/'/' symbols, unpadded 2- and
+      // 3-character tails, '=' only as trailing padding, CRLF whitespace,
+      // and btoa never wraps lines (Base64String, not Base64).
+      CheckStr('atob //8=', Chr(255) + Chr(255), W.Atob('//8='));
+      CheckStr('atob +/8=', Chr(251) + Chr(255), W.Atob('+/8='));
+      CheckStr('atob two-char tail', Chr(0), W.Atob('AA'));
+      CheckStr('atob three-char tail', Chr(0) + Chr(0), W.Atob('AAA'));
+      CheckStr('atob mid = rejected', '', W.Atob('Q=Q'));
+      CheckStr('atob length 5 rejected', '', W.Atob('QQQQQ'));
+      CheckStr('atob padded length 5 rejected', '', W.Atob('QQQQQ='));
+      CheckStr('atob crlf whitespace', 'hello', W.Atob('aGVs' + #13#10 + 'bG8='));
+      var Long64 := W.Btoa(StringOfChar('A', 100));
+      Check((Length(Long64) = 136) and (Pos(#13, Long64) = 0) and (Pos(#10, Long64) = 0)
+        and (Long64[135] = '=') and (Long64[136] = '='), 'btoa 100B single-line padded');
+
       Check(not W.Closed, 'open initially');
       W.Close;
       Check(W.Closed, 'Close sets Closed');

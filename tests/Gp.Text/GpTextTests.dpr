@@ -62,6 +62,7 @@ type
   public
     Faces: TArray<TGpFontFace>;
     AddedFaces: TArray<TGpFontFace>;
+    LastData: TBytes;
     function EnumerateFamilies: TArray<string>;
     function EnumerateFaces(const AFamily: string): TArray<TGpFontFace>;
     function GenericFamily(const AGeneric: string): string;
@@ -169,6 +170,7 @@ begin
   Result := Length(AData) > 0;
   if Result then
   begin
+    LastData := AData;
     Face := MakeFace(AFamilyHint, AWeight, AStyle);
     Face.IsCustom := True;
     Face.FaceId := -1;
@@ -387,6 +389,9 @@ begin
       Check(DB.RegisteredFaceCount >= 1, '38d font-face registered');
       DB.LoadRegisteredFaces(nil);
       Check(DB.IsRegisteredLoaded(0), '38d data URI face loaded into sink');
+      Check((Length(Sink.LastData) = 4) and (Sink.LastData[0] = 0)
+        and (Sink.LastData[1] = 1) and (Sink.LastData[2] = 2) and (Sink.LastData[3] = 3),
+        '38d data URI decoded bytes exact (RTL decoder)');
       Req := TGpTextEngine.DefaultRequest;
       Req.Families := ['TestFace'];
       Req.Weight := 700;
