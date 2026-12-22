@@ -3222,15 +3222,13 @@ begin
   Result := 0;
   if ATarget.FDestroying then
     Exit;
+  R := Default(TGpMutationRecord);
   R.MutationType := gpMutationChildList;
   R.Target := ATarget;
   R.AddedNodes := Copy(AAdded);
   R.RemovedNodes := Copy(ARemoved);
   R.PreviousSibling := APrev;
   R.NextSibling := ANext;
-  R.AttributeName := '';
-  R.HasOldValue := False;
-  R.OldValue := '';
   Result := QueueMutationRecord(R);
   NotifyDomInvalidation(ATarget, gpMutationChildList);
   QueueSlotRefreshForTarget(ATarget);
@@ -3263,12 +3261,9 @@ begin
   BumpMutation;
   if ATarget.FDestroying then
     Exit;
+  R := Default(TGpMutationRecord);
   R.MutationType := gpMutationAttributes;
   R.Target := ATarget;
-  R.AddedNodes := nil;
-  R.RemovedNodes := nil;
-  R.PreviousSibling := nil;
-  R.NextSibling := nil;
   R.AttributeName := LowerCase(AName);
   R.AttributeNamespace := ANamespace;
   R.HasOldValue := AHasOldValue;
@@ -3285,13 +3280,9 @@ begin
   BumpMutation;
   if ATarget.FDestroying then
     Exit;
+  R := Default(TGpMutationRecord);
   R.MutationType := gpMutationCharacterData;
   R.Target := ATarget;
-  R.AddedNodes := nil;
-  R.RemovedNodes := nil;
-  R.PreviousSibling := nil;
-  R.NextSibling := nil;
-  R.AttributeName := '';
   R.HasOldValue := True;
   R.OldValue := AOldValue;
   QueueMutationRecord(R);
@@ -9022,14 +9013,13 @@ begin
     ChangeAttrValue(FAttributes[I], AValue);
     Exit;
   end;
+  Init := Default(TGpAttrInit);
   if IsHTMLSerializationNamespace(FNamespaceURI) then
     Init.Name := LowerCase(AName)
   else
     Init.Name := AName;
   Init.Value := AValue;
   Init.HasValue := True;
-  Init.NamespaceURI := '';
-  Init.Prefix := '';
   Init.LocalName := Init.Name;
   SetLength(FAttributes, System.Length(FAttributes) + 1);
   FAttributes[High(FAttributes)] := NewOwnedAttr(Init);

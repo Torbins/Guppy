@@ -5291,7 +5291,7 @@ begin
       MethodStr := 'GET';
       BodyBytes := nil;
       HasBody := False;
-      Req.Headers.Clear;
+      Req := Default(TGpJsFetchRequest);
       // input
       if Input.IsString then
         UrlStr := Input.StringValue

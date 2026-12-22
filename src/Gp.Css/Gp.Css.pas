@@ -1342,6 +1342,7 @@ function TGpCssTokenizer.Next: TGpCssToken;
     Bad: Boolean;
     Closed: Boolean;
   begin
+    Result := Default(TGpCssToken);
     // FPos just past 'url('
     UrlBuf := '';
     Bad := False;
@@ -1424,6 +1425,7 @@ function TGpCssTokenizer.Next: TGpCssToken;
     Num: Double;
     InvFmt: TFormatSettings;
   begin
+    Result := Default(TGpCssToken);
     NumStr := '';
     if (Cur = '+') or (Cur = '-') then
     begin

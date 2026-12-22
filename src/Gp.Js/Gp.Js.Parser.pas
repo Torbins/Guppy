@@ -3223,14 +3223,8 @@ begin
     Result := TGpJsParseResult.Err(Lexed.Error);
     Exit;
   end;
+  S := Default(TGpJsParseState);
   S.Tokens := Lexed.Value;
-  S.Index := 0;
-  S.Failed := False;
-  S.NoIn := 0;
-  S.StrictMode := False;
-  S.LastLine := 0;
-  S.AsyncDepth := 0;
-  S.GeneratorDepth := 0;
   Ast := ParseSequence(S);
   if S.Failed then
   begin
@@ -3258,14 +3252,8 @@ begin
     Result := TGpJsParseResult.Err(Lexed.Error);
     Exit;
   end;
+  S := Default(TGpJsParseState);
   S.Tokens := Lexed.Value;
-  S.Index := 0;
-  S.Failed := False;
-  S.NoIn := 0;
-  S.StrictMode := False;
-  S.LastLine := 0;
-  S.AsyncDepth := 0;
-  S.GeneratorDepth := 0;
   if Length(S.Tokens) > 0 then
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
   else

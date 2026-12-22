@@ -624,6 +624,7 @@ begin
   Result := -1;
   if FontSizeKeywordPx(AsciiLower(Trim(AValue)), AParentPx, Result) then
     Exit;
+  Ctx := Default(TGpLengthContext);
   Ctx.EmPx := AParentPx;
   Ctx.RemPx := ARemPx;
   Ctx.PercentBasisPx := AParentPx;
