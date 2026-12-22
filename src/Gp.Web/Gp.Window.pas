@@ -963,179 +963,68 @@ type
 
 implementation
 
-{ ---- Minimal flat-object JSON reader ----
+uses
+  System.JSON;
+
+{ ---- IDL option-dictionary reader (System.JSON) ----
   The IDL option dictionaries (ScrollOptions, NavigationNavigateOptions)
-  reach this unit as plain strings. GpTryGetFlatJsonValue locates AKey
-  (quoted or bare key, case-sensitive) and returns its raw value text;
-  the typed wrappers below accept only values matching the IDL type (no
-  JS-style coercion). Tolerant of whitespace and of non-JSON shapes;
-  malformed input simply misses keys and callers keep their defaults. }
+  reach this unit as JSON object strings. The typed helpers below read one
+  top-level member and accept only a value whose JSON type matches the IDL
+  type (no JS-style coercion): numbers via TJSONNumber.AsDouble, booleans via
+  TJSONBool.AsBoolean (true/false parse as TJSONTrue/TJSONFalse, subclasses of
+  TJSONBool). Malformed JSON, a non-object root, a missing key or a wrong-typed
+  value all report failure; the helpers leave AValue untouched (var), so every
+  caller pre-initializes it and keeps its default on failure (e.g. the current
+  scroll position for an unspecified left/top). }
 
-function GpJsonIsWs(C: Char): Boolean; inline;
-begin
-  Result := C in [#9, #10, #12, #13, #32];
-end;
-
-function GpTryGetFlatJsonValue(const AJson, AKey: string; out AText: string;
-  out AIsString: Boolean): Boolean;
+function GpTryGetJsonNumber(const AJson, AKey: string;
+  var AValue: Double): Boolean;
 var
-  P, N, Start: Integer;
-  Key, Token: string;
-  InString: Boolean;
+  Root: TJSONValue;
+  V: TJSONValue;
 begin
   Result := False;
-  AText := '';
-  AIsString := False;
-  N := Length(AJson);
-  P := 1;
-  // Skip an object wrapper's opening brace (tolerant of missing braces).
-  while (P <= N) and GpJsonIsWs(AJson[P]) do
-    Inc(P);
-  if (P <= N) and (AJson[P] = '{') then
-    Inc(P);
-  while True do
-  begin
-    while (P <= N) and GpJsonIsWs(AJson[P]) do
-      Inc(P);
-    if P > N then
+  if AJson = '' then
+    Exit;
+  Root := TJSONValue.ParseJSONValue(AJson);
+  if Root = nil then
+    Exit;
+  try
+    if not (Root is TJSONObject) then
       Exit;
-    // key: quoted string or bare token
-    if AJson[P] = '"' then
-    begin
-      Inc(P);
-      Key := '';
-      while (P <= N) and (AJson[P] <> '"') do
-      begin
-        if (AJson[P] = '\') and (P < N) then
-          Inc(P);
-        Key := Key + AJson[P];
-        Inc(P);
-      end;
-      if P > N then
-        Exit; // unterminated string
-      Inc(P); // past the closing quote
-    end
-    else
-    begin
-      Start := P;
-      while (P <= N) and not (AJson[P] in [':', ' ', #9, #10, #12, #13, ',', '}']) do
-        Inc(P);
-      Key := Copy(AJson, Start, P - Start);
-    end;
-    while (P <= N) and GpJsonIsWs(AJson[P]) do
-      Inc(P);
-    if (P > N) or (AJson[P] <> ':') then
-      Exit; // malformed pair: stop scanning
-    Inc(P);
-    while (P <= N) and GpJsonIsWs(AJson[P]) do
-      Inc(P);
-    if P > N then
-      Exit;
-    // value: string token or bare token (number/true/false/null)
-    InString := AJson[P] = '"';
-    AIsString := InString;
-    if InString then
-    begin
-      Inc(P);
-      Token := '';
-      while (P <= N) and (AJson[P] <> '"') do
-      begin
-        if (AJson[P] = '\') and (P < N) then
-        begin
-          Inc(P);
-          case AJson[P] of
-            'n': Token := Token + #10;
-            'r': Token := Token + #13;
-            't': Token := Token + #9;
-            'b': Token := Token + #8;
-            'f': Token := Token + #12;
-          else
-            Token := Token + AJson[P];
-          end;
-        end
-        else
-          Token := Token + AJson[P];
-        Inc(P);
-      end;
-      if P <= N then
-        Inc(P); // past the closing quote
-    end
-    else
-    begin
-      Start := P;
-      while (P <= N) and not (AJson[P] in [',', '}', ' ', #9, #10, #12, #13, ':']) do
-        Inc(P);
-      Token := Copy(AJson, Start, P - Start);
-    end;
-    if Key = AKey then
-    begin
-      AText := Token;
-      Result := True;
-      Exit;
-    end;
-    // advance to the next ',' or '}'
-    while (P <= N) and not (AJson[P] in [',', '}']) do
-      Inc(P);
-    if (P <= N) and (AJson[P] = ',') then
-      Inc(P)
-    else
-      Exit;
+    V := TJSONObject(Root).GetValue(AKey);
+    if not (V is TJSONNumber) then
+      Exit; // missing or wrong type (string/bool/null): no coercion
+    AValue := TJSONNumber(V).AsDouble; // copied out before Root.Free
+    Result := True;
+  finally
+    Root.Free;
   end;
 end;
 
-function GpTryGetFlatJsonNumber(const AJson, AKey: string;
-  out AValue: Double): Boolean;
+function GpTryGetJsonBoolean(const AJson, AKey: string;
+  var AValue: Boolean): Boolean;
 var
-  Token: string;
-  IsString: Boolean;
-  D: Double;
-  Code: Integer;
+  Root: TJSONValue;
+  V: TJSONValue;
 begin
   Result := False;
-  if not GpTryGetFlatJsonValue(AJson, AKey, Token, IsString) then
+  if AJson = '' then
     Exit;
-  if IsString or (Token = '') then
-    Exit; // IDL double members do not accept strings (no coercion)
-  Val(Token, D, Code);
-  if Code <> 0 then
+  Root := TJSONValue.ParseJSONValue(AJson);
+  if Root = nil then
     Exit;
-  AValue := D;
-  Result := True;
-end;
-
-function GpTryGetFlatJsonBoolean(const AJson, AKey: string;
-  out AValue: Boolean): Boolean;
-var
-  Token: string;
-  IsString: Boolean;
-begin
-  Result := False;
-  if not GpTryGetFlatJsonValue(AJson, AKey, Token, IsString) then
-    Exit;
-  if IsString then
-    Exit;
-  if Token = 'true' then
-    AValue := True
-  else if Token = 'false' then
-    AValue := False
-  else
-    Exit;
-  Result := True;
-end;
-
-function GpTryGetFlatJsonString(const AJson, AKey: string;
-  out AValue: string): Boolean;
-var
-  Token: string;
-  IsString: Boolean;
-begin
-  Result := False;
-  if not GpTryGetFlatJsonValue(AJson, AKey, Token, IsString) then
-    Exit;
-  if not IsString then
-    Exit; // IDL DOMString/enum members do not coerce other types
-  AValue := Token;
-  Result := True;
+  try
+    if not (Root is TJSONObject) then
+      Exit;
+    V := TJSONObject(Root).GetValue(AKey);
+    if not (V is TJSONBool) then
+      Exit; // missing or wrong type: no coercion
+    AValue := TJSONBool(V).AsBoolean;
+    Result := True;
+  finally
+    Root.Free;
+  end;
 end;
 
 { ---- Computed CSS length parsing (scrollByLines line metrics) ----
@@ -2648,7 +2537,7 @@ begin
     Exit;
   SyncEntries;
   Replace := False;
-  GpTryGetFlatJsonBoolean(AOptions, 'replace', Replace);
+  GpTryGetJsonBoolean(AOptions, 'replace', Replace);
   // Resolve against the current entry URL so the navigate event carries
   // the absolute destination (the context resolves again internally).
   if TGpUrl.TryParse(AUrl, Resolved) then
@@ -3271,8 +3160,8 @@ begin
     Exit;
   X := GetScrollX;
   Y := GetScrollY;
-  GpTryGetFlatJsonNumber(AOptions, 'left', X);
-  GpTryGetFlatJsonNumber(AOptions, 'top', Y);
+  GpTryGetJsonNumber(AOptions, 'left', X);
+  GpTryGetJsonNumber(AOptions, 'top', Y);
   ScrollTo(X, Y);
 end;
 
@@ -3292,8 +3181,8 @@ begin
     Exit;
   X := GetScrollX;
   Y := GetScrollY;
-  GpTryGetFlatJsonNumber(AOptions, 'left', X);
-  GpTryGetFlatJsonNumber(AOptions, 'top', Y);
+  GpTryGetJsonNumber(AOptions, 'left', X);
+  GpTryGetJsonNumber(AOptions, 'top', Y);
   ScrollTo(X, Y);
 end;
 
@@ -3313,8 +3202,8 @@ begin
     Exit;
   DX := 0;
   DY := 0;
-  GpTryGetFlatJsonNumber(AOptions, 'left', DX);
-  GpTryGetFlatJsonNumber(AOptions, 'top', DY);
+  GpTryGetJsonNumber(AOptions, 'left', DX);
+  GpTryGetJsonNumber(AOptions, 'top', DY);
   if (DX = 0) and (DY = 0) then
     Exit;
   ScrollBy(DX, DY);

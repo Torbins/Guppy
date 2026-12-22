@@ -367,6 +367,13 @@ begin
       W.ScrollBy('{"behavior":"smooth"}');
       Check(Near(W.ScrollX, 5) and Near(W.ScrollY, 50), 'ScrollBy behavior-only no-op');
 
+      // System.JSON reader: a wrong-typed value and malformed JSON are
+      // rejected (no coercion); an unspecified member keeps the position.
+      W.ScrollTo('{"left":"99","top":99}');
+      Check(Near(W.ScrollX, 5) and Near(W.ScrollY, 99), 'ScrollTo string left rejected (no coercion)');
+      W.ScrollTo('{');
+      Check(Near(W.ScrollX, 5) and Near(W.ScrollY, 99), 'ScrollTo malformed JSON rejected');
+
       W.ScrollTo(0, 0);
       W.ScrollByPages(1);
       Check(Near(W.ScrollY, 120), 'ScrollByPages 1');
