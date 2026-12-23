@@ -324,7 +324,15 @@ begin
     end;
     CP := TGpCaretPosition.Create(E, 3);
     try
-      Check((CP.OffsetNode = E) and (CP.Offset = 3) and (CP.GetClientRect = nil), 'CaretPosition');
+      // 64.c: getClientRect returns the offset node's element bounding rect
+      // (zero rect without an attached viewport); caller owns the result.
+      var CPRect := TGpDOMRect(CP.GetClientRect);
+      try
+        Check((CP.OffsetNode = E) and (CP.Offset = 3) and (CPRect <> nil) and (CPRect.Width = 0),
+          'CaretPosition (zero rect without viewport)');
+      finally
+        CPRect.Free;
+      end;
     finally
       CP.Free;
     end;

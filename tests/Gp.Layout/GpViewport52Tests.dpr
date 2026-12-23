@@ -149,6 +149,73 @@ begin
       Check(Near(R.Left, 18) and Near(R.Top, 8) and Near(R.Width, 50) and Near(R.Height, 20),
         'bounding rect inner');
 
+      // 64.c geometry seam: offset* / client rects / box quads / caret /
+      // convert, all backed by the attached viewport's box tree.
+      var BodyR := VP.BoundingRectFor(Doc.Body);
+      Check(A.OffsetParent = Doc.Body, 'offsetParent body (no positioned ancestor)');
+      Check(Inner.OffsetParent = Doc.Body, 'offsetParent body for nested static');
+      Check((A.OffsetWidth = 100) and (A.OffsetHeight = 50), 'offsetWidth/Height a');
+      Check((Inner.OffsetWidth = 50) and (Inner.OffsetHeight = 20), 'offsetWidth/Height inner');
+      Check(Inner.OffsetLeft = Round(R.Left - BodyR.Left), 'offsetLeft inner rel body');
+      Check(Inner.OffsetTop = Round(R.Top - BodyR.Top), 'offsetTop inner rel body');
+      var AR := A.GetBoundingClientRect;
+      try
+        Check(Near(AR.Width, 100) and Near(AR.Height, 50), 'getBoundingClientRect a');
+      finally
+        AR.Free;
+      end;
+      var ACR := A.GetClientRects;
+      try
+        Check(ACR.Length = 1, 'getClientRects a one box');
+        Check(Near(ACR[0].Width, 100) and Near(ACR[0].Height, 50), 'client rect a size');
+      finally
+        ACR.Free;
+      end;
+      var Quads := A.GetBoxQuads;
+      try
+        Check(Length(Quads) = 1, 'getBoxQuads a one quad');
+        if Length(Quads) = 1 then
+          Check(Quads[0] is TGpDOMQuad, 'box quad type');
+      finally
+        for var Q in Quads do
+          Q.Free;
+      end;
+      var Caret := Doc.CaretPositionFromPoint(20, 15);
+      try
+        Check(Caret is TGpCaretPosition, 'caretPositionFromPoint hits text');
+        if Caret is TGpCaretPosition then
+        begin
+          var CP := TGpCaretPosition(Caret);
+          Check((CP.OffsetNode <> nil) and (CP.OffsetNode.Kind = gpNodeText),
+            'caret offset node is text');
+          var CaretRect := CP.GetClientRect;
+          if CaretRect <> nil then
+            CaretRect.Free;
+        end;
+      finally
+        TObject(Caret).Free;
+      end;
+      var CaretRange := Doc.CaretRangeFromPoint(20, 15);
+      try
+        Check((CaretRange <> nil) and CaretRange.Collapsed, 'caretRangeFromPoint collapsed');
+      finally
+        CaretRange.Free;
+      end;
+      var SrcRect := TGpDOMRectReadOnly.Create(0, 0, 10, 10);
+      try
+        var Conv := Inner.ConvertRectFromNode(SrcRect, Inner);
+        try
+          Check(Conv is TGpDOMRect, 'convertRectFromNode result');
+          if Conv is TGpDOMRect then
+            Check(Near(TGpDOMRect(Conv).X, 0) and Near(TGpDOMRect(Conv).Y, 0),
+              'convertRectFromNode same-node identity');
+        finally
+          Conv.Free;
+        end;
+      finally
+        SrcRect.Free;
+      end;
+
       Inner.AddEventListener('mousedown',
         procedure(const E: TGpEvent) begin Inc(MouseDownCount); end);
       Check(VP.DispatchPointerAt('mousedown', 20, 15), 'pointer dispatch handled');

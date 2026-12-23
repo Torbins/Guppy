@@ -10,6 +10,8 @@ program GpDomW1Tests;
 // DOMImplementation, DOMException, StaticRange, ShadowRoot/fragments,
 // HyperlinkElementUtils, options/form-controls collections, RadioNodeList,
 // HTMLCollection.namedItem, MutationRecord.attributeNamespace.
+// PLAN 64.c: Document cookies/domain, hasFocus, createTouch/createTouchList,
+// NodeIterator.Detach (the geometry families are covered in GpViewport52Tests).
 
 {$APPTYPE CONSOLE}
 {$ZEROBASEDSTRINGS OFF}
@@ -345,7 +347,15 @@ begin
     Check(Doc.RootElement = nil, 'rootElement non-SVG nil');
     Check(Doc.Hidden and (Doc.VisibilityState = 'hidden'), 'no browsing context: hidden');
     Check((System.Length(Doc.LastModified) = 19) and (Doc.LastModified[3] = '/'), 'lastModified format');
-    Check(Doc.Cookie = '', 'cookie empty (no store)');
+    Check(Doc.Cookie = '', 'cookie empty initially');
+    Doc.Cookie := 'a=1';
+    Check(Doc.Cookie = 'a=1', 'cookie set/get');
+    Doc.Cookie := 'b=2; Path=/';
+    Check(Doc.Cookie = 'a=1; b=2', 'cookie appends, attributes ignored');
+    Doc.Cookie := 'a=3';
+    Check(Doc.Cookie = 'a=3; b=2', 'cookie same name replaces');
+    Doc.Domain := 'example.com';
+    Check(Doc.Domain = 'example.com', 'domain set/get (relaxation is 57)');
     Check(Doc.StyleSheetSets.Length = 0, 'styleSheetSets empty');
 
     // createEvent
@@ -667,6 +677,79 @@ begin
   end;
 end;
 
+procedure TestHasFocus;
+var
+  Doc: TGpDocument;
+  B: TGpElement;
+begin
+  Doc := TGpDocument.Parse('<body><button id=b>x</button></body>');
+  try
+    Check(not Doc.HasFocus, 'hasFocus false with nothing focused');
+    B := Doc.GetElementById('b');
+    B.Focus;
+    Check(Doc.HasFocus, 'hasFocus true with a focused element');
+    B.Blur;
+    Check(not Doc.HasFocus, 'hasFocus false after blur');
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure TestTouch;
+var
+  Doc: TGpDocument;
+  Tch, Tch2: TGpTouch;
+  Arr: TArray<TGpTouch>;
+  TL: TGpTouchList;
+begin
+  Doc := TGpDocument.Parse('<body></body>');
+  try
+    Tch := TGpTouch(Doc.CreateTouch);
+    try
+      Check((Tch <> nil) and (Tch.Identifier = 0), 'createTouch default');
+      Tch2 := TGpTouch(Doc.CreateTouch);
+      try
+        Arr := [Tch, Tch2];
+        TL := TGpTouchList(Doc.CreateTouchList(Arr));
+        try
+          Check((TL.Length = 2) and (TL.Item(0) = Tch) and (TL.Item(1) = Tch2) and
+            (TL.Item(5) = nil), 'createTouchList');
+        finally
+          TL.Free;
+        end;
+      finally
+        Tch2.Free;
+      end;
+    finally
+      Tch.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure TestNodeIteratorDetach;
+var
+  Doc: TGpDocument;
+  Root: TGpNode;
+  It: TGpNodeIterator;
+begin
+  Doc := TGpDocument.Parse('<body><p id=p>a</p></body>');
+  try
+    Root := Doc.Body;
+    It := TGpNodeIterator.Create(Root, GP_SHOW_ALL);
+    try
+      Check(It.NextNode = Root, 'NodeIterator first node before detach');
+      It.Detach;
+      Check((It.NextNode = nil) and (It.PreviousNode = nil), 'NodeIterator detached: traversal nil');
+    finally
+      It.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   TestNode;
@@ -680,5 +763,8 @@ begin
   TestHyperlink;
   TestFormCollections;
   TestAttributeNamespaceRecord;
+  TestHasFocus;
+  TestTouch;
+  TestNodeIteratorDetach;
   Writeln('GpDomW1Tests PASS');
 end.

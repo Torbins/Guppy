@@ -128,6 +128,9 @@ type
     { Union of the element's box rects, viewport-relative. }
     function BoundingRectFor(AElement: TGpElement): TGpRectF;
     function BoxRectInViewport(ABox: TGpBox; const ARect: TGpRectF): TGpRectF;
+    { One border-box rect per layout box of the element, viewport-relative
+      (64.c geometry seam); empty when the element has no box. }
+    function BoxRectsFor(AElement: TGpElement): TArray<TGpRectF>;
     { Hit-tests and dispatches a trusted mouse event at a viewport
       point (the embedder input loop hook, 53). }
     function DispatchPointerAt(const AType: string; AX, AY: Double; AButton: Integer = 0): Boolean;
@@ -409,12 +412,27 @@ begin
       begin
         Result := Ctx.ElementsFromPoint(AX, AY);
       end);
+  GpSetDocumentGeometryHooks(FDocument,
+    function(AElement: TGpElement): TArray<TGpRectF>
+      begin
+        Result := Ctx.BoxRectsFor(AElement);
+      end,
+    function(AX, AY: Double): TGpNode
+      begin
+        Result := nil;
+        var B := Ctx.HitTest(AX, AY);
+        if (B <> nil) and (B.Kind = gpBoxInlineText) and (B.SourceNode <> nil) then
+          Result := B.SourceNode; // caret offset staged at 0 (64.c)
+      end);
 end;
 
 procedure TGpViewport.ClearHooks;
 begin
   if FDocument <> nil then
+  begin
     GpSetDocumentViewportHooks(FDocument, nil, nil, nil);
+    GpSetDocumentGeometryHooks(FDocument, nil, nil);
+  end;
 end;
 
 procedure TGpViewport.AttachToDocument(ADocument: TGpDocument);
@@ -495,6 +513,39 @@ begin
     Exit(ABox.Element);
   if (ABox.SourceNode <> nil) and (ABox.SourceNode.Parent is TGpElement) then
     Result := TGpElement(ABox.SourceNode.Parent);
+end;
+
+procedure CollectBoxRects(ABox: TGpBox; AElement: TGpElement;
+  var ARects: TArray<TGpRectF>; const AScroll: TGpScroll);
+var
+  I: Integer;
+  R: TGpRectF;
+  C: TGpBox;
+begin
+  if ABox = nil then
+    Exit;
+  var Scroll := AScroll;
+  if ABox.Kind = gpBoxFixed then
+    Scroll := Default(TGpScroll);
+  if EffectiveBoxElement(ABox) = AElement then
+  begin
+    R := ABox.Rect.Offset(-Scroll.Left, -Scroll.Top);
+    SetLength(ARects, Length(ARects) + 1);
+    ARects[High(ARects)] := R;
+  end;
+  for I := 0 to ABox.ChildCount - 1 do
+  begin
+    C := ABox.Child(I);
+    CollectBoxRects(C, AElement, ARects, Scroll);
+  end;
+end;
+
+function TGpViewport.BoxRectsFor(AElement: TGpElement): TArray<TGpRectF>;
+begin
+  Result := nil;
+  if (AElement = nil) or (FRootBox = nil) then
+    Exit;
+  CollectBoxRects(FRootBox, AElement, Result, GetScroll);
 end;
 
 procedure TGpViewport.SyncViewportOverflow;

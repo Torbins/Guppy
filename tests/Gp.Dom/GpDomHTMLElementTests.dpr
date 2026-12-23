@@ -298,7 +298,10 @@ begin
     finally Opts.Free; end;
     Check(Sel.Item(1) = Opt2, 'select item(index) returns option (W0)');
     Check((Sel.Item(2) = nil) and (Sel.Item(-1) = nil), 'select item out of range nil');
-    Check((Sel.OffsetWidth = 0) and (Sel.OffsetParent = nil), 'offset attributes staged');
+    // 64.c: offsetParent walks ancestors (td/th/table/positioned) and falls
+    // back to body; offset sizes are 0 without an attached viewport.
+    Check((Sel.OffsetWidth = 0) and (Sel.OffsetHeight = 0) and (Sel.OffsetParent = Doc.Body),
+      'offset attributes (no viewport: sizes 0, parent body)');
     Opt2.Text := 'Bee';
     Check(Opt2.TextContent = 'Bee', 'option text setter');
   finally Doc.Free; end;

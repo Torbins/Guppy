@@ -239,6 +239,14 @@ type
   TGpScrollIntoViewHook = reference to procedure(AElement: TGpElement; AAlignToTop: Boolean);
   TGpElementFromPointHook = reference to function(AX, AY: Double): TGpElement;
   TGpElementsFromPointHook = reference to function(AX, AY: Double): TArray<TGpElement>;
+  // Geometry hooks (64.c): layout-backed geometry answered by the attached
+  // TGpViewport (52); all rects are viewport CSS pixels. Installed on
+  // AttachToDocument, cleared on DetachDocument (same lifetime as the hooks
+  // above). ElementRects returns one border-box rect per layout box of the
+  // element (empty when the element has no box); CaretHit reports the deepest
+  // text node under a point (nil when none; the caret offset is staged at 0).
+  TGpElementRectsHook = reference to function(AElement: TGpElement): TArray<TGpRectF>;
+  TGpCaretHitHook = reference to function(AX, AY: Double): TGpNode;
 
   // Script execution seam (50): the load pipeline calls the document's
   // executor for parser-inserted scripts; the JS bindings install one
@@ -684,6 +692,7 @@ type
     FFilter: TGpNodeFilter;
     FReferenceNode: TGpNode; // non-owning
     FPointerBeforeReferenceNode: Boolean;
+    FDetached: Boolean; // Detach deactivates the iterator (W2)
     function TestNode(ANode: TGpNode): Integer;
   public
     constructor Create(ARoot: TGpNode; AWhatToShow: Cardinal = GP_SHOW_ALL; AFilter: TGpNodeFilter = nil);
@@ -1712,6 +1721,8 @@ type
     FScrollIntoViewHook: TGpScrollIntoViewHook; // installed by TGpViewport (52)
     FElementFromPointHook: TGpElementFromPointHook;
     FElementsFromPointHook: TGpElementsFromPointHook;
+    FElementRectsHook: TGpElementRectsHook; // geometry (64.c), installed by TGpViewport
+    FCaretHitHook: TGpCaretHitHook;
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     FFonts: TObject; // owned TGpCssFontFaceSet (Gp.Css), lazy (W4 FontFaceSource)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
@@ -1727,6 +1738,10 @@ type
     FAllCollection: TGpHTMLAllCollection;           // owned, lazy
     FStyleSheetSets: TGpDOMStringList;              // owned, lazy (always empty)
     FCharacterSet: string;
+    // Minimal per-document cookie store (64.c): ordered "name=value" pairs.
+    // Domain/path/expiry/SameSite matching and origin relaxation are 57.
+    FCookies: TArray<string>;
+    FDomain: string;
     FContentType: string;
     FReferrer: string;
     FDesignMode: string;
@@ -1849,9 +1864,9 @@ type
     property ContentType: string read FContentType write FContentType;
     property Doctype: TGpDocumentType read GetDoctype;
     property Location: TObject read GetNilObject;
-    property Domain: string read GetDomain write SetDomain; // URL host; setter staged
+    property Domain: string read GetDomain write SetDomain; // URL host; setter stores (57 owns relaxation)
     property Referrer: string read FReferrer write FReferrer;
-    property Cookie: string read GetCookie write SetCookie; // no cookie store yet: ''
+    property Cookie: string read GetCookie write SetCookie; // minimal per-document store (64.c)
     property LastModified: string read FLastModified;
     property Parsed: TObject read GetNilObject;       // Promise (45)
     property ContentLoaded: TObject read GetNilObject;
@@ -2051,7 +2066,7 @@ type
     function CaretPositionFromPoint(AX, AY: Double): TObject;
     function CaretRangeFromPoint(AX, AY: Double): TGpRange;
     function CreateTouch: TObject;
-    function CreateTouchList: TObject;
+    function CreateTouchList(const ATouches: TArray<TGpTouch> = nil): TObject;
     function GetSelection: TGpSelection; // 39.e staged (full Selection is W13)
     function HasStorageAccess: Boolean;
     procedure RequestStorageAccess;
@@ -2363,6 +2378,10 @@ procedure GpSetDocumentViewportHooks(ADocument: TGpDocument;
   const AElementsFromPoint: TGpElementsFromPointHook);
 procedure GpSetElementScrollMetrics(AElement: TGpElement;
   AClientW, AClientH, AScrollW, AScrollH: Double);
+// Geometry hooks (64.c): per-element box rects + caret hit test (52).
+procedure GpSetDocumentGeometryHooks(ADocument: TGpDocument;
+  const AElementRects: TGpElementRectsHook;
+  const ACaretHit: TGpCaretHitHook);
 
 implementation
 
@@ -5332,7 +5351,7 @@ var
   WorkBefore: Boolean;
 begin
   Result := nil;
-  if FRoot = nil then
+  if FDetached or (FRoot = nil) then
     Exit;
   WorkNode := FReferenceNode;
   WorkBefore := FPointerBeforeReferenceNode;
@@ -5351,7 +5370,7 @@ var
   WorkBefore: Boolean;
 begin
   Result := nil;
-  if FRoot = nil then
+  if FDetached or (FRoot = nil) then
     Exit;
   WorkNode := FReferenceNode;
   WorkBefore := FPointerBeforeReferenceNode;
@@ -5366,6 +5385,9 @@ end;
 
 procedure TGpNodeIterator.Detach;
 begin
+  // Deactivate: NextNode/PreviousNode return nil afterwards (W2). The spec
+  // throws; no exceptions cross this API.
+  FDetached := True;
 end;
 
 constructor TGpTreeWalker.Create(ARoot: TGpNode; AWhatToShow: Cardinal; AFilter: TGpNodeFilter);
@@ -5890,15 +5912,55 @@ begin
   FEnd.Offset := AEndOffset;
 end;
 
+function ElementViewportRects(ADocument: TGpDocument;
+  AElement: TGpElement): TArray<TGpRectF>;
+begin
+  // Per-box viewport rects via the attached viewport (52/64.c); empty when
+  // no viewport is attached or the element has no box. Repo rect semantics
+  // apply: width excludes borders unless box-sizing:border-box, height
+  // includes them (Gp.Layout).
+  Result := nil;
+  if (ADocument = nil) or (AElement = nil) or
+     not Assigned(ADocument.FElementRectsHook) then
+    Exit;
+  Result := ADocument.FElementRectsHook(AElement);
+end;
+
+function UnionViewportRects(const ARects: TArray<TGpRectF>;
+  out ARect: TGpRectF): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  ARect := TGpRectF.Create(0, 0, 0, 0);
+  if Length(ARects) = 0 then
+    Exit;
+  ARect := ARects[0];
+  Result := True;
+  for I := 1 to High(ARects) do
+  begin
+    if ARects[I].Left < ARect.Left then
+      ARect.Left := ARects[I].Left;
+    if ARects[I].Top < ARect.Top then
+      ARect.Top := ARects[I].Top;
+    if ARects[I].Right > ARect.Right then
+      ARect.Width := ARects[I].Right - ARect.Left;
+    if ARects[I].Bottom > ARect.Bottom then
+      ARect.Height := ARects[I].Bottom - ARect.Top;
+  end;
+end;
+
 function TGpRange.GetClientRects: TGpDOMRectList;
 begin
-  // Staged: nil until layout provides boxes (52).
+  // Staged: nil until layout provides boxes (52). Range-to-box geometry
+  // needs the 39.e selection mapping (W6/52); baselined in 64.c.
   Result := nil;
 end;
 
 function TGpRange.GetBoundingClientRect: TGpDOMRect;
 begin
-  // Staged: nil until layout provides boxes (52).
+  // Staged: nil until layout provides boxes (52). Range-to-box geometry
+  // needs the 39.e selection mapping (W6/52); baselined in 64.c.
   Result := nil;
 end;
 
@@ -6409,6 +6471,8 @@ end;
 
 procedure TGpRange.Detach;
 begin
+  // Legacy (removed from the DOM spec): no detached-range behavior is
+  // defined; stays a no-op (64.c).
 end;
 
 // ---------- TGpSelection (39.e staged) ----------
@@ -7198,15 +7262,30 @@ begin
 end;
 
 function TGpElement.GetClientRects: TGpDOMRectList;
+var
+  Rects: TArray<TGpRectF>;
+  RO: TArray<TGpDOMRectReadOnly>;
+  I: Integer;
 begin
-  // Staged: no layout boxes yet (52). Return an empty list.
-  Result := TGpDOMRectList.Create([]);
+  // One client rect per layout box (64.c); empty without an attached
+  // viewport (52). Caller owns the list.
+  Rects := ElementViewportRects(OwnerDocument, Self);
+  SetLength(RO, Length(Rects));
+  for I := 0 to High(Rects) do
+    RO[I] := TGpDOMRectReadOnly.Create(Rects[I]);
+  Result := TGpDOMRectList.Create(RO);
 end;
 
 function TGpElement.GetBoundingClientRect: TGpDOMRect;
+var
+  R: TGpRectF;
 begin
-  // Staged: no viewport attached yet (52). Return a zero rect.
-  Result := TGpDOMRect.Create(TGpRectF.Create(0, 0, 0, 0));
+  // Union of the element's box rects, viewport-relative (64.c); zero rect
+  // without an attached viewport (52). Caller owns the result.
+  if UnionViewportRects(ElementViewportRects(OwnerDocument, Self), R) then
+    Result := TGpDOMRect.Create(R)
+  else
+    Result := TGpDOMRect.Create(TGpRectF.Create(0, 0, 0, 0));
 end;
 
 function TGpElement.CheckVisibility: Boolean;
@@ -8620,29 +8699,101 @@ begin
   Result := nil;
 end;
 
-function TGpElement.GetOffsetParent: TGpElement;
+function ElementComputedPosition(AElement: TGpElement): string;
+var
+  Sheets: TArray<TGpCssStyleSheet>;
+  Computed: TGpComputedStyle;
+  P: TGpStyledProperty;
 begin
+  // 'static' unless the cascade says otherwise; backs the offsetParent walk
+  // (64.c). Computed style is cached per element by Gp.Style.
+  Result := 'static';
+  if (AElement = nil) or (AElement.OwnerDocument = nil) then
+    Exit;
+  Sheets := SheetsForDocument(AElement.OwnerDocument);
+  Computed := TGpStyle.ComputedStyle(AElement, Sheets);
+  for P in Computed.Items do
+    if SameText(P.Name, 'position') then
+      Exit(LowerCase(Trim(P.Value)));
+end;
+
+function ElementEstablishesOffsetParent(AElement: TGpElement): Boolean;
+var
+  Loc: string;
+begin
+  // Positioned elements and table cells/tables establish an offset
+  // containing block (CSSOM View ElementOffsetAttributes).
+  Loc := LowerCase(AElement.LocalName);
+  Result := (Loc = 'td') or (Loc = 'th') or (Loc = 'table') or
+    (ElementComputedPosition(AElement) <> 'static');
+end;
+
+function TGpElement.GetOffsetParent: TGpElement;
+var
+  N: TGpNode;
+  E: TGpElement;
+begin
+  // Nearest ancestor establishing an offset containing block; else the body.
+  // The body itself has no offset parent (CSSOM View).
   Result := nil;
+  if (OwnerDocument <> nil) and (Self = OwnerDocument.Body) then
+    Exit;
+  N := Parent;
+  while (N <> nil) and (N.Kind = gpNodeElement) do
+  begin
+    E := TGpElement(N);
+    if ElementEstablishesOffsetParent(E) then
+      Exit(E);
+    N := N.Parent;
+  end;
+  if OwnerDocument <> nil then
+    Result := OwnerDocument.Body;
 end;
 
 function TGpElement.GetOffsetTop: Integer;
+var
+  R, OPR: TGpRectF;
 begin
-  Result := 0;
+  if not UnionViewportRects(ElementViewportRects(OwnerDocument, Self), R) then
+    Exit(0);
+  var OPEl := GetOffsetParent;
+  if (OPEl <> nil) and UnionViewportRects(ElementViewportRects(OwnerDocument, OPEl), OPR) then
+    Result := Round(R.Top - OPR.Top)
+  else
+    Result := Round(R.Top);
 end;
 
 function TGpElement.GetOffsetLeft: Integer;
+var
+  R, OPR: TGpRectF;
 begin
-  Result := 0;
+  if not UnionViewportRects(ElementViewportRects(OwnerDocument, Self), R) then
+    Exit(0);
+  var OPEl := GetOffsetParent;
+  if (OPEl <> nil) and UnionViewportRects(ElementViewportRects(OwnerDocument, OPEl), OPR) then
+    Result := Round(R.Left - OPR.Left)
+  else
+    Result := Round(R.Left);
 end;
 
 function TGpElement.GetOffsetWidth: Integer;
+var
+  R: TGpRectF;
 begin
-  Result := 0;
+  if UnionViewportRects(ElementViewportRects(OwnerDocument, Self), R) then
+    Result := Round(R.Width)
+  else
+    Result := 0;
 end;
 
 function TGpElement.GetOffsetHeight: Integer;
+var
+  R: TGpRectF;
 begin
-  Result := 0;
+  if UnionViewportRects(ElementViewportRects(OwnerDocument, Self), R) then
+    Result := Round(R.Height)
+  else
+    Result := 0;
 end;
 
 function TGpElement.GetIsFormAssociatedCustomElement: Boolean;
@@ -9828,6 +9979,17 @@ begin
   end;
 end;
 
+procedure GpSetDocumentGeometryHooks(ADocument: TGpDocument;
+  const AElementRects: TGpElementRectsHook;
+  const ACaretHit: TGpCaretHitHook);
+begin
+  if ADocument <> nil then
+  begin
+    ADocument.FElementRectsHook := AElementRects;
+    ADocument.FCaretHitHook := ACaretHit;
+  end;
+end;
+
 { ---- clipboard (51) ---- }
 
 function TGpMemoryClipboard.GetText: string;
@@ -10572,7 +10734,11 @@ function TGpDocument.GetDomain: string;
 var
   U: TGpUrl;
 begin
-  if TGpUrl.TryParse(FURL, U) then
+  // A domain set through the setter wins over the URL host (64.c minimal
+  // store; host-suffix validation / origin relaxation is owned by 57).
+  if FDomain <> '' then
+    Result := FDomain
+  else if TGpUrl.TryParse(FURL, U) then
     Result := U.HostName
   else
     Result := '';
@@ -10580,16 +10746,64 @@ end;
 
 procedure TGpDocument.SetDomain(const AValue: string);
 begin
-  // Origin relaxation is security work (57); staged no-op.
+  // Records the document domain (the getter returns it once set). Full
+  // origin relaxation (host-suffix validation, security) is owned by 57;
+  // the minimal store (64.c) keeps the value but does not filter cookies
+  // by it.
+  FDomain := AValue;
 end;
 
 function TGpDocument.GetCookie: string;
 begin
-  Result := ''; // no cookie store until networking/security (49/57)
+  // The document's cookies as "name=value; name2=value2" (64.c minimal
+  // store; domain/path/expiry filtering is 57).
+  Result := string.Join('; ', FCookies);
 end;
 
 procedure TGpDocument.SetCookie(const AValue: string);
+var
+  S, Name, Val, Existing, ExpName: string;
+  Semi, Eq, ExpEq, I: Integer;
 begin
+  // Minimal set: the first "name=value" pair (before the first ';'); the
+  // name replaces any existing cookie of the same name. Attributes
+  // (Expires/Path/Domain/SameSite/Secure) are ignored (64.c; 57 owns them).
+  S := AValue;
+  Semi := Pos(';', S);
+  if Semi > 0 then
+    S := Copy(S, 1, Semi - 1);
+  S := Trim(S);
+  if S = '' then
+    Exit;
+  Eq := Pos('=', S);
+  if Eq > 0 then
+  begin
+    Name := Trim(Copy(S, 1, Eq - 1));
+    Val := Copy(S, Eq + 1, MaxInt);
+  end
+  else
+    begin
+      Name := S;
+      Val := '';
+    end;
+  if Name = '' then
+    Exit;
+  for I := 0 to High(FCookies) do
+  begin
+    Existing := FCookies[I];
+    ExpEq := Pos('=', Existing);
+    if ExpEq > 0 then
+      ExpName := Copy(Existing, 1, ExpEq - 1)
+    else
+      ExpName := Existing;
+    if ExpName = Name then
+    begin
+      FCookies[I] := Name + '=' + Val;
+      Exit;
+    end;
+  end;
+  SetLength(FCookies, Length(FCookies) + 1);
+  FCookies[High(FCookies)] := Name + '=' + Val;
 end;
 
 function TGpDocument.GetDir: string;
@@ -10931,7 +11145,8 @@ end;
 
 function TGpDocument.HasFocus: Boolean;
 begin
-  Result := False;
+  // True while a focused element is in this document's tree (31.a state).
+  Result := FindFocusedElement(Self) <> nil;
 end;
 
 function TGpDocument.ExecCommand(const ACommandId: string; AShowUI: Boolean; const AValue: string): Boolean;
@@ -11005,23 +11220,49 @@ begin
 end;
 
 function TGpDocument.CaretPositionFromPoint(AX, AY: Double): TObject;
+var
+  N: TGpNode;
 begin
+  // 52 hit test (64.c): the deepest text node under a viewport point, with
+  // the caret offset staged at 0 (no character-level precision). nil when no
+  // viewport is attached or the point hits no text. Caller owns the result.
   Result := nil;
+  if not Assigned(FCaretHitHook) then
+    Exit;
+  N := FCaretHitHook(AX, AY);
+  if N = nil then
+    Exit;
+  Result := TGpCaretPosition.Create(N, 0);
 end;
 
 function TGpDocument.CaretRangeFromPoint(AX, AY: Double): TGpRange;
+var
+  N: TGpNode;
 begin
+  // Collapsed range at the caret position (64.c/52 hit test). nil when no
+  // viewport is attached or the point hits no text. Caller owns the result.
   Result := nil;
+  if not Assigned(FCaretHitHook) then
+    Exit;
+  N := FCaretHitHook(AX, AY);
+  if N = nil then
+    Exit;
+  Result := TGpRange.Create(Self);
+  Result.SetStart(N, 0);
+  Result.SetEnd(N, 0);
 end;
 
 function TGpDocument.CreateTouch: TObject;
 begin
-  Result := nil; // Touch is W3
+  // A default Touch value object (W3 Touch); caller owns the result.
+  Result := TGpTouch.Create(Default(TGpTouchInit));
 end;
 
-function TGpDocument.CreateTouchList: TObject;
+function TGpDocument.CreateTouchList(const ATouches: TArray<TGpTouch>): TObject;
 begin
-  Result := nil;
+  // Non-owning TouchList over ATouches (W3 Touch); caller owns the list and
+  // the touches it references.
+  Result := TGpTouchList.Create(ATouches);
 end;
 
 function TGpDocument.GetSelection: TGpSelection;
@@ -11337,24 +11578,148 @@ procedure TGpElement.AriaNotify(const AAnnouncement: string);
 begin
 end;
 
-function TGpNode.GetBoxQuads: TArray<TObject>;
+function NodeGeometryElement(ANode: TGpNode): TGpElement;
 begin
+  // The element whose boxes represent ANode: itself for elements, its parent
+  // for text nodes (staged: text uses its containing element's boxes, 64.c).
   Result := nil;
+  if ANode = nil then
+    Exit;
+  if ANode.Kind = gpNodeElement then
+    Result := TGpElement(ANode)
+  else if (ANode.Kind = gpNodeText) and (ANode.Parent <> nil) and
+          (ANode.Parent.Kind = gpNodeElement) then
+    Result := TGpElement(ANode.Parent);
 end;
 
-function TGpNode.ConvertQuadFromNode(AQuad: TObject; AFrom: TGpNode): TObject;
+function NodeViewportOrigin(ANode: TGpNode; out AX, AY: Double): Boolean;
+var
+  El: TGpElement;
+  R: TGpRectF;
 begin
+  Result := False;
+  AX := 0;
+  AY := 0;
+  El := NodeGeometryElement(ANode);
+  if El = nil then
+    Exit;
+  if UnionViewportRects(ElementViewportRects(El.OwnerDocument, El), R) then
+  begin
+    AX := R.Left;
+    AY := R.Top;
+    Result := True;
+  end;
+end;
+
+function TGpNode.GetBoxQuads: TArray<TObject>;
+var
+  El: TGpElement;
+  Rects: TArray<TGpRectF>;
+  R: TGpDOMRectReadOnly;
+  I: Integer;
+begin
+  // One quad per layout box (64.c); text nodes use their containing
+  // element's boxes (staged). Empty without an attached viewport (52).
+  // Caller owns the returned TGpDOMQuad objects.
   Result := nil;
+  El := NodeGeometryElement(Self);
+  if El = nil then
+    Exit;
+  Rects := ElementViewportRects(El.OwnerDocument, El);
+  SetLength(Result, Length(Rects));
+  for I := 0 to High(Rects) do
+  begin
+    R := TGpDOMRectReadOnly.Create(Rects[I]);
+    try
+      Result[I] := TGpDOMQuad.Create(R);
+    finally
+      R.Free;
+    end;
+  end;
 end;
 
 function TGpNode.ConvertRectFromNode(ARect: TObject; AFrom: TGpNode): TObject;
+var
+  Src: TGpDOMRectReadOnly;
+  FX, FY, SX, SY: Double;
 begin
+  // Staged (64.c): translate by the difference of the two nodes' viewport
+  // border-box origins (no transform matrices). The input rect is expressed
+  // in AFrom's coordinate space; the result is in Self's. nil when either
+  // node lacks geometry or the input is not a DOMRectReadOnly. Caller owns
+  // the result.
   Result := nil;
+  if not (ARect is TGpDOMRectReadOnly) then
+    Exit;
+  Src := TGpDOMRectReadOnly(ARect);
+  if not NodeViewportOrigin(AFrom, FX, FY) then
+    Exit;
+  if not NodeViewportOrigin(Self, SX, SY) then
+    Exit;
+  Result := TGpDOMRect.Create(Src.X + FX - SX, Src.Y + FY - SY,
+    Src.Width, Src.Height);
 end;
 
 function TGpNode.ConvertPointFromNode(APoint: TObject; AFrom: TGpNode): TObject;
+var
+  PX, PY, PZ, PW: Double;
+  FX, FY, SX, SY: Double;
 begin
+  // Staged (64.c), as ConvertRectFromNode. Caller owns the result.
   Result := nil;
+  if APoint is TGpDOMPointReadOnly then
+  begin
+    PX := TGpDOMPointReadOnly(APoint).X;
+    PY := TGpDOMPointReadOnly(APoint).Y;
+    PZ := TGpDOMPointReadOnly(APoint).Z;
+    PW := TGpDOMPointReadOnly(APoint).W;
+  end
+  else if APoint is TGpDOMPoint then
+  begin
+    PX := TGpDOMPoint(APoint).X;
+    PY := TGpDOMPoint(APoint).Y;
+    PZ := TGpDOMPoint(APoint).Z;
+    PW := TGpDOMPoint(APoint).W;
+  end
+  else
+    Exit;
+  if not NodeViewportOrigin(AFrom, FX, FY) then
+    Exit;
+  if not NodeViewportOrigin(Self, SX, SY) then
+    Exit;
+  Result := TGpDOMPoint.Create(PX + FX - SX, PY + FY - SY, PZ, PW);
+end;
+
+function TGpNode.ConvertQuadFromNode(AQuad: TObject; AFrom: TGpNode): TObject;
+var
+  Q: TGpDOMQuad;
+  FX, FY, SX, SY: Double;
+  I1, I2, I3, I4: TGpDOMPointInit;
+begin
+  // Staged (64.c), as ConvertRectFromNode. Caller owns the result.
+  Result := nil;
+  if not (AQuad is TGpDOMQuad) then
+    Exit;
+  Q := TGpDOMQuad(AQuad);
+  if not NodeViewportOrigin(AFrom, FX, FY) then
+    Exit;
+  if not NodeViewportOrigin(Self, SX, SY) then
+    Exit;
+  I1 := TGpDOMPointInit.Default;
+  I1.X := Q.P1.X + FX - SX;
+  I1.Y := Q.P1.Y + FY - SY;
+  I1.Z := Q.P1.Z;
+  I1.W := Q.P1.W;
+  I2 := I1;
+  I2.X := Q.P2.X + FX - SX;
+  I2.Y := Q.P2.Y + FY - SY;
+  I3 := I1;
+  I3.X := Q.P3.X + FX - SX;
+  I3.Y := Q.P3.Y + FY - SY;
+  I4 := I1;
+  I4.X := Q.P4.X + FX - SX;
+  I4.Y := Q.P4.Y + FY - SY;
+  Result := TGpDOMQuad.Create(I1, I2, I3, I4);
 end;
 
 function TGpProcessingInstruction.GetSheet: TObject;
@@ -11370,8 +11735,21 @@ begin
 end;
 
 function TGpCaretPosition.GetClientRect: TObject;
+var
+  El: TGpElement;
+  R: TGpRectF;
 begin
+  // Staged (64.c): the caret's client rect is the bounding rect of its offset
+  // node's element (text nodes use their parent). nil without geometry.
+  // Caller owns the result.
   Result := nil;
+  El := NodeGeometryElement(FOffsetNode);
+  if El = nil then
+    Exit;
+  if UnionViewportRects(ElementViewportRects(El.OwnerDocument, El), R) then
+    Result := TGpDOMRect.Create(R)
+  else
+    Result := TGpDOMRect.Create(TGpRectF.Create(0, 0, 0, 0));
 end;
 
 procedure TGpCustomElementRegistry.Define(const AName: string; AConstructor: TObject; const AExtends: string);
