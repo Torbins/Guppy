@@ -179,7 +179,7 @@ function PunycodeDecode(const APunycode: string;
   out ACodePoints: TArray<Cardinal>): TGpPunycodeError;
 var
   InputLength, Pos: Integer;
-  BasicLength, OutLen: Integer;
+  OutLen: Integer;
   Output: TArray<Cardinal>;
   CodePoint, Bias: UInt32;
   I: Integer;
@@ -195,6 +195,8 @@ begin
 
   InputLength := Length(APunycode);
   Pos := 1;
+  OutLen := 0;
+  Delta := 0;
 
   { Copy all code points before the last delimiter (the basic code points). }
   while Pos <= InputLength do
@@ -212,7 +214,6 @@ begin
     Inc(Pos);
   end;
 
-  BasicLength := OutLen;
   CodePoint := INITIAL_N;
   Bias := INITIAL_BIAS;
 
@@ -252,8 +253,8 @@ begin
     end;
 
     Bias := Adapt(Delta - OldDelta, OutLen + 1, OldDelta = 0);
-    CodePoint := CodePoint + (Delta div (OutLen + 1));
-    Delta := Delta mod (OutLen + 1);
+    CodePoint := CodePoint + (Delta div (UInt32(OutLen) + 1));
+    Delta := Delta mod (UInt32(OutLen) + 1);
 
     { Insert CodePoint at position Delta in the output. }
     if Integer(Delta) > OutLen then

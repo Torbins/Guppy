@@ -476,7 +476,7 @@ begin
           begin
             Rest := TrimLeft(Copy(Rest, 2, MaxInt));
             var EndPos := 1;
-            while (EndPos <= Length(Rest)) and not (Rest[EndPos] in [';', ' ', #9, #10, #13, '"', '''']) do
+            while (EndPos <= Length(Rest)) and not CharInSet(Rest[EndPos], [';', ' ', #9, #10, #13, '"', '''']) do
               Inc(EndPos);
             Result := PrescanLabel(Copy(Rest, 1, EndPos - 1));
             if Result <> '' then
@@ -928,11 +928,13 @@ begin
   if Handle = INVALID_HANDLE_VALUE then
     Exit;
   try
+    {$WARN SYMBOL_PLATFORM OFF} // This path resolver uses Win32 handles.
     Needed := GetFinalPathNameByHandleW(Handle, nil, 0, 0);
     if Needed = 0 then
       Exit;
     SetLength(Buf, Needed + 1);
     Got := GetFinalPathNameByHandleW(Handle, PChar(Buf), Length(Buf), 0);
+    {$WARN SYMBOL_PLATFORM DEFAULT}
     if Got = 0 then
       Exit;
     SetLength(Buf, Got);

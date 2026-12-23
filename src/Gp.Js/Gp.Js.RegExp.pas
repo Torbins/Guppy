@@ -341,7 +341,7 @@ begin
     Lo := Ord(S[APos + 1]);
     if (Lo >= $DC00) and (Lo <= $DFFF) then
     begin
-      ACp := $10000 + ((ACp - $D800) shl 10) + (Lo - $DC00);
+      ACp := $10000 + ((ACp - $D800) shl 10) + (Cardinal(Lo) - $DC00);
       Inc(APos);
     end;
   end;
@@ -662,7 +662,6 @@ var
 var
   UnionNode: TReNode;
 begin
-  Result := nil;
   Terms := nil;
   Leaf := TReNode.Create(reClass);
   First := True;
@@ -811,7 +810,6 @@ var
   Left, Right, Wrap: TReNode;
   Op: Integer;
 begin
-  Result := nil;
   Negated := Eat(Ord('^'));
   Left := ParseClassOperand;
   if Left = nil then
@@ -1015,7 +1013,6 @@ begin
       Result := TReNode.Create(reAnchorEnd);
     Ord('\'):
       begin
-        var SavePos := FPos;
         var B := Peek;
         var NextIsDigit: Boolean;
         NextIsDigit := (FPos + 1 < Length(FCps)) and
@@ -1115,7 +1112,6 @@ begin
           Result := TReNode.Create(reChar);
           Result.Cp := Cp;
         end;
-        SavePos := SavePos;
       end;
   else
     begin
@@ -1163,8 +1159,6 @@ begin
   Quantified := False;
   while True do
   begin
-    MinC := -2;
-    MaxC := -2;
     C := Peek;
     if Quantified then
     begin

@@ -133,7 +133,6 @@ var
   SymA, SymB, V, W: TGpJsValue;
   Obj: IGpJsObject;
   Prop: TGpJsProperty;
-  I: Integer;
   SeenHint: string;
 
 begin
@@ -349,7 +348,6 @@ begin
     end;
     W := TGpJsValue.MakeUndefined;
     Check(W.IsUndefined, 'value record sanity');
-    I := 0;
   finally
     Env := nil;
     Realm.Free;

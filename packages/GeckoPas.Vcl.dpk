@@ -18,6 +18,9 @@ package GeckoPas.Vcl;
 requires
   rtl,
   vcl,
+  vclimg,
+  Skia.Package.RTL,
+  Skia.Package.VCL,
   GeckoPas;
 
 contains

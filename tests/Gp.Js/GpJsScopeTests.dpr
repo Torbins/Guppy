@@ -133,7 +133,6 @@ begin
     Check(Heap.RegisteredCount = 1, 'unrooted child scope and its object reclaimed');
     Check(Heap.IsRegistered(HParent.GCSelf), 'rooted parent survives');
     HChild := nil;
-    HObj := nil; // reclaimed: never touch again
     Heap.RemoveRoot(HParent);
     Heap.CollectAll;
     Check(Heap.RegisteredCount = 0, 'parent reclaimed after unroot');

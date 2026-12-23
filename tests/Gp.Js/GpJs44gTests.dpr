@@ -102,9 +102,6 @@ begin
   end;
 end;
 
-var
-  DummyUnused: Integer;
-
 begin
   ReportMemoryLeaksOnShutdown := True;
 

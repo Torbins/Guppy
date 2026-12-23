@@ -163,7 +163,6 @@ begin
   TRh := ARadius[2]; TRv := ARadius[3];
   BRh := ARadius[4]; BRv := ARadius[5];
   BLh := ARadius[6]; BLv := ARadius[7];
-  CX := 0; CY := 0; RX := 0; RY := 0;
   if (AX < L + TLh) and (AY < T + TLv) then
   begin CX := L + TLh; CY := T + TLv; RX := TLh; RY := TLv; end
   else if (AX >= Rr - TRh) and (AY < T + TRv) then
@@ -1133,12 +1132,10 @@ var
   Col: TGpRgba;
   L, T, RT, B: Double;
   WT, WR, WB, WL: Integer;
-  I, Steps, S: Integer;
+  I: Integer;
   StyleV: string;
   SideCol: TGpRgba;
   TLh, TLv, TRh, TRv, BRh, BRv, BLh, BLv: Double;
-  P0, P1: TGpPointF;
-  CX, CY, RX, RY, A0, A1, Ang: Double;
 
   procedure RunLocal(const AX0, AY0, AX1, AY1: Double; const AThick: Integer;
     const AStyleStr: string; const ACol: TGpRgba);
@@ -1694,7 +1691,7 @@ begin
   for I := 0 to High(AItem.DecorationLines) do
   begin
     Line := AItem.DecorationLines[I];
-    var YLine := 0;
+    var YLine: Integer;
     if Line = 'underline' then
       YLine := BaselineY + OffsetPx
     else if Line = 'overline' then

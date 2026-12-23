@@ -55,7 +55,7 @@ type
   strict private
     FWindow: TGpWindow;
   public
-    constructor Create(const AWindow: TGpWindow);
+    constructor Create(const AWindow: TGpWindow); reintroduce;
     property Window: TGpWindow read FWindow;
   end;
 
@@ -401,13 +401,13 @@ type
     function GetOnClose: TGpEventHandler;
     procedure SetOnClose(const AValue: TGpEventHandler);
   public
-    constructor Create(const AOptions: TGpCloseWatcherOptions);
+    constructor Create(const AOptions: TGpCloseWatcherOptions); reintroduce;
     procedure RequestClose;
     procedure Close;
     { WebIDL destroy(): deactivates the watcher (no events fire). This is
       a plain method shadowing the destructor name; Free still runs the
       inherited destructor. }
-    procedure Destroy;
+    procedure Destroy; reintroduce;
     property OnCancel: TGpEventHandler read GetOnCancel write SetOnCancel;
     property OnClose: TGpEventHandler read GetOnClose write SetOnClose;
   end;
@@ -448,7 +448,7 @@ type
     procedure SetOnDispose(const AValue: TGpEventHandler);
   public
     constructor Create(const AUrl, AKey, AId: string; const AIndex: Int64;
-      const ASameDocument: Boolean; const AState: TObject = nil);
+      const ASameDocument: Boolean; const AState: TObject = nil); reintroduce;
     { Engine-side resync: mirror the latest session snapshot into this view
       object so references handed out by TGpNavigation.Entries/CurrentEntry
       stay valid across resyncs (no free/recreate churn). Not a WebIDL
@@ -486,7 +486,7 @@ type
     FSameDocument: Boolean;
   public
     constructor Create(const AUrl, AKey, AId: string; const AIndex: Int64;
-      const ASameDocument: Boolean);
+      const ASameDocument: Boolean); reintroduce;
     property Url: string read FUrl;
     property Key: string read FKey;
     property Id: string read FId;
@@ -522,7 +522,7 @@ type
   public
     constructor Create(const ANavigationType: string;
       const AFrom: TGpNavigationHistoryEntry;
-      const ATo: TGpNavigationDestination);
+      const ATo: TGpNavigationDestination); reintroduce;
     property NavigationType: string read FNavigationType;
     property From: TGpNavigationHistoryEntry read FFrom;
     // WebIDL `to` is a Delphi reserved word; the conformance test maps it.
@@ -566,7 +566,7 @@ type
       const ADestSameDocument: Boolean; ACanIntercept: Boolean): Boolean;
     procedure RunTraverse(const ADelta: Integer);
   public
-    constructor Create;
+    constructor Create; reintroduce;
     destructor Destroy; override;
     procedure InstallSessionNavigation(const ASnapshot: TGpNavigationSnapshotProc;
       const ACanGoBack, ACanGoForward: TGpNavigationCanGoProc;
@@ -637,7 +637,7 @@ type
     function GetOnPriorityChange: TGpEventHandler;
     procedure SetOnPriorityChange(const AValue: TGpEventHandler);
   public
-    constructor Create;
+    constructor Create; reintroduce;
     // TaskSignal._any: staged - nil until the scheduler lands.
     class function Any(const ASignals: TArray<TGpAbortSignal>;
       const AInit: string = ''): TGpTaskSignal; static;
@@ -747,7 +747,7 @@ type
     procedure UntrackTimer(AHandle: Integer);
     function WindowMediaContext: TGpMediaContext;
   public
-    constructor Create(const ADocument: TGpDocument);
+    constructor Create(const ADocument: TGpDocument); reintroduce;
     destructor Destroy; override;
     property Window: TGpWindowProxy read FWindowProxy;
     property Self: TGpWindowProxy read FWindowProxy;
@@ -1203,7 +1203,7 @@ begin
   // Strip ASCII whitespace (HTML atob step).
   S := '';
   for var C in AInput do
-    if not (C in [#9, #10, #12, #13, #32]) then
+    if not CharInSet(C, [#9, #10, #12, #13, #32]) then
       S := S + C;
   N := Length(S);
   if (N mod 4) = 1 then
@@ -1376,9 +1376,9 @@ begin
   I := 1;
   while (I <= Length(AValue)) and (AValue[I] <> ':') do
   begin
-    if (I = 1) and not (AValue[I] in ['a'..'z', 'A'..'Z']) then
+    if (I = 1) and not CharInSet(AValue[I], ['a'..'z', 'A'..'Z']) then
       Exit; // the scheme must start with an ASCII alpha
-    if not (AValue[I] in ['a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.']) then
+    if not CharInSet(AValue[I], ['a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.']) then
       Exit; // invalid character: parse failure
     Scheme := Scheme + AValue[I];
     Inc(I);
@@ -1493,7 +1493,7 @@ begin
       value must be a 16-bit unsigned integer. }
     NumStr := '';
     for I := 1 to Length(AValue) do
-      if AValue[I] in ['0'..'9'] then
+      if CharInSet(AValue[I], ['0'..'9']) then
         NumStr := NumStr + AValue[I]
       else
         Break;
@@ -2568,7 +2568,6 @@ var
   Ev: TGpNavigateEvent;
 begin
   // True when the navigation must abort: prevented or intercepted.
-  Result := False;
   FLastDestination.Free;
   FLastDestination := TGpNavigationDestination.Create(ADestUrl, ADestKey,
     ADestKey, ADestIndex, ADestSameDocument);

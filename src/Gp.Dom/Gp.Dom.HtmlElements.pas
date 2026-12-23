@@ -1009,7 +1009,7 @@ type
     function GetClear: string;
     procedure SetClear(const AValue: string);
   public
-    property Clear: string read GetClear write SetClear;
+    property Clear_: string read GetClear write SetClear;
     function GetIsPaddingForEmptyEditor: Boolean;
     property IsPaddingForEmptyEditor: Boolean read GetIsPaddingForEmptyEditor;
     function GetIsPaddingForEmptyLastLine: Boolean;
@@ -7246,7 +7246,6 @@ var
   Doc: TGpDocument;
   ForId: string;
 begin
-  Result := nil;
   ForId := GetAttributeOrDefault('for', '');
   if ForId <> '' then
   begin
@@ -8711,7 +8710,6 @@ function TGpHTMLTableRowElement.GetSectionRowIndex: Integer;
 var
   Anc: TGpNode;
 begin
-  Result := -1;
   Anc := Parent;
   while (Anc <> nil) and not (IsHtmlNamedNode(Anc, 'tbody') or
         IsHtmlNamedNode(Anc, 'thead') or IsHtmlNamedNode(Anc, 'tfoot')) do

@@ -763,7 +763,6 @@ function TGpBrowsingContext.ResolveInputUrl(const AInput: string; out AUrl: TGpU
 var
   Base: TGpUrl;
 begin
-  Result := False;
   if TGpUrl.TryParse(GetUrl, Base) and TGpUrl.TryResolve(Base, AInput, AUrl) then
     Exit(True);
   Result := TGpUrl.TryParse(AInput, AUrl);

@@ -147,6 +147,7 @@ implementation
 
 uses
   System.DateUtils,
+  System.TimeSpan,
   System.Math,
   System.SysUtils,
   Gp.Base,
@@ -482,7 +483,6 @@ var
   Obj: IGpJsObject;
   V: TGpJsValue;
   HasValue, HasWritable, HasGet, HasSet: Boolean;
-  N: Double;
 begin
   ADesc := Default(TGpJsPropertyDescriptor);
   Result := False;
@@ -548,7 +548,6 @@ begin
       ADesc.Setter := V;
     end;
   end;
-  N := 0;
   Result := True;
 end;
 
@@ -583,7 +582,6 @@ var
   N: string;
   S: TGpJsValue;
 begin
-  Result := AObj.IsExtensible;
   AObj.SetExtensible(False);
   Names := AObj.PropertyNames;
   for N in Names do
@@ -724,7 +722,6 @@ var
   Got: Boolean;
 begin
   HasOrig := GpJsTakePendingThrow(Orig);
-  Got := False;
   CallOk := False;
   Dummy := TGpJsValue.MakeUndefined;
   try
@@ -3032,7 +3029,7 @@ begin
     var
       S: string;
       SearchObj: IGpJsObject;
-      ReplaceFnVal, RV: TGpJsValue;
+      RV: TGpJsValue;
       Search, ReplStr, Matched, FuncRes: string;
       AtPos: Integer;
       ReplArgs: TArray<TGpJsValue>;
@@ -4176,7 +4173,6 @@ begin
       out AResult: TGpJsValue): Boolean
     var
       O: IGpJsObject;
-      OutObj: IGpJsObject;
       Items: TArray<TGpJsValue>;
       ArgVal, V: TGpJsValue;
       Len, I, Count: Int64;
@@ -4782,7 +4778,7 @@ begin
       O: IGpJsObject;
       Len, I, Start, DeleteCount, InsertCount: Int64;
       D: Double;
-      Items, Deleted: TArray<TGpJsValue>;
+      Deleted: TArray<TGpJsValue>;
       V: TGpJsValue;
     begin
       AResult := TGpJsValue.MakeUndefined;
@@ -4791,7 +4787,6 @@ begin
       if not ToLength(O, Len) then
         Exit(False);
       Start := 0;
-      DeleteCount := 0;
       InsertCount := 0;
       if Length(AArgs) > 0 then
       begin
@@ -5277,7 +5272,7 @@ end;
 
 procedure TJsJsonParser.SkipWs;
 begin
-  while (P <= Length(S)) and (S[P] in [' ', #9, #10, #13]) do
+  while (P <= Length(S)) and CharInSet(S[P], [' ', #9, #10, #13]) do
     Inc(P);
 end;
 
@@ -5634,7 +5629,6 @@ var
   Obj: IGpJsObject;
   S: string;
   I: Integer;
-  Found: Boolean;
 begin
   AOut := '';
   AUndefined := False;
@@ -6184,10 +6178,8 @@ begin
       I: Integer;
       Stringifier: TJsJsonStringifier;
       SpaceVal: TGpJsValue;
-      D: Double;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      Result := True;
       ReplacerVal := TGpJsValue.MakeUndefined;
       List := nil;
       var HasReplacerFnFlag := False;
@@ -7206,8 +7198,6 @@ var
   end;
 
 var
-  MapDataInit: TJsMapData;
-  SetDataInit: TJsSetData;
   WeakMapProto, WeakSetProto: IGpJsObject;
   EntriesFnVal: TGpJsValue;
 begin
@@ -7219,10 +7209,6 @@ begin
     var
       O: IGpJsObject;
       D: TJsMapData;
-      Items: TArray<TGpJsValue>;
-      EntryObj: IGpJsObject;
-      K, V: TGpJsValue;
-      Idx: Integer;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not (TryAsObj(AThis, O) and (O.Prototype = Self.FMapProto) and
@@ -7284,8 +7270,6 @@ begin
     var
       O: IGpJsObject;
       D: TJsSetData;
-      Items: TArray<TGpJsValue>;
-      V: TGpJsValue;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not (TryAsObj(AThis, O) and (O.Prototype = Self.FSetProto) and
@@ -7339,10 +7323,6 @@ begin
     var
       O: IGpJsObject;
       D: TJsWeakMapData;
-      Items: TArray<TGpJsValue>;
-      EntryObj, KeyObj: IGpJsObject;
-      K, V2: TGpJsValue;
-      Idx: Integer;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(AThis, O) then
@@ -7405,9 +7385,6 @@ begin
     var
       O: IGpJsObject;
       D: TJsWeakSetData;
-      Items: TArray<TGpJsValue>;
-      V2: TGpJsValue;
-      KeyObj: IGpJsObject;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(AThis, O) then
@@ -7452,8 +7429,6 @@ begin
   AddWeakSetMethods(WeakSetProto);
   WeakSetProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
     TGpJsValue.MakeString('WeakSet'), True, False, True);
-  MapDataInit := nil;
-  SetDataInit := nil;
 end;
 
 function RegExpCompiledOf(const AThis: TGpJsValue;
@@ -7689,7 +7664,6 @@ procedure TGpJsBuiltins.InstallRegExp;
           Compiled: TGpJsRegExp;
           O: IGpJsObject;
           P: TGpJsProperty;
-          GV: TGpJsValue;
           Flags: string;
         begin
           AResult := TGpJsValue.MakeUndefined;
@@ -8406,9 +8380,6 @@ begin
   AMs := Double.NaN;
   Result := False;
   P := 1;
-  Y := 0;
-  Mo := 1;
-  D := 1;
   H := 0; Mi := 0; Sec := 0; Frac := 0;
   HasTime := False;
   HasTZ := False;
@@ -8711,7 +8682,6 @@ var
 
   function ParseOptionalTimeAndTZ: Boolean;
   begin
-    Result := True;
     H := 0; Mi := 0; Sec := 0;
     IsUTC := False;
     OffsetMin := 0;
@@ -9420,7 +9390,7 @@ end;
 function UriDecode(const AText: string; const AComponent: Boolean;
   out AOut: string): Boolean;
 var
-  I, Cp, H1, H2: Integer;
+  I, H1, H2: Integer;
   Bytes: TArray<Byte>;
   Decoded: string;
 
@@ -9479,11 +9449,9 @@ begin
         AOut := AOut + Decoded;
         Bytes := nil;
       end;
-      Cp := Ord(AText[I]);
       AOut := AOut + AText[I];
       Inc(I);
       // Paired surrogates pass through as-is (next unit loop).
-      Cp := Cp;
     end;
   end;
   if Length(Bytes) > 0 then
@@ -9658,7 +9626,7 @@ var
   CtorVal, SpeciesVal, ResVal: TGpJsValue;
   CtorObj: IGpJsObject;
   SF: TGpJsFunction;
-  ResObj, BufObj: IGpJsObject;
+  ResObj: IGpJsObject;
   Bytes: TArray<Byte>;
 begin
   AResult := TGpJsValue.MakeUndefined;
@@ -9752,17 +9720,13 @@ var
         Bytes: TArray<Byte>;
         J: Int64;
         Num: Double;
-        V: TGpJsValue;
-        ViewObj: IGpJsObject;
       begin
         AResult := TGpJsValue.MakeUndefined;
-        Result := True;
         if not (TryAsObj(AThis, O) and (O.Prototype = KindProto)) then
           Exit(False);
         Arg0 := ArgAt(AArgs, 0);
         BufVal := TGpJsValue.MakeUndefined;
         Offset := 0;
-        LengthElems := 0;
         if TryAsObj(Arg0, SrcObj) and IsArrayBufferObj(SrcObj) then
         begin
           BufVal := Arg0;
@@ -10343,8 +10307,7 @@ var
         Fn: TGpJsFunction;
         Num, MappedNum: Double;
         R: TGpJsValue;
-        Bytes: TArray<Byte>;
-        NewBuf, NewView: TGpJsValue;
+        NewView: TGpJsValue;
         NewObj: IGpJsObject;
       begin
         AResult := TGpJsValue.MakeUndefined;
@@ -10381,8 +10344,7 @@ var
         Num: Double;
         R: TGpJsValue;
         Items: TArray<Double>;
-        Bytes: TArray<Byte>;
-        NewBuf, NewView: TGpJsValue;
+        NewView: TGpJsValue;
         NewObj: IGpJsObject;
       begin
         AResult := TGpJsValue.MakeUndefined;
@@ -10987,7 +10949,6 @@ begin
         AResult := TGpJsValue.MakeUndefined;
         if not ReceiverTypedArray(AThis, O) then
           Exit(False);
-        var Kind := O.GetTypedArrayKind;
         // The kind prototype's constructor property (set by
         // FinishCtor) is the usual answer; fall back to walking
         // the chain.
@@ -11004,7 +10965,6 @@ begin
         end;
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
-        Kind := Kind;
       end, 0),
     TGpJsValue.MakeUndefined, False, True);
   TAP.DefineAccessorByKey(GpJsWellKnownSymbol('toStringTag'),
@@ -11819,7 +11779,6 @@ function TGpJsBuiltins.PromiseCombinator(const AKind: Integer;
     CtorObj: IGpJsObject;
     SelfB: TGpJsBuiltins;
   begin
-    Result := False;
     AResult := TGpJsValue.MakeUndefined;
     Cap := TGpJsPromise.CreateWithProto(FPromiseProto, FEventLoop);
     AResult := TGpJsValue.MakeObject(Cap);
@@ -12054,7 +12013,6 @@ begin
         var
           FinRes, Orig: TGpJsValue;
           FP: TGpJsPromise;
-          OrigCap: TGpJsValue;
         begin
           AResult2 := TGpJsValue.MakeUndefined;
           Orig := ArgAt(AArgs2, 0);
@@ -12138,7 +12096,7 @@ begin
         CtorFunc: TGpJsFunction;
         StoredResolve, StoredReject, Dummy: TGpJsValue;
         ExecFn: TGpJsNativeFunction;
-        ResolveFn, RejectFn: TGpJsFunction;
+        ResolveFn: TGpJsFunction;
         PromiseObj: TGpJsValue;
       begin
         AResult := TGpJsValue.MakeUndefined;
@@ -12224,7 +12182,7 @@ begin
         CtorFunc: TGpJsFunction;
         StoredResolve, StoredReject, Dummy: TGpJsValue;
         ExecFn: TGpJsNativeFunction;
-        ResolveFn, RejectFn: TGpJsFunction;
+        RejectFn: TGpJsFunction;
         PromiseObj: TGpJsValue;
       begin
         AResult := TGpJsValue.MakeUndefined;

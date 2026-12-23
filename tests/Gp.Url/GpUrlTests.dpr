@@ -38,7 +38,6 @@ end;
 var
   U, Base, R: TGpUrl;
   P: TGpUrlParts;
-  Origin: TGpUrlOrigin;
   DU: TGpDataUrl;
   S, Mime, Encoded, Decoded: string;
   B: TBytes;

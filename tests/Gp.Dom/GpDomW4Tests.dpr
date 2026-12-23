@@ -63,6 +63,7 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Create;
+  El := nil;
   try
     El := Doc.CreateElement('div');
 

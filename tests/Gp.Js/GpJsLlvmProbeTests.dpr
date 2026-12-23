@@ -229,8 +229,8 @@ begin
       CheckErr(OrcCreateLLJIT(@JIT, nil), 'LLVMOrcCreateLLJIT');
       Check(JIT <> nil, 'LLJIT created');
       MainDylib := OrcLLJITGetMainJITDylib(JIT);
+      // Transfers ownership of TSM to LLJIT.
       CheckErr(OrcLLJITAddLLVMIRModule(JIT, MainDylib, TSM), 'LLVMOrcLLJITAddLLVMIRModule');
-      TSM := nil; // ownership transferred to LLJIT
       CheckErr(OrcLLJITLookup(JIT, @Addr, PAnsiChar(UTF8String('add1'))), 'LLVMOrcLLJITLookup');
       Check(Addr <> 0, 'add1 address resolved');
 

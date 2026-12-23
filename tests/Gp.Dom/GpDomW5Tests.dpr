@@ -87,6 +87,43 @@ var
 
 begin
   ReportMemoryLeaksOnShutdown := True;
+  UV := nil;
+  NV := nil;
+  MV := nil;
+  Sum := nil;
+  Prod := nil;
+  Min := nil;
+  Max := nil;
+  Neg := nil;
+  Inv := nil;
+  Clamp := nil;
+  Color := nil;
+  RGB := nil;
+  HSL := nil;
+  HWB := nil;
+  Lab := nil;
+  LCH := nil;
+  OKLab := nil;
+  OKLCH := nil;
+  KV := nil;
+  Img := nil;
+  UV2 := nil;
+  VRV := nil;
+  TC := nil;
+  TV := nil;
+  MC := nil;
+  Tr := nil;
+  R := nil;
+  R2 := nil;
+  S := nil;
+  Sk := nil;
+  SkX := nil;
+  SkY := nil;
+  P := nil;
+  NA := nil;
+  SPM := nil;
+  SPM2 := nil;
+  El := nil;
   Doc := TGpDocument.Create;
   try
     El := Doc.CreateElement('div');

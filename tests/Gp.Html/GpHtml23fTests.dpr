@@ -69,7 +69,6 @@ const
 var
   Doc: TGpDocument;
   Svg, Math, E, Inside, Breakout, Cloned: TGpElement;
-  S: string;
   Attr: TGpAttr;
 
 begin

@@ -669,10 +669,7 @@ begin
     finally
       Env := nil;
       Bindings.Free;
-      Bindings := nil;
       Realm.Free;
-      Realm := nil;
-      Doc := nil; // owned by Ctx49
     end;
   finally
     Ctx49.Free;

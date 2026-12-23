@@ -724,13 +724,12 @@ end;
 // Numbers (NaN makes every relational false). False = threw.
 function Compare(const A, B: TGpJsValue; const Op: string; var ResultValue: Boolean): Boolean;
 var
-  PrimL, PrimR, NumL, NumR, Big, OtherBig, FloorBig: TGpJsValue;
-  BigIsLeft, Less, Equal, Greater, Integral, SwapTmp: Boolean;
+  PrimL, PrimR, NumL, NumR, Big, OtherBig: TGpJsValue;
+  BigIsLeft, Less, Equal, Greater, SwapTmp: Boolean;
   Cmp: Integer;
   Num: Double;
 begin
   ResultValue := False;
-  Result := True;
   if (Op = '>') or (Op = '<=') then
   begin
     if not JsToPrimitive(B, gpJsHintNumber, PrimR) then
@@ -1684,7 +1683,6 @@ var
   Rem: TGpJsValue;
 begin
   AResult := TGpJsValue.MakeUndefined;
-  Result := True;
   if AOp = '+' then
     Result := GpJsBigIntAdd(ALeft, ARight, AResult)
   else if AOp = '-' then
@@ -3407,7 +3405,6 @@ var
   V: TGpJsValue;
   Ok: Boolean;
 begin
-  Ok := False;
   V := TGpJsValue.MakeUndefined;
   try
     Ok := EvalNode(Node, Env, V);
@@ -4056,7 +4053,7 @@ function ExecLoop(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   const ALabel: string; out Completion: TGpJsCompletion): Boolean;
 var
   C, InitC: TGpJsCompletion;
-  CondVal, Last: TGpJsValue;
+  Last: TGpJsValue;
   BodyNode: TGpJsNode;
   Keys: TArray<TGpJsValue>;
   KeyCount, I: Integer;
@@ -4067,9 +4064,6 @@ var
   Name: string;
   IterEnv, ExecEnv: IGpJsEnvironment;
   SrcVal: TGpJsValue;
-  LenNum: Double;
-  Ch: string;
-  P: Integer;
   Prop: TGpJsProperty;
 
 begin
@@ -4493,7 +4487,7 @@ var
   C, FC: TGpJsCompletion;
   ChildEnv: IGpJsEnvironment;
   I, J, StartIdx, DefaultIdx: Integer;
-  DiscVal, TestVal: TGpJsValue;
+  DiscVal: TGpJsValue;
   CatchNode, FinallyNode, CaseNode: TGpJsNode;
   Done: Boolean;
 begin
@@ -4869,7 +4863,6 @@ begin
       Heap.AddRoot(Env);
       RootedEnv := True;
     end;
-    Ok := False;
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
       Ok := ExecStmt(Node, Env, Completion);
@@ -4941,10 +4934,13 @@ begin
   PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
   var PrevStrict2: Boolean;
   PushStrictMode(Node.StrictMode, PrevStrict2);
+  RootedEnv := False;
   try
-    RootedEnv := (Heap <> nil) and Heap.IsRegistered(Env.GCSelf);
-    if RootedEnv then
+    if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
+    begin
       Heap.AddRoot(Env);
+      RootedEnv := True;
+    end;
     try
       Result := ExecStmt(Node, Env, ACompletion);
     except

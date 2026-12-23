@@ -142,7 +142,7 @@ type
 implementation
 
 uses
-  System.Math, System.NetEncoding, Winapi.Windows;
+  System.Character, System.Math, System.NetEncoding, Winapi.Windows;
 
 {$I GpTextBreakTables.inc}
 
@@ -326,7 +326,7 @@ var
   Cps: TArray<Cardinal>;
   Offsets: TArray<Integer>;
   Classes: TArray<TGpGcbClass>;
-  I, J, K, CountRI: Integer;
+  I, K, CountRI: Integer;
   P, C: TGpGcbClass;
   NoBreak: Boolean;
 begin
@@ -390,7 +390,6 @@ begin
       SetLength(Result, Length(Result) + 1);
       Result[High(Result)] := Offsets[I];
     end;
-    J := I; // (kept: boundary index for clarity in staged rules)
   end;
 end;
 
@@ -694,7 +693,6 @@ begin
   if (ACP >= $06F0) and (ACP <= $06F9) then Exit(bcAN);
   if (ACP >= $0590) and (ACP <= $05FF) or ((ACP >= $FB1D) and (ACP <= $FB4F)) then
   begin
-    Cat := TGpUnicode.CategoryOfCodePoint(ACP);
     if (IsNdCP(ACP)) then
       Exit(bcEN);
     Exit(bcR);
@@ -702,7 +700,6 @@ begin
   if ((ACP >= $0600) and (ACP <= $06FF)) or ((ACP >= $0750) and (ACP <= $077F)) or
     ((ACP >= $08A0) and (ACP <= $08FF)) then
   begin
-    Cat := TGpUnicode.CategoryOfCodePoint(ACP);
     if IsNdCP(ACP) then
       Exit(bcAN);
     if IsLetterCP(ACP) then
@@ -1074,13 +1071,11 @@ begin
     Best := Faces[0];
     BestStyle := StyleRank(ARequest.Style, Best.Style);
     BestWeight := High(Integer);
-    BestStretch := 0;
     for J := 0 to High(WOrder) do
       if WOrder[J] = Best.Weight then
         BestWeight := J;
     if BestWeight = High(Integer) then
       BestWeight := 100 + Abs(Best.Weight - ARequest.Weight);
-    BestStretch := 0;
     StretchDiff := Abs(Best.StretchPct - ARequest.StretchPct);
     BestStretch := Trunc(StretchDiff * 10);
     for I := 1 to High(Faces) do

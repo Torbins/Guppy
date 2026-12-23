@@ -202,13 +202,11 @@ procedure RunBreakConformance(const AFileName: string; const AGrapheme: Boolean;
 var
   Lines: TStringList;
   LI, TI, CPIdx: Integer;
-  Line, Toks, Text: string;
+  Line, Text: string;
   Cps: TArray<Cardinal>;
-  Offsets: TArray<Integer>;
   Expected: TArray<Integer>;
   Actual: TArray<Integer>;
   Hex: string;
-  Code: Integer;
   CP: Cardinal;
   Pass, Total: Integer;
 begin

@@ -64,7 +64,6 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
   Scope := TGpJsScope.Create;
-  Fn := nil;
   try
     Scope.Define('x', TGpJsValue.MakeNumber(42));
     SetLength(Params, 2);
@@ -128,12 +127,10 @@ begin
     Check(Heap.RegisteredCount = 2, 'unrooted closure cycle reclaimed');
     Check(Heap.IsRegistered(HRootFn.GCSelf), 'rooted closure survives');
     HScope := nil;
-    HFn := nil; // reclaimed: never touch again
     Heap.RemoveRoot(HRootScope);
     Heap.CollectAll;
     Check(Heap.RegisteredCount = 0, 'rooted pair reclaimed after unroot');
     HRootScope := nil;
-    HRootFn := nil;
   finally
     GpJsPopGCHeap(PrevHeap);
     Heap.Free;

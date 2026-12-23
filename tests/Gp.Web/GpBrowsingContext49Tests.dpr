@@ -419,7 +419,6 @@ begin
       Check(Ctx.FindByName('kid') = nil, 'removed frame context freed');
       Check(FrameEl.ContentDocument = nil, 'frame detached contentDocument');
       FrameEl.Free; // caller-owned after removal
-      FrameEl := nil;
 
       // ---------- target + window.open ----------
       Nav := Ctx.Navigate('http://example.test/links');

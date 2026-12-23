@@ -138,6 +138,7 @@ uses
   System.Math,
   System.Generics.Collections,
   Gp.Base,
+  Gp.Collections,
   Gp.Events,
   Gp.Js.Builtins,
   Gp.Js.Functions,
@@ -4097,7 +4098,6 @@ end;
 procedure TGpJsDomBindingState.BuildUrlTypes;
 var
   URLCtor, ParamsCtor: IGpJsObject;
-  Obj: IGpJsObject;
   PropName: string;
 
   function UrlSetterFor(const AProp: string): TGpJsNativeFunc;
@@ -5315,16 +5315,12 @@ begin
         if ObjPropOf(Input, 'method', Pv) and Pv.IsString then
           MethodStr := Pv.StringValue;
         if ObjPropOf(Input, 'headers', Pv) then
-        begin
           // Fill now, init headers below replace when present.
-          FillOk := FillHeaders(Pv, Req.Headers);
-          if not FillOk then
-            FillOk := True;
-        end;
+          FillHeaders(Pv, Req.Headers);
         if ObjPropOf(Input, 'body', Pv) and not Pv.IsNullish then
         begin
           HasBody := True;
-          FillOk := BytesFromValue(Pv, BodyBytes);
+          BytesFromValue(Pv, BodyBytes);
         end;
       end
       else if not JsToString(Input, UrlStr) then
@@ -5393,7 +5389,6 @@ begin
       Req.Url := Href;
       Req.Method := MethodStr;
       Req.Body := BodyBytes;
-      FillOk := False;
       if Assigned(FFetchHandler) then
         FillOk := FFetchHandler(Req, Resp)
       else
@@ -5774,8 +5769,6 @@ begin
   DefGetter(FMqlProto, 'media',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
-    var
-      H: TMqlHolder;
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
@@ -5785,7 +5778,6 @@ begin
         AResult := TGpJsValue.MakeString(TMqlHolder(DataOf(AThis)).Query)
       else
         Result := ThrowNamed('TypeError', 'Illegal invocation');
-      H := nil;
     end);
   DefGetter(FMqlProto, 'matches',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -5917,7 +5909,7 @@ begin
       Obj: IGpJsObject;
       H: TEventHolder;
       TypeStr: string;
-      Bubbles, Cancelable, Composed: Boolean;
+      Bubbles, Cancelable: Boolean;
       DetailVal: TGpJsValue;
     begin
       AResult := TGpJsValue.MakeUndefined;
@@ -5935,13 +5927,13 @@ begin
         Exit(ThrowNamed('TypeError', 'Illegal invocation'));
       Bubbles := False;
       Cancelable := False;
-      Composed := False;
       DetailVal := TGpJsValue.MakeNull;
       if Length(AArgs) > 1 then
       begin
         Bubbles := ObjBoolProp(ArgAt(AArgs, 1), 'bubbles', False);
         Cancelable := ObjBoolProp(ArgAt(AArgs, 1), 'cancelable', False);
-        Composed := ObjBoolProp(ArgAt(AArgs, 1), 'composed', False);
+        // Read the option even though composed dispatch isn't used here yet.
+        ObjBoolProp(ArgAt(AArgs, 1), 'composed', False);
         if ObjPropOf(ArgAt(AArgs, 1), 'detail', DetailVal) then
           DetailVal := DetailVal
         else

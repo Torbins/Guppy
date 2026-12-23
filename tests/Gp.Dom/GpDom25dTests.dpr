@@ -162,7 +162,6 @@ begin
     DetachedEl.AppendChild(Detached); // ownerless destination keeps existing ownerDocument
     Check(Detached.OwnerDocument = Doc, 'ownerDocument preserved in ownerless detached tree');
     DetachedEl.Free; // Clear frees appended child
-    Detached := nil;
   finally
     Root.Free;
   end;
@@ -537,7 +536,7 @@ end;
 
 procedure TestRangeNodesAndSelection;
 var
-  Root, Span, Bold: TGpElement;
+  Root, Span: TGpElement;
   FirstText, LastText: TGpNode;
   R: TGpRange;
   Frag: TGpDocumentFragment;
@@ -685,7 +684,6 @@ var
   TextNode: TGpNode;
   R: TGpRange;
   Other: TGpRange;
-  StartContents, EndContents: TGpRangePoint;
 begin
   Root := TGpElement.Create('div');
   TextNode := TGpText.Create('Hello world');

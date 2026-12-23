@@ -817,6 +817,7 @@ begin
     end;
 
     // ---- same-document push + updateCurrentEntry ----
+    StateA := nil;
     Ctx := TGpBrowsingContext.Create(Loader);
     try
       Ctx.Navigate('http://example.test/a');

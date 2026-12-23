@@ -266,7 +266,6 @@ begin
   finally
     Client.Free;
     Sink := nil;
-    SinkObj := nil;
   end;
 end;
 

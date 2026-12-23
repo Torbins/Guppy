@@ -1304,7 +1304,7 @@ var
 
   function RootFontSizePx: Double;
   var
-    Top, N: TGpNode;
+    Top: TGpNode;
     TopStyle: TGpComputedStyle;
     Px: Double;
   begin

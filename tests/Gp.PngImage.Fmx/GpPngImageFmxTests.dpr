@@ -68,9 +68,9 @@ begin
     Check(Length(Png) >= 8, 'PNG length');
     Check((Byte(Png[1]) = $89) and (Byte(Png[2]) = $50) and (Byte(Png[3]) = $4E) and (Byte(Png[4]) = $47) and
           (Byte(Png[5]) = $0D) and (Byte(Png[6]) = $0A) and (Byte(Png[7]) = $1A) and (Byte(Png[8]) = $0A), 'PNG signature');
-    Check(Pos('IHDR', Png) > 0, 'IHDR chunk');
-    Check(Pos('IDAT', Png) > Pos('IHDR', Png), 'IDAT after IHDR');
-    Check(Pos('IEND', Png) > Pos('IDAT', Png), 'IEND after IDAT');
+    Check(Pos(RawByteString('IHDR'), Png) > 0, 'IHDR chunk');
+    Check(Pos(RawByteString('IDAT'), Png) > Pos(RawByteString('IHDR'), Png), 'IDAT after IHDR');
+    Check(Pos(RawByteString('IEND'), Png) > Pos(RawByteString('IDAT'), Png), 'IEND after IDAT');
     Check((Byte(Png[Length(Png) - 3]) = $AE) and (Byte(Png[Length(Png) - 2]) = $42) and
           (Byte(Png[Length(Png) - 1]) = $60) and (Byte(Png[Length(Png) - 0]) = $82), 'IEND CRC 0xAE426082');
 

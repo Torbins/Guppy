@@ -58,6 +58,7 @@ implementation
 
 uses
   System.Generics.Collections,
+  System.NetConsts,
   Gp.TextEncoding;
 
 type

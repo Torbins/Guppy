@@ -54,7 +54,7 @@ type
     function IDiv(const AValue: TObject): TGpCSSNumericValue;
     function Min(const AValues: TArray<TObject>): TGpCSSNumericValue;
     function Max(const AValues: TArray<TObject>): TGpCSSNumericValue;
-    function Equals(const AValues: TArray<TObject>): Boolean;
+    function Equals(const AValues: TArray<TObject>): Boolean; reintroduce;
     function ToUnit(const AUnit: string): TGpCSSUnitValue;
     function ToSum(const AUnits: TArray<string>): TGpCSSMathSum;
     function Type_: TGpCSSNumericType;

@@ -69,7 +69,7 @@ type
     { ALoader <> nil: the core borrows it — the caller owns it, keeps it
       alive past this control, and its own policy applies (no drive roots
       are added); nil: the core owns a fresh loader. }
-    constructor Create(AOwner: TComponent; const ALoader: TGpLoader); overload;
+    constructor Create(AOwner: TComponent; const ALoader: TGpLoader); reintroduce; overload;
     destructor Destroy; override;
     function Navigate(const AUrl: string): Boolean;
     function LoadHTML(const AHtml: string; const ABaseUrl: string = ''): Boolean;

@@ -267,7 +267,6 @@ begin
   for I := 0 to High(AItem.DecorationLines) do
   begin
     Line := AItem.DecorationLines[I];
-    Y := Baseline;
     if Line = 'underline' then
     begin
       if AItem.UnderlineOffsetPx > 0 then

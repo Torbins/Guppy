@@ -337,10 +337,9 @@ end;
 function SplitColorArgs(const AInner: string; out AParts: TArray<string>; out AAlpha: string; out AHasAlpha: Boolean): Boolean;
 var
   S, T: string;
-  I, SlashPos: Integer;
+  SlashPos: Integer;
   Tokens: TArray<string>;
 begin
-  Result := False;
   AParts := nil;
   AAlpha := '';
   AHasAlpha := False;

@@ -73,15 +73,13 @@ var
   Found: TGpTree;
   SpanA: TArray<Integer>;
   Span: TGpSpan<Integer>;
-  Sum, V, BomLen: Integer;
-  VStr: string;
+  Sum, V: Integer;
   Size, Size2: TGpSize;
   Pt, Pt2: TGpPoint;
   Rect: TGpRect;
   Color: TGpRgba;
   ColorCard: Cardinal;
   Bytes: TBytes;
-  Guid: TGUID;
   D: Double;
 
 procedure TGpTreeTestNode.AddChild(const AChild: TGpTree);

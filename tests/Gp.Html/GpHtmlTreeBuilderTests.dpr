@@ -60,7 +60,7 @@ begin
 end;
 
 var
-  Doc, B, BR, A, P, TextNode: TGpNode;
+  Doc, B, BR, P: TGpNode;
   Attr: string;
 
 begin

@@ -48,7 +48,7 @@ end;
 var
   Heap: TGpJsGCHeap;
   PrevHeap: TGpJsGCHeap;
-  Root, Young1, Orphan, OldSrc, Young3, YoungObj, Tmp: TGpJsObject;
+  Root, Young1, OldSrc, Young3, YoungObj: TGpJsObject;
   RootScope: TGpJsScope;
   V: TGpJsValue;
   I, Reclaimed, Before: Integer;
@@ -89,7 +89,7 @@ begin
     Root := TGpJsObject.Create;
     Young1 := TGpJsObject.Create;
     Root.SetProperty('y', TGpJsValue.MakeObject(Young1));
-    Orphan := TGpJsObject.Create;
+    TGpJsObject.Create; // unrooted; owned by the heap
     Check(Heap.GenerationOf(Root) = 0, 'root starts young');
     Check(Heap.GenerationOf(Young1) = 0, 'child starts young');
     Heap.AddRoot(Root);
@@ -98,7 +98,6 @@ begin
     Check(Heap.GenerationOf(Root) = 1, 'root promoted');
     Check(Heap.GenerationOf(Young1) = 1, 'rooted young promoted');
     Check(Heap.YoungCount = 0, 'no young left after minor');
-    Orphan := nil; // reclaimed: never touch again
 
     // ---- remembered set: old source (unrooted) keeps young alive ----
     OldSrc := TGpJsObject.Create;
@@ -113,13 +112,11 @@ begin
     Check(Heap.GenerationOf(Young3) = 1,
       'young stored into old survives via remembered set');
     Check(Heap.IsRegistered(OldSrc), 'old source untouched by minor');
-    Reclaimed := Heap.CollectAll;
+    Heap.CollectAll;
     // (No IsRegistered on the reclaimed pair: TObject-keyed lookup
     // would hash through the freed instance.)
     Check(Heap.RegisteredCount = 2, 'major reclaims old source pair');
     Check(Heap.IsRegistered(Root), 'rooted pair survives major');
-    OldSrc := nil;
-    Young3 := nil;
 
     // ---- scope define barrier ----
     RootScope := TGpJsScope.Create(nil);
@@ -129,20 +126,16 @@ begin
     YoungObj := TGpJsObject.Create;
     RootScope.Define('y', TGpJsValue.MakeObject(YoungObj)); // barrier store
     Heap.RemoveRoot(RootScope);
-    Reclaimed := Heap.CollectYoung;
+    Heap.CollectYoung;
     Check(Heap.GenerationOf(YoungObj) = 1,
       'young bound in old scope survives via remembered set');
-    Reclaimed := Heap.CollectAll;
+    Heap.CollectAll;
     Check(Heap.RegisteredCount = 2, 'major reclaims scope pair');
-    RootScope := nil;
-    YoungObj := nil;
 
     Heap.RemoveRoot(Root);
     Reclaimed := Heap.CollectAll;
     Check(Reclaimed = 2, 'rooted pair reclaimed at end');
     Check(Heap.RegisteredCount = 0, 'heap empty');
-    Root := nil;
-    Young1 := nil;
   finally
     GpJsPopGCHeap(PrevHeap);
     Heap.Free;
@@ -154,8 +147,7 @@ begin
   try
     Heap.YoungThreshold := 8;
     for I := 1 to 20 do
-      Tmp := TGpJsObject.Create; // pool-owned; local overwritten
-    Tmp := nil;
+      TGpJsObject.Create; // owned by the heap
     Check(Heap.YoungCount = 20, 'twenty young accumulated');
     Reclaimed := Heap.CollectIfNeeded;
     Check(Reclaimed = 20, 'threshold minor reclaims garbage');

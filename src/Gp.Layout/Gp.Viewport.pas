@@ -31,7 +31,7 @@ interface
 
 uses
   System.SysUtils, System.Math, System.Generics.Collections,
-  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry;
+  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry, Gp.Collections;
 
 const
   GpViewportUnitVersion = 1;
@@ -176,7 +176,7 @@ type
     FAngle: Integer;
     FOnChange: TGpEventHandler;
   public
-    constructor Create;
+    constructor Create; reintroduce;
     property Type_: string read FType_;
     property Angle: Integer read FAngle;
     property OnChange: TGpEventHandler read FOnChange write FOnChange;
@@ -195,7 +195,7 @@ type
     FLuminance: TGpScreenLuminance;
     FOnChange: TGpEventHandler;
   public
-    constructor Create;
+    constructor Create; reintroduce;
     destructor Destroy; override;
     property AvailWidth: Integer read FAvailWidth;
     property AvailHeight: Integer read FAvailHeight;
@@ -222,7 +222,7 @@ type
     FScale: Double;
     FOnResize, FOnScroll, FOnScrollEnd: TGpEventHandler;
   public
-    constructor Create;
+    constructor Create; reintroduce;
     property OffsetLeft: Double read FOffsetLeft;
     property OffsetTop: Double read FOffsetTop;
     property PageLeft: Double read FPageLeft;

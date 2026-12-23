@@ -63,7 +63,7 @@ end;
 
 function FragHas(const Src, Ctx, ChildName: string): Boolean;
 var
-  D, R: TGpNode;
+  D: TGpNode;
 begin
   D := TGpHtmlTreeBuilder.BuildFragment(Src, Ctx);
   try

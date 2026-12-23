@@ -338,7 +338,6 @@ var
   Path: string;
 begin
   AText := '';
-  Result := False;
   if FIncludeCache.TryGetValue(AName, AText) then
     Exit(AText <> '');
   Path := TPath.Combine(TPath.Combine(FRoot, 'harness'), AName);
@@ -398,7 +397,6 @@ var
   R: TGpJsEvalResult;
   ParseRes: TGpJsParseResult;
   Src: string;
-  Caught: TGpJsValue;
   CheckSrc: string;
 begin
   ADetail := '';

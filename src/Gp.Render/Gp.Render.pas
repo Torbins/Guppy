@@ -18,7 +18,7 @@ unit Gp.Render;
 interface
 
 uses
-  System.SysUtils, System.Math, Gp.Types, Gp.Layout, Gp.Style, Gp.Dom, Gp.Text;
+  System.SysUtils, System.Math, Gp.Types, Gp.Layout, Gp.Style, Gp.Dom, Gp.Text, Gp.Collections;
 
 type
   TGpRenderItemKind = (gpRenderBoxRect, gpRenderBackground, gpRenderBorder,
@@ -1236,23 +1236,32 @@ begin
       Result[I] := Result[I] * Factor;
 end;
 
-function IsLengthToken(const S: string): Boolean;
+function TryParseShadowLength(const S: string; const ARef: Double;
+  out ALength: Double): Boolean;
 var
   V: string;
-  N: Double;
   Code: Integer;
+  IsPercent: Boolean;
 begin
   V := AsciiLowerLocal(Trim(S));
-  Result := False;
-  if V = '0' then Exit(True);
-  if (Length(V) >= 2) and (Copy(V, Length(V) - 1, 2) = 'px') then
-    V := Copy(V, 1, Length(V) - 2)
-  else if (Length(V) > 0) and (V[Length(V)] = '%') then
+  if V = '0' then
+  begin
+    ALength := 0;
+    Exit(True);
+  end;
+  IsPercent := V.EndsWith('%');
+  if IsPercent then
     V := Copy(V, 1, Length(V) - 1)
+  else if V.EndsWith('px') then
+    V := Copy(V, 1, Length(V) - 2)
   else
-    Exit;
-  Val(V, N, Code);
-  Result := Code = 0;
+    Exit(False);
+  Val(V, ALength, Code);
+  if Code <> 0 then
+    Exit(False);
+  if IsPercent then
+    ALength := ALength * ARef / 100;
+  Result := True;
 end;
 
 function ParseShadows(const S: TGpComputedStyle; const ARect: TGpLayoutRect): TArray<TGpRenderItem>;
@@ -1262,7 +1271,7 @@ var
   I, J, NLen: Integer;
   Lens: TArray<Double>;
   ColorTok, TokLow: string;
-  DX, DY, Blur, Spread: Double;
+  DX, DY, Blur, Spread, ShadowLength: Double;
   Inset: Boolean;
 begin
   Result := nil;
@@ -1280,10 +1289,10 @@ begin
       TokLow := AsciiLowerLocal(Toks[J]);
       if TokLow = 'inset' then
         Inset := True
-      else if IsLengthToken(Toks[J]) then
+      else if TryParseShadowLength(Toks[J], ARect.Width, ShadowLength) then
       begin
         SetLength(Lens, Length(Lens) + 1);
-        Lens[High(Lens)] := ParseLengthRef(Toks[J], ARect.Width);
+        Lens[High(Lens)] := ShadowLength;
       end
       else
       begin

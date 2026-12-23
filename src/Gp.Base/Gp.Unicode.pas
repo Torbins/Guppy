@@ -225,7 +225,7 @@ end;
 
 class function TGpUnicode.CategoryOfCodePoint(const ACodePoint: Cardinal): TGpUnicodeCategory;
 begin
-  Result := TCharacter.GetUnicodeCategory(CodePointToString(ACodePoint), 1);
+  Result := Char.GetUnicodeCategory(CodePointToString(ACodePoint), 0);
 end;
 
 class function TGpUnicode.IsLetter(const C: Char): Boolean;
@@ -256,7 +256,7 @@ end;
 
 class function TGpUnicode.IsWhiteSpaceCodePoint(const ACodePoint: Cardinal): Boolean;
 begin
-  Result := TCharacter.IsWhiteSpace(CodePointToString(ACodePoint), 1);
+  Result := Char.IsWhiteSpace(CodePointToString(ACodePoint), 0);
 end;
 
 class function TGpUnicode.IsIDStart(const C: Char): Boolean;
@@ -281,10 +281,10 @@ class function TGpUnicode.IsIDStartCodePoint(const ACodePoint: Cardinal): Boolea
 begin
   // Surrogates ($D800-$DFFF) are not valid Unicode scalar values and are never
   // identifier-start characters. Guard them so ill-formed UTF-16 (a lone
-  // surrogate) cannot make TCharacter.IsLetter raise EArgumentOutOfRangeException.
+  // surrogate) cannot make TCharHelper.IsLetter raise EArgumentOutOfRangeException.
   if (ACodePoint >= $D800) and (ACodePoint <= $DFFF) then
     Exit(False);
-  Result := TCharacter.IsLetter(CodePointToString(ACodePoint), 1);
+  Result := Char.IsLetter(CodePointToString(ACodePoint), 0);
 end;
 
 class function TGpUnicode.IsIDContinueCodePoint(const ACodePoint: Cardinal): Boolean;
@@ -292,8 +292,8 @@ begin
   // Surrogates are not valid identifier-continue characters either.
   if (ACodePoint >= $D800) and (ACodePoint <= $DFFF) then
     Exit(False);
-  Result := IsIDContinue(CodePointToString(ACodePoint)[1]) or
-    TCharacter.IsLetterOrDigit(CodePointToString(ACodePoint), 1);
+  var Text := CodePointToString(ACodePoint);
+  Result := IsIDContinue(Text[1]) or Char.IsLetterOrDigit(Text, 0);
 end;
 
 class function TGpUnicode.ToUpper(const C: Char): Char;

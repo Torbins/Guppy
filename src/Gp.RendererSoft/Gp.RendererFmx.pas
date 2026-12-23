@@ -253,7 +253,6 @@ begin
     Thick := 1;
   Aabb := ItemAabbFmx(AItem);
   Baseline := Aabb.Top + AItem.FontSizePx * 0.8;
-  Y := Baseline;
   if ALine = 'underline' then
   begin
     if AItem.UnderlineOffsetPx > 0 then

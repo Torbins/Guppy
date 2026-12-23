@@ -331,7 +331,6 @@ begin
     PrevHeap: TGpJsGCHeap;
     CapHeap: TGpJsGCHeap;
   begin
-    PrevHeap := nil;
     CapHeap := nil;
     if R.Capability <> nil then
       CapHeap := R.Capability.GCHeap;

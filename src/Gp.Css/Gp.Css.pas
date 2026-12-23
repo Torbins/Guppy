@@ -652,7 +652,7 @@ type
     function MatchingFaces(const AFont: string): TArray<TGpCssFontFace>;
     procedure FireLoadEvent(const AType: string; const AFaces: TArray<TGpCssFontFace>);
   public
-    constructor Create;
+    constructor Create; reintroduce;
     destructor Destroy; override;
     // Collect faces from @font-face rules in the given sheets (W4).
     // The set owns the faces it creates here (freed with the set);
@@ -1805,7 +1805,6 @@ begin
   if ((C = 'u') or (C = 'U')) and (PeekAt(1) = '+') and
      (IsHexDigit(PeekAt(2)) or (PeekAt(2) = '?')) then
   begin
-    var SaveUR := FPos;
     Inc(FPos, 2); // past u+
     var HexStr := '';
     var Wild := 0;
@@ -1820,14 +1819,12 @@ begin
       Inc(FPos);
     end;
     var URStart, UREnd: Integer;
-    var HasRange := False;
     if (Wild > 0) then
     begin
       // wildcards expand in place: U+4?? = U+0400..U+04FF
       var PaddedStart := HexStr;
       var PaddedEnd := HexStr;
-      var Q := 0;
-      for Q := 1 to Wild do
+      for var Q := 1 to Wild do
       begin
         PaddedStart := PaddedStart + '0';
         PaddedEnd := PaddedEnd + 'F';
@@ -1849,7 +1846,6 @@ begin
           Inc(FPos);
         end;
         UREnd := StrToIntDef('$' + EndHex, 0);
-        HasRange := True;
       end;
     end;
     // The u+<hex/?> pattern alone commits to a unicode-range token;
@@ -10821,7 +10817,6 @@ var
   NF, NT, P: Double;
   CF, CT: TGpColor;
 begin
-  Result := False;
   AResult := '';
   F := Trim(AFrom);
   T := Trim(ATo);

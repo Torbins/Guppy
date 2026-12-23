@@ -149,6 +149,8 @@ begin
   // Element.className: `ClassName` would hide TObject.ClassName (25.h).
   else if SameText(AIface, 'Element') and SameText(AWebIdlName, 'className') then
     Result := 'classnameattr'
+  else if SameText(AIface, 'HTMLBRElement') and SameText(AWebIdlName, 'clear') then
+    Result := 'clear_'
   // `type` is a reserved word; the mutation record field is MutationType.
   else if SameText(AIface, 'MutationRecord') and SameText(AWebIdlName, 'type') then
     Result := 'mutationtype'

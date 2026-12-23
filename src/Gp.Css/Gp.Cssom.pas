@@ -90,8 +90,8 @@ type
     FOnChange: TGpEventHandler;
     procedure SetOnChange(const AValue: TGpEventHandler);
   public
-    constructor Create(const AMedia: string; const AContext: TGpMediaContext); overload;
-    constructor Create(const AMedia: string; AMatches: Boolean); overload;
+    constructor Create(const AMedia: string; const AContext: TGpMediaContext); reintroduce; overload;
+    constructor Create(const AMedia: string; AMatches: Boolean); reintroduce; overload;
     property Media: string read FMedia;
     property Matches: Boolean read FMatches;
     property OnChange: TGpEventHandler read FOnChange write SetOnChange;

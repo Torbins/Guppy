@@ -94,7 +94,7 @@ begin
   Check(Canvas.Pixel(1, 1).G = 255, 'fill rect');
   var Ppm := Canvas.ToPPM;
   Check(Copy(Ppm, 1, 2) = 'P6', 'PPM P6 magic');
-  Check(Pos('2 2' + #10 + '255' + #10, Ppm) > 0, 'PPM header dims/maxval');
+  Check(Pos(RawByteString('2 2'#10'255'#10), Ppm) > 0, 'PPM header dims/maxval');
   Check(Length(Ppm) = Length('P6' + #10 + '2 2' + #10 + '255' + #10) + 12, 'PPM size = header + 2*2*3');
 
   // ---- TGpRendererSoft.Render: empty list -> clear; background fill ----
@@ -134,9 +134,9 @@ begin
   Check((Byte(Png[1]) = $89) and (Byte(Png[2]) = $50) and (Byte(Png[3]) = $4E) and (Byte(Png[4]) = $47) and
         (Byte(Png[5]) = $0D) and (Byte(Png[6]) = $0A) and (Byte(Png[7]) = $1A) and (Byte(Png[8]) = $0A), 'PNG signature');
   // chunk order IHDR .. IDAT .. IEND
-  Check(Pos('IHDR', Png) > 0, 'IHDR chunk');
-  Check(Pos('IDAT', Png) > Pos('IHDR', Png), 'IDAT after IHDR');
-  Check(Pos('IEND', Png) > Pos('IDAT', Png), 'IEND after IDAT');
+  Check(Pos(RawByteString('IHDR'), Png) > 0, 'IHDR chunk');
+  Check(Pos(RawByteString('IDAT'), Png) > Pos(RawByteString('IHDR'), Png), 'IDAT after IHDR');
+  Check(Pos(RawByteString('IEND'), Png) > Pos(RawByteString('IDAT'), Png), 'IEND after IDAT');
   // IEND CRC = 0xAE426082
   Check((Byte(Png[Length(Png) - 3]) = $AE) and (Byte(Png[Length(Png) - 2]) = $42) and
         (Byte(Png[Length(Png) - 1]) = $60) and (Byte(Png[Length(Png) - 0]) = $82), 'IEND CRC 0xAE426082');

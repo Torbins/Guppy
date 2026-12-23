@@ -338,7 +338,7 @@ type
   public
     constructor CreateChildren(ARoot: TGpNode);
     constructor CreateByTagName(ARoot: TGpNode; const ATagName: string);
-    constructor CreateByClassName(ARoot: TGpNode; const AClassName: string);
+    class function CreateByClassName(ARoot: TGpNode; const AClassName: string): TGpHTMLCollection;
     // Descendants of ARoot (tree order) for which APredicate holds (W1).
     constructor CreateByPredicate(ARoot: TGpNode; const APredicate: TGpElementPredicate);
     // First element whose id is AName, else first HTML element of a kind
@@ -550,7 +550,7 @@ type
     procedure SetInnerHTML(const AValue: string);
     procedure SetOuterHTML(const AValue: string);
   public
-    constructor Create(const AKind: TGpNodeKind; const AName: string = ''; const AData: string = '');
+    constructor Create(const AKind: TGpNodeKind; const AName: string = ''; const AData: string = ''); reintroduce;
     destructor Destroy; override;
     function AppendChild(ANode: TGpNode): TGpNode;
     function RemoveChild(ANode: TGpNode): TGpNode;
@@ -3640,11 +3640,11 @@ begin
   FFilter := ATagName;
 end;
 
-constructor TGpHTMLCollection.CreateByClassName(ARoot: TGpNode; const AClassName: string);
+class function TGpHTMLCollection.CreateByClassName(ARoot: TGpNode; const AClassName: string): TGpHTMLCollection;
 begin
-  CreateChildren(ARoot);
-  FMode := gpHTMLCollectByClassName;
-  FFilter := AClassName;
+  Result := CreateChildren(ARoot);
+  Result.FMode := gpHTMLCollectByClassName;
+  Result.FFilter := AClassName;
 end;
 
 function TGpHTMLCollection.BuildSnapshot: TGpElementList;
@@ -4247,7 +4247,6 @@ begin
   // shadow roots). Other node kinds have no innerHTML setter: staged no-op
   // instead of building children under e.g. a text node.
   Target := Self;
-  ContextElement := nil;
   if Kind = gpNodeElement then
   begin
     ContextElement := Self;
@@ -5730,7 +5729,6 @@ end;
 function PointCompare(const A, B: TGpRangePoint): Integer;
 var
   ChildUnderA: TGpNode;
-  ChildUnderB: TGpNode;
   RootA, RootB: TGpNode;
   Ordered: TGpNodeList;
   IndexA, IndexB, I: Integer;
@@ -7879,7 +7877,7 @@ begin
       if Depth > 0 then
         Dec(Depth);
     end
-    else if (Depth = 0) and (C in [' ', #9, #10, #12, #13]) then
+    else if (Depth = 0) and CharInSet(C, [' ', #9, #10, #12, #13]) then
     begin
       if I > Start then
       begin
@@ -7902,7 +7900,6 @@ var
   Sides: array[0..3] of string;
   I: Integer;
 begin
-  Result := False;
   AShorthand := '';
   ASide := -1;
   Sides[0] := 'top';
@@ -9758,7 +9755,7 @@ begin
   Result := '';
   InWS := True; // suppress leading whitespace
   for I := 1 to System.Length(S) do
-    if S[I] in [#9, #10, #12, #13, ' '] then
+    if CharInSet(S[I], [#9, #10, #12, #13, ' ']) then
     begin
       if not InWS then
         Result := Result + ' ';
@@ -10327,7 +10324,6 @@ var
   Init: TGpMouseEventInit;
   Ev: TGpMouseEvent;
 begin
-  Result := True;
   if ATarget = nil then
     Exit(False);
   Init := TGpMouseEventInit.Default;

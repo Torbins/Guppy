@@ -105,15 +105,10 @@ begin
     Check(Heap.IsRegistered(Root) and Heap.IsRegistered(Child), 'rooted pair kept');
     Check(Root.TryGet('child', V) and V.IsObject and
       ((V.ObjectValue as TGpJsObject) = Child), 'rooted child still readable');
-    A := nil;
-    B := nil;
-    CObj := nil; // reclaimed objects: never touch again
     Heap.RemoveRoot(Root);
     Reclaimed := Heap.CollectAll;
     Check(Reclaimed = 2, 'unrooted pair reclaimed');
     Check(Heap.RegisteredCount = 0, 'heap empty after sweep');
-    Root := nil;
-    Child := nil;
   finally
     GpJsPopGCHeap(PrevHeap);
     Heap.Free;
@@ -135,14 +130,10 @@ begin
     Reclaimed := Heap.CollectAll;
     Check(Reclaimed = 2, 'closure/scope cycle reclaimed');
     Check(Heap.IsRegistered(RootFunc), 'rooted closure kept');
-    Scope1 := nil;
-    Func1 := nil; // reclaimed: never touch again
     Heap.RemoveRoot(RootScope);
     Reclaimed := Heap.CollectAll;
     Check(Reclaimed = 2, 'rooted closure reclaimed after unroot');
     Check(Heap.RegisteredCount = 0, 'heap empty after closure sweep');
-    RootScope := nil;
-    RootFunc := nil;
   finally
     GpJsPopGCHeap(PrevHeap);
     Heap.Free;
@@ -165,18 +156,18 @@ begin
     Check(Realm.Heap.RegisteredCount < Before, 'heap shrank');
     CheckExecNum('1 + 2', 3, 'engine works after collect');
     ExecOk('var keep = {x: 41};');
-    Reclaimed := Realm.Heap.CollectAll;
+    Realm.Heap.CollectAll;
     CheckExecNum('keep.x + 1', 42, 'reachable object survives collect');
     // Generator objects survive a collection while suspended.
     ExecOk('function* gen() { yield 1; yield 2; } var g = gen();');
     CheckExecNum('g.next().value', 1, 'generator first yield');
-    Reclaimed := Realm.Heap.CollectAll;
+    Realm.Heap.CollectAll;
     CheckExecNum('g.next().value', 2, 'suspended generator survives collect');
     // 44.c.3: the named-function-expression scope cycle is no longer
     // registry-rooted and is reclaimed once holder is dropped.
     ExecOk('var holder = (function named() { return named; })(); holder = undefined;');
     Before := Realm.Heap.RegisteredCount;
-    Reclaimed := Realm.Heap.CollectAll;
+    Realm.Heap.CollectAll;
     Check(Before - Realm.Heap.RegisteredCount >= 2,
       'named-FE scope cycle reclaimed');
     CheckExecNum('2 + 2', 4, 'engine works after named-FE collect');

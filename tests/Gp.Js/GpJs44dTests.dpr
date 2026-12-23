@@ -209,15 +209,11 @@ begin
       'direct call with undefined this succeeds');
     Check(V.IsObject and ((V.ObjectValue as TGpJsObject) = Realm.GlobalObject),
       'direct call substitutes globalThis');
-    SomeObj := TGpJsObject.Create;
-    try
-      Check(TGpJsEvaluator.CallFunction(F, TGpJsValue.MakeObject(SomeObj), nil, V),
-        'direct call with explicit this succeeds');
-      Check(V.IsObject and ((V.ObjectValue as TGpJsObject) = SomeObj),
-        'direct call keeps explicit this');
-    finally
-      SomeObj := nil; // call-env binding still references it; realm teardown frees it
-    end;
+    SomeObj := TGpJsObject.Create; // owned by the realm's heap
+    Check(TGpJsEvaluator.CallFunction(F, TGpJsValue.MakeObject(SomeObj), nil, V),
+      'direct call with explicit this succeeds');
+    Check(V.IsObject and ((V.ObjectValue as TGpJsObject) = SomeObj),
+      'direct call keeps explicit this');
   finally
     Env := nil;
     Realm.Free;

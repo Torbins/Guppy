@@ -882,7 +882,6 @@ var
   Chunk: TBytes;
   ARead: Integer;
 begin
-  Result := False;
   AText := '';
   SetLength(Chunk, FChunkSize);
   ARead := FReader.Stream.Read(Chunk, 0, Length(Chunk));

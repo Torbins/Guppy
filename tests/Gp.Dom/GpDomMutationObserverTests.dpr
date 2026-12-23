@@ -420,7 +420,6 @@ begin
       ObsDef.Free;
       Pump;
       Check(GCount = 0, 'freed observer microtask is a no-op');
-      ObsDef := nil;
 
       // ---- 27.a: default event loop delivery ----
       ObsDef := TGpMutationObserver.Create(ListCb);
@@ -434,7 +433,6 @@ begin
       GpDefaultEventLoop.RunUntilIdle;
       Check(GListCalls = 1, 'default loop delivers');
       ObsDef.Free;
-      ObsDef := nil;
 
       // ---- 27.c: dirty bits + synchronous invalidation hook + serial ----
       GHookCount := 0;

@@ -71,7 +71,6 @@ var
   A, Inner, B, Scroller, K1, Tall: TGpElement;
   SE: TGpElement;
   All: TArray<TGpElement>;
-  I: Integer;
 
 begin
   ReportMemoryLeaksOnShutdown := True;

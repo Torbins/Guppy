@@ -155,7 +155,7 @@ procedure TestRevert;
 var
   Doc: TGpDocument;
   P: TGpElement;
-  UaS, UsS, AuS, AuS2: TGpCssStyleSheet;
+  UaS, UsS, AuS: TGpCssStyleSheet;
   CS: TGpCssComputedStyle;
 begin
   Doc := TGpDocument.Parse('<body><div style="color: orange"><p id="x">t</p></div></body>');
@@ -229,7 +229,6 @@ begin
     try
       Check(CssColor(P, [AuS]) = 'red', 'revert-layer regression');
     finally AuS.Free; end;
-    AuS2 := nil;
   finally
     Doc.Free;
   end;

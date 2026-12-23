@@ -39,7 +39,7 @@ var
   V: Integer;
   Keys: TArray<string>;
   Vals: TArray<Integer>;
-  Sum, Idx: Integer;
+  Sum: Integer;
   Raised: Boolean;
 
 begin
@@ -90,11 +90,9 @@ begin
 
     // for-in over keys in insertion order
     Sum := 0;
-    Idx := 0;
     for K in M.Keys do
     begin
       Sum := Sum + M[K];
-      Inc(Idx);
     end;
     Check(Sum = 2 + 11 + 3 + 4 + 5, 'for-in sum');   // b=2,a=11,c=3,d=4,e=5
 

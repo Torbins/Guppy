@@ -24,7 +24,7 @@ type
   private
     FParent: TGpEventTarget;
   public
-    constructor Create(AParent: TGpEventTarget = nil);
+    constructor Create(AParent: TGpEventTarget = nil); reintroduce;
     function ParentEventTarget: TGpEventTarget; override;
   end;
 

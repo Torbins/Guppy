@@ -424,7 +424,6 @@ function TGpJsNativeBridge.IsExposedMember(AMember: TRttiMember;
 var
   Attr: TCustomAttribute;
 begin
-  Result := False;
   for Attr in AMember.GetAttributes do
     if (Attr is TGpJsExposedAttribute) or (Attr is TGpJsNameAttribute) then
       Exit(True);
@@ -479,7 +478,6 @@ function TGpJsNativeBridge.TryJsFromTValue(const AValue: TValue;
   out AResult: TGpJsValue; out AError: string): Boolean;
 var
   RttiType: TRttiType;
-  RecType: TRttiRecordType;
   KindField, ValueField: TRttiField;
   KindVal: TValue;
   ErrRec, MsgVal: TValue;
@@ -563,7 +561,6 @@ begin
         try
         // NOTE: GetType for an instantiated generic record may not be
         // a TRttiRecordType subclass — use base TRttiType accessors.
-        RecType := nil;
         KindField := RttiType.GetField('FKind');
         ValueField := RttiType.GetField('FValue');
         if (KindField = nil) or (ValueField = nil) then
@@ -602,7 +599,6 @@ begin
       end;
       if (RttiType <> nil) and RttiType.Name.StartsWith('TGpOption<') then
       begin
-        RecType := nil;
         KindField := RttiType.GetField('FKind');
         ValueField := RttiType.GetField('FValue');
         if KindField = nil then
@@ -664,7 +660,6 @@ var
   IntVal: Int64;
   InstType: TRttiInstanceType;
   Obj: TObject;
-  D: Double;
 begin
   AResult := TValue.Empty;
   AError := '';
@@ -802,7 +797,6 @@ begin
     begin
       AError := 'Dynamic array parameters are not supported (pass an Array and read Pascal-side via a JS-value parameter)';
       Exit(False);
-      D := 0;
     end;
   else
   begin
@@ -810,7 +804,6 @@ begin
     Exit(False);
   end;
   end;
-  D := 0;
 end;
 
 { ---- wrapping ---- }
@@ -865,15 +858,11 @@ end;
 
 function TGpJsNativeBridge.PrototypeFor(AClass: TClass): IGpJsObject;
 var
-  RttiType: TRttiInstanceType;
   ParentCls: TClass;
   BridgeIface: IGpJsNativeBridge;
-  Attr: TCustomAttribute;
-  ClassExposed: Boolean;
 begin
   if FPrototypes.TryGetValue(AClass, Result) then
     Exit;
-  RttiType := FContext.GetType(AClass) as TRttiInstanceType;
   // Nearest already-exposed ancestor becomes the JS prototype parent.
   ParentCls := AClass.ClassParent;
   var ParentProto: IGpJsObject := nil;
@@ -888,14 +877,9 @@ begin
     ParentProto := FRealm.Builtins.ObjectPrototype;
   Result := NewObj(ParentProto);
   FPrototypes.Add(AClass, Result);
-  ClassExposed := False;
-  if RttiType <> nil then
-    for Attr in RttiType.GetAttributes do
-      if Attr is TGpJsExposedAttribute then
-        ClassExposed := True;
   // Classes handed to the bridge are exposed by definition:
   // their published members are JS-visible.
-  BuildPrototypeMembers(AClass, Result, True or ClassExposed);
+  BuildPrototypeMembers(AClass, Result, True);
   BridgeIface := Self;
   BridgeIface := nil;
 end;
@@ -914,9 +898,6 @@ var
   Name: string;
   Overloads: TArray<TRttiMethod>;
   Params: TArray<TRttiParameter>;
-  P: TRttiParameter;
-  Skip: Boolean;
-  I: Integer;
 
   function UnsupportedParams(M: TRttiMethod): Boolean;
   var
@@ -947,16 +928,14 @@ var
       Target: TObject;
       Cand: TRttiMethod;
       CParams: TArray<TRttiParameter>;
-      Required, J, Pass: Integer;
+      J, Pass: Integer;
       Converted: TArray<TValue>;
       ConvErr, LastErr: string;
       ArgVal: TValue;
       Cap: TGpResult<TValue, TGpError>;
       RetJs: TGpJsValue;
-      BridgeRef: TGpJsNativeBridge;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      BridgeRef := Self;
       if not HolderObjOf(AThis, Target) then
         Exit(False);
       LastErr := 'No matching overload for ' + CapturedName;
@@ -1160,9 +1139,6 @@ begin
           False, BuiltinsProto), True, False, True);
     end;
     Params := nil;
-    P := Default(TRttiParameter);
-    Skip := False;
-    I := 0;
   finally
     Groups.Free;
   end;
@@ -1208,7 +1184,7 @@ begin
       ThisObj: IGpJsObject;
       Cand: TRttiMethod;
       CParams: TArray<TRttiParameter>;
-      Required, J, Pass: Integer;
+      J, Pass: Integer;
       Converted: TArray<TValue>;
       ConvErr, LastErr, ArgErr: string;
       ArgVal: TValue;
@@ -1216,11 +1192,8 @@ begin
       Cap: TGpResult<TValue, TGpError>;
       Holder: TGpJsNativeHolder;
       WeakRef: TGpWeak<IGpJsObject>;
-      BridgeRef: TGpJsNativeBridge;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      BridgeRef := Self;
-      Result := True;
       if not TryAsObj(AThis, ThisObj) or (ThisObj.Prototype <> CapturedProto) then
         Exit(ThrowError(CapturedName +
           ' constructor cannot be invoked without new'));

@@ -75,6 +75,7 @@ begin
   Doc := TGpDocument.Parse('<body><p class="x">hi<span>s</span></p><div>d</div></body>');
   Sheet := TGpCss.ParseStyleSheet('p { color: red; } p.x { font-weight: bold; } span { color: blue; }');
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Tree := nil;
   try
     Tree := TGpStyledTree.BuildDefault(Doc.QuerySelector('body'), Sheets);
     // root

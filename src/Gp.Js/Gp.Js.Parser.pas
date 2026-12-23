@@ -683,7 +683,7 @@ end;
 function ParseNewExpression(var S: TGpJsParseState): TGpJsNode;
 var
   T: TGpJsToken;
-  Target, Arg: TGpJsNode;
+  Target: TGpJsNode;
   NewNode: TGpJsNode;
 begin
   T := Current(S);
@@ -2957,8 +2957,8 @@ end;
 
 function ParseExportDecl(var S: TGpJsParseState): TGpJsNode;
 var
-  T, Tok: TGpJsToken;
-  Decl, Binding: TGpJsNode;
+  T: TGpJsToken;
+  Decl: TGpJsNode;
   Bindings: TArray<TGpJsNode>;
   Specifier: string;
   B: TGpJsNode;

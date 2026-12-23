@@ -1327,7 +1327,7 @@ begin
     CP := Ord(AValue[I]);
     if (CP >= $D800) and (CP <= $DBFF) and (I < Length(AValue)) then
     begin
-      CP := $10000 + ((CP - $D800) shl 10) + (Ord(AValue[I + 1]) - $DC00);
+      CP := Cardinal($10000 + ((Int64(CP) - $D800) shl 10) + (Ord(AValue[I + 1]) - $DC00));
       Inc(I);
     end;
     if CP <= $7F then
@@ -1536,7 +1536,7 @@ var
   Segments: TStringList;
   S: string;
   TrailingSlash: Boolean;
-  I, C: Integer;
+  I: Integer;
   HadLeadingSlash: Boolean;
 begin
   SL := TStringList.Create;
@@ -1640,7 +1640,6 @@ end;
 
 class function TGpUrl.TryResolve(const ABase, AReference: TGpUrl; out AResolved: TGpUrl): Boolean;
 var
-  R: TGpUrlParts;
   BasePath, MergedPath, RefPath: string;
   P: Integer;
 begin

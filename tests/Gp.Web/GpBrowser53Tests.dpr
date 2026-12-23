@@ -605,13 +605,13 @@ begin
     Check(Browser.LoadHTML('<title>H</title><p>h</p>', 'https://example.test/h'),
       'history: load page');
     Win := Browser.Window;
-    Check((Win.History.Length = Browser.BrowsingContext.HistoryLength) and
+    Check((Int64(Win.History.Length) = Browser.BrowsingContext.HistoryLength) and
       (Win.History.State = nil), 'history length/state mirror the context');
     StateA := TObject.Create;
     try
       Win.History.PushState(StateA, '', 'https://example.test/pushed');
       Check((Browser.Location = 'https://example.test/pushed') and
-        (Win.History.Length = Browser.BrowsingContext.HistoryLength) and
+        (Int64(Win.History.Length) = Browser.BrowsingContext.HistoryLength) and
         (Win.History.State = StateA), 'window.history pushState pushes entry and state');
       Win.History.Go(-1);
       Check((Browser.Location = 'https://example.test/h') and
@@ -633,7 +633,7 @@ begin
       Win.History.Go(0);
       Check((Browser.Window <> Win) and (Browser.Location = 'https://example.test/h'),
         'window.history go(0) reloads the current entry');
-      Check(Browser.Window.History.Length = Browser.BrowsingContext.HistoryLength,
+      Check(Int64(Browser.Window.History.Length) = Browser.BrowsingContext.HistoryLength,
         'reloaded window history is wired');
     finally
       StateA.Free;

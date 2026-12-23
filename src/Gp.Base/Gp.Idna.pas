@@ -13,7 +13,7 @@ unit Gp.Idna;
 interface
 
 uses
-  System.SysUtils, Gp.Unicode, Gp.IdnaTables, Gp.Punycode;
+  System.SysUtils, System.Character, Gp.Unicode, Gp.IdnaTables, Gp.Punycode;
 
 type
   TGpIdnaError = (
@@ -110,7 +110,7 @@ begin
     CP := Ord(AText[I]);
     if (CP >= $D800) and (CP <= $DBFF) and (I < Length(AText)) then
     begin
-      CP := $10000 + ((CP - $D800) shl 10) + (Ord(AText[I + 1]) - $DC00);
+      CP := Cardinal($10000 + ((Int64(CP) - $D800) shl 10) + (Ord(AText[I + 1]) - $DC00));
       Inc(I);  { consume the low surrogate too }
     end;
     case CP of
@@ -145,10 +145,9 @@ end;
 
 function CheckZwnjContext(const ALabel: UnicodeString; const APos: Integer): Boolean;
 var
-  BeforeCP, AfterCP, AfterPos: Cardinal;
+  BeforeCP, AfterCP: Cardinal;
+  AfterPos: Integer;
 begin
-  Result := False;
-
   if APos > 1 then
   begin
     BeforeCP := Ord(ALabel[APos - 1]);
@@ -187,7 +186,6 @@ function CheckZwjContext(const ALabel: UnicodeString; const APos: Integer): Bool
 var
   BeforeCP: Cardinal;
 begin
-  Result := False;
   if APos > 1 then
   begin
     BeforeCP := Ord(ALabel[APos - 1]);
@@ -471,7 +469,6 @@ var
   I: Integer;
   CP: Cardinal;
   Cat: TGpIdnaCategory;
-  HasNonAscii: Boolean;
   HasRtl: Boolean;
   Bc: TGpUnicodeBidiClass;
 begin
@@ -504,13 +501,10 @@ begin
     Exit;
   end;
 
-  HasNonAscii := False;
   HasRtl := False;
   for I := 1 to Length(ALabel) do
   begin
     CP := Ord(ALabel[I]);
-    if CP > $7F then
-      HasNonAscii := True;
 
     Cat := TGpIdnaLookup(CP);
 

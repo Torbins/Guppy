@@ -45,7 +45,7 @@ end;
 
 var
   Order: TArray<string>;
-  SeenTarget, SeenRelated: TObject;
+  SeenTarget: TObject;
   SeenPathLen: Integer;
   SeenPathHasSR, SeenPathHasBtn: Integer;
   SubmitCount: Integer;

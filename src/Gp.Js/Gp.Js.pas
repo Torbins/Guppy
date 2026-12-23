@@ -81,6 +81,7 @@ type
 implementation
 
 uses
+  System.Character,
   System.Classes,
   System.Generics.Collections,
   System.SysUtils,
@@ -295,7 +296,6 @@ var
     UCP, UDigits: Integer;
     TokKind: TGpJsTokenKind;
   begin
-    Result := True;
     TSB := TStringBuilder.Create;
     try
       while True do
@@ -683,7 +683,7 @@ begin
           Word := '';
           var Escaped := False;
           var IsFirst := True;
-          var ValidCP := False;
+          var ValidCP: Boolean;
           while I <= Len do
           begin
             if (Source[I] = '\') and (I < Len) and (Source[I + 1] = 'u') then

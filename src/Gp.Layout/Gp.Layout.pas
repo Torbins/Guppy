@@ -1944,7 +1944,6 @@ var
   SrcList: TArray<TGpBox>;
   MinX, MinY, MaxX, MaxY: Double;
 begin
-  Result := 0;
   Atoms := nil;
   for ItemI := 0 to High(AItems) do
     CollectInlineAtoms(AItems[ItemI], AWidth, AHeight, Atoms);
@@ -2243,7 +2242,6 @@ var
   PrevCtrlX, PrevCtrlY: Double;
   HasPrevCtrlCubic, HasPrevCtrlQuad: Boolean;
   Nums: TArray<Double>;
-  NI: Integer;
   X1, Y1, X2, Y2, X3, Y3: Double;
 
   function ReadNums(const ACount: Integer): Boolean;
@@ -2341,7 +2339,6 @@ begin
           StartX := CX;
           StartY := CY;
           AddPt(CX, CY);
-          Cmd := 'l'; // implicit lineto after moveto
           if Rel then
             Cmd := 'l'
           else
@@ -2756,7 +2753,6 @@ var
   ChildBox, RowBox: TGpBox;
   PlainCells: TArray<TGpBox>;
   ColCount, RowCount: Integer;
-  Placements: TArray<TArray<Integer>>; // per row/cell: col,row,colspan,rowspan flattened via records below
   CellCol, CellRow, CellColSpan, CellRowSpan: TArray<Integer>;
   CellFlat: TArray<TGpBox>;
   Occupied: TArray<TArray<Boolean>>;
@@ -2768,7 +2764,7 @@ var
   Y: Double;
   RowH: TArray<Double>;
   R: TGpLayoutRect;
-  CellW, CellX, CellY, ContentCellW: Double;
+  CellW, CellX, ContentCellW: Double;
   SpanH: Double;
 
   procedure EnsureOccupied(const AR, AC: Integer);
@@ -3218,12 +3214,6 @@ var
   OffX, OffY, BaseLeft, BaseTop, RW: Double;
   RUnshifted: TGpLayoutRect;
   DefH, KidsH: Double;
-  J: Integer;
-  WantName, AnchorName: string;
-  AnchorRect, MeasureR: TGpLayoutRect;
-  AnchorFound: Boolean;
-  Side: string;
-  ExtraPx, AX2, AY2: Double;
   // 37.a/37.b/37.e block-loop state
   PendingMB, ChildEffMT, TentativeTop, ClearYAbs, AvailW2, AXPass, AYPass: Double;
   HasPending, FirstInflow, ParentTopColl, ParentBotColl, IsEmptyChild: Boolean;
@@ -3387,7 +3377,6 @@ begin
       DefH := SvgAttrFloat(ABox.Element, 'height', 150); // 37.j attr or default
   end;
 
-  KidsH := -1;
   if ABox.Kind = gpBoxFlex then
     KidsH := LayoutFlexChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else if ABox.Kind = gpBoxGrid then
@@ -4277,7 +4266,6 @@ var
       Tok := Expanded[TI];
       LowerTok := AsciiLower(Trim(Tok));
       IsFr := False;
-      Num := 0;
       // minmax(a, b): staged take the max part b
       if Copy(LowerTok, 1, 7) = 'minmax(' then
       begin
@@ -4364,9 +4352,6 @@ var
   var
     Parts: TArray<string>;
     PI: Integer;
-    Part, LPart: string;
-    LineVal, SpanVal: Integer;
-    Code: Integer;
     StartLine, StartSpan, EndLine, EndSpan: Integer;
     StartHas, EndHas, StartIsSpan, EndIsSpan: Boolean;
 
@@ -4674,7 +4659,6 @@ begin
   AccumH := 0;
   for J := 0 to RowCount - 1 do
   begin
-    CellH := RowHeights[J];
     for I := 0 to N - 1 do
     begin
       if (ItemRow[I] > J) or (J >= ItemRow[I] + ItemRowSpan[I]) then
@@ -4764,9 +4748,7 @@ var
   ColHeights: TArray<Double>;
   R: TGpLayoutRect;
 begin
-  Result := -1;
   Items := nil;
-  N := 0;
   Gap := PxVal(ABox.Style, 'column-gap', 0);
   ColWidthPx := PxVal(ABox.Style, 'column-width', 0);
   if AsciiLower(Trim(ABox.Style.GetPropertyValue('column-count'))) = 'auto' then

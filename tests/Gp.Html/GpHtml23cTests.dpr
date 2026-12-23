@@ -55,6 +55,7 @@ var
   B: TGpNode;
 begin
   Result := '';
+  B := nil;
   for var C in Doc do
     if (C.Kind = gpNodeElement) and (C.Name = 'html') then
       for var D in C do

@@ -660,7 +660,6 @@ end;
 function CacheExpiryFor(const AResponse: TGpResponse; out AExpires: TDateTime): Boolean;
 var
   CC, Token, ExpHeader: string;
-  Parts: TArray<string>;
   AgeText: string;
   Age: Int64;
   Exp: TDateTime;

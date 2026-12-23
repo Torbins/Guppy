@@ -77,8 +77,8 @@ begin
   CheckRange(procedure begin Span.Slice(4, 2); end, 'readonly slice remaining');
   CheckRange(procedure begin Span.Slice(6, 0); end, 'readonly slice start past end');
   CheckRange(procedure begin Span.Slice(MaxInt, MaxInt); end, 'readonly slice overflow-safe');
-  CheckRange(procedure begin var X := Span.Item[-1]; end, 'readonly item negative');
-  CheckRange(procedure begin var X := Span.Item[Span.Length]; end, 'readonly item past end');
+  CheckRange(procedure begin Writeln('Unexpected item: ', Span.Item[-1]); end, 'readonly item negative');
+  CheckRange(procedure begin Writeln('Unexpected item: ', Span.Item[Span.Length]); end, 'readonly item past end');
 end;
 
 procedure TestReadWriteSpan;
@@ -154,7 +154,7 @@ begin
   CheckRange(procedure begin TGpUtf8Span.Create(Source, 0, -1); end, 'utf8 create negative length');
   CheckRange(procedure begin TGpUtf8Span.Create(Source, 0, Length(Source) + 1); end, 'utf8 create too long');
   CheckRange(procedure begin Span.Slice(0, Span.Length + 1); end, 'utf8 slice too long');
-  CheckRange(procedure begin var B := Span.Item[Span.Length]; end, 'utf8 item past end');
+  CheckRange(procedure begin Writeln('Unexpected item: ', Span.Item[Span.Length]); end, 'utf8 item past end');
 end;
 
 procedure TestUtf16Span;
@@ -179,7 +179,7 @@ begin
   CheckRange(procedure begin TGpUtf16Span.Create(Source, 0, -1); end, 'utf16 create negative length');
   CheckRange(procedure begin TGpUtf16Span.Create(Source, 0, Length(Source) + 1); end, 'utf16 create too long');
   CheckRange(procedure begin Span.Slice(0, Span.Length + 1); end, 'utf16 slice too long');
-  CheckRange(procedure begin var C := Span.Item[Span.Length]; end, 'utf16 item past end');
+  CheckRange(procedure begin Writeln('Unexpected item: ', Span.Item[Span.Length]); end, 'utf16 item past end');
 end;
 
 procedure TestUtf16SpanEquals;

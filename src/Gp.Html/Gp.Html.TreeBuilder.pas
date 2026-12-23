@@ -1780,7 +1780,7 @@ var
               Dec(J);
             end;
             if J < 0 then Exit;
-            while (Stack.Count > 0) and (Top <> Node) do Pop;
+            while Stack.Count > J + 1 do Pop;
             Exit(True);
           end;
           // Any other end tag: scan down without popping; a foreign match
