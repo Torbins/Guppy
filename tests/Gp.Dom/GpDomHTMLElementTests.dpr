@@ -52,6 +52,34 @@ begin
   end;
 end;
 
+// 64.b helpers: GetRows/GetCells collections are caller-owned.
+function RowCount(ARows: TGpHTMLCollection): Integer;
+begin
+  try
+    Result := ARows.Length;
+  finally
+    ARows.Free;
+  end;
+end;
+
+function CellCount(ACells: TGpHTMLCollection): Integer;
+begin
+  try
+    Result := ACells.Length;
+  finally
+    ACells.Free;
+  end;
+end;
+
+function CellAt(ACells: TGpHTMLCollection; AIndex: Integer): TGpElement;
+begin
+  try
+    Result := ACells[AIndex];
+  finally
+    ACells.Free;
+  end;
+end;
+
 const
   Tags: array[0..57] of string = (
     'area', 'audio', 'base', 'body', 'br', 'canvas', 'caption', 'col', 'data', 'datalist', 'del',
@@ -414,6 +442,267 @@ begin
     SlotEl.SlotName := 'named';
     Check(SlotEl.GetAttributeOrDefault('name', '') = 'named', 'slot name reflects');
     Check(Length(SlotEl.AssignedNodes()) = 0, 'slot renamed unassigns default light child');
+  finally Doc.Free; end;
+
+  // ---- 64.b: table delete family ----
+  Doc := TGpDocument.Parse('<html><body><table id=t1><caption id=cap>cap</caption>' +
+    '<thead id=th><tr id=trh><th>h</th></tr></thead>' +
+    '<tbody id=tb1><tr id=tr1><td id=c11>a</td><td id=c12>b</td></tr>' +
+    '<tr id=tr2><td id=c21>c</td><td id=c22>d</td></tr></tbody>' +
+    '<tfoot id=tf><tr id=trf><td>f</td></tr></tfoot></table></body></html>');
+  try
+    var Tbl := TGpHTMLTableElement(Doc.GetElementById('t1'));
+    Check(Tbl.Caption = Doc.GetElementById('cap'), 'table caption scans children');
+    Check(Tbl.THead = Doc.GetElementById('th'), 'table thead scans children');
+    Check(Tbl.TFoot = Doc.GetElementById('tf'), 'table tfoot scans children');
+    Check(RowCount(Tbl.Rows) = 4, 'table rows count');
+    var Tb1 := TGpHTMLTableSectionElement(Doc.GetElementById('tb1'));
+    Check(RowCount(Tb1.Rows) = 2, 'section rows count');
+    var Tr1 := TGpHTMLTableRowElement(Doc.GetElementById('tr1'));
+    Check(CellCount(Tr1.Cells) = 2, 'row cells count');
+    Check(CellAt(Tr1.Cells, 0) = Doc.GetElementById('c11'), 'row cells order');
+    // deleteCell: index, -1 = last, out-of-range no-op
+    Tr1.DeleteCell(0);
+    Check(CellCount(Tr1.Cells) = 1, 'deleteCell removes');
+    Check(CellAt(Tr1.Cells, 0) = Doc.GetElementById('c12'), 'deleteCell shifts');
+    Tr1.DeleteCell(99);
+    Check(CellCount(Tr1.Cells) = 1, 'deleteCell out-of-range no-op');
+    Tr1.DeleteCell(-1);
+    Check(CellCount(Tr1.Cells) = 0, 'deleteCell -1 last');
+    Check(Doc.GetElementById('c12') = nil, 'deleteCell detaches');
+    // deleteRow: index, -1 = last, out-of-range no-op
+    Tbl.DeleteRow(0); // thead row first in tree order
+    Check(RowCount(Tbl.Rows) = 3, 'table deleteRow removes');
+    Check(Doc.GetElementById('trh') = nil, 'table deleteRow detaches');
+    Tbl.DeleteRow(-1); // tfoot row last in tree order
+    Check(RowCount(Tbl.Rows) = 2, 'table deleteRow -1 last');
+    Check(Doc.GetElementById('trf') = nil, 'table deleteRow -1 detaches');
+    Tbl.DeleteRow(42);
+    Check(RowCount(Tbl.Rows) = 2, 'table deleteRow out-of-range no-op');
+    // section deleteRow
+    Tb1.DeleteRow(0);
+    Check(RowCount(Tb1.Rows) = 1, 'section deleteRow removes');
+    Check(Doc.GetElementById('tr1') = nil, 'section deleteRow detaches');
+    // deleteTHead / deleteTFoot / deleteCaption remove the section elements
+    Tbl.DeleteTHead;
+    Check(Tbl.THead = nil, 'deleteTHead removes');
+    Check(Doc.GetElementById('th') = nil, 'deleteTHead detaches');
+    Tbl.DeleteTFoot;
+    Check(Tbl.TFoot = nil, 'deleteTFoot removes');
+    Check(Doc.GetElementById('tf') = nil, 'deleteTFoot detaches');
+    Tbl.DeleteCaption;
+    Check(Tbl.Caption = nil, 'deleteCaption removes');
+    Check(Doc.GetElementById('cap') = nil, 'deleteCaption detaches');
+    Tbl.DeleteTHead; // idempotent on absent parts
+    Tbl.DeleteTFoot;
+    Tbl.DeleteCaption;
+    Tbl.DeleteRow(-1); // empty rows
+    Check(RowCount(Tbl.Rows) = 0, 'table rows empty after deletes');
+  finally Doc.Free; end;
+
+  // ---- 64.b: input/textarea select + setRangeText ----
+  Doc := TGpDocument.Parse('<html><body>' +
+    '<input type=text id=t1 value="hello world">' +
+    '<input type=number id=n1 value="5" min="1" max="10" step="2">' +
+    '<input type=number id=n2 value="0" step="0.5">' +
+    '<input type=number id=n3 value="3" step="any">' +
+    '<input type=range id=r1>' +
+    '<input type=email id=em value="a@b.c">' +
+    '<input type=checkbox id=cb>' +
+    '<textarea id=ta>line1&#10;line2</textarea>' +
+    '</body></html>');
+  try
+    var T1 := TGpHTMLInputElement(Doc.GetElementById('t1'));
+    // select(): whole value for text-like inputs, no-op elsewhere
+    T1.Select;
+    Check((T1.SelectionStart = 0) and (T1.SelectionEnd = 11), 'input select all');
+    var CB := TGpHTMLInputElement(Doc.GetElementById('cb'));
+    CB.Select;
+    Check((CB.SelectionStart = 0) and (CB.SelectionEnd = 0), 'checkbox select no-op');
+    var TA := TGpHTMLTextAreaElement(Doc.GetElementById('ta'));
+    TA.Select;
+    Check((TA.SelectionStart = 0) and (TA.SelectionEnd = 11), 'textarea select all');
+    // setRangeText modes (Gecko TextControlState algorithm)
+    T1.Value := 'hello';
+    T1.SetRangeText('XY', 1, 3, 'select');
+    Check(T1.Value = 'hXYlo', 'setRangeText select value');
+    Check((T1.SelectionStart = 1) and (T1.SelectionEnd = 3), 'setRangeText select mode');
+    T1.Value := 'hello';
+    T1.SelectionStart := 2;
+    T1.SetRangeText('Z', 2, 2, 'start');
+    Check((T1.Value = 'heZllo') and (T1.SelectionStart = 2) and (T1.SelectionEnd = 2),
+      'setRangeText start mode');
+    T1.Value := 'hello';
+    T1.SetRangeText('Z', 2, 2, 'end');
+    Check((T1.Value = 'heZllo') and (T1.SelectionStart = 3) and (T1.SelectionEnd = 3),
+      'setRangeText end mode');
+    // preserve: selection after the range shifts by delta
+    T1.Value := 'hello world';
+    T1.SelectionStart := 8;
+    T1.SelectionEnd := 9;
+    T1.SetRangeText('XYZQ', 2, 5, 'preserve');
+    Check(T1.Value = 'heXYZQ world', 'setRangeText preserve value');
+    Check((T1.SelectionStart = 9) and (T1.SelectionEnd = 10), 'setRangeText preserve shift');
+    // preserve: selection before the range is untouched
+    T1.Value := 'hello';
+    T1.SelectionStart := 1;
+    T1.SelectionEnd := 2;
+    T1.SetRangeText('XYZQ', 2, 5, 'preserve');
+    Check((T1.Value = 'heXYZQ') and (T1.SelectionStart = 1) and (T1.SelectionEnd = 2),
+      'setRangeText preserve before');
+    // preserve: selection overlapping the range start snaps to aStart/newEnd
+    T1.Value := 'hello';
+    T1.SelectionStart := 3;
+    T1.SelectionEnd := 4;
+    T1.SetRangeText('XY', 2, 5, 'preserve');
+    Check((T1.Value = 'heXY') and (T1.SelectionStart = 2) and (T1.SelectionEnd = 4),
+      'setRangeText preserve overlap');
+    // one-arg form replaces the current selection (preserve anchored at it)
+    T1.Value := 'hello';
+    T1.SelectionStart := 1;
+    T1.SelectionEnd := 3;
+    T1.SetRangeText('XY');
+    Check((T1.Value = 'hXYlo') and (T1.SelectionStart = 1) and (T1.SelectionEnd = 3),
+      'setRangeText one-arg');
+    // gating: number/email inputs do not apply; start > end and clamping
+    var N1 := TGpHTMLInputElement(Doc.GetElementById('n1'));
+    N1.SetRangeText('X', 0, 1, 'select');
+    Check(N1.Value = '5', 'setRangeText number no-op');
+    var EM := TGpHTMLInputElement(Doc.GetElementById('em'));
+    EM.SetRangeText('X', 0, 1, 'select');
+    Check(EM.Value = 'a@b.c', 'setRangeText email no-op');
+    T1.Value := 'hello';
+    T1.SetRangeText('X', 5, 2, 'select');
+    Check(T1.Value = 'hello', 'setRangeText start>end no-op');
+    T1.SetRangeText('!', 100, 200, 'select');
+    Check((T1.Value = 'hello!') and (T1.SelectionStart = 5) and (T1.SelectionEnd = 6),
+      'setRangeText clamps out-of-range');
+    // textarea setRangeText (always applies)
+    TA.Value := 'ab';
+    TA.SetRangeText('Z', 0, 1, 'select');
+    Check((TA.Value = 'Zb') and (TA.SelectionStart = 0) and (TA.SelectionEnd = 1),
+      'textarea setRangeText');
+    TA.Value := 'ab';
+    TA.SelectionStart := 0;
+    TA.SelectionEnd := 1;
+    TA.SetRangeText('Z');
+    Check((TA.Value = 'Zb') and (TA.SelectionStart = 0) and (TA.SelectionEnd = 1),
+      'textarea setRangeText one-arg');
+    // script edits queue no change event
+    var ChangeFires := 0;
+    T1.AddEventListener('change',
+      procedure(const Ev: TGpEvent)
+      begin
+        Inc(ChangeFires);
+      end);
+    T1.Value := 'xyz';
+    T1.SetRangeText('Q', 0, 1, 'select');
+    Check(ChangeFires = 0, 'setRangeText fires no change');
+  finally Doc.Free; end;
+
+  // ---- 64.b: stepUp/stepDown ----
+  Doc := TGpDocument.Parse('<html><body>' +
+    '<input type=number id=n1 value="5" min="1" max="10" step="2">' +
+    '<input type=number id=n2 value="0" step="0.5">' +
+    '<input type=number id=n3 value="3" step="any">' +
+    '<input type=number id=n4 value="0">' +
+    '<input type=range id=r1>' +
+    '<input type=text id=t1 value="abc">' +
+    '</body></html>');
+  try
+    var N1 := TGpHTMLInputElement(Doc.GetElementById('n1'));
+    N1.StepUp;
+    Check(N1.Value = '7', 'stepUp on-grid');
+    N1.StepUp;
+    Check(N1.Value = '9', 'stepUp second');
+    N1.StepUp; // would exceed the snapped max (9): stays
+    Check(N1.Value = '9', 'stepUp clamps to max');
+    N1.StepDown;
+    Check(N1.Value = '7', 'stepDown');
+    N1.StepDown(2);
+    Check(N1.Value = '3', 'stepDown n=2');
+    N1.StepDown(2); // would go below min (1): clamps
+    Check(N1.Value = '1', 'stepDown clamps to min');
+    N1.StepDown; // at min: stays
+    Check(N1.Value = '1', 'stepDown at min stays');
+    N1.Value := '6'; // off-grid: snaps up to 7 / down to 5
+    N1.StepUp;
+    Check(N1.Value = '7', 'stepUp off-grid snaps up');
+    N1.Value := '6';
+    N1.StepDown;
+    Check(N1.Value = '5', 'stepDown off-grid snaps down');
+    N1.Value := ''; // "" steps as 0, no direction guard
+    N1.StepUp;
+    Check(N1.Value = '1', 'stepUp from empty');
+    // fractional step
+    var N2 := TGpHTMLInputElement(Doc.GetElementById('n2'));
+    N2.StepUp;
+    Check(N2.Value = '0.5', 'stepUp fractional');
+    N2.StepUp;
+    Check(N2.Value = '1', 'stepUp fractional to 1');
+    N2.StepUp;
+    Check(N2.Value = '1.5', 'stepUp fractional to 1.5');
+    N2.StepDown;
+    Check(N2.Value = '1', 'stepDown fractional');
+    // step="any" cannot be stepped from script; other types no-op
+    var N3 := TGpHTMLInputElement(Doc.GetElementById('n3'));
+    N3.StepUp;
+    Check(N3.Value = '3', 'stepUp step=any no-op');
+    var T1 := TGpHTMLInputElement(Doc.GetElementById('t1'));
+    T1.StepUp;
+    Check(T1.Value = 'abc', 'stepUp text no-op');
+    var N4 := TGpHTMLInputElement(Doc.GetElementById('n4'));
+    N4.StepUp(0);
+    Check(N4.Value = '0', 'stepUp n=0 no-op');
+    N4.StepUp(3);
+    Check(N4.Value = '3', 'stepUp n=3');
+    N4.StepDown(1);
+    Check(N4.Value = '2', 'stepDown n=1');
+    // range: default bounds 0..100
+    var R1 := TGpHTMLInputElement(Doc.GetElementById('r1'));
+    R1.StepUp;
+    Check(R1.Value = '1', 'range stepUp from empty');
+    R1.Value := '99.5';
+    R1.StepUp;
+    Check(R1.Value = '100', 'range stepUp to max');
+    R1.StepUp;
+    Check(R1.Value = '100', 'range stepUp at max stays');
+    R1.Value := '0';
+    R1.StepDown;
+    Check(R1.Value = '0', 'range stepDown at min stays');
+  finally Doc.Free; end;
+
+  // ---- 64.b: dialog requestClose + select showPicker ----
+  Doc := TGpDocument.Parse('<html><body><dialog id=d1></dialog>' +
+    '<select id=s1><option>a</option></select></body></html>');
+  try
+    var Dlg := TGpHTMLDialogElement(Doc.GetElementById('d1'));
+    var CloseFires := 0;
+    var CloseBubbles := True;
+    Dlg.AddEventListener('close',
+      procedure(const Ev: TGpEvent)
+      begin
+        Inc(CloseFires);
+        CloseBubbles := Ev.Bubbles;
+      end);
+    Dlg.RequestClose('v'); // closed: no-op
+    Check((CloseFires = 0) and (not Dlg.Open), 'requestClose closed no-op');
+    Dlg.Show;
+    Check(Dlg.Open, 'dialog show opens');
+    Dlg.RequestClose('v');
+    Check(not Dlg.Open, 'requestClose closes');
+    Check(Dlg.ReturnValue = 'v', 'requestClose sets returnValue');
+    Check(CloseFires = 1, 'requestClose fires close');
+    Check(not CloseBubbles, 'close event non-bubbling');
+    Dlg.RequestClose('w'); // closed again: no-op
+    Check((CloseFires = 1) and (Dlg.ReturnValue = 'v'), 'requestClose closed no-op again');
+    Dlg.Show;
+    Dlg.Close('c');
+    Check((not Dlg.Open) and (CloseFires = 2) and (Dlg.ReturnValue = 'c'),
+      'close fires close + returnValue');
+    var Sel := TGpHTMLSelectElement(Doc.GetElementById('s1'));
+    Sel.ShowPicker;
+    Check(Doc.ActiveElement = Sel, 'select showPicker focuses');
   finally Doc.Free; end;
 
   Writeln('GpDomHTMLElementTests PASS');

@@ -67,7 +67,7 @@ URL, raw value on parse failure, `''` when absent), **E** = enumerated
 | `HTMLDataElement` | `TGpHTMLDataElement` | `data` | `value` S | — |
 | `HTMLDataListElement` | `TGpHTMLDataListElement` | `datalist` | `options` (live `TGpHTMLCollection` of descendant `option`s) | `HTMLOptionsCollection` type |
 | `HTMLDetailsElement` | `TGpHTMLDetailsElement` | `details` | `open` B | `name` exclusivity |
-| `HTMLDialogElement` | `TGpHTMLDialogElement` | `dialog` | `open` B, `returnValue` S, `closedBy` S | `show`/`showModal`/`close`, top layer |
+| `HTMLDialogElement` | `TGpHTMLDialogElement` | `dialog` | `open` B, `returnValue` S, `closedBy` S, `show`/`showModal` (open state), `close`/`requestClose` (close + fire non-bubbling `close`) | top layer, close watcher/cancel event |
 | `HTMLDirectoryElement` | `TGpHTMLDirectoryElement` | `dir` | `compact` B | — |
 | `HTMLDivElement` | `TGpHTMLDivElement` | `div` | `align` S | — |
 | `HTMLDListElement` | `TGpHTMLDListElement` | `dl` | `compact` B | — |
@@ -83,7 +83,7 @@ URL, raw value on parse failure, `''` when absent), **E** = enumerated
 | `HTMLHtmlElement` | `TGpHTMLHtmlElement` | `html` | `manifest` S | — |
 | `HTMLIFrameElement` | `TGpHTMLIFrameElement` | `iframe` | `src` U, `srcdoc`/`name` S, `sandbox`/`allow`/`loading`/`referrerPolicy`/`align`/`scrolling`/`frameBorder`/`longDesc`/`marginHeight`/`marginWidth`/`width`/`height` S, `allowFullscreen` B | `contentDocument`/`contentWindow`, `featurePolicy` |
 | `HTMLImageElement` | `TGpHTMLImageElement` | `img` | `src` U, `alt`/`srcset`/`crossOrigin`/`useMap`/`referrerPolicy`/`decoding`/`loading`/`fetchPriority`/`align`/`longDesc`/`sizes`/`lowSrc` S, `isMap` B, `width`/`height` L | `naturalWidth`, `complete`, `currentSrc`, `name` |
-| `HTMLInputElement` | `TGpHTMLInputElement` | `input` | `type` E (default/invalid `text`), `value`/`defaultValue` (dirty tracking; `file` reads `''`), `checked`/`defaultChecked` (dirty), `disabled`/`readOnly`/`multiple`/`required` B, `accept`/`alt`/`autocomplete`/`dirname`/`max`/`min`/`pattern`/`placeholder`/`step`/`src`/`align`/`usemap` S, `maxLength`/`minLength` L (-1), `size` L (20), `width`/`height` L | radio groups, full per-type value sanitization (only `number`/`file` handled), `form`, `files`, `indeterminate`, selection API, validity, `name` |
+| `HTMLInputElement` | `TGpHTMLInputElement` | `input` | `type` E (default/invalid `text`), `value`/`defaultValue` (dirty tracking; `file` reads `''`), `checked`/`defaultChecked` (dirty), `disabled`/`readOnly`/`multiple`/`required` B, `accept`/`alt`/`autocomplete`/`dirname`/`max`/`min`/`pattern`/`placeholder`/`step`/`src`/`align`/`usemap` S, `maxLength`/`minLength` L (-1), `size` L (20), `width`/`height` L, `select`/`setRangeText` (text-like gating), `stepUp`/`stepDown` (number/range) | radio groups, full per-type value sanitization (only `number`/`file` handled), `form`, `files`, `indeterminate`, date-time stepping, validity, `name` |
 | `HTMLLabelElement` | `TGpHTMLLabelElement` | `label` | `htmlFor` S (`for` attribute) | `control`, `form` |
 | `HTMLLegendElement` | `TGpHTMLLegendElement` | `legend` | `align` S | `form` |
 | `HTMLLIElement` | `TGpHTMLLIElement` | `li` | `value` L, `type` S | — |
@@ -113,14 +113,14 @@ URL, raw value on parse failure, `''` when absent), **E** = enumerated
 | `HTMLSourceElement` | `TGpHTMLSourceElement` | `source` | `src` U, `type`/`srcset`/`sizes`/`media` S, `width`/`height` L | — |
 | `HTMLSpanElement` | `TGpHTMLSpanElement` | `span` | shell | — |
 | `HTMLStyleElement` | `TGpHTMLStyleElement` | `style` | `media`/`type` S, `disabled` B | `sheet` |
-| `HTMLTableElement` | `TGpHTMLTableElement` | `table` | `caption` get/set, `align`/`border`/`frame`/`rules`/`summary`/`width`/`bgColor`/`cellPadding`/`cellSpacing` S | `rows`/`tBodies`/`tHead`/`tFoot` collections |
+| `HTMLTableElement` | `TGpHTMLTableElement` | `table` | `caption` get/set, `align`/`border`/`frame`/`rules`/`summary`/`width`/`bgColor`/`cellPadding`/`cellSpacing` S, `rows`, `tHead`/`tFoot` (first child section), `deleteCaption`/`deleteTHead`/`deleteTFoot`/`deleteRow` | `tBodies` collection, `create*`/`insertRow` factories |
 | `HTMLTableCaptionElement` | `TGpHTMLTableCaptionElement` | `caption` | `align` S | — |
 | `HTMLTableCellElement` | `TGpHTMLTableCellElement` | `td`, `th` | `colSpan`/`rowSpan` L (default 1), `headers`/`abbr`/`scope`/`align`/`axis`/`height`/`width`/`char`/`charoff`/`valign`/`bgcolor` S, `noWrap` B | `cellIndex` |
 | `HTMLTableColElement` | `TGpHTMLTableColElement` | `col` | `span` L (default 1), `align`/`char`/`charoff`/`valign`/`width` S | — |
-| `HTMLTableRowElement` | `TGpHTMLTableRowElement` | `tr` | `align`/`char`/`charoff`/`valign`/`bgcolor` S | `cells`, `rowIndex` |
-| `HTMLTableSectionElement` | `TGpHTMLTableSectionElement` | `tbody`, `thead`, `tfoot` | `align`/`char`/`charoff`/`valign` S | `rows` |
+| `HTMLTableRowElement` | `TGpHTMLTableRowElement` | `tr` | `align`/`char`/`charoff`/`valign`/`bgcolor` S, `cells` (td/th), `rowIndex`/`sectionRowIndex`, `deleteCell` | `insertCell` |
+| `HTMLTableSectionElement` | `TGpHTMLTableSectionElement` | `tbody`, `thead`, `tfoot` | `align`/`char`/`charoff`/`valign` S, `rows`, `deleteRow` | `insertRow` |
 | `HTMLTemplateElement` | `TGpHTMLTemplateElement` = alias of `TGpTemplateElement` | `template` | step 24: `content`, clone/serialization | declarative shadow (25.f staged list) |
-| `HTMLTextAreaElement` | `TGpHTMLTextAreaElement` | `textarea` | `value`/`defaultValue` (dirty/content), `disabled`/`readOnly`/`required` B, `cols` L (20), `rows` L (2), `maxLength`/`minLength` L (-1), `wrap` E (`soft`/`hard`), `placeholder`/`autocomplete`/`dirname` S | selection API, `form`, `name` |
+| `HTMLTextAreaElement` | `TGpHTMLTextAreaElement` | `textarea` | `value`/`defaultValue` (dirty/content), `disabled`/`readOnly`/`required` B, `cols` L (20), `rows` L (2), `maxLength`/`minLength` L (-1), `wrap` E (`soft`/`hard`), `placeholder`/`autocomplete`/`dirname` S, `select`/`setRangeText` | `form`, `name` |
 | `HTMLTimeElement` | `TGpHTMLTimeElement` | `time` | `dateTime` S | — |
 | `HTMLTitleElement` | `TGpHTMLTitleElement` | `title` | `text` | — |
 | `HTMLTrackElement` | `TGpHTMLTrackElement` | `track` | `kind` E (default `subtitles`), `src` U, `srclang`/`label` S, `default` B | `track`, `readyState` |

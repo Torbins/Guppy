@@ -369,7 +369,8 @@ type
     procedure SetCustomValidity(AError: string);
     procedure Select;
     procedure SetRangeText(AReplacement: string); overload;
-    procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil); overload;
+    // ASelectionMode: "select" | "start" | "end" | "preserve" (default).
+    procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; const ASelectionMode: string = 'preserve'); overload;
     procedure SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
     procedure ShowPicker;
     function MozGetFileNameArray: TArray<string>;
@@ -556,7 +557,8 @@ type
     procedure SetCustomValidity(AError: string);
     procedure Select;
     procedure SetRangeText(AReplacement: string); overload;
-    procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil); overload;
+    // ASelectionMode: "select" | "start" | "end" | "preserve" (default).
+    procedure SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; const ASelectionMode: string = 'preserve'); overload;
     procedure SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
     function GetAutocompleteInfo: TObject;
     // Selector state (31.a).
@@ -2927,10 +2929,13 @@ var
   Dummy: Double;
 begin
   // Staged sanitization: only the number type is validated (valid
-  // floating-point or ''); other types pass through unchanged.
+  // floating-point or ''); other types pass through unchanged. Parsing is
+  // locale-independent: the HTML "valid floating-point number" production
+  // uses '.' as the decimal separator only.
   if AType = 'number' then
   begin
-    if (AValue <> '') and not TryStrToFloat(AValue, Dummy) then
+    if (AValue <> '') and
+      not TryStrToFloat(AValue, Dummy, InvariantFloatSettings) then
       Exit('');
   end;
   Result := AValue;
@@ -3153,6 +3158,196 @@ begin
   Result := '';
   if EditableParts(AElement, V, S, E) and (E > S) then
     Result := Copy(V, S + 1, E - S);
+end;
+
+// 64.b select(): selects the whole value. Inputs apply to the text-like
+// types only (Gecko IsSingleLineTextControl); textarea always applies.
+// Script-driven: no focus, no input/change events.
+procedure EditableSelectAll(AElement: TGpElement);
+var
+  V: string;
+  S, E: Integer;
+begin
+  if not EditableParts(AElement, V, S, E) then
+    Exit;
+  if AElement is TGpHTMLInputElement then
+  begin
+    if not InputIsTextLike(TGpHTMLInputElement(AElement).&Type) then
+      Exit;
+    TGpHTMLInputElement(AElement).SelectionStart := 0;
+    TGpHTMLInputElement(AElement).SelectionEnd := Length(V);
+  end
+  else if AElement is TGpHTMLTextAreaElement then
+  begin
+    TGpHTMLTextAreaElement(AElement).SelectionStart := 0;
+    TGpHTMLTextAreaElement(AElement).SelectionEnd := Length(V);
+  end;
+end;
+
+// 64.b setRangeText(): replaces [AStart, AEnd) with AReplacement and moves
+// the selection per ASelectionMode (LS 4.10.20; Gecko TextControlState).
+// start > end is an IndexSizeError in the spec — staged as a no-op (engine
+// convention). Script-driven: no input/change events, no pending-change flag.
+procedure EditableSetRangeText(AElement: TGpElement; const AReplacement: string;
+  AStart, AEnd: Integer; const ASelectionMode: string);
+var
+  V: string;
+  SelStart, SelEnd, NewEnd, Delta: Integer;
+  Mode: string;
+begin
+  if not EditableParts(AElement, V, SelStart, SelEnd) then
+    Exit;
+  if AElement is TGpHTMLInputElement then
+  begin
+    // Gecko SetRangeTextApplies: text/search/tel/url/password only.
+    var T := TGpHTMLInputElement(AElement).&Type;
+    if not ((T = 'text') or (T = 'search') or (T = 'tel') or (T = 'url') or
+      (T = 'password')) then
+      Exit;
+  end;
+  if AStart > AEnd then
+    Exit;
+  AStart := ClampSelection(AStart, Length(V));
+  AEnd := ClampSelection(AEnd, Length(V));
+  V := Copy(V, 1, AStart) + AReplacement + Copy(V, AEnd + 1, MaxInt);
+  NewEnd := AStart + Length(AReplacement);
+  Delta := Length(AReplacement) - (AEnd - AStart);
+  Mode := LowerCase(Trim(ASelectionMode));
+  if Mode = 'select' then
+  begin
+    SelStart := AStart;
+    SelEnd := NewEnd;
+  end
+  else if Mode = 'start' then
+  begin
+    SelStart := AStart;
+    SelEnd := AStart;
+  end
+  else if Mode = 'end' then
+  begin
+    SelStart := NewEnd;
+    SelEnd := NewEnd;
+  end
+  else // "preserve" (default; unknown tokens staged as preserve)
+  begin
+    if SelStart > AEnd then
+      SelStart := SelStart + Delta
+    else if SelStart > AStart then
+      SelStart := AStart;
+    if SelEnd > AEnd then
+      SelEnd := SelEnd + Delta
+    else if SelEnd > AStart then
+      SelEnd := NewEnd;
+  end;
+  if AElement is TGpHTMLInputElement then
+  begin
+    var I := TGpHTMLInputElement(AElement);
+    I.Value := V;
+    I.SelectionStart := SelStart;
+    I.SelectionEnd := SelEnd;
+  end
+  else if AElement is TGpHTMLTextAreaElement then
+  begin
+    var T := TGpHTMLTextAreaElement(AElement);
+    T.Value := V;
+    T.SelectionStart := SelStart;
+    T.SelectionEnd := SelEnd;
+  end;
+end;
+
+// floor(x mod m) for the step grid (Delphi has no real FloorMod; System.Math
+// is not in this unit's uses).
+function FloorStepMod(Value, Modulus: Double): Double;
+var
+  Q, F: Double;
+begin
+  Q := Value / Modulus;
+  F := Trunc(Q);
+  if Q < F then
+    F := F - 1;
+  Result := Value - Modulus * F;
+end;
+
+// 64.b stepUp/stepDown (LS 4.10.20; Gecko GetValueIfStepped/ApplyStep).
+// number/range only — the engine stages date/time as plain strings, so those
+// types no-op for now. step="any" cannot be stepped from a script call.
+// Script-driven value change: no input/change events.
+procedure InputApplyStep(AInput: TGpHTMLInputElement; AN: Integer);
+var
+  T, StepStr: string;
+  Step, Base, Min, Max, Value, ValueBefore, Delta: Double;
+  HasMin, HasMax, ValueWasBad: Boolean;
+begin
+  if AN = 0 then
+    Exit;
+  T := AInput.&Type;
+  if (T <> 'number') and (T <> 'range') then
+    Exit;
+  StepStr := Trim(AInput.GetAttributeOrDefault('step', ''));
+  if SameText(StepStr, 'any') then
+    Exit;
+  Step := 1;
+  if (StepStr <> '') and TryStrToFloat(StepStr, Delta, InvariantFloatSettings) and
+    (Delta > 0) then
+    Step := Delta;
+  Base := 0;
+  if TryStrToFloat(AInput.GetAttributeOrDefault('min', ''), Delta,
+      InvariantFloatSettings) then
+    Base := Delta;
+  // Only type=range has default bounds (min 0, max 100).
+  HasMin := TryStrToFloat(AInput.GetAttributeOrDefault('min', ''), Min,
+    InvariantFloatSettings);
+  if not HasMin then
+  begin
+    Min := 0;
+    HasMin := T = 'range';
+  end;
+  HasMax := TryStrToFloat(AInput.GetAttributeOrDefault('max', ''), Max,
+    InvariantFloatSettings);
+  if not HasMax then
+  begin
+    Max := 100;
+    HasMax := T = 'range';
+  end;
+  if HasMax then
+  begin
+    // Nearest valid value at or below max ("max - floorMod(max - base, step)").
+    Max := Max - FloorStepMod(Max - Base, Step);
+    if HasMin and (Min > Max) then
+      Exit; // no valid stepped value between min and the adjusted max
+  end;
+  ValueWasBad := not TryStrToFloat(AInput.Value, Value, InvariantFloatSettings);
+  if ValueWasBad then
+    Value := 0;
+  ValueBefore := Value;
+  Delta := FloorStepMod(Value - Base, Step);
+  if Abs(Delta) > 1e-9 then
+  begin
+    if AN > 0 then
+      Value := Value + (Step - Delta) + Step * (AN - 1)
+    else
+      Value := Value - Delta + Step * (AN + 1);
+  end
+  else
+    Value := Value + Step * AN;
+  if HasMin and (Value < Min) then
+  begin
+    Value := Min;
+    Delta := FloorStepMod(Value - Base, Step);
+    if Abs(Delta) > 1e-9 then
+      Value := Value + (Step - Delta);
+  end;
+  if HasMax and (Value > Max) then
+  begin
+    Value := Max;
+    Delta := FloorStepMod(Value - Base, Step);
+    if Abs(Delta) > 1e-9 then
+      Value := Value - Delta;
+  end;
+  if not ValueWasBad and
+    (((AN > 0) and (Value < ValueBefore)) or ((AN < 0) and (Value > ValueBefore))) then
+    Exit; // clamping would move the value the wrong way
+  AInput.Value := FloatToStr(Value, InvariantFloatSettings);
 end;
 
 function FireClipboardEventOn(AElement: TGpElement; const AType: string;
@@ -3449,22 +3644,26 @@ begin
     Result.TypeMismatch := True;
   if ((T = 'number') or (T = 'range')) then
   begin
-    if not TryStrToFloat(V, Num) then
+    // Locale-independent parsing (the HTML number productions use '.' only).
+    if not TryStrToFloat(V, Num, InvariantFloatSettings) then
       Result.BadInput := True
     else
     begin
-      if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound) and (Num < Bound) then
+      if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound,
+          InvariantFloatSettings) and (Num < Bound) then
         Result.RangeUnderflow := True;
-      if TryStrToFloat(GetAttributeOrDefault('max', ''), Bound) and (Num > Bound) then
+      if TryStrToFloat(GetAttributeOrDefault('max', ''), Bound,
+          InvariantFloatSettings) and (Num > Bound) then
         Result.RangeOverflow := True;
       StepStr := GetAttributeOrDefault('step', '');
       if not SameText(Trim(StepStr), 'any') then
       begin
         Step := 1;
-        if TryStrToFloat(StepStr, Bound) and (Bound > 0) then
+        if TryStrToFloat(StepStr, Bound, InvariantFloatSettings) and (Bound > 0) then
           Step := Bound;
         Base := 0;
-        if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound) then
+        if TryStrToFloat(GetAttributeOrDefault('min', ''), Bound,
+            InvariantFloatSettings) then
           Base := Bound;
         Q := (Num - Base) / Step;
         if Abs(Q - Round(Q)) > 1e-9 then
@@ -5830,14 +6029,29 @@ begin
 end;
 
 procedure TGpHTMLDialogElement.Close(AReturnValue: string = '');
+var
+  Ev: TGpEvent;
 begin
+  if not Open then
+    Exit;
   if AReturnValue <> '' then
     ReturnValue := AReturnValue;
   Open := False;
+  // close fires after the open attribute is removed (LS dialog-closing
+  // steps; Gecko queues it as a task, the engine fires synchronously).
+  Ev := TGpEvent.Create('close', False, False, False);
+  try
+    DispatchEvent(Ev);
+  finally
+    Ev.Free;
+  end;
 end;
 
 procedure TGpHTMLDialogElement.RequestClose(AReturnValue: string = '');
 begin
+  // Staged: dialogs have no close watcher/cancel event yet, so the
+  // request closes directly (PLAN 64.b).
+  Close(AReturnValue);
 end;
 
 function TGpHTMLEmbedElement.GetSVGDocument: TGpDocument;
@@ -6820,10 +7034,12 @@ end;
 
 procedure TGpHTMLInputElement.StepUp(AN: Integer = 1);
 begin
+  InputApplyStep(Self, AN);
 end;
 
 procedure TGpHTMLInputElement.StepDown(AN: Integer = 1);
 begin
+  InputApplyStep(Self, -AN);
 end;
 
 function TGpHTMLInputElement.CheckValidity: Boolean;
@@ -6844,14 +7060,23 @@ end;
 
 procedure TGpHTMLInputElement.Select;
 begin
+  EditableSelectAll(Self);
 end;
 
 procedure TGpHTMLInputElement.SetRangeText(AReplacement: string);
+var
+  V: string;
+  S, E: Integer;
 begin
+  // One-arg form: replace the current selection, "preserve" mode anchored
+  // at the selection itself (Gecko passes Some(start), Some(end)).
+  if EditableParts(Self, V, S, E) then
+    EditableSetRangeText(Self, AReplacement, S, E, 'preserve');
 end;
 
-procedure TGpHTMLInputElement.SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil);
+procedure TGpHTMLInputElement.SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; const ASelectionMode: string);
 begin
+  EditableSetRangeText(Self, AReplacement, AStart, AEnd, ASelectionMode);
 end;
 
 procedure TGpHTMLInputElement.SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');
@@ -7869,6 +8094,8 @@ end;
 
 procedure TGpHTMLSelectElement.ShowPicker;
 begin
+  // No picker UI yet; programmatic focus is the staged behavior (PLAN 64.b).
+  Focus;
 end;
 
 procedure TGpHTMLSelectElement.UserFinishedInteracting(AChanged: Boolean);
@@ -7894,8 +8121,30 @@ procedure TGpHTMLStyleElement.SetDevtoolsAsTriggeringPrincipal;
 begin
 end;
 
+// 64.b deleteRow/deleteCell shared tail: index -1 means the last item;
+// out-of-range is a no-op (the spec throws IndexSizeError; the engine is
+// tolerant). DiscardChild disposes like TGpHTMLOptionsCollection.Remove.
+procedure DeleteItemAtIndex(AIndex: Integer; AItems: TGpHTMLCollection);
+var
+  Item: TGpElement;
+begin
+  if AIndex = -1 then
+    AIndex := AItems.Length - 1;
+  if (AIndex < 0) or (AIndex >= AItems.Length) then
+    Exit;
+  Item := AItems.Item(AIndex);
+  if (Item <> nil) and (Item.Parent <> nil) then
+    Item.Parent.DiscardChild(Item);
+end;
+
 function TGpHTMLTableElement.GetTHead: TGpHTMLTableSectionElement;
 begin
+  // First thead child wins (the parser does not populate the cache field);
+  // the cache covers sections assigned without tree insertion.
+  for var C in ChildNodes do
+    if (C.Kind = gpNodeElement) and SameText(C.Name, 'thead') and
+       ((C.NamespaceURI = '') or (C.NamespaceURI = 'http://www.w3.org/1999/xhtml')) then
+      Exit(TGpHTMLTableSectionElement(C));
   Result := FTHead;
 end;
 
@@ -7906,6 +8155,10 @@ end;
 
 function TGpHTMLTableElement.GetTFoot: TGpHTMLTableSectionElement;
 begin
+  for var C in ChildNodes do
+    if (C.Kind = gpNodeElement) and SameText(C.Name, 'tfoot') and
+       ((C.NamespaceURI = '') or (C.NamespaceURI = 'http://www.w3.org/1999/xhtml')) then
+      Exit(TGpHTMLTableSectionElement(C));
   Result := FTFoot;
 end;
 
@@ -7930,7 +8183,12 @@ begin
 end;
 
 procedure TGpHTMLTableElement.DeleteCaption;
+var
+  C: TGpHTMLTableCaptionElement;
 begin
+  C := GetCaption;
+  if C <> nil then
+    DiscardChild(C);
 end;
 
 function TGpHTMLTableElement.CreateTHead: TGpElement;
@@ -7939,7 +8197,16 @@ begin
 end;
 
 procedure TGpHTMLTableElement.DeleteTHead;
+var
+  H: TGpHTMLTableSectionElement;
 begin
+  H := GetTHead;
+  if H = nil then
+    Exit;
+  if H.Parent = Self then
+    DiscardChild(H);
+  if FTHead = H then
+    FTHead := nil;
 end;
 
 function TGpHTMLTableElement.CreateTFoot: TGpElement;
@@ -7948,7 +8215,16 @@ begin
 end;
 
 procedure TGpHTMLTableElement.DeleteTFoot;
+var
+  F: TGpHTMLTableSectionElement;
 begin
+  F := GetTFoot;
+  if F = nil then
+    Exit;
+  if F.Parent = Self then
+    DiscardChild(F);
+  if FTFoot = F then
+    FTFoot := nil;
 end;
 
 function TGpHTMLTableElement.CreateTBody: TGpElement;
@@ -7962,12 +8238,27 @@ begin
 end;
 
 procedure TGpHTMLTableElement.DeleteRow(AIndex: Integer);
+var
+  Rows: TGpHTMLCollection;
 begin
+  Rows := GetRows;
+  try
+    DeleteItemAtIndex(AIndex, Rows);
+  finally
+    Rows.Free;
+  end;
+end;
+
+function IsHtmlTableCellElement(AElement: TGpElement): Boolean;
+begin
+  Result := ((AElement.NamespaceURI = '') or
+    (AElement.NamespaceURI = 'http://www.w3.org/1999/xhtml')) and
+    (SameText(AElement.Name, 'td') or SameText(AElement.Name, 'th'));
 end;
 
 function TGpHTMLTableRowElement.GetCells: TGpHTMLCollection;
 begin
-  Result := TGpHTMLCollection.CreateByTagName(Self, '');
+  Result := TGpHTMLCollection.CreateByPredicate(Self, IsHtmlTableCellElement);
 end;
 
 function TGpHTMLTableRowElement.InsertCell(AIndex: Integer = -1): TGpElement;
@@ -7976,7 +8267,15 @@ begin
 end;
 
 procedure TGpHTMLTableRowElement.DeleteCell(AIndex: Integer);
+var
+  Cells: TGpHTMLCollection;
 begin
+  Cells := GetCells;
+  try
+    DeleteItemAtIndex(AIndex, Cells);
+  finally
+    Cells.Free;
+  end;
 end;
 
 function TGpHTMLTableSectionElement.GetRows: TGpHTMLCollection;
@@ -7990,7 +8289,15 @@ begin
 end;
 
 procedure TGpHTMLTableSectionElement.DeleteRow(AIndex: Integer);
+var
+  Rows: TGpHTMLCollection;
 begin
+  Rows := GetRows;
+  try
+    DeleteItemAtIndex(AIndex, Rows);
+  finally
+    Rows.Free;
+  end;
 end;
 
 function TGpHTMLTextAreaElement.GetForm: TGpElement;
@@ -8104,14 +8411,21 @@ end;
 
 procedure TGpHTMLTextAreaElement.Select;
 begin
+  EditableSelectAll(Self);
 end;
 
 procedure TGpHTMLTextAreaElement.SetRangeText(AReplacement: string);
+var
+  V: string;
+  S, E: Integer;
 begin
+  if EditableParts(Self, V, S, E) then
+    EditableSetRangeText(Self, AReplacement, S, E, 'preserve');
 end;
 
-procedure TGpHTMLTextAreaElement.SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; ASelectionMode: TObject = nil);
+procedure TGpHTMLTextAreaElement.SetRangeText(AReplacement: string; AStart: Integer; AEnd: Integer; const ASelectionMode: string);
 begin
+  EditableSetRangeText(Self, AReplacement, AStart, AEnd, ASelectionMode);
 end;
 
 procedure TGpHTMLTextAreaElement.SetSelectionRange(AStart: Integer; AEnd: Integer; ADirection: string = '');

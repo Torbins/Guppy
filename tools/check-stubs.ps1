@@ -576,8 +576,10 @@ function Read-Baseline([string]$Path) {
     $t = $line.Trim()
     if ($t.Length -eq 0 -or $t.StartsWith('#')) { continue }
     $parts = $t.Split('|')
-    if ($parts.Count -ne 3) { throw "baseline: malformed line: $t" }
-    $entries.Add([pscustomobject]@{ Path = $parts[0].Trim(); Class = $parts[1].Trim().ToUpperInvariant(); Name = $parts[2].Trim() })
+    if (($parts.Count -ne 3) -and ($parts.Count -ne 4)) { throw "baseline: malformed line: $t" }
+    $owner = ''
+    if ($parts.Count -eq 4) { $owner = $parts[3].Trim() }
+    $entries.Add([pscustomobject]@{ Path = $parts[0].Trim(); Class = $parts[1].Trim().ToUpperInvariant(); Name = $parts[2].Trim(); Owner = $owner })
   }
   return $entries
 }
@@ -596,8 +598,10 @@ function Get-BaselineHeader([int]$Total, [hashtable]$ByClass) {
     '# Rules: a stub not listed here fails tools/check-stubs.ps1 (no new silent',
     '# stubs); fixing a stub removes its line in the same commit; the total',
     '# ratchets down only.',
-    '# Line format: <repo-relative path>|<CLASS>|<dotted name>',
-    '#   CLASS: EMPTY | COMMENT-ONLY | CONST-RETURN | EXIT-ONLY'
+    '# Line format: <repo-relative path>|<CLASS>|<dotted name>[|<owner>]',
+    '#   CLASS: EMPTY | COMMENT-ONLY | CONST-RETURN | EXIT-ONLY',
+    '#   owner (optional, PLAN 64.b+): the step / W step / COVERAGE.md deferred',
+    '#   group that owns the stub; -Update preserves existing owner tags.'
   )
 }
 
@@ -688,10 +692,19 @@ if ($Update) {
     Write-Host 'UPDATE FAIL: scanner warnings - the scan may miss stubs; fix them first'
     exit 1
   }
+  $old = Read-Baseline $baselinePath
+  # Owner tags (4th field, PLAN 64.b+) survive -Update: carry them over by
+  # path|name so re-recording the set does not drop ownership metadata.
+  $oldOwners = @{}
+  foreach ($e in $old) { if ($e.Owner) { $oldOwners["$($e.Path)|$($e.Name)"] = $e.Owner } }
   $lines = New-Object System.Collections.Generic.List[string]
   $lines.AddRange([string[]](Get-BaselineHeader $all.Stubs.Count $byClass))
-  foreach ($s in ($all.Stubs | Sort-Object Path, Id)) { $lines.Add("$($s.Path)|$($s.Class)|$($s.Id)") }
-  $old = Read-Baseline $baselinePath
+  foreach ($s in ($all.Stubs | Sort-Object Path, Id)) {
+    $ownerSuffix = ''
+    $ok = "$($s.Path)|$($s.Id)"
+    if ($oldOwners.ContainsKey($ok)) { $ownerSuffix = '|' + $oldOwners[$ok] }
+    $lines.Add("$($s.Path)|$($s.Class)|$($s.Id)$ownerSuffix")
+  }
   $oldIds = @{}
   foreach ($e in $old) { $oldIds["$($e.Path)|$($e.Name)"] = $e }
   $newIds = @{}
