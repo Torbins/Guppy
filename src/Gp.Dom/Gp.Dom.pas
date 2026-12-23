@@ -2807,14 +2807,12 @@ constructor TGpMutationObserver.Create(ACallback: TGpMutationCallback; AEventLoo
 begin
   inherited Create;
   FCallback := ACallback;
-  FCallbackList := nil;
   SetupCommon(AEventLoop);
 end;
 
 constructor TGpMutationObserver.Create(ACallback: TGpMutationCallbackList; AEventLoop: TGpEventLoop);
 begin
   inherited Create;
-  FCallback := nil;
   FCallbackList := ACallback;
   SetupCommon(AEventLoop);
 end;
@@ -3614,10 +3612,6 @@ begin
   inherited Create;
   FRoot := ARoot;
   FMode := gpHTMLCollectChildren;
-  FFilter := '';
-  FSnapshot := nil;
-  FSnapshotSerial := 0;
-  FSnapshotValid := False;
 end;
 
 constructor TGpHTMLCollection.CreateByTagName(ARoot: TGpNode; const ATagName: string);
@@ -3721,12 +3715,6 @@ begin
   FKind := AKind;
   FName := AName;
   FData := AData;
-  FOwnerDocument := nil;
-  FAttributes := nil;
-  FNamespaceURI := '';
-  FPrefix := '';
-  FLocalName := '';
-  FDestroying := False;
   FStyleDirty := True; // fresh nodes have no computed style/layout yet
   FLayoutDirty := True;
   if FKind = gpNodeElement then
@@ -6429,7 +6417,6 @@ constructor TGpSelection.Create(ADocument: TGpDocument);
 begin
   inherited Create;
   FDocument := ADocument;
-  FRanges := nil;
 end;
 
 destructor TGpSelection.Destroy;

@@ -591,7 +591,6 @@ begin
     begin
       Desc := Default(TGpJsPropertyDescriptor);
       Desc.HasConfigurable := True;
-      Desc.Configurable := False;
       if AFreeze and (not P.IsAccessor) then
       begin
         Desc.HasWritable := True;
@@ -605,7 +604,6 @@ begin
     begin
       Desc := Default(TGpJsPropertyDescriptor);
       Desc.HasConfigurable := True;
-      Desc.Configurable := False;
       if AFreeze and (not P.IsAccessor) then
       begin
         Desc.HasWritable := True;
@@ -842,7 +840,6 @@ constructor TJsIterData.Create(const AItems: TArray<TGpJsValue>);
 begin
   inherited Create;
   Items := AItems;
-  Index := 0;
 end;
 
 procedure TJsIterData.ClearGCRefs;

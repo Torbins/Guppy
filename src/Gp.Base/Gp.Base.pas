@@ -407,7 +407,6 @@ end;
 constructor TGpCancellation.Create;
 begin
   inherited Create;
-  FCancelled := 0;
 end;
 
 procedure TGpCancellation.Cancel;

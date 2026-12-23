@@ -433,11 +433,9 @@ begin
     // settles this one in a job, fulfilled or already settled.
     var R: TReaction;
       R := Default(TReaction);
-    R.Kind := 0;
     R.OnFulfilled := TGpJsValue.MakeUndefined;
     R.OnRejected := TGpJsValue.MakeUndefined;
     R.Capability := Self;
-    R.AwaitedPromise := nil;
     Other.AddReaction(R);
     Exit;
   end;
@@ -552,7 +550,6 @@ begin
   R.Kind := 1;
   R.OnFulfilled := TGpJsValue.MakeUndefined;
   R.OnRejected := TGpJsValue.MakeUndefined;
-  R.Capability := nil;
   R.AwaitedPromise := AAsyncPromise;
   AddReaction(R);
 end;

@@ -1013,9 +1013,6 @@ constructor TGpFontDatabase.Create(const ASink: IGpFontSink);
 begin
   inherited Create;
   FSink := ASink;
-  FCustomFaces := nil;
-  FSources := nil;
-  FLoaded := nil;
 end;
 
 function TGpFontDatabase.FacesForFamily(const AFamily: string): TArray<TGpFontFace>;
@@ -1420,7 +1417,6 @@ begin
   Result := Default(TGpGlyphRun);
   Result.SizePx := ARequest.SizePx;
   Result.Text := AText;
-  Result.FWidth := 0;
   SplitCodePoints(AText, Cps, Offsets);
   if (FSink <> nil) and (FDatabase <> nil) and FDatabase.TryMatch(ARequest, Face) then
   begin
@@ -1434,7 +1430,6 @@ begin
   end;
   // staged fallback: one glyph per code point, 0.5em advance
   Result.Face := Default(TGpFontFace);
-  Result.Face.Family := '';
   Result.Face.Weight := ARequest.Weight;
   Result.Face.Style := ARequest.Style;
   Result.Face.StretchPct := ARequest.StretchPct;

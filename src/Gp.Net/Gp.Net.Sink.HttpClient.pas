@@ -87,7 +87,6 @@ begin
   inherited Create;
   FCancellation := ACancellation;
   FChunks := TList<TBytes>.Create;
-  FTotal := 0;
 end;
 
 destructor TGpForwardingStream.Destroy;

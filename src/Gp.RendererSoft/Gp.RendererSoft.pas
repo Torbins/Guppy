@@ -131,7 +131,6 @@ begin
   Result := Default(TGpCanvas);
   Result.FWidth := AWidth;
   Result.FHeight := AHeight;
-  Result.FClips := nil;
   N := AWidth * AHeight;
   if N < 0 then N := 0;
   SetLength(Result.FPixels, N);

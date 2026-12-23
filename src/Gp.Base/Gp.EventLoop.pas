@@ -81,9 +81,6 @@ begin
   FMicrotasks := TList<TTask>.Create;
   FTimers := TList<TTimer>.Create;
   FLock := TCriticalSection.Create;
-  FNowMs := 0;
-  FNextTimerId := 0;
-  FNextSeq := 0;
 end;
 
 destructor TGpEventLoop.Destroy;

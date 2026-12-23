@@ -397,9 +397,6 @@ begin
   Result := Default(TGpRequest);
   Result.Method := hmGet;
   Result.Headers := Default(TGpHeaders);
-  Result.Body := nil;
-  Result.TimeoutMs := 0;
-  Result.Cancellation := nil;
   if TGpUrl.TryParse(AUrl, Url) then
     Result.Url := Url;
 end;
@@ -410,9 +407,6 @@ begin
   Result.Method := hmGet;
   Result.Url := AUrl;
   Result.Headers := Default(TGpHeaders);
-  Result.Body := nil;
-  Result.TimeoutMs := 0;
-  Result.Cancellation := nil;
 end;
 
 { TGpResponse }
@@ -427,7 +421,6 @@ end;
 constructor TGpCookieJar.Create;
 begin
   inherited Create;
-  FCookies := nil;
   FLock := TCriticalSection.Create;
 end;
 
@@ -551,7 +544,6 @@ end;
 constructor TGpCache.Create;
 begin
   inherited Create;
-  FEntries := nil;
   FLock := TCriticalSection.Create;
 end;
 

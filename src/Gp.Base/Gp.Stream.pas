@@ -289,17 +289,11 @@ end;
 constructor TGpMemoryStream.Create;
 begin
   inherited Create;
-  FBuffer := nil;
-  FPosition := 0;
-  FSize := 0;
 end;
 
 constructor TGpMemoryStream.Create(const ABytes: TBytes);
 begin
   inherited Create;
-  FBuffer := nil;
-  FPosition := 0;
-  FSize := 0;
   if Length(ABytes) > 0 then
   begin
     FBuffer := Copy(ABytes, 0, Length(ABytes));
@@ -420,7 +414,6 @@ constructor TGpBytesStream.Create(const ABytes: TBytes);
 begin
   inherited Create;
   FBuffer := ABytes;
-  FPosition := 0;
 end;
 
 function TGpBytesStream.Read(const ABuffer: TBytes; AOffset, ACount: Integer): Integer;

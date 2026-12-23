@@ -805,7 +805,6 @@ begin
   FCookieJar := TGpCookieJar.Create;
   FCache := TGpCache.Create;
   FCookiesEnabled := True;
-  FCookieAcceptProc := nil;
   FBlobs := TDictionary<string, TGpLoaderBlobEntry>.Create;
   FBlobLock := TCriticalSection.Create;
 end;

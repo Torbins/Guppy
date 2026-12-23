@@ -230,12 +230,8 @@ begin
   FRemembered := TList<IGpJsGCObject>.Create;
   FRememberedSet := TDictionary<TObject, Boolean>.Create;
   FLock := TCriticalSection.Create;
-  FYoungCount := 0;
-  FOldCount := 0;
   FYoungThreshold := 16384;
   FOldThreshold := 65536;
-  FExecutionDeadline := 0;
-  FExecutionTimedOut := False;
 end;
 
 destructor TGpJsGCHeap.Destroy;

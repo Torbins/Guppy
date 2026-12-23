@@ -162,13 +162,9 @@ const
 function MapFmxKey(AKey: Word; AKeyChar: WideChar; AShift: TShiftState): TGpKeyInput;
 begin
   Result := Default(TGpKeyInput);
-  Result.Key := '';
-  Result.Code := '';
   Result.CtrlKey := ssCtrl in AShift;
   Result.AltKey := ssAlt in AShift;
   Result.ShiftKey := ssShift in AShift;
-  Result.MetaKey := False;
-  Result.&Repeat := False;
   if Ord(AKeyChar) >= 32 then
   begin
     Result.Key := AKeyChar;

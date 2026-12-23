@@ -142,13 +142,9 @@ implementation
 function MapVclKey(AKey: Word; AShift: TShiftState): TGpKeyInput;
 begin
   Result := Default(TGpKeyInput);
-  Result.Key := '';
-  Result.Code := '';
   Result.CtrlKey := ssCtrl in AShift;
   Result.AltKey := ssAlt in AShift;
   Result.ShiftKey := ssShift in AShift;
-  Result.MetaKey := False;
-  Result.&Repeat := False;
   case AKey of
     VK_BACK: Result.Key := 'Backspace';
     VK_TAB: Result.Key := 'Tab';

@@ -156,19 +156,6 @@ function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
 begin
   Result := Default(TGpJsNode);
   Result.Kind := Kind;
-  Result.Text := '';
-  Result.Operator := '';
-  Result.StringValue := '';
-  Result.Number := 0;
-  Result.BooleanValue := False;
-  Result.Start := 0;
-  Result.EndPos := 0;
-  Result.Line := 0;
-  Result.Column := 0;
-  Result.Children := nil;
-  Result.StrictMode := False;
-  Result.StringParts := nil;
-  Result.RawParts := nil;
 end;
 
 class function TGpJsNode.MakeLiteralNull(const AStart, AEnd, ALine, AColumn: Integer): TGpJsNode;

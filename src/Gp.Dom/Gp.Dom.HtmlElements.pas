@@ -2273,7 +2273,6 @@ function InvariantFloatSettings: TFormatSettings;
 begin
   Result := Default(TFormatSettings);
   Result.DecimalSeparator := '.';
-  Result.ThousandSeparator := #0;
   Result.ListSeparator := ',';
 end;
 
@@ -3165,9 +3164,6 @@ begin
   Init := Default(TGpClipboardEventInit);
   Init.Bubbles := True;
   Init.Cancelable := True;
-  Init.Composed := False;
-  Init.View := nil;
-  Init.Detail := 0;
   Init.DataTransfer := ATransfer;
   Ev := TGpClipboardEvent.Create(AType, Init);
   try

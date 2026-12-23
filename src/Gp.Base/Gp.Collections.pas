@@ -996,8 +996,6 @@ end;
 constructor TGpTree.Create;
 begin
   inherited Create;
-  FParent := nil;
-  FChildren := nil;
 end;
 
 destructor TGpTree.Destroy;

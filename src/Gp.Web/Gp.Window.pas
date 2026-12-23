@@ -1649,8 +1649,6 @@ end;
 constructor TGpUserActivation.Create;
 begin
   inherited Create;
-  FHasBeenActive := False;
-  FIsActive := False;
 end;
 
 constructor TGpMimeType.Create(const AType, ADescription, ASuffixes: string);
@@ -1664,7 +1662,6 @@ end;
 constructor TGpMimeTypeArray.Create;
 begin
   inherited Create;
-  FCount := 0;
 end;
 
 destructor TGpMimeTypeArray.Destroy;
@@ -1688,7 +1685,6 @@ begin
   FName := AName;
   FDescription := ADescription;
   FFilename := AFilename;
-  FLength := 0; // staged: embedded mimeTypes not modeled
 end;
 
 function TGpPlugin.Item(AIndex: Integer): TGpMimeType;
@@ -1704,7 +1700,6 @@ end;
 constructor TGpPluginArray.Create;
 begin
   inherited Create;
-  FCount := 0;
 end;
 
 destructor TGpPluginArray.Destroy;
@@ -1734,7 +1729,6 @@ begin
   FAppVersion := '5.0 (GeckoPas)';
   FUserAgent := 'GeckoPas';
   FProduct := 'Gecko';
-  FProductSub := '';
   FLanguage := 'en-US';
   FLanguages := TGpDOMStringList.Create(['en-US']);
   FPlatform := 'Win64';
@@ -1826,7 +1820,6 @@ end;
 constructor TGpStorage.Create;
 begin
   inherited Create;
-  FEntries := nil;
 end;
 
 destructor TGpStorage.Destroy;
@@ -2245,11 +2238,7 @@ end;
 constructor TGpNavigation.Create;
 begin
   inherited Create;
-  FEntries := nil;
   FCurrentIndex := -1;
-  FLastDestination := nil;
-  FTransition := nil;
-  FActivation := nil;
 end;
 
 destructor TGpNavigation.Destroy;
@@ -2602,21 +2591,8 @@ begin
   FSessionStorage := TGpStorage.Create;
   FLocalStorage := TGpStorage.Create;
   FScheduler := TGpScheduler.Create;
-  FStatus := '';
-  FClosed := False;
-  FName := '';
-  FLength := 0;
-  FTop := nil;
-  FParent := nil;
-  FOpener := nil;
-  FFrameElement := nil;
   FClientInformation := FNavigator;
   FOrigin := 'null';
-  FCrossOriginIsolated := False;
-  FIsSecureContext := False;
-  FOwnedTimerHandles := nil;
-  FMediaQueryLists := nil;
-  FMediaResizeHooked := False;
 end;
 
 destructor TGpWindow.Destroy;
@@ -3350,7 +3326,6 @@ begin
   // 'error' event carrying the error object; the OnError handler slot
   // (event type 'error') fires automatically with it.
   Init := Default(TGpErrorEventInit);
-  Init.Bubbles := False;
   Init.Cancelable := True;
   Init.Error := AError;
   Ev := TGpErrorEvent.Create('error', Init);

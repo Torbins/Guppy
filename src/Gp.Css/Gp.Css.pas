@@ -2141,7 +2141,6 @@ constructor TGpCssStyleSheet.Create;
 begin
   inherited Create;
   FRules := TGpCssRuleList.Create(True);
-  FSource := '';
   FOrigin := gpCssOriginAuthor; // enum zero is UA: set explicitly (32.a)
 end;
 
@@ -3376,7 +3375,6 @@ constructor TGpCssFontFaceSetIterator.Create(const AItems: TArray<TGpCssFontFace
 begin
   inherited Create;
   FItems := AItems;
-  FIndex := 0;
 end;
 
 function TGpCssFontFaceSetIterator.Next: TGpCssFontFaceSetIteratorResult;
@@ -3699,7 +3697,6 @@ constructor TGpCssParser.Create(const ATokens: TGpCssTokenList);
 begin
   inherited Create;
   FToks := ATokens;
-  FPos := 0;
 end;
 
 function IsBalancingOpener(K: TGpCssTokenKind): Boolean; inline;
@@ -5156,7 +5153,6 @@ constructor TGpCssSelParser.Create(const AToks: TGpCssTokenList);
 begin
   inherited Create;
   FToks := AToks;
-  FPos := 0;
   FValid := True;
 end;
 
@@ -7131,8 +7127,6 @@ var
   I: Integer;
 begin
   Result := Default(TGpCssInvalidationSnapshot);
-  Result.Elements := nil;
-  Result.Matched := nil;
   CollectSubtreeElements(ARoot, Result.Elements);
   SetLength(Result.Matched, Length(Result.Elements));
   for I := 0 to High(Result.Elements) do

@@ -1163,10 +1163,6 @@ begin
   FAvailHeight := 1040;
   FColorDepth := 24;
   FPixelDepth := 24;
-  FTop := 0;
-  FLeft := 0;
-  FAvailTop := 0;
-  FAvailLeft := 0;
   FOrientation := TGpScreenOrientation.Create;
 end;
 
@@ -1180,7 +1176,6 @@ constructor TGpScreenOrientation.Create;
 begin
   inherited Create;
   FType_ := 'landscape-primary';
-  FAngle := 0;
 end;
 
 function TGpScreenOrientation.Lock(const AOrientation: string): Boolean;
@@ -1195,10 +1190,6 @@ end;
 constructor TGpVisualViewport.Create;
 begin
   inherited Create;
-  FOffsetLeft := 0;
-  FOffsetTop := 0;
-  FPageLeft := 0;
-  FPageTop := 0;
   FWidth := 1024;
   FHeight := 768;
   FScale := 1;

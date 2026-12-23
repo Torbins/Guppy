@@ -208,9 +208,6 @@ var
 begin
   Result := False;
   AMime := Default(TGpMimeType);
-  AMime.AType := '';
-  AMime.SubType := '';
-  AMime.Params := nil;
 
   Input := TrimHttpWhitespace(AValue);
   N := Length(Input);

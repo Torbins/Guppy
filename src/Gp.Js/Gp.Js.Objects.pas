@@ -311,14 +311,8 @@ begin
   FProperties := TGpOrderedMap<string, TGpJsProperty>.Create;
   FSymbolProperties := TGpOrderedMap<Int64, TGpJsProperty>.Create;
   FInternalValue := TGpJsValue.MakeUndefined;
-  FHasInternalValue := False;
-  FInternalData := nil;
-  FIsArrayBrand := False;
   FExtensible := True;
   FTaKind := -1;
-  FTaOffset := 0;
-  FTaLength := 0;
-  FBytes := nil;
   GpJsTryRegisterCurrent(Self);
 end;
 

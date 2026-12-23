@@ -126,14 +126,6 @@ function MakeValue(const Kind: TGpJsValueKind): TGpJsValue; inline;
 begin
   Result := Default(TGpJsValue);
   Result.Kind := Kind;
-  Result.BooleanValue := False;
-  Result.Number := 0;
-  Result.StringValue := '';
-  Result.ObjectValue := nil;
-  Result.BigIntLimbs := nil;
-  Result.BigIntNegative := False;
-  Result.SymbolId := 0;
-  Result.SymbolDescription := '';
 end;
 
 class function TGpJsValue.MakeUndefined: TGpJsValue;

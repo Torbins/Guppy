@@ -1267,7 +1267,6 @@ begin
       E.Url := UrlStr;
       E.Key := NextEntryKey;
       E.Doc := Doc;
-      E.DocOwned := False;
       FEntries.Add(E);
       FIndex := FEntries.Count - 1;
     end;
@@ -1501,7 +1500,6 @@ begin
   E.Url := Resolved.Serialize;
   E.Key := NextEntryKey;
   E.Doc := Doc;
-  E.DocOwned := False;
   E.State := AState;
   FEntries.Add(E);
   FIndex := FEntries.Count - 1;

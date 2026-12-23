@@ -82,7 +82,6 @@ implementation
 constructor TGpPromiseCancellation.Create;
 begin
   inherited Create;
-  FCancelled := 0;
 end;
 
 procedure TGpPromiseCancellation.Cancel;

@@ -116,21 +116,7 @@ constructor TReNode.Create(const AKind: TReNodeKind);
 begin
   inherited Create;
   Kind := AKind;
-  Cp := 0;
-  Child := nil;
-  MinCount := 0;
-  MaxCount := 0;
-  Lazy := False;
-  Capture := 0;
   Positive := True;
-  Negated := False;
-  Ranges := nil;
-  SetDigit := False;
-  SetNotDigit := False;
-  SetSpace := False;
-  SetNotSpace := False;
-  SetWord := False;
-  SetNotWord := False;
 end;
 
 destructor TReNode.Destroy;
@@ -1423,8 +1409,6 @@ begin
   inherited Create;
   FPattern := APattern;
   FFlags := AFlags;
-  FRoot := nil;
-  FGroupCount := 0;
 end;
 
 destructor TGpJsRegExp.Destroy;

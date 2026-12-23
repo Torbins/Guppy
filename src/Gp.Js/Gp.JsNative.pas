@@ -181,7 +181,6 @@ end;
 constructor TGpJsExposedAttribute.Create;
 begin
   inherited Create;
-  FName := '';
 end;
 
 constructor TGpJsExposedAttribute.Create(const AName: string);

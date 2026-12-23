@@ -718,7 +718,6 @@ class function TGpComputedStyle.Create(const AItems: TGpStyledPropertyList): TGp
 begin
   Result := Default(TGpComputedStyle);
   Result.FItems := AItems;
-  Result.FIndex := nil;
   // Styles are typically ~140 entries and are queried heavily by
   // layout/paint; small styles (custom-property providers) stay on
   // the linear path where a hash build would not pay off.

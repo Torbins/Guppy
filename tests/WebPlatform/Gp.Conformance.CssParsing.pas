@@ -123,7 +123,6 @@ var
   T: TGpCssToken;
 begin
   inherited Create;
-  FToks := nil;
   for T in AToks do
     if T.Kind <> gpCssEof then
     begin
@@ -358,7 +357,6 @@ var
   T: TGpCssToken;
 begin
   inherited Create;
-  FToks := nil;
   for T in AToks do
     if T.Kind <> gpCssEof then
     begin
