@@ -9,10 +9,14 @@
 // requestAnimationFrame / microtask / idle callbacks (GpDefaultEventLoop,
 // handles tracked and cancelled on window destruction), Close, ReportError,
 // GetSelection/GetComputedStyle delegation, CloseWatcher (cancel/close
-// events + AbortSignal deactivation), and the Navigation API wired through
+// events + AbortSignal deactivation), the Navigation API wired through
 // TGpBrowsingContext (entries/keys, navigate interception, navigateerror,
 // traversal with currententrychange/navigatesuccess, same-document push,
-// updateCurrentEntry, replace/reload UAF paths).
+// updateCurrentEntry, replace/reload UAF paths), and the 64.d set: the
+// window-control sink (focus/blur/stop/move/resize forwarding), the
+// IdleDeadline event-loop clock + deadline-carrying idle callback, and
+// the navigator MimeType/Plugin built-in registry (HTML 8.10.1.6 PDF
+// viewer lists, gated on GpPdfViewerSupported).
 
 program GpWindowSurfaceTests;
 
@@ -151,6 +155,16 @@ var
   KeyA: string;
   S: string;
   I: Integer;
+  Nav2: TGpNavigator;
+  MT0: TGpMimeType;
+  P0: TGpPlugin;
+  TestLoop: TGpEventLoop;
+  Deadline: TGpIdleDeadline;
+  CtrlCalls: Integer;
+  LastCtrlAction: TGpWindowControlAction;
+  LastCtrlX, LastCtrlY: Integer;
+  DeadlineSeen: Boolean;
+  DeadlineRemaining: Double;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -493,6 +507,108 @@ begin
   end;
 
   // ==================================================================
+  // window-control sink (64.d): focus/blur/stop/move/resize forward to
+  // the embedder; no-ops without a sink
+  // ==================================================================
+  Doc := TGpDocument.Parse('');
+  try
+    W := TGpWindow.Create(Doc);
+    try
+      CtrlCalls := 0;
+      LastCtrlAction := gpWinCtrlFocus;
+      LastCtrlX := -1;
+      LastCtrlY := -1;
+      W.WindowControlHandler := procedure(AAction: TGpWindowControlAction;
+        AX, AY: Integer)
+        begin
+          Inc(CtrlCalls);
+          LastCtrlAction := AAction;
+          LastCtrlX := AX;
+          LastCtrlY := AY;
+        end;
+
+      W.Focus;
+      Check((CtrlCalls = 1) and (LastCtrlAction = gpWinCtrlFocus),
+        'Focus -> sink');
+      W.Blur;
+      Check((CtrlCalls = 2) and (LastCtrlAction = gpWinCtrlBlur),
+        'Blur -> sink');
+      W.Stop;
+      Check((CtrlCalls = 3) and (LastCtrlAction = gpWinCtrlStop),
+        'Stop -> sink');
+      W.MoveTo(120, 80);
+      Check((CtrlCalls = 4) and (LastCtrlAction = gpWinCtrlMoveTo)
+        and (LastCtrlX = 120) and (LastCtrlY = 80), 'MoveTo -> sink coords');
+      W.MoveBy(-10, 5);
+      Check((CtrlCalls = 5) and (LastCtrlAction = gpWinCtrlMoveBy)
+        and (LastCtrlX = -10) and (LastCtrlY = 5), 'MoveBy -> sink coords');
+      W.ResizeTo(640, 480);
+      Check((CtrlCalls = 6) and (LastCtrlAction = gpWinCtrlResizeTo)
+        and (LastCtrlX = 640) and (LastCtrlY = 480), 'ResizeTo -> sink coords');
+      W.ResizeBy(30, -20);
+      Check((CtrlCalls = 7) and (LastCtrlAction = gpWinCtrlResizeBy)
+        and (LastCtrlX = 30) and (LastCtrlY = -20), 'ResizeBy -> sink coords');
+
+      // no sink installed: every call is a no-op
+      W.WindowControlHandler := nil;
+      W.Focus;
+      W.Blur;
+      W.Stop;
+      W.MoveTo(1, 2);
+      W.MoveBy(3, 4);
+      W.ResizeTo(5, 6);
+      W.ResizeBy(7, 8);
+      Check(CtrlCalls = 7, 'no sink: calls are no-ops');
+    finally
+      W.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
+  // ==================================================================
+  // IdleDeadline on the event-loop clock + deadline-carrying idle
+  // callback (64.d)
+  // ==================================================================
+  TestLoop := TGpEventLoop.Create;
+  try
+    Deadline := TGpIdleDeadline.Create(TestLoop, 50);
+    try
+      Check(Near(Deadline.TimeRemaining, 50), 'deadline armed at 50ms');
+      TestLoop.AdvanceTimeMs(20);
+      Check(Near(Deadline.TimeRemaining, 30), 'deadline counts down');
+      TestLoop.AdvanceTimeMs(100);
+      Check(Near(Deadline.TimeRemaining, 0), 'deadline clamps at 0');
+    finally
+      Deadline.Free;
+    end;
+
+    Doc := TGpDocument.Parse('');
+    try
+      W := TGpWindow.Create(Doc);
+      try
+        DeadlineSeen := False;
+        DeadlineRemaining := -1;
+        H := W.RequestIdleCallback(procedure(const ADeadline: TGpIdleDeadline)
+          begin
+            DeadlineSeen := True;
+            DeadlineRemaining := ADeadline.TimeRemaining;
+          end);
+        Check(H <> 0, 'deadline idle callback handle');
+        GpDefaultEventLoop.RunDueTimers;
+        Check(DeadlineSeen, 'deadline callback runs at drain');
+        Check(Near(DeadlineRemaining, 50), 'callback deadline ~50ms');
+      finally
+        W.Free; // cancels the tracked handle
+      end;
+    finally
+      Doc.Free;
+    end;
+  finally
+    TestLoop.Free;
+  end;
+
+  // ==================================================================
   // CloseWatcher
   // ==================================================================
   Opts := Default(TGpCloseWatcherOptions);
@@ -788,6 +904,80 @@ begin
     end;
   finally
     Loader.Free;
+  end;
+
+  // ==================================================================
+  // navigator MimeType/Plugin built-in registry (64.d, HTML 8.10.1.6
+  // PDF viewing support)
+  // ==================================================================
+  // default: no PDF viewer -> empty arrays, pdfViewerEnabled false
+  Nav2 := TGpNavigator.Create;
+  try
+    Check(not Nav2.PdfViewerEnabled, 'pdfViewerEnabled default false');
+    Check(Nav2.MimeTypes.Length = 0, 'mimeTypes empty by default');
+    Check(Nav2.Plugins.Length = 0, 'plugins empty by default');
+    Check(Nav2.MimeTypes.Item(0) = nil, 'mime item out of range nil');
+    Check(Nav2.MimeTypes.NamedItem('application/pdf') = nil,
+      'mime namedItem nil');
+    Check(Nav2.Plugins.Item(0) = nil, 'plugin item out of range nil');
+    Check(Nav2.Plugins.NamedItem('PDF Viewer') = nil, 'plugin namedItem nil');
+    Check(not Nav2.JavaEnabled, 'javaEnabled false (spec constant)');
+    Nav2.Plugins.Refresh; // spec no-op: must not throw or change state
+    Check(Nav2.Plugins.Length = 0, 'Refresh keeps empty registry');
+  finally
+    Nav2.Free;
+  end;
+
+  GpPdfViewerSupported := True;
+  try
+    Nav2 := TGpNavigator.Create;
+    try
+      Check(Nav2.PdfViewerEnabled, 'pdfViewerEnabled true when supported');
+      Check(Nav2.MimeTypes.Length = 2, 'two PDF viewer mime types');
+      Check(Nav2.Plugins.Length = 5, 'five PDF viewer plugins');
+
+      MT0 := Nav2.MimeTypes.Item(0);
+      P0 := Nav2.Plugins.Item(0);
+      Check(MT0 <> nil, 'mime item 0');
+      Check(P0 <> nil, 'plugin item 0');
+      CheckStr('mime type', 'application/pdf', MT0.Type_);
+      CheckStr('mime description', 'Portable Document Format', MT0.Description);
+      CheckStr('mime suffixes', 'pdf', MT0.Suffixes);
+      Check(MT0.EnabledPlugin = P0, 'mime enabledPlugin = generic PDF Viewer');
+      CheckStr('mime type 1', 'text/pdf', Nav2.MimeTypes.Item(1).Type_);
+
+      // namedItem is case-sensitive exact match (Gecko nsMimeTypeArray)
+      Check(Nav2.MimeTypes.NamedItem('application/pdf') = MT0,
+        'mime namedItem');
+      Check(Nav2.MimeTypes.NamedItem('text/pdf') = Nav2.MimeTypes.Item(1),
+        'mime namedItem second');
+      Check(Nav2.MimeTypes.NamedItem('Application/PDF') = nil,
+        'mime namedItem case-sensitive');
+      Check(Nav2.MimeTypes.Item(-1) = nil, 'mime item negative nil');
+      Check(Nav2.MimeTypes.Item(2) = nil, 'mime item past end nil');
+
+      // plugin fields + shared mime registry delegation
+      CheckStr('plugin name', 'PDF Viewer', P0.Name);
+      CheckStr('plugin description', 'Portable Document Format',
+        P0.Description);
+      CheckStr('plugin filename', 'internal-pdf-viewer', P0.Filename);
+      Check(P0.Length = 2, 'plugin length = shared mime count');
+      Check(P0.Item(0) = MT0, 'plugin item delegates');
+      Check(P0.NamedItem('text/pdf') = Nav2.MimeTypes.Item(1),
+        'plugin namedItem delegates');
+      Check(Nav2.Plugins.NamedItem('PDF Viewer') = P0, 'plugin namedItem');
+      Check(Nav2.Plugins.NamedItem('pdf viewer') = nil,
+        'plugin namedItem case-sensitive');
+      P0 := Nav2.Plugins.Item(4); // reuse: last plugin in the list
+      Check(P0 <> nil, 'plugin item 4');
+      CheckStr('plugin name 4', 'WebKit built-in PDF', P0.Name);
+      Nav2.Plugins.Refresh; // still a no-op with a populated registry
+      Check(Nav2.Plugins.Length = 5, 'Refresh keeps populated registry');
+    finally
+      Nav2.Free;
+    end;
+  finally
+    GpPdfViewerSupported := False;
   end;
 
   Writeln('OK GpWindowSurfaceTests');

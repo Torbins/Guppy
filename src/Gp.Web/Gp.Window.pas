@@ -18,6 +18,15 @@ uses
   System.SysUtils,
   Gp.Dom, Gp.Events, Gp.Url, Gp.Viewport, Gp.Cssom, Gp.Css, Gp.EventLoop;
 
+var
+  { HTML 8.10.1.6 "PDF viewing support": each user agent has a PDF viewer
+    supported boolean (implementation-defined). GeckoPas has no inline PDF
+    viewer, so it defaults to False and the navigator's plugin/MimeType
+    arrays stay empty; an embedder that ships one flips this before
+    creating windows (navigators created afterwards report it through
+    pdfViewerEnabled and expose the spec's built-in registry). }
+  GpPdfViewerSupported: Boolean;
+
 type
   TGpWindow = class;
   TGpWindowProxy = class;
@@ -30,6 +39,17 @@ type
     out AValue: string): Boolean;
   TGpWindowPrintHandler = reference to procedure;
   TGpWindowOpenHandler = reference to function(const AUrl, ATarget, AFeatures: string): TGpWindowProxy;
+
+  { Embedder window-control sink (64.d). The engine core owns no OS window:
+    focus/blur/stop and the move/resize family are forwarded here so the
+    embedder can act on its host window (raise, cancel in-flight loads,
+    SetWindowPos). Without a sink the calls are no-ops; the remaining
+    OS-window-control rows (find/dump/setResizable/screen position) stay
+    baseline-owned by W7. }
+  TGpWindowControlAction = (gpWinCtrlFocus, gpWinCtrlBlur, gpWinCtrlStop,
+    gpWinCtrlMoveTo, gpWinCtrlMoveBy, gpWinCtrlResizeTo, gpWinCtrlResizeBy);
+  TGpWindowControlHandler = reference to procedure(AAction: TGpWindowControlAction;
+    AX, AY: Integer);
 
   TGpWindowProxy = class(TGpEventTarget)
   strict private
@@ -143,7 +163,7 @@ type
     FEnabledPlugin: TGpPlugin;
   public
     constructor Create(const AType: string; const ADescription: string = '';
-      const ASuffixes: string = '');
+      const ASuffixes: string = ''; const AEnabledPlugin: TGpPlugin = nil);
     // WebIDL `type` is a Delphi reserved word; the conformance test maps it.
     property Type_: string read FType_;
     property Description: string read FDescription;
@@ -153,14 +173,17 @@ type
 
   TGpMimeTypeArray = class(TObject)
   strict private
-    FCount: Cardinal;
+    FItems: TArray<TGpMimeType>; // owned; seeded from the UA built-in registry
+    function GetLength: Cardinal;
   public
     constructor Create;
     destructor Destroy; override;
-    // Staged: the embedded list is not populated yet.
+    { Engine-side seeding (not WebIDL): installs the user agent's built-in
+      registry entries (HTML 8.10.1.6); the array takes ownership. }
+    procedure Seed(const AItems: TArray<TGpMimeType>);
     function Item(AIndex: Integer): TGpMimeType;
     function NamedItem(const AName: string): TGpMimeType;
-    property Length: Cardinal read FCount;
+    property Length: Cardinal read GetLength;
   end;
 
   TGpPlugin = class(TObject)
@@ -168,28 +191,40 @@ type
     FName: string;
     FDescription: string;
     FFilename: string;
-    FLength: Cardinal;
+    FMimeTypes: TGpMimeTypeArray; // borrowed; engine-side registry attach
+    function GetLength: Cardinal;
   public
     constructor Create(const AName: string; const ADescription: string = '';
       const AFilename: string = '');
+    { Engine-side (not WebIDL): attaches the shared mime type registry the
+      plugin's length/item/namedItem read (HTML 8.10.1.6: every PDF plugin
+      exposes the PDF viewer mime types). Borrowed; the seeding navigator
+      outlives the plugin. }
+    procedure AttachMimeTypes(const AArray: TGpMimeTypeArray);
     property Name: string read FName;
     property Description: string read FDescription;
     property Filename: string read FFilename;
-    property Length: Cardinal read FLength; // staged: embedded mimeTypes not modeled
+    property Length: Cardinal read GetLength;
     function Item(AIndex: Integer): TGpMimeType;
     function NamedItem(const AName: string): TGpMimeType;
   end;
 
   TGpPluginArray = class(TObject)
   strict private
-    FCount: Cardinal;
+    FItems: TArray<TGpPlugin>; // owned; seeded from the UA built-in registry
+    function GetLength: Cardinal;
   public
     constructor Create;
     destructor Destroy; override;
+    { HTML 8.10.1.6: refresh() is a no-op - the built-in registry is
+      static and there are no live plugins to re-scan. }
     procedure Refresh;
+    { Engine-side seeding (not WebIDL): installs the user agent's built-in
+      registry entries (HTML 8.10.1.6); the array takes ownership. }
+    procedure Seed(const AItems: TArray<TGpPlugin>);
     function Item(AIndex: Integer): TGpPlugin;
     function NamedItem(const AName: string): TGpPlugin;
-    property Length: Cardinal read FCount;
+    property Length: Cardinal read GetLength;
   end;
 
   TGpNavigator = class(TObject)
@@ -238,6 +273,9 @@ type
     FModelContext: TObject;
     FGeolocation: TObject;
     FLocks: TObject;
+    { HTML 8.10.1.6: builds the spec's PDF viewer plugin/mime type objects
+      lists into FMimeTypes/FPlugins when GpPdfViewerSupported. }
+    procedure BuildPdfViewerRegistry;
   public
     constructor Create;
     destructor Destroy; override;
@@ -330,11 +368,25 @@ type
 
   TGpIdleDeadline = class(TObject)
   strict private
+    FLoop: TGpEventLoop; // borrowed; its virtual clock arms the deadline
+    FDeadlineMs: UInt64;
     FDidTimeout: Boolean;
   public
+    { ALoop nil -> the shared default loop (GpDefaultEventLoop). The
+      deadline is ALoop.NowMs + AIdlePeriodMs on the loop's virtual clock;
+      the HTML idle period is user-agent defined (~50 ms in browsers). }
+    constructor Create(const ALoop: TGpEventLoop = nil;
+      AIdlePeriodMs: Double = 50; ADidTimeout: Boolean = False);
+    { Milliseconds left in the idle period per the loop's virtual clock;
+      0 once past the deadline (HTML IdleDeadline.timeRemaining). }
     function TimeRemaining: Double;
     property DidTimeout: Boolean read FDidTimeout;
   end;
+
+  { IdleDeadline callback for the TGpWindow.RequestIdleCallback overload
+    (64.d): the HTML IdleCallback receives the deadline; the TProc overload
+    stays for callers that ignore it. }
+  TGpIdleCallback = reference to procedure(const ADeadline: TGpIdleDeadline);
 
   TGpCloseWatcherOptions = record
     Signal: TObject;
@@ -666,6 +718,7 @@ type
     FPromptHandler: TGpWindowPromptHandler;
     FPrintHandler: TGpWindowPrintHandler;
     FOpenHandler: TGpWindowOpenHandler;
+    FWindowControlHandler: TGpWindowControlHandler;
     { Timer handles this window created (timeouts/intervals/rAF/idle);
       cancelled on destruction so pending callbacks cannot outlive it. }
     FOwnedTimerHandles: TArray<Integer>;
@@ -897,6 +950,8 @@ type
     property PromptHandler: TGpWindowPromptHandler read FPromptHandler write FPromptHandler;
     property PrintHandler: TGpWindowPrintHandler read FPrintHandler write FPrintHandler;
     property OpenHandler: TGpWindowOpenHandler read FOpenHandler write FOpenHandler;
+    property WindowControlHandler: TGpWindowControlHandler
+      read FWindowControlHandler write FWindowControlHandler;
     procedure Alert; overload;
     procedure Alert(const AMessage: string); overload;
     function Confirm(const AMessage: string = ''): Boolean;
@@ -957,7 +1012,9 @@ type
     function Fetch(const AInput: string;
       const AInit: string = ''): TObject;
     function RequestIdleCallback(const ACallback: TProc;
-      const AOptions: string = ''): Integer;
+      const AOptions: string = ''): Integer; overload;
+    function RequestIdleCallback(const ACallback: TGpIdleCallback;
+      const AOptions: string = ''): Integer; overload;
     procedure CancelIdleCallback(const AHandle: Integer);
   end;
 
@@ -1651,12 +1708,14 @@ begin
   inherited Create;
 end;
 
-constructor TGpMimeType.Create(const AType, ADescription, ASuffixes: string);
+constructor TGpMimeType.Create(const AType, ADescription, ASuffixes: string;
+  const AEnabledPlugin: TGpPlugin);
 begin
   inherited Create;
   FType_ := AType;
   FDescription := ADescription;
   FSuffixes := ASuffixes;
+  FEnabledPlugin := AEnabledPlugin;
 end;
 
 constructor TGpMimeTypeArray.Create;
@@ -1665,18 +1724,48 @@ begin
 end;
 
 destructor TGpMimeTypeArray.Destroy;
+var
+  M: TGpMimeType;
 begin
+  for M in FItems do
+    M.Free;
   inherited Destroy;
+end;
+
+procedure TGpMimeTypeArray.Seed(const AItems: TArray<TGpMimeType>);
+var
+  M: TGpMimeType;
+begin
+  for M in FItems do
+    M.Free;
+  FItems := AItems;
+end;
+
+function TGpMimeTypeArray.GetLength: Cardinal;
+begin
+  Result := Cardinal(System.Length(FItems));
 end;
 
 function TGpMimeTypeArray.Item(AIndex: Integer): TGpMimeType;
 begin
-  Result := nil;
+  // HTML 8.10.1.6: item(index) returns the registry entry, or null when
+  // the index is out of range.
+  if (AIndex >= 0) and (AIndex < System.Length(FItems)) then
+    Result := FItems[AIndex]
+  else
+    Result := nil;
 end;
 
 function TGpMimeTypeArray.NamedItem(const AName: string): TGpMimeType;
+var
+  M: TGpMimeType;
 begin
+  // HTML 8.10.1.6: the first entry whose type is exactly AName (the
+  // comparison is case-sensitive, as Gecko's namedItem), or null.
   Result := nil;
+  for M in FItems do
+    if M.Type_ = AName then
+      Exit(M);
 end;
 
 constructor TGpPlugin.Create(const AName, ADescription, AFilename: string);
@@ -1687,14 +1776,34 @@ begin
   FFilename := AFilename;
 end;
 
+procedure TGpPlugin.AttachMimeTypes(const AArray: TGpMimeTypeArray);
+begin
+  FMimeTypes := AArray;
+end;
+
+function TGpPlugin.GetLength: Cardinal;
+begin
+  if FMimeTypes = nil then
+    Result := 0 // unattached: no embedded mime types (IDL length 0)
+  else
+    Result := FMimeTypes.Length;
+end;
+
 function TGpPlugin.Item(AIndex: Integer): TGpMimeType;
 begin
-  Result := nil;
+  // HTML 8.10.1.6: the plugin's mime types are the shared registry's.
+  if FMimeTypes = nil then
+    Result := nil
+  else
+    Result := FMimeTypes.Item(AIndex);
 end;
 
 function TGpPlugin.NamedItem(const AName: string): TGpMimeType;
 begin
-  Result := nil;
+  if FMimeTypes = nil then
+    Result := nil
+  else
+    Result := FMimeTypes.NamedItem(AName);
 end;
 
 constructor TGpPluginArray.Create;
@@ -1703,23 +1812,66 @@ begin
 end;
 
 destructor TGpPluginArray.Destroy;
+var
+  P: TGpPlugin;
 begin
+  for P in FItems do
+    P.Free;
   inherited Destroy;
 end;
 
 procedure TGpPluginArray.Refresh;
 begin
+  // HTML 8.10.1.6: refresh() does nothing - the built-in registry is
+  // static and there are no live plugins to re-scan. Owned baseline row
+  // (W7): a spec no-op, not an unfixed stub.
+end;
+
+procedure TGpPluginArray.Seed(const AItems: TArray<TGpPlugin>);
+var
+  P: TGpPlugin;
+begin
+  for P in FItems do
+    P.Free;
+  FItems := AItems;
+end;
+
+function TGpPluginArray.GetLength: Cardinal;
+begin
+  Result := Cardinal(System.Length(FItems));
 end;
 
 function TGpPluginArray.Item(AIndex: Integer): TGpPlugin;
 begin
-  Result := nil;
+  // HTML 8.10.1.6: item(index) returns the registry entry, or null when
+  // the index is out of range.
+  if (AIndex >= 0) and (AIndex < System.Length(FItems)) then
+    Result := FItems[AIndex]
+  else
+    Result := nil;
 end;
 
 function TGpPluginArray.NamedItem(const AName: string): TGpPlugin;
+var
+  P: TGpPlugin;
 begin
+  // HTML 8.10.1.6: the first plugin whose name is exactly AName (the
+  // comparison is case-sensitive, as Gecko's namedItem), or null.
   Result := nil;
+  for P in FItems do
+    if P.Name = AName then
+      Exit(P);
 end;
+
+const
+  // HTML 8.10.1.6 PDF viewer plugin objects list (the spec's order: the
+  // generic "PDF Viewer" first, so enabledPlugin can point at it) and
+  // PDF viewer mime type objects list.
+  GpPdfViewerPluginNames: array[0..4] of string = (
+    'PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer',
+    'Microsoft Edge PDF Viewer', 'WebKit built-in PDF');
+  GpPdfViewerMimeTypeNames: array[0..1] of string = ('application/pdf',
+    'text/pdf');
 
 constructor TGpNavigator.Create;
 begin
@@ -1739,6 +1891,36 @@ begin
   FMimeTypes := TGpMimeTypeArray.Create;
   FPlugins := TGpPluginArray.Create;
   FUserActivation := TGpUserActivation.Create;
+  // HTML 8.10.1.6: the PDF viewer registry is read once per navigator.
+  FPdfViewerEnabled := GpPdfViewerSupported;
+  if FPdfViewerEnabled then
+    BuildPdfViewerRegistry;
+end;
+
+{ HTML 8.10.1.6 "PDF viewing support": the spec's PDF viewer plugin
+  objects list (five plugins, the generic "PDF Viewer" first) and PDF
+  viewer mime type objects list (application/pdf, text/pdf; description
+  "Portable Document Format", suffixes "pdf", every entry enabling the
+  generic plugin). The navigator owns both arrays and their entries; the
+  plugins borrow the mime array for length/item/namedItem. }
+procedure TGpNavigator.BuildPdfViewerRegistry;
+var
+  I: Integer;
+  Plugins: TArray<TGpPlugin>;
+  Mimes: TArray<TGpMimeType>;
+begin
+  SetLength(Plugins, System.Length(GpPdfViewerPluginNames));
+  for I := 0 to High(Plugins) do
+    Plugins[I] := TGpPlugin.Create(GpPdfViewerPluginNames[I],
+      'Portable Document Format', 'internal-pdf-viewer');
+  SetLength(Mimes, System.Length(GpPdfViewerMimeTypeNames));
+  for I := 0 to High(Mimes) do
+    Mimes[I] := TGpMimeType.Create(GpPdfViewerMimeTypeNames[I],
+      'Portable Document Format', 'pdf', Plugins[0]);
+  FMimeTypes.Seed(Mimes);
+  for I := 0 to High(Plugins) do
+    Plugins[I].AttachMimeTypes(FMimeTypes);
+  FPlugins.Seed(Plugins);
 end;
 
 destructor TGpNavigator.Destroy;
@@ -1897,9 +2079,34 @@ begin
   Result := False;
 end;
 
-function TGpIdleDeadline.TimeRemaining: Double;
+constructor TGpIdleDeadline.Create(const ALoop: TGpEventLoop;
+  AIdlePeriodMs: Double; ADidTimeout: Boolean);
+var
+  Loop: TGpEventLoop;
 begin
-  Result := 0;
+  inherited Create;
+  if ALoop = nil then
+    Loop := GpDefaultEventLoop
+  else
+    Loop := ALoop;
+  FLoop := Loop;
+  if AIdlePeriodMs < 0 then
+    AIdlePeriodMs := 0;
+  FDeadlineMs := Loop.NowMs + UInt64(Round(AIdlePeriodMs));
+  FDidTimeout := ADidTimeout;
+end;
+
+function TGpIdleDeadline.TimeRemaining: Double;
+var
+  Now: UInt64;
+begin
+  // HTML IdleDeadline.timeRemaining: the milliseconds left in the idle
+  // period on the loop's virtual clock; 0 once past the deadline.
+  Now := FLoop.NowMs;
+  if Now >= FDeadlineMs then
+    Result := 0
+  else
+    Result := Double(FDeadlineMs - Now);
 end;
 
 { ---- TGpCloseWatcher ----
@@ -2957,17 +3164,25 @@ end;
 
 procedure TGpWindow.Stop;
 begin
-  // staged: no loader-cancellation API on the window surface
+  // Stopping the load is the embedder's call (it owns the loader; the
+  // engine core has no in-flight load to cancel here) - forward to the
+  // window-control sink.
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlStop, 0, 0);
 end;
 
 procedure TGpWindow.Focus;
 begin
-  // staged: no focus subsystem
+  // Window focus lives with the embedder's OS window; forward the request
+  // (the engine core keeps no window-focus state of its own).
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlFocus, 0, 0);
 end;
 
 procedure TGpWindow.Blur;
 begin
-  // staged: no focus subsystem
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlBlur, 0, 0);
 end;
 
 procedure TGpWindow.PostMessage(const AMessage, ATargetOrigin: string);
@@ -3038,27 +3253,37 @@ end;
 
 procedure TGpWindow.MoveTo(const AX, AY: Integer);
 begin
-  // staged: no OS-window control on the window surface
+  // OS-window control (CSSOM-View): forward to the embedder sink, which
+  // moves its host window (no-op without one).
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlMoveTo, AX, AY);
 end;
 
 procedure TGpWindow.MoveBy(const AX, AY: Integer);
 begin
-  // staged: no OS-window control on the window surface
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlMoveBy, AX, AY);
 end;
 
 procedure TGpWindow.ResizeTo(const AX, AY: Integer);
 begin
-  // staged: no OS-window control on the window surface
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlResizeTo, AX, AY);
 end;
 
 procedure TGpWindow.ResizeBy(const AX, AY: Integer);
 begin
-  // staged: no OS-window control on the window surface
+  if Assigned(FWindowControlHandler) then
+    FWindowControlHandler(gpWinCtrlResizeBy, AX, AY);
 end;
 
 procedure TGpWindow.Scroll;
 begin
-  // scroll() with no arguments: no scrolling target, no-op (CSSOM-View).
+  // scroll() with no arguments: the IDL default is an empty
+  // ScrollToOptions dictionary - per CSSOM-View, unspecified left/top
+  // keep the current scroll position, so this scrolls to the current
+  // position (a no-op unless the position is out of range and clamps).
+  ScrollTo('');
 end;
 
 procedure TGpWindow.Scroll(AX, AY: Double);
@@ -3362,11 +3587,36 @@ begin
   Result := 0;
   if not Assigned(ACallback) then
     Exit;
-  { Staged: runs at the next loop drain (timeout 0). A real IdleDeadline
-    (TimeRemaining/DidTimeout) and idle scheduling land with the
-    scheduler; the callback receives no deadline argument yet, and the
-    'timeout' option is ignored. }
+  { Staged: runs at the next loop drain (timeout 0). Idle scheduling and
+    the 'timeout' option land with the scheduler; this overload's callback
+    receives no deadline argument (the TGpIdleCallback overload does). }
   Handle := GpDefaultEventLoop.SetTimeout(ACallback, 0);
+  Result := Handle;
+  TrackTimer(Handle);
+end;
+
+function TGpWindow.RequestIdleCallback(const ACallback: TGpIdleCallback;
+  const AOptions: string): Integer;
+var
+  Handle: Integer;
+begin
+  Result := 0;
+  if not Assigned(ACallback) then
+    Exit;
+  { Same staged drain as the TProc overload, but the callback receives an
+    IdleDeadline armed at dispatch time on the loop's virtual clock (the
+    HTML IdleCallback receives the deadline). }
+  Handle := GpDefaultEventLoop.SetTimeout(procedure
+    var
+      Deadline: TGpIdleDeadline;
+    begin
+      Deadline := TGpIdleDeadline.Create(nil);
+      try
+        ACallback(Deadline);
+      finally
+        Deadline.Free;
+      end;
+    end, 0);
   Result := Handle;
   TrackTimer(Handle);
 end;

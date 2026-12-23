@@ -1,7 +1,7 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measures the same tree: 385 stubs (EMPTY 72, COMMENT-ONLY 23, CONST-RETURN 290, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measures the same tree: 370 stubs (EMPTY 70, COMMENT-ONLY 17, CONST-RETURN 283, EXIT-ONLY 0).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;
@@ -346,55 +346,40 @@ src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpResizeObserver.Unobserve
 src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock
 src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpScreenOrientation.Unlock
 src/Gp.Url/Gp.Url.pas|EMPTY|TGpUrl.Finalize
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpExternal.AddSearchProvider
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpExternal.IsSearchProviderInstalled
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpIdleDeadline.TimeRemaining
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpMimeTypeArray.Item
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpMimeTypeArray.NamedItem
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigateEvent.Scroll
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigationDestination.GetState
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigationPrecommitController.AddHandler
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigationPrecommitController.Redirect
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.CanShare
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.GetAutoplayPolicy
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.GetGamepads
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.GetVRDisplays
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.JavaEnabled
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigator.RegisterProtocolHandler
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.RequestMediaKeySystemAccess
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.RequestMIDIAccess
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.RequestVRServiceTest
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.SendBeacon
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.Share
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.TaintEnabled
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.Vibrate
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpPlugin.Item
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpPlugin.NamedItem
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpPluginArray.Item
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpPluginArray.NamedItem
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpPluginArray.Refresh
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpScheduler.PostTask
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpScheduler.Yield
-src/Gp.Web/Gp.Window.pas|EMPTY|TGpTaskController.SetPriority
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpTaskSignal.Any
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.Blur
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.CaptureEvents
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.CreateImageBitmap
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.Dump
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.Fetch
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.Find
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.Focus
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.GetScreenX
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.GetScreenY
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.MoveBy
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.MoveTo
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.PostMessage
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.PostMessage2
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.ReleaseEvents
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.ResizeBy
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.ResizeTo
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.Scroll#1
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.SetResizable
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.Stop
-src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.StructuredClone
-src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.UpdateCommands
+src/Gp.Web/Gp.Window.pas|EMPTY|TGpExternal.AddSearchProvider|deferred
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpExternal.IsSearchProviderInstalled|deferred
+src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigateEvent.Scroll|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigationDestination.GetState|W7
+src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigationPrecommitController.AddHandler|W7
+src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigationPrecommitController.Redirect|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.CanShare|deferred
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.GetAutoplayPolicy|deferred
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.GetGamepads|GPU, XR, devices, sensors
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.GetVRDisplays|GPU, XR, devices, sensors
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.JavaEnabled|W7
+src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigator.RegisterProtocolHandler|deferred
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.RequestMediaKeySystemAccess|WebCodecs, media capture, WebRTC, EME
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.RequestMIDIAccess|GPU, XR, devices, sensors
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.RequestVRServiceTest|GPU, XR, devices, sensors
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.SendBeacon|deferred
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.Share|deferred
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.TaintEnabled|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpNavigator.Vibrate|deferred
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpPluginArray.Refresh|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpScheduler.PostTask|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpScheduler.Yield|W7
+src/Gp.Web/Gp.Window.pas|EMPTY|TGpTaskController.SetPriority|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpTaskSignal.Any|W7
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.CaptureEvents|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.CreateImageBitmap|W14
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.Dump|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.Fetch|W10
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.Find|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.GetScreenX|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.GetScreenY|W7
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.PostMessage|W11
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.PostMessage2|W11
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.ReleaseEvents|W7
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.SetResizable|W7
+src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpWindow.StructuredClone|W11
+src/Gp.Web/Gp.Window.pas|COMMENT-ONLY|TGpWindow.UpdateCommands|W7
