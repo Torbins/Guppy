@@ -28,6 +28,7 @@ uses
   Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
   Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
   Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',

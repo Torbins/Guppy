@@ -27,6 +27,7 @@ uses
   System.SysUtils,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',

@@ -46,6 +46,7 @@ type
     FFieldInits: TArray<TGpJsAst>;    // aligned initializers (gpJsNodeInvalid = no initializer)
     FHomePrototype: TGpJsObject;      // 43.f: home object for super in methods (nil otherwise)
     FIsGenerator: Boolean;            // 43.f.x: generator function (calling returns a generator object)
+    FIsNative: Boolean;               // set by TGpJsNativeFunction.Create
     FFunctionLength: Integer;         // JS Function.length (before first default/rest)
     FBody: TGpJsAst;
     // Weak: scope bindings can reference this function (named FE,
@@ -118,7 +119,6 @@ type
     // the impl with the freshly allocated instance as `this`.
     procedure SetConstructible(const AValue: Boolean);
     function IsConstructor: Boolean; override;
-    function IsNative: Boolean; override;
     function InvokeNative(const AThis: TGpJsValue;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; override;
   end;
@@ -191,6 +191,7 @@ constructor TGpJsNativeFunction.Create(const AName: string;
 begin
   inherited Create(AName, nil, Default(TGpJsAst), nil);
   FNativeImpl := AImpl;
+  FIsNative := True;
   FConstructible := False;
   FFunctionLength := ALength;
   // 44.d: function own length/name (non-enumerable, non-writable,
@@ -211,7 +212,7 @@ end;
 
 function TGpJsFunction.IsNative: Boolean;
 begin
-  Result := False;
+  Result := FIsNative;
 end;
 
 function TGpJsFunction.InvokeNative(const AThis: TGpJsValue;
@@ -219,11 +220,6 @@ function TGpJsFunction.InvokeNative(const AThis: TGpJsValue;
 begin
   AResult := TGpJsValue.MakeUndefined;
   Result := False;
-end;
-
-function TGpJsNativeFunction.IsNative: Boolean;
-begin
-  Result := True;
 end;
 
 function TGpJsNativeFunction.InvokeNative(const AThis: TGpJsValue;

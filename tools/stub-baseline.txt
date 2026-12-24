@@ -1,7 +1,7 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measures the same tree: 339 stubs (EMPTY 60, COMMENT-ONLY 17, CONST-RETURN 262, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measures the same tree: 335 stubs (EMPTY 59, COMMENT-ONLY 18, CONST-RETURN 258, EXIT-ONLY 0).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;
@@ -13,10 +13,8 @@
 #   CLASS: EMPTY | COMMENT-ONLY | CONST-RETURN | EXIT-ONLY
 #   owner (optional, PLAN 64.b+): the step / W step / COVERAGE.md deferred
 #   group that owns the stub; -Update preserves existing owner tags.
-src/Gp.Base/Gp.Stream.pas|COMMENT-ONLY|TGpBytesStream.SetSize
+src/Gp.Base/Gp.Stream.pas|COMMENT-ONLY|TGpBytesStream.SetSize|64.g
 src/Gp.Base/Gp.Stream.pas|CONST-RETURN|TGpBytesStream.Write
-src/Gp.Base/Gp.Unicode.pas|CONST-RETURN|TGpUnicode.CanonicalCombiningClassCodePoint
-src/Gp.Base/Gp.Unicode.pas|CONST-RETURN|TGpUnicode.IsDefaultIgnorableCodePoint
 src/Gp.Css/Gp.Css.pas|CONST-RETURN|TGpCssFontFaceSet.GetStatus
 src/Gp.Css/Gp.Css.pas|COMMENT-ONLY|TGpCssRule.CopyFromParsed
 src/Gp.Css/Gp.Css.pas|CONST-RETURN|TGpCssStyleRule.GetStyleMap
@@ -309,9 +307,7 @@ src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetZero|W3
 src/Gp.Html/Gp.Html.Tokenizer.pas|EMPTY|TGpHtmlAttribute.Finalize
 src/Gp.Html/Gp.Html.Tokenizer.pas|EMPTY|TGpHtmlToken.Finalize
 src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsFunction
-src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsNative
-src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsNativeFunction.IsNative
-src/Gp.Js/Gp.Js.Objects.pas|EMPTY|TGpJsInternalData.ClearGCRefs
+src/Gp.Js/Gp.Js.Objects.pas|COMMENT-ONLY|TGpJsInternalData.ClearGCRefs|64.g
 src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock|W7
 src/Gp.Layout/Gp.Viewport.pas|COMMENT-ONLY|TGpScreenOrientation.Unlock|W7
 src/Gp.Url/Gp.Url.pas|EMPTY|TGpUrl.Finalize

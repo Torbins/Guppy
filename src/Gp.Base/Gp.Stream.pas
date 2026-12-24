@@ -482,7 +482,7 @@ end;
 
 procedure TGpBytesStream.SetSize(const AValue: Int64);
 begin
-  // read-only
+  // Read-only view: size is derived from the buffer. Intentional no-op.
 end;
 
 { TGpByteReader }

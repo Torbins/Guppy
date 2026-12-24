@@ -12,8 +12,8 @@ program GpUnicodeTests;
 uses
   System.SysUtils, System.Character,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
-  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas';
-
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas';
 procedure Check(Condition: Boolean; const Name: string);
 begin
   if not Condition then
@@ -118,6 +118,38 @@ begin
   Check(TGpUnicode.ToUpperText('aBc') = 'ABC', 'toupper text');
   Check(TGpUnicode.ToLowerText('aBc') = 'abc', 'tolower text');
   Check(TGpUnicode.FoldCase('AbC') = 'abc', 'foldcase');
+
+  // --- Canonical_Combining_Class (64.g: Gp.UnicodeTables, Unicode 17.0) ---
+  Check(TGpUnicode.CanonicalCombiningClass(#$0301) = 230, 'ccc acute 230');
+  Check(TGpUnicode.CanonicalCombiningClassCodePoint($0301) = 230, 'ccc acute codepoint');
+  Check(TGpUnicode.CanonicalCombiningClass(#$0315) = 232, 'ccc comma above right 232');
+  Check(TGpUnicode.CanonicalCombiningClass(#$0591) = 220, 'ccc hebrew accent 220');
+  Check(TGpUnicode.CanonicalCombiningClass(#$064B) = 27, 'ccc arabic fathatan 27');
+  Check(TGpUnicode.CanonicalCombiningClass(#$094D) = 9, 'ccc devanagari virama 9');
+  Check(TGpUnicode.CanonicalCombiningClassCodePoint($302A) = 218, 'ccc ideographic tone 218');
+  Check(TGpUnicode.CanonicalCombiningClassCodePoint($1D165) = 216, 'ccc musical stem 216');
+  Check(TGpUnicode.CanonicalCombiningClass(#$034F) = 0, 'ccc graphheme joiner 0');
+  Check(TGpUnicode.CanonicalCombiningClass('a') = 0, 'ccc ascii 0');
+  Check(TGpUnicode.CanonicalCombiningClass(#$1160) = 0, 'ccc hangul filler 0');
+  Check(TGpUnicode.CanonicalCombiningClassCodePoint($110000) = 0, 'ccc out of range 0');
+
+  // --- Default_Ignorable_Code_Point (64.g: Gp.UnicodeTables, Unicode 17.0) ---
+  Check(TGpUnicode.IsDefaultIgnorable(#$00AD), 'di soft hyphen');
+  Check(TGpUnicode.IsDefaultIgnorable(#$034F), 'di grapheme joiner');
+  Check(TGpUnicode.IsDefaultIgnorable(#$200B), 'di zero width space');
+  Check(TGpUnicode.IsDefaultIgnorable(#$2060), 'di word joiner');
+  Check(TGpUnicode.IsDefaultIgnorable(#$2065), 'di reserved 2065');
+  Check(TGpUnicode.IsDefaultIgnorable(#$180E), 'di mongolian vowel separator');
+  Check(TGpUnicode.IsDefaultIgnorable(#$FEFF), 'di zero width no-break space');
+  Check(TGpUnicode.IsDefaultIgnorable(#$FE00), 'di variation selector 1');
+  Check(not TGpUnicode.IsDefaultIgnorable('a'), 'di ascii false');
+  Check(not TGpUnicode.IsDefaultIgnorable(#$0301), 'di combining acute false');
+  Check(not TGpUnicode.IsDefaultIgnorable(#$FFFD), 'di replacement false');
+  Check(not TGpUnicode.IsDefaultIgnorable(#$FFFF), 'di noncharacter false');
+  Check(TGpUnicode.IsDefaultIgnorableCodePoint($E0020), 'di tag space (astral)');
+  Check(TGpUnicode.IsDefaultIgnorableCodePoint($1D173), 'di musical combining 1D173');
+  Check(TGpUnicode.IsDefaultIgnorableCodePoint($1BCA0), 'di 1BCA0');
+  Check(not TGpUnicode.IsDefaultIgnorableCodePoint($110000), 'di out of range false');
 
   Writeln('PASS');
 end.

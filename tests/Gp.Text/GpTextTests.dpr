@@ -15,6 +15,7 @@ uses
   System.IOUtils,
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',

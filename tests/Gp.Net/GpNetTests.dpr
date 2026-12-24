@@ -18,6 +18,7 @@ uses
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
   Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
   Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
   Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',

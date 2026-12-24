@@ -20,6 +20,7 @@ uses
   System.SysUtils,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
@@ -124,11 +125,22 @@ begin
     RootScope := TGpJsScope.Create(nil);
     RootFunc := TGpJsFunction.Create('g', nil, Default(TGpJsAst), RootScope);
     RootScope.Define('g', TGpJsValue.MakeObject(RootFunc));
+    // 64.g: IsNative is state set by TGpJsNativeFunction.Create, not a
+    // hardcoded constant on the base class.
+    Check(not Func1.IsNative and not RootFunc.IsNative, 'ordinary functions are not native');
+    // Heap-registered like the other functions; the first CollectAll
+    // below sweeps it, so it must not be freed manually here.
+    var NativeFn := TGpJsNativeFunction.Create('n', nil, 0);
+    Check(NativeFn.IsNative, 'native function is native');
+    Check(not NativeFn.IsConstructor, 'native function is not a constructor by default');
+    var ImplResult: TGpJsValue;
+    Check(not NativeFn.InvokeNative(TGpJsValue.MakeUndefined, nil, ImplResult),
+      'native with no impl does not invoke');
     Heap.AddRoot(RootScope);
     Before := Heap.RegisteredCount;
-    Check(Before = 4, 'scope+function pairs registered');
+    Check(Before = 5, 'scope+function pairs registered');
     Reclaimed := Heap.CollectAll;
-    Check(Reclaimed = 2, 'closure/scope cycle reclaimed');
+    Check(Reclaimed = 3, 'closure/scope cycle reclaimed');
     Check(Heap.IsRegistered(RootFunc), 'rooted closure kept');
     Heap.RemoveRoot(RootScope);
     Reclaimed := Heap.CollectAll;

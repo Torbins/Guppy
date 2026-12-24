@@ -29,6 +29,7 @@ uses
   Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
   Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas';

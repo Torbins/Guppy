@@ -13,6 +13,7 @@ uses
   System.SysUtils,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',

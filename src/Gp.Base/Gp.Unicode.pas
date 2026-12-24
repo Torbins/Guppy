@@ -13,7 +13,7 @@ unit Gp.Unicode;
 interface
 
 uses
-  System.SysUtils, System.Character;
+  System.SysUtils, System.Character, Gp.UnicodeTables;
 
 type
   TGpUnicodeCategory = TUnicodeCategory;
@@ -135,7 +135,8 @@ type
     class function CanonicalCombiningClass(const C: Char): Byte; static; inline;
     class function CanonicalCombiningClassCodePoint(const ACodePoint: Cardinal): Byte; static;
 
-    class function IsDefaultIgnorableCodePoint(const C: Char): Boolean; static;
+    class function IsDefaultIgnorable(const C: Char): Boolean; static;
+    class function IsDefaultIgnorableCodePoint(const ACodePoint: Cardinal): Boolean; static;
     class function IsNoncharacterCodePoint(const C: Char): Boolean; static;
     class function HangulSyllableType(const C: Char): TGpUnicodeHangulSyllableType; static;
     class function HangulSyllableTypeCodePoint(const ACodePoint: Cardinal): TGpUnicodeHangulSyllableType; static;
@@ -375,12 +376,17 @@ end;
 
 class function TGpUnicode.CanonicalCombiningClassCodePoint(const ACodePoint: Cardinal): Byte;
 begin
-  Result := 0;
+  Result := TGpUnicodeCCC(ACodePoint);
 end;
 
-class function TGpUnicode.IsDefaultIgnorableCodePoint(const C: Char): Boolean;
+class function TGpUnicode.IsDefaultIgnorable(const C: Char): Boolean;
 begin
-  Result := False;
+  Result := IsDefaultIgnorableCodePoint(Ord(C));
+end;
+
+class function TGpUnicode.IsDefaultIgnorableCodePoint(const ACodePoint: Cardinal): Boolean;
+begin
+  Result := TGpUnicodeIsDefaultIgnorable(ACodePoint);
 end;
 
 class function TGpUnicode.IsNoncharacterCodePoint(const C: Char): Boolean;

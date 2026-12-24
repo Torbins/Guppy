@@ -352,6 +352,10 @@ end;
 
 procedure TGpJsInternalData.ClearGCRefs;
 begin
+  // Base fallback for holders with no JS-value references (DOM nodes,
+  // headers, decoders, byte offsets). Every subclass holding TGpJsValue
+  // or JS-object references overrides this (TJsMapData, TJsIterData,
+  // TEventHolder, ...); called by TGpJsObject.ClearGCEdges on heap teardown.
 end;
 
 procedure TGpJsObject.ClearGCEdges;
