@@ -237,9 +237,9 @@ stopPropagation between them stops the second group).
 | `WindowEventHandlers` + Window-reflecting body handlers | `TGpHTMLBodyElement`, `TGpHTMLFrameSetElement` | forwarded to the owner document's window event target (blur/error/focus/load/resize/scroll and the 20 window handlers) | — |
 | `Event` | `TGpEvent` | `cancelBubble`, `initEvent` (ignored while dispatching) | `originalTarget`/`explicitOriginalTarget` = target (pre-retargeting target not tracked) |
 | `UIEvent` / `MouseEvent` / `KeyboardEvent` / `WheelEvent` | existing classes | `which`, `pageX/Y`/`x`/`y` (= client, no scrolling), `getModifierState` (Control/Alt/Shift/Meta), `initUIEvent`/`initMouseEvent`/`initKeyboardEvent`, legacy `keyCode`/`charCode` (key table), `isComposing`, `wheelDelta*` (lines × 40) | `layerX/Y`, `offsetX/Y`, `movementX/Y`, range members, lock modifier states |
-| `PointerEvent` / `InputEvent` | existing classes | — | tilt/twist/tangential pressure/azimuth (defaults; altitude π/2), predicted events, `dataTransfer`, `getTargetRanges` |
+| `PointerEvent` / `InputEvent` | existing classes | pen members from `PointerEventInit` (`tangentialPressure`, `tiltX/Y`, `twist`, `altitudeAngle` π/2 default, `azimuthAngle`, `persistentDeviceId`); `getCoalescedEvents`/`getPredictedEvents` return copies of the init arrays (empty by default); `InputEvent` `data`/`dataTransfer`/`targetRanges` from `InputEventInit` (`getTargetRanges` returns a copy) | `dataTransfer`/`targetRanges` are non-owning `TObject` (StaticRange/File types pending) |
 | `CustomEvent` | `TGpCustomEvent` | `initCustomEvent` | — |
-| `AbortSignal` | `TGpAbortSignal` | `abort()` (static), `any()` (dependents follow, unlink on destroy), `onabort`, `throwIfAborted` (returns True instead of throwing) | `timeout()` returns nil until timers (45) |
+| `AbortSignal` | `TGpAbortSignal` | `abort()` (static), `any()` (dependents follow, unlink on destroy), `timeout()` (timer on the shared `Gp.EventLoop` default loop; aborts with reason `'TimeoutError'`, cancelled on destroy), `onabort`, `throwIfAborted` (returns True instead of throwing) | — |
 | Animation, Transition, Close, Command, Composition, ContentVisibilityAutoStateChange, Drag, Error, FormData, HashChange, Message, PageReveal, PageSwap, PopState, PromiseRejection, Storage, Text, Toggle, Track, BeforeUnload, Key events | `TGp…Event` (`Gp.Events`) with `TGp…EventInit` records | constructors + legacy `init…Event` methods; `document.createEvent` accepts the spec's legacy names for them | object members (`any`, CSSAnimation, DataTransfer, FormData, MessagePort, Storage, ViewTransition, tracks) are non-owning `TObject` until their W steps / JS values |
 | `Touch` / `TouchList` / `TouchEvent` | `TGpTouch` / `TGpTouchList` / `TGpTouchEvent` | value object; list; event owns its three lists (not the touches) | — |
 
@@ -301,8 +301,8 @@ stopPropagation between them stops the second group).
 | `Screen` | `TGpScreen` (`Gp.Viewport`) | availWidth/Height, width/height, colorDepth/pixelDepth, top/left, availTop/availLeft, `orientation` | `moz*` deprecated members, `colorGamut`/`luminance` |
 | `ScreenOrientation` | `TGpScreenOrientation` (`Gp.Viewport`) | `type`/`angle`, `onchange` | `lock`/`unlock` (needs platform, W7) |
 | `VisualViewport` | `TGpVisualViewport` (`Gp.Viewport`) | offsetLeft/Top, pageLeft/Top, width/height, scale, onresize/onscroll/onscrollend | pinch/scale semantics (52) |
-| `ResizeObserver` | `TGpResizeObserver` (`Gp.Viewport`) | `observe`/`unobserve`/`disconnect` | delivery to callbacks (needs event loop integration, 52) |
-| `IntersectionObserver` | `TGpIntersectionObserver` (`Gp.Viewport`) | `root`/`rootMargin`/`scrollMargin`/`thresholds`, `observe`/`unobserve`/`disconnect`/`takeRecords` | intersection timing/delivery (52) |
+| `ResizeObserver` | `TGpResizeObserver` (`Gp.Viewport`) | `observe`/`unobserve`/`disconnect` (registry tracked; duplicate `observe` no-op, `IsObserving`) | delivery to callbacks on layout sync (W6) |
+| `IntersectionObserver` | `TGpIntersectionObserver` (`Gp.Viewport`) | `root`/`rootMargin`/`scrollMargin`/`thresholds`, `observe`/`unobserve`/`disconnect`/`takeRecords` (registry tracked; duplicate `observe` no-op, `IsObserving`) | intersection timing/delivery on layout sync (W6) |
 | `Element.getClientRects()` | `TGpElement` (`Gp.Dom`) | one `DOMRectReadOnly` per layout box via the 52 geometry hook; empty list without an attached viewport (caller owns) | — |
 | `Element.getBoundingClientRect()` | `TGpElement` (`Gp.Dom`) | `TGpDOMRect` = union of the element's box rects, viewport-relative (52 geometry hook) when attached, else zero rect (caller owns) | — |
 | `Range.getClientRects()`/`getBoundingClientRect()` | `TGpRange` (`Gp.Dom`) | — | nil (W6) |
@@ -346,8 +346,8 @@ by the reader; `onmoz*` handlers are Gecko-specific (`COVERAGE.md`).
 | `Screen` | `TGpScreen` (`Gp.Viewport`) | availWidth/Height, width/height, colorDepth/pixelDepth, top/left, availTop/availLeft, `orientation` | `moz*` deprecated members |
 | `ScreenOrientation` | `TGpScreenOrientation` (`Gp.Viewport`) | `type`/`angle`, `onchange` | `lock`/`unlock` |
 | `VisualViewport` | `TGpVisualViewport` (`Gp.Viewport`) | offsetLeft/Top, pageLeft/Top, width/height, scale, onresize/onscroll/onscrollend | pinch/scale semantics |
-| `ResizeObserver` | `TGpResizeObserver` (`Gp.Viewport`) | `observe`/`unobserve`/`disconnect` | delivery staged |
-| `IntersectionObserver` | `TGpIntersectionObserver` (`Gp.Viewport`) | `root`/`rootMargin`/`scrollMargin`/`thresholds`, `observe`/`unobserve`/`disconnect`/`takeRecords` | timing/delivery staged |
+| `ResizeObserver` | `TGpResizeObserver` (`Gp.Viewport`) | `observe`/`unobserve`/`disconnect` (registry tracked, `IsObserving`) | delivery staged (W6) |
+| `IntersectionObserver` | `TGpIntersectionObserver` (`Gp.Viewport`) | `root`/`rootMargin`/`scrollMargin`/`thresholds`, `observe`/`unobserve`/`disconnect`/`takeRecords` (registry tracked, `IsObserving`) | timing/delivery staged (W6) |
 | `Function` | callback | `Function = any(any... arguments)` | — |
 | `ReferrerPolicy` | enum | enum values | — |
 

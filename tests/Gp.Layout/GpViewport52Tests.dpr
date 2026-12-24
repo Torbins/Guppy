@@ -296,5 +296,55 @@ begin
     Doc.Free;
   end;
 
+  // 64.f: observer registration (entry delivery stays staged W6) and
+  // ScreenOrientation lock/unlock as desktop no-ops.
+  Doc := TGpDocument.Parse('<body><div id="ro1"></div><div id="ro2"></div></body>');
+  try
+    var RO1 := Doc.GetElementById('ro1');
+    var RO2 := Doc.GetElementById('ro2');
+    var RO := TGpResizeObserver.Create(nil);
+    try
+      Check(not RO.IsObserving(RO1), 'RO not observing initially');
+      RO.Observe(RO1);
+      RO.Observe(RO1); // duplicate: no-op
+      Check(RO.IsObserving(RO1) and not RO.IsObserving(RO2), 'RO observe + duplicate');
+      RO.Observe(nil);
+      Check(not RO.IsObserving(nil), 'RO observe nil is a no-op');
+      RO.Unobserve(RO2); // not observed: no-op
+      Check(RO.IsObserving(RO1), 'RO unobserve of other target is a no-op');
+      RO.Unobserve(RO1);
+      Check(not RO.IsObserving(RO1), 'RO unobserve');
+      RO.Observe(RO1);
+      RO.Disconnect;
+      Check(not RO.IsObserving(RO1), 'RO disconnect clears observations');
+    finally
+      RO.Free;
+    end;
+    var IO := TGpIntersectionObserver.Create;
+    try
+      IO.Observe(RO1);
+      IO.Observe(RO2);
+      IO.Observe(RO1); // duplicate: no-op
+      Check(IO.IsObserving(RO1) and IO.IsObserving(RO2), 'IO observe');
+      IO.Unobserve(RO1);
+      Check(not IO.IsObserving(RO1) and IO.IsObserving(RO2), 'IO unobserve');
+      IO.Disconnect;
+      Check(not IO.IsObserving(RO2), 'IO disconnect clears observations');
+      Check(Length(IO.TakeRecords) = 0, 'IO takeRecords empty (delivery staged)');
+    finally
+      IO.Free;
+    end;
+    var Ori := TGpScreenOrientation.Create;
+    try
+      Check(not Ori.Lock('portrait-primary'), 'ScreenOrientation.lock unsupported on desktop');
+      Ori.Unlock; // no-op: must not raise
+      Check(Ori.Type_ = 'landscape-primary', 'orientation unchanged by lock/unlock');
+    finally
+      Ori.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.

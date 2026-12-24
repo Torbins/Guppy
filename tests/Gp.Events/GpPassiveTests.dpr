@@ -12,7 +12,8 @@ program GpPassiveTests;
 uses
   System.SysUtils,
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
-  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas';
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
 begin

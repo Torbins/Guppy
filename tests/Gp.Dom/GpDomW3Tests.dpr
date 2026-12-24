@@ -186,7 +186,23 @@ begin
   finally
     S.Free;
   end;
-  Check(TGpAbortSignal.Timeout(10) = nil, 'AbortSignal.timeout staged nil (timers 45)');
+  var TSig := TGpAbortSignal.Timeout(10);
+  try
+    Fired := 0;
+    TSig.OnAbort := procedure(const Ev: TGpEvent) begin Inc(Fired); end;
+    Check(not TSig.Aborted, 'AbortSignal.timeout pending');
+    GpDefaultEventLoop.AdvanceTimeMs(9);
+    Check(not TSig.Aborted, 'timeout not due at 9 ms');
+    GpDefaultEventLoop.AdvanceTimeMs(1);
+    Check(TSig.Aborted and (TSig.Reason = 'TimeoutError') and (Fired = 1),
+      'timeout aborts with TimeoutError + onabort');
+  finally
+    TSig.Free;
+  end;
+  // Freeing before the deadline cancels the timer: no fire on a freed signal.
+  var Early := TGpAbortSignal.Timeout(10);
+  Early.Free;
+  GpDefaultEventLoop.AdvanceTimeMs(20);
   AC := TGpAbortController.Create;
   try
     A2 := TGpAbortSignal.Abort('done');
@@ -477,6 +493,99 @@ begin
   end;
 end;
 
+// 64.f: PointerEvent pen members + coalesced/predicted events from the
+// init dictionary; InputEvent data / dataTransfer / targetRanges storage.
+procedure TestPointerInputMembers;
+var
+  PInit: TGpPointerEventInit;
+  PE, Pred, Coa: TGpPointerEvent;
+  IInit: TGpInputEventInit;
+  IE: TGpInputEvent;
+  DT: TGpDataTransfer;
+  R1, R2: TObject;
+begin
+  PInit := TGpPointerEventInit.Default;
+  PInit.PointerType := 'mouse';
+  PE := TGpPointerEvent.Create('pointermove', PInit);
+  try
+    Check((PE.TangentialPressure = 0) and (PE.TiltX = 0) and (PE.TiltY = 0) and
+      (PE.Twist = 0) and (PE.PersistentDeviceId = 0), 'pointer pen defaults 0');
+    Check((Abs(PE.AltitudeAngle - 1.5707963267948966) < 0.000001) and (PE.AzimuthAngle = 0),
+      'pointer no-tilt altitude pi/2, azimuth 0');
+    Check((Length(PE.GetPredictedEvents) = 0) and (Length(PE.GetCoalescedEvents) = 0),
+      'pointer predicted/coalesced empty by default');
+  finally
+    PE.Free;
+  end;
+  Pred := TGpPointerEvent.Create('pointermove', PInit);
+  Coa := TGpPointerEvent.Create('pointermove', PInit);
+  try
+    PInit.PointerType := 'pen';
+    PInit.TangentialPressure := 0.25;
+    PInit.TiltX := 10;
+    PInit.TiltY := -5;
+    PInit.Twist := 90;
+    PInit.AltitudeAngle := 0.5;
+    PInit.AzimuthAngle := 1.25;
+    PInit.PersistentDeviceId := 7;
+    PInit.PredictedEvents := [Pred];
+    PInit.CoalescedEvents := [Coa];
+    PE := TGpPointerEvent.Create('pointerdown', PInit);
+    try
+      Check((PE.TangentialPressure = 0.25) and (PE.TiltX = 10) and (PE.TiltY = -5) and
+        (PE.Twist = 90) and (PE.PersistentDeviceId = 7), 'pointer pen values from init');
+      Check((Abs(PE.AltitudeAngle - 0.5) < 0.000001) and (Abs(PE.AzimuthAngle - 1.25) < 0.000001),
+        'pointer angles from init');
+      Check((Length(PE.GetPredictedEvents) = 1) and (PE.GetPredictedEvents[0] = Pred),
+        'predicted events stored');
+      Check((Length(PE.GetCoalescedEvents) = 1) and (PE.GetCoalescedEvents[0] = Coa),
+        'coalesced events stored');
+      var Arr := PE.GetPredictedEvents;
+      SetLength(Arr, 0);
+      Check(Length(PE.GetPredictedEvents) = 1, 'predicted events returned as a copy');
+    finally
+      PE.Free;
+    end;
+  finally
+    Pred.Free;
+    Coa.Free;
+  end;
+
+  DT := TGpDataTransfer.Create;
+  R1 := TObject.Create;
+  R2 := TObject.Create;
+  try
+    IInit := TGpInputEventInit.Default;
+    IInit.Data := 'x';
+    IInit.InputType := 'insertFromPaste';
+    IInit.DataTransfer := DT;
+    IInit.TargetRanges := [R1, R2];
+    IE := TGpInputEvent.Create('input', IInit);
+    try
+      Check((IE.Data = 'x') and (IE.InputType = 'insertFromPaste'), 'input data/inputType');
+      Check(IE.DataTransfer = DT, 'input dataTransfer from init');
+      Check((Length(IE.GetTargetRanges) = 2) and (IE.GetTargetRanges[0] = R1) and
+        (IE.GetTargetRanges[1] = R2), 'input targetRanges from init');
+      var Ranges := IE.GetTargetRanges;
+      SetLength(Ranges, 0);
+      Check(Length(IE.GetTargetRanges) = 2, 'targetRanges returned as a copy');
+    finally
+      IE.Free;
+    end;
+    IE := TGpInputEvent.Create('beforeinput', TGpInputEventInit.Default);
+    try
+      Check((IE.DataTransfer = nil) and (Length(IE.GetTargetRanges) = 0),
+        'input defaults: no dataTransfer, no ranges');
+    finally
+      IE.Free;
+    end;
+  finally
+    DT.Free;
+    R1.Free;
+    R2.Free;
+  end;
+end;
+
 procedure TestCreateEvent;
 var
   Doc: TGpDocument;
@@ -513,6 +622,7 @@ begin
   TestEventHandlers;
   TestAbortSignal;
   TestLegacyMembers;
+  TestPointerInputMembers;
   TestNewEvents;
   TestCreateEvent;
   Writeln('GpDomW3Tests PASS');

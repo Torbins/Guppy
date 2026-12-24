@@ -1,7 +1,7 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measures the same tree: 351 stubs (EMPTY 66, COMMENT-ONLY 17, CONST-RETURN 268, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measures the same tree: 339 stubs (EMPTY 60, COMMENT-ONLY 17, CONST-RETURN 262, EXIT-ONLY 0).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;
@@ -298,34 +298,22 @@ src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetAnimations|W12
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetNil|46
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetNilElement
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetNilStyleSheets|W4
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpAbortSignal.Timeout
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpDataTransfer.Files
-src/Gp.Events/Gp.Events.pas|COMMENT-ONLY|TGpEventTarget.ActivationBehavior
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpEventTarget.ParentEventTarget
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpEventTarget.WindowEventTarget
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpInputEvent.GetNilDT
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpInputEvent.GetTargetRanges
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpMouseEvent.GetZeroD
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpPointerEvent.GetPredictedEvents
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpPointerEvent.GetZeroD2
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpPointerEvent.GetZeroI
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetNil
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetWhich
-src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetZero
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpDataTransfer.Files|W9
+src/Gp.Events/Gp.Events.pas|COMMENT-ONLY|TGpEventTarget.ActivationBehavior|28
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpEventTarget.ParentEventTarget|28
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpEventTarget.WindowEventTarget|28
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpMouseEvent.GetZeroD|52
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetNil|W3
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetWhich|W3
+src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetZero|W3
 src/Gp.Html/Gp.Html.Tokenizer.pas|EMPTY|TGpHtmlAttribute.Finalize
 src/Gp.Html/Gp.Html.Tokenizer.pas|EMPTY|TGpHtmlToken.Finalize
 src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsFunction
 src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsNative
 src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsNativeFunction.IsNative
 src/Gp.Js/Gp.Js.Objects.pas|EMPTY|TGpJsInternalData.ClearGCRefs
-src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpIntersectionObserver.Disconnect
-src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpIntersectionObserver.Observe
-src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpIntersectionObserver.Unobserve
-src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpResizeObserver.Disconnect
-src/Gp.Layout/Gp.Viewport.pas|COMMENT-ONLY|TGpResizeObserver.Observe
-src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpResizeObserver.Unobserve
-src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock
-src/Gp.Layout/Gp.Viewport.pas|EMPTY|TGpScreenOrientation.Unlock
+src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock|W7
+src/Gp.Layout/Gp.Viewport.pas|COMMENT-ONLY|TGpScreenOrientation.Unlock|W7
 src/Gp.Url/Gp.Url.pas|EMPTY|TGpUrl.Finalize
 src/Gp.Web/Gp.Window.pas|EMPTY|TGpExternal.AddSearchProvider|deferred
 src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpExternal.IsSearchProviderInstalled|deferred

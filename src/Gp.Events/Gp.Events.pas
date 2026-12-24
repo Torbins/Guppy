@@ -36,7 +36,7 @@ unit Gp.Events;
 interface
 
 uses
-  System.SysUtils, System.Classes, Gp.Collections;
+  System.SysUtils, System.Classes, Gp.Collections, Gp.EventLoop;
 
 type
   TGpEventPhase = (gpPhaseNone, gpPhaseCapture, gpPhaseAtTarget, gpPhaseBubble);
@@ -216,6 +216,8 @@ type
     property RelatedTarget: TObject read GetRelatedTarget;
   end;
 
+  TGpPointerEvent = class;
+
   TGpPointerEventInit = record
     Bubbles: Boolean;
     Cancelable: Boolean;
@@ -237,37 +239,48 @@ type
     Width: Double;
     Height: Double;
     Pressure: Double;
+    TangentialPressure: Double;
+    TiltX: Integer;
+    TiltY: Integer;
+    Twist: Integer;
+    AltitudeAngle: Double;
+    AzimuthAngle: Double;
     PointerType: string;
     IsPrimary: Boolean;
+    PersistentDeviceId: Integer;
+    CoalescedEvents: TArray<TGpPointerEvent>; // non-owning; empty by default
+    PredictedEvents: TArray<TGpPointerEvent>; // non-owning; empty unless UA-predicted
     class function Default: TGpPointerEventInit; static;
   end;
 
   TGpPointerEvent = class(TGpMouseEvent)
   private
     FPointerId: Integer;
-    FWidth, FHeight, FPressure: Double;
+    FWidth, FHeight, FPressure, FTangentialPressure: Double;
+    FTiltX, FTiltY, FTwist: Integer;
+    FAltitudeAngle, FAzimuthAngle: Double;
     FPointerType: string;
     FIsPrimary: Boolean;
+    FPersistentDeviceId: Integer;
+    FCoalescedEvents, FPredictedEvents: TArray<TGpPointerEvent>; // non-owning copies
   public
     constructor Create(const AType: string; const AInit: TGpPointerEventInit); overload;
     property PointerId: Integer read FPointerId;
     property Width: Double read FWidth;
     property Height: Double read FHeight;
     property Pressure: Double read FPressure;
+    property TangentialPressure: Double read FTangentialPressure;
+    property TiltX: Integer read FTiltX;
+    property TiltY: Integer read FTiltY;
+    property Twist: Integer read FTwist;
+    // No tilt information (e.g. non-pen pointers): altitude pi/2, azimuth 0.
+    property AltitudeAngle: Double read FAltitudeAngle;
+    property AzimuthAngle: Double read FAzimuthAngle;
     property PointerType: string read FPointerType;
     property IsPrimary: Boolean read FIsPrimary;
-    // W3: pen tilt/twist/pressure extras are staged at their defaults
-    // (altitudeAngle pi/2); no coalesced/predicted events.
-    function GetZeroD2: Double;
-    function GetAltitude: Double;
-    function GetZeroI: Integer;
-    property TangentialPressure: Double read GetZeroD2;
-    property TiltX: Integer read GetZeroI;
-    property TiltY: Integer read GetZeroI;
-    property Twist: Integer read GetZeroI;
-    property AltitudeAngle: Double read GetAltitude;
-    property AzimuthAngle: Double read GetZeroD2;
-    property PersistentDeviceId: Integer read GetZeroI;
+    property PersistentDeviceId: Integer read FPersistentDeviceId;
+    // Return copies so callers cannot mutate the stored arrays.
+    function GetCoalescedEvents: TArray<TGpPointerEvent>;
     function GetPredictedEvents: TArray<TGpPointerEvent>;
   end;
 
@@ -370,6 +383,8 @@ type
     Data: string;
     InputType: string;
     IsComposing: Boolean;
+    DataTransfer: TObject; // non-owning; nil unless the UA attached one
+    TargetRanges: TArray<TObject>; // non-owning StaticRange objects; empty by default
     class function Default: TGpInputEventInit; static;
   end;
 
@@ -377,14 +392,15 @@ type
   private
     FData, FInputType: string;
     FIsComposing: Boolean;
+    FDataTransfer: TObject; // non-owning
+    FTargetRanges: TArray<TObject>; // non-owning copy
   public
     constructor Create(const AType: string; const AInit: TGpInputEventInit); overload;
     property Data: string read FData;
     property InputType: string read FInputType;
     property IsComposing: Boolean read FIsComposing;
-    // W3: DataTransfer is W13; static ranges for beforeinput are staged.
-    function GetNilDT: TObject;
-    property DataTransfer: TObject read GetNilDT;
+    property DataTransfer: TObject read FDataTransfer;
+    // Copy so callers cannot mutate the stored ranges.
     function GetTargetRanges: TArray<TObject>;
   end;
 
@@ -985,6 +1001,7 @@ type
   private
     FAborted: Boolean;
     FReason: string;
+    FTimerId: Integer; // shared-loop timer armed by Timeout; 0 = none
     FRegistrations: TArray<TGpAbortRegistration>;
     FSources: TArray<TGpAbortSignal>;    // AbortSignal.any: signals this one follows (non-owning)
     FDependents: TArray<TGpAbortSignal>; // signals following this one (non-owning)
@@ -997,7 +1014,9 @@ type
     destructor Destroy; override;
     // W3 static constructors; results are caller-owned.
     class function Abort(const AReason: string = ''): TGpAbortSignal; static; // already aborted
-    class function Timeout(AMilliseconds: UInt64): TGpAbortSignal; static; // timers are 45: nil
+    // Aborts with Reason 'TimeoutError' when the shared event loop's
+    // virtual clock reaches AMilliseconds; caller-owned.
+    class function Timeout(AMilliseconds: UInt64): TGpAbortSignal; static;
     // Aborted when any source is (now or later). Sources and the result
     // unlink themselves on destruction.
     class function Any(const ASignals: TArray<TGpAbortSignal>): TGpAbortSignal; static;
@@ -1215,8 +1234,17 @@ begin
   Result.Width := 0;
   Result.Height := 0;
   Result.Pressure := 0;
+  Result.TangentialPressure := 0;
+  Result.TiltX := 0;
+  Result.TiltY := 0;
+  Result.Twist := 0;
+  Result.AltitudeAngle := Pi / 2;
+  Result.AzimuthAngle := 0;
   Result.PointerType := '';
   Result.IsPrimary := False;
+  Result.PersistentDeviceId := 0;
+  Result.CoalescedEvents := nil;
+  Result.PredictedEvents := nil;
 end;
 
 constructor TGpPointerEvent.Create(const AType: string; const AInit: TGpPointerEventInit);
@@ -1245,8 +1273,17 @@ begin
   FWidth := AInit.Width;
   FHeight := AInit.Height;
   FPressure := AInit.Pressure;
+  FTangentialPressure := AInit.TangentialPressure;
+  FTiltX := AInit.TiltX;
+  FTiltY := AInit.TiltY;
+  FTwist := AInit.Twist;
+  FAltitudeAngle := AInit.AltitudeAngle;
+  FAzimuthAngle := AInit.AzimuthAngle;
   FPointerType := AInit.PointerType;
   FIsPrimary := AInit.IsPrimary;
+  FPersistentDeviceId := AInit.PersistentDeviceId;
+  FCoalescedEvents := Copy(AInit.CoalescedEvents);
+  FPredictedEvents := Copy(AInit.PredictedEvents);
 end;
 
 class function TGpWheelEventInit.Default: TGpWheelEventInit;
@@ -1350,6 +1387,8 @@ begin
   Result.Data := '';
   Result.InputType := '';
   Result.IsComposing := False;
+  Result.DataTransfer := nil;
+  Result.TargetRanges := nil;
 end;
 
 constructor TGpInputEvent.Create(const AType: string; const AInit: TGpInputEventInit);
@@ -1366,6 +1405,8 @@ begin
   FData := AInit.Data;
   FInputType := AInit.InputType;
   FIsComposing := AInit.IsComposing;
+  FDataTransfer := AInit.DataTransfer;
+  FTargetRanges := Copy(AInit.TargetRanges);
 end;
 
 class function TGpFocusEventInit.Default: TGpFocusEventInit;
@@ -1900,24 +1941,14 @@ begin
     ACtrlKey, AAltKey, AShiftKey, AMetaKey, AButton, ARelatedTarget);
 end;
 
-function TGpPointerEvent.GetZeroD2: Double;
+function TGpPointerEvent.GetCoalescedEvents: TArray<TGpPointerEvent>;
 begin
-  Result := 0;
-end;
-
-function TGpPointerEvent.GetAltitude: Double;
-begin
-  Result := Pi / 2;
-end;
-
-function TGpPointerEvent.GetZeroI: Integer;
-begin
-  Result := 0;
+  Result := Copy(FCoalescedEvents);
 end;
 
 function TGpPointerEvent.GetPredictedEvents: TArray<TGpPointerEvent>;
 begin
-  Result := nil;
+  Result := Copy(FPredictedEvents);
 end;
 
 function LegacyWheelDelta(ADelta: Double; AMode: Integer): Integer;
@@ -1992,14 +2023,9 @@ begin
   FMetaKey := AMetaKey;
 end;
 
-function TGpInputEvent.GetNilDT: TObject;
-begin
-  Result := nil;
-end;
-
 function TGpInputEvent.GetTargetRanges: TArray<TObject>;
 begin
-  Result := nil;
+  Result := Copy(FTargetRanges);
 end;
 
 // ---------- W3: AbortSignal statics / dependents ----------
@@ -2013,6 +2039,11 @@ end;
 
 destructor TGpAbortSignal.Destroy;
 begin
+  if FTimerId <> 0 then
+  begin
+    GpDefaultEventLoop.ClearTimeout(FTimerId);
+    FTimerId := 0;
+  end;
   for var Src in FSources do
     RemoveSignal(Src.FDependents, Self);
   for var Dep in FDependents do
@@ -2031,7 +2062,16 @@ end;
 
 class function TGpAbortSignal.Timeout(AMilliseconds: UInt64): TGpAbortSignal;
 begin
-  Result := nil; // needs event-loop timers (45); never return a signal that would not fire
+  Result := TGpAbortSignal.Create;
+  // Capture the signal in the timer callback; Destroy cancels the timer
+  // first, so the callback can never fire on a freed signal.
+  var Sig := Result;
+  Sig.FTimerId := GpDefaultEventLoop.SetTimeout(
+    procedure
+    begin
+      Sig.FReason := 'TimeoutError';
+      Sig.DoAbort;
+    end, AMilliseconds);
 end;
 
 class function TGpAbortSignal.Any(const ASignals: TArray<TGpAbortSignal>): TGpAbortSignal;

@@ -12,6 +12,7 @@ program GpEventSubclassesTests;
 uses
   System.SysUtils,
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas';
 
 procedure Check(Condition: Boolean; const Name: string);

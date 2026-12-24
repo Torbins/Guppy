@@ -146,8 +146,9 @@ type
   end;
 
 // ---- W6: Screen / ScreenOrientation / VisualViewport / ResizeObserver /
-// IntersectionObserver / BarProp (presence stubs; real behavior owned by
-// step 52 / W7) ----
+// IntersectionObserver / BarProp. Observation registration (observe /
+// unobserve / disconnect) is real; entry delivery on layout sync, and
+// ScreenOrientation lock/unlock, stay staged (W6/W7) ----
 
   // BarProp (W6): browser UI bar visibility (e.g. window.locationbar).
   TGpBarProp = class(TObject)
@@ -235,15 +236,19 @@ type
     property OnScrollEnd: TGpEventHandler read FOnScrollEnd write FOnScrollEnd;
   end;
 
-  // ResizeObserver (W6): observes element size changes.
+  // ResizeObserver (W6): observes element size changes. Registration
+  // (observe/unobserve/disconnect) is tracked; delivery of entries to
+  // the callback on layout sync is staged (W6).
   TGpResizeObserver = class(TObject)
   strict private
     FCallback: TProc;
+    FTargets: TArray<TGpElement>; // observed targets, non-owning
   public
     constructor Create(const ACallback: TProc);
     procedure Observe(ATarget: TGpElement; const AOptions: string = '');
     procedure Unobserve(ATarget: TGpElement);
     procedure Disconnect;
+    function IsObserving(ATarget: TGpElement): Boolean;
   end;
 
   // ResizeObserverEntry (W6): observation result.
@@ -299,6 +304,8 @@ type
   end;
 
   // IntersectionObserver (W6): observes element intersection with root.
+  // Registration (observe/unobserve/disconnect) is tracked; intersection
+  // timing/delivery (queued entries from layout sync) is staged (W6).
   TGpIntersectionObserver = class(TObject)
   strict private
     FRoot: TGpElement;
@@ -307,6 +314,7 @@ type
     FThresholds: TArray<Double>;
     FDelay: Integer;
     FRecords: TArray<TGpIntersectionObserverEntry>;
+    FTargets: TArray<TGpElement>; // observed targets, non-owning
   public
     constructor Create;
     destructor Destroy; override;
@@ -318,6 +326,7 @@ type
     procedure Observe(ATarget: TGpElement);
     procedure Unobserve(ATarget: TGpElement);
     procedure Disconnect;
+    function IsObserving(ATarget: TGpElement): Boolean;
     function TakeRecords: TArray<TGpIntersectionObserverEntry>;
   end;
 
@@ -1231,11 +1240,13 @@ end;
 
 function TGpScreenOrientation.Lock(const AOrientation: string): Boolean;
 begin
+  // Desktop build: no OS orientation lock (W7); report unsupported.
   Result := False;
 end;
 
 procedure TGpScreenOrientation.Unlock;
 begin
+  // Desktop build: no orientation lock is ever held (W7); no-op.
 end;
 
 constructor TGpVisualViewport.Create;
@@ -1254,15 +1265,35 @@ end;
 
 procedure TGpResizeObserver.Observe(ATarget: TGpElement; const AOptions: string = '');
 begin
-  // Staged: no delivery loop yet (52).
+  // AOptions (box / contentVisibilityAuto) is staged: registration only.
+  if (ATarget = nil) or IsObserving(ATarget) then
+    Exit;
+  FTargets := FTargets + [ATarget];
 end;
 
 procedure TGpResizeObserver.Unobserve(ATarget: TGpElement);
+var
+  I: Integer;
 begin
+  for I := High(FTargets) downto 0 do
+    if FTargets[I] = ATarget then
+    begin
+      Delete(FTargets, I, 1);
+      Exit;
+    end;
 end;
 
 procedure TGpResizeObserver.Disconnect;
 begin
+  FTargets := nil;
+end;
+
+function TGpResizeObserver.IsObserving(ATarget: TGpElement): Boolean;
+begin
+  Result := False;
+  for var T in FTargets do
+    if T = ATarget then
+      Exit(True);
 end;
 
 constructor TGpIntersectionObserverEntry.Create(const ATime: Double;
@@ -1304,14 +1335,39 @@ end;
 
 procedure TGpIntersectionObserver.Observe(ATarget: TGpElement);
 begin
+  if (ATarget = nil) or IsObserving(ATarget) then
+    Exit;
+  FTargets := FTargets + [ATarget];
 end;
 
 procedure TGpIntersectionObserver.Unobserve(ATarget: TGpElement);
+var
+  I: Integer;
 begin
+  for I := High(FTargets) downto 0 do
+    if FTargets[I] = ATarget then
+    begin
+      Delete(FTargets, I, 1);
+      Exit;
+    end;
 end;
 
 procedure TGpIntersectionObserver.Disconnect;
+var
+  R: TGpIntersectionObserverEntry;
 begin
+  FTargets := nil;
+  for R in FRecords do
+    R.Free;
+  FRecords := nil;
+end;
+
+function TGpIntersectionObserver.IsObserving(ATarget: TGpElement): Boolean;
+begin
+  Result := False;
+  for var T in FTargets do
+    if T = ATarget then
+      Exit(True);
 end;
 
 function TGpIntersectionObserver.TakeRecords: TArray<TGpIntersectionObserverEntry>;

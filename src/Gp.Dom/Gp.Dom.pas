@@ -2311,8 +2311,9 @@ type
   // StyleDirty/LayoutDirty remain available for lazy consumers.
   TGpDomInvalidationHook = reference to procedure(ATarget: TGpNode; AKind: TGpMutationType);
 
-// Shared default event loop for observers created without one; created
-// lazily, freed at unit finalization. Pump it to deliver records.
+// Shared default event loop for observers created without one (created
+// lazily in Gp.EventLoop, freed at its finalization; pump it to deliver
+// records). Kept here for callers that already use Gp.Dom.
 function GpDefaultEventLoop: TGpEventLoop;
 
 // Global mutation serial (bumped by every DOM mutation; 27.c). Style /
@@ -2399,7 +2400,6 @@ uses
 var
   GMutationObservers: TArray<TGpMutationObserver> = nil;
   GMutationSerial: UInt64 = 0; // bumped on any mutation; invalidates live-collection snapshots
-  GDefaultEventLoop: TGpEventLoop = nil;
   // Nodes detached by Clear whose removal records are still pending;
   // owned by those records and freed when no queue references them (27.b).
   GRetainedDetached: TGpNodeList = nil;
@@ -2420,9 +2420,7 @@ end;
 
 function GpDefaultEventLoop: TGpEventLoop;
 begin
-  if GDefaultEventLoop = nil then
-    GDefaultEventLoop := TGpEventLoop.Create;
-  Result := GDefaultEventLoop;
+  Result := Gp.EventLoop.GpDefaultEventLoop;
 end;
 
 function GpDomMutationSerial: UInt64;
@@ -11964,7 +11962,7 @@ finalization
   GMutationObservers := nil;
   GInvalidationHooks := nil;
   GInvalidationHookIds := nil;
-  FreeAndNil(GDefaultEventLoop);
+  // GpDefaultEventLoop is owned by Gp.EventLoop (freed at its finalization).
 
 end.
 

@@ -72,7 +72,17 @@ type
     property NowMs: UInt64 read FNowMs;
   end;
 
+  // Shared default event loop for callers without their own (observers,
+  // AbortSignal.timeout, window timers); created lazily, freed at unit
+  // finalization. Pump it to deliver records / fire timers. Gp.Dom's
+  // GpDefaultEventLoop delegates here so lower layers (Gp.Events) can use
+  // the same instance without depending on Gp.Dom.
+  function GpDefaultEventLoop: TGpEventLoop;
+
 implementation
+
+var
+  GDefaultEventLoop: TGpEventLoop = nil;
 
 constructor TGpEventLoop.Create;
 begin
@@ -371,5 +381,18 @@ begin
     FLock.Leave;
   end;
 end;
+
+function GpDefaultEventLoop: TGpEventLoop;
+begin
+  if GDefaultEventLoop = nil then
+    GDefaultEventLoop := TGpEventLoop.Create;
+  Result := GDefaultEventLoop;
+end;
+
+initialization
+  // No startup work; the shared loop is created lazily.
+
+finalization
+  FreeAndNil(GDefaultEventLoop);
 
 end.
