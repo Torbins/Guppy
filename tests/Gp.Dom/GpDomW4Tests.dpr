@@ -74,7 +74,10 @@ begin
     Check(not TGpCssGlobal.SupportsPropertyValue('display', 'banana'), 'CSS.supports invalid value');
     Check(TGpCssGlobal.Escape('#foo') = '\#foo', 'CSS.escape');
     Check(TGpCssGlobal.Highlights = nil, 'CSS.highlights nil until W13');
-    Check(TGpCssGlobal.Number(1) = nil, 'CSS.number stub nil until W5');
+    var NumW4 := TGpCSSUnitValue(TGpCssGlobal.Number(1)); // 64.h: real unit value
+    Check(NumW4.Unit_ = '', 'CSS.number unitless (64.h)');
+    Check(NumW4.CssText = '1', 'CSS.number cssText (64.h)');
+    NumW4.Free;
 
     // ---- Document.fonts (FontFaceSource.fonts) ----
     Check(Doc.Fonts <> nil, 'Document.fonts non-nil');
@@ -112,6 +115,22 @@ begin
     TGpCssStyleRule(Sheet.Rules[0]).Style.RemoveProperty('color');
     Check(TGpCssStyleRule(Sheet.Rules[0]).Style.Length = 0, 'rule style removeProperty');
     Check(TGpCssStyleRule(Sheet.Rules[0]).Style.ParentRule <> nil, 'rule style parentRule');
+
+    // ---- CSSStyleRule.styleMap (64.h: populated from declarations) ----
+    var SheetSM := TGpCssStyleSheet.Parse('p { width: 10px; color: red; }');
+    try
+      var RuleSM := TGpCssStyleRule(SheetSM.Rules[0]);
+      var MapSM := TGpStylePropertyMap(RuleSM.StyleMap);
+      Check(MapSM <> nil, 'style rule styleMap non-nil');
+      Check(RuleSM.StyleMap = RuleSM.StyleMap, 'styleMap is cached per rule');
+      Check(MapSM.Size = 2, 'styleMap size from declarations');
+      Check(MapSM.Has('width'), 'styleMap has width');
+      Check(TGpCSSUnitValue(MapSM.Get('width')).Value = 10, 'styleMap width value');
+      Check(TGpCSSUnitValue(MapSM.Get('width')).Unit_ = 'px', 'styleMap width unit');
+      Check(MapSM.Get('missing') = nil, 'styleMap missing property nil');
+    finally
+      SheetSM.Free;
+    end;
 
     // ---- MediaList on sheet ----
     Sheet.Media.MediaText := 'screen, print';
@@ -192,10 +211,24 @@ begin
 
     // ---- FontFaceSet ----
     FFS := TGpCssFontFaceSet.Create;
+    Check(FFS.Status = 'loaded', 'font face set empty status loaded');
     FFS.Add(FF);
     Check(FFS.Size = 1, 'font face set size');
     Check(FFS.Has(FF), 'font face set has');
-    Check(FFS.Delete(FF), 'font face set delete');
+    Check(FFS.Status = 'loading', 'font face set status loading with unloaded face');
+    var PLFF := FF.Load; // url(...) source: no bytes/data: URL -> error
+    Check(FF.Status = 'error', 'font face load error status');
+    Check(FFS.Status = 'loading', 'font face set status loading with errored face');
+    PLFF.Free;
+    FF2 := TGpCssFontFace.Create('TestFont3', 'data:font/ttf;base64,AA==', TGpCssFontFaceDescriptors.Default);
+    FFS.Add(FF2);
+    FF2.Load; // returned promise is face-owned (FLoadedPromise); do not free it
+    Check(FF2.Status = 'loaded', 'font face data: load status');
+    Check(FFS.Status = 'loading', 'font face set still loading while one face unloaded');
+    Check(FFS.Delete(FF), 'font face set delete unloaded face');
+    Check(FFS.Status = 'loaded', 'font face set status loaded when all faces loaded');
+    Check(FFS.Delete(FF2), 'font face set delete loaded face');
+    FF2.Free;
     Check(not FFS.Has(FF), 'font face set no longer has');
     Check(FFS.Size = 0, 'font face set size after delete');
     var PL4 := FFS.Load('nonexistent');

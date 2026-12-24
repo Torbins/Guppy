@@ -21,6 +21,13 @@ describes *behavior* gaps, not missing members. Name exceptions: WebIDL
 (semantics staged), slot `assign` is `AssignSlotNodes`, input `getStep` is
 `GetStepAsDouble`, and select/datalist `options` is the `Options()` function.
 
+**Stub register (PLAN 64.h):** every behavior-less body in `src/` is listed
+in `tools/stub-baseline.txt` with a named owner (plan step, W step, or
+`COVERAGE.md` deferred group); `tools/check-stubs.ps1` fails on unowned
+rows, so the "Staged" columns below are the human-readable summary of that
+machine-checked register, not a second source of truth. 280 rows remain
+(re-measured 2026-12-24).
+
 **Manifest-driven since W0:** the test now reads `webidl/COVERAGE.md` and
 also resolves `includes` of mixins defined inside imported files, skipping
 only Gecko-specific members (rule list in `COVERAGE.md`). That surfaced 10
@@ -247,9 +254,9 @@ stopPropagation between them stops the second group).
 
 | WebIDL | Delphi type | Real behavior | Staged (presence only) |
 |---|---|---|---|
-| `CSS` namespace | `TGpCssGlobal` (`Gp.Cssom`) | `supports`, `supportsPropertyValue`, `escape`, `registerProperty` real | `highlights` nil (W13) |
+| `CSS` namespace | `TGpCssGlobal` (`Gp.Cssom`) | `supports`, `supportsPropertyValue`, `escape`, `registerProperty` real; all 63 numeric factories return caller-owned `TGpCSSUnitValue` (W5, 64.h) | `highlights` nil (W13) |
 | `CSSRule` | `TGpCssRule` (`Gp.Css`) | `type`, `cssText`, `parentRule`, `parentStyleSheet` | `supportsDeclarations` (chrome-only) |
-| `CSSStyleRule` | `TGpCssStyleRule` (`Gp.Css`) | `selectorText`, `cssText`, `cssRules`/`insertRule`/`deleteRule` (nested), `keyText` (keyframe blocks), `styleMap` (nil stub) | `selectorCount`/`selectorTextAt`/… (Chrome-only) |
+| `CSSStyleRule` | `TGpCssStyleRule` (`Gp.Css`) | `selectorText`, `cssText`, `cssRules`/`insertRule`/`deleteRule` (nested), `keyText` (keyframe blocks), `styleMap` (rule-owned `TGpStylePropertyMap` populated from declarations, 64.h) | `selectorCount`/`selectorTextAt`/… (Chrome-only) |
 | `CSSAtRule` variants (media/supports/container/scope/starting-style/import/font-face/keyframes/layer/namespace/page/property/…) | `TGpCssAtRule` (`Gp.Css`) | `type`, `cssText`, `conditionText`, `href`/`layerName`/`supportsText` (import), `name`/`cssRules`/`insertRule`/`deleteRule`/`appendRule`/`deleteRule(select)`/`findRule` (keyframes), descriptor-block `Style`, `selectorText` (page), `fontFamily`/`valueText` (font-feature-values), `containerName`/`containerQuery`/`Conditions` (container), `namespaceURI`/`prefix`, `syntax`/`inherits`/`initialValue` (property), `navigation`/`types` (view-transition) | `queryContainerFor`/`queryConditionMatchesElement` (Chrome-only) |
 | `CSSRuleList` | `TGpCssomRuleList` (`Gp.Cssom`) | live `Length`/`Item` view over sheet or grouping-rule rules | — |
 | `CSSStyleDeclaration` | `TGpCSSStyleDeclaration` (`Gp.Dom`) / `TGpCssRuleStyleDeclaration` / `TGpCssAtRuleStyleDeclaration` (`Gp.Css`) | `cssText`/`length`/`item`/`getPropertyValue`/`getPropertyPriority`/`setProperty`/`removeProperty`/`parentRule` | `parentRule` nil for element/computed-bound |
@@ -259,12 +266,12 @@ stopPropagation between them stops the second group).
 | `MediaQueryListEvent` | `TGpMediaQueryListEvent` (`Gp.Cssom`) | `media`/`matches` | — |
 | `CSSPseudoElement` | `TGpCSSPseudoElement` (`Gp.Cssom`) | `type`/`element` | — |
 | `FontFace` | `TGpCssFontFace` (`Gp.Css`) | descriptor attributes (`family`/`style`/`weight`/`width`/`stretch`/…), `status`, `loaded` promise, `load` (staged: data: URL / bytes only) | — |
-| `FontFaceSet` | `TGpCssFontFaceSet` (`Gp.Cssom`) | `size`/`status`/`ready`/`onloading*`/`add`/`has`/`delete`/`clear`/`entries`/`values`/`forEach`/`load`/`check` | constructor, `onloading*` attributes are `TGpEventHandler` |
+| `FontFaceSet` | `TGpCssFontFaceSet` (`Gp.Css`) | `size`/`status` (derived: `loaded` only when every face is loaded, 64.h)/`ready`/`onloading*`/`add`/`has`/`delete`/`clear`/`entries`/`values`/`forEach`/`load`/`check` | constructor, `onloading*` attributes are `TGpEventHandler` |
 | `FontFaceSetIterator` | `TGpCssFontFaceSetIterator` (`Gp.Cssom`) | `next` | — |
 | `FontFaceSetLoadEvent` | `TGpCssFontFaceSetLoadEvent` (`Gp.Cssom`) | `fontfaces` | — |
 | `StyleSheet` | `TGpCssStyleSheet` (`Gp.Css`) | `type`/`href`/`title`/`disabled`/`media`/`ownerRule`/`parentStyleSheet`/`ownerNode`/`cssRules`/`insertRule`/`deleteRule`/`replaceSync`/`replace` promise / `addRule`/`removeRule` | `rules`/`addRule` (WebKit alias), `parsingMode`, `ownerRule` binary name |
 | `StyleSheetList` | (document-owned `TGpStyleSheetList` in `Gp.Dom`, exposed as `TObject`) | `length`/`item` | — |
-| `CSSStyleValue` | `TGpCSSStyleValue` (`Gp.CssTypedOM`) | `CssText` (per-subclass override; bare base returns `''`), `Parse` (color properties → color, numeric/math text → numeric, single ident → keyword), `ParseAll` (top-level comma split) | multi-token values → `CSSUnparsedValue` (no token model); `TGpCssGlobal` numeric factories still nil in `Gp.Cssom` (implementation uses would cycle) |
+| `CSSStyleValue` | `TGpCSSStyleValue` (`Gp.CssTypedOM`) | `CssText` (per-subclass override; bare base returns `''`), `Parse` (color properties → color, numeric/math text → numeric, single ident → keyword), `ParseAll` (top-level comma split) | multi-token values → `CSSUnparsedValue` (no token model) |
 | `CSSNumericValue` | `TGpCSSNumericValue` (`Gp.CssTypedOM`) | `add`/`sub` (same-unit fold, else `CSSMathSum`; opaque math operands need equal `type()`), `mul`/`div` (by numbers only), `min`/`max` (same-unit fold, else `CSSMathMin`/`Max`), `equals` (absolute-unit conversion, multiset for math), `to`/`toSum` (absolute-unit tables; relative units only to themselves), `type` (exponents + `percentHint`), `Parse` (numbers/dimensions/`calc`/`min`/`max`/`clamp`) | `TArray<TObject>` operands are `CSSNumericValue` instances only (no `double` representation); invalid/inconvertible → nil, not a throw |
 | `CSSUnitValue` | `TGpCSSUnitValue` (`Gp.CssTypedOM`) | `value`/`unit` constructor, `CssText` | — |
 | `CSSMathValue` | `TGpCSSMathValue` (`Gp.CssTypedOM`) | `operator` | — |

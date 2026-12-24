@@ -17,8 +17,11 @@
 # tools/stub-baseline.txt records the baseline (Audit 2026-12-23: 305).
 # A stub not in the baseline fails the check (no new silent stubs); fixing a
 # stub removes its baseline line in the same commit (the count ratchets down
-# only). Scanner warnings (unparsed constructs) also fail: a scan the tool
-# does not understand could hide stubs.
+# only). Since PLAN 64.h every baseline row must name a well-formed owner
+# (a plan step, a W step, a COVERAGE.md deferred group, or `deferred`):
+# unowned or malformed owner tags fail the check. Scanner warnings
+# (unparsed constructs) also fail: a scan the tool does not understand
+# could hide stubs.
 #
 # Modes: default - check against the baseline.
 #   -List    print every stub (path:line CLASS name, RHS for CONST-RETURN).
@@ -598,10 +601,12 @@ function Get-BaselineHeader([int]$Total, [hashtable]$ByClass) {
     '# Rules: a stub not listed here fails tools/check-stubs.ps1 (no new silent',
     '# stubs); fixing a stub removes its line in the same commit; the total',
     '# ratchets down only.',
-    '# Line format: <repo-relative path>|<CLASS>|<dotted name>[|<owner>]',
+    '# Line format: <repo-relative path>|<CLASS>|<dotted name>|<owner>',
     '#   CLASS: EMPTY | COMMENT-ONLY | CONST-RETURN | EXIT-ONLY',
-    '#   owner (optional, PLAN 64.b+): the step / W step / COVERAGE.md deferred',
-    '#   group that owns the stub; -Update preserves existing owner tags.'
+    '#   owner (required, PLAN 64.h): a plan step (17, 64.b), a W step (W7),',
+    '#   a COVERAGE.md deferred group (Web Audio, GPU, XR, devices, sensors)',
+    '#   or `deferred` (incl. `deferred AOM`); an optional parenthetical may',
+    '#   follow. -Update preserves existing owner tags.'
   )
 }
 
@@ -756,6 +761,17 @@ $stubIds = @{}
 foreach ($s in $all.Stubs) { $stubIds["$($s.Path)|$($s.Id)"] = $s }
 
 $problems = New-Object System.Collections.Generic.List[string]
+
+# Owner policy (PLAN 64.h): every row must name a well-formed owner.
+$script:OwnerRe = [regex]::new('^(W\d+|\d+(\.[a-z])?|deferred(\s+\S+)?|Web Audio|WebCodecs, media capture, WebRTC, EME|GPU, XR, devices, sensors)(\s+\(.*\))?$', 'IgnoreCase')
+foreach ($e in $baseline) {
+  if (-not $e.Owner) {
+    if ($problems.Count -lt 60) { $problems.Add("UNOWNED baseline entry (PLAN 64.h requires an owner): $($e.Path)|$($e.Name) [$($e.Class)]") }
+  } elseif (-not $script:OwnerRe.IsMatch($e.Owner)) {
+    if ($problems.Count -lt 60) { $problems.Add("INVALID OWNER on $($e.Path)|$($e.Name): '$($e.Owner)' (expected a step, W step, COVERAGE.md deferred group, or deferred)") }
+  }
+}
+
 $newCount = 0; $goneCount = 0; $classDrift = 0
 foreach ($s in $all.Stubs) {
   $k = "$($s.Path)|$($s.Id)"

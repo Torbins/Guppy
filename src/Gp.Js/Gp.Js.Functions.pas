@@ -235,6 +235,9 @@ end;
 
 function TGpJsFunction.IsFunction: Boolean;
 begin
+  // Identity predicate for a class whose instances are functions by
+  // construction (the Supports-based marker test is IGpJsThisIsFunction,
+  // used by the evaluator); always True here (64.h, owner 44.c).
   Result := True;
 end;
 

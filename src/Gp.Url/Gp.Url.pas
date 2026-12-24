@@ -139,7 +139,7 @@ type
     class function PercentDecode(const S: string): string; static; inline;
     class function DefaultPort(const AScheme: string): Integer; static; inline;
     class operator Initialize(out Dest: TGpUrl);
-    class operator Finalize(var Dest: TGpUrl);
+    // No Finalize operator: only managed record/string fields, finalized by the RTL.
     class operator Assign(var Dest: TGpUrl; const [ref] Src: TGpUrl);
     class operator Implicit(const AInput: string): TGpUrl;
     class operator Implicit(const AUrl: TGpUrl): string; inline;
@@ -2006,10 +2006,6 @@ end;
 class operator TGpUrl.Initialize(out Dest: TGpUrl);
 begin
   Dest.Clear;
-end;
-
-class operator TGpUrl.Finalize(var Dest: TGpUrl);
-begin
 end;
 
 class operator TGpUrl.Assign(var Dest: TGpUrl; const [Ref] Src: TGpUrl);

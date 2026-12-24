@@ -888,7 +888,10 @@ type
     function GetHost: TGpElement;
     procedure SetSlotAssignment(const AValue: TGpSlotAssignmentMode);
     function GetNil: TObject;
-    function GetNilElement: TGpElement;
+    function GetShadowActiveElement: TGpElement; // 51: focus
+    function GetShadowPointerLockElement: TGpElement; // W7
+    function GetShadowFullscreenElement: TGpElement; // W7
+    function GetShadowPictureInPictureElement: TGpElement; // W16
     function GetNilStyleSheets: TGpStyleSheetList;
   public
     constructor Create;
@@ -902,11 +905,11 @@ type
     // DocumentOrShadowRoot (W1): focus/fullscreen/pointer lock/PiP/custom
     // elements/adopted sheets are staged (nil/empty); sheets of a shadow
     // tree are not collected yet.
-    property ActiveElement: TGpElement read GetNilElement;
+    property ActiveElement: TGpElement read GetShadowActiveElement;
     property StyleSheets: TGpStyleSheetList read GetNilStyleSheets;
-    property PointerLockElement: TGpElement read GetNilElement;
-    property FullscreenElement: TGpElement read GetNilElement;
-    property PictureInPictureElement: TGpElement read GetNilElement;
+    property PointerLockElement: TGpElement read GetShadowPointerLockElement;
+    property FullscreenElement: TGpElement read GetShadowFullscreenElement;
+    property PictureInPictureElement: TGpElement read GetShadowPictureInPictureElement;
     property CustomElementRegistry: TObject read GetNil;
     function GetAdoptedStyleSheets: TArray<TObject>;
     property AdoptedStyleSheets: TArray<TObject> read GetAdoptedStyleSheets; // constructable sheets staged: empty
@@ -1173,7 +1176,6 @@ type
     function GetSlot: string;
     procedure SetSlot(const AValue: string);
     property Slot: string read GetSlot write SetSlot;
-    function GetZeroDouble: Double;
     procedure SetIgnoredDouble(const AValue: Double);
     function GetZeroInt: Integer;
     function GetOneDouble: Double;
@@ -1847,8 +1849,19 @@ type
     procedure SetBodyColor(AIndex: Integer; const AValue: string);
     function GetFalse: Boolean;
     function GetTrue: Boolean;
-    function GetNilObject: TObject;
-    function GetNilElement: TGpElement;
+    function GetLocation: TObject; // W7
+    function GetParsedPromise: TObject; // 45
+    function GetContentLoadedPromise: TObject; // 45
+    function GetLoadedPromise: TObject; // 45
+    function GetDocumentCustomElementRegistry: TObject; // 46
+    function GetTimeline: TObject; // W12
+    function GetFeaturePolicy: TObject; // W17
+    function GetFragmentDirective: TObject; // deferred (chrome-only)
+    function GetActiveViewTransition: TObject; // W12
+    function GetCurrentScript: TGpElement; // 50
+    function GetPointerLockElement: TGpElement; // W7
+    function GetFullscreenElement: TGpElement; // W7
+    function GetPictureInPictureElement: TGpElement; // W16
     function GetEmptyString: string;
     procedure SetIgnoredString(const AValue: string);
     function GetVisibilityState: string;
@@ -1863,14 +1876,14 @@ type
     property InputEncoding: string read FCharacterSet;
     property ContentType: string read FContentType write FContentType;
     property Doctype: TGpDocumentType read GetDoctype;
-    property Location: TObject read GetNilObject;
+    property Location: TObject read GetLocation;
     property Domain: string read GetDomain write SetDomain; // URL host; setter stores (57 owns relaxation)
     property Referrer: string read FReferrer write FReferrer;
     property Cookie: string read GetCookie write SetCookie; // minimal per-document store (64.c)
     property LastModified: string read FLastModified;
-    property Parsed: TObject read GetNilObject;       // Promise (45)
-    property ContentLoaded: TObject read GetNilObject;
-    property Loaded: TObject read GetNilObject;
+    property Parsed: TObject read GetParsedPromise; // Promise (45)
+    property ContentLoaded: TObject read GetContentLoadedPromise;
+    property Loaded: TObject read GetLoadedPromise;
     property Dir: string read GetDir write SetDir;
     // Document-owned live collections.
     property Images: TGpHTMLCollection index 0 read GetCollection;
@@ -1884,7 +1897,7 @@ type
     property All: TGpHTMLAllCollection read GetAll;
     property DefaultView: TObject read GetDefaultView;
     property DesignMode: string read FDesignMode write FDesignMode; // 'off'/'on', editing staged
-    property CurrentScript: TGpElement read GetNilElement;
+    property CurrentScript: TGpElement read GetCurrentScript;
     // GlobalEventHandlers + TouchEventHandlers + document handlers (W3).
     property OnAbort: TGpEventHandler index 0 read GetHandlerAt write SetHandlerAt;
     property OnBlur: TGpEventHandler index 1 read GetHandlerAt write SetHandlerAt;
@@ -2012,17 +2025,17 @@ type
     property PreferredStyleSheetSet: string read GetEmptyString;
     property StyleSheetSets: TGpDOMStringList read GetStyleSheetSets;
     property ScrollingElement: TGpElement read GetScrollingElement;
-    property Timeline: TObject read GetNilObject;
+    property Timeline: TObject read GetTimeline;
     property RootElement: TGpElement read GetRootElement; // SVG root element or nil
-    property FeaturePolicy: TObject read GetNilObject;
-    property FragmentDirective: TObject read GetNilObject;
-    property ActiveViewTransition: TObject read GetNilObject;
+    property FeaturePolicy: TObject read GetFeaturePolicy;
+    property FragmentDirective: TObject read GetFragmentDirective;
+    property ActiveViewTransition: TObject read GetActiveViewTransition;
     // DocumentOrShadowRoot
     property ActiveElement: TGpElement read GetActiveElement; // body, else documentElement
-    property PointerLockElement: TGpElement read GetNilElement;
-    property FullscreenElement: TGpElement read GetNilElement;
-    property PictureInPictureElement: TGpElement read GetNilElement;
-    property CustomElementRegistry: TObject read GetNilObject;
+    property PointerLockElement: TGpElement read GetPointerLockElement;
+    property FullscreenElement: TGpElement read GetFullscreenElement;
+    property PictureInPictureElement: TGpElement read GetPictureInPictureElement;
+    property CustomElementRegistry: TObject read GetDocumentCustomElementRegistry;
     function GetAdoptedStyleSheets: TArray<TObject>;
     property AdoptedStyleSheets: TArray<TObject> read GetAdoptedStyleSheets; // constructable sheets staged: empty
     function ElementFromPoint(AX, AY: Double): TGpElement;
@@ -7060,11 +7073,6 @@ begin
   SetAttribute('slot', AValue);
 end;
 
-function TGpElement.GetZeroDouble: Double;
-begin
-  Result := 0;
-end;
-
 procedure TGpElement.SetIgnoredDouble(const AValue: Double);
 begin
   // scrolling is 52
@@ -7753,9 +7761,24 @@ begin
   Result := nil;
 end;
 
-function TGpShadowRoot.GetNilElement: TGpElement;
+function TGpShadowRoot.GetShadowActiveElement: TGpElement;
 begin
-  Result := nil;
+  Result := nil; // 51: focus within the shadow tree
+end;
+
+function TGpShadowRoot.GetShadowPointerLockElement: TGpElement;
+begin
+  Result := nil; // W7: pointer lock
+end;
+
+function TGpShadowRoot.GetShadowFullscreenElement: TGpElement;
+begin
+  Result := nil; // W7: fullscreen
+end;
+
+function TGpShadowRoot.GetShadowPictureInPictureElement: TGpElement;
+begin
+  Result := nil; // W16: Picture-in-Picture
 end;
 
 function TGpShadowRoot.GetNilStyleSheets: TGpStyleSheetList;
@@ -10892,14 +10915,69 @@ begin
   Result := True;
 end;
 
-function TGpDocument.GetNilObject: TObject;
+function TGpDocument.GetLocation: TObject;
 begin
-  Result := nil;
+  Result := nil; // W7: document.location via the browsing context
 end;
 
-function TGpDocument.GetNilElement: TGpElement;
+function TGpDocument.GetParsedPromise: TObject;
 begin
-  Result := nil;
+  Result := nil; // 45: document.parsed Promise
+end;
+
+function TGpDocument.GetContentLoadedPromise: TObject;
+begin
+  Result := nil; // 45: document.contentLoaded Promise
+end;
+
+function TGpDocument.GetLoadedPromise: TObject;
+begin
+  Result := nil; // 45: document.loaded Promise
+end;
+
+function TGpDocument.GetDocumentCustomElementRegistry: TObject;
+begin
+  Result := nil; // 46: the functional registry is the JS customElements
+end;
+
+function TGpDocument.GetTimeline: TObject;
+begin
+  Result := nil; // W12: DocumentTimeline
+end;
+
+function TGpDocument.GetFeaturePolicy: TObject;
+begin
+  Result := nil; // W17: FeaturePolicy
+end;
+
+function TGpDocument.GetFragmentDirective: TObject;
+begin
+  Result := nil; // deferred: chrome-only in Gecko (COVERAGE.md)
+end;
+
+function TGpDocument.GetActiveViewTransition: TObject;
+begin
+  Result := nil; // W12: ViewTransition
+end;
+
+function TGpDocument.GetCurrentScript: TGpElement;
+begin
+  Result := nil; // 50: set only while a parser-inserted script runs
+end;
+
+function TGpDocument.GetPointerLockElement: TGpElement;
+begin
+  Result := nil; // W7: pointer lock
+end;
+
+function TGpDocument.GetFullscreenElement: TGpElement;
+begin
+  Result := nil; // W7: fullscreen
+end;
+
+function TGpDocument.GetPictureInPictureElement: TGpElement;
+begin
+  Result := nil; // W16: Picture-in-Picture
 end;
 
 function TGpDocument.GetEmptyString: string;

@@ -103,8 +103,9 @@ type
   end;
 
   // The CSS namespace (W4): supports/escape/registerProperty are real;
-  // `highlights` is nil until W13 and the Typed OM factory methods are
-  // presence stubs returning nil until W5 (all return TObject).
+  // `highlights` is nil until W13 and the Typed OM numeric factories
+  // return caller-owned TGpCSSUnitValue objects (W5, 64.h; all return
+  // TObject so the interface stays free of the Gp.CssTypedOM cycle).
   // A class (not a record) because records cannot overload methods.
   TGpCssGlobal = class(TObject) // CSS namespace; TGpCSS would clash with TGpCss
   public
@@ -113,7 +114,7 @@ type
     class function Escape(const AIdent: string): string; static;
     class function RegisterProperty(const ADefinition: TGpPropertyDefinition): Boolean; static;
     class function Highlights: TObject; static;
-    // Typed OM numeric factories (W5 stubs, return nil).
+    // Typed OM numeric factories (W5): caller-owned TGpCSSUnitValue.
     class function Number(const AValue: Double): TObject; static;
     class function Percent(const AValue: Double): TObject; static;
     class function Cap(const AValue: Double): TObject; static;
@@ -198,6 +199,10 @@ type
   end;
 
 implementation
+
+uses
+  Gp.CssTypedOM; // TGpCSSUnitValue for the CSS namespace factories
+                 // (implementation-only: Gp.CssTypedOM uses this unit)
 
 // TGpCssomRuleList
 
@@ -389,320 +394,331 @@ begin
   Result := nil; // W13 owns HighlightRegistry
 end;
 
+// Typed OM numeric factories (W5, 64.h): each returns a caller-owned
+// TGpCSSUnitValue with the factory's CSS unit ('' for number, '%' for
+// percent). Gp.CssTypedOM cannot be in the interface uses (it uses
+// this unit), so the dependency is implementation-only, like
+// Gp.Dom's implementation uses of Gp.CssTypedOM.
+function MakeUnitValue(const AValue: Double; const AUnit: string): TObject;
+begin
+  Result := TGpCSSUnitValue.Create(AValue, AUnit);
+end;
+
 class function TGpCssGlobal.Number(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, '');
 end;
 
 class function TGpCssGlobal.Percent(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, '%');
 end;
 
 class function TGpCssGlobal.Cap(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cap');
 end;
 
 class function TGpCssGlobal.Ch(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'ch');
 end;
 
 class function TGpCssGlobal.Em(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'em');
 end;
 
 class function TGpCssGlobal.Ex(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'ex');
 end;
 
 class function TGpCssGlobal.Ic(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'ic');
 end;
 
 class function TGpCssGlobal.Lh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lh');
 end;
 
 class function TGpCssGlobal.Rcap(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'rcap');
 end;
 
 class function TGpCssGlobal.Rch(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'rch');
 end;
 
 class function TGpCssGlobal.Rem(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'rem');
 end;
 
 class function TGpCssGlobal.Rex(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'rex');
 end;
 
 class function TGpCssGlobal.Ric(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'ric');
 end;
 
 class function TGpCssGlobal.Rlh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'rlh');
 end;
 
 class function TGpCssGlobal.Vw(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'vw');
 end;
 
 class function TGpCssGlobal.Vh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'vh');
 end;
 
 class function TGpCssGlobal.Vi(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'vi');
 end;
 
 class function TGpCssGlobal.Vb(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'vb');
 end;
 
 class function TGpCssGlobal.Vmin(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'vmin');
 end;
 
 class function TGpCssGlobal.Vmax(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'vmax');
 end;
 
 class function TGpCssGlobal.Svw(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'svw');
 end;
 
 class function TGpCssGlobal.Svh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'svh');
 end;
 
 class function TGpCssGlobal.Svi(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'svi');
 end;
 
 class function TGpCssGlobal.Svb(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'svb');
 end;
 
 class function TGpCssGlobal.Svmin(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'svmin');
 end;
 
 class function TGpCssGlobal.Svmax(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'svmax');
 end;
 
 class function TGpCssGlobal.Lvw(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lvw');
 end;
 
 class function TGpCssGlobal.Lvh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lvh');
 end;
 
 class function TGpCssGlobal.Lvi(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lvi');
 end;
 
 class function TGpCssGlobal.Lvb(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lvb');
 end;
 
 class function TGpCssGlobal.Lvmin(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lvmin');
 end;
 
 class function TGpCssGlobal.Lvmax(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'lvmax');
 end;
 
 class function TGpCssGlobal.Dvw(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dvw');
 end;
 
 class function TGpCssGlobal.Dvh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dvh');
 end;
 
 class function TGpCssGlobal.Dvi(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dvi');
 end;
 
 class function TGpCssGlobal.Dvb(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dvb');
 end;
 
 class function TGpCssGlobal.Dvmin(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dvmin');
 end;
 
 class function TGpCssGlobal.Dvmax(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dvmax');
 end;
 
 class function TGpCssGlobal.Cqw(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cqw');
 end;
 
 class function TGpCssGlobal.Cqh(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cqh');
 end;
 
 class function TGpCssGlobal.Cqi(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cqi');
 end;
 
 class function TGpCssGlobal.Cqb(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cqb');
 end;
 
 class function TGpCssGlobal.Cqmin(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cqmin');
 end;
 
 class function TGpCssGlobal.Cqmax(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cqmax');
 end;
 
 class function TGpCssGlobal.Cm(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'cm');
 end;
 
 class function TGpCssGlobal.Mm(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'mm');
 end;
 
 class function TGpCssGlobal.Q(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'q');
 end;
 
 class function TGpCssGlobal.&In(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'in');
 end;
 
 class function TGpCssGlobal.Pt(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'pt');
 end;
 
 class function TGpCssGlobal.Pc(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'pc');
 end;
 
 class function TGpCssGlobal.Px(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'px');
 end;
 
 class function TGpCssGlobal.Deg(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'deg');
 end;
 
 class function TGpCssGlobal.Grad(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'grad');
 end;
 
 class function TGpCssGlobal.Rad(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'rad');
 end;
 
 class function TGpCssGlobal.Turn(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'turn');
 end;
 
 class function TGpCssGlobal.S(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 's');
 end;
 
 class function TGpCssGlobal.Ms(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'ms');
 end;
 
 class function TGpCssGlobal.Hz(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'hz');
 end;
 
 class function TGpCssGlobal.KHz(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'khz');
 end;
 
 class function TGpCssGlobal.Dpi(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dpi');
 end;
 
 class function TGpCssGlobal.Dpcm(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dpcm');
 end;
 
 class function TGpCssGlobal.Dppx(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'dppx');
 end;
 
 class function TGpCssGlobal.Fr(const AValue: Double): TObject;
 begin
-  Result := nil; // W5
+  Result := MakeUnitValue(AValue, 'fr');
 end;
+
 
 // TGpCssom helpers
 

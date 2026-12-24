@@ -502,6 +502,7 @@ begin
   else if Result = 'fr' then
     Result := 'flex'
   else if IsOneOf(Result, ['em', 'rem', 'ex', 'ch', 'cap', 'ic', 'lh', 'rlh',
+    'rcap', 'rch', 'rex', 'ric',
     'vw', 'vh', 'vi', 'vb', 'vmin', 'vmax',
     'dvw', 'dvh', 'dvi', 'dvb', 'dvmin', 'dvmax',
     'svw', 'svh', 'svi', 'svb', 'svmin', 'svmax',

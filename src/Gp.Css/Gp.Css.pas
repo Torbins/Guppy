@@ -184,6 +184,9 @@ type
     FInvalidSelector: Boolean;
     FNestedRules: TGpCssRuleList; // nested style/at rules from CSS Nesting (30.c), owned
     FStyleDecl: TGpCSSStyleDeclaration; // lazily created, owned by the rule (29.d)
+    FStyleMap: TObject; // lazily created, owned TGpStylePropertyMap (W5, 64.h)
+    FStyleMapValues: TArray<TObject>; // owned TGpCSSStyleValue objects parsed into FStyleMap (borrowed by the map)
+    procedure FreeStyleMapValues;
     function GetStyle: TGpCSSStyleDeclaration;
     procedure SetSelectorText(const AValue: string);
     function GetKeyText: string;
@@ -211,7 +214,9 @@ type
     // CSSKeyframeRule.keyText (W4): keyframe blocks are style rules
     // whose selector text is the key text (from / 50% / to).
     property KeyText: string read GetKeyText write SetKeyText;
-    // CSSStyleRule.styleMap (W4 presence; Typed OM itself is W5).
+    // CSSStyleRule.styleMap (W5): rule-owned TGpStylePropertyMap
+    // populated from Declarations on first read; mutations through it
+    // do not write back to Declarations (staged).
     property StyleMap: TObject read GetStyleMap;
   end;
 
@@ -659,7 +664,7 @@ type
     // faces passed to Add() stay caller-owned.
     class function FromSheets(const ASheets: TArray<TGpCssStyleSheet>): TGpCssFontFaceSet; static;
     property Size: Integer read GetSize;
-    property Status: string read GetStatus; // 'loaded' (loading is not modelled)
+    property Status: string read GetStatus; // 'loaded' when all faces are loaded, else 'loading'
     property Ready: TGpPromise<TObject> read GetReady; // Promise<undefined>, resolved
     property OnLoading: TGpEventHandler read FOnLoading write SetOnLoading;
     property OnLoadingDone: TGpEventHandler read FOnLoadingDone write SetOnLoadingDone;
@@ -922,7 +927,9 @@ uses
   Gp.Color, // precise color token classification for shorthands (33.a)
   Gp.Types, // TGpRgba (color parsing)
   Winapi.Windows, // RT_RCDATA for the UA sheet resource
-  System.SyncObjs; // TInterlocked for the UA sheet lazy init
+  System.SyncObjs, // TInterlocked for the UA sheet lazy init
+  Gp.CssTypedOM; // TGpStylePropertyMap for CSSStyleRule.styleMap
+                 // (implementation-only: Gp.CssTypedOM uses this unit)
 
 var
   GCssMutationSerial: UInt64 = 0;
@@ -2111,6 +2118,7 @@ begin
   FInvalidSelector := (Trim(ASelectorText) = '') or (Length(FSelectors) = 0);
   FNestedRules := TGpCssRuleList.Create(True);
   FStyleDecl := nil;
+  FStyleMap := nil;
 end;
 
 constructor TGpCssAtRule.Create(const AName, APrelude: string);
@@ -2205,6 +2213,8 @@ end;
 destructor TGpCssStyleRule.Destroy;
 begin
   FreeAndNil(FStyleDecl);
+  FreeAndNil(FStyleMap);
+  FreeStyleMapValues;
   FreeAndNil(FNestedRules);
   inherited Destroy;
 end;
@@ -2508,6 +2518,8 @@ begin
   FNestedRules.Free;
   FNestedRules := Other.FNestedRules;
   Other.FNestedRules := nil;
+  FreeAndNil(FStyleMap); // declarations changed; repopulate on next read
+  FreeStyleMapValues;
 end;
 
 function TGpCssStyleRule.GetKeyText: string;
@@ -2520,9 +2532,39 @@ begin
   SetSelectorText(AValue);
 end;
 
-function TGpCssStyleRule.GetStyleMap: TObject;
+procedure TGpCssStyleRule.FreeStyleMapValues;
+var
+  V: TObject;
 begin
-  Result := nil; // W5 owns StylePropertyMap
+  for V in FStyleMapValues do
+    V.Free;
+  FStyleMapValues := nil;
+end;
+
+function TGpCssStyleRule.GetStyleMap: TObject;
+var
+  Map: TGpStylePropertyMap;
+  Decl: TGpCssDeclaration;
+  Value: TGpCSSStyleValue;
+  Values: TArray<TObject>;
+begin
+  if FStyleMap = nil then
+  begin
+    Map := TGpStylePropertyMap.Create;
+    for Decl in FDeclarations do
+    begin
+      Value := TGpCSSStyleValue.Parse(Decl.Name, Decl.Value);
+      if Value <> nil then
+      begin
+        SetLength(FStyleMapValues, Length(FStyleMapValues) + 1);
+        FStyleMapValues[High(FStyleMapValues)] := Value;
+        Values := TArray<TObject>.Create(Value);
+        Map.SetValue(Decl.Name, Values);
+      end;
+    end;
+    FStyleMap := Map;
+  end;
+  Result := FStyleMap;
 end;
 
 function TGpCssStyleRule.InsertRule(const ARuleText: string; AIndex: Integer): Integer;
@@ -3473,8 +3515,16 @@ begin
 end;
 
 function TGpCssFontFaceSet.GetStatus: string;
+var
+  F: TGpCssFontFace;
 begin
-  Result := 'loaded'; // staged: no asynchronous loading is modelled
+  // FontFaceSetStatus is 'loaded' only when every face is loaded
+  // (an empty set counts as loaded); loading is synchronous here
+  // (FontFace.Load), so any face not yet 'loaded' reports 'loading'.
+  Result := 'loaded';
+  for F in FItems do
+    if F.Status <> 'loaded' then
+      Exit('loading');
 end;
 
 function TGpCssFontFaceSet.GetReady: TGpPromise<TObject>;

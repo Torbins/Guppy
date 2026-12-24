@@ -98,6 +98,7 @@ var
   SkX2: TGpCSSSkewX;
   Pers: TGpCSSPerspective;
   TV2: TGpCSSTransformValue;
+  NvFactory: TGpCSSUnitValue;
   UV2px: TGpCSSUnitValue;
   A2em, A2px, A1px, A3em, A9em, Num2, Num0, Sec2: TGpCSSUnitValue;
   Deg90, Deg45, Num3: TGpCSSUnitValue;
@@ -555,10 +556,39 @@ begin
     Check(El.ComputedStyleMap <> nil, 'Element.computedStyleMap');
     Check(El.AttributeStyleMap <> nil, 'Element.attributeStyleMap');
 
-    // ---- CSS namespace factories ----
-    Check(TGpCssGlobal.Number(5) = nil, 'CSS.number stub');
-    Check(TGpCssGlobal.Px(10) = nil, 'CSS.px stub');
-    Check(TGpCssGlobal.Em(1) = nil, 'CSS.em stub');
+    // ---- CSS namespace factories (64.h: caller-owned unit values) ----
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.Number(5));
+    Check(NvFactory.Value = 5, 'CSS.number value');
+    Check(NvFactory.Unit_ = '', 'CSS.number unitless');
+    Check(NvFactory.CssText = '5', 'CSS.number cssText');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.Px(10));
+    Check(NvFactory.Value = 10, 'CSS.px value');
+    Check(NvFactory.Unit_ = 'px', 'CSS.px unit');
+    Check(NvFactory.CssText = '10px', 'CSS.px cssText');
+    Check(NvFactory.Type_.Length = 1, 'CSS.px type length');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.Em(1.5));
+    Check(NvFactory.Unit_ = 'em', 'CSS.em unit');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.Percent(50));
+    Check(NvFactory.Unit_ = '%', 'CSS.percent unit');
+    Check(NvFactory.CssText = '50%', 'CSS.percent cssText');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.Deg(90));
+    Check(NvFactory.Unit_ = 'deg', 'CSS.deg unit');
+    Check(NvFactory.Type_.Angle = 1, 'CSS.deg type angle');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.KHz(2));
+    Check(NvFactory.Unit_ = 'khz', 'CSS.khz unit lowercased');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.&In(1));
+    Check(NvFactory.Unit_ = 'in', 'CSS.in unit');
+    NvFactory.Free;
+    NvFactory := TGpCSSUnitValue(TGpCssGlobal.Rcap(2));
+    Check(NvFactory.Unit_ = 'rcap', 'CSS.rcap unit');
+    Check(NvFactory.Type_.Length = 1, 'CSS.rcap is a length');
+    NvFactory.Free;
     Check(TGpCssGlobal.Supports('(min-width: 100px)'), 'CSS.supports');
     Check(TGpCssGlobal.Escape('#foo') = '\#foo', 'CSS.escape');
 

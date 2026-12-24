@@ -179,6 +179,20 @@ begin
     S.Free;
   end;
 
+  { ---------- TGpBytesStream: read-only view over a TBytes ---------- }
+  var BS := TGpBytesStream.Create(TBytes.Create($01, $02, $03));
+  try
+    var ReadBuf: TBytes;
+    SetLength(ReadBuf, 3);
+    CheckInt(BS.Read(ReadBuf, 0, 3), 3, 'bytes view read count');
+    CheckInt(ReadBuf[2], $03, 'bytes view read value');
+    CheckInt(BS.Write(TBytes.Create($FF), 0, 1), 0, 'bytes view write returns 0');
+    CheckInt(BS.Position, 3, 'bytes view write leaves position');
+    CheckInt(BS.Size, 3, 'bytes view size');
+  finally
+    BS.Free;
+  end;
+
   { ---------- ReadAll / CopyTo ---------- }
   S := TGpMemoryStream.Create;
   W := TGpByteWriter.Create(S);

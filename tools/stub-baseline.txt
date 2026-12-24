@@ -1,7 +1,7 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measures the same tree: 335 stubs (EMPTY 59, COMMENT-ONLY 18, CONST-RETURN 258, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measures the same tree: 280 stubs (EMPTY 56, COMMENT-ONLY 18, CONST-RETURN 206, EXIT-ONLY 0).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;
@@ -9,80 +9,17 @@
 # Rules: a stub not listed here fails tools/check-stubs.ps1 (no new silent
 # stubs); fixing a stub removes its line in the same commit; the total
 # ratchets down only.
-# Line format: <repo-relative path>|<CLASS>|<dotted name>[|<owner>]
+# Line format: <repo-relative path>|<CLASS>|<dotted name>|<owner>
 #   CLASS: EMPTY | COMMENT-ONLY | CONST-RETURN | EXIT-ONLY
-#   owner (optional, PLAN 64.b+): the step / W step / COVERAGE.md deferred
-#   group that owns the stub; -Update preserves existing owner tags.
+#   owner (required, PLAN 64.h): a plan step (17, 64.b), a W step (W7),
+#   a COVERAGE.md deferred group (Web Audio, GPU, XR, devices, sensors)
+#   or `deferred` (incl. `deferred AOM`); an optional parenthetical may
+#   follow. -Update preserves existing owner tags.
 src/Gp.Base/Gp.Stream.pas|COMMENT-ONLY|TGpBytesStream.SetSize|64.g
-src/Gp.Base/Gp.Stream.pas|CONST-RETURN|TGpBytesStream.Write
-src/Gp.Css/Gp.Css.pas|CONST-RETURN|TGpCssFontFaceSet.GetStatus
-src/Gp.Css/Gp.Css.pas|COMMENT-ONLY|TGpCssRule.CopyFromParsed
-src/Gp.Css/Gp.Css.pas|CONST-RETURN|TGpCssStyleRule.GetStyleMap
-src/Gp.Css/Gp.Css.pas|CONST-RETURN|TGpCssStyleSheet.GetSheetType
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cap
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Ch
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cm
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cqb
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cqh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cqi
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cqmax
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cqmin
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Cqw
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Deg
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dpcm
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dpi
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dppx
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dvb
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dvh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dvi
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dvmax
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dvmin
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Dvw
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Em
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Ex
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Fr
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Grad
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Highlights
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Hz
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Ic
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.In
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.KHz
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lvb
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lvh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lvi
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lvmax
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lvmin
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Lvw
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Mm
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Ms
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Number
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Pc
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Percent
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Pt
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Px
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Q
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Rad
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Rcap
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Rch
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Rem
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Rex
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Ric
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Rlh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.S
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Svb
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Svh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Svi
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Svmax
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Svmin
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Svw
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Turn
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vb
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vh
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vi
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vmax
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vmin
-src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vw
+src/Gp.Base/Gp.Stream.pas|CONST-RETURN|TGpBytesStream.Write|18 (read-only view by design)
+src/Gp.Css/Gp.Css.pas|COMMENT-ONLY|TGpCssRule.CopyFromParsed|W4 (base fallback; StyleRule/AtRule override)
+src/Gp.Css/Gp.Css.pas|CONST-RETURN|TGpCssStyleSheet.GetSheetType|W4 (StyleSheet.type is spec-constant 'text/css')
+src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Highlights|W13
 src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSStyleValue.CssText|W5 (abstract fallback; every concrete subclass overrides CssText)
 src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSTransformComponent.CssText|W6 (abstract fallback; every concrete component overrides CssText)
 src/Gp.Dom/Gp.Dom.HtmlElements.pas|CONST-RETURN|TGpHTMLAnchorElement.GetRelList|W1
@@ -230,12 +167,23 @@ src/Gp.Dom/Gp.Dom.pas|EMPTY|TGpDocument.ExitFullscreen|W7
 src/Gp.Dom/Gp.Dom.pas|EMPTY|TGpDocument.ExitPictureInPicture|W16
 src/Gp.Dom/Gp.Dom.pas|EMPTY|TGpDocument.ExitPointerLock|W7
 src/Gp.Dom/Gp.Dom.pas|COMMENT-ONLY|TGpDocument.FinishParsing|26
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetActiveViewTransition|W12
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetAdoptedStyleSheets|W4
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetAnimations|W12
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetContentLoadedPromise|45
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetCurrentScript|50
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetDocumentCustomElementRegistry|46
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetEmptyString|W4
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetFalse|W7
-src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetNilElement
-src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetNilObject
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetFeaturePolicy|W17
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetFragmentDirective|deferred (chrome-only)
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetFullscreenElement|W7
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetLoadedPromise|45
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetLocation|W7
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetParsedPromise|45
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetPictureInPictureElement|W16
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetPointerLockElement|W7
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetTimeline|W12
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetTrue|49
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.GetVisibilityState|49
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpDocument.HasStorageAccess|57
@@ -261,7 +209,6 @@ src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.ExecEditingCommand|W13
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.GetInternals|W13
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.GetNilObject|46
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.GetOneDouble|52
-src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.GetZeroDouble
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.GetZeroInt|52
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElement.HasPointerCapture|W7
 src/Gp.Dom/Gp.Dom.pas|EMPTY|TGpElement.HidePopover|51
@@ -286,7 +233,7 @@ src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElementInternals.GetNilObject|W13
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpElementInternals.ReportValidity|W13
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpNode.GetAccessibleNode|deferred AOM
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpProcessingInstruction.GetSheet|W4
-src/Gp.Dom/Gp.Dom.pas|COMMENT-ONLY|TGpRange.Detach
+src/Gp.Dom/Gp.Dom.pas|COMMENT-ONLY|TGpRange.Detach|deferred (legacy, removed from the DOM spec; no-op)
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpRange.GetBoundingClientRect|W6
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpRange.GetClientRects|W6
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.ElementFromPoint|52
@@ -294,8 +241,11 @@ src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.ElementsFromPoint|52
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetAdoptedStyleSheets|W4
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetAnimations|W12
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetNil|46
-src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetNilElement
 src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetNilStyleSheets|W4
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetShadowActiveElement|51
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetShadowFullscreenElement|W7
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetShadowPictureInPictureElement|W16
+src/Gp.Dom/Gp.Dom.pas|CONST-RETURN|TGpShadowRoot.GetShadowPointerLockElement|W7
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpDataTransfer.Files|W9
 src/Gp.Events/Gp.Events.pas|COMMENT-ONLY|TGpEventTarget.ActivationBehavior|28
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpEventTarget.ParentEventTarget|28
@@ -304,13 +254,10 @@ src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpMouseEvent.GetZeroD|52
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetNil|W3
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetWhich|W3
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetZero|W3
-src/Gp.Html/Gp.Html.Tokenizer.pas|EMPTY|TGpHtmlAttribute.Finalize
-src/Gp.Html/Gp.Html.Tokenizer.pas|EMPTY|TGpHtmlToken.Finalize
-src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsFunction
+src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsFunction|44.c
 src/Gp.Js/Gp.Js.Objects.pas|COMMENT-ONLY|TGpJsInternalData.ClearGCRefs|64.g
 src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock|W7
 src/Gp.Layout/Gp.Viewport.pas|COMMENT-ONLY|TGpScreenOrientation.Unlock|W7
-src/Gp.Url/Gp.Url.pas|EMPTY|TGpUrl.Finalize
 src/Gp.Web/Gp.Window.pas|EMPTY|TGpExternal.AddSearchProvider|deferred
 src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpExternal.IsSearchProviderInstalled|deferred
 src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigateEvent.Scroll|W7

@@ -26,7 +26,7 @@ type
     Prefix: string;
     LocalName: string;
     class operator Initialize(out Dest: TGpHtmlAttribute);
-    class operator Finalize(var Dest: TGpHtmlAttribute);
+    // No Finalize operator: only managed string fields, finalized by the RTL.
     class operator Assign(var Dest: TGpHtmlAttribute; const [ref] Src: TGpHtmlAttribute);
   end;
 
@@ -43,7 +43,7 @@ type
     HasSystemId: Boolean;  // gpHtmlDoctype: SYSTEM identifier was present
     ForceQuirks: Boolean;  // gpHtmlDoctype: force-quirks flag
     class operator Initialize(out Dest: TGpHtmlToken);
-    class operator Finalize(var Dest: TGpHtmlToken);
+    // No Finalize operator: only managed string/array fields, finalized by the RTL.
     class operator Assign(var Dest: TGpHtmlToken; const [ref] Src: TGpHtmlToken);
     class function Text(const AText: string): TGpHtmlToken; static; inline;
     class function StartTag(const AName: string; const AAttributes: TArray<TGpHtmlAttribute>; const ASelfClosing: Boolean): TGpHtmlToken; static; inline;
@@ -135,10 +135,6 @@ begin
   Dest.LocalName := '';
 end;
 
-class operator TGpHtmlAttribute.Finalize(var Dest: TGpHtmlAttribute);
-begin
-end;
-
 class operator TGpHtmlAttribute.Assign(var Dest: TGpHtmlAttribute; const [ref] Src: TGpHtmlAttribute);
 begin
   Dest.Name := Src.Name;
@@ -162,10 +158,6 @@ begin
   Dest.HasPublicId := False;
   Dest.HasSystemId := False;
   Dest.ForceQuirks := False;
-end;
-
-class operator TGpHtmlToken.Finalize(var Dest: TGpHtmlToken);
-begin
 end;
 
 class operator TGpHtmlToken.Assign(var Dest: TGpHtmlToken; const [ref] Src: TGpHtmlToken);
