@@ -264,27 +264,27 @@ stopPropagation between them stops the second group).
 | `FontFaceSetLoadEvent` | `TGpCssFontFaceSetLoadEvent` (`Gp.Cssom`) | `fontfaces` | — |
 | `StyleSheet` | `TGpCssStyleSheet` (`Gp.Css`) | `type`/`href`/`title`/`disabled`/`media`/`ownerRule`/`parentStyleSheet`/`ownerNode`/`cssRules`/`insertRule`/`deleteRule`/`replaceSync`/`replace` promise / `addRule`/`removeRule` | `rules`/`addRule` (WebKit alias), `parsingMode`, `ownerRule` binary name |
 | `StyleSheetList` | (document-owned `TGpStyleSheetList` in `Gp.Dom`, exposed as `TObject`) | `length`/`item` | — |
-| `CSSStyleValue` | `TGpCSSStyleValue` (`Gp.CssTypedOM`) | `CssText`, `Parse`, `ParseAll` | — |
-| `CSSNumericValue` | `TGpCSSNumericValue` (`Gp.CssTypedOM`) | `add`/`sub`/`mul`/`div`/`min`/`max`/`equals`/`to`/`toSum`/`type`/`Parse` | — |
-| `CSSUnitValue` | `TGpCSSUnitValue` (`Gp.CssTypedOM`) | `value`/`unit` constructor | — |
+| `CSSStyleValue` | `TGpCSSStyleValue` (`Gp.CssTypedOM`) | `CssText` (per-subclass override; bare base returns `''`), `Parse` (color properties → color, numeric/math text → numeric, single ident → keyword), `ParseAll` (top-level comma split) | multi-token values → `CSSUnparsedValue` (no token model); `TGpCssGlobal` numeric factories still nil in `Gp.Cssom` (implementation uses would cycle) |
+| `CSSNumericValue` | `TGpCSSNumericValue` (`Gp.CssTypedOM`) | `add`/`sub` (same-unit fold, else `CSSMathSum`; opaque math operands need equal `type()`), `mul`/`div` (by numbers only), `min`/`max` (same-unit fold, else `CSSMathMin`/`Max`), `equals` (absolute-unit conversion, multiset for math), `to`/`toSum` (absolute-unit tables; relative units only to themselves), `type` (exponents + `percentHint`), `Parse` (numbers/dimensions/`calc`/`min`/`max`/`clamp`) | `TArray<TObject>` operands are `CSSNumericValue` instances only (no `double` representation); invalid/inconvertible → nil, not a throw |
+| `CSSUnitValue` | `TGpCSSUnitValue` (`Gp.CssTypedOM`) | `value`/`unit` constructor, `CssText` | — |
 | `CSSMathValue` | `TGpCSSMathValue` (`Gp.CssTypedOM`) | `operator` | — |
-| `CSSMathSum/Product/Min/Max` | `TGpCSSMathSum/Product/Min/Max` (`Gp.CssTypedOM`) | `values` | — |
-| `CSSMathNegate/Invert` | `TGpCSSMathNegate/Invert` (`Gp.CssTypedOM`) | `value` | — |
-| `CSSMathClamp` | `TGpCSSMathClamp` (`Gp.CssTypedOM`) | `lower`/`value`/`upper` | — |
-| `CSSColorValue` | `TGpCSSColorValue` (`Gp.CssTypedOM`) | `Parse` | — |
-| `CSSColor` | `TGpCSSColor` (`Gp.CssTypedOM`) | `colorSpace`/`channels`/`alpha` | — |
-| `CSSRGB/HSL/HWB/Lab/LCh/OKLab/OKLCh` | `TGpCSSRGB/HSL/HWB/Lab/LCh/OKLab/OKLCh` (`Gp.CssTypedOM`) | component attributes + `alpha` | — |
-| `CSSKeywordValue` | `TGpCSSKeywordValue` (`Gp.CssTypedOM`) | `value` | — |
+| `CSSMathSum/Product/Min/Max` | `TGpCSSMathSum/Product/Min/Max` (`Gp.CssTypedOM`) | `values` (stored by constructor), `CssText` | — |
+| `CSSMathNegate/Invert` | `TGpCSSMathNegate/Invert` (`Gp.CssTypedOM`) | `value` (stored by constructor), `CssText` | — |
+| `CSSMathClamp` | `TGpCSSMathClamp` (`Gp.CssTypedOM`) | `lower`/`value`/`upper` (stored by constructor), `CssText` | — |
+| `CSSColorValue` | `TGpCSSColorValue` (`Gp.CssTypedOM`) | `Parse` (named/hex/`rgb()` → `CSSRGB`; `hsl()` → `CSSHSL`) | `hwb`/`lab`/`lch`/`oklab`/`oklch`/`color()` parse → nil; channel objects borrowed, not owned |
+| `CSSColor` | `TGpCSSColor` (`Gp.CssTypedOM`) | `colorSpace`/`channels` (converted by constructor)/`alpha`, `CssText` | — |
+| `CSSRGB/HSL/HWB/Lab/LCh/OKLab/OKLCh` | `TGpCSSRGB/HSL/HWB/Lab/LCh/OKLab/OKLCh` (`Gp.CssTypedOM`) | component attributes + `alpha`, `CssText` | `CSSHWB` constructor ignores its alpha argument (stores 1.0) |
+| `CSSKeywordValue` | `TGpCSSKeywordValue` (`Gp.CssTypedOM`) | `value`, `CssText` | — |
 | `CSSImageValue` | `TGpCSSImageValue` (`Gp.CssTypedOM`) | — | — |
-| `CSSUnparsedValue` | `TGpCSSUnparsedValue` (`Gp.CssTypedOM`) | `length`/`item` | — |
+| `CSSUnparsedValue` | `TGpCSSUnparsedValue` (`Gp.CssTypedOM`) | `length`/`item`, `CssText` (style-value members only) | — |
 | `CSSVariableReferenceValue` | `TGpCSSVariableReferenceValue` (`Gp.CssTypedOM`) | `variable`/`fallback` | — |
-| `CSSTransformComponent` | `TGpCSSTransformComponent` (`Gp.CssTypedOM`) | `cssText`/`is2D`/`toMatrix` | — |
-| `CSSTransformValue` | `TGpCSSTransformValue` (`Gp.CssTypedOM`) | `length`/`item`/`is2D`/`toMatrix` | — |
-| `CSSMatrixComponent` | `TGpCSSMatrixComponent` (`Gp.CssTypedOM`) | `matrix` | — |
-| `CSSTranslate/Rotate/Scale/Skew/SkewX/SkewY/Perspective` | `TGpCSSTranslate/Rotate/Scale/Skew/SkewX/SkewY/Perspective` (`Gp.CssTypedOM`) | component attributes | — |
+| `CSSTransformComponent` | `TGpCSSTransformComponent` (`Gp.CssTypedOM`) | `cssText` (per-subclass; bare base `''`), `is2D`, `toMatrix` (identity for bare) | — |
+| `CSSTransformValue` | `TGpCSSTransformValue` (`Gp.CssTypedOM`) | `length`/`item`/`is2D`/`toMatrix` (folds components, caller-owned), `CssText` | — |
+| `CSSMatrixComponent` | `TGpCSSMatrixComponent` (`Gp.CssTypedOM`) | `matrix`, `CssText`/`toMatrix` for `TGpDOMMatrix`/`TGpDOMMatrixReadOnly` | other `TObject` matrix values → nil |
+| `CSSTranslate/Rotate/Scale/Skew/SkewX/SkewY/Perspective` | `TGpCSSTranslate/Rotate/Scale/Skew/SkewX/SkewY/Perspective` (`Gp.CssTypedOM`) | component attributes, `CssText`/`toMatrix` (`px`/unitless lengths, `deg`/unitless angles only; else nil) | axis-vector `rotate`, relative units in `toMatrix` (52) |
 | `CSSNumericArray` | `TGpCSSNumericArray` (`Gp.CssTypedOM`) | `length`/`item` | — |
-| `StylePropertyMapReadOnly` | `TGpStylePropertyMapReadOnly` (`Gp.CssTypedOM`) | `size`/`get`/`getAll`/`has` | — |
-| `StylePropertyMap` | `TGpStylePropertyMap` (`Gp.CssTypedOM`) | `set`/`append`/`delete`/`clear` | — |
+| `StylePropertyMapReadOnly` | `TGpStylePropertyMapReadOnly` (`Gp.CssTypedOM`) | `size`/`get`/`getAll`/`has` (case-insensitive keys) | — |
+| `StylePropertyMap` | `TGpStylePropertyMap` (`Gp.CssTypedOM`) | `set` (replace; empty removes)/`append`/`delete`/`clear` (values borrowed) | — |
 | `Element.computedStyleMap` | `TGpElement.ComputedStyleMap` (`Gp.Dom`) | element-owned `TGpStylePropertyMap` | — |
 | `HTMLElement.attributeStyleMap` | `TGpElement.AttributeStyleMap` (`Gp.Dom`) | element-owned `TGpStylePropertyMap` | — |
 

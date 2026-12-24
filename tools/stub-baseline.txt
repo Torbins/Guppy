@@ -1,7 +1,7 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measures the same tree: 370 stubs (EMPTY 70, COMMENT-ONLY 17, CONST-RETURN 283, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measures the same tree: 351 stubs (EMPTY 66, COMMENT-ONLY 17, CONST-RETURN 268, EXIT-ONLY 0).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;
@@ -85,27 +85,8 @@ src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vi
 src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vmax
 src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vmin
 src/Gp.Css/Gp.Cssom.pas|CONST-RETURN|TGpCssGlobal.Vw
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSColorValue.Parse
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Add
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Equals
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.IDiv
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Max
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Min
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Mul
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Parse
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.Sub
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.ToSum
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSNumericValue.ToUnit
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSStyleValue.CssText
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSStyleValue.Parse
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSStyleValue.ParseAll
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSTransformComponent.CssText
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSTransformComponent.ToMatrix
-src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSTransformValue.ToMatrix
-src/Gp.Css/Gp.CssTypedOM.pas|EMPTY|TGpStylePropertyMap.Append
-src/Gp.Css/Gp.CssTypedOM.pas|EMPTY|TGpStylePropertyMap.Clear
-src/Gp.Css/Gp.CssTypedOM.pas|EMPTY|TGpStylePropertyMap.Delete
-src/Gp.Css/Gp.CssTypedOM.pas|EMPTY|TGpStylePropertyMap.SetValue
+src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSStyleValue.CssText|W5 (abstract fallback; every concrete subclass overrides CssText)
+src/Gp.Css/Gp.CssTypedOM.pas|CONST-RETURN|TGpCSSTransformComponent.CssText|W6 (abstract fallback; every concrete component overrides CssText)
 src/Gp.Dom/Gp.Dom.HtmlElements.pas|CONST-RETURN|TGpHTMLAnchorElement.GetRelList|W1
 src/Gp.Dom/Gp.Dom.HtmlElements.pas|CONST-RETURN|TGpHTMLAreaElement.GetRelList|W1
 src/Gp.Dom/Gp.Dom.HtmlElements.pas|CONST-RETURN|TGpHTMLButtonElement.CheckValidity|W13

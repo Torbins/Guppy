@@ -84,6 +84,23 @@ var
   NA: TGpCSSNumericArray;
   SPM: TGpStylePropertyMapReadOnly;
   SPM2: TGpStylePropertyMap;
+  R1: TGpCSSNumericValue;
+  Sum2: TGpCSSMathSum;
+  Parsed: TGpCSSStyleValue;
+  ParsedArr: TArray<TGpCSSStyleValue>;
+  ParsedColor: TGpCSSColorValue;
+  ParsedHsl: TGpCSSHSL;
+  Mtx: TGpDOMMatrix;
+  Tr2: TGpCSSTranslate;
+  Rot90: TGpCSSRotate;
+  Sc2: TGpCSSScale;
+  SkX2: TGpCSSSkewX;
+  Pers: TGpCSSPerspective;
+  TV2: TGpCSSTransformValue;
+  UV2px: TGpCSSUnitValue;
+  A2em, A2px, A1px, A3em, A9em, Num2, Num0, Sec2: TGpCSSUnitValue;
+  Deg90, Deg45, Num3: TGpCSSUnitValue;
+  I: Integer;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
@@ -123,33 +140,153 @@ begin
   NA := nil;
   SPM := nil;
   SPM2 := nil;
+  Sum2 := nil;
+  Tr2 := nil;
+  Rot90 := nil;
+  Sc2 := nil;
+  SkX2 := nil;
+  Pers := nil;
+  TV2 := nil;
+  UV2px := nil;
+  A2em := nil;
+  A2px := nil;
+  A1px := nil;
+  A3em := nil;
+  A9em := nil;
+  Num2 := nil;
+  Num0 := nil;
+  Sec2 := nil;
+  Deg90 := nil;
+  Deg45 := nil;
+  Num3 := nil;
   El := nil;
   Doc := TGpDocument.Create;
   try
     El := Doc.CreateElement('div');
 
     // ---- CSSStyleValue ----
-    Check(TGpCSSStyleValue.Parse('color', 'red') = nil, 'CSSStyleValue.parse stub');
-    Check(TGpCSSStyleValue.ParseAll('color', 'red') = nil, 'CSSStyleValue.parseAll stub');
+    Parsed := TGpCSSStyleValue.Parse('color', 'red');
+    Check((Parsed is TGpCSSRGB) and (TGpCSSUnitValue(TGpCSSRGB(Parsed).R).Value = 255),
+      'CSSStyleValue.parse color');
+    Parsed.Free;
+    Parsed := TGpCSSStyleValue.Parse('width', '10px');
+    Check((Parsed is TGpCSSUnitValue) and (TGpCSSUnitValue(Parsed).Value = 10) and
+      (TGpCSSUnitValue(Parsed).Unit_ = 'px'), 'CSSStyleValue.parse numeric');
+    Parsed.Free;
+    Parsed := TGpCSSStyleValue.Parse('font-family', 'serif');
+    Check((Parsed is TGpCSSKeywordValue) and (TGpCSSKeywordValue(Parsed).Value = 'serif'),
+      'CSSStyleValue.parse keyword');
+    Parsed.Free;
+    Check(TGpCSSStyleValue.Parse('width', 'bogus!!') = nil, 'CSSStyleValue.parse invalid');
+    Check(TGpCSSStyleValue.Parse('width', '') = nil, 'CSSStyleValue.parse empty');
+    ParsedArr := TGpCSSStyleValue.ParseAll('width', '10px, 20px');
+    Check(Length(ParsedArr) = 2, 'CSSStyleValue.parseAll length');
+    Check((ParsedArr[0] is TGpCSSUnitValue) and (TGpCSSUnitValue(ParsedArr[0]).Value = 10),
+      'CSSStyleValue.parseAll first');
+    Check((ParsedArr[1] is TGpCSSUnitValue) and (TGpCSSUnitValue(ParsedArr[1]).Value = 20),
+      'CSSStyleValue.parseAll second');
+    for I := 0 to Length(ParsedArr) - 1 do ParsedArr[I].Free;
 
     // ---- CSSUnitValue ----
     UV := TGpCSSUnitValue.Create(10, 'px');
     Check(UV.Value = 10, 'CSSUnitValue.value');
     Check(UV.Unit_ = 'px', 'CSSUnitValue.unit');
-    Check(UV.CssText = '', 'CSSUnitValue.cssText stub');
+    Check(UV.CssText = '10px', 'CSSUnitValue.cssText');
+    Check(UV.Type_.Length = 1, 'CSSNumericValue.type length');
 
-    // ---- CSSNumericValue ----
+    // ---- CSSNumericValue arithmetic ----
     NV := TGpCSSUnitValue.Create(5, 'em');
-    Check(NV.Add(nil) = nil, 'CSSNumericValue.add stub');
-    Check(NV.Sub(nil) = nil, 'CSSNumericValue.sub stub');
-    Check(NV.Mul(nil) = nil, 'CSSNumericValue.mul stub');
-    Check(NV.IDiv(nil) = nil, 'CSSNumericValue.div stub');
-    Check(NV.Min(nil) = nil, 'CSSNumericValue.min stub');
-    Check(NV.Max(nil) = nil, 'CSSNumericValue.max stub');
-    Check(not NV.Equals(nil), 'CSSNumericValue.equals stub');
-    Check(NV.ToUnit('px') = nil, 'CSSNumericValue.to stub');
-    Check(NV.ToSum(nil) = nil, 'CSSNumericValue.toSum stub');
-    Check(TGpCSSNumericValue.Parse('10px') = nil, 'CSSNumericValue.parse stub');
+    A2em := TGpCSSUnitValue.Create(2, 'em');
+    A2px := TGpCSSUnitValue.Create(2, 'px');
+    A1px := TGpCSSUnitValue.Create(1, 'px');
+    A3em := TGpCSSUnitValue.Create(3, 'em');
+    A9em := TGpCSSUnitValue.Create(9, 'em');
+    Num2 := TGpCSSUnitValue.Create(2, '');
+    Num0 := TGpCSSUnitValue.Create(0, '');
+    Sec2 := TGpCSSUnitValue.Create(2, 's');
+    R1 := NV.Add(TArray<TObject>.Create(A2em));
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 7) and
+      (TGpCSSUnitValue(R1).Unit_ = 'em'), 'CSSNumericValue.add same unit');
+    R1.Free;
+    R1 := NV.Add(TArray<TObject>.Create(A2px));
+    Check((R1 is TGpCSSMathSum) and (Length(TGpCSSMathSum(R1).Values) = 2),
+      'CSSNumericValue.add sum');
+    Check(R1.CssText = 'calc(5em + 2px)', 'CSSNumericValue.add cssText');
+    R1.Free;
+    R1 := NV.Sub(TArray<TObject>.Create(A2em));
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 3),
+      'CSSNumericValue.sub same unit');
+    R1.Free;
+    R1 := NV.Sub(TArray<TObject>.Create(A1px));
+    Check((R1 is TGpCSSMathSum) and
+      (TGpCSSUnitValue(TGpCSSMathSum(R1).Values[1]).Value = -1),
+      'CSSNumericValue.sub negates term');
+    TGpCSSMathSum(R1).Values[1].Free; // negated term is unique to the sum
+    R1.Free;
+    Check(NV.Add(nil) = NV, 'CSSNumericValue.add empty returns self');
+    Check(NV.Add(TArray<TObject>.Create(Sec2)) = nil, 'CSSNumericValue.add incompatible');
+    R1 := NV.Mul(Num2);
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 10),
+      'CSSNumericValue.mul number');
+    R1.Free;
+    Check(NV.Mul(A2px) = nil, 'CSSNumericValue.mul dimensioned');
+    Check(NV.Mul(nil) = nil, 'CSSNumericValue.mul nil');
+    R1 := NV.IDiv(Num2);
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 2.5),
+      'CSSNumericValue.IDiv number');
+    R1.Free;
+    Check(NV.IDiv(Num0) = nil, 'CSSNumericValue.IDiv zero');
+    Check(NV.IDiv(A2px) = nil, 'CSSNumericValue.IDiv dimensioned');
+    R1 := NV.Min(TArray<TObject>.Create(A3em, A9em));
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 3),
+      'CSSNumericValue.min folds');
+    R1.Free;
+    R1 := NV.Max(TArray<TObject>.Create(A3em, A9em));
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 9),
+      'CSSNumericValue.max folds');
+    R1.Free;
+    Check(NV.Min(nil) = nil, 'CSSNumericValue.min empty');
+    Check(NV.Equals(TArray<TObject>.Create(NV)), 'CSSNumericValue.equals same');
+    Check(not NV.Equals(TArray<TObject>.Create(A2em)), 'CSSNumericValue.equals different');
+    Check(not NV.Equals(nil), 'CSSNumericValue.equals empty');
+    UV2px := TGpCSSUnitValue.Create(1, 'in');
+    R1 := UV2px.ToUnit('px');
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 96),
+      'CSSNumericValue.to in->px');
+    R1.Free;
+    Check(NV.ToUnit('px') = nil, 'CSSNumericValue.to relative nil');
+    NV.ToUnit('em').Free;
+    R1 := UV2px.ToSum(['px']);
+    Check((R1 is TGpCSSMathSum) and (Length(TGpCSSMathSum(R1).Values) = 1) and
+      (TGpCSSUnitValue(TGpCSSMathSum(R1).Values[0]).Value = 96),
+      'CSSNumericValue.toSum converts');
+    TGpCSSMathSum(R1).Values[0].Free;
+    R1.Free;
+    Check(NV.ToSum(nil) = nil, 'CSSNumericValue.toSum empty');
+    R1 := TGpCSSNumericValue.Parse('10px');
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 10) and
+      (TGpCSSUnitValue(R1).Unit_ = 'px'), 'CSSNumericValue.parse dimension');
+    R1.Free;
+    R1 := TGpCSSNumericValue.Parse('calc(1px + 2px)');
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 3),
+      'CSSNumericValue.parse calc folds');
+    R1.Free;
+    R1 := TGpCSSNumericValue.Parse('calc(2 * 3px)');
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 6),
+      'CSSNumericValue.parse calc mul');
+    R1.Free;
+    R1 := TGpCSSNumericValue.Parse('calc(1em + 2px)');
+    Check((R1 is TGpCSSMathSum) and (Length(TGpCSSMathSum(R1).Values) = 2),
+      'CSSNumericValue.parse calc sum');
+    for I := 0 to Length(TGpCSSMathSum(R1).Values) - 1 do
+      TGpCSSMathSum(R1).Values[I].Free; // parser leaves are unique to the sum
+    R1.Free;
+    R1 := TGpCSSNumericValue.Parse('min(10px, 20px)');
+    Check((R1 is TGpCSSUnitValue) and (TGpCSSUnitValue(R1).Value = 10),
+      'CSSNumericValue.parse min');
+    R1.Free;
+    Check(TGpCSSNumericValue.Parse('bogus') = nil, 'CSSNumericValue.parse invalid');
+    TGpCSSNumericValue.Parse('10').Free;
 
     // ---- CSSMathValue ----
     MV := TGpCSSMathSum.Create(nil);
@@ -159,34 +296,64 @@ begin
 
     // ---- CSSMathSum/Product/Min/Max ----
     Sum := TGpCSSMathSum.Create(nil);
-    Check(Sum.Values = nil, 'CSSMathSum.values stub');
+    Check(Sum.Values = nil, 'CSSMathSum.values empty');
+    Sum2 := TGpCSSMathSum.Create(TArray<TObject>.Create(UV, A2px));
+    Check(Length(Sum2.Values) = 2, 'CSSMathSum.values stored');
+    Check(Sum2.CssText = 'calc(10px + 2px)', 'CSSMathSum.cssText');
+    Sum2.Free;
     Prod := TGpCSSMathProduct.Create(nil);
-    Check(Prod.Values = nil, 'CSSMathProduct.values stub');
+    Check(Prod.Values = nil, 'CSSMathProduct.values empty');
     Min := TGpCSSMathMin.Create(nil);
-    Check(Min.Values = nil, 'CSSMathMin.values stub');
+    Check(Min.Values = nil, 'CSSMathMin.values empty');
     Max := TGpCSSMathMax.Create(nil);
-    Check(Max.Values = nil, 'CSSMathMax.values stub');
+    Check(Max.Values = nil, 'CSSMathMax.values empty');
 
     // ---- CSSMathNegate/Invert ----
     Neg := TGpCSSMathNegate.Create(nil);
-    Check(Neg.Value = nil, 'CSSMathNegate.value stub');
+    Check(Neg.Value = nil, 'CSSMathNegate.value empty');
+    Neg.Free;
+    Neg := TGpCSSMathNegate.Create(UV);
+    Check(Neg.Value = UV, 'CSSMathNegate.value stored');
+    Check(Neg.CssText = 'calc(-10px)', 'CSSMathNegate.cssText');
     Inv := TGpCSSMathInvert.Create(nil);
-    Check(Inv.Value = nil, 'CSSMathInvert.value stub');
+    Check(Inv.Value = nil, 'CSSMathInvert.value empty');
 
     // ---- CSSMathClamp ----
     Clamp := TGpCSSMathClamp.Create(nil, nil, nil);
-    Check(Clamp.Lower = nil, 'CSSMathClamp.lower stub');
-    Check(Clamp.Value = nil, 'CSSMathClamp.value stub');
-    Check(Clamp.Upper = nil, 'CSSMathClamp.upper stub');
+    Check(Clamp.Lower = nil, 'CSSMathClamp.lower empty');
+    Check(Clamp.Value = nil, 'CSSMathClamp.value empty');
+    Check(Clamp.Upper = nil, 'CSSMathClamp.upper empty');
+    Clamp.Free;
+    Clamp := TGpCSSMathClamp.Create(A1px, UV, A9em);
+    Check(Clamp.Lower = A1px, 'CSSMathClamp.lower stored');
+    Check(Clamp.Value = UV, 'CSSMathClamp.value stored');
+    Check(Clamp.Upper = A9em, 'CSSMathClamp.upper stored');
 
     // ---- CSSColorValue ----
-    Check(TGpCSSColorValue.Parse('red') = nil, 'CSSColorValue.parse stub');
+    ParsedColor := TGpCSSColorValue.Parse('red');
+    Check((ParsedColor is TGpCSSRGB) and
+      (TGpCSSUnitValue(TGpCSSRGB(ParsedColor).R).Value = 255),
+      'CSSColorValue.parse named');
+    Check(ParsedColor.CssText = 'rgb(255, 0, 0)', 'CSSColorValue.parse cssText');
+    ParsedColor.Free;
+    ParsedColor := TGpCSSColorValue.Parse('rgb(10, 20, 30)');
+    Check((ParsedColor is TGpCSSRGB) and
+      (TGpCSSUnitValue(TGpCSSRGB(ParsedColor).G).Value = 20),
+      'CSSColorValue.parse rgb()');
+    ParsedColor.Free;
+    ParsedHsl := TGpCSSHSL(TGpCSSColorValue.Parse('hsl(120, 50%, 50%)'));
+    Check(ParsedHsl.H = 120, 'CSSColorValue.parse hsl h');
+    Check(ParsedHsl.S = 50, 'CSSColorValue.parse hsl s');
+    Check(ParsedHsl.L = 50, 'CSSColorValue.parse hsl l');
+    ParsedHsl.Free;
+    Check(TGpCSSColorValue.Parse('bogus') = nil, 'CSSColorValue.parse invalid');
 
     // ---- CSSColor ----
-    Color := TGpCSSColor.Create('srgb', nil, 1.0);
+    Color := TGpCSSColor.Create('srgb', TArray<TObject>.Create(UV, A2px, A1px), 1.0);
     Check(Color.ColorSpace = 'srgb', 'CSSColor.colorSpace');
-    Check(Color.Channels = nil, 'CSSColor.channels stub');
+    Check(Length(Color.Channels) = 3, 'CSSColor.channels stored');
     Check(Color.Alpha = 1.0, 'CSSColor.alpha');
+    Check(Color.CssText = 'color(srgb 10px 2px 1px)', 'CSSColor.cssText');
 
     // ---- CSSRGB ----
     RGB := TGpCSSRGB.Create(nil, nil, nil, 0.5);
@@ -252,16 +419,20 @@ begin
 
     // ---- CSSTransformComponent ----
     TC := TGpCSSTransformComponent.Create;
-    Check(TC.CssText = '', 'CSSTransformComponent.cssText stub');
-    Check(TC.ToMatrix = nil, 'CSSTransformComponent.toMatrix stub');
+    Check(TC.CssText = '', 'CSSTransformComponent.cssText bare');
+    Mtx := TGpDOMMatrix(TC.ToMatrix);
+    Check(Mtx.IsIdentity, 'CSSTransformComponent.toMatrix identity');
+    Mtx.Free;
     Check(not TC.Is2D, 'CSSTransformComponent.is2D default');
 
     // ---- CSSTransformValue ----
     TV := TGpCSSTransformValue.Create(nil);
     Check(TV.Length = 0, 'CSSTransformValue.length');
-    Check(TV.Item(0) = nil, 'CSSTransformValue.item stub');
+    Check(TV.Item(0) = nil, 'CSSTransformValue.item empty');
     Check(not TV.Is2D, 'CSSTransformValue.is2D default');
-    Check(TV.ToMatrix = nil, 'CSSTransformValue.toMatrix stub');
+    Mtx := TGpDOMMatrix(TV.ToMatrix);
+    Check(Mtx.IsIdentity, 'CSSTransformValue.toMatrix empty identity');
+    Mtx.Free;
 
     // ---- CSSMatrixComponent ----
     MC := TGpCSSMatrixComponent.Create(nil, TGpCSSMatrixComponentOptions.Create(False));
@@ -273,20 +444,39 @@ begin
     Check(Tr.X = NV, 'CSSTranslate.x');
     Check(Tr.Y = NV, 'CSSTranslate.y');
     Check(Tr.Z = NV, 'CSSTranslate.z');
+    Tr2 := TGpCSSTranslate.Create(UV, A2px);
+    Check(Tr2.CssText = 'translate(10px, 2px)', 'CSSTranslate.cssText');
+    Mtx := TGpDOMMatrix(Tr2.ToMatrix);
+    Check((Mtx.E = 10) and (Mtx.F = 2), 'CSSTranslate.toMatrix');
+    Mtx.Free;
+    Tr2.Free;
 
     // ---- CSSRotate ----
     R := TGpCSSRotate.Create(NV);
     Check(R.Angle = NV, 'CSSRotate.angle');
     R2 := TGpCSSRotate.Create(nil, nil, nil, NV);
-    Check(R2.X = nil, 'CSSRotate.x stub');
-    Check(R2.Y = nil, 'CSSRotate.y stub');
-    Check(R2.Z = nil, 'CSSRotate.z stub');
+    Check(R2.X = nil, 'CSSRotate.x empty');
+    Check(R2.Y = nil, 'CSSRotate.y empty');
+    Check(R2.Z = nil, 'CSSRotate.z empty');
+    Deg90 := TGpCSSUnitValue.Create(90, 'deg');
+    Rot90 := TGpCSSRotate.Create(Deg90);
+    Mtx := TGpDOMMatrix(Rot90.ToMatrix);
+    Check(Abs(Mtx.A) < 0.000001, 'CSSRotate.toMatrix cos 90');
+    Check(Abs(Mtx.B - 1) < 0.000001, 'CSSRotate.toMatrix sin 90');
+    Mtx.Free;
+    Rot90.Free;
 
     // ---- CSSScale ----
     S := TGpCSSScale.Create(nil, nil, nil);
-    Check(S.X = nil, 'CSSScale.x stub');
-    Check(S.Y = nil, 'CSSScale.y stub');
-    Check(S.Z = nil, 'CSSScale.z stub');
+    Check(S.X = nil, 'CSSScale.x empty');
+    Check(S.Y = nil, 'CSSScale.y empty');
+    Check(S.Z = nil, 'CSSScale.z empty');
+    Num3 := TGpCSSUnitValue.Create(3, '');
+    Sc2 := TGpCSSScale.Create(Num2, Num3);
+    Mtx := TGpDOMMatrix(Sc2.ToMatrix);
+    Check((Mtx.A = 2) and (Mtx.D = 3), 'CSSScale.toMatrix');
+    Mtx.Free;
+    Sc2.Free;
 
     // ---- CSSSkew ----
     Sk := TGpCSSSkew.Create(NV, NV);
@@ -296,6 +486,12 @@ begin
     // ---- CSSSkewX ----
     SkX := TGpCSSSkewX.Create(NV);
     Check(SkX.AX = NV, 'CSSSkewX.ax');
+    Deg45 := TGpCSSUnitValue.Create(45, 'deg');
+    SkX2 := TGpCSSSkewX.Create(Deg45);
+    Mtx := TGpDOMMatrix(SkX2.ToMatrix);
+    Check(Abs(Mtx.C - 1) < 0.000001, 'CSSSkewX.toMatrix tan 45');
+    Mtx.Free;
+    SkX2.Free;
 
     // ---- CSSSkewY ----
     SkY := TGpCSSSkewY.Create(NV);
@@ -304,6 +500,12 @@ begin
     // ---- CSSPerspective ----
     P := TGpCSSPerspective.Create(NV);
     Check(P.Length = NV, 'CSSPerspective.length');
+    Pers := TGpCSSPerspective.Create(UV);
+    Mtx := TGpDOMMatrix(Pers.ToMatrix);
+    Check(Abs(Mtx.M34 + 0.1) < 0.000001, 'CSSPerspective.toMatrix');
+    Check(not Mtx.Is2D, 'CSSPerspective.toMatrix 3d');
+    Mtx.Free;
+    Pers.Free;
 
     // ---- CSSNumericArray ----
     NA := TGpCSSNumericArray.Create(nil);
@@ -317,12 +519,36 @@ begin
     Check(SPM.GetAll('color') = nil, 'StylePropertyMapReadOnly.getAll stub');
     Check(not SPM.Has('color'), 'StylePropertyMapReadOnly.has stub');
 
+    // ---- CSSTransformValue with component ----
+    TV2 := TGpCSSTransformValue.Create(TArray<TGpCSSTransformComponent>.Create(Tr));
+    Check(TV2.CssText = 'translate(5em, 5em, 5em)', 'CSSTransformValue.cssText');
+    TV2.Free;
+
     // ---- StylePropertyMap ----
     SPM2 := TGpStylePropertyMap.Create;
-    SPM2.SetValue('color', nil);
-    SPM2.Append('color', nil);
+    Check(SPM2.Size = 0, 'StylePropertyMap.size empty');
+    SPM2.SetValue('color', TArray<TObject>.Create(UV));
+    Check(SPM2.Size = 1, 'StylePropertyMap.set size');
+    Check(SPM2.Has('color'), 'StylePropertyMap.has');
+    Check(SPM2.Has('COLOR'), 'StylePropertyMap.has case-insensitive');
+    Check(SPM2.Get('color') = UV, 'StylePropertyMap.get');
+    Check(Length(SPM2.GetAll('color')) = 1, 'StylePropertyMap.getAll one');
+    SPM2.Append('color', TArray<TObject>.Create(A2px));
+    Check(Length(SPM2.GetAll('color')) = 2, 'StylePropertyMap.append grows');
+    Check(SPM2.Get('color') = UV, 'StylePropertyMap.append keeps first');
+    SPM2.Append('width', TArray<TObject>.Create(A1px));
+    Check(SPM2.Size = 2, 'StylePropertyMap.append new key');
+    SPM2.SetValue('color', TArray<TObject>.Create(A2px));
+    Check(Length(SPM2.GetAll('color')) = 1, 'StylePropertyMap.set replaces');
+    Check(SPM2.Get('color') = A2px, 'StylePropertyMap.set replaced value');
+    SPM2.SetValue('width', nil);
+    Check(not SPM2.Has('width'), 'StylePropertyMap.set empty removes');
     SPM2.Delete('color');
+    Check(not SPM2.Has('color'), 'StylePropertyMap.delete');
+    Check(SPM2.Size = 0, 'StylePropertyMap.delete size');
+    SPM2.SetValue('color', TArray<TObject>.Create(UV));
     SPM2.Clear;
+    Check(SPM2.Size = 0, 'StylePropertyMap.clear');
 
     // ---- Document / Element style maps ----
     Check(El.ComputedStyleMap <> nil, 'Element.computedStyleMap');
@@ -371,6 +597,18 @@ begin
     SkY.Free;
     P.Free;
     NA.Free;
+    UV2px.Free;
+    A2em.Free;
+    A2px.Free;
+    A1px.Free;
+    A3em.Free;
+    A9em.Free;
+    Num2.Free;
+    Num0.Free;
+    Sec2.Free;
+    Deg90.Free;
+    Deg45.Free;
+    Num3.Free;
     SPM.Free;
     SPM2.Free;
     El.Free;
