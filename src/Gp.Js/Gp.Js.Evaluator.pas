@@ -297,6 +297,9 @@ threadvar
   GErrorCtorVal: TGpJsValue;
   GErrorCtorSet: Boolean;
   GStrictMode: Boolean; // effective strict context of running code
+  GProgramDepth: Integer; // 65.b: >0 inside a program (script) body
+  GFunctionDepth: Integer; // 65.b: >0 inside a function body execution
+  GBlockDepth: Integer; // 65.b: >0 inside a nested block (try block excluded)
 
 procedure GpJsSetPendingThrow(const AValue: TGpJsValue);
 begin
@@ -920,6 +923,31 @@ begin
   GPendingThrowSet := True;
   if (Env <> nil) and (Env.Scope <> nil) and
     Env.Scope.TryGet('ReferenceError', CtorVal) and
+    TryAsJsFunction(CtorVal, F) then
+  begin
+    if TGpJsEvaluator.CallFunction(F, TGpJsValue.MakeUndefined,
+      TArray<TGpJsValue>.Create(TGpJsValue.MakeString(AMsg)), Res) and
+      Res.IsObject then
+    begin
+      GPendingThrow := Res;
+      GPendingThrowSet := True;
+    end;
+  end;
+  Result := False;
+end;
+
+// SyntaxError twin of FailReferenceError (65.b: restricted-global
+// lexical collision at script instantiation).
+function FailSyntaxError(const Env: IGpJsEnvironment;
+  const AMsg: string): Boolean;
+var
+  F: TGpJsFunction;
+  Res, CtorVal: TGpJsValue;
+begin
+  GPendingThrow := TGpJsValue.MakeString(AMsg);
+  GPendingThrowSet := True;
+  if (Env <> nil) and (Env.Scope <> nil) and
+    Env.Scope.TryGet('SyntaxError', CtorVal) and
     TryAsJsFunction(CtorVal, F) then
   begin
     if TGpJsEvaluator.CallFunction(F, TGpJsValue.MakeUndefined,
@@ -3912,6 +3940,33 @@ begin
   end;
 end;
 
+// 65.b: True when a program-level lexical name collides with a
+// restricted global (a non-configurable own property of the global
+// object, e.g. `undefined`); Completion carries the SyntaxError throw.
+// Checked at declaration execution (not a pre-scan) so the throw can
+// be caught by an enclosing try, as the test262 runtime-negative
+// harness wraps the source that way; GProgramDepth/GFunctionDepth
+// delimit script-level execution from function bodies.
+function CheckRestrictedGlobalName(const Env: IGpJsEnvironment;
+  const AName: string; out Completion: TGpJsCompletion): Boolean;
+var
+  GO: IGpJsObject;
+  Prop: TGpJsProperty;
+  Thrown: TGpJsValue;
+begin
+  Result := True;
+  if (AName = '') or (GProgramDepth = 0) or (GFunctionDepth > 0) or
+    (GBlockDepth > 0) or (not GlobalObjectOf(Env, GO)) or
+    (not GO.TryGetOwn(AName, Prop)) or Prop.Configurable then
+    Exit;
+  FailSyntaxError(Env, 'Lexical declaration collides with a restricted global: ' + AName);
+  if GpJsTakePendingThrow(Thrown) then
+    Completion := TGpJsCompletion.Throw(Thrown)
+  else
+    Completion := ThrowString('Lexical declaration collides with a restricted global: ' + AName);
+  Result := False;
+end;
+
 function ExecVarDecl(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   const ATargetEnv: IGpJsEnvironment; out Completion: TGpJsCompletion): Boolean;
 var
@@ -3922,6 +3977,28 @@ var
 begin
   Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
   Result := True;
+  if (Node.Text = 'let') or (Node.Text = 'const') then
+    for I := 0 to High(Node.Children) do
+    begin
+      Decl := Node.Children[I];
+      if Decl.Text <> '' then
+      begin
+        if not CheckRestrictedGlobalName(Env, Decl.Text, Completion) then
+          Exit;
+      end
+      else if Length(Decl.Children) > 0 then
+      begin
+        var Names := TDictionary<string, Boolean>.Create;
+        try
+          CollectBoundNames(Decl.Children[0], Names);
+          for var Name in Names.Keys do
+            if not CheckRestrictedGlobalName(Env, Name, Completion) then
+              Exit;
+        finally
+          Names.Free;
+        end;
+      end;
+    end;
   for I := 0 to High(Node.Children) do
   begin
     Decl := Node.Children[I];
@@ -4539,15 +4616,22 @@ begin
     gpJsNodeProgram:
       begin
         HoistVarNames(Node, Env);
-        Result := ExecStmtList(Node.Children, Env, Completion);
+        Inc(GProgramDepth);
+        try
+          Result := ExecStmtList(Node.Children, Env, Completion);
+        finally
+          Dec(GProgramDepth);
+        end;
       end;
     gpJsNodeBlock:
       begin
         ChildEnv := Env.CreateChild;
         PushEnvRoot(ChildEnv);
+        Inc(GBlockDepth);
         try
           Result := ExecStmtList(Node.Children, ChildEnv, Completion);
         finally
+          Dec(GBlockDepth);
           PopEnvRoot(ChildEnv);
         end;
       end;
@@ -4575,6 +4659,8 @@ begin
       end;
     gpJsNodeClassDecl:
       begin
+        if not CheckRestrictedGlobalName(Env, Node.Text, Completion) then
+          Exit(True);
         var ClassFn: TGpJsFunction;
         if not MakeClassObject(Node, Env, ClassFn) then
           Exit(False);
@@ -4659,8 +4745,19 @@ begin
           else
             FinallyNode := Node.Children[I];
         end;
-        if not ExecStmt(Node.Children[0], Env, C) then
-          Exit(False);
+        // 65.b: the try block itself does not count as a nested
+        // block for the restricted-global check (the test262
+        // runtime-negative wrapper puts script source in a try block);
+        // nested blocks inside it still count. Pre-decrement so the
+        // block's own Inc lands back at the enclosing depth.
+        var SavedBlockDepth := GBlockDepth;
+        Dec(GBlockDepth);
+        try
+          if not ExecStmt(Node.Children[0], Env, C) then
+            Exit(False);
+        finally
+          GBlockDepth := SavedBlockDepth;
+        end;
         if (C.Kind = gpJsCompletionThrow) and (CatchNode.Kind = gpJsNodeCatch) then
         begin
           ChildEnv := Env.CreateChild;
@@ -5178,7 +5275,12 @@ begin
         var PrevStrictG: Boolean;
         PushStrictMode(FFunc.Body.StrictMode, PrevStrictG);
         try
-          OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
+          Inc(GFunctionDepth);
+          try
+            OkExec := ExecStmt(FFunc.Body, CallEnv, Completion);
+          finally
+            Dec(GFunctionDepth);
+          end;
         finally
           PopStrictMode(PrevStrictG);
         end;
@@ -5264,7 +5366,12 @@ begin
         var PrevStrictA: Boolean;
         PushStrictMode(FPromise.AsyncFunc.Body.StrictMode, PrevStrictA);
         try
-          OkExec := ExecStmt(FPromise.AsyncFunc.Body, CallEnv, Completion);
+          Inc(GFunctionDepth);
+          try
+            OkExec := ExecStmt(FPromise.AsyncFunc.Body, CallEnv, Completion);
+          finally
+            Dec(GFunctionDepth);
+          end;
         finally
           PopStrictMode(PrevStrictA);
         end;
@@ -5651,10 +5758,15 @@ begin
     // PrepareCallEnv pushed the call frame root; pop on every path.
     try
       try
-        if not ExecStmt(Func.Body, CallEnv, Completion) then
-        begin
-          EnsurePendingTypeError('Function execution failed');
-          Exit;
+        Inc(GFunctionDepth);
+        try
+          if not ExecStmt(Func.Body, CallEnv, Completion) then
+          begin
+            EnsurePendingTypeError('Function execution failed');
+            Exit;
+          end;
+        finally
+          Dec(GFunctionDepth);
         end;
         case Completion.Kind of
           gpJsCompletionReturn:

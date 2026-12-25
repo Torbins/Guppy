@@ -130,8 +130,13 @@ type
   TGpJsParser = record
     class function ParseExpression(const Source: string): TGpJsParseResult; static;
     // 43.a: full program (statements); semicolons required except
-    // before '}'/EOF (full ASI is 43.e).
+    // before '}'/EOF (full ASI is 43.e). Script goal (65.b): rejects
+    // import/export, top-level return, super outside methods and
+    // yield outside generators.
     class function ParseProgram(const Source: string): TGpJsParseResult; static;
+    // 65.b: module goal: import/export allowed at the top level and
+    // the code is strict. Linking/execution stays staged (43.f).
+    class function ParseModule(const Source: string): TGpJsParseResult; static;
   end;
 
 implementation
@@ -150,7 +155,28 @@ type
     LastLine: Integer;   // line of the most recently consumed token (ASI)
     AsyncDepth: Integer; // 43.f: >0 inside an async function body (await allowed)
     GeneratorDepth: Integer; // 43.f: >0 inside a generator body (yield allowed)
+    GoalModule: Boolean; // 65.b: True for the module goal, False for script
+    FunctionDepth: Integer; // 65.b: >0 inside a function/arrow body (return allowed)
+    SuperDepth: Integer; // 65.b: >0 inside a method/getter/setter (super allowed)
+    StmtDepth: Integer; // 65.b: ParseStatement nesting; 1 = outermost statement
   end;
+
+// Strict-mode reserved words (future reserved + `enum`, which is
+// reserved in all code): illegal as binding names and identifier
+// references in strict code, legal as property names.
+function IsStrictReservedWord(const AName: string): Boolean; inline;
+begin
+  Result := (AName = 'implements') or (AName = 'interface') or
+    (AName = 'let') or (AName = 'package') or (AName = 'private') or
+    (AName = 'protected') or (AName = 'public') or (AName = 'static') or
+    (AName = 'enum');
+end;
+
+// `yield` is an Identifier in non-strict, non-generator code.
+function IsYieldIdentifier(const S: TGpJsParseState): Boolean; inline;
+begin
+  Result := (not S.StrictMode) and (S.GeneratorDepth = 0);
+end;
 
 function MakeNode(const Kind: TGpJsNodeKind): TGpJsNode; inline;
 begin
@@ -397,12 +423,25 @@ begin
       end;
     gpJsTokenIdentifier:
       begin
+        if S.StrictMode and IsStrictReservedWord(T.Text) then
+        begin
+          Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode reserved word: ' + T.Text);
+          Exit(MakeNode(gpJsNodeInvalid));
+        end;
         Advance(S);
         Result := TGpJsNode.MakeIdentifier(T.Text, T.Start, T.EndPos, T.Line, T.Column);
       end;
     gpJsTokenKeyword:
       begin
-        if T.Text = 'null' then
+        if (T.Text = 'import') and (S.Index + 1 < Length(S.Tokens)) and
+          (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and
+          (S.Tokens[S.Index + 1].Text = '(') then
+        begin
+          // Dynamic import(): `import` is an identifier here.
+          Advance(S);
+          Result := TGpJsNode.MakeIdentifier(T.Text, T.Start, T.EndPos, T.Line, T.Column);
+        end
+        else if T.Text = 'null' then
         begin
           Advance(S);
           Result := TGpJsNode.MakeLiteralNull(T.Start, T.EndPos, T.Line, T.Column);
@@ -447,13 +486,27 @@ begin
         end
         else if T.Text = 'super' then
         begin
+          if S.SuperDepth = 0 then
+          begin
+            Fail(S, gpJsErrorUnexpectedToken, 'super outside a method');
+            Result := MakeNode(gpJsNodeInvalid);
+            Exit;
+          end;
           Advance(S);
           Result := NewStmt(gpJsNodeSuper, T);
         end
         else if T.Text = 'yield' then
         begin
-          Fail(S, gpJsErrorUnexpectedToken, 'yield outside a generator function');
-          Result := MakeNode(gpJsNodeInvalid);
+          if IsYieldIdentifier(S) then
+          begin
+            Advance(S);
+            Result := TGpJsNode.MakeIdentifier(T.Text, T.Start, T.EndPos, T.Line, T.Column);
+          end
+          else
+          begin
+            Fail(S, gpJsErrorUnexpectedToken, 'yield outside a generator function');
+            Result := MakeNode(gpJsNodeInvalid);
+          end;
         end
         else
         begin
@@ -1157,7 +1210,8 @@ var
   I: Integer;
   CompoundOps: TArray<string>;
 begin
-  if (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = 'yield') then
+  if (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = 'yield') and
+    (not IsYieldIdentifier(S)) then
   begin
     var YieldTok := Current(S);
     Advance(S);
@@ -1354,12 +1408,15 @@ begin
       Continue;
     end;
     NameTok := Current(S);
-    if NameTok.Kind <> gpJsTokenIdentifier then
+    if (NameTok.Kind <> gpJsTokenIdentifier) and
+      (not ((NameTok.Kind = gpJsTokenKeyword) and (NameTok.Text = 'yield') and
+        IsYieldIdentifier(S))) then
     begin
       Fail(S, gpJsErrorUnexpectedToken, 'Expected binding name');
       Exit;
     end;
-    if S.StrictMode and ((NameTok.Text = 'eval') or (NameTok.Text = 'arguments')) then
+    if S.StrictMode and ((NameTok.Text = 'eval') or (NameTok.Text = 'arguments') or
+      IsStrictReservedWord(NameTok.Text)) then
     begin
       Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + NameTok.Text);
       Exit;
@@ -1833,7 +1890,8 @@ var
   var
     J: Integer;
   begin
-    if ADupIsError and ((AName = 'eval') or (AName = 'arguments')) then
+    if ADupIsError and ((AName = 'eval') or (AName = 'arguments') or
+      IsStrictReservedWord(AName)) then
       Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + AName);
     if ADupIsError then
     begin
@@ -1998,11 +2056,12 @@ begin
 end;
 
 procedure ParseFunctionParamsAndBody(var S: TGpJsParseState; var ANode: TGpJsNode;
-  const AIsAsync: Boolean = False; const AIsGenerator: Boolean = False);
+  const AIsAsync: Boolean = False; const AIsGenerator: Boolean = False;
+  const AIsMethod: Boolean = False);
 var
   Params: TArray<TGpJsNode>;
   P: TGpJsNode;
-  SavedGenDepth: Integer;
+  SavedGenDepth, SavedSuperDepth: Integer;
 begin
   Params := ParseFormalParameters(S, S.StrictMode);
   if S.Failed then
@@ -2010,12 +2069,22 @@ begin
   if AIsAsync then
     Inc(S.AsyncDepth);
   SavedGenDepth := S.GeneratorDepth;
+  SavedSuperDepth := S.SuperDepth;
+  Inc(S.FunctionDepth);
   if AIsGenerator then
     Inc(S.GeneratorDepth)
   else
     S.GeneratorDepth := 0;
+  // `super` is only legal directly inside a method/getter/setter
+  // (arrows inherit the enclosing depth; nested plain functions reset it).
+  if AIsMethod then
+    S.SuperDepth := 1
+  else
+    S.SuperDepth := 0;
   AddChild(ANode, ParseFunctionBody(S));
   S.GeneratorDepth := SavedGenDepth;
+  S.SuperDepth := SavedSuperDepth;
+  Dec(S.FunctionDepth);
   if AIsAsync then
     Dec(S.AsyncDepth);
   if S.Failed then
@@ -2046,6 +2115,11 @@ begin
     AppendOpFlag(Result, 'gen');
   if Current(S).Kind = gpJsTokenIdentifier then
   begin
+    if S.StrictMode and IsStrictReservedWord(Current(S).Text) then
+    begin
+      Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + Current(S).Text);
+      Exit;
+    end;
     Result.Text := Current(S).Text;
     Advance(S);
   end;
@@ -2068,6 +2142,11 @@ begin
   if Current(S).Kind <> gpJsTokenIdentifier then
   begin
     Fail(S, gpJsErrorUnexpectedToken, 'Function declaration requires a name');
+    Exit;
+  end;
+  if S.StrictMode and IsStrictReservedWord(Current(S).Text) then
+  begin
+    Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + Current(S).Text);
     Exit;
   end;
   Result.Text := Current(S).Text;
@@ -2099,7 +2178,8 @@ begin
   ParamTok := Current(S);
   if ParamTok.Kind = gpJsTokenIdentifier then
   begin
-    if (ParamTok.Text = 'eval') or (ParamTok.Text = 'arguments') then
+    if (ParamTok.Text = 'eval') or (ParamTok.Text = 'arguments') or
+      IsStrictReservedWord(ParamTok.Text) then
     begin
       Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode binding name: ' + ParamTok.Text);
       Exit;
@@ -2120,6 +2200,7 @@ begin
     Exit;
   if IsAsyncArrow then
     Inc(S.AsyncDepth);
+  Inc(S.FunctionDepth);
   var SavedGenDepth := S.GeneratorDepth;
   S.GeneratorDepth := 0; // yield is not allowed in arrow bodies
   if CurrentIsPunctuator(S, '{') then
@@ -2136,6 +2217,7 @@ begin
     if S.Failed then
     begin
       S.GeneratorDepth := SavedGenDepth;
+      Dec(S.FunctionDepth);
       if IsAsyncArrow then
         Dec(S.AsyncDepth);
       Exit;
@@ -2143,6 +2225,7 @@ begin
     AddChild(Body, Ret);
   end;
   S.GeneratorDepth := SavedGenDepth;
+  Dec(S.FunctionDepth);
   if IsAsyncArrow then
     Dec(S.AsyncDepth);
   if S.Failed then
@@ -2288,7 +2371,7 @@ begin
           Exit;
         FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
         FuncNode.Operator := AccKind;
-        ParseFunctionParamsAndBody(S, FuncNode);
+        ParseFunctionParamsAndBody(S, FuncNode, False, False, True);
         if S.Failed then
           Exit;
         ParamCount := Length(FuncNode.Children) - 1;
@@ -2316,7 +2399,7 @@ begin
           Entry.Text := 'method';
           FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
           FuncNode.Operator := 'method';
-          ParseFunctionParamsAndBody(S, FuncNode);
+          ParseFunctionParamsAndBody(S, FuncNode, False, False, True);
           if S.Failed then
             Exit;
           AddChild(Entry, KeyNode);
@@ -2700,7 +2783,7 @@ begin
         Exit;
       FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
       FuncNode.Operator := AccKind;
-      ParseFunctionParamsAndBody(S, FuncNode, False);
+      ParseFunctionParamsAndBody(S, FuncNode, False, False, True);
       if S.Failed then
         Exit;
       ParamCount := Length(FuncNode.Children) - 1;
@@ -2730,7 +2813,7 @@ begin
       begin
         FuncNode := NewStmt(gpJsNodeFunction, KeyTok);
         FuncNode.Operator := 'method';
-        ParseFunctionParamsAndBody(S, FuncNode, False);
+        ParseFunctionParamsAndBody(S, FuncNode, False, False, True);
         if S.Failed then
           Exit;
         if (not IsStatic) and (not IsComputed) and
@@ -3079,7 +3162,7 @@ begin
     AddChild(Result, Decl);
 end;
 
-function ParseStatement(var S: TGpJsParseState): TGpJsNode;
+function ParseStatementInner(var S: TGpJsParseState): TGpJsNode;
 var
   T: TGpJsToken;
   Node, Body: TGpJsNode;
@@ -3121,6 +3204,11 @@ begin
       Exit(ParseTry(S));
     if T.Text = 'return' then
     begin
+      if S.FunctionDepth = 0 then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'return outside a function');
+        Exit;
+      end;
       Advance(S);
       Node := NewStmt(gpJsNodeReturn, T);
       // Restricted production: no LineTerminator between return and value.
@@ -3175,9 +3263,23 @@ begin
     if (T.Text = 'import') and not ((S.Index + 1 < Length(S.Tokens)) and
       (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and
       (S.Tokens[S.Index + 1].Text = '(')) then
+    begin
+      if (not S.GoalModule) or (S.StmtDepth <> 1) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'import declaration not allowed in a script');
+        Exit;
+      end;
       Exit(ParseImportDecl(S));
+    end;
     if T.Text = 'export' then
+    begin
+      if (not S.GoalModule) or (S.StmtDepth <> 1) then
+      begin
+        Fail(S, gpJsErrorUnexpectedToken, 'export declaration not allowed in a script');
+        Exit;
+      end;
       Exit(ParseExportDecl(S));
+    end;
     // other keywords (true/false/null/typeof/...) start an expression statement
   end;
   // LabeledStatement: Identifier ':' Statement
@@ -3197,6 +3299,13 @@ begin
   Result := ParseSequence(S);
   if not S.Failed then
     ExpectSemicolon(S);
+end;
+
+function ParseStatement(var S: TGpJsParseState): TGpJsNode;
+begin
+  Inc(S.StmtDepth);
+  Result := ParseStatementInner(S);
+  Dec(S.StmtDepth);
 end;
 
 class function TGpJsParser.ParseExpression(const Source: string): TGpJsParseResult;
@@ -3228,7 +3337,8 @@ begin
   Result := TGpJsParseResult.Ok(Ast);
 end;
 
-class function TGpJsParser.ParseProgram(const Source: string): TGpJsParseResult;
+function ParseProgramGoal(const Source: string;
+  const AIsModule: Boolean): TGpJsParseResult;
 var
   Lexed: TGpJsLexResult;
   S: TGpJsParseState;
@@ -3241,6 +3351,8 @@ begin
     Exit;
   end;
   S := Default(TGpJsParseState);
+  S.GoalModule := AIsModule;
+  S.StrictMode := AIsModule; // module code is strict
   S.Tokens := Lexed.Value;
   if Length(S.Tokens) > 0 then
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
@@ -3267,6 +3379,16 @@ begin
     Exit;
   end;
   Result := TGpJsParseResult.Ok(Prog);
+end;
+
+class function TGpJsParser.ParseProgram(const Source: string): TGpJsParseResult;
+begin
+  Result := ParseProgramGoal(Source, False);
+end;
+
+class function TGpJsParser.ParseModule(const Source: string): TGpJsParseResult;
+begin
+  Result := ParseProgramGoal(Source, True);
 end;
 
 end.

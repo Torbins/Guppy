@@ -115,8 +115,22 @@ begin
     Check(TGpJsParser.ParseProgram('function f() {}').IsOk, 'function declaration parses (43.b)');
 
     // ---- block scoping (staged: var behaves block-scoped too) ----
-    CheckExecNumber('let x = 1; { let x = 2; } x', 1, 'let shadowed in block');
-    CheckExecNumber('var x = 1; { var x = 2; } x', 1, 'var in block is staged block-scoped');
+    // Fresh realm: an earlier snippet declared `var x` in the shared
+    // Env, and a program-level `let x` after a global `var x` is a
+    // SyntaxError (65.b restricted-global check).
+    var FreshRealm := TGpJsRealm.Create;
+    try
+      var SavedEnv := Env;
+      Env := TGpJsEnvironment.Create(FreshRealm);
+      try
+        CheckExecNumber('let x = 1; { let x = 2; } x', 1, 'let shadowed in block');
+        CheckExecNumber('var x = 1; { var x = 2; } x', 1, 'var in block is staged block-scoped');
+      finally
+        Env := SavedEnv;
+      end;
+    finally
+      FreshRealm.Free;
+    end;
     CheckExecNumber('var r = 0; { r = 5 } r', 5, 'semicolon before } optional');
     CheckExecNumber('const c = 1; { const d = 2; } c', 1, 'const in block');
 
@@ -194,8 +208,8 @@ begin
     Check(Env.TryGet('q', V) and (V.Number = 9), 'finally ran before uncaught throw');
 
     // ---- return (staged top-level; consumed by functions in 43.b) ----
-    CheckExecNumber('return 5;', 5, 'top-level return yields value (staged)');
-    CheckExecNumber('1; return 5; 2;', 5, 'return stops program');
+    CheckExecError('return 5;', 'top-level return rejected (65.b script goal)');
+    CheckExecError('1; return 5; 2;', 'top-level return rejected (65.b script goal)');
   finally
     Env := nil;
     Realm.Free;

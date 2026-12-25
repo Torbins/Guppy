@@ -281,18 +281,19 @@ begin
       'yield outside generator rejected');
 
     // ---- modules syntax (linking staged) ----
-    P := TGpJsParser.ParseProgram('import def, {a as b} from ''mod'';');
+    P := TGpJsParser.ParseModule('import def, {a as b} from ''mod'';');
     Check(P.IsOk and (P.Value.Children[0].Kind = gpJsNodeImport) and
       (P.Value.Children[0].Text = 'mod') and (Length(P.Value.Children[0].Children) = 2),
       'import declaration AST');
-    Check(TGpJsParser.ParseProgram('import * as ns from ''m'';').IsOk, 'namespace import parses');
-    Check(TGpJsParser.ParseProgram('import ''side'';').IsOk, 'side-effect import parses');
-    CheckExecError('import x from ''m'';', 'import execution staged error');
-    Check(TGpJsParser.ParseProgram('export {a as b};').IsOk, 'export list parses');
-    Check(TGpJsParser.ParseProgram('export * from ''m'';').IsOk, 'export-all parses');
-    Check(TGpJsParser.ParseProgram('export default 42;').IsOk, 'export default parses');
-    CheckExecError('export default 42;', 'export default execution staged error');
-    CheckExecNum('export var exv = 3; exv', 3, 'export declaration executes the declaration');
+    Check(TGpJsParser.ParseModule('import * as ns from ''m'';').IsOk, 'namespace import parses');
+    Check(TGpJsParser.ParseModule('import ''side'';').IsOk, 'side-effect import parses');
+    CheckExecError('import x from ''m'';', 'import rejected in a script');
+    Check(TGpJsParser.ParseModule('export {a as b};').IsOk, 'export list parses');
+    Check(TGpJsParser.ParseModule('export * from ''m'';').IsOk, 'export-all parses');
+    Check(TGpJsParser.ParseModule('export default 42;').IsOk, 'export default parses');
+    CheckExecError('export default 42;', 'export default rejected in a script');
+    Check(TGpJsParser.ParseModule('export var exv = 3;').IsOk, 'export var parses as a module');
+    CheckExecError('export var exv = 3;', 'export declaration rejected in a script');
 
     // ---- 43.g unicode identifiers (execution) ----
     CheckExecNum('var caf' + Char($00E9) + ' = 7; caf' + Char($00E9), 7, 'accented identifier');

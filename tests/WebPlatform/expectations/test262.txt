@@ -372,11 +372,20 @@ language\global-code\block-decl-strict-strict.js	AnnexB extension not honored in
 language\global-code\decl-func-dup.js	>
 language\global-code\decl-lex-configurable-global.js	Lexical declarations "shadow" configurable global properties
 language\global-code\decl-lex-deletion.js	Globally-declared lexical bindings cannot be deleted
+language\global-code\decl-lex-restricted-global.js	Lexical declaration collides with existing "restricted global"
 language\global-code\decl-lex.js	Declaration of lexical bindings
 language\global-code\decl-var.js	Declaration of variable where permissible
+language\global-code\export.js	The `export` declaration may not appear within a ScriptBody
+language\global-code\import.js	The `import` declaration may not appear within a ScriptBody
+language\global-code\return.js	ReturnStatement may not be used directly within global code
+language\global-code\super-call-arrow.js	An ArrowFunction in global code may not contain SuperCall
+language\global-code\super-call.js	Global code may not contain SuperCall
+language\global-code\super-prop-arrow.js	An ArrowFunction in global code may not contain SuperProperty
+language\global-code\super-prop.js	Global code may not contain SuperProperty
 language\global-code\switch-case-decl-strict-strict.js	AnnexB extension not honored in strict mode (Function declaration in the `case` clause of a `switch` statement in the global scope)
 language\global-code\switch-dflt-decl-strict-strict.js	AnnexB extension not honored in strict mode (Funtion declaration in the `default` clause of a `switch` statement in the global scope)
 language\global-code\unscopables-ignored.js	>
+language\global-code\yield-non-strict.js	>
 language\global-code\yield-strict-strict.js	>
 language\statementList\block-array-literal-with-item.js	Array Literal with items (Valid syntax of StatementList starting with a BlockStatement)
 language\statementList\block-array-literal.js	Array Literal (Valid syntax of StatementList starting with a BlockStatement)
@@ -459,16 +468,20 @@ language\statementList\fn-regexp-literal-flags.js	Regular Expression Literal wit
 language\statementList\fn-regexp-literal.js	Regular Expression Literal (Valid syntax of StatementList starting with a Function Declaration)
 language\directive-prologue\10.1.1-1-s.js	>
 language\directive-prologue\10.1.1-10-s.js	>
+language\directive-prologue\10.1.1-11-s.js	>
 language\directive-prologue\10.1.1-12-s.js	>
 language\directive-prologue\10.1.1-13-s.js	>
 language\directive-prologue\10.1.1-28-s.js	>
 language\directive-prologue\10.1.1-29-s.js	>
+language\directive-prologue\10.1.1-2gs.js	>
 language\directive-prologue\10.1.1-3-s.js	>
 language\directive-prologue\10.1.1-31-s.js	>
 language\directive-prologue\10.1.1-32-s.js	>
 language\directive-prologue\10.1.1-4-s.js	>
+language\directive-prologue\10.1.1-5gs.js	>
 language\directive-prologue\10.1.1-6-s.js	>
 language\directive-prologue\10.1.1-7-s.js	>
+language\directive-prologue\10.1.1-8gs.js	>
 language\directive-prologue\10.1.1-9-s.js	>
 language\directive-prologue\14.1-1-s.js	"'use strict' directive - correct usage"
 language\directive-prologue\14.1-10-s.js	other directives - may follow 'use strict' directive
