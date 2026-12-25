@@ -2362,6 +2362,10 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if (Length(AArgs) = 0) or ArgAt(AArgs, 0).IsUndefined then
         S := ''
+      else if ArgAt(AArgs, 0).IsSymbol then
+        // Explicit String(Symbol) is allowed; only implicit
+        // ToString (JsToString) throws for Symbol values.
+        S := ArgAt(AArgs, 0).ToJsString
       else if not JsToString(ArgAt(AArgs, 0), S) then
         Exit(False);
       if IsFreshWrapperReceiver(AThis, Self.FStringProto) then
@@ -3829,7 +3833,8 @@ end;
 
 const
   UNSCOP_NAMES: TArray<string> = ['copyWithin', 'entries', 'fill',
-    'find', 'findIndex', 'flat', 'flatMap', 'includes', 'keys', 'values'];
+    'find', 'findIndex', 'flat', 'flatMap', 'includes', 'keys', 'reverse',
+    'values'];
 
 procedure TGpJsBuiltins.InstallArray;
 var
@@ -3999,6 +4004,41 @@ begin
       O.Delete(IntToStr(Len));
       SetLengthProp(O, Len);
       AResult := V;
+      Result := True;
+    end, 0);
+  DefMethod(AP, 'reverse',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      Ov: TGpJsValue;
+      Len, Lower, Upper: Int64;
+      LowerVal, UpperVal: TGpJsValue;
+    begin
+      AResult := AThis;
+      if not ToObjectVal(Self, AThis, Ov) or not TryAsObj(Ov, O) then
+        Exit(False);
+      if not ToLength(O, Len) then
+        Exit(False);
+      Lower := 0;
+      Upper := Len - 1;
+      while Lower < Upper do
+      begin
+        if not GetElem(O, Lower, LowerVal) or
+          not GetElem(O, Upper, UpperVal) then
+          Exit(False);
+        if O.Has(IntToStr(Upper)) then
+          O.SetProperty(IntToStr(Upper), LowerVal)
+        else
+          O.Delete(IntToStr(Upper));
+        if O.Has(IntToStr(Lower)) then
+          O.SetProperty(IntToStr(Lower), UpperVal)
+        else
+          O.Delete(IntToStr(Lower));
+        Inc(Lower);
+        Dec(Upper);
+      end;
+      AResult := Ov;
       Result := True;
     end, 0);
   DefMethod(AP, 'shift',
@@ -5530,6 +5570,15 @@ begin
   Result := not Failed;
 end;
 
+function JsonHexEscape(const Code: Integer): string;
+const
+  HexDigits: string = '0123456789abcdef';
+begin
+  Result := '\u' + HexDigits[((Code shr 12) and 15) + 1] +
+    HexDigits[((Code shr 8) and 15) + 1] + HexDigits[((Code shr 4) and 15) + 1] +
+    HexDigits[(Code and 15) + 1];
+end;
+
 function JsonQuote(const S: string): string;
 var
   I: Integer;
@@ -5557,7 +5606,7 @@ begin
     else if Code = 9 then
       Result := Result + '\t'
     else if Code < $20 then
-      Result := Result + Format('\u%.4x', [Code])
+      Result := Result + JsonHexEscape(Code)
     else if (Code >= $D800) and (Code <= $DBFF) then
     begin
       // Well-formed stringify: lone surrogates are escaped.
@@ -5573,15 +5622,58 @@ begin
         Inc(I, 2);
         Continue;
       end;
-      Result := Result + Format('\u%.4x', [Code]);
+      Result := Result + JsonHexEscape(Code);
     end
     else if (Code >= $DC00) and (Code <= $DFFF) then
-      Result := Result + Format('\u%.4x', [Code])
+      Result := Result + JsonHexEscape(Code)
     else
       Result := Result + C;
     Inc(I);
   end;
   Result := Result + '"';
+end;
+
+// Wrapper-slot classification for JSON (the engine has no distinct
+// exotic-object brand; wrappers are recognised by prototype chain +
+// internal primitive value, as Object.prototype.toString does).
+// AKKind: 0 = NumberData, 1 = StringData, 2 = BooleanData, 3 = BigIntData.
+function JsonWrapperKind(const B: TGpJsBuiltins; const V: TGpJsValue;
+  out AKKind: Integer): Boolean;
+var
+  Obj: IGpJsObject;
+  Prim: TGpJsValue;
+begin
+  AKKind := -1;
+  Result := TryAsObj(V, Obj) and Obj.TryGetInternalValue(Prim);
+  if Result then
+  begin
+    if Prim.IsNumber and ProtoChainHas(Obj, B.NumberPrototype) then
+      AKKind := 0
+    else if Prim.IsString and ProtoChainHas(Obj, B.StringPrototype) then
+      AKKind := 1
+    else if Prim.IsBoolean and ProtoChainHas(Obj, B.BooleanPrototype) then
+      AKKind := 2
+    else if Prim.IsBigInt and ProtoChainHas(Obj, B.BigIntPrototype) then
+      AKKind := 3
+    else
+      Result := False;
+  end;
+end;
+
+function JsonGapFromNumber(const N: Double): string;
+var
+  Count: Integer;
+  I: Integer;
+begin
+  if IsNan(N) or (N <= 0) then
+    Count := 0
+  else if N >= 10 then
+    Count := 10
+  else
+    Count := Trunc(N);
+  Result := '';
+  for I := 1 to Count do
+    Result := Result + ' ';
 end;
 
 type
@@ -5594,7 +5686,7 @@ type
     HasList: Boolean;
     Gap: string;
     Stack: TArray<TGpJsValue>;
-    function Serialize(const AValue, AKey, AHolder: TGpJsValue;
+    function Serialize(const AKey, AHolder: TGpJsValue;
       const AIndent: string; out AOut: string;
       out AUndefined: Boolean): Boolean;
   public
@@ -5621,55 +5713,116 @@ begin
   Stack := nil;
 end;
 
-function TJsJsonStringifier.Serialize(const AValue, AKey, AHolder: TGpJsValue;
+function TJsJsonStringifier.Serialize(const AKey, AHolder: TGpJsValue;
   const AIndent: string; out AOut: string;
   out AUndefined: Boolean): Boolean;
 var
-  V, HolderVal, ToJsonVal, R: TGpJsValue;
-  Obj: IGpJsObject;
+  V, ToJsonVal, R: TGpJsValue;
+  Obj, HObj: IGpJsObject;
+  P: TGpJsProperty;
   S: string;
+  N: Double;
+  Kind: Integer;
   I: Integer;
 begin
   AOut := '';
   AUndefined := False;
   Result := True;
-  V := AValue;
-  if V.IsObject and TryAsObj(V, Obj) then
+  // SerializeJSONProperty step 1: Get(holder, key) fresh on every
+  // call, so getters run once per key and deletions made by an
+  // earlier getter/replacer are observed (undefined, then the
+  // replacer still runs).
+  V := TGpJsValue.MakeUndefined;
+  if TryAsObj(AHolder, HObj) then
   begin
-    if Obj.TryGet('toJSON', ToJsonVal) then
+    if not HObj.TryGetByKey(AKey, V) and GpJsHasPendingThrow then
+      Exit(False);
+  end;
+  // Step 2: toJSON (objects and BigInt primitives, whose lookup
+  // walks the BigInt prototype with the primitive as receiver).
+  if V.IsObject or V.IsBigInt then
+  begin
+    if TryAsObj(V, Obj) then
     begin
-      var TF: TGpJsFunction;
-      if TryAsFunc(ToJsonVal, TF) then
+      if not Obj.TryGet('toJSON', ToJsonVal) and GpJsHasPendingThrow then
+        Exit(False);
+    end
+    else
+    begin
+      ToJsonVal := TGpJsValue.MakeUndefined;
+      Obj := B.BigIntPrototype;
+      while Obj <> nil do
       begin
-        if not TGpJsEvaluator.CallFunction(TF, V,
-          TArray<TGpJsValue>.Create(AKey), R) then
-          Exit(False);
-        V := R;
+        if Obj.TryGetOwn('toJSON', P) then
+        begin
+          if P.IsAccessor then
+          begin
+            if not P.Getter.IsUndefined then
+            begin
+              var GF: TGpJsFunction;
+              if not TryAsFunc(P.Getter, GF) or
+                not TGpJsEvaluator.CallFunction(GF, V, nil, ToJsonVal) then
+                Exit(False);
+            end;
+          end
+          else
+            ToJsonVal := P.Value;
+          Break;
+        end;
+        Obj := Obj.Prototype;
       end;
     end;
+    var TF: TGpJsFunction;
+    if TryAsFunc(ToJsonVal, TF) then
+    begin
+      if not TGpJsEvaluator.CallFunction(TF, V,
+        TArray<TGpJsValue>.Create(AKey), R) then
+        Exit(False);
+      V := R;
+    end;
   end;
+  // Step 3: replacer on the post-toJSON value (not a holder re-read).
   if HasReplacerFn then
   begin
-    HolderVal := TGpJsValue.MakeUndefined;
-    var HObj: IGpJsObject;
-    if TryAsObj(AHolder, HObj) then
-      HObj.TryGetByKey(AKey, HolderVal);
     var RF: TGpJsFunction;
     if not TryAsFunc(ReplacerFn, RF) then
       Exit(False);
     if not TGpJsEvaluator.CallFunction(RF, AHolder,
-      TArray<TGpJsValue>.Create(AKey, HolderVal), R) then
+      TArray<TGpJsValue>.Create(AKey, V), R) then
       Exit(False);
     V := R;
   end;
-  // Unwrap Boolean/Number/String wrapper objects to their primitive values
-  // (spec SerializeJSONProperty: unwrap after toJSON/replacer, before the
-  // type dispatch below).
-  if V.IsObject and TryAsObj(V, Obj) then
+  // Step 4: wrapper slots. Number/String convert through
+  // ToNumber/ToString (custom valueOf/toString run); Boolean and
+  // BigInt take the slot value directly.
+  if JsonWrapperKind(B, V, Kind) then
   begin
-    var Prim: TGpJsValue;
-    if Obj.TryGetInternalValue(Prim) then
-      V := Prim;
+    case Kind of
+      0:
+        if not JsToNumber(V, N) then
+          Exit(False)
+        else
+          V := TGpJsValue.MakeNumber(N);
+      1:
+        if not JsToString(V, S) then
+          Exit(False)
+        else
+          V := TGpJsValue.MakeString(S);
+      2:
+        begin
+          var Prim: TGpJsValue;
+          TryAsObj(V, Obj);
+          Obj.TryGetInternalValue(Prim);
+          V := Prim;
+        end;
+      3:
+        begin
+          var PrimB: TGpJsValue;
+          TryAsObj(V, Obj);
+          Obj.TryGetInternalValue(PrimB);
+          V := PrimB;
+        end;
+    end;
   end;
   case V.Kind of
     gpJsValueNull:
@@ -5687,7 +5840,8 @@ begin
     gpJsValueString:
       AOut := JsonQuote(V.StringValue);
     gpJsValueBigInt:
-      Exit(False); // JSON.stringify(BigInt) throws TypeError
+      Exit(B.FailWithError('TypeError',
+        'Do not know how to serialize a BigInt'));
     gpJsValueUndefined, gpJsValueSymbol:
       AUndefined := True;
     gpJsValueObject:
@@ -5704,7 +5858,8 @@ begin
         begin
           for var SVA in Stack do
             if StrictEqual(SVA, V) then
-              Exit(False); // circular
+              Exit(B.FailWithError('TypeError',
+                'Converting circular structure to JSON'));
           SetLength(Stack, Length(Stack) + 1);
           Stack[High(Stack)] := V;
           try
@@ -5717,9 +5872,7 @@ begin
           begin
             var ItemStr: string;
             var ItemUndef: Boolean;
-            var ItemVal: TGpJsValue;
-            Obj.TryGet(IntToStr(I), ItemVal);
-            if not Serialize(ItemVal, TGpJsValue.MakeString(IntToStr(I)), V,
+            if not Serialize(TGpJsValue.MakeString(IntToStr(I)), V,
               AIndent + Gap, ItemStr, ItemUndef) then
               Exit(False);
             if ItemUndef then
@@ -5742,18 +5895,18 @@ begin
         begin
           for var SV in Stack do
             if StrictEqual(SV, V) then
-              Exit(False); // circular
+              Exit(B.FailWithError('TypeError',
+                'Converting circular structure to JSON'));
           SetLength(Stack, Length(Stack) + 1);
           Stack[High(Stack)] := V;
           try
+            // The key list is a snapshot (EnumerableOwnPropertyNames
+            // or the deduped PropertyList); SerializeJSONProperty
+            // re-Gets each key, so a deleted key reaches the
+            // replacer as undefined instead of being skipped.
             var Keys: TArray<string>;
             if HasList then
-            begin
-              Keys := ReplacerList;
-              // Spec: the list itself defines the order; keys are
-              // the stringified list entries.
-              SetLength(Keys, Length(ReplacerList));
-            end
+              Keys := ReplacerList
             else
               Keys := Obj.EnumerablePropertyNames;
             AOut := '{';
@@ -5762,22 +5915,9 @@ begin
             var OutIndent: string;
             for var K in Keys do
             begin
-              var PV: TGpJsValue;
-              if HasList then
-              begin
-                if not Obj.TryGet(K, PV) then
-                  Continue;
-              end
-              else
-              begin
-                var OwnP: TGpJsProperty;
-                if not Obj.TryGetOwn(K, OwnP) then
-                  Continue;
-                Obj.TryGet(K, PV);
-              end;
               var ItemStr: string;
               var ItemUndef: Boolean;
-              if not Serialize(PV, TGpJsValue.MakeString(K), V,
+              if not Serialize(TGpJsValue.MakeString(K), V,
                 AIndent + Gap, ItemStr, ItemUndef) then
                 Exit(False);
               if ItemUndef then
@@ -5823,7 +5963,7 @@ begin
   Result := True;
   Wrapper := NewPlainObject(B.ObjectPrototype);
   Wrapper.DefineOwnProperty('', AValue, True, True, True);
-  if not Serialize(AValue, TGpJsValue.MakeString(''),
+  if not Serialize(TGpJsValue.MakeString(''),
     TGpJsValue.MakeObject(Wrapper), '', S, Undef) then
     Exit(False);
   if Undef then
@@ -5848,10 +5988,12 @@ begin
   AResult := TGpJsValue.MakeUndefined;
   Result := True;
   HolderObj := nil;
+  Val := TGpJsValue.MakeUndefined;
   if TryAsObj(AHolder, HolderObj) then
-    HolderObj.TryGetByKey(AKey, Val)
-  else
-    Val := TGpJsValue.MakeUndefined;
+  begin
+    if not HolderObj.TryGetByKey(AKey, Val) and GpJsHasPendingThrow then
+      Exit(False);
+  end;
   if TryAsObj(Val, ChildObj) then
   begin
     if ChildObj.IsArrayBrand then
@@ -5866,12 +6008,15 @@ begin
         if ChildHolderVal.IsUndefined then
           ChildObj.Delete(IntToStr(I))
         else
-          ChildObj.SetProperty(IntToStr(I), ChildHolderVal);
+          // CreateDataProperty: full descriptor, result ignored -
+          // a non-configurable existing property keeps its value.
+          ChildObj.DefineOwnProperty(IntToStr(I), ChildHolderVal,
+            True, True, True);
       end;
     end
     else
     begin
-      Names := ChildObj.PropertyNames;
+      Names := ChildObj.EnumerablePropertyNames;
       for N in Names do
       begin
         if not InternalizeJson(B, AReviver,
@@ -5880,7 +6025,8 @@ begin
         if ChildHolderVal.IsUndefined then
           ChildObj.Delete(N)
         else
-          ChildObj.SetProperty(N, ChildHolderVal);
+          ChildObj.DefineOwnProperty(N, ChildHolderVal,
+            True, True, True);
       end;
     end;
   end;
@@ -6100,7 +6246,7 @@ begin
   DefData(MathObj, 'SQRT1_2', TGpJsValue.MakeNumber(Sqrt(0.5)), False, False, False);
   DefData(MathObj, 'SQRT2', TGpJsValue.MakeNumber(Sqrt(2)), False, False, False);
   MathObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('Math'), True, False, True);
+    TGpJsValue.MakeString('Math'), False, False, True);
   AddMath('abs', 0, 1);
   AddMath('ceil', 1, 1);
   AddMath('floor', 2, 1);
@@ -6204,18 +6350,41 @@ begin
           begin
             var El: TGpJsValue;
             var ESStr: string;
-            RObj.TryGet(IntToStr(I), El);
+            var HasItem := False;
+            var WKind: Integer;
+            if not RObj.TryGet(IntToStr(I), El) and GpJsHasPendingThrow then
+              Exit(False);
             if El.IsString then
             begin
-              SetLength(List, Length(List) + 1);
-              List[High(List)] := El.StringValue;
+              ESStr := El.StringValue;
+              HasItem := True;
             end
             else if El.IsNumber or El.IsBoolean then
             begin
               if not JsToString(El, ESStr) then
                 Exit(False);
-              SetLength(List, Length(List) + 1);
-              List[High(List)] := ESStr;
+              HasItem := True;
+            end
+            else if JsonWrapperKind(Self, El, WKind) and
+              ((WKind = 0) or (WKind = 1)) then
+            begin
+              if not JsToString(El, ESStr) then
+                Exit(False);
+              HasItem := True;
+            end;
+            // PropertyList is deduped, first occurrence wins, so a
+            // repeated key is read (and serialized) only once.
+            if HasItem then
+            begin
+              var Dup := False;
+              for var Existing in List do
+                if Existing = ESStr then
+                  Dup := True;
+              if not Dup then
+              begin
+                SetLength(List, Length(List) + 1);
+                List[High(List)] := ESStr;
+              end;
             end;
           end;
         end;
@@ -6223,44 +6392,31 @@ begin
       Indent := '';
       SpaceVal := ArgAt(AArgs, 2);
       if SpaceVal.IsNumber then
-      begin
-        var Count: Integer;
-        if IsNan(SpaceVal.Number) then
-          Count := 0
-        else
-          Count := Trunc(SpaceVal.Number);
-        if Count < 0 then
-          Count := 0;
-        if Count > 10 then
-          Count := 10;
-        for I := 1 to Count do
-          Indent := Indent + ' ';
-      end
+        Indent := JsonGapFromNumber(SpaceVal.Number)
       else if SpaceVal.IsString then
-      begin
-        Indent := Copy(SpaceVal.StringValue, 1, 10);
-      end
+        Indent := Copy(SpaceVal.StringValue, 1, 10)
       else if SpaceVal.IsObject then
       begin
-        var Prim: TGpJsValue;
-        if JsToPrimitive(SpaceVal, gpJsHintNumber, Prim) then
+        // Only [[NumberData]] (ToNumber) and [[StringData]]
+        // (ToString) slots convert; Boolean wrappers, plain
+        // objects, Symbols etc. are silently ignored.
+        var WKind: Integer;
+        var N2: Double;
+        var S2: string;
+        if JsonWrapperKind(Self, SpaceVal, WKind) then
         begin
-          if Prim.IsNumber then
+          if WKind = 0 then
           begin
-            var Count2: Integer;
-            if IsNan(Prim.Number) then
-              Count2 := 0
-            else
-              Count2 := Trunc(Prim.Number);
-            if Count2 < 0 then
-              Count2 := 0;
-            if Count2 > 10 then
-              Count2 := 10;
-            for I := 1 to Count2 do
-              Indent := Indent + ' ';
+            if not JsToNumber(SpaceVal, N2) then
+              Exit(False);
+            Indent := JsonGapFromNumber(N2);
           end
-          else if Prim.IsString then
-            Indent := Copy(Prim.StringValue, 1, 10);
+          else if WKind = 1 then
+          begin
+            if not JsToString(SpaceVal, S2) then
+              Exit(False);
+            Indent := Copy(S2, 1, 10);
+          end;
         end;
       end;
       Stringifier := TJsJsonStringifier.Create(Self, ReplacerVal,
@@ -6272,7 +6428,7 @@ begin
       end;
     end, 3);
   JsonObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('JSON'), True, False, True);
+    TGpJsValue.MakeString('JSON'), False, False, True);
   FJsonVal := TGpJsValue.MakeObject(JsonObj);
 end;
 

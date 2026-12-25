@@ -114,6 +114,13 @@ type
   function GpJsNumberToExponentialString(const AValue: Double;
     const ADigits: Integer; const AHasDigits: Boolean;
     out AResult: string): Boolean;
+  // Correctly rounded decimal -> binary64 conversion (ECMA-262
+  // StringToNumber / numeric literals). The RTL TryStrToFloat rounds
+  // long digit strings incorrectly (999999999999999900000 becomes
+  // 1e21), so decimal text goes through exact big-integer arithmetic
+  // with round-half-to-even instead. Accepts [sign] digits [. digits]
+  // [e[sign] digits] with at least one digit; False otherwise.
+  function GpJsParseDecimal(const AText: string; out AValue: Double): Boolean;
   function IsJsWhitespaceChar(const C: Char): Boolean; inline;
 
 implementation
@@ -356,7 +363,6 @@ end;
 function JsStringToNumber(const Source: string): Double;
 var
   S, Prefix: string;
-  FS: TFormatSettings;
   N: Integer;
 begin
   S := JsTrim(Source);
@@ -393,8 +399,7 @@ begin
 
   if not IsJsDecimalLiteral(S) then
     Exit(Double.NaN);
-  FS := TFormatSettings.Invariant;
-  if not TryStrToFloat(S, Result, FS) then
+  if not GpJsParseDecimal(S, Result) then
     Result := Double.NaN;
 end;
 
@@ -614,12 +619,20 @@ end;
 
 procedure BigMagDivMod(const A, B: TJsBigMag; out Q, R: TJsBigMag);
 var
-  Bit: Integer;
+  I, J, N, M, LA: Integer;
+  U, V: TJsBigMag;
+  D, VTop: Cardinal;
+  QHat: UInt64;
+  RHat, Prod, Sum, Carry: UInt64;
+  Borrow, Part, Top: Int64;
 begin
-  // Caller guarantees B is nonzero. Bitwise long division.
+  // Caller guarantees B is nonzero. Knuth Algorithm D, base 2^32
+  // (the per-bit division this replaced allocated on every bit,
+  // which made decimal->binary64 conversion unusably slow under
+  // guard-page memory managers).
   Q := nil;
   R := nil;
-  if BigMagCmp(A, B) < 0 then
+  if (Length(A) = 0) or (BigMagCmp(A, B) < 0) then
   begin
     if Length(A) > 0 then
     begin
@@ -628,17 +641,117 @@ begin
     end;
     Exit;
   end;
-  for Bit := BigMagBitLength(A) - 1 downto 0 do
+  N := Length(B);
+  if N = 1 then
   begin
-    // R := (R shl 1) + bit A[Bit]
-    R := BigMagAddSmall(BigMagMulSmall(R, 2), Cardinal(Ord(BigMagGetBit(A, Bit))));
-    if BigMagCmp(R, B) >= 0 then
+    var Rem: Cardinal;
+    Q := BigMagDivModSmall(A, B[0], Rem);
+    if Rem <> 0 then
+      R := TJsBigMag.Create(Rem);
+    Exit;
+  end;
+  // Normalize so the divisor's top limb is in [2^31, 2^32).
+  VTop := B[High(B)];
+  D := Cardinal(UInt64($FFFFFFFF) div (UInt64(VTop) + 1));
+  if D = 0 then
+    D := 1; // top limb is base-1: already >= base/2, no normalization
+  if D = 1 then
+  begin
+    U := A;
+    V := B;
+  end
+  else
+  begin
+    U := BigMagMulSmall(A, D);
+    V := BigMagMulSmall(B, D);
+  end;
+  // qhat estimation must use the (possibly normalized) divisor top.
+  VTop := V[High(V)];
+  LA := Length(U);
+  SetLength(U, LA + 1);
+  U[High(U)] := 0;
+  SetLength(Q, LA - N + 1);
+  for I := 0 to High(Q) do
+    Q[I] := 0;
+  M := LA - N;
+  for J := M downto 0 do
+  begin
+    QHat := (UInt64(U[J + N]) * UInt64($100000000) + U[J + N - 1]) div VTop;
+    RHat := (UInt64(U[J + N]) * UInt64($100000000) + U[J + N - 1]) mod VTop;
+    // Refine qhat (Knuth D3): decrement while QHat >= base or
+    // QHat*V[N-2] > RHat*base + U[J+N-2]; if RHat reaches base
+    // after a decrement, QHat is already correct. The second
+    // test is only evaluated when QHat < base, where the
+    // products fit in UInt64.
+    while True do
     begin
-      R := BigMagSub(R, B);
-      BigMagSetBit(Q, Bit);
+      if (QHat >= UInt64($100000000)) or
+        ((QHat * UInt64(V[N - 2])) >
+          (RHat * UInt64($100000000) + U[J + N - 2])) then
+      begin
+        Dec(QHat);
+        Inc(RHat, V[N - 2]);
+        if RHat >= UInt64($100000000) then
+          Break;
+      end
+      else
+        Break;
     end;
+    Borrow := 0;
+    for I := 0 to N - 1 do
+    begin
+      // Part is signed: the partial result may go below zero by
+      // more than one limb when qhat is too large (V[N-2] = 0
+      // defeats the D3 second test), so restore it exactly and
+      // count every borrow.
+      Prod := QHat * UInt64(V[I]);
+      Part := Int64(U[I + J]) - Int64(Cardinal(Prod)) - Borrow;
+      Borrow := Int64(Prod shr 32);
+      while Part < 0 do
+      begin
+        Part := Part + (Int64(1) shl 32);
+        Inc(Borrow);
+      end;
+      U[I + J] := Cardinal(Part);
+    end;
+    if UInt64(U[J + N]) < UInt64(Borrow) then
+    begin
+      // qhat was too large: add the divisor back until the top
+      // limb is non-negative (once per unit of overestimate).
+      Top := Int64(U[J + N]) - Borrow;
+      Dec(QHat);
+      repeat
+        Carry := 0;
+        for I := 0 to N - 1 do
+        begin
+          Sum := UInt64(U[I + J]) + UInt64(V[I]) + Carry;
+          U[I + J] := Cardinal(Sum);
+          Carry := Sum shr 32;
+        end;
+        Top := Top + Int64(Carry);
+        if Top < 0 then
+          Dec(QHat);
+      until Top >= 0;
+      U[J + N] := Cardinal(Top);
+    end
+    else
+      U[J + N] := Cardinal(UInt64(U[J + N]) - UInt64(Borrow));
+    Q[J] := Cardinal(QHat);
   end;
   BigMagNormalize(Q);
+  if D = 1 then
+  begin
+    SetLength(R, N);
+    Move(U[0], R[0], N * SizeOf(Cardinal));
+  end
+  else
+  begin
+    var RRem: Cardinal;
+    SetLength(U, N);
+    // Denormalize: U holds remainder*D, so the true remainder is
+    // the quotient of U by D (the division remainder must be 0).
+    R := BigMagDivModSmall(U, D, RRem);
+  end;
   BigMagNormalize(R);
 end;
 
@@ -711,6 +824,252 @@ begin
   SetLength(Result, 2);
   Result[0] := Cardinal(V);
   Result[1] := Cardinal(V shr 32);
+end;
+
+function BigMagFromDecimalDigits(const Digits: string): TJsBigMag;
+const
+  Pow10: array[0..9] of Cardinal = (1, 10, 100, 1000, 10000, 100000,
+    1000000, 10000000, 100000000, 1000000000);
+var
+  I, Take, Chunk, Group: Integer;
+begin
+  Result := nil;
+  I := 1;
+  while I <= Length(Digits) do
+  begin
+    Take := Min(9, Length(Digits) - I + 1);
+    Group := Take;
+    Chunk := 0;
+    while Take > 0 do
+    begin
+      Chunk := Chunk * 10 + (Ord(Digits[I]) - Ord('0'));
+      Inc(I);
+      Dec(Take);
+    end;
+    // The final group is short: scale by 10^Group, not 10^9.
+    Result := BigMagAddSmall(BigMagMulSmall(Result, Pow10[Group]),
+      Cardinal(Chunk));
+  end;
+end;
+
+function BigMagMulPow10(const M: TJsBigMag; const Count: Integer): TJsBigMag;
+var
+  I: Integer;
+begin
+  Result := M;
+  I := 0;
+  while I + 9 <= Count do
+  begin
+    Result := BigMagMulSmall(Result, 1000000000);
+    Inc(I, 9);
+  end;
+  while I < Count do
+  begin
+    Result := BigMagMulSmall(Result, 10);
+    Inc(I);
+  end;
+end;
+
+function BigMagToUInt64(const M: TJsBigMag): UInt64;
+begin
+  Result := 0;
+  if Length(M) >= 2 then
+    Result := UInt64(M[1]) shl 32;
+  if Length(M) >= 1 then
+    Result := Result or UInt64(M[0]);
+end;
+
+function GpJsParseDecimal(const AText: string; out AValue: Double): Boolean;
+var
+  I, N, IntLen, FracLen, ExpVal, E10, FirstSig, LastSig, P10: Integer;
+  Negative, AnyDigit, Ge: Boolean;
+  Digits: string;
+  Num, Den, Q, R, ScaledNum, ScaledDen: TJsBigMag;
+  ExpField, E, S, Cmp: Integer;
+  Bits: UInt64;
+  Lost: Boolean;
+begin
+  AValue := 0;
+  Result := False;
+  N := Length(AText);
+  I := 1;
+  Negative := False;
+  if (I <= N) and ((AText[I] = '+') or (AText[I] = '-')) then
+  begin
+    Negative := AText[I] = '-';
+    Inc(I);
+  end;
+  IntLen := 0;
+  FracLen := 0;
+  SetLength(Digits, N);
+  while (I <= N) and (AText[I] >= '0') and (AText[I] <= '9') do
+  begin
+    Digits[1 + IntLen] := AText[I];
+    Inc(I);
+    Inc(IntLen);
+  end;
+  if (I <= N) and (AText[I] = '.') then
+  begin
+    Inc(I);
+    while (I <= N) and (AText[I] >= '0') and (AText[I] <= '9') do
+    begin
+      Digits[1 + IntLen + FracLen] := AText[I];
+      Inc(I);
+      Inc(FracLen);
+    end;
+  end;
+  SetLength(Digits, IntLen + FracLen);
+  AnyDigit := (IntLen > 0) or (FracLen > 0);
+  ExpVal := 0;
+  if (I <= N) and ((AText[I] = 'e') or (AText[I] = 'E')) then
+  begin
+    Inc(I);
+    var ExpSign := 1;
+    if (I <= N) and ((AText[I] = '+') or (AText[I] = '-')) then
+    begin
+      if AText[I] = '-' then
+        ExpSign := -1;
+      Inc(I);
+    end;
+    var ExpDigits := 0;
+    while (I <= N) and (AText[I] >= '0') and (AText[I] <= '9') do
+    begin
+      // Saturate: anything past +-10000 is decided by the range
+      // guards below without needing the exact exponent.
+      if ExpVal < 10000 then
+        ExpVal := ExpVal * 10 + (Ord(AText[I]) - Ord('0'));
+      Inc(I);
+      Inc(ExpDigits);
+    end;
+    if ExpDigits = 0 then
+      Exit(False);
+    ExpVal := ExpVal * ExpSign;
+  end;
+  if (not AnyDigit) or (I <= N) then
+    Exit(False);
+  E10 := ExpVal - FracLen;
+  FirstSig := 1;
+  while (FirstSig <= Length(Digits)) and (Digits[FirstSig] = '0') do
+    Inc(FirstSig);
+  if FirstSig > Length(Digits) then
+  begin
+    if Negative then
+      AValue := - (0.0)
+    else
+      AValue := 0;
+    Result := True;
+    Exit;
+  end;
+  LastSig := Length(Digits);
+  while Digits[LastSig] = '0' do
+  begin
+    Dec(LastSig);
+    Inc(E10);
+  end;
+  Digits := Copy(Digits, FirstSig, LastSig - FirstSig + 1);
+  // Value lies in [10^(Len-1+E10), 10^(Len+E10)).
+  if Length(Digits) + E10 > 309 then
+  begin
+    AValue := Double.PositiveInfinity;
+    if Negative then
+      AValue := Double.NegativeInfinity;
+    Result := True;
+    Exit;
+  end;
+  if Length(Digits) + E10 < -324 then
+  begin
+    if Negative then
+      AValue := - (0.0)
+    else
+      AValue := 0;
+    Result := True;
+    Exit;
+  end;
+  if E10 >= 0 then
+  begin
+    Num := BigMagMulPow10(BigMagFromDecimalDigits(Digits), E10);
+    Den := TJsBigMag.Create(1);
+  end
+  else
+  begin
+    Num := BigMagFromDecimalDigits(Digits);
+    Den := BigMagMulPow10(TJsBigMag.Create(1), -E10);
+  end;
+  // E = floor(log2(Num/Den)) + 1, from the bit-length difference
+  // (the ratio is within a factor of two of 2^K either way).
+  P10 := BigMagBitLength(Num) - BigMagBitLength(Den);
+  if P10 >= 0 then
+    Ge := BigMagCmp(Num, BigMagShl(Den, P10)) >= 0
+  else
+    Ge := BigMagCmp(BigMagShl(Num, -P10), Den) >= 0;
+  if Ge then
+    E := P10 + 1
+  else
+    E := P10;
+  if E - 1 > 1023 then
+  begin
+    AValue := Double.PositiveInfinity;
+    if Negative then
+      AValue := Double.NegativeInfinity;
+    Result := True;
+    Exit;
+  end;
+  if E - 1 >= -1022 then
+  begin
+    // Normal: m = round((Num/Den) * 2^(53-E)), in [2^52, 2^53).
+    S := 53 - E;
+    if S >= 0 then
+    begin
+      ScaledNum := BigMagShl(Num, S);
+      ScaledDen := Den;
+    end
+    else
+    begin
+      ScaledNum := Num;
+      ScaledDen := BigMagShl(Den, -S);
+    end;
+    BigMagDivMod(ScaledNum, ScaledDen, Q, R);
+    Cmp := BigMagCmp(BigMagShl(R, 1), ScaledDen);
+    if (Cmp > 0) or ((Cmp = 0) and (Length(Q) >= 1) and
+      ((Q[0] and 1) = 1)) then
+      Q := BigMagAddSmall(Q, 1);
+    if BigMagBitLength(Q) > 53 then
+    begin
+      Q := BigMagShr(Q, 1, Lost);
+      Inc(E);
+      if E - 1 > 1023 then
+      begin
+        AValue := Double.PositiveInfinity;
+        if Negative then
+          AValue := Double.NegativeInfinity;
+        Result := True;
+        Exit;
+      end;
+    end;
+    ExpField := E - 1 + 1023;
+    Bits := (UInt64(ExpField) shl 52) or
+      (BigMagToUInt64(Q) - UInt64(4503599627370496));
+    if Negative then
+      Bits := Bits or (UInt64(1) shl 63);
+    Move(Bits, AValue, SizeOf(AValue));
+  end
+  else
+  begin
+    // Subnormal: m = round((Num/Den) * 2^1074), in [0, 2^52].
+    BigMagDivMod(BigMagShl(Num, 1074), Den, Q, R);
+    Cmp := BigMagCmp(BigMagShl(R, 1), Den);
+    if (Cmp > 0) or ((Cmp = 0) and (Length(Q) >= 1) and
+      ((Q[0] and 1) = 1)) then
+      Q := BigMagAddSmall(Q, 1);
+    if BigMagToUInt64(Q) = UInt64(4503599627370496) then
+      Bits := UInt64(1) shl 52 // smallest normal
+    else
+      Bits := BigMagToUInt64(Q);
+    if Negative then
+      Bits := Bits or (UInt64(1) shl 63);
+    Move(Bits, AValue, SizeOf(AValue));
+  end;
+  Result := True;
 end;
 
 function BigFromLimbs(const ANegative: Boolean; const AMag: TJsBigMag): TGpJsValue;
@@ -1225,24 +1584,32 @@ begin
   end;
 end;
 
-function MulDecStr(const S: string; const Mult: Integer): string;
+function MulDecStr(const S: string; const Mult: Cardinal): string;
 var
   Res: string;
-  Carry, Digit, I: Integer;
+  Carry, I, Pos: Integer;
+  Digit: UInt64;
 begin
-  Res := '';
+  // Carry stays below Mult * 10, so a UInt64 intermediate suffices
+  // for any 32-bit multiplier; result is written into a buffer
+  // sized for the worst case (digits + digits(Mult)).
+  SetLength(Res, Length(S) + 10);
+  Pos := Length(Res);
   Carry := 0;
   for I := Length(S) downto 1 do
   begin
-    Digit := (Ord(S[I]) - Ord('0')) * Mult + Carry;
-    Res := Char(Ord('0') + (Digit mod 10)) + Res;
-    Carry := Digit div 10;
+    Digit := (UInt64(Ord(S[I]) - Ord('0')) * UInt64(Mult)) + UInt64(Carry);
+    Res[Pos] := Char(Ord('0') + Integer(Digit mod 10));
+    Carry := Integer(Digit div 10);
+    Dec(Pos);
   end;
   while Carry > 0 do
   begin
-    Res := Char(Ord('0') + (Carry mod 10)) + Res;
+    Res[Pos] := Char(Ord('0') + (Carry mod 10));
     Carry := Carry div 10;
+    Dec(Pos);
   end;
+  Delete(Res, 1, Pos);
   Result := Res;
 end;
 
@@ -1272,14 +1639,30 @@ begin
   Digits := IntToStr(Int64(Mantissa));
   if Exp2 >= 0 then
   begin
-    for I := 1 to Exp2 do
-      Digits := MulDecStr(Digits, 2);
+    // Chunk by 2^9; the remainder power is one final multiply.
+    I := Exp2;
+    while I >= 9 do
+    begin
+      Digits := MulDecStr(Digits, 512);
+      Dec(I, 9);
+    end;
+    if I > 0 then
+      Digits := MulDecStr(Digits, 1 shl I);
     E10 := 0;
   end
   else
   begin
-    for I := 1 to -Exp2 do
+    I := -Exp2;
+    while I >= 9 do
+    begin
+      Digits := MulDecStr(Digits, 1953125);
+      Dec(I, 9);
+    end;
+    while I > 0 do
+    begin
       Digits := MulDecStr(Digits, 5);
+      Dec(I);
+    end;
     E10 := Exp2;
   end;
 end;
@@ -1335,7 +1718,6 @@ end;
 
 function NumberToJsString(const Value: Double): string;
 var
-  FS: TFormatSettings;
   Exact, Digits, Sci: string;
   V, Parsed: Double;
   Neg, CarryOut: Boolean;
@@ -1353,7 +1735,6 @@ begin
     Exit('0'); // covers -0: String(-0) is '0'
   Neg := Value < 0;
   V := Abs(Value);
-  FS := TFormatSettings.Invariant;
   // Shortest round-trip digits: smallest precision whose correctly
   // rounded decimal parses back to the identical Double.
   ExactDecimalDigits(V, Exact, E10);
@@ -1365,7 +1746,7 @@ begin
     if CarryOut then
     begin
       Sci := Digits[1] + 'E' + IntToStr(N);
-      if TryStrToFloat(Sci, Parsed, FS) and (Parsed = V) then
+      if GpJsParseDecimal(Sci, Parsed) and (Parsed = V) then
       begin
         Inc(N);
         Break;
@@ -1377,7 +1758,7 @@ begin
         Sci := Digits[1] + 'E' + IntToStr(N - 1)
       else
         Sci := Digits[1] + '.' + Copy(Digits, 2, MaxInt) + 'E' + IntToStr(N - 1);
-      if TryStrToFloat(Sci, Parsed, FS) and (Parsed = V) then
+      if GpJsParseDecimal(Sci, Parsed) and (Parsed = V) then
         Break;
     end;
     Digits := '';
@@ -1598,7 +1979,6 @@ var
   Neg, CarryOut: Boolean;
   Exact, S, Sci, Body: string;
   E10, N, E, Prec: Integer;
-  FS: TFormatSettings;
   Parsed: Double;
   V: Double;
 begin
@@ -1621,7 +2001,6 @@ begin
   end;
   Neg := AValue < 0;
   V := Abs(AValue);
-  FS := TFormatSettings.Invariant;
   if AValue = 0 then
   begin
     Exact := '0';
@@ -1656,7 +2035,7 @@ begin
       else
         Sci := Cand[1] + '.' + Copy(Cand, 2, MaxInt) + 'E' +
           IntToStr(CandN - 1);
-      if TryStrToFloat(Sci, Parsed, FS) and (Parsed = V) then
+      if GpJsParseDecimal(Sci, Parsed) and (Parsed = V) then
       begin
         S := Cand;
         E := CandN - 1;

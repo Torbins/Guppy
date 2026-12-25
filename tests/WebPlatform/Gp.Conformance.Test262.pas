@@ -157,30 +157,30 @@ const
     '};' +
     'function verifyProperty(obj, name, options, optionsFail, optionsPass) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  if (!desc) throw new Test262Error("verifyProperty: property not found: " + name);' +
+    '  if (!desc) throw new Test262Error("verifyProperty: property not found: " + String(name));' +
     '  options = options || {};' +
     '  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }' +
     '  if (has(options, "value")) {' +
-    '    assert.sameValue(desc.value, options.value, "verifyProperty value for " + name);' +
+    '    assert.sameValue(desc.value, options.value, "verifyProperty value for " + String(name));' +
     '  }' +
     '  if (has(options, "get")) {' +
-    '    assert.sameValue(desc.get, options.get, "verifyProperty get for " + name);' +
+    '    assert.sameValue(desc.get, options.get, "verifyProperty get for " + String(name));' +
     '  }' +
     '  if (has(options, "set")) {' +
-    '    assert.sameValue(desc.set, options.set, "verifyProperty set for " + name);' +
+    '    assert.sameValue(desc.set, options.set, "verifyProperty set for " + String(name));' +
     '  }' +
     '  if (has(options, "writable"))' +
-    '    assert.sameValue(desc.writable, options.writable, "verifyProperty writable for " + name);' +
+    '    assert.sameValue(desc.writable, options.writable, "verifyProperty writable for " + String(name));' +
     '  if (has(options, "enumerable"))' +
-    '    assert.sameValue(desc.enumerable, options.enumerable, "verifyProperty enumerable for " + name);' +
+    '    assert.sameValue(desc.enumerable, options.enumerable, "verifyProperty enumerable for " + String(name));' +
     '  if (has(options, "configurable"))' +
-    '    assert.sameValue(desc.configurable, options.configurable, "verifyProperty configurable for " + name);' +
+    '    assert.sameValue(desc.configurable, options.configurable, "verifyProperty configurable for " + String(name));' +
     '  if (optionsPass) optionsPass();' +
     '}' +
     'function verifyWritable(obj, name, errorCondition) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
-    '  assert(!!desc, "verifyWritable: missing " + name);' +
-    '  assert.sameValue(desc.writable, true, "verifyWritable for " + name);' +
+    '  assert(!!desc, "verifyWritable: missing " + String(name));' +
+    '  assert.sameValue(desc.writable, true, "verifyWritable for " + String(name));' +
     '}' +
     'function verifyNotWritable(obj, name, errorCondition) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +

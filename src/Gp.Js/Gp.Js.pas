@@ -235,7 +235,6 @@ var
   C, Q: Char;
   Word, NumberText, S: string;
   NumberValue: Double;
-  FS: TFormatSettings;
   CP, DigitCount, Base, Len4: Integer;
   Found: Boolean;
   // 43.e template substitution stack: saved brace depths per nesting level
@@ -495,7 +494,6 @@ begin
       TplDepths := TList<Integer>.Create;
       FBraceStack := TList<Boolean>.Create;
       I := 1;
-      FS := TFormatSettings.Invariant;
 
       while I <= Len do
       begin
@@ -979,7 +977,7 @@ begin
             Exit;
           end;
 
-          if not TryStrToFloat(NumberText, NumberValue, FS) then
+          if not GpJsParseDecimal(NumberText, NumberValue) then
           begin
             Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
               'Invalid numeric literal', Start, I, TokenLine, TokenColumn));
