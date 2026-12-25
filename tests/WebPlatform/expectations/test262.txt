@@ -298,11 +298,26 @@ language\line-terminators\S7.3_A6_T1.js	Insert LINE FEED (U+000A) in var x
 language\line-terminators\S7.3_A6_T2.js	Insert CARRIAGE RETURN (U+000D) in var x
 language\line-terminators\S7.3_A6_T3.js	Insert LINE SEPARATOR (U+2028) in var x
 language\line-terminators\S7.3_A6_T4.js	Insert PARAGRAPH SEPARATOR (U+2029) in var x
+language\line-terminators\S7.3_A7_T1.js	Insert Line Terminator in var x=y+z
+language\line-terminators\S7.3_A7_T2.js	Insert Line Terminator in var x=y-z
+language\line-terminators\S7.3_A7_T3.js	Insert Line Terminator in var x=y*z
+language\line-terminators\S7.3_A7_T4.js	Insert Line Terminator in var x=y/z
+language\line-terminators\S7.3_A7_T5.js	Insert Line Terminator in var x=y%z
+language\line-terminators\S7.3_A7_T6.js	Insert Line Terminator in var x=y>>z
+language\line-terminators\S7.3_A7_T7.js	Insert Line Terminator in var x=y<<z
+language\line-terminators\S7.3_A7_T8.js	Insert Line Terminator in var x=y<z
 language\line-terminators\between-tokens-cr.js	Insert real CARRIAGE RETURN between tokens of var x=1
 language\line-terminators\between-tokens-lf.js	Insert real LINE FEED between tokens of var x=1
 language\line-terminators\between-tokens-ls.js	Insert LINE SEPARATOR (\\u2028) between tokens of var x=1
 language\line-terminators\between-tokens-ps.js	Insert PARAGRAPH SEPARATOR (\\u2029) between tokens of var x=1
 language\line-terminators\comment-multi-cr.js	Insert real CARRIAGE RETURN into multi line comment
+language\line-terminators\comment-multi-lf.js	Insert real LINE FEED into multi line comment
+language\line-terminators\comment-multi-ls.js	Insert LINE SEPARATOR (U+2028) into multi line comment
+language\line-terminators\comment-multi-ps.js	Insert real PARAGRAPH SEPARATOR into multi line comment
+language\line-terminators\comment-single-cr.js	Insert CARRIAGE RETURN (U+000D) into the end of single line comment
+language\line-terminators\comment-single-lf.js	Insert LINE FEED (\\u000A) into single line comment
+language\line-terminators\comment-single-ls.js	Insert LINE SEPARATOR (U+2028) into the end of single line comment
+language\line-terminators\comment-single-ps.js	>
 language\line-terminators\invalid-comment-single-cr.js	Insert CARRIAGE RETURN (\\u000D) into begin of single line comment
 language\line-terminators\invalid-comment-single-lf.js	Insert real LINE FEED into single line comment
 language\line-terminators\invalid-comment-single-ls.js	Insert LINE SEPARATOR (\\u2028) into single line comment

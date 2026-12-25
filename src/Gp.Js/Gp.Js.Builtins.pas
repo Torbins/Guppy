@@ -12428,9 +12428,12 @@ begin
       AResult := TGpJsValue.MakeNumber(TGpJsValue.MakeString(Token).ToNumber);
     end, 1);
 
-  // 44.f completion: eval executes in the realm global scope
-  // (direct-eval caller-scope fidelity for locals/`this` is
-  // staged; var declarations land in the global scope).
+  // Direct eval runs in the caller's variable environment
+  // (TGpJsEvaluator.CurrentEvalEnv, set by the call-chain evaluator
+  // for a syntactic `eval(...)`); indirect eval falls back to the
+  // realm global scope. This makes var declarations and assignments
+  // in eval code land in the caller's bindings instead of a
+  // divergent global-object mirror (PLAN 65.a).
   DefGlobal('eval', NativeVal('eval',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
@@ -12438,6 +12441,7 @@ begin
       V: TGpJsValue;
       Parsed: TGpJsParseResult;
       EvalEnv: IGpJsEnvironment;
+      OwnEvalEnv: Boolean;
       Completion: TGpJsCompletion;
     begin
       AResult := TGpJsValue.MakeUndefined;
@@ -12454,10 +12458,13 @@ begin
         Result := Self.FailWithError('SyntaxError', Parsed.Error.Message);
         Exit;
       end;
-      EvalEnv := TGpJsEnvironment.FromScope(Self.FGlobalScope);
+      EvalEnv := TGpJsEvaluator.CurrentEvalEnv;
+      OwnEvalEnv := EvalEnv = nil;
+      if OwnEvalEnv then
+        EvalEnv := TGpJsEnvironment.FromScope(Self.FGlobalScope);
       // Direct-eval strict inheritance: eval code parsed without
       // its own directive still runs strict when the caller is
-      // strict (the env itself remains the global scope, staged).
+      // strict.
       var ProgNode := Parsed.Value;
       ProgNode.StrictMode := ProgNode.StrictMode or
         TGpJsEvaluator.CurrentStrictMode;
@@ -12484,9 +12491,12 @@ begin
             SavedProps[High(SavedProps)] := Prop;
           end;
       end;
-      // Realm-less envs own a heap that pools the env itself;
-      // Shutdown breaks the cycle before release (44.c.3).
-      EvalEnv.Shutdown;
+      // Only the fallback global env is ours: realm-less envs own a
+      // heap that pools the env itself, and Shutdown breaks the
+      // cycle before release (44.c.3). A caller's env stays rooted
+      // by its own frame.
+      if OwnEvalEnv then
+        EvalEnv.Shutdown;
       EvalEnv := nil;
       // Restore the escaped result object's edges wiped by heap teardown.
       if Assigned(ResObj) then

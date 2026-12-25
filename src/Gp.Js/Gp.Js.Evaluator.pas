@@ -88,6 +88,11 @@ type
     // Effective strict context of the code currently executing on
     // this thread (direct eval inherits it).
     class function CurrentStrictMode: Boolean; static;
+    // Caller environment of a syntactic `eval(...)` call currently
+    // executing on this thread (nil for indirect eval / no eval in
+    // progress): the eval builtin runs in it so its var declarations
+    // and assignments land in the caller's bindings.
+    class function CurrentEvalEnv: IGpJsEnvironment; static;
   end;
 
 function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
@@ -233,6 +238,7 @@ threadvar
   GThrowValue: TGpJsValue;
   GReturnPending: Boolean;
   GReturnValue: TGpJsValue;
+  GDirectEvalEnv: IGpJsEnvironment; // caller env of a running direct eval
 
 // 44.c.3: execution-environment lifetime is GC-pool ownership plus
 // explicit frame roots. Environments/scopes created during execution
@@ -366,6 +372,11 @@ end;
 class function TGpJsEvaluator.CurrentStrictMode: Boolean;
 begin
   Result := GStrictMode;
+end;
+
+class function TGpJsEvaluator.CurrentEvalEnv: IGpJsEnvironment;
+begin
+  Result := GDirectEvalEnv;
 end;
 
 // Cooperative execution deadline (host-armed on the current heap
@@ -1464,10 +1475,18 @@ begin
   Result.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
   Result.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
   // Ordinary (and generator) functions get a prototype object;
-  // arrows/methods/accessors/async functions do not.
+  // arrows/methods/accessors/async functions do not. The prototype
+  // carries a `constructor` backlink (writable, non-enumerable,
+  // configurable) so `new F().constructor === F` (PLAN 65.a: the
+  // comment-* negative-runtime tests check it on Test262Error).
   if (Node.Operator = '') or (Node.Operator = 'gen') then
+  begin
+    var FuncProto := TGpJsObject.Create;
+    FuncProto.DefineOwnProperty('constructor',
+      TGpJsValue.MakeObject(Result), True, False, True);
     Result.DefineOwnProperty('prototype',
-      TGpJsValue.MakeObject(TGpJsObject.Create), True, False, False);
+      TGpJsValue.MakeObject(FuncProto), True, False, False);
+  end;
   // 44.f: functions inherit Function.prototype (call/apply/bind).
   var FnProto := ResolveCtorPrototype(Env, 'Function');
   if FnProto <> nil then
@@ -1844,6 +1863,8 @@ var
   I, J, K: Integer;
   SuperChain: Boolean;
   ReceiverVal, SuperFuncVal, DummyRes, ClassFuncVal: TGpJsValue;
+  PrevEvalEnv: IGpJsEnvironment;
+  CallOk: Boolean;
 begin
   Value := TGpJsValue.MakeUndefined;
   Result := False;
@@ -2042,7 +2063,24 @@ begin
         Exit(FailTypeError('... is not a function'));
       if FuncObj.IsClass then
         Exit; // class constructors require new (staged TypeError)
-      if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
+      // Direct eval (PLAN 65.a): an innermost call whose callee is the
+      // unqualified identifier `eval` runs in the caller's variable
+      // environment; indirect eval (`var e = eval; e(...)`) keeps the
+      // global fallback in the eval builtin.
+      if (I = High(Segments)) and (Cur.Kind = gpJsNodeIdentifier) and
+        (Cur.Text = 'eval') then
+      begin
+        PrevEvalEnv := GDirectEvalEnv;
+        GDirectEvalEnv := Env;
+        try
+          CallOk := TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal);
+        finally
+          GDirectEvalEnv := PrevEvalEnv;
+        end;
+        if not CallOk then
+          Exit;
+      end
+      else if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
         Exit;
       Current := ResVal;
       ThisVal := TGpJsValue.MakeUndefined;
