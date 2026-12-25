@@ -12452,7 +12452,16 @@ begin
         Result := True;
         Exit;
       end;
-      Parsed := TGpJsParser.ParseProgram(V.StringValue);
+      // 65.c: a direct eval inheriting strictness from its caller
+      // is parsed strict, so strict early errors (e.g. `var public`)
+      // fire even without a directive in the eval code itself.
+      // Indirect eval (no caller env pushed) stays non-strict unless
+      // the eval code itself carries the directive.
+      var IsDirectEval := TGpJsEvaluator.CurrentEvalEnv <> nil;
+      if IsDirectEval and TGpJsEvaluator.CurrentStrictMode then
+        Parsed := TGpJsParser.ParseProgramStrict(V.StringValue)
+      else
+        Parsed := TGpJsParser.ParseProgram(V.StringValue);
       if not Parsed.IsOk then
       begin
         Result := Self.FailWithError('SyntaxError', Parsed.Error.Message);
@@ -12466,8 +12475,9 @@ begin
       // its own directive still runs strict when the caller is
       // strict.
       var ProgNode := Parsed.Value;
-      ProgNode.StrictMode := ProgNode.StrictMode or
-        TGpJsEvaluator.CurrentStrictMode;
+      if IsDirectEval then
+        ProgNode.StrictMode := ProgNode.StrictMode or
+          TGpJsEvaluator.CurrentStrictMode;
       var Ok := TGpJsEvaluator.ExecCompletion(ProgNode, EvalEnv, Completion);
       // The eval heap is torn down right after and ClearGCEdges wipes every
       // object's prototype and own properties. An object returned as the eval

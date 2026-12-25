@@ -53,6 +53,9 @@ language\types\reference\8.7.2-2-s.js	>
 language\types\reference\8.7.2-3-1-s.js	eval - a property named 'eval' is permitted
 language\types\reference\8.7.2-3-a-1gs-strict.js	>
 language\types\reference\8.7.2-3-a-2gs-strict.js	>
+language\types\reference\8.7.2-3-s-strict.js	>
+language\types\reference\8.7.2-4-s-strict.js	>
+language\types\reference\8.7.2-5-s-strict.js	>
 language\types\reference\8.7.2-6-s.js	>
 language\types\reference\8.7.2-7-s.js	>
 language\types\reference\8.7.2-8-s.js	>
@@ -471,16 +474,20 @@ language\directive-prologue\10.1.1-10-s.js	>
 language\directive-prologue\10.1.1-11-s.js	>
 language\directive-prologue\10.1.1-12-s.js	>
 language\directive-prologue\10.1.1-13-s.js	>
+language\directive-prologue\10.1.1-14-s.js	>
 language\directive-prologue\10.1.1-28-s.js	>
 language\directive-prologue\10.1.1-29-s.js	>
 language\directive-prologue\10.1.1-2gs.js	>
 language\directive-prologue\10.1.1-3-s.js	>
+language\directive-prologue\10.1.1-30-s.js	>
 language\directive-prologue\10.1.1-31-s.js	>
 language\directive-prologue\10.1.1-32-s.js	>
 language\directive-prologue\10.1.1-4-s.js	>
+language\directive-prologue\10.1.1-5-s.js	>
 language\directive-prologue\10.1.1-5gs.js	>
 language\directive-prologue\10.1.1-6-s.js	>
 language\directive-prologue\10.1.1-7-s.js	>
+language\directive-prologue\10.1.1-8-s.js	>
 language\directive-prologue\10.1.1-8gs.js	>
 language\directive-prologue\10.1.1-9-s.js	>
 language\directive-prologue\14.1-1-s.js	"'use strict' directive - correct usage"
@@ -547,6 +554,7 @@ built-ins\Boolean\S9.2_A5_T3.js	Any nonempty string convert to Boolean by explic
 built-ins\Boolean\S9.2_A6_T1.js	Different objects convert to Boolean by explicit transformation
 built-ins\Boolean\prop-desc.js	Property descriptor for Boolean
 built-ins\Boolean\prototype\S15.6.3.1_A2.js	Checking if varying the Boolean.prototype property fails
+built-ins\Boolean\prototype\S15.6.3.1_A3-strict.js	Checking if deleting the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.3.1_A4.js	Checking if enumerating the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.4_A2.js	Checking Object.prototype.isPrototypeOf(Boolean.prototype)
 built-ins\Boolean\prototype\constructor\S15.6.4.1_A1.js	Compare Boolean.prototype.constructor with Boolean

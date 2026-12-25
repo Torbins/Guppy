@@ -1165,6 +1165,21 @@ begin
   Result := True;
 end;
 
+// 65.c: strict-mode [[Set]] failure. A failed SetByKey leaves a
+// pending throw when a setter threw (preserved); otherwise strict
+// code throws a TypeError and sloppy code silently ignores it.
+// Returns False only when execution must stop (pending throw).
+function CheckSetResult(const AOk: Boolean; const AKey: TGpJsValue): Boolean;
+begin
+  if AOk then
+    Exit(True);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if GStrictMode then
+    Exit(FailTypeError('Cannot set property ''' + AKey.ToJsString + ''''));
+  Result := True;
+end;
+
 function GpJsMakeTypeErrorValue(const AMsg: string;
   out AResult: TGpJsValue): Boolean;
 begin
@@ -2396,7 +2411,14 @@ begin
             if not DelObj.TryGetOwnByKey(KeyVal, DelProp) then
               Value := TGpJsValue.MakeBoolean(True) // inherited/absent: nothing own to delete
             else if not DelProp.Configurable then
-              Value := TGpJsValue.MakeBoolean(False)
+            begin
+              if GStrictMode then
+              begin
+                FailTypeError('Cannot delete property ''' + KeyVal.ToJsString + '''');
+                Exit(False);
+              end;
+              Value := TGpJsValue.MakeBoolean(False);
+            end
             else
             begin
               DelObj.DeleteByKey(KeyVal);
@@ -3230,12 +3252,14 @@ begin
                   Exit(False);
                 DelObj.TypedArraySetNumber(TaIdx2, TaNum2);
               end
-              else
-              begin
-                DelObj.SetByKey(KeyVal, Right);
-                if GpJsHasPendingThrow then
-                  Exit(False);
-              end;
+              else if not CheckSetResult(DelObj.SetByKey(KeyVal, Right), KeyVal) then
+                Exit(False);
+            end
+            else if GStrictMode then
+            begin
+              // Strict [[Set]] on a primitive base is a TypeError.
+              FailTypeError('Cannot set properties of a primitive value');
+              Exit(False);
             end;
             Value := Right;
           end
@@ -3322,12 +3346,8 @@ begin
                   Exit(False);
                 DelObj.TypedArraySetNumber(TaIdxW, TaNumW);
               end
-              else
-              begin
-                DelObj.SetByKey(KeyVal, NewVal);
-                if GpJsHasPendingThrow then
-                  Exit(False);
-              end;
+              else if not CheckSetResult(DelObj.SetByKey(KeyVal, NewVal), KeyVal) then
+                Exit(False);
             end
             else if not AssignIdentifier(Env, Node.Children[0].Text, NewVal) then
               Exit(False);
@@ -3394,8 +3414,7 @@ begin
             Exit(False);
           if IsMemberU then
           begin
-            DelObj.SetByKey(KeyVal, NewBig);
-            if GpJsHasPendingThrow then
+            if not CheckSetResult(DelObj.SetByKey(KeyVal, NewBig), KeyVal) then
               Exit(False);
           end
           else if not AssignIdentifier(Env, Target.Text, NewBig) then
@@ -3417,12 +3436,9 @@ begin
             var TaIdxW2: Int64;
             if TypedElementIndex(DelObj, KeyVal, TaIdxW2) then
               DelObj.TypedArraySetNumber(TaIdxW2, NewNum)
-            else
-            begin
-              DelObj.SetByKey(KeyVal, TGpJsValue.MakeNumber(NewNum));
-              if GpJsHasPendingThrow then
-                Exit(False);
-            end;
+            else if not CheckSetResult(DelObj.SetByKey(KeyVal,
+              TGpJsValue.MakeNumber(NewNum)), KeyVal) then
+              Exit(False);
           end
           else if not AssignIdentifier(Env, Target.Text, TGpJsValue.MakeNumber(NewNum)) then
             Exit(False);
@@ -3606,8 +3622,7 @@ begin
           Exit;
         if not TryAsJsObject(Val, Obj) then
           Exit;
-        Obj.SetByKey(KeyVal, ASrc);
-        if GpJsHasPendingThrow then
+        if not CheckSetResult(Obj.SetByKey(KeyVal, ASrc), KeyVal) then
           Exit;
         Result := True;
       end;
@@ -4155,10 +4170,12 @@ begin
       Completion := ThrowString('Member assignment on non-object (staged)');
       Exit;
     end;
-    BaseObj.SetByKey(KeyVal, AValue);
-    var PendingVal2: TGpJsValue;
-    if GpJsTakePendingThrow(PendingVal2) then
-      Completion := TGpJsCompletion.Throw(PendingVal2);
+    if not CheckSetResult(BaseObj.SetByKey(KeyVal, AValue), KeyVal) then
+    begin
+      var PendingVal2: TGpJsValue;
+      if GpJsTakePendingThrow(PendingVal2) then
+        Completion := TGpJsCompletion.Throw(PendingVal2);
+    end;
     Exit;
   end;
   Completion := ThrowString('Invalid for-in/of target');

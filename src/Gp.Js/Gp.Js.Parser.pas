@@ -137,6 +137,11 @@ type
     // 65.b: module goal: import/export allowed at the top level and
     // the code is strict. Linking/execution stays staged (43.f).
     class function ParseModule(const Source: string): TGpJsParseResult; static;
+    // 65.c: script goal parsed as strict from the outset (a direct
+    // eval inheriting strictness from its caller): strict reserved
+    // words and other strict early errors apply even when the eval
+    // code itself has no 'use strict' directive.
+    class function ParseProgramStrict(const Source: string): TGpJsParseResult; static;
   end;
 
 implementation
@@ -3338,7 +3343,7 @@ begin
 end;
 
 function ParseProgramGoal(const Source: string;
-  const AIsModule: Boolean): TGpJsParseResult;
+  const AIsModule, AInheritStrict: Boolean): TGpJsParseResult;
 var
   Lexed: TGpJsLexResult;
   S: TGpJsParseState;
@@ -3352,7 +3357,7 @@ begin
   end;
   S := Default(TGpJsParseState);
   S.GoalModule := AIsModule;
-  S.StrictMode := AIsModule; // module code is strict
+  S.StrictMode := AIsModule or AInheritStrict; // module / inherited-strict code is strict
   S.Tokens := Lexed.Value;
   if Length(S.Tokens) > 0 then
     Prog := NewStmt(gpJsNodeProgram, S.Tokens[0])
@@ -3383,12 +3388,17 @@ end;
 
 class function TGpJsParser.ParseProgram(const Source: string): TGpJsParseResult;
 begin
-  Result := ParseProgramGoal(Source, False);
+  Result := ParseProgramGoal(Source, False, False);
 end;
 
 class function TGpJsParser.ParseModule(const Source: string): TGpJsParseResult;
 begin
-  Result := ParseProgramGoal(Source, True);
+  Result := ParseProgramGoal(Source, True, False);
+end;
+
+class function TGpJsParser.ParseProgramStrict(const Source: string): TGpJsParseResult;
+begin
+  Result := ParseProgramGoal(Source, False, True);
 end;
 
 end.
