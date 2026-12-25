@@ -16,7 +16,8 @@ unit Gp.Net.Sink.HttpClient;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Diagnostics, System.Net.HttpClient, System.Net.URLClient,
+  System.SysUtils, System.Classes, System.Diagnostics, System.Generics.Collections,
+  System.Net.HttpClient, System.Net.URLClient,
   Gp.Base, Gp.Url, Gp.Net;
 
 type
@@ -54,22 +55,21 @@ type
     function TimedOut: Boolean;
   end;
 
-implementation
-
-uses
-  System.Generics.Collections,
-  System.NetConsts,
-  Gp.TextEncoding;
-
-type
-  { Write-only capture stream: THTTPClient writes the response body here
-    incrementally during Execute. Each Write is stored as one chunk;
-    a cancelled token aborts the download by raising. }
+  { Capture stream: THTTPClient writes the response body here
+    incrementally during Execute. Each appended Write is stored as one
+    chunk for streaming replay; a cancelled token aborts the download
+    by raising. Backed by a TMemoryStream because the WinHTTP transport
+    also seeks (rewinds to 0) and resizes (pre-sizes / truncates) the
+    destination stream - a strictly sequential stream fails every real
+    https: load (e.g. https://google.com) with EStreamError. }
   TGpForwardingStream = class(TStream)
   strict private
     FCancellation: TGpCancellation;
+    FData: TMemoryStream;
     FChunks: TList<TBytes>;
-    FTotal: Int64;
+    { High-water mark of bytes actually written; a pre-sized stream has
+      Size > FWritten until the transport writes over the padding. }
+    FWritten: Int64;
   public
     constructor Create(const ACancellation: TGpCancellation);
     destructor Destroy; override;
@@ -79,20 +79,30 @@ type
     function Read(var ABuffer; ACount: NativeInt): NativeInt; override;
     function Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64; override;
     procedure SetSize(const ANewSize: Int64); override;
+    function GetSize: Int64; override;
+    function GetTotal: Int64;
     property Chunks: TList<TBytes> read FChunks;
-    property Total: Int64 read FTotal;
+    property Total: Int64 read GetTotal;
   end;
+
+implementation
+
+uses
+  System.NetConsts,
+  Gp.TextEncoding;
 
 constructor TGpForwardingStream.Create(const ACancellation: TGpCancellation);
 begin
   inherited Create;
   FCancellation := ACancellation;
+  FData := TMemoryStream.Create;
   FChunks := TList<TBytes>.Create;
 end;
 
 destructor TGpForwardingStream.Destroy;
 begin
   FChunks.Free;
+  FData.Free;
   inherited;
 end;
 
@@ -102,12 +112,18 @@ var
 begin
   if (FCancellation <> nil) and FCancellation.IsCancelled then
     raise Exception.Create('Request cancelled');
-  SetLength(Chunk, ACount);
-  if ACount > 0 then
+  { Only appends count as new chunks; an overwrite of already-written
+    bytes (the transport re-writing after a rewind) must not replay
+    the same bytes twice. }
+  if (ACount > 0) and (FData.Position = FWritten) then
+  begin
+    SetLength(Chunk, ACount);
     Move(ABuffer, Chunk[0], ACount);
-  FChunks.Add(Chunk);
-  Inc(FTotal, ACount);
-  Result := ACount;
+    FChunks.Add(Chunk);
+  end;
+  Result := FData.Write(ABuffer, ACount);
+  if FData.Position > FWritten then
+    FWritten := FData.Position;
 end;
 
 function TGpForwardingStream.Write(const ABuffer; ACount: NativeInt): NativeInt;
@@ -117,34 +133,54 @@ end;
 
 function TGpForwardingStream.Read(var ABuffer; ACount: Longint): Longint;
 begin
-  raise EStreamError.Create('TGpForwardingStream is write-only');
+  Result := FData.Read(ABuffer, ACount);
 end;
 
 function TGpForwardingStream.Read(var ABuffer; ACount: NativeInt): NativeInt;
 begin
-  raise EStreamError.Create('TGpForwardingStream is write-only');
+  Result := FData.Read(ABuffer, ACount);
 end;
 
 function TGpForwardingStream.Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64;
-var
-  Target: Int64;
 begin
-  case AOrigin of
-    soBeginning: Target := AOffset;
-    soCurrent: Target := FTotal + AOffset;
-    soEnd: Target := FTotal + AOffset;
-  else
-    Target := FTotal;
-  end;
-  if Target <> FTotal then
-    raise EStreamError.Create('TGpForwardingStream is sequential write-only');
-  Result := FTotal;
+  Result := FData.Seek(AOffset, AOrigin);
 end;
 
 procedure TGpForwardingStream.SetSize(const ANewSize: Int64);
 begin
-  if ANewSize <> FTotal then
-    raise EStreamError.Create('TGpForwardingStream is sequential write-only');
+  { Truncating drops the bytes it removes, and with them any chunk
+    fully beyond the new size; growing only pre-sizes. }
+  if ANewSize < FData.Size then
+  begin
+    while (FChunks.Count > 0) and (FData.Size - Length(FChunks[FChunks.Count - 1]) >= ANewSize) do
+      FChunks.Delete(FChunks.Count - 1);
+    if (FChunks.Count > 0) and (FData.Size - Length(FChunks[FChunks.Count - 1]) < ANewSize) then
+    begin
+      { Partially retained chunk: trim it to the surviving prefix. }
+      var Keep := ANewSize - (FData.Size - Length(FChunks[FChunks.Count - 1]));
+      if Keep <= 0 then
+        FChunks.Delete(FChunks.Count - 1)
+      else if Keep < Length(FChunks[FChunks.Count - 1]) then
+      begin
+        var Last := FChunks[FChunks.Count - 1];
+        SetLength(Last, Integer(Keep));
+        FChunks[FChunks.Count - 1] := Last;
+      end;
+    end;
+  end;
+  FData.SetSize(ANewSize);
+  if FWritten > ANewSize then
+    FWritten := ANewSize;
+end;
+
+function TGpForwardingStream.GetSize: Int64;
+begin
+  Result := FData.Size;
+end;
+
+function TGpForwardingStream.GetTotal: Int64;
+begin
+  Result := FData.Size;
 end;
 
 const
