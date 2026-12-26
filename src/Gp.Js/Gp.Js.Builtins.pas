@@ -2179,6 +2179,7 @@ begin
 
   // BigInt
   FBigIntProto := TGpJsObject.Create;
+  FBigIntProto.SetInternalValue(TGpJsValue.MakeBigInt64(0));
   FBigIntCtor := NativeObj('BigInt',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
@@ -2371,6 +2372,10 @@ begin
 
   // ---- String ----
   FStringProto := TGpJsObject.Create;
+  // String.prototype is a String exotic object with [[StringData]] ''.
+  FStringProto.SetInternalValue(TGpJsValue.MakeString(''));
+  FStringProto.DefineOwnProperty('length', TGpJsValue.MakeNumber(0),
+    False, False, False);
   FStringCtor := NativeObj('String',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
@@ -3525,6 +3530,7 @@ begin
 
   // ---- Number ----
   FNumberProto := TGpJsObject.Create;
+  FNumberProto.SetInternalValue(TGpJsValue.MakeNumber(0));
   FNumberCtor := NativeObj('Number',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
@@ -3770,6 +3776,7 @@ begin
 
   // ---- Boolean ----
   FBooleanProto := TGpJsObject.Create;
+  FBooleanProto.SetInternalValue(TGpJsValue.MakeBoolean(False));
   FBooleanCtor := NativeObj('Boolean',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean

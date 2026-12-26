@@ -376,6 +376,7 @@ language\global-code\S10.4.1_A1_T1.js	>
 language\global-code\S10.4.1_A1_T2.js	Checking if deleting variable x, that is defined as x = 1, fails
 language\global-code\block-decl-strict-strict.js	AnnexB extension not honored in strict mode (Block statement in the global scope containing a function declaration)
 language\global-code\decl-func-dup.js	>
+language\global-code\decl-func.js	Declaration of function where permissible
 language\global-code\decl-lex-configurable-global.js	Lexical declarations "shadow" configurable global properties
 language\global-code\decl-lex-deletion.js	Globally-declared lexical bindings cannot be deleted
 language\global-code\decl-lex-restricted-global.js	Lexical declaration collides with existing "restricted global"
@@ -556,11 +557,14 @@ built-ins\Boolean\S9.2_A5_T1.js	"\\"\\" is converted to Boolean by explicit tran
 built-ins\Boolean\S9.2_A5_T3.js	Any nonempty string convert to Boolean by explicit transformation
 built-ins\Boolean\S9.2_A6_T1.js	Different objects convert to Boolean by explicit transformation
 built-ins\Boolean\prop-desc.js	Property descriptor for Boolean
+built-ins\Boolean\prototype\S15.6.3.1_A1.js	Checking Boolean.prototype property
 built-ins\Boolean\prototype\S15.6.3.1_A2.js	Checking if varying the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.3.1_A3-strict.js	Checking if deleting the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.3.1_A4.js	Checking if enumerating the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.4_A2.js	Checking Object.prototype.isPrototypeOf(Boolean.prototype)
 built-ins\Boolean\prototype\constructor\S15.6.4.1_A1.js	Compare Boolean.prototype.constructor with Boolean
+built-ins\Boolean\prototype\toString\S15.6.4.2_A1_T1.js	no arguments
+built-ins\Boolean\prototype\toString\S15.6.4.2_A1_T2.js	with some argument
 built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T1.js	transferring to the String objects
 built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T2.js	transferring to the Number objects
 built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T3.js	transferring to the Date objects
@@ -568,6 +572,8 @@ built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T4.js	transferring to the Obje
 built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T5.js	transferring to the other objects
 built-ins\Boolean\prototype\toString\length.js	>
 built-ins\Boolean\prototype\toString\name.js	>
+built-ins\Boolean\prototype\valueOf\S15.6.4.3_A1_T1.js	no arguments
+built-ins\Boolean\prototype\valueOf\S15.6.4.3_A1_T2.js	calling with argument
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T1.js	transferring to the String objects
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T2.js	transferring to the Number objects
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T3.js	transferring to the Date objects

@@ -4660,14 +4660,15 @@ begin
         var FnVal := TGpJsValue.MakeObject(FnObj);
         Env.Define(Node.Text, FnVal);
         // Program-level function declarations also create a global
-        // object property (writable, non-enumerable, configurable).
+        // object property (CreateGlobalFunctionBinding: writable,
+        // enumerable, non-configurable).
         var FnGO: IGpJsObject;
         if IsGlobalProgramEnv(Env) and GlobalObjectOf(Env, FnGO) then
         begin
           if FnGO.HasOwn(Node.Text) then
             FnGO.SetByKey(TGpJsValue.MakeString(Node.Text), FnVal)
           else
-            FnGO.DefineOwnProperty(Node.Text, FnVal, True, False, True);
+            FnGO.DefineOwnProperty(Node.Text, FnVal, True, True, False);
           // Mirror mark so assignments to the name update the property (48).
           if Env.Scope <> nil then
             Env.Scope.MarkGlobalVar(Node.Text);
