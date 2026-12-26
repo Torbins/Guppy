@@ -596,7 +596,8 @@ var
 begin
   if not ((Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = ')')) then
   begin
-    repeat
+    while not S.Failed do
+    begin
       if MatchPunctuator(S, '...') then
       begin
         SpreadTok := S.Tokens[S.Index - 1];
@@ -612,7 +613,13 @@ begin
         AppendChildInline(ACallNode, ParseAssignment(S));
       if S.Failed then
         Exit;
-    until not MatchPunctuator(S, ',');
+      if not MatchPunctuator(S, ',') then
+        Break;
+      // Trailing comma in a call argument list is legal.
+      if (Current(S).Kind = gpJsTokenPunctuator) and
+        (Current(S).Text = ')') then
+        Break;
+    end;
   end;
   ExpectPunctuator(S, ')');
 end;
@@ -766,7 +773,8 @@ begin
   begin
     if not ((Current(S).Kind = gpJsTokenPunctuator) and (Current(S).Text = ')')) then
     begin
-      repeat
+      while not S.Failed do
+      begin
         if MatchPunctuator(S, '...') then
         begin
           var SpreadNode := MakeNode(gpJsNodeSpread);
@@ -777,7 +785,13 @@ begin
           AppendChildInline(NewNode, ParseAssignment(S));
         if S.Failed then
           Exit;
-      until not MatchPunctuator(S, ',');
+        if not MatchPunctuator(S, ',') then
+          Break;
+        // Trailing comma in a new argument list is legal.
+        if (Current(S).Kind = gpJsTokenPunctuator) and
+          (Current(S).Text = ')') then
+          Break;
+      end;
     end;
     if not ExpectPunctuator(S, ')') then
       Exit;
@@ -1918,7 +1932,8 @@ begin
     Exit;
   if MatchPunctuator(S, ')') then
     Exit;
-  repeat
+  while not S.Failed do
+  begin
     T := Current(S);
     Param := NewStmt(gpJsNodeParam, T);
     IsRest := MatchPunctuator(S, '...');
@@ -1964,7 +1979,12 @@ begin
     end;
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)] := Param;
-  until not MatchPunctuator(S, ',');
+    if not MatchPunctuator(S, ',') then
+      Break;
+    // Trailing comma in a formal parameter list is legal.
+    if CurrentIsPunctuator(S, ')') then
+      Break;
+  end;
   if not S.Failed then
     ExpectPunctuator(S, ')');
 end;

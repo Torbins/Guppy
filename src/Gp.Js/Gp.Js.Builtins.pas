@@ -1152,7 +1152,7 @@ begin
       if Fn = nil then
         Exit(False);
       AResult := TGpJsValue.MakeObject(Fn);
-    end, 2);
+    end, 1);
   FnCtorObj.SetConstructible(True);
   FFunctionCtor := FnCtorObj;
   FnCtorObj.TrySetPrototype(FFunctionProto);
@@ -1220,6 +1220,13 @@ begin
   end;
 end;
 
+// [[ErrorData]] marker (65.f): set only on objects created by the
+// Error constructors, never on Error.prototype itself, so
+// Object.prototype.toString brands prototypes "Object".
+type
+  TJsErrorData = class(TGpJsInternalData)
+  end;
+
 procedure TGpJsBuiltins.InstallObject;
 var
   ProtoObj: IGpJsObject;
@@ -1257,22 +1264,22 @@ begin
       Brand := '';
       if O <> nil then
       begin
+        // Get(@@toStringTag): a throwing getter is abrupt; a
+        // non-string tag falls back to the internal-slot brand.
         if O.TryGetByKey(GpJsWellKnownSymbol('toStringTag'), Tag) then
         begin
-          if not Tag.IsUndefined then
-          begin
-            if not JsToString(Tag, S) then
-              Exit(False);
-            Brand := S;
-          end;
-        end;
+          if Tag.IsString then
+            Brand := Tag.StringValue;
+        end
+        else if GpJsHasPendingThrow then
+          Exit(False);
         if Brand = '' then
         begin
           if O.IsArrayBrand then
             Brand := 'Array'
           else if TryAsFunc(Ov, F) then
             Brand := 'Function'
-          else if ProtoChainHas(O, Self.FErrorProto) then
+          else if O.GetInternalData is TJsErrorData then
             Brand := 'Error'
           else if ProtoChainHas(O, Self.FDateProto) then
             Brand := 'Date'
@@ -6448,6 +6455,34 @@ const
     'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
     'AggregateError'];
 
+// InstallErrorCause (O, options): if options is an Object with a
+// "cause" property (HasProperty, then Get), define an own
+// non-enumerable data property "cause" on O. Abrupt Has/Get
+// completions propagate. Unit-level (not nested) so the native
+// constructor closures below may call it (E2555 otherwise).
+function InstallErrorCause(const Obj: IGpJsObject;
+  const Options: TGpJsValue): Boolean;
+var
+  OptObj: IGpJsObject;
+  Cause: TGpJsValue;
+begin
+  Result := True;
+  if not TryAsObj(Options, OptObj) then
+    Exit;
+  if not OptObj.Has('cause') then
+    Exit;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  Cause := TGpJsValue.MakeUndefined;
+  if not OptObj.TryGet('cause', Cause) then
+  begin
+    if GpJsHasPendingThrow then
+      Exit(False);
+    Cause := TGpJsValue.MakeUndefined;
+  end;
+  Obj.DefineOwnProperty('cause', Cause, True, False, True);
+end;
+
 procedure TGpJsBuiltins.InstallErrors;
 
   procedure AddErrorSubclass(const AName: string;
@@ -6468,6 +6503,7 @@ procedure TGpJsBuiltins.InstallErrors;
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
         Obj := NewPlainObject(SubProto);
+        Obj.SetInternalData(TJsErrorData.Create);
         if AIsAggregate then
         begin
           // AggregateError(errors, message)
@@ -6500,6 +6536,8 @@ procedure TGpJsBuiltins.InstallErrors;
             Obj.DefineOwnProperty('message', TGpJsValue.MakeString(Msg),
               True, False, True);
           end;
+          if not InstallErrorCause(Obj, ArgAt(AArgs, 2)) then
+            Exit(False);
         end
         else
         begin
@@ -6511,13 +6549,16 @@ procedure TGpJsBuiltins.InstallErrors;
             Obj.DefineOwnProperty('message', TGpJsValue.MakeString(Msg),
               True, False, True);
           end;
+          if not InstallErrorCause(Obj, ArgAt(AArgs, 1)) then
+            Exit(False);
         end;
         AResult := TGpJsValue.MakeObject(Obj);
-      end, 1);
+      end, Ord(AIsAggregate) + 1);
     SubCtor.SetConstructible(True);
     FinishCtor(SubCtor, SubProto, FErrorProto);
     SubCtor.TrySetPrototype(FErrorCtor);
     DefData(SubProto, 'name', TGpJsValue.MakeString(AName), True, False, True);
+    DefData(SubProto, 'message', TGpJsValue.MakeString(''), True, False, True);
     SetLength(FErrorSubclassVals, Length(FErrorSubclassVals) + 1);
     FErrorSubclassVals[High(FErrorSubclassVals)] :=
       TGpJsValue.MakeObject(SubCtor);
@@ -6537,6 +6578,7 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
       Obj := NewPlainObject(Self.FErrorProto);
+      Obj.SetInternalData(TJsErrorData.Create);
       if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
       begin
         if not JsToString(ArgAt(AArgs, 0), Msg) then
@@ -6544,6 +6586,8 @@ begin
         Obj.DefineOwnProperty('message', TGpJsValue.MakeString(Msg),
           True, False, True);
       end;
+      if not InstallErrorCause(Obj, ArgAt(AArgs, 1)) then
+        Exit(False);
       AResult := TGpJsValue.MakeObject(Obj);
     end, 1, True, FFunctionProto);
   FinishCtor(FErrorCtor, FErrorProto, FObjectProto);
@@ -6562,15 +6606,30 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(AThis, O) then
         Exit(False);
+      // Get(name)/Get(message) abrupt completions propagate; a
+      // missing property (TryGet False, no pending throw) reads
+      // as undefined.
       NameStr := 'Error';
-      if O.TryGet('name', NameVal) and (not NameVal.IsUndefined) then
-        if not JsToString(NameVal, NameStr) then
-          Exit(False);
+      if O.TryGet('name', NameVal) then
+      begin
+        if not NameVal.IsUndefined then
+          if not JsToString(NameVal, NameStr) then
+            Exit(False);
+      end
+      else if GpJsHasPendingThrow then
+        Exit(False);
       MsgStr := '';
-      if O.TryGet('message', MsgVal) and (not MsgVal.IsUndefined) then
-        if not JsToString(MsgVal, MsgStr) then
-          Exit(False);
-      if MsgStr = '' then
+      if O.TryGet('message', MsgVal) then
+      begin
+        if not MsgVal.IsUndefined then
+          if not JsToString(MsgVal, MsgStr) then
+            Exit(False);
+      end
+      else if GpJsHasPendingThrow then
+        Exit(False);
+      if NameStr = '' then
+        AResult := TGpJsValue.MakeString(MsgStr)
+      else if MsgStr = '' then
         AResult := TGpJsValue.MakeString(NameStr)
       else
         AResult := TGpJsValue.MakeString(NameStr + ': ' + MsgStr);

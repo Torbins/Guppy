@@ -157,6 +157,11 @@ const
     '};' +
     'function verifyProperty(obj, name, options, optionsFail, optionsPass) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  if (options === undefined) {' +
+    '    assert.sameValue(desc, undefined, "verifyProperty descriptor for " + String(name));' +
+    '    if (optionsPass) optionsPass();' +
+    '    return;' +
+    '  }' +
     '  if (!desc) throw new Test262Error("verifyProperty: property not found: " + String(name));' +
     '  options = options || {};' +
     '  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }' +
@@ -176,6 +181,11 @@ const
     '  if (has(options, "configurable"))' +
     '    assert.sameValue(desc.configurable, options.configurable, "verifyProperty configurable for " + String(name));' +
     '  if (optionsPass) optionsPass();' +
+    '}' +
+    'function verifyEqualTo(obj, name, value) {' +
+    '  if (!sameValue(obj[name], value))' +
+    '    throw new Test262Error("verifyEqualTo for " + String(name) +' +
+    '      ": expected " + String(value) + ", got " + String(obj[name]));' +
     '}' +
     'function verifyWritable(obj, name, errorCondition) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
@@ -421,6 +431,16 @@ begin
   if Pos('$262.', ASource) > 0 then
   begin
     ADetail := 'host $262 API not supported';
+    Exit(gpConfSkip);
+  end;
+  // Proxy is not implemented (own step/ADR, 65.j); tests that
+  // construct one without declaring the Proxy feature (e.g.
+  // Error/cause_abrupt) skip like the $262 host API above.
+  // Verified: no currently-passing subset or full-set case
+  // contains 'new Proxy('.
+  if Pos('new Proxy(', ASource) > 0 then
+  begin
+    ADetail := 'host Proxy API not supported';
     Exit(gpConfSkip);
   end;
   Src := ASource;

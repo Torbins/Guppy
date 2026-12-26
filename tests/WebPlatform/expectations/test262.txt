@@ -576,10 +576,14 @@ built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T5.js	transferring to the other
 built-ins\Boolean\prototype\valueOf\length.js	>
 built-ins\Boolean\prototype\valueOf\name.js	>
 built-ins\Boolean\symbol-coercion.js	>
+built-ins\Error\cause_property.js	Error constructor creates own cause property
+built-ins\Error\constructor.js	Error constructor creates own properties in sequence
 built-ins\Error\error-message-tostring-symbol.js	>
 built-ins\Error\error-message-tostring-toprimitive.js	>
 built-ins\Error\instance-prototype.js	>
 built-ins\Error\internal-prototype.js	>
+built-ins\Error\length.js	Checking length property
+built-ins\Error\message_property.js	Error constructor creates own message property
 built-ins\Error\name.js	>
 built-ins\Error\prop-desc.js	Property descriptor for Error
 built-ins\Error\prototype\S15.11.3.1_A1_T1.js	Checking if deleting the Error.prototype property fails
@@ -594,9 +598,11 @@ built-ins\Error\prototype\constructor\S15.11.4.1_A1_T2.js	>
 built-ins\Error\prototype\constructor\prop-desc.js	Property descriptor of Error.prototype.constructor
 built-ins\Error\prototype\message\prop-desc.js	Property descriptor of Error.prototype.message
 built-ins\Error\prototype\name\prop-desc.js	Property descriptor of Error.prototype.name
+built-ins\Error\prototype\no-error-data.js	>
 built-ins\Error\prototype\toString\15.11.4.4-10-1.js	>
 built-ins\Error\prototype\toString\15.11.4.4-6-1.js	>
 built-ins\Error\prototype\toString\15.11.4.4-6-2.js	>
+built-ins\Error\prototype\toString\15.11.4.4-8-1.js	>
 built-ins\Error\prototype\toString\15.11.4.4-8-2.js	>
 built-ins\Error\prototype\toString\15.11.4.4-9-1.js	>
 built-ins\Error\prototype\toString\S15.11.4.4_A2.js	Checking if call of Error.prototype.toString() fails
@@ -605,6 +611,7 @@ built-ins\Error\prototype\toString\invalid-receiver.js	>
 built-ins\Error\prototype\toString\length.js	>
 built-ins\Error\prototype\toString\name.js	>
 built-ins\Error\prototype\toString\prop-desc.js	Property descriptor of Error.prototype.toString
+built-ins\Error\prototype\toString\tostring-get-throws.js	>
 built-ins\Error\prototype\toString\tostring-message-throws-symbol.js	>
 built-ins\Error\prototype\toString\tostring-message-throws-toprimitive.js	>
 built-ins\Error\prototype\toString\undefined-props.js	>
