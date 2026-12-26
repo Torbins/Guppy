@@ -527,6 +527,20 @@ begin
     ExecOk('mo.disconnect(); moHost.appendChild(document.createElement(''u''));');
     CheckStr('moLog', '11', 'disconnect stops delivery');
 
+    // Replacing markup detaches the original node but keeps JS references alive.
+    ExecOk('var replacedSpan = moHost.querySelector(''span'');' +
+      ' replacedSpan.outerHTML = ''<strong id="replacement">new</strong>'';' +
+      ' var replacementRecords = mo2.takeRecords();');
+    CheckBool('replacedSpan.parentNode === null', True, 'outerHTML detaches the old node');
+    CheckStr('replacedSpan.textContent', 'x', 'detached node keeps its subtree');
+    CheckStr('document.getElementById(''replacement'').textContent', 'new',
+      'outerHTML inserts the replacement');
+    CheckBool('replacementRecords.some(function(record) {' +
+      ' return record.removedNodes[0] === replacedSpan; })',
+      True, 'takeRecords returns the detached node');
+    ExecOk('mo2.disconnect();' +
+      ' document.getElementById(''replacement'').outerHTML = '''';');
+
     // ---- customElements registry ----
     CheckBool('(function() { var C = function() {}; ' +
       ' customElements.define(''x-foo'', C);' +

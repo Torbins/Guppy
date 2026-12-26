@@ -296,9 +296,8 @@ type
     FCache: TDictionary<TObject, TGpWeak<IGpJsObject>>;
     FListeners: TArray<TListenerRec>;
     FObservers: TArray<TObserverRec>;
-    FTakenNodes: TArray<TGpNode>;
     FPendingAttrs: TArray<TGpAttr>;
-    FJsOwnedRoots: TArray<TGpNode>; // parentless JS-created roots (see TrackOwnedRoot)
+    FJsOwnedRoots: TArray<TGpNode>; // detached roots owned by the bindings
     FHistoryUrls: TArray<string>;
     FHistoryStates: TArray<TGpJsValue>;
     FHistoryIndex: Integer;
@@ -843,10 +842,6 @@ begin
     if ORec.Observer <> nil then
       ORec.Observer.Disconnect;
   FObservers := nil;
-  for N in FTakenNodes do
-    if (N <> nil) and (N.Parent = nil) and (N.Kind <> gpNodeDocument) then
-      N.Free;
-  FTakenNodes := nil;
   for N in FJsOwnedRoots do
     if (N <> nil) and (N.Parent = nil) and (N.Kind <> gpNodeDocument) then
       N.Free;
@@ -1643,7 +1638,13 @@ begin
     else if N = 'innerHTML' then
       Node.InnerHTML := S
     else if N = 'outerHTML' then
-      Node.OuterHTML := S
+    begin
+      if (Node.Parent <> nil) and (Node.Parent.Kind <> gpNodeDocument) then
+      begin
+        Node.OuterHTML := S;
+        TrackOwnedRoot(Node);
+      end;
+    end
     else if N = 'data' then
       Node.Data := S;
   end;
@@ -5525,8 +5526,6 @@ begin
       Records: TGpMutationRecords;
       R: TGpMutationRecord;
       N: TGpNode;
-      Found: Boolean;
-      I: Integer;
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := ObserverHolderOf(AThis, H);
@@ -5537,35 +5536,9 @@ begin
       for R in Records do
       begin
         for N in R.AddedNodes do
-        begin
-          if (N <> nil) and (N.Parent = nil) then
-          begin
-            Found := False;
-            for I := 0 to High(FTakenNodes) do
-              if FTakenNodes[I] = N then
-                Found := True;
-            if not Found then
-            begin
-              SetLength(FTakenNodes, Length(FTakenNodes) + 1);
-              FTakenNodes[High(FTakenNodes)] := N;
-            end;
-          end;
-        end;
+          TrackOwnedRoot(N);
         for N in R.RemovedNodes do
-        begin
-          if (N <> nil) and (N.Parent = nil) then
-          begin
-            Found := False;
-            for I := 0 to High(FTakenNodes) do
-              if FTakenNodes[I] = N then
-                Found := True;
-            if not Found then
-            begin
-              SetLength(FTakenNodes, Length(FTakenNodes) + 1);
-              FTakenNodes[High(FTakenNodes)] := N;
-            end;
-          end;
-        end;
+          TrackOwnedRoot(N);
       end;
     end, 0);
 
