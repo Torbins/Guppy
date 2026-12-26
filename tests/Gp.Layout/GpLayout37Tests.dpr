@@ -203,6 +203,26 @@ begin
   Check(Root.LineCount = 2, '37b br forces second line');
   CheckNear(Root.LineRect(0).Height, 30, '37b declared line-height');
 
+  Root := LayoutDoc(
+    '<div id="root"><main><p>First line<br>Second line</p></main></div>',
+    '#root { display: block; width: 800px; margin: 0; line-height: 1.5; }' +
+    'main { display: block; width: calc(100% - 335px); box-sizing: border-box; padding: 0 15px; }' +
+    'p { display: block; font-size: 20px; margin: 0; }');
+  CheckNear(Root.Child(0).Rect.Width, 465, 'mixed calc width uses the containing block');
+  CheckNear(Root.Child(0).Child(0).Rect.Width, 435, 'paragraph fills the calculated content width');
+  CheckNear(Root.Child(0).Child(0).LineRect(0).Height, 30, 'inherited line-height uses the paragraph font');
+  CheckNear(Root.Child(0).Child(0).LineRect(1).Top - Root.Child(0).Child(0).LineRect(0).Top,
+    30, 'unitless line-height spaces consecutive lines');
+
+  Root := LayoutDoc(
+    '<div id="root"><div></div><div></div></div>',
+    '#root { display: flex; width: 600px; }' +
+    '#root > div { display: block; flex-grow: 0; flex-shrink: 0; }' +
+    '#root > div:first-child { width: clamp(100px, calc(50% - 40px), 300px); }' +
+    '#root > div:last-child { width: min(75%, 280px); }');
+  CheckNear(Root.Child(0).Rect.Width, 260, 'flex item width resolves mixed percentage math');
+  CheckNear(Root.Child(1).Rect.Width, 280, 'flex item width respects min with a percentage');
+
   // vertical-align: tall replaced atom raises the line; text baseline-aligns to bottom
   Root := LayoutDoc(
     '<div id="root">x<img class="i"></div>',

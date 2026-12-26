@@ -1172,7 +1172,7 @@ begin
     Result := N;
 end;
 
-// width value: px (or bare number) or staged percentage of containing width; 'auto'/empty/none/medium/thin/thick -> Default
+// Resolve against the containing size once it is known.
 function WidthPx(const S: TGpComputedStyle; const Name: string; const Base, Default: Double): Double;
 var
   V, NumStr: string;
@@ -1193,7 +1193,10 @@ begin
   // strip trailing 'px'
   if (Length(V) >= 2) and (Copy(AsciiLower(V), Length(V) - 1, 2) = 'px') then V := Trim(Copy(V, 1, Length(V) - 2));
   Val(V, N, Code);
-  if Code = 0 then Result := N;
+  if Code = 0 then
+    Result := N
+  else if (Pos('(', V) > 0) and TGpStyle.TryResolveLengthPercentage(V, Base, N) then
+    Result := N;
 end;
 
 function BorderWidthPx(const S: TGpComputedStyle; const Side: string): Double;
@@ -3284,7 +3287,7 @@ begin
   end
   else if WidthDecl then
   begin
-    ContentW := WidthPx(S, 'width', AContainingWidth, 0); // px or staged % of containing width
+    ContentW := WidthPx(S, 'width', AContainingWidth, 0);
     if BorderBox then
       ContentW := ContentW - PL - PR - BL - BR; // border-box: width = content + padding + border
   end

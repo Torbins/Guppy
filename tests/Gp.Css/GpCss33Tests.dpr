@@ -181,6 +181,7 @@ var
   Doc: TGpDocument;
   P, Span: TGpElement;
   Sheet: TGpCssStyleSheet;
+  Px: Double;
 
   function StyleProp(const E: TGpElement; const AProp: string): string;
   begin
@@ -220,6 +221,21 @@ begin
       Check(StyleProp(P, 'font-size') = '30px', 'percent font-size vs parent');
       Check(StyleProp(P, 'line-height') = '45px', 'percent line-height vs own');
       Check(StyleProp(P, 'width') = '50%', 'percent width stays specified (no basis)');
+    finally
+      Sheet.Free;
+    end;
+
+    Sheet := TGpCss.ParseStyleSheet(
+      'p { font-size: 20px; line-height: calc(1 + 0.5); width: calc(100% - 335px); }' +
+      'span { font-size: 10px; }');
+    try
+      Check(StyleProp(P, 'line-height') = '1.5', 'number line-height stays unitless');
+      Check(StyleProp(Span, 'line-height') = '1.5', 'child inherits the line-height multiplier');
+      Check(StyleProp(P, 'width') = 'calc(100% - 335px)', 'mixed width math waits for layout');
+      Check(TGpStyle.TryResolveLengthPercentage('clamp(200px, 50%, 100px)', 800, Px) and (Px = 200),
+        'clamp minimum wins when bounds are inverted');
+      Check(not TGpStyle.TryResolveLengthPercentage('calc((100% - 335px) / 0)', 800, Px),
+        'deferred math rejects division by zero');
     finally
       Sheet.Free;
     end;

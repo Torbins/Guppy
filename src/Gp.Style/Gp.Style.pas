@@ -110,6 +110,9 @@ type
 
     // `var()` resolution against a custom-property provider
     class function ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer = 0): string; static;
+    // Resolve deferred px-and-percentage math against a definite layout basis.
+    class function TryResolveLengthPercentage(const AValue: string; APercentBasis: Double;
+      out APx: Double): Boolean; static;
   end;
 
 implementation
@@ -224,6 +227,7 @@ type
     ViewportH: Double;
     ContainerW: Double; // 35.c container units; 0 = no container
     ContainerH: Double;
+    PixelsAndPercentOnly: Boolean;
   end;
 
   TGpCssNumber = record
@@ -239,7 +243,7 @@ begin
   Result := S + 'px';
 end;
 
-function TryEvalLengthExpr(const AValue: string; const ACtx: TGpLengthContext; out APx: Double): Boolean;
+function TryEvalLengthExpr(const AValue: string; const ACtx: TGpLengthContext; out AResult: TGpCssNumber): Boolean;
 var
   S: string;
   PosIdx: Integer;
@@ -374,10 +378,7 @@ var
           Failed := True;
         if Args[2].IsLength <> Result.IsLength then
           Failed := True;
-        if Result.V < Args[0].V then
-          Result := Args[0];
-        if Result.V > Args[2].V then
-          Result := Args[2];
+        Result.V := Max(Args[0].V, Min(Result.V, Args[2].V));
       end
       else
         Failed := True;
@@ -415,6 +416,11 @@ var
     Result.IsLength := UnitStr <> '';
     if UnitStr = '' then
       Exit;
+    if ACtx.PixelsAndPercentOnly and (UnitStr <> 'px') and (UnitStr <> '%') then
+    begin
+      Failed := True;
+      Exit;
+    end;
     if UnitStr = '%' then
     begin
       if not ACtx.PercentOk then
@@ -543,7 +549,10 @@ var
       else
       begin
         if RHS.IsLength or (RHS.V = 0) then
+        begin
           Failed := True;
+          Break;
+        end;
         Result.V := Result.V / RHS.V;
       end;
     end;
@@ -577,7 +586,7 @@ var
   end;
 
 begin
-  APx := 0;
+  AResult := Default(TGpCssNumber);
   Result := False;
   S := Trim(AValue);
   if S = '' then
@@ -588,8 +597,24 @@ begin
   SkipWs;
   if Failed or (PosIdx <= Length(S)) then
     Exit;
-  APx := Res.V;
+  AResult := Res;
   Result := True;
+end;
+
+class function TGpStyle.TryResolveLengthPercentage(const AValue: string; APercentBasis: Double;
+  out APx: Double): Boolean;
+var
+  Ctx: TGpLengthContext;
+  Number: TGpCssNumber;
+begin
+  Ctx := Default(TGpLengthContext);
+  Ctx.PercentOk := True;
+  Ctx.PercentBasisPx := APercentBasis;
+  Ctx.PixelsAndPercentOnly := True;
+  APx := 0;
+  Result := TryEvalLengthExpr(AValue, Ctx, Number) and (Number.IsLength or (Number.V = 0));
+  if Result then
+    APx := Number.V;
 end;
 
 // Absolute font-size keywords (UA-dependent in spec; staged table)
@@ -613,7 +638,7 @@ end;
 function FontSizeValueToPx(const AValue: string; const AParentPx, ARemPx, AW, AH: Double): Double;
 var
   Ctx: TGpLengthContext;
-  Px: Double;
+  Number: TGpCssNumber;
 begin
   Result := -1;
   if FontSizeKeywordPx(AsciiLower(Trim(AValue)), AParentPx, Result) then
@@ -625,8 +650,8 @@ begin
   Ctx.PercentOk := True;
   Ctx.ViewportW := AW;
   Ctx.ViewportH := AH;
-  if TryEvalLengthExpr(AValue, Ctx, Px) then
-    Result := Px;
+  if TryEvalLengthExpr(AValue, Ctx, Number) then
+    Result := Number.V;
 end;
 
 // ---------- staged property table ----------
@@ -1331,6 +1356,7 @@ var
     Info: TGpCssPropertyInfo;
     Ctx: TGpLengthContext;
     Px: Double;
+    Number: TGpCssNumber;
     Col: TGpColor;
     LV: string;
   begin
@@ -1380,8 +1406,14 @@ var
             Ctx.PercentBasisPx := 0;
             Ctx.PercentOk := False;
           end;
-          if TryEvalLengthExpr(AValue, Ctx, Px) then
-            Result := FormatPxValue(Px);
+          if TryEvalLengthExpr(AValue, Ctx, Number) then
+          begin
+            // An inherited line-height number scales with the child's font.
+            if (AName = 'line-height') and not Number.IsLength then
+              Result := FloatToStr(Number.V, GCssNumberFormat)
+            else
+              Result := FormatPxValue(Number.V);
+          end;
         end;
       gpCssPropColor:
         begin
