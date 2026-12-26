@@ -103,7 +103,9 @@ begin
     CheckExecBool('f() === f()', True, 'block closure identity stable');
 
     // Per-iteration block bindings stay distinct after collection.
-    ExecOk('var fns = []; for (var i = 0; i < 3; i++) { var j = i * 10; ' +
+    // let (not var: var is function-scoped and would share one
+    // binding across iterations, 65.i).
+    ExecOk('var fns = []; for (var i = 0; i < 3; i++) { let j = i * 10; ' +
       'fns[i] = function() { return j; }; }');
     Realm.Heap.CollectAll;
     CheckExecNum('fns[0]()', 0, 'iteration 0 closure');

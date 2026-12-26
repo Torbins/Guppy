@@ -273,13 +273,30 @@ end;
 
 // True when AThis is the fresh instance a `new` created for the
 // native about to run (right prototype, no internal slot yet).
+// Subclass instances (e.g. `class N extends Number`) have the
+// subclass prototype, whose chain includes the base prototype,
+// so the check walks the chain (65.i: subclassing Number/String/
+// Boolean/BigInt never got their [[*Data]] slot).
 function IsFreshInstance(const AThis: TGpJsValue;
   const AProto: IGpJsObject): Boolean;
 var
   Obj: IGpJsObject;
 begin
-  Result := TryAsObj(AThis, Obj) and (Obj.Prototype = AProto) and
-    (not Obj.HasInternalValue) and (Obj.GetInternalData = nil);
+  Result := TryAsObj(AThis, Obj) and (not Obj.HasInternalValue) and
+    (Obj.GetInternalData = nil);
+  if Result then
+  begin
+    Result := False;
+    while Obj <> nil do
+    begin
+      if Obj = AProto then
+      begin
+        Result := True;
+        Exit;
+      end;
+      Obj := Obj.Prototype;
+    end;
+  end;
 end;
 
 // Unwraps a wrapper receiver to its primitive; primitive receivers
@@ -383,6 +400,18 @@ begin
   AResult := N;
   if Result and (not IsNan(N)) and (not IsInfinite(N)) then
     AResult := Trunc(N);
+end;
+
+// Clamp a ToIntegerOrInf result to [ALo, AHi] before converting to
+// Int64 (65.i: Trunc(±Infinity) as Int64 is undefined behaviour and
+// produced garbage loop bounds in indexOf/lastIndexOf/splice).
+function ClampInt64(const D: Double; const ALo, AHi: Int64): Int64;
+begin
+  if D <= Double(ALo) then
+    Exit(ALo);
+  if D >= Double(AHi) then
+    Exit(AHi);
+  Result := Trunc(D);
 end;
 
 function ToLength(const AObj: IGpJsObject; out AResult: Int64): Boolean;
@@ -2288,9 +2317,23 @@ begin
     AStr := '';
 end;
 
+// Number.prototype methods require [[NumberData]] on object
+// receivers (RequireInternalSlot): coercing a foreign object via
+// its toString recursed forever when that toString was itself
+// Number.prototype.toString (65.i: S15.7.4.2_A4_T04 stack overflow).
+// Primitives still pass through ToNumber.
 function NumReceiver(const AThis: TGpJsValue; out APrim: TGpJsValue): Boolean;
+var
+  Obj: IGpJsObject;
 begin
-  Result := ReceiverPrim(AThis, gpJsValueNumber, APrim);
+  if AThis.IsObject then
+  begin
+    if not TryAsObj(AThis, Obj) then
+      Exit(False);
+    Result := Obj.TryGetInternalValue(APrim) and APrim.IsNumber;
+  end
+  else
+    Result := ReceiverPrim(AThis, gpJsValueNumber, APrim);
 end;
 
 function MakeStringWrapper(const B: TGpJsBuiltins;
@@ -4110,13 +4153,25 @@ begin
         Exit(False);
       if not ToLength(O, Len) then
         Exit(False);
-      for I := Len downto 1 do
+      if Length(AArgs) > 0 then
       begin
-        GetElem(O, I - 1, V);
-        O.SetProperty(IntToStr(I + Length(AArgs) - 1), V);
+        if (Len + Length(AArgs) > 9007199254740991) then
+          Exit(Self.FailWithError('TypeError',
+            'Array.prototype.unshift: new length exceeds 2**53 - 1'));
+        for I := Len downto 1 do
+        begin
+          if O.Has(IntToStr(I - 1)) then
+          begin
+            if not GetElem(O, I - 1, V) then
+              Exit(False); // getter threw: propagate the pending throw
+            O.SetProperty(IntToStr(I + Length(AArgs) - 1), V);
+          end
+          else
+            O.Delete(IntToStr(I + Length(AArgs) - 1));
+        end;
+        for I := 0 to High(AArgs) do
+          O.SetProperty(IntToStr(I), AArgs[I]);
       end;
-      for I := 0 to High(AArgs) do
-        O.SetProperty(IntToStr(I), AArgs[I]);
       SetLengthProp(O, Len + Length(AArgs));
       AResult := TGpJsValue.MakeNumber(Len + Length(AArgs));
       Result := True;
@@ -4202,9 +4257,9 @@ begin
         if not IsNan(D) then
         begin
           if D < 0 then
-            Start := Max(0, Len + Trunc(D))
+            Start := ClampInt64(Len + D, 0, Len)
           else
-            Start := Min(Len, Trunc(D));
+            Start := ClampInt64(D, 0, Len);
         end;
       end;
       if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
@@ -4214,9 +4269,9 @@ begin
         if not IsNan(D) then
         begin
           if D < 0 then
-            Finish := Max(0, Len + Trunc(D))
+            Finish := ClampInt64(Len + D, 0, Len)
           else
-            Finish := Min(Len, Trunc(D));
+            Finish := ClampInt64(D, 0, Len);
         end;
       end;
       Items := nil;
@@ -4330,11 +4385,9 @@ begin
         if IsNan(D) then
           FromI := 0
         else if D >= 0 then
-          FromI := Trunc(D)
+          FromI := ClampInt64(D, 0, Len)
         else
-          FromI := Max(0, Len + Trunc(D));
-        if FromI > Len then
-          FromI := Len;
+          FromI := ClampInt64(Len + D, 0, Len);
       end;
       for I := FromI to Len - 1 do
       begin
@@ -4371,9 +4424,9 @@ begin
         if IsNan(D) then
           FromI := Len - 1
         else if D >= 0 then
-          FromI := Min(Len - 1, Trunc(D))
+          FromI := ClampInt64(D, 0, Len - 1)
         else
-          FromI := Len + Trunc(D);
+          FromI := ClampInt64(Len + D, -1, Len - 1);
       end;
       for I := FromI downto 0 do
       begin
@@ -4860,9 +4913,9 @@ begin
         if IsNan(D) then
           Start := 0
         else if D < 0 then
-          Start := Max(0, Len + Trunc(D))
+          Start := ClampInt64(Len + D, 0, Len)
         else
-          Start := Min(Len, Trunc(D));
+          Start := ClampInt64(D, 0, Len);
       end;
       if Length(AArgs) = 0 then
         DeleteCount := 0
@@ -4875,9 +4928,12 @@ begin
         if IsNan(D) then
           DeleteCount := 0
         else
-          DeleteCount := Min(Len - Start, Max(0, Trunc(D)));
+          DeleteCount := ClampInt64(D, 0, Len - Start);
         InsertCount := Length(AArgs) - 2;
       end;
+      if Len - DeleteCount + InsertCount > 9007199254740991 then
+        Exit(Self.FailWithError('TypeError',
+          'Array.prototype.splice: new length exceeds 2**53 - 1'));
       Deleted := nil;
       if DeleteCount > 0 then
       begin

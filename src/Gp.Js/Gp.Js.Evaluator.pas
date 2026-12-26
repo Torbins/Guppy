@@ -43,7 +43,12 @@ type
     Kind: TGpJsCompletionKind;
     Value: TGpJsValue;
     LabelName: string;
+    // 65.h: False for an empty completion (a statement that yields no
+    // value, e.g. an empty Block or a declaration); a following empty
+    // statement must not overwrite a previous value in a StatementList.
+    HasValue: Boolean;
     class function Normal(const AValue: TGpJsValue): TGpJsCompletion; static; inline;
+    class function Empty: TGpJsCompletion; static; inline;
     class function Break(const ALabel: string): TGpJsCompletion; static; inline;
     class function Continue(const ALabel: string): TGpJsCompletion; static; inline;
     class function Return(const AValue: TGpJsValue): TGpJsCompletion; static; inline;
@@ -132,6 +137,14 @@ begin
   Result := Default(TGpJsCompletion);
   Result.Kind := gpJsCompletionNormal;
   Result.Value := AValue;
+  Result.HasValue := True;
+end;
+
+class function TGpJsCompletion.Empty: TGpJsCompletion;
+begin
+  Result := Default(TGpJsCompletion);
+  Result.Kind := gpJsCompletionNormal;
+  Result.Value := TGpJsValue.MakeUndefined;
 end;
 
 class function TGpJsCompletion.Break(const ALabel: string): TGpJsCompletion;
@@ -178,6 +191,7 @@ type
     FResumeEvent: TEvent;
     FYieldEvent: TEvent;
     FState: Integer; // 0 new, 1 suspended/running, 2 completed
+    FExecuting: Boolean; // 65.i: body thread is running (not suspended)
     FYieldValue: TGpJsValue;
     // yield* sync delegation: inner iterator result returned to
     // the resuming caller verbatim (its value is not read here).
@@ -1525,6 +1539,11 @@ begin
   if (Node.Operator = '') or (Node.Operator = 'gen') then
   begin
     var FuncProto := TGpJsObject.Create;
+    // Function prototype objects inherit Object.prototype (65.h:
+    // isPrototypeOf through the constructor prototype chain).
+    var ObjProto := ResolveCtorPrototype(Env, 'Object');
+    if ObjProto <> nil then
+      FuncProto.TrySetPrototype(ObjProto);
     FuncProto.DefineOwnProperty('constructor',
       TGpJsValue.MakeObject(Result), True, False, True);
     Result.DefineOwnProperty('prototype',
@@ -3532,7 +3551,7 @@ var
   I: Integer;
   C: TGpJsCompletion;
 begin
-  Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
+  Completion := TGpJsCompletion.Empty;
   Result := True;
   // Function declarations hoist within the list (program/block level).
   for I := 0 to High(Children) do
@@ -3554,7 +3573,16 @@ begin
       Completion := C;
       Exit;
     end;
-    if Children[I].Kind <> gpJsNodeEmpty then
+    // Declarations, loops and imports/exports have an empty
+    // completion by definition; expression statements, blocks and
+    // labels propagate the inner completion (65.h).
+    case Children[I].Kind of
+      gpJsNodeVarDecl, gpJsNodeFunctionDecl, gpJsNodeClassDecl,
+      gpJsNodeWhile, gpJsNodeDoWhile, gpJsNodeFor, gpJsNodeForIn,
+      gpJsNodeForOf, gpJsNodeEmpty, gpJsNodeImport, gpJsNodeExport:
+        C.HasValue := False;
+    end;
+    if C.HasValue then
       Completion := C;
   end;
 end;
@@ -4073,6 +4101,19 @@ begin
       begin
         ATargetEnv.Define(Decl.Text, Val);
         SyncGlobalVar(ATargetEnv, Decl.Text, Val);
+      end;
+    end
+    else if (Node.Text = 'var') and Env.Has(Decl.Text) then
+    begin
+      // `var` is function-scoped: assign to the hoisted binding up
+      // the chain instead of shadowing it in a block child env
+      // (65.i: a block env is discarded per iteration, so a
+      // block-local shadow made `while(1){ if(x) break; var x=1; }`
+      // loop forever).
+      if not AssignIdentifier(Env, Decl.Text, Val) then
+      begin
+        Completion := ThrowString('Assignment to variable failed');
+        Exit;
       end;
     end
     else
@@ -4715,7 +4756,9 @@ begin
         if C.Value.ToBoolean then
           Result := ExecStmt(Node.Children[1], Env, Completion)
         else if Length(Node.Children) > 2 then
-          Result := ExecStmt(Node.Children[2], Env, Completion);
+          Result := ExecStmt(Node.Children[2], Env, Completion)
+        else
+          Completion := TGpJsCompletion.Empty;
       end;
     gpJsNodeWhile, gpJsNodeDoWhile, gpJsNodeFor, gpJsNodeForIn, gpJsNodeForOf:
       Result := ExecLoop(Node, Env, '', Completion);
@@ -5146,6 +5189,7 @@ begin
   FArgs := AArgs;
   FThread := nil;
   FState := 0;
+  FExecuting := False;
   FResumeMode := 0;
   FFinalIsThrow := False;
   FYieldValue := TGpJsValue.MakeUndefined;
@@ -5339,6 +5383,7 @@ begin
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
+    FExecuting := False;
     FYieldEvent.SetEvent;
   end;
 end;
@@ -5451,6 +5496,7 @@ begin
   FYieldValue := AValue;
   FYieldPassthrough := nil;
   FState := 1;
+  FExecuting := False;
   FYieldEvent.SetEvent;
   FResumeEvent.WaitFor(INFINITE);
   ASendValue := FResumeValue;
@@ -5464,6 +5510,7 @@ begin
   FYieldValue := TGpJsValue.MakeObject(AResultObj);
   FYieldPassthrough := AResultObj;
   FState := 1;
+  FExecuting := False;
   FYieldEvent.SetEvent;
   FResumeEvent.WaitFor(INFINITE);
   ASendValue := FResumeValue;
@@ -5489,12 +5536,29 @@ begin
   Result := True;
   if FState = 2 then
   begin
+    // Completed generators return done:true (65.i: the staged
+    // rethrow broke the from-state-executing tests, whose second
+    // next() must observe completion, not the first throw). A
+    // throw-completed generator returns undefined; a return-
+    // completed one keeps its final value (staged behavior).
     if FFinalIsThrow then
-      Result := False // staged: rethrow loses the thrown identity
+      AResult := ResultObject(TGpJsValue.MakeUndefined, True)
     else
       AResult := ResultObject(FFinalValue, True);
     Exit;
   end;
+  if FExecuting then
+  begin
+    // GeneratorValidate: resuming an executing generator throws a
+    // TypeError and marks it completed (65.i: was a self-deadlock
+    // waiting on FYieldEvent from its own body thread).
+    FState := 2;
+    FFinalIsThrow := True;
+    FFinalValue := TGpJsValue.MakeString('Generator is already executing');
+    Result := False;
+    Exit;
+  end;
+  FExecuting := True;
   if FState = 0 then
   begin
     FState := 1;
@@ -5537,6 +5601,15 @@ begin
     Result := False;
     Exit;
   end;
+  if FExecuting then
+  begin
+    FState := 2;
+    FFinalIsThrow := True;
+    FFinalValue := TGpJsValue.MakeString('Generator is already executing');
+    Result := False;
+    Exit;
+  end;
+  FExecuting := True;
   FResumeMode := 1;
   FResumeValue := AThrown;
   FResumeEvent.SetEvent;
@@ -5569,6 +5642,15 @@ begin
     AResult := ResultObject(AValue, True);
     Exit;
   end;
+  if FExecuting then
+  begin
+    FState := 2;
+    FFinalIsThrow := True;
+    FFinalValue := TGpJsValue.MakeString('Generator is already executing');
+    Result := False;
+    Exit;
+  end;
+  FExecuting := True;
   FResumeMode := 2;
   FResumeValue := AValue;
   FResumeEvent.SetEvent;

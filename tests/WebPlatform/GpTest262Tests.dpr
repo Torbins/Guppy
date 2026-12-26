@@ -8,6 +8,8 @@ program GpTest262Tests;
 {$ZEROBASEDSTRINGS OFF}
 {$HIGHCHARUNICODE ON}
 {$INLINE ON}
+{$MINSTACKSIZE 67108864}
+{$MAXSTACKSIZE 67108864}
 
 { PLAN 48: test262 conformance harness via R8, report only.
   By default runs a bounded subset (whole small directories) of

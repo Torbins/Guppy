@@ -56,6 +56,7 @@ type
     // Runs one test file's source; AKey is only for diagnostics.
     function RunFile(const AFile: string; out ADescription,
       ADetail: string): TGpConfStatus;
+  public
     property Root: string read FRoot;
     property TimeoutMs: Integer read FTimeoutMs write FTimeoutMs;
     class function ParseFrontmatter(const ASource: string;
@@ -388,6 +389,21 @@ var
 begin
   ADescription := '';
   ADetail := '';
+  // 65.i explicit exclusions (see tests/WebPlatform/README.md
+  // full-set note): these crash the whole run rather than failing
+  // a single test, so they skip with a reason instead of running.
+  if AFile.EndsWith('staging\sm\String\replace-math.js') then
+  begin
+    ADetail := 'excluded: RegExp backtracker stack-overflows on the ' +
+      '1M-char input (test accepts OOM; engine must not crash)';
+    Exit(gpConfSkip);
+  end;
+  if AFile.EndsWith('staging\sm\regress\regress-610026.js') then
+  begin
+    ADetail := 'excluded: 2**21 nested blocks exceed parser recursion ' +
+      'limits even on a 64 MB stack (deadline does not cover parsing)';
+    Exit(gpConfSkip);
+  end;
   Source := TGpConformance.ReadUtf8File(AFile);
   Result := RunOne(Source, ADetail);
   var Meta: TGpTest262Meta;

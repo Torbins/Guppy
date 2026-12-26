@@ -1631,7 +1631,10 @@ begin
     Exit;
   if not ExpectPunctuator(S, ')') then
     Exit;
-  ExpectSemicolon(S);
+  // The terminating semicolon is optional (65.h: ASI rule — a `)`
+  // followed by a token that cannot continue the statement inserts
+  // one on the same line, e.g. `do ... while (0) x = 42;`).
+  MatchPunctuator(S, ';');
 end;
 
 function ParseFor(var S: TGpJsParseState): TGpJsNode;

@@ -36,6 +36,7 @@ language\types\number\S8.5_A9.js	Try alter globally defined variable NaN
 language\types\object\S8.6.1_A1.js	Try change Math.E property
 language\types\object\S8.6.1_A2.js	Try to enumerate properties of Number
 language\types\object\S8.6.1_A3.js	Try to delete Number.NaN
+language\types\object\S8.6.2_A1.js	Check [[Prototype]] property of object
 language\types\object\S8.6.2_A2.js	>
 language\types\object\S8.6.2_A3.js	Get [[class]] value except through Object.prototype.toString
 language\types\object\S8.6.2_A4.js	>
@@ -45,6 +46,7 @@ language\types\object\S8.6.2_A5_T3.js	>
 language\types\object\S8.6.2_A5_T4.js	>
 language\types\object\S8.6.2_A6.js	Create a few Objects via the new operator
 language\types\object\S8.6.2_A7.js	Checking if execution of "var objMath=new Math" passes
+language\types\object\S8.6.2_A8.js	>
 language\types\object\S8.6_A2_T1.js	Try to implement postincrement for custom property
 language\types\object\S8.6_A2_T2.js	Try to implement postincrement for not declared custom property
 language\types\object\S8.6_A3_T1.js	Try to implement pefixincrement for custom property
@@ -209,6 +211,7 @@ language\asi\S7.9_A9_T6.js	Execute do \\n while(false)
 language\asi\S7.9_A9_T7.js	Execute do \\n\\n while(false)
 language\asi\S7.9_A9_T8.js	Execute do {}; \\n while(false)
 language\asi\S7.9_A9_T9.js	Execute do {} \\n while(false)
+language\asi\do-while-same-line.js	ASI at the end of a do-while statement without a new line terminator
 language\comments\S7.4_A1_T1.js	Create comments with any code
 language\comments\S7.4_A1_T2.js	"Simple test, create empty comment: ///"
 language\comments\S7.4_A2_T1.js	Create comments with any code
@@ -439,6 +442,7 @@ language\statementList\eval-block-with-statment-array-literal.js	Array Literal (
 language\statementList\eval-block-with-statment-arrow-function-assignment-expr.js	Arrow Function with an AssignmentExpression (Evaluate produciton of StatementList starting with a BlockStatement)
 language\statementList\eval-block-with-statment-arrow-function-functionbody.js	Arrow Function with a Function Body (Evaluate produciton of StatementList starting with a BlockStatement)
 language\statementList\eval-block-with-statment-block-with-labels.js	Block with a label (Evaluate produciton of StatementList starting with a BlockStatement)
+language\statementList\eval-block-with-statment-block.js	Block (Evaluate produciton of StatementList starting with a BlockStatement)
 language\statementList\eval-block-with-statment-expr-arrow-function-boolean-literal.js	Expression with an Arrow Function and Boolean literal (Evaluate produciton of StatementList starting with a BlockStatement)
 language\statementList\eval-block-with-statment-let-declaration.js	LexicalDeclaration using Let (Evaluate produciton of StatementList starting with a BlockStatement)
 language\statementList\eval-block-with-statment-regexp-literal-flags.js	Regular Expression Literal with Flags (Evaluate produciton of StatementList starting with a BlockStatement)

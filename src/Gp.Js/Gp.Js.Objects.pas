@@ -788,6 +788,12 @@ var
   Node, StartNode: TGpJsObject;
 begin
   Result := False;
+  // [[SetPrototypeOf]] fails on a non-extensible object unless the
+  // new prototype is the current one (65.h: __proto__/setPrototypeOf
+  // guard). Internal constructions set prototypes on fresh objects.
+  if not FExtensible then
+    Exit((APrototype = nil) and (FPrototype = nil) or
+      ((APrototype <> nil) and (APrototype as TGpJsObject = FPrototype)));
   if APrototype = nil then
   begin
     FPrototype := nil;

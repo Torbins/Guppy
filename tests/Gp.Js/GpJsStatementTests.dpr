@@ -124,7 +124,7 @@ begin
       Env := TGpJsEnvironment.Create(FreshRealm);
       try
         CheckExecNumber('let x = 1; { let x = 2; } x', 1, 'let shadowed in block');
-        CheckExecNumber('var x = 1; { var x = 2; } x', 1, 'var in block is staged block-scoped');
+        CheckExecNumber('var x = 1; { var x = 2; } x', 2, 'var in block is function-scoped (65.i)');
       finally
         Env := SavedEnv;
       end;

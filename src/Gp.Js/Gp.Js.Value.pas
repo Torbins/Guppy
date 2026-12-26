@@ -1735,6 +1735,15 @@ begin
     Exit('0'); // covers -0: String(-0) is '0'
   Neg := Value < 0;
   V := Abs(Value);
+  // Fast path (65.i): integers below 2^53 are exactly representable
+  // and print as their plain decimal expansion. Without it every
+  // array index conversion ran ExactDecimalDigits + a round-trip
+  // parse probe per precision (~30 us per number).
+  if (V = Trunc(V)) and (V < 9007199254740992) then
+    if Neg then
+      Exit('-' + IntToStr(Int64(Round(V))))
+    else
+      Exit(IntToStr(Int64(Round(V))));
   // Shortest round-trip digits: smallest precision whose correctly
   // rounded decimal parses back to the identical Double.
   ExactDecimalDigits(V, Exact, E10);
