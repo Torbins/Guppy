@@ -91,6 +91,11 @@ type
 
   TGpLoadResult = TGpResult<TGpResource, TGpLoadError>;
 
+  TGpLoadBatch = class abstract
+  public
+    function Await(AIndex: Integer): TGpLoadResult; virtual; abstract;
+  end;
+
   { gpFileAccessDeny: every file: URL fails with GpLoadForbidden (default).
     gpFileAccessRoots: file: URLs are allowed only under added roots. }
   TGpFileAccessMode = (gpFileAccessDeny, gpFileAccessRoots);
@@ -178,6 +183,11 @@ type
     function LoadMany(const AUrls: TArray<string>;
       const ACancellation: TGpCancellation = nil;
       const AMaxParallel: Integer = 0): TArray<TGpLoadResult>;
+    { Starts a batch immediately; Await waits for one result. Free the batch
+      to join all workers before freeing the loader or cancellation token. }
+    function BeginLoadMany(const AUrls: TArray<string>;
+      const ACancellation: TGpCancellation = nil;
+      const AMaxParallel: Integer = 0): TGpLoadBatch;
     { Normalizes and adds a file: root. Returns False when the root is empty,
       relative or UNC/device. Switches FileAccessMode to gpFileAccessRoots. }
     function AddFileRoot(const APath: string): Boolean;
@@ -222,6 +232,7 @@ type
     FLoader: TGpLoader;
     FUrls: TArray<string>;
     FResults: TArray<TGpLoadResult>;
+    FReady: TArray<Boolean>;
     FCancellation: TGpCancellation;
     FClients: TObjectList<TGpHttpClient>;
     FNext: Integer;
@@ -234,7 +245,7 @@ type
     function Claim(out AIndex: Integer): Boolean;
     procedure Store(const AIndex: Integer; const AResult: TGpLoadResult);
     function UrlAt(const AIndex: Integer): string;
-    function Results: TArray<TGpLoadResult>;
+    function Await(AIndex: Integer): TGpLoadResult;
     property Loader: TGpLoader read FLoader;
     property Cancellation: TGpCancellation read FCancellation;
   end;
@@ -247,6 +258,18 @@ type
     procedure Execute; override;
   public
     constructor Create(const AWork: TGpLoaderWork; const AClientIndex: Integer);
+  end;
+
+  TGpLoaderBatch = class(TGpLoadBatch)
+  private
+    FWork: TGpLoaderWork;
+    FThreads: TArray<TGpLoaderThread>;
+    FStarted: Integer;
+  public
+    constructor Create(ALoader: TGpLoader; const AUrls: TArray<string>;
+      ACancellation: TGpCancellation; AParallel: Integer);
+    destructor Destroy; override;
+    function Await(AIndex: Integer): TGpLoadResult; override;
   end;
 
 { ---------- helpers ---------- }
@@ -717,11 +740,12 @@ constructor TGpLoaderWork.Create(const ALoader: TGpLoader;
 begin
   inherited Create;
   FLoader := ALoader;
-  FUrls := AUrls;
+  FUrls := Copy(AUrls);
   FCancellation := ACancellation;
   FClients := TObjectList<TGpHttpClient>.Create(True);
   FNext := 0;
   SetLength(FResults, Length(AUrls));
+  SetLength(FReady, Length(AUrls));
 end;
 
 destructor TGpLoaderWork.Destroy;
@@ -748,7 +772,14 @@ end;
 
 procedure TGpLoaderWork.Store(const AIndex: Integer; const AResult: TGpLoadResult);
 begin
-  FResults[AIndex] := AResult;
+  TMonitor.Enter(Self);
+  try
+    FResults[AIndex] := AResult;
+    FReady[AIndex] := True;
+    TMonitor.PulseAll(Self);
+  finally
+    TMonitor.Exit(Self);
+  end;
 end;
 
 function TGpLoaderWork.UrlAt(const AIndex: Integer): string;
@@ -756,9 +787,32 @@ begin
   Result := FUrls[AIndex];
 end;
 
-function TGpLoaderWork.Results: TArray<TGpLoadResult>;
+function TGpLoaderWork.Await(AIndex: Integer): TGpLoadResult;
 begin
-  Result := FResults;
+  if (AIndex < 0) or (AIndex >= Length(FResults)) then
+    Exit(TGpLoadResult.Err(TGpLoadError.Create(GpLoadError, 'Invalid load batch index')));
+  TMonitor.Enter(Self);
+  try
+    while not FReady[AIndex] do
+    begin
+      if TThread.CurrentThread.ThreadID <> MainThreadID then
+        TMonitor.Wait(Self, INFINITE)
+      else if not TMonitor.Wait(Self, 15) then
+      begin
+        // As with TThread.WaitFor, allow a transport's synchronized callback
+        // to finish without holding the result lock.
+        TMonitor.Exit(Self);
+        try
+          CheckSynchronize;
+        finally
+          TMonitor.Enter(Self);
+        end;
+      end;
+    end;
+    Result := FResults[AIndex];
+  finally
+    TMonitor.Exit(Self);
+  end;
 end;
 
 { ---------- TGpLoaderThread ---------- }
@@ -1429,18 +1483,44 @@ begin
   end;
 end;
 
-function TGpLoader.LoadMany(const AUrls: TArray<string>;
-  const ACancellation: TGpCancellation;
-  const AMaxParallel: Integer): TArray<TGpLoadResult>;
-var
-  Work: TGpLoaderWork;
-  Threads: TArray<TGpLoaderThread>;
-  Parallel, I, Started: Integer;
+constructor TGpLoaderBatch.Create(ALoader: TGpLoader; const AUrls: TArray<string>;
+  ACancellation: TGpCancellation; AParallel: Integer);
 begin
-  SetLength(Result, Length(AUrls));
-  if Length(AUrls) = 0 then
-    Exit;
+  inherited Create;
+  FWork := TGpLoaderWork.Create(ALoader, AUrls, ACancellation);
+  for var I := 1 to AParallel do
+    FWork.AddClient(ALoader.CreateClient);
+  SetLength(FThreads, AParallel);
+  for var I := 0 to High(FThreads) do
+    FThreads[I] := TGpLoaderThread.Create(FWork, I);
+  for var Thread in FThreads do
+  begin
+    Thread.Start;
+    Inc(FStarted);
+  end;
+end;
 
+destructor TGpLoaderBatch.Destroy;
+begin
+  for var I := 0 to FStarted - 1 do
+    FThreads[I].WaitFor;
+  for var Thread in FThreads do
+    Thread.Free;
+  FWork.Free;
+  inherited;
+end;
+
+function TGpLoaderBatch.Await(AIndex: Integer): TGpLoadResult;
+begin
+  Result := FWork.Await(AIndex);
+end;
+
+function TGpLoader.BeginLoadMany(const AUrls: TArray<string>;
+  const ACancellation: TGpCancellation;
+  const AMaxParallel: Integer): TGpLoadBatch;
+var
+  Parallel: Integer;
+begin
   Parallel := AMaxParallel;
   if Parallel <= 0 then
     Parallel := FMaxParallel;
@@ -1448,34 +1528,22 @@ begin
     Parallel := 1;
   if Parallel > Length(AUrls) then
     Parallel := Length(AUrls);
+  Result := TGpLoaderBatch.Create(Self, AUrls, ACancellation, Parallel);
+end;
 
-  Work := TGpLoaderWork.Create(Self, AUrls, ACancellation);
+function TGpLoader.LoadMany(const AUrls: TArray<string>;
+  const ACancellation: TGpCancellation;
+  const AMaxParallel: Integer): TArray<TGpLoadResult>;
+begin
+  SetLength(Result, Length(AUrls));
+  if Length(AUrls) = 0 then
+    Exit;
+  var Batch := BeginLoadMany(AUrls, ACancellation, AMaxParallel);
   try
-    for I := 0 to Parallel - 1 do
-      Work.AddClient(CreateClient);
-
-    SetLength(Threads, Parallel);
-    Started := 0;
-    try
-      for I := 0 to Parallel - 1 do
-        Threads[I] := TGpLoaderThread.Create(Work, I);
-      for I := 0 to Parallel - 1 do
-      begin
-        Threads[I].Start;
-        Inc(Started);
-      end;
-      for I := 0 to Parallel - 1 do
-        Threads[I].WaitFor;
-    finally
-      { Join started workers; suspended ones never ran and are freed as-is. }
-      for I := 0 to Started - 1 do
-        Threads[I].WaitFor;
-      for I := 0 to Parallel - 1 do
-        Threads[I].Free;
-    end;
-    Result := Work.Results;
+    for var I := 0 to High(Result) do
+      Result[I] := Batch.Await(I);
   finally
-    Work.Free;
+    Batch.Free;
   end;
 end;
 

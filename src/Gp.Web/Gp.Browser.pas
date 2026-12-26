@@ -290,7 +290,7 @@ begin
       end;
     gpLoadPhaseComplete:
       begin
-        FViewport.Relayout;
+        FViewport.EnsureLayout;
         CheckTitleAndLocation;
         if Assigned(FOnLoad) then
           FOnLoad;
@@ -340,7 +340,8 @@ begin
     FWindow := nil;
   end;
   if FViewport <> nil then
-    FViewport.AttachToDocument(ADocument);
+    FViewport.AttachToDocument(ADocument,
+      (ADocument <> nil) and (ADocument.ReadyState = gpReadyLoading));
   if ADocument = nil then
     Exit;
   FWindow := FContext.Window;
@@ -565,13 +566,13 @@ function PaintInfoFor(AView: TGpViewport): TGpViewportPaintInfo;
 begin
   Result := Default(TGpViewportPaintInfo);
   Result.Bounds := TGpRectF.Create(0, 0, AView.WidthCss, AView.HeightCss);
-  var Scroll := AView.Scroll;
-  Result.Scroll := TGpPointF.Create(Scroll.Left, Scroll.Top);
-  Result.Root := AView.RootBox;
   Result.OverflowBody := AView.OverflowBody;
   for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
     if not AView.Scrollbar(Axis, Result.Scrollbars[Axis]) then
       Result.Scrollbars[Axis] := Default(TGpScrollbarGeometry);
+  var Scroll := AView.Scroll;
+  Result.Scroll := TGpPointF.Create(Scroll.Left, Scroll.Top);
+  Result.Root := AView.RootBox;
 end;
 
 function TGpBrowser.FramePaintSource(const ABox: TGpBox; out APaint: TGpViewportPaintInfo): TGpBox;
@@ -581,12 +582,13 @@ begin
   if View = nil then
     Exit;
   APaint := PaintInfoFor(View);
-  Result := View.RootBox;
+  Result := APaint.Root;
 end;
 
 function TGpBrowser.BuildDisplayList: TGpDisplayList;
 begin
-  Result := TGpRender.BuildViewportDisplayList(FViewport.RootBox, PaintInfoFor(FViewport), FramePaintSource);
+  var Paint := PaintInfoFor(FViewport);
+  Result := TGpRender.BuildViewportDisplayList(Paint.Root, Paint, FramePaintSource);
 end;
 
 function TGpBrowser.ScreenshotPng: RawByteString;

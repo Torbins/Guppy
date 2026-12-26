@@ -177,6 +177,7 @@ end;
 var
   GStagedCache: TArray<TGpStylePropInfo> = nil;
   GStagedIndex: TDictionary<string, Integer> = nil;
+  GCssNumberFormat: TFormatSettings;
 
 constructor TGpComputedStyleIndex.Create(const AItems: TGpStyledPropertyList);
 var
@@ -233,11 +234,8 @@ type
 function FormatPxValue(const AV: Double): string;
 var
   S: string;
-  Fmt: TFormatSettings;
 begin
-  Fmt := TFormatSettings.Create;
-  Fmt.DecimalSeparator := '.';
-  S := FloatToStr(Round(AV * 10000) / 10000, Fmt);
+  S := FloatToStr(Round(AV * 10000) / 10000, GCssNumberFormat);
   Result := S + 'px';
 end;
 
@@ -260,7 +258,6 @@ var
     Start, I: Integer;
     NumStr, UnitStr: string;
     Num: Double;
-    Fmt: TFormatSettings;
     FuncName: string;
     Args: TArray<TGpCssNumber>;
     Arg: TGpCssNumber;
@@ -404,10 +401,7 @@ var
       Exit;
     end;
     NumStr := Copy(S, PosIdx, I - PosIdx);
-    Fmt := TFormatSettings.Create;
-    Fmt.DecimalSeparator := '.';
-    Fmt.ThousandSeparator := #0;
-    if not TryStrToFloat(NumStr, Num, Fmt) then
+    if not TryStrToFloat(NumStr, Num, GCssNumberFormat) then
     begin
       Failed := True;
       Exit;
@@ -1346,7 +1340,10 @@ var
       Exit;
     if AName = 'font-size' then
     begin
-      Px := FontSizeValueToPx(AValue, ParentFontPx, RemBasisPx, AMediaContext.Width, AMediaContext.Height);
+      var RemPx: Double := 16;
+      if Pos('rem', AsciiLower(AValue)) > 0 then
+        RemPx := RemBasisPx;
+      Px := FontSizeValueToPx(AValue, ParentFontPx, RemPx, AMediaContext.Width, AMediaContext.Height);
       if Px >= 0 then
       begin
         OwnFontPx := Px;
@@ -1359,17 +1356,17 @@ var
     case Info.Kind of
       gpCssPropLength, gpCssPropLengthPct, gpCssPropLengthPctAuto:
         begin
+          LV := AsciiLower(AValue);
           Ctx.EmPx := OwnFontPx;
-          Ctx.RemPx := RemBasisPx;
+          // Resolving either basis can cascade styles on ancestors.
+          if Pos('rem', LV) > 0 then
+            Ctx.RemPx := RemBasisPx;
           Ctx.ViewportW := AMediaContext.Width;
           Ctx.ViewportH := AMediaContext.Height;
-          if not ContainerCacheDone then
+          if (APseudo = '') and not ContainerCacheDone and (Pos('cq', LV) > 0) then
           begin
             ContainerCacheDone := True;
-            ContainerCacheW := 0;
-            ContainerCacheH := 0;
-            if APseudo = '' then
-              TGpCss.ContainerSizeFor(AElement, ASheets, AMediaContext, ContainerCacheW, ContainerCacheH);
+            TGpCss.ContainerSizeFor(AElement, ASheets, AMediaContext, ContainerCacheW, ContainerCacheH);
           end;
           Ctx.ContainerW := ContainerCacheW;
           Ctx.ContainerH := ContainerCacheH;
@@ -1665,6 +1662,8 @@ begin
 end;
 
 initialization
+  GCssNumberFormat := TFormatSettings.Invariant;
+  GCssNumberFormat.ThousandSeparator := #0;
 
 finalization
   FreeAndNil(GStagedIndex);

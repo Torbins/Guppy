@@ -756,6 +756,9 @@ type
 
   TGpCss = record
   public
+    // Reuse the flattened rules within one synchronous style/layout pass.
+    class procedure WithPreparedCascade(const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext; const ARun: TProc); static;
     // tokenization
     class function Preprocess(const ASource: string): string; static;
     class function Tokenize(const ASource: string): TGpCssTokenList; static;
@@ -968,6 +971,7 @@ procedure LinkSheetParents(const ASheet: TGpCssStyleSheet); forward;
 
 var
   GUASheet: TGpCssStyleSheet = nil;
+  GCssNumberFormat: TFormatSettings;
 
 // Minimal fallback if the RCDATA resource is somehow absent (e.g. a
 // build that dropped ua.res): the pre-32.a staged UA subset.
@@ -1430,7 +1434,6 @@ function TGpCssTokenizer.Next: TGpCssToken;
   var
     NumStr: string;
     Num: Double;
-    InvFmt: TFormatSettings;
   begin
     Result := Default(TGpCssToken);
     NumStr := '';
@@ -1480,11 +1483,8 @@ function TGpCssTokenizer.Next: TGpCssToken;
         end;
       end;
     end;
-    InvFmt := TFormatSettings.Create;
-    InvFmt.DecimalSeparator := '.';
-    InvFmt.ThousandSeparator := #0;
     Num := 0;
-    TryStrToFloat(NumStr, Num, InvFmt);
+    TryStrToFloat(NumStr, Num, GCssNumberFormat);
     Result.Number := Num;
     Result.Repr := NumStr;
     Result.Value := '';
@@ -4544,13 +4544,8 @@ begin
 end;
 
 function TryParseDotFloat(const S: string; out AValue: Double): Boolean;
-var
-  Fmt: TFormatSettings;
 begin
-  Fmt := TFormatSettings.Create;
-  Fmt.DecimalSeparator := '.';
-  Fmt.ThousandSeparator := #0;
-  Result := TryStrToFloat(Trim(S), AValue, Fmt);
+  Result := TryStrToFloat(Trim(S), AValue, GCssNumberFormat);
 end;
 
 function SplitNumberUnit(const S: string; out AUnit: string): Boolean;
@@ -8407,6 +8402,25 @@ type
     IsStarting: Boolean; // inside @starting-style (35.f): excluded from normal cascade
   end;
 
+  TGpCssPreparedCascade = class
+  private
+    FSheets: TArray<TGpCssStyleSheet>;
+    FMedia: TGpMediaContext;
+    FCssSerial: UInt64;
+    FIndex: TObjectDictionary<string, TList<Integer>>;
+    procedure AddToIndex(const AKey: string; ARule: Integer);
+  public
+    Rules: TArray<TGpCssFlatRule>;
+    LayerNames: TArray<string>;
+    constructor Create(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext);
+    destructor Destroy; override;
+    function AppliesTo(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext): Boolean;
+    function CandidateRules(AElement: TGpElement): TArray<Integer>;
+  end;
+
+threadvar
+  GPreparedCascade: TGpCssPreparedCascade;
+
 function IndexOfLayerName(const Names: TArray<string>; const Name: string): Integer;
 var
   I: Integer;
@@ -8837,7 +8851,8 @@ end;
 procedure AddStyleRules(const Rules: TGpCssRuleList; const Ctx: TGpMediaContext; const CurrentLayer: string;
   const AParentText: string; const AOrigin: TGpCssOrigin; const AScopeContexts: TArray<TGpCssScopeContext>;
   const AContainers: TArray<string>; const AInStarting: Boolean;
-  var Flat: TArray<TGpCssFlatRule>; var LayerNames: TArray<string>; var AnonCounter: Integer);
+  var Flat: TArray<TGpCssFlatRule>; var FlatCount: Integer;
+  var LayerNames: TArray<string>; var AnonCounter: Integer);
 var
   R: TGpCssRule;
   AR: TGpCssAtRule;
@@ -8858,6 +8873,14 @@ var
       Result := IntToStr(Ord(AOrigin)) + '|' + AName;
   end;
 
+  function AppendRule: Integer;
+  begin
+    if FlatCount = Length(Flat) then
+      SetLength(Flat, Length(Flat) * 2 + 16);
+    Result := FlatCount;
+    Inc(FlatCount);
+  end;
+
 begin
   if Rules = nil then
     Exit;
@@ -8870,25 +8893,22 @@ begin
     begin
       var StyleRule := TGpCssStyleRule(R);
       ResolvedText := StyleRule.SelectorText;
-      SetLength(Flat, Length(Flat) + 1);
-      Flat[High(Flat)].Rule := StyleRule;
-      Flat[High(Flat)].Decls := nil;
-      Flat[High(Flat)].Layered := CurrentLayer <> '';
-      Flat[High(Flat)].LayerPath := LayerKeyOf(CurrentLayer);
-      Flat[High(Flat)].Origin := AOrigin;
-      Flat[High(Flat)].ScopeContexts := AScopeContexts;
-      Flat[High(Flat)].ContainerPreludes := AContainers;
-      Flat[High(Flat)].IsStarting := AInStarting;
+      var RuleIndex := AppendRule;
+      Flat[RuleIndex].Rule := StyleRule;
+      Flat[RuleIndex].Layered := CurrentLayer <> '';
+      Flat[RuleIndex].LayerPath := LayerKeyOf(CurrentLayer);
+      Flat[RuleIndex].Origin := AOrigin;
+      Flat[RuleIndex].ScopeContexts := AScopeContexts;
+      Flat[RuleIndex].ContainerPreludes := AContainers;
+      Flat[RuleIndex].IsStarting := AInStarting;
       if AParentText <> '' then
       begin
         ResolvedText := ResolveNestedSelectorText(AParentText, ResolvedText);
-        Flat[High(Flat)].HasSelectors := True;
-        Flat[High(Flat)].Selectors := TGpCss.ParseSelectorList(ResolvedText);
-      end
-      else
-        Flat[High(Flat)].HasSelectors := False;
+        Flat[RuleIndex].HasSelectors := True;
+        Flat[RuleIndex].Selectors := TGpCss.ParseSelectorList(ResolvedText);
+      end;
       // nested rules resolve against this rule's resolved selector (30.c)
-      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, AScopeContexts, AContainers, AInStarting, Flat, LayerNames, AnonCounter);
+      AddStyleRules(StyleRule.NestedRules, Ctx, CurrentLayer, ResolvedText, AOrigin, AScopeContexts, AContainers, AInStarting, Flat, FlatCount, LayerNames, AnonCounter);
       Continue;
     end;
     // at-rule contexts
@@ -8980,20 +9000,153 @@ begin
       // apply to the parent selector (CSS Nesting).
       if (AParentText <> '') and AR.HasBlock and (Length(AR.Declarations) > 0) then
       begin
-        SetLength(Flat, Length(Flat) + 1);
-        Flat[High(Flat)].Rule := nil;
-        Flat[High(Flat)].Decls := AR.Declarations;
-        Flat[High(Flat)].HasSelectors := True;
-        Flat[High(Flat)].Selectors := TGpCss.ParseSelectorList(AParentText);
-        Flat[High(Flat)].Layered := ChildLayer <> '';
-        Flat[High(Flat)].LayerPath := LayerKeyOf(ChildLayer);
-        Flat[High(Flat)].Origin := AOrigin;
-        Flat[High(Flat)].ScopeContexts := CurrContexts;
-        Flat[High(Flat)].ContainerPreludes := CurrContainers;
-        Flat[High(Flat)].IsStarting := ChildStarting;
+        var RuleIndex := AppendRule;
+        Flat[RuleIndex].Decls := AR.Declarations;
+        Flat[RuleIndex].HasSelectors := True;
+        Flat[RuleIndex].Selectors := TGpCss.ParseSelectorList(AParentText);
+        Flat[RuleIndex].Layered := ChildLayer <> '';
+        Flat[RuleIndex].LayerPath := LayerKeyOf(ChildLayer);
+        Flat[RuleIndex].Origin := AOrigin;
+        Flat[RuleIndex].ScopeContexts := CurrContexts;
+        Flat[RuleIndex].ContainerPreludes := CurrContainers;
+        Flat[RuleIndex].IsStarting := ChildStarting;
       end;
-      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, CurrContexts, CurrContainers, ChildStarting, Flat, LayerNames, AnonCounter);
+      AddStyleRules(AR.NestedRules, Ctx, ChildLayer, AParentText, AOrigin, CurrContexts, CurrContainers, ChildStarting, Flat, FlatCount, LayerNames, AnonCounter);
     end;
+  end;
+end;
+
+procedure FlattenCascade(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext;
+  out ARules: TArray<TGpCssFlatRule>; out ALayers: TArray<string>);
+var
+  Count, AnonCounter: Integer;
+begin
+  Count := 0;
+  AnonCounter := 0;
+  for var Sheet in ASheets do
+    if Sheet <> nil then
+      AddStyleRules(Sheet.Rules, AMedia, '', '', Sheet.Origin, nil, nil, False,
+        ARules, Count, ALayers, AnonCounter);
+  SetLength(ARules, Count);
+end;
+
+function FlatRuleSelectors(const ARule: TGpCssFlatRule): TGpCssSelectorList;
+begin
+  if ARule.HasSelectors then
+    Result := ARule.Selectors
+  else if (ARule.Rule <> nil) and not ARule.Rule.InvalidSelector then
+    Result := ARule.Rule.Selectors
+  else
+    Result := nil;
+end;
+
+function SelectorIndexKey(const ASelector: TGpCssComplexSelector): string;
+var
+  TagKey, ClassKey: string;
+begin
+  // ASCII folding makes the index conservative for quirks-mode IDs and
+  // classes; the full matcher still checks case and selector specificity.
+  if Length(ASelector.Compounds) > 0 then
+    for var Simple in ASelector.Compounds[High(ASelector.Compounds)].Simples do
+      case Simple.Kind of
+        gpCssSimpleId: Exit('#' + AsciiLower(Simple.Name));
+        gpCssSimpleClass: ClassKey := '.' + AsciiLower(Simple.Name);
+        gpCssSimpleType: TagKey := AsciiLower(Simple.Name);
+      end;
+  Result := ClassKey;
+  if Result = '' then
+    Result := TagKey;
+end;
+
+constructor TGpCssPreparedCascade.Create(const ASheets: TArray<TGpCssStyleSheet>;
+  const AMedia: TGpMediaContext);
+begin
+  inherited Create;
+  FSheets := ASheets;
+  FMedia := AMedia;
+  FCssSerial := TGpCssMutationSerial;
+  FlattenCascade(ASheets, AMedia, Rules, LayerNames);
+  FIndex := TObjectDictionary<string, TList<Integer>>.Create([doOwnsValues]);
+  for var I := 0 to High(Rules) do
+    for var Selector in FlatRuleSelectors(Rules[I]) do
+      AddToIndex(SelectorIndexKey(Selector), I);
+end;
+
+destructor TGpCssPreparedCascade.Destroy;
+begin
+  FIndex.Free;
+  inherited;
+end;
+
+procedure TGpCssPreparedCascade.AddToIndex(const AKey: string; ARule: Integer);
+var
+  Bucket: TList<Integer>;
+begin
+  if not FIndex.TryGetValue(AKey, Bucket) then
+  begin
+    Bucket := TList<Integer>.Create;
+    FIndex.Add(AKey, Bucket);
+  end;
+  if (Bucket.Count = 0) or (Bucket.Last <> ARule) then
+    Bucket.Add(ARule);
+end;
+
+function TGpCssPreparedCascade.AppliesTo(const ASheets: TArray<TGpCssStyleSheet>;
+  const AMedia: TGpMediaContext): Boolean;
+begin
+  Result := (Pointer(FSheets) = Pointer(ASheets)) and (FCssSerial = TGpCssMutationSerial) and
+    (FMedia.MediaType = AMedia.MediaType) and (FMedia.Width = AMedia.Width) and
+    (FMedia.Height = AMedia.Height) and (FMedia.Orientation = AMedia.Orientation) and
+    (FMedia.ColorScheme = AMedia.ColorScheme) and (FMedia.ReducedMotion = AMedia.ReducedMotion) and
+    (FMedia.HoverCapable = AMedia.HoverCapable) and (FMedia.FinePointer = AMedia.FinePointer) and
+    (FMedia.ResolutionDpi = AMedia.ResolutionDpi) and (FMedia.PrefersContrast = AMedia.PrefersContrast) and
+    (FMedia.ForcedColors = AMedia.ForcedColors) and (FMedia.Pointer = AMedia.Pointer) and
+    (FMedia.AnyHover = AMedia.AnyHover) and (FMedia.AnyPointer = AMedia.AnyPointer);
+end;
+
+function TGpCssPreparedCascade.CandidateRules(AElement: TGpElement): TArray<Integer>;
+var
+  Candidates: TList<Integer>;
+
+  procedure IncludeBucket(const AKey: string);
+  var
+    Bucket: TList<Integer>;
+  begin
+    if FIndex.TryGetValue(AKey, Bucket) then
+      Candidates.AddRange(Bucket);
+  end;
+
+begin
+  Candidates := TList<Integer>.Create;
+  try
+    IncludeBucket('');
+    if AElement <> nil then
+    begin
+      IncludeBucket('#' + AsciiLower(AElement.Id));
+      IncludeBucket(ElementTag(AElement));
+      for var Token in AElement.ClassTokens do
+        IncludeBucket('.' + AsciiLower(Token));
+    end;
+    Candidates.Sort;
+    Result := Candidates.ToArray;
+  finally
+    Candidates.Free;
+  end;
+end;
+
+class procedure TGpCss.WithPreparedCascade(const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const ARun: TProc);
+var
+  Previous, Prepared: TGpCssPreparedCascade;
+begin
+  Previous := GPreparedCascade;
+  Prepared := TGpCssPreparedCascade.Create(ASheets, AMediaContext);
+  try
+    GPreparedCascade := Prepared;
+    ARun();
+  finally
+    GPreparedCascade := Previous;
+    Prepared.Free;
   end;
 end;
 
@@ -9294,19 +9447,21 @@ var
   Order: Integer;
   InlineStyle: string;
   InlineDecls: TGpCssDeclarationList;
-  Sheet: TGpCssStyleSheet;
   StyleRule: TGpCssStyleRule;
   Flat: TArray<TGpCssFlatRule>;
+  RuleIndices: TArray<Integer>;
+  RuleCount, PreviousRule: Integer;
+  UsePrepared: Boolean;
   Sel: TGpCssComplexSelector;
   Spec: TGpCssSpecificity;
   Decl: TGpCssDeclaration;
-  I, J, K: Integer;
+  I, J: Integer;
   LayerNames: TArray<string>;
-  AnonCounter: Integer;
   // sorted result accumulation
   ResultItems: TGpCssDeclarationList;
   Key: string;
   PseudoName: string;
+  DocumentScope: TGpElement;
 
   procedure AddCandidateOne(const AProp, AValue: string; const AImportant, AInline: Boolean; const ASpec: TGpCssSpecificity; const AOrder: Integer;
     const ALayered: Boolean; const ALayerPath: string; const AOrigin: TGpCssOrigin; const AProximity: Integer);
@@ -9382,20 +9537,34 @@ begin
   Cands := nil;
   CandCount := 0;
   Order := 0;
+  // For document stylesheets :scope defaults to the document element.
+  DocumentScope := AElement;
+  var CascadeDoc := RootDocumentOf(AElement);
+  if (CascadeDoc <> nil) and (CascadeDoc.DocumentElement <> nil) then
+    DocumentScope := CascadeDoc.DocumentElement;
 
-  // author stylesheets; at-rule contexts @supports/@media/@layer flattened; @layer order tracked (staging)
-  Flat := nil;
-  LayerNames := nil;
-  AnonCounter := 0;
-  for K := 0 to High(ASheets) do
+  UsePrepared := (GPreparedCascade <> nil) and GPreparedCascade.AppliesTo(ASheets, AMediaContext);
+  if UsePrepared then
   begin
-    Sheet := ASheets[K];
-    if Sheet = nil then
-      Continue;
-    AddStyleRules(Sheet.Rules, AMediaContext, '', '', Sheet.Origin, nil, nil, False, Flat, LayerNames, AnonCounter);
+    Flat := GPreparedCascade.Rules;
+    LayerNames := GPreparedCascade.LayerNames;
+    RuleIndices := GPreparedCascade.CandidateRules(AElement);
+    RuleCount := Length(RuleIndices);
+  end
+  else
+  begin
+    FlattenCascade(ASheets, AMediaContext, Flat, LayerNames);
+    RuleCount := Length(Flat);
   end;
-  for I := 0 to High(Flat) do
+  PreviousRule := -1;
+  for var RulePosition := 0 to RuleCount - 1 do
   begin
+    I := RulePosition;
+    if UsePrepared then
+      I := RuleIndices[RulePosition];
+    if I = PreviousRule then
+      Continue;
+    PreviousRule := I;
     // @starting-style rules feed only the starting cascade (35.f);
     // @container rules evaluate per element (35.c) — while computing a
     // container ancestor's own style they are skipped (guard).
@@ -9413,26 +9582,14 @@ begin
         Continue;
     end;
     StyleRule := Flat[I].Rule;
-    if (StyleRule <> nil) and StyleRule.InvalidSelector and not Flat[I].HasSelectors then
+    var FlatSelectors := FlatRuleSelectors(Flat[I]);
+    if Length(FlatSelectors) = 0 then
       Continue;
-    // declarations/selectors: nesting-resolved overrides win when present
     var FlatDecls: TGpCssDeclarationList;
-    var FlatSelectors: TGpCssSelectorList;
     if StyleRule = nil then
-    begin
-      FlatDecls := Flat[I].Decls;
-      FlatSelectors := Flat[I].Selectors;
-    end
-    else if Flat[I].HasSelectors then
-    begin
-      FlatDecls := StyleRule.Declarations;
-      FlatSelectors := Flat[I].Selectors;
-    end
+      FlatDecls := Flat[I].Decls
     else
-    begin
       FlatDecls := StyleRule.Declarations;
-      FlatSelectors := StyleRule.Selectors;
-    end;
     // @scope (32.d): out-of-scope rules never apply; in-scope rules
     // carry their proximity and use the scoping root as :scope
     var RuleScopeRoot: TGpElement := nil;
@@ -9442,6 +9599,9 @@ begin
       if not ElementInScope(AElement, Flat[I].ScopeContexts, RuleScopeRoot, RuleProximity) then
         Continue;
     end;
+    var CascadeScope := DocumentScope;
+    if RuleScopeRoot <> nil then
+      CascadeScope := RuleScopeRoot;
     // find specificity of matching selector in list
     for J := 0 to High(FlatSelectors) do
     begin
@@ -9455,16 +9615,6 @@ begin
       if (HasPseudo and ((SelPseudo = '@bad') or (SelPseudo <> PseudoName))) or
         ((not HasPseudo) and (PseudoName <> '')) then
         Continue;
-      // Cascade scoping (31.c): in a document stylesheet :scope is the
-      // document element, not the candidate (matches() uses self).
-      var CascadeScope: TGpElement := nil;
-      var CascadeDoc := RootDocumentOf(AElement);
-      if CascadeDoc <> nil then
-        CascadeScope := CascadeDoc.DocumentElement;
-      if CascadeScope = nil then
-        CascadeScope := AElement;
-      if RuleScopeRoot <> nil then
-        CascadeScope := RuleScopeRoot; // scoped rule: :scope is the scoping root
       if TGpCss.MatchesComplexScope(AElement, Sel, CascadeScope) then
       begin
         Spec := TGpCss.SpecificityOf(Sel);
@@ -10217,7 +10367,6 @@ end;
 function ParseLengthPx(const S: string; out Val: Double): Boolean;
 var
   NumStr, UnitName, T: string;
-  InvFmt: TFormatSettings;
   N, I: Integer;
 begin
   T := Trim(S);
@@ -10233,10 +10382,7 @@ begin
   UnitName := Trim(Copy(T, I, N - I + 1));
   if NumStr = '' then
     Exit(False);
-  InvFmt := TFormatSettings.Create;
-  InvFmt.DecimalSeparator := '.';
-  InvFmt.ThousandSeparator := #0;
-  if not TryStrToFloat(NumStr, Val, InvFmt) then
+  if not TryStrToFloat(NumStr, Val, GCssNumberFormat) then
     Exit(False);
   UnitName := AsciiLower(UnitName);
   if (UnitName = '') or (UnitName = 'px') then
@@ -10851,13 +10997,8 @@ begin
 end;
 
 function FormatAnimNumber(const AValue: Double): string;
-var
-  Fmt: TFormatSettings;
 begin
-  Fmt := TFormatSettings.Create;
-  Fmt.DecimalSeparator := '.';
-  Fmt.ThousandSeparator := #0;
-  Result := FormatFloat('0.######', AValue, Fmt);
+  Result := FormatFloat('0.######', AValue, GCssNumberFormat);
 end;
 
 class function TGpCss.TryInterpolateCssValues(const AFrom, ATo: string; const AProgress: Double; out AResult: string): Boolean;
@@ -11150,6 +11291,8 @@ begin
 end;
 
 initialization
+  GCssNumberFormat := TFormatSettings.Invariant;
+  GCssNumberFormat.ThousandSeparator := #0;
 
 finalization
   FreeAndNil(GUASheet);

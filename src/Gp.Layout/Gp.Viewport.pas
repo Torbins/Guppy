@@ -72,10 +72,14 @@ type
       FZoom: Double;
       FScrollPos: TGpScroll;
       FRootBox: TGpBox; // owned
+      FLayoutCurrent, FInLayout: Boolean;
+      FLayoutDomSerial, FLayoutCssSerial: UInt64;
       FOverflow: array[TGpScrollAxis] of string;
       FOverflowBody: TGpElement; // body whose overflow propagates to the viewport
       FOnScroll: TGpViewportScrollEvent;
     function GetScroll: TGpScroll;
+    function GetRootBox: TGpBox;
+    function GetOverflowBody: TGpElement;
     procedure SetScroll(const AValue: TGpScroll);
     procedure SetZoomValue(const AValue: Double);
     procedure SetDpiValue(const AValue: TGpDpi);
@@ -96,13 +100,14 @@ type
     destructor Destroy; override;
     { Attaches to a document: installs DOM hooks (scrollIntoView,
       elementFromPoint(s)), seeds scroll from the scrolling element,
-      and lays out. Detach (or destroy) clears hooks and frees the
-      box tree. }
-    procedure AttachToDocument(ADocument: TGpDocument);
+       and lays out unless deferred. Geometry reads flush deferred layout.
+       Detach (or destroy) clears hooks and frees the box tree. }
+    procedure AttachToDocument(ADocument: TGpDocument; ADeferLayout: Boolean = False);
     procedure DetachDocument;
     { Rebuilds styled/box tree + layout at the current viewport size
       and re-syncs scroll metrics. }
     procedure Relayout;
+    procedure EnsureLayout;
     { Changes the CSS viewport size, relayouts, fires resize. }
     procedure Resize(AWidthCss, AHeightCss: Double);
     procedure SetZoom(AValue: Double);
@@ -135,8 +140,8 @@ type
       point (the embedder input loop hook, 53). }
     function DispatchPointerAt(const AType: string; AX, AY: Double; AButton: Integer = 0): Boolean;
     property Document: TGpDocument read FDocument;
-    property RootBox: TGpBox read FRootBox;
-    property OverflowBody: TGpElement read FOverflowBody;
+    property RootBox: TGpBox read GetRootBox;
+    property OverflowBody: TGpElement read GetOverflowBody;
     property WidthCss: Double read FWidthCss;
     property HeightCss: Double read FHeightCss;
     property Dpi: TGpDpi read FDpi write SetDpiValue;
@@ -432,6 +437,10 @@ begin
         var B := Ctx.HitTest(AX, AY);
         if (B <> nil) and (B.Kind = gpBoxInlineText) and (B.SourceNode <> nil) then
           Result := B.SourceNode; // caret offset staged at 0 (64.c)
+      end,
+    procedure
+      begin
+        Ctx.EnsureLayout;
       end);
 end;
 
@@ -444,7 +453,7 @@ begin
   end;
 end;
 
-procedure TGpViewport.AttachToDocument(ADocument: TGpDocument);
+procedure TGpViewport.AttachToDocument(ADocument: TGpDocument; ADeferLayout: Boolean);
 var
   SE: TGpElement;
 begin
@@ -458,7 +467,8 @@ begin
   if SE <> nil then
     FScrollPos := TGpScroll.Create(SE.ScrollLeft, SE.ScrollTop);
   InstallHooks;
-  Relayout;
+  if not ADeferLayout then
+    Relayout;
 end;
 
 procedure TGpViewport.DetachDocument;
@@ -467,6 +477,7 @@ begin
   FDocument := nil;
   FOverflowBody := nil;
   FScrollPos := Default(TGpScroll);
+  FLayoutCurrent := False;
   FreeAndNil(FRootBox);
 end;
 
@@ -551,6 +562,7 @@ end;
 
 function TGpViewport.BoxRectsFor(AElement: TGpElement): TArray<TGpRectF>;
 begin
+  EnsureLayout;
   Result := nil;
   if (AElement = nil) or (FRootBox = nil) then
     Exit;
@@ -597,36 +609,67 @@ procedure TGpViewport.Relayout;
 var
   Sheets: TArray<TGpCssStyleSheet>;
   List: TGpStyleSheetList;
-  Styled: TGpStyledTree;
-  Box: TGpBox;
   I: Integer;
 begin
-  FreeAndNil(FRootBox);
-  FOverflowBody := nil;
-  if (FDocument = nil) or (FDocument.DocumentElement = nil) then
+  if FInLayout then
     Exit;
-  Sheets := nil;
-  List := FDocument.StyleSheets;
-  for I := 0 to List.Length - 1 do
-  begin
-    SetLength(Sheets, Length(Sheets) + 1);
-    Sheets[High(Sheets)] := TGpCssStyleSheet(List.Item(I));
-  end;
-  Sheets := TGpLayout.WithUA(Sheets);
-  Styled := TGpStyledTree.Build(FDocument.DocumentElement, Sheets, MediaContext);
+  FInLayout := True;
   try
-    Box := TGpBox.BuildRootFrom(Styled);
+    FLayoutCurrent := False;
+    FreeAndNil(FRootBox);
+    FOverflowBody := nil;
+    if FDocument = nil then
+      Exit;
+    if FDocument.DocumentElement <> nil then
+    begin
+      List := FDocument.StyleSheets;
+      SetLength(Sheets, List.Length);
+      for I := 0 to High(Sheets) do
+        Sheets[I] := TGpCssStyleSheet(List.Item(I));
+      Sheets := TGpLayout.WithUA(Sheets);
+      var Media := MediaContext;
+      TGpCss.WithPreparedCascade(Sheets, Media,
+        procedure
+        begin
+          var Styled := TGpStyledTree.Build(FDocument.DocumentElement, Sheets, Media);
+          try
+            FRootBox := TGpBox.BuildRootFrom(Styled);
+          finally
+            Styled.Free;
+          end;
+        end);
+      SyncViewportOverflow;
+      TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss);
+      SyncScrollMetrics;
+    end;
+    FLayoutDomSerial := GpDomMutationSerial;
+    FLayoutCssSerial := TGpCssMutationSerial;
+    FLayoutCurrent := True;
+    var Cur := GetScroll;
+    SetDocumentScroll(Cur.Left, Cur.Top);
   finally
-    Styled.Free;
+    FInLayout := False;
   end;
-  FRootBox := Box;
-  SyncViewportOverflow;
-  TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss);
-  SyncScrollMetrics;
-  // Re-clamp the scroll position into the new range (fires scroll on
-  // change via ScrollTo).
-  var Cur := GetScroll;
-  ScrollTo(Cur.Left, Cur.Top);
+end;
+
+procedure TGpViewport.EnsureLayout;
+begin
+  if (FDocument <> nil) and not FInLayout and
+    (not FLayoutCurrent or (FLayoutDomSerial <> GpDomMutationSerial) or
+     (FLayoutCssSerial <> TGpCssMutationSerial)) then
+    Relayout;
+end;
+
+function TGpViewport.GetRootBox: TGpBox;
+begin
+  EnsureLayout;
+  Result := FRootBox;
+end;
+
+function TGpViewport.GetOverflowBody: TGpElement;
+begin
+  EnsureLayout;
+  Result := FOverflowBody;
 end;
 
 type
@@ -852,6 +895,7 @@ end;
 
 function TGpViewport.ScrollLimit: TGpScroll;
 begin
+  EnsureLayout;
   Result := Default(TGpScroll);
   var SE := ScrollingElement;
   if SE <> nil then
@@ -879,8 +923,14 @@ begin
   var ScrollEvent := FOnScroll;
   if SE <> nil then
   begin
+    // Viewport scrolling translates the existing boxes. Extra mutations
+    // from invalidation hooks must still leave layout stale.
+    var Serial := GpDomMutationSerial;
+    var ScrollChanges := Ord(Next.Left <> SE.ScrollLeft) + Ord(Next.Top <> SE.ScrollTop);
     SE.ScrollLeft := Next.Left;
     SE.ScrollTop := Next.Top;
+    if (FLayoutDomSerial = Serial) and (GpDomMutationSerial = Serial + UInt64(ScrollChanges)) then
+      FLayoutDomSerial := GpDomMutationSerial;
     FireScrollEventOn(SE);
   end;
   if Assigned(ScrollEvent) then
@@ -902,6 +952,7 @@ end;
 
 function TGpViewport.ScrollByUser(ADx, ADy: Double): Boolean;
 begin
+  EnsureLayout;
   if ScrollingElement = nil then
     Exit(False);
   if (FOverflow[gpScrollHorizontal] = 'hidden') or (FOverflow[gpScrollHorizontal] = 'clip') then
@@ -935,6 +986,7 @@ var
   end;
 
 begin
+  EnsureLayout;
   Result := nil;
   AScroll := Default(TGpScroll);
   SE := ScrollingElement;
@@ -972,6 +1024,7 @@ var
   end;
 
 begin
+  EnsureLayout;
   ABar := Default(TGpScrollbarGeometry);
   Result := False;
   if (FRootBox = nil) or (FWidthCss <= 0) or (FHeightCss <= 0) then
@@ -1051,6 +1104,7 @@ var
 begin
   if AElement = nil then
     Exit;
+  EnsureLayout;
   R := UnionRectFor(AElement, Default(TGpScroll), Found);
   if not Found then
     Exit;
@@ -1090,6 +1144,7 @@ end;
 
 function TGpViewport.HitTest(AX, AY: Double): TGpBox;
 begin
+  EnsureLayout;
   Result := nil;
   if (FRootBox = nil) or (AX < 0) or (AY < 0) or (AX >= FWidthCss) or (AY >= FHeightCss) then
     Exit;
@@ -1183,6 +1238,7 @@ function TGpViewport.BoundingRectFor(AElement: TGpElement): TGpRectF;
 var
   Found: Boolean;
 begin
+  EnsureLayout;
   Result := UnionRectFor(AElement, GetScroll, Found);
 end;
 

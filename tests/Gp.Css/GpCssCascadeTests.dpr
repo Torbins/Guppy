@@ -55,8 +55,46 @@ begin Result := TGpCss.GetComputedStyle(Doc.QuerySelector('span'), SheetsArr).Ge
 function ColorCtx(const SheetsArr: TArray<TGpCssStyleSheet>; const C: TGpMediaContext): string;
 begin Result := TGpCss.GetComputedStyleCtx(Doc.QuerySelector('span'), SheetsArr, C).GetPropertyValue('color'); end;
 
+procedure CheckPreparedCascade;
+begin
+  var Document := TGpDocument.Parse('<body><span id="ITEM" class="CARD other">x</span>');
+  var StyleSheet := TGpCss.ParseStyleSheet(
+    ':is(span) { display:inline-block } .card { color:red }' +
+    '.other, span { color:green } .unmatched, #item { color:blue }' +
+    '@media (min-width:600px) { #item, span { color:purple } }' +
+    'body > span::before { content:"generated" } #missing { opacity:0.25 }');
+  try
+    var Element := Document.QuerySelector('span');
+    var Styles := TArray<TGpCssStyleSheet>.Create(StyleSheet);
+    var Media := TGpCss.DefaultMediaContext;
+    var Narrow := Media;
+    Narrow.Width := 400;
+    TGpCss.WithPreparedCascade(Styles, Media,
+      procedure
+      begin
+        var Computed := TGpCss.GetComputedStyleCtx(Element, Styles, Media);
+        Check(Computed.GetPropertyValue('color') = 'purple', 'prepared cascade preserves order and quirks IDs');
+        Check(Computed.GetPropertyValue('display') = 'inline-block', 'prepared cascade keeps unindexed selectors');
+        Check(TGpCss.GetComputedStyleCtxPseudo(Element, Styles, Media, 'before').HasProperty('content'),
+          'prepared cascade keeps pseudo-element rules');
+        Check(TGpCss.GetComputedStyleCtx(Element, Styles, Narrow).GetPropertyValue('color') = 'blue',
+          'prepared cascade is restricted to its media context');
+        TGpCssStyleRule(StyleSheet.Rules[3]).SelectorText := '#missing';
+        Check(TGpCss.GetComputedStyleCtx(Element, Styles, Narrow).GetPropertyValue('color') = 'green',
+          'selector changes take effect');
+        TGpCssStyleRule(StyleSheet.Rules[6]).SelectorText := '#item';
+        Check(TGpCss.GetComputedStyleCtx(Element, Styles, Media).GetPropertyValue('opacity') = '0.25',
+          'prepared cascade is invalidated on CSSOM mutation');
+      end);
+  finally
+    StyleSheet.Free;
+    Document.Free;
+  end;
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
+  CheckPreparedCascade;
   Doc := TGpDocument.Parse('<body><span>x</span></body>');
   try
     // ---- @supports in cascade ----

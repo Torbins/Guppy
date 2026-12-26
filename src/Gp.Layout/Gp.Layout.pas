@@ -739,7 +739,8 @@ begin
   Result := nil;
   if (ATree.Element = nil) or IsReplacedElement(ATree.Element) then
     Exit;
-  PseudoStyle := TGpStyle.ComputedStyleForPseudoCtx(ATree.Element, ATree.FSheets, ATree.FMediaContext, APseudo);
+  PseudoStyle := TGpStyle.ComputedStyleFromCtxPseudo(ATree.Element, ATree.FSheets,
+    ATree.FMediaContext, ATree.Style, True, APseudo);
   ContentVal := Trim(PseudoStyle.GetPropertyValue('content'));
   if (ContentVal = '') or SameText(ContentVal, 'normal') or SameText(ContentVal, 'none') then
     Exit;

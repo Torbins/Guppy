@@ -1191,6 +1191,7 @@ type
     function GetScrollHeight: Integer;
     function GetClientWidth: Integer;
     function GetClientHeight: Integer;
+    procedure EnsureLayoutMetrics;
     function GetScrollTopMax: Double;
     function GetScrollLeftMax: Double;
     property ScrollTop: Double read GetScrollTop write SetScrollTop;
@@ -1725,6 +1726,7 @@ type
     FElementsFromPointHook: TGpElementsFromPointHook;
     FElementRectsHook: TGpElementRectsHook; // geometry (64.c), installed by TGpViewport
     FCaretHitHook: TGpCaretHitHook;
+    FEnsureLayout: TProc;
     FStyleSheetsList: TGpStyleSheetList; // owned live list (29.d)
     FFonts: TObject; // owned TGpCssFontFaceSet (Gp.Css), lazy (W4 FontFaceSource)
     // Sheet cache parallel arrays; sheets are TGpCssStyleSheet (Gp.Css,
@@ -2395,7 +2397,7 @@ procedure GpSetElementScrollMetrics(AElement: TGpElement;
 // Geometry hooks (64.c): per-element box rects + caret hit test (52).
 procedure GpSetDocumentGeometryHooks(ADocument: TGpDocument;
   const AElementRects: TGpElementRectsHook;
-  const ACaretHit: TGpCaretHitHook);
+  const ACaretHit: TGpCaretHitHook; const AEnsureLayout: TProc = nil);
 
 implementation
 
@@ -7116,8 +7118,18 @@ begin
   end;
 end;
 
+procedure TGpElement.EnsureLayoutMetrics;
+begin
+  if not IsConnected then
+    Exit;
+  var Doc := OwnerDocument;
+  if (Doc <> nil) and Assigned(Doc.FEnsureLayout) then
+    Doc.FEnsureLayout();
+end;
+
 function TGpElement.GetScrollWidth: Integer;
 begin
+  EnsureLayoutMetrics;
   if FScrollWidthM > 0 then
     Result := Round(FScrollWidthM)
   else
@@ -7126,6 +7138,7 @@ end;
 
 function TGpElement.GetScrollHeight: Integer;
 begin
+  EnsureLayoutMetrics;
   if FScrollHeightM > 0 then
     Result := Round(FScrollHeightM)
   else
@@ -7134,11 +7147,13 @@ end;
 
 function TGpElement.GetClientWidth: Integer;
 begin
+  EnsureLayoutMetrics;
   Result := Round(FClientWidth);
 end;
 
 function TGpElement.GetClientHeight: Integer;
 begin
+  EnsureLayoutMetrics;
   Result := Round(FClientHeight);
 end;
 
@@ -9836,10 +9851,15 @@ begin
 end;
 
 procedure TGpDocument.StoreImageResource(const AUrl: string; const ABytes: TBytes);
+var
+  Previous: TBytes;
 begin
   if FImageResources = nil then
     FImageResources := TDictionary<string, TBytes>.Create;
+  FImageResources.TryGetValue(AUrl, Previous);
   FImageResources.AddOrSetValue(AUrl, ABytes);
+  if Pointer(Previous) <> Pointer(ABytes) then
+    BumpMutation;
 end;
 
 function TGpDocument.GetWindowTarget: TGpEventTarget;
@@ -9955,6 +9975,8 @@ procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
 begin
   if AElement <> nil then
   begin
+    if not AElement.FHasSheetText or (AElement.FSheetText <> AText) then
+      BumpMutation;
     AElement.FSheetText := AText;
     AElement.FHasSheetText := True;
   end;
@@ -9999,12 +10021,13 @@ end;
 
 procedure GpSetDocumentGeometryHooks(ADocument: TGpDocument;
   const AElementRects: TGpElementRectsHook;
-  const ACaretHit: TGpCaretHitHook);
+  const ACaretHit: TGpCaretHitHook; const AEnsureLayout: TProc);
 begin
   if ADocument <> nil then
   begin
     ADocument.FElementRectsHook := AElementRects;
     ADocument.FCaretHitHook := ACaretHit;
+    ADocument.FEnsureLayout := AEnsureLayout;
   end;
 end;
 

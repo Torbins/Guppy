@@ -143,6 +143,22 @@ type
         DocOwned: Boolean;
         State: TObject;     // borrowed history state; never freed here
       end;
+      TResourceFetch = class
+      private
+        FLoader: TGpLoader;
+        FUrls: TList<string>;
+        FIndices: TDictionary<string, Integer>;
+        FBatch: TGpLoadBatch;
+        FCancellation: TGpCancellation;
+      public
+        constructor Create(ALoader: TGpLoader);
+        destructor Destroy; override;
+        procedure Add(const AUrl: string);
+        procedure Start;
+        procedure Finish;
+        function TryLoad(const AUrl: string; out AResult: TGpLoadResult): Boolean;
+        function Load(const AUrl: string): TGpLoadResult;
+      end;
     var
       FLoader: TGpLoader;
       FOwnLoader: Boolean;
@@ -208,9 +224,10 @@ type
     procedure FirePageShow(ADocument: TGpDocument; APersisted: Boolean);
     procedure FirePageHide(ADocument: TGpDocument; APersisted: Boolean);
     function BeforeUnloadCancelled(ADocument: TGpDocument): Boolean;
-    procedure LoadStylesheets(ADocument: TGpDocument);
-    procedure LoadImages(ADocument: TGpDocument);
-    procedure ExecuteScripts(ADocument: TGpDocument; AClass: Integer);
+    procedure PrefetchResources(ADocument: TGpDocument; AFetch: TResourceFetch);
+    procedure LoadStylesheets(ADocument: TGpDocument; AFetch: TResourceFetch);
+    procedure LoadImages(ADocument: TGpDocument; AFetch: TResourceFetch = nil);
+    procedure ExecuteScripts(ADocument: TGpDocument; AClass: Integer; AFetch: TResourceFetch);
     procedure RunLoadPipeline(ADocument: TGpDocument);
     function ScriptingEnabled: Boolean;
   public
@@ -708,7 +725,7 @@ begin
   begin
     FFrameViewport := TGpViewport.Create(AWidth, AHeight);
     GetWindow.Viewport := FFrameViewport;
-    FFrameViewport.AttachToDocument(GetDocument);
+    FFrameViewport.AttachToDocument(GetDocument, True);
   end
   else
     FFrameViewport.Resize(AWidth, AHeight);
@@ -932,102 +949,171 @@ begin
   end;
 end;
 
-procedure TGpBrowsingContext.LoadStylesheets(ADocument: TGpDocument);
-var
-  Elems: TArray<TGpElement>;
-  El: TGpElement;
-  Link: TGpHTMLLinkElement;
-  Rel, Href, Txt: string;
-  Res: TGpLoadResult;
-
-  procedure Collect(const ATag: string);
-  var
-    Prep: TGpHTMLCollection;
-    E: TGpElement;
-  begin
-    Prep := ADocument.GetElementsByTagName(ATag);
-    try
-      for E in Prep do
-      begin
-        SetLength(Elems, Length(Elems) + 1);
-        Elems[High(Elems)] := E;
-      end;
-    finally
-      Prep.Free;
-    end;
-  end;
-
+constructor TGpBrowsingContext.TResourceFetch.Create(ALoader: TGpLoader);
 begin
-  if ADocument = nil then
+  inherited Create;
+  FLoader := ALoader;
+  FUrls := TList<string>.Create;
+  FIndices := TDictionary<string, Integer>.Create;
+  FCancellation := TGpCancellation.Create;
+end;
+
+destructor TGpBrowsingContext.TResourceFetch.Destroy;
+begin
+  Finish;
+  FCancellation.Free;
+  FIndices.Free;
+  FUrls.Free;
+  inherited;
+end;
+
+procedure TGpBrowsingContext.TResourceFetch.Add(const AUrl: string);
+var
+  Url: TGpUrl;
+begin
+  if (FLoader.MaxParallel <= 1) or (AUrl = '') or FIndices.ContainsKey(AUrl) then
     Exit;
-  // External sheets first (they block script execution in browsers).
-  Elems := nil;
-  Collect('link');
-  for El in Elems do
+  if not TGpUrl.TryParse(AUrl, Url) or not (Url.SchemeKind in [gpUrlSchemeHttp, gpUrlSchemeHttps]) then
+    Exit;
+  FIndices.Add(AUrl, FUrls.Add(AUrl));
+end;
+
+procedure TGpBrowsingContext.TResourceFetch.Start;
+begin
+  if FUrls.Count > 0 then
+    FBatch := FLoader.BeginLoadMany(FUrls.ToArray, FCancellation);
+end;
+
+procedure TGpBrowsingContext.TResourceFetch.Finish;
+begin
+  if FBatch <> nil then
   begin
-    if not (El is TGpHTMLLinkElement) then
-      Continue;
-    Link := TGpHTMLLinkElement(El);
-    if Link.Disabled then
-      Continue;
-    Rel := Link.GetAttributeOrDefault('rel', '');
-    if not PipelineRelHasToken(Rel, 'stylesheet') or
-       PipelineRelHasToken(Rel, 'alternate') then
-      Continue;
-    if GpElementSheetLoaded(Link) then
-      Continue;
-    Href := Link.Href; // resolved against the document base
+    FCancellation.Cancel;
+    FreeAndNil(FBatch);
+  end;
+end;
+
+function TGpBrowsingContext.TResourceFetch.TryLoad(const AUrl: string;
+  out AResult: TGpLoadResult): Boolean;
+var
+  Index: Integer;
+begin
+  Result := (FBatch <> nil) and FIndices.TryGetValue(AUrl, Index);
+  if Result then
+    AResult := FBatch.Await(Index);
+end;
+
+function TGpBrowsingContext.TResourceFetch.Load(const AUrl: string): TGpLoadResult;
+begin
+  if not TryLoad(AUrl, Result) then
+    Result := FLoader.Load(AUrl);
+end;
+
+function PipelineElements(ADocument: TGpDocument; const ATag: string): TArray<TGpElement>;
+begin
+  var Collection := ADocument.GetElementsByTagName(ATag);
+  try
+    SetLength(Result, Collection.Length);
+    for var I := 0 to High(Result) do
+      Result[I] := Collection.Item(I);
+  finally
+    Collection.Free;
+  end;
+end;
+
+function PendingStylesheetUrl(AElement: TGpElement): string;
+begin
+  Result := '';
+  if not (AElement is TGpHTMLLinkElement) or GpElementSheetLoaded(AElement) then
+    Exit;
+  var Link := TGpHTMLLinkElement(AElement);
+  if Link.Disabled then
+    Exit;
+  var Rel := Link.GetAttributeOrDefault('rel', '');
+  if PipelineRelHasToken(Rel, 'stylesheet') and not PipelineRelHasToken(Rel, 'alternate') then
+    Result := Link.Href;
+end;
+
+procedure TGpBrowsingContext.LoadStylesheets(ADocument: TGpDocument; AFetch: TResourceFetch);
+var
+  Txt: string;
+begin
+  // External sheets first (they block script execution in browsers).
+  var Links := PipelineElements(ADocument, 'link');
+  for var El in Links do
+  begin
+    var Href := PendingStylesheetUrl(El);
     if Href = '' then
       Continue;
     Txt := '';
-    Res := FLoader.Load(Href);
+    var Res := AFetch.Load(Href);
     if Res.IsOk then
       Res.Value.TryDecodeText(Txt);
     // Mark loaded even on failure (empty sheet; no retry in this load).
-    GpSetElementSheetText(Link, Txt);
+    GpSetElementSheetText(El, Txt);
   end;
   // Force <style> and <link> sheet creation incl. @import resolution.
-  Elems := nil;
-  Collect('style');
-  for El in Elems do
+  for var El in PipelineElements(ADocument, 'style') do
     ADocument.SheetForElement(El);
-  Elems := nil;
-  Collect('link');
-  for El in Elems do
+  for var El in PipelineElements(ADocument, 'link') do
     ADocument.SheetForElement(El);
 end;
 
-procedure TGpBrowsingContext.LoadImages(ADocument: TGpDocument);
+function PendingImageUrl(ADocument: TGpDocument; AElement: TGpElement): string;
 var
-  Images: TGpHTMLCollection;
-  Element: TGpElement;
-  Src: string;
   Url: TGpUrl;
   Bytes: TBytes;
-  Res: TGpLoadResult;
 begin
-  Images := ADocument.GetElementsByTagName('img');
+  Result := '';
+  if not (AElement is TGpHTMLImageElement) or
+    (Trim(AElement.GetAttributeOrDefault('src', '')) = '') then
+    Exit;
+  var Src := TGpHTMLImageElement(AElement).Src;
+  if TGpUrl.TryParse(Src, Url) and
+    (Url.SchemeKind in [gpUrlSchemeFile, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeBlob]) and
+    not ADocument.TryGetImageResource(Src, Bytes) then
+    Result := Src; // layout decodes inline data: URLs directly
+end;
+
+procedure TGpBrowsingContext.LoadImages(ADocument: TGpDocument; AFetch: TResourceFetch);
+var
+  Res: TGpLoadResult;
+
+  procedure Store(const AUrl: string; const AResult: TGpLoadResult);
+  var
+    Bytes: TBytes;
+  begin
+    if AResult.IsOk and AResult.Value.IsImage and (AResult.Value.StatusCode div 100 = 2) then
+      Bytes := AResult.Value.Body;
+    ADocument.StoreImageResource(AUrl, Bytes);
+  end;
+
+begin
+  var Images := PipelineElements(ADocument, 'img');
+  var LateFetch := TResourceFetch.Create(FLoader);
   try
-    for Element in Images do
+    for var El in Images do
     begin
-      if not (Element is TGpHTMLImageElement) or
-        (Trim(Element.GetAttributeOrDefault('src', '')) = '') then
+      var Src := PendingImageUrl(ADocument, El);
+      if Src = '' then
         Continue;
-      Src := TGpHTMLImageElement(Element).Src;
-      if not TGpUrl.TryParse(Src, Url) or
-        not (Url.SchemeKind in [gpUrlSchemeFile, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeBlob]) then
-        Continue; // layout decodes inline data: URLs directly
-      if ADocument.TryGetImageResource(Src, Bytes) then
-        Continue;
-      Res := FLoader.Load(Src);
-      if Res.IsOk and Res.Value.IsImage and (Res.Value.StatusCode div 100 = 2) then
-        Bytes := Res.Value.Body
+      if (AFetch <> nil) and AFetch.TryLoad(Src, Res) then
+        Store(Src, Res)
       else
-        Bytes := nil;
-      ADocument.StoreImageResource(Src, Bytes);
+        LateFetch.Add(Src);
+    end;
+    if AFetch <> nil then
+      AFetch.Finish;
+    // Scripts and DOMContentLoaded handlers may have changed image URLs.
+    LateFetch.Start;
+    for var El in Images do
+    begin
+      var Src := PendingImageUrl(ADocument, El);
+      if Src <> '' then
+        Store(Src, LateFetch.Load(Src));
     end;
   finally
-    Images.Free;
+    LateFetch.Free;
   end;
 end;
 
@@ -1047,52 +1133,59 @@ begin
     (E = 'text/jscript');
 end;
 
-procedure TGpBrowsingContext.ExecuteScripts(ADocument: TGpDocument; AClass: Integer);
+function PipelineScriptClass(AElement: TGpElement): Integer;
+begin
+  Result := -1;
+  if not (AElement is TGpHTMLScriptElement) or AElement.HasAttribute('nomodule') then
+    Exit;
+  var Script := TGpHTMLScriptElement(AElement);
+  var ScriptType := Trim(Script.&Type);
+  if (ScriptType <> '') and not PipelineIsJavaScriptType(ScriptType) then
+    Exit; // module execution is staged
+  if Script.Async then
+    Exit(GpScriptAsync);
+  if Script.Defer then
+    Exit(GpScriptDefer);
+  Result := GpScriptBlocking;
+end;
+
+procedure TGpBrowsingContext.PrefetchResources(ADocument: TGpDocument; AFetch: TResourceFetch);
+begin
+  if FLoader.MaxParallel <= 1 then
+    Exit;
+  for var El in PipelineElements(ADocument, 'link') do
+    AFetch.Add(PendingStylesheetUrl(El));
+  if Assigned(FScriptExecutor) or (GpDocumentScriptExecutor(ADocument) <> nil) then
+  begin
+    var Scripts := PipelineElements(ADocument, 'script');
+    for var Kind := GpScriptBlocking to GpScriptDefer do
+      for var El in Scripts do
+        if PipelineScriptClass(El) = Kind then
+          AFetch.Add(TGpHTMLScriptElement(El).Src);
+  end;
+  for var El in PipelineElements(ADocument, 'img') do
+    AFetch.Add(PendingImageUrl(ADocument, El));
+  AFetch.Start;
+end;
+
+procedure TGpBrowsingContext.ExecuteScripts(ADocument: TGpDocument; AClass: Integer; AFetch: TResourceFetch);
 var
-  Prep: TGpHTMLCollection;
-  Elems: TArray<TGpElement>;
-  El: TGpElement;
   S: TGpHTMLScriptElement;
-  Kind: Integer;
   SrcUrl, SrcText, BaseUrl: string;
   Res: TGpLoadResult;
-  TypeAttr: string;
 begin
   if (ADocument = nil) or
      (not Assigned(FScriptExecutor) and (GpDocumentScriptExecutor(ADocument) = nil)) then
     Exit;
-  Elems := nil;
-  Prep := ADocument.GetElementsByTagName('script');
-  try
-    for El in Prep do
-    begin
-      SetLength(Elems, Length(Elems) + 1);
-      Elems[High(Elems)] := El;
-    end;
-  finally
-    Prep.Free;
-  end;
-  for El in Elems do
+  for var El in PipelineElements(ADocument, 'script') do
   begin
-    if not (El is TGpHTMLScriptElement) then
+    if PipelineScriptClass(El) <> AClass then
       Continue;
     S := TGpHTMLScriptElement(El);
-    if S.HasAttribute('nomodule') then
-      Continue;
-    TypeAttr := Trim(S.&Type);
-    if (TypeAttr <> '') and not PipelineIsJavaScriptType(TypeAttr) then
-      Continue; // includes type=module (staged: modules not executed)
-    Kind := GpScriptBlocking;
-    if S.Async then
-      Kind := GpScriptAsync
-    else if S.Defer then
-      Kind := GpScriptDefer;
-    if Kind <> AClass then
-      Continue;
     SrcUrl := S.Src; // resolved
     if SrcUrl <> '' then
     begin
-      Res := FLoader.Load(SrcUrl);
+      Res := AFetch.Load(SrcUrl);
       if Res.IsError then
         Continue; // load failure: script does not run (error event staged)
       if not Res.Value.TryDecodeText(SrcText) then
@@ -1112,18 +1205,24 @@ procedure TGpBrowsingContext.RunLoadPipeline(ADocument: TGpDocument);
 begin
   if ADocument = nil then
     Exit;
-  LoadStylesheets(ADocument);
-  SyncFrames;
-  ExecuteScripts(ADocument, GpScriptBlocking);
-  ExecuteScripts(ADocument, GpScriptAsync);
-  SetReadyState(ADocument, gpReadyInteractive);
-  ExecuteScripts(ADocument, GpScriptDefer);
-  SyncFrames;
-  FireDOMContentLoaded(ADocument);
-  LoadImages(ADocument);
+  var Fetch := TResourceFetch.Create(FLoader);
+  try
+    PrefetchResources(ADocument, Fetch);
+    LoadStylesheets(ADocument, Fetch);
+    SyncFrames;
+    ExecuteScripts(ADocument, GpScriptBlocking, Fetch);
+    ExecuteScripts(ADocument, GpScriptAsync, Fetch);
+    SetReadyState(ADocument, gpReadyInteractive);
+    ExecuteScripts(ADocument, GpScriptDefer, Fetch);
+    SyncFrames;
+    FireDOMContentLoaded(ADocument);
+    LoadImages(ADocument, Fetch);
+  finally
+    Fetch.Free;
+  end;
   NotifyProgress(ADocument, gpLoadPhaseInteractive, -1, -1);
   if FFrameViewport <> nil then
-    FFrameViewport.Relayout;
+    FFrameViewport.EnsureLayout;
   SetReadyState(ADocument, gpReadyComplete);
   FireWindowEvent(ADocument, 'load');
   FirePageShow(ADocument, False);

@@ -116,6 +116,13 @@ begin
     Body := '<title>Second</title><body style="margin:0">' +
       '<div style="width:500px;height:400px;background-color:#0000bb">' +
       '<a id="inner-link" href="first.html">First section</a></div>'
+  else if UrlStr.EndsWith('/geometry.html') then
+    Body := '<!doctype html><link rel="stylesheet" href="/manual/guide.css">' +
+      '<div id="target" class="main"></div><script>' +
+      'var el = document.getElementById("target"); var initialWidth = el.clientWidth;' +
+      'el.setAttribute("style", "width:42px");' +
+      'document.title = initialWidth + ":" + el.clientWidth;' +
+      '</script>'
   else if Pos('/page2', UrlStr) > 0 then
     Body := '<title>P2</title><p>two</p>'
   else if Pos('/fail', UrlStr) > 0 then
@@ -207,6 +214,19 @@ begin
     Check(B.BrowsingContext.FindByName('manual') = nil, 'removed and freed frame is not retained');
   finally
     B.Free;
+  end;
+end;
+
+procedure CheckLayoutDuringScript(ALoader: TGpLoader);
+begin
+  var Browser := TGpBrowser.Create(ALoader, 200, 120);
+  try
+    Check(Browser.Navigate('http://example.test/geometry.html'), 'navigate to geometry fixture');
+    Check(Browser.Title = '200:42', 'script geometry flushes downloaded CSS and later DOM changes: ' + Browser.Title);
+    Check(Browser.Viewport.BoundingRectFor(Browser.Document.GetElementById('target')).Width = 42,
+      'completed load keeps the current geometry');
+  finally
+    Browser.Free;
   end;
 end;
 
@@ -672,6 +692,7 @@ begin
 
   Loader := TGpLoader.Create(MockFactory);
   try
+    CheckLayoutDuringScript(Loader);
     Browser := TGpBrowser.Create(Loader, 200, 120);
     try
       Browser.OnLoad := procedure

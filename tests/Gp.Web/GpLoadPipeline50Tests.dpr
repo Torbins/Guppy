@@ -19,7 +19,7 @@ program GpLoadPipeline50Tests;
 {$INLINE ON}
 
 uses
-  System.SysUtils, System.Classes,
+  System.SysUtils, System.Classes, System.SyncObjs,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
   Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
@@ -63,11 +63,19 @@ var
   PreventUnload: Boolean;
   LoadingSnapshots: Integer;
   SawParsedPhase, SawInteractivePhase, SawCompletePhase: Boolean;
+  LogLock: TObject;
+  BlockingRequested, BlockingExecuted: TEvent;
+  OverlapObserved, ImageDidNotBlockScript: Boolean;
 
 procedure AddLog(const S: string);
 begin
-  SetLength(Log, Length(Log) + 1);
-  Log[High(Log)] := S;
+  TMonitor.Enter(LogLock);
+  try
+    SetLength(Log, Length(Log) + 1);
+    Log[High(Log)] := S;
+  finally
+    TMonitor.Exit(LogLock);
+  end;
 end;
 
 function LogIndex(const S: string): Integer;
@@ -131,16 +139,30 @@ begin
       TGpNetError.Create(GpNetConnectionFailed, 'mock connection failure')));
   if Pos('/style.css', UrlStr) > 0 then
   begin
+    if BlockingRequested <> nil then
+      OverlapObserved := BlockingRequested.WaitFor(2000) = wrSignaled;
     Resp.Headers.Clear;
     Resp.Headers.Add('Content-Type', 'text/css');
     Body := 'p { color: blue; }';
   end
   else if Pos('/blocking.js', UrlStr) > 0 then
-    Body := '/*b2*/'
+  begin
+    if BlockingRequested <> nil then
+      BlockingRequested.SetEvent;
+    Body := '/*b2*/';
+  end
   else if Pos('/async.js', UrlStr) > 0 then
     Body := '/*a1*/'
   else if Pos('/defer.js', UrlStr) > 0 then
     Body := '/*d1*/'
+  else if UrlStr.EndsWith('/late.png') or UrlStr.EndsWith('/early.png') then
+  begin
+    if UrlStr.EndsWith('/early.png') and (BlockingExecuted <> nil) then
+      ImageDidNotBlockScript := BlockingExecuted.WaitFor(2000) = wrSignaled;
+    Resp.Headers.Clear;
+    Resp.Headers.Add('Content-Type', 'image/png');
+    Body := 'mock image bytes';
+  end
   else if Pos('/page2', UrlStr) > 0 then
     Body := '<title>P2</title><p>two</p>'
   else if Pos('/errpage', UrlStr) > 0 then
@@ -157,7 +179,7 @@ begin
       '<script type="application/json">{"k":1}</script>' +
       '<script type="module">/*mod*/</script>' +
       '<script src="/fail.js"></script>' +
-      '<p id="x">hi</p>'
+      '<p id="x">hi</p><img id="picture" src="/early.png">'
   else
     Body := '<title>other</title><p>o</p>';
   Resp.Body := TEncoding.UTF8.GetBytes(Body);
@@ -219,6 +241,7 @@ var
   LinkEl: TGpHTMLLinkElement;
   StyleEl: TGpHTMLStyleElement;
   PEl: TGpElement;
+  ImageBytes: TBytes;
   IStyle, IB1, IB2, IA1, ID1, IDcl, ILoad: Integer;
 
 begin
@@ -231,6 +254,7 @@ begin
   SawCompletePhase := False;
 
   Loader := TGpLoader.Create(MockFactory);
+  LogLock := TObject.Create;
   try
     Ctx := TGpBrowsingContext.Create(Loader);
     try
@@ -239,6 +263,10 @@ begin
         function(ADoc: TGpDocument; const ASource, ABaseUrl: string): TGpScriptResult
         begin
           AddLog('EXEC ' + ASource);
+          if ASource = '/*b1*/' then
+            ADoc.GetElementById('picture').SetAttribute('src', '/late.png');
+          if (ASource = '/*b2*/') and (BlockingExecuted <> nil) then
+            BlockingExecuted.SetEvent;
           Result.Ok := ASource <> '/*boom*/';
           if Result.Ok then
             Result.ErrorMessage := ''
@@ -269,9 +297,25 @@ begin
         end;
 
       // ---------- full pipeline on /page ----------
-      Nav := Ctx.Navigate('http://example.test/page');
+      BlockingRequested := TEvent.Create;
+      try
+        BlockingExecuted := TEvent.Create;
+        try
+          Nav := Ctx.Navigate('http://example.test/page');
+          Check(OverlapObserved, 'script request started before stylesheet response');
+          Check(ImageDidNotBlockScript, 'script did not wait for the image response');
+        finally
+          FreeAndNil(BlockingExecuted);
+        end;
+      finally
+        FreeAndNil(BlockingRequested);
+      end;
       Check(Nav.IsOk, 'navigate /page ok');
       Check(Ctx.Document.ReadyState = gpReadyComplete, 'readyState complete after load');
+      Check(Ctx.Document.TryGetImageResource('http://example.test/late.png', ImageBytes) and
+        (Length(ImageBytes) > 0), 'script-updated image URL is loaded');
+      Check(not Ctx.Document.TryGetImageResource('http://example.test/early.png', ImageBytes),
+        'superseded image response is not applied');
       Check(LoadingSnapshots >= 3, 'progressive snapshots delivered');
       Check(SawParsedPhase and SawInteractivePhase and SawCompletePhase, 'all progress phases seen');
 
@@ -368,6 +412,7 @@ begin
       Ctx.Free;
     end;
   finally
+    LogLock.Free;
     Loader.Free;
   end;
   Writeln('GpLoadPipeline50Tests PASS');
