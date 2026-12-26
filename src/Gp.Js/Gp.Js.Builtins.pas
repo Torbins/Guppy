@@ -53,6 +53,9 @@ type
     FMapProto: IGpJsObject;
     FSetCtor: IGpJsObject;
     FSetProto: IGpJsObject;
+    FIteratorProto: IGpJsObject;
+    FMapIteratorProto: IGpJsObject;
+    FSetIteratorProto: IGpJsObject;
     FDateProto: IGpJsObject;
     FArrayBufferCtor: IGpJsObject;
     FArrayBufferProto: IGpJsObject;
@@ -777,19 +780,27 @@ begin
       Exit(False);
     if not TryAsObj(StepVal, StepObj) then
       Exit(False);
+    // A missing done/value reads as undefined; only a throwing
+    // getter (pending throw) is abrupt here (IteratorStep/Value).
     if not StepObj.TryGet('done', DoneVal) then
     begin
       if GpJsHasPendingThrow then
+      begin
         CloseIteratorValue(IterObj);
-      Exit(False);
+        Exit(False);
+      end;
+      DoneVal := TGpJsValue.MakeUndefined;
     end;
     if DoneVal.ToBoolean then
       Exit(True);
     if not StepObj.TryGet('value', Val) then
     begin
       if GpJsHasPendingThrow then
+      begin
         CloseIteratorValue(IterObj);
-      Exit(False);
+        Exit(False);
+      end;
+      Val := TGpJsValue.MakeUndefined;
     end;
     if not ACallback(Val) then
     begin
@@ -6592,11 +6603,22 @@ begin
     GpJsSetPendingThrow(TGpJsValue.MakeString(AMsg));
 end;
 
+// [[MapData]]/[[SetData]] are Lists of records (65.e): delete
+// tombstones a record in place (key/value emptied) and clear
+// tombstones every record, so the List itself is preserved for
+// live iterators and forEach walks suspended over it; new entries
+// always append. Present counts the non-empty records (size).
 type
+  TJsMapEntry = record
+    HasKey: Boolean;
+    Key: TGpJsValue;
+    Value: TGpJsValue;
+  end;
+
   TJsMapData = class(TGpJsInternalData)
   public
-    Keys: TArray<TGpJsValue>;
-    Vals: TArray<TGpJsValue>;
+    Entries: TArray<TJsMapEntry>;
+    Present: Integer;
     function Find(const AKey: TGpJsValue): Integer;
     procedure ClearGCRefs; override;
   end;
@@ -6605,22 +6627,28 @@ function TJsMapData.Find(const AKey: TGpJsValue): Integer;
 var
   I: Integer;
 begin
-  for I := 0 to High(Keys) do
-    if SameValueZero(Keys[I], AKey) then
+  for I := 0 to High(Entries) do
+    if Entries[I].HasKey and SameValueZero(Entries[I].Key, AKey) then
       Exit(I);
   Result := -1;
 end;
 
 procedure TJsMapData.ClearGCRefs;
 begin
-  Keys := nil;
-  Vals := nil;
+  Entries := nil;
+  Present := 0;
 end;
 
 type
+  TJsSetEntry = record
+    HasValue: Boolean;
+    Value: TGpJsValue;
+  end;
+
   TJsSetData = class(TGpJsInternalData)
   public
-    Items: TArray<TGpJsValue>;
+    Items: TArray<TJsSetEntry>;
+    Present: Integer;
     function Find(const AValue: TGpJsValue): Integer;
     procedure ClearGCRefs; override;
   end;
@@ -6630,7 +6658,7 @@ var
   I: Integer;
 begin
   for I := 0 to High(Items) do
-    if SameValueZero(Items[I], AValue) then
+    if Items[I].HasValue and SameValueZero(Items[I].Value, AValue) then
       Exit(I);
   Result := -1;
 end;
@@ -6638,6 +6666,7 @@ end;
 procedure TJsSetData.ClearGCRefs;
 begin
   Items := nil;
+  Present := 0;
 end;
 
 function ReceiverMapData(const AThis: TGpJsValue;
@@ -6662,6 +6691,69 @@ begin
     AData := TJsSetData(O.GetInternalData)
   else
     AData := nil;
+end;
+
+// Live Map/Set iterators (65.e): the iterator holds the source
+// object (spec [[Map]]/[[Set]] slot, strong so the data list
+// outlives the walk) plus a next index into its preserved list.
+// Entries added before the iterator reports done are visited;
+// once done is reported the source slot is dropped and later
+// additions are not visited. Kind: Map 0=key+value, 1=key,
+// 2=value; Set 0=value, 1=entry.
+type
+  TJsMapIterData = class(TGpJsInternalData)
+  public
+    Source: IGpJsObject;
+    Index: Integer;
+    Kind: Integer;
+    procedure ClearGCRefs; override;
+  end;
+
+procedure TJsMapIterData.ClearGCRefs;
+begin
+  Source := nil;
+end;
+
+type
+  TJsSetIterData = class(TGpJsInternalData)
+  public
+    Source: IGpJsObject;
+    Index: Integer;
+    Kind: Integer;
+    procedure ClearGCRefs; override;
+  end;
+
+procedure TJsSetIterData.ClearGCRefs;
+begin
+  Source := nil;
+end;
+
+function MakeMapIterator(const AProto: IGpJsObject;
+  const AMap: IGpJsObject; const AKind: Integer): TGpJsValue;
+var
+  Obj: IGpJsObject;
+  Data: TJsMapIterData;
+begin
+  Obj := NewPlainObject(AProto);
+  Data := TJsMapIterData.Create;
+  Data.Source := AMap;
+  Data.Kind := AKind;
+  Obj.SetInternalData(Data);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function MakeSetIterator(const AProto: IGpJsObject;
+  const ASet: IGpJsObject; const AKind: Integer): TGpJsValue;
+var
+  Obj: IGpJsObject;
+  Data: TJsSetIterData;
+begin
+  Obj := NewPlainObject(AProto);
+  Data := TJsSetIterData.Create;
+  Data.Source := ASet;
+  Data.Kind := AKind;
+  Obj.SetInternalData(Data);
+  Result := TGpJsValue.MakeObject(Obj);
 end;
 
 // Weak entries are holder objects, not records in an array:
@@ -7002,7 +7094,7 @@ var
             AResult := TGpJsValue.MakeUndefined;
             if not ReceiverMapData(AThis, D) then
               Exit(False);
-            AResult := TGpJsValue.MakeNumber(Length(D.Keys));
+            AResult := TGpJsValue.MakeNumber(D.Present);
             Result := True;
           end, 0),
         TGpJsValue.MakeUndefined, False, True);
@@ -7023,13 +7115,14 @@ var
           Key := TGpJsValue.MakeNumber(0); // normalize -0 to +0
         Idx := D.Find(Key);
         if Idx >= 0 then
-          D.Vals[Idx] := ArgAt(AArgs, 1)
+          D.Entries[Idx].Value := ArgAt(AArgs, 1)
         else
         begin
-          SetLength(D.Keys, Length(D.Keys) + 1);
-          SetLength(D.Vals, Length(D.Vals) + 1);
-          D.Keys[High(D.Keys)] := Key;
-          D.Vals[High(D.Vals)] := ArgAt(AArgs, 1);
+          SetLength(D.Entries, Length(D.Entries) + 1);
+          D.Entries[High(D.Entries)].HasKey := True;
+          D.Entries[High(D.Entries)].Key := Key;
+          D.Entries[High(D.Entries)].Value := ArgAt(AArgs, 1);
+          Inc(D.Present);
         end;
         AResult := AThis;
         Result := True;
@@ -7050,7 +7143,7 @@ var
           Key := TGpJsValue.MakeNumber(0);
         Idx := D.Find(Key);
         if Idx >= 0 then
-          AResult := D.Vals[Idx];
+          AResult := D.Entries[Idx].Value;
         Result := True;
       end, 1);
     DefMethod(AProto, 'has',
@@ -7074,7 +7167,7 @@ var
         out AResult: TGpJsValue): Boolean
       var
         D: TJsMapData;
-        Idx, I: Integer;
+        Idx: Integer;
         Key: TGpJsValue;
       begin
         AResult := TGpJsValue.MakeBoolean(False);
@@ -7089,13 +7182,11 @@ var
           Result := True;
           Exit;
         end;
-        for I := Idx to High(D.Keys) - 1 do
-        begin
-          D.Keys[I] := D.Keys[I + 1];
-          D.Vals[I] := D.Vals[I + 1];
-        end;
-        SetLength(D.Keys, Length(D.Keys) - 1);
-        SetLength(D.Vals, Length(D.Vals) - 1);
+        // Tombstone in place: the List is preserved for iterators.
+        D.Entries[Idx].HasKey := False;
+        D.Entries[Idx].Key := TGpJsValue.MakeUndefined;
+        D.Entries[Idx].Value := TGpJsValue.MakeUndefined;
+        Dec(D.Present);
         AResult := TGpJsValue.MakeBoolean(True);
         Result := True;
       end, 1);
@@ -7106,12 +7197,19 @@ var
           out AResult: TGpJsValue): Boolean
         var
           D: TJsMapData;
+          I: Integer;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverMapData(AThis, D) then
             Exit(False);
-          D.Keys := nil;
-          D.Vals := nil;
+          // The List is preserved: tombstone every record.
+          for I := 0 to High(D.Entries) do
+          begin
+            D.Entries[I].HasKey := False;
+            D.Entries[I].Key := TGpJsValue.MakeUndefined;
+            D.Entries[I].Value := TGpJsValue.MakeUndefined;
+          end;
+          D.Present := 0;
           Result := True;
         end, 0);
       DefMethod(AProto, 'forEach',
@@ -7121,21 +7219,28 @@ var
           D: TJsMapData;
           Fn: TGpJsFunction;
           I: Integer;
-          R: TGpJsValue;
-          KeysCopy, ValsCopy: TArray<TGpJsValue>;
+          R, K, V: TGpJsValue;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverMapData(AThis, D) then
             Exit(False);
           if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
             Exit(False);
-          KeysCopy := D.Keys;
-          ValsCopy := D.Vals;
-          for I := 0 to High(KeysCopy) do
+          // Live walk over the preserved List: length and records
+          // are re-read each step, so deletions are skipped and
+          // entries added during the call are visited.
+          I := 0;
+          while I < Length(D.Entries) do
           begin
-            if not TGpJsEvaluator.CallFunction(Fn, ArgAt(AArgs, 1),
-              TArray<TGpJsValue>.Create(ValsCopy[I], KeysCopy[I], AThis), R) then
-              Exit(False);
+            if D.Entries[I].HasKey then
+            begin
+              K := D.Entries[I].Key;
+              V := D.Entries[I].Value;
+              if not TGpJsEvaluator.CallFunction(Fn, ArgAt(AArgs, 1),
+                TArray<TGpJsValue>.Create(V, K, AThis), R) then
+                Exit(False);
+            end;
+            Inc(I);
           end;
           Result := True;
         end, 1);
@@ -7144,11 +7249,13 @@ var
           out AResult: TGpJsValue): Boolean
         var
           D: TJsMapData;
+          O: IGpJsObject;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverMapData(AThis, D) then
             Exit(False);
-          AResult := MakeSnapshotIterator(SelfB, D.Keys, 'Map Iterator');
+          TryAsObj(AThis, O);
+          AResult := MakeMapIterator(SelfB.FMapIteratorProto, O, 1);
           Result := True;
         end, 0);
       DefMethod(AProto, 'values',
@@ -7156,11 +7263,13 @@ var
           out AResult: TGpJsValue): Boolean
         var
           D: TJsMapData;
+          O: IGpJsObject;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverMapData(AThis, D) then
             Exit(False);
-          AResult := MakeSnapshotIterator(SelfB, D.Vals, 'Map Iterator');
+          TryAsObj(AThis, O);
+          AResult := MakeMapIterator(SelfB.FMapIteratorProto, O, 2);
           Result := True;
         end, 0);
       DefMethod(AProto, 'entries',
@@ -7168,17 +7277,13 @@ var
           out AResult: TGpJsValue): Boolean
         var
           D: TJsMapData;
-          Items: TArray<TGpJsValue>;
-          I: Integer;
+          O: IGpJsObject;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverMapData(AThis, D) then
             Exit(False);
-          SetLength(Items, Length(D.Keys));
-          for I := 0 to High(D.Keys) do
-            Items[I] := MakeArrayVal(SelfB,
-              TArray<TGpJsValue>.Create(D.Keys[I], D.Vals[I]));
-          AResult := MakeSnapshotIterator(SelfB, Items, 'Map Iterator');
+          TryAsObj(AThis, O);
+          AResult := MakeMapIterator(SelfB.FMapIteratorProto, O, 0);
           Result := True;
         end, 0);
     end;
@@ -7188,6 +7293,7 @@ var
     const AIsWeak: Boolean);
   var
     SelfB: TGpJsBuiltins;
+    ValuesFn: TGpJsValue;
   begin
     SelfB := Self;
     if not AIsWeak then
@@ -7202,7 +7308,7 @@ var
             AResult := TGpJsValue.MakeUndefined;
             if not ReceiverSetData(AThis, D) then
               Exit(False);
-            AResult := TGpJsValue.MakeNumber(Length(D.Items));
+            AResult := TGpJsValue.MakeNumber(D.Present);
             Result := True;
           end, 0),
         TGpJsValue.MakeUndefined, False, True);
@@ -7223,7 +7329,9 @@ var
         if D.Find(V) < 0 then
         begin
           SetLength(D.Items, Length(D.Items) + 1);
-          D.Items[High(D.Items)] := V;
+          D.Items[High(D.Items)].HasValue := True;
+          D.Items[High(D.Items)].Value := V;
+          Inc(D.Present);
         end;
         AResult := AThis;
         Result := True;
@@ -7249,7 +7357,7 @@ var
         out AResult: TGpJsValue): Boolean
       var
         D: TJsSetData;
-        Idx, I: Integer;
+        Idx: Integer;
         V: TGpJsValue;
       begin
         AResult := TGpJsValue.MakeBoolean(False);
@@ -7264,9 +7372,10 @@ var
           Result := True;
           Exit;
         end;
-        for I := Idx to High(D.Items) - 1 do
-          D.Items[I] := D.Items[I + 1];
-        SetLength(D.Items, Length(D.Items) - 1);
+        // Tombstone in place: the List is preserved for iterators.
+        D.Items[Idx].HasValue := False;
+        D.Items[Idx].Value := TGpJsValue.MakeUndefined;
+        Dec(D.Present);
         AResult := TGpJsValue.MakeBoolean(True);
         Result := True;
       end, 1);
@@ -7277,11 +7386,18 @@ var
           out AResult: TGpJsValue): Boolean
         var
           D: TJsSetData;
+          I: Integer;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverSetData(AThis, D) then
             Exit(False);
-          D.Items := nil;
+          // The List is preserved: tombstone every record.
+          for I := 0 to High(D.Items) do
+          begin
+            D.Items[I].HasValue := False;
+            D.Items[I].Value := TGpJsValue.MakeUndefined;
+          end;
+          D.Present := 0;
           Result := True;
         end, 0);
       DefMethod(AProto, 'forEach',
@@ -7291,20 +7407,27 @@ var
           D: TJsSetData;
           Fn: TGpJsFunction;
           I: Integer;
-          R: TGpJsValue;
-          CopyItems: TArray<TGpJsValue>;
+          R, V: TGpJsValue;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverSetData(AThis, D) then
             Exit(False);
           if not TryAsFunc(ArgAt(AArgs, 0), Fn) then
             Exit(False);
-          CopyItems := D.Items;
-          for I := 0 to High(CopyItems) do
+          // Live walk over the preserved List: length and records
+          // are re-read each step, so deletions are skipped and
+          // values added during the call are visited.
+          I := 0;
+          while I < Length(D.Items) do
           begin
-            if not TGpJsEvaluator.CallFunction(Fn, ArgAt(AArgs, 1),
-              TArray<TGpJsValue>.Create(CopyItems[I], CopyItems[I], AThis), R) then
-              Exit(False);
+            if D.Items[I].HasValue then
+            begin
+              V := D.Items[I].Value;
+              if not TGpJsEvaluator.CallFunction(Fn, ArgAt(AArgs, 1),
+                TArray<TGpJsValue>.Create(V, V, AThis), R) then
+                Exit(False);
+            end;
+            Inc(I);
           end;
           Result := True;
         end, 1);
@@ -7313,41 +7436,30 @@ var
           out AResult: TGpJsValue): Boolean
         var
           D: TJsSetData;
+          O: IGpJsObject;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverSetData(AThis, D) then
             Exit(False);
-          AResult := MakeSnapshotIterator(SelfB, D.Items, 'Set Iterator');
+          TryAsObj(AThis, O);
+          AResult := MakeSetIterator(SelfB.FSetIteratorProto, O, 0);
           Result := True;
         end, 0);
-      DefMethod(AProto, 'keys',
-        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
-          out AResult: TGpJsValue): Boolean
-        var
-          D: TJsSetData;
-        begin
-          AResult := TGpJsValue.MakeUndefined;
-          if not ReceiverSetData(AThis, D) then
-            Exit(False);
-          AResult := MakeSnapshotIterator(SelfB, D.Items, 'Set Iterator');
-          Result := True;
-        end, 0);
+      // Set.prototype.keys is the same function object as values.
+      AProto.TryGet('values', ValuesFn);
+      DefData(AProto, 'keys', ValuesFn, True, False, True);
       DefMethod(AProto, 'entries',
         function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
           out AResult: TGpJsValue): Boolean
         var
           D: TJsSetData;
-          Items: TArray<TGpJsValue>;
-          I: Integer;
+          O: IGpJsObject;
         begin
           AResult := TGpJsValue.MakeUndefined;
           if not ReceiverSetData(AThis, D) then
             Exit(False);
-          SetLength(Items, Length(D.Items));
-          for I := 0 to High(D.Items) do
-            Items[I] := MakeArrayVal(SelfB,
-              TArray<TGpJsValue>.Create(D.Items[I], D.Items[I]));
-          AResult := MakeSnapshotIterator(SelfB, Items, 'Set Iterator');
+          TryAsObj(AThis, O);
+          AResult := MakeSetIterator(SelfB.FSetIteratorProto, O, 1);
           Result := True;
         end, 0);
     end;
@@ -7357,6 +7469,124 @@ var
   WeakMapProto, WeakSetProto: IGpJsObject;
   EntriesFnVal: TGpJsValue;
 begin
+  // ---- %IteratorPrototype% and the Map/Set iterator prototypes:
+  // instances carry only their internal slots; next, @@iterator
+  // and @@toStringTag live on the prototypes (65.e).
+  FIteratorProto := TGpJsObject.Create;
+  FIteratorProto.TrySetPrototype(FObjectProto);
+  DefMethodByKey(FIteratorProto, GpJsWellKnownSymbol('iterator'),
+    '[Symbol.iterator]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := AThis;
+      Result := True;
+    end, 0);
+  FMapIteratorProto := TGpJsObject.Create;
+  FMapIteratorProto.TrySetPrototype(FIteratorProto);
+  FMapIteratorProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Map Iterator'), False, False, True);
+  DefMethod(FMapIteratorProto, 'next',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsMapIterData;
+      MD: TJsMapData;
+      Res: IGpJsObject;
+      Idx: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := False;
+      if not TryAsObj(AThis, O) then
+        Exit;
+      D := O.GetInternalData as TJsMapIterData;
+      if D = nil then
+        Exit;
+      if (D.Source <> nil) and
+        ReceiverMapData(TGpJsValue.MakeObject(D.Source), MD) then
+      begin
+        while D.Index < Length(MD.Entries) do
+        begin
+          Idx := D.Index;
+          Inc(D.Index);
+          if MD.Entries[Idx].HasKey then
+          begin
+            Res := NewPlainObject(Self.ObjectPrototype);
+            if D.Kind = 0 then
+              Res.SetProperty('value', MakeArrayVal(Self,
+                TArray<TGpJsValue>.Create(MD.Entries[Idx].Key,
+                  MD.Entries[Idx].Value)))
+            else if D.Kind = 1 then
+              Res.SetProperty('value', MD.Entries[Idx].Key)
+            else
+              Res.SetProperty('value', MD.Entries[Idx].Value);
+            Res.SetProperty('done', TGpJsValue.MakeBoolean(False));
+            AResult := TGpJsValue.MakeObject(Res);
+            Result := True;
+            Exit;
+          end;
+        end;
+      end;
+      D.Source := nil;
+      Res := NewPlainObject(Self.ObjectPrototype);
+      Res.SetProperty('value', TGpJsValue.MakeUndefined);
+      Res.SetProperty('done', TGpJsValue.MakeBoolean(True));
+      AResult := TGpJsValue.MakeObject(Res);
+      Result := True;
+    end, 0);
+  FSetIteratorProto := TGpJsObject.Create;
+  FSetIteratorProto.TrySetPrototype(FIteratorProto);
+  FSetIteratorProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('Set Iterator'), False, False, True);
+  DefMethod(FSetIteratorProto, 'next',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      O: IGpJsObject;
+      D: TJsSetIterData;
+      SD: TJsSetData;
+      Res: IGpJsObject;
+      Idx: Integer;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := False;
+      if not TryAsObj(AThis, O) then
+        Exit;
+      D := O.GetInternalData as TJsSetIterData;
+      if D = nil then
+        Exit;
+      if (D.Source <> nil) and
+        ReceiverSetData(TGpJsValue.MakeObject(D.Source), SD) then
+      begin
+        while D.Index < Length(SD.Items) do
+        begin
+          Idx := D.Index;
+          Inc(D.Index);
+          if SD.Items[Idx].HasValue then
+          begin
+            Res := NewPlainObject(Self.ObjectPrototype);
+            if D.Kind = 1 then
+              Res.SetProperty('value', MakeArrayVal(Self,
+                TArray<TGpJsValue>.Create(SD.Items[Idx].Value,
+                  SD.Items[Idx].Value)))
+            else
+              Res.SetProperty('value', SD.Items[Idx].Value);
+            Res.SetProperty('done', TGpJsValue.MakeBoolean(False));
+            AResult := TGpJsValue.MakeObject(Res);
+            Result := True;
+            Exit;
+          end;
+        end;
+      end;
+      D.Source := nil;
+      Res := NewPlainObject(Self.ObjectPrototype);
+      Res.SetProperty('value', TGpJsValue.MakeUndefined);
+      Res.SetProperty('done', TGpJsValue.MakeBoolean(True));
+      AResult := TGpJsValue.MakeObject(Res);
+      Result := True;
+    end, 0);
+
   // ---- Map ----
   FMapProto := TGpJsObject.Create;
   FMapCtor := NativeObj('Map',
@@ -7394,25 +7624,49 @@ begin
           K2, V2, Dummy: TGpJsValue;
         begin
           Result := True;
+          K2 := TGpJsValue.MakeUndefined;
+          V2 := TGpJsValue.MakeUndefined;
           if not TryAsObj(V, EntryObj2) then
             Exit(SelfRef.FailWithError('TypeError',
               'Iterator value is not an object'));
+          // Missing 0/1 reads as undefined; only a throwing
+          // getter (pending throw) is abrupt, and the adder
+          // still runs (and its failure closes the iterator).
           if not EntryObj2.TryGet('0', K2) then
-            Exit(False);
+          begin
+            if GpJsHasPendingThrow then
+              Exit(False);
+            K2 := TGpJsValue.MakeUndefined;
+          end;
           if not EntryObj2.TryGet('1', V2) then
-            Exit(False);
+          begin
+            if GpJsHasPendingThrow then
+              Exit(False);
+            V2 := TGpJsValue.MakeUndefined;
+          end;
           if not TGpJsEvaluator.CallFunction(AdderFn, AThis,
             TArray<TGpJsValue>.Create(K2, V2), Dummy) then
             Exit(False);
         end) then
         Exit(False);
       Result := True;
-    end, 1, True, FFunctionProto);
+    end, 0, True, FFunctionProto);
   FinishCtor(FMapCtor, FMapProto, FObjectProto);
+  // get Map [ @@species ]: accessor returning this, length 0.
+  FMapCtor.DefineAccessorByKey(GpJsWellKnownSymbol('species'),
+    NativeVal('get [Symbol.species]',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        AResult := AThis;
+        Result := True;
+      end, 0),
+    TGpJsValue.MakeUndefined,
+    False, True);
   MP := FMapProto;
   AddMapMethods(MP, False);
   MP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('Map'), True, False, True);
+    TGpJsValue.MakeString('Map'), False, False, True);
   // Map.prototype[Symbol.iterator] === Map.prototype.entries
   MP.TryGet('entries', EntriesFnVal);
   MP.DefineOwnByKey(GpJsWellKnownSymbol('iterator'), EntriesFnVal,
@@ -7460,12 +7714,23 @@ begin
         end) then
         Exit(False);
       Result := True;
-    end, 1, True, FFunctionProto);
+    end, 0, True, FFunctionProto);
   FinishCtor(FSetCtor, FSetProto, FObjectProto);
+  // get Set [ @@species ]: accessor returning this, length 0.
+  FSetCtor.DefineAccessorByKey(GpJsWellKnownSymbol('species'),
+    NativeVal('get [Symbol.species]',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        AResult := AThis;
+        Result := True;
+      end, 0),
+    TGpJsValue.MakeUndefined,
+    False, True);
   SP := FSetProto;
   AddSetMethods(SP, False);
   SP.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('Set'), True, False, True);
+    TGpJsValue.MakeString('Set'), False, False, True);
   SP.TryGet('values', EntriesFnVal);
   SP.DefineOwnByKey(GpJsWellKnownSymbol('iterator'), EntriesFnVal,
     True, False, True);
@@ -7511,20 +7776,30 @@ begin
           K2, Val2, Dummy: TGpJsValue;
         begin
           Result := True;
+          K2 := TGpJsValue.MakeUndefined;
+          Val2 := TGpJsValue.MakeUndefined;
           if not TryAsObj(V2, EntryObj2) then
             Exit(SelfRef2.FailWithError('TypeError',
               'Iterator value is not an object'));
           if not EntryObj2.TryGet('0', K2) then
-            Exit(False);
+          begin
+            if GpJsHasPendingThrow then
+              Exit(False);
+            K2 := TGpJsValue.MakeUndefined;
+          end;
           if not EntryObj2.TryGet('1', Val2) then
-            Exit(False);
+          begin
+            if GpJsHasPendingThrow then
+              Exit(False);
+            Val2 := TGpJsValue.MakeUndefined;
+          end;
           if not TGpJsEvaluator.CallFunction(AdderFnW, AThis,
             TArray<TGpJsValue>.Create(K2, Val2), Dummy) then
             Exit(False);
         end) then
         Exit(False);
       Result := True;
-    end, 1, True, FFunctionProto);
+    end, 0, True, FFunctionProto);
   // Fix the constructor's prototype link (FinishCtor needs the
   // ctor object): locate it through the value we just created.
   var WMCtorObj: IGpJsObject;
@@ -7532,7 +7807,7 @@ begin
   FinishCtor(WMCtorObj, WeakMapProto, FObjectProto);
   AddWeakMapMethods(WeakMapProto);
   WeakMapProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('WeakMap'), True, False, True);
+    TGpJsValue.MakeString('WeakMap'), False, False, True);
 
   WeakSetProto := TGpJsObject.Create;
   FWeakSetCtorVal := NativeVal('WeakSet',
@@ -7578,13 +7853,13 @@ begin
         end) then
         Exit(False);
       Result := True;
-    end, 1, True, FFunctionProto);
+    end, 0, True, FFunctionProto);
   var WSCtorObj: IGpJsObject;
   TryAsObj(FWeakSetCtorVal, WSCtorObj);
   FinishCtor(WSCtorObj, WeakSetProto, FObjectProto);
   AddWeakSetMethods(WeakSetProto);
   WeakSetProto.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
-    TGpJsValue.MakeString('WeakSet'), True, False, True);
+    TGpJsValue.MakeString('WeakSet'), False, False, True);
 end;
 
 function RegExpCompiledOf(const AThis: TGpJsValue;

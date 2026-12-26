@@ -729,11 +729,17 @@ built-ins\JSON\stringify\value-tojson-array-circular.js	>
 built-ins\JSON\stringify\value-tojson-not-function.js	>
 built-ins\JSON\stringify\value-tojson-object-circular.js	>
 built-ins\JSON\stringify\value-tojson-result.js	>
+built-ins\Map\Symbol.species\length.js	>
+built-ins\Map\Symbol.species\return-value.js	Return value of @@species accessor method
+built-ins\Map\Symbol.species\symbol-species-name.js	>
+built-ins\Map\Symbol.species\symbol-species.js	Map[Symbol.species] exists per spec
 built-ins\Map\bigint-number-same-value.js	>
 built-ins\Map\constructor.js	>
 built-ins\Map\does-not-throw-when-set-is-not-callable.js	>
 built-ins\Map\get-set-method-failure.js	>
 built-ins\Map\iterable-calls-set.js	>
+built-ins\Map\iterator-close-after-set-failure.js	>
+built-ins\Map\iterator-close-failure-after-set-failure.js	>
 built-ins\Map\iterator-is-undefined-throws.js	>
 built-ins\Map\iterator-item-first-entry-returns-abrupt.js	>
 built-ins\Map\iterator-item-second-entry-returns-abrupt.js	>
@@ -741,6 +747,7 @@ built-ins\Map\iterator-items-are-not-object-close-iterator.js	>
 built-ins\Map\iterator-items-are-not-object.js	>
 built-ins\Map\iterator-next-failure.js	>
 built-ins\Map\iterator-value-failure.js	>
+built-ins\Map\length.js	Map.length is 0.
 built-ins\Map\map-iterable-empty-does-not-call-set.js	>
 built-ins\Map\map-iterable-throws-when-set-is-not-callable.js	>
 built-ins\Map\map-iterable.js	>
@@ -753,6 +760,7 @@ built-ins\Map\properties-of-map-instances.js	>
 built-ins\Map\properties-of-the-map-prototype-object.js	>
 built-ins\Map\prototype-of-map.js	>
 built-ins\Map\prototype\Symbol.iterator.js	Initial state of the Symbol.iterator property
+built-ins\Map\prototype\Symbol.toStringTag.js	>
 built-ins\Map\prototype\clear\clear-map.js	>
 built-ins\Map\prototype\clear\clear.js	>
 built-ins\Map\prototype\clear\context-is-not-map-object.js	>
@@ -760,6 +768,7 @@ built-ins\Map\prototype\clear\context-is-not-object.js	>
 built-ins\Map\prototype\clear\context-is-set-object-throws.js	>
 built-ins\Map\prototype\clear\context-is-weakmap-object-throws.js	>
 built-ins\Map\prototype\clear\length.js	>
+built-ins\Map\prototype\clear\map-data-list-is-preserved.js	>
 built-ins\Map\prototype\clear\name.js	>
 built-ins\Map\prototype\clear\returns-undefined.js	>
 built-ins\Map\prototype\constructor.js	Map.prototype.constructor value and descriptor
@@ -768,6 +777,7 @@ built-ins\Map\prototype\delete\context-is-not-object.js	>
 built-ins\Map\prototype\delete\context-is-set-object-throws.js	>
 built-ins\Map\prototype\delete\context-is-weakmap-object-throws.js	>
 built-ins\Map\prototype\delete\delete.js	>
+built-ins\Map\prototype\delete\does-not-break-iterators.js	>
 built-ins\Map\prototype\delete\length.js	>
 built-ins\Map\prototype\delete\name.js	>
 built-ins\Map\prototype\delete\returns-false.js	>
@@ -786,12 +796,15 @@ built-ins\Map\prototype\forEach\callback-parameters.js	>
 built-ins\Map\prototype\forEach\callback-result-is-abrupt.js	>
 built-ins\Map\prototype\forEach\callback-this-non-strict.js	>
 built-ins\Map\prototype\forEach\callback-this-strict-strict.js	>
+built-ins\Map\prototype\forEach\deleted-values-during-foreach.js	>
 built-ins\Map\prototype\forEach\does-not-have-mapdata-internal-slot-set.js	>
 built-ins\Map\prototype\forEach\does-not-have-mapdata-internal-slot-weakmap.js	>
 built-ins\Map\prototype\forEach\does-not-have-mapdata-internal-slot.js	>
 built-ins\Map\prototype\forEach\first-argument-is-not-callable.js	>
 built-ins\Map\prototype\forEach\forEach.js	>
 built-ins\Map\prototype\forEach\iterates-in-key-insertion-order.js	>
+built-ins\Map\prototype\forEach\iterates-values-added-after-foreach-begins.js	>
+built-ins\Map\prototype\forEach\iterates-values-deleted-then-readded.js	>
 built-ins\Map\prototype\forEach\length.js	>
 built-ins\Map\prototype\forEach\name.js	>
 built-ins\Map\prototype\forEach\return-undefined.js	>
