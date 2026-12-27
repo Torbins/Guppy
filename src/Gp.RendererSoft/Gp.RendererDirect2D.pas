@@ -310,6 +310,11 @@ begin
   // staged (41.b): glyph alpha is dropped (VCL Font.Color has no alpha
   // channel); decoration colors below do honor the group alpha.
   ACanvas.Font.Color := VclColor(Col);
+  // TDirect2DCanvas.TextOut fills the text rect with the canvas Brush
+  // unless Brush.Style is bsClear (default brush is solid white), which
+  // painted opaque boxes behind every text run. Text has no background
+  // in CSS painting here - backgrounds are separate display items.
+  ACanvas.Brush.Style := bsClear;
   Aabb := ItemAabbD2D(AItem);
   // Center the framework-measured line box in the fragment rect (like the
   // GDI sink centers its text-metric cell) instead of centering on the em

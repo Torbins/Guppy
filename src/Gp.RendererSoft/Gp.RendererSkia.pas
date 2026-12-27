@@ -289,7 +289,14 @@ begin
   Font.GetMetrics(Metrics);
   var LineH := Metrics.Descent - Metrics.Ascent + Metrics.Leading;
   Baseline := Aabb.Top + Max(0, (Aabb.Height - LineH) / 2) - Metrics.Ascent;
-  ACanvas.DrawSimpleText(AItem.Text, Aabb.Left, Baseline, Font, APaint);
+  // DrawSimpleText does no shaping: control chars (LF/CR/TAB from
+  // whitespace fragments in the display list) become .notdef hollow
+  // boxes, while GDI/DirectWrite render them blank. Normalize to space.
+  var DrawText := AItem.Text;
+  for I := 1 to Length(DrawText) do
+    if Ord(DrawText[I]) < 32 then
+      DrawText[I] := ' ';
+  ACanvas.DrawSimpleText(DrawText, Aabb.Left, Baseline, Font, APaint);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
   Col := AlphaMulSkia(Col, AAlpha);
