@@ -65,6 +65,30 @@ begin
   Result := Trim(S);
 end;
 
+// Generic families resolve to the same concrete families in every sink
+// (mirrors Gp.RendererSoft.GdiGenericFamily, the reference mapping), so
+// default/generic text measures identically across renderers instead of
+// falling back to each framework's own default font.
+function ResolveGenericFamily(const AName: string): string;
+begin
+  if SameText(AName, 'serif') then
+    Result := 'Times New Roman'
+  else if SameText(AName, 'sans-serif') then
+    Result := 'Arial'
+  else if SameText(AName, 'monospace') then
+    Result := 'Courier New'
+  else if SameText(AName, 'cursive') then
+    Result := 'Comic Sans MS'
+  else if SameText(AName, 'fantasy') then
+    Result := 'Impact'
+  else if SameText(AName, 'system-ui') or SameText(AName, 'ui-sans-serif') or SameText(AName, 'ui-rounded') then
+    Result := 'Segoe UI'
+  else if SameText(AName, 'ui-monospace') then
+    Result := 'Consolas'
+  else
+    Result := AName;
+end;
+
 function AlphaMulD2D(const AColor: TGpRgba; const AFactor: Double): TGpRgba;
 begin
   Result := AColor;
@@ -267,10 +291,16 @@ begin
   Face := AItem.FaceFamily;
   if Face = '' then
     Face := FirstFamilyName(AItem.FontFamily);
+  Face := ResolveGenericFamily(Face);
   if Face <> '' then
     ACanvas.Font.Name := Face;
+  // TDirect2DFont.Size is in points (its setter/getter convert via
+  // PixelsPerInch/72 and DirectWrite receives size*PPI/72), so assigning
+  // the CSS px size to Size renders at 96/72x. Height is the pixel cell
+  // height on the same framework font object; use it (still no direct
+  // Winapi.D2D1/DWrite font calls here).
   if AItem.FontSizePx > 0 then
-    ACanvas.Font.Size := Round(AItem.FontSizePx);
+    ACanvas.Font.Height := -Round(AItem.FontSizePx);
   Styles := [];
   if AItem.FontWeightInt >= 600 then
     Styles := Styles + [Vcl.Graphics.TFontStyle.fsBold];
@@ -281,16 +311,19 @@ begin
   // channel); decoration colors below do honor the group alpha.
   ACanvas.Font.Color := VclColor(Col);
   Aabb := ItemAabbD2D(AItem);
-  ACanvas.TextOut(Round(Aabb.Left),
-    Round(Aabb.Top + Max(0, (Aabb.Height - AItem.FontSizePx) / 2)),
-    AItem.Text);
+  // Center the framework-measured line box in the fragment rect (like the
+  // GDI sink centers its text-metric cell) instead of centering on the em
+  // size, which placed the DWrite line box lower than in the other sinks.
+  var TextH := ACanvas.TextHeight(AItem.Text);
+  var TextY := Aabb.Top + Max(0, (Aabb.Height - TextH) / 2);
+  ACanvas.TextOut(Round(Aabb.Left), Round(TextY), AItem.Text);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
   Col := AlphaMulD2D(Col, AAlpha);
   Thick := AItem.DecorationThicknessPx;
   if Thick < 1 then
     Thick := 1;
-  Baseline := Aabb.Top + AItem.FontSizePx * 0.8;
+  Baseline := TextY + TextH * 0.8; // approx. baseline in the DWrite line box
   for I := 0 to High(AItem.DecorationLines) do
   begin
     Line := AItem.DecorationLines[I];

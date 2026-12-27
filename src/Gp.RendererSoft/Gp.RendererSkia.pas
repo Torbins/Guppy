@@ -60,6 +60,30 @@ begin
   Result := Trim(S);
 end;
 
+// Generic families resolve to the same concrete families in every sink
+// (mirrors Gp.RendererSoft.GdiGenericFamily, the reference mapping), so
+// default/generic text measures identically across renderers instead of
+// falling back to each framework's own default font.
+function ResolveGenericFamily(const AName: string): string;
+begin
+  if SameText(AName, 'serif') then
+    Result := 'Times New Roman'
+  else if SameText(AName, 'sans-serif') then
+    Result := 'Arial'
+  else if SameText(AName, 'monospace') then
+    Result := 'Courier New'
+  else if SameText(AName, 'cursive') then
+    Result := 'Comic Sans MS'
+  else if SameText(AName, 'fantasy') then
+    Result := 'Impact'
+  else if SameText(AName, 'system-ui') or SameText(AName, 'ui-sans-serif') or SameText(AName, 'ui-rounded') then
+    Result := 'Segoe UI'
+  else if SameText(AName, 'ui-monospace') then
+    Result := 'Consolas'
+  else
+    Result := AName;
+end;
+
 function AlphaMulSkia(const AColor: TGpRgba; const AFactor: Double): TGpRgba;
 begin
   Result := AColor;
@@ -239,6 +263,7 @@ begin
   Face := AItem.FaceFamily;
   if Face = '' then
     Face := FirstFamilyName(AItem.FontFamily);
+  Face := ResolveGenericFamily(Face);
   if Face = '' then
     Face := 'Arial';
   Weight := AItem.FontWeightInt;
@@ -256,7 +281,14 @@ begin
   Col := AlphaMulSkia(Col, AAlpha);
   APaint.Color := SkColor(Col);
   var Aabb := ItemAabbSkia(AItem);
-  Baseline := Aabb.Top + AItem.FontSizePx * 0.8;
+  // Baseline from the Skia font's own metrics: center the line box
+  // (ascent..descent+leading) in the fragment rect, like the GDI sink
+  // centers its text-metric cell. The old Top+0.8em heuristic sat
+  // 2-7px above the other sinks depending on the font.
+  var Metrics: System.Skia.TSkFontMetrics;
+  Font.GetMetrics(Metrics);
+  var LineH := Metrics.Descent - Metrics.Ascent + Metrics.Leading;
+  Baseline := Aabb.Top + Max(0, (Aabb.Height - LineH) / 2) - Metrics.Ascent;
   ACanvas.DrawSimpleText(AItem.Text, Aabb.Left, Baseline, Font, APaint);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;

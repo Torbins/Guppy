@@ -62,6 +62,30 @@ begin
   Result := Trim(S);
 end;
 
+// Generic families resolve to the same concrete families in every sink
+// (mirrors Gp.RendererSoft.GdiGenericFamily, the reference mapping), so
+// default/generic text measures identically across renderers instead of
+// falling back to each framework's own default font.
+function ResolveGenericFamily(const AName: string): string;
+begin
+  if SameText(AName, 'serif') then
+    Result := 'Times New Roman'
+  else if SameText(AName, 'sans-serif') then
+    Result := 'Arial'
+  else if SameText(AName, 'monospace') then
+    Result := 'Courier New'
+  else if SameText(AName, 'cursive') then
+    Result := 'Comic Sans MS'
+  else if SameText(AName, 'fantasy') then
+    Result := 'Impact'
+  else if SameText(AName, 'system-ui') or SameText(AName, 'ui-sans-serif') or SameText(AName, 'ui-rounded') then
+    Result := 'Segoe UI'
+  else if SameText(AName, 'ui-monospace') then
+    Result := 'Consolas'
+  else
+    Result := AName;
+end;
+
 function AlphaMul(const AColor: TGpRgba; const AFactor: Double): TGpRgba;
 begin
   Result := AColor;
@@ -252,7 +276,10 @@ begin
   if Thick < 1 then
     Thick := 1;
   Aabb := ItemAabbFmx(AItem);
-  Baseline := Aabb.Top + AItem.FontSizePx * 0.8;
+  // Baseline follows the centered glyph line box (canvas font is still
+  // set from PaintTextFmx): approx. ascent+leading/2 as 0.8 of line height.
+  var LineH := ACanvas.TextHeight(AItem.Text);
+  Baseline := Aabb.Top + Max(0, (Aabb.Height - LineH) / 2) + LineH * 0.8;
   if ALine = 'underline' then
   begin
     if AItem.UnderlineOffsetPx > 0 then
@@ -480,6 +507,7 @@ begin
   Face := AItem.FaceFamily;
   if Face = '' then
     Face := FirstFamilyName(AItem.FontFamily);
+  Face := ResolveGenericFamily(Face);
   Styles := [];
   if AItem.FontWeightInt >= 600 then
     Styles := Styles + [TFontStyle.fsBold];
@@ -487,6 +515,8 @@ begin
     Styles := Styles + [TFontStyle.fsItalic];
   if Face <> '' then
     ACanvas.Font.Family := Face;
+  // FMX Font.Size is in canvas units (DIP, i.e. CSS px at 96 DPI on the
+  // D2D/GDIP backends), unlike VCL point sizes: assign the px size as-is.
   if AItem.FontSizePx > 0 then
     ACanvas.Font.Size := AItem.FontSizePx;
   ACanvas.Font.Style := Styles;
@@ -494,9 +524,23 @@ begin
   ACanvas.Fill.Kind := TBrushKind.Solid;
   ACanvas.Fill.Color := FmxColor(Col);
   var TextRect := ItemAabbFmx(AItem);
+  // FillText clips glyphs to its rect, but the fragment rect is measured
+  // by the framework-free engine (0.5em fallback with no font sink), so
+  // it can be narrower/shorter than the real glyph run. Grow the rect to
+  // the FMX-measured run (anchor: fragment top-left); only an explicit
+  // clip may shrink it.
+  var MeasuredW := ACanvas.TextWidth(AItem.Text);
+  if MeasuredW > TextRect.Width then
+    TextRect.Right := TextRect.Left + MeasuredW;
+  var MeasuredH := ACanvas.TextHeight(AItem.Text);
+  if MeasuredH > TextRect.Height then
+    TextRect.Bottom := TextRect.Top + MeasuredH;
   if AHasClip then
     TextRect := IntersectRectF(TextRect, AClip);
-  ACanvas.FillText(TextRect, AItem.Text, False, 1.0, [], TTextAlign.Leading, TTextAlign.Leading);
+  // Vertically centered in the fragment rect (like the GDI sink centering
+  // its text-metric cell), not top-aligned: same line box placement in
+  // every renderer. When the rect was grown above, center == top.
+  ACanvas.FillText(TextRect, AItem.Text, False, 1.0, [], TTextAlign.Leading, TTextAlign.Center);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
   Col := AlphaMul(Col, AAlpha);
