@@ -71,6 +71,9 @@ uses
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.RendererFmx in '..\..\src\Gp.RendererSoft\Gp.RendererFmx.pas',
+  // Registers the FMX bitmap-codec sink for TGpImageDecoder (JPEG/WebP/GIF/BMP);
+  // without it the renderer only has the built-in PNG decoder and photos vanish.
+  Gp.Image.Fmx in '..\..\src\Gp.RendererSoft\Gp.Image.Fmx.pas',
   Gp.Browser in '..\..\src\Gp.Web\Gp.Browser.pas',
   Gp.Browser.Fmx in '..\..\src\Gp.Ui\Gp.Browser.Fmx.pas';
 
