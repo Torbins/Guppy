@@ -28,13 +28,16 @@ program GpTest262Tests;
   --max=N (cap enumerated tests after sorting) and
   --timeout-ms=N (per-test cooperative deadline, default 10000;
   0 disables; expiry fails the test instead of hanging the run.
-  Parser/native spins that never re-enter the evaluator are not
-  covered). }
+  Parser/native stalls that never re-enter the evaluator are not
+  covered), and --wall-timeout-ms=N (hard per-file timeout, 0 disables;
+  enabled by default for --all). }
 
 uses
   Winapi.Windows,
   System.SysUtils,
+  System.AnsiStrings,
   System.IOUtils,
+  System.Math,
   System.Generics.Collections,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
@@ -61,13 +64,16 @@ uses
   Gp.Conformance.Test262 in 'Gp.Conformance.Test262.pas';
 
 const
-  Areas: array[0..14] of string = (
+  Areas: array[0..21] of string = (
     'language\types', 'language\asi', 'language\comments',
     'language\white-space', 'language\line-terminators',
     'language\punctuators', 'language\keywords', 'language\source-text',
     'language\global-code', 'language\statementList',
     'language\directive-prologue', 'built-ins\Boolean',
-    'built-ins\Error', 'built-ins\JSON', 'built-ins\Map');
+    'built-ins\Error', 'built-ins\JSON', 'built-ins\Map',
+    'built-ins\MapIteratorPrototype', 'built-ins\NativeErrors',
+    'built-ins\Object\is', 'built-ins\Set', 'built-ins\SetIteratorPrototype',
+    'built-ins\WeakMap', 'built-ins\WeakSet');
 
 function FindTest262Root(const AOverride: string): string;
 
@@ -107,6 +113,19 @@ begin
     Result := SearchUp(ExtractFilePath(ParamStr(0)));
 end;
 
+procedure AbortStalledTest(Context: Pointer; TimerFired: Boolean); stdcall;
+var
+  Written: DWORD;
+  MessageText: PAnsiChar;
+begin
+  MessageText := PAnsiChar(Context);
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), MessageText^,
+    System.AnsiStrings.StrLen(MessageText), Written, nil);
+  // The evaluator may be blocked inside native code. Unwinding it from
+  // this callback would be unsafe, so fail the entire run.
+  TerminateProcess(GetCurrentProcess, 124);
+end;
+
 var
   Opts: TGpConfOptions;
   Conf: TGpConformance;
@@ -118,6 +137,9 @@ var
   Status: TGpConfStatus;
   MaxN: Integer;
   TimeoutMs: Integer;
+  WallTimeoutMs: Integer;
+  WallTimer: THandle;
+  WallMessage: UTF8String;
   Echo: Boolean;
   FullAll: Boolean;
   ExpectationsName: string;
@@ -130,6 +152,7 @@ begin
   Root := '';
   MaxN := 0;
   TimeoutMs := 10000;
+  WallTimeoutMs := -1;
   Echo := False;
   FullAll := False;
   AreaFilter := '';
@@ -142,6 +165,8 @@ begin
       MaxN := StrToIntDef(A.Substring(Length('--max=')), 0);
     if A.StartsWith('--timeout-ms=') then
       TimeoutMs := StrToIntDef(A.Substring(Length('--timeout-ms=')), 10000);
+    if A.StartsWith('--wall-timeout-ms=') then
+      WallTimeoutMs := StrToIntDef(A.Substring(Length('--wall-timeout-ms=')), -1);
     if A = '--echo' then
       Echo := True;
     if A.StartsWith('--area=') then
@@ -150,20 +175,17 @@ begin
       FullAll := True;
   end;
   AreaFilter := AreaFilter.Replace('/', '\');
+  if (WallTimeoutMs < 0) and FullAll then
+    WallTimeoutMs := Integer(Min(Int64(High(Integer)),
+      Max(Int64(120000), Int64(TimeoutMs) + 30000)));
   Root := FindTest262Root(Root);
   ExpectationsName := 'test262.txt';
   if FullAll then
-  begin
-    // Full-set passes are recorded separately so a subset run can
-    // never report them missing (and vice versa); a partial --all
-    // run (--area=/--max=) must not overwrite the full record.
     ExpectationsName := 'test262-all.txt';
-    if Opts.Update and ((AreaFilter <> '') or (MaxN > 0)) then
-    begin
-      Writeln('note: --update ignored for a partial --all run (--area=/--max=); ' +
-        'record expectations only with a complete --all run');
-      Opts.Update := False;
-    end;
+  if Opts.Update and ((AreaFilter <> '') or (MaxN > 0)) then
+  begin
+    Writeln('note: --update ignored for a partial run (--area=/--max=)');
+    Opts.Update := False;
   end;
   Conf := TGpConformance.Create('GpTest262Tests', ExpectationsName, Opts);
   try
@@ -201,7 +223,8 @@ begin
         else
           for Area in Areas do
           begin
-            if (AreaFilter <> '') and not Area.StartsWith(AreaFilter) then
+            if (AreaFilter <> '') and not Area.StartsWith(AreaFilter) and
+              not AreaFilter.StartsWith(Area + '\') then
               Continue;
             var AreaDir := TPath.Combine(Root, Area);
             if not TDirectory.Exists(AreaDir) then
@@ -211,6 +234,9 @@ begin
             TArray.Sort<string>(Files);
             for F in Files do
             begin
+              if (AreaFilter <> '') and
+                not ExtractRelativePath(Root + '\', F).StartsWith(AreaFilter) then
+                Continue;
               BaseName := TPath.GetFileName(F);
               if (BaseName = 'browser.js') or (BaseName = 'shell.js') then
                 Continue;
@@ -227,6 +253,8 @@ begin
           Writeln('GpTest262Tests: per-test timeout ', TimeoutMs, ' ms')
         else
           Writeln('GpTest262Tests: per-test timeout disabled');
+        if WallTimeoutMs > 0 then
+          Writeln('GpTest262Tests: hard wall timeout ', WallTimeoutMs, ' ms per file');
         Flush(Output);
         if MaxN > 0 then
         begin
@@ -237,8 +265,30 @@ begin
         begin
           FileName := F;
           RelKey := ExtractRelativePath(Root + '\', FileName);
+          if Echo then
+          begin
+            Writeln('running ', RelKey);
+            Flush(Output);
+          end;
           var T0 := GetTickCount64;
-          Status := Runner.RunFile(FileName, Description, Detail);
+          if WallTimeoutMs > 0 then
+          begin
+            WallMessage := UTF8String(Format(
+              'GpTest262Tests: hard wall timeout after %d ms in %s',
+              [WallTimeoutMs, RelKey]) + sLineBreak);
+            if not CreateTimerQueueTimer(WallTimer, 0, AbortStalledTest,
+              PAnsiChar(WallMessage), DWORD(WallTimeoutMs), 0,
+              WT_EXECUTEONLYONCE) then
+              RaiseLastOSError;
+            try
+              Status := Runner.RunFile(FileName, Description, Detail);
+            finally
+              if not DeleteTimerQueueTimer(0, WallTimer, INVALID_HANDLE_VALUE) then
+                RaiseLastOSError;
+            end;
+          end
+          else
+            Status := Runner.RunFile(FileName, Description, Detail);
           if Echo then
           begin
             Writeln(RelKey, #9, GetTickCount64 - T0, 'ms');

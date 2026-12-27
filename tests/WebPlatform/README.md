@@ -13,7 +13,35 @@ Data-driven runs of imported upstream test data against GeckoPas. They report co
 
 Shared code: `Gp.Conformance.pas` (results, expectations, report, CLI), `Gp.Conformance.Html5lib.pas` (`.dat` reader, `Gp.Dom` → html5lib tree dump, canonical token form for expected output and for `Gp.Html.Tokenizer` output), `Gp.Conformance.CssParsing.pas` (token → component-value dump + CSS Syntax algorithm walkers over `Gp.Css` tokens), `Gp.Conformance.WebIdl.pas` (WebIDL reader + `webidl/COVERAGE.md` manifest loader for `GpWebIdlConformanceTests`; self-tested by `GpWebIdlParserTests`, PLAN W0), `Gp.Conformance.Test262.pas` (frontmatter parser + per-test runner + minimal harness prelude; real `harness/` includes are loaded when listed). Test support only, not engine code.
 
-Test262 (48): the tree is **not imported** (tens of thousands of files); the runner reads it at runtime from the `firefox/` checkout (`firefox/js/src/tests/test262`, test262 commit `ebf6ae6` in `GIT-INFO`), or `--test262=DIR`. Absent tree → one recorded skip. The default subset is whole small directories (~1,110 tests: `language/types|asi|comments|white-space|line-terminators|punctuators|keywords|source-text|global-code|statementList|directive-prologue`, `built-ins/Boolean|Error|JSON|Map`); `--area=prefix` and `--max=N` bound manual runs, `--echo` prints per-test keys with millisecond timings. `--all` (alias `--full`) enumerates the **whole** runtime tree instead — every `*.js` under the root except `harness\` includes and the `browser.js`/`shell.js` wrappers (54,126 files in the current vendored tree) — with the same per-test skip rules; it is **not** run by `tools/run-tests.ps1` by default (use its `-Test262All` switch, with a raised `-TimeoutSec`, or run the exe directly: a fresh realm per test, minutes at least). Per-test `--timeout-ms=N` (default 10000, 0 disables) arms a cooperative deadline on the realm heap covering prelude + includes + body: expiry is sticky and uncatchable, fails that test with a `timeout after N ms` detail, and the run continues; parser/native (incl. RegExp) spins never re-enter the evaluator and are not covered, so `--echo`/`--area=`/`--max=` remain the way to bisect those). Full-set runs use the separate `expectations/test262-all.txt`, recorded only by a complete `--all --update` (a partial `--all --area=/--max=` run ignores `--update`). The current baseline was recorded 2026-12-26 from a chunked full run (per-area chunks merged from `--report` JSONs; two tests that crash the process are explicitly excluded with reasons — see the baselines note below). The exe sets `{$MINSTACKSIZE 67108864}`/`{$MAXSTACKSIZE 67108864}` so parser/evaluator recursion (e.g. `S13.2.1_A1_T1` at 32 nested calls) does not overflow the 1 MB default stack. Async/module/$262-host tests and unsupported features skip with reasons; negative parse tests verdict on `TGpJsParser.ParseProgram` (staged-unsupported rejections skip, not pass). Report only (PLAN 48): counts are reported and recorded passes are regression-guarded; no conformance claim. Two engine bugs were found and fixed by this suite: `JSON.stringify` circular-array recursion (stack overflow → TypeError cycle detection) and Map/Set/WeakMap/WeakSet constructors collecting iterators non-streamingly (abrupt `value`/entry getters looped to the 1M cap, ~40–107 s per test → streaming consumption with `IteratorClose`).
+Test262 (48): the runner reads the upstream tree at runtime from
+`firefox/js/src/tests/test262` (revision `ebf6ae6` in `GIT-INFO`), or
+`--test262=DIR`. An absent tree yields one skip. The default selection is
+1,856 cases: the existing language, Boolean, Error, JSON and Map directories,
+plus NativeErrors, Object.is, MapIteratorPrototype, Set, SetIteratorPrototype,
+WeakMap and WeakSet. See the [skip register](../../docs/TEST262-SKIPS.md) for
+remaining blockers and the rationale for expanding the runtime selection.
+
+`--all` (alias `--full`) reads the entire runtime tree, excluding `harness/`
+and `browser.js`/`shell.js` wrappers, and uses `expectations/test262-all.txt`.
+Use `--area=prefix` and `--max=N` to narrow a run. `--echo` prints each
+file before execution and its elapsed time afterward.
+Partial runs do not update expectations. `tools/run-tests.ps1 -Test262All`
+runs the full tree; increase `-TimeoutSec` for that run.
+
+The runner loads requested helpers from generated Firefox `shell.js` sections
+or standalone `harness/` files. Async tests must signal `$DONE`. The per-test
+heap deadline (`--timeout-ms=N`, executable default 10000, 0 disables) covers
+JS execution, including harness code and async driving. The PowerShell runner
+passes 60000 ms per case and gives the Test262 process 300 s by default because
+the exhaustive Unicode comment checks can exceed the interactive budget under
+SafeMM. Parser and native operations that never re-enter the evaluator are
+outside that deadline. Full-tree runs also have a hard per-file wall timeout:
+120 s or 30 s beyond the cooperative deadline, whichever is greater.
+`--wall-timeout-ms=N` overrides it; zero disables it. A wall timeout names
+the stuck file and exits with code 124 without writing expectations or a
+partial report. `-Test262All` enables `--echo` and prints the progress log
+path for each memory-manager mode. The executable uses a 64 MB stack for
+recursive parser/evaluator cases.
 
 ## Rules
 
@@ -43,7 +71,7 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 | html5lib tree construction | 39 | 1853 | 81 | 1973 | 2026-12-02 |
 | html5lib tokenizer | 5935 | 1111 | 0 | 7046 | 2026-12-10 |
 | css-parsing-tests (CSS Syntax 3) | 305 | 0 | 0 | 305 | 2026-12-13 |
-| test262 (bounded subset above, runtime tree) | 890 | 0 | 220 | 1110 | 2026-12-26 |
+| test262 (bounded subset above, runtime tree) | 1396 | 0 | 460 | 1856 | 2026-12-27 |
 | test262 full set (`--all`, chunked run, runtime tree) | 15029 | 5161 | 33938 | 54128 | 2026-12-26 |
 
 Full-set note (2026-12-26, PLAN 65.i): chunked per top-level area (`annexB`, `intl402`, `prs`, `staging`, `language`, `built-ins`) with `--timeout-ms=60000` in the default-mode exe, merged from `--report` JSONs (pass keys deduplicated; totals sum to the 54128-file enumeration). All 16 residuals from the 2026-12-17 note are closed: 14 fixed — `S12.6.2_A4_T2/T4` (block `var` shadowed the hoisted binding), the 7 Array hangs (`Trunc(±Infinity)` Int64 UB in `indexOf`/`lastIndexOf`/`slice`/`splice`, missing 2**53-1 limit guards in `unshift`/`splice`), the 3 `GeneratorPrototype` from-state-executing hangs (reentrant resume self-deadlocked; GeneratorValidate now throws and completes), the `S13.2.1_A1_T1` crash (`{$MAXSTACKSIZE 67108864}` on the runner exe) — plus 2 crashers found while chunking: `language\statements\class\subclass\builtin-objects\Number\regular-subclassing.js` (wrapper constructors only initialized `[[*Data]]` when the receiver prototype was exactly the base prototype) and `built-ins\Number\prototype\toString\S15.7.4.2_A4_T04.js` (`NumReceiver` coerced foreign objects through their `toString`, recursing when that was `Number.prototype.toString` itself). `S12.6.2_A4_T9.js` no longer exists in the tree. Two residuals are explicitly excluded (runner skips them with a reason, counted in Skip): `staging\sm\regress\regress-610026.js` (2**21 nested blocks exceed parser recursion limits even on a 64 MB stack; the cooperative deadline does not cover parsing) and `staging\sm\String\replace-math.js` (RegExp backtracker stack-overflows on the 1M-char input; the test accepts OOM, the engine must not crash). `staging\sm\TypedArray\set-same-buffer-different-source-target-types.js` passes within the 60 s budget (interpreter speed, not a bug).

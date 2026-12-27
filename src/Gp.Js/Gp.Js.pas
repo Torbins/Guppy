@@ -522,7 +522,9 @@ begin
           Continue;
         end;
 
-        if (C = '/') and (I < Len) and (Source[I + 1] = '/') then
+        // A hashbang is a single-line comment only at the start of source.
+        if (I < Len) and (((C = '/') and (Source[I + 1] = '/')) or
+          ((I = 1) and (C = '#') and (Source[I + 1] = '!'))) then
         begin
           Inc(I, 2);
           Inc(Column, 2);

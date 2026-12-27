@@ -181,12 +181,22 @@ try {
       $outFile = Join-Path $Bin "$name$exeSuffix.out.txt"
       $procArgs = @{ FilePath = $exe; WorkingDirectory = $dir; NoNewWindow = $true; PassThru = $true;
                      RedirectStandardOutput = $outFile; RedirectStandardError = "$outFile.err" }
-      if ($Test262All -and $name -eq 'GpTest262Tests') { $procArgs['ArgumentList'] = @('--all') }
+      $waitSec = $TimeoutSec
+      if ($name -eq 'GpTest262Tests') {
+        # S7.4_A5/A6 interpret 65,536 eval calls each, which can exceed
+        # the interactive per-case default under SafeMM.
+        $procArgs['ArgumentList'] = @('--timeout-ms=60000')
+        if ($Test262All) {
+          $procArgs['ArgumentList'] += @('--all', '--echo')
+          Write-Host "GpTest262Tests ($passName): full-tree progress in $outFile"
+        }
+        if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) { $waitSec = 300 }
+      }
       $proc = Start-Process @procArgs
       $null = $proc.Handle  # PS 5.1: ExitCode stays $null unless the handle is opened while running
-      if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+      if (-not $proc.WaitForExit($waitSec * 1000)) {
         $proc.Kill()
-        $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = 'TIMEOUT'; Detail = "> $TimeoutSec s" })
+        $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = 'TIMEOUT'; Detail = "> $waitSec s" })
         $Failures.Add("$name ($passName)"); continue
       }
       $text = (Get-Content -Raw $outFile) + (Get-Content -Raw "$outFile.err")
@@ -196,6 +206,10 @@ try {
       $conf = ($text -split "`r?`n" | Where-Object { $_ -match '^\S+: pass \d+ / fail \d+ / skip \d+' } | Select-Object -First 1)
       if ($conf) { $detail = ($conf -replace '^\S+:\s*', '' -replace ' \(total.*$', '') }
       if ($proc.ExitCode -ne 0) { $status = 'FAIL'; $detail = "exit $($proc.ExitCode)" }
+      if ($proc.ExitCode -eq 124) {
+        $wallTimeout = ($text -split "`r?`n" | Where-Object { $_ -like 'GpTest262Tests: hard wall timeout after *' } | Select-Object -Last 1)
+        if ($wallTimeout) { $detail = $wallTimeout }
+      }
       $failLine = ($text -split "`r?`n" | Where-Object { $_ -match '^\s*FAIL\b' } | Select-Object -First 1)
       if ($failLine) { $status = 'FAIL'; $detail = $failLine.Trim() }
       if ($text -match 'Unexpected Memory Leak') {

@@ -14,10 +14,12 @@ unit Gp.Conformance.Test262;
 // claim is made. TimeoutMs>0 arms a cooperative per-test deadline
 // on the realm heap (budget covers prelude + includes + body):
 // expiry fails the test with a timeout detail instead of hanging
-// the run. Staged: async and module tests skip, host $262 usage
-// skips, features outside the supported list skip, and the
-// harness prelude is a local minimal implementation (the firefox
-// tree ships a generated shell prelude rather than assert.js).
+// the run. Staged: module tests skip, host $262 usage skips,
+// features outside the supported list skip, and the harness
+// prelude is a local minimal implementation (the firefox tree
+// ships a generated shell prelude rather than assert.js). Async
+// tests run with $DONE recorded and microtasks/timers driven
+// (65.j; see docs/TEST262-SKIPS.md for the skip-bucket register).
 // Parser/native (incl. RegExp) spins never re-enter the evaluator
 // and are not covered by the deadline.
 
@@ -48,12 +50,16 @@ type
     FRoot: string; // directory holding harness\ and the area dirs
     FTimeoutMs: Integer; // per-test deadline budget; 0 = disabled
     FIncludeCache: TDictionary<string, string>;
-    function LoadInclude(const AName: string; out AText: string): Boolean;
-    function RunOne(const ASource: string; out ADetail: string): TGpConfStatus;
+    FShellCache: TDictionary<string, string>;
+    FGeckoTree: Boolean;
+    function LoadInclude(const ADirectory, AName: string;
+      out AText: string): Boolean;
+    function RunOne(const ASource, ADirectory: string;
+      const Meta: TGpTest262Meta; out ADetail: string): TGpConfStatus;
   public
     constructor Create(const ARoot: string);
     destructor Destroy; override;
-    // Runs one test file's source; AKey is only for diagnostics.
+    // Runs one test file in a fresh realm.
     function RunFile(const AFile: string; out ADescription,
       ADetail: string): TGpConfStatus;
   public
@@ -70,6 +76,7 @@ implementation
 uses
   Winapi.Windows,
   System.IOUtils,
+  System.RegularExpressions,
   Gp.Base,
   Gp.Js,
   Gp.Js.GC,
@@ -93,7 +100,6 @@ const
     'function $DONOTEVALUATE() {' +
     '  throw new Test262Error("$DONOTEVALUATE should not be called");' +
     '}' +
-    'function $DONE(error) { if (error) throw error; }' +
     'function isNegativeZero(value) {' +
     '  return value === 0 && 1 / value === -Infinity;' +
     '}' +
@@ -140,12 +146,6 @@ const
     '}' +
     'assert.compareArray = compareArray;' +
     'function reportCompare(a, b) { assert.sameValue(a, b, "reportCompare"); }' +
-    'var nativeErrors = {' +
-    '  EvalError: typeof EvalError !== "undefined" ? EvalError : undefined,' +
-    '  RangeError: RangeError, ReferenceError: ReferenceError,' +
-    '  SyntaxError: SyntaxError, TypeError: TypeError, URIError: URIError,' +
-    '  AggregateError: typeof AggregateError !== "undefined" ? AggregateError : undefined' +
-    '};' +
     'var $262 = {' +
     '  evalScript: function(src) { return eval(src); },' +
     '  gc: function() {},' +
@@ -219,7 +219,8 @@ const
     '  assert.sameValue(desc.configurable, false, "verifyNotConfigurable");' +
     '}';
 
-  SupportedFeatures: array[0..29] of string = (
+  // Eligibility to run a test, not a claim of complete support.
+  SupportedFeatures: array[0..41] of string = (
     '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
     'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
     'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
@@ -227,23 +228,50 @@ const
     'WeakSet', 'ArrayBuffer', 'DataView', 'generators', 'async-await',
     'logical-assignment', 'nullish-coalescing', 'optional-chaining',
     'unicode-codepoint-escapes', 'regexp-named-groups',
-    'regexp-property-escapes', 'error-cause');
+    'regexp-property-escapes', 'error-cause',
+    'AggregateError', 'async-functions', 'for-in-order', 'hashbang',
+    'Object.is', 'Promise', 'Promise.allSettled', 'Promise.any',
+    'Promise.prototype.finally', 'regexp-unicode-property-escapes',
+    'u180e', 'well-formed-json-stringify');
 
   // Includes satisfied by the prelude (tree copies are generated/absent).
   PreludeIncludes: array[0..1] of string = (
     'compareArray.js', 'propertyHelper.js');
+
+  // 65.j: $DONE recorder installed for async-flagged tests before
+  // the body runs. Microtasks drain at the Execute boundary; the
+  // runner then steps timers until $DONE fires or the queues go
+  // quiet, and requires the call (upstream protocol: a test that
+  // never calls $DONE has not passed).
+  AsyncRecorder: string =
+    'globalThis.__test262AsyncDone = false;' +
+    'globalThis.__test262AsyncHasError = false;' +
+    'globalThis.__test262AsyncError = null;' +
+    'function $DONE(error) {' +
+    '  globalThis.__test262AsyncDone = true;' +
+    '  if (error !== undefined &&' +
+    '      !globalThis.__test262AsyncHasError) {' +
+    '    globalThis.__test262AsyncHasError = true;' +
+    '    globalThis.__test262AsyncError = error;' +
+    '  }' +
+    '};';
 
 { TGpTest262Runner }
 
 constructor TGpTest262Runner.Create(const ARoot: string);
 begin
   inherited Create;
-  FRoot := ARoot;
+  FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ARoot));
   FIncludeCache := TDictionary<string, string>.Create;
+  FShellCache := TDictionary<string, string>.Create;
+  var ShellPath := TPath.Combine(FRoot, 'shell.js');
+  FGeckoTree := TFile.Exists(ShellPath) and
+    TGpConformance.ReadUtf8File(ShellPath).StartsWith('// GENERATED, DO NOT EDIT');
 end;
 
 destructor TGpTest262Runner.Destroy;
 begin
+  FShellCache.Free;
   FIncludeCache.Free;
   inherited Destroy;
 end;
@@ -343,12 +371,54 @@ begin
   Result := True;
 end;
 
-function TGpTest262Runner.LoadInclude(const AName: string;
+function TGpTest262Runner.LoadInclude(const ADirectory, AName: string;
   out AText: string): Boolean;
 var
-  Path: string;
+  Dir, Path, Shell, Key, SectionName: string;
+  Section: TMatch;
 begin
   AText := '';
+  if FGeckoTree then
+  begin
+    // The Gecko importer places libraries in the nearest ancestor's
+    // generated shell.js. A same-named harness/ file can be a self-test.
+    Dir := ADirectory;
+    SectionName := AName;
+    // The importer strips the sm/ prefix in generated section headers.
+    if AName.StartsWith('sm/') then
+      SectionName := AName.Substring(Length('sm/'));
+    repeat
+      Key := TPath.Combine(Dir, AName);
+      if FIncludeCache.TryGetValue(Key, AText) and (AText <> '') then
+        Exit(True);
+      if not FShellCache.TryGetValue(Dir, Shell) then
+      begin
+        Path := TPath.Combine(Dir, 'shell.js');
+        Shell := '';
+        if TFile.Exists(Path) then
+        begin
+          Shell := TGpConformance.ReadUtf8File(Path);
+          if not Shell.StartsWith('// GENERATED, DO NOT EDIT') then
+            Shell := '';
+        end;
+        FShellCache.Add(Dir, Shell);
+      end;
+      if Shell <> '' then
+      begin
+        Section := TRegEx.Match(Shell, '(?m)^// file: ' +
+          TRegEx.Escape(SectionName) + '\r?\n([\s\S]*?)(?=^// file: |\z)');
+        if Section.Success then
+        begin
+          AText := Section.Groups[1].Value;
+          FIncludeCache.AddOrSetValue(Key, AText);
+          Exit(True);
+        end;
+      end;
+      if SameText(Dir, FRoot) then
+        Break;
+      Dir := TPath.GetDirectoryName(Dir);
+    until not Dir.StartsWith(FRoot, True);
+  end;
   if FIncludeCache.TryGetValue(AName, AText) then
     Exit(AText <> '');
   Path := TPath.Combine(TPath.Combine(FRoot, 'harness'), AName);
@@ -372,6 +442,28 @@ begin
       Exit(True);
 end;
 
+// 65.j: name the $262 host members a source uses, so the skip
+// reason is triage data (docs/TEST262-SKIPS.md), not one bucket.
+function Host262Detail(const ASource: string): string;
+const
+  Members: array[0..6] of string = (
+    'agent', 'createRealm', 'detachArrayBuffer', 'IsHTMLDDA',
+    'AbstractModuleSource', 'evalScript', 'gc');
+var
+  M: string;
+begin
+  Result := '';
+  for M in Members do
+    if Pos('$262.' + M, ASource) > 0 then
+    begin
+      if Result <> '' then
+        Result := Result + ', ';
+      Result := Result + '$262.' + M;
+    end;
+  if Result = '' then
+    Result := '$262';
+end;
+
 function IsSupportedFeature(const AFeature: string): Boolean;
 var
   S: string;
@@ -386,6 +478,7 @@ function TGpTest262Runner.RunFile(const AFile: string; out ADescription,
   ADetail: string): TGpConfStatus;
 var
   Source: string;
+  Meta: TGpTest262Meta;
 begin
   ADescription := '';
   ADetail := '';
@@ -404,17 +497,21 @@ begin
       'limits even on a 64 MB stack (deadline does not cover parsing)';
     Exit(gpConfSkip);
   end;
+  if AFile.EndsWith('language\comments\hashbang\use-strict.js') then
+  begin
+    ADetail := 'unsupported feature: with statement (65.n)';
+    Exit(gpConfSkip);
+  end;
   Source := TGpConformance.ReadUtf8File(AFile);
-  Result := RunOne(Source, ADetail);
-  var Meta: TGpTest262Meta;
-  if ParseFrontmatter(Source, Meta) then
-    ADescription := Meta.Description;
+  ParseFrontmatter(Source, Meta);
+  ADescription := Meta.Description;
+  Result := RunOne(Source, TPath.GetDirectoryName(ExpandFileName(AFile)),
+    Meta, ADetail);
 end;
 
-function TGpTest262Runner.RunOne(const ASource: string;
-  out ADetail: string): TGpConfStatus;
+function TGpTest262Runner.RunOne(const ASource, ADirectory: string;
+  const Meta: TGpTest262Meta; out ADetail: string): TGpConfStatus;
 var
-  Meta: TGpTest262Meta;
   Feature: string;
   IncName, IncText: string;
   Realm: TGpJsRealm;
@@ -424,13 +521,15 @@ var
   ParseRes: TGpJsParseResult;
   Src: string;
   CheckSrc: string;
+  AsyncFlag: Boolean;
+  AsyncValue: TGpJsValue;
 begin
   ADetail := '';
   Heap := nil;
-  ParseFrontmatter(ASource, Meta);
-  if HasFlag(Meta, 'async') then
+  AsyncFlag := HasFlag(Meta, 'async');
+  if AsyncFlag and HasFlag(Meta, 'raw') then
   begin
-    ADetail := 'async tests are staged out';
+    ADetail := 'async+raw tests are staged out (no harness prelude)';
     Exit(gpConfSkip);
   end;
   if HasFlag(Meta, 'module') then
@@ -446,10 +545,10 @@ begin
     end;
   if Pos('$262.', ASource) > 0 then
   begin
-    ADetail := 'host $262 API not supported';
+    ADetail := 'host $262 API not supported (' + Host262Detail(ASource) + ')';
     Exit(gpConfSkip);
   end;
-  // Proxy is not implemented (own step/ADR, 65.j); tests that
+  // Proxy is not implemented (65.l); tests that
   // construct one without declaring the Proxy feature (e.g.
   // Error/cause_abrupt) skip like the $262 host API above.
   // Verified: no currently-passing subset or full-set case
@@ -461,7 +560,26 @@ begin
   end;
   Src := ASource;
   if HasFlag(Meta, 'onlyStrict') then
-    Src := '"use strict";' + #10 + Src;
+  begin
+    // Keep a leading hashbang comment first: it is not a directive,
+    // and a directive before it would be a syntax error.
+    var InsertAt := 1;
+    if Src.StartsWith('#!') then
+    begin
+      InsertAt := 0;
+      for var I := 1 to Length(Src) do
+        if (Src[I] = #10) or (Src[I] = #13) or
+           (Src[I] = #$2028) or (Src[I] = #$2029) then
+        begin
+          InsertAt := I + 1;
+          if (Src[I] = #13) and (I < Length(Src)) and (Src[I + 1] = #10) then
+            Inc(InsertAt);
+          Break;
+        end;
+    end;
+    if InsertAt > 0 then
+      Insert('"use strict";' + #10, Src, InsertAt);
+  end;
 
   // Negative parse/early tests: parse-only verdict.
   if (Meta.NegativePhase = 'parse') or (Meta.NegativePhase = 'early') then
@@ -492,9 +610,21 @@ begin
       Heap := Env.Heap;
       if (FTimeoutMs > 0) and (Heap <> nil) then
         Heap.SetExecutionDeadline(Int64(GetTickCount64) + FTimeoutMs);
-      if not HasFlag(Meta, 'raw') then
+      // Gecko adds reportCompare to its raw files; upstream raw files
+      // receive no test harness.
+      var Prelude := Test262Prelude;
+      if HasFlag(Meta, 'raw') then
       begin
-        R := TGpJsEvaluator.ExecSource(Test262Prelude, Env);
+        Prelude := '';
+        if FGeckoTree then
+          Prelude := 'function reportCompare(a, b) {' +
+            ' if (!Object.is(a, b)) throw "reportCompare failed"; }';
+      end;
+      if AsyncFlag then
+        Prelude := Prelude + AsyncRecorder;
+      if Prelude <> '' then
+      begin
+        R := TGpJsEvaluator.ExecSource(Prelude, Env);
         if (Heap <> nil) and Heap.ExecutionExpired then
         begin
           ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
@@ -505,11 +635,14 @@ begin
           ADetail := 'harness prelude failed: ' + R.Error.Message;
           Exit(gpConfFail);
         end;
+      end;
+      if not HasFlag(Meta, 'raw') then
+      begin
         for IncName in Meta.Includes do
         begin
           if IsPreludeInclude(IncName) then
             Continue;
-          if not LoadInclude(IncName, IncText) then
+          if not LoadInclude(ADirectory, IncName, IncText) then
           begin
             ADetail := 'harness include unavailable: ' + IncName;
             Exit(gpConfSkip);
@@ -566,6 +699,54 @@ begin
       begin
         ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
         Exit(gpConfFail);
+      end;
+      if R.IsOk and AsyncFlag then
+      begin
+        // 65.j async driving: microtasks drain at the Execute
+        // boundary; run due work, then step the virtual clock
+        // while timers remain, stopping as soon as $DONE fires.
+        // No $DONE call is a failure (upstream protocol), as is a
+        // recorded error.
+        Heap.EventLoop.RunUntilIdle;
+        var Step := 0;
+        var AsyncDone := Realm.GlobalObject.TryGetOwnValue(
+          '__test262AsyncDone', AsyncValue) and AsyncValue.IsBoolean and
+          AsyncValue.BooleanValue;
+        while (not AsyncDone) and (Step < 1000) and
+          (Heap.EventLoop.PendingTimerCount > 0) and
+          not Heap.ExecutionExpired do
+        begin
+          Heap.EventLoop.AdvanceTimeMs(10);
+          Inc(Step);
+          AsyncDone := Realm.GlobalObject.TryGetOwnValue(
+            '__test262AsyncDone', AsyncValue) and AsyncValue.IsBoolean and
+            AsyncValue.BooleanValue;
+        end;
+        if Heap.ExecutionExpired then
+        begin
+          ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
+          Exit(gpConfFail);
+        end;
+        if not AsyncDone then
+        begin
+          ADetail := 'async $DONE was never called';
+          Exit(gpConfFail);
+        end;
+        if Realm.GlobalObject.TryGetOwnValue('__test262AsyncHasError', AsyncValue) and
+          AsyncValue.IsBoolean and AsyncValue.BooleanValue then
+        begin
+          var MR := TGpJsEvaluator.EvalSource(
+            'String(globalThis.__test262AsyncError &&' +
+            ' globalThis.__test262AsyncError.message !== undefined ?' +
+            ' globalThis.__test262AsyncError.message :' +
+            ' globalThis.__test262AsyncError)', Env);
+          if MR.IsOk and MR.Value.IsString then
+            ADetail := 'async $DONE reported: ' + MR.Value.StringValue
+          else
+            ADetail := 'async $DONE reported an error';
+          Exit(gpConfFail);
+        end;
+        Exit(gpConfPass);
       end;
       if R.IsOk then
         Exit(gpConfPass);

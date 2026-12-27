@@ -398,7 +398,8 @@ var
 begin
   Result := JsToNumber(AValue, N);
   AResult := N;
-  if Result and (not IsNan(N)) and (not IsInfinite(N)) then
+  // Finite binary64 numbers at or above 2^52 are already integral.
+  if Result and (not IsNan(N)) and (Abs(N) < 4503599627370496.0) then
     AResult := Trunc(N);
 end;
 
@@ -1179,7 +1180,14 @@ begin
       end;
       Fn := TGpJsEvaluator.MakeFunctionFromSource(Params, Body, Self.FGlobalScope);
       if Fn = nil then
-        Exit(False);
+      begin
+        // 65.j: a Function body/parameter parse failure is a
+        // SyntaxError, not a bare native failure (previously the
+        // False exit surfaced as a generic TypeError).
+        Result := Self.FailWithError('SyntaxError',
+          'Failed to parse function parameters or body');
+        Exit;
+      end;
       AResult := TGpJsValue.MakeObject(Fn);
     end, 1);
   FnCtorObj.SetConstructible(True);
@@ -4465,9 +4473,9 @@ begin
         if IsNan(D) then
           FromI := 0
         else if D >= 0 then
-          FromI := Min(Len, Trunc(D))
+          FromI := ClampInt64(D, 0, Len)
         else
-          FromI := Max(0, Len + Trunc(D));
+          FromI := ClampInt64(Len + D, 0, Len);
       end;
       for I := FromI to Len - 1 do
       begin
@@ -10091,9 +10099,9 @@ begin
   if IsNan(D) then
     AIndex := 0
   else if D < 0 then
-    AIndex := Max(0, ALen + Trunc(D))
+    AIndex := ClampInt64(ALen + D, 0, ALen)
   else
-    AIndex := Min(ALen, Trunc(D));
+    AIndex := ClampInt64(D, 0, ALen);
 end;
 
 function EncodeElement(const AKind: Integer; const ANumber: Double;
@@ -10772,9 +10780,9 @@ var
           if IsNan(DD) then
             FromI := Len - 1
           else if DD < 0 then
-            FromI := Len + Trunc(DD)
+            FromI := ClampInt64(Len + DD, -1, Len - 1)
           else
-            FromI := Min(Len - 1, Trunc(DD));
+            FromI := ClampInt64(DD, -1, Len - 1);
         end;
         Search := TGpJsValue.MakeNumber(D);
         for I := FromI downto 0 do
