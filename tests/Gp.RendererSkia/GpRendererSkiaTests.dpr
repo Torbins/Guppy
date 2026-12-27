@@ -28,6 +28,7 @@ uses
   Vcl.Imaging.jpeg,
   Vcl.Imaging.GIFImg,
   Gp.RendererSkia in '..\..\src\Gp.RendererSoft\Gp.RendererSkia.pas',
+  Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
   Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',

@@ -24,7 +24,7 @@ unit Gp.RendererDirect2D;
 interface
 
 uses
-  Gp.Color, System.SysUtils, System.Classes, System.Math, System.Types, Winapi.Windows, Winapi.D2D1, Winapi.Wincodec, Winapi.ActiveX, Vcl.Direct2D, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
+  Gp.Color, System.SysUtils, System.Classes, System.Math, System.Types, Winapi.Windows, Winapi.D2D1, Winapi.Wincodec, Winapi.ActiveX, Vcl.Direct2D, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft, Gp.RendererVcl;
 
 type
   TGpRendererDirect2D = record
@@ -808,13 +808,38 @@ begin
   end;
 end;
 
+// VCL bitmap sink registration (see Gp.RendererVcl.TGpVclRendererKind):
+// linking this unit makes gpVclDirect2D selectable, e.g. by
+// TGeckoPasBrowser.RendererKind in Gp.Browser.Vcl.
+type
+  TGpDirect2DBitmapSink = class(TInterfacedObject, IGpVclBitmapSink)
+  public
+    function RenderToBitmap(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+      const AClear: TGpRgba; const ABitmap: Vcl.Graphics.TBitmap): Boolean;
+  end;
+
+var
+  GDirect2DBitmapSink: IGpVclBitmapSink;
+
+function TGpDirect2DBitmapSink.RenderToBitmap(const ADisplayList: TGpDisplayList;
+  const AWidth, AHeight: Integer; const AClear: TGpRgba;
+  const ABitmap: Vcl.Graphics.TBitmap): Boolean;
+begin
+  Result := TGpRendererDirect2D.RenderToBitmap(ADisplayList, AWidth, AHeight, AClear, ABitmap);
+end;
+
 initialization
   GWicImageSink := TGpWicImageSink.Create;
   TGpImageDecoder.Sink := GWicImageSink;
+  GDirect2DBitmapSink := TGpDirect2DBitmapSink.Create;
+  TGpVclRendererSinks.Direct2D := GDirect2DBitmapSink;
 
 finalization
   if TGpImageDecoder.Sink = GWicImageSink then
     TGpImageDecoder.Sink := nil;
   GWicImageSink := nil;
+  if TGpVclRendererSinks.Direct2D = GDirect2DBitmapSink then
+    TGpVclRendererSinks.Direct2D := nil;
+  GDirect2DBitmapSink := nil;
 
 end.

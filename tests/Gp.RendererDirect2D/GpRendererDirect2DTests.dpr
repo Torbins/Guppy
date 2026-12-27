@@ -15,6 +15,7 @@ uses
   Vcl.Graphics,
   Vcl.Direct2D,
   Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
+  Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
   Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',

@@ -26,7 +26,7 @@ unit Gp.RendererSkia;
 interface
 
 uses
-  Gp.Color, System.SysUtils, System.Math, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
+  Gp.Color, System.SysUtils, System.Math, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft, Gp.RendererVcl;
 
 type
   TGpRendererSkiaDelphi = record
@@ -739,13 +739,38 @@ begin
   Result := True;
 end;
 
+// VCL bitmap sink registration (see Gp.RendererVcl.TGpVclRendererKind):
+// linking this unit makes gpVclSkia selectable, e.g. by
+// TGeckoPasBrowser.RendererKind in Gp.Browser.Vcl.
+type
+  TGpSkiaBitmapSink = class(TInterfacedObject, IGpVclBitmapSink)
+  public
+    function RenderToBitmap(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+      const AClear: TGpRgba; const ABitmap: Vcl.Graphics.TBitmap): Boolean;
+  end;
+
+var
+  GSkiaBitmapSink: IGpVclBitmapSink;
+
+function TGpSkiaBitmapSink.RenderToBitmap(const ADisplayList: TGpDisplayList;
+  const AWidth, AHeight: Integer; const AClear: TGpRgba;
+  const ABitmap: Vcl.Graphics.TBitmap): Boolean;
+begin
+  Result := TGpRendererSkiaDelphi.RenderToBitmap(ADisplayList, AWidth, AHeight, AClear, ABitmap);
+end;
+
 initialization
   GSkiaImageSink := TGpSkiaImageSink.Create;
   TGpImageDecoder.Sink := GSkiaImageSink;
+  GSkiaBitmapSink := TGpSkiaBitmapSink.Create;
+  TGpVclRendererSinks.Skia := GSkiaBitmapSink;
 
 finalization
   if TGpImageDecoder.Sink = GSkiaImageSink then
     TGpImageDecoder.Sink := nil;
   GSkiaImageSink := nil;
+  if TGpVclRendererSinks.Skia = GSkiaBitmapSink then
+    TGpVclRendererSinks.Skia := nil;
+  GSkiaBitmapSink := nil;
 
 end.

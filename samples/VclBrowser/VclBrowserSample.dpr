@@ -71,6 +71,8 @@ uses
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
+  Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
+  Gp.RendererSkia in '..\..\src\Gp.RendererSoft\Gp.RendererSkia.pas',
   Gp.Browser in '..\..\src\Gp.Web\Gp.Browser.pas',
   Gp.Browser.Vcl in '..\..\src\Gp.Ui\Gp.Browser.Vcl.pas';
 
@@ -79,7 +81,9 @@ type
   private
     FBrowser: TGeckoPasBrowser;
     FAddr: TEdit;
+    FRenderer: TComboBox;
     procedure GoClick(Sender: TObject);
+    procedure RendererChanged(Sender: TObject);
     procedure BackClick(Sender: TObject);
     procedure TitleChanged(Sender: TObject);
     procedure ErrorShown(Sender: TObject; const AMessage: string);
@@ -117,6 +121,20 @@ begin
   NativeBtn.Caption := 'Go';
   NativeBtn.OnClick := GoClick;
 
+  // Live renderer switch: Soft (GDI) / Direct2D / Skia sinks. The
+  // Direct2D and Skia units are linked above, which registers their
+  // bitmap sinks with TGpRendererVcl (see TGeckoPasBrowser.RendererKind).
+  FRenderer := TComboBox.Create(Self);
+  FRenderer.Parent := Bar;
+  FRenderer.Align := alRight;
+  FRenderer.Width := 140;
+  FRenderer.Style := csDropDownList;
+  FRenderer.Items.Add('Soft (GDI)');
+  FRenderer.Items.Add('Direct2D');
+  FRenderer.Items.Add('Skia');
+  FRenderer.ItemIndex := 0;
+  FRenderer.OnChange := RendererChanged;
+
   FAddr := TEdit.Create(Self);
   FAddr.Parent := Bar;
   FAddr.Align := alClient;
@@ -131,6 +149,9 @@ begin
   FBrowser.LoadHTML(
     '<!doctype html><title>GeckoPas VCL Sample</title>' +
     '<h1 style="color:#204060">Hello from TGeckoPasBrowser</h1>' +
+    '<p style="font-size:12px">12px text HgpyWMWM</p>' +
+    '<p style="font-size:16px">16px text HgpyWMWM</p>' +
+    '<p style="font-size:24px">24px text HgpyWMWM</p>' +
     '<p id="msg">Edit the address bar and press Go.</p>' +
     '<script>document.getElementById(''msg'').textContent = ''JavaScript ran during load.'';' +
     'console.log(''sample loaded'');</script>');
@@ -139,6 +160,12 @@ end;
 procedure TMainForm.GoClick(Sender: TObject);
 begin
   FBrowser.Navigate(FAddr.Text);
+end;
+
+procedure TMainForm.RendererChanged(Sender: TObject);
+begin
+  // Item order matches TGpVclRendererKind (gpVclSoft, gpVclDirect2D, gpVclSkia).
+  FBrowser.RendererKind := TGpVclRendererKind(FRenderer.ItemIndex);
 end;
 
 procedure TMainForm.BackClick(Sender: TObject);

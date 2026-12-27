@@ -50,6 +50,7 @@ type
     FOnPrompt: TGeckoPasPromptEvent;
     FOnPrint: TNotifyEvent;
     FOnBlankWindowRequest: TGeckoPasWindowRequestEvent;
+    FRendererKind: TGpVclRendererKind;
     procedure InitBrowser(const ALoader: TGpLoader);
     function GetLocation: string;
     procedure SetLocation(const AValue: string);
@@ -117,7 +118,14 @@ type
     property CanGoForward: Boolean read GetCanGoForward;
     function GetEnableJavaScript: Boolean;
     procedure SetEnableJavaScript(AValue: Boolean);
+    function GetRendererKind: TGpVclRendererKind;
+    procedure SetRendererKind(const AValue: TGpVclRendererKind);
     property EnableJavaScript: Boolean read GetEnableJavaScript write SetEnableJavaScript;
+    { Display-list sink used by Paint. gpVclDirect2D/gpVclSkia need the
+      app to link Gp.RendererDirect2D/Gp.RendererSkia (sink registration);
+      when unavailable, Paint falls back to the Soft (GDI) sink. }
+    property RendererKind: TGpVclRendererKind read GetRendererKind write SetRendererKind
+      default gpVclSoft;
   published
     property OnLoad: TNotifyEvent read FOnLoad write FOnLoad;
     property OnDOMReady: TNotifyEvent read FOnDOMReady write FOnDOMReady;
@@ -323,6 +331,20 @@ begin
   FBrowser.EnableJavaScript := AValue;
 end;
 
+function TGeckoPasBrowser.GetRendererKind: TGpVclRendererKind;
+begin
+  Result := FRendererKind;
+end;
+
+procedure TGeckoPasBrowser.SetRendererKind(const AValue: TGpVclRendererKind);
+begin
+  if FRendererKind <> AValue then
+  begin
+    FRendererKind := AValue;
+    Invalidate;
+  end;
+end;
+
 procedure TGeckoPasBrowser.SyncSize;
 begin
   if (FBrowser <> nil) and (Width > 0) and (Height > 0) and
@@ -434,9 +456,12 @@ begin
     Exit;
   // TGpDisplayList is a managed record (auto-finalized).
   List := FBrowser.BuildDisplayList;
-  Bmp := TGpRendererVcl.CreateBitmap(List, W, H, TGpRgba.Create(255, 255, 255));
+  Bmp := TGpRendererVcl.CreateBitmapKind(List, W, H, TGpRgba.Create(255, 255, 255), FRendererKind);
+  if Bmp = nil then
+    Bmp := TGpRendererVcl.CreateBitmap(List, W, H, TGpRgba.Create(255, 255, 255));
   try
-    Canvas.Draw(0, 0, Bmp);
+    if Bmp <> nil then
+      Canvas.Draw(0, 0, Bmp);
   finally
     Bmp.Free;
   end;

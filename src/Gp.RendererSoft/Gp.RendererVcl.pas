@@ -22,6 +22,25 @@ uses
   System.SysUtils, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
+  // Which VCL-side sink renders a display list into a bitmap. Soft is
+  // always available (this unit); Direct2D/Skia become available only
+  // when the app links Gp.RendererDirect2D / Gp.RendererSkia, which
+  // register their sinks in their initialization sections (same pattern
+  // as the TGpImageDecoder sink) - linking this unit alone stays cheap.
+  TGpVclRendererKind = (gpVclSoft, gpVclDirect2D, gpVclSkia);
+
+  IGpVclBitmapSink = interface
+    ['{3F7A1C2E-9B4D-4E8A-A5C1-7D2E9F0B6A41}']
+    function RenderToBitmap(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+      const AClear: TGpRgba; const ABitmap: Vcl.Graphics.TBitmap): Boolean;
+  end;
+
+  TGpVclRendererSinks = record
+  public
+    class var Direct2D: IGpVclBitmapSink;
+    class var Skia: IGpVclBitmapSink;
+  end;
+
   TGpRendererVcl = record
   public
     // render display list into an existing bitmap; pf24bit; width/height set; false on failure
@@ -30,6 +49,14 @@ type
     // render display list into a newly created bitmap; nil on failure (caller owns; Free)
     class function CreateBitmap(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
       const AClear: TGpRgba): Vcl.Graphics.TBitmap; static;
+    // render with the selected sink; false when the kind's sink is not
+    // linked (Direct2D/Skia) or rendering failed (caller may fall back)
+    class function RenderToBitmapKind(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+      const AClear: TGpRgba; const ABitmap: Vcl.Graphics.TBitmap;
+      const AKind: TGpVclRendererKind): Boolean; static;
+    // CreateBitmap through RenderToBitmapKind; nil on failure
+    class function CreateBitmapKind(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+      const AClear: TGpRgba; const AKind: TGpVclRendererKind): Vcl.Graphics.TBitmap; static;
   end;
 
 implementation
@@ -69,6 +96,49 @@ begin
   Result := Vcl.Graphics.TBitmap.Create;
   try
     if not RenderToBitmap(ADisplayList, AWidth, AHeight, AClear, Result) then
+    begin
+      Result.Free;
+      Result := nil;
+    end;
+  except
+    Result.Free;
+    Result := nil;
+  end;
+end;
+
+class function TGpRendererVcl.RenderToBitmapKind(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+  const AClear: TGpRgba; const ABitmap: Vcl.Graphics.TBitmap;
+  const AKind: TGpVclRendererKind): Boolean;
+var
+  Sink: IGpVclBitmapSink;
+begin
+  Result := False;
+  if ABitmap = nil then Exit;
+  Sink := nil;
+  case AKind of
+    gpVclDirect2D: Sink := TGpVclRendererSinks.Direct2D;
+    gpVclSkia: Sink := TGpVclRendererSinks.Skia;
+  end;
+  if Sink <> nil then
+  begin
+    try
+      Result := Sink.RenderToBitmap(ADisplayList, AWidth, AHeight, AClear, ABitmap);
+    except
+      Result := False; // no exceptions across boundaries
+    end;
+    Exit;
+  end;
+  if AKind = gpVclSoft then
+    Result := RenderToBitmap(ADisplayList, AWidth, AHeight, AClear, ABitmap);
+  // kind requested but its sink is not linked: false (caller falls back)
+end;
+
+class function TGpRendererVcl.CreateBitmapKind(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
+  const AClear: TGpRgba; const AKind: TGpVclRendererKind): Vcl.Graphics.TBitmap;
+begin
+  Result := Vcl.Graphics.TBitmap.Create;
+  try
+    if not RenderToBitmapKind(ADisplayList, AWidth, AHeight, AClear, Result, AKind) then
     begin
       Result.Free;
       Result := nil;
