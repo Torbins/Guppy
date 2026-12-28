@@ -150,6 +150,8 @@ begin
     Exit(FRealm.Heap);
   if FInheritedHeap <> nil then
     Exit(FInheritedHeap);
+  if FGCHeap <> nil then
+    Exit(FGCHeap);
   if FOwnHeap = nil then
   begin
     FOwnHeap := TGpJsGCHeap.Create;

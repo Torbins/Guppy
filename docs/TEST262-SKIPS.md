@@ -1,4 +1,4 @@
-# test262 skip triage (through PLAN 65.l)
+# test262 skip triage (through PLAN 65.m)
 
 The runner reports one result per file. `--verbose` prints the first blocker;
 `--report=FILE` records it per file. The counts below refer to the Firefox
@@ -25,6 +25,8 @@ Expectations still guard recorded passes; this is not a conformance claim.
 - Supported metadata tags now admit selected existing Promise,
   AggregateError, Object.is, RegExp and JSON behavior. Enabling a tag admits
   tests for measurement; individual failures still report as failures.
+- Eight class-element tags now admit fields, private methods/accessors,
+  static blocks and private `in`. Feature checks also read block-list metadata.
 
 ## Remaining reasons and owners
 
@@ -38,7 +40,8 @@ harness check instead of implying those 5,607 cases now pass.
 | Runner reason or tag family | Classification and owner |
 | --- | --- |
 | `module execution is staged out`; import/export goals, dynamic import, import attributes, top-level await, module namespaces | Engine feature · 65.o |
-| Private/public/static class elements, static blocks, decorators, private brand checks | Engine feature · 65.m |
+| Decorators | Engine feature · 65.n |
+| `nonextensible-applies-to-private` | Alternate host policy; private elements use separate storage and are not governed by object extensibility |
 | `ShadowRealm` | Engine/host feature · 65.k done; ShadowRealm itself not yet implemented |
 | Async iteration, async-generator and async-function constructor tags | Engine feature · 65.o |
 | Remaining language and builtin tags: numeric separators, destructuring/default-parameter edge cases, `with`, Set methods, WeakMap symbol keys, Error stack/isError, Map upsert, groupBy, JSON source/raw JSON, iterator helpers, RegExp extensions, and other ECMA-262 tags without an earlier owner | Engine feature or unverified runner eligibility · 65.n |
@@ -55,18 +58,40 @@ harness check instead of implying those 5,607 cases now pass.
 ### Measured subset
 
 The expanded default subset, including the full Proxy, Reflect and `new.target`
-areas, is **1,959 / 0 / 375** (pass / fail / skip) across 2,334 files.
+areas, is **1,963 / 0 / 371** (pass / fail / skip) across 2,334 files.
 Reflect and `new.target` passed all 153 and 14 files respectively. Proxy
 passed 300 of 311 files; nine require sloppy `with`, one requires modules,
 and one requires tail-call optimization. The default subset skips are:
 
 | Owner | Skips | Reasons |
 | --- | ---: | --- |
-| 65.m | 4 | Private fields |
 | 65.n | 360 | Set methods (186), upsert (66), Error stack (35), WeakMap symbol keys (22), JSON source (21), grouping (14), Error.isError (12), `with` (10) |
 | 65.o | 2 | Module execution |
 | Staged execution | 1 | Tail-call optimization |
 | Deferred GC | 2 | WeakRef |
+
+### Class-element measurements
+
+Run each area with `GpTest262Tests --all --area=PREFIX`. Use a trailing slash
+in `language/expressions/in/` to exclude `instanceof`. The 19 private `in`
+files are included in that area.
+
+| Area | Before 65.m | After 65.m |
+| --- | ---: | ---: |
+| `language/expressions/class/elements` | 15 / 17 / 1,446 | 1,200 / 0 / 278 |
+| `language/statements/class/elements` | 15 / 18 / 1,552 | 1,307 / 0 / 278 |
+| `language/statements/class/syntax` | 10 / 3 / 0 | 13 / 0 / 0 |
+| `language/expressions/in/` | 15 / 2 / 19 | 36 / 0 / 0 |
+
+The targeted runs produced identical results in all three memory-manager
+modes and lost no recorded passes. Remaining class-element skips
+include async iteration, decorators, other gated dependencies, and the
+alternate non-extensibility policy. The broader class expression and
+statement areas measured 1,552 / 37 / 2,520 and 1,839 / 50 / 2,530,
+respectively. Their only recorded-pass regressions (`subclass-RegExp.js`
+and the class statement `strict-mode/with.js`) also occur on the 65.l baseline.
+The default suite's SafeMM access violation likewise reproduces on that
+baseline; the default-memory-manager run completes.
 
 ## More upstream tests
 

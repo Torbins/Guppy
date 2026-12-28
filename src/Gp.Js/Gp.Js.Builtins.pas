@@ -2156,6 +2156,46 @@ type
   TJsErrorData = class(TGpJsInternalData)
   end;
 
+function LookupAccessor(const ABuiltins: TGpJsBuiltins;
+  const AThis, AProperty: TGpJsValue; const AGetter: Boolean;
+  out AResult: TGpJsValue): Boolean;
+var
+  Receiver, Key: TGpJsValue;
+  Obj: IGpJsObject;
+  Prop: TGpJsProperty;
+  Depth: Integer;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  if AThis.IsNullish then
+    Exit(GpJsTypeError('Cannot look up an accessor on null or undefined'));
+  if not ToObjectVal(ABuiltins, AThis, Receiver) or
+    not TryAsObj(Receiver, Obj) or not JsToPropertyKey(AProperty, Key) then
+    Exit(False);
+
+  Depth := 0;
+  while Obj <> nil do
+  begin
+    if Obj.TryGetOwnByKey(Key, Prop) then
+    begin
+      if Prop.IsAccessor then
+        if AGetter then
+          AResult := Prop.Getter
+        else
+          AResult := Prop.Setter;
+      Exit(True);
+    end;
+    if GpJsHasPendingThrow then
+      Exit(False);
+    Obj := Obj.Prototype;
+    if GpJsHasPendingThrow then
+      Exit(False);
+    Inc(Depth);
+    if Depth > 4096 then
+      Exit(GpJsTypeError('Prototype chain exceeds the engine limit'));
+  end;
+  Result := True;
+end;
+
 procedure TGpJsBuiltins.InstallObject;
 var
   ProtoObj: IGpJsObject;
@@ -2308,6 +2348,18 @@ begin
       if TryAsObj(Ov, O) and O.TryGetOwnByKey(Key, P) then
         AResult := TGpJsValue.MakeBoolean(P.Enumerable);
       Result := not GpJsHasPendingThrow;
+    end, 1);
+  DefMethod(ProtoObj, '__lookupGetter__',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      Result := LookupAccessor(Self, AThis, ArgAt(AArgs, 0), True, AResult);
+    end, 1);
+  DefMethod(ProtoObj, '__lookupSetter__',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      Result := LookupAccessor(Self, AThis, ArgAt(AArgs, 0), False, AResult);
     end, 1);
   // Object.prototype.__proto__ accessor.
   ProtoObj.DefineAccessorProperty('__proto__',
@@ -3021,9 +3073,16 @@ begin
         Desc := ''
       else if not JsToString(ArgAt(AArgs, 0), Desc) then
         Exit(False);
-      AResult := TGpJsValue.MakeSymbol(Desc);
-      Result := True;
-    end, 1, False, FFunctionProto);
+       AResult := TGpJsValue.MakeSymbol(Desc);
+       Result := True;
+    end, 1, True, FFunctionProto);
+  (FSymbolCtor as TGpJsNativeFunction).SetConstructImpl(
+    function(const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := Self.FailWithError('TypeError', 'Symbol cannot be constructed');
+    end);
   FinishCtor(FSymbolCtor, FSymbolProto, FObjectProto);
   WellKnown := TArray<string>.Create('iterator', 'asyncIterator',
     'toPrimitive', 'hasInstance', 'isConcatSpreadable', 'match',
@@ -13980,9 +14039,25 @@ begin
       // Indirect eval (no caller env pushed) stays non-strict unless
       // the eval code itself carries the directive.
       var IsDirectEval := TGpJsEvaluator.CurrentEvalEnv <> nil;
+      var DirectScope: IGpJsScope := nil;
+      var SuperDepth := 0;
+      var ClassInitializer := False;
+      if IsDirectEval then
+      begin
+        DirectScope := TGpJsEvaluator.CurrentEvalEnv.Scope;
+        var Context: TGpJsValue;
+        if DirectScope.TryGet('#eval-super-depth', Context) then
+          SuperDepth := Trunc(Context.Number);
+        if DirectScope.TryGet('#eval-class-initializer', Context) then
+          ClassInitializer := Context.ToBoolean;
+      end;
       Parsed := TGpJsParser.ParseEval(V.StringValue,
         IsDirectEval and TGpJsEvaluator.CurrentStrictMode,
-        TGpJsEvaluator.EvalAllowsNewTarget);
+        TGpJsEvaluator.EvalAllowsNewTarget,
+        function(const AName: string): Boolean
+        begin
+          Result := (DirectScope <> nil) and DirectScope.Has('#' + AName);
+        end, SuperDepth, ClassInitializer);
       if not Parsed.IsOk then
       begin
         Result := Self.FailWithError('SyntaxError', Parsed.Error.Message);

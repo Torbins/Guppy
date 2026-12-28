@@ -30,6 +30,28 @@ type
     ['{C44C0006-0001-4001-9001-000000000001}']
   end;
 
+  // 65.m: one instance field of a class, in definition order. A
+  // private field is keyed by its runtime PrivateName id instead of
+  // an ordinary property key; Init is gpJsNodeInvalid when the
+  // field has no initializer (the field reads as undefined).
+  TGpJsClassInstanceField = record
+    IsPrivate: Boolean;
+    Key: TGpJsValue;        // public fields: string or Symbol key
+    PrivateId: Int64;       // private fields only
+    Init: TGpJsAst;
+  end;
+
+  // 65.m: one private method or accessor pair of a class. All
+  // private methods are installed on the instance before any field
+  // initializer runs (InitializeInstanceElements step 4).
+  TGpJsClassPrivateMethod = record
+    PrivateId: Int64;
+    IsAccessor: Boolean;
+    Value: TGpJsValue;      // method function (IsAccessor = False)
+    Getter: TGpJsValue;     // accessor pair (undefined when absent)
+    Setter: TGpJsValue;
+  end;
+
   TGpJsFunction = class(TGpJsObject, IGpJsThisIsFunction)
   private
     FName: string;
@@ -42,8 +64,8 @@ type
     FIsClass: Boolean;                // 43.f: class constructor function
     FIsDerived: Boolean;              // extends a non-null superclass
     FSuperConstructor: TGpJsObject;   // superclass constructor object (nil for base/null)
-    FFieldKeys: TArray<TGpJsValue>;   // 43.f instance field keys (44.e: string or Symbol, definition order)
-    FFieldInits: TArray<TGpJsAst>;    // aligned initializers (gpJsNodeInvalid = no initializer)
+    FInstanceFields: TArray<TGpJsClassInstanceField>; // 65.m: definition order
+    FPrivateMethods: TArray<TGpJsClassPrivateMethod>; // 65.m: definition order
     FHomePrototype: TGpJsObject;      // 43.f: home object for super in methods (nil otherwise)
     FIsGenerator: Boolean;            // 43.f.x: generator function (calling returns a generator object)
     FIsNative: Boolean;               // set by TGpJsNativeFunction.Create
@@ -67,7 +89,8 @@ type
     procedure SetAsync(const AValue: Boolean);
     procedure SetClassInfo(const ASuperConstructor: TGpJsObject;
       const ADerived: Boolean;
-      const AFieldKeys: TArray<TGpJsValue>; const AFieldInits: TArray<TGpJsAst>);
+      const AFields: TArray<TGpJsClassInstanceField>;
+      const APrivateMethods: TArray<TGpJsClassPrivateMethod>);
     procedure SetHomePrototype(const AProto: IGpJsObject);
     procedure SetGenerator(const AValue: Boolean);
     property Name: string read FName;
@@ -80,8 +103,8 @@ type
     property IsClass: Boolean read FIsClass;
     property IsDerived: Boolean read FIsDerived;
     property SuperConstructor: TGpJsObject read FSuperConstructor;
-    property ClassFieldKeys: TArray<TGpJsValue> read FFieldKeys;
-    property ClassFieldInits: TArray<TGpJsAst> read FFieldInits;
+    property ClassInstanceFields: TArray<TGpJsClassInstanceField> read FInstanceFields;
+    property ClassPrivateMethods: TArray<TGpJsClassPrivateMethod> read FPrivateMethods;
     property HomePrototype: TGpJsObject read FHomePrototype;
     property IsGenerator: Boolean read FIsGenerator;
     property FunctionLength: Integer read FFunctionLength;
@@ -184,14 +207,27 @@ end;
 
 procedure TGpJsFunction.SetClassInfo(const ASuperConstructor: TGpJsObject;
   const ADerived: Boolean;
-  const AFieldKeys: TArray<TGpJsValue>; const AFieldInits: TArray<TGpJsAst>);
+  const AFields: TArray<TGpJsClassInstanceField>;
+  const APrivateMethods: TArray<TGpJsClassPrivateMethod>);
+var
+  F: TGpJsClassInstanceField;
+  M: TGpJsClassPrivateMethod;
 begin
   FIsClass := True;
   FIsDerived := ADerived;
   FSuperConstructor := ASuperConstructor;
   GpJsGCBarrierObject(Self, ASuperConstructor);
-  FFieldKeys := AFieldKeys;
-  FFieldInits := AFieldInits;
+  FInstanceFields := AFields;
+  FPrivateMethods := APrivateMethods;
+  for F in AFields do
+    if not F.IsPrivate then
+      GpJsGCBarrierValue(Self, F.Key);
+  for M in APrivateMethods do
+  begin
+    GpJsGCBarrierValue(Self, M.Value);
+    GpJsGCBarrierValue(Self, M.Getter);
+    GpJsGCBarrierValue(Self, M.Setter);
+  end;
 end;
 
 procedure TGpJsFunction.SetHomePrototype(const AProto: IGpJsObject);
@@ -313,6 +349,9 @@ begin
 end;
 
 procedure TGpJsFunction.TraceGC(const ATracer: IGpJsGCTracer);
+var
+  F: TGpJsClassInstanceField;
+  M: TGpJsClassPrivateMethod;
 begin
   inherited TraceGC(ATracer);
   if FScope <> nil then
@@ -321,6 +360,15 @@ begin
     ATracer.VisitObject(FSuperConstructor);
   if FHomePrototype <> nil then
     ATracer.VisitObject(FHomePrototype);
+  for F in FInstanceFields do
+    if not F.IsPrivate then
+      ATracer.VisitValue(F.Key);
+  for M in FPrivateMethods do
+  begin
+    ATracer.VisitValue(M.Value);
+    ATracer.VisitValue(M.Getter);
+    ATracer.VisitValue(M.Setter);
+  end;
 end;
 
 procedure TGpJsFunction.ClearGCEdges;

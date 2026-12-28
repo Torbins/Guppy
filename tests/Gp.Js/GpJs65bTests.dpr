@@ -104,7 +104,9 @@ begin
   CheckParseErr('() => { super.property; };', 'super property in top-level arrow');
   CheckParseErr('function f() { super(); }', 'super in plain function');
   CheckParseOk('class A { m() { return super.x; } }', 'super in class method');
-  CheckParseOk('class A { constructor() { super(); } }', 'super in constructor');
+  CheckParseErr('class A { constructor() { super(); } }', 'super call in base constructor');
+  CheckParseOk('class A extends Object { constructor() { super(); } }',
+    'super call in derived constructor');
   CheckParseOk('var o = { m() { return super.x; } };', 'super in object method');
   CheckParseOk('class A { get x() { return super.y; } }', 'super in class getter');
   CheckParseOk('class A { m() { return () => super.x; } }', 'super in arrow inside method');

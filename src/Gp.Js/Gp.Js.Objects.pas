@@ -68,6 +68,21 @@ type
     Configurable: Boolean;
   end;
 
+  // 65.m: one [[PrivateFieldDescriptors]] entry (spec PrivateFieldAdd):
+  // a private field slot, a private method function, or a private
+  // accessor pair (Getter/Setter independently may be undefined).
+  TGpJsPrivateElementKind = (
+    gpJsPrivateFieldElement,
+    gpJsPrivateMethodElement,
+    gpJsPrivateAccessorElement);
+
+  TGpJsPrivateElement = record
+    Kind: TGpJsPrivateElementKind;
+    Value: TGpJsValue;   // field value / method function
+    Getter: TGpJsValue;  // accessor pair only
+    Setter: TGpJsValue;  // accessor pair only
+  end;
+
   // Object API for interface-typed holders (extends the value-object
   // identity interface stored in TGpJsValue; the GC-object interface
   // is implemented alongside it). Construct via TGpJsObject.Create;
@@ -154,6 +169,18 @@ type
       out ANumber: Double): Boolean;
     function TypedArraySetNumber(const AIndex: Int64;
       const ANumber: Double): Boolean;
+    // 65.m: [[PrivateFieldDescriptors]] storage, keyed by the
+    // runtime PrivateName id the evaluator allocates per class
+    // definition evaluation (GpJsNewPrivateId). Private elements
+    // are never ordinary properties: they do not appear in key
+    // enumerations and are not forwarded by proxies.
+    function HasPrivateElement(const AId: Int64): Boolean;
+    function TryGetPrivateElement(const AId: Int64;
+      out AElement: TGpJsPrivateElement): Boolean;
+    function AddPrivateElement(const AId: Int64;
+      const AElement: TGpJsPrivateElement): Boolean;
+    function SetPrivateFieldValue(const AId: Int64;
+      const AValue: TGpJsValue): Boolean;
   end;
 
   // 44.f: owned internal data that references JS values (Map/Set
@@ -175,6 +202,8 @@ type
     // 44.e: Symbol-keyed storage, keyed by symbol identity (Int64 id);
     // distinct from every string key by construction.
     FSymbolProperties: TGpOrderedMap<Int64, TGpJsProperty>;
+    // 65.m: private elements by PrivateName id (see the interface).
+    FPrivateElements: TGpOrderedMap<Int64, TGpJsPrivateElement>;
     FPrototype: TGpJsObject; // non-owning [[Prototype]] reference; must outlive this object
     FGCHeap: TGpJsGCHeap;
     // 44.f internal slots (see IGpJsObject) and extensibility.
@@ -283,6 +312,14 @@ type
       out ANumber: Double): Boolean;
     function TypedArraySetNumber(const AIndex: Int64;
       const ANumber: Double): Boolean;
+    // 65.m: [[PrivateFieldDescriptors]] (see IGpJsObject).
+    function HasPrivateElement(const AId: Int64): Boolean;
+    function TryGetPrivateElement(const AId: Int64;
+      out AElement: TGpJsPrivateElement): Boolean;
+    function AddPrivateElement(const AId: Int64;
+      const AElement: TGpJsPrivateElement): Boolean;
+    function SetPrivateFieldValue(const AId: Int64;
+      const AValue: TGpJsValue): Boolean;
     // 44.c.1 GC tracing: property values (incl. accessor functions)
     // plus the prototype edge. Clear drops both without running JS.
     function GCSelf: TObject;
@@ -306,6 +343,11 @@ type
   // 0 Int8, 1 Uint8, 2 Uint8Clamped, 3 Int16, 4 Uint16, 5 Int32,
   // 6 Uint32, 7 Float32, 8 Float64.
   function GpJsTypedArrayBPE(const AKind: Integer): Integer;
+
+  // 65.m: allocate a fresh runtime PrivateName identity. Ids are
+  // unique across realms and evaluations, so branded instances of
+  // two evaluations of the same class AST never share an element.
+  function GpJsNewPrivateId: Int64;
 
 var
   // Set by Gp.Js.Evaluator at initialization (see class comment above).
@@ -342,6 +384,14 @@ begin
   Result := True;
 end;
 
+var
+  GNextPrivateId: Int64;
+
+function GpJsNewPrivateId: Int64;
+begin
+  Result := TInterlocked.Increment(GNextPrivateId);
+end;
+
 constructor TGpJsObject.Create;
 begin
   inherited Create;
@@ -374,6 +424,7 @@ var
   Name: string;
   Id: Int64;
   P: TGpJsProperty;
+  E: TGpJsPrivateElement;
 begin
   for Name in FProperties.Keys do
     if FProperties.TryGetValue(Name, P) then
@@ -381,6 +432,14 @@ begin
   for Id in FSymbolProperties.Keys do
     if FSymbolProperties.TryGetValue(Id, P) then
       TracePropertyValues(ATracer, P);
+  if FPrivateElements <> nil then
+    for Id in FPrivateElements.Keys do
+      if FPrivateElements.TryGetValue(Id, E) then
+      begin
+        ATracer.VisitValue(E.Value);
+        ATracer.VisitValue(E.Getter);
+        ATracer.VisitValue(E.Setter);
+      end;
   if FHasInternalValue then
     ATracer.VisitValue(FInternalValue);
   if FPrototype <> nil then
@@ -399,6 +458,8 @@ procedure TGpJsObject.ClearGCEdges;
 begin
   FProperties.Clear;
   FSymbolProperties.Clear;
+  if FPrivateElements <> nil then
+    FPrivateElements.Clear;
   FPrototype := nil;
   FInternalValue := TGpJsValue.MakeUndefined;
   FHasInternalValue := False;
@@ -424,8 +485,53 @@ destructor TGpJsObject.Destroy;
 begin
   FProperties.Free;
   FSymbolProperties.Free;
+  FPrivateElements.Free;
   FInternalData.Free;
   inherited Destroy;
+end;
+
+function TGpJsObject.HasPrivateElement(const AId: Int64): Boolean;
+begin
+  Result := (FPrivateElements <> nil) and FPrivateElements.ContainsKey(AId);
+end;
+
+function TGpJsObject.TryGetPrivateElement(const AId: Int64;
+  out AElement: TGpJsPrivateElement): Boolean;
+begin
+  Result := (FPrivateElements <> nil) and FPrivateElements.TryGetValue(AId, AElement);
+  if not Result then
+    AElement := Default(TGpJsPrivateElement);
+end;
+
+function TGpJsObject.AddPrivateElement(const AId: Int64;
+  const AElement: TGpJsPrivateElement): Boolean;
+begin
+  Result := False;
+  if FPrivateElements = nil then
+    FPrivateElements := TGpOrderedMap<Int64, TGpJsPrivateElement>.Create
+  else if FPrivateElements.ContainsKey(AId) then
+    Exit;
+  FPrivateElements.AddOrSetValue(AId, AElement);
+  GpJsGCBarrierValue(Self, AElement.Value);
+  GpJsGCBarrierValue(Self, AElement.Getter);
+  GpJsGCBarrierValue(Self, AElement.Setter);
+  Result := True;
+end;
+
+function TGpJsObject.SetPrivateFieldValue(const AId: Int64;
+  const AValue: TGpJsValue): Boolean;
+var
+  E: TGpJsPrivateElement;
+begin
+  Result := False;
+  if not TryGetPrivateElement(AId, E) then
+    Exit;
+  if E.Kind <> gpJsPrivateFieldElement then
+    Exit;
+  E.Value := AValue;
+  FPrivateElements.AddOrSetValue(AId, E);
+  GpJsGCBarrierValue(Self, AValue);
+  Result := True;
 end;
 
 function TGpJsObject.HasOwn(const Name: string): Boolean;

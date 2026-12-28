@@ -166,8 +166,8 @@ begin
     CheckExecNum(
       'class FBase { x = 10; } class FChild extends FBase { y = this.x + 1; } var fc = new FChild(); fc.y',
       11, 'derived fields initialise after super()');
-    Check(not TGpJsParser.ParseProgram('class CPrv { #x = 1; }').IsOk,
-      'private names rejected (staged)');
+    Check(TGpJsParser.ParseProgram('class CPrv { #x = 1; }').IsOk,
+      'private names parse (65.m)');
 
     // ---- destructuring: declarations ----
     CheckExecNum('var {a, b: renamed, c = 9} = {a: 1, b: 2}; a + renamed + c', 12,

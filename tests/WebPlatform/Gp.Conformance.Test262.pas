@@ -215,7 +215,7 @@ const
     '}';
 
   // Eligibility to run a test, not a claim of complete support.
-  SupportedFeatures: array[0..55] of string = (
+  SupportedFeatures: array[0..63] of string = (
     '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
     'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
     'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
@@ -231,7 +231,13 @@ const
     'new.target', 'Proxy', 'proxy-missing-checks', 'Reflect',
     'Reflect.construct', 'Reflect.set', 'Reflect.setPrototypeOf',
     'computed-property-names', 'template', 'Symbol.match', 'Symbol.replace',
-    'Array.prototype.includes', 'Symbol.hasInstance');
+    'Array.prototype.includes', 'Symbol.hasInstance',
+    // 65.m: class elements (public/private fields and methods,
+    // static blocks). Decorators stay gated (65.n).
+    'class-fields-public', 'class-static-fields-public',
+    'class-fields-private', 'class-static-fields-private',
+    'class-methods-private', 'class-static-methods-private',
+    'class-static-block', 'class-fields-private-in');
   // Includes satisfied by the prelude (tree copies are generated/absent).
   PreludeIncludes: array[0..1] of string = (
     'compareArray.js', 'propertyHelper.js');
@@ -563,11 +569,28 @@ begin
   end;
 end;
 
+function FrontmatterList(const AValue: string; const ALines: TArray<string>;
+  const AStart: Integer): TArray<string>;
+begin
+  if AValue <> '' then
+    Exit(FlowList(AValue));
+  Result := nil;
+  for var I := AStart to High(ALines) do
+  begin
+    var Item := ALines[I].Trim;
+    if (Item = '') or Item.StartsWith('#') then
+      Continue;
+    if not Item.StartsWith('- ') then
+      Break;
+    Result := Result + FlowList('[' + Item.Substring(2) + ']');
+  end;
+end;
+
 class function TGpTest262Runner.ParseFrontmatter(const ASource: string;
   out AMeta: TGpTest262Meta): Boolean;
 var
   StartPos, EndPos: Integer;
-  Body, Line, Key, Rest: string;
+  Body, Key, Rest: string;
   InNegative: Boolean;
   Lines: TArray<string>;
 begin
@@ -582,14 +605,14 @@ begin
   Body := Copy(ASource, StartPos + 5, EndPos - (StartPos + 5));
   Lines := Body.Split([#10]);
   InNegative := False;
-  for Line in Lines do
+  for var I := 0 to High(Lines) do
   begin
-    var L := Line.TrimRight([#13]);
+    var L := Lines[I].TrimRight([#13]);
     var Trimmed := L.Trim;
     if (Trimmed = '') or Trimmed.StartsWith('#') then
       Continue;
     if Trimmed.StartsWith('- ') then
-      Continue; // block list items under description/info (ignored)
+      Continue; // handled when reading the list key
     var Colon := Pos(':', Trimmed);
     if Colon = 0 then
       Continue;
@@ -609,11 +632,11 @@ begin
     if Key = 'description' then
       AMeta.Description := Rest
     else if Key = 'flags' then
-      AMeta.Flags := FlowList(Rest)
+      AMeta.Flags := FrontmatterList(Rest, Lines, I + 1)
     else if Key = 'features' then
-      AMeta.Features := FlowList(Rest)
+      AMeta.Features := FrontmatterList(Rest, Lines, I + 1)
     else if Key = 'includes' then
-      AMeta.Includes := FlowList(Rest)
+      AMeta.Includes := FrontmatterList(Rest, Lines, I + 1)
     else if Key = 'negative' then
       InNegative := True;
     // info/esid/locale etc ignored

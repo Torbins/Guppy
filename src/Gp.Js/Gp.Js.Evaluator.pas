@@ -449,8 +449,24 @@ begin
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
-function RunFieldInits(const Func: TGpJsFunction; const Env: IGpJsEnvironment;
+function RunInstanceElements(const Func: TGpJsFunction;
   const AThisObj: IGpJsObject): Boolean; forward;
+
+// 65.m: private-name access. The runtime PrivateName identity is
+// carried in the class's private-environment scope layer under a
+// '#name' binding key (ordinary identifiers cannot contain '#').
+function IsPrivateMember(const Target: TGpJsNode): Boolean; inline;
+begin
+  Result := (Target.Kind = gpJsNodeMember) and (Length(Target.Children) > 1) and
+    (Target.Children[1].Kind = gpJsNodePrivateName);
+end;
+
+function PrivateGetValue(const Env: IGpJsEnvironment; const AReceiver: TGpJsValue;
+  const ANameNode: TGpJsNode; out AValue: TGpJsValue): Boolean; forward;
+function PrivateSetValue(const Env: IGpJsEnvironment; const AReceiver: TGpJsValue;
+  const ANameNode: TGpJsNode; const AValue: TGpJsValue): Boolean; forward;
+function PrivateHasBrand(const Env: IGpJsEnvironment; const AReceiver: TGpJsValue;
+  const ANameNode: TGpJsNode; out AHas: Boolean): Boolean; forward;
 function BindPattern(const Target: TGpJsNode; const ASrc: TGpJsValue;
   const Env: IGpJsEnvironment; const AIsAssign: Boolean;
   const AIsConst: Boolean = False): Boolean; forward;
@@ -1151,6 +1167,19 @@ begin
   end;
 end;
 
+function BindingIsUninitialized(const Env: IGpJsEnvironment; const AName: string): Boolean;
+begin
+  Result := False;
+  var Scope := Env.Scope;
+  var Value: TGpJsValue;
+  while Scope <> nil do
+  begin
+    if Scope.TryGetLocal(AName, Value) then
+      Exit(Value.IsUndefined and Scope.TryGetLocal('#tdz:' + AName, Value));
+    Scope := Scope.Parent;
+  end;
+end;
+
 // Identifier resolution for reads: scope chain, then the global
 // object record (own properties), then ReferenceError. `undefined`
 // is the one name that reads as undefined without a binding.
@@ -1161,7 +1190,11 @@ var
 begin
   AValue := TGpJsValue.MakeUndefined;
   if (Env <> nil) and Env.TryGet(AName, AValue) then
+  begin
+    if AValue.IsUndefined and BindingIsUninitialized(Env, AName) then
+      Exit(FailReferenceError(Env, 'Cannot access ' + AName + ' before initialization'));
     Exit(True);
+  end;
   if AName = 'undefined' then
     Exit(True);
   if GlobalObjectOf(Env, GO) and GO.TryGetOwnValue(AName, AValue) then
@@ -1260,6 +1293,8 @@ begin
   Result := False;
   if Env = nil then
     Exit;
+  if BindingIsUninitialized(Env, AName) then
+    Exit(FailReferenceError(Env, 'Cannot access ' + AName + ' before initialization'));
   if BindingIsConst(Env, AName) and not BindingIsGlobalConst(Env, AName) then
     Exit(FailTypeError('Assignment to constant variable.'));
   if Env.Assign(AName, AValue) then
@@ -1716,6 +1751,7 @@ var
   Defaults: TArray<TGpJsAst>;
   RestIndex, FuncLen: Integer;
   CaptureScope: IGpJsScope;
+  FuncName: string;
 begin
   ExtractParams(Node, Names, Defaults, RestIndex, FuncLen);
   if AScopeOverride <> nil then
@@ -1724,11 +1760,16 @@ begin
     CaptureScope := Env.Scope;
   // Named function expression: its name is bound (const-like) in an
   // intermediate scope visible only inside the body (for recursion).
-  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
+  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) and
+    (not OpHasFlag(Node.Operator, 'method')) and
+    (Node.Operator <> 'get') and (Node.Operator <> 'set') then
   begin
     CaptureScope := TGpJsScope.Create(Env.Scope);
   end;
-  Result := TGpJsFunction.Create(Node.Text, Names, Node.Children[0], CaptureScope);
+  FuncName := Node.Text;
+  if FuncName = '' then
+    FuncName := Node.StringValue;
+  Result := TGpJsFunction.Create(FuncName, Names, Node.Children[0], CaptureScope);
   Result.SetParamInfo(Defaults, RestIndex,
     OpHasFlag(Node.Operator, 'arrow'), FuncLen,
     OpHasFlag(Node.Operator, 'method') or (Node.Operator = 'get') or (Node.Operator = 'set'));
@@ -1739,7 +1780,7 @@ begin
   // 44.d: own length/name (non-enumerable, non-writable,
   // configurable); name inference for anonymous assignments is staged.
   Result.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
-  Result.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
+  Result.DefineOwnProperty('name', TGpJsValue.MakeString(FuncName), False, False, True);
   // Ordinary (and generator) functions get a prototype object;
   // arrows/methods/accessors/async functions do not. The prototype
   // carries a `constructor` backlink (writable, non-enumerable,
@@ -1762,7 +1803,9 @@ begin
   var FnProto := ResolveCtorPrototype(Env, 'Function');
   if FnProto <> nil then
     Result.TrySetPrototype(FnProto);
-  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) then
+  if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) and
+    (not OpHasFlag(Node.Operator, 'method')) and
+    (Node.Operator <> 'get') and (Node.Operator <> 'set') then
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(Result));
 end;
 
@@ -2169,6 +2212,19 @@ begin
         Value := TGpJsValue.MakeUndefined;
         Exit(True);
       end;
+      // 65.m: private member access (brand-checked slot access;
+      // the receiver becomes `this` for a following call segment).
+      if IsPrivateMember(Seg) then
+      begin
+        if SuperChain and (I = High(Segments)) then
+          Exit(FailTypeError('Private names are not allowed on super'));
+        ThisVal := Current;
+        var PrivGot := TGpJsValue.MakeUndefined;
+        if not PrivateGetValue(Env, Current, Seg.Children[1], PrivGot) then
+          Exit;
+        Current := PrivGot;
+        Continue;
+      end;
       if not EvalNode(Seg.Children[1], Env, KeyVal) then
         Exit;
       // 44.e: member keys go through ToPropertyKey (string hint).
@@ -2257,7 +2313,7 @@ begin
         if not Env.TryGet('__superCtor', SuperFuncVal) then
           Exit;
         if not TryAsJsFunction(SuperFuncVal, SuperFuncObj) then
-          Exit;
+          Exit(FailTypeError('Superclass is not a constructor'));
         Args := nil;
         for J := 1 to High(Seg.Children) do
         begin
@@ -2295,7 +2351,7 @@ begin
             TryAsJsFunction(ClassFuncVal, ClassFuncObj) and
             TryAsJsObject(ReceiverVal, ReceiverObj) then
           begin
-            if not RunFieldInits(ClassFuncObj, Env, ReceiverObj) then
+            if not RunInstanceElements(ClassFuncObj, ReceiverObj) then
               Exit;
             Env.Assign('__fieldsDone', TGpJsValue.MakeBoolean(True));
           end;
@@ -2358,209 +2414,579 @@ begin
   Result := True;
 end;
 
-// 43.f: instance field initializers for a class function, in order.
-function RunFieldInits(const Func: TGpJsFunction; const Env: IGpJsEnvironment;
+// 65.m: resolve a PrivateName reference through the lexical
+// scope chain (innermost private-environment layer wins).
+function ResolvePrivateId(const Env: IGpJsEnvironment; const AName: string;
+  out AId: Int64): Boolean;
+var
+  S: IGpJsScope;
+  V: TGpJsValue;
+begin
+  AId := 0;
+  Result := False;
+  if Env = nil then
+    Exit;
+  S := Env.Scope;
+  while S <> nil do
+  begin
+    if S.TryGetLocal('#' + AName, V) and V.IsNumber then
+    begin
+      AId := Trunc(V.Number);
+      Exit(True);
+    end;
+    S := S.Parent;
+  end;
+end;
+
+function PrivateGetValue(const Env: IGpJsEnvironment; const AReceiver: TGpJsValue;
+  const ANameNode: TGpJsNode; out AValue: TGpJsValue): Boolean;
+var
+  Id: Int64;
+  Obj: IGpJsObject;
+  El: TGpJsPrivateElement;
+  GetterFunc: TGpJsFunction;
+begin
+  AValue := TGpJsValue.MakeUndefined;
+  if not ResolvePrivateId(Env, ANameNode.Text, Id) then
+    Exit(FailTypeError('Cannot read private member #' + ANameNode.Text +
+      ' from an object whose class did not declare it'));
+  if not TryAsJsObject(AReceiver, Obj) then
+    Exit(FailTypeError('Cannot read private member #' + ANameNode.Text +
+      ' from a non-object value'));
+  if not Obj.TryGetPrivateElement(Id, El) then
+    Exit(FailTypeError('Cannot read private member #' + ANameNode.Text +
+      ' from an object whose class did not declare it'));
+  if El.Kind = gpJsPrivateAccessorElement then
+  begin
+    if not TryAsJsFunction(El.Getter, GetterFunc) then
+      Exit(FailTypeError('Private accessor #' + ANameNode.Text +
+        ' has no callable getter'));
+    Exit(TGpJsEvaluator.CallFunction(GetterFunc, AReceiver, nil, AValue));
+  end;
+  AValue := El.Value;
+  Result := True;
+end;
+
+function PrivateSetValue(const Env: IGpJsEnvironment; const AReceiver: TGpJsValue;
+  const ANameNode: TGpJsNode; const AValue: TGpJsValue): Boolean;
+var
+  Id: Int64;
+  Obj: IGpJsObject;
+  El: TGpJsPrivateElement;
+  SetterFunc: TGpJsFunction;
+  Dummy: TGpJsValue;
+begin
+  if not ResolvePrivateId(Env, ANameNode.Text, Id) then
+    Exit(FailTypeError('Cannot write private member #' + ANameNode.Text +
+      ' to an object whose class did not declare it'));
+  if not TryAsJsObject(AReceiver, Obj) then
+    Exit(FailTypeError('Cannot write private member #' + ANameNode.Text +
+      ' to a non-object value'));
+  if not Obj.TryGetPrivateElement(Id, El) then
+    Exit(FailTypeError('Cannot write private member #' + ANameNode.Text +
+      ' to an object whose class did not declare it'));
+  if El.Kind = gpJsPrivateFieldElement then
+    Exit(Obj.SetPrivateFieldValue(Id, AValue) or
+      FailTypeError('Cannot write private field #' + ANameNode.Text));
+  if El.Kind = gpJsPrivateMethodElement then
+    Exit(FailTypeError('Private method #' + ANameNode.Text +
+      ' is not writable'));
+  if El.Setter.IsUndefined then
+    Exit(FailTypeError('Private accessor #' + ANameNode.Text +
+      ' has no setter'));
+  if not TryAsJsFunction(El.Setter, SetterFunc) then
+    Exit(FailTypeError('Private accessor #' + ANameNode.Text +
+      ' has no callable setter'));
+  Result := TGpJsEvaluator.CallFunction(SetterFunc, AReceiver,
+    TArray<TGpJsValue>.Create(AValue), Dummy);
+end;
+
+function PrivateHasBrand(const Env: IGpJsEnvironment; const AReceiver: TGpJsValue;
+  const ANameNode: TGpJsNode; out AHas: Boolean): Boolean;
+var
+  Id: Int64;
+  Obj: IGpJsObject;
+begin
+  AHas := False;
+  if not ResolvePrivateId(Env, ANameNode.Text, Id) then
+    Exit(FailTypeError('Private name #' + ANameNode.Text +
+      ' is not declared in this class'));
+  if not TryAsJsObject(AReceiver, Obj) then
+    Exit(FailTypeError('Cannot use in operator to search for ''#' +
+      ANameNode.Text + ''' in a non-object value'));
+  AHas := Obj.HasPrivateElement(Id);
+  Result := True;
+end;
+
+function CreateClassInitializerEnv(const AScope: IGpJsScope;
+  const AReceiver, ASuper: IGpJsObject): IGpJsEnvironment;
+begin
+  Result := TGpJsEnvironment.Create(nil, AScope);
+  Result.Define('this', TGpJsValue.MakeObject(AReceiver));
+  Result.Define('new.target', TGpJsValue.MakeUndefined);
+  Result.Define('#eval-super-depth', TGpJsValue.MakeNumber(1));
+  Result.Define('#eval-class-initializer', TGpJsValue.MakeBoolean(True));
+  if ASuper <> nil then
+    Result.Define('__superProto', TGpJsValue.MakeObject(ASuper))
+  else
+    Result.Define('__superProto', TGpJsValue.MakeNull);
+end;
+
+function WithInferredName(const ANode: TGpJsNode; const AName: string): TGpJsNode;
+begin
+  Result := ANode;
+  if Result.Text <> '' then
+    Exit;
+  if Result.Kind in [gpJsNodeFunction, gpJsNodeClassExpr] then
+    Result.StringValue := AName;
+end;
+
+function PropertyFunctionName(const AKey: TGpJsValue): string;
+begin
+  if AKey.IsString then
+    Exit(AKey.StringValue);
+  if AKey.IsSymbol and (AKey.SymbolDescription <> '') then
+    Exit('[' + AKey.SymbolDescription + ']');
+  Result := '';
+end;
+
+// Private methods are installed first. Each field is added after evaluating
+// its own initializer, so its brand is absent during that initializer.
+function RunInstanceElements(const Func: TGpJsFunction;
   const AThisObj: IGpJsObject): Boolean;
 var
   I: Integer;
   Val: TGpJsValue;
+  El: TGpJsPrivateElement;
+  PM: TGpJsClassPrivateMethod;
+  F: TGpJsClassInstanceField;
+  InitEnv: IGpJsEnvironment;
 begin
   Result := True;
-  for I := 0 to High(Func.ClassFieldKeys) do
+  for I := 0 to High(Func.ClassPrivateMethods) do
   begin
-    if Func.ClassFieldInits[I].Kind = gpJsNodeInvalid then
-      Val := TGpJsValue.MakeUndefined
-    else if not EvalNode(Func.ClassFieldInits[I], Env, Val) then
-      Exit(False);
-    AThisObj.DefineOwnByKey(Func.ClassFieldKeys[I], Val, True, True, True);
+    PM := Func.ClassPrivateMethods[I];
+    El := Default(TGpJsPrivateElement);
+    if PM.IsAccessor then
+    begin
+      El.Kind := gpJsPrivateAccessorElement;
+      El.Getter := PM.Getter;
+      El.Setter := PM.Setter;
+    end
+    else
+    begin
+      El.Kind := gpJsPrivateMethodElement;
+      El.Value := PM.Value;
+    end;
+    if not AThisObj.AddPrivateElement(PM.PrivateId, El) then
+      Exit(FailTypeError('Duplicate private element'));
+  end;
+  if Length(Func.ClassInstanceFields) = 0 then
+    Exit;
+  InitEnv := CreateClassInitializerEnv(Func.Scope, AThisObj, Func.HomePrototype.Prototype);
+  PushEnvRoot(InitEnv);
+  var SavedStrict := GStrictMode;
+  GStrictMode := True;
+  try
+    for I := 0 to High(Func.ClassInstanceFields) do
+    begin
+      F := Func.ClassInstanceFields[I];
+      if F.Init.Kind = gpJsNodeInvalid then
+        Val := TGpJsValue.MakeUndefined
+      else if not EvalNode(F.Init, InitEnv, Val) then
+        Exit(False);
+      if F.IsPrivate then
+      begin
+        El := Default(TGpJsPrivateElement);
+        El.Kind := gpJsPrivateFieldElement;
+        El.Value := Val;
+        if not AThisObj.AddPrivateElement(F.PrivateId, El) then
+          Exit(FailTypeError('Duplicate private element'));
+      end
+      else if not AThisObj.DefineOwnByKey(F.Key, Val, True, True, True) then
+        Exit(EnsurePendingTypeError('Cannot define instance field'));
+    end;
+  finally
+    GStrictMode := SavedStrict;
+    PopEnvRoot(InitEnv);
   end;
 end;
+
+procedure HoistVarNames(const Body: TGpJsNode; const Env: IGpJsEnvironment); forward;
 
 // 43.f: build a class constructor function object from a class AST node.
 // Children layout: [0] = extends expr or Invalid, [1..] = gpJsNodeClassMember.
 function MakeClassObject(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   out AClassFunc: TGpJsFunction): Boolean;
+type
+  TPrivateDefinition = record
+    Name: string;
+    IsStatic: Boolean;
+    Id: Int64;
+    Element: TGpJsPrivateElement;
+  end;
 var
   SuperNode, Member, KeyNode, FuncNode, CtorFuncNode: TGpJsNode;
   SuperVal, KeyVal, FV: TGpJsValue;
   SuperFunc: TGpJsFunction;
   IsDerived: Boolean;
-  CaptureScope: IGpJsScope;
+  CaptureScope, PrivateScope: IGpJsScope;
   ProtoObj, TargetObj, SuperProto: IGpJsObject;
   Names: TArray<string>;
-  FieldKeys: TArray<TGpJsValue>;
-  Defaults, FieldInits: TArray<TGpJsAst>;
+  Defaults: TArray<TGpJsAst>;
   RestIndex, FuncLen, I, ParamCount: Integer;
-  StaticEnv: IGpJsEnvironment;
+  StaticEnv, HeritageEnv: IGpJsEnvironment;
+  ClassHeap: TGpJsGCHeap;
+  SavedStrict: Boolean;
   Completion: TGpJsCompletion;
   IsGetter, IsSetter: Boolean;
   StaticOk: Boolean;
+  PrivateDefs: TArray<TPrivateDefinition>;
+  MemberKeys: TArray<TGpJsValue>;
+  MemberPrivDef: TArray<Integer>;
+  InstanceFields: TArray<TGpJsClassInstanceField>;
+  PrivMethods: TArray<TGpJsClassPrivateMethod>;
+  DefIdx, J: Integer;
+  IsStaticM, IsFieldM: Boolean;
+  El: TGpJsPrivateElement;
+  NewField: TGpJsClassInstanceField;
+  NewPM: TGpJsClassPrivateMethod;
+  FuncName: string;
 begin
   Result := False;
   AClassFunc := nil;
   SuperFunc := nil;
-  IsDerived := False;
-  SuperNode := Node.Children[0];
-  if SuperNode.Kind <> gpJsNodeInvalid then
-  begin
-    if SuperNode.Kind = gpJsNodeLiteralNull then
+  HeritageEnv := TGpJsEnvironment.Create(nil, Env.Scope);
+  PushEnvRoot(HeritageEnv);
+  ClassHeap := GpJsCurrentGCHeap;
+  SavedStrict := GStrictMode;
+  GStrictMode := True;
+  try
+    CaptureScope := HeritageEnv.Scope;
+    if Node.Text <> '' then
     begin
-      // extends null: no superclass; construction staged as base-like
+      CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeUndefined);
+      CaptureScope.Define('#tdz:' + Node.Text, TGpJsValue.MakeBoolean(True));
+    end;
+    SuperNode := Node.Children[0];
+    IsDerived := SuperNode.Kind <> gpJsNodeInvalid;
+    if IsDerived then
+    begin
+      if not EvalNode(SuperNode, HeritageEnv, SuperVal) then
+        Exit;
+      if not SuperVal.IsNull and
+        (not TryAsJsFunction(SuperVal, SuperFunc) or not SuperFunc.IsConstructor) then
+        Exit(FailTypeError('Superclass is not a constructor'));
+    end;
+    // find the constructor member (parser synthesizes a default)
+    CtorFuncNode := Default(TGpJsNode);
+    for I := 1 to High(Node.Children) do
+      if Node.Children[I].Text = 'constructor' then
+      begin
+        CtorFuncNode := Node.Children[I].Children[1];
+        Break;
+      end;
+    if CtorFuncNode.Kind = gpJsNodeInvalid then
+      Exit; // internal invariant: parser always synthesizes a constructor
+    ExtractParams(CtorFuncNode, Names, Defaults, RestIndex, FuncLen);
+    // 65.m: the private-environment layer sits above the class-name
+    // scope; every method, the constructor, field initializers,
+    // static elements and computed names capture through it.
+    PrivateScope := TGpJsScope.Create(CaptureScope);
+    AClassFunc := TGpJsFunction.Create(Node.Text, Names, CtorFuncNode.Children[0], PrivateScope);
+    if ClassHeap <> nil then
+      ClassHeap.AddRoot(AClassFunc);
+    AClassFunc.SetParamInfo(Defaults, RestIndex, False, FuncLen, False);
+    ProtoObj := TGpJsObject.Create;
+    if SuperFunc <> nil then
+    begin
+      AClassFunc.TrySetPrototype(SuperFunc);
+      if not SuperFunc.GetWithReceiver(TGpJsValue.MakeString('prototype'), SuperVal, FV) then
+        Exit(EnsurePendingTypeError('Cannot read superclass prototype'));
+      if TryAsJsObject(FV, SuperProto) then
+        ProtoObj.TrySetPrototype(SuperProto);
+      if not FV.IsNull and (SuperProto = nil) then
+        Exit(FailTypeError('Superclass prototype must be an object or null'));
     end
     else
     begin
-      if not EvalNode(SuperNode, Env, SuperVal) then
-        Exit;
-      if SuperVal.IsNull then
+      // 44.f: base-class prototypes inherit Object.prototype, and
+      // the class constructor inherits Function.prototype.
+      var ClassObjProto := ResolveCtorPrototype(Env, 'Object');
+      if not IsDerived and (ClassObjProto <> nil) then
+        ProtoObj.TrySetPrototype(ClassObjProto);
+      var ClassFnProto := ResolveCtorPrototype(Env, 'Function');
+      if ClassFnProto <> nil then
+        AClassFunc.TrySetPrototype(ClassFnProto);
+    end;
+    AClassFunc.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
+    FuncName := Node.Text;
+    if FuncName = '' then
+      FuncName := Node.StringValue;
+    AClassFunc.DefineOwnProperty('name', TGpJsValue.MakeString(FuncName), False, False, True);
+    ProtoObj.DefineOwnProperty('constructor', TGpJsValue.MakeObject(AClassFunc), True, False, True);
+    AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), False, False, False);
+    AClassFunc.SetHomePrototype(ProtoObj);
+    // ---- 65.m, step 1: allocate a PrivateName identity per private
+    // element (getter/setter pairs share one) and publish it in the
+    // private-environment scope for lexical resolution.
+    SetLength(MemberKeys, Length(Node.Children));
+    SetLength(MemberPrivDef, Length(Node.Children));
+    for I := 0 to High(MemberPrivDef) do
+      MemberPrivDef[I] := -1;
+    for I := 1 to High(Node.Children) do
+    begin
+      Member := Node.Children[I];
+      if (Member.Text = 'staticblock') or (Length(Member.Children) = 0) then
+        Continue;
+      KeyNode := Member.Children[0];
+      if KeyNode.Kind <> gpJsNodePrivateName then
+        Continue;
+      IsStaticM := Copy(Member.Text, 1, 6) = 'static';
+      DefIdx := -1;
+      for J := 0 to High(PrivateDefs) do
+        if PrivateDefs[J].Name = KeyNode.Text then
+        begin
+          DefIdx := J;
+          Break;
+        end;
+      if DefIdx < 0 then
       begin
-        // extends a null-valued expression: same staged treatment
+        DefIdx := Length(PrivateDefs);
+        SetLength(PrivateDefs, DefIdx + 1);
+        PrivateDefs[DefIdx].Name := KeyNode.Text;
+        PrivateDefs[DefIdx].IsStatic := IsStaticM;
+        PrivateDefs[DefIdx].Id := GpJsNewPrivateId;
+        if (Member.Text = 'pfield') or (Member.Text = 'staticpfield') then
+          PrivateDefs[DefIdx].Element.Kind := gpJsPrivateFieldElement
+        else if (Member.Text = 'pmethod') or (Member.Text = 'staticpmethod') then
+          PrivateDefs[DefIdx].Element.Kind := gpJsPrivateMethodElement
+        else
+          PrivateDefs[DefIdx].Element.Kind := gpJsPrivateAccessorElement;
+        PrivateScope.Define('#' + KeyNode.Text,
+          TGpJsValue.MakeNumber(PrivateDefs[DefIdx].Id));
+      end;
+      MemberPrivDef[I] := DefIdx;
+    end;
+    // ---- step 2: evaluate every computed property name in textual
+    // order (inside the private environment), before any method is
+    // defined or any static element runs.
+    for I := 1 to High(Node.Children) do
+    begin
+      Member := Node.Children[I];
+      if (Member.Text = 'staticblock') or (Length(Member.Children) = 0) then
+        Continue;
+      KeyNode := Member.Children[0];
+      if KeyNode.Kind = gpJsNodePrivateName then
+        Continue;
+      if KeyNode.Kind = gpJsNodeComputedKey then
+      begin
+        var ComputedEnv := TGpJsEnvironment.Create(nil, PrivateScope);
+        PushEnvRoot(ComputedEnv);
+        try
+          StaticOk := EvalNode(KeyNode.Children[0], ComputedEnv, KeyVal);
+        finally
+          PopEnvRoot(ComputedEnv);
+        end;
+        if not StaticOk then
+          Exit;
       end
-      else if TryAsJsFunction(SuperVal, SuperFunc) then
+      else if not EvalNode(KeyNode, Env, KeyVal) then
+        Exit;
+      // 44.e: class member names go through ToPropertyKey.
+      if not JsToPropertyKey(KeyVal, KeyVal) then
+        Exit;
+      MemberKeys[I] := KeyVal;
+    end;
+    // ---- step 3: define every method/accessor in textual order
+    // (public ones on the prototype/constructor, private ones
+    // recorded for installation at construction / below).
+    for I := 1 to High(Node.Children) do
+    begin
+      Member := Node.Children[I];
+      if Member.Text = 'constructor' then
+        Continue;
+      IsFieldM := (Member.Text = 'field') or (Member.Text = 'pfield') or
+        (Member.Text = 'staticfield') or (Member.Text = 'staticpfield');
+      if IsFieldM or (Member.Text = 'staticblock') then
+        Continue;
+      KeyNode := Member.Children[0];
+      KeyVal := MemberKeys[I];
+      IsStaticM := Copy(Member.Text, 1, 6) = 'static';
+      if IsStaticM and KeyVal.IsString and (KeyVal.StringValue = 'prototype') then
+        Exit(FailTypeError('Cannot define a static method named prototype'));
+      IsGetter := (Member.Text = 'get') or (Member.Text = 'pget') or
+        (Member.Text = 'staticget') or (Member.Text = 'staticpget');
+      IsSetter := (Member.Text = 'set') or (Member.Text = 'pset') or
+        (Member.Text = 'staticset') or (Member.Text = 'staticpset');
+      // method / accessor: build the function with the private scope
+      FuncNode := Member.Children[1];
+      if KeyNode.Kind = gpJsNodePrivateName then
+        FuncName := '#' + KeyNode.Text
+      else
+        FuncName := PropertyFunctionName(KeyVal);
+      if IsGetter then
+        FuncName := 'get ' + FuncName
+      else if IsSetter then
+        FuncName := 'set ' + FuncName;
+      FuncNode.Text := FuncName;
+      var MethodFunc := MakeFunctionObject(FuncNode, Env, PrivateScope);
+      if IsStaticM then
+        MethodFunc.SetHomePrototype(AClassFunc)
+      else
+        MethodFunc.SetHomePrototype(ProtoObj);
+      if KeyNode.Kind = gpJsNodePrivateName then
       begin
-        IsDerived := True;
+        DefIdx := MemberPrivDef[I];
+        if IsGetter then
+          PrivateDefs[DefIdx].Element.Getter := TGpJsValue.MakeObject(MethodFunc)
+        else if IsSetter then
+          PrivateDefs[DefIdx].Element.Setter := TGpJsValue.MakeObject(MethodFunc)
+        else
+          PrivateDefs[DefIdx].Element.Value := TGpJsValue.MakeObject(MethodFunc);
+        Continue;
+      end;
+      if IsStaticM then
+        TargetObj := AClassFunc
+      else
+        TargetObj := ProtoObj;
+      if IsGetter or IsSetter then
+      begin
+        ParamCount := Length(FuncNode.Children) - 1;
+        if (IsGetter and (ParamCount <> 0)) or (IsSetter and (ParamCount <> 1)) then
+        begin
+          // Parser already validated; Pascal-built ASTs only.
+          Exit;
+        end;
+        if IsGetter then
+          TargetObj.DefineAccessorByKey(KeyVal, TGpJsValue.MakeObject(MethodFunc),
+            TGpJsValue.MakeUndefined, False, True)
+        else
+          TargetObj.DefineAccessorByKey(KeyVal, TGpJsValue.MakeUndefined,
+            TGpJsValue.MakeObject(MethodFunc), False, True);
       end
       else
-        Exit; // invalid superclass (staged TypeError)
+        TargetObj.DefineOwnByKey(KeyVal, TGpJsValue.MakeObject(MethodFunc), True, False, True);
     end;
-  end;
-  // find the constructor member (parser synthesizes a default)
-  CtorFuncNode := Default(TGpJsNode);
-  for I := 1 to High(Node.Children) do
-    if Node.Children[I].Text = 'constructor' then
+    // ---- step 4: install static private methods/accessors on the
+    // constructor and record instance private methods on the class.
+    for var PrivateDef in PrivateDefs do
     begin
-      CtorFuncNode := Node.Children[I].Children[1];
-      Break;
-    end;
-  if CtorFuncNode.Kind = gpJsNodeInvalid then
-    Exit; // internal invariant: parser always synthesizes a constructor
-  ExtractParams(CtorFuncNode, Names, Defaults, RestIndex, FuncLen);
-  CaptureScope := Env.Scope;
-  if Node.Text <> '' then
-  begin
-    CaptureScope := TGpJsScope.Create(Env.Scope);
-  end;
-  AClassFunc := TGpJsFunction.Create(Node.Text, Names, CtorFuncNode.Children[0], CaptureScope);
-  AClassFunc.SetParamInfo(Defaults, RestIndex, False, FuncLen, False);
-  ProtoObj := TGpJsObject.Create;
-  if SuperFunc <> nil then
-  begin
-    if SuperFunc.TryGet('prototype', SuperVal) and TryAsJsObject(SuperVal, SuperProto) then
-      ProtoObj.TrySetPrototype(SuperProto);
-    AClassFunc.TrySetPrototype(SuperFunc);
-  end
-  else
-  begin
-    // 44.f: base-class prototypes inherit Object.prototype, and
-    // the class constructor inherits Function.prototype.
-    var ClassObjProto := ResolveCtorPrototype(Env, 'Object');
-    if ClassObjProto <> nil then
-      ProtoObj.TrySetPrototype(ClassObjProto);
-    var ClassFnProto := ResolveCtorPrototype(Env, 'Function');
-    if ClassFnProto <> nil then
-      AClassFunc.TrySetPrototype(ClassFnProto);
-  end;
-  AClassFunc.DefineOwnProperty('length', TGpJsValue.MakeNumber(FuncLen), False, False, True);
-  AClassFunc.DefineOwnProperty('name', TGpJsValue.MakeString(Node.Text), False, False, True);
-  ProtoObj.DefineOwnProperty('constructor', TGpJsValue.MakeObject(AClassFunc), True, False, True);
-  AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), True, False, False);
-  if Node.Text <> '' then
-    CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(AClassFunc));
-  FieldKeys := nil;
-  FieldInits := nil;
-  for I := 1 to High(Node.Children) do
-  begin
-    Member := Node.Children[I];
-    if Member.Text = 'constructor' then
-      Continue;
-    if Member.Text = 'staticblock' then
-    begin
-      StaticEnv := TGpJsEnvironment.Create(nil, CaptureScope);
-      PushEnvRoot(StaticEnv);
-      try
-        StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
-        StaticOk := ExecStmt(Member.Children[0], StaticEnv, Completion);
-      finally
-        PopEnvRoot(StaticEnv);
+      El := PrivateDef.Element;
+      if El.Kind = gpJsPrivateFieldElement then
+        Continue;
+      if PrivateDef.IsStatic then
+      begin
+        if not AClassFunc.AddPrivateElement(PrivateDef.Id, El) then
+          Exit(FailTypeError('Duplicate private element'));
+      end
+      else
+      begin
+        NewPM := Default(TGpJsClassPrivateMethod);
+        NewPM.PrivateId := PrivateDef.Id;
+        NewPM.IsAccessor := El.Kind = gpJsPrivateAccessorElement;
+        NewPM.Value := El.Value;
+        NewPM.Getter := El.Getter;
+        NewPM.Setter := El.Setter;
+        SetLength(PrivMethods, Length(PrivMethods) + 1);
+        PrivMethods[High(PrivMethods)] := NewPM;
       end;
-      if not StaticOk then
-        Exit;
-      if Completion.Kind <> gpJsCompletionNormal then
-        Exit; // staged: definition fails on throw in static block
-      Continue;
     end;
-    KeyNode := Member.Children[0];
-    if KeyNode.Kind = gpJsNodeComputedKey then
+    // Publish instance metadata before static initializers can construct instances.
+    for I := 1 to High(Node.Children) do
     begin
-      if not EvalNode(KeyNode.Children[0], Env, KeyVal) then
-        Exit;
-    end
-    else if not EvalNode(KeyNode, Env, KeyVal) then
-      Exit;
-    // 44.e: class member names go through ToPropertyKey.
-    if not JsToPropertyKey(KeyVal, KeyVal) then
-      Exit;
-    if Member.Text = 'field' then
-    begin
-      SetLength(FieldKeys, Length(FieldKeys) + 1);
-      FieldKeys[High(FieldKeys)] := KeyVal;
-      SetLength(FieldInits, Length(FieldInits) + 1);
-      FieldInits[High(FieldInits)] := Member.Children[1];
-      Continue;
+      Member := Node.Children[I];
+      if (Member.Text <> 'field') and (Member.Text <> 'pfield') then
+        Continue;
+      DefIdx := MemberPrivDef[I];
+      NewField := Default(TGpJsClassInstanceField);
+      NewField.IsPrivate := DefIdx >= 0;
+      if NewField.IsPrivate then
+        NewField.PrivateId := PrivateDefs[DefIdx].Id
+      else
+        NewField.Key := MemberKeys[I];
+      NewField.Init := Member.Children[1];
+      if NewField.IsPrivate then
+        NewField.Init := WithInferredName(NewField.Init, '#' + PrivateDefs[DefIdx].Name)
+      else
+        NewField.Init := WithInferredName(NewField.Init, PropertyFunctionName(NewField.Key));
+      SetLength(InstanceFields, Length(InstanceFields) + 1);
+      InstanceFields[High(InstanceFields)] := NewField;
     end;
-    if Member.Text = 'staticfield' then
+    AClassFunc.SetClassInfo(SuperFunc, IsDerived, InstanceFields, PrivMethods);
+    if Node.Text <> '' then
     begin
-      StaticEnv := TGpJsEnvironment.Create(nil, CaptureScope);
+      CaptureScope.Delete('#tdz:' + Node.Text);
+      CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(AClassFunc));
+    end;
+
+    // Static fields and blocks run in textual order.
+    for I := 1 to High(Node.Children) do
+    begin
+      Member := Node.Children[I];
+      if Member.Text = 'staticblock' then
+      begin
+        StaticEnv := CreateClassInitializerEnv(PrivateScope, AClassFunc, AClassFunc.Prototype);
+        PushEnvRoot(StaticEnv);
+        Inc(GFunctionDepth);
+        try
+          HoistVarNames(Member.Children[0], StaticEnv);
+          StaticOk := ExecStmt(Member.Children[0], StaticEnv, Completion);
+        finally
+          Dec(GFunctionDepth);
+          PopEnvRoot(StaticEnv);
+        end;
+        if not StaticOk then
+          Exit;
+        if Completion.Kind = gpJsCompletionThrow then
+        begin
+          GpJsSetPendingThrow(Completion.Value);
+          Exit;
+        end;
+        if Completion.Kind <> gpJsCompletionNormal then
+          Exit; // definition fails on abrupt static-block completion
+        Continue;
+      end;
+      if (Member.Text <> 'staticfield') and (Member.Text <> 'staticpfield') then
+        Continue;
+      DefIdx := MemberPrivDef[I];
+      StaticEnv := CreateClassInitializerEnv(PrivateScope, AClassFunc, AClassFunc.Prototype);
       PushEnvRoot(StaticEnv);
       try
-        StaticEnv.Define('this', TGpJsValue.MakeObject(AClassFunc));
         if Member.Children[1].Kind = gpJsNodeInvalid then
         begin
           FV := TGpJsValue.MakeUndefined;
           StaticOk := True;
         end
+        else if DefIdx >= 0 then
+          StaticOk := EvalNode(WithInferredName(Member.Children[1], '#' + PrivateDefs[DefIdx].Name),
+            StaticEnv, FV)
         else
-          StaticOk := EvalNode(Member.Children[1], StaticEnv, FV);
+          StaticOk := EvalNode(WithInferredName(Member.Children[1],
+            PropertyFunctionName(MemberKeys[I])), StaticEnv, FV);
       finally
         PopEnvRoot(StaticEnv);
       end;
       if not StaticOk then
         Exit;
-      AClassFunc.DefineOwnByKey(KeyVal, FV, True, True, True);
-      Continue;
-    end;
-    if Copy(Member.Text, 1, 6) = 'static' then
-      TargetObj := AClassFunc
-    else
-      TargetObj := ProtoObj;
-    // method / accessor: build the function with the class name scope
-    FuncNode := Member.Children[1];
-    var MethodFunc := MakeFunctionObject(FuncNode, Env, CaptureScope);
-    if Copy(Member.Text, 1, 6) = 'static' then
-      MethodFunc.SetHomePrototype(AClassFunc)
-    else
-      MethodFunc.SetHomePrototype(ProtoObj);
-    IsGetter := (Member.Text = 'get') or (Member.Text = 'staticget');
-    IsSetter := (Member.Text = 'set') or (Member.Text = 'staticset');
-    if IsGetter or IsSetter then
-    begin
-      ParamCount := Length(FuncNode.Children) - 1;
-      if (IsGetter and (ParamCount <> 0)) or (IsSetter and (ParamCount <> 1)) then
+      if DefIdx >= 0 then
       begin
-        // Parser already validated; Pascal-built ASTs only.
-        Exit;
-      end;
-      if IsGetter then
-        TargetObj.DefineAccessorByKey(KeyVal, TGpJsValue.MakeObject(MethodFunc),
-          TGpJsValue.MakeUndefined, False, True)
-      else
-        TargetObj.DefineAccessorByKey(KeyVal, TGpJsValue.MakeUndefined,
-          TGpJsValue.MakeObject(MethodFunc), False, True);
-    end
-    else
-      TargetObj.DefineOwnByKey(KeyVal, TGpJsValue.MakeObject(MethodFunc), True, False, True);
+        El := Default(TGpJsPrivateElement);
+        El.Kind := gpJsPrivateFieldElement;
+        El.Value := FV;
+        if not AClassFunc.AddPrivateElement(PrivateDefs[DefIdx].Id, El) then
+          Exit(FailTypeError('Duplicate private element'));
+      end
+      else if not AClassFunc.DefineOwnByKey(MemberKeys[I], FV, True, True, True) then
+        Exit(EnsurePendingTypeError('Cannot define static field'));
+    end;
+    Result := True;
+  finally
+    GStrictMode := SavedStrict;
+    if (ClassHeap <> nil) and (AClassFunc <> nil) then
+      ClassHeap.RemoveRoot(AClassFunc);
+    PopEnvRoot(HeritageEnv);
   end;
-  AClassFunc.SetClassInfo(SuperFunc, IsDerived, FieldKeys, FieldInits);
-  Result := True;
 end;
 
 function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean;
@@ -2618,6 +3044,11 @@ begin
         if not ReadIdentifier(Env, Node.Text, Value) then
           Exit(False);
       end;
+    gpJsNodePrivateName:
+      // Only reachable from hand-built ASTs: the parser's
+      // post-parse walk rejects every other position.
+      Exit(FailTypeError('Private name #' + Node.Text +
+        ' may only be used as a member or with in'));
     gpJsNodeUnary:
       begin
         Op := Node.Operator;
@@ -2787,6 +3218,19 @@ begin
           Exit(True);
         end;
 
+        // 65.m: #name in obj evaluates only the right operand,
+        // then brand-checks it.
+        if (Op = 'in') and (Node.Children[0].Kind = gpJsNodePrivateName) then
+        begin
+          if not EvalNode(Node.Children[1], Env, Right) then
+            Exit(False);
+          var PrivHas := False;
+          if not PrivateHasBrand(Env, Right, Node.Children[0], PrivHas) then
+            Exit(False);
+          Value := TGpJsValue.MakeBoolean(PrivHas);
+          Exit(True);
+        end;
+
         if not EvalNode(Node.Children[0], Env, Left) then
           Exit(False);
         if not EvalNode(Node.Children[1], Env, Right) then
@@ -2824,7 +3268,7 @@ begin
         else if Op = 'in' then
         begin
           if not TryAsJsObject(Right, Ctor) then
-            Exit(False);
+            Exit(FailTypeError('Right-hand side of in must be an object'));
           if not JsToPropertyKey(Left, KeyVal) then
             Exit(False);
           Value := TGpJsValue.MakeBoolean(Ctor.HasByKey(KeyVal));
@@ -2944,7 +3388,22 @@ begin
           // 44.e: ToPropertyKey runs before the value is evaluated.
           if not JsToPropertyKey(LitKeyVal, LitKeyVal) then
             Exit(False);
-          if not EvalNode(Entry.Children[1], Env, LitVal) then
+          // 65.m: method/accessor functions take their name from
+          // the property key (with get/set prefix).
+          var ValueNode := Entry.Children[1];
+          if (Entry.Text = 'method') or (Entry.Text = 'get') or
+            (Entry.Text = 'set') then
+          begin
+            var ObjFuncName := '';
+            if LitKeyVal.IsString then
+              ObjFuncName := LitKeyVal.StringValue;
+            if Entry.Text = 'get' then
+              ObjFuncName := 'get ' + ObjFuncName
+            else if Entry.Text = 'set' then
+              ObjFuncName := 'set ' + ObjFuncName;
+            ValueNode.Text := ObjFuncName;
+          end;
+          if not EvalNode(ValueNode, Env, LitVal) then
             Exit(False);
           if Entry.Text = 'get' then
             LitObj.DefineAccessorByKey(LitKeyVal, LitVal,
@@ -3277,6 +3736,16 @@ begin
         begin
           if not EvalNode(TagNode.Children[0], Env, Left) then
             Exit(False);
+          if IsPrivateMember(TagNode) then
+          begin
+            // 65.m: tagged templates on a private method/accessor.
+            CallThis := Left;
+            if not PrivateGetValue(Env, Left, TagNode.Children[1],
+              CallFuncVal) then
+              Exit(False);
+          end
+          else
+          begin
           if not EvalNode(TagNode.Children[1], Env, KeyVal) then
             Exit(False);
           if not JsToPropertyKey(KeyVal, KeyVal) then
@@ -3286,6 +3755,7 @@ begin
           CallThis := Left;
           if not DelObj.TryGetByKey(KeyVal, CallFuncVal) then
             CallFuncVal := TGpJsValue.MakeUndefined;
+          end;
         end
         else
         begin
@@ -3389,7 +3859,20 @@ begin
         end
         else if Node.Operator = '' then
         begin
-          if Node.Children[0].Kind = gpJsNodeMember then
+          if IsPrivateMember(Node.Children[0]) then
+          begin
+            // 65.m: private member target: base, then RHS, then
+            // the brand-checked private write.
+            if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+              Exit(False);
+            if not EvalNode(Node.Children[1], Env, Right) then
+              Exit(False);
+            if not PrivateSetValue(Env, Left,
+              Node.Children[0].Children[1], Right) then
+              Exit(False);
+            Value := Right;
+          end
+          else if Node.Children[0].Kind = gpJsNodeMember then
           begin
             // member target: eval object, key (44.e ToPropertyKey),
             // then RHS; set own property
@@ -3447,6 +3930,16 @@ begin
           var DoWrite := True;
           if IsMemberTarget then
           begin
+            if IsPrivateMember(Node.Children[0]) then
+            begin
+              if not EvalNode(Node.Children[0].Children[0], Env, Left) then
+                Exit(False);
+              if not PrivateGetValue(Env, Left,
+                Node.Children[0].Children[1], CurVal) then
+                Exit(False);
+            end
+            else
+            begin
             if not EvalNode(Node.Children[0].Children[0], Env, Left) then
               Exit(False);
             if not EvalNode(Node.Children[0].Children[1], Env, KeyVal) then
@@ -3469,6 +3962,7 @@ begin
               if GpJsHasPendingThrow then
                 Exit(False);
               CurVal := TGpJsValue.MakeUndefined;
+            end;
             end;
           end
           else
@@ -3500,6 +3994,14 @@ begin
               Exit(False);
             if IsMemberTarget then
             begin
+              if IsPrivateMember(Node.Children[0]) then
+              begin
+                if not PrivateSetValue(Env, Left,
+                  Node.Children[0].Children[1], NewVal) then
+                  Exit(False);
+              end
+              else
+              begin
               var TaIdxW: Int64;
               if TypedElementIndex(DelObj, KeyVal, TaIdxW) then
               begin
@@ -3510,6 +4012,7 @@ begin
               end
               else if not CheckSetResult(DelObj.SetByKey(KeyVal, NewVal), KeyVal) then
                 Exit(False);
+              end;
             end
             else if not AssignIdentifier(Env, Node.Children[0].Text, NewVal) then
               Exit(False);
@@ -3527,6 +4030,15 @@ begin
         var IsMemberU := Target.Kind = gpJsNodeMember;
         if IsMemberU then
         begin
+          if IsPrivateMember(Target) then
+          begin
+            if not EvalNode(Target.Children[0], Env, Left) then
+              Exit(False);
+            if not PrivateGetValue(Env, Left, Target.Children[1], Arg) then
+              Exit(False);
+          end
+          else
+          begin
           if not EvalNode(Target.Children[0], Env, Left) then
             Exit(False);
           if not EvalNode(Target.Children[1], Env, KeyVal) then
@@ -3549,6 +4061,7 @@ begin
             if GpJsHasPendingThrow then
               Exit(False);
             Arg := TGpJsValue.MakeUndefined;
+          end;
           end;
         end
         else
@@ -3576,7 +4089,12 @@ begin
             Exit(False);
           if IsMemberU then
           begin
-            if not CheckSetResult(DelObj.SetByKey(KeyVal, NewBig), KeyVal) then
+            if IsPrivateMember(Target) then
+            begin
+              if not PrivateSetValue(Env, Left, Target.Children[1], NewBig) then
+                Exit(False);
+            end
+            else if not CheckSetResult(DelObj.SetByKey(KeyVal, NewBig), KeyVal) then
               Exit(False);
           end
           else if not AssignIdentifier(Env, Target.Text, NewBig) then
@@ -3595,12 +4113,21 @@ begin
             NewNum := CurVal2 - 1;
           if IsMemberU then
           begin
-            var TaIdxW2: Int64;
-            if TypedElementIndex(DelObj, KeyVal, TaIdxW2) then
-              DelObj.TypedArraySetNumber(TaIdxW2, NewNum)
-            else if not CheckSetResult(DelObj.SetByKey(KeyVal,
-              TGpJsValue.MakeNumber(NewNum)), KeyVal) then
-              Exit(False);
+            if IsPrivateMember(Target) then
+            begin
+              if not PrivateSetValue(Env, Left, Target.Children[1],
+                TGpJsValue.MakeNumber(NewNum)) then
+                Exit(False);
+            end
+            else
+            begin
+              var TaIdxW2: Int64;
+              if TypedElementIndex(DelObj, KeyVal, TaIdxW2) then
+                DelObj.TypedArraySetNumber(TaIdxW2, NewNum)
+              else if not CheckSetResult(DelObj.SetByKey(KeyVal,
+                TGpJsValue.MakeNumber(NewNum)), KeyVal) then
+                Exit(False);
+            end;
           end
           else if not AssignIdentifier(Env, Target.Text, TGpJsValue.MakeNumber(NewNum)) then
             Exit(False);
@@ -3787,6 +4314,12 @@ begin
       begin
         if not EvalNode(Target.Children[0], Env, Val) then
           Exit;
+        if IsPrivateMember(Target) then
+        begin
+          // 65.m: destructuring assignment to a private member.
+          Result := PrivateSetValue(Env, Val, Target.Children[1], ASrc);
+          Exit;
+        end;
         if not EvalNode(Target.Children[1], Env, KeyVal) then
           Exit;
         if not JsToPropertyKey(KeyVal, KeyVal) then
@@ -3882,6 +4415,10 @@ begin
             Exit;
           SetLength(Handled, Length(Handled) + 1);
           Handled[High(Handled)] := KeyVal;
+          var IsPrivateTarget := AIsAssign and IsPrivateMember(Entry.Children[1]);
+          var PrivateReceiver: TGpJsValue;
+          if IsPrivateTarget and not EvalNode(Entry.Children[1].Children[0], Env, PrivateReceiver) then
+            Exit;
           if not Obj.TryGetByKey(KeyVal, Val) then
           begin
             if GpJsHasPendingThrow then
@@ -3893,7 +4430,12 @@ begin
             if not EvalNode(Entry.Children[2], Env, Val) then
               Exit;
           end;
-          if not BindPattern(Entry.Children[1], Val, Env, AIsAssign, AIsConst) then
+          if IsPrivateTarget then
+          begin
+            if not PrivateSetValue(Env, PrivateReceiver, Entry.Children[1].Children[1], Val) then
+              Exit;
+          end
+          else if not BindPattern(Entry.Children[1], Val, Env, AIsAssign, AIsConst) then
             Exit;
         end;
         Result := True;
@@ -4410,7 +4952,7 @@ begin
     end;
     if Length(Decl.Children) > 0 then
     begin
-      if not EvalToCompletion(Decl.Children[0], Env, C) then
+      if not EvalToCompletion(WithInferredName(Decl.Children[0], Decl.Text), Env, C) then
       begin
         Result := False;
         Exit;
@@ -5103,7 +5645,18 @@ begin
           Exit(True);
         var ClassFn: TGpJsFunction;
         if not MakeClassObject(Node, Env, ClassFn) then
+        begin
+          // 65.m: class-definition failures (bad superclass,
+          // throwing computed names/static elements) are JS
+          // throws, not infrastructure failures.
+          var ClassPending: TGpJsValue;
+          if GpJsTakePendingThrow(ClassPending) then
+          begin
+            Completion := TGpJsCompletion.Throw(ClassPending);
+            Exit(True);
+          end;
           Exit(False);
+        end;
         var ClassVal := TGpJsValue.MakeObject(ClassFn);
         Env.Define(Node.Text, ClassVal);
         if Env.Scope <> nil then
@@ -6087,6 +6640,11 @@ begin
       ACallEnv.Define('this', ThisVal);
       ACallEnv.Define('new.target', ANewTarget);
       ACallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
+      var SuperDepth := Ord(Func.HomePrototype <> nil);
+      if Func.IsClass and Func.IsDerived then
+        SuperDepth := 2;
+      ACallEnv.Define('#eval-super-depth', TGpJsValue.MakeNumber(SuperDepth));
+      ACallEnv.Define('#eval-class-initializer', TGpJsValue.MakeBoolean(False));
     end;
     // 43.f class environment bindings (super lookup starts at
     // __superProto; __classFunc/__fieldsDone drive field initialization
@@ -6096,24 +6654,19 @@ begin
       ACallEnv.Define('__classFunc', TGpJsValue.MakeObject(Func));
       ACallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(False));
       if Func.SuperConstructor <> nil then
-      begin
-        ACallEnv.Define('__superCtor', TGpJsValue.MakeObject(Func.SuperConstructor));
-        if Func.SuperConstructor.TryGet('prototype', ArgVal) then
-          ACallEnv.Define('__superProto', ArgVal)
-        else
-          ACallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
-      end
+        ACallEnv.Define('__superCtor', TGpJsValue.MakeObject(Func.SuperConstructor))
       else
-      begin
         ACallEnv.Define('__superCtor', TGpJsValue.MakeUndefined);
-        ACallEnv.Define('__superProto', TGpJsValue.MakeUndefined);
-      end;
+      if (Func.HomePrototype <> nil) and (Func.HomePrototype.Prototype <> nil) then
+        ACallEnv.Define('__superProto', TGpJsValue.MakeObject(Func.HomePrototype.Prototype))
+      else
+        ACallEnv.Define('__superProto', TGpJsValue.MakeNull);
       if not Func.IsDerived then
       begin
         var ThisObj: IGpJsObject;
         if not TryAsJsObject(AThis, ThisObj) then
           Exit;
-        if not RunFieldInits(Func, ACallEnv, ThisObj) then
+        if not RunInstanceElements(Func, ThisObj) then
           Exit;
         ACallEnv.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
       end;

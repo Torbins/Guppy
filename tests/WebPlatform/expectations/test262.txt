@@ -423,6 +423,10 @@ language\global-code\decl-lex.js	Declaration of lexical bindings
 language\global-code\decl-var.js	Declaration of variable where permissible
 language\global-code\export.js	The `export` declaration may not appear within a ScriptBody
 language\global-code\import.js	The `import` declaration may not appear within a ScriptBody
+language\global-code\invalid-private-names-call-expression-bad-reference.js	bad reference in call expression (Invalid private names should throw a SyntaxError, top level of script body)
+language\global-code\invalid-private-names-call-expression-this.js	this evaluated in call expression (Invalid private names should throw a SyntaxError, top level of script body)
+language\global-code\invalid-private-names-member-expression-bad-reference.js	bad reference in member expression (Invalid private names should throw a SyntaxError, top level of script body)
+language\global-code\invalid-private-names-member-expression-this.js	this reference in member expression (Invalid private names should throw a SyntaxError, top level of script body)
 language\global-code\new.target-arrow.js	An ArrowFunction in global code may not contain `new.target`
 language\global-code\new.target.js	Global code may not contain `new.target`
 language\global-code\return.js	ReturnStatement may not be used directly within global code

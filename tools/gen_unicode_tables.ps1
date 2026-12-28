@@ -4,7 +4,7 @@
 
 # Generate src/Gp.Base/Gp.UnicodeTables.pas from UnicodeData.txt
 # (Canonical_Combining_Class) and DerivedCoreProperties.txt
-# (Default_Ignorable_Code_Point).
+# (Default_Ignorable_Code_Point, ID_Start and ID_Continue).
 # Sources (Unicode 17.0.0): the vendored firefox/ checkout,
 # firefox/js/src/util/UnicodeData.txt and
 # firefox/js/src/util/DerivedCoreProperties.txt @ 46b47ff24af5
@@ -62,26 +62,35 @@ foreach ($Line in [IO.File]::ReadAllLines($UnicodeData, [Text.Encoding]::UTF8)) 
     Add-Range $CccRanges (New-Range $Inc $Inc $Ccc)
 }
 
-# ---- Default_Ignorable_Code_Point section of DerivedCoreProperties.txt ----
-$DiRanges = New-Object 'System.Collections.Generic.List[object]'
-$InSection = $false
-$SeenData = $false
-foreach ($Line in [IO.File]::ReadAllLines($DerivedCoreProperties, [Text.Encoding]::UTF8)) {
-    if (-not $InSection) {
-        if ($Line -match '^# Derived Property: Default_Ignorable_Code_Point\s*$') {
-            $InSection = $true
+# ---- Derived property sections of DerivedCoreProperties.txt ----
+# (Default_Ignorable_Code_Point, and 65.m: ID_Start / ID_Continue
+# for exact ECMAScript UnicodeIDStart/UnicodeIDContinue membership
+# instead of the Char.IsLetter approximation).
+function Get-DerivedRanges([string]$Property) {
+    $Ranges = New-Object 'System.Collections.Generic.List[object]'
+    $InSection = $false
+    $SeenData = $false
+    foreach ($Line in [IO.File]::ReadAllLines($DerivedCoreProperties, [Text.Encoding]::UTF8)) {
+        if (-not $InSection) {
+            if ($Line -match ('^# Derived Property: ' + [regex]::Escape($Property) + '\s*$')) {
+                $InSection = $true
+            }
+            continue
         }
-        continue
+        if ($SeenData -and $Line -match '^#') { break }
+        if ($Line -match ('^([0-9A-F]+)(\.\.([0-9A-F]+))?\s*; ' + [regex]::Escape($Property) + '\s*(#.*)?$')) {
+            $SeenData = $true
+            $First = [Convert]::ToUInt32($Matches[1], 16)
+            $Last = if ($Matches.ContainsKey(3)) { [Convert]::ToUInt32($Matches[3], 16) } else { $First }
+            Add-Range $Ranges (New-Range $First $Last $null)
+        }
     }
-    if ($SeenData -and $Line -match '^#') { break }
-    if ($Line -match '^([0-9A-F]+)(\.\.([0-9A-F]+))?\s*; Default_Ignorable_Code_Point') {
-        $SeenData = $true
-        $First = [Convert]::ToUInt32($Matches[1], 16)
-        $Last = if ($Matches.ContainsKey(3)) { [Convert]::ToUInt32($Matches[3], 16) } else { $First }
-        Add-Range $DiRanges (New-Range $First $Last $null)
-    }
+    if (-not $SeenData) { Write-Error "$Property section not found" }
+    return ,$Ranges
 }
-if (-not $SeenData) { Write-Error 'Default_Ignorable_Code_Point section not found' }
+$DiRanges = Get-DerivedRanges 'Default_Ignorable_Code_Point'
+$IdStartRanges = Get-DerivedRanges 'ID_Start'
+$IdContinueRanges = Get-DerivedRanges 'ID_Continue'
 
 function Hex([UInt32]$Value) { return '$' + $Value.ToString('X') }
 
@@ -138,8 +147,29 @@ for ($I = 0; $I -lt $DiRanges.Count; $I++) {
 }
 $Lines.Add('  );')
 $Lines.Add('')
+$Lines.Add('  { ID_Start ranges (Unicode 17 derived property, includes')
+$Lines.Add('    Other_ID_Start such as U+2118). }')
+$Lines.Add("  GpUnicodeIdStartTable: array[0..$($IdStartRanges.Count - 1)] of TGpUnicodeRange = (")
+for ($I = 0; $I -lt $IdStartRanges.Count; $I++) {
+    $R = $IdStartRanges[$I]
+    $Sep = if ($I -lt $IdStartRanges.Count - 1) { ',' } else { '' }
+    $Lines.Add("    (First: $(Hex $R.First); Last: $(Hex $R.Last))$Sep")
+}
+$Lines.Add('  );')
+$Lines.Add('')
+$Lines.Add('  { ID_Continue ranges (Unicode 17 derived property). }')
+$Lines.Add("  GpUnicodeIdContinueTable: array[0..$($IdContinueRanges.Count - 1)] of TGpUnicodeRange = (")
+for ($I = 0; $I -lt $IdContinueRanges.Count; $I++) {
+    $R = $IdContinueRanges[$I]
+    $Sep = if ($I -lt $IdContinueRanges.Count - 1) { ',' } else { '' }
+    $Lines.Add("    (First: $(Hex $R.First); Last: $(Hex $R.Last))$Sep")
+}
+$Lines.Add('  );')
+$Lines.Add('')
 $Lines.Add('function TGpUnicodeCCC(const ACodePoint: Cardinal): Byte; inline;')
-$Lines.Add('function TGpUnicodeIsDefaultIgnorable(const ACodePoint: Cardinal): Boolean; inline;')
+$Lines.Add('function TGpUnicodeIsDefaultIgnorable(const ACodePoint: Cardinal): Boolean;')
+$Lines.Add('function TGpUnicodeIsIdStart(const ACodePoint: Cardinal): Boolean;')
+$Lines.Add('function TGpUnicodeIsIdContinue(const ACodePoint: Cardinal): Boolean;')
 $Lines.Add('')
 $Lines.Add('implementation')
 $Lines.Add('')
@@ -165,25 +195,32 @@ $Lines.Add('    end;')
 $Lines.Add('  end;')
 $Lines.Add('end;')
 $Lines.Add('')
-$Lines.Add('function TGpUnicodeIsDefaultIgnorable(const ACodePoint: Cardinal): Boolean;')
+$Lines.Add('function InRanges(const ACodePoint: Cardinal; const ARanges: array of TGpUnicodeRange): Boolean;')
 $Lines.Add('var')
 $Lines.Add('  Lo, Hi, Mid: Integer;')
 $Lines.Add('begin')
 $Lines.Add('  Lo := 0;')
-$Lines.Add('  Hi := Length(GpUnicodeDefaultIgnorableTable) - 1;')
+$Lines.Add('  Hi := High(ARanges);')
 $Lines.Add('  Result := False;')
 $Lines.Add('  while Lo <= Hi do')
 $Lines.Add('  begin')
 $Lines.Add('    Mid := (Lo + Hi) shr 1;')
-$Lines.Add('    if ACodePoint < GpUnicodeDefaultIgnorableTable[Mid].First then')
+$Lines.Add('    if ACodePoint < ARanges[Mid].First then')
 $Lines.Add('      Hi := Mid - 1')
-$Lines.Add('    else if ACodePoint > GpUnicodeDefaultIgnorableTable[Mid].Last then')
+$Lines.Add('    else if ACodePoint > ARanges[Mid].Last then')
 $Lines.Add('      Lo := Mid + 1')
 $Lines.Add('    else')
 $Lines.Add('      Exit(True);')
 $Lines.Add('  end;')
 $Lines.Add('end;')
 $Lines.Add('')
+foreach ($Name in 'DefaultIgnorable', 'IdStart', 'IdContinue') {
+    $Lines.Add("function TGpUnicodeIs${Name}(const ACodePoint: Cardinal): Boolean;")
+    $Lines.Add('begin')
+    $Lines.Add("  Result := InRanges(ACodePoint, GpUnicode${Name}Table);")
+    $Lines.Add('end;')
+    $Lines.Add('')
+}
 $Lines.Add('end.')
 [IO.File]::WriteAllText($Out, ($Lines -join "`r`n") + "`r`n", [Text.Encoding]::UTF8)
 [Console]::Error.WriteLine("wrote ${Out}: ${NonZero} non-zero CCC code points in $($CccRanges.Count) ranges; $($DiRanges.Count) Default_Ignorable ranges")
