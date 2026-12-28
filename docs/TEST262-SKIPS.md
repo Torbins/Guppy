@@ -90,8 +90,15 @@ alternate non-extensibility policy. The broader class expression and
 statement areas measured 1,552 / 37 / 2,520 and 1,839 / 50 / 2,530,
 respectively. Their only recorded-pass regressions (`subclass-RegExp.js`
 and the class statement `strict-mode/with.js`) also occur on the 65.l baseline.
-The default suite's SafeMM access violation likewise reproduces on that
-baseline; the default-memory-manager run completes.
+
+The prior SafeMM access violation came from the allocator's 100,000-entry
+free-pool queue. The exhaustive multiline-comment `eval` test
+(`language/comments/S7.4_A6.js`) retained enough empty scopes and their
+unused dictionaries to fill that queue. SafeMM then allocated recursively
+while reporting its own assertion and exhausted the stack. Scope dictionaries
+now allocate on first use. The comments area passes in both SafeMM modes
+(50 pass / 0 fail / 2 skip), and the default selection completes in all
+three memory-manager modes (1,963 pass / 0 fail / 371 skip).
 
 ## More upstream tests
 

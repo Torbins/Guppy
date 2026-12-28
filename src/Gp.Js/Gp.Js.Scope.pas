@@ -111,11 +111,6 @@ constructor TGpJsScope.Create(AParent: IGpJsScope);
 begin
   inherited Create;
   FParent := AParent; // weak: no AddRef, auto-nils on parent death
-  FBindings := TDictionary<string, TGpJsValue>.Create;
-  FConstNames := TDictionary<string, Boolean>.Create;
-  FGlobalVarNames := TDictionary<string, Boolean>.Create;
-  FLexNames := TDictionary<string, Boolean>.Create;
-  FEvalVarNames := TDictionary<string, Boolean>.Create;
   FGCOwned := GpJsTryRegisterCurrent(Self);
 end;
 
@@ -128,19 +123,16 @@ procedure TGpJsScope.TraceGC(const ATracer: IGpJsGCTracer);
 var
   V: TGpJsValue;
 begin
-  for V in FBindings.Values do
-    ATracer.VisitValue(V);
+  if FBindings <> nil then
+    for V in FBindings.Values do
+      ATracer.VisitValue(V);
   if FParent <> nil then
     ATracer.VisitObject(FParent);
 end;
 
 procedure TGpJsScope.ClearGCEdges;
 begin
-  FBindings.Clear;
-  FConstNames.Clear;
-  FGlobalVarNames.Clear;
-  FLexNames.Clear;
-  FEvalVarNames.Clear;
+  Clear;
   FParent := nil;
 end;
 
@@ -181,13 +173,20 @@ end;
 
 procedure TGpJsScope.Define(const Name: string; const Value: TGpJsValue);
 begin
+  if FBindings = nil then
+    FBindings := TDictionary<string, TGpJsValue>.Create;
   FBindings.AddOrSetValue(Name, Value);
-  FConstNames.Remove(Name);
+  if FConstNames <> nil then
+    FConstNames.Remove(Name);
   GpJsGCBarrierValue(Self, Value);
 end;
 
 procedure TGpJsScope.DefineConst(const Name: string; const Value: TGpJsValue);
 begin
+  if FBindings = nil then
+    FBindings := TDictionary<string, TGpJsValue>.Create;
+  if FConstNames = nil then
+    FConstNames := TDictionary<string, Boolean>.Create;
   FBindings.AddOrSetValue(Name, Value);
   FConstNames.AddOrSetValue(Name, True);
   GpJsGCBarrierValue(Self, Value);
@@ -195,44 +194,50 @@ end;
 
 function TGpJsScope.IsConst(const Name: string): Boolean;
 begin
-  Result := FConstNames.ContainsKey(Name);
+  Result := (FConstNames <> nil) and FConstNames.ContainsKey(Name);
 end;
 
 procedure TGpJsScope.MarkGlobalVar(const Name: string);
 begin
+  if FGlobalVarNames = nil then
+    FGlobalVarNames := TDictionary<string, Boolean>.Create;
   FGlobalVarNames.AddOrSetValue(Name, True);
 end;
 
 function TGpJsScope.IsGlobalVarMarked(const Name: string): Boolean;
 begin
-  Result := FGlobalVarNames.ContainsKey(Name);
+  Result := (FGlobalVarNames <> nil) and FGlobalVarNames.ContainsKey(Name);
 end;
 
 procedure TGpJsScope.MarkLexical(const Name: string);
 begin
+  if FLexNames = nil then
+    FLexNames := TDictionary<string, Boolean>.Create;
   FLexNames.AddOrSetValue(Name, True);
 end;
 
 function TGpJsScope.IsLexical(const Name: string): Boolean;
 begin
-  Result := FLexNames.ContainsKey(Name);
+  Result := (FLexNames <> nil) and FLexNames.ContainsKey(Name);
 end;
 
 procedure TGpJsScope.MarkEvalGlobalVar(const Name: string);
 begin
+  if FEvalVarNames = nil then
+    FEvalVarNames := TDictionary<string, Boolean>.Create;
   FEvalVarNames.AddOrSetValue(Name, True);
 end;
 
 function TGpJsScope.IsEvalGlobalVar(const Name: string): Boolean;
 begin
-  Result := FEvalVarNames.ContainsKey(Name);
+  Result := (FEvalVarNames <> nil) and FEvalVarNames.ContainsKey(Name);
 end;
 
 function TGpJsScope.Assign(const Name: string; const Value: TGpJsValue): Boolean;
 begin
-  if FBindings.ContainsKey(Name) then
+  if (FBindings <> nil) and FBindings.ContainsKey(Name) then
   begin
-    if FConstNames.ContainsKey(Name) then
+    if IsConst(Name) then
       Exit(False); // assignment to a const binding
     FBindings[Name] := Value;
     GpJsGCBarrierValue(Self, Value);
@@ -245,7 +250,7 @@ end;
 
 function TGpJsScope.TryGet(const Name: string; out Value: TGpJsValue): Boolean;
 begin
-  if FBindings.TryGetValue(Name, Value) then
+  if (FBindings <> nil) and FBindings.TryGetValue(Name, Value) then
     Exit(True);
   if FParent <> nil then
     Exit(FParent.TryGet(Name, Value));
@@ -255,40 +260,48 @@ end;
 
 function TGpJsScope.TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
 begin
-  Result := FBindings.TryGetValue(Name, Value);
+  Result := (FBindings <> nil) and FBindings.TryGetValue(Name, Value);
   if not Result then
     Value := TGpJsValue.MakeUndefined;
 end;
 
 function TGpJsScope.Has(const Name: string): Boolean;
 begin
-  Result := FBindings.ContainsKey(Name);
+  Result := (FBindings <> nil) and FBindings.ContainsKey(Name);
   if (not Result) and (FParent <> nil) then
     Result := FParent.Has(Name);
 end;
 
 function TGpJsScope.Delete(const Name: string): Boolean;
 begin
-  Result := FBindings.ContainsKey(Name);
+  Result := (FBindings <> nil) and FBindings.ContainsKey(Name);
   if Result then
   begin
     FBindings.Remove(Name);
-    FConstNames.Remove(Name);
+    if FConstNames <> nil then
+      FConstNames.Remove(Name);
   end;
 end;
 
 procedure TGpJsScope.Clear;
 begin
-  FBindings.Clear;
-  FConstNames.Clear;
-  FGlobalVarNames.Clear;
-  FLexNames.Clear;
-  FEvalVarNames.Clear;
+  if FBindings <> nil then
+    FBindings.Clear;
+  if FConstNames <> nil then
+    FConstNames.Clear;
+  if FGlobalVarNames <> nil then
+    FGlobalVarNames.Clear;
+  if FLexNames <> nil then
+    FLexNames.Clear;
+  if FEvalVarNames <> nil then
+    FEvalVarNames.Clear;
 end;
 
 function TGpJsScope.BindingCount: Integer;
 begin
-  Result := FBindings.Count;
+  Result := 0;
+  if FBindings <> nil then
+    Result := FBindings.Count;
 end;
 
 end.
