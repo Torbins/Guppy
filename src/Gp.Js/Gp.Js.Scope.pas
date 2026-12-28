@@ -37,6 +37,13 @@ type
     // property instead of letting the two stores diverge.
     procedure MarkGlobalVar(const Name: string);
     function IsGlobalVarMarked(const Name: string): Boolean; // local only
+    // 65.k: lexical (let/const/class) vs non-strict direct-eval
+    // introduced global bindings (GlobalDeclarationInstantiation
+    // treats the latter as non-restricted, the former as lexical).
+    procedure MarkLexical(const Name: string);
+    function IsLexical(const Name: string): Boolean; // local only
+    procedure MarkEvalGlobalVar(const Name: string);
+    function IsEvalGlobalVar(const Name: string): Boolean; // local only
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
@@ -62,6 +69,8 @@ type
     FBindings: TDictionary<string, TGpJsValue>;
     FConstNames: TDictionary<string, Boolean>;
     FGlobalVarNames: TDictionary<string, Boolean>;
+    FLexNames: TDictionary<string, Boolean>;
+    FEvalVarNames: TDictionary<string, Boolean>;
     FGCOwned: Boolean;
     FGCHeap: TGpJsGCHeap;
     function GetParent: IGpJsScope;
@@ -75,6 +84,10 @@ type
     function IsConst(const Name: string): Boolean; // local binding only
     procedure MarkGlobalVar(const Name: string);
     function IsGlobalVarMarked(const Name: string): Boolean;
+    procedure MarkLexical(const Name: string);
+    function IsLexical(const Name: string): Boolean;
+    procedure MarkEvalGlobalVar(const Name: string);
+    function IsEvalGlobalVar(const Name: string): Boolean;
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
@@ -101,6 +114,8 @@ begin
   FBindings := TDictionary<string, TGpJsValue>.Create;
   FConstNames := TDictionary<string, Boolean>.Create;
   FGlobalVarNames := TDictionary<string, Boolean>.Create;
+  FLexNames := TDictionary<string, Boolean>.Create;
+  FEvalVarNames := TDictionary<string, Boolean>.Create;
   FGCOwned := GpJsTryRegisterCurrent(Self);
 end;
 
@@ -124,6 +139,8 @@ begin
   FBindings.Clear;
   FConstNames.Clear;
   FGlobalVarNames.Clear;
+  FLexNames.Clear;
+  FEvalVarNames.Clear;
   FParent := nil;
 end;
 
@@ -142,6 +159,8 @@ begin
   FBindings.Free;
   FConstNames.Free;
   FGlobalVarNames.Free;
+  FLexNames.Free;
+  FEvalVarNames.Free;
   inherited Destroy;
 end;
 
@@ -187,6 +206,26 @@ end;
 function TGpJsScope.IsGlobalVarMarked(const Name: string): Boolean;
 begin
   Result := FGlobalVarNames.ContainsKey(Name);
+end;
+
+procedure TGpJsScope.MarkLexical(const Name: string);
+begin
+  FLexNames.AddOrSetValue(Name, True);
+end;
+
+function TGpJsScope.IsLexical(const Name: string): Boolean;
+begin
+  Result := FLexNames.ContainsKey(Name);
+end;
+
+procedure TGpJsScope.MarkEvalGlobalVar(const Name: string);
+begin
+  FEvalVarNames.AddOrSetValue(Name, True);
+end;
+
+function TGpJsScope.IsEvalGlobalVar(const Name: string): Boolean;
+begin
+  Result := FEvalVarNames.ContainsKey(Name);
 end;
 
 function TGpJsScope.Assign(const Name: string; const Value: TGpJsValue): Boolean;
@@ -243,6 +282,8 @@ begin
   FBindings.Clear;
   FConstNames.Clear;
   FGlobalVarNames.Clear;
+  FLexNames.Clear;
+  FEvalVarNames.Clear;
 end;
 
 function TGpJsScope.BindingCount: Integer;

@@ -82,6 +82,8 @@ uses
   Gp.Js.GC,
   Gp.Js.Environment,
   Gp.Js.Evaluator,
+  Gp.Js.Functions,
+  Gp.Js.Objects,
   Gp.Js.Parser,
   Gp.Js.Realm,
   Gp.Js.Value;
@@ -146,16 +148,9 @@ const
     '}' +
     'assert.compareArray = compareArray;' +
     'function reportCompare(a, b) { assert.sameValue(a, b, "reportCompare"); }' +
-    'var $262 = {' +
-    '  evalScript: function(src) { return eval(src); },' +
-    '  gc: function() {},' +
-    '  detachArrayBuffer: function(ab) {' +
-    '    throw new Test262Error("$262.detachArrayBuffer not supported by host");' +
-    '  },' +
-    '  createRealm: function() {' +
-    '    throw new Test262Error("$262.createRealm not supported by host");' +
-    '  }' +
-    '};' +
+    // 65.k: $262 is installed natively by the runner after the
+    // prelude (evalScript/createRealm/detachArrayBuffer/gc).
+    'var $262 = {};' +
     'function verifyProperty(obj, name, options, optionsFail, optionsPass) {' +
     '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
     '  if (options === undefined) {' +
@@ -220,7 +215,7 @@ const
     '}';
 
   // Eligibility to run a test, not a claim of complete support.
-  SupportedFeatures: array[0..41] of string = (
+  SupportedFeatures: array[0..42] of string = (
     '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
     'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
     'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
@@ -232,8 +227,7 @@ const
     'AggregateError', 'async-functions', 'for-in-order', 'hashbang',
     'Object.is', 'Promise', 'Promise.allSettled', 'Promise.any',
     'Promise.prototype.finally', 'regexp-unicode-property-escapes',
-    'u180e', 'well-formed-json-stringify');
-
+    'u180e', 'well-formed-json-stringify', 'cross-realm');
   // Includes satisfied by the prelude (tree copies are generated/absent).
   PreludeIncludes: array[0..1] of string = (
     'compareArray.js', 'propertyHelper.js');
@@ -255,7 +249,260 @@ const
     '    globalThis.__test262AsyncError = error;' +
     '  }' +
     '};';
-
+function TryAsObj(const AValue: TGpJsValue; out AObj: IGpJsObject): Boolean;
+begin
+  Result := AValue.IsObject and
+    Supports(AValue.ObjectValue, IGpJsObject, AObj);
+end;
+// 65.k: native $262 host. evalScript runs a script in the test's
+// own environment (declarations persist); createRealm makes a
+// fresh realm whose `eval` runs scripts in that realm's global
+// scope; detachArrayBuffer detaches a real ArrayBuffer.
+type
+  TTest262RealmHost = class
+  FRealm: TGpJsRealm;
+  constructor Create(ARealm: TGpJsRealm);
+  function Eval(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+  function EvalInner(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+end;
+TTest262Host = class
+  FMainRealm: TGpJsRealm;
+  FMainEnv: IGpJsEnvironment;
+  FRealms: TList<TGpJsRealm>;
+  FRealmHosts: TList<TTest262RealmHost>;
+  constructor Create(const ARealm: TGpJsRealm;
+    const AEnv: IGpJsEnvironment);
+  destructor Destroy; override;
+  procedure Install;
+  function MakeNative(const AName: string; const AImpl: TGpJsNativeFunc;
+    const ALen: Integer; const ARealm: TGpJsRealm): TGpJsValue;
+  function ThrowError(const AClass, AMsg: string): Boolean;
+  function EvalScript(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+  function CreateRealm(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+  function CreateRealmInner(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+  function DetachArrayBuffer(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+  function Gc(const AThis: TGpJsValue;
+    const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+end;
+constructor TTest262RealmHost.Create(ARealm: TGpJsRealm);
+begin
+  inherited Create;
+  FRealm := ARealm;
+end;
+function TTest262RealmHost.Eval(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  Parsed: TGpJsParseResult;
+  Completion: TGpJsCompletion;
+begin
+  try
+    Result := EvalInner(AThis, AArgs, AResult);
+  except
+    on E: Exception do
+    begin
+      Writeln('REALM EVAL EXC ', E.ClassName, ': ', E.Message);
+      raise;
+    end;
+  end;
+end;
+function TTest262RealmHost.EvalInner(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  Parsed: TGpJsParseResult;
+  Completion: TGpJsCompletion;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  if (Length(AArgs) = 0) or (not AArgs[0].IsString) then
+  begin
+    if Length(AArgs) > 0 then
+      AResult := AArgs[0];
+    Exit(True);
+  end;
+  Parsed := TGpJsParser.ParseProgram(AArgs[0].StringValue);
+  if not Parsed.IsOk then
+  begin
+    var Err := TGpJsEvaluator.EvalSource(
+      'new SyntaxError("parse error")',
+      TGpJsEnvironment.FromScope(FRealm.GlobalScope));
+    if Err.IsOk then
+      GpJsSetPendingThrow(Err.Value);
+    Exit(False);
+  end;
+  if not TGpJsEvaluator.ExecCompletion(Parsed.Value,
+    TGpJsEnvironment.FromScope(FRealm.GlobalScope), Completion) then
+    Exit(False);
+  if Completion.Kind = gpJsCompletionThrow then
+  begin
+    GpJsSetPendingThrow(Completion.Value);
+    Exit(False);
+  end;
+  AResult := Completion.Value;
+  Result := True;
+end;
+constructor TTest262Host.Create(const ARealm: TGpJsRealm;
+  const AEnv: IGpJsEnvironment);
+begin
+  inherited Create;
+  FMainRealm := ARealm;
+  FMainEnv := AEnv;
+  FRealms := TList<TGpJsRealm>.Create;
+  FRealmHosts := TList<TTest262RealmHost>.Create;
+end;
+destructor TTest262Host.Destroy;
+begin
+  for var I := 0 to FRealmHosts.Count - 1 do
+    FRealmHosts[I].Free;
+  FRealmHosts.Free;
+  for var J := 0 to FRealms.Count - 1 do
+    FRealms[J].Free;
+  FRealms.Free;
+  inherited Destroy;
+end;
+function TTest262Host.MakeNative(const AName: string;
+  const AImpl: TGpJsNativeFunc; const ALen: Integer;
+  const ARealm: TGpJsRealm): TGpJsValue;
+var
+  Fn: TGpJsNativeFunction;
+begin
+  Fn := TGpJsNativeFunction.Create(AName, AImpl, ALen);
+  Fn.TrySetPrototype(ARealm.Builtins.FunctionPrototype);
+  Result := TGpJsValue.MakeObject(Fn);
+end;
+function TTest262Host.ThrowError(const AClass, AMsg: string): Boolean;
+var
+  Escaped, S: string;
+  I: Integer;
+  R: TGpJsEvalResult;
+begin
+  Escaped := '';
+  for I := 1 to Length(AMsg) do
+  begin
+    if AMsg[I] = '\' then
+      Escaped := Escaped + '\\'
+    else if AMsg[I] = '"' then
+      Escaped := Escaped + '\"'
+    else if AMsg[I] = #10 then
+      Escaped := Escaped + '\n'
+    else if AMsg[I] = #13 then
+      Escaped := Escaped + '\r'
+    else if AMsg[I] = #9 then
+      Escaped := Escaped + '\t'
+    else if Ord(AMsg[I]) < 32 then
+      Escaped := Escaped + Format('\u%04x', [Ord(AMsg[I])])
+    else
+      Escaped := Escaped + AMsg[I];
+  end;
+  S := 'new ' + AClass + '("' + Escaped + '")';
+  R := TGpJsEvaluator.EvalSource(S, FMainEnv);
+  if R.IsOk then
+    GpJsSetPendingThrow(R.Value)
+  else
+    GpJsSetPendingThrow(TGpJsValue.MakeString(AClass + ': ' + AMsg));
+  Result := False;
+end;
+procedure TTest262Host.Install;
+var
+  V: TGpJsValue;
+  Obj: IGpJsObject;
+begin
+  if (FMainEnv = nil) or (not FMainEnv.TryGet('$262', V)) or
+    (not TryAsObj(V, Obj)) then
+    Exit;
+  Obj.DefineOwnProperty('evalScript',
+    MakeNative('evalScript', EvalScript, 1, FMainRealm),
+    True, False, True);
+  Obj.DefineOwnProperty('createRealm',
+    MakeNative('createRealm', CreateRealm, 0, FMainRealm),
+    True, False, True);
+  Obj.DefineOwnProperty('detachArrayBuffer',
+    MakeNative('detachArrayBuffer', DetachArrayBuffer, 1, FMainRealm),
+    True, False, True);
+  Obj.DefineOwnProperty('gc', MakeNative('gc', Gc, 0, FMainRealm),
+    True, False, True);
+end;
+function TTest262Host.EvalScript(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  Parsed: TGpJsParseResult;
+  ErrClass, ErrMsg: string;
+  Completion: TGpJsCompletion;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  if (Length(AArgs) = 0) or (not AArgs[0].IsString) then
+    Exit(ThrowError('TypeError', '$262.evalScript requires a string'));
+  Parsed := TGpJsParser.ParseProgram(AArgs[0].StringValue);
+  if not Parsed.IsOk then
+    Exit(ThrowError('SyntaxError', Parsed.Error.Message));
+  if not TGpJsEvaluator.ValidateGlobalDeclaration(Parsed.Value,
+    FMainEnv, ErrClass, ErrMsg) then
+    Exit(ThrowError(ErrClass, ErrMsg));
+  if not TGpJsEvaluator.ExecCompletion(Parsed.Value, FMainEnv,
+    Completion) then
+    Exit(False);
+  if Completion.Kind = gpJsCompletionThrow then
+  begin
+    GpJsSetPendingThrow(Completion.Value);
+    Exit(False);
+  end;
+  AResult := Completion.Value;
+  Result := True;
+end;
+function TTest262Host.CreateRealm(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  try
+    Result := CreateRealmInner(AThis, AArgs, AResult);
+  except
+    on E: Exception do
+    begin
+      raise;
+    end;
+  end;
+end;
+function TTest262Host.CreateRealmInner(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  NewRealm: TGpJsRealm;
+  Host: TTest262RealmHost;
+  Obj: TGpJsObject;
+begin
+  NewRealm := TGpJsRealm.Create;
+  FRealms.Add(NewRealm);
+  Host := TTest262RealmHost.Create(NewRealm);
+  FRealmHosts.Add(Host);
+  Obj := TGpJsObject.Create;
+  Obj.DefineOwnProperty('global',
+    TGpJsValue.MakeObject(NewRealm.GlobalObject), True, False, True);
+  Obj.DefineOwnProperty('eval',
+    MakeNative('eval', Host.Eval, 1, NewRealm), True, False, True);
+  AResult := TGpJsValue.MakeObject(Obj);
+  Result := True;
+end;
+function TTest262Host.DetachArrayBuffer(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  Obj: IGpJsObject;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  if (Length(AArgs) = 0) or (not TryAsObj(AArgs[0], Obj)) or
+    (Obj.GetTypedArrayKind <> -2) then
+    Exit(ThrowError('TypeError',
+      '$262.detachArrayBuffer requires an ArrayBuffer'));
+  Obj.DetachBuffer;
+  Result := True;
+end;
+function TTest262Host.Gc(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+end;
 { TGpTest262Runner }
 
 constructor TGpTest262Runner.Create(const ARoot: string);
@@ -463,7 +710,51 @@ begin
   if Result = '' then
     Result := '$262';
 end;
-
+// 65.k: Reflect admitted only when every use is Reflect.construct
+// (the rest of Reflect, and new.target, stay with 65.l).
+function OnlyReflectConstruct(const ASource: string): Boolean;
+var
+  P: Integer;
+begin
+  Result := True;
+  P := Pos('Reflect.', ASource);
+  while P > 0 do
+  begin
+    if not Copy(ASource, P + Length('Reflect.'), MaxInt).TrimLeft
+      .StartsWith('construct') then
+      Exit(False);
+    P := Pos('Reflect.', ASource, P + 1);
+  end;
+end;
+// 65.k: first $262 member the native host does not implement
+// ('' when all uses are evalScript/createRealm/detachArrayBuffer/gc).
+function Unsupported262Member(const ASource: string): string;
+const
+  Known: array[0..6] of string = (
+    'agent', 'createRealm', 'detachArrayBuffer', 'IsHTMLDDA',
+    'AbstractModuleSource', 'evalScript', 'gc');
+  Supported: array[0..3] of string = (
+    'createRealm', 'detachArrayBuffer', 'evalScript', 'gc');
+var
+  M, S: string;
+  Found: Boolean;
+begin
+  Result := '';
+  Found := False;
+  for M in Known do
+    if Pos('$262.' + M, ASource) > 0 then
+    begin
+      Found := True;
+      var IsSupported := False;
+      for S in Supported do
+        if S = M then
+          IsSupported := True;
+      if not IsSupported then
+        Exit('$262.' + M);
+    end;
+  if not Found then
+    Result := '$262';
+end;
 function IsSupportedFeature(const AFeature: string): Boolean;
 var
   S: string;
@@ -517,6 +808,7 @@ var
   Realm: TGpJsRealm;
   Env: IGpJsEnvironment;
   Heap: TGpJsGCHeap;
+  Host: TTest262Host;
   R: TGpJsEvalResult;
   ParseRes: TGpJsParseResult;
   Src: string;
@@ -526,6 +818,7 @@ var
 begin
   ADetail := '';
   Heap := nil;
+  Host := nil;
   AsyncFlag := HasFlag(Meta, 'async');
   if AsyncFlag and HasFlag(Meta, 'raw') then
   begin
@@ -538,15 +831,26 @@ begin
     Exit(gpConfSkip);
   end;
   for Feature in Meta.Features do
-    if not IsSupportedFeature(Feature) then
+    if (Feature = 'Reflect') and OnlyReflectConstruct(ASource) then
+      Continue
+    else if not IsSupportedFeature(Feature) then
     begin
       ADetail := 'unsupported feature: ' + Feature;
       Exit(gpConfSkip);
     end;
   if Pos('$262.', ASource) > 0 then
   begin
-    ADetail := 'host $262 API not supported (' + Host262Detail(ASource) + ')';
-    Exit(gpConfSkip);
+    if HasFlag(Meta, 'raw') then
+    begin
+      ADetail := 'host $262 API not supported (raw tests have no prelude)';
+      Exit(gpConfSkip);
+    end;
+    var BadMember := Unsupported262Member(ASource);
+    if BadMember <> '' then
+    begin
+      ADetail := 'host $262 API not supported (' + BadMember + ')';
+      Exit(gpConfSkip);
+    end;
   end;
   // Proxy is not implemented (65.l); tests that
   // construct one without declaring the Proxy feature (e.g.
@@ -634,6 +938,12 @@ begin
         begin
           ADetail := 'harness prelude failed: ' + R.Error.Message;
           Exit(gpConfFail);
+        end;
+        // 65.k: install the native $262 host on the prelude object.
+        if not HasFlag(Meta, 'raw') then
+        begin
+          Host := TTest262Host.Create(Realm, Env);
+          Host.Install;
         end;
       end;
       if not HasFlag(Meta, 'raw') then
@@ -761,6 +1071,8 @@ begin
     end;
   finally
     Realm.Free;
+    Host.Free;
+    Host := nil;
   end;
 end;
 

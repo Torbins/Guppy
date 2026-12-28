@@ -299,6 +299,36 @@ begin
   end;
 end;
 
+// 65.k: fresh constructor receiver whose prototype chain holds this
+// realm's prototype or another realm's prototype for the same
+// constructor (recognized by its `constructor` name) — the
+// cross-realm case Reflect.construct / GetPrototypeFromConstructor
+// fallback produces. Plain objects fail (their chain's constructor
+// is Object).
+function IsFreshCtorReceiver(const AThis: TGpJsValue;
+  const AProto: IGpJsObject; const ACtorName: string): Boolean;
+var
+  Obj, Node: IGpJsObject;
+  CtorVal: TGpJsValue;
+  CtorFunc: TGpJsFunction;
+begin
+  Result := TryAsObj(AThis, Obj) and (not Obj.HasInternalValue) and
+    (Obj.GetInternalData = nil);
+  if not Result then
+    Exit;
+  Node := Obj.Prototype;
+  while Node <> nil do
+  begin
+    if Node = AProto then
+      Exit(True);
+    if Node.TryGetOwnValue('constructor', CtorVal) and
+      TryAsFunc(CtorVal, CtorFunc) and (CtorFunc.Name = ACtorName) then
+      Exit(True);
+    Node := Node.Prototype;
+  end;
+  Result := False;
+end;
+
 // Unwraps a wrapper receiver to its primitive; primitive receivers
 // pass through when they have the expected kind (or ANeedKind=none).
 function ReceiverPrim(const AThis: TGpJsValue; const AKind: TGpJsValueKind;
@@ -1252,6 +1282,29 @@ begin
   while Node <> nil do
   begin
     if Node = AProto then
+      Exit(True);
+    Node := Node.Prototype;
+  end;
+end;
+
+// 65.k: like ProtoChainHas, but also accepts another realm's
+// prototype for the same constructor (recognized by its
+// `constructor` name) — cross-realm wrapper objects.
+function ProtoChainHasCtor(const AObj: IGpJsObject;
+  const AProto: IGpJsObject; const ACtorName: string): Boolean;
+var
+  Node: IGpJsObject;
+  CtorVal: TGpJsValue;
+  CtorFunc: TGpJsFunction;
+begin
+  Result := False;
+  Node := AObj.Prototype;
+  while Node <> nil do
+  begin
+    if Node = AProto then
+      Exit(True);
+    if Node.TryGetOwnValue('constructor', CtorVal) and
+      TryAsFunc(CtorVal, CtorFunc) and (CtorFunc.Name = ACtorName) then
       Exit(True);
     Node := Node.Prototype;
   end;
@@ -3839,7 +3892,7 @@ begin
         B := False
       else
         B := ArgAt(AArgs, 0).ToBoolean;
-      if IsFreshWrapperReceiver(AThis, Self.FBooleanProto) then
+      if IsFreshCtorReceiver(AThis, Self.FBooleanProto, 'Boolean') then
       begin
         var O: IGpJsObject;
         TryAsObj(AThis, O);
@@ -3928,7 +3981,12 @@ begin
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
-      Obj := NewPlainObject(Self.FArrayProto);
+      // 65.k: a fresh constructor receiver (incl. cross-realm
+      // prototype) is the array to initialize.
+      if IsFreshCtorReceiver(AThis, Self.FArrayProto, 'Array') then
+        TryAsObj(AThis, Obj)
+      else
+        Obj := NewPlainObject(Self.FArrayProto);
       Obj.SetArrayBrand(True);
       if (Length(AArgs) = 1) and ArgAt(AArgs, 0).IsNumber then
       begin
@@ -5736,13 +5794,13 @@ begin
   Result := TryAsObj(V, Obj) and Obj.TryGetInternalValue(Prim);
   if Result then
   begin
-    if Prim.IsNumber and ProtoChainHas(Obj, B.NumberPrototype) then
+    if Prim.IsNumber and ProtoChainHasCtor(Obj, B.NumberPrototype, 'Number') then
       AKKind := 0
-    else if Prim.IsString and ProtoChainHas(Obj, B.StringPrototype) then
+    else if Prim.IsString and ProtoChainHasCtor(Obj, B.StringPrototype, 'String') then
       AKKind := 1
-    else if Prim.IsBoolean and ProtoChainHas(Obj, B.BooleanPrototype) then
+    else if Prim.IsBoolean and ProtoChainHasCtor(Obj, B.BooleanPrototype, 'Boolean') then
       AKKind := 2
-    else if Prim.IsBigInt and ProtoChainHas(Obj, B.BigIntPrototype) then
+    else if Prim.IsBigInt and ProtoChainHasCtor(Obj, B.BigIntPrototype, 'BigInt') then
       AKKind := 3
     else
       Result := False;
@@ -6573,7 +6631,10 @@ procedure TGpJsBuiltins.InstallErrors;
       begin
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
-        Obj := NewPlainObject(SubProto);
+        if IsFreshCtorReceiver(AThis, SubProto, AName) then
+          TryAsObj(AThis, Obj)
+        else
+          Obj := NewPlainObject(SubProto);
         Obj.SetInternalData(TJsErrorData.Create);
         if AIsAggregate then
         begin
@@ -6648,7 +6709,12 @@ begin
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
-      Obj := NewPlainObject(Self.FErrorProto);
+      // 65.k: a fresh constructor receiver (incl. a cross-realm
+      // prototype from Reflect.construct) is the instance.
+      if IsFreshCtorReceiver(AThis, Self.FErrorProto, 'Error') then
+        TryAsObj(AThis, Obj)
+      else
+        Obj := NewPlainObject(Self.FErrorProto);
       Obj.SetInternalData(TJsErrorData.Create);
       if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
       begin
@@ -7727,9 +7793,9 @@ begin
       D: TJsMapData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not (TryAsObj(AThis, O) and (O.Prototype = Self.FMapProto) and
-        (O.GetInternalData = nil)) then
+      if not IsFreshCtorReceiver(AThis, Self.FMapProto, 'Map') then
         Exit(False);
+      TryAsObj(AThis, O);
       D := TJsMapData.Create;
       O.SetInternalData(D);
       AResult := AThis;
@@ -7812,9 +7878,9 @@ begin
       D: TJsSetData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not (TryAsObj(AThis, O) and (O.Prototype = Self.FSetProto) and
-        (O.GetInternalData = nil)) then
+      if not IsFreshCtorReceiver(AThis, Self.FSetProto, 'Set') then
         Exit(False);
+      TryAsObj(AThis, O);
       D := TJsSetData.Create;
       O.SetInternalData(D);
       AResult := AThis;
@@ -7876,12 +7942,9 @@ begin
       D: TJsWeakMapData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not TryAsObj(AThis, O) then
+      if not IsFreshCtorReceiver(AThis, WeakMapProto, 'WeakMap') then
         Exit(False);
-      if O.Prototype <> WeakMapProto then
-        Exit(False);
-      if O.GetInternalData <> nil then
-        Exit(False);
+      TryAsObj(AThis, O);
       D := TJsWeakMapData.Create;
       O.SetInternalData(D);
       AResult := AThis;
@@ -7948,12 +8011,9 @@ begin
       D: TJsWeakSetData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not TryAsObj(AThis, O) then
+      if not IsFreshCtorReceiver(AThis, WeakSetProto, 'WeakSet') then
         Exit(False);
-      if O.Prototype <> WeakSetProto then
-        Exit(False);
-      if O.GetInternalData <> nil then
-        Exit(False);
+      TryAsObj(AThis, O);
       D := TJsWeakSetData.Create;
       O.SetInternalData(D);
       AResult := AThis;
@@ -11346,8 +11406,10 @@ begin
       Bytes: TArray<Byte>;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not (TryAsObj(AThis, O) and (O.Prototype = Self.FArrayBufferProto)) then
+      if not IsFreshCtorReceiver(AThis, Self.FArrayBufferProto,
+        'ArrayBuffer') then
         Exit(False);
+      TryAsObj(AThis, O);
       Len := 0;
       if (Length(AArgs) > 0) and (not ArgAt(AArgs, 0).IsUndefined) then
       begin
@@ -11560,8 +11622,9 @@ begin
       Data: TJsDataViewData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not (TryAsObj(AThis, O) and (O.Prototype = Self.FDataViewProto)) then
+      if not IsFreshCtorReceiver(AThis, Self.FDataViewProto, 'DataView') then
         Exit(False);
+      TryAsObj(AThis, O);
       BufVal := ArgAt(AArgs, 0);
       if not TryAsObj(BufVal, BufObj) or not IsArrayBufferObj(BufObj) then
         Exit(False);
@@ -13191,6 +13254,50 @@ begin
   DefGlobal('Date', TGpJsValue.MakeObject(FDateCtor), True, False, True, False);
   DefGlobal('Math', FMathVal, True, False, True, False);
   DefGlobal('JSON', FJsonVal, True, False, True, False);
+  // 65.k: Reflect with only `construct` (65.l adds the remaining
+  // property operations and new.target).
+  var ReflectVal := NewPlainObject(FObjectProto);
+  DefMethod(ReflectVal, 'construct',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      ArgObj: IGpJsObject;
+      Len: Int64;
+      I: Integer;
+      Item: TGpJsValue;
+      ArgsArr: TArray<TGpJsValue>;
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      ArgsArr := nil;
+      if (Length(AArgs) < 1) or (not ArgAt(AArgs, 0).IsObject) then
+        Exit(False);
+      if (Length(AArgs) >= 2) and (not ArgAt(AArgs, 1).IsNullish) and
+        (not TryAsObj(ArgAt(AArgs, 1), ArgObj)) then
+        Exit(False);
+      if (Length(AArgs) >= 2) and (not ArgAt(AArgs, 1).IsNullish) then
+      begin
+        if not ToLength(ArgObj, Len) then
+          Exit(False);
+        SetLength(ArgsArr, Len);
+        for I := 0 to Len - 1 do
+        begin
+          if not ArgObj.TryGet(IntToStr(I), Item) then
+          begin
+            if GpJsHasPendingThrow then
+              Exit(False);
+            Item := TGpJsValue.MakeUndefined;
+          end;
+          ArgsArr[I] := Item;
+        end;
+      end;
+      var Nt := ArgAt(AArgs, 2);
+      if Nt.IsUndefined then
+        Nt := ArgAt(AArgs, 0);
+      Result := TGpJsEvaluator.ConstructWithNewTarget(
+        ArgAt(AArgs, 0), Nt, ArgsArr, AResult);
+    end, 3);
+  DefGlobal('Reflect', TGpJsValue.MakeObject(ReflectVal),
+    True, False, True, False);
   DefGlobal('parseInt', FParseIntVal, True, False, True, False);
   DefGlobal('parseFloat', FParseFloatVal, True, False, True, False);
   DefGlobal('isNaN', NativeVal('isNaN',

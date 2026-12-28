@@ -40,13 +40,13 @@ harness check instead of implying those 5,607 cases now pass.
 | `module execution is staged out`; import/export goals, dynamic import, import attributes, top-level await, module namespaces | Engine feature · 65.o |
 | `unsupported feature: Proxy`, textual `new Proxy(`, `Reflect` / `Reflect.*`, `new.target` | Engine feature · 65.l; Proxy requires an ADR |
 | Private/public/static class elements, static blocks, decorators, private brand checks | Engine feature · 65.m |
-| `cross-realm`, `ShadowRealm`, `$262.evalScript`, `$262.createRealm`, `$262.detachArrayBuffer` | Engine/host feature · 65.k |
+| `ShadowRealm` | Engine/host feature · 65.k done; ShadowRealm itself not yet implemented |
 | Async iteration, async-generator and async-function constructor tags | Engine feature · 65.o |
 | Remaining language and builtin tags: numeric separators, destructuring/default-parameter edge cases, `with`, Set methods, WeakMap symbol keys, Error stack/isError, Map upsert, groupBy, JSON source/raw JSON, iterator helpers, RegExp extensions, and other ECMA-262 tags without an earlier owner | Engine feature or unverified runner eligibility · 65.n |
 | `WeakRef`, `FinalizationRegistry`, explicit GC requirements | Engine feature · deferred pending a GC-observation design |
 | `Temporal`, `Intl.*`, locale/tz data, ECMA-402 tags | Engine feature · deferred pending a data/backend decision |
 | `$262.agent`, worker/agent and blocking tests, Atomics/shared memory; `IsHTMLDDA` and browser-only host APIs | Out of scope for this runner; requires a worker or browser host |
-| Unrecognised `$262` member | Host requirement · 65.k triages it by member before enabling it |
+| Unrecognised `$262` member | Host requirement · 65.k admits `evalScript`, `createRealm`, `detachArrayBuffer`, `gc`; other members skip until a later step owns them |
 | `harness include unavailable` | Harness availability; if the helper belongs to a deferred feature or SpiderMonkey-only shell, its host is the blocker. Supply the matching library for portable tests; no empty shim |
 | `harness include failed` or `staged parse rejection` | Engine/host dependency named by the diagnostic · corresponding feature owner above, or 65.n |
 | `async+raw` or an unmapped negative parse type | Harness format; no such combination/type in the measured tree |
@@ -57,12 +57,11 @@ harness check instead of implying those 5,607 cases now pass.
 
 The original 1,110 files moved from **890 / 0 / 220** to
 **926 / 0 / 184** (pass / fail / skip). The expanded default subset is
-**1,396 / 0 / 460** across 1,856 files. Its remaining reasons are:
+**1,423 / 0 / 433** across 1,856 files. Its remaining reasons are:
 
 | Owner | Skips | Reasons |
 | --- | ---: | --- |
-| 65.k | 29 | `cross-realm` (16), `$262.evalScript` (13) |
-| 65.l | 78 | `Reflect.construct` (56), Proxy (19 tagged + 1 textual), `new.target` (2) |
+| 65.l | 78 | non-`construct` `Reflect` (56), Proxy (19 tagged + 1 textual), `new.target` (2) |
 | 65.m | 4 | Private fields |
 | 65.n | 346 | Set methods (179), upsert (62), Error stack (35), WeakMap symbol keys (22), JSON source (21), grouping (14), Error.isError (12), `with` (1) |
 | 65.o | 1 | Hashbang module |

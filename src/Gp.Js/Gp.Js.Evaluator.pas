@@ -90,6 +90,17 @@ type
     // returns a non-object). C must have IsConstructor = True.
     class function Construct(const Ctor: TGpJsValue;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
+    // 65.k: [[Construct]] with an explicit newTarget (Reflect.construct
+    // and cross-realm prototype fallback).
+    class function ConstructWithNewTarget(const Ctor, ANewTarget: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; static;
+    // 65.k: GlobalDeclarationInstantiation pre-check for a script
+    // program ($262.evalScript): validates var/function/lexical
+    // declarations against the current global bindings before any
+    // statement runs. Returns False with AErrorClass 'SyntaxError'
+    // or 'TypeError' when instantiation must abort.
+    class function ValidateGlobalDeclaration(const Node: TGpJsNode;
+      const Env: IGpJsEnvironment; out AErrorClass, AErrorMessage: string): Boolean; static;
     // Effective strict context of the code currently executing on
     // this thread (direct eval inherits it).
     class function CurrentStrictMode: Boolean; static;
@@ -314,6 +325,7 @@ threadvar
   GProgramDepth: Integer; // 65.b: >0 inside a program (script) body
   GFunctionDepth: Integer; // 65.b: >0 inside a function body execution
   GBlockDepth: Integer; // 65.b: >0 inside a nested block (try block excluded)
+  GDirectEvalActive: Boolean; // 65.k: inside a non-strict direct eval program
 
 procedure GpJsSetPendingThrow(const AValue: TGpJsValue);
 begin
@@ -1012,9 +1024,10 @@ var
 begin
   if (not IsGlobalProgramEnv(Env)) or (not GlobalObjectOf(Env, GO)) then
     Exit;
-  if GO.HasOwn(AName) then
-    GO.SetByKey(TGpJsValue.MakeString(AName), AValue)
-  else
+  // 65.k: an existing global-object property keeps its value and
+  // attributes (a bare `var x;` re-declaration is a no-op); only a
+  // fresh binding creates the non-configurable data property.
+  if not GO.HasOwn(AName) then
     GO.DefineOwnProperty(AName, AValue, True, True, False);
   // Mark the scope binding as the mirror of the global-object property
   // so AssignIdentifier re-syncs the property on assignment (48).
@@ -1100,6 +1113,29 @@ begin
   Result := False;
 end;
 
+// Const bindings installed in the global scope as mirrors of
+// non-configurable global-object properties (undefined/NaN/
+// Infinity) are global-object bindings, not lexical consts: a
+// `var` initializer or assignment to them goes through the
+// global-object record (sloppy writes silently fail).
+function BindingIsGlobalConst(const Env: IGpJsEnvironment;
+  const AName: string): Boolean;
+var
+  S: IGpJsScope;
+  V: TGpJsValue;
+begin
+  Result := False;
+  if Env = nil then
+    Exit;
+  S := Env.Scope;
+  while S <> nil do
+  begin
+    if S.TryGetLocal(AName, V) then
+      Exit(S.IsConst(AName) and S.TryGetLocal('globalThis', V));
+    S := S.Parent;
+  end;
+end;
+
 // Whether a binding exists in the scope chain before the global
 // scope (the one locally holding `globalThis`): used so a no-init
 // var declaration does not shadow a parameter/outer local, while
@@ -1140,7 +1176,7 @@ begin
   Result := False;
   if Env = nil then
     Exit;
-  if BindingIsConst(Env, AName) then
+  if BindingIsConst(Env, AName) and not BindingIsGlobalConst(Env, AName) then
     Exit(FailTypeError('Assignment to constant variable.'));
   if Env.Assign(AName, AValue) then
   begin
@@ -3965,6 +4001,7 @@ var
   Names: TDictionary<string, Boolean>;
   Name: string;
   Dummy: TGpJsValue;
+  GO: IGpJsObject;
 begin
   if Env = nil then
     Exit;
@@ -3974,12 +4011,188 @@ begin
     for Name in Names.Keys do
       if not Env.TryGetLocal(Name, Dummy) then
       begin
+        // 65.k: a program-level var whose name is already an own
+        // property of the global object reuses that binding; a
+        // fresh scope binding would shadow its value.
+        if (Body.Kind = gpJsNodeProgram) and GlobalObjectOf(Env, GO) and
+          GO.HasOwn(Name) then
+          Continue;
         Env.Define(Name, TGpJsValue.MakeUndefined);
         if Body.Kind = gpJsNodeProgram then
+        begin
           SyncGlobalVar(Env, Name, TGpJsValue.MakeUndefined);
+          if GDirectEvalActive and (Env.Scope <> nil) then
+            Env.Scope.MarkEvalGlobalVar(Name);
+        end;
       end;
   finally
     Names.Free;
+  end;
+end;
+
+// 65.k: lexical binding in the declarative scopes above the global
+// scope (let/const/class bindings are marked; var/function bindings
+// are global-var marked, eval-introduced ones eval-marked).
+function ScopeHasLexical(const Env: IGpJsEnvironment;
+  const AName: string): Boolean;
+var
+  S: IGpJsScope;
+  Dummy: TGpJsValue;
+begin
+  Result := False;
+  if Env = nil then
+    Exit;
+  S := Env.Scope;
+  while (S <> nil) and not S.TryGetLocal('globalThis', Dummy) do
+  begin
+    if S.TryGetLocal(AName, Dummy) and (not S.IsGlobalVarMarked(AName)) and
+      (not S.IsEvalGlobalVar(AName)) then
+      Exit(True);
+    S := S.Parent;
+  end;
+end;
+
+function ScopeHasEvalGlobalVar(const Env: IGpJsEnvironment;
+  const AName: string): Boolean;
+var
+  S: IGpJsScope;
+begin
+  Result := False;
+  if Env = nil then
+    Exit;
+  S := Env.Scope;
+  while S <> nil do
+  begin
+    if S.IsEvalGlobalVar(AName) then
+      Exit(True);
+    S := S.Parent;
+  end;
+end;
+
+class function TGpJsEvaluator.ValidateGlobalDeclaration(
+  const Node: TGpJsNode; const Env: IGpJsEnvironment;
+  out AErrorClass, AErrorMessage: string): Boolean;
+var
+  VarNames, FuncNames, LexNames: TDictionary<string, Boolean>;
+  Child, Decl: TGpJsNode;
+  GO: IGpJsObject;
+  Prop: TGpJsProperty;
+  Name: string;
+begin
+  Result := True;
+  AErrorClass := '';
+  AErrorMessage := '';
+  VarNames := TDictionary<string, Boolean>.Create;
+  FuncNames := TDictionary<string, Boolean>.Create;
+  LexNames := TDictionary<string, Boolean>.Create;
+  try
+    CollectVarNames(Node, VarNames);
+    for Child in Node.Children do
+    begin
+      if Child.Kind = gpJsNodeFunctionDecl then
+        FuncNames.AddOrSetValue(Child.Text, True)
+      else if (Child.Kind = gpJsNodeVarDecl) and
+        ((Child.Text = 'let') or (Child.Text = 'const')) then
+        for Decl in Child.Children do
+          if Decl.Text <> '' then
+          begin
+            if LexNames.ContainsKey(Decl.Text) then
+            begin
+              AErrorClass := 'SyntaxError';
+              AErrorMessage := Format('Identifier %s has already been declared', [Decl.Text]);
+              Exit(False);
+            end;
+            LexNames.AddOrSetValue(Decl.Text, True);
+          end
+          else if Length(Decl.Children) > 0 then
+            CollectBoundNames(Decl.Children[0], LexNames)
+      else if Child.Kind = gpJsNodeClassDecl then
+      begin
+        if LexNames.ContainsKey(Child.Text) then
+        begin
+          AErrorClass := 'SyntaxError';
+          AErrorMessage := Format('Identifier %s has already been declared', [Child.Text]);
+          Exit(False);
+        end;
+        LexNames.AddOrSetValue(Child.Text, True);
+      end;
+    end;
+    // Duplicate or var/function-shadowed lexical names.
+    for Name in LexNames.Keys do
+    begin
+      if VarNames.ContainsKey(Name) or FuncNames.ContainsKey(Name) then
+      begin
+        AErrorClass := 'SyntaxError';
+        AErrorMessage := Format('Identifier %s has already been declared', [Name]);
+        Exit(False);
+      end;
+      if ScopeHasLexical(Env, Name) then
+      begin
+        AErrorClass := 'SyntaxError';
+        AErrorMessage := Format('Identifier %s has already been declared', [Name]);
+        Exit(False);
+      end;
+    end;
+    // A var/function name on an existing lexical binding.
+    for Name in VarNames.Keys do
+      if ScopeHasLexical(Env, Name) then
+      begin
+        AErrorClass := 'SyntaxError';
+        AErrorMessage := Format('Identifier %s has already been declared', [Name]);
+        Exit(False);
+      end;
+    for Name in FuncNames.Keys do
+      if ScopeHasLexical(Env, Name) then
+      begin
+        AErrorClass := 'SyntaxError';
+        AErrorMessage := Format('Identifier %s has already been declared', [Name]);
+        Exit(False);
+      end;
+    if (Env = nil) or (not GlobalObjectOf(Env, GO)) then
+      Exit;
+    // Lexical names on restricted (non-configurable, non-eval) globals.
+    for Name in LexNames.Keys do
+      if GO.TryGetOwn(Name, Prop) and (not Prop.Configurable) and
+        (not ScopeHasEvalGlobalVar(Env, Name)) then
+      begin
+        AErrorClass := 'SyntaxError';
+        AErrorMessage := Format('Identifier %s has already been declared', [Name]);
+        Exit(False);
+      end;
+    // var names: an existing own property is fine; a fresh one needs
+    // an extensible global object.
+    for Name in VarNames.Keys do
+      if (not GO.HasOwn(Name)) and (not GO.IsExtensible) then
+      begin
+        AErrorClass := 'TypeError';
+        AErrorMessage := Format('Cannot declare global var %s on a non-extensible global object', [Name]);
+        Exit(False);
+      end;
+    // Function names: a non-configurable existing property must be
+    // a writable, enumerable data property (a configurable one is
+    // always redefinable); a fresh one needs extensibility.
+    for Name in FuncNames.Keys do
+      if GO.TryGetOwn(Name, Prop) then
+      begin
+        if (not Prop.Configurable) and
+          (Prop.IsAccessor or (not Prop.Writable) or
+           (not Prop.Enumerable)) then
+        begin
+          AErrorClass := 'TypeError';
+          AErrorMessage := Format('Cannot declare global function %s', [Name]);
+          Exit(False);
+        end;
+      end
+      else if not GO.IsExtensible then
+      begin
+        AErrorClass := 'TypeError';
+        AErrorMessage := Format('Cannot declare global function %s on a non-extensible global object', [Name]);
+        Exit(False);
+      end;
+  finally
+    LexNames.Free;
+    FuncNames.Free;
+    VarNames.Free;
   end;
 end;
 
@@ -4002,6 +4215,18 @@ begin
     (GBlockDepth > 0) or (not GlobalObjectOf(Env, GO)) or
     (not GO.TryGetOwn(AName, Prop)) or Prop.Configurable then
     Exit;
+  // 65.k: a global-object property introduced by a non-strict direct
+  // eval is not a restricted global; a lexical binding may shadow it.
+  if Env.Scope <> nil then
+  begin
+    var S: IGpJsScope := Env.Scope;
+    while S <> nil do
+    begin
+      if S.IsEvalGlobalVar(AName) then
+        Exit;
+      S := S.Parent;
+    end;
+  end;
   FailSyntaxError(Env, 'Lexical declaration collides with a restricted global: ' + AName);
   if GpJsTakePendingThrow(Thrown) then
     Completion := TGpJsCompletion.Throw(Thrown)
@@ -4091,13 +4316,21 @@ begin
       Val := C.Value;
     end;
     if Node.Text = 'const' then
-      ATargetEnv.DefineConst(Decl.Text, Val)
+    begin
+      ATargetEnv.DefineConst(Decl.Text, Val);
+      if ATargetEnv.Scope <> nil then
+        ATargetEnv.Scope.MarkLexical(Decl.Text);
+    end
     else if (Node.Text = 'var') and (Length(Decl.Children) = 0) then
     begin
       // A var declaration without initializer does not assign: an
       // existing local binding (parameter, hoisted var) keeps its
-      // value.
-      if not BindingExistsBeforeGlobal(ATargetEnv, Decl.Text) then
+      // value. A name already on the global object is that binding
+      // (65.k: no shadowing scope entry).
+      var GO2: IGpJsObject;
+      if not BindingExistsBeforeGlobal(ATargetEnv, Decl.Text) and
+        ((not GlobalObjectOf(ATargetEnv, GO2)) or
+         (not GO2.HasOwn(Decl.Text))) then
       begin
         ATargetEnv.Define(Decl.Text, Val);
         SyncGlobalVar(ATargetEnv, Decl.Text, Val);
@@ -4119,7 +4352,12 @@ begin
     else
     begin
       ATargetEnv.Define(Decl.Text, Val);
-      if Node.Text = 'var' then
+      if Node.Text = 'let' then
+      begin
+        if ATargetEnv.Scope <> nil then
+          ATargetEnv.Scope.MarkLexical(Decl.Text);
+      end
+      else if Node.Text = 'var' then
         SyncGlobalVar(ATargetEnv, Decl.Text, Val);
     end;
     Completion := TGpJsCompletion.Normal(Val);
@@ -4706,13 +4944,26 @@ begin
         var FnGO: IGpJsObject;
         if IsGlobalProgramEnv(Env) and GlobalObjectOf(Env, FnGO) then
         begin
-          if FnGO.HasOwn(Node.Text) then
-            FnGO.SetByKey(TGpJsValue.MakeString(Node.Text), FnVal)
+          var FnProp: TGpJsProperty;
+          if FnGO.TryGetOwn(Node.Text, FnProp) then
+          begin
+            // 65.k: a configurable existing property becomes a
+            // non-configurable function binding; a non-configurable
+            // one only takes the new value (attributes preserved).
+            if FnProp.Configurable then
+              FnGO.DefineOwnProperty(Node.Text, FnVal, True, True, False)
+            else
+              FnGO.SetByKey(TGpJsValue.MakeString(Node.Text), FnVal);
+          end
           else
             FnGO.DefineOwnProperty(Node.Text, FnVal, True, True, False);
           // Mirror mark so assignments to the name update the property (48).
           if Env.Scope <> nil then
+          begin
             Env.Scope.MarkGlobalVar(Node.Text);
+            if GDirectEvalActive then
+              Env.Scope.MarkEvalGlobalVar(Node.Text);
+          end;
         end;
         Completion := TGpJsCompletion.Normal(FnVal);
       end;
@@ -4725,6 +4976,8 @@ begin
           Exit(False);
         var ClassVal := TGpJsValue.MakeObject(ClassFn);
         Env.Define(Node.Text, ClassVal);
+        if Env.Scope <> nil then
+          Env.Scope.MarkLexical(Node.Text);
         Completion := TGpJsCompletion.Normal(ClassVal);
       end;
     gpJsNodeImport:
@@ -5131,6 +5384,11 @@ begin
   var PrevStrict2: Boolean;
   PushStrictMode(Node.StrictMode, PrevStrict2);
   RootedEnv := False;
+  var PrevDirectEval := GDirectEvalActive;
+  // 65.k: only the eval builtin calls ExecCompletion; a pushed
+  // caller env marks a direct eval (its var/function bindings are
+  // eval-introduced, not restricted globals).
+  GDirectEvalActive := CurrentEvalEnv <> nil;
   try
     if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
@@ -5143,6 +5401,7 @@ begin
       Result := False;
     end;
   finally
+    GDirectEvalActive := PrevDirectEval;
     if RootedEnv then
       Heap.RemoveRoot(Env);
     PopStrictMode(PrevStrict2);
@@ -5913,12 +6172,20 @@ end;
 // non-object). C must have IsConstructor = True.
 class function TGpJsEvaluator.Construct(const Ctor: TGpJsValue;
   const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  Result := ConstructWithNewTarget(Ctor, Ctor, AArgs, AResult);
+end;
+
+class function TGpJsEvaluator.ConstructWithNewTarget(
+  const Ctor, ANewTarget: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
 var
-  CtorFunc: TGpJsFunction;
-  NewObj: IGpJsObject;
+  CtorFunc, NtFunc: TGpJsFunction;
+  NewObj, NtObj: IGpJsObject;
   NewProto: IGpJsObject;
-  ProtoVal: TGpJsValue;
+  ProtoVal, NameVal: TGpJsValue;
   LitVal: TGpJsValue;
+  RootScope: IGpJsScope;
 begin
   AResult := TGpJsValue.MakeUndefined;
   Result := False;
@@ -5932,9 +6199,34 @@ begin
     FailTypeError('Constructor is not constructible');
     Exit;
   end;
+  if (ANewTarget.IsObject) and TryAsJsFunction(ANewTarget, NtFunc) and
+    (not NtFunc.IsConstructor) then
+  begin
+    FailTypeError('newTarget is not constructible');
+    Exit;
+  end;
   NewProto := nil;
-  if CtorFunc.TryGet('prototype', ProtoVal) then
+  if (ANewTarget.IsObject) and Supports(ANewTarget.ObjectValue,
+    IGpJsObject, NtObj) and NtObj.TryGet('prototype', ProtoVal) then
     TryAsJsObject(ProtoVal, NewProto);
+  if (NewProto = nil) and CtorFunc.TryGet('name', NameVal) and
+    NameVal.IsString then
+  begin
+    // GetPrototypeFromConstructor fallback: the newTarget realm's
+    // intrinsic prototype for this constructor (its [[Scope]] root
+    // is that realm's global scope).
+    RootScope := nil;
+    if (ANewTarget.IsObject) and TryAsJsFunction(ANewTarget, NtFunc) and
+      (NtFunc.Scope <> nil) then
+      RootScope := NtFunc.Scope
+    else if CtorFunc.Scope <> nil then
+      RootScope := CtorFunc.Scope;
+    while (RootScope <> nil) and (RootScope.Parent <> nil) do
+      RootScope := RootScope.Parent;
+    if RootScope <> nil then
+      NewProto := ResolveCtorPrototype(
+        TGpJsEnvironment.FromScope(RootScope), NameVal.StringValue);
+  end;
   NewObj := TGpJsObject.Create;
   if NewProto <> nil then
     NewObj.TrySetPrototype(NewProto);

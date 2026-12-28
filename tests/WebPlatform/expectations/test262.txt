@@ -77,6 +77,7 @@ language\types\reference\S8.7_A5_T1.js	Delete referenced object, var __ref = obj
 language\types\reference\S8.7_A5_T2.js	Delete referenced object, __ref = obj
 language\types\reference\S8.7_A6.js	Adding original variable with referenced one inside function
 language\types\reference\S8.7_A7.js	Add new property to original variable inside function
+language\types\reference\get-value-prop-base-primitive-realm.js	>
 language\types\reference\get-value-prop-base-primitive.js	>
 language\types\string\S8.4_A1.js	Check type of variable that has been assigned with string literal
 language\types\string\S8.4_A10.js	Create string using both unicode and ascii chars
@@ -421,6 +422,19 @@ language\global-code\decl-var.js	Declaration of variable where permissible
 language\global-code\export.js	The `export` declaration may not appear within a ScriptBody
 language\global-code\import.js	The `import` declaration may not appear within a ScriptBody
 language\global-code\return.js	ReturnStatement may not be used directly within global code
+language\global-code\script-decl-func-dups.js	>
+language\global-code\script-decl-func-err-non-configurable.js	>
+language\global-code\script-decl-func-err-non-extensible.js	>
+language\global-code\script-decl-func.js	Declaration of function where permissible
+language\global-code\script-decl-lex-deletion.js	Globally-declared lexical bindings cannot be deleted
+language\global-code\script-decl-lex-lex.js	Let binding collision with existing lexical declaration
+language\global-code\script-decl-lex-restricted-global.js	>
+language\global-code\script-decl-lex-var-declared-via-eval.js	No let binding collision with existing var declaration due to eval().
+language\global-code\script-decl-lex-var.js	Let binding collision with existing var declaration
+language\global-code\script-decl-lex.js	Declaration of lexical bindings
+language\global-code\script-decl-var-collision.js	Var binding collision with existing lexical declaration
+language\global-code\script-decl-var-err.js	>
+language\global-code\script-decl-var.js	Declaration of variable where permissible
 language\global-code\super-call-arrow.js	An ArrowFunction in global code may not contain SuperCall
 language\global-code\super-call.js	Global code may not contain SuperCall
 language\global-code\super-prop-arrow.js	An ArrowFunction in global code may not contain SuperProperty
@@ -594,6 +608,7 @@ built-ins\Boolean\S9.2_A5_T1.js	"\\"\\" is converted to Boolean by explicit tran
 built-ins\Boolean\S9.2_A5_T3.js	Any nonempty string convert to Boolean by explicit transformation
 built-ins\Boolean\S9.2_A6_T1.js	Different objects convert to Boolean by explicit transformation
 built-ins\Boolean\prop-desc.js	Property descriptor for Boolean
+built-ins\Boolean\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Boolean\prototype\S15.6.3.1_A1.js	Checking Boolean.prototype property
 built-ins\Boolean\prototype\S15.6.3.1_A2.js	Checking if varying the Boolean.prototype property fails
 built-ins\Boolean\prototype\S15.6.3.1_A3-strict.js	Checking if deleting the Boolean.prototype property fails
@@ -629,6 +644,7 @@ built-ins\Error\length.js	Checking length property
 built-ins\Error\message_property.js	Error constructor creates own message property
 built-ins\Error\name.js	>
 built-ins\Error\prop-desc.js	Property descriptor for Error
+built-ins\Error\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Error\prototype\S15.11.3.1_A1_T1.js	Checking if deleting the Error.prototype property fails
 built-ins\Error\prototype\S15.11.3.1_A2_T1.js	Checking if enumerating the Error.prototype property fails
 built-ins\Error\prototype\S15.11.3.1_A3_T1.js	Checking if varying the Error.prototype property fails
@@ -758,6 +774,7 @@ built-ins\JSON\stringify\space-string-range.js	>
 built-ins\JSON\stringify\space-string.js	>
 built-ins\JSON\stringify\space-wrong-type.js	>
 built-ins\JSON\stringify\value-array-circular.js	>
+built-ins\JSON\stringify\value-bigint-cross-realm.js	JSON.stringify called with a BigInt object from another realm
 built-ins\JSON\stringify\value-bigint-order.js	BigInt stringify order of steps
 built-ins\JSON\stringify\value-bigint-replacer.js	JSON serialization of BigInt values with replacer
 built-ins\JSON\stringify\value-bigint-tojson-receiver.js	toJSON method called with BigInt as receiver
@@ -811,6 +828,7 @@ built-ins\Map\name.js	Map.name value and descriptor.
 built-ins\Map\newtarget.js	>
 built-ins\Map\properties-of-map-instances.js	>
 built-ins\Map\properties-of-the-map-prototype-object.js	>
+built-ins\Map\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Map\prototype-of-map.js	>
 built-ins\Map\prototype\Symbol.iterator.js	Initial state of the Symbol.iterator property
 built-ins\Map\prototype\Symbol.toStringTag.js	>
@@ -943,6 +961,7 @@ built-ins\NativeErrors\EvalError\is-error-object.js	>
 built-ins\NativeErrors\EvalError\length.js	>
 built-ins\NativeErrors\EvalError\name.js	>
 built-ins\NativeErrors\EvalError\prop-desc.js	Property descriptor for EvalError
+built-ins\NativeErrors\EvalError\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the NewTarget.
 built-ins\NativeErrors\EvalError\proto.js	>
 built-ins\NativeErrors\EvalError\prototype.js	>
 built-ins\NativeErrors\EvalError\prototype\constructor.js	>
@@ -956,6 +975,7 @@ built-ins\NativeErrors\RangeError\is-error-object.js	>
 built-ins\NativeErrors\RangeError\length.js	>
 built-ins\NativeErrors\RangeError\name.js	>
 built-ins\NativeErrors\RangeError\prop-desc.js	Property descriptor for RangeError
+built-ins\NativeErrors\RangeError\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the NewTarget.
 built-ins\NativeErrors\RangeError\proto.js	>
 built-ins\NativeErrors\RangeError\prototype.js	>
 built-ins\NativeErrors\RangeError\prototype\constructor.js	>
@@ -969,6 +989,7 @@ built-ins\NativeErrors\ReferenceError\is-error-object.js	>
 built-ins\NativeErrors\ReferenceError\length.js	>
 built-ins\NativeErrors\ReferenceError\name.js	>
 built-ins\NativeErrors\ReferenceError\prop-desc.js	Property descriptor for ReferenceError
+built-ins\NativeErrors\ReferenceError\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the NewTarget.
 built-ins\NativeErrors\ReferenceError\proto.js	>
 built-ins\NativeErrors\ReferenceError\prototype.js	>
 built-ins\NativeErrors\ReferenceError\prototype\constructor.js	>
@@ -982,6 +1003,7 @@ built-ins\NativeErrors\SyntaxError\is-error-object.js	>
 built-ins\NativeErrors\SyntaxError\length.js	>
 built-ins\NativeErrors\SyntaxError\name.js	>
 built-ins\NativeErrors\SyntaxError\prop-desc.js	Property descriptor for SyntaxError
+built-ins\NativeErrors\SyntaxError\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the NewTarget.
 built-ins\NativeErrors\SyntaxError\proto.js	>
 built-ins\NativeErrors\SyntaxError\prototype.js	>
 built-ins\NativeErrors\SyntaxError\prototype\constructor.js	>
@@ -995,6 +1017,7 @@ built-ins\NativeErrors\TypeError\is-error-object.js	>
 built-ins\NativeErrors\TypeError\length.js	>
 built-ins\NativeErrors\TypeError\name.js	>
 built-ins\NativeErrors\TypeError\prop-desc.js	Property descriptor for TypeError
+built-ins\NativeErrors\TypeError\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the NewTarget.
 built-ins\NativeErrors\TypeError\proto.js	>
 built-ins\NativeErrors\TypeError\prototype.js	>
 built-ins\NativeErrors\TypeError\prototype\constructor.js	>
@@ -1008,6 +1031,7 @@ built-ins\NativeErrors\URIError\is-error-object.js	>
 built-ins\NativeErrors\URIError\length.js	>
 built-ins\NativeErrors\URIError\name.js	>
 built-ins\NativeErrors\URIError\prop-desc.js	Property descriptor for URIError
+built-ins\NativeErrors\URIError\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the NewTarget.
 built-ins\NativeErrors\URIError\proto.js	>
 built-ins\NativeErrors\URIError\prototype.js	>
 built-ins\NativeErrors\URIError\prototype\constructor.js	>
@@ -1048,6 +1072,7 @@ built-ins\Set\constructor.js	>
 built-ins\Set\length.js	>
 built-ins\Set\name.js	>
 built-ins\Set\properties-of-the-set-prototype-object.js	>
+built-ins\Set\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Set\prototype-of-set.js	>
 built-ins\Set\prototype\Symbol.iterator.js	Initial state of the Symbol.iterator property
 built-ins\Set\prototype\Symbol.toStringTag.js	>
@@ -1253,6 +1278,7 @@ built-ins\WeakMap\name.js	>
 built-ins\WeakMap\no-iterable.js	>
 built-ins\WeakMap\properties-of-map-instances.js	>
 built-ins\WeakMap\properties-of-the-weakmap-prototype-object.js	>
+built-ins\WeakMap\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\WeakMap\prototype-of-weakmap.js	>
 built-ins\WeakMap\prototype\Symbol.toStringTag.js	>
 built-ins\WeakMap\prototype\constructor.js	>
@@ -1336,6 +1362,7 @@ built-ins\WeakSet\length.js	>
 built-ins\WeakSet\name.js	>
 built-ins\WeakSet\no-iterable.js	>
 built-ins\WeakSet\properties-of-the-weakset-prototype-object.js	>
+built-ins\WeakSet\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\WeakSet\prototype-of-weakset.js	>
 built-ins\WeakSet\prototype\Symbol.toStringTag.js	>
 built-ins\WeakSet\prototype\add\add.js	WeakSet.prototype.add property descriptor

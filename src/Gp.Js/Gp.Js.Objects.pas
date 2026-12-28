@@ -137,6 +137,9 @@ type
     function GetTypedArrayLength: Int64;
     function GetByteData: TArray<Byte>;
     procedure SetByteData(const ABytes: TArray<Byte>);
+    // 65.k: [[ArrayBufferData]] detachment ($262.detachArrayBuffer).
+    function IsDetached: Boolean;
+    procedure DetachBuffer;
     function TypedArrayGetNumber(const AIndex: Int64;
       out ANumber: Double): Boolean;
     function TypedArraySetNumber(const AIndex: Int64;
@@ -175,6 +178,7 @@ type
     FTaOffset: Int64;
     FTaLength: Int64;
     FBytes: TArray<Byte>;
+    FDetached: Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -247,6 +251,9 @@ type
     function GetTypedArrayLength: Int64;
     function GetByteData: TArray<Byte>;
     procedure SetByteData(const ABytes: TArray<Byte>);
+    // 65.k: [[ArrayBufferData]] detachment ($262.detachArrayBuffer).
+    function IsDetached: Boolean;
+    procedure DetachBuffer;
     function TypedArrayGetNumber(const AIndex: Int64;
       out ANumber: Double): Boolean;
     function TypedArraySetNumber(const AIndex: Int64;
@@ -1167,12 +1174,29 @@ end;
 
 function TGpJsObject.GetByteData: TArray<Byte>;
 begin
-  Result := FBytes;
+  if FDetached then
+    Result := nil
+  else
+    Result := FBytes;
 end;
 
 procedure TGpJsObject.SetByteData(const ABytes: TArray<Byte>);
 begin
   FBytes := ABytes;
+end;
+
+function TGpJsObject.IsDetached: Boolean;
+begin
+  Result := FDetached and (FTaKind = -2);
+end;
+
+procedure TGpJsObject.DetachBuffer;
+begin
+  if FTaKind = -2 then
+  begin
+    FDetached := True;
+    FBytes := nil;
+  end;
 end;
 
 function TGpJsObject.TypedArrayGetNumber(const AIndex: Int64;
@@ -1195,6 +1219,8 @@ begin
   if not TryGetInternalValue(BufVal) then
     Exit;
   BufObj := BufVal.ObjectValue as TGpJsObject;
+  if BufObj.FDetached then
+    Exit;
   BPE := GpJsTypedArrayBPE(FTaKind);
   Pos := FTaOffset + AIndex * BPE;
   if (Pos < 0) or (Pos + BPE > Length(BufObj.FBytes)) then
@@ -1241,6 +1267,8 @@ begin
   if not TryGetInternalValue(BufVal) then
     Exit;
   BufObj := BufVal.ObjectValue as TGpJsObject;
+  if BufObj.FDetached then
+    Exit(True); // writes through a detached buffer are ignored
   BPE := GpJsTypedArrayBPE(FTaKind);
   Pos := FTaOffset + AIndex * BPE;
   if (Pos < 0) or (Pos + BPE > Length(BufObj.FBytes)) then
