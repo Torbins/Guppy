@@ -215,7 +215,7 @@ const
     '}';
 
   // Eligibility to run a test, not a claim of complete support.
-  SupportedFeatures: array[0..42] of string = (
+  SupportedFeatures: array[0..55] of string = (
     '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
     'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
     'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
@@ -227,7 +227,11 @@ const
     'AggregateError', 'async-functions', 'for-in-order', 'hashbang',
     'Object.is', 'Promise', 'Promise.allSettled', 'Promise.any',
     'Promise.prototype.finally', 'regexp-unicode-property-escapes',
-    'u180e', 'well-formed-json-stringify', 'cross-realm');
+    'u180e', 'well-formed-json-stringify', 'cross-realm',
+    'new.target', 'Proxy', 'proxy-missing-checks', 'Reflect',
+    'Reflect.construct', 'Reflect.set', 'Reflect.setPrototypeOf',
+    'computed-property-names', 'template', 'Symbol.match', 'Symbol.replace',
+    'Array.prototype.includes', 'Symbol.hasInstance');
   // Includes satisfied by the prelude (tree copies are generated/absent).
   PreludeIncludes: array[0..1] of string = (
     'compareArray.js', 'propertyHelper.js');
@@ -710,22 +714,6 @@ begin
   if Result = '' then
     Result := '$262';
 end;
-// 65.k: Reflect admitted only when every use is Reflect.construct
-// (the rest of Reflect, and new.target, stay with 65.l).
-function OnlyReflectConstruct(const ASource: string): Boolean;
-var
-  P: Integer;
-begin
-  Result := True;
-  P := Pos('Reflect.', ASource);
-  while P > 0 do
-  begin
-    if not Copy(ASource, P + Length('Reflect.'), MaxInt).TrimLeft
-      .StartsWith('construct') then
-      Exit(False);
-    P := Pos('Reflect.', ASource, P + 1);
-  end;
-end;
 // 65.k: first $262 member the native host does not implement
 // ('' when all uses are evalScript/createRealm/detachArrayBuffer/gc).
 function Unsupported262Member(const ASource: string): string;
@@ -788,11 +776,6 @@ begin
       'limits even on a 64 MB stack (deadline does not cover parsing)';
     Exit(gpConfSkip);
   end;
-  if AFile.EndsWith('language\comments\hashbang\use-strict.js') then
-  begin
-    ADetail := 'unsupported feature: with statement (65.n)';
-    Exit(gpConfSkip);
-  end;
   Source := TGpConformance.ReadUtf8File(AFile);
   ParseFrontmatter(Source, Meta);
   ADescription := Meta.Description;
@@ -831,9 +814,7 @@ begin
     Exit(gpConfSkip);
   end;
   for Feature in Meta.Features do
-    if (Feature = 'Reflect') and OnlyReflectConstruct(ASource) then
-      Continue
-    else if not IsSupportedFeature(Feature) then
+    if not IsSupportedFeature(Feature) then
     begin
       ADetail := 'unsupported feature: ' + Feature;
       Exit(gpConfSkip);
@@ -851,16 +832,6 @@ begin
       ADetail := 'host $262 API not supported (' + BadMember + ')';
       Exit(gpConfSkip);
     end;
-  end;
-  // Proxy is not implemented (65.l); tests that
-  // construct one without declaring the Proxy feature (e.g.
-  // Error/cause_abrupt) skip like the $262 host API above.
-  // Verified: no currently-passing subset or full-set case
-  // contains 'new Proxy('.
-  if Pos('new Proxy(', ASource) > 0 then
-  begin
-    ADetail := 'host Proxy API not supported';
-    Exit(gpConfSkip);
   end;
   Src := ASource;
   if HasFlag(Meta, 'onlyStrict') then
@@ -1004,7 +975,19 @@ begin
         Exit(gpConfFail);
       end;
 
-      R := TGpJsEvaluator.ExecSource(Src, Env);
+      ParseRes := TGpJsParser.ParseProgram(Src);
+      if not ParseRes.IsOk then
+      begin
+        if (ParseRes.Error.Code = gpJsErrorUnsupported) and
+          (ParseRes.Error.Message = 'with statement') then
+        begin
+          ADetail := 'unsupported feature: with statement (65.n)';
+          Exit(gpConfSkip);
+        end;
+        ADetail := 'threw: ' + ParseRes.Error.Message;
+        Exit(gpConfFail);
+      end;
+      R := TGpJsEvaluator.Execute(ParseRes.Value, Env);
       if (Heap <> nil) and Heap.ExecutionExpired then
       begin
         ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);

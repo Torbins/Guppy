@@ -246,10 +246,27 @@ begin
         '  $262.detachArrayBuffer({}); });',
         gpConfPass);
 
-      // ---- Still staged: other $262 members and Reflect ops ----
+      // ---- Staged host members and newly admitted Reflect operations ----
       CheckCase('$262.agent.start();', gpConfSkip, '$262.agent');
       CheckCase('/*---' + #10 + 'features: [Reflect]' + #10 + '---*/' + #10 +
-        'Reflect.get({}, ''x'');', gpConfSkip, 'unsupported feature: Reflect');
+        'if (Reflect.get({x: 1}, ''x'') !== 1) throw ''Reflect.get'';', gpConfPass);
+      CheckCase('var count = 0; var sym = Symbol();' +
+        'var p = new Proxy({x: 1, [sym]: 2}, {' +
+        'ownKeys(t) { count++; return Reflect.ownKeys(t); },' +
+        'get(t, k) { return Reflect.get(t, k) + 1; }});' +
+        'var copy = {...p};' +
+        'if (count !== 1 || copy.x !== 2 || copy[sym] !== 3) throw ''proxy spread'';',
+        gpConfPass);
+      CheckCase('var sentinel = {}; var caught;' +
+        'var p = new Proxy({}, {ownKeys() { throw sentinel; }});' +
+        'try { for (var key in p) {} } catch (e) { caught = e; }' +
+        'if (caught !== sentinel) throw ''proxy for-in'';', gpConfPass);
+      CheckCase('var a = new Uint8Array(2); var p = new Proxy(a, {});' +
+        'if (!Reflect.set(p, ''0'', 257) || Reflect.get(p, ''0'') !== 1 ||' +
+        ' !Reflect.has(p, ''0'') || Reflect.deleteProperty(p, ''0'') ||' +
+        ' Reflect.ownKeys(p).join('','') !== ''0,1'' ||' +
+        ' Reflect.defineProperty(p, ''0'', { configurable: false }))' +
+        ' throw ''proxy typed array'';', gpConfPass);
     finally
       Runner.Free;
     end;

@@ -64,7 +64,7 @@ uses
   Gp.Conformance.Test262 in 'Gp.Conformance.Test262.pas';
 
 const
-  Areas: array[0..21] of string = (
+  Areas: array[0..24] of string = (
     'language\types', 'language\asi', 'language\comments',
     'language\white-space', 'language\line-terminators',
     'language\punctuators', 'language\keywords', 'language\source-text',
@@ -73,7 +73,8 @@ const
     'built-ins\Error', 'built-ins\JSON', 'built-ins\Map',
     'built-ins\MapIteratorPrototype', 'built-ins\NativeErrors',
     'built-ins\Object\is', 'built-ins\Set', 'built-ins\SetIteratorPrototype',
-    'built-ins\WeakMap', 'built-ins\WeakSet');
+    'built-ins\WeakMap', 'built-ins\WeakSet', 'built-ins\Reflect',
+    'built-ins\Proxy', 'language\expressions\new.target');
 
 function FindTest262Root(const AOverride: string): string;
 
@@ -182,7 +183,8 @@ begin
   ExpectationsName := 'test262.txt';
   if FullAll then
     ExpectationsName := 'test262-all.txt';
-  if Opts.Update and ((AreaFilter <> '') or (MaxN > 0)) then
+  Opts.Partial := (AreaFilter <> '') or (MaxN > 0);
+  if Opts.Update and Opts.Partial then
   begin
     Writeln('note: --update ignored for a partial run (--area=/--max=)');
     Opts.Update := False;

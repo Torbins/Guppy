@@ -55,7 +55,7 @@ type
   public
     constructor Create(const AName: string; const AParameters: TArray<string>;
       const ABody: TGpJsAst; AScope: IGpJsScope = nil);
-    function IsFunction: Boolean; inline;
+    function IsFunction: Boolean; virtual;
     // 43.b: attach default-expression ASTs (aligned, Invalid = none),
     // rest index (-1 = none), arrow flag, and JS length. Evaluator-built
     // functions call this after construction; Pascal-built ones keep
@@ -92,6 +92,11 @@ type
     // qualify; arrows, methods, generators and async functions do
     // not. Natives override (constructible only when opted in).
     function IsConstructor: Boolean; virtual;
+    function GetFunctionRealm(out AScope: IGpJsScope): Boolean; virtual;
+    function BoundTarget: TGpJsValue; virtual;
+    function HasCustomConstruct: Boolean; virtual;
+    function InvokeConstruct(const ANewTarget: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; virtual;
     // 44.d native dispatch without class checks/casts at call sites.
     function IsNative: Boolean; virtual;
     function InvokeNative(const AThis: TGpJsValue;
@@ -110,20 +115,43 @@ type
   private
     FNativeImpl: TGpJsNativeFunc;
     FConstructible: Boolean;
+    FConstructImpl: TGpJsNativeFunc;
   public
     constructor Create(const AName: string; const AImpl: TGpJsNativeFunc;
-      const ALength: Integer = 0);
+      const ALength: Integer = 0; const AScope: IGpJsScope = nil);
     property NativeImpl: TGpJsNativeFunc read FNativeImpl;
     // 44.d: natives are non-constructors unless explicitly made so
     // (e.g. future built-in constructors); [[Construct]] then runs
     // the impl with the freshly allocated instance as `this`.
     procedure SetConstructible(const AValue: Boolean);
+    procedure SetConstructImpl(const AImpl: TGpJsNativeFunc);
+    function HasCustomConstruct: Boolean; override;
+    function InvokeConstruct(const ANewTarget: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; override;
     function IsConstructor: Boolean; override;
     function InvokeNative(const AThis: TGpJsValue;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean; override;
   end;
 
+function GpJsTryFunction(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
+
 implementation
+
+uses
+  System.SysUtils;
+
+function GpJsTryFunction(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
+var
+  Marker: IGpJsThisIsFunction;
+begin
+  AFunc := nil;
+  if not (AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker)) then
+    Exit(False);
+  AFunc := Marker as TGpJsFunction;
+  Result := AFunc.IsFunction;
+  if not Result then
+    AFunc := nil;
+end;
 
 constructor TGpJsFunction.Create(const AName: string; const AParameters: TArray<string>;
   const ABody: TGpJsAst; AScope: IGpJsScope);
@@ -187,9 +215,9 @@ begin
 end;
 
 constructor TGpJsNativeFunction.Create(const AName: string;
-  const AImpl: TGpJsNativeFunc; const ALength: Integer);
+  const AImpl: TGpJsNativeFunc; const ALength: Integer; const AScope: IGpJsScope);
 begin
-  inherited Create(AName, nil, Default(TGpJsAst), nil);
+  inherited Create(AName, nil, Default(TGpJsAst), AScope);
   FNativeImpl := AImpl;
   FIsNative := True;
   FConstructible := False;
@@ -208,6 +236,47 @@ end;
 function TGpJsNativeFunction.IsConstructor: Boolean;
 begin
   Result := FConstructible;
+end;
+
+function TGpJsFunction.GetFunctionRealm(out AScope: IGpJsScope): Boolean;
+begin
+  AScope := FScope;
+  while (AScope <> nil) and (AScope.Parent <> nil) do
+    AScope := AScope.Parent;
+  Result := True;
+end;
+
+function TGpJsFunction.BoundTarget: TGpJsValue;
+begin
+  Result := TGpJsValue.MakeUndefined;
+end;
+
+function TGpJsFunction.HasCustomConstruct: Boolean;
+begin
+  Result := False;
+end;
+
+function TGpJsFunction.InvokeConstruct(const ANewTarget: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  Result := False;
+end;
+
+procedure TGpJsNativeFunction.SetConstructImpl(const AImpl: TGpJsNativeFunc);
+begin
+  FConstructImpl := AImpl;
+end;
+
+function TGpJsNativeFunction.HasCustomConstruct: Boolean;
+begin
+  Result := Assigned(FConstructImpl);
+end;
+
+function TGpJsNativeFunction.InvokeConstruct(const ANewTarget: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  Result := FConstructImpl(ANewTarget, AArgs, AResult);
 end;
 
 function TGpJsFunction.IsNative: Boolean;
@@ -235,9 +304,6 @@ end;
 
 function TGpJsFunction.IsFunction: Boolean;
 begin
-  // Identity predicate for a class whose instances are functions by
-  // construction (the Supports-based marker test is IGpJsThisIsFunction,
-  // used by the evaluator); always True here (64.h, owner 44.c).
   Result := True;
 end;
 

@@ -93,8 +93,8 @@ begin
     OtherProto := TGpJsObject.Create;
     Obj := TGpJsObject.Create;
     Other := TGpJsObject.Create;
-    CtorB := TGpJsObject.Create;
-    OtherCtor := TGpJsObject.Create;
+    CtorB := TGpJsFunction.Create('B', nil, Default(TGpJsAst));
+    OtherCtor := TGpJsFunction.Create('C', nil, Default(TGpJsAst));
 
     // B.prototype === ProtoB (CtorB holds an interface ref to ProtoB);
     // o.[[Prototype]] === ProtoB (non-owning raw ref; ProtoB kept alive by CtorB).
@@ -128,8 +128,7 @@ begin
     Check(EvalIsError('o instanceof undefined', Env), 'instanceof undefined RHS error');
     Check(EvalIsError('o instanceof missing', Env), 'instanceof missing RHS error');
 
-    // RHS object but B.prototype missing / not object -> error
-    Check(EvalIsError('o instanceof other', Env), 'instanceof missing prototype error');
+    Check(EvalIsError('o instanceof other', Env), 'instanceof non-callable RHS error');
     CtorB.SetProperty('prototype', TGpJsValue.MakeNumber(5));
     Check(EvalIsError('o instanceof B', Env), 'instanceof non-object prototype error');
   finally

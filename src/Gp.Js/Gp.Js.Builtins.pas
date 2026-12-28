@@ -101,6 +101,8 @@ type
     function PromiseCombinator(const AKind: Integer;
       const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
     procedure InstallIntl;
+    procedure BuildReflection(out AReflect, AProxy: TGpJsValue);
+    function MakeProxy(const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
     // 44.f completion: ArraySpeciesCreate for typed arrays —
     // honors a custom @@species when it returns a typed array of
     // the same kind (resized to ALength); default fresh view.
@@ -182,13 +184,8 @@ begin
 end;
 
 function TryAsFunc(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
-var
-  Marker: IGpJsThisIsFunction;
 begin
-  AFunc := nil;
-  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
-  if Result then
-    AFunc := AValue.ObjectValue as TGpJsFunction;
+  Result := GpJsTryFunction(AValue, AFunc);
 end;
 
 function CallValue(const AFuncVal, AThis: TGpJsValue;
@@ -203,22 +200,26 @@ end;
 // Set during realm installation (after Function.prototype is
 // created) so every subsequently created native inherits
 // call/apply/bind/toString from it, per spec.
-var
+threadvar
   GFunctionProto: IGpJsObject;
+  GInstallingScope: IGpJsScope;
 
 function NativeVal(const AName: string; const AImpl: TGpJsNativeFunc;
   const ALen: Integer = 0; const AConstructible: Boolean = False;
   const AProto: IGpJsObject = nil): TGpJsValue;
 var
   Fn: TGpJsNativeFunction;
+  Proto: IGpJsObject;
 begin
-  Fn := TGpJsNativeFunction.Create(AName, AImpl, ALen);
+  Fn := TGpJsNativeFunction.Create(AName, AImpl, ALen, GInstallingScope);
   if AConstructible then
     Fn.SetConstructible(True);
-  if AProto <> nil then
-    Fn.TrySetPrototype(AProto)
-  else if GFunctionProto <> nil then
-    Fn.TrySetPrototype(GFunctionProto);
+  Proto := AProto;
+  if Proto = nil then
+    Proto := GFunctionProto;
+  if Proto = nil then
+    Proto := GpJsCurrentIntrinsicPrototype('Function');
+  Fn.TrySetPrototype(Proto);
   Result := TGpJsValue.MakeObject(Fn);
 end;
 
@@ -269,64 +270,6 @@ begin
   Obj := NewPlainObject(AProto);
   Obj.SetInternalValue(APrim);
   Result := TGpJsValue.MakeObject(Obj);
-end;
-
-// True when AThis is the fresh instance a `new` created for the
-// native about to run (right prototype, no internal slot yet).
-// Subclass instances (e.g. `class N extends Number`) have the
-// subclass prototype, whose chain includes the base prototype,
-// so the check walks the chain (65.i: subclassing Number/String/
-// Boolean/BigInt never got their [[*Data]] slot).
-function IsFreshInstance(const AThis: TGpJsValue;
-  const AProto: IGpJsObject): Boolean;
-var
-  Obj: IGpJsObject;
-begin
-  Result := TryAsObj(AThis, Obj) and (not Obj.HasInternalValue) and
-    (Obj.GetInternalData = nil);
-  if Result then
-  begin
-    Result := False;
-    while Obj <> nil do
-    begin
-      if Obj = AProto then
-      begin
-        Result := True;
-        Exit;
-      end;
-      Obj := Obj.Prototype;
-    end;
-  end;
-end;
-
-// 65.k: fresh constructor receiver whose prototype chain holds this
-// realm's prototype or another realm's prototype for the same
-// constructor (recognized by its `constructor` name) — the
-// cross-realm case Reflect.construct / GetPrototypeFromConstructor
-// fallback produces. Plain objects fail (their chain's constructor
-// is Object).
-function IsFreshCtorReceiver(const AThis: TGpJsValue;
-  const AProto: IGpJsObject; const ACtorName: string): Boolean;
-var
-  Obj, Node: IGpJsObject;
-  CtorVal: TGpJsValue;
-  CtorFunc: TGpJsFunction;
-begin
-  Result := TryAsObj(AThis, Obj) and (not Obj.HasInternalValue) and
-    (Obj.GetInternalData = nil);
-  if not Result then
-    Exit;
-  Node := Obj.Prototype;
-  while Node <> nil do
-  begin
-    if Node = AProto then
-      Exit(True);
-    if Node.TryGetOwnValue('constructor', CtorVal) and
-      TryAsFunc(CtorVal, CtorFunc) and (CtorFunc.Name = ACtorName) then
-      Exit(True);
-    Node := Node.Prototype;
-  end;
-  Result := False;
 end;
 
 // Unwraps a wrapper receiver to its primitive; primitive receivers
@@ -389,12 +332,6 @@ begin
   end;
 end;
 
-function IsFreshWrapperReceiver(const AThis: TGpJsValue;
-  const AProto: IGpJsObject): Boolean;
-begin
-  Result := IsFreshInstance(AThis, AProto);
-end;
-
 // ToObject on a value using this realm's wrapper prototypes.
 function ToObjectVal(const B: TGpJsBuiltins; const AValue: TGpJsValue;
   out AResult: TGpJsValue): Boolean;
@@ -453,7 +390,7 @@ begin
   AResult := 0;
   Result := True;
   if not AObj.TryGet('length', V) then
-    Exit;
+    Exit(not GpJsHasPendingThrow);
   if not JsToNumber(V, N) then
     Exit(False);
   if IsNan(N) or (N <= 0) then
@@ -462,6 +399,31 @@ begin
     AResult := 9007199254740991
   else
     AResult := Trunc(N);
+end;
+
+function ReadArrayLike(const AValue: TGpJsValue; out AItems: TArray<TGpJsValue>;
+  const AKeysOnly: Boolean = False): Boolean;
+var
+  Obj: IGpJsObject;
+  Count: Int64;
+  I: Integer;
+begin
+  AItems := nil;
+  if not TryAsObj(AValue, Obj) then
+    Exit(GpJsTypeError('Expected an array-like object'));
+  if not ToLength(Obj, Count) then
+    Exit(False);
+  if Count > MaxInt then
+    Exit(GpJsTypeError('Array-like length exceeds the engine limit'));
+  SetLength(AItems, Count);
+  for I := 0 to High(AItems) do
+  begin
+    if not Obj.TryGet(IntToStr(I), AItems[I]) and GpJsHasPendingThrow then
+      Exit(False);
+    if AKeysOnly and not (AItems[I].IsString or AItems[I].IsSymbol) then
+      Exit(GpJsTypeError('Proxy ownKeys entries must be strings or symbols'));
+  end;
+  Result := True;
 end;
 
 function GetProp(const AObj: IGpJsObject; const AName: string;
@@ -497,29 +459,24 @@ end;
 
 function OwnEnumerableKeys(const AObj: IGpJsObject): TArray<TGpJsValue>;
 var
-  Names: TArray<string>;
-  Syms: TArray<TGpJsValue>;
-  N: string;
+  Keys: TArray<TGpJsValue>;
+  Key: TGpJsValue;
   P: TGpJsProperty;
-  I, Count: Integer;
+  Count: Integer;
 begin
-  Result := nil;
+  Keys := AObj.OwnKeys;
   Count := 0;
-  Names := AObj.EnumerablePropertyNames;
-  SetLength(Result, Length(Names));
-  for N in Names do
+  SetLength(Result, Length(Keys));
+  for Key in Keys do
   begin
-    Result[Count] := TGpJsValue.MakeString(N);
-    Inc(Count);
-  end;
-  Syms := AObj.OwnSymbolKeys;
-  SetLength(Result, Count + Length(Syms));
-  for I := 0 to High(Syms) do
-    if AObj.TryGetOwnByKey(Syms[I], P) and P.Enumerable then
+    if AObj.TryGetOwnByKey(Key, P) and P.Enumerable then
     begin
-      Result[Count] := Syms[I];
+      Result[Count] := Key;
       Inc(Count);
     end;
+    if GpJsHasPendingThrow then
+      Exit(nil);
+  end;
   SetLength(Result, Count);
 end;
 
@@ -542,76 +499,105 @@ end;
 // and validates the data/accessor combination.
 function ToDescriptor(const ADescVal: TGpJsValue;
   out ADesc: TGpJsPropertyDescriptor): Boolean;
+const
+  Fields: array[0..5] of string = ('enumerable', 'configurable', 'value',
+    'writable', 'get', 'set');
 var
   Obj: IGpJsObject;
   V: TGpJsValue;
-  HasValue, HasWritable, HasGet, HasSet: Boolean;
+  F: TGpJsFunction;
+  I: Integer;
 begin
   ADesc := Default(TGpJsPropertyDescriptor);
   Result := False;
   if not TryAsObj(ADescVal, Obj) then
     Exit;
-  HasValue := Obj.Has('value');
-  HasWritable := Obj.Has('writable');
-  HasGet := Obj.Has('get');
-  HasSet := Obj.Has('set');
-  if ((HasValue or HasWritable) and (HasGet or HasSet)) then
-    Exit; // both kinds present
-  if Obj.Has('enumerable') then
+  for I := Low(Fields) to High(Fields) do
   begin
-    if not Obj.TryGet('enumerable', V) then
+    var Present := Obj.Has(Fields[I]);
+    if GpJsHasPendingThrow then
       Exit;
-    ADesc.HasEnumerable := True;
-    ADesc.Enumerable := V.ToBoolean;
-  end;
-  if Obj.Has('configurable') then
-  begin
-    if not Obj.TryGet('configurable', V) then
+    if not Present then
+      Continue;
+    if not Obj.TryGet(Fields[I], V) and GpJsHasPendingThrow then
       Exit;
-    ADesc.HasConfigurable := True;
-    ADesc.Configurable := V.ToBoolean;
+    case I of
+      0:
+        begin
+          ADesc.HasEnumerable := True;
+          ADesc.Enumerable := V.ToBoolean;
+        end;
+      1:
+        begin
+          ADesc.HasConfigurable := True;
+          ADesc.Configurable := V.ToBoolean;
+        end;
+      2:
+        begin
+          ADesc.HasValue := True;
+          ADesc.Value := V;
+        end;
+      3:
+        begin
+          ADesc.HasWritable := True;
+          ADesc.Writable := V.ToBoolean;
+        end;
+      4:
+        begin
+          if not V.IsUndefined and not TryAsFunc(V, F) then
+            Exit;
+          ADesc.HasGet := True;
+          ADesc.Getter := V;
+        end;
+      5:
+        begin
+          if not V.IsUndefined and not TryAsFunc(V, F) then
+            Exit;
+          ADesc.HasSet := True;
+          ADesc.Setter := V;
+        end;
+    end;
   end;
-  if HasValue or HasWritable then
+  Result := not ((ADesc.HasGet or ADesc.HasSet) and
+    (ADesc.HasValue or ADesc.HasWritable));
+end;
+
+function CompleteDescriptor(const ADesc: TGpJsPropertyDescriptor): TGpJsPropertyDescriptor;
+begin
+  Result := ADesc;
+  Result.HasEnumerable := True;
+  Result.HasConfigurable := True;
+  if ADesc.HasGet or ADesc.HasSet then
   begin
-    if HasValue then
-    begin
-      if not Obj.TryGet('value', V) then
-        Exit;
-      ADesc.HasValue := True;
-      ADesc.Value := V;
-    end;
-    if HasWritable then
-    begin
-      if not Obj.TryGet('writable', V) then
-        Exit;
-      ADesc.HasWritable := True;
-      ADesc.Writable := V.ToBoolean;
-    end;
+    Result.HasGet := True;
+    Result.HasSet := True;
   end
-  else if HasGet or HasSet then
+  else
   begin
-    if HasGet then
-    begin
-      if not Obj.TryGet('get', V) then
-        Exit;
-      var GF: TGpJsFunction;
-      if (not V.IsUndefined) and (not TryAsFunc(V, GF)) then
-        Exit;
-      ADesc.HasGet := True;
-      ADesc.Getter := V;
-    end;
-    if HasSet then
-    begin
-      if not Obj.TryGet('set', V) then
-        Exit;
-      var SF: TGpJsFunction;
-      if (not V.IsUndefined) and (not TryAsFunc(V, SF)) then
-        Exit;
-      ADesc.HasSet := True;
-      ADesc.Setter := V;
-    end;
+    Result.HasValue := True;
+    Result.HasWritable := True;
   end;
-  Result := True;
+end;
+
+function MakePartialDescriptorObject(const AProto: IGpJsObject;
+  const ADesc: TGpJsPropertyDescriptor): TGpJsValue;
+var
+  Obj: IGpJsObject;
+begin
+  Obj := NewPlainObject(AProto);
+  if ADesc.HasValue then
+    DefData(Obj, 'value', ADesc.Value, True, True, True);
+  if ADesc.HasWritable then
+    DefData(Obj, 'writable', TGpJsValue.MakeBoolean(ADesc.Writable), True, True, True);
+  if ADesc.HasGet then
+    DefData(Obj, 'get', ADesc.Getter, True, True, True);
+  if ADesc.HasSet then
+    DefData(Obj, 'set', ADesc.Setter, True, True, True);
+  if ADesc.HasEnumerable then
+    DefData(Obj, 'enumerable', TGpJsValue.MakeBoolean(ADesc.Enumerable), True, True, True);
+  if ADesc.HasConfigurable then
+    DefData(Obj, 'configurable', TGpJsValue.MakeBoolean(ADesc.Configurable), True, True, True);
+  Result := TGpJsValue.MakeObject(Obj);
 end;
 
 function MakeDescriptorObject(const AProto: IGpJsObject;
@@ -635,76 +621,891 @@ begin
   Result := TGpJsValue.MakeObject(Obj);
 end;
 
+type
+  TJsProxyDispatch = record
+  private
+    FEntered: Boolean;
+  public
+    class operator Initialize(out Dest: TJsProxyDispatch);
+    class operator Finalize(var Dest: TJsProxyDispatch);
+    function Enter: Boolean;
+  end;
+
+  TJsProxy = class(TGpJsFunction)
+  private
+    FTarget, FHandler: IGpJsObject;
+    FBuiltins: TGpJsBuiltins;
+    FCallable, FConstructor: Boolean;
+    function Snapshot(out ATarget: IGpJsObject): Boolean;
+    function GetTrap(const AName: string; var ADispatch: TJsProxyDispatch;
+      out ATarget, AHandler: IGpJsObject; out ATrap: TGpJsValue): Boolean;
+  public
+    constructor Create(const ABuiltins: TGpJsBuiltins; const ATarget, AHandler: IGpJsObject);
+    procedure Revoke;
+    function IsFunction: Boolean; override;
+    function IsConstructor: Boolean; override;
+    function GetFunctionRealm(out AScope: IGpJsScope): Boolean; override;
+    function IsNative: Boolean; override;
+    function HasCustomConstruct: Boolean; override;
+    function InvokeNative(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean; override;
+    function InvokeConstruct(const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean; override;
+    function GetWithReceiver(const AKey, AReceiver: TGpJsValue;
+      out AValue: TGpJsValue): Boolean; override;
+    function SetWithReceiver(const AKey, AValue, AReceiver: TGpJsValue): Boolean; override;
+    function HasByKey(const AKey: TGpJsValue): Boolean; override;
+    function DeleteProperty(const AKey: TGpJsValue): Boolean; override;
+    function DeleteByKey(const AKey: TGpJsValue): Boolean; override;
+    function TryGetOwnByKey(const AKey: TGpJsValue; out PropertyValue: TGpJsProperty): Boolean; override;
+    function TryDefineOwnByKey(const AKey: TGpJsValue;
+      const Desc: TGpJsPropertyDescriptor): Boolean; override;
+    function OwnKeys: TArray<TGpJsValue>; override;
+    function GetPrototype: IGpJsObject; override;
+    function TrySetPrototype(const APrototype: IGpJsObject): Boolean; override;
+    function HasOrdinaryPrototype: Boolean; override;
+    function IsExtensible: Boolean; override;
+    function PreventExtensions: Boolean; override;
+    function IsArrayBrand: Boolean; override;
+    procedure TraceGC(const ATracer: IGpJsGCTracer); override;
+    procedure ClearGCEdges; override;
+  end;
+
+threadvar
+  GProxyDispatchDepth: Integer;
+
+class operator TJsProxyDispatch.Initialize(out Dest: TJsProxyDispatch);
+begin
+  Dest.FEntered := False;
+end;
+
+class operator TJsProxyDispatch.Finalize(var Dest: TJsProxyDispatch);
+begin
+  if Dest.FEntered then
+    Dec(GProxyDispatchDepth);
+end;
+
+function TJsProxyDispatch.Enter: Boolean;
+begin
+  // A proxy can participate in a prototype cycle without running JS code
+  // (for example, an empty handler forwarding to a target that inherits it).
+  if GProxyDispatchDepth >= 256 then
+  begin
+    GpJsAccessorInvoker.RaiseRangeError('Proxy operation recursion limit exceeded');
+    Exit(False);
+  end;
+  Inc(GProxyDispatchDepth);
+  FEntered := True;
+  Result := True;
+end;
+
+type
+  TJsProxyRevoker = class(TGpJsNativeFunction)
+  public
+    function InvokeNative(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean; override;
+  end;
+
+  TJsBoundFunction = class(TGpJsNativeFunction)
+  private
+    FTarget, FThis: TGpJsValue;
+    FArgs: TArray<TGpJsValue>;
+  public
+    constructor Create(const ATarget, AThis: TGpJsValue;
+      const AArgs: TArray<TGpJsValue>; const AName: string; const ALength: Double);
+    function BoundTarget: TGpJsValue; override;
+    function GetFunctionRealm(out AScope: IGpJsScope): Boolean; override;
+    function HasCustomConstruct: Boolean; override;
+    function InvokeNative(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean; override;
+    function InvokeConstruct(const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean; override;
+    procedure TraceGC(const ATracer: IGpJsGCTracer); override;
+    procedure ClearGCEdges; override;
+  end;
+
+constructor TJsBoundFunction.Create(const ATarget, AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; const AName: string; const ALength: Double);
+var
+  Target: TGpJsFunction;
+begin
+  inherited Create(AName, nil);
+  FTarget := ATarget;
+  FThis := AThis;
+  FArgs := AArgs;
+  TryAsFunc(ATarget, Target);
+  SetConstructible(Target.IsConstructor);
+  DefineOwnProperty('length', TGpJsValue.MakeNumber(ALength), False, False, True);
+end;
+
+function TJsBoundFunction.BoundTarget: TGpJsValue;
+begin
+  Result := FTarget;
+end;
+
+function TJsBoundFunction.GetFunctionRealm(out AScope: IGpJsScope): Boolean;
+var
+  Target: TGpJsFunction;
+begin
+  Result := TryAsFunc(FTarget, Target) and Target.GetFunctionRealm(AScope);
+end;
+
+function TJsBoundFunction.HasCustomConstruct: Boolean;
+begin
+  Result := True;
+end;
+
+function TJsBoundFunction.InvokeNative(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  Result := CallValue(FTarget, FThis, FArgs + AArgs, AResult);
+end;
+
+function TJsBoundFunction.InvokeConstruct(const ANewTarget: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  NewTarget: TGpJsValue;
+begin
+  NewTarget := ANewTarget;
+  if JsSameValue(ANewTarget, TGpJsValue.MakeObject(Self)) then
+    NewTarget := FTarget;
+  Result := TGpJsEvaluator.ConstructWithNewTarget(FTarget, NewTarget, FArgs + AArgs, AResult);
+end;
+
+procedure TJsBoundFunction.TraceGC(const ATracer: IGpJsGCTracer);
+begin
+  inherited;
+  ATracer.VisitValue(FTarget);
+  ATracer.VisitValue(FThis);
+  for var Arg in FArgs do
+    ATracer.VisitValue(Arg);
+end;
+
+procedure TJsBoundFunction.ClearGCEdges;
+begin
+  inherited;
+  FTarget := TGpJsValue.MakeUndefined;
+  FThis := TGpJsValue.MakeUndefined;
+  FArgs := nil;
+end;
+
+function TJsProxyRevoker.InvokeNative(const AThis: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  ProxyValue: TGpJsValue;
+begin
+  if TryGetInternalValue(ProxyValue) and ProxyValue.IsObject then
+  begin
+    SetInternalValue(TGpJsValue.MakeUndefined);
+    (ProxyValue.ObjectValue as TJsProxy).Revoke;
+  end;
+  AResult := TGpJsValue.MakeUndefined;
+  Result := True;
+end;
+
+constructor TJsProxy.Create(const ABuiltins: TGpJsBuiltins; const ATarget, AHandler: IGpJsObject);
+var
+  Func: TGpJsFunction;
+begin
+  inherited Create('', nil, Default(TGpJsAst));
+  FBuiltins := ABuiltins;
+  FTarget := ATarget;
+  FHandler := AHandler;
+  FCallable := TryAsFunc(TGpJsValue.MakeObject(ATarget), Func);
+  FConstructor := FCallable and Func.IsConstructor;
+  GpJsGCBarrierObject(Self, ATarget as TGpJsObject);
+  GpJsGCBarrierObject(Self, AHandler as TGpJsObject);
+end;
+
+procedure TJsProxy.Revoke;
+begin
+  FHandler := nil;
+  FTarget := nil;
+end;
+
+procedure TJsProxy.TraceGC(const ATracer: IGpJsGCTracer);
+begin
+  inherited;
+  if FTarget <> nil then
+    ATracer.VisitObject(FTarget as TGpJsObject);
+  if FHandler <> nil then
+    ATracer.VisitObject(FHandler as TGpJsObject);
+end;
+
+procedure TJsProxy.ClearGCEdges;
+begin
+  Revoke;
+  inherited;
+end;
+
+function TJsProxy.IsFunction: Boolean;
+begin
+  Result := FCallable;
+end;
+
+function TJsProxy.IsConstructor: Boolean;
+begin
+  Result := FConstructor;
+end;
+
+function TJsProxy.GetFunctionRealm(out AScope: IGpJsScope): Boolean;
+var
+  Target: IGpJsObject;
+  Func: TGpJsFunction;
+begin
+  Result := Snapshot(Target) and TryAsFunc(TGpJsValue.MakeObject(Target), Func) and
+    Func.GetFunctionRealm(AScope);
+end;
+
+function TJsProxy.IsNative: Boolean;
+begin
+  Result := True;
+end;
+
+function TJsProxy.HasCustomConstruct: Boolean;
+begin
+  Result := True;
+end;
+
+function TJsProxy.HasOrdinaryPrototype: Boolean;
+begin
+  Result := False;
+end;
+
+function TJsProxy.Snapshot(out ATarget: IGpJsObject): Boolean;
+begin
+  ATarget := FTarget;
+  Result := (ATarget <> nil) or GpJsTypeError('Proxy has been revoked');
+end;
+
+function TJsProxy.GetTrap(const AName: string; var ADispatch: TJsProxyDispatch;
+  out ATarget, AHandler: IGpJsObject; out ATrap: TGpJsValue): Boolean;
+var
+  Func: TGpJsFunction;
+begin
+  if not ADispatch.Enter or not Snapshot(ATarget) then
+    Exit(False);
+  AHandler := FHandler;
+  if not AHandler.TryGet(AName, ATrap) and GpJsHasPendingThrow then
+    Exit(False);
+  Result := ATrap.IsNullish or TryAsFunc(ATrap, Func) or
+    GpJsTypeError('Proxy trap ' + AName + ' is not callable');
+end;
+
+function MakeArrayFromList(const AProto: IGpJsObject;
+  const AItems: TArray<TGpJsValue>): TGpJsValue; forward;
+
+function ProxyTrapArray(const ABuiltins: TGpJsBuiltins;
+  const AItems: TArray<TGpJsValue>): TGpJsValue;
+var
+  Proto: IGpJsObject;
+begin
+  Proto := GpJsCurrentIntrinsicPrototype('Array');
+  if Proto = nil then
+    Proto := ABuiltins.ArrayPrototype;
+  Result := MakeArrayFromList(Proto, AItems);
+end;
+
+function TJsProxy.InvokeNative(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+begin
+  if not GetTrap('apply', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(CallValue(TGpJsValue.MakeObject(Target), AThis, AArgs, AResult));
+  Result := CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AThis, ProxyTrapArray(FBuiltins, AArgs)], AResult);
+end;
+
+function TJsProxy.InvokeConstruct(const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+begin
+  if not GetTrap('construct', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(TGpJsEvaluator.ConstructWithNewTarget(TGpJsValue.MakeObject(Target),
+      ANewTarget, AArgs, AResult));
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), ProxyTrapArray(FBuiltins, AArgs), ANewTarget], AResult) then
+    Exit(False);
+  Result := AResult.IsObject or GpJsTypeError('Proxy construct trap must return an object');
+end;
+
+function TJsProxy.GetWithReceiver(const AKey, AReceiver: TGpJsValue;
+  out AValue: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  P: TGpJsProperty;
+begin
+  AValue := TGpJsValue.MakeUndefined;
+  if not GetTrap('get', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.GetWithReceiver(AKey, AReceiver, AValue));
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AKey, AReceiver], AValue) then
+    Exit(False);
+  if Target.TryGetOwnByKey(AKey, P) and not P.Configurable then
+  begin
+    if (not P.IsAccessor) and (not P.Writable) and (not JsSameValue(P.Value, AValue)) then
+      Exit(GpJsTypeError('Proxy get changed the value of a fixed property'));
+    if P.IsAccessor and P.Getter.IsUndefined and not AValue.IsUndefined then
+      Exit(GpJsTypeError('Proxy get returned a value for a getterless fixed property'));
+  end;
+  Result := not GpJsHasPendingThrow;
+end;
+
+function TJsProxy.SetWithReceiver(const AKey, AValue, AReceiver: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+  P: TGpJsProperty;
+begin
+  if not GetTrap('set', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.SetWithReceiver(AKey, AValue, AReceiver));
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AKey, AValue, AReceiver], Ret) or not Ret.ToBoolean then
+    Exit(False);
+  if Target.TryGetOwnByKey(AKey, P) and not P.Configurable then
+  begin
+    if (not P.IsAccessor) and (not P.Writable) and (not JsSameValue(P.Value, AValue)) then
+      Exit(GpJsTypeError('Proxy set cannot change a fixed property'));
+    if P.IsAccessor and P.Setter.IsUndefined then
+      Exit(GpJsTypeError('Proxy set cannot write to a setterless fixed property'));
+  end;
+  Result := not GpJsHasPendingThrow;
+end;
+
+function TJsProxy.HasByKey(const AKey: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+  P: TGpJsProperty;
+begin
+  if not GetTrap('has', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.HasByKey(AKey));
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AKey], Ret) then
+    Exit(False);
+  if Ret.ToBoolean then
+    Exit(True);
+  if Target.TryGetOwnByKey(AKey, P) and
+    (not P.Configurable or not Target.IsExtensible) then
+    Exit(GpJsTypeError('Proxy has cannot hide the target property'));
+  Result := False;
+end;
+
+function TJsProxy.DeleteProperty(const AKey: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+  P: TGpJsProperty;
+begin
+  if not GetTrap('deleteProperty', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.DeleteProperty(AKey));
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AKey], Ret) or not Ret.ToBoolean then
+    Exit(False);
+  if Target.TryGetOwnByKey(AKey, P) and
+    (not P.Configurable or not Target.IsExtensible) then
+    Exit(GpJsTypeError('Proxy deleteProperty cannot hide the target property'));
+  Result := not GpJsHasPendingThrow;
+end;
+
+function TJsProxy.DeleteByKey(const AKey: TGpJsValue): Boolean;
+begin
+  Result := DeleteProperty(AKey);
+end;
+
+function TJsProxy.TryGetOwnByKey(const AKey: TGpJsValue;
+  out PropertyValue: TGpJsProperty): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+  Current: TGpJsProperty;
+  Desc: TGpJsPropertyDescriptor;
+  Present, Extensible: Boolean;
+begin
+  if not GetTrap('getOwnPropertyDescriptor', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.TryGetOwnByKey(AKey, PropertyValue));
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AKey], Ret) then
+    Exit(False);
+  if not (Ret.IsUndefined or Ret.IsObject) then
+    Exit(GpJsTypeError('Proxy descriptor trap must return an object or undefined'));
+  Present := Target.TryGetOwnByKey(AKey, Current);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if Ret.IsUndefined then
+  begin
+    if Present and (not Current.Configurable or not Target.IsExtensible) then
+      GpJsTypeError('Proxy descriptor trap cannot hide the target property');
+    Exit(False);
+  end;
+  Extensible := Target.IsExtensible;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if not ToDescriptor(Ret, Desc) then
+    Exit(GpJsTypeError('Invalid Proxy property descriptor'));
+  Desc := CompleteDescriptor(Desc);
+  if not JsValidateDefine(Current, Present, Desc, Desc.HasValue, Desc.HasGet,
+    Extensible, PropertyValue) then
+    Exit(GpJsTypeError('Proxy returned an incompatible property descriptor'));
+  if not Desc.Configurable and
+    (not Present or Current.Configurable or
+     (Desc.HasValue and not Desc.Writable and not Current.IsAccessor and Current.Writable)) then
+    Exit(GpJsTypeError('Proxy reported a fixed property that does not match the target'));
+  Result := True;
+end;
+
+function TJsProxy.TryDefineOwnByKey(const AKey: TGpJsValue;
+  const Desc: TGpJsPropertyDescriptor): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+  Current, Ignored: TGpJsProperty;
+  Present, Extensible: Boolean;
+  Proto: IGpJsObject;
+begin
+  if not GetTrap('defineProperty', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.TryDefineOwnByKey(AKey, Desc));
+  Proto := GpJsCurrentIntrinsicPrototype('Object');
+  if Proto = nil then
+    Proto := FBuiltins.ObjectPrototype;
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), AKey,
+     MakePartialDescriptorObject(Proto, Desc)], Ret) or not Ret.ToBoolean then
+    Exit(False);
+  Present := Target.TryGetOwnByKey(AKey, Current);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  Extensible := Target.IsExtensible;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if not JsValidateDefine(Current, Present, Desc, Desc.HasValue or Desc.HasWritable,
+    Desc.HasGet or Desc.HasSet, Extensible, Ignored) then
+    Exit(GpJsTypeError('Proxy accepted an incompatible property descriptor'));
+  if Desc.HasConfigurable and not Desc.Configurable and (not Present or Current.Configurable) then
+    Exit(GpJsTypeError('Proxy cannot report a new non-configurable property'));
+  if Present and not Current.Configurable and not Current.IsAccessor and Current.Writable and
+    Desc.HasWritable and not Desc.Writable then
+    Exit(GpJsTypeError('Proxy cannot report a writable target property as read-only'));
+  Result := True;
+end;
+
+function TJsProxy.OwnKeys: TArray<TGpJsValue>;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret, Key: TGpJsValue;
+  Keys, TargetKeys: TArray<TGpJsValue>;
+  Seen: TDictionary<string, Byte>;
+  Extensible, MissingRequired: Boolean;
+  P: TGpJsProperty;
+  function KeyId(const AKey: TGpJsValue): string;
+  begin
+    if AKey.IsSymbol then
+      Result := '#' + IntToStr(AKey.SymbolId)
+    else
+      Result := ':' + AKey.StringValue;
+  end;
+begin
+  Result := nil;
+  if not GetTrap('ownKeys', Dispatch, Target, Handler, Trap) then
+    Exit;
+  if Trap.IsNullish then
+    Exit(Target.OwnKeys);
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target)], Ret) or not ReadArrayLike(Ret, Keys, True) then
+    Exit;
+  Seen := TDictionary<string, Byte>.Create;
+  try
+    for Key in Keys do
+      if not Seen.TryAdd(KeyId(Key), 0) then
+      begin
+        GpJsTypeError('Proxy ownKeys returned a duplicate key');
+        Exit;
+      end;
+    Extensible := Target.IsExtensible;
+    if GpJsHasPendingThrow then
+      Exit;
+    TargetKeys := Target.OwnKeys;
+    if GpJsHasPendingThrow then
+      Exit;
+    MissingRequired := False;
+    for Key in TargetKeys do
+    begin
+      var Fixed := Target.TryGetOwnByKey(Key, P) and not P.Configurable;
+      if GpJsHasPendingThrow then
+        Exit;
+      if (Fixed or not Extensible) and not Seen.ContainsKey(KeyId(Key)) then
+        MissingRequired := True;
+    end;
+    if MissingRequired then
+    begin
+      GpJsTypeError('Proxy ownKeys omitted a required target key');
+      Exit;
+    end;
+    if not Extensible and (Length(Keys) <> Length(TargetKeys)) then
+    begin
+      GpJsTypeError('Proxy ownKeys added a key to a non-extensible target');
+      Exit;
+    end;
+    Result := Keys;
+  finally
+    Seen.Free;
+  end;
+end;
+
+function TJsProxy.GetPrototype: IGpJsObject;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+begin
+  Result := nil;
+  if not GetTrap('getPrototypeOf', Dispatch, Target, Handler, Trap) then
+    Exit;
+  if Trap.IsNullish then
+    Exit(Target.Prototype);
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target)], Ret) then
+    Exit;
+  if not Ret.IsNull and not TryAsObj(Ret, Result) then
+    GpJsTypeError('Proxy getPrototypeOf must return an object or null')
+  else if not Target.IsExtensible and not GpJsHasPendingThrow and
+    (Target.Prototype <> Result) then
+    GpJsTypeError('Proxy getPrototypeOf cannot change the prototype of a non-extensible target');
+end;
+
+function TJsProxy.TrySetPrototype(const APrototype: IGpJsObject): Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Proto, Ret: TGpJsValue;
+begin
+  if not GetTrap('setPrototypeOf', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.TrySetPrototype(APrototype));
+  if APrototype = nil then
+    Proto := TGpJsValue.MakeNull
+  else
+    Proto := TGpJsValue.MakeObject(APrototype);
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target), Proto], Ret) or not Ret.ToBoolean then
+    Exit(False);
+  if not Target.IsExtensible and not GpJsHasPendingThrow and
+    (Target.Prototype <> APrototype) then
+    Exit(GpJsTypeError('Proxy setPrototypeOf cannot change the prototype of a non-extensible target'));
+  Result := not GpJsHasPendingThrow;
+end;
+
+function TJsProxy.IsExtensible: Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+begin
+  if not GetTrap('isExtensible', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.IsExtensible);
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target)], Ret) then
+    Exit(False);
+  Result := Target.IsExtensible;
+  if Result <> Ret.ToBoolean then
+    Exit(GpJsTypeError('Proxy isExtensible must report the extensibility of its target'));
+end;
+
+function TJsProxy.PreventExtensions: Boolean;
+var
+  Target, Handler: IGpJsObject;
+  Trap: TGpJsValue;
+  Dispatch: TJsProxyDispatch;
+  Ret: TGpJsValue;
+begin
+  if not GetTrap('preventExtensions', Dispatch, Target, Handler, Trap) then
+    Exit(False);
+  if Trap.IsNullish then
+    Exit(Target.PreventExtensions);
+  if not CallValue(Trap, TGpJsValue.MakeObject(Handler),
+    [TGpJsValue.MakeObject(Target)], Ret) or not Ret.ToBoolean then
+    Exit(False);
+  if Target.IsExtensible then
+    Exit(GpJsTypeError('Proxy preventExtensions cannot leave its target extensible'));
+  Result := not GpJsHasPendingThrow;
+end;
+
+function TJsProxy.IsArrayBrand: Boolean;
+var
+  Target: IGpJsObject;
+begin
+  Result := Snapshot(Target) and Target.IsArrayBrand;
+end;
+
+function TGpJsBuiltins.MakeProxy(const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+var
+  Target, Handler: IGpJsObject;
+begin
+  AResult := TGpJsValue.MakeUndefined;
+  if not TryAsObj(ArgAt(AArgs, 0), Target) or not TryAsObj(ArgAt(AArgs, 1), Handler) then
+    Exit(GpJsTypeError('Proxy target and handler must be objects'));
+  AResult := TGpJsValue.MakeObject(TJsProxy.Create(Self, Target, Handler));
+  Result := True;
+end;
+
+procedure TGpJsBuiltins.BuildReflection(out AReflect, AProxy: TGpJsValue);
+type
+  TOperation = (roApply, roConstruct, roDefine, roDelete, roGet, roDescriptor,
+    roGetProto, roHas, roExtensible, roKeys, roPrevent, roSet, roSetProto);
+const
+  Names: array[TOperation] of string = ('apply', 'construct', 'defineProperty',
+    'deleteProperty', 'get', 'getOwnPropertyDescriptor', 'getPrototypeOf',
+    'has', 'isExtensible', 'ownKeys', 'preventExtensions', 'set', 'setPrototypeOf');
+  Lengths: array[TOperation] of Integer = (3, 2, 3, 2, 2, 2, 1, 2, 1, 1, 1, 3, 2);
+var
+  ReflectObj: IGpJsObject;
+  Operation: TOperation;
+  ProxyCtor: TGpJsNativeFunction;
+
+  procedure InstallMethod(const AOperation: TOperation);
+  begin
+    DefMethod(ReflectObj, Names[AOperation],
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      var
+        Value, Key, Receiver, NewTarget: TGpJsValue;
+        Target, Proto: IGpJsObject;
+        Func, NtFunc: TGpJsFunction;
+        Items: TArray<TGpJsValue>;
+        Desc: TGpJsPropertyDescriptor;
+        P: TGpJsProperty;
+        Accepted: Boolean;
+      begin
+        AResult := TGpJsValue.MakeUndefined;
+        Value := ArgAt(AArgs, 0);
+        if AOperation in [roApply, roConstruct] then
+        begin
+          if not TryAsFunc(Value, Func) then
+            Exit(GpJsTypeError('Reflect target is not callable'));
+          if AOperation = roApply then
+          begin
+            if not ReadArrayLike(ArgAt(AArgs, 2), Items) then
+              Exit(False);
+            Exit(TGpJsEvaluator.CallFunction(Func, ArgAt(AArgs, 1), Items, AResult));
+          end;
+          NewTarget := Value;
+          if Length(AArgs) >= 3 then
+            NewTarget := AArgs[2];
+          if not Func.IsConstructor or not TryAsFunc(NewTarget, NtFunc) or
+            not NtFunc.IsConstructor then
+            Exit(GpJsTypeError('Reflect.construct requires constructors'));
+          if not ReadArrayLike(ArgAt(AArgs, 1), Items) then
+            Exit(False);
+          Exit(TGpJsEvaluator.ConstructWithNewTarget(Value, NewTarget, Items, AResult));
+        end;
+
+        if not TryAsObj(Value, Target) then
+          Exit(GpJsTypeError('Reflect target must be an object'));
+        if AOperation in [roDefine, roDelete, roGet, roDescriptor, roHas, roSet] then
+          if not JsToPropertyKey(ArgAt(AArgs, 1), Key) then
+            Exit(False);
+        Accepted := False;
+        case AOperation of
+          roDefine:
+            begin
+              if not ToDescriptor(ArgAt(AArgs, 2), Desc) then
+                Exit(GpJsTypeError('Invalid property descriptor'));
+              Accepted := Target.TryDefineOwnByKey(Key, Desc);
+            end;
+          roDelete: Accepted := Target.DeleteProperty(Key);
+          roGet:
+            begin
+              Receiver := Value;
+              if Length(AArgs) >= 3 then
+                Receiver := AArgs[2];
+              Target.GetWithReceiver(Key, Receiver, AResult);
+              Exit(not GpJsHasPendingThrow);
+            end;
+          roDescriptor:
+            begin
+              if Target.TryGetOwnByKey(Key, P) then
+                AResult := MakeDescriptorObject(Self.FObjectProto, P);
+              Exit(not GpJsHasPendingThrow);
+            end;
+          roGetProto:
+            begin
+              Proto := Target.Prototype;
+              if Proto = nil then
+                AResult := TGpJsValue.MakeNull
+              else
+                AResult := TGpJsValue.MakeObject(Proto);
+              Exit(not GpJsHasPendingThrow);
+            end;
+          roHas: Accepted := Target.HasByKey(Key);
+          roExtensible: Accepted := Target.IsExtensible;
+          roKeys:
+            begin
+              Items := Target.OwnKeys;
+              if GpJsHasPendingThrow then
+                Exit(False);
+              AResult := Self.MakeArrayValue(Items);
+              Exit(True);
+            end;
+          roPrevent: Accepted := Target.PreventExtensions;
+          roSet:
+            begin
+              Receiver := Value;
+              if Length(AArgs) >= 4 then
+                Receiver := AArgs[3];
+              Accepted := Target.SetWithReceiver(Key, ArgAt(AArgs, 2), Receiver);
+            end;
+          roSetProto:
+            begin
+              Value := ArgAt(AArgs, 1);
+              if not Value.IsNull and not TryAsObj(Value, Proto) then
+                Exit(GpJsTypeError('Prototype must be an object or null'));
+              Accepted := Target.TrySetPrototype(Proto);
+            end;
+        end;
+        AResult := TGpJsValue.MakeBoolean(Accepted);
+        Result := not GpJsHasPendingThrow;
+      end, Lengths[AOperation]);
+  end;
+
+begin
+  ReflectObj := NewPlainObject(FObjectProto);
+  ReflectObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'), TGpJsValue.MakeString('Reflect'),
+    False, False, True);
+  for Operation := Low(TOperation) to High(TOperation) do
+    InstallMethod(Operation);
+  AReflect := TGpJsValue.MakeObject(ReflectObj);
+
+  AProxy := NativeVal('Proxy',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      Result := GpJsTypeError('Proxy constructor requires new');
+    end, 2, True, FFunctionProto);
+  ProxyCtor := AProxy.ObjectValue as TGpJsNativeFunction;
+  ProxyCtor.SetConstructImpl(
+    function(const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      Result := Self.MakeProxy(AArgs, AResult);
+    end);
+  DefMethod(ProxyCtor, 'revocable',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    var
+      ProxyValue: TGpJsValue;
+      Pair: IGpJsObject;
+      Revoker: IGpJsObject;
+    begin
+      if not Self.MakeProxy(AArgs, ProxyValue) then
+        Exit(False);
+      Revoker := TJsProxyRevoker.Create('', nil);
+      Revoker.TrySetPrototype(Self.FFunctionProto);
+      Revoker.SetInternalValue(ProxyValue);
+      Pair := NewPlainObject(Self.FObjectProto);
+      DefData(Pair, 'proxy', ProxyValue, True, True, True);
+      DefData(Pair, 'revoke', TGpJsValue.MakeObject(Revoker), True, True, True);
+      AResult := TGpJsValue.MakeObject(Pair);
+      Result := True;
+    end, 2);
+end;
+
 function FreezeSealObject(const AObj: IGpJsObject;
   const AFreeze: Boolean): Boolean;
 var
-  Names: TArray<string>;
-  Syms: TArray<TGpJsValue>;
+  Keys: TArray<TGpJsValue>;
   P: TGpJsProperty;
   Desc: TGpJsPropertyDescriptor;
-  N: string;
-  S: TGpJsValue;
+  Key: TGpJsValue;
 begin
-  AObj.SetExtensible(False);
-  Names := AObj.PropertyNames;
-  for N in Names do
-    if AObj.TryGetOwn(N, P) then
+  if not AObj.PreventExtensions then
+    Exit(False);
+  Keys := AObj.OwnKeys;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  for Key in Keys do
+  begin
+    Desc := Default(TGpJsPropertyDescriptor);
+    Desc.HasConfigurable := True;
+    if AFreeze then
     begin
-      Desc := Default(TGpJsPropertyDescriptor);
-      Desc.HasConfigurable := True;
-      if AFreeze and (not P.IsAccessor) then
+      if not AObj.TryGetOwnByKey(Key, P) then
       begin
-        Desc.HasWritable := True;
-        Desc.Writable := False;
+        if GpJsHasPendingThrow then
+          Exit(False);
+        Continue;
       end;
-      AObj.TryDefineOwnProperty(N, Desc);
+      Desc.HasWritable := not P.IsAccessor;
     end;
-  Syms := AObj.OwnSymbolKeys;
-  for S in Syms do
-    if AObj.TryGetOwnByKey(S, P) then
-    begin
-      Desc := Default(TGpJsPropertyDescriptor);
-      Desc.HasConfigurable := True;
-      if AFreeze and (not P.IsAccessor) then
-      begin
-        Desc.HasWritable := True;
-        Desc.Writable := False;
-      end;
-      AObj.TryDefineOwnByKey(S, Desc);
-    end;
+    if not AObj.TryDefineOwnByKey(Key, Desc) then
+      Exit(False);
+  end;
   Result := True;
 end;
 
 function IsFrozenSealed(const AObj: IGpJsObject;
   const AFreeze: Boolean): Boolean;
 var
-  Names: TArray<string>;
-  Syms: TArray<TGpJsValue>;
+  Keys: TArray<TGpJsValue>;
   P: TGpJsProperty;
-  N: string;
-  S: TGpJsValue;
+  Key: TGpJsValue;
 begin
-  Result := not AObj.IsExtensible;
-  if not Result then
-    Exit;
-  Names := AObj.PropertyNames;
-  for N in Names do
-    if AObj.TryGetOwn(N, P) then
-    begin
-      if P.Configurable then
-        Exit(False);
-      if AFreeze and (not P.IsAccessor) and P.Writable then
-        Exit(False);
-    end;
-  Syms := AObj.OwnSymbolKeys;
-  for S in Syms do
-    if AObj.TryGetOwnByKey(S, P) then
-    begin
-      if P.Configurable then
-        Exit(False);
-      if AFreeze and (not P.IsAccessor) and P.Writable then
-        Exit(False);
-    end;
+  if AObj.IsExtensible or GpJsHasPendingThrow then
+    Exit(False);
+  Keys := AObj.OwnKeys;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  for Key in Keys do
+  begin
+    if AObj.TryGetOwnByKey(Key, P) and
+      (P.Configurable or (AFreeze and not P.IsAccessor and P.Writable)) then
+      Exit(False);
+    if GpJsHasPendingThrow then
+      Exit(False);
+  end;
+  Result := True;
 end;
 
 procedure SetLengthProp(const AObj: IGpJsObject; const ALen: Int64);
@@ -712,62 +1513,77 @@ begin
   SetProp(AObj, 'length', TGpJsValue.MakeNumber(ALen));
 end;
 
-// 44.f completion: ArrayCreate via @@species (spec
-// ArraySpeciesCreate): this.constructor[Symbol.species](Array),
-// falling back to a plain branded array.
+function CreateSpeciesArray(const B: TGpJsBuiltins;
+  const AThisObj: IGpJsObject; const ALength: Int64; out AObj: IGpJsObject): Boolean;
+var
+  CtorVal, SpeciesVal, ResVal: TGpJsValue;
+  CtorObj: IGpJsObject;
+  IsArray: Boolean;
+begin
+  IsArray := (AThisObj <> nil) and AThisObj.IsArrayBrand;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if IsArray then
+  begin
+    if not AThisObj.TryGet('constructor', CtorVal) and GpJsHasPendingThrow then
+      Exit(False);
+    if TryAsObj(CtorVal, CtorObj) then
+    begin
+      if not CtorObj.TryGetByKey(GpJsWellKnownSymbol('species'), SpeciesVal) and
+        GpJsHasPendingThrow then
+        Exit(False);
+      CtorVal := SpeciesVal;
+      if CtorVal.IsNull then
+        CtorVal := TGpJsValue.MakeUndefined;
+    end;
+    if not CtorVal.IsUndefined then
+      Exit(TGpJsEvaluator.Construct(CtorVal, [TGpJsValue.MakeNumber(ALength)], ResVal)
+        and TryAsObj(ResVal, AObj));
+  end;
+  if ALength > 4294967295 then
+    Exit(B.FailWithError('RangeError', 'Invalid array length'));
+  AObj := NewPlainObject(B.ArrayPrototype);
+  AObj.SetArrayBrand(True);
+  Result := AObj.DefineOwnProperty('length', TGpJsValue.MakeNumber(ALength),
+    True, False, False);
+end;
+
 function SpeciesArrayResult(const B: TGpJsBuiltins;
   const AThisObj: IGpJsObject; const AItems: TArray<TGpJsValue>;
   out AResult: TGpJsValue): Boolean;
 var
   Obj: IGpJsObject;
-  CtorVal, SpeciesVal, ResVal: TGpJsValue;
-  CtorObj: IGpJsObject;
-  SF: TGpJsFunction;
   I: Integer;
 begin
   AResult := TGpJsValue.MakeUndefined;
-  Result := True;
-  Obj := nil;
-  if (AThisObj <> nil) and AThisObj.TryGet('constructor', CtorVal) and
-    CtorVal.IsObject and TryAsObj(CtorVal, CtorObj) then
-  begin
-    if CtorObj.TryGetByKey(GpJsWellKnownSymbol('species'), SpeciesVal) and
-      (not SpeciesVal.IsUndefined) and (not SpeciesVal.IsNull) then
-    begin
-      if not TryAsFunc(SpeciesVal, SF) then
-        Exit(False);
-      if not TGpJsEvaluator.CallFunction(SF, CtorVal,
-        TArray<TGpJsValue>.Create(TGpJsValue.MakeObject(B.ArrayConstructor)), ResVal) then
-        Exit(False);
-      if not TryAsObj(ResVal, Obj) then
-        Exit(False);
-    end;
-  end;
-  if Obj = nil then
-  begin
-    Obj := NewPlainObject(B.ArrayPrototype);
-    Obj.SetArrayBrand(True);
-  end;
+  if not CreateSpeciesArray(B, AThisObj, Length(AItems), Obj) then
+    Exit(False);
   for I := 0 to High(AItems) do
-    Obj.SetProperty(IntToStr(I), AItems[I]);
-  Obj.DefineOwnProperty('length',
-    TGpJsValue.MakeNumber(Length(AItems)), True, False, False);
+    if not Obj.DefineOwnProperty(IntToStr(I), AItems[I], True, True, True) then
+      Exit(False);
   AResult := TGpJsValue.MakeObject(Obj);
+  Result := True;
 end;
 
-function MakeArrayVal(const B: TGpJsBuiltins;
+function MakeArrayFromList(const AProto: IGpJsObject;
   const AItems: TArray<TGpJsValue>): TGpJsValue;
 var
   Obj: IGpJsObject;
   I: Integer;
 begin
-  Obj := NewPlainObject(B.ArrayPrototype);
+  Obj := NewPlainObject(AProto);
   Obj.SetArrayBrand(True);
   for I := 0 to High(AItems) do
-    Obj.SetProperty(IntToStr(I), AItems[I]);
+    Obj.DefineOwnProperty(IntToStr(I), AItems[I], True, True, True);
   Obj.DefineOwnProperty('length', TGpJsValue.MakeNumber(Length(AItems)),
     True, False, False);
   Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function MakeArrayVal(const B: TGpJsBuiltins;
+  const AItems: TArray<TGpJsValue>): TGpJsValue;
+begin
+  Result := MakeArrayFromList(B.ArrayPrototype, AItems);
 end;
 
 type
@@ -1151,6 +1967,8 @@ class procedure TGpJsBuiltins.Install(const AHeap: TGpJsGCHeap;
   out ABuiltins: TGpJsBuiltins);
 var
   PrevHeap: TGpJsGCHeap;
+  PrevProto: IGpJsObject;
+  PrevScope: IGpJsScope;
 begin
   ABuiltins := TGpJsBuiltins.Create;
   ABuiltins.FSymbolKeys := TDictionary<string, TGpJsValue>.Create;
@@ -1158,10 +1976,15 @@ begin
   ABuiltins.FEventLoop := AHeap.EventLoop;
   ABuiltins.FGlobalScope := AScope;
   PrevHeap := GpJsPushGCHeap(AHeap);
+  PrevProto := GFunctionProto;
+  PrevScope := GInstallingScope;
+  GInstallingScope := AScope;
   try
     ABuiltins.Build;
     ABuiltins.InstallGlobals(AScope, AGlobalObject);
   finally
+    GInstallingScope := PrevScope;
+    GFunctionProto := PrevProto;
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
@@ -1180,7 +2003,7 @@ begin
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
-    end, 0);
+    end, 0, FGlobalScope);
   FFunctionProto := FnProtoObj;
   GFunctionProto := FnProtoObj;
   FnCtorObj := TGpJsNativeFunction.Create('Function',
@@ -1218,8 +2041,14 @@ begin
           'Failed to parse function parameters or body');
         Exit;
       end;
+      if GpJsNativeNewTarget.IsObject then
+      begin
+        var Receiver: IGpJsObject;
+        if TryAsObj(AThis, Receiver) then
+          Fn.TrySetPrototype(Receiver.Prototype);
+      end;
       AResult := TGpJsValue.MakeObject(Fn);
-    end, 1);
+    end, 1, FGlobalScope);
   FnCtorObj.SetConstructible(True);
   FFunctionCtor := FnCtorObj;
   FnCtorObj.TrySetPrototype(FFunctionProto);
@@ -1232,10 +2061,15 @@ begin
       out AResult: TGpJsValue): Boolean
     var
       V: TGpJsValue;
-      O: IGpJsObject;
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
+      if GpJsNativeNewTarget.IsObject and
+        not JsSameValue(GpJsNativeNewTarget, TGpJsValue.MakeObject(Self.FObjectCtor)) then
+      begin
+        AResult := AThis;
+        Exit;
+      end;
       V := ArgAt(AArgs, 0);
       if V.IsObject then
       begin
@@ -1244,14 +2078,14 @@ begin
       end;
       if V.IsNullish then
       begin
-        if TryAsObj(AThis, O) and (O.Prototype = Self.FObjectProto) then
+        if GpJsNativeNewTarget.IsObject then
           AResult := AThis
         else
           AResult := TGpJsValue.MakeObject(NewPlainObject(Self.FObjectProto));
         Exit;
       end;
       Result := ToObjectVal(Self, V, AResult);
-    end, 1);
+    end, 1, FGlobalScope);
   ObjCtorObj.SetConstructible(True);
   FObjectCtor := ObjCtorObj;
   ObjCtorObj.TrySetPrototype(FFunctionProto);
@@ -1276,14 +2110,19 @@ function ProtoChainHas(const AObj: IGpJsObject;
   const AProto: IGpJsObject): Boolean;
 var
   Node: IGpJsObject;
+  Depth: Integer;
 begin
   Result := False;
   Node := AObj.Prototype;
+  Depth := 0;
   while Node <> nil do
   begin
     if Node = AProto then
       Exit(True);
     Node := Node.Prototype;
+    Inc(Depth);
+    if Depth > 4096 then
+      Exit(GpJsTypeError('Prototype chain exceeds the engine limit'));
   end;
 end;
 
@@ -1328,7 +2167,6 @@ begin
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
     var
-      S: string;
       Ov: TGpJsValue;
       O: IGpJsObject;
       Tag: TGpJsValue;
@@ -1354,21 +2192,21 @@ begin
       Brand := '';
       if O <> nil then
       begin
-        // Get(@@toStringTag): a throwing getter is abrupt; a
-        // non-string tag falls back to the internal-slot brand.
-        if O.TryGetByKey(GpJsWellKnownSymbol('toStringTag'), Tag) then
-        begin
-          if Tag.IsString then
-            Brand := Tag.StringValue;
-        end
-        else if GpJsHasPendingThrow then
+        var IsArray := O.IsArrayBrand;
+        if GpJsHasPendingThrow then
           Exit(False);
-        if Brand = '' then
+        if O.TryGetByKey(GpJsWellKnownSymbol('toStringTag'), Tag) and Tag.IsString then
+          Brand := Tag.StringValue
+        else
         begin
-          if O.IsArrayBrand then
+          if GpJsHasPendingThrow then
+            Exit(False);
+          if IsArray then
             Brand := 'Array'
           else if TryAsFunc(Ov, F) then
             Brand := 'Function'
+          else if O is TJsProxy then
+            Brand := 'Object'
           else if O.GetInternalData is TJsErrorData then
             Brand := 'Error'
           else if ProtoChainHas(O, Self.FDateProto) then
@@ -1431,7 +2269,7 @@ begin
       // HasOwnProperty on the boxed temporary for named keys.
       var OwnProp: TGpJsProperty;
       AResult := TGpJsValue.MakeBoolean(O.TryGetOwnByKey(Key, OwnProp));
-      Result := True;
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(ProtoObj, 'isPrototypeOf',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -1447,16 +2285,8 @@ begin
       V := ArgAt(AArgs, 0);
       if not TryAsObj(V, Node) then
         Exit;
-      Node := Node.Prototype;
-      while Node <> nil do
-      begin
-        if Node = O then
-        begin
-          AResult := TGpJsValue.MakeBoolean(True);
-          Exit;
-        end;
-        Node := Node.Prototype;
-      end;
+      AResult := TGpJsValue.MakeBoolean(ProtoChainHas(Node, O));
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(ProtoObj, 'propertyIsEnumerable',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -1477,6 +2307,7 @@ begin
         Exit(False);
       if TryAsObj(Ov, O) and O.TryGetOwnByKey(Key, P) then
         AResult := TGpJsValue.MakeBoolean(P.Enumerable);
+      Result := not GpJsHasPendingThrow;
     end, 1);
   // Object.prototype.__proto__ accessor.
   ProtoObj.DefineAccessorProperty('__proto__',
@@ -1484,12 +2315,15 @@ begin
       function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
         out AResult: TGpJsValue): Boolean
       var
-        O: IGpJsObject;
+        O, Proto: IGpJsObject;
       begin
         AResult := TGpJsValue.MakeNull;
-        Result := TryAsObj(AThis, O);
-        if Result and (O.Prototype <> nil) then
-          AResult := TGpJsValue.MakeObject(O.Prototype);
+        if not TryAsObj(AThis, O) then
+          Exit(False);
+        Proto := O.Prototype;
+        if Proto <> nil then
+          AResult := TGpJsValue.MakeObject(Proto);
+        Result := not GpJsHasPendingThrow;
       end, 0),
     NativeVal('set __proto__',
       function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -1616,32 +2450,32 @@ begin
         Exit(False);
       if O.TryGetOwnByKey(Key, P) then
         AResult := MakeDescriptorObject(Self.FObjectProto, P);
+      Result := not GpJsHasPendingThrow;
     end, 2);
   DefMethod(OCtor, 'getOwnPropertyDescriptors',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
     var
       O, OutObj: IGpJsObject;
-      Names: TArray<string>;
-      Syms: TArray<TGpJsValue>;
+      Keys: TArray<TGpJsValue>;
       P: TGpJsProperty;
-      N: string;
-      S: TGpJsValue;
+      Key: TGpJsValue;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
       OutObj := NewPlainObject(Self.FObjectProto);
-      Names := O.PropertyNames;
-      for N in Names do
-        if O.TryGetOwn(N, P) then
-          OutObj.DefineOwnProperty(N,
+      Keys := O.OwnKeys;
+      if GpJsHasPendingThrow then
+        Exit(False);
+      for Key in Keys do
+      begin
+        if O.TryGetOwnByKey(Key, P) then
+          OutObj.DefineOwnByKey(Key,
             MakeDescriptorObject(Self.FObjectProto, P), True, True, True);
-      Syms := O.OwnSymbolKeys;
-      for S in Syms do
-        if O.TryGetOwnByKey(S, P) then
-          OutObj.DefineOwnByKey(S,
-            MakeDescriptorObject(Self.FObjectProto, P), True, True, True);
+        if GpJsHasPendingThrow then
+          Exit(False);
+      end;
       AResult := TGpJsValue.MakeObject(OutObj);
       Result := True;
     end, 1);
@@ -1658,6 +2492,8 @@ begin
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
       Names := O.PropertyNames;
+      if GpJsHasPendingThrow then
+        Exit(False);
       SetLength(Items, Length(Names));
       for I := 0 to High(Names) do
         Items[I] := TGpJsValue.MakeString(Names[I]);
@@ -1673,7 +2509,10 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
-      AResult := MakeArrayVal(Self, O.OwnSymbolKeys);
+      var Keys := O.OwnSymbolKeys;
+      if GpJsHasPendingThrow then
+        Exit(False);
+      AResult := MakeArrayVal(Self, Keys);
       Result := True;
     end, 1);
   DefMethod(OCtor, 'ownKeys',
@@ -1681,20 +2520,14 @@ begin
       out AResult: TGpJsValue): Boolean
     var
       O: IGpJsObject;
-      Names: TArray<string>;
       Items: TArray<TGpJsValue>;
-      I: Integer;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
-      Names := O.PropertyNames;
-      var Syms := O.OwnSymbolKeys;
-      SetLength(Items, Length(Names) + Length(Syms));
-      for I := 0 to High(Names) do
-        Items[I] := TGpJsValue.MakeString(Names[I]);
-      for I := 0 to High(Syms) do
-        Items[Length(Names) + I] := Syms[I];
+      Items := O.OwnKeys;
+      if GpJsHasPendingThrow then
+        Exit(False);
       AResult := MakeArrayVal(Self, Items);
       Result := True;
     end, 1);
@@ -1711,6 +2544,8 @@ begin
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
       Names := O.EnumerablePropertyNames;
+      if GpJsHasPendingThrow then
+        Exit(False);
       SetLength(Items, Length(Names));
       for I := 0 to High(Names) do
         Items[I] := TGpJsValue.MakeString(Names[I]);
@@ -1731,6 +2566,8 @@ begin
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
       Names := O.EnumerablePropertyNames;
+      if GpJsHasPendingThrow then
+        Exit(False);
       SetLength(Items, Length(Names));
       for I := 0 to High(Names) do
       begin
@@ -1756,6 +2593,8 @@ begin
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
       Names := O.EnumerablePropertyNames;
+      if GpJsHasPendingThrow then
+        Exit(False);
       SetLength(Items, Length(Names));
       for I := 0 to High(Names) do
       begin
@@ -1850,7 +2689,8 @@ begin
           // the temporary wrapper only for real strings staged
           // out (wrapper has internal value, no own indices);
           // named keys from objects flow through normally.
-          Target.SetByKey(Key, V);
+          if not Target.SetByKey(Key, V) then
+            Exit(False);
         end;
       end;
       AResult := TargetVal;
@@ -1860,14 +2700,15 @@ begin
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
     var
-      O: IGpJsObject;
+      O, Proto: IGpJsObject;
     begin
       AResult := TGpJsValue.MakeNull;
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
-      if O.Prototype <> nil then
-        AResult := TGpJsValue.MakeObject(O.Prototype);
-      Result := True;
+      Proto := O.Prototype;
+      if Proto <> nil then
+        AResult := TGpJsValue.MakeObject(Proto);
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(OCtor, 'setPrototypeOf',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -1926,7 +2767,8 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsObj(ArgAt(AArgs, 0), O) then
         Exit(False);
-      O.SetExtensible(False);
+      if not O.PreventExtensions then
+        Exit(False);
       AResult := ArgAt(AArgs, 0);
       Result := True;
     end, 1);
@@ -1940,6 +2782,7 @@ begin
       Result := True;
       if TryAsObj(ArgAt(AArgs, 0), O) then
         AResult := TGpJsValue.MakeBoolean(O.IsExtensible);
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(OCtor, 'freeze',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -1954,7 +2797,8 @@ begin
         Result := True;
         Exit;
       end;
-      FreezeSealObject(O, True);
+      if not FreezeSealObject(O, True) then
+        Exit(False);
       AResult := ArgAt(AArgs, 0);
       Result := True;
     end, 1);
@@ -1971,7 +2815,8 @@ begin
         Result := True;
         Exit;
       end;
-      FreezeSealObject(O, False);
+      if not FreezeSealObject(O, False) then
+        Exit(False);
       AResult := ArgAt(AArgs, 0);
       Result := True;
     end, 1);
@@ -1985,6 +2830,7 @@ begin
       Result := True;
       if TryAsObj(ArgAt(AArgs, 0), O) then
         AResult := TGpJsValue.MakeBoolean(IsFrozenSealed(O, True));
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(OCtor, 'isSealed',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -1996,6 +2842,7 @@ begin
       Result := True;
       if TryAsObj(ArgAt(AArgs, 0), O) then
         AResult := TGpJsValue.MakeBoolean(IsFrozenSealed(O, False));
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(OCtor, 'hasOwn',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -2086,55 +2933,41 @@ begin
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
     var
-      Target: TGpJsValue;
-      BoundThis: TGpJsValue;
       BoundArgs: TArray<TGpJsValue>;
-      I: Integer;
       BoundName: string;
-      BoundLen: Integer;
+      BoundLen: Double;
+      Target: TGpJsFunction;
+      Proto: IGpJsObject;
+      Prop: TGpJsProperty;
+      V: TGpJsValue;
+      Bound: IGpJsObject;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      Target := AThis;
-      var TgtFunc: TGpJsFunction;
-      if not TryAsFunc(Target, TgtFunc) then
+      if not TryAsFunc(AThis, Target) then
         Exit(False);
-      BoundThis := ArgAt(AArgs, 0);
-      BoundArgs := nil;
-      if Length(AArgs) > 1 then
+      Proto := Target.Prototype;
+      if GpJsHasPendingThrow then
+        Exit(False);
+      BoundArgs := Copy(AArgs, 1, MaxInt);
+      BoundLen := 0;
+      if Target.TryGetOwn('length', Prop) then
       begin
-        SetLength(BoundArgs, Length(AArgs) - 1);
-        for I := 1 to High(AArgs) do
-          BoundArgs[I - 1] := AArgs[I];
+        if Target.TryGet('length', V) and V.IsNumber and (V.Number > 0) then
+          if IsInfinite(V.Number) then
+            BoundLen := V.Number
+          else
+            BoundLen := Max(0.0, Int(V.Number) - Length(BoundArgs));
       end;
-      var TgtName := '';
-      var TgtLen := 0;
-      var TgtObj: IGpJsObject;
-      if TryAsObj(Target, TgtObj) then
-      begin
-        var NV: TGpJsValue;
-        if TgtObj.TryGet('name', NV) and NV.IsString then
-          TgtName := NV.StringValue;
-        if TgtObj.TryGet('length', NV) and NV.IsNumber then
-          TgtLen := Trunc(NV.Number);
-      end;
-      BoundName := 'bound ' + TgtName;
-      BoundLen := TgtLen - Length(BoundArgs);
-      if BoundLen < 0 then
-        BoundLen := 0;
-      AResult := NativeVal(BoundName,
-        function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
-          out AResult2: TGpJsValue): Boolean
-        var
-          All: TArray<TGpJsValue>;
-          I2: Integer;
-        begin
-          SetLength(All, Length(BoundArgs) + Length(AArgs2));
-          for I2 := 0 to High(BoundArgs) do
-            All[I2] := BoundArgs[I2];
-          for I2 := 0 to High(AArgs2) do
-            All[Length(BoundArgs) + I2] := AArgs2[I2];
-          Result := CallValue(Target, BoundThis, All, AResult2);
-        end, BoundLen);
+      if GpJsHasPendingThrow then
+        Exit(False);
+      BoundName := 'bound ';
+      if Target.TryGet('name', V) and V.IsString then
+        BoundName := BoundName + V.StringValue;
+      if GpJsHasPendingThrow then
+        Exit(False);
+      Bound := TJsBoundFunction.Create(AThis, ArgAt(AArgs, 0), BoundArgs, BoundName, BoundLen);
+      Bound.TrySetPrototype(Proto);
+      AResult := TGpJsValue.MakeObject(Bound);
       Result := True;
     end, 1);
   DefMethod(ProtoObj, 'toString',
@@ -2149,15 +2982,24 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if not TryAsFunc(AThis, FChk) then
         Exit(False);
+      if (FChk is TJsProxy) or (FChk is TJsBoundFunction) then
+      begin
+        AResult := TGpJsValue.MakeString('function () { [native code] }');
+        Exit(True);
+      end;
       Nm := '';
       if TryAsObj(AThis, O) and O.TryGet('name', NV) and NV.IsString then
         Nm := NV.StringValue;
       AResult := TGpJsValue.MakeString('function ' + Nm + '() { [native code] }');
       Result := True;
     end, 0);
-  // Function.prototype[Symbol.hasInstance] is the ordinary
-  // prototype walk the evaluator already performs for instanceof;
-  // no separate native is installed (staged).
+  ProtoObj.DefineOwnByKey(GpJsWellKnownSymbol('hasInstance'),
+    NativeVal('[Symbol.hasInstance]',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := GpJsOrdinaryHasInstance(AThis, ArgAt(AArgs, 0), AResult);
+      end, 1), False, False, False);
   ProtoObj.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
     TGpJsValue.MakeString('Function'), True, False, True);
 end;
@@ -2495,7 +3337,7 @@ begin
         S := ArgAt(AArgs, 0).ToJsString
       else if not JsToString(ArgAt(AArgs, 0), S) then
         Exit(False);
-      if IsFreshWrapperReceiver(AThis, Self.FStringProto) then
+      if GpJsNativeNewTarget.IsObject then
       begin
         var O: IGpJsObject;
         TryAsObj(AThis, O);
@@ -3645,7 +4487,7 @@ begin
       AResult := TGpJsValue.MakeUndefined;
       if Length(AArgs) = 0 then
       begin
-        if IsFreshWrapperReceiver(AThis, Self.FNumberProto) then
+        if GpJsNativeNewTarget.IsObject then
         begin
           var O: IGpJsObject;
           TryAsObj(AThis, O);
@@ -3671,7 +4513,7 @@ begin
         else
           Exit(False);
       end;
-      if IsFreshWrapperReceiver(AThis, Self.FNumberProto) then
+      if GpJsNativeNewTarget.IsObject then
       begin
         var O2: IGpJsObject;
         TryAsObj(AThis, O2);
@@ -3892,7 +4734,7 @@ begin
         B := False
       else
         B := ArgAt(AArgs, 0).ToBoolean;
-      if IsFreshCtorReceiver(AThis, Self.FBooleanProto, 'Boolean') then
+      if GpJsNativeNewTarget.IsObject then
       begin
         var O: IGpJsObject;
         TryAsObj(AThis, O);
@@ -3983,7 +4825,7 @@ begin
       Result := True;
       // 65.k: a fresh constructor receiver (incl. cross-realm
       // prototype) is the array to initialize.
-      if IsFreshCtorReceiver(AThis, Self.FArrayProto, 'Array') then
+      if GpJsNativeNewTarget.IsObject then
         TryAsObj(AThis, Obj)
       else
         Obj := NewPlainObject(Self.FArrayProto);
@@ -4018,7 +4860,7 @@ begin
     begin
       AResult := TGpJsValue.MakeBoolean(
         TryAsObj(ArgAt(AArgs, 0), O) and O.IsArrayBrand);
-      Result := True;
+      Result := not GpJsHasPendingThrow;
     end, 1);
   DefMethod(FArrayCtor, 'of',
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -4065,12 +4907,16 @@ begin
       end
       else if not CollectViaIterator(SrcVal, Items) then
       begin
+        if GpJsHasPendingThrow then
+          Exit(False);
         if TryAsObj(SrcVal, Obj) and ToLength(Obj, Len) then
         begin
+          if Len > MaxInt then
+            Exit(Self.FailWithError('RangeError', 'Array.from length exceeds the engine limit'));
           SetLength(Items, Len);
           for I := 0 to Len - 1 do
-            if not Obj.TryGet(IntToStr(I), Items[I]) then
-              Items[I] := TGpJsValue.MakeUndefined;
+            if not Obj.TryGet(IntToStr(I), Items[I]) and GpJsHasPendingThrow then
+              Exit(False);
         end
         else
           Exit(False);
@@ -4577,12 +5423,12 @@ begin
     function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
       out AResult: TGpJsValue): Boolean
     var
-      O: IGpJsObject;
+      O, Mapped: IGpJsObject;
       Len, I: Int64;
       Fn: TGpJsFunction;
       V, R: TGpJsValue;
       ThisArg: TGpJsValue;
-      Items: TArray<TGpJsValue>;
+      Key: string;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not ArrayReceiver(Self, AThis, O) then
@@ -4591,18 +5437,29 @@ begin
         Exit(False);
       if not ToLength(O, Len) then
         Exit(False);
+      if not CreateSpeciesArray(Self, O, Len, Mapped) then
+        Exit(False);
       ThisArg := ArgAt(AArgs, 1);
-      SetLength(Items, Len);
+      var Heap := GpJsCurrentGCHeap;
       for I := 0 to Len - 1 do
       begin
-        GetElem(O, I, V);
+        if (Heap <> nil) and Heap.ExecutionExpired then
+          Exit(False);
+        Key := IntToStr(I);
+        var Present := O.Has(Key);
+        if GpJsHasPendingThrow then
+          Exit(False);
+        if not Present then
+          Continue;
+        if not GetElem(O, I, V) then
+          Exit(False);
         if not TGpJsEvaluator.CallFunction(Fn, ThisArg,
           TArray<TGpJsValue>.Create(V, TGpJsValue.MakeNumber(I), AThis), R) then
           Exit(False);
-        Items[I] := R;
+        if not Mapped.DefineOwnProperty(Key, R, True, True, True) then
+          Exit(False);
       end;
-      if not SpeciesArrayResult(Self, O, Items, AResult) then
-      Exit(False);
+      AResult := TGpJsValue.MakeObject(Mapped);
       Result := True;
     end, 1);
   DefMethod(AP, 'filter',
@@ -4950,8 +5807,14 @@ begin
             Finish := Min(Len, Trunc(D));
         end;
       end;
+      var Heap := GpJsCurrentGCHeap;
       for I := Start to Finish - 1 do
-        O.SetProperty(IntToStr(I), FillVal);
+      begin
+        if (Heap <> nil) and Heap.ExecutionExpired then
+          Exit(False);
+        if not O.SetProperty(IntToStr(I), FillVal) then
+          Exit(False);
+      end;
       AResult := AThis;
       Result := True;
     end, 1);
@@ -5044,10 +5907,10 @@ begin
       out AResult: TGpJsValue): Boolean
     var
       O: IGpJsObject;
-      Len, From, ToPos, Finish, I, Count: Int64;
+      Len, From, ToPos, Finish, Count, Step: Int64;
       D: Double;
       V: TGpJsValue;
-      Snapshot: TArray<TGpJsValue>;
+      FromKey, ToKey: string;
     begin
       AResult := TGpJsValue.MakeUndefined;
       if not ArrayReceiver(Self, AThis, O) then
@@ -5064,9 +5927,9 @@ begin
         if not IsNan(D) then
         begin
           if D < 0 then
-            ToPos := Max(0, Len + Trunc(D))
+            ToPos := Len + ClampInt64(D, -Len, 0)
           else
-            ToPos := Min(Len, Trunc(D));
+            ToPos := ClampInt64(D, 0, Len);
         end;
       end;
       if (Length(AArgs) > 1) and (not ArgAt(AArgs, 1).IsUndefined) then
@@ -5076,9 +5939,9 @@ begin
         if not IsNan(D) then
         begin
           if D < 0 then
-            From := Max(0, Len + Trunc(D))
+            From := Len + ClampInt64(D, -Len, 0)
           else
-            From := Min(Len, Trunc(D));
+            From := ClampInt64(D, 0, Len);
         end;
       end;
       if (Length(AArgs) > 2) and (not ArgAt(AArgs, 2).IsUndefined) then
@@ -5088,22 +5951,39 @@ begin
         if not IsNan(D) then
         begin
           if D < 0 then
-            Finish := Max(0, Len + Trunc(D))
+            Finish := Len + ClampInt64(D, -Len, 0)
           else
-            Finish := Min(Len, Trunc(D));
+            Finish := ClampInt64(D, 0, Len);
         end;
       end;
       Count := Min(Len - ToPos, Finish - From);
-      if Count > 0 then
+      Step := 1;
+      if (From < ToPos) and (ToPos < From + Count) then
       begin
-        SetLength(Snapshot, Count);
-        for I := 0 to Count - 1 do
+        Step := -1;
+        From := From + Count - 1;
+        ToPos := ToPos + Count - 1;
+      end;
+      var Heap := GpJsCurrentGCHeap;
+      while Count > 0 do
+      begin
+        if (Heap <> nil) and Heap.ExecutionExpired then
+          Exit(False);
+        FromKey := IntToStr(From);
+        ToKey := IntToStr(ToPos);
+        var Present := O.Has(FromKey);
+        if GpJsHasPendingThrow then
+          Exit(False);
+        if Present then
         begin
-          GetElem(O, From + I, V);
-          Snapshot[I] := V;
-        end;
-        for I := 0 to Count - 1 do
-          O.SetProperty(IntToStr(ToPos + I), Snapshot[I]);
+          if not GetElem(O, From, V) or not O.SetProperty(ToKey, V) then
+            Exit(False);
+        end
+        else if not O.DeleteProperty(TGpJsValue.MakeString(ToKey)) then
+          Exit(False);
+        Inc(From, Step);
+        Inc(ToPos, Step);
+        Dec(Count);
       end;
       AResult := AThis;
       Result := True;
@@ -6143,7 +7023,10 @@ begin
   end;
   if TryAsObj(Val, ChildObj) then
   begin
-    if ChildObj.IsArrayBrand then
+    var IsArray := ChildObj.IsArrayBrand;
+    if GpJsHasPendingThrow then
+      Exit(False);
+    if IsArray then
     begin
       if not ToLength(ChildObj, Len) then
         Exit(False);
@@ -6159,11 +7042,15 @@ begin
           // a non-configurable existing property keeps its value.
           ChildObj.DefineOwnProperty(IntToStr(I), ChildHolderVal,
             True, True, True);
+        if GpJsHasPendingThrow then
+          Exit(False);
       end;
     end
     else
     begin
       Names := ChildObj.EnumerablePropertyNames;
+      if GpJsHasPendingThrow then
+        Exit(False);
       for N in Names do
       begin
         if not InternalizeJson(B, AReviver,
@@ -6174,6 +7061,8 @@ begin
         else
           ChildObj.DefineOwnProperty(N, ChildHolderVal,
             True, True, True);
+        if GpJsHasPendingThrow then
+          Exit(False);
       end;
     end;
   end;
@@ -6486,8 +7375,11 @@ begin
       end
       else
       begin
-        var RObj: IGpJsObject;
-        if TryAsObj(ReplacerArg, RObj) and RObj.IsArrayBrand then
+      var RObj: IGpJsObject;
+        var IsArray := TryAsObj(ReplacerArg, RObj) and RObj.IsArrayBrand;
+        if GpJsHasPendingThrow then
+          Exit(False);
+        if IsArray then
         begin
           HasListFlag := True;
           var Len: Int64;
@@ -6506,7 +7398,7 @@ begin
               ESStr := El.StringValue;
               HasItem := True;
             end
-            else if El.IsNumber or El.IsBoolean then
+            else if El.IsNumber then
             begin
               if not JsToString(El, ESStr) then
                 Exit(False);
@@ -6598,10 +7490,11 @@ begin
   Result := True;
   if not TryAsObj(Options, OptObj) then
     Exit;
-  if not OptObj.Has('cause') then
-    Exit;
+  var HasCause := OptObj.Has('cause');
   if GpJsHasPendingThrow then
     Exit(False);
+  if not HasCause then
+    Exit;
   Cause := TGpJsValue.MakeUndefined;
   if not OptObj.TryGet('cause', Cause) then
   begin
@@ -6631,7 +7524,7 @@ procedure TGpJsBuiltins.InstallErrors;
       begin
         AResult := TGpJsValue.MakeUndefined;
         Result := True;
-        if IsFreshCtorReceiver(AThis, SubProto, AName) then
+        if GpJsNativeNewTarget.IsObject then
           TryAsObj(AThis, Obj)
         else
           Obj := NewPlainObject(SubProto);
@@ -6685,7 +7578,7 @@ procedure TGpJsBuiltins.InstallErrors;
             Exit(False);
         end;
         AResult := TGpJsValue.MakeObject(Obj);
-      end, Ord(AIsAggregate) + 1);
+      end, Ord(AIsAggregate) + 1, FGlobalScope);
     SubCtor.SetConstructible(True);
     FinishCtor(SubCtor, SubProto, FErrorProto);
     SubCtor.TrySetPrototype(FErrorCtor);
@@ -6711,7 +7604,7 @@ begin
       Result := True;
       // 65.k: a fresh constructor receiver (incl. a cross-realm
       // prototype from Reflect.construct) is the instance.
-      if IsFreshCtorReceiver(AThis, Self.FErrorProto, 'Error') then
+      if GpJsNativeNewTarget.IsObject then
         TryAsObj(AThis, Obj)
       else
         Obj := NewPlainObject(Self.FErrorProto);
@@ -7793,7 +8686,7 @@ begin
       D: TJsMapData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not IsFreshCtorReceiver(AThis, Self.FMapProto, 'Map') then
+      if not GpJsNativeNewTarget.IsObject then
         Exit(False);
       TryAsObj(AThis, O);
       D := TJsMapData.Create;
@@ -7878,7 +8771,7 @@ begin
       D: TJsSetData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not IsFreshCtorReceiver(AThis, Self.FSetProto, 'Set') then
+      if not GpJsNativeNewTarget.IsObject then
         Exit(False);
       TryAsObj(AThis, O);
       D := TJsSetData.Create;
@@ -7942,7 +8835,7 @@ begin
       D: TJsWeakMapData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not IsFreshCtorReceiver(AThis, WeakMapProto, 'WeakMap') then
+      if not GpJsNativeNewTarget.IsObject then
         Exit(False);
       TryAsObj(AThis, O);
       D := TJsWeakMapData.Create;
@@ -8011,7 +8904,7 @@ begin
       D: TJsWeakSetData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not IsFreshCtorReceiver(AThis, WeakSetProto, 'WeakSet') then
+      if not GpJsNativeNewTarget.IsObject then
         Exit(False);
       TryAsObj(AThis, O);
       D := TJsWeakSetData.Create;
@@ -9555,7 +10448,7 @@ begin
     begin
       AResult := TGpJsValue.MakeUndefined;
       Result := True;
-      if not IsFreshWrapperReceiver(AThis, Self.FDateProto) then
+      if not GpJsNativeNewTarget.IsObject then
       begin
         // Plain call: current date as a string.
         AResult := TGpJsValue.MakeString(FormatDateString(NowMs));
@@ -11406,8 +12299,7 @@ begin
       Bytes: TArray<Byte>;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not IsFreshCtorReceiver(AThis, Self.FArrayBufferProto,
-        'ArrayBuffer') then
+      if not GpJsNativeNewTarget.IsObject then
         Exit(False);
       TryAsObj(AThis, O);
       Len := 0;
@@ -11622,7 +12514,7 @@ begin
       Data: TJsDataViewData;
     begin
       AResult := TGpJsValue.MakeUndefined;
-      if not IsFreshCtorReceiver(AThis, Self.FDataViewProto, 'DataView') then
+      if not GpJsNativeNewTarget.IsObject then
         Exit(False);
       TryAsObj(AThis, O);
       BufVal := ArgAt(AArgs, 0);
@@ -12894,6 +13786,9 @@ procedure TGpJsBuiltins.InstallGlobals(const AScope: IGpJsScope;
 
   procedure DefGlobal(const AName: string; const AValue: TGpJsValue;
     const AWritable, AEnumerable, AConfigurable, AConst: Boolean);
+  var
+    Func: TGpJsFunction;
+    Proto: TGpJsValue;
   begin
     if AConst then
       AScope.DefineConst(AName, AValue)
@@ -12901,6 +13796,9 @@ procedure TGpJsBuiltins.InstallGlobals(const AScope: IGpJsScope;
       AScope.Define(AName, AValue);
     AGlobalObject.DefineOwnProperty(AName, AValue,
       AWritable, AEnumerable, AConfigurable);
+    if TryAsFunc(AValue, Func) and Func.TryGetOwnValue('prototype', Proto) and
+      Proto.IsObject then
+      AScope.DefineConst('#intrinsic:' + AName, Proto);
   end;
 
 var
@@ -13082,10 +13980,9 @@ begin
       // Indirect eval (no caller env pushed) stays non-strict unless
       // the eval code itself carries the directive.
       var IsDirectEval := TGpJsEvaluator.CurrentEvalEnv <> nil;
-      if IsDirectEval and TGpJsEvaluator.CurrentStrictMode then
-        Parsed := TGpJsParser.ParseProgramStrict(V.StringValue)
-      else
-        Parsed := TGpJsParser.ParseProgram(V.StringValue);
+      Parsed := TGpJsParser.ParseEval(V.StringValue,
+        IsDirectEval and TGpJsEvaluator.CurrentStrictMode,
+        TGpJsEvaluator.EvalAllowsNewTarget);
       if not Parsed.IsOk then
       begin
         Result := Self.FailWithError('SyntaxError', Parsed.Error.Message);
@@ -13103,44 +14000,8 @@ begin
         ProgNode.StrictMode := ProgNode.StrictMode or
           TGpJsEvaluator.CurrentStrictMode;
       var Ok := TGpJsEvaluator.ExecCompletion(ProgNode, EvalEnv, Completion);
-      // The eval heap is torn down right after and ClearGCEdges wipes every
-      // object's prototype and own properties. An object returned as the eval
-      // result escapes the heap, so snapshot its edges and restore them below.
-      var ResObj: IGpJsObject;
-      var SavedProps: TArray<TGpJsProperty>;
-      var SavedNames: TArray<string>;
-      var SavedProto: IGpJsObject;
-      var Name: string;
-      var Prop: TGpJsProperty;
-      if Ok and Completion.Value.IsObject and
-        Supports(Completion.Value.ObjectValue, IGpJsObject, ResObj) then
-      begin
-        SavedProto := ResObj.GetPrototype;
-        for Name in ResObj.PropertyNames do
-          if ResObj.TryGetOwn(Name, Prop) then
-          begin
-            SetLength(SavedNames, Length(SavedNames) + 1);
-            SavedNames[High(SavedNames)] := Name;
-            SetLength(SavedProps, Length(SavedProps) + 1);
-            SavedProps[High(SavedProps)] := Prop;
-          end;
-      end;
-      // Only the fallback global env is ours: realm-less envs own a
-      // heap that pools the env itself, and Shutdown breaks the
-      // cycle before release (44.c.3). A caller's env stays rooted
-      // by its own frame.
       if OwnEvalEnv then
         EvalEnv.Shutdown;
-      EvalEnv := nil;
-      // Restore the escaped result object's edges wiped by heap teardown.
-      if Assigned(ResObj) then
-      begin
-        for var I := 0 to High(SavedNames) do
-          ResObj.DefineOwnProperty(SavedNames[I], SavedProps[I].Value,
-            SavedProps[I].Writable, SavedProps[I].Enumerable,
-            SavedProps[I].Configurable);
-        ResObj.TrySetPrototype(SavedProto);
-      end;
       if not Ok then
       begin
         Result := False;
@@ -13254,50 +14115,10 @@ begin
   DefGlobal('Date', TGpJsValue.MakeObject(FDateCtor), True, False, True, False);
   DefGlobal('Math', FMathVal, True, False, True, False);
   DefGlobal('JSON', FJsonVal, True, False, True, False);
-  // 65.k: Reflect with only `construct` (65.l adds the remaining
-  // property operations and new.target).
-  var ReflectVal := NewPlainObject(FObjectProto);
-  DefMethod(ReflectVal, 'construct',
-    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
-      out AResult: TGpJsValue): Boolean
-    var
-      ArgObj: IGpJsObject;
-      Len: Int64;
-      I: Integer;
-      Item: TGpJsValue;
-      ArgsArr: TArray<TGpJsValue>;
-    begin
-      AResult := TGpJsValue.MakeUndefined;
-      ArgsArr := nil;
-      if (Length(AArgs) < 1) or (not ArgAt(AArgs, 0).IsObject) then
-        Exit(False);
-      if (Length(AArgs) >= 2) and (not ArgAt(AArgs, 1).IsNullish) and
-        (not TryAsObj(ArgAt(AArgs, 1), ArgObj)) then
-        Exit(False);
-      if (Length(AArgs) >= 2) and (not ArgAt(AArgs, 1).IsNullish) then
-      begin
-        if not ToLength(ArgObj, Len) then
-          Exit(False);
-        SetLength(ArgsArr, Len);
-        for I := 0 to Len - 1 do
-        begin
-          if not ArgObj.TryGet(IntToStr(I), Item) then
-          begin
-            if GpJsHasPendingThrow then
-              Exit(False);
-            Item := TGpJsValue.MakeUndefined;
-          end;
-          ArgsArr[I] := Item;
-        end;
-      end;
-      var Nt := ArgAt(AArgs, 2);
-      if Nt.IsUndefined then
-        Nt := ArgAt(AArgs, 0);
-      Result := TGpJsEvaluator.ConstructWithNewTarget(
-        ArgAt(AArgs, 0), Nt, ArgsArr, AResult);
-    end, 3);
-  DefGlobal('Reflect', TGpJsValue.MakeObject(ReflectVal),
-    True, False, True, False);
+  var ReflectVal, ProxyVal: TGpJsValue;
+  BuildReflection(ReflectVal, ProxyVal);
+  DefGlobal('Reflect', ReflectVal, True, False, True, False);
+  DefGlobal('Proxy', ProxyVal, True, False, True, False);
   DefGlobal('parseInt', FParseIntVal, True, False, True, False);
   DefGlobal('parseFloat', FParseFloatVal, True, False, True, False);
   DefGlobal('isNaN', NativeVal('isNaN',

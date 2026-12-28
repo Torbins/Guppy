@@ -369,13 +369,7 @@ begin
   Result := False;
   if (FRealm <> nil) and FRealm.GlobalScope.TryGet('Error', CtorVal) then
   begin
-    var Marker: IGpJsThisIsFunction;
-    if CtorVal.IsObject and Supports(CtorVal.ObjectValue,
-      IGpJsThisIsFunction, Marker) then
-      F := TGpJsFunction(CtorVal.ObjectValue)
-    else
-      F := nil;
-    if (F <> nil) and TGpJsEvaluator.CallFunction(F,
+    if GpJsTryFunction(CtorVal, F) and TGpJsEvaluator.CallFunction(F,
       TGpJsValue.MakeUndefined,
       TArray<TGpJsValue>.Create(TGpJsValue.MakeString(AMsg)), Res) and
       Res.IsObject then

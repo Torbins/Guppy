@@ -598,14 +598,8 @@ begin
 end;
 
 function TryAsFunc(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
-var
-  Marker: IGpJsThisIsFunction;
 begin
-  AFunc := nil;
-  Result := AValue.IsObject and
-    Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
-  if Result then
-    AFunc := AValue.ObjectValue as TGpJsFunction;
+  Result := GpJsTryFunction(AValue, AFunc);
 end;
 
 function StrArg(const AArgs: TArray<TGpJsValue>; const AI: Integer;

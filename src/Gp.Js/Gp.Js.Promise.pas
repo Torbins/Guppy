@@ -449,13 +449,11 @@ begin
         FulfillDirect(AValue);
       Exit;
     end;
-    if not (ThenVal.IsObject and
-      Supports(ThenVal.ObjectValue, IGpJsThisIsFunction)) then
+    if not GpJsTryFunction(ThenVal, ThenFunc) then
     begin
       FulfillDirect(AValue);
       Exit;
     end;
-    ThenFunc := TGpJsFunction(ThenVal.ObjectValue);
     SelfVal := TGpJsValue.MakeObject(Self);
     var Tok: IGpJsPromiseResolver := TGpJsPromiseResolver.Create;
     Tok.Target := Self;

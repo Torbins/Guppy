@@ -69,7 +69,7 @@ type
     Line: Integer;
     Column: Integer;
     HasOctal: Boolean; // 43.e: legacy octal literal/escape (strict-mode error)
-    HasEscape: Boolean; // string literal contained a backslash escape/continuation
+    HasEscape: Boolean; // identifier or string literal contained an escape
   end;
 
   TGpJsLexResult = TGpResult<TArray<TGpJsToken>, TGpJsError>;
@@ -775,7 +775,11 @@ begin
           if (not Escaped) and IsKeyword(Word) then
             Tokens.Add(MakeToken(gpJsTokenKeyword, Word, '', 0, Start, I - 1, TokenLine, TokenColumn))
           else
-            Tokens.Add(MakeToken(gpJsTokenIdentifier, Word, '', 0, Start, I - 1, TokenLine, TokenColumn));
+          begin
+            Tok := MakeToken(gpJsTokenIdentifier, Word, '', 0, Start, I - 1, TokenLine, TokenColumn);
+            Tok.HasEscape := Escaped;
+            Tokens.Add(Tok);
+          end;
           // Track lexical statement position so { can be classified as a block
           // (regex allowed after its closing }) or an object literal.
           if Word = 'class' then

@@ -1,4 +1,4 @@
-# test262 skip triage (PLAN 65.j)
+# test262 skip triage (through PLAN 65.l)
 
 The runner reports one result per file. `--verbose` prints the first blocker;
 `--report=FILE` records it per file. The counts below refer to the Firefox
@@ -38,7 +38,6 @@ harness check instead of implying those 5,607 cases now pass.
 | Runner reason or tag family | Classification and owner |
 | --- | --- |
 | `module execution is staged out`; import/export goals, dynamic import, import attributes, top-level await, module namespaces | Engine feature · 65.o |
-| `unsupported feature: Proxy`, textual `new Proxy(`, `Reflect` / `Reflect.*`, `new.target` | Engine feature · 65.l; Proxy requires an ADR |
 | Private/public/static class elements, static blocks, decorators, private brand checks | Engine feature · 65.m |
 | `ShadowRealm` | Engine/host feature · 65.k done; ShadowRealm itself not yet implemented |
 | Async iteration, async-generator and async-function constructor tags | Engine feature · 65.o |
@@ -55,16 +54,18 @@ harness check instead of implying those 5,607 cases now pass.
 
 ### Measured subset
 
-The original 1,110 files moved from **890 / 0 / 220** to
-**926 / 0 / 184** (pass / fail / skip). The expanded default subset is
-**1,423 / 0 / 433** across 1,856 files. Its remaining reasons are:
+The expanded default subset, including the full Proxy, Reflect and `new.target`
+areas, is **1,959 / 0 / 375** (pass / fail / skip) across 2,334 files.
+Reflect and `new.target` passed all 153 and 14 files respectively. Proxy
+passed 300 of 311 files; nine require sloppy `with`, one requires modules,
+and one requires tail-call optimization. The default subset skips are:
 
 | Owner | Skips | Reasons |
 | --- | ---: | --- |
-| 65.l | 78 | non-`construct` `Reflect` (56), Proxy (19 tagged + 1 textual), `new.target` (2) |
 | 65.m | 4 | Private fields |
-| 65.n | 346 | Set methods (179), upsert (62), Error stack (35), WeakMap symbol keys (22), JSON source (21), grouping (14), Error.isError (12), `with` (1) |
-| 65.o | 1 | Hashbang module |
+| 65.n | 360 | Set methods (186), upsert (66), Error stack (35), WeakMap symbol keys (22), JSON source (21), grouping (14), Error.isError (12), `with` (10) |
+| 65.o | 2 | Module execution |
+| Staged execution | 1 | Tail-call optimization |
 | Deferred GC | 2 | WeakRef |
 
 ## More upstream tests

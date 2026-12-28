@@ -62,6 +62,11 @@ type
   TGpJsPrimitiveHint = (gpJsHintNumber, gpJsHintString, gpJsHintDefault);
 
   TGpJsEvaluator = record
+  private
+    class function CallWithNewTarget(const Func: TGpJsFunction;
+      const AThis, ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean; static;
+  public
     class function Eval(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
     class function EvalSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
     // 43.a: execute a statement/program AST. Uncaught throw and stray
@@ -109,6 +114,7 @@ type
     // progress): the eval builtin runs in it so its var declarations
     // and assignments land in the caller's bindings.
     class function CurrentEvalEnv: IGpJsEnvironment; static;
+    class function EvalAllowsNewTarget: Boolean; static;
   end;
 
 function JsToPrimitive(const V: TGpJsValue; const AHInt: TGpJsPrimitiveHint;
@@ -131,6 +137,11 @@ function GpJsMakeTypeErrorValue(const AMsg: string;
 function GpJsLegacyRootCount: Integer;
 function GpJsTakePendingThrow(out AValue: TGpJsValue): Boolean;
 function GpJsHasPendingThrow: Boolean;
+function GpJsTypeError(const AMsg: string): Boolean;
+function GpJsOrdinaryHasInstance(const ACtor, AValue: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+function GpJsCurrentIntrinsicPrototype(const AName: string): IGpJsObject;
+function GpJsNativeNewTarget: TGpJsValue;
 
 implementation
 
@@ -264,6 +275,7 @@ threadvar
   GReturnPending: Boolean;
   GReturnValue: TGpJsValue;
   GDirectEvalEnv: IGpJsEnvironment; // caller env of a running direct eval
+  GNativeNewTarget: TGpJsValue;
 
 // 44.c.3: execution-environment lifetime is GC-pool ownership plus
 // explicit frame roots. Environments/scopes created during execution
@@ -452,7 +464,7 @@ end;
 
 function TypeOfValue(const Value: TGpJsValue): string;
 var
-  Marker: IGpJsThisIsFunction;
+  Func: TGpJsFunction;
 begin
   case Value.Kind of
     gpJsValueUndefined: Result := 'undefined';
@@ -464,7 +476,7 @@ begin
     gpJsValueSymbol: Result := 'symbol';
     gpJsValueObject:
       // 44.e: callable objects (functions/classes/natives) are 'function'.
-      if Supports(Value.ObjectValue, IGpJsThisIsFunction, Marker) then
+      if GpJsTryFunction(Value, Func) then
         Result := 'function'
       else
         Result := 'object';
@@ -898,13 +910,8 @@ begin
 end;
 
 function TryAsJsFunction(const AValue: TGpJsValue; out AFunc: TGpJsFunction): Boolean;
-var
-  Marker: IGpJsThisIsFunction;
 begin
-  AFunc := nil;
-  Result := AValue.IsObject and Supports(AValue.ObjectValue, IGpJsThisIsFunction, Marker);
-  if Result then
-    AFunc := AValue.ObjectValue as TGpJsFunction;
+  Result := GpJsTryFunction(AValue, AFunc);
 end;
 
 // 44.g: set the pending throw to a TypeError (created through the
@@ -935,6 +942,83 @@ begin
   if GPendingThrowSet then
     Exit(False);
   Result := FailTypeError(AMsg);
+end;
+
+function GpJsTypeError(const AMsg: string): Boolean;
+begin
+  Result := EnsurePendingTypeError(AMsg);
+end;
+
+function InstanceOf(const AValue, ACtor: TGpJsValue;
+  out AResult: TGpJsValue): Boolean; forward;
+
+function GpJsOrdinaryHasInstance(const ACtor, AValue: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+var
+  Func: TGpJsFunction;
+  Proto, Node: IGpJsObject;
+  Bound, ProtoValue: TGpJsValue;
+  Depth: Integer;
+begin
+  AResult := TGpJsValue.MakeBoolean(False);
+  if not TryAsJsFunction(ACtor, Func) then
+    Exit(True);
+  Bound := Func.BoundTarget;
+  if not Bound.IsUndefined then
+    Exit(InstanceOf(AValue, Bound, AResult));
+  if not TryAsJsObject(AValue, Node) then
+    Exit(True);
+  if not Func.TryGet('prototype', ProtoValue) and GpJsHasPendingThrow then
+    Exit(False);
+  if not TryAsJsObject(ProtoValue, Proto) then
+    Exit(FailTypeError('Function has a non-object prototype'));
+  Depth := 0;
+  while Node <> nil do
+  begin
+    Node := Node.Prototype;
+    if GpJsHasPendingThrow then
+      Exit(False);
+    if Node = Proto then
+    begin
+      AResult := TGpJsValue.MakeBoolean(True);
+      Break;
+    end;
+    Inc(Depth);
+    if Depth > 4096 then
+      Exit(FailTypeError('Prototype chain exceeds the engine limit'));
+  end;
+  Result := True;
+end;
+
+function InstanceOf(const AValue, ACtor: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+var
+  Obj: IGpJsObject;
+  Func: TGpJsFunction;
+  Method, Ret: TGpJsValue;
+begin
+  if not TryAsJsObject(ACtor, Obj) then
+    Exit(FailTypeError('Right-hand side of instanceof is not an object'));
+  if Obj.TryGetByKey(GpJsWellKnownSymbol('hasInstance'), Method) and
+    not Method.IsNullish then
+  begin
+    if not TryAsJsFunction(Method, Func) then
+      Exit(FailTypeError('Symbol.hasInstance is not callable'));
+    if not TGpJsEvaluator.CallFunction(Func, ACtor, [AValue], Ret) then
+      Exit(False);
+    AResult := TGpJsValue.MakeBoolean(Ret.ToBoolean);
+    Exit(True);
+  end;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if not TryAsJsFunction(ACtor, Func) then
+    Exit(FailTypeError('Right-hand side of instanceof is not callable'));
+  Result := GpJsOrdinaryHasInstance(ACtor, AValue, AResult);
+end;
+
+class function TGpJsEvaluator.EvalAllowsNewTarget: Boolean;
+begin
+  Result := (GDirectEvalEnv <> nil) and GDirectEvalEnv.Has('new.target');
 end;
 
 // ReferenceError twin of FailTypeError: resolve the realm
@@ -1270,6 +1354,67 @@ begin
     TryAsJsObject(ProtoVal, Result);
 end;
 
+function IntrinsicPrototype(const AScope: IGpJsScope; const AName: string): IGpJsObject;
+var
+  Value: TGpJsValue;
+begin
+  Result := nil;
+  if (AScope <> nil) and AScope.TryGet('#intrinsic:' + AName, Value) then
+    TryAsJsObject(Value, Result);
+end;
+
+function CurrentRealmScope: IGpJsScope;
+var
+  Func: TGpJsFunction;
+begin
+  Result := nil;
+  if GErrorCtorSet and TryAsJsFunction(GErrorCtorVal, Func) then
+    Func.GetFunctionRealm(Result);
+end;
+
+function GpJsCurrentIntrinsicPrototype(const AName: string): IGpJsObject;
+begin
+  Result := IntrinsicPrototype(CurrentRealmScope, AName);
+end;
+
+function PrimitivePrototype(const Env: IGpJsEnvironment;
+  const AValue: TGpJsValue): IGpJsObject;
+var
+  Name: string;
+begin
+  case AValue.Kind of
+    gpJsValueString: Name := 'String';
+    gpJsValueNumber: Name := 'Number';
+    gpJsValueBoolean: Name := 'Boolean';
+    gpJsValueBigInt: Name := 'BigInt';
+    gpJsValueSymbol: Name := 'Symbol';
+  else
+    Exit(nil);
+  end;
+  Result := GpJsCurrentIntrinsicPrototype(Name);
+  if Result = nil then
+    Result := ResolveCtorPrototype(Env, Name);
+end;
+
+function SetPrimitiveProperty(const Env: IGpJsEnvironment;
+  const ABase, AKey, AValue: TGpJsValue): Boolean;
+var
+  Proto: IGpJsObject;
+  Index: Cardinal;
+begin
+  if ABase.IsString and AKey.IsString and
+    ((AKey.StringValue = 'length') or (GpJsIsArrayIndex(AKey.StringValue, Index) and
+      (Index < Cardinal(Length(ABase.StringValue))))) then
+    Exit(False);
+  Proto := PrimitivePrototype(Env, ABase);
+  Result := (Proto <> nil) and Proto.SetWithReceiver(AKey, AValue, ABase);
+end;
+
+function GpJsNativeNewTarget: TGpJsValue;
+begin
+  Result := GNativeNewTarget;
+end;
+
 // ---- 44.e abstract operations ----
 // Every operation returns False on a TypeError-style failure (a
 // conversion method threw, returned an object where a primitive is
@@ -1318,10 +1463,8 @@ begin
   end;
   // @@toPrimitive (GetMethod): present undefined/null is skipped,
   // a callable is invoked with the hint string, anything else throws.
-  if Obj.HasByKey(GpJsSymbolToPrimitive) then
+  if Obj.TryGetByKey(GpJsSymbolToPrimitive, Method) then
   begin
-    if not Obj.TryGetByKey(GpJsSymbolToPrimitive, Method) then
-      Exit(EnsurePendingTypeError('Getter threw')); // getter threw
     if (not Method.IsUndefined) and (not Method.IsNull) then
     begin
       if not TryAsJsFunction(Method, MethodFunc) then
@@ -1334,7 +1477,9 @@ begin
       AResult := Res;
       Exit(True);
     end;
-  end;
+  end
+  else if GpJsHasPendingThrow then
+    Exit(False);
   // OrdinaryToPrimitive. Method-less defaults emulate the inherited
   // Object.prototype pair (valueOf returns the object, toString
   // returns '[object Object]'); Function/Array prototype toString
@@ -1471,7 +1616,35 @@ type
       out AResult: TGpJsValue): Boolean;
     function InvokeSetter(const ASetter: TGpJsValue; const AThis: TGpJsValue;
       const AValue: TGpJsValue): Boolean;
+    function HasPendingThrow: Boolean;
+    function ToNumber(const AValue: TGpJsValue; out ANumber: Double): Boolean;
+    procedure RaiseRangeError(const AMessage: string);
   end;
+
+function TGpJsAccessorInvokerImpl.HasPendingThrow: Boolean;
+begin
+  Result := GpJsHasPendingThrow;
+end;
+
+function TGpJsAccessorInvokerImpl.ToNumber(const AValue: TGpJsValue; out ANumber: Double): Boolean;
+begin
+  ANumber := 0;
+  Result := JsToNumber(AValue, ANumber);
+end;
+
+procedure TGpJsAccessorInvokerImpl.RaiseRangeError(const AMessage: string);
+var
+  Scope: IGpJsScope;
+  Ctor, ErrorValue: TGpJsValue;
+begin
+  Scope := CurrentRealmScope;
+  if (Scope <> nil) and Scope.TryGet('RangeError', Ctor) and
+    TGpJsEvaluator.CallValue(Ctor, TGpJsValue.MakeUndefined,
+      [TGpJsValue.MakeString(AMessage)], ErrorValue) then
+    GpJsSetPendingThrow(ErrorValue)
+  else if not GpJsHasPendingThrow then
+    GpJsSetPendingThrow(TGpJsValue.MakeString(AMessage));
+end;
 
 function TGpJsAccessorInvokerImpl.InvokeGetter(const AGetter: TGpJsValue;
   const AThis: TGpJsValue; out AResult: TGpJsValue): Boolean;
@@ -2030,26 +2203,18 @@ begin
             Continue;
           end;
         end;
-        var CtorName := '';
-        case PrimBase.Kind of
-          gpJsValueString: CtorName := 'String';
-          gpJsValueNumber: CtorName := 'Number';
-          gpJsValueBoolean: CtorName := 'Boolean';
-          gpJsValueBigInt: CtorName := 'BigInt';
-          gpJsValueSymbol: CtorName := 'Symbol';
-        end;
-        var WrapProto := ResolveCtorPrototype(Env, CtorName);
+        var WrapProto := PrimitivePrototype(Env, PrimBase);
         if WrapProto = nil then
         begin
           Current := TGpJsValue.MakeUndefined;
           Continue;
         end;
-        var Wrapper: IGpJsObject := TGpJsObject.Create;
-        Wrapper.TrySetPrototype(WrapProto);
-        Wrapper.SetInternalValue(PrimBase);
-        if not Wrapper.TryGetByKey(KeyVal, Current) then
+        if not WrapProto.GetWithReceiver(KeyVal, PrimBase, Current) then
+        begin
+          if GpJsHasPendingThrow then
+            Exit(False);
           Current := TGpJsValue.MakeUndefined;
-        Wrapper := nil;
+        end;
         Continue;
       end;
       if not TryAsJsObject(Current, Obj) then
@@ -2069,7 +2234,7 @@ begin
         else
           Current := TGpJsValue.MakeUndefined;
       end
-      else if not Obj.TryGetByKey(KeyVal, Current) then
+      else if not Obj.GetWithReceiver(KeyVal, ThisVal, Current) then
       begin
         // 44.g: a failed read with a pending throw (getter threw)
         // propagates instead of reading as absent.
@@ -2116,9 +2281,14 @@ begin
             Args[High(Args)] := ArgVal;
           end;
         end;
-        if not TGpJsEvaluator.CallFunction(
-          SuperFuncObj, ReceiverVal, Args, DummyRes) then
+        if not Env.TryGet('new.target', DummyRes) then
           Exit;
+        if not TGpJsEvaluator.ConstructWithNewTarget(
+          SuperFuncVal, DummyRes, Args, ReceiverVal) then
+          Exit;
+        if Env.TryGet('__fieldsDone', DummyRes) and DummyRes.ToBoolean then
+          Exit(FailReferenceError(Env, 'Super constructor may only be called once'));
+        Env.Assign('this', ReceiverVal);
         if not Env.TryGet('__fieldsDone', DummyRes) or (not DummyRes.ToBoolean) then
         begin
           if Env.TryGet('__classFunc', ClassFuncVal) and
@@ -2127,7 +2297,7 @@ begin
           begin
             if not RunFieldInits(ClassFuncObj, Env, ReceiverObj) then
               Exit;
-            Env.Define('__fieldsDone', TGpJsValue.MakeBoolean(True));
+            Env.Assign('__fieldsDone', TGpJsValue.MakeBoolean(True));
           end;
         end;
         Current := ReceiverVal;
@@ -2399,23 +2569,19 @@ var
   Left, Right, Cond, ThenValue, ElseValue, Arg, Last: TGpJsValue;
   Op, TypeName: string;
   B: Boolean;
-  ProtoValue: TGpJsValue;
-  Ctor, TargetProto, ProtoNode: IGpJsObject;
+  Ctor: IGpJsObject;
   KeyStr: string;
   KeyVal: TGpJsValue;
-  DelProp: TGpJsProperty;
   DelObj: IGpJsObject;
   CallThis, CallFuncVal, CallArg: TGpJsValue;
   CallArgs: TArray<TGpJsValue>;
   CallFunc: TGpJsFunction;
-  LitObj, LitSrc, NewObj, NewProto, YieldObj: IGpJsObject;
+  LitObj, LitSrc, YieldObj: IGpJsObject;
   NextFunc: TGpJsFunction;
   LitVal, LitKeyVal: TGpJsValue;
   PartsArr: TArray<TGpJsValue>;
   StrBuf: string;
   LitProp: TGpJsProperty;
-  LitNames: TArray<string>;
-  LitName: string;
   Items: TArray<TGpJsValue>;
   Idx: Integer;
 begin
@@ -2437,7 +2603,15 @@ begin
     gpJsNodeFunction:
       Value := TGpJsValue.MakeObject(MakeFunctionObject(Node, Env));
     gpJsNodeThis:
-      if not Env.TryGet('this', Value) then
+      begin
+        if not Env.TryGet('this', Value) then
+          Value := TGpJsValue.MakeUndefined;
+        if Value.IsUndefined and Env.TryGet('__fieldsDone', Arg) and
+          not Arg.ToBoolean then
+          Exit(FailReferenceError(Env, 'Must call super before accessing this'));
+      end;
+    gpJsNodeNewTarget:
+      if not Env.TryGet('new.target', Value) then
         Value := TGpJsValue.MakeUndefined;
     gpJsNodeIdentifier:
       begin
@@ -2463,22 +2637,15 @@ begin
               Exit(False);
             if not TryAsJsObject(Left, DelObj) then
               Exit(False);
-            if not DelObj.TryGetOwnByKey(KeyVal, DelProp) then
-              Value := TGpJsValue.MakeBoolean(True) // inherited/absent: nothing own to delete
-            else if not DelProp.Configurable then
+            B := DelObj.DeleteProperty(KeyVal);
+            if GpJsHasPendingThrow then
+              Exit(False);
+            if (not B) and GStrictMode then
             begin
-              if GStrictMode then
-              begin
-                FailTypeError('Cannot delete property ''' + KeyVal.ToJsString + '''');
-                Exit(False);
-              end;
-              Value := TGpJsValue.MakeBoolean(False);
-            end
-            else
-            begin
-              DelObj.DeleteByKey(KeyVal);
-              Value := TGpJsValue.MakeBoolean(True);
+              FailTypeError('Cannot delete property ''' + KeyVal.ToJsString + '''');
+              Exit(False);
             end;
+            Value := TGpJsValue.MakeBoolean(B);
             Exit(True);
           end;
           if Node.Children[0].Kind = gpJsNodeIdentifier then
@@ -2661,31 +2828,11 @@ begin
           if not JsToPropertyKey(Left, KeyVal) then
             Exit(False);
           Value := TGpJsValue.MakeBoolean(Ctor.HasByKey(KeyVal));
+          if GpJsHasPendingThrow then
+            Exit(False);
         end
         else if Op = 'instanceof' then
-        begin
-          if not TryAsJsObject(Right, Ctor) then
-            Exit(False);
-          if not Ctor.TryGet('prototype', ProtoValue) then
-            Exit(False);
-          if not TryAsJsObject(ProtoValue, TargetProto) then
-            Exit(False);
-          B := False;
-          if TryAsJsObject(Left, ProtoNode) then
-          begin
-            ProtoNode := ProtoNode.Prototype;
-            while ProtoNode <> nil do
-            begin
-              if ProtoNode = TargetProto then
-              begin
-                B := True;
-                Break;
-              end;
-              ProtoNode := ProtoNode.Prototype;
-            end;
-          end;
-          Value := TGpJsValue.MakeBoolean(B);
-        end
+          Exit(InstanceOf(Left, Right, Value))
         else
           Exit(False);
       end;
@@ -2738,23 +2885,8 @@ begin
             CallArgs[High(CallArgs)] := CallArg;
           end;
         end;
-        if not TryAsJsFunction(CallFuncVal, CallFunc) then
-          Exit(FailTypeError('Constructor is not a function'));
-        if not CallFunc.IsConstructor then
-          Exit(FailTypeError('Object is not a constructor')); // arrows/non-methods/generators/non-constructible natives
-        NewProto := nil;
-        if CallFunc.TryGet('prototype', LitVal) then
-          TryAsJsObject(LitVal, NewProto);
-        NewObj := TGpJsObject.Create;
-        if NewProto <> nil then
-          NewObj.TrySetPrototype(NewProto);
-        if not TGpJsEvaluator.CallFunction(CallFunc,
-          TGpJsValue.MakeObject(NewObj), CallArgs, LitVal) then
+        if not TGpJsEvaluator.Construct(CallFuncVal, CallArgs, Value) then
           Exit(False);
-        if LitVal.IsObject then
-          Value := LitVal
-        else
-          Value := TGpJsValue.MakeObject(NewObj);
       end;
     gpJsNodeObjectLiteral:
       begin
@@ -2781,40 +2913,19 @@ begin
             end
             else if TryAsJsObject(LitVal, LitSrc) then
             begin
-              LitNames := LitSrc.PropertyNames;
-              for LitName in LitNames do
+              var SpreadKeys := LitSrc.OwnKeys;
+              if GpJsHasPendingThrow then
+                Exit(False);
+              for LitKeyVal in SpreadKeys do
               begin
-                if not LitSrc.TryGetOwn(LitName, LitProp) then
+                var Present := LitSrc.TryGetOwnByKey(LitKeyVal, LitProp);
+                if GpJsHasPendingThrow then
+                  Exit(False);
+                if not Present or not LitProp.Enumerable then
                   Continue;
-                if not LitProp.Enumerable then
-                  Continue;
-                if LitProp.IsAccessor then
-                begin
-                  if not LitSrc.TryGet(LitName, LitKeyVal) then
-                    Continue;
-                  LitObj.DefineOwnProperty(LitName, LitKeyVal, True, True, True);
-                end
-                else
-                  LitObj.DefineOwnProperty(LitName, LitProp.Value,
-                    LitProp.Writable, True, LitProp.Configurable);
-              end;
-              // 44.e: spread also copies own enumerable Symbol keys
-              // (after the string keys, per own-key order).
-              for LitKeyVal in LitSrc.OwnSymbolKeys do
-              begin
-                if not LitSrc.TryGetOwnByKey(LitKeyVal, LitProp) then
-                  Continue;
-                if not LitProp.Enumerable then
-                  Continue;
-                if LitProp.IsAccessor then
-                begin
-                  if not LitSrc.TryGetByKey(LitKeyVal, LitVal) then
-                    Continue;
-                  LitObj.DefineOwnByKey(LitKeyVal, LitVal, True, True, True);
-                end
-                else
-                  LitObj.DefineOwnByKey(LitKeyVal, LitProp.Value,
-                    LitProp.Writable, True, LitProp.Configurable);
+                if not LitSrc.TryGetByKey(LitKeyVal, LitVal) and GpJsHasPendingThrow then
+                  Exit(False);
+                LitObj.DefineOwnByKey(LitKeyVal, LitVal, True, True, True);
               end;
             end;
             Continue;
@@ -3310,12 +3421,8 @@ begin
               else if not CheckSetResult(DelObj.SetByKey(KeyVal, Right), KeyVal) then
                 Exit(False);
             end
-            else if GStrictMode then
-            begin
-              // Strict [[Set]] on a primitive base is a TypeError.
-              FailTypeError('Cannot set properties of a primitive value');
+            else if not CheckSetResult(SetPrimitiveProperty(Env, Left, KeyVal, Right), KeyVal) then
               Exit(False);
-            end;
             Value := Right;
           end
           else
@@ -4797,17 +4904,32 @@ begin
         begin
           if TryAsJsObject(SrcVal, Obj) then
           begin
+            var Thrown: TGpJsValue;
+            var Depth := 0;
             Seen := TDictionary<string, Boolean>.Create;
             try
               while Obj <> nil do
               begin
                 Names := Obj.PropertyNames;
+                if GpJsTakePendingThrow(Thrown) then
+                begin
+                  Completion := TGpJsCompletion.Throw(Thrown);
+                  Exit;
+                end;
                 for Name in Names do
                 begin
                   if Seen.TryGetValue(Name, SeenVal) then
                     Continue;
+                  var Present := Obj.TryGetOwn(Name, Prop);
+                  if GpJsTakePendingThrow(Thrown) then
+                  begin
+                    Completion := TGpJsCompletion.Throw(Thrown);
+                    Exit;
+                  end;
+                  if not Present then
+                    Continue;
                   Seen.Add(Name, True);
-                  if Obj.TryGetOwn(Name, Prop) and Prop.Enumerable then
+                  if Prop.Enumerable then
                   begin
                     SetLength(Keys, KeyCount + 1);
                     Keys[KeyCount] := TGpJsValue.MakeString(Name);
@@ -4815,6 +4937,14 @@ begin
                   end;
                 end;
                 Obj := Obj.Prototype;
+                Inc(Depth);
+                if Depth > 4096 then
+                  FailTypeError('Prototype chain exceeds the engine limit');
+                if GpJsTakePendingThrow(Thrown) then
+                begin
+                  Completion := TGpJsCompletion.Throw(Thrown);
+                  Exit;
+                end;
               end;
             finally
               Seen.Free;
@@ -5358,9 +5488,11 @@ begin
   finally
     if RootedEnv then
       Heap.RemoveRoot(Env);
+    ClearPendingThrow;
     DrainJobsAtBoundary(Heap);
     PopStrictMode(PrevStrict);
     PopErrorCtor(PrevErrVal, PrevErrSet);
+    ClearPendingThrow;
     GpJsPopGCHeap(PrevHeap);
   end;
 end;
@@ -5377,7 +5509,8 @@ begin
   Result := False;
   if Env = nil then
     Exit;
-  Env.Heap.CollectIfNeeded;
+  if GpJsCurrentGCHeap = nil then
+    Env.Heap.CollectIfNeeded;
   Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
@@ -5425,7 +5558,8 @@ begin
 end;
 
 function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;
-  const AArgs: TArray<TGpJsValue>; out ACallEnv: IGpJsEnvironment): Boolean; forward;
+  const AArgs: TArray<TGpJsValue>; out ACallEnv: IGpJsEnvironment;
+  const ANewTarget: TGpJsValue): Boolean; forward;
 
 constructor TGpJsGeneratorThread.CreateSuspended(const AGen: TGpJsGeneratorObject);
 begin
@@ -5588,7 +5722,7 @@ begin
     OkExec := False;
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
-      Prepared := PrepareCallEnv(FFunc, FThis, FArgs, CallEnv);
+      Prepared := PrepareCallEnv(FFunc, FThis, FArgs, CallEnv, TGpJsValue.MakeUndefined);
       FCallEnv := CallEnv; // weak: no ref cycle through the frame
       if Prepared then
       begin
@@ -5679,7 +5813,7 @@ begin
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
       Prepared := PrepareCallEnv(FPromise.AsyncFunc, FPromise.AsyncThis,
-        FPromise.AsyncArgs, CallEnv);
+        FPromise.AsyncArgs, CallEnv, TGpJsValue.MakeUndefined);
       if Prepared then
         FPromise.AsyncSetCallEnv(CallEnv);
       if Prepared then
@@ -5926,7 +6060,8 @@ begin
 end;
 
 function PrepareCallEnv(const Func: TGpJsFunction; const AThis: TGpJsValue;
-  const AArgs: TArray<TGpJsValue>; out ACallEnv: IGpJsEnvironment): Boolean;
+  const AArgs: TArray<TGpJsValue>; out ACallEnv: IGpJsEnvironment;
+  const ANewTarget: TGpJsValue): Boolean;
 var
   ArgVal: TGpJsValue;
   RestArgs: TArray<TGpJsValue>;
@@ -5950,6 +6085,7 @@ begin
           ThisVal := GlobalVal;
       end;
       ACallEnv.Define('this', ThisVal);
+      ACallEnv.Define('new.target', ANewTarget);
       ACallEnv.Define('arguments', TGpJsValue.MakeObject(MakeArrayLike(AArgs)));
     end;
     // 43.f class environment bindings (super lookup starts at
@@ -6033,6 +6169,13 @@ end;
 class function TGpJsEvaluator.CallFunction(const Func: TGpJsFunction;
   const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
   out AResult: TGpJsValue): Boolean;
+begin
+  Result := CallWithNewTarget(Func, AThis, TGpJsValue.MakeUndefined, AArgs, AResult);
+end;
+
+class function TGpJsEvaluator.CallWithNewTarget(const Func: TGpJsFunction;
+  const AThis, ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue): Boolean;
 var
   CallEnv: IGpJsEnvironment;
   Completion: TGpJsCompletion;
@@ -6062,9 +6205,17 @@ begin
   PushErrorCtorFromScope(Func.Scope, PrevErrVal, PrevErrSet);
   try
   try
+    if Func.IsClass and ANewTarget.IsUndefined then
+      Exit(FailTypeError('Class constructor requires new'));
     if Func.IsNative then
     begin
-      Result := Func.InvokeNative(AThis, AArgs, AResult);
+      var PrevNewTarget := GNativeNewTarget;
+      GNativeNewTarget := ANewTarget;
+      try
+        Result := Func.InvokeNative(AThis, AArgs, AResult);
+      finally
+        GNativeNewTarget := PrevNewTarget;
+      end;
       if not Result then
         EnsurePendingTypeError('Native function failed');
       Exit;
@@ -6108,7 +6259,7 @@ begin
     end;
     var PrevStrict: Boolean;
     PushStrictMode(Func.Body.StrictMode, PrevStrict);
-    if not PrepareCallEnv(Func, AThis, AArgs, CallEnv) then
+    if not PrepareCallEnv(Func, AThis, AArgs, CallEnv, ANewTarget) then
     begin
       PopStrictMode(PrevStrict);
       EnsurePendingTypeError('Function call preparation failed');
@@ -6148,6 +6299,13 @@ begin
             Result := False;
           end;
         end;
+        if Result and Func.IsDerived and not AResult.IsObject then
+        begin
+          if not AResult.IsUndefined then
+            Exit(FailTypeError('Derived constructor returned a primitive'));
+          if not CallEnv.TryGet('this', AResult) or not AResult.IsObject then
+            Exit(FailReferenceError(CallEnv, 'Must call super before returning'));
+        end;
       except
         EnsurePendingTypeError('Function execution failed');
         Result := False;
@@ -6183,9 +6341,10 @@ var
   CtorFunc, NtFunc: TGpJsFunction;
   NewObj, NtObj: IGpJsObject;
   NewProto: IGpJsObject;
-  ProtoVal, NameVal: TGpJsValue;
+  ProtoVal: TGpJsValue;
   LitVal: TGpJsValue;
   RootScope: IGpJsScope;
+  Intrinsic: string;
 begin
   AResult := TGpJsValue.MakeUndefined;
   Result := False;
@@ -6199,39 +6358,53 @@ begin
     FailTypeError('Constructor is not constructible');
     Exit;
   end;
-  if (ANewTarget.IsObject) and TryAsJsFunction(ANewTarget, NtFunc) and
-    (not NtFunc.IsConstructor) then
+  if not TryAsJsFunction(ANewTarget, NtFunc) or not NtFunc.IsConstructor then
   begin
     FailTypeError('newTarget is not constructible');
     Exit;
   end;
+  if CtorFunc.HasCustomConstruct then
+  begin
+    var PrevErrVal: TGpJsValue;
+    var PrevErrSet: Boolean;
+    PushErrorCtorFromScope(CtorFunc.Scope, PrevErrVal, PrevErrSet);
+    try
+      Result := CtorFunc.InvokeConstruct(ANewTarget, AArgs, AResult);
+      if not Result then
+        EnsurePendingTypeError('Construction failed');
+    finally
+      PopErrorCtor(PrevErrVal, PrevErrSet);
+    end;
+    Exit;
+  end;
+  if CtorFunc.IsDerived then
+    Exit(CallWithNewTarget(CtorFunc, TGpJsValue.MakeUndefined, ANewTarget, AArgs, AResult));
   NewProto := nil;
-  if (ANewTarget.IsObject) and Supports(ANewTarget.ObjectValue,
-    IGpJsObject, NtObj) and NtObj.TryGet('prototype', ProtoVal) then
+  NtObj := NtFunc;
+  if NtObj.TryGet('prototype', ProtoVal) then
     TryAsJsObject(ProtoVal, NewProto);
-  if (NewProto = nil) and CtorFunc.TryGet('name', NameVal) and
-    NameVal.IsString then
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if NewProto = nil then
   begin
     // GetPrototypeFromConstructor fallback: the newTarget realm's
     // intrinsic prototype for this constructor (its [[Scope]] root
     // is that realm's global scope).
-    RootScope := nil;
-    if (ANewTarget.IsObject) and TryAsJsFunction(ANewTarget, NtFunc) and
-      (NtFunc.Scope <> nil) then
-      RootScope := NtFunc.Scope
-    else if CtorFunc.Scope <> nil then
-      RootScope := CtorFunc.Scope;
-    while (RootScope <> nil) and (RootScope.Parent <> nil) do
-      RootScope := RootScope.Parent;
-    if RootScope <> nil then
-      NewProto := ResolveCtorPrototype(
-        TGpJsEnvironment.FromScope(RootScope), NameVal.StringValue);
+    Intrinsic := 'Object';
+    if CtorFunc.IsNative then
+      Intrinsic := CtorFunc.Name;
+    if not NtFunc.GetFunctionRealm(RootScope) then
+      Exit(False);
+    if RootScope = nil then
+      if not CtorFunc.GetFunctionRealm(RootScope) then
+        Exit(False);
+    NewProto := IntrinsicPrototype(RootScope, Intrinsic);
   end;
   NewObj := TGpJsObject.Create;
   if NewProto <> nil then
     NewObj.TrySetPrototype(NewProto);
-  if not TGpJsEvaluator.CallFunction(CtorFunc,
-    TGpJsValue.MakeObject(NewObj), AArgs, LitVal) then
+  if not CallWithNewTarget(CtorFunc,
+    TGpJsValue.MakeObject(NewObj), ANewTarget, AArgs, LitVal) then
     Exit;
   if LitVal.IsObject then
     AResult := LitVal

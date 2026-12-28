@@ -41,6 +41,7 @@ type
 
   TGpConfOptions = record
     Update: Boolean;
+    Partial: Boolean;
     Verbose: Boolean;
     ReportFile: string;
     Root: string;
@@ -347,6 +348,17 @@ var
 begin
   Result := 0;
   Expected := LoadExpectations(FExpectationsFile);
+  if FOptions.Partial then
+  begin
+    var Selected := 0;
+    for var Key in Expected do
+      if FKeys.ContainsKey(Key) then
+      begin
+        Expected[Selected] := Key;
+        Inc(Selected);
+      end;
+    SetLength(Expected, Selected);
+  end;
   Cmp := Compare(Expected, FResults.ToArray);
   Total := FResults.Count;
 

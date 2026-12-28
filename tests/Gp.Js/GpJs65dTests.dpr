@@ -144,7 +144,7 @@ begin
   CheckExecStr('JSON.stringify({1: ''a'', 2: ''b''}, [2, 1])',
     '{"2":"b","1":"a"}', 'replacer array number entries in list order');
   CheckExecStr('JSON.stringify({true: 1, a: 2}, [true, ''a''])',
-    '{"true":1,"a":2}', 'replacer array boolean entry');
+    '{"a":2}', 'replacer array boolean entry ignored');
   CheckExecStr('JSON.stringify({a: 1}, [null, undefined, ''a''])',
     '{"a":1}', 'replacer array null/undefined entries ignored');
 

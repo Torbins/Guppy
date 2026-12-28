@@ -50,11 +50,12 @@ begin
     Check(Realm.GlobalObject <> nil, 'global object');
     Check(Realm.GlobalScope <> nil, 'global scope');
     Check(Realm.GlobalScope.Parent = nil, 'global scope root');
-    // 44.f + completion: globalThis + this + 48 built-in globals;
-    // 45 adds Promise + queueMicrotask/setTimeout/clearTimeout/
-    // setInterval/clearInterval/requestAnimationFrame/
-    // cancelAnimationFrame (8 more).
-    Check(Realm.GlobalScope.BindingCount = 58, 'global bindings incl built-ins');
+    for var Name in TArray<string>.Create('Object', 'Function', 'Promise',
+      'Reflect', 'Proxy', 'queueMicrotask', 'setTimeout') do
+    begin
+      Check(Realm.GlobalScope.TryGet(Name, V) and V.IsObject, Name + ' global binding');
+      Check(Realm.GlobalObject.HasOwn(Name), Name + ' global property');
+    end;
     Check(Realm.GlobalScope.Has('globalThis'), 'globalThis binding');
     Check(Realm.GlobalScope.TryGet('globalThis', V), 'globalThis value');
     Check(V.Kind = gpJsValueObject, 'globalThis object kind');

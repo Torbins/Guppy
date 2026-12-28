@@ -62,6 +62,7 @@ type
     gpJsNodeCall,          // Children[0] = callee, rest = arguments (landed early with 43.b)
     // 43.c literals / new / spread
     gpJsNodeNew,           // Children[0] = target, rest = arguments (possibly none)
+    gpJsNodeNewTarget,
     gpJsNodeObjectLiteral, // Children = gpJsNodeObjectProperty / gpJsNodeSpread nodes
     gpJsNodeArrayLiteral,  // Children = element exprs (gpJsNodeInvalid = hole) / gpJsNodeSpread
     gpJsNodeObjectProperty,// Text = '' data | 'get' | 'set' | 'method'; Children = [keyNode, valueNode]
@@ -142,6 +143,8 @@ type
     // words and other strict early errors apply even when the eval
     // code itself has no 'use strict' directive.
     class function ParseProgramStrict(const Source: string): TGpJsParseResult; static;
+    class function ParseEval(const Source: string; const AStrict,
+      AAllowNewTarget: Boolean): TGpJsParseResult; static;
   end;
 
 implementation
@@ -162,6 +165,7 @@ type
     GeneratorDepth: Integer; // 43.f: >0 inside a generator body (yield allowed)
     GoalModule: Boolean; // 65.b: True for the module goal, False for script
     FunctionDepth: Integer; // 65.b: >0 inside a function/arrow body (return allowed)
+    NewTargetAllowed: Boolean;
     SuperDepth: Integer; // 65.b: >0 inside a method/getter/setter (super allowed)
     StmtDepth: Integer; // 65.b: ParseStatement nesting; 1 = outermost statement
   end;
@@ -428,7 +432,8 @@ begin
       end;
     gpJsTokenIdentifier:
       begin
-        if S.StrictMode and IsStrictReservedWord(T.Text) then
+        if (T.HasEscape and (T.Text = 'new')) or
+          (S.StrictMode and IsStrictReservedWord(T.Text)) then
         begin
           Fail(S, gpJsErrorUnexpectedToken, 'Strict-mode reserved word: ' + T.Text);
           Exit(MakeNode(gpJsNodeInvalid));
@@ -753,6 +758,19 @@ var
 begin
   T := Current(S);
   Advance(S); // new
+  if MatchPunctuator(S, '.') then
+  begin
+    Result := MakeNode(gpJsNodeNewTarget);
+    Result.Start := T.Start;
+    Result.Line := T.Line;
+    Result.Column := T.Column;
+    if not S.NewTargetAllowed or (Current(S).Text <> 'target') or
+      (Current(S).Kind <> gpJsTokenIdentifier) or Current(S).HasEscape then
+      Fail(S, gpJsErrorUnexpectedToken, 'Invalid new.target')
+    else
+      Advance(S);
+    Exit;
+  end;
   if (Current(S).Kind = gpJsTokenKeyword) and (Current(S).Text = 'new') then
     Target := ParseNewExpression(S)
   else
@@ -2090,7 +2108,10 @@ var
   Params: TArray<TGpJsNode>;
   P: TGpJsNode;
   SavedGenDepth, SavedSuperDepth: Integer;
+  SavedNewTarget: Boolean;
 begin
+  SavedNewTarget := S.NewTargetAllowed;
+  S.NewTargetAllowed := True;
   Params := ParseFormalParameters(S, S.StrictMode);
   if S.Failed then
     Exit;
@@ -2110,6 +2131,7 @@ begin
   else
     S.SuperDepth := 0;
   AddChild(ANode, ParseFunctionBody(S));
+  S.NewTargetAllowed := SavedNewTarget;
   S.GeneratorDepth := SavedGenDepth;
   S.SuperDepth := SavedSuperDepth;
   Dec(S.FunctionDepth);
@@ -3331,6 +3353,14 @@ end;
 
 function ParseStatement(var S: TGpJsParseState): TGpJsNode;
 begin
+  if not S.StrictMode and CurrentIsKeyword(S, 'with') and
+    (S.Index + 1 < Length(S.Tokens)) and
+    (S.Tokens[S.Index + 1].Kind = gpJsTokenPunctuator) and
+    (S.Tokens[S.Index + 1].Text = '(') then
+  begin
+    Fail(S, gpJsErrorUnsupported, 'with statement');
+    Exit(MakeNode(gpJsNodeInvalid));
+  end;
   Inc(S.StmtDepth);
   Result := ParseStatementInner(S);
   Dec(S.StmtDepth);
@@ -3366,7 +3396,8 @@ begin
 end;
 
 function ParseProgramGoal(const Source: string;
-  const AIsModule, AInheritStrict: Boolean): TGpJsParseResult;
+  const AIsModule, AInheritStrict: Boolean;
+  const AAllowNewTarget: Boolean = False): TGpJsParseResult;
 var
   Lexed: TGpJsLexResult;
   S: TGpJsParseState;
@@ -3380,6 +3411,7 @@ begin
   end;
   S := Default(TGpJsParseState);
   S.GoalModule := AIsModule;
+  S.NewTargetAllowed := AAllowNewTarget;
   S.StrictMode := AIsModule or AInheritStrict; // module / inherited-strict code is strict
   S.Tokens := Lexed.Value;
   if Length(S.Tokens) > 0 then
@@ -3422,6 +3454,12 @@ end;
 class function TGpJsParser.ParseProgramStrict(const Source: string): TGpJsParseResult;
 begin
   Result := ParseProgramGoal(Source, False, True);
+end;
+
+class function TGpJsParser.ParseEval(const Source: string; const AStrict,
+  AAllowNewTarget: Boolean): TGpJsParseResult;
+begin
+  Result := ParseProgramGoal(Source, False, AStrict, AAllowNewTarget);
 end;
 
 end.

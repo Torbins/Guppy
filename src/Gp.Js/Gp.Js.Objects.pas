@@ -30,6 +30,9 @@ type
       out AResult: TGpJsValue): Boolean;
     function InvokeSetter(const ASetter: TGpJsValue; const AThis: TGpJsValue;
       const AValue: TGpJsValue): Boolean;
+    function HasPendingThrow: Boolean;
+    function ToNumber(const AValue: TGpJsValue; out ANumber: Double): Boolean;
+    procedure RaiseRangeError(const AMessage: string);
   end;
 
   TGpJsProperty = record
@@ -42,6 +45,7 @@ type
     IsAccessor: Boolean;
     Getter: TGpJsValue;
     Setter: TGpJsValue;
+    SymbolKey: TGpJsValue; // stored identity and description for own-key enumeration
   end;
 
   // 44.b: partial property descriptor for [[DefineOwnProperty]]. A
@@ -108,6 +112,12 @@ type
     // Own Symbol keys in insertion order (PropertyNames stays
     // string-only, as for-in/Object.keys require).
     function OwnSymbolKeys: TArray<TGpJsValue>;
+    function OwnKeys: TArray<TGpJsValue>;
+    function GetWithReceiver(const AKey, AReceiver: TGpJsValue;
+      out AValue: TGpJsValue): Boolean;
+    function SetWithReceiver(const AKey, AValue, AReceiver: TGpJsValue): Boolean;
+    function PreventExtensions: Boolean;
+    function DeleteProperty(const AKey: TGpJsValue): Boolean;
     property Prototype: IGpJsObject read GetPrototype;
     // 44.f internal slots: a JS-value slot ([[PrimitiveValue]] for
     // wrappers, [[DateValue]] for dates) and an owned Pascal slot
@@ -179,6 +189,14 @@ type
     FTaLength: Int64;
     FBytes: TArray<Byte>;
     FDetached: Boolean;
+    function OrdinaryStringKeys: TArray<string>;
+    function OrdinarySymbolKeys: TArray<TGpJsValue>;
+    function DefineStringProperty(const Name: string;
+      const Desc: TGpJsPropertyDescriptor): Boolean;
+    function DefineArrayProperty(const Name: string;
+      const Desc: TGpJsPropertyDescriptor): Boolean;
+    function TypedArrayIndex(const AKey: TGpJsValue; out AIndex: Int64): Boolean;
+    function DeleteStringProperty(const Name: string): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -215,33 +233,40 @@ type
     function PropertyNames: TArray<string>;
     function EnumerablePropertyNames: TArray<string>;
     function OwnPropertyCount: Integer;
-    function TrySetPrototype(const APrototype: IGpJsObject): Boolean;
+    function TrySetPrototype(const APrototype: IGpJsObject): Boolean; virtual;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
-    function GetPrototype: IGpJsObject;
+    function GetPrototype: IGpJsObject; virtual;
     // 44.e: key-typed operations (see IGpJsObject).
     function TryGetByKey(const AKey: TGpJsValue; out Value: TGpJsValue): Boolean;
-    function HasByKey(const AKey: TGpJsValue): Boolean;
-    function TryGetOwnByKey(const AKey: TGpJsValue; out PropertyValue: TGpJsProperty): Boolean;
+    function HasByKey(const AKey: TGpJsValue): Boolean; virtual;
+    function TryGetOwnByKey(const AKey: TGpJsValue; out PropertyValue: TGpJsProperty): Boolean; virtual;
     function TryDefineOwnByKey(const AKey: TGpJsValue;
-      const Desc: TGpJsPropertyDescriptor): Boolean;
+      const Desc: TGpJsPropertyDescriptor): Boolean; virtual;
     function DefineOwnByKey(const AKey: TGpJsValue; const Value: TGpJsValue;
       const Writable, Enumerable, Configurable: Boolean): Boolean;
     function DefineAccessorByKey(const AKey: TGpJsValue;
       const AGetter, ASetter: TGpJsValue;
       const Enumerable, Configurable: Boolean): Boolean;
     function SetByKey(const AKey: TGpJsValue; const Value: TGpJsValue): Boolean;
-    function DeleteByKey(const AKey: TGpJsValue): Boolean;
+    function DeleteByKey(const AKey: TGpJsValue): Boolean; virtual;
     function OwnSymbolKeys: TArray<TGpJsValue>;
+    function OwnKeys: TArray<TGpJsValue>; virtual;
+    function GetWithReceiver(const AKey, AReceiver: TGpJsValue;
+      out AValue: TGpJsValue): Boolean; virtual;
+    function SetWithReceiver(const AKey, AValue, AReceiver: TGpJsValue): Boolean; virtual;
+    function PreventExtensions: Boolean; virtual;
+    function DeleteProperty(const AKey: TGpJsValue): Boolean; virtual;
+    function HasOrdinaryPrototype: Boolean; virtual;
     // 44.f internal slots (see IGpJsObject).
     procedure SetInternalValue(const AValue: TGpJsValue);
     function TryGetInternalValue(out AValue: TGpJsValue): Boolean;
     function HasInternalValue: Boolean;
     procedure SetInternalData(const AData: TObject);
     function GetInternalData: TObject;
-    function IsArrayBrand: Boolean;
+    function IsArrayBrand: Boolean; virtual;
     procedure SetArrayBrand(const AValue: Boolean);
-    function IsExtensible: Boolean;
+    function IsExtensible: Boolean; virtual;
     procedure SetExtensible(const AValue: Boolean);
     // 44.f completion: typed-array storage (see IGpJsObject).
     function GetTypedArrayKind: Integer;
@@ -272,6 +297,10 @@ type
   // than 2^32-1 ('0' and '4294967294' qualify; '01', '4294967295',
   // signs and spaces do not).
   function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
+  function JsSameValue(const A, B: TGpJsValue): Boolean;
+  function JsValidateDefine(const Cur: TGpJsProperty; const Has: Boolean;
+    const Desc: TGpJsPropertyDescriptor; const DescIsData, DescIsAccessor,
+    AExtensible: Boolean; out NewP: TGpJsProperty): Boolean;
 
   // 44.f completion: bytes per element for typed-array kinds
   // 0 Int8, 1 Uint8, 2 Uint8Clamped, 3 Int16, 4 Uint16, 5 Int32,
@@ -286,6 +315,7 @@ implementation
 
 uses
   System.Math,
+  System.SyncObjs,
   System.SysUtils;
 
 function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
@@ -399,20 +429,22 @@ begin
 end;
 
 function TGpJsObject.HasOwn(const Name: string): Boolean;
+var
+  P: TGpJsProperty;
 begin
-  Result := FProperties.ContainsKey(Name);
+  Result := TryGetOwn(Name, P);
 end;
 
 function TGpJsObject.TryGetOwn(const Name: string; out PropertyValue: TGpJsProperty): Boolean;
 begin
-  Result := FProperties.TryGetValue(Name, PropertyValue);
+  Result := TryGetOwnByKey(TGpJsValue.MakeString(Name), PropertyValue);
 end;
 
 function TGpJsObject.TryGetOwnValue(const Name: string; out Value: TGpJsValue): Boolean;
 var
   P: TGpJsProperty;
 begin
-  Result := FProperties.TryGetValue(Name, P);
+  Result := TryGetOwn(Name, P);
   if Result then
     Value := P.Value
   else
@@ -561,6 +593,12 @@ end;
 
 function TGpJsObject.TryDefineOwnProperty(const Name: string;
   const Desc: TGpJsPropertyDescriptor): Boolean;
+begin
+  Result := TryDefineOwnByKey(TGpJsValue.MakeString(Name), Desc);
+end;
+
+function TGpJsObject.DefineStringProperty(const Name: string;
+  const Desc: TGpJsPropertyDescriptor): Boolean;
 var
   Cur, NewP: TGpJsProperty;
   Has: Boolean;
@@ -574,26 +612,162 @@ begin
   Result := True;
 end;
 
+function TGpJsObject.DefineArrayProperty(const Name: string;
+  const Desc: TGpJsPropertyDescriptor): Boolean;
+const
+  Two32 = 4294967296.0;
+var
+  LengthProperty: TGpJsProperty;
+  NewDesc, Update: TGpJsPropertyDescriptor;
+  Number, NewLength: Double;
+  Index: Cardinal;
+  Keys: TArray<string>;
+  I: Integer;
+  MakeReadOnly: Boolean;
+begin
+  if Name <> 'length' then
+  begin
+    if not GpJsIsArrayIndex(Name, Index) then
+      Exit(DefineStringProperty(Name, Desc));
+    FProperties.TryGetValue('length', LengthProperty);
+    if (Index >= LengthProperty.Value.Number) and not LengthProperty.Writable then
+      Exit(False);
+    if not DefineStringProperty(Name, Desc) then
+      Exit(False);
+    if Index >= LengthProperty.Value.Number then
+    begin
+      LengthProperty.Value := TGpJsValue.MakeNumber(Double(Index) + 1);
+      FProperties.AddOrSetValue('length', LengthProperty);
+    end;
+    Exit(True);
+  end;
+
+  if not Desc.HasValue then
+    Exit(DefineStringProperty(Name, Desc));
+  if GpJsAccessorInvoker = nil then
+  begin
+    NewLength := Desc.Value.ToNumber;
+    Number := NewLength;
+  end
+  else if not GpJsAccessorInvoker.ToNumber(Desc.Value, NewLength) or
+    not GpJsAccessorInvoker.ToNumber(Desc.Value, Number) then
+    Exit(False);
+  if IsNan(NewLength) or IsInfinite(NewLength) then
+    NewLength := 0
+  else
+  begin
+    NewLength := Int(NewLength);
+    NewLength := NewLength - Two32 * Int(NewLength / Two32);
+    if NewLength < 0 then
+      NewLength := NewLength + Two32;
+  end;
+  if IsNan(Number) or (Number <> NewLength) then
+  begin
+    if GpJsAccessorInvoker <> nil then
+      GpJsAccessorInvoker.RaiseRangeError('Invalid array length');
+    Exit(False);
+  end;
+  FProperties.TryGetValue('length', LengthProperty);
+  NewDesc := Desc;
+  NewDesc.Value := TGpJsValue.MakeNumber(NewLength);
+  if NewLength >= LengthProperty.Value.Number then
+    Exit(DefineStringProperty(Name, NewDesc));
+  if not LengthProperty.Writable then
+    Exit(False);
+  MakeReadOnly := Desc.HasWritable and not Desc.Writable;
+  if MakeReadOnly then
+    NewDesc.Writable := True;
+  if not DefineStringProperty(Name, NewDesc) then
+    Exit(False);
+  // Only visit existing indices, in descending order, even for sparse arrays.
+  Keys := OrdinaryStringKeys;
+  Result := True;
+  for I := High(Keys) downto 0 do
+    if GpJsIsArrayIndex(Keys[I], Index) then
+    begin
+      if Index < NewLength then
+        Break;
+      if not DeleteStringProperty(Keys[I]) then
+      begin
+        NewLength := Double(Index) + 1;
+        Result := False;
+        Break;
+      end;
+    end;
+  if not Result or MakeReadOnly then
+  begin
+    Update := Default(TGpJsPropertyDescriptor);
+    Update.HasValue := True;
+    Update.Value := TGpJsValue.MakeNumber(NewLength);
+    Update.HasWritable := MakeReadOnly;
+    DefineStringProperty('length', Update);
+  end;
+end;
+
+function TGpJsObject.TypedArrayIndex(const AKey: TGpJsValue; out AIndex: Int64): Boolean;
+var
+  Name: string;
+  Num: Double;
+begin
+  if (FTaKind < 0) or not AKey.IsString then
+    Exit(False);
+  AIndex := -1;
+  Name := AKey.StringValue;
+  if Name = '-0' then
+    Exit(True);
+  Num := AKey.ToNumber;
+  if TGpJsValue.MakeNumber(Num).ToJsString <> Name then
+    Exit(False);
+  if not IsNan(Num) and not IsInfinite(Num) and (Num >= 0) and
+    (Num < FTaLength) and (Int(Num) = Num) then
+    AIndex := Trunc(Num);
+  Result := True;
+end;
+
 function TGpJsObject.TryDefineOwnByKey(const AKey: TGpJsValue;
   const Desc: TGpJsPropertyDescriptor): Boolean;
 var
   Cur, NewP: TGpJsProperty;
   Has: Boolean;
+  Index: Int64;
+  Num: Double;
 begin
+  if TypedArrayIndex(AKey, Index) then
+  begin
+    if not TypedArrayGetNumber(Index, Num) or Desc.HasGet or Desc.HasSet or
+      (Desc.HasConfigurable and not Desc.Configurable) or
+      (Desc.HasEnumerable and not Desc.Enumerable) or
+      (Desc.HasWritable and not Desc.Writable) then
+      Exit(False);
+    if not Desc.HasValue then
+      Exit(True);
+    if GpJsAccessorInvoker = nil then
+      Num := Desc.Value.ToNumber
+    else if not GpJsAccessorInvoker.ToNumber(Desc.Value, Num) then
+      Exit(False);
+    TypedArraySetNumber(Index, Num);
+    Exit(True);
+  end;
   if AKey.IsSymbol then
   begin
     Has := FSymbolProperties.TryGetValue(AKey.SymbolId, Cur);
     if not JsValidateDefine(Cur, Has, Desc, Desc.HasValue or Desc.HasWritable,
       Desc.HasGet or Desc.HasSet, FExtensible, NewP) then
       Exit(False);
+    if not Has then
+      NewP.SymbolKey := AKey;
     FSymbolProperties.AddOrSetValue(AKey.SymbolId, NewP);
     JsBarrierProperty(Self, NewP);
     Result := True;
   end
-  else if AKey.IsString then
-    Result := TryDefineOwnProperty(AKey.StringValue, Desc)
   else
-    Result := TryDefineOwnProperty(AKey.ToJsString, Desc);
+  begin
+    var Name := AKey.ToJsString;
+    if FIsArrayBrand then
+      Result := DefineArrayProperty(Name, Desc)
+    else
+      Result := DefineStringProperty(Name, Desc);
+  end;
 end;
 
 function TGpJsObject.DefineOwnProperty(const Name: string; const Value: TGpJsValue;
@@ -639,58 +813,16 @@ begin
 end;
 
 function TGpJsObject.SetProperty(const Name: string; const Value: TGpJsValue): Boolean;
-var
-  P: TGpJsProperty;
-  Node: TGpJsObject;
 begin
-  // Ordinary [[Set]]: own data properties keep attributes and only
-  // writable ones change; accessors (own or inherited) go through
-  // their setter with this = receiver; a non-writable prototype data
-  // property blocks creation; a new own property gets all attributes.
-  if FProperties.TryGetValue(Name, P) then
-  begin
-    if P.IsAccessor then
-    begin
-      if P.Setter.IsUndefined then
-        Exit(False);
-      if GpJsAccessorInvoker = nil then
-        Exit(False); // standalone unit: no invoker linked (staged)
-      Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
-        TGpJsValue.MakeObject(Self), Value));
-    end;
-    if not P.Writable then
-      Exit(False);
-    P.Value := Value;
-    FProperties.AddOrSetValue(Name, P);
-    GpJsGCBarrierValue(Self, Value);
-    Exit(True);
-  end;
-  Node := FPrototype;
-  while Node <> nil do
-  begin
-    if Node.FProperties.TryGetValue(Name, P) then
-    begin
-      if P.IsAccessor then
-      begin
-        if P.Setter.IsUndefined then
-          Exit(False);
-        if GpJsAccessorInvoker = nil then
-          Exit(False); // standalone unit: no invoker linked (staged)
-        Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
-          TGpJsValue.MakeObject(Self), Value));
-      end;
-      if not P.Writable then
-        Exit(False);
-      Break;
-    end;
-    Node := Node.FPrototype;
-  end;
-  if not FExtensible then
-    Exit(False); // 44.f: creation on a non-extensible object fails
-  Result := DefineOwnProperty(Name, Value, True, True, True);
+  Result := SetByKey(TGpJsValue.MakeString(Name), Value);
 end;
 
 function TGpJsObject.Delete(const Name: string): Boolean;
+begin
+  Result := DeleteByKey(TGpJsValue.MakeString(Name));
+end;
+
+function TGpJsObject.DeleteStringProperty(const Name: string): Boolean;
 var
   P: TGpJsProperty;
 begin
@@ -709,7 +841,7 @@ begin
   FSymbolProperties.Clear;
 end;
 
-function TGpJsObject.PropertyNames: TArray<string>;
+function TGpJsObject.OrdinaryStringKeys: TArray<string>;
 var
   Keys, IdxNames: TArray<string>;
   IdxVals: TArray<Cardinal>;
@@ -761,6 +893,45 @@ begin
     end;
 end;
 
+function TGpJsObject.OwnKeys: TArray<TGpJsValue>;
+var
+  Names: TArray<string>;
+  Symbols: TArray<TGpJsValue>;
+  I, IndexCount: NativeInt;
+  Num: Double;
+begin
+  Names := OrdinaryStringKeys;
+  Symbols := OrdinarySymbolKeys;
+  IndexCount := 0;
+  if (FTaKind >= 0) and TypedArrayGetNumber(0, Num) then
+    IndexCount := FTaLength;
+  SetLength(Result, IndexCount + Length(Names) + Length(Symbols));
+  for I := 0 to IndexCount - 1 do
+    Result[I] := TGpJsValue.MakeString(IntToStr(I));
+  for I := 0 to High(Names) do
+    Result[IndexCount + I] := TGpJsValue.MakeString(Names[I]);
+  for I := 0 to High(Symbols) do
+    Result[IndexCount + Length(Names) + I] := Symbols[I];
+end;
+
+function TGpJsObject.PropertyNames: TArray<string>;
+var
+  Keys: TArray<TGpJsValue>;
+  Key: TGpJsValue;
+  Count: Integer;
+begin
+  Keys := OwnKeys;
+  SetLength(Result, Length(Keys));
+  Count := 0;
+  for Key in Keys do
+    if Key.IsString then
+    begin
+      Result[Count] := Key.StringValue;
+      Inc(Count);
+    end;
+  SetLength(Result, Count);
+end;
+
 function TGpJsObject.EnumerablePropertyNames: TArray<string>;
 var
   Names: TArray<string>;
@@ -772,22 +943,37 @@ begin
   SetLength(Result, Length(Names));
   N := 0;
   for K in Names do
-    if FProperties.TryGetValue(K, P) and P.Enumerable then
+  begin
+    if TryGetOwn(K, P) and P.Enumerable then
     begin
       Result[N] := K;
       Inc(N);
     end;
+    if (GpJsAccessorInvoker <> nil) and GpJsAccessorInvoker.HasPendingThrow then
+      Exit(nil);
+  end;
   SetLength(Result, N);
 end;
 
 function TGpJsObject.OwnPropertyCount: Integer;
 begin
-  Result := FProperties.Count + FSymbolProperties.Count;
+  Result := Length(OwnKeys);
 end;
 
 function TGpJsObject.GetPrototype: IGpJsObject;
 begin
   Result := FPrototype;
+end;
+
+function TGpJsObject.HasOrdinaryPrototype: Boolean;
+begin
+  Result := True;
+end;
+
+function TGpJsObject.PreventExtensions: Boolean;
+begin
+  FExtensible := False;
+  Result := True;
 end;
 
 function TGpJsObject.TrySetPrototype(const APrototype: IGpJsObject): Boolean;
@@ -813,6 +999,8 @@ begin
   begin
     if Node = Self then
       Exit;
+    if not Node.HasOrdinaryPrototype then
+      Break;
     Node := Node.FPrototype;
   end;
   FPrototype := StartNode;
@@ -821,67 +1009,40 @@ begin
 end;
 
 function TGpJsObject.TryGet(const Name: string; out Value: TGpJsValue): Boolean;
-var
-  Node: TGpJsObject;
-  P: TGpJsProperty;
 begin
-  Node := Self;
-  while Node <> nil do
-  begin
-    if Node.FProperties.TryGetValue(Name, P) then
-    begin
-      if P.IsAccessor then
-      begin
-        if P.Getter.IsUndefined then
-        begin
-          Value := TGpJsValue.MakeUndefined;
-          Exit(True);
-        end;
-        if GpJsAccessorInvoker <> nil then
-        begin
-          if GpJsAccessorInvoker.InvokeGetter(P.Getter, TGpJsValue.MakeObject(Self), Value) then
-            Exit(True);
-          Value := TGpJsValue.MakeUndefined;
-          Exit(False); // getter threw / not callable (staged)
-        end;
-        Value := TGpJsValue.MakeUndefined;
-        Exit(True); // no invoker linked: staged read
-      end;
-      Value := P.Value;
-      Exit(True);
-    end;
-    Node := Node.FPrototype;
-  end;
-  Value := TGpJsValue.MakeUndefined;
-  Result := False;
+  Result := TryGetByKey(TGpJsValue.MakeString(Name), Value);
 end;
 
 function TGpJsObject.Has(const Name: string): Boolean;
-var
-  Node: TGpJsObject;
-  Dummy: TGpJsProperty;
 begin
-  Node := Self;
-  while Node <> nil do
-  begin
-    if Node.FProperties.TryGetValue(Name, Dummy) then
-      Exit(True);
-    Node := Node.FPrototype;
-  end;
-  Result := False;
+  Result := HasByKey(TGpJsValue.MakeString(Name));
 end;
 
 // ---- 44.e: key-typed operations ----
 
 function TGpJsObject.TryGetOwnByKey(const AKey: TGpJsValue;
   out PropertyValue: TGpJsProperty): Boolean;
+var
+  Index: Int64;
+  Num: Double;
 begin
+  if TypedArrayIndex(AKey, Index) then
+  begin
+    PropertyValue := Default(TGpJsProperty);
+    if not TypedArrayGetNumber(Index, Num) then
+      Exit(False);
+    PropertyValue.Value := TGpJsValue.MakeNumber(Num);
+    PropertyValue.Writable := True;
+    PropertyValue.Enumerable := True;
+    PropertyValue.Configurable := True;
+    Exit(True);
+  end;
   if AKey.IsSymbol then
     Result := FSymbolProperties.TryGetValue(AKey.SymbolId, PropertyValue)
   else if AKey.IsString then
-    Result := TryGetOwn(AKey.StringValue, PropertyValue)
+    Result := FProperties.TryGetValue(AKey.StringValue, PropertyValue)
   else
-    Result := TryGetOwn(AKey.ToJsString, PropertyValue);
+    Result := FProperties.TryGetValue(AKey.ToJsString, PropertyValue);
 end;
 
 function TGpJsObject.DefineOwnByKey(const AKey: TGpJsValue; const Value: TGpJsValue;
@@ -926,121 +1087,131 @@ begin
 end;
 
 function TGpJsObject.TryGetByKey(const AKey: TGpJsValue; out Value: TGpJsValue): Boolean;
-var
-  Node: TGpJsObject;
-  P: TGpJsProperty;
+  function GetFromSelf: Boolean;
+  begin
+    Result := GetWithReceiver(AKey, TGpJsValue.MakeObject(Self), Value);
+  end;
 begin
-  if not AKey.IsSymbol then
-  begin
-    if AKey.IsString then
-      Exit(TryGet(AKey.StringValue, Value));
-    Exit(TryGet(AKey.ToJsString, Value));
+  if RefCount <> 0 then
+    Exit(GetFromSelf);
+  // Pascal callers may hold an owner-freed object without an interface reference.
+  TInterlocked.Increment(FRefCount);
+  try
+    Result := GetFromSelf;
+  finally
+    TInterlocked.Decrement(FRefCount);
   end;
-  Node := Self;
-  while Node <> nil do
+end;
+
+function TGpJsObject.GetWithReceiver(const AKey, AReceiver: TGpJsValue;
+  out AValue: TGpJsValue): Boolean;
+var
+  P: TGpJsProperty;
+  Index: Int64;
+begin
+  if TryGetOwnByKey(AKey, P) then
   begin
-    if Node.FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
-    begin
-      if P.IsAccessor then
-      begin
-        if P.Getter.IsUndefined then
-        begin
-          Value := TGpJsValue.MakeUndefined;
-          Exit(True);
-        end;
-        if GpJsAccessorInvoker <> nil then
-        begin
-          if GpJsAccessorInvoker.InvokeGetter(P.Getter, TGpJsValue.MakeObject(Self), Value) then
-            Exit(True);
-          Value := TGpJsValue.MakeUndefined;
-          Exit(False); // getter threw / not callable (staged)
-        end;
-        Value := TGpJsValue.MakeUndefined;
-        Exit(True); // no invoker linked: staged read
-      end;
-      Value := P.Value;
-      Exit(True);
-    end;
-    Node := Node.FPrototype;
+    if not P.IsAccessor then
+      AValue := P.Value
+    else if (GpJsAccessorInvoker <> nil) and (not P.Getter.IsUndefined) then
+      Exit(GpJsAccessorInvoker.InvokeGetter(P.Getter, AReceiver, AValue))
+    else
+      AValue := TGpJsValue.MakeUndefined;
+    Exit(True);
   end;
-  Value := TGpJsValue.MakeUndefined;
+  if TypedArrayIndex(AKey, Index) then
+  begin
+    AValue := TGpJsValue.MakeUndefined;
+    Exit(True);
+  end;
+  if FPrototype <> nil then
+    Exit(FPrototype.GetWithReceiver(AKey, AReceiver, AValue));
+  AValue := TGpJsValue.MakeUndefined;
   Result := False;
 end;
 
 function TGpJsObject.HasByKey(const AKey: TGpJsValue): Boolean;
 var
-  Node: TGpJsObject;
-  Dummy: TGpJsProperty;
+  P: TGpJsProperty;
+  Index: Int64;
 begin
-  if not AKey.IsSymbol then
-  begin
-    if AKey.IsString then
-      Exit(Has(AKey.StringValue));
-    Exit(Has(AKey.ToJsString));
-  end;
-  Node := Self;
-  while Node <> nil do
-  begin
-    if Node.FSymbolProperties.TryGetValue(AKey.SymbolId, Dummy) then
-      Exit(True);
-    Node := Node.FPrototype;
-  end;
-  Result := False;
+  Result := TryGetOwnByKey(AKey, P) or
+    ((FPrototype <> nil) and not TypedArrayIndex(AKey, Index) and FPrototype.HasByKey(AKey));
 end;
 
 function TGpJsObject.SetByKey(const AKey: TGpJsValue; const Value: TGpJsValue): Boolean;
+  function SetOnSelf: Boolean;
+  begin
+    Result := SetWithReceiver(AKey, Value, TGpJsValue.MakeObject(Self));
+  end;
+begin
+  if RefCount <> 0 then
+    Exit(SetOnSelf);
+  TInterlocked.Increment(FRefCount);
+  try
+    Result := SetOnSelf;
+  finally
+    TInterlocked.Decrement(FRefCount);
+  end;
+end;
+
+function TGpJsObject.SetWithReceiver(const AKey, AValue, AReceiver: TGpJsValue): Boolean;
 var
   P: TGpJsProperty;
-  Node: TGpJsObject;
+  Receiver: IGpJsObject;
+  Desc: TGpJsPropertyDescriptor;
+  Index: Int64;
+  Num: Double;
 begin
-  if not AKey.IsSymbol then
+  if TypedArrayIndex(AKey, Index) then
   begin
-    if AKey.IsString then
-      Exit(SetProperty(AKey.StringValue, Value));
-    Exit(SetProperty(AKey.ToJsString, Value));
+    if AReceiver.IsObject and (AReceiver.ObjectValue = (Self as IGpJsValueObject)) then
+    begin
+      if GpJsAccessorInvoker = nil then
+        Num := AValue.ToNumber
+      else if not GpJsAccessorInvoker.ToNumber(AValue, Num) then
+        Exit(False);
+      TypedArraySetNumber(Index, Num);
+      Exit(True);
+    end;
+    if not TypedArrayGetNumber(Index, Num) then
+      Exit(True);
   end;
-  // Ordinary [[Set]] on the Symbol store (mirrors SetProperty).
-  if FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
+  if TryGetOwnByKey(AKey, P) then
   begin
     if P.IsAccessor then
-    begin
-      if P.Setter.IsUndefined then
-        Exit(False);
-      if GpJsAccessorInvoker = nil then
-        Exit(False); // standalone unit: no invoker linked (staged)
-      Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
-        TGpJsValue.MakeObject(Self), Value));
-    end;
+      Exit((GpJsAccessorInvoker <> nil) and (not P.Setter.IsUndefined) and
+        GpJsAccessorInvoker.InvokeSetter(P.Setter, AReceiver, AValue));
     if not P.Writable then
       Exit(False);
-    P.Value := Value;
-    FSymbolProperties.AddOrSetValue(AKey.SymbolId, P);
-    GpJsGCBarrierValue(Self, Value);
-    Exit(True);
-  end;
-  Node := FPrototype;
-  while Node <> nil do
+  end
+  else if FPrototype <> nil then
+    Exit(FPrototype.SetWithReceiver(AKey, AValue, AReceiver));
+  if not (AReceiver.IsObject and Supports(AReceiver.ObjectValue, IGpJsObject, Receiver)) then
+    Exit(False);
+  if Receiver.TryGetOwnByKey(AKey, P) then
   begin
-    if Node.FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
-    begin
-      if P.IsAccessor then
-      begin
-        if P.Setter.IsUndefined then
-          Exit(False);
-        if GpJsAccessorInvoker = nil then
-          Exit(False); // standalone unit: no invoker linked (staged)
-        Exit(GpJsAccessorInvoker.InvokeSetter(P.Setter,
-          TGpJsValue.MakeObject(Self), Value));
-      end;
-      if not P.Writable then
-        Exit(False);
-      Break;
-    end;
-    Node := Node.FPrototype;
+    if P.IsAccessor or not P.Writable then
+      Exit(False);
+    Desc := Default(TGpJsPropertyDescriptor);
+    Desc.HasValue := True;
+    Desc.Value := AValue;
+    Exit(Receiver.TryDefineOwnByKey(AKey, Desc));
   end;
-  if not FExtensible then
-    Exit(False); // 44.f: creation on a non-extensible object fails
-  Result := DefineOwnByKey(AKey, Value, True, True, True);
+  if (GpJsAccessorInvoker <> nil) and GpJsAccessorInvoker.HasPendingThrow then
+    Exit(False);
+  Result := Receiver.DefineOwnByKey(AKey, AValue, True, True, True);
+end;
+
+function TGpJsObject.DeleteProperty(const AKey: TGpJsValue): Boolean;
+var
+  P: TGpJsProperty;
+  Index: Int64;
+  Num: Double;
+begin
+  if TypedArrayIndex(AKey, Index) then
+    Exit(not TypedArrayGetNumber(Index, Num));
+  Result := not TryGetOwnByKey(AKey, P) or DeleteByKey(AKey);
 end;
 
 function TGpJsObject.DeleteByKey(const AKey: TGpJsValue): Boolean;
@@ -1050,8 +1221,8 @@ begin
   if not AKey.IsSymbol then
   begin
     if AKey.IsString then
-      Exit(Delete(AKey.StringValue));
-    Exit(Delete(AKey.ToJsString));
+      Exit(DeleteStringProperty(AKey.StringValue));
+    Exit(DeleteStringProperty(AKey.ToJsString));
   end;
   Result := False;
   if not FSymbolProperties.TryGetValue(AKey.SymbolId, P) then
@@ -1064,19 +1235,34 @@ end;
 
 function TGpJsObject.OwnSymbolKeys: TArray<TGpJsValue>;
 var
+  Keys: TArray<TGpJsValue>;
+  Key: TGpJsValue;
+  Count: Integer;
+begin
+  Keys := OwnKeys;
+  SetLength(Result, Length(Keys));
+  Count := 0;
+  for Key in Keys do
+    if Key.IsSymbol then
+    begin
+      Result[Count] := Key;
+      Inc(Count);
+    end;
+  SetLength(Result, Count);
+end;
+
+function TGpJsObject.OrdinarySymbolKeys: TArray<TGpJsValue>;
+var
   Ids: TArray<Int64>;
   I: Integer;
+  P: TGpJsProperty;
 begin
   Ids := FSymbolProperties.Keys;
   SetLength(Result, Length(Ids));
-  // Description is not retained by the identity-keyed store; the
-  // reconstructed value carries the identity other code needs.
   for I := 0 to High(Ids) do
   begin
-    Result[I] := TGpJsValue.MakeUndefined;
-    Result[I].Kind := gpJsValueSymbol;
-    Result[I].SymbolId := Ids[I];
-    Result[I].SymbolDescription := '';
+    FSymbolProperties.TryGetValue(Ids[I], P);
+    Result[I] := P.SymbolKey;
   end;
 end;
 
@@ -1122,8 +1308,19 @@ begin
 end;
 
 procedure TGpJsObject.SetArrayBrand(const AValue: Boolean);
+var
+  Desc: TGpJsPropertyDescriptor;
 begin
   FIsArrayBrand := AValue;
+  if AValue and not FProperties.ContainsKey('length') then
+  begin
+    Desc := Default(TGpJsPropertyDescriptor);
+    Desc.HasValue := True;
+    Desc.Value := TGpJsValue.MakeNumber(0);
+    Desc.HasWritable := True;
+    Desc.Writable := True;
+    DefineStringProperty('length', Desc);
+  end;
 end;
 
 function TGpJsObject.IsExtensible: Boolean;

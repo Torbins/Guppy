@@ -79,6 +79,8 @@ language\types\reference\S8.7_A6.js	Adding original variable with referenced one
 language\types\reference\S8.7_A7.js	Add new property to original variable inside function
 language\types\reference\get-value-prop-base-primitive-realm.js	>
 language\types\reference\get-value-prop-base-primitive.js	>
+language\types\reference\put-value-prop-base-primitive-realm.js	>
+language\types\reference\put-value-prop-base-primitive.js	>
 language\types\string\S8.4_A1.js	Check type of variable that has been assigned with string literal
 language\types\string\S8.4_A10.js	Create string using both unicode and ascii chars
 language\types\string\S8.4_A11.js	Create string variable, thet include all reserved words
@@ -421,6 +423,8 @@ language\global-code\decl-lex.js	Declaration of lexical bindings
 language\global-code\decl-var.js	Declaration of variable where permissible
 language\global-code\export.js	The `export` declaration may not appear within a ScriptBody
 language\global-code\import.js	The `import` declaration may not appear within a ScriptBody
+language\global-code\new.target-arrow.js	An ArrowFunction in global code may not contain `new.target`
+language\global-code\new.target.js	Global code may not contain `new.target`
 language\global-code\return.js	ReturnStatement may not be used directly within global code
 language\global-code\script-decl-func-dups.js	>
 language\global-code\script-decl-func-err-non-configurable.js	>
@@ -607,6 +611,7 @@ built-ins\Boolean\S9.2_A4_T3.js	>
 built-ins\Boolean\S9.2_A5_T1.js	"\\"\\" is converted to Boolean by explicit transformation"
 built-ins\Boolean\S9.2_A5_T3.js	Any nonempty string convert to Boolean by explicit transformation
 built-ins\Boolean\S9.2_A6_T1.js	Different objects convert to Boolean by explicit transformation
+built-ins\Boolean\is-a-constructor.js	>
 built-ins\Boolean\prop-desc.js	Property descriptor for Boolean
 built-ins\Boolean\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Boolean\prototype\S15.6.3.1_A1.js	Checking Boolean.prototype property
@@ -624,6 +629,7 @@ built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T4.js	transferring to the Obje
 built-ins\Boolean\prototype\toString\S15.6.4.2_A2_T5.js	transferring to the other objects
 built-ins\Boolean\prototype\toString\length.js	>
 built-ins\Boolean\prototype\toString\name.js	>
+built-ins\Boolean\prototype\toString\not-a-constructor.js	>
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A1_T1.js	no arguments
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A1_T2.js	calling with argument
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T1.js	transferring to the String objects
@@ -633,13 +639,16 @@ built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T4.js	transferring to the Objec
 built-ins\Boolean\prototype\valueOf\S15.6.4.3_A2_T5.js	transferring to the other objects
 built-ins\Boolean\prototype\valueOf\length.js	>
 built-ins\Boolean\prototype\valueOf\name.js	>
+built-ins\Boolean\prototype\valueOf\not-a-constructor.js	>
 built-ins\Boolean\symbol-coercion.js	>
+built-ins\Error\cause_abrupt.js	InstallErrorCause on abrupt completions
 built-ins\Error\cause_property.js	Error constructor creates own cause property
 built-ins\Error\constructor.js	Error constructor creates own properties in sequence
 built-ins\Error\error-message-tostring-symbol.js	>
 built-ins\Error\error-message-tostring-toprimitive.js	>
 built-ins\Error\instance-prototype.js	>
 built-ins\Error\internal-prototype.js	>
+built-ins\Error\is-a-constructor.js	>
 built-ins\Error\length.js	Checking length property
 built-ins\Error\message_property.js	Error constructor creates own message property
 built-ins\Error\name.js	>
@@ -669,6 +678,7 @@ built-ins\Error\prototype\toString\called-as-function.js	>
 built-ins\Error\prototype\toString\invalid-receiver.js	>
 built-ins\Error\prototype\toString\length.js	>
 built-ins\Error\prototype\toString\name.js	>
+built-ins\Error\prototype\toString\not-a-constructor.js	>
 built-ins\Error\prototype\toString\prop-desc.js	Property descriptor of Error.prototype.toString
 built-ins\Error\prototype\toString\tostring-get-throws.js	>
 built-ins\Error\prototype\toString\tostring-message-throws-symbol.js	>
@@ -724,37 +734,55 @@ built-ins\JSON\parse\15.12.2-2-7.js	>
 built-ins\JSON\parse\15.12.2-2-8.js	>
 built-ins\JSON\parse\15.12.2-2-9.js	>
 built-ins\JSON\parse\S15.12.2_A1.js	Tests that JSON.parse treats "__proto__" as a regular property name
+built-ins\JSON\parse\builtin.js	>
 built-ins\JSON\parse\duplicate-proto.js	>
 built-ins\JSON\parse\invalid-whitespace.js	>
 built-ins\JSON\parse\length.js	>
 built-ins\JSON\parse\name.js	>
+built-ins\JSON\parse\not-a-constructor.js	>
 built-ins\JSON\parse\prop-desc.js	>
+built-ins\JSON\parse\revived-proxy-revoked.js	Behavior when revived value is a revoked Proxy exotic object
+built-ins\JSON\parse\revived-proxy.js	Behavior when revived value is a Proxy exotic object
+built-ins\JSON\parse\reviver-array-define-prop-err.js	Abrupt completion from defining array property while reviving
+built-ins\JSON\parse\reviver-array-delete-err.js	Abrupt completion from array property deletion while reviving
 built-ins\JSON\parse\reviver-array-get-prop-from-prototype.js	>
+built-ins\JSON\parse\reviver-array-length-coerce-err.js	>
+built-ins\JSON\parse\reviver-array-length-get-err.js	>
 built-ins\JSON\parse\reviver-array-non-configurable-prop-create.js	>
 built-ins\JSON\parse\reviver-array-non-configurable-prop-delete.js	>
 built-ins\JSON\parse\reviver-call-err.js	>
 built-ins\JSON\parse\reviver-call-order.js	JSON.parse reviver call order
 built-ins\JSON\parse\reviver-get-name-err.js	Abrupt completion from "holder" property access while reviving
+built-ins\JSON\parse\reviver-object-define-prop-err.js	Abrupt completion from defining object property while reviving
+built-ins\JSON\parse\reviver-object-delete-err.js	Abrupt completion from object property deletion while reviving
 built-ins\JSON\parse\reviver-object-get-prop-from-prototype.js	>
 built-ins\JSON\parse\reviver-object-non-configurable-prop-create.js	>
 built-ins\JSON\parse\reviver-object-non-configurable-prop-delete.js	>
+built-ins\JSON\parse\reviver-object-own-keys-err.js	Abrupt completion from object property enumeration while reviving
 built-ins\JSON\parse\reviver-wrapper.js	>
 built-ins\JSON\parse\text-negative-zero.js	>
 built-ins\JSON\parse\text-non-string-primitive.js	>
 built-ins\JSON\parse\text-object-abrupt.js	>
 built-ins\JSON\parse\text-object.js	>
 built-ins\JSON\prop-desc.js	>
+built-ins\JSON\stringify\builtin.js	>
 built-ins\JSON\stringify\length.js	>
 built-ins\JSON\stringify\name.js	>
+built-ins\JSON\stringify\not-a-constructor.js	>
 built-ins\JSON\stringify\prop-desc.js	>
 built-ins\JSON\stringify\property-order.js	JSON.stringify property enumeration order
+built-ins\JSON\stringify\replacer-array-abrupt.js	>
 built-ins\JSON\stringify\replacer-array-duplicates.js	>
 built-ins\JSON\stringify\replacer-array-empty.js	>
 built-ins\JSON\stringify\replacer-array-number-object.js	>
 built-ins\JSON\stringify\replacer-array-number.js	>
 built-ins\JSON\stringify\replacer-array-order.js	>
+built-ins\JSON\stringify\replacer-array-proxy-revoked-realm.js	>
+built-ins\JSON\stringify\replacer-array-proxy-revoked.js	Revoked proxy value produces a TypeError.
+built-ins\JSON\stringify\replacer-array-proxy.js	>
 built-ins\JSON\stringify\replacer-array-string-object.js	>
 built-ins\JSON\stringify\replacer-array-undefined.js	>
+built-ins\JSON\stringify\replacer-array-wrong-type.js	>
 built-ins\JSON\stringify\replacer-function-abrupt.js	>
 built-ins\JSON\stringify\replacer-function-arguments.js	>
 built-ins\JSON\stringify\replacer-function-array-circular.js	>
@@ -773,7 +801,10 @@ built-ins\JSON\stringify\space-string-object.js	>
 built-ins\JSON\stringify\space-string-range.js	>
 built-ins\JSON\stringify\space-string.js	>
 built-ins\JSON\stringify\space-wrong-type.js	>
+built-ins\JSON\stringify\value-array-abrupt.js	>
 built-ins\JSON\stringify\value-array-circular.js	>
+built-ins\JSON\stringify\value-array-proxy-revoked.js	>
+built-ins\JSON\stringify\value-array-proxy.js	>
 built-ins\JSON\stringify\value-bigint-cross-realm.js	JSON.stringify called with a BigInt object from another realm
 built-ins\JSON\stringify\value-bigint-order.js	BigInt stringify order of steps
 built-ins\JSON\stringify\value-bigint-replacer.js	JSON serialization of BigInt values with replacer
@@ -788,6 +819,8 @@ built-ins\JSON\stringify\value-number-object.js	>
 built-ins\JSON\stringify\value-number.js	>
 built-ins\JSON\stringify\value-object-abrupt.js	>
 built-ins\JSON\stringify\value-object-circular.js	>
+built-ins\JSON\stringify\value-object-proxy-revoked.js	>
+built-ins\JSON\stringify\value-object-proxy.js	>
 built-ins\JSON\stringify\value-primitive-top-level.js	>
 built-ins\JSON\stringify\value-string-escape-ascii.js	>
 built-ins\JSON\stringify\value-string-escape-unicode.js	>
@@ -807,6 +840,7 @@ built-ins\Map\bigint-number-same-value.js	>
 built-ins\Map\constructor.js	>
 built-ins\Map\does-not-throw-when-set-is-not-callable.js	>
 built-ins\Map\get-set-method-failure.js	>
+built-ins\Map\is-a-constructor.js	>
 built-ins\Map\iterable-calls-set.js	>
 built-ins\Map\iterator-close-after-set-failure.js	>
 built-ins\Map\iterator-close-failure-after-set-failure.js	>
@@ -831,6 +865,7 @@ built-ins\Map\properties-of-the-map-prototype-object.js	>
 built-ins\Map\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Map\prototype-of-map.js	>
 built-ins\Map\prototype\Symbol.iterator.js	Initial state of the Symbol.iterator property
+built-ins\Map\prototype\Symbol.iterator\not-a-constructor.js	>
 built-ins\Map\prototype\Symbol.toStringTag.js	>
 built-ins\Map\prototype\clear\clear-map.js	>
 built-ins\Map\prototype\clear\clear.js	>
@@ -841,6 +876,7 @@ built-ins\Map\prototype\clear\context-is-weakmap-object-throws.js	>
 built-ins\Map\prototype\clear\length.js	>
 built-ins\Map\prototype\clear\map-data-list-is-preserved.js	>
 built-ins\Map\prototype\clear\name.js	>
+built-ins\Map\prototype\clear\not-a-constructor.js	>
 built-ins\Map\prototype\clear\returns-undefined.js	>
 built-ins\Map\prototype\constructor.js	Map.prototype.constructor value and descriptor
 built-ins\Map\prototype\delete\context-is-not-map-object.js	>
@@ -851,6 +887,7 @@ built-ins\Map\prototype\delete\delete.js	>
 built-ins\Map\prototype\delete\does-not-break-iterators.js	>
 built-ins\Map\prototype\delete\length.js	>
 built-ins\Map\prototype\delete\name.js	>
+built-ins\Map\prototype\delete\not-a-constructor.js	>
 built-ins\Map\prototype\delete\returns-false.js	>
 built-ins\Map\prototype\delete\returns-true-for-deleted-entry.js	>
 built-ins\Map\prototype\descriptor.js	Map.prototype property attributes.
@@ -860,6 +897,7 @@ built-ins\Map\prototype\entries\does-not-have-mapdata-internal-slot.js	>
 built-ins\Map\prototype\entries\entries.js	>
 built-ins\Map\prototype\entries\length.js	>
 built-ins\Map\prototype\entries\name.js	>
+built-ins\Map\prototype\entries\not-a-constructor.js	>
 built-ins\Map\prototype\entries\returns-iterator-empty.js	>
 built-ins\Map\prototype\entries\returns-iterator.js	>
 built-ins\Map\prototype\entries\this-not-object-throw.js	>
@@ -878,6 +916,7 @@ built-ins\Map\prototype\forEach\iterates-values-added-after-foreach-begins.js	>
 built-ins\Map\prototype\forEach\iterates-values-deleted-then-readded.js	>
 built-ins\Map\prototype\forEach\length.js	>
 built-ins\Map\prototype\forEach\name.js	>
+built-ins\Map\prototype\forEach\not-a-constructor.js	>
 built-ins\Map\prototype\forEach\return-undefined.js	>
 built-ins\Map\prototype\forEach\second-parameter-as-callback-context.js	>
 built-ins\Map\prototype\forEach\this-not-object-throw.js	>
@@ -887,6 +926,7 @@ built-ins\Map\prototype\get\does-not-have-mapdata-internal-slot.js	>
 built-ins\Map\prototype\get\get.js	>
 built-ins\Map\prototype\get\length.js	>
 built-ins\Map\prototype\get\name.js	>
+built-ins\Map\prototype\get\not-a-constructor.js	>
 built-ins\Map\prototype\get\returns-undefined.js	>
 built-ins\Map\prototype\get\returns-value-different-key-types.js	>
 built-ins\Map\prototype\get\returns-value-normalized-zero-key.js	>
@@ -898,6 +938,7 @@ built-ins\Map\prototype\has\has.js	>
 built-ins\Map\prototype\has\length.js	>
 built-ins\Map\prototype\has\name.js	>
 built-ins\Map\prototype\has\normalizes-zero-key.js	>
+built-ins\Map\prototype\has\not-a-constructor.js	>
 built-ins\Map\prototype\has\return-false-different-key-types.js	>
 built-ins\Map\prototype\has\return-true-different-key-types.js	>
 built-ins\Map\prototype\has\this-not-object-throw.js	>
@@ -907,6 +948,7 @@ built-ins\Map\prototype\keys\does-not-have-mapdata-internal-slot.js	>
 built-ins\Map\prototype\keys\keys.js	>
 built-ins\Map\prototype\keys\length.js	>
 built-ins\Map\prototype\keys\name.js	>
+built-ins\Map\prototype\keys\not-a-constructor.js	>
 built-ins\Map\prototype\keys\returns-iterator-empty.js	>
 built-ins\Map\prototype\keys\returns-iterator.js	>
 built-ins\Map\prototype\keys\this-not-object-throw.js	>
@@ -918,6 +960,7 @@ built-ins\Map\prototype\set\does-not-have-mapdata-internal-slot-weakmap.js	>
 built-ins\Map\prototype\set\does-not-have-mapdata-internal-slot.js	>
 built-ins\Map\prototype\set\length.js	>
 built-ins\Map\prototype\set\name.js	>
+built-ins\Map\prototype\set\not-a-constructor.js	>
 built-ins\Map\prototype\set\replaces-a-value-normalizes-zero-key.js	>
 built-ins\Map\prototype\set\replaces-a-value-returns-map.js	>
 built-ins\Map\prototype\set\replaces-a-value.js	>
@@ -939,6 +982,7 @@ built-ins\Map\prototype\values\does-not-have-mapdata-internal-slot-weakmap.js	>
 built-ins\Map\prototype\values\does-not-have-mapdata-internal-slot.js	>
 built-ins\Map\prototype\values\length.js	>
 built-ins\Map\prototype\values\name.js	>
+built-ins\Map\prototype\values\not-a-constructor.js	>
 built-ins\Map\prototype\values\returns-iterator-empty.js	>
 built-ins\Map\prototype\values\returns-iterator.js	>
 built-ins\Map\prototype\values\this-not-object-throw.js	>
@@ -957,6 +1001,7 @@ built-ins\MapIteratorPrototype\next\this-not-object-throw-prototype-iterator.js	
 built-ins\MapIteratorPrototype\next\this-not-object-throw-values.js	>
 built-ins\NativeErrors\EvalError\constructor.js	>
 built-ins\NativeErrors\EvalError\instance-proto.js	>
+built-ins\NativeErrors\EvalError\is-a-constructor.js	>
 built-ins\NativeErrors\EvalError\is-error-object.js	>
 built-ins\NativeErrors\EvalError\length.js	>
 built-ins\NativeErrors\EvalError\name.js	>
@@ -971,6 +1016,7 @@ built-ins\NativeErrors\EvalError\prototype\not-error-object.js	>
 built-ins\NativeErrors\EvalError\prototype\proto.js	>
 built-ins\NativeErrors\RangeError\constructor.js	>
 built-ins\NativeErrors\RangeError\instance-proto.js	>
+built-ins\NativeErrors\RangeError\is-a-constructor.js	>
 built-ins\NativeErrors\RangeError\is-error-object.js	>
 built-ins\NativeErrors\RangeError\length.js	>
 built-ins\NativeErrors\RangeError\name.js	>
@@ -985,6 +1031,7 @@ built-ins\NativeErrors\RangeError\prototype\not-error-object.js	>
 built-ins\NativeErrors\RangeError\prototype\proto.js	>
 built-ins\NativeErrors\ReferenceError\constructor.js	>
 built-ins\NativeErrors\ReferenceError\instance-proto.js	>
+built-ins\NativeErrors\ReferenceError\is-a-constructor.js	>
 built-ins\NativeErrors\ReferenceError\is-error-object.js	>
 built-ins\NativeErrors\ReferenceError\length.js	>
 built-ins\NativeErrors\ReferenceError\name.js	>
@@ -999,6 +1046,7 @@ built-ins\NativeErrors\ReferenceError\prototype\not-error-object.js	>
 built-ins\NativeErrors\ReferenceError\prototype\proto.js	>
 built-ins\NativeErrors\SyntaxError\constructor.js	>
 built-ins\NativeErrors\SyntaxError\instance-proto.js	>
+built-ins\NativeErrors\SyntaxError\is-a-constructor.js	>
 built-ins\NativeErrors\SyntaxError\is-error-object.js	>
 built-ins\NativeErrors\SyntaxError\length.js	>
 built-ins\NativeErrors\SyntaxError\name.js	>
@@ -1013,6 +1061,7 @@ built-ins\NativeErrors\SyntaxError\prototype\not-error-object.js	>
 built-ins\NativeErrors\SyntaxError\prototype\proto.js	>
 built-ins\NativeErrors\TypeError\constructor.js	>
 built-ins\NativeErrors\TypeError\instance-proto.js	>
+built-ins\NativeErrors\TypeError\is-a-constructor.js	>
 built-ins\NativeErrors\TypeError\is-error-object.js	>
 built-ins\NativeErrors\TypeError\length.js	>
 built-ins\NativeErrors\TypeError\name.js	>
@@ -1027,6 +1076,7 @@ built-ins\NativeErrors\TypeError\prototype\not-error-object.js	>
 built-ins\NativeErrors\TypeError\prototype\proto.js	>
 built-ins\NativeErrors\URIError\constructor.js	>
 built-ins\NativeErrors\URIError\instance-proto.js	>
+built-ins\NativeErrors\URIError\is-a-constructor.js	>
 built-ins\NativeErrors\URIError\is-error-object.js	>
 built-ins\NativeErrors\URIError\length.js	>
 built-ins\NativeErrors\URIError\name.js	>
@@ -1045,6 +1095,7 @@ built-ins\NativeErrors\nativeerror-tostring-message-throws-symbol.js	>
 built-ins\NativeErrors\nativeerror-tostring-message-throws-toprimitive.js	>
 built-ins\Object\is\length.js	>
 built-ins\Object\is\name.js	>
+built-ins\Object\is\not-a-constructor.js	>
 built-ins\Object\is\not-same-value-x-y-boolean.js	>
 built-ins\Object\is\not-same-value-x-y-null.js	>
 built-ins\Object\is\not-same-value-x-y-number.js	>
@@ -1069,12 +1120,14 @@ built-ins\Set\Symbol.species\symbol-species-name.js	>
 built-ins\Set\Symbol.species\symbol-species.js	Set[Symbol.species] exists per spec
 built-ins\Set\bigint-number-same-value.js	>
 built-ins\Set\constructor.js	>
+built-ins\Set\is-a-constructor.js	>
 built-ins\Set\length.js	>
 built-ins\Set\name.js	>
 built-ins\Set\properties-of-the-set-prototype-object.js	>
 built-ins\Set\proto-from-ctor-realm.js	Default [[Prototype]] value derived from realm of the newTarget
 built-ins\Set\prototype-of-set.js	>
 built-ins\Set\prototype\Symbol.iterator.js	Initial state of the Symbol.iterator property
+built-ins\Set\prototype\Symbol.iterator\not-a-constructor.js	>
 built-ins\Set\prototype\Symbol.toStringTag.js	>
 built-ins\Set\prototype\Symbol.toStringTag\property-descriptor.js	>
 built-ins\Set\prototype\add\add.js	>
@@ -1085,6 +1138,7 @@ built-ins\Set\prototype\add\does-not-have-setdata-internal-slot-set-prototype.js
 built-ins\Set\prototype\add\does-not-have-setdata-internal-slot-weakset.js	>
 built-ins\Set\prototype\add\length.js	>
 built-ins\Set\prototype\add\name.js	>
+built-ins\Set\prototype\add\not-a-constructor.js	>
 built-ins\Set\prototype\add\preserves-insertion-order.js	>
 built-ins\Set\prototype\add\returns-this-when-ignoring-duplicate.js	>
 built-ins\Set\prototype\add\returns-this.js	>
@@ -1108,6 +1162,7 @@ built-ins\Set\prototype\clear\does-not-have-setdata-internal-slot-set.prototype.
 built-ins\Set\prototype\clear\does-not-have-setdata-internal-slot-weakset.js	>
 built-ins\Set\prototype\clear\length.js	>
 built-ins\Set\prototype\clear\name.js	>
+built-ins\Set\prototype\clear\not-a-constructor.js	>
 built-ins\Set\prototype\clear\returns-undefined.js	>
 built-ins\Set\prototype\clear\this-not-object-throw-boolean.js	>
 built-ins\Set\prototype\clear\this-not-object-throw-null.js	>
@@ -1128,6 +1183,7 @@ built-ins\Set\prototype\delete\does-not-have-setdata-internal-slot-set-prototype
 built-ins\Set\prototype\delete\does-not-have-setdata-internal-slot-weakset.js	>
 built-ins\Set\prototype\delete\length.js	>
 built-ins\Set\prototype\delete\name.js	>
+built-ins\Set\prototype\delete\not-a-constructor.js	>
 built-ins\Set\prototype\delete\returns-false-when-delete-is-noop.js	>
 built-ins\Set\prototype\delete\returns-true-when-delete-operation-occurs.js	>
 built-ins\Set\prototype\delete\this-not-object-throw-boolean.js	>
@@ -1144,6 +1200,7 @@ built-ins\Set\prototype\entries\does-not-have-setdata-internal-slot-weakset.js	>
 built-ins\Set\prototype\entries\entries.js	>
 built-ins\Set\prototype\entries\length.js	>
 built-ins\Set\prototype\entries\name.js	>
+built-ins\Set\prototype\entries\not-a-constructor.js	>
 built-ins\Set\prototype\entries\returns-iterator-empty.js	>
 built-ins\Set\prototype\entries\returns-iterator.js	>
 built-ins\Set\prototype\entries\this-not-object-throw-boolean.js	>
@@ -1172,6 +1229,7 @@ built-ins\Set\prototype\forEach\iterates-values-not-deleted.js	>
 built-ins\Set\prototype\forEach\iterates-values-revisits-after-delete-re-add.js	>
 built-ins\Set\prototype\forEach\length.js	>
 built-ins\Set\prototype\forEach\name.js	>
+built-ins\Set\prototype\forEach\not-a-constructor.js	>
 built-ins\Set\prototype\forEach\returns-undefined.js	>
 built-ins\Set\prototype\forEach\this-arg-explicit-cannot-override-lexical-this-arrow.js	>
 built-ins\Set\prototype\forEach\this-arg-explicit.js	>
@@ -1192,6 +1250,7 @@ built-ins\Set\prototype\has\does-not-have-setdata-internal-slot-weakset.js	>
 built-ins\Set\prototype\has\has.js	>
 built-ins\Set\prototype\has\length.js	>
 built-ins\Set\prototype\has\name.js	>
+built-ins\Set\prototype\has\not-a-constructor.js	>
 built-ins\Set\prototype\has\returns-false-when-undefined-added-deleted-not-present-undefined.js	>
 built-ins\Set\prototype\has\returns-false-when-value-not-present-boolean.js	>
 built-ins\Set\prototype\has\returns-false-when-value-not-present-nan.js	>
@@ -1227,6 +1286,7 @@ built-ins\Set\prototype\values\does-not-have-setdata-internal-slot-set-prototype
 built-ins\Set\prototype\values\does-not-have-setdata-internal-slot-weakset.js	>
 built-ins\Set\prototype\values\length.js	>
 built-ins\Set\prototype\values\name.js	>
+built-ins\Set\prototype\values\not-a-constructor.js	>
 built-ins\Set\prototype\values\returns-iterator-empty.js	>
 built-ins\Set\prototype\values\returns-iterator.js	>
 built-ins\Set\prototype\values\this-not-object-throw-boolean.js	>
@@ -1264,6 +1324,7 @@ built-ins\SetIteratorPrototype\next\this-not-object-throw-values.js	>
 built-ins\WeakMap\constructor.js	>
 built-ins\WeakMap\empty-iterable.js	>
 built-ins\WeakMap\get-set-method-failure.js	>
+built-ins\WeakMap\is-a-constructor.js	>
 built-ins\WeakMap\iterable-failure.js	>
 built-ins\WeakMap\iterable-with-object-keys.js	>
 built-ins\WeakMap\iterator-close-after-set-failure.js	>
@@ -1292,6 +1353,7 @@ built-ins\WeakMap\prototype\delete\does-not-have-weakmapdata-internal-slot-set.j
 built-ins\WeakMap\prototype\delete\does-not-have-weakmapdata-internal-slot-weakmap-prototype.js	>
 built-ins\WeakMap\prototype\delete\length.js	>
 built-ins\WeakMap\prototype\delete\name.js	>
+built-ins\WeakMap\prototype\delete\not-a-constructor.js	>
 built-ins\WeakMap\prototype\delete\returns-false-if-key-cannot-be-held-weakly.js	>
 built-ins\WeakMap\prototype\delete\returns-false-when-object-key-not-present.js	>
 built-ins\WeakMap\prototype\delete\this-not-object-throw-boolean.js	Throws TypeError if `this` is not Object.
@@ -1306,6 +1368,7 @@ built-ins\WeakMap\prototype\get\does-not-have-weakmapdata-internal-slot.js	>
 built-ins\WeakMap\prototype\get\get.js	>
 built-ins\WeakMap\prototype\get\length.js	>
 built-ins\WeakMap\prototype\get\name.js	>
+built-ins\WeakMap\prototype\get\not-a-constructor.js	>
 built-ins\WeakMap\prototype\get\returns-undefined-if-key-cannot-be-held-weakly.js	>
 built-ins\WeakMap\prototype\get\returns-undefined-with-object-key.js	>
 built-ins\WeakMap\prototype\get\returns-value-with-object-key.js	>
@@ -1318,6 +1381,7 @@ built-ins\WeakMap\prototype\has\does-not-have-weakmapdata-internal-slot-weakmap-
 built-ins\WeakMap\prototype\has\has.js	>
 built-ins\WeakMap\prototype\has\length.js	>
 built-ins\WeakMap\prototype\has\name.js	>
+built-ins\WeakMap\prototype\has\not-a-constructor.js	>
 built-ins\WeakMap\prototype\has\returns-false-when-key-cannot-be-held-weakly.js	>
 built-ins\WeakMap\prototype\has\returns-false-when-object-key-not-present.js	>
 built-ins\WeakMap\prototype\has\returns-true-when-object-key-present.js	>
@@ -1336,6 +1400,7 @@ built-ins\WeakMap\prototype\set\does-not-have-weakmapdata-internal-slot-set.js	>
 built-ins\WeakMap\prototype\set\does-not-have-weakmapdata-internal-slot-weakmap-prototype.js	>
 built-ins\WeakMap\prototype\set\length.js	WeakMap.prototype.set.length descriptor
 built-ins\WeakMap\prototype\set\name.js	WeakMap.prototype.set.name descriptor
+built-ins\WeakMap\prototype\set\not-a-constructor.js	>
 built-ins\WeakMap\prototype\set\returns-this-when-ignoring-duplicate.js	Returns `this` when new value is duplicate.
 built-ins\WeakMap\prototype\set\returns-this.js	Returns `this` after setting a new value.
 built-ins\WeakMap\prototype\set\set.js	WeakMap.prototype.set property descriptor
@@ -1353,6 +1418,7 @@ built-ins\WeakSet\add-not-callable-throws.js	>
 built-ins\WeakSet\constructor.js	>
 built-ins\WeakSet\empty-iterable.js	>
 built-ins\WeakSet\get-add-method-failure.js	>
+built-ins\WeakSet\is-a-constructor.js	>
 built-ins\WeakSet\iterable-failure.js	>
 built-ins\WeakSet\iterable-with-object-values.js	>
 built-ins\WeakSet\iterator-close-after-add-failure.js	>
@@ -1374,6 +1440,7 @@ built-ins\WeakSet\prototype\add\does-not-have-weaksetdata-internal-slot-set.js	>
 built-ins\WeakSet\prototype\add\does-not-have-weaksetdata-internal-slot-weakset-prototype.js	>
 built-ins\WeakSet\prototype\add\length.js	WeakSet.prototype.add.length descriptor
 built-ins\WeakSet\prototype\add\name.js	WeakSet.prototype.add.name descriptor
+built-ins\WeakSet\prototype\add\not-a-constructor.js	>
 built-ins\WeakSet\prototype\add\returns-this-when-ignoring-duplicate.js	Returns `this` when new value is duplicate.
 built-ins\WeakSet\prototype\add\returns-this.js	Returns `this` after adding a new value.
 built-ins\WeakSet\prototype\add\this-not-object-throw-boolean.js	Throws TypeError if `this` is not Object.
@@ -1395,6 +1462,7 @@ built-ins\WeakSet\prototype\delete\does-not-have-weaksetdata-internal-slot-set.j
 built-ins\WeakSet\prototype\delete\does-not-have-weaksetdata-internal-slot-weakset-prototype.js	>
 built-ins\WeakSet\prototype\delete\length.js	>
 built-ins\WeakSet\prototype\delete\name.js	>
+built-ins\WeakSet\prototype\delete\not-a-constructor.js	>
 built-ins\WeakSet\prototype\delete\returns-false-when-delete-is-noop.js	>
 built-ins\WeakSet\prototype\delete\returns-false-when-value-cannot-be-held-weakly.js	>
 built-ins\WeakSet\prototype\delete\this-not-object-throw-boolean.js	Throws TypeError if `this` is not Object.
@@ -1411,6 +1479,7 @@ built-ins\WeakSet\prototype\has\does-not-have-weaksetdata-internal-slot-weakset-
 built-ins\WeakSet\prototype\has\has.js	>
 built-ins\WeakSet\prototype\has\length.js	>
 built-ins\WeakSet\prototype\has\name.js	>
+built-ins\WeakSet\prototype\has\not-a-constructor.js	>
 built-ins\WeakSet\prototype\has\returns-false-when-object-value-not-present.js	>
 built-ins\WeakSet\prototype\has\returns-false-when-value-cannot-be-held-weakly.js	>
 built-ins\WeakSet\prototype\has\returns-true-when-object-value-present.js	>
@@ -1423,3 +1492,470 @@ built-ins\WeakSet\prototype\has\this-not-object-throw-undefined.js	Throws TypeEr
 built-ins\WeakSet\prototype\prototype-attributes.js	>
 built-ins\WeakSet\undefined-newtarget.js	>
 built-ins\WeakSet\weakset.js	>
+built-ins\Reflect\Symbol.toStringTag.js	>
+built-ins\Reflect\apply\apply.js	>
+built-ins\Reflect\apply\arguments-list-is-not-array-like-but-still-valid.js	>
+built-ins\Reflect\apply\arguments-list-is-not-array-like.js	>
+built-ins\Reflect\apply\call-target.js	>
+built-ins\Reflect\apply\length.js	>
+built-ins\Reflect\apply\name.js	>
+built-ins\Reflect\apply\not-a-constructor.js	>
+built-ins\Reflect\apply\return-target-call-result.js	>
+built-ins\Reflect\apply\target-is-not-callable-throws.js	>
+built-ins\Reflect\construct\arguments-list-is-not-array-like.js	>
+built-ins\Reflect\construct\construct.js	>
+built-ins\Reflect\construct\length.js	>
+built-ins\Reflect\construct\name.js	>
+built-ins\Reflect\construct\newtarget-is-not-constructor-throws.js	>
+built-ins\Reflect\construct\not-a-constructor.js	>
+built-ins\Reflect\construct\return-with-newtarget-argument.js	>
+built-ins\Reflect\construct\return-without-newtarget-argument.js	>
+built-ins\Reflect\construct\target-is-not-constructor-throws.js	>
+built-ins\Reflect\construct\use-arguments-list.js	>
+built-ins\Reflect\defineProperty\define-properties.js	>
+built-ins\Reflect\defineProperty\define-symbol-properties.js	>
+built-ins\Reflect\defineProperty\defineProperty.js	>
+built-ins\Reflect\defineProperty\length.js	>
+built-ins\Reflect\defineProperty\name.js	>
+built-ins\Reflect\defineProperty\not-a-constructor.js	>
+built-ins\Reflect\defineProperty\return-abrupt-from-attributes.js	>
+built-ins\Reflect\defineProperty\return-abrupt-from-property-key.js	>
+built-ins\Reflect\defineProperty\return-abrupt-from-result.js	>
+built-ins\Reflect\defineProperty\return-boolean.js	>
+built-ins\Reflect\defineProperty\target-is-not-object-throws.js	>
+built-ins\Reflect\defineProperty\target-is-symbol-throws.js	>
+built-ins\Reflect\deleteProperty\delete-properties.js	>
+built-ins\Reflect\deleteProperty\delete-symbol-properties.js	>
+built-ins\Reflect\deleteProperty\deleteProperty.js	>
+built-ins\Reflect\deleteProperty\length.js	>
+built-ins\Reflect\deleteProperty\name.js	>
+built-ins\Reflect\deleteProperty\not-a-constructor.js	>
+built-ins\Reflect\deleteProperty\return-abrupt-from-property-key.js	>
+built-ins\Reflect\deleteProperty\return-abrupt-from-result.js	>
+built-ins\Reflect\deleteProperty\return-boolean.js	>
+built-ins\Reflect\deleteProperty\target-is-not-object-throws.js	>
+built-ins\Reflect\deleteProperty\target-is-symbol-throws.js	>
+built-ins\Reflect\enumerate\undefined.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\getOwnPropertyDescriptor.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\length.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\name.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\not-a-constructor.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\return-abrupt-from-property-key.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\return-abrupt-from-result.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\return-from-accessor-descriptor.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\return-from-data-descriptor.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\symbol-property.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\target-is-not-object-throws.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\target-is-symbol-throws.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\undefined-own-property.js	>
+built-ins\Reflect\getOwnPropertyDescriptor\undefined-property.js	>
+built-ins\Reflect\getPrototypeOf\getPrototypeOf.js	>
+built-ins\Reflect\getPrototypeOf\length.js	>
+built-ins\Reflect\getPrototypeOf\name.js	>
+built-ins\Reflect\getPrototypeOf\not-a-constructor.js	>
+built-ins\Reflect\getPrototypeOf\null-prototype.js	>
+built-ins\Reflect\getPrototypeOf\return-abrupt-from-result.js	>
+built-ins\Reflect\getPrototypeOf\return-prototype.js	>
+built-ins\Reflect\getPrototypeOf\skip-own-properties.js	>
+built-ins\Reflect\getPrototypeOf\target-is-not-object-throws.js	>
+built-ins\Reflect\getPrototypeOf\target-is-symbol-throws.js	>
+built-ins\Reflect\get\get.js	>
+built-ins\Reflect\get\length.js	>
+built-ins\Reflect\get\name.js	>
+built-ins\Reflect\get\not-a-constructor.js	>
+built-ins\Reflect\get\return-abrupt-from-property-key.js	>
+built-ins\Reflect\get\return-abrupt-from-result.js	>
+built-ins\Reflect\get\return-value-from-receiver.js	>
+built-ins\Reflect\get\return-value-from-symbol-key.js	>
+built-ins\Reflect\get\return-value.js	>
+built-ins\Reflect\get\target-is-not-object-throws.js	>
+built-ins\Reflect\get\target-is-symbol-throws.js	>
+built-ins\Reflect\has\has.js	>
+built-ins\Reflect\has\length.js	>
+built-ins\Reflect\has\name.js	>
+built-ins\Reflect\has\not-a-constructor.js	>
+built-ins\Reflect\has\return-abrupt-from-property-key.js	>
+built-ins\Reflect\has\return-abrupt-from-result.js	>
+built-ins\Reflect\has\return-boolean.js	>
+built-ins\Reflect\has\symbol-property.js	>
+built-ins\Reflect\has\target-is-not-object-throws.js	>
+built-ins\Reflect\has\target-is-symbol-throws.js	>
+built-ins\Reflect\isExtensible\isExtensible.js	>
+built-ins\Reflect\isExtensible\length.js	>
+built-ins\Reflect\isExtensible\name.js	>
+built-ins\Reflect\isExtensible\not-a-constructor.js	>
+built-ins\Reflect\isExtensible\return-abrupt-from-result.js	>
+built-ins\Reflect\isExtensible\return-boolean.js	>
+built-ins\Reflect\isExtensible\target-is-not-object-throws.js	>
+built-ins\Reflect\isExtensible\target-is-symbol-throws.js	>
+built-ins\Reflect\object-prototype.js	>
+built-ins\Reflect\ownKeys\length.js	>
+built-ins\Reflect\ownKeys\name.js	>
+built-ins\Reflect\ownKeys\not-a-constructor.js	>
+built-ins\Reflect\ownKeys\order-after-define-property.js	>
+built-ins\Reflect\ownKeys\ownKeys.js	>
+built-ins\Reflect\ownKeys\return-abrupt-from-result.js	>
+built-ins\Reflect\ownKeys\return-array-with-own-keys-only.js	>
+built-ins\Reflect\ownKeys\return-empty-array.js	>
+built-ins\Reflect\ownKeys\return-non-enumerable-keys.js	>
+built-ins\Reflect\ownKeys\return-on-corresponding-order-large-index.js	>
+built-ins\Reflect\ownKeys\return-on-corresponding-order.js	>
+built-ins\Reflect\ownKeys\target-is-not-object-throws.js	>
+built-ins\Reflect\ownKeys\target-is-symbol-throws.js	>
+built-ins\Reflect\preventExtensions\always-return-true-from-ordinary-object.js	>
+built-ins\Reflect\preventExtensions\length.js	>
+built-ins\Reflect\preventExtensions\name.js	>
+built-ins\Reflect\preventExtensions\not-a-constructor.js	>
+built-ins\Reflect\preventExtensions\prevent-extensions.js	>
+built-ins\Reflect\preventExtensions\preventExtensions.js	>
+built-ins\Reflect\preventExtensions\return-abrupt-from-result.js	>
+built-ins\Reflect\preventExtensions\return-boolean-from-proxy-object.js	>
+built-ins\Reflect\preventExtensions\target-is-not-object-throws.js	>
+built-ins\Reflect\preventExtensions\target-is-symbol-throws.js	>
+built-ins\Reflect\prop-desc.js	>
+built-ins\Reflect\setPrototypeOf\length.js	>
+built-ins\Reflect\setPrototypeOf\name.js	>
+built-ins\Reflect\setPrototypeOf\not-a-constructor.js	>
+built-ins\Reflect\setPrototypeOf\proto-is-not-object-and-not-null-throws.js	>
+built-ins\Reflect\setPrototypeOf\proto-is-symbol-throws.js	>
+built-ins\Reflect\setPrototypeOf\return-abrupt-from-result.js	>
+built-ins\Reflect\setPrototypeOf\return-false-if-target-and-proto-are-the-same.js	>
+built-ins\Reflect\setPrototypeOf\return-false-if-target-is-not-extensible.js	>
+built-ins\Reflect\setPrototypeOf\return-false-if-target-is-prototype-of-proto.js	>
+built-ins\Reflect\setPrototypeOf\return-true-if-new-prototype-is-set.js	>
+built-ins\Reflect\setPrototypeOf\return-true-if-proto-is-current.js	>
+built-ins\Reflect\setPrototypeOf\setPrototypeOf.js	>
+built-ins\Reflect\setPrototypeOf\target-is-not-object-throws.js	>
+built-ins\Reflect\setPrototypeOf\target-is-symbol-throws.js	>
+built-ins\Reflect\set\call-prototype-property-set.js	>
+built-ins\Reflect\set\creates-a-data-descriptor.js	>
+built-ins\Reflect\set\different-property-descriptors.js	>
+built-ins\Reflect\set\length.js	>
+built-ins\Reflect\set\name.js	>
+built-ins\Reflect\set\not-a-constructor.js	>
+built-ins\Reflect\set\receiver-is-not-object.js	>
+built-ins\Reflect\set\return-abrupt-from-property-key.js	>
+built-ins\Reflect\set\return-abrupt-from-result.js	>
+built-ins\Reflect\set\return-false-if-receiver-is-not-writable.js	>
+built-ins\Reflect\set\return-false-if-target-is-not-writable.js	>
+built-ins\Reflect\set\set-value-on-accessor-descriptor-with-receiver.js	>
+built-ins\Reflect\set\set-value-on-accessor-descriptor.js	>
+built-ins\Reflect\set\set-value-on-data-descriptor.js	>
+built-ins\Reflect\set\set.js	>
+built-ins\Reflect\set\symbol-property.js	>
+built-ins\Reflect\set\target-is-not-object-throws.js	>
+built-ins\Reflect\set\target-is-symbol-throws.js	>
+built-ins\Proxy\apply\arguments-realm.js	>
+built-ins\Proxy\apply\call-parameters.js	>
+built-ins\Proxy\apply\call-result.js	>
+built-ins\Proxy\apply\null-handler-realm.js	>
+built-ins\Proxy\apply\null-handler.js	>
+built-ins\Proxy\apply\return-abrupt.js	>
+built-ins\Proxy\apply\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\apply\trap-is-not-callable-realm.js	>
+built-ins\Proxy\apply\trap-is-not-callable.js	>
+built-ins\Proxy\apply\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\apply\trap-is-null.js	>
+built-ins\Proxy\apply\trap-is-undefined-no-property.js	>
+built-ins\Proxy\apply\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\apply\trap-is-undefined.js	>
+built-ins\Proxy\construct\arguments-realm.js	>
+built-ins\Proxy\construct\call-parameters-new-target.js	>
+built-ins\Proxy\construct\call-parameters.js	>
+built-ins\Proxy\construct\call-result.js	>
+built-ins\Proxy\construct\null-handler-realm.js	>
+built-ins\Proxy\construct\null-handler.js	>
+built-ins\Proxy\construct\return-is-abrupt.js	>
+built-ins\Proxy\construct\return-not-object-throws-boolean-realm.js	>
+built-ins\Proxy\construct\return-not-object-throws-boolean.js	>
+built-ins\Proxy\construct\return-not-object-throws-null-realm.js	>
+built-ins\Proxy\construct\return-not-object-throws-null.js	>
+built-ins\Proxy\construct\return-not-object-throws-number-realm.js	>
+built-ins\Proxy\construct\return-not-object-throws-number.js	>
+built-ins\Proxy\construct\return-not-object-throws-string-realm.js	>
+built-ins\Proxy\construct\return-not-object-throws-string.js	>
+built-ins\Proxy\construct\return-not-object-throws-symbol-realm.js	>
+built-ins\Proxy\construct\return-not-object-throws-symbol.js	>
+built-ins\Proxy\construct\return-not-object-throws-undefined-realm.js	>
+built-ins\Proxy\construct\return-not-object-throws-undefined.js	>
+built-ins\Proxy\construct\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\construct\trap-is-not-callable-realm.js	>
+built-ins\Proxy\construct\trap-is-not-callable.js	>
+built-ins\Proxy\construct\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\construct\trap-is-null.js	>
+built-ins\Proxy\construct\trap-is-undefined-no-property.js	>
+built-ins\Proxy\construct\trap-is-undefined-proto-from-cross-realm-newtarget.js	>
+built-ins\Proxy\construct\trap-is-undefined-proto-from-newtarget-realm.js	>
+built-ins\Proxy\construct\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\construct\trap-is-undefined.js	>
+built-ins\Proxy\constructor.js	>
+built-ins\Proxy\create-handler-is-revoked-proxy.js	>
+built-ins\Proxy\create-handler-not-object-throw-boolean.js	>
+built-ins\Proxy\create-handler-not-object-throw-null.js	>
+built-ins\Proxy\create-handler-not-object-throw-number.js	>
+built-ins\Proxy\create-handler-not-object-throw-string.js	>
+built-ins\Proxy\create-handler-not-object-throw-symbol.js	>
+built-ins\Proxy\create-handler-not-object-throw-undefined.js	>
+built-ins\Proxy\create-target-is-not-a-constructor.js	>
+built-ins\Proxy\create-target-is-not-callable.js	>
+built-ins\Proxy\create-target-is-revoked-function-proxy.js	>
+built-ins\Proxy\create-target-is-revoked-proxy.js	>
+built-ins\Proxy\create-target-not-object-throw-boolean.js	>
+built-ins\Proxy\create-target-not-object-throw-null.js	>
+built-ins\Proxy\create-target-not-object-throw-number.js	>
+built-ins\Proxy\create-target-not-object-throw-string.js	>
+built-ins\Proxy\create-target-not-object-throw-symbol.js	>
+built-ins\Proxy\create-target-not-object-throw-undefined.js	>
+built-ins\Proxy\defineProperty\call-parameters.js	>
+built-ins\Proxy\defineProperty\desc-realm.js	>
+built-ins\Proxy\defineProperty\null-handler-realm.js	>
+built-ins\Proxy\defineProperty\null-handler.js	>
+built-ins\Proxy\defineProperty\return-boolean-and-define-target.js	>
+built-ins\Proxy\defineProperty\return-is-abrupt.js	>
+built-ins\Proxy\defineProperty\targetdesc-configurable-desc-not-configurable-realm.js	>
+built-ins\Proxy\defineProperty\targetdesc-configurable-desc-not-configurable.js	>
+built-ins\Proxy\defineProperty\targetdesc-not-compatible-descriptor-not-configurable-target-realm.js	>
+built-ins\Proxy\defineProperty\targetdesc-not-compatible-descriptor-not-configurable-target.js	>
+built-ins\Proxy\defineProperty\targetdesc-not-compatible-descriptor-realm.js	>
+built-ins\Proxy\defineProperty\targetdesc-not-compatible-descriptor.js	>
+built-ins\Proxy\defineProperty\targetdesc-not-configurable-writable-desc-not-writable.js	>
+built-ins\Proxy\defineProperty\targetdesc-undefined-not-configurable-descriptor-realm.js	>
+built-ins\Proxy\defineProperty\targetdesc-undefined-not-configurable-descriptor.js	>
+built-ins\Proxy\defineProperty\targetdesc-undefined-target-is-not-extensible-realm.js	>
+built-ins\Proxy\defineProperty\targetdesc-undefined-target-is-not-extensible.js	>
+built-ins\Proxy\defineProperty\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\defineProperty\trap-is-not-callable-realm.js	>
+built-ins\Proxy\defineProperty\trap-is-not-callable.js	>
+built-ins\Proxy\defineProperty\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\defineProperty\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\defineProperty\trap-is-undefined.js	>
+built-ins\Proxy\defineProperty\trap-return-is-false.js	>
+built-ins\Proxy\deleteProperty\boolean-trap-result-boolean-false.js	>
+built-ins\Proxy\deleteProperty\boolean-trap-result-boolean-true.js	>
+built-ins\Proxy\deleteProperty\call-parameters.js	>
+built-ins\Proxy\deleteProperty\null-handler.js	>
+built-ins\Proxy\deleteProperty\return-false-not-strict.js	>
+built-ins\Proxy\deleteProperty\return-false-strict-strict.js	>
+built-ins\Proxy\deleteProperty\return-is-abrupt.js	>
+built-ins\Proxy\deleteProperty\targetdesc-is-configurable-target-is-not-extensible.js	>
+built-ins\Proxy\deleteProperty\targetdesc-is-not-configurable.js	>
+built-ins\Proxy\deleteProperty\targetdesc-is-undefined-return-true.js	>
+built-ins\Proxy\deleteProperty\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\deleteProperty\trap-is-not-callable-realm.js	>
+built-ins\Proxy\deleteProperty\trap-is-not-callable.js	>
+built-ins\Proxy\deleteProperty\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\deleteProperty\trap-is-undefined-not-strict.js	>
+built-ins\Proxy\deleteProperty\trap-is-undefined-strict-strict.js	>
+built-ins\Proxy\deleteProperty\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\enumerate\removed-does-not-trigger.js	>
+built-ins\Proxy\function-prototype.js	>
+built-ins\Proxy\get-fn-realm-recursive.js	>
+built-ins\Proxy\get-fn-realm.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\call-parameters.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\null-handler.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\result-is-undefined-target-is-not-extensible.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\result-is-undefined-targetdesc-is-not-configurable.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\result-is-undefined-targetdesc-is-undefined.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\result-is-undefined.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\result-type-is-not-object-nor-undefined-realm.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\result-type-is-not-object-nor-undefined.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\resultdesc-is-invalid-descriptor.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\resultdesc-is-not-configurable-not-writable-targetdesc-is-writable.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\resultdesc-is-not-configurable-targetdesc-is-configurable.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\resultdesc-is-not-configurable-targetdesc-is-undefined.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\resultdesc-return-configurable.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\resultdesc-return-not-configurable.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\return-is-abrupt.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\trap-is-not-callable-realm.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\trap-is-not-callable.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\getOwnPropertyDescriptor\trap-is-undefined.js	>
+built-ins\Proxy\getPrototypeOf\call-parameters.js	>
+built-ins\Proxy\getPrototypeOf\extensible-target-return-handlerproto.js	>
+built-ins\Proxy\getPrototypeOf\instanceof-custom-return-accepted.js	>
+built-ins\Proxy\getPrototypeOf\instanceof-target-not-extensible-not-same-proto-throws.js	>
+built-ins\Proxy\getPrototypeOf\not-extensible-not-same-proto-throws.js	>
+built-ins\Proxy\getPrototypeOf\not-extensible-same-proto.js	>
+built-ins\Proxy\getPrototypeOf\null-handler.js	>
+built-ins\Proxy\getPrototypeOf\return-is-abrupt.js	>
+built-ins\Proxy\getPrototypeOf\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\getPrototypeOf\trap-is-not-callable-realm.js	>
+built-ins\Proxy\getPrototypeOf\trap-is-not-callable.js	>
+built-ins\Proxy\getPrototypeOf\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\getPrototypeOf\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\getPrototypeOf\trap-is-undefined.js	>
+built-ins\Proxy\getPrototypeOf\trap-result-neither-object-nor-null-throws-boolean.js	>
+built-ins\Proxy\getPrototypeOf\trap-result-neither-object-nor-null-throws-number.js	>
+built-ins\Proxy\getPrototypeOf\trap-result-neither-object-nor-null-throws-string.js	>
+built-ins\Proxy\getPrototypeOf\trap-result-neither-object-nor-null-throws-symbol.js	>
+built-ins\Proxy\getPrototypeOf\trap-result-neither-object-nor-null-throws-undefined.js	>
+built-ins\Proxy\get\accessor-get-is-undefined-throws.js	>
+built-ins\Proxy\get\call-parameters.js	>
+built-ins\Proxy\get\not-same-value-configurable-false-writable-false-throws.js	>
+built-ins\Proxy\get\null-handler.js	>
+built-ins\Proxy\get\return-is-abrupt.js	>
+built-ins\Proxy\get\return-trap-result-accessor-property.js	>
+built-ins\Proxy\get\return-trap-result-configurable-false-writable-true.js	>
+built-ins\Proxy\get\return-trap-result-configurable-true-assessor-get-undefined.js	>
+built-ins\Proxy\get\return-trap-result-configurable-true-writable-false.js	>
+built-ins\Proxy\get\return-trap-result-same-value-configurable-false-writable-false.js	>
+built-ins\Proxy\get\return-trap-result.js	>
+built-ins\Proxy\get\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\get\trap-is-not-callable-realm.js	>
+built-ins\Proxy\get\trap-is-not-callable.js	>
+built-ins\Proxy\get\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\get\trap-is-undefined-no-property.js	>
+built-ins\Proxy\get\trap-is-undefined-receiver.js	>
+built-ins\Proxy\get\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\get\trap-is-undefined.js	>
+built-ins\Proxy\has\call-in-prototype-index.js	>
+built-ins\Proxy\has\call-in-prototype.js	>
+built-ins\Proxy\has\call-in.js	>
+built-ins\Proxy\has\call-object-create.js	>
+built-ins\Proxy\has\null-handler.js	>
+built-ins\Proxy\has\return-false-target-not-extensible.js	>
+built-ins\Proxy\has\return-false-target-prop-exists.js	>
+built-ins\Proxy\has\return-false-targetdesc-not-configurable.js	>
+built-ins\Proxy\has\return-is-abrupt-in.js	>
+built-ins\Proxy\has\return-true-target-prop-exists.js	>
+built-ins\Proxy\has\return-true-without-same-target-prop.js	>
+built-ins\Proxy\has\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\has\trap-is-not-callable-realm.js	>
+built-ins\Proxy\has\trap-is-not-callable.js	>
+built-ins\Proxy\has\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\has\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\has\trap-is-undefined.js	>
+built-ins\Proxy\isExtensible\call-parameters.js	>
+built-ins\Proxy\isExtensible\null-handler.js	>
+built-ins\Proxy\isExtensible\return-is-abrupt.js	>
+built-ins\Proxy\isExtensible\return-is-boolean.js	>
+built-ins\Proxy\isExtensible\return-is-different-from-target.js	>
+built-ins\Proxy\isExtensible\return-same-result-from-target.js	>
+built-ins\Proxy\isExtensible\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\isExtensible\trap-is-not-callable-realm.js	>
+built-ins\Proxy\isExtensible\trap-is-not-callable.js	>
+built-ins\Proxy\isExtensible\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\isExtensible\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\isExtensible\trap-is-undefined.js	>
+built-ins\Proxy\length.js	>
+built-ins\Proxy\name.js	>
+built-ins\Proxy\ownKeys\call-parameters-object-getownpropertynames.js	>
+built-ins\Proxy\ownKeys\call-parameters-object-getownpropertysymbols.js	>
+built-ins\Proxy\ownKeys\call-parameters-object-keys.js	>
+built-ins\Proxy\ownKeys\extensible-return-trap-result-absent-not-configurable-keys.js	>
+built-ins\Proxy\ownKeys\extensible-return-trap-result.js	>
+built-ins\Proxy\ownKeys\not-extensible-missing-keys-throws.js	>
+built-ins\Proxy\ownKeys\not-extensible-new-keys-throws.js	>
+built-ins\Proxy\ownKeys\not-extensible-return-keys.js	>
+built-ins\Proxy\ownKeys\null-handler.js	>
+built-ins\Proxy\ownKeys\return-all-non-configurable-keys.js	>
+built-ins\Proxy\ownKeys\return-duplicate-entries-throws.js	>
+built-ins\Proxy\ownKeys\return-duplicate-symbol-entries-throws.js	>
+built-ins\Proxy\ownKeys\return-is-abrupt.js	>
+built-ins\Proxy\ownKeys\return-not-list-object-throws-realm.js	>
+built-ins\Proxy\ownKeys\return-not-list-object-throws.js	>
+built-ins\Proxy\ownKeys\return-type-throws-array.js	>
+built-ins\Proxy\ownKeys\return-type-throws-boolean.js	>
+built-ins\Proxy\ownKeys\return-type-throws-null.js	>
+built-ins\Proxy\ownKeys\return-type-throws-number.js	>
+built-ins\Proxy\ownKeys\return-type-throws-object.js	>
+built-ins\Proxy\ownKeys\return-type-throws-undefined.js	>
+built-ins\Proxy\ownKeys\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\ownKeys\trap-is-not-callable-realm.js	>
+built-ins\Proxy\ownKeys\trap-is-not-callable.js	>
+built-ins\Proxy\ownKeys\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\ownKeys\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\ownKeys\trap-is-undefined.js	>
+built-ins\Proxy\preventExtensions\call-parameters.js	>
+built-ins\Proxy\preventExtensions\null-handler.js	>
+built-ins\Proxy\preventExtensions\return-false.js	>
+built-ins\Proxy\preventExtensions\return-is-abrupt.js	>
+built-ins\Proxy\preventExtensions\return-true-target-is-extensible.js	>
+built-ins\Proxy\preventExtensions\return-true-target-is-not-extensible.js	>
+built-ins\Proxy\preventExtensions\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\preventExtensions\trap-is-not-callable-realm.js	>
+built-ins\Proxy\preventExtensions\trap-is-not-callable.js	>
+built-ins\Proxy\preventExtensions\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\preventExtensions\trap-is-undefined.js	>
+built-ins\Proxy\property-order.js	Proxy constructor property order
+built-ins\Proxy\proxy-newtarget.js	>
+built-ins\Proxy\proxy-no-prototype.js	>
+built-ins\Proxy\proxy-undefined-newtarget.js	>
+built-ins\Proxy\proxy.js	>
+built-ins\Proxy\revocable\builtin.js	>
+built-ins\Proxy\revocable\handler-is-revoked-proxy.js	>
+built-ins\Proxy\revocable\length.js	>
+built-ins\Proxy\revocable\name.js	>
+built-ins\Proxy\revocable\not-a-constructor.js	>
+built-ins\Proxy\revocable\proxy.js	>
+built-ins\Proxy\revocable\revocation-function-extensible.js	The [[Extensible]] slot of Proxy Revocation functions
+built-ins\Proxy\revocable\revocation-function-length.js	The `length` property of Proxy Revocation functions
+built-ins\Proxy\revocable\revocation-function-name.js	The `name` property of Proxy Revocation functions
+built-ins\Proxy\revocable\revocation-function-not-a-constructor.js	Proxy Revocation functions are not constructors
+built-ins\Proxy\revocable\revocation-function-property-order.js	Proxy revocation function property order
+built-ins\Proxy\revocable\revocation-function-prototype.js	The [[Prototype]] of Proxy Revocation functions
+built-ins\Proxy\revocable\revoke-consecutive-call-returns-undefined.js	>
+built-ins\Proxy\revocable\revoke-returns-undefined.js	>
+built-ins\Proxy\revocable\revoke.js	>
+built-ins\Proxy\revocable\target-is-revoked-function-proxy.js	>
+built-ins\Proxy\revocable\target-is-revoked-proxy.js	>
+built-ins\Proxy\setPrototypeOf\call-parameters.js	>
+built-ins\Proxy\setPrototypeOf\internals-call-order.js	>
+built-ins\Proxy\setPrototypeOf\not-extensible-target-not-same-target-prototype.js	>
+built-ins\Proxy\setPrototypeOf\not-extensible-target-same-target-prototype.js	>
+built-ins\Proxy\setPrototypeOf\null-handler.js	>
+built-ins\Proxy\setPrototypeOf\return-abrupt-from-get-trap.js	>
+built-ins\Proxy\setPrototypeOf\return-abrupt-from-isextensible-target.js	>
+built-ins\Proxy\setPrototypeOf\return-abrupt-from-target-getprototypeof.js	>
+built-ins\Proxy\setPrototypeOf\return-abrupt-from-trap.js	>
+built-ins\Proxy\setPrototypeOf\toboolean-trap-result-false.js	>
+built-ins\Proxy\setPrototypeOf\toboolean-trap-result-true-target-is-extensible.js	>
+built-ins\Proxy\setPrototypeOf\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\setPrototypeOf\trap-is-not-callable-realm.js	>
+built-ins\Proxy\setPrototypeOf\trap-is-not-callable.js	>
+built-ins\Proxy\setPrototypeOf\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\setPrototypeOf\trap-is-undefined-or-null.js	>
+built-ins\Proxy\setPrototypeOf\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\set\boolean-trap-result-is-false-boolean-return-false.js	>
+built-ins\Proxy\set\boolean-trap-result-is-false-null-return-false.js	>
+built-ins\Proxy\set\boolean-trap-result-is-false-number-return-false.js	>
+built-ins\Proxy\set\boolean-trap-result-is-false-string-return-false.js	>
+built-ins\Proxy\set\boolean-trap-result-is-false-undefined-return-false.js	>
+built-ins\Proxy\set\call-parameters-prototype-dunder-proto.js	>
+built-ins\Proxy\set\call-parameters-prototype-index.js	>
+built-ins\Proxy\set\call-parameters-prototype.js	>
+built-ins\Proxy\set\call-parameters.js	>
+built-ins\Proxy\set\null-handler.js	>
+built-ins\Proxy\set\return-is-abrupt.js	>
+built-ins\Proxy\set\return-true-target-property-accessor-is-configurable-set-is-undefined.js	>
+built-ins\Proxy\set\return-true-target-property-accessor-is-not-configurable.js	>
+built-ins\Proxy\set\return-true-target-property-is-not-configurable.js	>
+built-ins\Proxy\set\return-true-target-property-is-not-writable.js	>
+built-ins\Proxy\set\target-property-is-accessor-not-configurable-set-is-undefined.js	>
+built-ins\Proxy\set\target-property-is-not-configurable-not-writable-not-equal-to-v.js	>
+built-ins\Proxy\set\trap-is-missing-receiver-multiple-calls-index.js	>
+built-ins\Proxy\set\trap-is-missing-receiver-multiple-calls.js	>
+built-ins\Proxy\set\trap-is-missing-target-is-proxy.js	>
+built-ins\Proxy\set\trap-is-not-callable-realm.js	>
+built-ins\Proxy\set\trap-is-not-callable.js	>
+built-ins\Proxy\set\trap-is-null-receiver.js	>
+built-ins\Proxy\set\trap-is-null-target-is-proxy.js	>
+built-ins\Proxy\set\trap-is-undefined-no-property.js	>
+built-ins\Proxy\set\trap-is-undefined-target-is-proxy.js	>
+built-ins\Proxy\set\trap-is-undefined.js	>
+language\expressions\new.target\asi.js	NewTarget is composed of three distinct tokens
+language\expressions\new.target\escaped-new.js	>
+language\expressions\new.target\escaped-target.js	>
+language\expressions\new.target\unary-expr.js	>
+language\expressions\new.target\value-via-call.js	Value when invoked via CallExpression
+language\expressions\new.target\value-via-fpapply.js	Value when invoked via `Function.prototype.apply`
+language\expressions\new.target\value-via-fpcall.js	Value when invoked via `Function.prototype.call`
+language\expressions\new.target\value-via-member.js	Value when invoked via MemberExpression
+language\expressions\new.target\value-via-new.js	Value when invoked via NewExpression
+language\expressions\new.target\value-via-reflect-apply.js	Value when invoked via `Reflect.apply`
+language\expressions\new.target\value-via-reflect-construct.js	Value when invoked via `Reflect.construct`
+language\expressions\new.target\value-via-super-call.js	Value when invoked via SuperCall
+language\expressions\new.target\value-via-super-property.js	Value when invoked via SuperCall
+language\expressions\new.target\value-via-tagged-template.js	Value when invoked via tagged template

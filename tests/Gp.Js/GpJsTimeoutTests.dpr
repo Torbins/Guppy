@@ -98,7 +98,7 @@ begin
   R := TGpJsEvaluator.ExecSource(Source, Env);
   Elapsed := GetTickCount64 - T0;
   Check(not R.IsOk, Name + ' (no Ok result)');
-  Check(Heap.ExecutionTimedOut, Name + ' (timed-out flag)');
+  Check(Heap.ExecutionTimedOut, Name + ' (timed-out flag): ' + R.Error.Message);
   Check(Elapsed < 4000, Name + ' (returned promptly, ms=' +
     IntToStr(Int64(Elapsed)) + ')');
   Disarm;

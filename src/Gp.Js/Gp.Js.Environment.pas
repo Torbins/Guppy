@@ -101,6 +101,9 @@ var
 begin
   Env := TGpJsEnvironment.Create(nil, nil);
   Env.FScope := AScope;
+  Env.FInheritedHeap := GpJsCurrentGCHeap;
+  if (Env.FInheritedHeap = nil) and (AScope <> nil) then
+    Env.FInheritedHeap := AScope.GCHeap;
   Result := Env;
 end;
 
