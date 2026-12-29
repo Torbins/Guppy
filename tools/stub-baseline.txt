@@ -1,7 +1,7 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measured that tree: 280 stubs (EMPTY 56, COMMENT-ONLY 18, CONST-RETURN 206, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measured that tree: 288 stubs (EMPTY 56, COMMENT-ONLY 18, CONST-RETURN 214, EXIT-ONLY 0) at 2026-12-29 (280 at 64.h + 8 intentional dispatch methods below).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;

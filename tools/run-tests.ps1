@@ -130,6 +130,7 @@ try {
     Invoke-Check 'check-style.ps1' @()
     Invoke-Check 'check-no-gecko.ps1' @()
     Invoke-Check 'check-stubs.ps1' @()
+    Invoke-Check 'check-staged-register.ps1' @()
   }
 
   if (-not $SkipPackages) {

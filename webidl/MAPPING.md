@@ -25,8 +25,11 @@ describes *behavior* gaps, not missing members. Name exceptions: WebIDL
 in `tools/stub-baseline.txt` with a named owner (plan step, W step, or
 `COVERAGE.md` deferred group); `tools/check-stubs.ps1` fails on unowned
 rows, so the "Staged" columns below are the human-readable summary of that
-machine-checked register, not a second source of truth. 280 rows remain
-(re-measured 2026-12-24).
+machine-checked register, not a second source of truth. 288 rows remain
+(re-measured 2026-12-29; 280 at 64.h plus 8 intentional constant dispatch
+methods from 65.l/65.o). Staged subsets without a behavior-less body are
+registered in PLAN step 66 (SR rows, checked by
+`tools/check-staged-register.ps1`).
 
 **Manifest-driven since W0:** the test now reads `webidl/COVERAGE.md` and
 also resolves `includes` of mixins defined inside imported files, skipping

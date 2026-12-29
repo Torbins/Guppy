@@ -338,6 +338,15 @@ WorkletPerformance
 No W step. Revisit only via an ADR that adds a step (each needs an OS sink or
 a large subsystem first).
 
+Member-level deferrals on otherwise imported interfaces (behavior deferred;
+presence remains owned by the importing W step; tracked as PLAN staged-register
+rows SR-11/SR-16/SR-59): `hidden=until-found` reveal behavior,
+AOM `ariaNotify`/`getAccessibleNode`, container scroll-state queries,
+paged-media (`@page`) layout, and the bare-deferred Navigator/External members
+(`share`, `canShare`, `sendBeacon`, `registerProtocolHandler`, `vibrate`,
+`getAutoplayPolicy`, External search providers). JS intrinsics with no WebIDL
+file (Intl beyond en-US basics) are deferred likewise (PLAN SR-47).
+
 Web Audio:
 
 ```
