@@ -1103,6 +1103,8 @@ var
   Resource: TGpResource;
   Supplied, Resolved: string;
   E: TGpLoadError;
+  Options: TGpMimeSniffOptions;
+  SniffBytes: TBytes;
 begin
   Result := Default(TGpLoadResult);
   if (AResponse.StatusCode < 200) or (AResponse.StatusCode > 299) then
@@ -1130,7 +1132,18 @@ begin
   Resource.Headers := AResponse.Headers;
   Resource.Body := AResponse.Body;
   Supplied := AResponse.Headers.Get('Content-Type');
-  Resolved := SniffResponse(Supplied, AResponse.Body);
+  Options := Default(TGpMimeSniffOptions);
+  Options.Context := gpSniffBrowsingContext;
+  { The Apache-bug flag (§5.1) applies only to HTTP-retrieved resources. }
+  Options.CheckForApacheBug := (ASource = grsNetwork) and
+    IsApacheBugSuppliedType(Supplied);
+  SniffBytes := AResponse.Body;
+  { A UTF-8 BOM is stripped before HTML sniffing (the §7.1 patterns do not
+    skip it); the body itself is kept intact above. }
+  if (Length(SniffBytes) >= 3) and (SniffBytes[0] = $EF) and
+     (SniffBytes[1] = $BB) and (SniffBytes[2] = $BF) then
+    SniffBytes := Copy(SniffBytes, 3, Length(SniffBytes) - 3);
+  Resolved := SniffResponse(Supplied, SniffBytes, Options);
   if Resolved = '' then
     Resolved := 'application/octet-stream';
   Resource.MimeType := TGpMimeType.Parse(Resolved);

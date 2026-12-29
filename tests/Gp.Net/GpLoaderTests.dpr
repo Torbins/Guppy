@@ -501,7 +501,9 @@ begin
         CheckStr(Text, 'mock body', 'http body');
       end;
 
-      Shared.ContentType := 'text/plain; charset=iso-8859-1';
+      { Not byte-exact with an Apache-bug value (§5.1), so §7 step 4 does
+        not replace the supplied type and drop its parameters. }
+      Shared.ContentType := 'text/plain;charset=iso-8859-1';
       R := Loader.Load('http://example.test/latin');
       Check(R.IsOk, 'charset param load ok');
       if R.IsOk then
@@ -541,6 +543,23 @@ begin
         Check(R.Value.IsImage, 'sniffed is image');
         Check(not R.Value.TryDecodeText(Text), 'image not decodable');
       end;
+      { UTF-8 BOM is stripped before HTML sniffing (17.a). }
+      Shared.ContentType := '';
+      Shared.BodyBytes := TBytes.Create($EF, $BB, $BF) +
+        TEncoding.UTF8.GetBytes('<!DOCTYPE html><p>bom sniff</p>');
+      R := Loader.Load('http://example.test/bomsniff');
+      Check(R.IsOk, 'bom sniff load ok');
+      if R.IsOk then
+        CheckStr(R.Value.Essence, 'text/html', 'bom sniffed html');
+
+      { HTTP Apache-bug Content-Type: text/binary rules apply (17.a). }
+      Shared.ContentType := 'text/plain';
+      Shared.BodyBytes := TBytes.Create(137, 80, 78, 71, 13, 10, 26, 10);
+      R := Loader.Load('http://example.test/apachebug');
+      Check(R.IsOk, 'apache bug load ok');
+      if R.IsOk then
+        CheckStr(R.Value.Essence, 'application/octet-stream', 'apache bug binary reclassified');
+
       Shared.BodyBytes := nil;
       Shared.BodyText := 'mock body';
       Shared.ContentType := 'text/plain';
@@ -682,7 +701,8 @@ begin
         R := Loader.Load(FileUrl(TPath.Combine(RootDir, 'raw.dat')));
         Check(R.IsOk, 'file unknown load ok');
         if R.IsOk then
-          CheckStr(R.Value.Essence, 'application/octet-stream', 'file unknown mime');
+          { §7.1: text with no binary data bytes is text/plain. }
+          CheckStr(R.Value.Essence, 'text/plain', 'file unknown mime');
 
         { ---------- lexical path checks ---------- }
         Check(TGpLoader.IsSafeFilePath(HtmlPath), 'safe path absolute');
