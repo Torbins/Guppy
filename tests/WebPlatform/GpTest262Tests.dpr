@@ -64,17 +64,27 @@ uses
   Gp.Conformance.Test262 in 'Gp.Conformance.Test262.pas';
 
 const
-  Areas: array[0..24] of string = (
+  Areas: array[0..44] of string = (
     'language\types', 'language\asi', 'language\comments',
     'language\white-space', 'language\line-terminators',
     'language\punctuators', 'language\keywords', 'language\source-text',
     'language\global-code', 'language\statementList',
     'language\directive-prologue', 'built-ins\Boolean',
-    'built-ins\Error', 'built-ins\JSON', 'built-ins\Map',
+    'built-ins\Error', 'built-ins\Iterator', 'built-ins\JSON', 'built-ins\Map',
     'built-ins\MapIteratorPrototype', 'built-ins\NativeErrors',
     'built-ins\Object\is', 'built-ins\Set', 'built-ins\SetIteratorPrototype',
     'built-ins\WeakMap', 'built-ins\WeakSet', 'built-ins\Reflect',
-    'built-ins\Proxy', 'language\expressions\new.target');
+    'built-ins\Proxy', 'language\expressions\new.target',
+    'language\literals\numeric\numeric-separators',
+    'language\literals\bigint\numeric-separators',
+    'language\statements\with', 'built-ins\Object\groupBy', 'built-ins\RegExp\escape',
+    'built-ins\RegExp\match-indices', 'built-ins\RegExp\dotall',
+    'built-ins\RegExp\prototype\dotAll', 'built-ins\RegExp\prototype\hasIndices',
+    'built-ins\RegExp\lookBehind', 'built-ins\RegExp\prototype\flags', 'built-ins\RegExp\regexp-modifiers',
+    'built-ins\RegExp\unicodeSets', 'built-ins\RegExp\prototype\unicodeSets',
+    'built-ins\RegExp\named-groups',
+    'language\expressions\assignment\dstr', 'language\expressions\arrow-function\dstr',
+    'language\statements\let\dstr', 'language\statements\const\dstr');
 
 function FindTest262Root(const AOverride: string): string;
 

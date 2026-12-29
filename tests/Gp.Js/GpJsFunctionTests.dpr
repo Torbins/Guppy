@@ -17,6 +17,7 @@ uses
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
   Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
   Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',

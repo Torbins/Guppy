@@ -44,6 +44,7 @@ type
     BigIntNegative: Boolean;
     // 44.a Symbol: unique nonempty identity (0 unused) + description.
     SymbolId: Int64;
+    SymbolRegistered: Boolean;
     SymbolDescription: string;
     class function MakeUndefined: TGpJsValue; static; inline;
     class function MakeNull: TGpJsValue; static; inline;
@@ -68,6 +69,7 @@ type
     function IsSymbol: Boolean; inline;
     function IsBigIntZero: Boolean; inline;
     function BigIntToString: string;
+    function BigIntToNumber: Double;
     function ToBoolean: Boolean;
     function ToNumber: Double;
     function ToJsString: string;
@@ -1252,6 +1254,36 @@ begin
   Inc(GNextSymbolId);
   Result.SymbolId := GNextSymbolId;
   Result.SymbolDescription := ADescription;
+end;
+
+function TGpJsValue.BigIntToNumber: Double;
+begin
+  var Exponent := BigMagBitLength(BigIntLimbs) - 1;
+  if Exponent <= 52 then
+    Result := BigMagToUInt64(BigIntLimbs)
+  else
+  begin
+    var Sticky: Boolean;
+    var Top := BigMagToUInt64(BigMagShr(BigIntLimbs, Exponent - 53, Sticky));
+    var Significand := Top shr 1;
+    if ((Top and 1) <> 0) and (Sticky or ((Significand and 1) <> 0)) then
+      Inc(Significand);
+    if Significand = (UInt64(1) shl 53) then
+    begin
+      Significand := Significand shr 1;
+      Inc(Exponent);
+    end;
+    if Exponent >= 1024 then
+      Result := Double.PositiveInfinity
+    else
+    begin
+      var Bits := (UInt64(Exponent + 1023) shl 52) or
+        (Significand and ((UInt64(1) shl 52) - 1));
+      Move(Bits, Result, SizeOf(Result));
+    end;
+  end;
+  if BigIntNegative then
+    Result := -Result;
 end;
 
 function TGpJsValue.BigIntToString: string;

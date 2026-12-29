@@ -1,4 +1,4 @@
-# test262 skip triage (through PLAN 65.m)
+# test262 skip triage (through PLAN 65.n)
 
 The runner reports one result per file. `--verbose` prints the first blocker;
 `--report=FILE` records it per file. The counts below refer to the Firefox
@@ -20,8 +20,8 @@ Expectations still guard recorded passes; this is not a conformance claim.
 - A leading `#!` is recognised by the lexer, including in eval source.
   Gecko-transformed raw files get their `reportCompare` hook; ordinary raw
   files run without the prelude. Twenty-seven formerly skipped hashbang
-  cases pass. One module case still skips, as does the script case requiring
-  sloppy `with`.
+  cases passed in 65.j. The script case using sloppy `with` now passes;
+  the module case still skips.
 - Supported metadata tags now admit selected existing Promise,
   AggregateError, Object.is, RegExp and JSON behavior. Enabling a tag admits
   tests for measurement; individual failures still report as failures.
@@ -40,35 +40,122 @@ harness check instead of implying those 5,607 cases now pass.
 | Runner reason or tag family | Classification and owner |
 | --- | --- |
 | `module execution is staged out`; import/export goals, dynamic import, import attributes, top-level await, module namespaces | Engine feature · 65.o |
-| Decorators | Engine feature · 65.n |
+| Decorators | Engine feature · still gated pending decorator semantics |
 | `nonextensible-applies-to-private` | Alternate host policy; private elements use separate storage and are not governed by object extensibility |
 | `ShadowRealm` | Engine/host feature · 65.k done; ShadowRealm itself not yet implemented |
 | Async iteration, async-generator and async-function constructor tags | Engine feature · 65.o |
-| Remaining language and builtin tags: numeric separators, destructuring/default-parameter edge cases, `with`, Set methods, WeakMap symbol keys, Error stack/isError, Map upsert, groupBy, JSON source/raw JSON, iterator helpers, RegExp extensions, and other ECMA-262 tags without an earlier owner | Engine feature or unverified runner eligibility · 65.n |
+| Iterator helpers, RegExp extensions, and other ECMA-262 tags without an earlier owner | Engine feature or unverified runner eligibility · full-suite follow-up |
+| Destructuring/default-parameter edge cases | Run where metadata permits; formal patterns, defaults for explicit `undefined`, and later-parameter TDZ are implemented. Other binding and parameter-environment failures remain full-suite follow-up. |
 | `WeakRef`, `FinalizationRegistry`, explicit GC requirements | Engine feature · deferred pending a GC-observation design |
 | `Temporal`, `Intl.*`, locale/tz data, ECMA-402 tags | Engine feature · deferred pending a data/backend decision |
 | `$262.agent`, worker/agent and blocking tests, Atomics/shared memory; `IsHTMLDDA` and browser-only host APIs | Out of scope for this runner; requires a worker or browser host |
 | Unrecognised `$262` member | Host requirement · 65.k admits `evalScript`, `createRealm`, `detachArrayBuffer`, `gc`; other members skip until a later step owns them |
 | `harness include unavailable` | Harness availability; if the helper belongs to a deferred feature or SpiderMonkey-only shell, its host is the blocker. Supply the matching library for portable tests; no empty shim |
-| `harness include failed` or `staged parse rejection` | Engine/host dependency named by the diagnostic · corresponding feature owner above, or 65.n |
+| `harness include failed` or `staged parse rejection` | Engine/host dependency named by the diagnostic · corresponding feature owner above |
 | `async+raw` or an unmapped negative parse type | Harness format; no such combination/type in the measured tree |
-| Explicit parser-recursion and RegExp stack exclusions from 65.i | Engine robustness · 65.n |
+| Explicit parser-recursion and RegExp stack exclusions from 65.i | Engine robustness · retained until those cases can pass in the full runner |
 | `test262#absent` | Local test data unavailable; provide a checkout with `--test262=DIR` |
 
 ### Measured subset
 
-The expanded default subset, including the full Proxy, Reflect and `new.target`
-areas, is **1,963 / 0 / 371** (pass / fail / skip) across 2,334 files.
-Reflect and `new.target` passed all 153 and 14 files respectively. Proxy
-passed 300 of 311 files; nine require sloppy `with`, one requires modules,
-and one requires tail-call optimization. The default subset skips are:
+The 65.n default subset is **4,440 / 0 / 12** (pass / fail / skip) across
+4,452 files, up from **1,963 / 0 / 371** across 2,334 files.
+It adds numeric and BigInt separator literals, sloppy `with`, grouping,
+iterator helpers, four destructuring areas, and RegExp escaping, match
+indices, dotAll, lookbehind, flag accessors, and scoped modifiers. Proxy
+passes 309 of 311 files; Reflect and `new.target` pass all 153 and 14 files.
+
+The default expectations include both Unicode-set areas and the named-group
+area. Targeted runs recorded 6,280 new passes in `test262-all.txt`
+(21,922 total), preserving all 15,642 original expectations.
+A full-tree run at 60 seconds per file measured **28,927 / 7,075 / 18,126**
+across 54,128 files and reported seven leaked blocks at shutdown. It missed
+32 of the 17,903 expectations in use at the time: 24 also failed or skipped
+when checked on the unchanged baseline. The other eight were in generator
+instantiation and delegation, derived default constructors, and `try`/loop
+completions. All eight now pass in targeted reruns. A generator parameter case
+also reproduced an isolated shutdown leak, which no longer occurs with call-time
+parameter binding.
+
+The subsequent full run hit excessive memory use in a Promise combinator
+test. The combinators now use the supplied constructor and its `resolve`
+method; all eight iterator-close stress cases pass in isolation.
+A follow-up at 60 seconds per file completed with **30,001 / 6,473 / 17,654**
+across all 54,128 files. It missed 10 of 20,603 recorded passes: seven
+module-gated files, one pre-existing failure boxing sloppy `this`, and two
+`for` completion regressions. The three non-module cases now pass on the
+updated build. The full run again reported seven leaked blocks at shutdown.
+A one-second full-tree diagnostic measured **30,646 / 5,847 / 17,635**
+with 47 expectation misses, including timeouts at the shorter deadline,
+and reproduced the seven-block leak. All seven blocks were isolated to
+local Date setter TimeClip cases at the edge of the JavaScript date range.
+The Date suite now completes without a leak report, and Date cloning
+copies the internal time value without invoking conversion hooks.
+A later full run stopped on the generated `Alphabetic` RegExp case with an
+access violation, reproduced in isolation. The matcher now iterates repeats
+of single-code-point atoms, and the focused 100,000-character regression
+passes in the default, SafeMM footer, and SafeMM header modes. The generated
+case also reaches the 240-second deadline without crashing.
+A subsequent one-second full-tree run measured **30,727 / 5,792 / 17,609**
+across all 54,128 files, with no shutdown leak reported. Of the 49 misses
+against 21,620 recorded passes, 40 timed out, seven were module-gated,
+and two were assertion failures in Array reduction and the property helper.
+All 42 timed-out or failed cases passed in targeted reruns at 60 seconds
+per file after the two assertion failures were fixed.
+The `Iterator.zipKeyed/basic-longest.js` stress test passes with the default
+allocator. SafeMM hits its available-pool limit even on this case alone.
+The focused 65.n executable passes in all three memory-manager modes.
 
 | Owner | Skips | Reasons |
 | --- | ---: | --- |
-| 65.n | 360 | Set methods (186), upsert (66), Error stack (35), WeakMap symbol keys (22), JSON source (21), grouping (14), Error.isError (12), `with` (10) |
-| 65.o | 2 | Module execution |
+| 65.o | 3 | Module execution (2), async iteration (1) |
+| Deferred language and builtins | 6 | Explicit resource management |
 | Staged execution | 1 | Tail-call optimization |
 | Deferred GC | 2 | WeakRef |
+
+### 65.n feature measurements
+
+| Family | Test262 result or measured gain |
+| --- | --- |
+| Numeric separators | Number 63/0/0; BigInt 46/0/0. Large radix literals round once, and the `Number(BigInt)` conversion case passes. |
+| Sloppy `with` | `language/statements/with` 180/0/1; also unblocks ten files in the old default selection |
+| Set operations | 186 newly passing files |
+| Map and WeakMap upsert | 66 newly passing files |
+| Non-registered symbol keys | 22 newly passing WeakMap/WeakSet files |
+| `Object.groupBy` and `Map.groupBy` | 14/0/0 each |
+| Error brand and stack | `Error.isError` 12/0/0; `Error.prototype.stack` 35/0/0 |
+| JSON source and raw JSON | 21 newly passing files; all 166 JSON cases pass |
+| RegExp escaping and match indices | `escape` 20/0/0; `match-indices` 14/0/0; `prototype/hasIndices` 8/0/0 |
+| RegExp dotAll and flag accessors | `dotall` 4/0/0; `prototype/dotAll` 8/0/0; `prototype/flags` 16/0/0 |
+| RegExp lookbehind | 17/0/0; matches right to left while preserving alternation order |
+| RegExp modifiers | 70/0/0; 55/0/0 arithmetic modifier syntax errors |
+| RegExp Unicode sets | `unicodeSets` 114/0/0 including `\q` and Unicode 17 emoji string properties; `prototype/unicodeSets` 38/0/0 |
+| RegExp literal early errors and named groups | `language/literals/regexp` 240/0/0; `named-groups` 36/0/0; staging RegExp 4/0/0 |
+| Annex B `RegExp.prototype.compile` | 23/0/0, including immutable `lastIndex`, cross-realm receivers, and subclass receivers |
+| RegExp Unicode character properties | Unicode 17 general categories, binary properties, scripts and script extensions. Character-class property escapes 5/0/0; the generated Greek `Script` and `Script_Extensions` cases exceeded 180 seconds per file. |
+| Iterator helpers, sequencing, chunking, and joint iteration | `built-ins/Iterator` 678/0/6; `staging/sm/Iterator` 170/0/4 after array iterators began reading from the live array |
+| Destructuring | Assignment 368/0/0; arrow parameters 231/0/0; `let` and `const` bindings 93/0/0 each |
+| Generator and object method semantics | Generator expressions 278/12/0; declarations 258/8/0; object expressions 820/51/299 |
+| Function declarations, sloppy receiver boxing, and loop completions | `function-code` 217/0/0; `for` 357/23/5; `while` 28/8/2; `do-while` 26/8/2. No lost recorded passes in these areas. |
+| Strict function names and parameter scope | Function declarations 430/21/0; function expressions 256/8/0; arrow expressions 336/7/0; async function declarations 71/3/0. Default-parameter closures retain bindings separate from body vars. |
+| Exponentiation | `**` 44/0/0; `Math.pow` 28/0/0 |
+| Promise constructor and combinators | `built-ins/Promise` 551/73/110; no lost recorded passes |
+| Logical assignment | 81/0/0 |
+| `findLast` and `findLastIndex` | Array 40/0/8; TypedArray 40/24/12. The 24 failures require BigInt typed arrays. |
+| Array `reduce` and `reduceRight` | 510/2/8 combined; callbacks receive the boxed receiver and skip missing elements. Array literals define own elements even over inherited accessors. The two failures require Arguments object branding. |
+| `Symbol.toPrimitive` | Symbol 1/0/1; Date 18/0/0 |
+| Date cloning and TimeClip | `built-ins/Date` 452/150/8; no lost recorded passes or shutdown leaks |
+
+The broad `built-ins/RegExp` run measured 1,247/527/105 with no recorded
+regressions before the Unicode 17 character-property tables were added.
+
+The Error stack string records JavaScript function names. Weak collections
+store non-registered symbols by ID; observing symbol collection remains part
+of the deferred GC work.
+
+Decorators remain gated. Arguments objects, direct eval scope, BigInt typed
+arrays, RegExp symbol methods, and exhaustive generated property tests remain open.
+Both explicit stack-related exclusions remain in force.
 
 ### Class-element measurements
 

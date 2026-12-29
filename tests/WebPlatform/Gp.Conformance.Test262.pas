@@ -138,21 +138,25 @@ const
     '      ": expected " + expected.name + ", got " +' +
     '      (thrown && thrown.constructor ? thrown.constructor.name : typeof thrown));' +
     '};' +
-    'function compareArray(actual, expected, message) {' +
-    '  message = message || "compareArray";' +
-    '  if (!actual || actual.length !== expected.length)' +
-    '    throw new Test262Error(message + ": length mismatch");' +
+    'function compareArray(actual, expected) {' +
+    '  if (!actual || !expected || actual.length !== expected.length) return false;' +
     '  for (var i = 0; i < actual.length; i++)' +
     '    if (!sameValue(actual[i], expected[i]))' +
-'      throw new Test262Error(message + ": element " + i + " mismatch");' +
+    '      return false;' +
+    '  return true;' +
     '}' +
-    'assert.compareArray = compareArray;' +
+    'assert.compareArray = function(actual, expected, message) {' +
+    '  if (!compareArray(actual, expected))' +
+    '    throw new Test262Error((message || "assert.compareArray") + ": array contents differ");' +
+    '};' +
     'function reportCompare(a, b) { assert.sameValue(a, b, "reportCompare"); }' +
     // 65.k: $262 is installed natively by the runner after the
     // prelude (evalScript/createRealm/detachArrayBuffer/gc).
     'var $262 = {};' +
+    'var __gpGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;' +
+    'var __gpDefineProperty = Object.defineProperty;' +
     'function verifyProperty(obj, name, options, optionsFail, optionsPass) {' +
-    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  var desc = __gpGetOwnPropertyDescriptor(obj, name);' +
     '  if (options === undefined) {' +
     '    assert.sameValue(desc, undefined, "verifyProperty descriptor for " + String(name));' +
     '    if (optionsPass) optionsPass();' +
@@ -174,9 +178,34 @@ const
     '    assert.sameValue(desc.writable, options.writable, "verifyProperty writable for " + String(name));' +
     '  if (has(options, "enumerable"))' +
     '    assert.sameValue(desc.enumerable, options.enumerable, "verifyProperty enumerable for " + String(name));' +
-    '  if (has(options, "configurable"))' +
+    '  if (has(options, "configurable")) {' +
     '    assert.sameValue(desc.configurable, options.configurable, "verifyProperty configurable for " + String(name));' +
+    '    if (options.configurable) {' +
+    '      assert.sameValue(delete obj[name], true);' +
+    '      assert.sameValue(__gpGetOwnPropertyDescriptor(obj, name), undefined);' +
+    '      if (optionsFail && optionsFail.restore) __gpDefineProperty(obj, name, desc);' +
+    '    }' +
+    '  }' +
     '  if (optionsPass) optionsPass();' +
+    '}' +
+    'function verifyBuiltinFunction(fn, name, length) {' +
+    '  assert.sameValue(typeof fn, "function");' +
+    '  verifyProperty(fn, "name", {value: name, writable: false, enumerable: false, configurable: true}, {restore: true});' +
+    '  verifyProperty(fn, "length", {value: length, writable: false, enumerable: false, configurable: true}, {restore: true});' +
+    '}' +
+    'function verifyPrimordialCallableProperty(obj, key, name, length, desc) {' +
+    '  var fn = __gpGetOwnPropertyDescriptor(obj, key).value;' +
+    '  verifyProperty(obj, key, desc);' +
+    '  verifyBuiltinFunction(fn, name, length);' +
+    '}' +
+    'function verifyPrimordialAccessorProperty(obj, key, desc, options) {' +
+    '  var actual = __gpGetOwnPropertyDescriptor(obj, key);' +
+    '  assert(!Object.prototype.hasOwnProperty.call(actual, "value"));' +
+    '  verifyProperty(obj, key, {enumerable: !!desc.enumerable, configurable: desc.configurable !== false}, options);' +
+    '  if (desc.get) verifyBuiltinFunction(actual.get, desc.get.name, desc.get.length);' +
+    '  else assert.sameValue(actual.get, undefined);' +
+    '  if (desc.set) verifyBuiltinFunction(actual.set, desc.set.name, desc.set.length);' +
+    '  else assert.sameValue(actual.set, undefined);' +
     '}' +
     'function verifyEqualTo(obj, name, value) {' +
     '  if (!sameValue(obj[name], value))' +
@@ -189,7 +218,11 @@ const
     '  assert.sameValue(desc.writable, true, "verifyWritable for " + String(name));' +
     '}' +
     'function verifyNotWritable(obj, name, errorCondition) {' +
-    '  var desc = Object.getOwnPropertyDescriptor(obj, name);' +
+    '  var desc;' +
+    '  for (var owner = obj; owner !== null; owner = Object.getPrototypeOf(owner)) {' +
+    '    desc = Object.getOwnPropertyDescriptor(owner, name);' +
+    '    if (desc) break;' +
+    '  }' +
     '  assert(!!desc, "verifyNotWritable: missing");' +
     '  assert(desc.writable !== true, "verifyNotWritable");' +
     '}' +
@@ -215,7 +248,7 @@ const
     '}';
 
   // Eligibility to run a test, not a claim of complete support.
-  SupportedFeatures: array[0..63] of string = (
+  SupportedFeatures: array[0..97] of string = (
     '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
     'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
     'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
@@ -237,7 +270,16 @@ const
     'class-fields-public', 'class-static-fields-public',
     'class-fields-private', 'class-static-fields-private',
     'class-methods-private', 'class-static-methods-private',
-    'class-static-block', 'class-fields-private-in');
+    'class-static-block', 'class-fields-private-in', 'numeric-separator-literal',
+    'Error.isError', 'symbols-as-weakmap-keys', 'upsert', 'set-methods',
+    'array-grouping', 'json-parse-with-source', 'error-stack-accessor', 'RegExp.escape',
+    'regexp-match-indices', 'regexp-dotall', 'regexp-lookbehind', 'regexp-v-flag',
+    'iterator-helpers', 'globalThis', 'Iterator.prototype.join', 'iterator-includes',
+    'destructuring-binding', 'destructuring-assignment', 'let', 'const',
+    'object-rest', 'default-parameters', 'rest-parameters', 'regexp-modifiers',
+    'iterator-sequencing', 'iterator-chunking', 'joint-iteration', 'object-spread',
+    'logical-assignment-operators', 'array-find-from-last', 'Symbol.toPrimitive',
+    'regexp-duplicate-named-groups', 'legacy-regexp');
   // Includes satisfied by the prelude (tree copies are generated/absent).
   PreludeIncludes: array[0..1] of string = (
     'compareArray.js', 'propertyHelper.js');
@@ -1001,12 +1043,6 @@ begin
       ParseRes := TGpJsParser.ParseProgram(Src);
       if not ParseRes.IsOk then
       begin
-        if (ParseRes.Error.Code = gpJsErrorUnsupported) and
-          (ParseRes.Error.Message = 'with statement') then
-        begin
-          ADetail := 'unsupported feature: with statement (65.n)';
-          Exit(gpConfSkip);
-        end;
         ADetail := 'threw: ' + ParseRes.Error.Message;
         Exit(gpConfFail);
       end;

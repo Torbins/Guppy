@@ -57,6 +57,7 @@ type
     FName: string;
     FParameters: TArray<string>;
     FParamDefaults: TArray<TGpJsAst>; // aligned with FParameters; gpJsNodeInvalid = no default
+    FParamPatterns: TArray<TGpJsAst>;
     FRestIndex: Integer;              // -1 when there is no rest parameter
     FIsArrow: Boolean;
     FIsMethod: Boolean;               // object-literal method: no prototype, not a constructor
@@ -96,6 +97,7 @@ type
     property Name: string read FName;
     property Parameters: TArray<string> read FParameters;
     property ParamDefaults: TArray<TGpJsAst> read FParamDefaults;
+    property ParamPatterns: TArray<TGpJsAst> read FParamPatterns write FParamPatterns;
     property RestIndex: Integer read FRestIndex;
     property IsArrow: Boolean read FIsArrow;
     property IsMethod: Boolean read FIsMethod;

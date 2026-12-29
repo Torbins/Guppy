@@ -135,8 +135,8 @@ type
     function DeleteProperty(const AKey: TGpJsValue): Boolean;
     property Prototype: IGpJsObject read GetPrototype;
     // 44.f internal slots: a JS-value slot ([[PrimitiveValue]] for
-    // wrappers, [[DateValue]] for dates) and an owned Pascal slot
-    // holding no JS references of its own (compiled RegExp patterns;
+    // wrappers) and an owned Pascal slot
+    // holding no JS references of its own (compiled RegExp patterns and dates;
     // Map/Set entry lists clear their JS references on GC sweep via
     // IGpJsInternalData). Neither is visible as a JS property.
     procedure SetInternalValue(const AValue: TGpJsValue);
@@ -192,6 +192,15 @@ type
   TGpJsInternalData = class(TObject)
   public
     procedure ClearGCRefs; virtual;
+  end;
+
+  TGpJsTracedInternalData = class(TGpJsInternalData)
+  private
+    [weak] FOwner: IGpJsGCObject;
+  protected
+    procedure NotifyStore(const AValue: TGpJsValue);
+  public
+    procedure TraceGC(const ATracer: IGpJsGCTracer); virtual; abstract;
   end;
 
   TGpJsObject = class(TInterfacedObject, IGpJsObject, IGpJsValueObject, IGpJsGCObject)
@@ -334,6 +343,10 @@ type
   // than 2^32-1 ('0' and '4294967294' qualify; '01', '4294967295',
   // signs and spaces do not).
   function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
+  procedure GpJsInitPrimitiveWrapper(const AObject: IGpJsObject; const AValue: TGpJsValue);
+  function GpJsWrapPrimitive(const APrototype: IGpJsObject; const AValue: TGpJsValue): TGpJsValue;
+  procedure GpJsMarkRegExpPrototype(const APrototype: IGpJsObject);
+  function GpJsRegExpRealm(const APrototype: IGpJsObject): Int64;
   function JsSameValue(const A, B: TGpJsValue): Boolean;
   function JsValidateDefine(const Cur: TGpJsProperty; const Has: Boolean;
     const Desc: TGpJsPropertyDescriptor; const DescIsData, DescIsAccessor,
@@ -359,6 +372,52 @@ uses
   System.Math,
   System.SyncObjs,
   System.SysUtils;
+
+type
+  TRegExpRealm = class
+    Id: Int64;
+  end;
+
+var
+  NextRegExpRealm: Int64;
+
+procedure GpJsMarkRegExpPrototype(const APrototype: IGpJsObject);
+begin
+  var Realm := TRegExpRealm.Create;
+  Realm.Id := TInterlocked.Increment(NextRegExpRealm);
+  APrototype.SetInternalData(Realm);
+end;
+
+function GpJsRegExpRealm(const APrototype: IGpJsObject): Int64;
+begin
+  Result := 0;
+  if APrototype = nil then
+    Exit;
+  var Data := APrototype.GetInternalData;
+  if Data is TRegExpRealm then
+    Result := TRegExpRealm(Data).Id;
+end;
+
+procedure GpJsInitPrimitiveWrapper(const AObject: IGpJsObject; const AValue: TGpJsValue);
+begin
+  AObject.SetInternalValue(AValue);
+  if AValue.IsString then
+  begin
+    var Text := AValue.StringValue;
+    AObject.DefineOwnProperty('length', TGpJsValue.MakeNumber(Length(Text)), False, False, False);
+    for var I := 1 to Length(Text) do
+      AObject.DefineOwnProperty(IntToStr(I - 1), TGpJsValue.MakeString(Text[I]), False, True, False);
+  end;
+end;
+
+function GpJsWrapPrimitive(const APrototype: IGpJsObject; const AValue: TGpJsValue): TGpJsValue;
+begin
+  var Obj: IGpJsObject := TGpJsObject.Create;
+  if APrototype <> nil then
+    Obj.TrySetPrototype(APrototype);
+  GpJsInitPrimitiveWrapper(Obj, AValue);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
 
 function GpJsIsArrayIndex(const S: string; out AIndex: Cardinal): Boolean;
 var
@@ -444,6 +503,13 @@ begin
     ATracer.VisitValue(FInternalValue);
   if FPrototype <> nil then
     ATracer.VisitObject(FPrototype);
+  if FInternalData is TGpJsTracedInternalData then
+    TGpJsTracedInternalData(FInternalData).TraceGC(ATracer);
+end;
+
+procedure TGpJsTracedInternalData.NotifyStore(const AValue: TGpJsValue);
+begin
+  GpJsGCBarrierValue(FOwner, AValue);
 end;
 
 procedure TGpJsInternalData.ClearGCRefs;
@@ -1401,6 +1467,8 @@ begin
     Exit;
   FInternalData.Free;
   FInternalData := AData;
+  if FInternalData is TGpJsTracedInternalData then
+    TGpJsTracedInternalData(FInternalData).FOwner := Self;
 end;
 
 function TGpJsObject.GetInternalData: TObject;

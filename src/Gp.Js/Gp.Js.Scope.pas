@@ -52,9 +52,15 @@ type
     procedure Clear;
     function BindingCount: Integer;
     function GetParent: IGpJsScope;
+    function GetBindingObject: TGpJsValue;
+    procedure SetBindingObject(const Value: TGpJsValue);
+    function HasObjectEnvironment: Boolean;
+    function IsVariableScope: Boolean;
+    procedure MarkVariableScope;
     // True when a GC heap pool owns this scope (owner must not Free).
     function GetGCOwned: Boolean;
     property Parent: IGpJsScope read GetParent;
+    property BindingObject: TGpJsValue read GetBindingObject write SetBindingObject;
     property GCOwned: Boolean read GetGCOwned;
   end;
 
@@ -66,6 +72,9 @@ type
     // scope -> bindings -> closures -> scope for every closure;
     // weak auto-nils when the parent dies instead of dangling.
     [weak] FParent: IGpJsScope;
+    FBindingObject: TGpJsValue;
+    FHasObjectEnvironment: Boolean;
+    FVariableScope: Boolean;
     FBindings: TDictionary<string, TGpJsValue>;
     FConstNames: TDictionary<string, Boolean>;
     FGlobalVarNames: TDictionary<string, Boolean>;
@@ -74,6 +83,11 @@ type
     FGCOwned: Boolean;
     FGCHeap: TGpJsGCHeap;
     function GetParent: IGpJsScope;
+    function GetBindingObject: TGpJsValue;
+    procedure SetBindingObject(const Value: TGpJsValue);
+    function HasObjectEnvironment: Boolean;
+    function IsVariableScope: Boolean;
+    procedure MarkVariableScope;
     function GetGCOwned: Boolean;
   public
     constructor Create(AParent: IGpJsScope = nil);
@@ -111,6 +125,7 @@ constructor TGpJsScope.Create(AParent: IGpJsScope);
 begin
   inherited Create;
   FParent := AParent; // weak: no AddRef, auto-nils on parent death
+  FHasObjectEnvironment := (AParent <> nil) and AParent.HasObjectEnvironment;
   FGCOwned := GpJsTryRegisterCurrent(Self);
 end;
 
@@ -128,11 +143,13 @@ begin
       ATracer.VisitValue(V);
   if FParent <> nil then
     ATracer.VisitObject(FParent);
+  ATracer.VisitValue(FBindingObject);
 end;
 
 procedure TGpJsScope.ClearGCEdges;
 begin
   Clear;
+  FBindingObject := TGpJsValue.MakeUndefined;
   FParent := nil;
 end;
 
@@ -159,6 +176,33 @@ end;
 function TGpJsScope.GetParent: IGpJsScope;
 begin
   Result := FParent;
+end;
+
+function TGpJsScope.GetBindingObject: TGpJsValue;
+begin
+  Result := FBindingObject;
+end;
+
+procedure TGpJsScope.SetBindingObject(const Value: TGpJsValue);
+begin
+  FBindingObject := Value;
+  FHasObjectEnvironment := Value.IsObject or ((FParent <> nil) and FParent.HasObjectEnvironment);
+  GpJsGCBarrierValue(Self, Value);
+end;
+
+function TGpJsScope.HasObjectEnvironment: Boolean;
+begin
+  Result := FHasObjectEnvironment;
+end;
+
+function TGpJsScope.IsVariableScope: Boolean;
+begin
+  Result := FVariableScope;
+end;
+
+procedure TGpJsScope.MarkVariableScope;
+begin
+  FVariableScope := True;
 end;
 
 function TGpJsScope.GetGCOwned: Boolean;

@@ -217,7 +217,7 @@ begin
     Check(EvalOk('it1.next().done').BooleanValue = False, 'second yield not done');
     CheckExecNum('var last1 = it1.next(); last1.value', 3, 'generator return value');
     Check(EvalOk('last1.done').BooleanValue, 'generator done after return');
-    CheckExecNum('it1.next().value', 3, 'completed generator keeps final value');
+    Check(EvalOk('it1.next().value').IsUndefined, 'completed generator returns undefined');
     Check(DefinedFunction('gen1').IsGenerator, 'generator flag set');
     // send values flow back into yield expressions
     CheckExecStr('function* echo1() { var v = yield ''ready''; yield v; } var e1 = echo1(); e1.next().value',

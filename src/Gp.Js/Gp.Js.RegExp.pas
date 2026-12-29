@@ -27,6 +27,8 @@ type
     Groups: TArray<string>;
     GroupHas: TArray<Boolean>;
     GroupNames: TArray<string>;
+    GroupStarts: TArray<Integer>; // populated for the d flag
+    HasIndices: Boolean;
   end;
 
   TGpJsRegExp = class;
@@ -34,6 +36,8 @@ type
   private
     FPattern: string;
     FFlags: string;
+    FLegacyRealm: Int64;
+    FUnicodeMode, FSetMode: Boolean;
     FRoot: TObject; // TGpReNode (implementation type)
     FGroupCount: Integer;
     FGroupNames: TArray<string>;
@@ -44,13 +48,15 @@ type
     FCaps: TArray<Integer>;
     FSteps: Integer;
     FMatchEnd: Integer;
-    function MatchAlt(const ANode: TObject; const APos: Integer;
+    function MatchAlt(const ANode: TObject; const APos, ADirection: Integer;
       const ACont: TMatchCont): Boolean;
-    function MatchSeq(const ANode: TObject; const AIndex, APos: Integer;
+    function MatchSeq(const ANode: TObject; const AIndex, APos, ADirection: Integer;
       const ACont: TMatchCont): Boolean;
-    function MatchNode(const ANode: TObject; const APos: Integer;
+    function MatchNode(const ANode: TObject; const APos, ADirection: Integer;
       const ACont: TMatchCont): Boolean;
-    function MatchRepeat(const ANode: TObject; const ACount, APos: Integer;
+    function MatchRepeat(const ANode: TObject; const ACount, APos, ADirection: Integer;
+      const ACont: TMatchCont): Boolean;
+    function MatchUnitRepeat(const ANode: TObject; const ACount, APos, ADirection: Integer;
       const ACont: TMatchCont): Boolean;
     function SaveCaps: TArray<Integer>;
     procedure RestoreCaps(const ASaved: TArray<Integer>);
@@ -61,6 +67,7 @@ type
       out ARegExp: TGpJsRegExp): Boolean; static;
     property Pattern: string read FPattern;
     property Flags: string read FFlags;
+    property LegacyRealm: Int64 read FLegacyRealm write FLegacyRealm;
     property GroupCount: Integer read FGroupCount;
     property GroupNames: TArray<string> read FGroupNames;
     function HasFlag(const C: Char): Boolean;
@@ -74,12 +81,32 @@ implementation
 uses
   System.Classes,
   System.Character,
+  System.Generics.Collections,
+  Gp.Js,
   Gp.Unicode;
 
 // The AST types are implementation-private; interface signatures
 // use TObject and are cast at the implementation seam.
 
 type
+  TEmojiProperty = (epNone, epBasic, epKeycap, epFlag, epTag, epModifier, epZWJ, epRGI);
+  TEmojiSequence = record
+    Offset: Integer;
+    Count: Byte;
+    Kind: TEmojiProperty;
+  end;
+
+  TUnicodePropertyRange = record
+    First, Last: Integer;
+  end;
+  TUnicodePropertyAlias = record
+    Name: string;
+    Offset, Count: Integer;
+  end;
+  TUnicodeCaseEquivalent = record
+    CodePoint, Offset, Count: Integer;
+  end;
+
   TReNodeKind = (
     reAlt, reSeq, reChar, reAny, reClass, reGroup,
     reBackref, reAnchorStart, reAnchorEnd,
@@ -89,19 +116,25 @@ type
 
   TReNode = class
     Kind: TReNodeKind;
+    Modifiers: TGpJsRegExpModifiers;
     Cp: Integer;
     Child: TReNode;
     Child2: TReNode;
-    PropName: string;
+    PropertyOffset, PropertyCount: Integer;
+    HasUnicodeProperty, PropertyNegated: Boolean;
+    EmojiProperty: TEmojiProperty;
     Items: TArray<TReNode>;
     MinCount: Integer;
     MaxCount: Integer;
     Lazy: Boolean;
     Capture: Integer;
+    FirstRepeatCapture, LastRepeatCapture: Integer;
     BackrefName: string;
     Positive: Boolean;
     Negated: Boolean;
     Ranges: TArray<Integer>;
+    Strings: TArray<TArray<Integer>>;
+    StringLengths: TArray<Integer>;
     SetDigit: Boolean;
     SetNotDigit: Boolean;
     SetSpace: Boolean;
@@ -111,6 +144,9 @@ type
     constructor Create(const AKind: TReNodeKind);
     destructor Destroy; override;
   end;
+
+{$I Gp.Js.EmojiSequences.inc}
+{$I Gp.Js.UnicodeProperties.inc}
 
 constructor TReNode.Create(const AKind: TReNodeKind);
 begin
@@ -170,10 +206,11 @@ begin
     (Cp = $3000) or (Cp = $FEFF);
 end;
 
-function IsWordCp(const Cp: Integer): Boolean;
+function IsWordCp(const Cp: Integer; const AUnicodeCaseI: Boolean): Boolean;
 begin
   Result := ((Cp >= Ord('a')) and (Cp <= Ord('z'))) or
-    ((Cp >= Ord('A')) and (Cp <= Ord('Z'))) or IsDigitCp(Cp) or (Cp = Ord('_'));
+    ((Cp >= Ord('A')) and (Cp <= Ord('Z'))) or IsDigitCp(Cp) or (Cp = Ord('_')) or
+    (AUnicodeCaseI and ((Cp = $017F) or (Cp = $212A)));
 end;
 
 function IsLineTerminator(const Cp: Integer): Boolean;
@@ -181,23 +218,31 @@ begin
   Result := (Cp = 10) or (Cp = 13) or (Cp = $2028) or (Cp = $2029);
 end;
 
-function FoldCp(const Cp: Integer): Integer;
+function FoldCp(const Cp: Integer; const AUnicode: Boolean): Integer;
 begin
   // Simple case folding via the OS. Some code points (e.g. Greek iota with
   // dialytika and tonos, Hebrew Yiddish ligatures) are not folded by the OS
   // AnsiUpperCase, so handle them explicitly (see unicode_full_case_folding.js
   // in test262).
-  case Cp of
-    $03B0: Exit($0390); // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND TONOS
-    $1FD3: Exit($0390); // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND TONOS (1FD3)
-    $1FE3: Exit($0390); // GREEK CAPITAL LETTER UPSILON WITH DIALYTIKA AND TONOS
-    $FB06: Exit($FB05); // HEBREW LIGATURE YIDDISH VAV YOD
-  end;
+  if AUnicode then
+    case Cp of
+      $0131: Exit(Cp);
+      $017F: Exit(Ord('S'));
+      $212A: Exit(Ord('K'));
+      $1FD3: Exit($0390);
+      $1FE3: Exit($03B0);
+      $FB06: Exit($FB05);
+    end;
   if (Cp >= Ord('a')) and (Cp <= Ord('z')) then
     Exit(Cp - 32);
   var S := AnsiUpperCase(TGpUnicode.CodePointToString(Cardinal(Cp)));
-  if Length(S) > 0 then
-    Exit(Ord(S[1]));
+  if Length(S) = 1 then
+  begin
+    if AUnicode or (Cp < 128) or (Ord(S[1]) >= 128) then
+      Exit(Ord(S[1]));
+  end
+  else if (Length(S) = 2) and S[1].IsHighSurrogate and S[2].IsLowSurrogate then
+    Exit(TGpUnicode.SurrogatePairToCodePoint(S[1], S[2]));
   Result := Cp;
 end;
 
@@ -208,9 +253,13 @@ type
     FCps: TArray<Integer>;
     FPos: Integer;
     FGroupCount: Integer;
+    FTotalCaptures: Integer;
+    FHasNamedCapture: Boolean;
     FGroupNames: TStringList;
+    FNamedReferences: TArray<string>;
     FUnicode: Boolean;
     FSetMode: Boolean;
+    FModifiers: TGpJsRegExpModifiers;
     constructor Create(const APattern: string; const AUnicode: Boolean;
       const ASetMode: Boolean = False);
     destructor Destroy; override;
@@ -220,7 +269,9 @@ type
     function ParseTerm: TReNode;
     function ParseAtom: TReNode;
     function ParseClass: TReNode;
-    function ParseClassOperand: TReNode;
+    function ParseClassOperand(out ASingleOperand: Boolean): TReNode;
+    function ParseClassStrings: TReNode;
+    function ParseGroupName(out AName: string): Boolean;
     function ParseEscapeCp(out ACp: Integer; out ASet: Integer;
       out AProp: string): Boolean;
     // ASet: 0 none, 1 digit, 2 notdigit, 3 space, 4 notspace,
@@ -238,7 +289,35 @@ begin
   FUnicode := AUnicode;
   FSetMode := ASetMode;
   FGroupNames := TStringList.Create;
+  FGroupNames.CaseSensitive := True;
   FGroupNames.Add(''); // index 0 unused
+  var Depth := 0;
+  var Index := 0;
+  while Index < Length(FCps) do
+  begin
+    case FCps[Index] of
+      Ord('\'): Inc(Index);
+      Ord('['):
+        if (Depth = 0) or FSetMode then
+          Inc(Depth);
+      Ord(']'):
+        if Depth > 0 then
+          Dec(Depth);
+      Ord('('):
+        if Depth = 0 then
+        begin
+          if (Index + 1 >= Length(FCps)) or (FCps[Index + 1] <> Ord('?')) then
+            Inc(FTotalCaptures)
+          else if (Index + 3 < Length(FCps)) and (FCps[Index + 2] = Ord('<')) and
+            (FCps[Index + 3] <> Ord('=')) and (FCps[Index + 3] <> Ord('!')) then
+          begin
+            Inc(FTotalCaptures);
+            FHasNamedCapture := True;
+          end;
+        end;
+    end;
+    Inc(Index);
+  end;
 end;
 
 destructor TReParser.Destroy;
@@ -293,23 +372,6 @@ begin
     (C = Ord('.')) or (C = Ord('*')) or (C = Ord('+')) or (C = Ord('?')) or
     (C = Ord('(')) or (C = Ord(')')) or (C = Ord('[')) or (C = Ord(']')) or
     (C = Ord('{')) or (C = Ord('}')) or (C = Ord('|')) or (C = Ord('/'));
-end;
-
-function NormalizePropName(const AName: string): string;
-var
-  I: Integer;
-  C: Char;
-begin
-  Result := '';
-  for I := 1 to Length(AName) do
-  begin
-    C := AName[I];
-    if (C = '_') or (C = '-') or (C = ' ') then
-      Continue;
-    if (C >= 'A') and (C <= 'Z') then
-      C := Char(Ord(C) + 32);
-    Result := Result + C;
-  end;
 end;
 
 // A RegExp named-capture GroupSpecifier must be an IdentifierName:
@@ -386,41 +448,83 @@ begin
   end;
 end;
 
-function IsKnownUnicodeProperty(const AName: string): Boolean;
-var
-  N: string;
+function UnicodePropertyIndex(const AName: string): Integer;
 begin
-  N := NormalizePropName(AName);
-  Result := (N = 'any') or (N = 'ascii') or (N = 'l') or
-    (N = 'letter') or (N = 'alphabetic') or (N = 'alpha') or
-    (N = 'nd') or (N = 'n') or (N = 'number') or
-    (N = 'whitespace') or (N = 'digit');
+  var Lo := Low(UnicodePropertyAliases);
+  var Hi := High(UnicodePropertyAliases);
+  while Lo <= Hi do
+  begin
+    var Mid := (Lo + Hi) div 2;
+    var Order := CompareStr(AName, UnicodePropertyAliases[Mid].Name);
+    if Order = 0 then
+      Exit(Mid);
+    if Order < 0 then
+      Hi := Mid - 1
+    else
+      Lo := Mid + 1;
+  end;
+  Result := -1;
 end;
 
-function UnicodePropMatches(const AName: string; const ACp: Integer): Boolean;
-var
-  N: string;
-  Ch: Char;
+function UnicodePropMatches(const ANode: TReNode; const ACp: Integer): Boolean;
 begin
-  N := NormalizePropName(AName);
+  var Lo := ANode.PropertyOffset;
+  var Hi := Lo + ANode.PropertyCount - 1;
+  while Lo <= Hi do
+  begin
+    var Mid := (Lo + Hi) div 2;
+    var Entry := UnicodePropertyRanges[Mid];
+    if ACp < Entry.First then
+      Hi := Mid - 1
+    else if ACp > Entry.Last then
+      Lo := Mid + 1
+    else
+      Exit(True);
+  end;
   Result := False;
-  if N = 'any' then
-    Exit(True);
-  if N = 'ascii' then
-    Exit(ACp < 128);
-  if ACp > $FFFF then
-    Exit(False); // astral planes staged (BMP only via TChar)
-  Ch := Char(ACp);
-  if (N = 'l') or (N = 'letter') or (N = 'alphabetic') or (N = 'alpha') then
-    Exit(Ch.IsLetter);
-  if N = 'nd' then
-    Exit(Ch.IsDigit);
-  if (N = 'n') or (N = 'number') then
-    Exit(Ch.IsNumber);
-  if N = 'whitespace' then
-    Exit(IsSpaceCp(ACp));
-  if N = 'digit' then
-    Exit(IsDigitCp(ACp));
+end;
+
+function UnicodeCasePropertyMatches(const ANode: TReNode; const ACp: Integer;
+  const AComplement: Boolean): Boolean;
+begin
+  var Lo := Low(UnicodeCaseEquivalents);
+  var Hi := High(UnicodeCaseEquivalents);
+  while Lo <= Hi do
+  begin
+    var Mid := (Lo + Hi) div 2;
+    var Entry := UnicodeCaseEquivalents[Mid];
+    if ACp < Entry.CodePoint then
+      Hi := Mid - 1
+    else if ACp > Entry.CodePoint then
+      Lo := Mid + 1
+    else
+    begin
+      for var I := Entry.Offset to Entry.Offset + Entry.Count - 1 do
+        if UnicodePropMatches(ANode, UnicodeCasePoints[I]) xor AComplement then
+          Exit(True);
+      Break;
+    end;
+  end;
+  Result := False;
+end;
+
+function EmojiPropertyKind(const AName: string): TEmojiProperty;
+begin
+  if AName = 'Basic_Emoji' then
+    Exit(epBasic);
+  if AName = 'Emoji_Keycap_Sequence' then
+    Exit(epKeycap);
+  if AName = 'RGI_Emoji_Flag_Sequence' then
+    Exit(epFlag);
+  if AName = 'RGI_Emoji_Tag_Sequence' then
+    Exit(epTag);
+  if AName = 'RGI_Emoji_Modifier_Sequence' then
+    Exit(epModifier);
+  if AName = 'RGI_Emoji_ZWJ_Sequence' then
+    Exit(epZWJ);
+  if AName = 'RGI_Emoji' then
+    Exit(epRGI);
+  Result := epNone;
 end;
 
 function TReParser.ParseEscapeCp(out ACp: Integer; out ASet: Integer;
@@ -450,15 +554,24 @@ begin
     Ord('t'): ACp := 9;
     Ord('f'): ACp := 12;
     Ord('v'): ACp := 11;
-    Ord('0'):
+    Ord('0')..Ord('7'):
       begin
-        ACp := 0;
-        // \0 followed by a decimal digit is a legacy octal escape, not
-        // allowed in Unicode (u) or Unicode sets (v) mode.
-        if (FUnicode or FSetMode) and (Peek >= Ord('0')) and (Peek <= Ord('9')) then
+        ACp := C - Ord('0');
+        if FUnicode and ((C <> Ord('0')) or IsDigitCp(Peek)) then
         begin
           FPos := -1;
           Exit(False);
+        end;
+        if not FUnicode then
+        begin
+          var Remaining := 1;
+          if C <= Ord('3') then
+            Remaining := 2;
+          while (Remaining > 0) and (Peek >= Ord('0')) and (Peek <= Ord('7')) do
+          begin
+            ACp := ACp * 8 + Next - Ord('0');
+            Dec(Remaining);
+          end;
         end;
       end;
     Ord('p'), Ord('P'):
@@ -476,7 +589,8 @@ begin
         var PName := '';
         while (Peek >= 0) and (Peek <> Ord('}')) do
           PName := PName + Char(Next);
-        if not Eat(Ord('}')) or not IsKnownUnicodeProperty(PName) then
+        if not Eat(Ord('}')) or ((UnicodePropertyIndex(PName) < 0) and
+          (not FSetMode or (C = Ord('P')) or (EmojiPropertyKind(PName) = epNone))) then
         begin
           FPos := -1;
           Exit(False);
@@ -488,10 +602,17 @@ begin
       end;
     Ord('x'):
       begin
+        var EscapeStart := FPos;
         H1 := HexVal(Next);
         H2 := HexVal(Next);
         if (H1 < 0) or (H2 < 0) then
         begin
+          if not FUnicode then
+          begin
+            FPos := EscapeStart;
+            ACp := Ord('x');
+            Exit(True);
+          end;
           FPos := -1;
           Exit(False);
         end;
@@ -521,7 +642,7 @@ begin
       end;
     Ord('u'):
       begin
-        if Eat(Ord('{')) then
+        if FUnicode and Eat(Ord('{')) then
         begin
           V := 0;
           var Any := False;
@@ -537,6 +658,11 @@ begin
               Exit(False);
             end;
             V := V * 16 + H1;
+            if V > $10FFFF then
+            begin
+              FPos := -1;
+              Exit(False);
+            end;
             Any := True;
           end;
           if not Any then
@@ -548,10 +674,17 @@ begin
         end
         else
         begin
+          var EscapeStart := FPos;
           H1 := HexVal(Next); H2 := HexVal(Next);
           H3 := HexVal(Next); H4 := HexVal(Next);
           if (H1 < 0) or (H2 < 0) or (H3 < 0) or (H4 < 0) then
           begin
+            if not FUnicode then
+            begin
+              FPos := EscapeStart;
+              ACp := Ord('u');
+              Exit(True);
+            end;
             FPos := -1;
             Exit(False);
           end;
@@ -561,7 +694,7 @@ begin
       // flag, two consecutive surrogate escapes form one supplementary code
       // point, matching a single decoded subject code point (DecodeRunes
       // already combines subject surrogate pairs).
-      if (ACp >= $D800) and (ACp <= $DBFF) and (Peek = Ord('\')) then
+       if FUnicode and (ACp >= $D800) and (ACp <= $DBFF) and (Peek = Ord('\')) then
       begin
         var Tmp := FPos + 1; // char after the backslash of the next escape
         if (Tmp < Length(FCps)) and (FCps[Tmp] = Ord('u')) then
@@ -601,6 +734,36 @@ begin
   end;
 end;
 
+function TReParser.ParseGroupName(out AName: string): Boolean;
+begin
+  AName := '';
+  while (Peek >= 0) and (Peek <> Ord('>')) do
+  begin
+    if not Eat(Ord('\')) then
+    begin
+      AppendCp(AName, Next);
+      Continue;
+    end;
+    if Peek <> Ord('u') then
+    begin
+      FPos := -1;
+      Exit(False);
+    end;
+    var SavedUnicode := FUnicode;
+    FUnicode := True;
+    var Cp, EscapeKind: Integer;
+    var PropertyName: string;
+    var Valid := ParseEscapeCp(Cp, EscapeKind, PropertyName);
+    FUnicode := SavedUnicode;
+    if not Valid then
+      Exit(False);
+    AppendCp(AName, Cp);
+  end;
+  Result := Eat(Ord('>')) and IsValidIdentifierName(AName);
+  if not Result then
+    FPos := -1;
+end;
+
 function ClassNodeFromSet(const ASet: Integer): TReNode;
 begin
   Result := TReNode.Create(reClass);
@@ -614,11 +777,107 @@ begin
   end;
 end;
 
-function TReParser.ParseClassOperand: TReNode;
+procedure AddStringLength(const ANode: TReNode; const ALength: Integer);
+begin
+  if ALength = 1 then
+    Exit;
+  for var Len in ANode.StringLengths do
+    if Len = ALength then
+      Exit;
+  ANode.StringLengths := ANode.StringLengths + [ALength];
+end;
+
+procedure SetClassProperty(const ANode: TReNode; const AName: string);
+begin
+  var Name := AName;
+  ANode.PropertyNegated := Name.StartsWith('not:');
+  if ANode.PropertyNegated then
+    Delete(Name, 1, 4);
+  var Index := UnicodePropertyIndex(Name);
+  if Index >= 0 then
+  begin
+    ANode.HasUnicodeProperty := True;
+    ANode.PropertyOffset := UnicodePropertyAliases[Index].Offset;
+    ANode.PropertyCount := UnicodePropertyAliases[Index].Count;
+    Exit;
+  end;
+  ANode.EmojiProperty := EmojiPropertyKind(Name);
+  for var Len := 2 to MaxEmojiLength do
+    if Len in EmojiLengths[ANode.EmojiProperty] then
+      AddStringLength(ANode, Len);
+end;
+
+function IsClassSetPunctuator(const ACp: Integer): Boolean;
+begin
+  Result := (ACp >= 0) and (ACp < 128) and
+    (Pos(Char(ACp), '!#$%&*+,.:;<=>?@^`~') <> 0);
+end;
+
+function TReParser.ParseClassStrings: TReNode;
+begin
+  Result := nil;
+  if not Eat(Ord('{')) then
+  begin
+    FPos := -1;
+    Exit;
+  end;
+  var Node := TReNode.Create(reClass);
+  try
+    var Text: TArray<Integer>;
+    var Cp, SetKind: Integer;
+    var PropName: string;
+    while True do
+    begin
+      Cp := Next;
+      if (Cp = Ord('|')) or (Cp = Ord('}')) then
+      begin
+        Node.Strings := Node.Strings + [Text];
+        AddStringLength(Node, Length(Text));
+        Text := nil;
+        if Cp = Ord('}') then
+          Break;
+        Continue;
+      end;
+      if Cp = Ord('\') then
+      begin
+        if Eat(Ord('b')) then
+          Cp := 8
+        else if IsClassSetPunctuator(Peek) then
+          Cp := Next
+        else if not ParseEscapeCp(Cp, SetKind, PropName) or (SetKind <> 0) then
+          Cp := -1;
+      end
+      else if ((Cp >= 0) and (Cp < 128) and (Pos(Char(Cp), '()[]{/-') <> 0)) or
+        (IsClassSetPunctuator(Cp) and (Peek = Cp)) then
+        Cp := -1;
+      if (Cp < 0) or (Cp > $10FFFF) then
+      begin
+        FPos := -1;
+        Exit;
+      end;
+      Text := Text + [Cp];
+    end;
+    TArray.Sort<Integer>(Node.StringLengths);
+    Result := Node;
+    Node := nil;
+  finally
+    Node.Free;
+  end;
+end;
+
+function IsReservedClassSetChar(const ACp, ANext: Integer): Boolean;
+begin
+  Result := (ACp >= 0) and (ACp < 128) and
+    ((Pos(Char(ACp), '(){}[/|-') <> 0) or
+     ((ACp = ANext) and IsClassSetPunctuator(ACp)));
+end;
+
+function TReParser.ParseClassOperand(out ASingleOperand: Boolean): TReNode;
 var
   Terms: TArray<TReNode>;
   Leaf: TReNode;
-  First: Boolean;
+  OperandCount: Integer;
+  HasRange: Boolean;
   LoCp, HiCp, SetKind, LoSet: Integer;
   LoProp, HiProp: string;
   Nested: TReNode;
@@ -627,8 +886,7 @@ var
   procedure FlushLeaf;
   begin
     if (Length(Leaf.Ranges) > 0) or Leaf.SetDigit or Leaf.SetNotDigit or
-      Leaf.SetSpace or Leaf.SetNotSpace or Leaf.SetWord or Leaf.SetNotWord or
-      (Leaf.PropName <> '') then
+      Leaf.SetSpace or Leaf.SetNotSpace or Leaf.SetWord or Leaf.SetNotWord then
     begin
       SetLength(Terms, Length(Terms) + 1);
       Terms[High(Terms)] := Leaf;
@@ -664,7 +922,9 @@ var
 begin
   Terms := nil;
   Leaf := TReNode.Create(reClass);
-  First := True;
+  OperandCount := 0;
+  HasRange := False;
+  ASingleOperand := False;
   while True do
   begin
     if FPos < 0 then
@@ -682,8 +942,9 @@ begin
       FreeAll;
       Exit(nil);
     end;
-    if (not First) and (AtOperator <> 0) then
+    if AtOperator <> 0 then
       Break;
+    Inc(OperandCount);
     if FSetMode and (Peek = Ord('[')) then
     begin
       Inc(FPos);
@@ -696,19 +957,34 @@ begin
       end;
       SetLength(Terms, Length(Terms) + 1);
       Terms[High(Terms)] := Nested;
-      First := False;
       Continue;
     end;
-    First := False;
     LoProp := '';
     if Peek = Ord('\') then
     begin
       Inc(FPos);
+      if FSetMode and Eat(Ord('q')) then
+      begin
+        FlushLeaf;
+        Nested := ParseClassStrings;
+        if Nested = nil then
+        begin
+          FreeAll;
+          Exit(nil);
+        end;
+        Terms := Terms + [Nested];
+        Continue;
+      end;
       // \b inside a class is backspace
       if Peek = Ord('b') then
       begin
         Inc(FPos);
         LoCp := 8;
+        LoSet := 0;
+      end
+      else if FSetMode and IsClassSetPunctuator(Peek) then
+      begin
+        LoCp := Next;
         LoSet := 0;
       end
       else if not ParseEscapeCp(LoCp, LoSet, LoProp) then
@@ -720,16 +996,13 @@ begin
     else
     begin
       LoCp := Next;
+      if FSetMode and IsReservedClassSetChar(LoCp, Peek) then
+      begin
+        FPos := -1;
+        FreeAll;
+        Exit(nil);
+      end;
       LoSet := 0;
-    end;
-    if LoSet = 7 then
-    begin
-      FlushLeaf;
-      PropLeaf := TReNode.Create(reClass);
-      PropLeaf.PropName := LoProp;
-      SetLength(Terms, Length(Terms) + 1);
-      Terms[High(Terms)] := PropLeaf;
-      Continue;
     end;
     if LoSet <> 0 then
     begin
@@ -737,11 +1010,20 @@ begin
       // \d-a (left side) is a SyntaxError. The right side ([a-\d]) is
       // rejected below in the range handler when SetKind <> 0.
       if (FUnicode or FSetMode) and (Peek = Ord('-')) and
-        (FPos + 1 < Length(FCps)) and (FCps[FPos + 1] <> Ord(']')) then
+        (FPos + 1 < Length(FCps)) and (FCps[FPos + 1] <> Ord(']')) and
+        (not FSetMode or (FCps[FPos + 1] <> Ord('-'))) then
       begin
         FPos := -1;
         FreeAll;
         Exit(nil);
+      end;
+      if LoSet = 7 then
+      begin
+        FlushLeaf;
+        PropLeaf := TReNode.Create(reClass);
+        SetClassProperty(PropLeaf, LoProp);
+        Terms := Terms + [PropLeaf];
+        Continue;
       end;
       case LoSet of
         1: Leaf.SetDigit := True;
@@ -758,12 +1040,15 @@ begin
       (FCps[FPos + 1] <> Ord(']')) and
       (not (FSetMode and (FCps[FPos + 1] = Ord('-')))) then
     begin
+      HasRange := True;
       Inc(FPos); // '-'
       HiProp := '';
       if Peek = Ord('\') then
       begin
         Inc(FPos);
-        if not ParseEscapeCp(HiCp, SetKind, HiProp) or (SetKind <> 0) then
+        if FSetMode and IsClassSetPunctuator(Peek) then
+          HiCp := Next
+        else if not ParseEscapeCp(HiCp, SetKind, HiProp) or (SetKind <> 0) then
         begin
           FPos := -1;
           FreeAll;
@@ -771,7 +1056,11 @@ begin
         end;
       end
       else
+      begin
         HiCp := Next;
+        if FSetMode and IsReservedClassSetChar(HiCp, Peek) then
+          HiCp := -1;
+      end;
       if HiCp < LoCp then
       begin
         FPos := -1;
@@ -789,6 +1078,7 @@ begin
       Leaf.Ranges[High(Leaf.Ranges)] := LoCp;
     end;
   end;
+  ASingleOperand := (OperandCount = 1) and not HasRange;
   FlushLeaf;
   if Length(Terms) = 0 then
     Exit(Leaf);
@@ -800,20 +1090,25 @@ begin
   end;
   UnionNode := TReNode.Create(reClassUnion);
   UnionNode.Items := Terms;
+  for var Term in Terms do
+    for var Len in Term.StringLengths do
+      AddStringLength(UnionNode, Len);
+  TArray.Sort<Integer>(UnionNode.StringLengths);
   Leaf.Free;
   Result := UnionNode;
 end;
 
 function TReParser.ParseClass: TReNode;
 var
-  Negated: Boolean;
+  Negated, SingleOperand: Boolean;
   Left, Right, Wrap: TReNode;
-  Op: Integer;
+  Op, PreviousOp: Integer;
 begin
   Negated := Eat(Ord('^'));
-  Left := ParseClassOperand;
+  Left := ParseClassOperand(SingleOperand);
   if Left = nil then
     Exit(nil);
+  PreviousOp := 0;
   while FSetMode and (FPos >= 0) and (FPos + 1 < Length(FCps)) do
   begin
     Op := 0;
@@ -824,18 +1119,35 @@ begin
     if Op = 0 then
       Break;
     Inc(FPos, 2);
-    Right := ParseClassOperand;
+    if not SingleOperand or ((PreviousOp <> 0) and (Op <> PreviousOp)) or
+      ((Op = 1) and (Peek = Ord('&'))) then
+    begin
+      Left.Free;
+      FPos := -1;
+      Exit(nil);
+    end;
+    Right := ParseClassOperand(SingleOperand);
     if Right = nil then
     begin
       Left.Free;
       Exit(nil);
     end;
+    if not SingleOperand then
+    begin
+      Left.Free;
+      Right.Free;
+      FPos := -1;
+      Exit(nil);
+    end;
+    PreviousOp := Op;
     if Op = 1 then
       Wrap := TReNode.Create(reClassIntersect)
     else
       Wrap := TReNode.Create(reClassSubtract);
     Wrap.Child := Left;
     Wrap.Child2 := Right;
+    if (Op = 2) or (Length(Right.StringLengths) <> 0) then
+      Wrap.StringLengths := Left.StringLengths;
     Left := Wrap;
   end;
   if (Peek <> Ord(']')) then
@@ -847,6 +1159,12 @@ begin
   Inc(FPos);
   if Negated then
   begin
+    if Length(Left.StringLengths) <> 0 then
+    begin
+      Left.Free;
+      FPos := -1;
+      Exit(nil);
+    end;
     Wrap := TReNode.Create(reClassNegate);
     Wrap.Child := Left;
     Result := Wrap;
@@ -871,6 +1189,7 @@ begin
       begin
         var Capture := 0;
         var IsLook := 0; // 0 group, 1 lookahead+, 2 lookahead-, 3 lookbehind+, 4 lookbehind-
+        var SavedModifiers := FModifiers;
         Name := '';
         if Eat(Ord('?')) then
         begin
@@ -888,62 +1207,8 @@ begin
               IsLook := 4
             else
             begin
-              // Read the group name, processing \uXXXX / \u{...} escapes to
-              // actual code points (raw backslash escapes are kept literal).
-              while (Peek >= 0) and (Peek <> Ord('>')) do
-              begin
-                if Peek = Ord('\') then
-                begin
-                  Inc(FPos); // consume backslash
-                  var Esc := Peek;
-                  Inc(FPos); // consume the escape character
-                  if Esc = Ord('u') then
-                  begin
-                    var V: Integer;
-                    if Eat(Ord('{')) then
-                    begin
-                      V := 0;
-                      while (Peek >= 0) and (Peek <> Ord('}')) do
-                      begin
-                        var H := HexVal(Next);
-                        if H < 0 then
-                          Break;
-                        V := V * 16 + H;
-                      end;
-                      Eat(Ord('}'));
-                    end
-                    else
-                    begin
-                      V := 0;
-                      for var J := 0 to 3 do
-                      begin
-                        var H := HexVal(Next);
-                        if H < 0 then
-                          Break;
-                        V := V * 16 + H;
-                      end;
-                    end;
-                    if V <= $FFFF then
-                      Name := Name + Char(V)
-                    else
-                    begin
-                      var SurrogateCP := V - $10000;
-                      Name := Name + Char($D800 + (SurrogateCP shr 10));
-                      Name := Name + Char($DC00 + (SurrogateCP and $3FF));
-                    end;
-                    Continue;
-                  end;
-                  Name := Name + Char(Esc);
-                end
-                else
-                  AppendCp(Name, Next);
-              end;
-              if not Eat(Ord('>')) or (Name = '') or
-                not IsValidIdentifierName(Name) then
-              begin
-                FPos := -1;
-                Exit;
-              end;
+               if not ParseGroupName(Name) then
+                 Exit;
               Inc(FGroupCount);
               Capture := FGroupCount;
               while FGroupNames.Count <= Capture do
@@ -951,15 +1216,19 @@ begin
               FGroupNames[Capture] := Name;
             end;
           end
-          else if Eat(Ord('P')) then
-          begin
-            FPos := -1; // (?P<name>) not JS syntax
-            Exit;
-          end
           else
           begin
-            FPos := -1;
-            Exit;
+            var Header := '';
+            while (Peek = Ord('-')) or (Peek = Ord('i')) or
+              (Peek = Ord('m')) or (Peek = Ord('s')) do
+              Header := Header + Char(Next);
+            var Enable, Disable: TGpJsRegExpModifiers;
+            if not Eat(Ord(':')) or not GpJsParseRegExpModifiers(Header, Enable, Disable) then
+            begin
+              FPos := -1;
+              Exit;
+            end;
+            FModifiers := (FModifiers + Enable) - Disable;
           end;
         end
         else
@@ -969,7 +1238,12 @@ begin
           while FGroupNames.Count <= Capture do
             FGroupNames.Add('');
         end;
-        var Inner := ParseAlt;
+        var Inner: TReNode;
+        try
+          Inner := ParseAlt;
+        finally
+          FModifiers := SavedModifiers;
+        end;
         if Inner = nil then
           Exit;
         if not Eat(Ord(')')) then
@@ -1014,58 +1288,30 @@ begin
     Ord('\'):
       begin
         var B := Peek;
-        var NextIsDigit: Boolean;
-        NextIsDigit := (FPos + 1 < Length(FCps)) and
-          (FCps[FPos + 1] >= Ord('0')) and (FCps[FPos + 1] <= Ord('9'));
-        // LegacyOctalEscapeSequence / DecimalEscape are Annex B compatibility
-        // LegacyOctalEscapeSequence / DecimalEscape are Annex B compatibility
-        // extensions and are not applied in Unicode (u) or Unicode sets (v)
-        // mode. \0 not followed by a decimal digit is a valid NullEscape
-        // even in u mode.
-        if (FUnicode or FSetMode) and (B >= Ord('0')) and (B <= Ord('9')) then
-        begin
-          if B = Ord('0') then
-          begin
-            // \0 followed by a decimal digit is a legacy octal escape.
-            if NextIsDigit then
-            begin
-              FPos := -1;
-              Exit; // SyntaxError in u/v mode
-            end;
-            // \0 alone is a valid NullEscape (NUL); fall through to ParseEscapeCp.
-          end
-          else
-          begin
-            // \1-\9 (and multi-digit) is a back-reference; only valid when the
-            // referenced capturing group has already been defined.
-            var CV: Int64 := B - Ord('0');
-            var PP := FPos + 1;
-            while (PP < Length(FCps)) and (FCps[PP] >= Ord('0')) and (FCps[PP] <= Ord('9')) do
-            begin
-              CV := CV * 10 + (FCps[PP] - Ord('0'));
-              Inc(PP);
-            end;
-            if CV > FGroupCount then
-            begin
-              FPos := -1;
-              Exit; // SyntaxError in u/v mode
-            end;
-          end;
-        end;
         if (B >= Ord('1')) and (B <= Ord('9')) then
         begin
-          // DecimalEscape: greedy digits; a back-reference when the value
-          // denotes an existing capture group (forward references included),
-          // otherwise a legacy octal/identity escape staged below.
-          Inc(FPos);
-          var CV := B - Ord('0');
-          while (Peek >= Ord('0')) and (Peek <= Ord('9')) do
-            CV := CV * 10 + (Next - Ord('0'));
-          Result := TReNode.Create(reBackref);
-          Result.Capture := CV;
-          Exit;
+          var Index := FPos;
+          var CaptureIndex: Int64 := 0;
+          while (Index < Length(FCps)) and IsDigitCp(FCps[Index]) and
+            (CaptureIndex <= FTotalCaptures) do
+          begin
+            CaptureIndex := CaptureIndex * 10 + FCps[Index] - Ord('0');
+            Inc(Index);
+          end;
+          if CaptureIndex <= FTotalCaptures then
+          begin
+            FPos := Index;
+            Result := TReNode.Create(reBackref);
+            Result.Capture := Integer(CaptureIndex);
+            Exit;
+          end;
+          if FUnicode then
+          begin
+            FPos := -1;
+            Exit;
+          end;
         end;
-        if B = Ord('k') then
+        if (B = Ord('k')) and (FUnicode or FHasNamedCapture) then
         begin
           Inc(FPos);
           if not Eat(Ord('<')) then
@@ -1073,14 +1319,10 @@ begin
             FPos := -1;
             Exit;
           end;
-          var BN := '';
-          while (Peek >= 0) and (Peek <> Ord('>')) do
-            AppendCp(BN, Next);
-          if not Eat(Ord('>')) then
-          begin
-            FPos := -1;
+          var BN: string;
+          if not ParseGroupName(BN) then
             Exit;
-          end;
+          FNamedReferences := FNamedReferences + [BN];
           Result := TReNode.Create(reBackref);
           Result.BackrefName := BN;
           Exit;
@@ -1103,7 +1345,7 @@ begin
         if SetKind = 7 then
         begin
           Result := TReNode.Create(reClass);
-          Result.PropName := PropName;
+          SetClassProperty(Result, PropName);
         end
         else if SetKind <> 0 then
           Result := ClassNodeFromSet(SetKind)
@@ -1146,16 +1388,40 @@ begin
     FPos := -1;
     Exit;
   end;
-  if FUnicode and (C = Ord('{')) then
+  if C = Ord('{') then
   begin
-    FPos := -1;
-    Exit;
+    var Index := FPos + 1;
+    if (Index < Length(FCps)) and IsDigitCp(FCps[Index]) then
+    begin
+      while (Index < Length(FCps)) and IsDigitCp(FCps[Index]) do
+        Inc(Index);
+      if (Index < Length(FCps)) and (FCps[Index] = Ord(',')) then
+      begin
+        Inc(Index);
+        while (Index < Length(FCps)) and IsDigitCp(FCps[Index]) do
+          Inc(Index);
+      end;
+      if (Index < Length(FCps)) and (FCps[Index] = Ord('}')) then
+      begin
+        FPos := -1;
+        Exit;
+      end;
+    end;
+    if FUnicode then
+    begin
+      FPos := -1;
+      Exit;
+    end;
   end;
+  var FirstCapture := FGroupCount + 1;
   Atom := ParseAtom;
+  if Atom <> nil then
+    Atom.Modifiers := FModifiers;
   if Atom = nil then
     Exit;
   Result := Atom;
-  AtomIsAssertion := (Atom.Kind = reLookahead) or (Atom.Kind = reLookbehind);
+  AtomIsAssertion := (Atom.Kind in [reLookbehind, reAnchorStart, reAnchorEnd,
+    reWordBoundary, reNotWordBoundary]) or (FUnicode and (Atom.Kind = reLookahead));
   Quantified := False;
   while True do
   begin
@@ -1265,14 +1531,15 @@ begin
     end
     else
       Break;
-    // A lookahead/lookbehind assertion cannot be quantified in unicode mode.
-    if FUnicode and AtomIsAssertion then
+    if AtomIsAssertion then
     begin
       FPos := -1;
       Exit;
     end;
     var Node := TReNode.Create(reRepeat);
     Node.Child := Result;
+    Node.FirstRepeatCapture := FirstCapture;
+    Node.LastRepeatCapture := FGroupCount;
     Node.MinCount := MinC;
     Node.MaxCount := MaxC;
     Node.Lazy := Eat(Ord('?'));
@@ -1322,27 +1589,82 @@ begin
   end;
 end;
 
+// Captures in different alternatives cannot occur on the same match path.
+function CapturePathCount(const ANode: TReNode; const ANames: TStringList;
+  const AName: string): Integer;
+begin
+  Result := 0;
+  case ANode.Kind of
+    reAlt:
+      for var Branch in ANode.Items do
+      begin
+        var Count := CapturePathCount(Branch, ANames, AName);
+        if Count > Result then
+          Result := Count;
+        if Result > 1 then
+          Exit;
+      end;
+    reSeq:
+      for var Term in ANode.Items do
+      begin
+        Inc(Result, CapturePathCount(Term, ANames, AName));
+        if Result > 1 then
+          Exit;
+      end;
+    reGroup, reLookahead, reLookbehind, reRepeat:
+      begin
+        Result := CapturePathCount(ANode.Child, ANames, AName);
+        if (ANode.Capture > 0) and (ANames[ANode.Capture] = AName) then
+          Inc(Result);
+      end;
+  end;
+end;
+
+function ValidCaptureNames(const ARoot: TReNode; const ANames: TStringList): Boolean;
+begin
+  if ANames.Count < 3 then
+    Exit(True);
+  var Seen := TDictionary<string, Boolean>.Create;
+  try
+    for var Name in ANames do
+      if Name <> '' then
+      begin
+        var Checked: Boolean;
+        if not Seen.TryGetValue(Name, Checked) then
+          Seen.Add(Name, False)
+        else if not Checked then
+        begin
+          if CapturePathCount(ARoot, ANames, Name) > 1 then
+            Exit(False);
+          Seen[Name] := True;
+        end;
+      end;
+    Result := True;
+  finally
+    Seen.Free;
+  end;
+end;
+
 // ---- matcher ----
 
-function ClassExprMatches(const Node: TReNode; const Cp: Integer;
-  const ACaseI: Boolean): Boolean; forward;
-
 function ClassMatches(const Node: TReNode; const Cp: Integer;
-  const ACaseI: Boolean): Boolean;
+  const ACaseI, AUnicode, ASetMode: Boolean): Boolean;
 var
   I: Integer;
   Hit, Folded, LoCp, HiCp, FoldLo, FoldHi, T: Integer;
 begin
-  if Node.PropName <> '' then
+  if Node.HasUnicodeProperty then
   begin
-    if Copy(Node.PropName, 1, 4) = 'not:' then
-      Exit(not UnicodePropMatches(Copy(Node.PropName, 5, MaxInt), Cp));
-    Exit(UnicodePropMatches(Node.PropName, Cp));
+    var TestComplement := Node.PropertyNegated and not ASetMode;
+    Result := UnicodePropMatches(Node, Cp) xor TestComplement;
+    if ACaseI and not Result then
+      Result := UnicodeCasePropertyMatches(Node, Cp, TestComplement);
+    Exit(Result xor (Node.PropertyNegated and ASetMode));
   end;
   Hit := 0;
   Folded := Cp;
   if ACaseI then
-    Folded := FoldCp(Cp);
+    Folded := FoldCp(Cp, AUnicode);
   for I := 0 to (Length(Node.Ranges) div 2) - 1 do
   begin
     LoCp := Node.Ranges[I * 2];
@@ -1353,8 +1675,8 @@ begin
     begin
       if (Folded >= LoCp) and (Folded <= HiCp) then
         Inc(Hit);
-      FoldLo := FoldCp(LoCp);
-      FoldHi := FoldCp(HiCp);
+      FoldLo := FoldCp(LoCp, AUnicode);
+      FoldHi := FoldCp(HiCp, AUnicode);
       if FoldLo > FoldHi then
       begin
         T := FoldLo; FoldLo := FoldHi; FoldHi := T;
@@ -1367,34 +1689,78 @@ begin
   if Node.SetNotDigit and (not IsDigitCp(Cp)) then Inc(Hit);
   if Node.SetSpace and IsSpaceCp(Cp) then Inc(Hit);
   if Node.SetNotSpace and (not IsSpaceCp(Cp)) then Inc(Hit);
-  if Node.SetWord and IsWordCp(Cp) then Inc(Hit);
-  if Node.SetNotWord and (not IsWordCp(Cp)) then Inc(Hit);
+  if Node.SetWord and IsWordCp(Cp, ACaseI and AUnicode) then Inc(Hit);
+  if Node.SetNotWord and (not IsWordCp(Cp, ACaseI and AUnicode)) then Inc(Hit);
   Result := (Hit > 0) xor Node.Negated;
 end;
 
-function ClassExprMatches(const Node: TReNode; const Cp: Integer;
-  const ACaseI: Boolean): Boolean;
-var
-  I: Integer;
+function EmojiMatches(const AKind: TEmojiProperty; const ACps: TArray<Integer>;
+  const AStart, ALen: Integer): Boolean;
+begin
+  if (ALen > MaxEmojiLength) or not (ALen in EmojiLengths[AKind]) then
+    Exit(False);
+  var Lo := Low(EmojiSequences);
+  var Hi := High(EmojiSequences);
+  while Lo <= Hi do
+  begin
+    var Mid := (Lo + Hi) div 2;
+    var Entry := EmojiSequences[Mid];
+    var Order := ALen - Entry.Count;
+    if Order = 0 then
+      for var I := 0 to ALen - 1 do
+      begin
+        Order := ACps[AStart + I] - EmojiCodePoints[Entry.Offset + I];
+        if Order <> 0 then
+          Break;
+      end;
+    if Order = 0 then
+      Exit((AKind = epRGI) or (AKind = Entry.Kind));
+    if Order < 0 then
+      Hi := Mid - 1
+    else
+      Lo := Mid + 1;
+  end;
+  Result := False;
+end;
+
+function ClassExprMatches(const Node: TReNode; const ACps: TArray<Integer>;
+  const AStart, ALen: Integer;
+  const ACaseI, AUnicode, ASetMode: Boolean): Boolean;
 begin
   case Node.Kind of
     reClassUnion:
       begin
         Result := False;
-        for I := 0 to High(Node.Items) do
-          if ClassExprMatches(Node.Items[I], Cp, ACaseI) then
+        for var Item in Node.Items do
+          if ClassExprMatches(Item, ACps, AStart, ALen, ACaseI, AUnicode, ASetMode) then
             Exit(True);
       end;
     reClassIntersect:
-      Result := ClassExprMatches(Node.Child, Cp, ACaseI) and
-        ClassExprMatches(Node.Child2, Cp, ACaseI);
+      Result := ClassExprMatches(Node.Child, ACps, AStart, ALen, ACaseI, AUnicode, ASetMode) and
+        ClassExprMatches(Node.Child2, ACps, AStart, ALen, ACaseI, AUnicode, ASetMode);
     reClassSubtract:
-      Result := ClassExprMatches(Node.Child, Cp, ACaseI) and
-        (not ClassExprMatches(Node.Child2, Cp, ACaseI));
+      Result := ClassExprMatches(Node.Child, ACps, AStart, ALen, ACaseI, AUnicode, ASetMode) and
+        not ClassExprMatches(Node.Child2, ACps, AStart, ALen, ACaseI, AUnicode, ASetMode);
     reClassNegate:
-      Result := not ClassExprMatches(Node.Child, Cp, ACaseI);
+      Result := (ALen = 1) and
+        not ClassExprMatches(Node.Child, ACps, AStart, ALen, ACaseI, AUnicode, ASetMode);
   else
-    Result := ClassMatches(Node, Cp, ACaseI);
+    if Node.EmojiProperty <> epNone then
+      Exit(EmojiMatches(Node.EmojiProperty, ACps, AStart, ALen));
+    if Length(Node.Strings) = 0 then
+      Exit((ALen = 1) and ClassMatches(Node, ACps[AStart], ACaseI, AUnicode, ASetMode));
+    for var Text in Node.Strings do
+    begin
+      if Length(Text) <> ALen then
+        Continue;
+      var I := 0;
+      while (I < ALen) and ((Text[I] = ACps[AStart + I]) or
+        (ACaseI and (FoldCp(Text[I], AUnicode) = FoldCp(ACps[AStart + I], AUnicode)))) do
+        Inc(I);
+      if I = ALen then
+        Exit(True);
+    end;
+    Result := False;
   end;
 end;
 
@@ -1403,6 +1769,8 @@ begin
   inherited Create;
   FPattern := APattern;
   FFlags := AFlags;
+  FSetMode := Pos('v', AFlags) > 0;
+  FUnicodeMode := (Pos('u', AFlags) > 0) or FSetMode;
 end;
 
 destructor TGpJsRegExp.Destroy;
@@ -1438,14 +1806,26 @@ begin
       Exit; // duplicate flag
     Seen[Ord(AFlags[I])] := True;
   end;
+  if Seen[Ord('u')] and Seen[Ord('v')] then
+    Exit;
   Norm := '';
   for I := 1 to Length('dgimsuvy') do
     if Seen[Ord('dgimsuvy'[I])] then
       Norm := Norm + 'dgimsuvy'[I];
-  Parser := TReParser.Create(APattern, Pos('u', Norm) > 0,
-    Pos('v', Norm) > 0);
+  Parser := TReParser.Create(APattern, Seen[Ord('u')] or Seen[Ord('v')],
+    Seen[Ord('v')]);
+  if Seen[Ord('i')] then Include(Parser.FModifiers, gpJsRegExpCase);
+  if Seen[Ord('m')] then Include(Parser.FModifiers, gpJsRegExpMultiline);
+  if Seen[Ord('s')] then Include(Parser.FModifiers, gpJsRegExpDotAll);
   Root := Parser.ParseAlt;
-  if (Root = nil) or (Parser.FPos < 0) or (Parser.FPos < Length(Parser.FCps)) then
+  for var Name in Parser.FNamedReferences do
+    if Parser.FGroupNames.IndexOf(Name) < 0 then
+    begin
+      Parser.FPos := -1;
+      Break;
+    end;
+  if (Root = nil) or (Parser.FPos < 0) or (Parser.FPos < Length(Parser.FCps)) or
+    not ValidCaptureNames(Root, Parser.FGroupNames) then
   begin
     Root.Free;
     Parser.Free;
@@ -1470,10 +1850,11 @@ end;
 
 procedure TGpJsRegExp.RestoreCaps(const ASaved: TArray<Integer>);
 begin
-  FCaps := ASaved;
+  if Length(FCaps) > 0 then
+    Move(ASaved[0], FCaps[0], Length(FCaps) * SizeOf(Integer));
 end;
 
-function TGpJsRegExp.MatchAlt(const ANode: TObject; const APos: Integer;
+function TGpJsRegExp.MatchAlt(const ANode: TObject; const APos, ADirection: Integer;
   const ACont: TMatchCont): Boolean;
 var
   Node: TReNode absolute ANode;
@@ -1486,13 +1867,14 @@ begin
   begin
     Alt := Node.Items[I];
     Saved := SaveCaps;
-    if MatchSeq(Alt, 0, APos, ACont) then
+    if MatchSeq(Alt, 0, APos, ADirection, ACont) then
       Exit(True);
     RestoreCaps(Saved);
   end;
 end;
 
-function TGpJsRegExp.MatchSeq(const ANode: TObject; const AIndex, APos: Integer;
+function TGpJsRegExp.MatchSeq(const ANode: TObject;
+  const AIndex, APos, ADirection: Integer;
   const ACont: TMatchCont): Boolean;
 var
   Node: TReNode absolute ANode;
@@ -1500,26 +1882,94 @@ begin
   if AIndex > High(Node.Items) then
     Exit(ACont(APos));
   var NextIndex := AIndex + 1;
-  var ThisNode := Node.Items[AIndex];
+  // Lookbehind reverses each sequence; alternatives are still tried in source order.
+  var ItemIndex := AIndex;
+  if ADirection < 0 then
+    ItemIndex := High(Node.Items) - AIndex;
+  var ThisNode := Node.Items[ItemIndex];
   // The continuation captures the node/index locals; Delphi
   // anonymous methods capture by reference to the frame copies.
   var SeqNode: TReNode := Node;
-  Result := MatchNode(ThisNode, APos,
+  Result := MatchNode(ThisNode, APos, ADirection,
     function(APos2: Integer): Boolean
     begin
-      Result := Self.MatchSeq(SeqNode, NextIndex, APos2, ACont);
+      Result := Self.MatchSeq(SeqNode, NextIndex, APos2, ADirection, ACont);
     end);
 end;
 
+const
+  MaxMatchSteps = 4000000;
+
+function MatchUnit(const ANode: TReNode; const ACps: TArray<Integer>;
+  const AIndex: Integer; const AUnicode, ASetMode: Boolean): Boolean;
+begin
+  if (AIndex < 0) or (AIndex >= Length(ACps)) then
+    Exit(False);
+  var Cp := ACps[AIndex];
+  var CaseI := gpJsRegExpCase in ANode.Modifiers;
+  case ANode.Kind of
+    reChar:
+      Result := (Cp = ANode.Cp) or
+        (CaseI and (FoldCp(Cp, AUnicode) = FoldCp(ANode.Cp, AUnicode)));
+    reAny:
+      Result := (gpJsRegExpDotAll in ANode.Modifiers) or not IsLineTerminator(Cp);
+  else
+    Result := ClassExprMatches(ANode, ACps, AIndex, 1, CaseI, AUnicode, ASetMode);
+  end;
+end;
+
+function TGpJsRegExp.MatchUnitRepeat(const ANode: TObject;
+  const ACount, APos, ADirection: Integer; const ACont: TMatchCont): Boolean;
+var
+  Node: TReNode absolute ANode;
+begin
+  var Count := ACount;
+  var Position := APos;
+  var Saved := SaveCaps;
+  while FSteps <= MaxMatchSteps do
+  begin
+    if Node.Lazy and (Count >= Node.MinCount) then
+    begin
+      if ACont(Position) then
+        Exit(True);
+      RestoreCaps(Saved);
+    end;
+    if (Node.MaxCount >= 0) and (Count >= Node.MaxCount) then
+      Break;
+    Inc(FSteps);
+    var AtomIndex := Position;
+    if ADirection < 0 then
+      Dec(AtomIndex);
+    if not MatchUnit(Node.Child, FCps, AtomIndex, FUnicodeMode, FSetMode) then
+      Break;
+    Inc(Position, ADirection);
+    Inc(Count);
+  end;
+  if not Node.Lazy then
+    while (Count >= Node.MinCount) and (FSteps <= MaxMatchSteps) do
+    begin
+      if ACont(Position) then
+        Exit(True);
+      RestoreCaps(Saved);
+      Inc(FSteps);
+      Dec(Position, ADirection);
+      Dec(Count);
+    end;
+  Result := False;
+end;
+
 function TGpJsRegExp.MatchRepeat(const ANode: TObject;
-  const ACount, APos: Integer; const ACont: TMatchCont): Boolean;
+  const ACount, APos, ADirection: Integer; const ACont: TMatchCont): Boolean;
 var
   Node: TReNode absolute ANode;
   Saved: TArray<Integer>;
 begin
   Result := False;
-  if FSteps > 4000000 then
+  if FSteps > MaxMatchSteps then
     Exit;
+  if (Node.Child.Kind in [reChar, reAny, reClass, reClassUnion, reClassIntersect,
+    reClassSubtract, reClassNegate]) and (Length(Node.Child.StringLengths) = 0) then
+    Exit(MatchUnitRepeat(ANode, ACount, APos, ADirection, ACont));
   if Node.Lazy and (ACount >= Node.MinCount) then
   begin
     Saved := SaveCaps;
@@ -1530,6 +1980,11 @@ begin
   if (Node.MaxCount < 0) or (ACount < Node.MaxCount) then
   begin
     Saved := SaveCaps;
+    for var Group := Node.FirstRepeatCapture to Node.LastRepeatCapture do
+    begin
+      FCaps[(Group - 1) * 2] := -1;
+      FCaps[(Group - 1) * 2 + 1] := -1;
+    end;
     var ChildCont: TMatchCont := nil;
     var ThisNode: TReNode := Node;
     var ThisCount := ACount;
@@ -1543,14 +1998,16 @@ begin
           // Empty iteration: count it toward the minimum once,
           // then stop repeating (avoids infinite loops).
           if ThisCount < ThisNode.MinCount then
-            Result := Self.MatchRepeat(ThisNode, ThisCount + 1, ANextPos, ThisCont)
+            Result := Self.MatchRepeat(ThisNode, ThisCount + 1, ANextPos,
+              ADirection, ThisCont)
           else
             Result := False;
         end
         else
-          Result := Self.MatchRepeat(ThisNode, ThisCount + 1, ANextPos, ThisCont);
+          Result := Self.MatchRepeat(ThisNode, ThisCount + 1, ANextPos,
+            ADirection, ThisCont);
       end;
-    if MatchNode(Node.Child, APos, ChildCont) then
+    if MatchNode(Node.Child, APos, ADirection, ChildCont) then
       Exit(True);
     // A min=0 repeat that matched zero iterations (empty match) leaves the
     // child's capturing groups unset (reGroup cleared them). Restoring the
@@ -1563,46 +2020,67 @@ begin
     Exit(ACont(APos));
 end;
 
-function TGpJsRegExp.MatchNode(const ANode: TObject; const APos: Integer;
+function TGpJsRegExp.MatchNode(const ANode: TObject; const APos, ADirection: Integer;
   const ACont: TMatchCont): Boolean;
 var
   Node: TReNode absolute ANode;
   Saved: TArray<Integer>;
-  Cp, I, CapStart, CapEnd, GroupIdx: Integer;
+  I, CapStart, CapEnd, GroupIdx: Integer;
   Matched: Boolean;
+
+  function TryClassLength(const ALen: Integer): Boolean;
+  begin
+    var EndPos := APos + ADirection * ALen;
+    if (EndPos < 0) or (EndPos > Length(FCps)) then
+      Exit(False);
+    var StartPos := APos;
+    if ADirection < 0 then
+      StartPos := EndPos;
+    if not ClassExprMatches(Node, FCps, StartPos, ALen, gpJsRegExpCase in Node.Modifiers,
+      FUnicodeMode, FSetMode) then
+      Exit(False);
+    if Length(Node.StringLengths) = 0 then
+      Exit(ACont(EndPos));
+    var PreviousCaps := SaveCaps;
+    Result := ACont(EndPos);
+    if not Result then
+      RestoreCaps(PreviousCaps);
+  end;
+
 begin
   Result := False;
   Inc(FSteps);
-  if FSteps > 4000000 then
+  if FSteps > MaxMatchSteps then
     Exit;
+  var NextPos := APos + ADirection;
+  var AtomIndex := APos;
+  if ADirection < 0 then
+    AtomIndex := NextPos;
+  var CaseI := gpJsRegExpCase in Node.Modifiers;
   case Node.Kind of
-    reChar:
-      if (APos < Length(FCps)) then
-      begin
-        Cp := FCps[APos];
-        if (Cp = Node.Cp) or (HasFlag('i') and (FoldCp(Cp) = FoldCp(Node.Cp))) then
-          Result := ACont(APos + 1);
-      end;
-    reAny:
-      if (APos < Length(FCps)) and
-        (HasFlag('s') or (not IsLineTerminator(FCps[APos]))) then
-        Result := ACont(APos + 1);
+    reChar, reAny:
+      if MatchUnit(Node, FCps, AtomIndex, FUnicodeMode, FSetMode) then
+        Result := ACont(NextPos);
     reClass, reClassUnion, reClassIntersect, reClassSubtract, reClassNegate:
-      if (APos < Length(FCps)) and
-        ClassExprMatches(Node, FCps[APos], HasFlag('i')) then
-        Result := ACont(APos + 1);
+      begin
+        for I := High(Node.StringLengths) downto 0 do
+          if (Node.StringLengths[I] > 1) and TryClassLength(Node.StringLengths[I]) then
+            Exit(True);
+        Result := TryClassLength(1) or
+          ((Length(Node.StringLengths) <> 0) and (Node.StringLengths[0] = 0) and TryClassLength(0));
+      end;
     reAnchorStart:
-      if (APos = 0) or (HasFlag('m') and (APos > 0) and
+      if (APos = 0) or ((gpJsRegExpMultiline in Node.Modifiers) and (APos > 0) and
         IsLineTerminator(FCps[APos - 1])) then
         Result := ACont(APos);
     reAnchorEnd:
-      if (APos = Length(FCps)) or (HasFlag('m') and (APos < Length(FCps)) and
+      if (APos = Length(FCps)) or ((gpJsRegExpMultiline in Node.Modifiers) and (APos < Length(FCps)) and
         IsLineTerminator(FCps[APos])) then
         Result := ACont(APos);
     reWordBoundary, reNotWordBoundary:
       begin
-        var PrevWord := (APos > 0) and IsWordCp(FCps[APos - 1]);
-        var NextWord := (APos < Length(FCps)) and IsWordCp(FCps[APos]);
+        var PrevWord := (APos > 0) and IsWordCp(FCps[APos - 1], CaseI and FUnicodeMode);
+        var NextWord := (APos < Length(FCps)) and IsWordCp(FCps[APos], CaseI and FUnicodeMode);
         Matched := PrevWord xor NextWord;
         if Node.Kind = reNotWordBoundary then
           Matched := not Matched;
@@ -1619,7 +2097,8 @@ begin
             if FGroupNames[I] = Node.BackrefName then
             begin
               GroupIdx := I;
-              Break;
+              if FCaps[(I - 1) * 2] >= 0 then
+                Break;
             end;
           if GroupIdx < 0 then
             Exit;
@@ -1636,17 +2115,21 @@ begin
           Exit;
         end; // uncaptured group: backreference matches empty
         var Len := CapEnd - CapStart;
-        if APos + Len > Length(FCps) then
+        NextPos := APos + ADirection * Len;
+        if (NextPos < 0) or (NextPos > Length(FCps)) then
           Exit;
+        var MatchStart := APos;
+        if ADirection < 0 then
+          MatchStart := NextPos;
         for I := 0 to Len - 1 do
         begin
-          Cp := FCps[APos + I];
+           var Cp := FCps[MatchStart + I];
           var Want := FCps[CapStart + I];
           if (Cp <> Want) and
-            (not HasFlag('i') or (FoldCp(Cp) <> FoldCp(Want))) then
+            (not CaseI or (FoldCp(Cp, FUnicodeMode) <> FoldCp(Want, FUnicodeMode))) then
             Exit;
         end;
-        Result := ACont(APos + Len);
+        Result := ACont(NextPos);
       end;
     reGroup:
       begin
@@ -1655,7 +2138,7 @@ begin
           var CapIdx := Node.Capture;
           var StartPos := APos;
           var ChildOk := False; // True only if the group's child matched
-          Result := MatchAlt(Node.Child, APos,
+          Result := MatchAlt(Node.Child, APos, ADirection,
             function(AEndPos: Integer): Boolean
             var
               OldStart, OldEnd: Integer;
@@ -1663,8 +2146,16 @@ begin
               ChildOk := True;
               OldStart := Self.FCaps[(CapIdx - 1) * 2];
               OldEnd := Self.FCaps[(CapIdx - 1) * 2 + 1];
-              Self.FCaps[(CapIdx - 1) * 2] := StartPos;
-              Self.FCaps[(CapIdx - 1) * 2 + 1] := AEndPos;
+              if ADirection < 0 then
+              begin
+                Self.FCaps[(CapIdx - 1) * 2] := AEndPos;
+                Self.FCaps[(CapIdx - 1) * 2 + 1] := StartPos;
+              end
+              else
+              begin
+                Self.FCaps[(CapIdx - 1) * 2] := StartPos;
+                Self.FCaps[(CapIdx - 1) * 2 + 1] := AEndPos;
+              end;
               Result := ACont(AEndPos);
               if not Result then
               begin
@@ -1683,78 +2174,30 @@ begin
           end;
         end
         else
-          Result := MatchAlt(Node.Child, APos, ACont);
+          Result := MatchAlt(Node.Child, APos, ADirection, ACont);
       end;
-    reLookahead:
+    reLookahead, reLookbehind:
       begin
         Saved := SaveCaps;
-        Matched := MatchAlt(Node.Child, APos,
+        var Direction := 1;
+        if Node.Kind = reLookbehind then
+          Direction := -1;
+        Matched := MatchAlt(Node.Child, APos, Direction,
           function(APos2: Integer): Boolean
           begin
             Result := True;
           end);
-        if Node.Positive then
-        begin
-          if Matched then
-            Result := ACont(APos)
-          else
-            RestoreCaps(Saved);
-        end
-        else
-        begin
+        if not Node.Positive or not Matched then
           RestoreCaps(Saved);
-          if not Matched then
-            Result := ACont(APos);
-        end;
-      end;
-    reLookbehind:
-      begin
-        // Try every start position (longest match first) whose
-        // child match ends exactly at APos; captures from the
-        // winning attempt persist for positive lookbehind.
-        Saved := SaveCaps;
-        Matched := False;
-        var StartPos := 0;
-        var TargetPos := APos;
-        while StartPos <= TargetPos do
-        begin
-          RestoreCaps(Saved);
-          var FoundEnd := -1;
-          if MatchAlt(Node.Child, StartPos,
-            function(AEndPos: Integer): Boolean
-            begin
-              Result := AEndPos = TargetPos;
-              if Result then
-                FoundEnd := AEndPos;
-            end) and (FoundEnd = TargetPos) then
-          begin
-            Matched := True;
-            Break;
-          end;
-          Inc(StartPos);
-          if FSteps > 4000000 then
-            Break;
-        end;
-        if Node.Positive then
-        begin
-          if Matched then
-            Result := ACont(APos)
-          else
-            RestoreCaps(Saved);
-        end
-        else
-        begin
-          RestoreCaps(Saved);
-          if not Matched then
-            Result := ACont(APos);
-        end;
+        if Matched = Node.Positive then
+          Result := ACont(APos);
       end;
     reRepeat:
-      Result := MatchRepeat(Node, 0, APos, ACont);
+      Result := MatchRepeat(Node, 0, APos, ADirection, ACont);
     reSeq:
-      Result := MatchSeq(Node, 0, APos, ACont);
+      Result := MatchSeq(Node, 0, APos, ADirection, ACont);
     reAlt:
-      Result := MatchAlt(Node, APos, ACont);
+      Result := MatchAlt(Node, APos, ADirection, ACont);
   end;
 end;
 
@@ -1764,13 +2207,9 @@ var
   StartAtom, Pos, I, G: Integer;
   SavedCaps: TArray<Integer>;
 begin
-  AMatch.Index := 0;
-  AMatch.Text := '';
-  AMatch.Groups := nil;
-  AMatch.GroupHas := nil;
-  AMatch.GroupNames := nil;
+  AMatch := Default(TGpJsRegExpMatch);
   Result := False;
-  FCps := DecodeRunes(ASubject, HasFlag('u'));
+  FCps := DecodeRunes(ASubject, FUnicodeMode);
   // UTF-16 offset of each atom boundary, tracked while decoding.
   var Offsets: TArray<Integer>;
   SetLength(Offsets, Length(FCps) + 1);
@@ -1782,7 +2221,7 @@ begin
     Offsets[A] := P - 1;
     CodePoint := Ord(ASubject[P]);
     Inc(P);
-    if HasFlag('u') and (CodePoint >= $D800) and (CodePoint <= $DBFF) and
+    if FUnicodeMode and (CodePoint >= $D800) and (CodePoint <= $DBFF) and
       (P <= Length(ASubject)) then
     begin
       var Lo := Ord(ASubject[P]);
@@ -1813,7 +2252,7 @@ begin
       FCaps[I] := -1;
     FMatchEnd := -1;
     SavedCaps := SaveCaps;
-    if MatchAlt(FRoot, Pos,
+    if MatchAlt(FRoot, Pos, 1,
       function(AEndPos: Integer): Boolean
       begin
         Self.FMatchEnd := AEndPos;
@@ -1827,15 +2266,20 @@ begin
       SetLength(AMatch.Groups, FGroupCount);
       SetLength(AMatch.GroupHas, FGroupCount);
       SetLength(AMatch.GroupNames, FGroupCount);
+      AMatch.HasIndices := HasFlag('d');
+      if AMatch.HasIndices then
+        SetLength(AMatch.GroupStarts, FGroupCount);
       for G := 1 to FGroupCount do
       begin
         AMatch.GroupNames[G - 1] := FGroupNames[G];
         if FCaps[(G - 1) * 2] >= 0 then
         begin
           AMatch.GroupHas[G - 1] := True;
-          var GFrom := FUnitPos[FCaps[(G - 1) * 2]] + 1;
+          var GFrom := FUnitPos[FCaps[(G - 1) * 2]];
           var GTo := FUnitPos[FCaps[(G - 1) * 2 + 1]];
-          AMatch.Groups[G - 1] := Copy(ASubject, GFrom, GTo - GFrom + 1);
+          AMatch.Groups[G - 1] := Copy(ASubject, GFrom + 1, GTo - GFrom);
+          if AMatch.HasIndices then
+            AMatch.GroupStarts[G - 1] := GFrom;
         end
         else
         begin

@@ -16,6 +16,7 @@ uses
   Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
   Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas';
 
 procedure Check(Condition: Boolean; const Name: string);
@@ -151,7 +152,10 @@ begin
   CheckErr(TGpJsParser.ParseExpression('(1'), gpJsErrorUnexpectedToken, 'unclosed paren');
   CheckErr(TGpJsParser.ParseExpression('a ? b'), gpJsErrorUnexpectedToken, 'missing conditional colon');
   CheckErr(TGpJsParser.ParseExpression('@'), gpJsErrorInvalidCharacter, 'lexer error propagated');
-  CheckErr(TGpJsParser.ParseExpression('let'), gpJsErrorUnexpectedToken, 'keyword not expression');
+  CheckErr(TGpJsParser.ParseExpression('const'), gpJsErrorUnexpectedToken, 'keyword not expression');
+  R := TGpJsParser.ParseExpression('let');
+  CheckOk(R, 'sloppy let expression');
+  Check(R.Value.Kind = gpJsNodeIdentifier, 'sloppy let identifier');
 
   Writeln('GpJsParserTests PASS');
 end.

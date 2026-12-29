@@ -186,9 +186,9 @@ begin
     CheckExecBool('/(?<!a)b/.test("b")', True, 'lookbehind negative member');
     CheckExecBool('/(?<!a)b/.test("ab")', False, 'lookbehind negative blocked');
     CheckExecStr('"aaa".match(/(?<=a+)(a)/)[1]', 'a', 'lookbehind capture');
-    CheckExecBool('/[a-z&&[^aeiou]]/v.test("b")', True, 'v-mode intersection consonant');
-    CheckExecBool('/[a-z&&[^aeiou]]/v.test("a")', False, 'v-mode intersection vowel excluded');
-    CheckExecBool('/[a-z--aeiou]/v.test("b") && !/[a-z--aeiou]/v.test("e")', True, 'v-mode subtraction');
+    CheckExecBool('/[[a-z]&&[^aeiou]]/v.test("b")', True, 'v-mode intersection consonant');
+    CheckExecBool('/[[a-z]&&[^aeiou]]/v.test("a")', False, 'v-mode intersection vowel excluded');
+    CheckExecBool('/[[a-z]--[aeiou]]/v.test("b") && !/[[a-z]--[aeiou]]/v.test("e")', True, 'v-mode subtraction');
     CheckExecBool('/[\p{L}]/u.test("x")', True, 'unicode property letter');
     CheckExecBool('/[\p{L}]/u.test("5")', False, 'unicode property letter digit');
     CheckExecBool('/[\P{L}]/u.test("5")', True, 'unicode property negation');

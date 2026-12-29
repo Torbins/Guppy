@@ -78,6 +78,15 @@ type
     class function Tokenize(const Source: string): TGpJsLexResult; static;
   end;
 
+type
+  TGpJsRegExpModifier = (gpJsRegExpCase, gpJsRegExpMultiline, gpJsRegExpDotAll);
+  TGpJsRegExpModifiers = set of TGpJsRegExpModifier;
+
+function GpJsIsKeyword(const AWord: string): Boolean;
+function GpJsParseRegExpModifiers(const AHeader: string;
+  out AEnable, ADisable: TGpJsRegExpModifiers): Boolean;
+function GpJsValidRegExpGroupPrefixes(const APattern: string; const ASetMode: Boolean): Boolean;
+
 implementation
 
 uses
@@ -180,14 +189,86 @@ begin
   Result := (C = #10) or (C = #13) or (C = #$2028) or (C = #$2029);
 end;
 
-function IsKeyword(const Word: string): Boolean;
+function GpJsIsKeyword(const AWord: string): Boolean;
 var
   K: string;
 begin
   for K in Keywords do
-    if K = Word then
+    if K = AWord then
       Exit(True);
   Result := False;
+end;
+
+function GpJsParseRegExpModifiers(const AHeader: string;
+  out AEnable, ADisable: TGpJsRegExpModifiers): Boolean;
+begin
+  AEnable := [];
+  ADisable := [];
+  var Disabling := False;
+  for var C in AHeader do
+  begin
+    var Modifier: TGpJsRegExpModifier;
+    case C of
+      'i': Modifier := gpJsRegExpCase;
+      'm': Modifier := gpJsRegExpMultiline;
+      's': Modifier := gpJsRegExpDotAll;
+      '-':
+        begin
+          if Disabling then
+            Exit(False);
+          Disabling := True;
+          Continue;
+        end;
+    else
+      Exit(False);
+    end;
+    if Modifier in (AEnable + ADisable) then
+      Exit(False);
+    if Disabling then
+      Include(ADisable, Modifier)
+    else
+      Include(AEnable, Modifier);
+  end;
+  Result := (AEnable + ADisable) <> [];
+end;
+
+function GpJsValidRegExpGroupPrefixes(const APattern: string; const ASetMode: Boolean): Boolean;
+begin
+  if Pos('(?', APattern) = 0 then
+    Exit(True);
+  var ClassDepth := 0;
+  var I := 1;
+  while I <= Length(APattern) do
+  begin
+    case APattern[I] of
+      '\': Inc(I);
+      '[':
+        if (ClassDepth = 0) or ASetMode then
+          Inc(ClassDepth);
+      ']':
+        if ClassDepth > 0 then
+          Dec(ClassDepth);
+      '(':
+        if (ClassDepth = 0) and (I < Length(APattern)) and (APattern[I + 1] = '?') then
+        begin
+          Inc(I, 2);
+          if I > Length(APattern) then
+            Exit(False);
+          if not CharInSet(APattern[I], [':', '<', '=', '!']) then
+          begin
+            var Start := I;
+            while (I <= Length(APattern)) and CharInSet(APattern[I], ['i', 'm', 's', '-']) do
+              Inc(I);
+            var Enable, Disable: TGpJsRegExpModifiers;
+            if (I > Length(APattern)) or (APattern[I] <> ':') or
+              not GpJsParseRegExpModifiers(Copy(APattern, Start, I - Start), Enable, Disable) then
+              Exit(False);
+          end;
+        end;
+    end;
+    Inc(I);
+  end;
+  Result := True;
 end;
 
 function MakeToken(const Kind: TGpJsTokenKind; const Text, StringValue: string;
@@ -245,6 +326,9 @@ var
   // the closing } is division). Used to distinguish {} blocks from {} object
   // literals, both lexed with { ... }.
   FBraceStack: TList<Boolean>;
+  FParenDepth: Integer;
+  FWithHeads: TList<Integer>;
+  FAfterWithHead: Boolean;
   // True when the next token begins a statement (used to classify { as block
   // vs object literal).
   FAtStatementStart: Boolean;
@@ -258,6 +342,33 @@ var
   HasFracOrExp: Boolean; // 44.a: current numeric literal saw '.' frac/exp (not a BigInt)
   LexErr: TGpJsLexResult; // captured error slot for nested ScanTemplateChunk
   Tok: TGpJsToken;
+
+  function IsRadixDigit(const Ch: Char; const Radix: Integer): Boolean;
+  begin
+    Result := IsHexDigit(Ch) and (HexValue(Ch) < Radix);
+  end;
+
+  function ScanNumericDigits(const Radix: Integer;
+    const AllowSeparators: Boolean = True): Integer;
+  begin
+    Result := 0;
+    while (I <= Len) and IsRadixDigit(Source[I], Radix) do
+    begin
+      NumberText := NumberText + Source[I];
+      if (Radix <> 10) and (NumberValue < 9007199254740992.0) then
+        NumberValue := NumberValue * Radix + HexValue(Source[I]);
+      Inc(Result);
+      Inc(I);
+      Inc(Column);
+      // Leave a misplaced separator for the numeric literal's suffix check.
+      if AllowSeparators and (I < Len) and (Source[I] = '_') and
+        IsRadixDigit(Source[I + 1], Radix) then
+      begin
+        Inc(I);
+        Inc(Column);
+      end;
+    end;
+  end;
 
   function RegexAllowedHere: Boolean;
   var
@@ -277,7 +388,7 @@ var
         if PT.Text = '}' then
           Result := FLastCloseBraceBlock
         else
-          Result := not ((PT.Text = ')') or (PT.Text = ']') or
+          Result := (FAfterWithHead and (PT.Text = ')')) or not ((PT.Text = ')') or (PT.Text = ']') or
             (PT.Text = '++') or (PT.Text = '--'));
     end;
   end;
@@ -480,6 +591,9 @@ begin
   SB := nil;
   TplDepths := nil;
   FBraceStack := nil;
+  FParenDepth := 0;
+  FWithHeads := nil;
+  FAfterWithHead := False;
   BraceDepth := 0;
   FAtStatementStart := True;
   FPendingClassBody := False;
@@ -635,6 +749,8 @@ begin
               Break;
             if Source[I] = '\' then
             begin
+              if (I < Len) and IsLineTerminator(Source[I + 1]) then
+                Break;
               Inc(I, 2);
               Inc(Column, 2);
               Continue;
@@ -772,7 +888,7 @@ begin
             Inc(Column, StartUnits);
             IsFirst := False;
           end;
-          if (not Escaped) and IsKeyword(Word) then
+           if (not Escaped) and GpJsIsKeyword(Word) then
             Tokens.Add(MakeToken(gpJsTokenKeyword, Word, '', 0, Start, I - 1, TokenLine, TokenColumn))
           else
           begin
@@ -824,12 +940,7 @@ begin
             NumberText := '.';
             Inc(I);
             Inc(Column);
-            while (I <= Len) and IsAsciiDigit(Source[I]) do
-            begin
-              NumberText := NumberText + Source[I];
-              Inc(I);
-              Inc(Column);
-            end;
+            ScanNumericDigits(10);
           end
           else if (C = '0') and (I < Len) and ((Source[I + 1] = 'x') or (Source[I + 1] = 'X') or
                    (Source[I + 1] = 'o') or (Source[I + 1] = 'O') or
@@ -845,32 +956,7 @@ begin
             Inc(I, 2);
             Inc(Column, 2);
             NumberValue := 0;
-            DigitCount := 0;
-            while I <= Len do
-            begin
-              if Base = 16 then
-              begin
-                if not IsHexDigit(Source[I]) then
-                  Break;
-                NumberValue := NumberValue * 16 + HexValue(Source[I]);
-              end
-              else if Base = 8 then
-              begin
-                if not ((Source[I] >= '0') and (Source[I] <= '7')) then
-                  Break;
-                NumberValue := NumberValue * 8 + (Ord(Source[I]) - Ord('0'));
-              end
-              else
-              begin
-                if not ((Source[I] = '0') or (Source[I] = '1')) then
-                  Break;
-                NumberValue := NumberValue * 2 + (Ord(Source[I]) - Ord('0'));
-              end;
-              NumberText := NumberText + Source[I];
-              Inc(DigitCount);
-              Inc(I);
-              Inc(Column);
-            end;
+            DigitCount := ScanNumericDigits(Base);
             if DigitCount = 0 then
             begin
               Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
@@ -889,7 +975,7 @@ begin
                 Exit;
               end;
               Tokens.Add(MakeToken(gpJsTokenBigInt, NumberText, '',
-                0, Start, I - 2, TokenLine, TokenColumn));
+                0, Start, I - 1, TokenLine, TokenColumn));
               Continue;
             end;
             if (I <= Len) and AtIDPart(Source, I) then
@@ -898,30 +984,31 @@ begin
                 'Invalid character in numeric literal', Start, I, TokenLine, TokenColumn));
               Exit;
             end;
+            if NumberValue >= 9007199254740992.0 then
+            begin
+              var IntegerValue: TGpJsValue;
+              if not TGpJsValue.TryMakeBigInt(NumberText, IntegerValue) then
+              begin
+                Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
+                  'Invalid radix literal', Start, I, TokenLine, TokenColumn));
+                Exit;
+              end;
+              NumberValue := IntegerValue.BigIntToNumber;
+            end;
             Tokens.Add(MakeToken(gpJsTokenNumber, Copy(Source, Start + 1, I - Start - 1), '',
               NumberValue, Start, I - 1, TokenLine, TokenColumn));
             Continue;
           end
           else
           begin
-            while (I <= Len) and IsAsciiDigit(Source[I]) do
-            begin
-              NumberText := NumberText + Source[I];
-              Inc(I);
-              Inc(Column);
-            end;
+            ScanNumericDigits(10, C <> '0');
             if (I <= Len) and (Source[I] = '.') then
             begin
               HasFracOrExp := True;
               NumberText := NumberText + '.';
               Inc(I);
               Inc(Column);
-              while (I <= Len) and IsAsciiDigit(Source[I]) do
-              begin
-                NumberText := NumberText + Source[I];
-                Inc(I);
-                Inc(Column);
-              end;
+              ScanNumericDigits(10);
             end;
           end;
 
@@ -937,14 +1024,7 @@ begin
               Inc(I);
               Inc(Column);
             end;
-            DigitCount := 0;
-            while (I <= Len) and IsAsciiDigit(Source[I]) do
-            begin
-              NumberText := NumberText + Source[I];
-              Inc(DigitCount);
-              Inc(I);
-              Inc(Column);
-            end;
+            DigitCount := ScanNumericDigits(10);
             if DigitCount = 0 then
             begin
               Result := TGpJsLexResult.Err(MakeError(gpJsErrorInvalidNumber,
@@ -972,7 +1052,7 @@ begin
               Exit;
             end;
             Tokens.Add(MakeToken(gpJsTokenBigInt, NumberText, '',
-              0, Start, I - 2, TokenLine, TokenColumn));
+              0, Start, I - 1, TokenLine, TokenColumn));
             Continue;
           end;
 
@@ -1269,6 +1349,16 @@ begin
         if C = '(' then
         begin
           FAtStatementStart := False;
+          Inc(FParenDepth);
+          if (Tokens.Count > 0) and
+            (Tokens.Last.Kind = gpJsTokenKeyword) and (Tokens.Last.Text = 'with') and
+            ((Tokens.Count < 2) or ((Tokens[Tokens.Count - 2].Text <> '.') and
+             (Tokens[Tokens.Count - 2].Text <> '?.'))) then
+          begin
+            if FWithHeads = nil then
+              FWithHeads := TList<Integer>.Create;
+            FWithHeads.Add(FParenDepth);
+          end;
           Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
           Inc(I);
           Inc(Column);
@@ -1277,6 +1367,12 @@ begin
         if C = ')' then
         begin
           FAtStatementStart := True;
+          FAfterWithHead := (FWithHeads <> nil) and (FWithHeads.Count > 0) and
+            (FWithHeads.Last = FParenDepth);
+          if FAfterWithHead then
+            FWithHeads.Delete(FWithHeads.Count - 1);
+          if FParenDepth > 0 then
+            Dec(FParenDepth);
           Tokens.Add(MakeToken(gpJsTokenPunctuator, C, '', 0, Start, I, TokenLine, TokenColumn));
           Inc(I);
           Inc(Column);
@@ -1328,6 +1424,7 @@ begin
     Tokens.Free;
     TplDepths.Free;
     FBraceStack.Free;
+    FWithHeads.Free;
   end;
 end;
 

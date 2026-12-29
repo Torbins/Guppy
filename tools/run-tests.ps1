@@ -190,7 +190,8 @@ try {
           $procArgs['ArgumentList'] += @('--all', '--echo')
           Write-Host "GpTest262Tests ($passName): full-tree progress in $outFile"
         }
-        if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) { $waitSec = 300 }
+        # SafeMM spends more time creating and tearing down each fresh realm.
+        if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) { $waitSec = 900 }
       }
       $proc = Start-Process @procArgs
       $null = $proc.Handle  # PS 5.1: ExitCode stays $null unless the handle is opened while running
