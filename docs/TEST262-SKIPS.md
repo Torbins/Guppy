@@ -140,8 +140,10 @@ against 21,620 recorded passes, 40 timed out, seven were module-gated,
 and two were assertion failures in Array reduction and the property helper.
 All 42 timed-out or failed cases passed in targeted reruns at 60 seconds
 per file after the two assertion failures were fixed.
-The `Iterator.zipKeyed/basic-longest.js` stress test passes with the default
-allocator. SafeMM hits its available-pool limit even on this case alone.
+The `Iterator.zipKeyed/basic-longest.js` stress test passed with the default
+allocator but hit the original SafeMM limit of 100,000 available pools.
+With the local SafeMM copy's 10,000,000-entry Win64 queue, the isolated
+case passes in both SafeMM configurations.
 The focused 65.n executable passes in all three memory-manager modes.
 
 | Owner | Skips | Reasons |

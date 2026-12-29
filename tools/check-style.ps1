@@ -3,7 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # AGENTS.md / docs/STYLE.md rules that a scan can enforce (comments ignored):
-# - everywhere: no `with`, no `goto`, no `FreeOnTerminate`, MPL-2.0 header
+# - everywhere: no `with`, no `goto`, no `FreeOnTerminate`
+# - project sources: MPL-2.0 header; vendored sources keep their notices
 # - engine core (src/): no raw `GetMem`/`ReallocMem`, no `FillChar`
 
 [CmdletBinding()]
@@ -25,10 +26,13 @@ $coreOnly = @(
 )
 
 $root = Get-RepoRoot
+$vendorSources = @('tools/SafeMM/SafeMM.pas', 'tools/SafeMM/SafeMMInstall.pas')
 foreach ($f in Get-TrackedFiles @('*.pas', '*.dpr', '*.dpk')) {
   $text = [IO.File]::ReadAllText((Join-Path $root $f))
   $head = ($text -split "`n" | Select-Object -First 5) -join "`n"
-  if ($head -notmatch 'Mozilla Public') { $problems.Add("${f}: missing MPL-2.0 header in first 5 lines") }
+  if ($f -notin $vendorSources -and $head -notmatch 'Mozilla Public') {
+    $problems.Add("${f}: missing MPL-2.0 header in first 5 lines")
+  }
   $code = (Split-PascalSource $text).Code
   $rules = $everywhere
   if ($f -like 'src/*') { $rules = $rules + $coreOnly }

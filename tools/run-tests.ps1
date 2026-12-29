@@ -28,7 +28,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
-$SafeMMDir = 'C:\dev\SafeMM'
+$SafeMMDir = Join-Path $PSScriptRoot 'SafeMM'
 if (-not (Test-Path -LiteralPath $SafeMMDir)) { Write-Error "SafeMM not found at $SafeMMDir"; exit 2 }
 $Namespaces = '-NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;FMX;Data'
 $Dcc = (Get-Command dcc64 -ErrorAction SilentlyContinue)
@@ -200,7 +200,8 @@ try {
         $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = 'TIMEOUT'; Detail = "> $waitSec s" })
         $Failures.Add("$name ($passName)"); continue
       }
-      $text = (Get-Content -Raw $outFile) + (Get-Content -Raw "$outFile.err")
+      $stderr = Get-Content -Raw "$outFile.err"
+      $text = (Get-Content -Raw $outFile) + $stderr
       if ($null -eq $text) { $text = '' }
       $status = 'PASS'; $detail = ''
       # conformance suites (tests/WebPlatform) print "<suite>: pass N / fail N / skip N ..."
@@ -217,6 +218,11 @@ try {
         $status = 'LEAK'
         $detail = (($text -split "`r?`n" | Where-Object { $_ -match 'bytes:' }) -join ' / ').Trim()
         if ($detail.Length -gt 160) { $detail = $detail.Substring(0, 160) + '...' }
+      }
+      if ($pass.SafeMM -and $proc.ExitCode -ne 0) {
+        $diagnostic = $stderr -split "`r?`n" |
+          Where-Object { $_ -match '^SafeMM (fatal|out of memory): ' } | Select-Object -First 1
+        if ($diagnostic) { $detail = $diagnostic }
       }
       $Results.Add([pscustomobject]@{ Name = "$name ($passName)"; Status = $status; Detail = $detail })
       if ($status -ne 'PASS') { $Failures.Add("$name ($passName)") }

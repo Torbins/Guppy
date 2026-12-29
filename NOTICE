@@ -16,6 +16,9 @@ Firefox Gecko source reference:
 - `firefox/third_party` components have their own licenses; verify before copying.
 
 Attributed material:
+- SafeMM 0.6 in `tools/SafeMM/` is a build-time test dependency. See
+  `tools/SafeMM/README.md` for provenance and `tools/SafeMM/SafeMM.pas`
+  for upstream copyright notices.
 - Conformance test data in tests/WebPlatform/data/ (data only; not compiled or
   linked; unmodified copies). Source, upstream commit and per-file licenses:
   tests/WebPlatform/data/README.md.
