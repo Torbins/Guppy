@@ -1,11 +1,12 @@
 # tools/stub-baseline.txt - stub-method baseline (PLAN step 64.a).
 # Audit 2026-12-23 (docs/PLAN.md) measured 305 behavior-less bodies with its
 # ad-hoc scan (87 EMPTY, 24 COMMENT-ONLY, 194 CONST-RETURN, 0 EXIT-ONLY).
-# tools/check-stubs.ps1 re-measures the same tree: 280 stubs (EMPTY 56, COMMENT-ONLY 18, CONST-RETURN 206, EXIT-ONLY 0).
+# tools/check-stubs.ps1 re-measured that tree: 280 stubs (EMPTY 56, COMMENT-ONLY 18, CONST-RETURN 206, EXIT-ONLY 0).
 # The audit scan predated the blanking fix for ''''-literals (the old GpScan
 # regex swallowed code up to the next ''' far below, hiding whole spans) and
 # its scanner was not committed, so the delta is not fully reconstructable;
-# the entries below are the tool's set, verified by -SelfTest and spot checks.
+# the initial entries were verified by -SelfTest and spot checks.
+# Eight constant object dispatch methods from 65.l and 65.o are recorded as intentional behavior.
 # Rules: a stub not listed here fails tools/check-stubs.ps1 (no new silent
 # stubs); fixing a stub removes its line in the same commit; the total
 # ratchets down only.
@@ -254,7 +255,15 @@ src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpMouseEvent.GetZeroD|52
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetNil|W3
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetWhich|W3
 src/Gp.Events/Gp.Events.pas|CONST-RETURN|TGpUIEvent.GetZero|W3
+src/Gp.Js/Gp.Js.Builtins.pas|CONST-RETURN|TJsBoundFunction.HasCustomConstruct|65.l (dispatches to bound construction)
+src/Gp.Js/Gp.Js.Builtins.pas|CONST-RETURN|TJsProxy.HasCustomConstruct|65.l (dispatches to the proxy construct trap)
+src/Gp.Js/Gp.Js.Builtins.pas|CONST-RETURN|TJsProxy.HasOrdinaryPrototype|65.l (proxy prototype lookup is exotic)
+src/Gp.Js/Gp.Js.Builtins.pas|CONST-RETURN|TJsProxy.IsNative|65.l (dispatches proxy calls to native trap handling)
+src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.HasCustomConstruct|65.l (ordinary construction by default)
 src/Gp.Js/Gp.Js.Functions.pas|CONST-RETURN|TGpJsFunction.IsFunction|44.c
+src/Gp.Js/Gp.Js.Modules.pas|CONST-RETURN|TModuleNamespace.HasOrdinaryPrototype|65.o (immutable null prototype)
+src/Gp.Js/Gp.Js.Modules.pas|CONST-RETURN|TModuleNamespace.SetWithReceiver|65.o (namespace Set always fails)
+src/Gp.Js/Gp.Js.Objects.pas|CONST-RETURN|TGpJsObject.HasOrdinaryPrototype|65.l (ordinary objects use ordinary prototype lookup)
 src/Gp.Js/Gp.Js.Objects.pas|COMMENT-ONLY|TGpJsInternalData.ClearGCRefs|64.g
 src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock|W7
 src/Gp.Layout/Gp.Viewport.pas|COMMENT-ONLY|TGpScreenOrientation.Unlock|W7

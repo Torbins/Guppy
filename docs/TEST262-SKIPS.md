@@ -1,4 +1,4 @@
-# test262 skip triage (through PLAN 65.n)
+# test262 skip triage (through PLAN 65.o)
 
 The runner reports one result per file. `--verbose` prints the first blocker;
 `--report=FILE` records it per file. The counts below refer to the Firefox
@@ -16,17 +16,21 @@ Expectations still guard recorded passes; this is not a conformance claim.
 - Async cases require `$DONE()`. Promise jobs drain at execution boundaries;
   the runner also pumps due work and advances the virtual clock by up to 10 s.
   An error passed to `$DONE`, a missing call, or a deadline expiry fails the
-  case. Worker agents and module execution still have their own blockers.
+  case. Worker agents still require a separate host.
 - A leading `#!` is recognised by the lexer, including in eval source.
   Gecko-transformed raw files get their `reportCompare` hook; ordinary raw
   files run without the prelude. Twenty-seven formerly skipped hashbang
-  cases passed in 65.j. The script case using sloppy `with` now passes;
-  the module case still skips.
+  cases passed in 65.j. The script case using sloppy `with` and the module
+  case also run now.
 - Supported metadata tags now admit selected existing Promise,
   AggregateError, Object.is, RegExp and JSON behavior. Enabling a tag admits
   tests for measurement; individual failures still report as failures.
 - Eight class-element tags now admit fields, private methods/accessors,
   static blocks and private `in`. Feature checks also read block-list metadata.
+- Module cases use the module parse goal. Resolution negatives must fail
+  during linking; successful links proceed to evaluation, with the same job
+  loop driving top-level await and `$DONE`. `_FIXTURE.js` files remain
+  available to the resolver and are excluded from standalone enumeration.
 
 ## Remaining reasons and owners
 
@@ -39,11 +43,10 @@ harness check instead of implying those 5,607 cases now pass.
 
 | Runner reason or tag family | Classification and owner |
 | --- | --- |
-| `module execution is staged out`; import/export goals, dynamic import, import attributes, top-level await, module namespaces | Engine feature · 65.o |
+| `source-phase-imports`, `import-defer`, `json-modules`, `import-text` | Module proposals or non-JavaScript module formats · still gated |
 | Decorators | Engine feature · still gated pending decorator semantics |
 | `nonextensible-applies-to-private` | Alternate host policy; private elements use separate storage and are not governed by object extensibility |
 | `ShadowRealm` | Engine/host feature · 65.k done; ShadowRealm itself not yet implemented |
-| Async iteration, async-generator and async-function constructor tags | Engine feature · 65.o |
 | Iterator helpers, RegExp extensions, and other ECMA-262 tags without an earlier owner | Engine feature or unverified runner eligibility · full-suite follow-up |
 | Destructuring/default-parameter edge cases | Run where metadata permits; formal patterns, defaults for explicit `undefined`, and later-parameter TDZ are implemented. Other binding and parameter-environment failures remain full-suite follow-up. |
 | `WeakRef`, `FinalizationRegistry`, explicit GC requirements | Engine feature · deferred pending a GC-observation design |
@@ -56,7 +59,42 @@ harness check instead of implying those 5,607 cases now pass.
 | Explicit parser-recursion and RegExp stack exclusions from 65.i | Engine robustness · retained until those cases can pass in the full runner |
 | `test262#absent` | Local test data unavailable; provide a checkout with `--test262=DIR` |
 
-### Measured subset
+### 65.o feature measurements
+
+The expanded default selection is **7,972 / 0 / 410** across 8,382 files
+with the default Win64 allocator. `GpJs65oTests` covers live imports and
+namespace behavior, top-level-await cycles and cached failures, and async
+generator queueing and iterator closing in all three memory-manager modes.
+The 65.o areas below produced the same counts when run separately in
+SafeMM footer and header modes. The expanded selection could not complete
+as a single SafeMM run: the debugger caught an out-of-memory error, and
+`built-ins/Iterator/zipKeyed/basic-longest.js` also crashes in isolation
+under SafeMM on the unchanged 65.n baseline.
+
+| Area | Pass / fail / skip |
+| --- | ---: |
+| `language/module-code` (all 31 resolution negatives pass) | 595 / 0 / 4 |
+| `language/expressions/dynamic-import` | 619 / 0 / 386 |
+| `language/expressions/import.meta` | 22 / 0 / 0 |
+| `language/statements/for-await-of` | 1,232 / 0 / 2 |
+| Async generator declarations and expressions | 924 / 0 / 0 |
+| `built-ins/AsyncFunction` and `AsyncGeneratorFunction` | 41 / 0 / 0 |
+| `built-ins/AsyncGeneratorPrototype` and `AsyncFromSyncIteratorPrototype` | 86 / 0 / 0 |
+| `built-ins/AsyncIteratorPrototype` | 4 / 0 / 9 |
+| `built-ins/Promise/withResolvers` | 6 / 0 / 0 |
+
+Separate `--all --area` runs passed all 396 class declaration/expression
+async-generator method cases, all five SpiderMonkey module cases, and
+skipped 17 import-attribute cases that require the JSON or text module format.
+
+The skips in these areas are for source-phase imports, deferred evaluation
+imports, JSON/text module formats, or explicit resource management. The
+Test262 host resolves relative JavaScript module fixtures within the checkout.
+`TGpJsModuleLoader` accepts an embedder-supplied resolver; the engine does
+not do filesystem or network I/O for modules. The full-tree expectations
+drop 35 entries that were fixtures rather than tests.
+
+### 65.n measured subset
 
 The 65.n default subset is **4,440 / 0 / 12** (pass / fail / skip) across
 4,452 files, up from **1,963 / 0 / 371** across 2,334 files.

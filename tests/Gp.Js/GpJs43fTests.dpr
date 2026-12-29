@@ -288,7 +288,7 @@ begin
     Check(TGpJsParser.ParseModule('import * as ns from ''m'';').IsOk, 'namespace import parses');
     Check(TGpJsParser.ParseModule('import ''side'';').IsOk, 'side-effect import parses');
     CheckExecError('import x from ''m'';', 'import rejected in a script');
-    Check(TGpJsParser.ParseModule('export {a as b};').IsOk, 'export list parses');
+    Check(TGpJsParser.ParseModule('let a; export {a as b};').IsOk, 'export list parses');
     Check(TGpJsParser.ParseModule('export * from ''m'';').IsOk, 'export-all parses');
     Check(TGpJsParser.ParseModule('export default 42;').IsOk, 'export default parses');
     CheckExecError('export default 42;', 'export default rejected in a script');

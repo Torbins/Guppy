@@ -15163,7 +15163,7 @@ begin
         Exit;
       end;
        P := TGpJsPromise.CreateWithProto(ThisObj.Prototype, Self.FEventLoop);
-      ResolveVal := NativeVal('resolve',
+      ResolveVal := NativeVal('',
         function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
           out AResult2: TGpJsValue): Boolean
         var
@@ -15176,7 +15176,7 @@ begin
             V := AArgs2[0];
           P.ResolveValue(V);
         end, 1);
-      RejectVal := NativeVal('reject',
+      RejectVal := NativeVal('',
         function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
           out AResult2: TGpJsValue): Boolean
         var
@@ -15483,6 +15483,23 @@ begin
         end;
         AResult := PromiseObj;
       end, 1), True, False, True);
+  DefData(FPromiseCtor, 'withResolvers',
+    NativeVal('withResolvers',
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        var Promise: TGpJsValue;
+        var Capability: TJsPromiseCapability;
+        if not NewPromiseCapability(AThis, Promise, Capability) then
+          Exit(False);
+        var Obj: IGpJsObject := TGpJsObject.Create;
+        Obj.TrySetPrototype(FObjectProto);
+        Obj.DefineOwnProperty('promise', Promise, True, True, True);
+        Obj.DefineOwnProperty('resolve', Capability.Resolve, True, True, True);
+        Obj.DefineOwnProperty('reject', Capability.Reject, True, True, True);
+        AResult := TGpJsValue.MakeObject(Obj);
+        Result := True;
+      end, 0), True, False, True);
   DefData(FPromiseCtor, 'all',
     NativeVal('all',
       function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
@@ -15841,6 +15858,7 @@ begin
 
   DefGlobal('Object', TGpJsValue.MakeObject(FObjectCtor), True, False, True, False);
   DefGlobal('Function', TGpJsValue.MakeObject(FFunctionCtor), True, False, True, False);
+  GpJsInstallAsyncIntrinsics(AScope);
   DefGlobal('Array', TGpJsValue.MakeObject(FArrayCtor), True, False, True, False);
   DefGlobal('String', TGpJsValue.MakeObject(FStringCtor), True, False, True, False);
   DefGlobal('Number', TGpJsValue.MakeObject(FNumberCtor), True, False, True, False);
@@ -15904,6 +15922,7 @@ begin
       Result := True;
     end, 1), True, False, True, False);
   DefGlobal('Promise', TGpJsValue.MakeObject(FPromiseCtor), True, False, True, False);
+  AScope.DefineConst('#intrinsicCtor:Promise', TGpJsValue.MakeObject(FPromiseCtor));
   // 45: timers / microtasks / animation frames on the heap loop.
   // Callbacks run on the loop thread when Pascal pumps it
   // (Realm.EventLoop.RunUntilIdle / AdvanceTimeMs, or the

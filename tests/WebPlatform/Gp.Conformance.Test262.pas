@@ -14,7 +14,7 @@ unit Gp.Conformance.Test262;
 // claim is made. TimeoutMs>0 arms a cooperative per-test deadline
 // on the realm heap (budget covers prelude + includes + body):
 // expiry fails the test with a timeout detail instead of hanging
-// the run. Staged: module tests skip, host $262 usage skips,
+// the run. Unsupported host $262 members and
 // features outside the supported list skip, and the harness
 // prelude is a local minimal implementation (the firefox tree
 // ships a generated shell prelude rather than assert.js). Async
@@ -54,7 +54,7 @@ type
     FGeckoTree: Boolean;
     function LoadInclude(const ADirectory, AName: string;
       out AText: string): Boolean;
-    function RunOne(const ASource, ADirectory: string;
+    function RunOne(const ASource, AFile: string;
       const Meta: TGpTest262Meta; out ADetail: string): TGpConfStatus;
   public
     constructor Create(const ARoot: string);
@@ -83,8 +83,10 @@ uses
   Gp.Js.Environment,
   Gp.Js.Evaluator,
   Gp.Js.Functions,
+  Gp.Js.Modules,
   Gp.Js.Objects,
   Gp.Js.Parser,
+  Gp.Js.Promise,
   Gp.Js.Realm,
   Gp.Js.Value;
 
@@ -248,7 +250,7 @@ const
     '}';
 
   // Eligibility to run a test, not a claim of complete support.
-  SupportedFeatures: array[0..97] of string = (
+  SupportedFeatures: array[0..106] of string = (
     '__proto__', 'arrow-function', 'BigInt', 'class', 'destructuring',
     'exponentiation', 'Map', 'Set', 'spread', 'super', 'Symbol',
     'Symbol.iterator', 'Symbol.species', 'Symbol.toStringTag',
@@ -278,6 +280,9 @@ const
     'destructuring-binding', 'destructuring-assignment', 'let', 'const',
     'object-rest', 'default-parameters', 'rest-parameters', 'regexp-modifiers',
     'iterator-sequencing', 'iterator-chunking', 'joint-iteration', 'object-spread',
+    'dynamic-import', 'import.meta', 'top-level-await', 'import-attributes',
+    'export-star-as-namespace-from-module', 'arbitrary-module-namespace-names', 'async-iteration',
+    'promise-with-resolvers', 'Symbol.asyncIterator',
     'logical-assignment-operators', 'array-find-from-last', 'Symbol.toPrimitive',
     'regexp-duplicate-named-groups', 'legacy-regexp');
   // Includes satisfied by the prelude (tree copies are generated/absent).
@@ -844,11 +849,10 @@ begin
   Source := TGpConformance.ReadUtf8File(AFile);
   ParseFrontmatter(Source, Meta);
   ADescription := Meta.Description;
-  Result := RunOne(Source, TPath.GetDirectoryName(ExpandFileName(AFile)),
-    Meta, ADetail);
+  Result := RunOne(Source, ExpandFileName(AFile), Meta, ADetail);
 end;
 
-function TGpTest262Runner.RunOne(const ASource, ADirectory: string;
+function TGpTest262Runner.RunOne(const ASource, AFile: string;
   const Meta: TGpTest262Meta; out ADetail: string): TGpConfStatus;
 var
   Feature: string;
@@ -861,21 +865,21 @@ var
   ParseRes: TGpJsParseResult;
   Src: string;
   CheckSrc: string;
-  AsyncFlag: Boolean;
+  AsyncFlag, ModuleGoal: Boolean;
   AsyncValue: TGpJsValue;
+  Loader: TGpJsModuleLoader;
+  ADirectory: string;
 begin
   ADetail := '';
   Heap := nil;
   Host := nil;
+  Loader := nil;
+  ADirectory := TPath.GetDirectoryName(AFile);
   AsyncFlag := HasFlag(Meta, 'async');
+  ModuleGoal := HasFlag(Meta, 'module');
   if AsyncFlag and HasFlag(Meta, 'raw') then
   begin
     ADetail := 'async+raw tests are staged out (no harness prelude)';
-    Exit(gpConfSkip);
-  end;
-  if HasFlag(Meta, 'module') then
-  begin
-    ADetail := 'module execution is staged out';
     Exit(gpConfSkip);
   end;
   for Feature in Meta.Features do
@@ -929,7 +933,10 @@ begin
       ADetail := 'negative parse type not mapped: ' + Meta.NegativeType;
       Exit(gpConfSkip);
     end;
-    ParseRes := TGpJsParser.ParseProgram(Src);
+    if ModuleGoal then
+      ParseRes := TGpJsParser.ParseModule(Src)
+    else
+      ParseRes := TGpJsParser.ParseProgram(Src);
     if ParseRes.IsOk then
     begin
       ADetail := 'expected SyntaxError at parse time';
@@ -948,6 +955,29 @@ begin
     Env := TGpJsEnvironment.Create(Realm);
     try
       Heap := Env.Heap;
+      Loader := TGpJsModuleLoader.Create(Env, AFile,
+        function(const AReferrer, ASpecifier: string; const AAttributes: TArray<string>;
+          out AIdentity, AModuleSource, AError: string): Boolean
+        begin
+          Result := False;
+          AError := 'Unsupported module request: ' + ASpecifier;
+          if (Length(AAttributes) <> 0) or not
+            (ASpecifier.StartsWith('./') or ASpecifier.StartsWith('../')) then
+            Exit;
+          try
+            AIdentity := ExpandFileName(TPath.Combine(TPath.GetDirectoryName(AReferrer),
+              ASpecifier.Replace('/', '\')));
+            var RootPrefix := IncludeTrailingPathDelimiter(ExpandFileName(FRoot));
+            if not SameText(Copy(AIdentity, 1, Length(RootPrefix)), RootPrefix) or
+              not TFile.Exists(AIdentity) then
+              Exit;
+            AModuleSource := TGpConformance.ReadUtf8File(AIdentity);
+            Result := True;
+          except
+            on E: Exception do
+              AError := E.Message;
+          end;
+        end);
       if (FTimeoutMs > 0) and (Heap <> nil) then
         Heap.SetExecutionDeadline(Int64(GetTickCount64) + FTimeoutMs);
       // Gecko adds reportCompare to its raw files; upstream raw files
@@ -1008,7 +1038,7 @@ begin
         end;
       end;
 
-      if Meta.NegativePhase = 'runtime' then
+      if not ModuleGoal and (Meta.NegativePhase = 'runtime') then
       begin
         var Wrapped := 'var __negCaught = null;' + #10 +
           'try {' + #10 + Src + #10 +
@@ -1040,13 +1070,81 @@ begin
         Exit(gpConfFail);
       end;
 
-      ParseRes := TGpJsParser.ParseProgram(Src);
-      if not ParseRes.IsOk then
+      if ModuleGoal then
       begin
-        ADetail := 'threw: ' + ParseRes.Error.Message;
-        Exit(gpConfFail);
+        ParseRes := TGpJsParser.ParseModule(Src);
+        if not ParseRes.IsOk then
+        begin
+          ADetail := 'module parse failed: ' + ParseRes.Error.Message;
+          Exit(gpConfFail);
+        end;
+        if not Loader.LinkSource(AFile, Src, ADetail) then
+        begin
+          if (Meta.NegativePhase = 'resolution') and (Meta.NegativeType = 'SyntaxError') then
+            Exit(gpConfPass);
+          Exit(gpConfFail);
+        end;
+        if Meta.NegativePhase = 'resolution' then
+        begin
+          ADetail := 'expected module resolution to fail';
+          Exit(gpConfFail);
+        end;
+        var Evaluation: TGpJsPromise;
+        if not GpJsTryPromise(Loader.EvaluateLinked(AFile), Evaluation) then
+        begin
+          ADetail := 'module evaluation did not start';
+          Exit(gpConfFail);
+        end;
+        Heap.EventLoop.RunUntilIdle;
+        var Step := 0;
+        while (Evaluation.State = gpJsPromisePending) and (Step < 1000) and
+          (Heap.EventLoop.PendingTimerCount > 0) and not Heap.ExecutionExpired do
+        begin
+          Heap.EventLoop.AdvanceTimeMs(10);
+          Inc(Step);
+        end;
+        case Evaluation.State of
+          gpJsPromisePending:
+            begin
+              ADetail := 'module evaluation did not settle';
+              Exit(gpConfFail);
+            end;
+          gpJsPromiseRejected:
+            begin
+              var Reason: IGpJsObject;
+              var Name, MessageValue: TGpJsValue;
+              var Value := Evaluation.ResultValue;
+              if Supports(Value.ObjectValue, IGpJsObject, Reason) then
+              begin
+                Reason.TryGet('name', Name);
+                Reason.TryGet('message', MessageValue);
+              end;
+              if (Meta.NegativePhase = 'runtime') and Name.IsString and
+                (Name.StringValue = Meta.NegativeType) then
+                Exit(gpConfPass);
+              ADetail := 'module rejected: ' + Value.ToJsString;
+              if Name.IsString and MessageValue.IsString then
+                ADetail := 'module rejected: ' + Name.StringValue + ': ' + MessageValue.StringValue;
+              Exit(gpConfFail);
+            end;
+        end;
+        if Meta.NegativePhase = 'runtime' then
+        begin
+          ADetail := 'expected module to throw ' + Meta.NegativeType;
+          Exit(gpConfFail);
+        end;
+        R := TGpJsEvalResult.Ok(TGpJsValue.MakeUndefined);
+      end
+      else
+      begin
+        ParseRes := TGpJsParser.ParseProgram(Src);
+        if not ParseRes.IsOk then
+        begin
+          ADetail := 'threw: ' + ParseRes.Error.Message;
+          Exit(gpConfFail);
+        end;
+        R := TGpJsEvaluator.Execute(ParseRes.Value, Env);
       end;
-      R := TGpJsEvaluator.Execute(ParseRes.Value, Env);
       if (Heap <> nil) and Heap.ExecutionExpired then
       begin
         ADetail := Format('timeout after %d ms (per-test limit)', [FTimeoutMs]);
@@ -1113,6 +1211,7 @@ begin
     end;
   finally
     Realm.Free;
+    Loader.Free;
     Host.Free;
     Host := nil;
   end;

@@ -60,6 +60,7 @@ contains
   Gp.Js.Environment in '..\src\Gp.Js\Gp.Js.Environment.pas',
   Gp.Js.Promise in '..\src\Gp.Js\Gp.Js.Promise.pas',
   Gp.Js.Evaluator in '..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.Modules in '..\src\Gp.Js\Gp.Js.Modules.pas',
   Gp.Js.RegExp in '..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.Builtins in '..\src\Gp.Js\Gp.Js.Builtins.pas',
   Gp.Js.DomBindings in '..\src\Gp.Js\Gp.Js.DomBindings.pas',

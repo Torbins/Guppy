@@ -18,7 +18,7 @@ program GpTest262Tests;
   in expectations/test262.txt against regressions. --all (alias
   --full) enumerates the whole runtime tree instead (every area
   directory, excluding harness\ and the browser.js/shell.js
-  wrappers) and guards the separate expectations/test262-all.txt
+  wrappers and module fixtures) and guards the separate expectations/test262-all.txt
   (recorded only by a complete --all --update run); the full set
   is never run by default and takes minutes to far longer. No
   conformance claim. When the test262 tree is absent the suite
@@ -58,13 +58,14 @@ uses
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
   Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
   Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.Modules in '..\..\src\Gp.Js\Gp.Js.Modules.pas',
   Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
   Gp.Conformance in 'Gp.Conformance.pas',
   Gp.Conformance.Test262 in 'Gp.Conformance.Test262.pas';
 
 const
-  Areas: array[0..44] of string = (
+  Areas: array[0..56] of string = (
     'language\types', 'language\asi', 'language\comments',
     'language\white-space', 'language\line-terminators',
     'language\punctuators', 'language\keywords', 'language\source-text',
@@ -84,7 +85,13 @@ const
     'built-ins\RegExp\unicodeSets', 'built-ins\RegExp\prototype\unicodeSets',
     'built-ins\RegExp\named-groups',
     'language\expressions\assignment\dstr', 'language\expressions\arrow-function\dstr',
-    'language\statements\let\dstr', 'language\statements\const\dstr');
+    'language\statements\let\dstr', 'language\statements\const\dstr',
+    'language\module-code', 'language\expressions\dynamic-import',
+    'language\expressions\import.meta', 'language\statements\for-await-of',
+    'language\statements\async-generator', 'language\expressions\async-generator',
+    'built-ins\AsyncFunction', 'built-ins\AsyncGeneratorFunction',
+    'built-ins\AsyncGeneratorPrototype', 'built-ins\AsyncIteratorPrototype',
+    'built-ins\AsyncFromSyncIteratorPrototype', 'built-ins\Promise\withResolvers');
 
 function FindTest262Root(const AOverride: string): string;
 
@@ -227,7 +234,8 @@ begin
             if (AreaFilter <> '') and not Rel.StartsWith(AreaFilter) then
               Continue;
             BaseName := TPath.GetFileName(F);
-            if (BaseName = 'browser.js') or (BaseName = 'shell.js') then
+            if (BaseName = 'browser.js') or (BaseName = 'shell.js') or
+              BaseName.EndsWith('_FIXTURE.js', True) then
               Continue;
             AllFiles.Add(F);
           end;
@@ -250,7 +258,8 @@ begin
                 not ExtractRelativePath(Root + '\', F).StartsWith(AreaFilter) then
                 Continue;
               BaseName := TPath.GetFileName(F);
-              if (BaseName = 'browser.js') or (BaseName = 'shell.js') then
+              if (BaseName = 'browser.js') or (BaseName = 'shell.js') or
+                BaseName.EndsWith('_FIXTURE.js', True) then
                 Continue;
               AllFiles.Add(F);
             end;

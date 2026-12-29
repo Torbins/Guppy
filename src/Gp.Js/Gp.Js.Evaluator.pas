@@ -73,6 +73,10 @@ type
     // break/continue map to Err; normal/return map to Ok(completion value).
     class function Execute(const Node: TGpJsNode; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
     class function ExecSource(const Source: string; const Env: IGpJsEnvironment): TGpJsEvalResult; static;
+    class procedure InstantiateModule(const Node: TGpJsNode;
+      const Env: IGpJsEnvironment); static;
+    class function ExecuteModule(const Node: TGpJsNode;
+      const Env: IGpJsEnvironment): TGpJsValue; static;
     // 43.b: invoke a JS function value (call syntax is 43.c; [[Call]]
     // semantics proper are 44.d). False on throw/infrastructure failure.
     class function CallFunction(const Func: TGpJsFunction; const AThis: TGpJsValue;
@@ -80,7 +84,7 @@ type
     // 44.f: build a function from parameter/body source in the
     // given scope (the Function constructor); nil on parse failure.
     class function MakeFunctionFromSource(const AParams, ABody: string;
-      const AScope: IGpJsScope): TGpJsFunction; static;
+      const AScope: IGpJsScope; const AKind: string = 'function'): TGpJsFunction; static;
     // 44.f completion: execute with the raw completion record
     // exposed (the eval builtin needs thrown-value identity,
     // which the TGpResult error mapping would flatten).
@@ -146,6 +150,7 @@ function GpJsOrdinaryHasInstance(const ACtor, AValue: TGpJsValue;
 function GpJsCurrentIntrinsicPrototype(const AName: string): IGpJsObject;
 function GpJsNativeNewTarget: TGpJsValue;
 function GpJsCaptureStack: string;
+procedure GpJsInstallAsyncIntrinsics(const AScope: IGpJsScope);
 
 implementation
 
@@ -211,6 +216,11 @@ end;
 type
   TGpJsGeneratorObject = class;
   TGpJsGeneratorObject = class(TGpJsObject)
+  private type
+    TAsyncRequest = record
+      Mode: Integer;
+      Value, Promise: TGpJsValue;
+    end;
   private
     FFunc: TGpJsFunction;
     FThread: TThread;
@@ -228,15 +238,23 @@ type
     FFinalIsThrow: Boolean;
     FGCHeap: TGpJsGCHeap; // 44.c.1: heap captured for the body thread
     FCallEnv: IGpJsEnvironment;
+    FAsyncFrame: TGpJsPromise;
+    FAsyncFrameValue: TGpJsValue;
+    FRequests: TQueue<TAsyncRequest>;
+    FAsyncIdle, FAsyncRooted: Boolean;
     procedure ShutdownThread;
     procedure ThreadMain;
+    procedure AsyncThreadMain;
+    procedure FinishAsyncRequest(const AValue: TGpJsValue; const ADone, ARejected: Boolean);
+    procedure UnrootAsync;
+    function EnqueueAsync(const AMode: Integer; const AValue: TGpJsValue): TGpJsValue;
     function ResultObject(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
     function YieldedResult: TGpJsValue;
   public
     constructor Create(const AFunc: TGpJsFunction; const ACallEnv: IGpJsEnvironment);
     destructor Destroy; override;
     function Suspend(const AValue: TGpJsValue; out ASendValue: TGpJsValue;
-      out AMode: Integer): Boolean;
+      out AMode: Integer; const AAwaitValue: Boolean = True): Boolean;
     function SuspendResult(const AResultObj: IGpJsObject;
       out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
     function NextCalling(const ASend: TGpJsValue; out AResult: TGpJsValue): Boolean;
@@ -263,6 +281,8 @@ type
   TGpJsAsyncThread = class(TThread)
   private
     FPromise: TGpJsPromise;
+    FModuleBody: TGpJsNode;
+    FModuleEnv: IGpJsEnvironment;
   protected
     procedure Execute; override;
   public
@@ -1137,6 +1157,8 @@ begin
   if (Env = nil) or (Env.Scope = nil) then
     Exit;
   S := Env.Scope;
+  if S.TryGetLocal('#import.meta', V) then
+    Exit(False);
   Result := S.TryGetLocal('globalThis', V) or
     ((S.Parent <> nil) and S.Parent.TryGetLocal('globalThis', V));
 end;
@@ -1202,7 +1224,7 @@ begin
   while Scope <> nil do
   begin
     if Scope.TryGetLocal(AName, Value) then
-      Exit(Value.IsUndefined and Scope.TryGetLocal('#tdz:' + AName, Value));
+      Exit(Scope.LocalIsUninitialized(AName));
     Scope := Scope.Parent;
   end;
 end;
@@ -1292,18 +1314,22 @@ begin
 end;
 
 function BindingIsConst(const Env: IGpJsEnvironment;
-  const AName: string): Boolean;
+  const AName: string; out ASloppySilent: Boolean): Boolean;
 var
   S: IGpJsScope;
   V: TGpJsValue;
 begin
+  ASloppySilent := False;
   S := nil;
   if Env <> nil then
     S := Env.Scope;
   while S <> nil do
   begin
     if S.TryGetLocal(AName, V) then
+    begin
+      ASloppySilent := S.TryGetLocal('#function-name:' + AName, V);
       Exit(S.IsConst(AName));
+    end;
     S := S.Parent;
   end;
   Result := False;
@@ -1386,8 +1412,9 @@ begin
   end;
   if BindingIsUninitialized(Env, AName) then
     Exit(FailReferenceError(Env, 'Cannot access ' + AName + ' before initialization'));
-  if BindingIsConst(Env, AName) and not BindingIsGlobalConst(Env, AName) then
-    Exit(FailTypeError('Assignment to constant variable.'));
+  var SloppySilent: Boolean;
+  if BindingIsConst(Env, AName, SloppySilent) and not BindingIsGlobalConst(Env, AName) then
+    Exit((SloppySilent and not GStrictMode) or FailTypeError('Assignment to constant variable.'));
   if Env.Assign(AName, AValue) then
   begin
     SyncGlobalVarMirror(Env, AName, AValue);
@@ -1530,6 +1557,243 @@ begin
     Result := ResolveCtorPrototype(Env, Name);
 end;
 
+procedure CallIteratorReturn(const AIterObj: IGpJsObject;
+  out AThrown: TGpJsValue; out AHasThrown: Boolean); forward;
+
+function AsyncPromiseResolve(const Env: IGpJsEnvironment; const AValue: TGpJsValue;
+  out APromise: TGpJsPromise): Boolean;
+begin
+  var Ctor, Actual: TGpJsValue;
+  var RealmScope := CurrentRealmScope;
+  if (RealmScope = nil) and (Env <> nil) then
+    RealmScope := Env.Scope;
+  if (RealmScope <> nil) and RealmScope.TryGet('#intrinsicCtor:Promise', Ctor) and
+    GpJsTryPromise(AValue, APromise) then
+  begin
+    APromise.TryGet('constructor', Actual);
+    if GpJsHasPendingThrow then
+      Exit(False);
+    if StrictEqual(Ctor, Actual) then
+      Exit(True);
+  end;
+  Result := GpJsTryPromise(GpJsPromiseResolveValue(AValue,
+    IntrinsicPrototype(RealmScope, 'Promise')), APromise);
+end;
+
+function AwaitAsyncValue(const Env: IGpJsEnvironment; var AValue: TGpJsValue): Boolean;
+begin
+  var Frame := GCurrentAsync;
+  if Frame = nil then
+    Exit(FailTypeError('No active async frame'));
+  var Awaited: TGpJsPromise;
+  if not AsyncPromiseResolve(Env, AValue, Awaited) then
+    Exit(False);
+  Awaited.AwaitValue(Frame);
+  var Mode: Integer;
+  Frame.AsyncSuspend(Mode, AValue);
+  if Mode = 0 then
+    Exit(True);
+  if Mode = 2 then
+    AValue := TGpJsValue.MakeString('Async frame abandoned');
+  GpJsSetPendingThrow(AValue);
+  Result := False;
+end;
+
+function GetAsyncIterator(const Env: IGpJsEnvironment; const ASource: TGpJsValue;
+  out AIterator, ANext: TGpJsValue; out AFromSync: Boolean): Boolean;
+begin
+  var SourceObj: IGpJsObject;
+  if not TryAsJsObject(ASource, SourceObj) then
+    SourceObj := PrimitivePrototype(Env, ASource);
+  if SourceObj = nil then
+    Exit(FailTypeError('Value is not async iterable'));
+  var Method: TGpJsValue;
+  SourceObj.GetWithReceiver(GpJsWellKnownSymbol('asyncIterator'), ASource, Method);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  AFromSync := Method.IsNullish;
+  if AFromSync then
+    SourceObj.GetWithReceiver(GpJsWellKnownSymbol('iterator'), ASource, Method);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  var Func: TGpJsFunction;
+  if not TryAsJsFunction(Method, Func) then
+    Exit(FailTypeError('Value is not async iterable'));
+  if not TGpJsEvaluator.CallValue(Method, ASource, nil, AIterator) then
+    Exit(False);
+  var IteratorObj: IGpJsObject;
+  if not TryAsJsObject(AIterator, IteratorObj) then
+    Exit(FailTypeError('Iterator is not an object'));
+  IteratorObj.TryGet('next', ANext);
+  Result := not GpJsHasPendingThrow;
+end;
+
+function MakeIteratorResult(const AValue: TGpJsValue; const ADone: Boolean): TGpJsValue;
+begin
+  var Obj: IGpJsObject := TGpJsObject.Create;
+  Obj.TrySetPrototype(GpJsCurrentIntrinsicPrototype('Object'));
+  Obj.DefineOwnProperty('value', AValue, True, True, True);
+  Obj.DefineOwnProperty('done', TGpJsValue.MakeBoolean(ADone), True, True, True);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function ReadIteratorResult(const AStep: TGpJsValue; const AReadDoneValue: Boolean;
+  out ADone: Boolean; out AValue: TGpJsValue): Boolean;
+begin
+  var Obj: IGpJsObject;
+  if not TryAsJsObject(AStep, Obj) then
+    Exit(FailTypeError('Iterator result is not an object'));
+  var Done: TGpJsValue;
+  Obj.TryGet('done', Done);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  ADone := Done.ToBoolean;
+  AValue := TGpJsValue.MakeUndefined;
+  if not ADone or AReadDoneValue then
+    Obj.TryGet('value', AValue);
+  Result := not GpJsHasPendingThrow;
+end;
+
+function AsyncIteratorStep(const Env: IGpJsEnvironment; const AIterator, AMethod: TGpJsValue;
+  const AArgs: TArray<TGpJsValue>; const AFromSync, AReadDoneValue, ACloseOnRejection: Boolean;
+  out ADone: Boolean; out AValue: TGpJsValue): Boolean;
+begin
+  var Step: TGpJsValue;
+  var Called := TGpJsEvaluator.CallValue(AMethod, AIterator, AArgs, Step);
+  if AFromSync then
+  begin
+    var Proto := GpJsCurrentIntrinsicPrototype('Promise');
+    var Wrapped: TGpJsPromise;
+    var Done: Boolean;
+    var Value: TGpJsValue;
+    var Read := Called and ReadIteratorResult(Step, True, Done, Value);
+    if Read and
+      AsyncPromiseResolve(Env, Value, Wrapped) then
+    begin
+      var Unwrap := TGpJsValue.MakeObject(TGpJsNativeFunction.Create('',
+        function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+          out AResult: TGpJsValue): Boolean
+        begin
+          AResult := MakeIteratorResult(AArgs[0], Done);
+          Result := True;
+        end));
+      var OnRejected := TGpJsValue.MakeUndefined;
+      if ACloseOnRejection and not Done then
+        OnRejected := TGpJsValue.MakeObject(TGpJsNativeFunction.Create('',
+          function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+            out AResult: TGpJsValue): Boolean
+          begin
+            var Obj: IGpJsObject;
+            TryAsJsObject(AIterator, Obj);
+            var Ignored: TGpJsValue;
+            var HasIgnored: Boolean;
+            CallIteratorReturn(Obj, Ignored, HasIgnored);
+            GpJsSetPendingThrow(AArgs[0]);
+            AResult := TGpJsValue.MakeUndefined;
+            Result := False;
+          end));
+      Step := TGpJsValue.MakeObject(Wrapped.ThenValue(Unwrap, OnRejected, Proto));
+    end
+    else
+    begin
+      var Reason: TGpJsValue;
+      if not GpJsTakePendingThrow(Reason) then
+        GpJsMakeTypeErrorValue('Synchronous iterator method failed', Reason);
+      if Read and not Done and ACloseOnRejection then
+      begin
+        var Obj: IGpJsObject;
+        TryAsJsObject(AIterator, Obj);
+        var Ignored: TGpJsValue;
+        var HasIgnored: Boolean;
+        CallIteratorReturn(Obj, Ignored, HasIgnored);
+      end;
+      var Rejected := TGpJsPromise.CreateWithProto(Proto);
+      Rejected.RejectValue(Reason);
+      Step := TGpJsValue.MakeObject(Rejected);
+    end;
+  end
+  else if not Called then
+    Exit(False);
+  Result := AwaitAsyncValue(Env, Step) and ReadIteratorResult(Step, AReadDoneValue, ADone, AValue);
+end;
+
+function CloseAsyncIterator(const Env: IGpJsEnvironment; const AIterator: TGpJsValue;
+  const AFromSync: Boolean): Boolean;
+begin
+  var Obj: IGpJsObject;
+  TryAsJsObject(AIterator, Obj);
+  var Method: TGpJsValue;
+  Obj.TryGet('return', Method);
+  if GpJsHasPendingThrow then
+    Exit(False);
+  if Method.IsNullish then
+    Exit(True);
+  var Func: TGpJsFunction;
+  if not TryAsJsFunction(Method, Func) then
+    Exit(FailTypeError('Iterator return is not callable'));
+  if AFromSync then
+  begin
+    var Done: Boolean;
+    var Value: TGpJsValue;
+    Exit(AsyncIteratorStep(Env, AIterator, Method, nil, True, True, False, Done, Value));
+  end;
+  var Step: TGpJsValue;
+  Result := TGpJsEvaluator.CallValue(Method, AIterator, nil, Step) and AwaitAsyncValue(Env, Step) and
+    (Step.IsObject or FailTypeError('Iterator return result is not an object'));
+end;
+
+function YieldFromAsyncIterator(const Env: IGpJsEnvironment; const ASource: TGpJsValue;
+  out AResult: TGpJsValue): Boolean;
+begin
+  var FromSync: Boolean;
+  var Iterator, Next: TGpJsValue;
+  if not GetAsyncIterator(Env, ASource, Iterator, Next, FromSync) then
+    Exit(False);
+  var Obj: IGpJsObject;
+  TryAsJsObject(Iterator, Obj);
+  var Received := TGpJsValue.MakeUndefined;
+  var Mode := 0;
+  repeat
+    var Method := Next;
+    if Mode = 1 then
+      Obj.TryGet('throw', Method)
+    else if Mode = 2 then
+      Obj.TryGet('return', Method);
+    if GpJsHasPendingThrow then
+      Exit(False);
+    if (Mode = 1) and Method.IsNullish then
+    begin
+      if not CloseAsyncIterator(Env, Iterator, FromSync) then
+        Exit(False);
+      Exit(FailTypeError('Iterator does not have a throw method'));
+    end;
+    if (Mode = 2) and Method.IsNullish then
+    begin
+      if not AwaitAsyncValue(Env, Received) then
+        Exit(False);
+      GReturnPending := True;
+      GReturnValue := Received;
+      Exit(False);
+    end;
+    var Func: TGpJsFunction;
+    if not TryAsJsFunction(Method, Func) then
+      Exit(FailTypeError('Iterator method is not callable'));
+    var Done: Boolean;
+    if not AsyncIteratorStep(Env, Iterator, Method, [Received], FromSync, True,
+      Mode <> 2, Done, AResult) then
+      Exit(False);
+    if Done then
+    begin
+      if Mode <> 2 then
+        Exit(True);
+      GReturnPending := True;
+      GReturnValue := AResult;
+      Exit(False);
+    end;
+  until not GCurrentGenerator.Suspend(AResult, Received, Mode, False);
+  Result := False;
+end;
+
 function SetPrimitiveProperty(const Env: IGpJsEnvironment;
   const ABase, AKey, AValue: TGpJsValue): Boolean;
 var
@@ -1612,7 +1876,7 @@ begin
   end
   else if GpJsHasPendingThrow then
     Exit(False);
-  Result := JsOrdinaryToPrimitive(Input, AHInt, AResult, True);
+  Result := JsOrdinaryToPrimitive(Input, AHInt, AResult, Obj.HasOrdinaryPrototype);
 end;
 
 function JsOrdinaryToPrimitive(const V: TGpJsValue; const AHint: TGpJsPrimitiveHint;
@@ -1906,37 +2170,49 @@ begin
     // Function prototype objects inherit Object.prototype (65.h:
     // isPrototypeOf through the constructor prototype chain).
     var ObjProto: IGpJsObject := nil;
-    if Result.IsGenerator then
-      ObjProto := IntrinsicPrototype(Env.Scope, 'Iterator');
+  if Result.IsGenerator then
+      if Result.IsAsync then
+        ObjProto := IntrinsicPrototype(Env.Scope, 'AsyncGenerator')
+      else
+        ObjProto := IntrinsicPrototype(Env.Scope, 'Iterator');
     if ObjProto = nil then
       ObjProto := ResolveCtorPrototype(Env, 'Object');
     if ObjProto <> nil then
       FuncProto.TrySetPrototype(ObjProto);
-    FuncProto.DefineOwnProperty('constructor',
-      TGpJsValue.MakeObject(Result), True, False, True);
+    if not Result.IsAsync then
+      FuncProto.DefineOwnProperty('constructor',
+        TGpJsValue.MakeObject(Result), True, False, True);
     Result.DefineOwnProperty('prototype',
       TGpJsValue.MakeObject(FuncProto), True, False, False);
   end;
   // 44.f: functions inherit Function.prototype (call/apply/bind).
   var FnProto := ResolveCtorPrototype(Env, 'Function');
+  if Result.IsAsync then
+    if Result.IsGenerator then
+      FnProto := IntrinsicPrototype(Env.Scope, 'AsyncGeneratorFunction')
+    else
+      FnProto := IntrinsicPrototype(Env.Scope, 'AsyncFunction');
   if FnProto <> nil then
     Result.TrySetPrototype(FnProto);
   if (Node.Kind = gpJsNodeFunction) and (Node.Text <> '') and (AScopeOverride = nil) and
     (not OpHasFlag(Node.Operator, 'method')) and
     (Node.Operator <> 'get') and (Node.Operator <> 'set') then
+  begin
     CaptureScope.DefineConst(Node.Text, TGpJsValue.MakeObject(Result));
+    CaptureScope.DefineConst('#function-name:' + Node.Text, TGpJsValue.MakeBoolean(True));
+  end;
 end;
 
 class function TGpJsEvaluator.MakeFunctionFromSource(const AParams, ABody: string;
-  const AScope: IGpJsScope): TGpJsFunction;
+  const AScope: IGpJsScope; const AKind: string): TGpJsFunction;
 var
   Parsed: TGpJsParseResult;
   TmpEnv: IGpJsEnvironment;
 begin
   Result := nil;
   Parsed := TGpJsParser.ParseExpression(
-    '(function anonymous(' + AParams + '){' + ABody + '})');
-  if not Parsed.IsOk then
+    '(' + AKind + ' anonymous(' + AParams + '){' + ABody + '})');
+  if not Parsed.IsOk or (Parsed.Value.Kind <> gpJsNodeFunction) then
     Exit;
   // A temporary child env only supplies MakeFunctionObject's Env
   // parameter; the function captures AScope itself.
@@ -2716,7 +2992,10 @@ begin
   if Result.Text <> '' then
     Exit;
   if Result.Kind in [gpJsNodeFunction, gpJsNodeClassExpr] then
-    Result.StringValue := AName;
+    if AName = '#default' then
+      Result.StringValue := 'default'
+    else
+      Result.StringValue := AName;
 end;
 
 function PropertyFunctionName(const AKey: TGpJsValue): string;
@@ -2902,6 +3181,8 @@ begin
     FuncName := Node.Text;
     if FuncName = '' then
       FuncName := Node.StringValue;
+    if FuncName = '#default' then
+      FuncName := 'default';
     AClassFunc.DefineOwnProperty('name', TGpJsValue.MakeString(FuncName), False, False, True);
     ProtoObj.DefineOwnProperty('constructor', TGpJsValue.MakeObject(AClassFunc), True, False, True);
     AClassFunc.DefineOwnProperty('prototype', TGpJsValue.MakeObject(ProtoObj), False, False, False);
@@ -3221,6 +3502,22 @@ begin
       begin
         if not ReadIdentifier(Env, Node.Text, Value) then
           Exit(False);
+      end;
+    gpJsNodeImportMeta:
+      Exit(Env.TryGet('#import.meta', Value));
+    gpJsNodeDynamicImport:
+      begin
+        var ImportArgs: TArray<TGpJsValue>;
+        SetLength(ImportArgs, Length(Node.Children));
+        for var J := 0 to High(ImportArgs) do
+          if not EvalNode(Node.Children[J], Env, ImportArgs[J]) then
+            Exit(False);
+        if Env.TryGet('#dynamicImport', Arg) then
+          Exit(TGpJsEvaluator.CallValue(Arg, TGpJsValue.MakeUndefined, ImportArgs, Value));
+        var Rejected := TGpJsPromise.CreateWithProto(ResolveCtorPrototype(Env, 'Promise'));
+        GpJsMakeTypeErrorValue('No module loader is installed', Arg);
+        Rejected.RejectValue(Arg);
+        Value := TGpJsValue.MakeObject(Rejected);
       end;
     gpJsNodePrivateName:
       // Only reachable from hand-built ASTs: the parser's
@@ -3678,6 +3975,8 @@ begin
         end;
         if Node.Operator = '*' then
         begin
+          if Gen.FRequests <> nil then
+            Exit(YieldFromAsyncIterator(Env, YieldSrc, Value));
           // Iterator delegation (GeneratorYield): forward the
           // received completion (next/throw/return) into the inner
           // iterator per resume; done is read before value. Sources
@@ -3862,44 +4161,9 @@ begin
       end;
     gpJsNodeAwait:
       begin
-        // 45: await suspends the async frame (this thread parks in
-        // AsyncSuspend) until the awaited promise settles; the
-        // reaction job resumes it as a microtask. Without an async
-        // frame (hand-built ASTs, eval inside generators) await
-        // keeps the staged identity behavior.
         if not EvalNode(Node.Children[0], Env, Value) then
           Exit(False);
-        var Frame := GCurrentAsync;
-        if Frame <> nil then
-        begin
-          var Awaited: TGpJsPromise;
-          if GpJsTryPromise(Value, Awaited) then
-          begin
-            // adopt directly
-          end
-          else
-          begin
-            var Resolved := GpJsPromiseResolveValue(Value,
-              ResolveCtorPrototype(Env, 'Promise'));
-            if not GpJsTryPromise(Resolved, Awaited) then
-              Exit(False);
-          end;
-          Awaited.AwaitValue(Frame);
-          var Mode: Integer;
-          var ResumeVal: TGpJsValue;
-          Frame.AsyncSuspend(Mode, ResumeVal);
-          if Mode = 0 then
-            Value := ResumeVal
-          else
-          begin
-            GThrowPending := True;
-            if Mode = 1 then
-              GThrowValue := ResumeVal
-            else
-              GThrowValue := TGpJsValue.MakeString('async function abandoned');
-            Exit(False);
-          end;
-        end;
+        Exit(AwaitAsyncValue(Env, Value));
       end;
     gpJsNodeTemplateLiteral:
       begin
@@ -3993,7 +4257,7 @@ begin
           CallArgs[High(CallArgs)] := CallArg;
         end;
         if not TryAsJsFunction(CallFuncVal, CallFunc) then
-          Exit(False);
+          Exit(FailTypeError('Template tag is not callable'));
         if not TGpJsEvaluator.CallFunction(CallFunc, CallThis, CallArgs, Value) then
           Exit(False);
       end;
@@ -4072,6 +4336,12 @@ begin
                 if not JsToNumber(Right, TaNum2) then
                   Exit(False);
                 DelObj.TypedArraySetNumber(TaIdx2, TaNum2);
+              end
+              else if Node.Children[0].Children[0].Kind = gpJsNodeSuper then
+              begin
+                Env.TryGet('this', Arg);
+                if not CheckSetResult(DelObj.SetWithReceiver(KeyVal, Right, Arg), KeyVal) then
+                  Exit(False);
               end
               else if not CheckSetResult(DelObj.SetByKey(KeyVal, Right), KeyVal) then
                 Exit(False);
@@ -4431,22 +4701,23 @@ begin
 end;
 
 function ExecStmtList(const Children: TArray<TGpJsNode>; const Env: IGpJsEnvironment;
-  out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment = nil): Boolean;
+  out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment = nil;
+  const AInstantiated: Boolean = False): Boolean;
 var
   I: Integer;
   C: TGpJsCompletion;
 begin
   Completion := TGpJsCompletion.Empty;
   Result := True;
-  PredeclareLexicals(Children, Env);
-  // Function declarations hoist within the list (program/block level).
-  for I := 0 to High(Children) do
-    if Children[I].Kind = gpJsNodeFunctionDecl then
-      if not ExecStmt(Children[I], Env, C) then
-      begin
-        Result := False;
-        Exit;
-      end;
+  if not AInstantiated then
+  begin
+    PredeclareLexicals(Children, Env);
+    // Function declarations hoist within the list (program/block level).
+    for I := 0 to High(Children) do
+      if Children[I].Kind = gpJsNodeFunctionDecl then
+        if not ExecStmt(Children[I], Env, C) then
+          Exit(False);
+  end;
   for I := 0 to High(Children) do
   begin
     if Children[I].Kind = gpJsNodeFunctionDecl then
@@ -5337,6 +5608,17 @@ begin
       ATargetEnv.Define(Target.Children[0].Text, AValue);
     Exit;
   end;
+  if Target.Kind in [gpJsNodeArrayPattern, gpJsNodeObjectPattern] then
+  begin
+    if not BindPattern(Target, AValue, Env, True) then
+    begin
+      var Reason: TGpJsValue;
+      if not GpJsTakePendingThrow(Reason) then
+        Exit(False);
+      Completion := TGpJsCompletion.Throw(Reason);
+    end;
+    Exit;
+  end;
   if Target.Kind = gpJsNodeIdentifier then
   begin
     if not AssignIdentifier(Env, Target.Text, AValue) then
@@ -5395,6 +5677,100 @@ begin
   Completion := ThrowString('Invalid for-in/of target');
 end;
 
+function ExecForAwait(const Node: TGpJsNode; const Env: IGpJsEnvironment;
+  const ALabel: string; out Completion: TGpJsCompletion): Boolean;
+var
+  Iterator, Next: TGpJsValue;
+  FromSync: Boolean;
+
+  function Abrupt: Boolean;
+  begin
+    var Reason: TGpJsValue;
+    if not GpJsTakePendingThrow(Reason) then
+      Exit(False);
+    Completion := TGpJsCompletion.Throw(Reason);
+    Result := True;
+  end;
+
+begin
+  var Target := Node.Children[0];
+  var LexicalHead := (Target.Kind = gpJsNodeVarDecl) and (Target.Text <> 'var');
+  var HeadEnv := Env;
+  if LexicalHead then
+    HeadEnv := Env.CreateChild;
+  PushEnvRoot(HeadEnv);
+  var Evaluated: Boolean;
+  try
+    if LexicalHead then
+      PredeclareLexicals([Target], HeadEnv);
+    Evaluated := EvalToCompletion(Node.Children[1], HeadEnv, Completion);
+  finally
+    PopEnvRoot(HeadEnv);
+  end;
+  if not Evaluated then
+    Exit(False);
+  if Completion.Kind <> gpJsCompletionNormal then
+    Exit(True);
+  if not GetAsyncIterator(Env, Completion.Value, Iterator, Next, FromSync) then
+    Exit(Abrupt);
+  var Func: TGpJsFunction;
+  if not TryAsJsFunction(Next, Func) then
+  begin
+    FailTypeError('Iterator next is not callable');
+    Exit(Abrupt);
+  end;
+  var Last := TGpJsValue.MakeUndefined;
+  while not ExecutionDeadlineExpired do
+  begin
+    var Item: TGpJsValue;
+    var Done: Boolean;
+    if not AsyncIteratorStep(Env, Iterator, Next, nil, FromSync, False, True, Done, Item) then
+      Exit(Abrupt);
+    if Done then
+    begin
+      Completion := TGpJsCompletion.Normal(Last);
+      Exit(True);
+    end;
+    var IterEnv := Env;
+    if LexicalHead then
+      IterEnv := Env.CreateChild;
+    PushEnvRoot(IterEnv);
+    var Executed: Boolean;
+    try
+      if LexicalHead then
+        PredeclareLexicals([Target], IterEnv);
+      Executed := BindForTarget(Target, Env, IterEnv, Item, Completion);
+      if LexicalHead and (Length(Target.Children) = 1) and (Target.Children[0].Text <> '') then
+        IterEnv.Delete('#tdz:' + Target.Children[0].Text);
+      if Executed and (Completion.Kind = gpJsCompletionNormal) then
+        Executed := ExecStmt(Node.Children[2], IterEnv, Completion);
+      if not Executed then
+        Executed := Abrupt;
+    finally
+      PopEnvRoot(IterEnv);
+    end;
+    if not Executed then
+      Exit(False);
+    if (Completion.Kind = gpJsCompletionNormal) or ConsumesContinue(Completion, ALabel) then
+    begin
+      if Completion.HasValue then
+        Last := Completion.Value;
+      Continue;
+    end;
+    if not CloseAsyncIterator(Env, Iterator, FromSync) then
+    begin
+      if Completion.Kind <> gpJsCompletionThrow then
+        Exit(Abrupt);
+      var Ignored: TGpJsValue;
+      GpJsTakePendingThrow(Ignored);
+    end;
+    if ConsumesBreak(Completion, ALabel) then
+      Completion := TGpJsCompletion.Normal(Last);
+    Exit(True);
+  end;
+  Result := False;
+end;
+
 function ExecLoop(const Node: TGpJsNode; const Env: IGpJsEnvironment;
   const ALabel: string; out Completion: TGpJsCompletion): Boolean;
 var
@@ -5413,6 +5789,8 @@ var
   Prop: TGpJsProperty;
 
 begin
+  if (Node.Kind = gpJsNodeForOf) and (Node.Operator = 'await') then
+    Exit(ExecForAwait(Node, Env, ALabel, Completion));
   Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
   Last := TGpJsValue.MakeUndefined;
   Result := True;
@@ -5874,6 +6252,11 @@ begin
   case Node.Kind of
     gpJsNodeProgram:
       begin
+        if Node.Operator = 'module' then
+        begin
+          Completion := ThrowString('Module programs must be linked before evaluation');
+          Exit(True);
+        end;
         var LexEnv := Env;
         var VarEnv := Env;
         if GDirectEvalActive and Env.Scope.HasObjectEnvironment then
@@ -5981,19 +6364,6 @@ begin
           Env.Scope.MarkLexical(Node.Text);
         Completion := TGpJsCompletion.Normal(ClassVal);
       end;
-    gpJsNodeImport:
-      Completion := ThrowString('Module imports are not linked yet (staged)');
-    gpJsNodeExport:
-      begin
-        if Node.Text = 'decl' then
-        begin
-          if Length(Node.Children) < 1 then
-            Exit(False);
-          Result := ExecStmt(Node.Children[0], Env, Completion);
-        end
-        else
-          Completion := ThrowString('Module exports are not linked yet (staged)');
-      end;
     gpJsNodeEmpty:
       Completion := TGpJsCompletion.Empty;
     gpJsNodeIf:
@@ -6072,7 +6442,14 @@ begin
             Completion := C;
             Exit;
           end;
-          Completion := TGpJsCompletion.Return(C.Value);
+          if (GFunctionDepth = 1) and (GCurrentGenerator <> nil) and
+            (GCurrentGenerator.FRequests <> nil) and not AwaitAsyncValue(Env, C.Value) then
+          begin
+            GpJsTakePendingThrow(C.Value);
+            Completion := TGpJsCompletion.Throw(C.Value);
+          end
+          else
+            Completion := TGpJsCompletion.Return(C.Value);
         end
         else
           Completion := TGpJsCompletion.Return(TGpJsValue.MakeUndefined);
@@ -6126,7 +6503,15 @@ begin
               Result := False;
               Exit;
             end;
-            if not ExecStmt(CatchNode.Children[0], ChildEnv, C) then
+             if (Length(CatchNode.Children) > 1) and
+               not BindPattern(CatchNode.Children[1], C.Value, ChildEnv, False) then
+             begin
+               var Reason: TGpJsValue;
+               if not GpJsTakePendingThrow(Reason) then
+                 Exit(False);
+               C := TGpJsCompletion.Throw(Reason);
+             end
+             else if not ExecStmt(CatchNode.Children[0], ChildEnv, C) then
             begin
               Result := False;
               Exit;
@@ -6440,6 +6825,28 @@ begin
   // eval-introduced, not restricted globals).
   GDirectEvalActive := CurrentEvalEnv <> nil;
   try
+    var Flag: TGpJsValue;
+    if GDirectEvalActive and not Node.StrictMode and (Node.Kind = gpJsNodeProgram) and
+      Env.TryGetLocal('#parameter-initializers', Flag) then
+    begin
+      var Names := TDictionary<string, Boolean>.Create;
+      try
+        CollectVarNames(Node, Names);
+        for var Stmt in Node.Children do
+          if Stmt.Kind = gpJsNodeFunctionDecl then
+            Names.AddOrSetValue(Stmt.Text, True);
+        for var Name in Names.Keys do
+          if Env.Scope.IsLexical(Name) then
+          begin
+            FailSyntaxError(Env, 'Eval declaration conflicts with parameter ' + Name);
+            GpJsTakePendingThrow(Flag);
+            ACompletion := TGpJsCompletion.Throw(Flag);
+            Exit(True);
+          end;
+      finally
+        Names.Free;
+      end;
+    end;
     if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
     begin
       Heap.AddRoot(Env);
@@ -6511,7 +6918,10 @@ begin
     TrySetPrototype(Proto)
   else
   begin
-    Proto := IntrinsicPrototype(AFunc.Scope, 'Iterator');
+    if AFunc.IsAsync then
+      Proto := IntrinsicPrototype(AFunc.Scope, 'AsyncGenerator')
+    else
+      Proto := IntrinsicPrototype(AFunc.Scope, 'Iterator');
     if Proto <> nil then
       TrySetPrototype(Proto);
   end;
@@ -6529,6 +6939,11 @@ begin
   FFinalValue := TGpJsValue.MakeUndefined;
   FResumeEvent := TEvent.Create(nil, False, False, '');
   FYieldEvent := TEvent.Create(nil, False, False, '');
+  if AFunc.IsAsync then
+  begin
+    FRequests := TQueue<TAsyncRequest>.Create;
+    Exit;
+  end;
   DefineOwnProperty('next', TGpJsValue.MakeObject(TGpJsNativeFunction.Create('next',
     function(const AThis2: TGpJsValue; const AArgs2: TArray<TGpJsValue>;
       out AResult2: TGpJsValue): Boolean
@@ -6575,6 +6990,8 @@ end;
 
 procedure TGpJsGeneratorObject.ShutdownThread;
 begin
+  if FAsyncFrame <> nil then
+    FAsyncFrame.AsyncStop;
   if FThread <> nil then
   begin
     if FState <> 2 then
@@ -6594,6 +7011,7 @@ begin
   ShutdownThread;
   FResumeEvent.Free;
   FYieldEvent.Free;
+  FRequests.Free;
   inherited Destroy;
 end;
 
@@ -6602,6 +7020,8 @@ function TGpJsGeneratorObject.ResultObject(const AValue: TGpJsValue;
 var
   Obj: IGpJsObject;
 begin
+  if FRequests <> nil then
+    Exit(MakeIteratorResult(AValue, ADone));
   Obj := TGpJsObject.Create;
   Obj.SetProperty('value', AValue);
   Obj.SetProperty('done', TGpJsValue.MakeBoolean(ADone));
@@ -6616,6 +7036,13 @@ begin
   ATracer.VisitValue(FYieldValue); // also traces the passthrough result
   ATracer.VisitValue(FResumeValue);
   ATracer.VisitValue(FFinalValue);
+  ATracer.VisitValue(FAsyncFrameValue);
+  if FRequests <> nil then
+    for var Request in FRequests do
+    begin
+      ATracer.VisitValue(Request.Value);
+      ATracer.VisitValue(Request.Promise);
+    end;
   if FCallEnv <> nil then
     ATracer.VisitObject(FCallEnv);
 end;
@@ -6632,6 +7059,10 @@ begin
   FResumeValue := TGpJsValue.MakeUndefined;
   FFinalValue := TGpJsValue.MakeUndefined;
   FCallEnv := nil;
+  FAsyncFrame := nil;
+  FAsyncFrameValue := TGpJsValue.MakeUndefined;
+  if FRequests <> nil then
+    FRequests.Clear;
 end;
 
 procedure TGpJsGeneratorObject.ThreadMain;
@@ -6643,6 +7074,11 @@ var
   PrevErrVal: TGpJsValue;
   PrevErrSet: Boolean;
 begin
+  if FRequests <> nil then
+  begin
+    AsyncThreadMain;
+    Exit;
+  end;
   GCurrentGenerator := Self;
   CallEnv := FCallEnv;
   PrevErrVal := TGpJsValue.MakeUndefined;
@@ -6710,6 +7146,316 @@ begin
   FPromise := APromise;
 end;
 
+class procedure TGpJsEvaluator.InstantiateModule(const Node: TGpJsNode;
+  const Env: IGpJsEnvironment);
+begin
+  HoistVarNames(Node, Env);
+  PredeclareLexicals(Node.Children, Env);
+  for var Stmt in Node.Children do
+    if Stmt.Kind = gpJsNodeFunctionDecl then
+    begin
+      var Func := MakeFunctionObject(Stmt, Env);
+      if Stmt.Text = '#default' then
+        Func.DefineOwnProperty('name', TGpJsValue.MakeString('default'), False, False, True);
+      Env.Define(Stmt.Text, TGpJsValue.MakeObject(Func));
+    end;
+end;
+
+procedure TGpJsGeneratorObject.UnrootAsync;
+begin
+  if FAsyncRooted then
+  begin
+    FAsyncRooted := False;
+    FGCHeap.RemoveRoot(Self);
+  end;
+end;
+
+function CreateDynamicAsyncFunction(const AScope: IGpJsScope; const AName, AKind: string;
+  const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>; out AResult: TGpJsValue): Boolean;
+begin
+  var Params, Body, Text: string;
+  for var I := 0 to High(AArgs) do
+  begin
+    if not JsToString(AArgs[I], Text) then
+      Exit(False);
+    if I = High(AArgs) then
+      Body := Text
+    else
+    begin
+      if I <> 0 then
+        Params := Params + ',';
+      Params := Params + Text;
+    end;
+  end;
+  var Func := TGpJsEvaluator.MakeFunctionFromSource(Params, Body, AScope, AKind);
+  if Func = nil then
+    Exit(FailSyntaxError(TGpJsEnvironment.FromScope(AScope), 'Invalid async function source'));
+  var Target: IGpJsObject;
+  var ParentValue: TGpJsValue;
+  var Parent: IGpJsObject;
+  if TryAsJsObject(ANewTarget, Target) then
+  begin
+    if Target.TryGet('prototype', ParentValue) then
+      TryAsJsObject(ParentValue, Parent);
+    if Parent = nil then
+    begin
+      var TargetFn: TGpJsFunction;
+      var TargetRealm: IGpJsScope;
+      if TryAsJsFunction(ANewTarget, TargetFn) and TargetFn.GetFunctionRealm(TargetRealm) then
+        Parent := IntrinsicPrototype(TargetRealm, AName);
+    end;
+    if Parent <> nil then
+      Func.TrySetPrototype(Parent);
+  end;
+  if GpJsHasPendingThrow then
+    Exit(False);
+  AResult := TGpJsValue.MakeObject(Func);
+  Result := True;
+end;
+
+procedure GpJsInstallAsyncIntrinsics(const AScope: IGpJsScope);
+var
+  GeneratorPrototype: IGpJsObject;
+
+  procedure InstallMethod(const AName: string; const AMode: Integer);
+  begin
+    var Native := TGpJsNativeFunction.Create(AName,
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        var First := TGpJsValue.MakeUndefined;
+        if Length(AArgs) <> 0 then
+          First := AArgs[0];
+        if AThis.ObjectValue is TGpJsGeneratorObject then
+        begin
+          var Generator := AThis.ObjectValue as TGpJsGeneratorObject;
+          if Generator.FRequests <> nil then
+          begin
+            AResult := Generator.EnqueueAsync(AMode, First);
+            Exit(True);
+          end;
+        end;
+        var Rejected := TGpJsPromise.CreateWithProto(IntrinsicPrototype(AScope, 'Promise'));
+        var Reason: TGpJsValue;
+        GpJsMakeTypeErrorValue('Async generator method called on an incompatible receiver', Reason);
+        Rejected.RejectValue(Reason);
+        AResult := TGpJsValue.MakeObject(Rejected);
+        Result := True;
+      end, 1, AScope);
+    Native.TrySetPrototype(IntrinsicPrototype(AScope, 'Function'));
+    GeneratorPrototype.DefineOwnProperty(AName, TGpJsValue.MakeObject(Native), True, False, True);
+  end;
+
+  procedure InstallConstructor(const AName, AKind: string; const AGenerator: Boolean);
+  begin
+    var Prototype: IGpJsObject := TGpJsObject.Create;
+    Prototype.TrySetPrototype(IntrinsicPrototype(AScope, 'Function'));
+    Prototype.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'), TGpJsValue.MakeString(AName),
+      False, False, True);
+    AScope.DefineConst('#intrinsic:' + AName, TGpJsValue.MakeObject(Prototype));
+    var Ctor := TGpJsNativeFunction.Create(AName,
+      function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := CreateDynamicAsyncFunction(AScope, AName, AKind,
+          TGpJsValue.MakeUndefined, AArgs, AResult);
+      end, 1, AScope);
+    Ctor.SetConstructible(True);
+    Ctor.SetConstructImpl(
+      function(const ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+        out AResult: TGpJsValue): Boolean
+      begin
+        Result := CreateDynamicAsyncFunction(AScope, AName, AKind, ANewTarget, AArgs, AResult);
+      end);
+    var FunctionCtor: TGpJsValue;
+    var Parent: IGpJsObject;
+    if AScope.TryGet('Function', FunctionCtor) and TryAsJsObject(FunctionCtor, Parent) then
+      Ctor.TrySetPrototype(Parent);
+    Ctor.DefineOwnProperty('prototype', TGpJsValue.MakeObject(Prototype), False, False, False);
+    Prototype.DefineOwnProperty('constructor', TGpJsValue.MakeObject(Ctor), False, False, True);
+    if AGenerator then
+    begin
+      Prototype.DefineOwnProperty('prototype', TGpJsValue.MakeObject(GeneratorPrototype),
+        False, False, True);
+      GeneratorPrototype.DefineOwnProperty('constructor', TGpJsValue.MakeObject(Prototype),
+        False, False, True);
+    end;
+  end;
+
+begin
+  var IteratorPrototype: IGpJsObject := TGpJsObject.Create;
+  IteratorPrototype.TrySetPrototype(IntrinsicPrototype(AScope, 'Object'));
+  var IteratorMethod := TGpJsNativeFunction.Create('[Symbol.asyncIterator]',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := AThis;
+      Result := True;
+    end, 0, AScope);
+  IteratorMethod.TrySetPrototype(IntrinsicPrototype(AScope, 'Function'));
+  IteratorPrototype.DefineOwnByKey(GpJsWellKnownSymbol('asyncIterator'),
+    TGpJsValue.MakeObject(IteratorMethod), True, False, True);
+  AScope.DefineConst('#intrinsic:AsyncIterator', TGpJsValue.MakeObject(IteratorPrototype));
+  GeneratorPrototype := TGpJsObject.Create;
+  GeneratorPrototype.TrySetPrototype(IteratorPrototype);
+  GeneratorPrototype.DefineOwnByKey(GpJsWellKnownSymbol('toStringTag'),
+    TGpJsValue.MakeString('AsyncGenerator'), False, False, True);
+  AScope.DefineConst('#intrinsic:AsyncGenerator', TGpJsValue.MakeObject(GeneratorPrototype));
+  InstallMethod('next', 0);
+  InstallMethod('throw', 1);
+  InstallMethod('return', 2);
+  InstallConstructor('AsyncFunction', 'async function', False);
+  InstallConstructor('AsyncGeneratorFunction', 'async function*', True);
+end;
+
+function TGpJsGeneratorObject.EnqueueAsync(const AMode: Integer;
+  const AValue: TGpJsValue): TGpJsValue;
+begin
+  var Request: TAsyncRequest;
+  Request.Mode := AMode;
+  Request.Value := AValue;
+  var Promise := TGpJsPromise.CreateWithProto(IntrinsicPrototype(FFunc.Scope, 'Promise'));
+  Request.Promise := TGpJsValue.MakeObject(Promise);
+  Result := Request.Promise;
+  if (FState = 2) and (FRequests.Count = 0) and (AMode <> 2) then
+  begin
+    if AMode = 1 then
+      Promise.RejectValue(AValue)
+    else
+      Promise.ResolveValue(ResultObject(TGpJsValue.MakeUndefined, True));
+    Exit;
+  end;
+  FRequests.Enqueue(Request);
+  GpJsGCBarrierValue(Self, Request.Value);
+  GpJsGCBarrierValue(Self, Request.Promise);
+  if not FAsyncRooted and (FGCHeap <> nil) then
+  begin
+    FAsyncRooted := True;
+    FGCHeap.AddRoot(Self);
+  end;
+  if (FAsyncFrame = nil) or FAsyncFrame.AsyncIsDone then
+  begin
+    if FAsyncFrame <> nil then
+      FAsyncFrame.AsyncStop;
+    FAsyncFrame := TGpJsPromise.CreateWithProto;
+    FAsyncFrameValue := TGpJsValue.MakeObject(FAsyncFrame);
+    GpJsGCBarrierValue(Self, FAsyncFrameValue);
+    FAsyncFrame.AsyncInit(nil, TGpJsValue.MakeObject(Self), nil, False);
+    var Worker := TGpJsGeneratorThread.CreateSuspended(Self);
+    FAsyncFrame.AsyncSetThread(Worker);
+    Worker.Start;
+    FAsyncFrame.AsyncWaitSegment;
+  end
+  else if FAsyncIdle then
+  begin
+    FAsyncIdle := False;
+    FAsyncFrame.ResumeAsync(False, TGpJsValue.MakeUndefined);
+  end;
+end;
+
+procedure TGpJsGeneratorObject.FinishAsyncRequest(const AValue: TGpJsValue;
+  const ADone, ARejected: Boolean);
+begin
+  var Request := FRequests.Dequeue;
+  var Promise: TGpJsPromise;
+  GpJsTryPromise(Request.Promise, Promise);
+  if ARejected then
+    Promise.RejectValue(AValue)
+  else
+    Promise.ResolveValue(ResultObject(AValue, ADone));
+end;
+
+procedure TGpJsGeneratorObject.AsyncThreadMain;
+begin
+  var Previous := GpJsPushGCHeap(FGCHeap);
+  GCurrentGenerator := Self;
+  GCurrentAsync := FAsyncFrame;
+  var CallEnv := FCallEnv;
+  if CallEnv = nil then
+    CallEnv := TGpJsEnvironment.FromScope(FFunc.Scope);
+  PushEnvRoot(CallEnv);
+  var PreviousError: TGpJsValue;
+  var HadPreviousError: Boolean;
+  PushErrorCtorFromEnv(CallEnv, PreviousError, HadPreviousError);
+  var PreviousStrict: Boolean;
+  PushStrictMode(FFunc.Body.StrictMode, PreviousStrict);
+  try
+    if (FState = 0) and (FRequests.Peek.Mode = 0) then
+    begin
+      FState := 1;
+      Inc(GFunctionDepth);
+      var Completion: TGpJsCompletion;
+      var Executed: Boolean;
+      try
+        try
+          Executed := ExecFunctionBody(FFunc, CallEnv, Completion);
+        except
+          Executed := False;
+        end;
+      finally
+        Dec(GFunctionDepth);
+      end;
+      FState := 2;
+      if FRequests.Count = 0 then
+        Exit;
+      if not Executed then
+      begin
+        var Reason: TGpJsValue;
+        if not GpJsTakePendingThrow(Reason) then
+          GpJsMakeTypeErrorValue('Async generator execution failed', Reason);
+        FinishAsyncRequest(Reason, True, True);
+      end
+      else
+      begin
+        if Completion.Kind = gpJsCompletionNormal then
+          Completion.Value := TGpJsValue.MakeUndefined;
+        FinishAsyncRequest(Completion.Value, True, Completion.Kind = gpJsCompletionThrow);
+      end;
+    end;
+    FState := 2;
+    while FRequests.Count > 0 do
+    begin
+      var Request := FRequests.Peek;
+      case Request.Mode of
+        0: FinishAsyncRequest(TGpJsValue.MakeUndefined, True, False);
+        1: FinishAsyncRequest(Request.Value, True, True);
+        2:
+          begin
+            var Value := Request.Value;
+            var Rejected := not AwaitAsyncValue(CallEnv, Value);
+            if Rejected then
+              GpJsTakePendingThrow(Value);
+            FinishAsyncRequest(Value, True, Rejected);
+          end;
+      end;
+    end;
+  finally
+    FCallEnv := nil;
+    PopStrictMode(PreviousStrict);
+    PopErrorCtor(PreviousError, HadPreviousError);
+    PopEnvRoot(CallEnv);
+    UnrootAsync;
+    GCurrentGenerator := nil;
+    GCurrentAsync := nil;
+    GpJsPopGCHeap(Previous);
+    FAsyncFrame.AsyncSignalDone;
+  end;
+end;
+
+class function TGpJsEvaluator.ExecuteModule(const Node: TGpJsNode;
+  const Env: IGpJsEnvironment): TGpJsValue;
+begin
+  var Promise := TGpJsPromise.CreateWithProto(IntrinsicPrototype(Env.Scope, 'Promise'));
+  Promise.AsyncInit(nil, TGpJsValue.MakeUndefined, nil);
+  var Worker := TGpJsAsyncThread.CreateSuspended(Promise);
+  Worker.FModuleBody := Node;
+  Worker.FModuleEnv := Env;
+  Promise.AsyncSetThread(Worker);
+  Worker.Start;
+  Promise.AsyncWaitSegment;
+  Result := TGpJsValue.MakeObject(Promise);
+end;
+
 procedure TGpJsAsyncThread.Execute;
 begin
   ThreadMain;
@@ -6735,19 +7481,32 @@ begin
     OkExec := False;
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
-      Prepared := PrepareCallEnv(FPromise.AsyncFunc, FPromise.AsyncThis,
-        FPromise.AsyncArgs, CallEnv, TGpJsValue.MakeUndefined);
+      if FModuleEnv <> nil then
+      begin
+        CallEnv := FModuleEnv;
+        PushEnvRoot(CallEnv);
+        Prepared := True;
+      end
+      else
+        Prepared := PrepareCallEnv(FPromise.AsyncFunc, FPromise.AsyncThis,
+          FPromise.AsyncArgs, CallEnv, TGpJsValue.MakeUndefined);
       if Prepared then
         FPromise.AsyncSetCallEnv(CallEnv);
       if Prepared then
       begin
         PushErrorCtorFromEnv(CallEnv, PrevErrVal, PrevErrSet);
         var PrevStrictA: Boolean;
-        PushStrictMode(FPromise.AsyncFunc.Body.StrictMode, PrevStrictA);
+        if FModuleEnv <> nil then
+          PushStrictMode(True, PrevStrictA)
+        else
+          PushStrictMode(FPromise.AsyncFunc.Body.StrictMode, PrevStrictA);
         try
           Inc(GFunctionDepth);
           try
-            OkExec := ExecFunctionBody(FPromise.AsyncFunc, CallEnv, Completion);
+            if FModuleEnv <> nil then
+              OkExec := ExecStmtList(FModuleBody.Children, CallEnv, Completion, CallEnv, True)
+            else
+              OkExec := ExecFunctionBody(FPromise.AsyncFunc, CallEnv, Completion);
           finally
             Dec(GFunctionDepth);
           end;
@@ -6799,6 +7558,8 @@ begin
     FPromise.AsyncSetCallEnv(nil);
     if CallEnv <> nil then
       CallEnv.Shutdown;
+    FModuleEnv := nil;
+    FModuleBody := Default(TGpJsNode);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GCurrentAsync := nil;
     GpJsPopGCHeap(PrevHeap);
@@ -6807,8 +7568,35 @@ begin
 end;
 
 function TGpJsGeneratorObject.Suspend(const AValue: TGpJsValue;
-  out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
+  out ASendValue: TGpJsValue; out AMode: Integer; const AAwaitValue: Boolean): Boolean;
 begin
+  if FRequests <> nil then
+  begin
+    var Value := AValue;
+    if AAwaitValue and not AwaitAsyncValue(FCallEnv, Value) then
+      Exit(False);
+    FinishAsyncRequest(Value, False, False);
+    if FRequests.Count = 0 then
+    begin
+      FAsyncIdle := True;
+      UnrootAsync;
+      FAsyncFrame.AsyncSuspend(AMode, ASendValue);
+      if AMode = 2 then
+      begin
+        GpJsSetPendingThrow(TGpJsValue.MakeString('Async generator abandoned'));
+        Exit(False);
+      end;
+    end;
+    var Request := FRequests.Peek;
+    AMode := Request.Mode;
+    ASendValue := Request.Value;
+    if (AMode = 2) and not AwaitAsyncValue(FCallEnv, ASendValue) then
+    begin
+      AMode := 1;
+      GpJsTakePendingThrow(ASendValue);
+    end;
+    Exit(True);
+  end;
   FYieldValue := AValue;
   FYieldPassthrough := nil;
   FState := 1;
@@ -7044,6 +7832,7 @@ begin
     var ParamNames: TArray<string>;
     if HasInitializer then
     begin
+      ACallEnv.Define('#parameter-initializers', TGpJsValue.MakeBoolean(True));
       var Names := TDictionary<string, Boolean>.Create;
       try
         for I := 0 to High(Func.Parameters) do
@@ -7056,6 +7845,7 @@ begin
         begin
           ACallEnv.Define(Name, TGpJsValue.MakeUndefined);
           ACallEnv.Define('#tdz:' + Name, TGpJsValue.MakeBoolean(True));
+          ACallEnv.Scope.MarkLexical(Name);
         end;
       finally
         Names.Free;
@@ -7097,6 +7887,8 @@ begin
           ACallEnv.Delete('#tdz:' + Func.Parameters[I]);
       end;
     end;
+    if HasInitializer then
+      ACallEnv.Delete('#parameter-initializers');
     if HasParameterExpressions then
     begin
       var ParamEnv := ACallEnv;

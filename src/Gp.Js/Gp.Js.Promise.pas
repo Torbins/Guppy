@@ -96,7 +96,8 @@ type
     // Async frame lifecycle (evaluator calls these; the body
     // thread additionally uses evaluator-private helpers).
     procedure AsyncInit(const AFunc: TGpJsFunction; const AThis: TGpJsValue;
-      const AArgs: TArray<TGpJsValue>);
+      const AArgs: TArray<TGpJsValue>; const ARootFrame: Boolean = True);
+    procedure AsyncStop;
     procedure AsyncSetThread(const AThread: TThread);
     procedure AsyncSetCallEnv(const AEnv: IGpJsGCObject);
     // Called on the body thread at each await: signals the waiter
@@ -466,7 +467,7 @@ begin
     begin
       PrevHeap := GpJsPushGCHeap(Self.GCHeap);
       try
-        ResolveFn := TGpJsNativeFunction.Create('resolve',
+        ResolveFn := TGpJsNativeFunction.Create('',
           function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
             out AResult: TGpJsValue): Boolean
           begin
@@ -480,7 +481,7 @@ begin
               V := AArgs[0];
             Tok.Target.ResolveInternal(V);
           end, 1);
-        RejectFn := TGpJsNativeFunction.Create('reject',
+        RejectFn := TGpJsNativeFunction.Create('',
           function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
             out AResult: TGpJsValue): Boolean
           begin
@@ -554,7 +555,7 @@ end;
 // ---- async frame ----
 
 procedure TGpJsPromise.AsyncInit(const AFunc: TGpJsFunction;
-  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>);
+  const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>; const ARootFrame: Boolean);
 begin
   FAsyncFunc := AFunc;
   FAsyncThis := AThis;
@@ -564,7 +565,13 @@ begin
   FResumeValue := TGpJsValue.MakeUndefined;
   FResumeEvent := TEvent.Create(nil, False, False, '');
   FSegmentEvent := TEvent.Create(nil, False, False, '');
-  RootIfNeeded;
+  if ARootFrame then
+    RootIfNeeded;
+end;
+
+procedure TGpJsPromise.AsyncStop;
+begin
+  AsyncSignalDoneQuiet;
 end;
 
 procedure TGpJsPromise.AsyncSetThread(const AThread: TThread);

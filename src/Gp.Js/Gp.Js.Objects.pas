@@ -109,6 +109,7 @@ type
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function Has(const Name: string): Boolean;
     function GetPrototype: IGpJsObject;
+    function HasOrdinaryPrototype: Boolean;
     // 44.e: key-typed property operations (string or Symbol key;
     // other kinds fall back to their ToJsString form, Pascal-side
     // convenience only — the evaluator passes ToPropertyKey results).

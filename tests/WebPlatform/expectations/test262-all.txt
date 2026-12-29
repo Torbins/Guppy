@@ -11173,15 +11173,6 @@ language\expressions\does-not-equals\S11.9.2_A7.6.js	x is object, y is primitive
 language\expressions\does-not-equals\S11.9.2_A7.7.js	y is object, x is primitive string
 language\expressions\does-not-equals\S11.9.2_A7.8.js	x is object, y is primtitive
 language\expressions\does-not-equals\S11.9.2_A7.9.js	y is object, x is primtitive
-language\expressions\dynamic-import\catch\empty_FIXTURE.js	
-language\expressions\dynamic-import\catch\script-code_FIXTURE.js	
-language\expressions\dynamic-import\empty_FIXTURE.js	
-language\expressions\dynamic-import\import-defer\import-defer-async-module\setup_FIXTURE.js	
-language\expressions\dynamic-import\import-defer\import-defer-transitive-async-module\setup_FIXTURE.js	
-language\expressions\dynamic-import\import-defer\sync\setup_FIXTURE.js	
-language\expressions\dynamic-import\import-defer\sync-dependency-of-deferred-async-module\setup_FIXTURE.js	
-language\expressions\dynamic-import\namespace\empty_FIXTURE.js	
-language\expressions\dynamic-import\syntax\valid\empty_FIXTURE.js	
 language\expressions\equals\bigint-and-bigint.js	Non-strict equality comparison of BigInt values
 language\expressions\equals\bigint-and-boolean.js	Non-strict equality comparison of BigInt and Boolean values
 language\expressions\equals\bigint-and-incomparable-primitive.js	Non-strict equality comparison of BigInt and miscellaneous primitive values
@@ -12941,15 +12932,6 @@ language\identifiers\val-void.js	>
 language\identifiers\val-while.js	>
 language\identifiers\val-with.js	>
 language\identifiers\val-yield-strict-strict.js	>
-language\import\import-bytes\bytes-from-js_FIXTURE.js	
-language\import\import-defer\deferred-namespace-object\setup_FIXTURE.js	
-language\import\import-defer\errors\get-other-while-dep-evaluating\dep-3_FIXTURE.js	
-language\import\import-defer\evaluation-sync\setup_FIXTURE.js	
-language\import\import-defer\evaluation-top-level-await\flattening-order\setup_FIXTURE.js	
-language\import\import-defer\evaluation-top-level-await\import-defer-async-module\setup_FIXTURE.js	
-language\import\import-defer\evaluation-top-level-await\import-defer-transitive-async-module\setup_FIXTURE.js	
-language\import\import-defer\evaluation-top-level-await\sync-dependency-of-deferred-async-module\setup_FIXTURE.js	
-language\import\import-defer\evaluation-triggers\setup_FIXTURE.js	
 language\keywords\ident-ref-break.js	Checking if execution of "break=1" fails
 language\keywords\ident-ref-case.js	Checking if execution of "case=1" fails
 language\keywords\ident-ref-catch.js	Checking if execution of "catch=1" fails
@@ -13233,21 +13215,6 @@ language\literals\string\S7.8.4_A7.2_T6.js	":: HexDigit :: A"
 language\literals\string\S7.8.4_A7.3_T1.js	Check similar to ("\\u0001F" === String.fromCharCode("1") + "F")
 language\literals\string\unicode-escape-no-hex-err-double.js	>
 language\literals\string\unicode-escape-no-hex-err-single.js	>
-language\module-code\ambiguous-export-bindings\namespace-empty-module_FIXTURE.js	
-language\module-code\eval-rqstd-order-1_FIXTURE.js	
-language\module-code\eval-rqstd-order-2_FIXTURE.js	
-language\module-code\eval-rqstd-order-3_FIXTURE.js	
-language\module-code\eval-rqstd-order-5_FIXTURE.js	
-language\module-code\eval-rqstd-order-7_FIXTURE.js	
-language\module-code\eval-rqstd-order-9_FIXTURE.js	
-language\module-code\instn-iee-err-not-found-empty_FIXTURE.js	
-language\module-code\instn-named-err-not-found-empty_FIXTURE.js	
-language\module-code\instn-resolve-order-src-valid_FIXTURE.js	
-language\module-code\instn-same-global-set_FIXTURE.js	
-language\module-code\instn-star-err-not-found-empty_FIXTURE.js	
-language\module-code\instn-uniq-env-rec-other_FIXTURE.js	
-language\module-code\top-level-await\dynamic-import-of-waiting-module-2_FIXTURE.js	
-language\module-code\top-level-await\pending-async-dep-from-cycle_setup_FIXTURE.js	
 language\punctuators\S7.7_A1.js	Using all punctuators
 language\punctuators\S7.7_A2_T1.js	Try to use {} as a Unicode \\u007B\\u007D
 language\punctuators\S7.7_A2_T10.js	Try to use / as a Unicode \\u002F
@@ -14694,7 +14661,6 @@ staging\sm\expressions\object-literal-accessor-arguments.js	|
 staging\sm\expressions\object-literal-accessor-property-name.js	|
 staging\sm\expressions\object-literal-computed-property-evaluation.js	|
 staging\sm\expressions\optional-chain-first-expression.js	|
-staging\sm\expressions\optional-chain-first-expression-module_FIXTURE.js	
 staging\sm\expressions\primitive-this-boxing-behavior.js	|
 staging\sm\expressions\short-circuit-compound-assignment-property-key-evaluation.js	|
 staging\sm\expressions\string-literal-escape-sequences.js	
@@ -14811,7 +14777,6 @@ staging\sm\misc\unicode-identifier-1d17.js
 staging\sm\misc\unicode-identifier-82f1.js	
 staging\sm\misc\unwrapped-no-such-method.js	|
 staging\sm\module\await-restricted-nested.js	|
-staging\sm\module\bug1488117-empty_FIXTURE.js	
 staging\sm\module\duplicate-exported-names-in-single-export-declaration.js	
 staging\sm\module\duplicate-exported-names-in-single-export-var-declaration.js	
 staging\sm\Number\0x-without-following-hexdigits.js	|

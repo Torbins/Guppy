@@ -34,6 +34,7 @@ uses
   Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
   Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
   Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.Modules in '..\..\src\Gp.Js\Gp.Js.Modules.pas',
   Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
   Gp.Conformance in '..\WebPlatform\Gp.Conformance.pas',
   Gp.Conformance.Test262 in '..\WebPlatform\Gp.Conformance.Test262.pas';

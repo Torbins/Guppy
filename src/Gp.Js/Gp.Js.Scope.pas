@@ -47,6 +47,9 @@ type
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
+    procedure DefineImport(const Name: string; const ATarget: IGpJsScope;
+      const ATargetName: string);
+    function LocalIsUninitialized(const Name: string): Boolean;
     function Has(const Name: string): Boolean;
     function Delete(const Name: string): Boolean;
     procedure Clear;
@@ -67,6 +70,11 @@ type
   // 44.c.1: interfaced so the GC heap pool can own registered scopes;
   // unregistered scopes keep legacy raw lifetime (owner frees).
   TGpJsScope = class(TInterfacedObject, IGpJsScope, IGpJsGCObject)
+  private type
+    TImportBinding = record
+      Scope: IGpJsScope;
+      Name: string;
+    end;
   private
     // Weak parent edge (pool-traced): a strong ref here would cycle
     // scope -> bindings -> closures -> scope for every closure;
@@ -76,6 +84,7 @@ type
     FHasObjectEnvironment: Boolean;
     FVariableScope: Boolean;
     FBindings: TDictionary<string, TGpJsValue>;
+    FImports: TDictionary<string, TImportBinding>;
     FConstNames: TDictionary<string, Boolean>;
     FGlobalVarNames: TDictionary<string, Boolean>;
     FLexNames: TDictionary<string, Boolean>;
@@ -105,6 +114,9 @@ type
     function Assign(const Name: string; const Value: TGpJsValue): Boolean;
     function TryGet(const Name: string; out Value: TGpJsValue): Boolean;
     function TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
+    procedure DefineImport(const Name: string; const ATarget: IGpJsScope;
+      const ATargetName: string);
+    function LocalIsUninitialized(const Name: string): Boolean;
     function Has(const Name: string): Boolean;
     function Delete(const Name: string): Boolean;
     procedure Clear;
@@ -141,6 +153,9 @@ begin
   if FBindings <> nil then
     for V in FBindings.Values do
       ATracer.VisitValue(V);
+  if FImports <> nil then
+    for var Binding in FImports.Values do
+      ATracer.VisitObject(Binding.Scope);
   if FParent <> nil then
     ATracer.VisitObject(FParent);
   ATracer.VisitValue(FBindingObject);
@@ -166,6 +181,7 @@ end;
 destructor TGpJsScope.Destroy;
 begin
   FBindings.Free;
+  FImports.Free;
   FConstNames.Free;
   FGlobalVarNames.Free;
   FLexNames.Free;
@@ -238,7 +254,28 @@ end;
 
 function TGpJsScope.IsConst(const Name: string): Boolean;
 begin
-  Result := (FConstNames <> nil) and FConstNames.ContainsKey(Name);
+  Result := ((FConstNames <> nil) and FConstNames.ContainsKey(Name)) or
+    ((FImports <> nil) and FImports.ContainsKey(Name));
+end;
+
+procedure TGpJsScope.DefineImport(const Name: string; const ATarget: IGpJsScope;
+  const ATargetName: string);
+begin
+  if FImports = nil then
+    FImports := TDictionary<string, TImportBinding>.Create;
+  var Binding: TImportBinding;
+  Binding.Scope := ATarget;
+  Binding.Name := ATargetName;
+  FImports.AddOrSetValue(Name, Binding);
+  GpJsGCBarrierObject(Self, ATarget);
+end;
+
+function TGpJsScope.LocalIsUninitialized(const Name: string): Boolean;
+begin
+  var Binding: TImportBinding;
+  if (FImports <> nil) and FImports.TryGetValue(Name, Binding) then
+    Exit(Binding.Scope.LocalIsUninitialized(Binding.Name));
+  Result := (FBindings <> nil) and FBindings.ContainsKey('#tdz:' + Name);
 end;
 
 procedure TGpJsScope.MarkGlobalVar(const Name: string);
@@ -279,6 +316,8 @@ end;
 
 function TGpJsScope.Assign(const Name: string; const Value: TGpJsValue): Boolean;
 begin
+  if (FImports <> nil) and FImports.ContainsKey(Name) then
+    Exit(False);
   if (FBindings <> nil) and FBindings.ContainsKey(Name) then
   begin
     if IsConst(Name) then
@@ -294,7 +333,7 @@ end;
 
 function TGpJsScope.TryGet(const Name: string; out Value: TGpJsValue): Boolean;
 begin
-  if (FBindings <> nil) and FBindings.TryGetValue(Name, Value) then
+  if TryGetLocal(Name, Value) then
     Exit(True);
   if FParent <> nil then
     Exit(FParent.TryGet(Name, Value));
@@ -304,6 +343,12 @@ end;
 
 function TGpJsScope.TryGetLocal(const Name: string; out Value: TGpJsValue): Boolean;
 begin
+  var Binding: TImportBinding;
+  if (FImports <> nil) and FImports.TryGetValue(Name, Binding) then
+  begin
+    Binding.Scope.TryGetLocal(Binding.Name, Value);
+    Exit(True);
+  end;
   Result := (FBindings <> nil) and FBindings.TryGetValue(Name, Value);
   if not Result then
     Value := TGpJsValue.MakeUndefined;
@@ -311,7 +356,8 @@ end;
 
 function TGpJsScope.Has(const Name: string): Boolean;
 begin
-  Result := (FBindings <> nil) and FBindings.ContainsKey(Name);
+  Result := ((FBindings <> nil) and FBindings.ContainsKey(Name)) or
+    ((FImports <> nil) and FImports.ContainsKey(Name));
   if (not Result) and (FParent <> nil) then
     Result := FParent.Has(Name);
 end;
@@ -329,6 +375,8 @@ end;
 
 procedure TGpJsScope.Clear;
 begin
+  if FImports <> nil then
+    FImports.Clear;
   if FBindings <> nil then
     FBindings.Clear;
   if FConstNames <> nil then
@@ -346,6 +394,8 @@ begin
   Result := 0;
   if FBindings <> nil then
     Result := FBindings.Count;
+  if FImports <> nil then
+    Inc(Result, FImports.Count);
 end;
 
 end.
