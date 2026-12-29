@@ -254,7 +254,8 @@ type
     constructor Create(const AFunc: TGpJsFunction; const ACallEnv: IGpJsEnvironment);
     destructor Destroy; override;
     function Suspend(const AValue: TGpJsValue; out ASendValue: TGpJsValue;
-      out AMode: Integer; const AAwaitValue: Boolean = True): Boolean;
+      out AMode: Integer; const AAwaitValue: Boolean = True;
+      const ATracedStack: Boolean = False): Boolean;
     function SuspendResult(const AResultObj: IGpJsObject;
       out ASendValue: TGpJsValue; out AMode: Integer): Boolean;
     function NextCalling(const ASend: TGpJsValue; out AResult: TGpJsValue): Boolean;
@@ -471,7 +472,11 @@ begin
   end;
 end;
 
-function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean; forward;
+function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment;
+  out Value: TGpJsValue; const AAllowCollection: Boolean = False): Boolean; forward;
+function CallWithCollection(const Func: TGpJsFunction;
+  const AThis, ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue; const AAllowCollection: Boolean): Boolean; forward;
 function RunInstanceElements(const Func: TGpJsFunction;
   const AThisObj: IGpJsObject): Boolean; forward;
 
@@ -493,10 +498,21 @@ function PrivateHasBrand(const Env: IGpJsEnvironment; const AReceiver: TGpJsValu
 function BindPattern(const Target: TGpJsNode; const ASrc: TGpJsValue;
   const Env: IGpJsEnvironment; const AIsAssign: Boolean;
   const AIsConst: Boolean = False): Boolean; forward;
+// Propagate permission only after pinning values the caller will use again.
 function ExecStmt(const Node: TGpJsNode; const Env: IGpJsEnvironment;
-  out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment = nil): Boolean; forward;
+  out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment = nil;
+  const AAllowCollection: Boolean = False): Boolean; forward;
 
 type
+  TJsTemporaryRoot = record
+  private
+    FHeap: TGpJsGCHeap;
+    FObject: IGpJsGCObject;
+  public
+    class operator Finalize(var ARoot: TJsTemporaryRoot);
+    procedure Pin(const AHeap: TGpJsGCHeap; const AValue: TGpJsValue);
+  end;
+
   PJsStackFrame = ^TJsStackFrame;
   TJsStackFrame = record
     Func: TGpJsFunction;
@@ -505,6 +521,29 @@ type
 
 threadvar
   GStackFrame: PJsStackFrame;
+
+class operator TJsTemporaryRoot.Finalize(var ARoot: TJsTemporaryRoot);
+begin
+  if ARoot.FObject <> nil then
+    ARoot.FHeap.RemoveRoot(ARoot.FObject);
+end;
+
+procedure TJsTemporaryRoot.Pin(const AHeap: TGpJsGCHeap; const AValue: TGpJsValue);
+begin
+  var Target: IGpJsGCObject;
+  if (AHeap <> nil) and AValue.IsObject then
+    Supports(AValue.ObjectValue, IGpJsGCObject, Target);
+  if Target = FObject then
+    Exit;
+  if FObject <> nil then
+    FHeap.RemoveRoot(FObject);
+  FObject := Target;
+  if FObject <> nil then
+  begin
+    FHeap := AHeap;
+    FHeap.AddRoot(FObject);
+  end;
+end;
 
 function GpJsCaptureStack: string;
 begin
@@ -522,14 +561,14 @@ begin
 end;
 
 function ExecFunctionBody(const Func: TGpJsFunction; const Env: IGpJsEnvironment;
-  out Completion: TGpJsCompletion): Boolean;
+  out Completion: TGpJsCompletion; const AAllowCollection: Boolean = False): Boolean;
 begin
   var Frame: TJsStackFrame;
   Frame.Func := Func;
   Frame.Caller := GStackFrame;
   GStackFrame := @Frame;
   try
-    Result := ExecStmt(Func.Body, Env, Completion);
+    Result := ExecStmt(Func.Body, Env, Completion, nil, AAllowCollection);
   finally
     GStackFrame := Frame.Caller;
   end;
@@ -2587,7 +2626,7 @@ end;
 // any other call gets undefined this (staged; paren-loss of this is not
 // modeled because the AST has no paren node).
 function EvalChainNode(const Node: TGpJsNode; const Env: IGpJsEnvironment;
-  out Value: TGpJsValue): Boolean;
+  out Value: TGpJsValue; const AAllowCollection: Boolean = False): Boolean;
 var
   Segments: TArray<TGpJsNode>;
   Cur, Seg: TGpJsNode;
@@ -2847,7 +2886,10 @@ begin
         if not CallOk then
           Exit;
       end
-      else if not TGpJsEvaluator.CallFunction(FuncObj, ThisVal, Args, ResVal) then
+      // Only the final call can run a safe point; preceding chain
+      // segments may still need untraced expression temporaries.
+      else if not CallWithCollection(FuncObj, ThisVal, TGpJsValue.MakeUndefined,
+        Args, ResVal, AAllowCollection and (I = 0)) then
         Exit;
       Current := ResVal;
       ThisVal := TGpJsValue.MakeUndefined;
@@ -3449,7 +3491,8 @@ begin
   end;
 end;
 
-function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment; out Value: TGpJsValue): Boolean;
+function EvalNode(const Node: TGpJsNode; const Env: IGpJsEnvironment;
+  out Value: TGpJsValue; const AAllowCollection: Boolean): Boolean;
 var
   I, N: Integer;
   Left, Right, Cond, ThenValue, ElseValue, Arg, Last: TGpJsValue;
@@ -3782,7 +3825,7 @@ begin
       end;
     gpJsNodeCall:
       begin
-        if not EvalChainNode(Node, Env, Value) then
+        if not EvalChainNode(Node, Env, Value, AAllowCollection) then
           Exit(False);
       end;
     gpJsNodeNew:
@@ -4142,7 +4185,7 @@ begin
         end
         else
         begin
-          if not Gen.Suspend(YieldSrc, SendVal, Mode) then
+          if not Gen.Suspend(YieldSrc, SendVal, Mode, True, AAllowCollection) then
             Exit(False);
           if Mode = 1 then
           begin
@@ -4612,7 +4655,8 @@ end;
 // ---------- 43.a statement execution (completion records) ----------
 
 function ExecLoop(const Node: TGpJsNode; const Env: IGpJsEnvironment;
-  const ALabel: string; out Completion: TGpJsCompletion): Boolean; forward;
+  const ALabel: string; out Completion: TGpJsCompletion;
+  const AAllowCollection: Boolean): Boolean; forward;
 
 function ThrowString(const AMessage: string): TGpJsCompletion;
 begin
@@ -4622,14 +4666,14 @@ end;
 // Evaluate an expression into a completion: failure becomes a Throw
 // completion carrying a staged string error value (no Error objects yet).
 function EvalToCompletion(const Node: TGpJsNode; const Env: IGpJsEnvironment;
-  out Completion: TGpJsCompletion): Boolean;
+  out Completion: TGpJsCompletion; const AAllowCollection: Boolean = False): Boolean;
 var
   V: TGpJsValue;
   Ok: Boolean;
 begin
   V := TGpJsValue.MakeUndefined;
   try
-    Ok := EvalNode(Node, Env, V);
+    Ok := EvalNode(Node, Env, V, AAllowCollection);
   except
     Ok := False;
   end;
@@ -4702,10 +4746,11 @@ end;
 
 function ExecStmtList(const Children: TArray<TGpJsNode>; const Env: IGpJsEnvironment;
   out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment = nil;
-  const AInstantiated: Boolean = False): Boolean;
+  const AInstantiated: Boolean = False; const AAllowCollection: Boolean = False): Boolean;
 var
   I: Integer;
   C: TGpJsCompletion;
+  CompletionRoot: TJsTemporaryRoot;
 begin
   Completion := TGpJsCompletion.Empty;
   Result := True;
@@ -4722,7 +4767,13 @@ begin
   begin
     if Children[I].Kind = gpJsNodeFunctionDecl then
       Continue;
-    if not ExecStmt(Children[I], Env, C, AVarEnv) then
+    if AAllowCollection then
+    begin
+      var Heap := GpJsCurrentGCHeap;
+      CompletionRoot.Pin(Heap, Completion.Value);
+      Heap.CollectIfNeeded;
+    end;
+    if not ExecStmt(Children[I], Env, C, AVarEnv, AAllowCollection) then
     begin
       Result := False;
       Exit;
@@ -5772,7 +5823,8 @@ begin
 end;
 
 function ExecLoop(const Node: TGpJsNode; const Env: IGpJsEnvironment;
-  const ALabel: string; out Completion: TGpJsCompletion): Boolean;
+  const ALabel: string; out Completion: TGpJsCompletion;
+  const AAllowCollection: Boolean): Boolean;
 var
   C, InitC: TGpJsCompletion;
   Last: TGpJsValue;
@@ -5787,6 +5839,14 @@ var
   IterEnv, ExecEnv: IGpJsEnvironment;
   SrcVal: TGpJsValue;
   Prop: TGpJsProperty;
+  LastRoot, IteratorRoot: TJsTemporaryRoot;
+
+  procedure IterationCheckpoint;
+  begin
+    var Heap := GpJsCurrentGCHeap;
+    LastRoot.Pin(Heap, Last);
+    Heap.CollectIfNeeded;
+  end;
 
 begin
   if (Node.Kind = gpJsNodeForOf) and (Node.Operator = 'await') then
@@ -5803,6 +5863,8 @@ begin
       begin
         while True do
         begin
+          if AAllowCollection then
+            IterationCheckpoint;
           if not EvalToCompletion(Node.Children[0], Env, C) then
             Exit(False);
           if C.Kind <> gpJsCompletionNormal then
@@ -5815,7 +5877,7 @@ begin
             Completion := TGpJsCompletion.Normal(Last);
             Exit;
           end;
-          if not ExecStmt(BodyNode, Env, C) then
+          if not ExecStmt(BodyNode, Env, C, nil, AAllowCollection) then
             Exit(False);
           if C.HasValue then
             Last := C.Value;
@@ -5840,7 +5902,9 @@ begin
       begin
         while True do
         begin
-          if not ExecStmt(BodyNode, Env, C) then
+          if AAllowCollection then
+            IterationCheckpoint;
+          if not ExecStmt(BodyNode, Env, C, nil, AAllowCollection) then
             Exit(False);
           if C.HasValue then
             Last := C.Value;
@@ -5897,6 +5961,8 @@ begin
         end;
         while True do
         begin
+          if AAllowCollection then
+            IterationCheckpoint;
           if Node.Children[1].Kind <> gpJsNodeInvalid then
           begin
             if not EvalToCompletion(Node.Children[1], Env, C) then
@@ -5912,7 +5978,7 @@ begin
               Exit;
             end;
           end;
-          if not ExecStmt(BodyNode, Env, C) then
+          if not ExecStmt(BodyNode, Env, C, nil, AAllowCollection) then
             Exit(False);
           if C.HasValue then
             Last := C.Value;
@@ -5987,8 +6053,12 @@ begin
               Exit;
             end;
             StepCountOf := 0;
+            if AAllowCollection then
+              IteratorRoot.Pin(GpJsCurrentGCHeap, IterValOf);
             while StepCountOf < 1000000 do
             begin
+              if AAllowCollection then
+                IterationCheckpoint;
               if (not IterObjOf.TryGet('next', NextValOf)) or
                 (not TryAsJsFunction(NextValOf, NextFnOf)) then
               begin
@@ -6077,7 +6147,7 @@ begin
                   ExecEnv := IterEnv
                 else
                   ExecEnv := Env;
-                if not ExecStmt(BodyNode, ExecEnv, C) then
+                if not ExecStmt(BodyNode, ExecEnv, C, nil, AAllowCollection) then
                 begin
                   PopEnvRoot(IterEnv);
                   Exit(False);
@@ -6177,8 +6247,13 @@ begin
             Exit;
           end;
         end;
+        // for-in keys are strings. The for-of fallback retains an untraced
+        // snapshot of arbitrary values, so don't collect inside that path.
+        var AllowSnapshotCollection := AAllowCollection and (Node.Kind = gpJsNodeForIn);
         for I := 0 to KeyCount - 1 do
         begin
+          if AllowSnapshotCollection then
+            IterationCheckpoint;
           IterEnv := nil;
           if Node.Children[0].Kind = gpJsNodeVarDecl then
           begin
@@ -6201,7 +6276,7 @@ begin
               ExecEnv := IterEnv
             else
               ExecEnv := Env;
-            if not ExecStmt(BodyNode, ExecEnv, C) then
+            if not ExecStmt(BodyNode, ExecEnv, C, nil, AllowSnapshotCollection) then
             begin
               PopEnvRoot(IterEnv);
               Exit(False);
@@ -6234,7 +6309,8 @@ begin
 end;
 
 function ExecStmt(const Node: TGpJsNode; const Env: IGpJsEnvironment;
-  out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment): Boolean;
+  out Completion: TGpJsCompletion; const AVarEnv: IGpJsEnvironment;
+  const AAllowCollection: Boolean): Boolean;
 var
   C, FC: TGpJsCompletion;
   ChildEnv: IGpJsEnvironment;
@@ -6281,7 +6357,7 @@ begin
           PushEnvRoot(LexEnv);
         Inc(GProgramDepth);
         try
-          Result := ExecStmtList(Node.Children, LexEnv, Completion, VarEnv);
+          Result := ExecStmtList(Node.Children, LexEnv, Completion, VarEnv, False, AAllowCollection);
         finally
           Dec(GProgramDepth);
           if LexEnv <> Env then
@@ -6294,7 +6370,7 @@ begin
         PushEnvRoot(ChildEnv);
         Inc(GBlockDepth);
         try
-          Result := ExecStmtList(Node.Children, ChildEnv, Completion);
+          Result := ExecStmtList(Node.Children, ChildEnv, Completion, nil, False, AAllowCollection);
         finally
           Dec(GBlockDepth);
           PopEnvRoot(ChildEnv);
@@ -6378,9 +6454,9 @@ begin
           Exit;
         end;
         if C.Value.ToBoolean then
-          Result := ExecStmt(Node.Children[1], Env, Completion)
+          Result := ExecStmt(Node.Children[1], Env, Completion, nil, AAllowCollection)
         else if Length(Node.Children) > 2 then
-          Result := ExecStmt(Node.Children[2], Env, Completion)
+          Result := ExecStmt(Node.Children[2], Env, Completion, nil, AAllowCollection)
         else
           Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
         if Result and not Completion.HasValue then
@@ -6390,7 +6466,7 @@ begin
         end;
       end;
     gpJsNodeWhile, gpJsNodeDoWhile, gpJsNodeFor, gpJsNodeForIn, gpJsNodeForOf:
-      Result := ExecLoop(Node, Env, '', Completion);
+      Result := ExecLoop(Node, Env, '', Completion, AAllowCollection);
     gpJsNodeWith:
       begin
         if not EvalToCompletion(Node.Children[0], Env, C) then
@@ -6435,7 +6511,7 @@ begin
       begin
         if Length(Node.Children) > 0 then
         begin
-          if not EvalToCompletion(Node.Children[0], Env, C) then
+          if not EvalToCompletion(Node.Children[0], Env, C, AAllowCollection) then
             Exit(False);
           if C.Kind <> gpJsCompletionNormal then
           begin
@@ -6622,10 +6698,10 @@ begin
         if Length(Node.Children) < 1 then
           Exit(False);
         if IsLoopKind(Node.Children[0].Kind) then
-          Result := ExecLoop(Node.Children[0], Env, Node.Text, Completion)
+          Result := ExecLoop(Node.Children[0], Env, Node.Text, Completion, AAllowCollection)
         else
         begin
-          if not ExecStmt(Node.Children[0], Env, Completion) then
+          if not ExecStmt(Node.Children[0], Env, Completion, nil, AAllowCollection) then
             Exit(False);
           if (Completion.Kind = gpJsCompletionBreak) and (Completion.LabelName = Node.Text) then
             Completion := TGpJsCompletion.Normal(Completion.Value);
@@ -6633,7 +6709,7 @@ begin
       end;
   else
     // Expression statement (any expression node kind).
-    Result := EvalToCompletion(Node, Env, Completion);
+    Result := EvalToCompletion(Node, Env, Completion, AAllowCollection);
   end;
 end;
 
@@ -6656,9 +6732,6 @@ var
 begin
   Value := TGpJsValue.MakeUndefined;
   RootedEnv := False;
-  // 44.c.2: collect only at execution boundaries (no traced locals).
-  if Env <> nil then
-    Env.Heap.CollectIfNeeded;
   Heap := nil;
   if Env <> nil then
     Heap := Env.Heap;
@@ -6669,10 +6742,12 @@ begin
   var PrevStrict: Boolean;
   PushStrictMode(Node.StrictMode, PrevStrict);
   try
-    if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
+    if Heap <> nil then
     begin
       Heap.AddRoot(Env);
       RootedEnv := True;
+      if PrevHeap = nil then
+        Heap.CollectIfNeeded;
     end;
     try
       if not EvalNode(Node, Env, Value) then
@@ -6729,8 +6804,6 @@ begin
       'nil environment', Node.Start, Node.EndPos, Node.Line, Node.Column));
     Exit;
   end;
-  // 44.c.2: collect only at execution boundaries (no traced locals).
-  Env.Heap.CollectIfNeeded;
   Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   var PrevErrVal: TGpJsValue;
@@ -6739,14 +6812,22 @@ begin
   var PrevStrict: Boolean;
   PushStrictMode(Node.StrictMode, PrevStrict);
   try
-    if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
+    var AllowCollection := (Heap <> nil) and (PrevHeap = nil);
+    var ErrorRoot, PreviousErrorRoot: TJsTemporaryRoot;
+    if Heap <> nil then
     begin
       Heap.AddRoot(Env);
       RootedEnv := True;
+      if AllowCollection then
+      begin
+        ErrorRoot.Pin(Heap, GErrorCtorVal);
+        PreviousErrorRoot.Pin(Heap, PrevErrVal);
+        Heap.CollectIfNeeded;
+      end;
     end;
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
-      Ok := ExecStmt(Node, Env, Completion);
+      Ok := ExecStmt(Node, Env, Completion, nil, AllowCollection);
     except
       on E: Exception do
       begin
@@ -6811,8 +6892,6 @@ begin
   Result := False;
   if Env = nil then
     Exit;
-  if GpJsCurrentGCHeap = nil then
-    Env.Heap.CollectIfNeeded;
   Heap := Env.Heap;
   PrevHeap := GpJsPushGCHeap(Heap);
   PushErrorCtorFromEnv(Env, PrevErrVal, PrevErrSet);
@@ -6847,10 +6926,12 @@ begin
         Names.Free;
       end;
     end;
-    if (Heap <> nil) and Heap.IsRegistered(Env.GCSelf) then
+    if Heap <> nil then
     begin
       Heap.AddRoot(Env);
       RootedEnv := True;
+      if PrevHeap = nil then
+        Heap.CollectIfNeeded;
     end;
     try
       Result := ExecStmt(Node, Env, ACompletion);
@@ -7084,17 +7165,23 @@ begin
   PrevErrVal := TGpJsValue.MakeUndefined;
   PrevErrSet := False;
   PrevHeap := GpJsPushGCHeap(FGCHeap);
+  var Heap := FGCHeap;
   PushEnvRoot(CallEnv);
+  if Heap <> nil then
+    Heap.EnterUntracedFrame;
   try
+    var FunctionRoot, ErrorRoot: TJsTemporaryRoot;
     Completion := TGpJsCompletion.Normal(TGpJsValue.MakeUndefined);
     try
       PushErrorCtorFromEnv(CallEnv, PrevErrVal, PrevErrSet);
+      FunctionRoot.Pin(Heap, TGpJsValue.MakeObject(FFunc));
+      ErrorRoot.Pin(Heap, GErrorCtorVal);
       var PrevStrictG: Boolean;
       PushStrictMode(FFunc.Body.StrictMode, PrevStrictG);
       try
         Inc(GFunctionDepth);
         try
-          OkExec := ExecFunctionBody(FFunc, CallEnv, Completion);
+          OkExec := ExecFunctionBody(FFunc, CallEnv, Completion, Heap <> nil);
         finally
           Dec(GFunctionDepth);
         end;
@@ -7133,6 +7220,8 @@ begin
     if CallEnv <> nil then
       CallEnv.Shutdown;
     PopErrorCtor(PrevErrVal, PrevErrSet);
+    if Heap <> nil then
+      Heap.LeaveUntracedFrame;
     GpJsPopGCHeap(PrevHeap);
     GCurrentGenerator := nil;
     FExecuting := False;
@@ -7379,6 +7468,9 @@ begin
   PushErrorCtorFromEnv(CallEnv, PreviousError, HadPreviousError);
   var PreviousStrict: Boolean;
   PushStrictMode(FFunc.Body.StrictMode, PreviousStrict);
+  var Heap := FGCHeap;
+  if Heap <> nil then
+    Heap.EnterUntracedFrame;
   try
     if (FState = 0) and (FRequests.Peek.Mode = 0) then
     begin
@@ -7437,6 +7529,8 @@ begin
     UnrootAsync;
     GCurrentGenerator := nil;
     GCurrentAsync := nil;
+    if Heap <> nil then
+      Heap.LeaveUntracedFrame;
     GpJsPopGCHeap(Previous);
     FAsyncFrame.AsyncSignalDone;
   end;
@@ -7476,6 +7570,9 @@ begin
   PrevErrVal := TGpJsValue.MakeUndefined;
   PrevErrSet := False;
   PrevHeap := GpJsPushGCHeap(FPromise.GCHeap);
+  var Heap := FPromise.GCHeap;
+  if Heap <> nil then
+    Heap.EnterUntracedFrame;
   try
     Prepared := False;
     OkExec := False;
@@ -7562,13 +7659,16 @@ begin
     FModuleBody := Default(TGpJsNode);
     PopErrorCtor(PrevErrVal, PrevErrSet);
     GCurrentAsync := nil;
+    if Heap <> nil then
+      Heap.LeaveUntracedFrame;
     GpJsPopGCHeap(PrevHeap);
     FPromise.AsyncSignalDone;
   end;
 end;
 
 function TGpJsGeneratorObject.Suspend(const AValue: TGpJsValue;
-  out ASendValue: TGpJsValue; out AMode: Integer; const AAwaitValue: Boolean): Boolean;
+  out ASendValue: TGpJsValue; out AMode: Integer;
+  const AAwaitValue, ATracedStack: Boolean): Boolean;
 begin
   if FRequests <> nil then
   begin
@@ -7601,8 +7701,18 @@ begin
   FYieldPassthrough := nil;
   FState := 1;
   FExecuting := False;
-  FYieldEvent.SetEvent;
-  FResumeEvent.WaitFor(INFINITE);
+  // A statement-position yield on an audited path has published its
+  // value and pinned the live temporaries before handing off control.
+  var Heap := GpJsCurrentGCHeap;
+  if ATracedStack then
+    Heap.LeaveUntracedFrame;
+  try
+    FYieldEvent.SetEvent;
+    FResumeEvent.WaitFor(INFINITE);
+  finally
+    if ATracedStack then
+      Heap.EnterUntracedFrame;
+  end;
   ASendValue := FResumeValue;
   AMode := FResumeMode;
   Result := True;
@@ -7760,7 +7870,7 @@ begin
   ACallEnv := nil;
   Result := False;
   try
-    ACallEnv := TGpJsEnvironment.Create(nil, Func.Scope);
+    ACallEnv := TGpJsEnvironment.CreateFrame(nil, Func.Scope);
     if not Func.IsArrow then
     begin
       var ThisVal := AThis;
@@ -7927,6 +8037,13 @@ end;
 class function TGpJsEvaluator.CallWithNewTarget(const Func: TGpJsFunction;
   const AThis, ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
   out AResult: TGpJsValue): Boolean;
+begin
+  Result := CallWithCollection(Func, AThis, ANewTarget, AArgs, AResult, False);
+end;
+
+function CallWithCollection(const Func: TGpJsFunction;
+  const AThis, ANewTarget: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+  out AResult: TGpJsValue; const AAllowCollection: Boolean): Boolean;
 var
   CallEnv: IGpJsEnvironment;
   Completion: TGpJsCompletion;
@@ -8032,7 +8149,17 @@ begin
       try
         Inc(GFunctionDepth);
         try
-          if not ExecFunctionBody(Func, CallEnv, Completion) then
+          var AllowCollection := AAllowCollection and (DeriveHeap <> nil) and
+            (Func.GCHeap = DeriveHeap);
+          var FunctionRoot, ErrorRoot: TJsTemporaryRoot;
+          if AllowCollection then
+          begin
+            FunctionRoot.Pin(DeriveHeap, TGpJsValue.MakeObject(Func));
+            // The caller on an audited path already roots its error constructor.
+            if GErrorCtorVal.ObjectValue <> PrevErrVal.ObjectValue then
+              ErrorRoot.Pin(DeriveHeap, GErrorCtorVal);
+          end;
+          if not ExecFunctionBody(Func, CallEnv, Completion, AllowCollection) then
           begin
             EnsurePendingTypeError('Function execution failed');
             Exit;

@@ -63,6 +63,7 @@ type
     function GetHeap: TGpJsGCHeap;
   public
     constructor Create(ARealm: TGpJsRealm; AParentScope: IGpJsScope = nil);
+    constructor CreateFrame(ARealm: TGpJsRealm; const AParentScope: IGpJsScope);
     // 44.f completion: an environment whose scope IS the given
     // scope (for global eval: declarations land in that scope).
     class function FromScope(const AScope: IGpJsScope): IGpJsEnvironment; static;
@@ -118,6 +119,16 @@ begin
   else
     FScope := TGpJsScope.Create(nil); // realm-less environment: own root scope
   GpJsTryRegisterCurrent(Self);
+end;
+
+constructor TGpJsEnvironment.CreateFrame(ARealm: TGpJsRealm;
+  const AParentScope: IGpJsScope);
+begin
+  inherited Create;
+  FRealm := ARealm;
+  FScope := TGpJsScope.Create(AParentScope);
+  // The frame owns its wrapper; closures retain the traced scope.
+  FGCHeap := FScope.GCHeap;
 end;
 
 procedure TGpJsEnvironment.Shutdown;
@@ -206,7 +217,7 @@ function TGpJsEnvironment.CreateChild: IGpJsEnvironment;
 var
   Child: TGpJsEnvironment;
 begin
-  Child := TGpJsEnvironment.Create(FRealm, FScope);
+  Child := TGpJsEnvironment.CreateFrame(FRealm, FScope);
   Result := Child;
   // Propagate without materializing: the heap this env tree already
   // registered into (realm heap, or a materialized own heap).
@@ -214,13 +225,11 @@ begin
     Child.FInheritedHeap := FGCHeap
   else
     Child.FInheritedHeap := FOwnHeap;
-  // Constructor registration uses the threadvar heap, which is nil
-  // in heap-less direct calls: register into the inherited heap so
-  // the child is pool-owned instead of refcount-0 leaked.
+  // Calls made outside the evaluator may only have an inherited heap.
   if (Child.FInheritedHeap <> nil) and (Child.FScope.GCHeap = nil) then
     Child.FInheritedHeap.Register(Child.FScope);
-  if (Child.FInheritedHeap <> nil) and (Child.GCHeap = nil) then
-    Child.FInheritedHeap.Register(Child);
+  if Child.FGCHeap = nil then
+    Child.FGCHeap := Child.FInheritedHeap;
 end;
 
 function TGpJsEnvironment.TryGet(const Name: string; out Value: TGpJsValue): Boolean;

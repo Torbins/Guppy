@@ -134,12 +134,24 @@ begin
     Realm.Heap.CollectAll;
     Check(Before - Realm.Heap.RegisteredCount >= 2, 'named-FE cycle reclaimed');
 
+    var Child := Env.CreateChild;
+    Check(not Realm.Heap.IsRegistered(Child.GCSelf), 'child wrapper is reference counted');
+    Check(Realm.Heap.IsRegistered(Child.Scope.GCSelf), 'child scope remains traced');
+    Child := nil;
+
     // Dropped block-cycle garbage is reclaimed (no immortal registry
     // keeps block scopes/functions alive any more).
-    ExecOk('var junk; { var jo = {}; jo.self = jo; junk = jo; } junk = undefined;');
-    Before := Realm.Heap.RegisteredCount;
+    ExecOk('var junk; { let jo = {}; jo.self = jo; junk = jo; }');
+    var Junk := TGpJsEvaluator.EvalSource('junk', Env);
+    var JunkObject: IGpJsGCObject;
+    Check(Junk.IsOk and Supports(Junk.Value.ObjectValue, IGpJsGCObject, JunkObject),
+      'block cycle is a GC object');
+    Junk := Default(TGpJsEvalResult);
+    ExecOk('junk = undefined;');
+    Check(Realm.Heap.IsRegistered(JunkObject.GCSelf), 'block cycle pending reclamation');
     Realm.Heap.CollectAll;
-    Check(Before - Realm.Heap.RegisteredCount >= 2, 'block cycle garbage reclaimed');
+    Check(not Realm.Heap.IsRegistered(JunkObject.GCSelf), 'block cycle garbage reclaimed');
+    JunkObject := nil;
     CheckExecNum('2 + 2', 4, 'engine works at end');
   finally
     Realm.Heap.RemoveRoot(Env);

@@ -153,12 +153,20 @@ begin
     Reclaimed := Heap.CollectIfNeeded;
     Check(Reclaimed = 20, 'threshold minor reclaims garbage');
     Check(Heap.YoungCount = 0, 'young drained');
+
+    Root := TGpJsObject.Create;
+    Heap.AddRoot(Root);
+    Heap.OldThreshold := 0;
+    Heap.CollectAll;
+    TGpJsObject.Create;
+    Check(Heap.CollectIfNeeded = 0, 'major collection waits for old generation growth');
+    Check(Heap.YoungCount = 1, 'safe point does not repeat an unnecessary major collection');
   finally
     GpJsPopGCHeap(PrevHeap);
     Heap.Free;
   end;
 
-  // ---- JS level: old->young escape, boundary trigger ----
+  // ---- JS level: old->young escape and interpreter safe points ----
   Realm := TGpJsRealm.Create;
   Env := TGpJsEnvironment.Create(Realm);
   Realm.Heap.Register(Env);
@@ -178,11 +186,35 @@ begin
     CheckExecNum('keep.child === keep.child ? 1 : 0', 1, 'identity intact');
 
     Realm.Heap.YoungThreshold := 16;
-    ExecOk('for (var i = 0; i < 200; i++) { ({v: i}); }');
+    Realm.Heap.CollectAll;
     Before := Realm.Heap.RegisteredCount;
-    CheckExecNum('1', 1, 'boundary execution runs');
-    Check(Realm.Heap.RegisteredCount < Before - 100,
-      'boundary trigger reclaimed loop garbage');
+    ExecOk('function work() { for (var i = 0; i < 200; i++) { ({v: i}); } } work();');
+    Check(Realm.Heap.RegisteredCount < Before + 100,
+      'loop garbage reclaimed within one execution');
+    CheckExecNum('[{v: 42}, work()][0].v', 42,
+      'collection does not run inside an untraced expression');
+    Realm.Heap.YoungThreshold := 0;
+    V := ExecOk('({v: 42}); var waste = {}; var waste = {};');
+    var CompletionObject: IGpJsObject;
+    var PropertyValue: TGpJsValue;
+    Check(Supports(V.ObjectValue, IGpJsObject, CompletionObject) and
+      CompletionObject.TryGet('v', PropertyValue) and (PropertyValue.Number = 42),
+      'statement completion survives collection before the next statement');
+    CompletionObject := nil;
+    V := TGpJsValue.MakeUndefined;
+    Realm.Heap.YoungThreshold := 16;
+    CheckExecNum('var total = 0; for (var item of [{v: 21}, {v: 21}]) ' +
+      '{ work(); total += item.v; } total;', 42, 'iterator survives nested collections');
+    Realm.Heap.CollectAll;
+    Before := Realm.Heap.RegisteredCount;
+    CheckExecNum('function* combinations() { for (var i = 0; i < 4; i++) yield i; } ' +
+      'var count = 0; for (var combination of combinations()) { work(); count++; } count;',
+      4, 'statement-position yields survive automatic collection');
+    Check(Realm.Heap.RegisteredCount < Before + 300,
+      'collection proceeds while audited generator frames are suspended');
+    CheckExecNum('function* suspended() { return [{v: 42}, yield 1][0].v; } ' +
+      'var g = suspended(); g.next(); work(); g.next().value;', 42,
+      'automatic collection defers for an untraced suspended expression');
     CheckExecNum('keep.child.grand === keep.child.grand ? 1 : 0', 1,
       'tenured graph intact after trigger');
   finally

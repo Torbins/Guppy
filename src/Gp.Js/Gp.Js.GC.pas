@@ -54,11 +54,9 @@ type
   // start young, survivors of a minor GC are promoted to the common
   // old pool, and old->young stores recorded through the barrier
   // free functions land in the remembered set that minor GC traces
-  // as extra roots. Collection points are execution boundaries only
-  // (CollectIfNeeded from evaluator entries, or manual calls between
-  // executions): Pascal stack locals cannot be traced precisely, so
-  // collecting mid-expression could detach objects a local still
-  // references — the 44.c.1 pin contract applies.
+  // as extra roots. Collection is limited to audited evaluator safe
+  // points and manual calls between executions: a live stack value
+  // must be pinned before the collector can run.
   TGpJsGCHeap = class
   private
     type
@@ -94,9 +92,12 @@ type
     FOldCount: Integer;
     FYoungThreshold: Integer;
     FOldThreshold: Integer;
+    FLastMajorSurvivors: Integer;
+    FUntracedFrames: Integer;
     procedure RebuildIndex;
     procedure ClearRemembered;
     function CollectInternal(const AMinor: Boolean): Integer;
+    function NeedsMajorCollection: Boolean; inline;
     function GetYoungCount: Integer;
     function GetOldCount: Integer;
     function GetEventLoop: TGpEventLoop;
@@ -122,9 +123,12 @@ type
     // that for the old generation (all survivors become old).
     function CollectYoung: Integer;
     function CollectAll: Integer;
-    // Threshold check used at evaluator entry boundaries: minor GC
+    // Threshold check used at evaluator safe points: minor GC
     // over the young threshold, major GC over the old threshold.
     function CollectIfNeeded: Integer;
+    // Defer automatic GC while a worker has untraced stack values.
+    procedure EnterUntracedFrame;
+    procedure LeaveUntracedFrame;
     // Cooperative execution deadline: SetExecutionDeadline arms it
     // (and clears any sticky timeout), 0 disarms. ExecutionExpired
     // is the evaluator's per-node check: once the tick is reached
@@ -439,15 +443,37 @@ end;
 function TGpJsGCHeap.CollectAll: Integer;
 begin
   Result := CollectInternal(False);
+  FLastMajorSurvivors := FOldCount;
+end;
+
+function TGpJsGCHeap.NeedsMajorCollection: Boolean;
+begin
+  // If the live old generation already exceeds the threshold, require
+  // growth before rescanning it at another interpreter safe point.
+  Result := (FOldCount > FOldThreshold) and
+    (FOldCount - FLastMajorSurvivors > FLastMajorSurvivors div 2);
 end;
 
 function TGpJsGCHeap.CollectIfNeeded: Integer;
 begin
   Result := 0;
+  if ((FYoungCount <= FYoungThreshold) and not NeedsMajorCollection) or
+    (TInterlocked.CompareExchange(FUntracedFrames, 0, 0) <> 0) then
+    Exit;
   if FYoungCount > FYoungThreshold then
     Result := CollectYoung;
-  if FOldCount > FOldThreshold then
+  if NeedsMajorCollection then
     Inc(Result, CollectAll);
+end;
+
+procedure TGpJsGCHeap.EnterUntracedFrame;
+begin
+  TInterlocked.Increment(FUntracedFrames);
+end;
+
+procedure TGpJsGCHeap.LeaveUntracedFrame;
+begin
+  TInterlocked.Decrement(FUntracedFrames);
 end;
 
 procedure TGpJsGCHeap.SetExecutionDeadline(const ADeadlineTick: Int64);
