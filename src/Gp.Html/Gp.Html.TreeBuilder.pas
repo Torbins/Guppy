@@ -25,10 +25,13 @@ type
   public
     // PLAN 23.b: document tree construction with WHATWG insertion modes
     // (staged subset); implied <html>/<head>/<body>; implied end tags.
-    class function Build(const ASource: string; const AScriptingEnabled: Boolean = False): TGpDocument; static;
+    class function Build(const ASource: string; const AScriptingEnabled: Boolean = False;
+      const AAllowDeclarativeShadowRoots: Boolean = True): TGpDocument; static;
+    class procedure ActivateDeclarativeShadowRoots(ARoot: TGpNode); static;
     class function BuildTokens(const ATokens: TArray<TGpHtmlToken>; const AIsFragment: Boolean = False;
       const AFragRootName: string = ''; const AFragRootNS: string = '';
-      const AScriptingEnabled: Boolean = False): TGpDocument; static;
+      const AScriptingEnabled: Boolean = False;
+      const AAllowDeclarativeShadowRoots: Boolean = True): TGpDocument; static;
     // Context-sensitive HTML fragment parsing (24.a): raw-text initial states;
     // in-table / in-select / in-template + in-body insertion modes; synthetic
     // context scaffolding is removed and children are returned in document order.
@@ -264,7 +267,7 @@ function EffParent(const AParent: TGpNode): TGpNode;
 begin
   Result := AParent;
   if AParent is TGpTemplateElement then
-    Result := TGpTemplateElement(AParent).Content;
+    Result := TGpTemplateElement(AParent).ParserContent;
 end;
 
 function AppendNode(const AParent, AChild: TGpNode): TGpNode;
@@ -308,14 +311,8 @@ end;
 function EffectiveChildren(const ANode: TGpNode): TArray<TGpNode>;
 begin
   Result := nil;
-  if ANode is TGpTemplateElement then
-  begin
-    for var C in TGpTemplateElement(ANode).Content.ChildNodes do
-      Result := Result + [C];
-  end
-  else
-    for var C in ANode.ChildNodes do
-      Result := Result + [C];
+  for var C in EffParent(ANode).ChildNodes do
+    Result := Result + [C];
 end;
 
 function FindFirstNamed(const ANode: TGpNode; const AName: string): TGpNode;
@@ -1396,13 +1393,52 @@ begin
     not SameText(Name, 'script') and not SameText(Name, 'template');
 end;
 
-class function TGpHtmlTreeBuilder.Build(const ASource: string; const AScriptingEnabled: Boolean): TGpDocument;
+class procedure TGpHtmlTreeBuilder.ActivateDeclarativeShadowRoots(ARoot: TGpNode);
 begin
-  Result := BuildTokens(TokenizeSource(ASource, AScriptingEnabled), False, '', '', AScriptingEnabled);
+  var Index := 0;
+  while Index < ARoot.ChildCount do
+  begin
+    var Child := ARoot.Child[Index];
+    if Child is TGpTemplateElement then
+    begin
+      var Template := TGpTemplateElement(Child);
+      var Shadow: TGpShadowRoot := nil;
+      if (ARoot is TGpElement) and Template.HasAttributeNS('', 'shadowrootmode') then
+        Shadow := TGpElement(ARoot).AttachDeclarativeShadow(Template);
+      if Shadow <> nil then
+      begin
+        while Template.Content.FirstChild <> nil do
+          Shadow.AppendChild(Template.Content.FirstChild);
+        var Before := Template.PreviousSibling;
+        var After := Template.NextSibling;
+        ARoot.RemoveChild(Template).Free;
+        if (Before is TGpText) and (After is TGpText) then
+        begin
+          Before.Data := Before.Data + After.Data;
+          ARoot.RemoveChild(After).Free;
+        end;
+        ActivateDeclarativeShadowRoots(Shadow);
+        Continue;
+      end
+      else
+        ActivateDeclarativeShadowRoots(Template.Content);
+    end
+    else if Child is TGpElement then
+      ActivateDeclarativeShadowRoots(Child);
+    Inc(Index);
+  end;
+end;
+
+class function TGpHtmlTreeBuilder.Build(const ASource: string; const AScriptingEnabled,
+  AAllowDeclarativeShadowRoots: Boolean): TGpDocument;
+begin
+  Result := BuildTokens(TokenizeSource(ASource, AScriptingEnabled), False, '', '',
+    AScriptingEnabled, AAllowDeclarativeShadowRoots);
 end;
 
 class function TGpHtmlTreeBuilder.BuildTokens(const ATokens: TArray<TGpHtmlToken>; const AIsFragment: Boolean;
-  const AFragRootName: string; const AFragRootNS: string; const AScriptingEnabled: Boolean): TGpDocument;
+  const AFragRootName: string; const AFragRootNS: string;
+  const AScriptingEnabled, AAllowDeclarativeShadowRoots: Boolean): TGpDocument;
 var
   Tokens: TArray<TGpHtmlToken>;
   Document: TGpDocument;
@@ -1410,6 +1446,7 @@ var
   Child, Match: TGpNode;
   Stack: TList<TGpNode>;
   Formatting: TList<TGpNode>;   // PLAN 23.c
+  DeclarativeTemplates: TObjectList<TGpTemplateElement>;
   Mode: TGpHtmlInsertionMode;
   TemplateModes: TList<TGpHtmlInsertionMode>;  // PLAN 23.e: mode saved per open <template> level
   FramesetOk: Boolean;   // WHATWG frameset-ok flag (initially "ok")
@@ -2014,7 +2051,24 @@ var
   begin
     FramesetOk := False;
     TemplateModes.Add(Mode);
-    InsertElement('template', AToken.Attributes, AToken.SelfClosing);
+    var Template := TGpTemplateElement(NewElementWithAttrs('template', HtmlNS, AToken.Attributes));
+    var Host := Top;
+    var Shadow: TGpShadowRoot := nil;
+    if AAllowDeclarativeShadowRoots and not AIsFragment and (Stack.Count > 1) and
+      (Host is TGpElement) and Template.HasAttributeNS('', 'shadowrootmode') then
+      Shadow := TGpElement(Host).AttachDeclarativeShadow(Template);
+    if Shadow <> nil then
+    begin
+      // The template stays on the stack as a scope marker but is never inserted.
+      DeclarativeTemplates.Add(Template);
+      Template.RedirectParserContent(Shadow);
+    end
+    else if FosterParent and IsFosterParentingParent(Host.Name) then
+      FosterParentNode(Template)
+    else
+      AppendNode(Host, Template);
+    Stack.Add(Template);
+    Element := Template;
     InsertMarker;
     Mode := gpHtmlImInTemplate;
   end;
@@ -4204,6 +4258,7 @@ begin
   Formatting := TList<TGpNode>.Create;   // PLAN 23.c
   Mode := gpHtmlImInitial;
   TemplateModes := TList<TGpHtmlInsertionMode>.Create;
+  DeclarativeTemplates := TObjectList<TGpTemplateElement>.Create;
   FramesetOk := True;
   SkipNextLF := False;
   IsQuirks := False;
@@ -4787,11 +4842,13 @@ begin
     Stack.Free;
     Formatting.Free;
     TemplateModes.Free;
+    DeclarativeTemplates.Free;
     raise;
   end;
   Stack.Free;
   Formatting.Free;
   TemplateModes.Free;
+  DeclarativeTemplates.Free;
 end;
 
 end.

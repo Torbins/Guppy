@@ -750,6 +750,8 @@ begin
   begin
     FHeap.Register(Self);
     FHeap.AddRoot(Self);
+    if FDocument <> nil then
+      FDocument.SetSlotEventLoop(FHeap.EventLoop);
   end;
 end;
 
@@ -827,6 +829,8 @@ begin
   if FDisposed then
     Exit;
   FDisposed := True;
+  if FDocument <> nil then
+    FDocument.SetSlotEventLoop(nil);
   for Rec in FListeners do
     if Rec.Target <> nil then
       Rec.Target.RemoveEventListener(Rec.ListenerType, Rec.Listener,
@@ -943,10 +947,16 @@ function TGpJsDomBindingState.ThrowNamed(const AClassName,
   AMsg: string): Boolean;
 var
   ErrVal: TGpJsValue;
+  ErrObj: IGpJsObject;
 begin
   Result := False;
   if MakeNamedError(AClassName, AMsg, ErrVal) then
     GpJsSetPendingThrow(ErrVal)
+  else if MakeNamedError('Error', AMsg, ErrVal) and TryAsObj(ErrVal, ErrObj) then
+  begin
+    DefData(ErrObj, 'name', TGpJsValue.MakeString(AClassName), True, False, True);
+    GpJsSetPendingThrow(ErrVal);
+  end
   else
     GpJsSetPendingThrow(TGpJsValue.MakeString(AMsg));
 end;
@@ -1857,10 +1867,15 @@ begin
     else if N = 'attachShadow' then
     begin
       S := ObjStrProp(ArgAt(AArgs, 0), 'mode', 'open');
-      if S = 'closed' then
-        AResult := WrapNodeInternal(El.AttachShadow(gpShadowClosed))
-      else
-        AResult := WrapNodeInternal(El.AttachShadow(gpShadowOpen));
+      try
+        if S = 'closed' then
+          AResult := WrapNodeInternal(El.AttachShadow(gpShadowClosed))
+        else
+          AResult := WrapNodeInternal(El.AttachShadow(gpShadowOpen));
+      except
+        on E: EGpShadowNotSupported do
+          Exit(ThrowNamed('NotSupportedError', E.Message));
+      end;
     end
     else if N = 'insertAdjacentHTML' then
     begin

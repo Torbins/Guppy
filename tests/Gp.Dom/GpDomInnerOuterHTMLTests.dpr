@@ -271,14 +271,22 @@ begin
     Check(El.InnerHTML = '<tr><td>x</td></tr>', 'template Content.innerHTML context');
   finally Doc.Free; end;
 
-  Doc := TGpDocument.Parse('<body><select id=host></select></body>');
+  Doc := TGpDocument.Parse('<body></body>');
   try
-    var SR := Doc.GetElementById('host').AttachShadow;
-    SR.InnerHTML := '<option>1<option>2';
-    Check(SR.ChildCount = 2, 'shadowRoot(select host).innerHTML option count');
-    Check(SR.InnerHTML = '<option>1</option><option>2</option>',
-      'shadowRoot(select host).innerHTML context');
+    var SR := Doc.Body.AttachShadow;
+    SR.InnerHTML := '<table><tr><td>x</td></tr></table>';
+    Check(SR.InnerHTML = '<table><tbody><tr><td>x</td></tr></tbody></table>',
+      'shadowRoot(body host).innerHTML uses body insertion modes');
   finally Doc.Free; end;
+
+  var Fragment := TGpDocumentFragment.Create;
+  try
+    Fragment.InnerHTML := '<table><tr><td>x</td></tr></table>';
+    Check(Fragment.InnerHTML = '<table><tbody><tr><td>x</td></tr></tbody></table>',
+      'hostless fragment uses a synthetic body context');
+  finally
+    Fragment.Free;
+  end;
 
   Doc := TGpDocument.Create;
   try

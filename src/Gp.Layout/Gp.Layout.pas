@@ -116,6 +116,8 @@ type
     class function SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>; static;
     class procedure ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
     class function BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
+    class procedure AppendStyledBoxes(const AParent: TGpBox; const ATree: TGpStyledTree;
+      const APool: TGpPool<TGpBox>); static;
     class function MakePseudoBox(const ATree: TGpStyledTree; const APseudo: string; const APool: TGpPool<TGpBox>): TGpBox; static;
     class function MakeMarkerBox(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
     class function AcquireBox(const APool: TGpPool<TGpBox>): TGpBox; static;
@@ -211,10 +213,10 @@ begin
   HasParent := False;
   if AElement <> nil then
   begin
-    // Subtree roots keep their DOM ancestors' styles (as
+    // Subtree roots keep their composed ancestors' styles (as
     // ComputedStyleCtx would compute them); descendants reuse the
     // styles computed along the way via BuildInternal.
-    P := AElement.Parent;
+    P := AElement.ComposedParent;
     while (P <> nil) and (P.Kind <> gpNodeElement) do
       P := P.Parent;
     if (P <> nil) and (P.Kind = gpNodeElement) then
@@ -230,8 +232,6 @@ class function TGpStyledTree.BuildInternal(const AElement: TGpElement; const ASh
   const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle;
   const AHasParent: Boolean): TGpStyledTree;
 var
-  N: TGpNode;
-  I: Integer;
   ChildTree: TGpStyledTree;
 begin
   Result := TGpStyledTree.Create;
@@ -245,9 +245,8 @@ begin
     Exit;
   end;
   Result.FStyle := TGpStyle.ComputedStyleFromCtx(AElement, ASheets, AMediaContext, AParentStyle, AHasParent);
-  for I := 0 to AElement.ChildCount - 1 do
+  for var N in AElement.ComposedChildren do
   begin
-    N := AElement.Child[I];
     if N.Kind = gpNodeElement then
     begin
       ChildTree := BuildInternal(TGpElement(N), ASheets, AMediaContext, Result.FStyle, True);
@@ -1020,9 +1019,32 @@ begin
   Result := TGpPointF.Create(Right + Scroll.X, Bottom + Scroll.Y);
 end;
 
+class procedure TGpBox.AppendStyledBoxes(const AParent: TGpBox; const ATree: TGpStyledTree;
+  const APool: TGpPool<TGpBox>);
+begin
+  if (ATree.Element <> nil) and ATree.Element.IsSlotElement and
+    SameText(ATree.Style.GetPropertyValue('display'), 'contents') then
+  begin
+    var Pseudo := MakePseudoBox(ATree, 'before', APool);
+    if Pseudo <> nil then
+      AParent.BaseAddChild(Pseudo);
+    for var I := 0 to ATree.ChildCount - 1 do
+      AppendStyledBoxes(AParent, ATree.Child(I), APool);
+    Pseudo := MakePseudoBox(ATree, 'after', APool);
+    if Pseudo <> nil then
+      AParent.BaseAddChild(Pseudo);
+    Exit;
+  end;
+  var Box := BuildBoxInternal(ATree, APool);
+  if Box.Kind = gpBoxNone then
+    ReleaseBox(APool, Box)
+  else
+    AParent.BaseAddChild(Box);
+end;
+
 class function TGpBox.BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox;
 var
-  B, ChildBox, GenBox: TGpBox;
+  B, GenBox: TGpBox;
   I: Integer;
 begin
   B := AcquireBox(APool);
@@ -1059,15 +1081,7 @@ begin
       B.BaseAddChild(GenBox);
   end;
   for I := 0 to ATree.ChildCount - 1 do
-  begin
-    ChildBox := BuildBoxInternal(ATree.Child(I), APool);
-    if ChildBox.FKind = gpBoxNone then
-    begin
-      ReleaseBox(APool, ChildBox); // prune display:none subtree root
-      Continue;
-    end;
-    B.BaseAddChild(ChildBox);
-  end;
+    AppendStyledBoxes(B, ATree.Child(I), APool);
   GenBox := MakePseudoBox(ATree, 'after', APool);
   if GenBox <> nil then
     B.BaseAddChild(GenBox);

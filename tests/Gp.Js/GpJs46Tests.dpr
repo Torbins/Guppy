@@ -418,6 +418,24 @@ begin
     CheckBool('window.dispatchEvent(new Event(''load''))', True,
       'window dispatchEvent');
 
+    ExecOk('var shadowHost25 = document.createElement(''div'');' +
+      ' document.body.appendChild(shadowHost25);' +
+      ' var root25 = shadowHost25.attachShadow({mode: ''open''});' +
+      ' root25.innerHTML = ''<slot></slot>'';' +
+      ' var log25 = ''''; var sync25;' +
+      ' root25.addEventListener(''slotchange'', function() { log25 += ''slot''; });' +
+      ' shadowHost25.appendChild(document.createTextNode(''first''));' +
+      ' var observer25 = new MutationObserver(function() { log25 += ''observer,''; });' +
+      ' observer25.observe(shadowHost25, {childList: true});' +
+      ' shadowHost25.appendChild(document.createTextNode(''second''));' +
+      ' sync25 = log25;');
+    CheckStr('sync25', '', 'slotchange waits for realm microtasks');
+    CheckStr('log25', 'observer,slot', 'mutation observers deliver before batched slotchange');
+    CheckBool('(function() { try { shadowHost25.attachShadow({mode: ''open''}); }' +
+      ' catch (e) { return e.name === ''NotSupportedError''; } return false; })()',
+      True, 'second attachShadow throws through JS');
+    ExecOk('observer25.disconnect();');
+
     // ---- navigator / location / history ----
     CheckBool('navigator.userAgent.length > 0', True, 'navigator userAgent');
     CheckStr('navigator.platform', 'Win64', 'navigator platform');

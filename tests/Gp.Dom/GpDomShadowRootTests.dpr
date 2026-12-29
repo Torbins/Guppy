@@ -44,6 +44,17 @@ begin
   if not Condition then begin Writeln('FAIL ', Name); Halt(1); end;
 end;
 
+procedure CheckAttachRejected(Host: TGpElement; Mode: TGpShadowRootMode; const Name: string);
+begin
+  try
+    Host.AttachShadow(Mode);
+  except
+    on EGpShadowNotSupported do
+      Exit;
+  end;
+  Check(False, Name);
+end;
+
 var
   Doc: TGpDocument;
   Host, Inner: TGpElement;
@@ -65,8 +76,7 @@ begin
     Check(SR.Kind = gpNodeDocumentFragment, 'shadow root is fragment');
     Check(Host.ShadowRoot = SR, 'shadowRoot accessible');
 
-    // idempotent (staged: the spec throws NotSupportedError on re-attach)
-    Check(Host.AttachShadow = SR, 'attachShadow idempotent');
+    CheckAttachRejected(Host, gpShadowOpen, 'second imperative attach throws');
     Check(SR.Host = Host, 'shadow host');
     Check(SR.Mode = gpShadowOpen, 'shadow mode open by default');
     Check(SR.SlotAssignment = gpSlotAssignmentAutomatic, 'slot assignment automatic by default');
@@ -83,7 +93,6 @@ begin
     Check(SR.TextContent = 'shadow', 'shadow text');
     // shadow content not searched by document queries (fragment not in light tree)
     Check(Length(Doc.QuerySelectorAll('span')) = 1, 'document sees only light span');
-    Check(Length(Doc.QuerySelectorAll('span')) = 1, 'light count');
     // shadow root queryable directly
     Check(TGpDom.QuerySelector(SR, 'span') <> nil, 'shadow query');
   finally
@@ -114,10 +123,15 @@ begin
     Check(Host.Child[3].AssignedSlot = nil, 'comment has no assigned slot');
     Check(Doc.GetElementById('s1').Matches('::slotted(span)'), '::slotted(span) matches');
     Check(not Doc.GetElementById('s1').Matches('::slotted(b)'), '::slotted(b) no match');
-    Check(Host.Matches(':host'), 'host matches :host');
-    Check(Host.Matches(':host(div)'), 'host matches :host(div)');
-    Check(not Host.Matches(':host(span)'), 'host does not match :host(span)');
+    Check(not Host.Matches(':host'), 'matches uses document scope');
+    Check(Doc.QuerySelector(':host > span') = nil, 'document query cannot match :host');
+    Check(Length(Doc.QuerySelectorAll(':is(:host, #s1)')) = 1, 'document query scopes nested :host');
+    Check(SR.QuerySelector(':host(div) > slot') = Named, 'shadow query matches host ancestor');
+    Check(SR.QuerySelector(':host(span) > slot') = nil, 'shadow query filters host');
+    Check(SR.QuerySelector('div > slot') = nil, 'shadow host is featureless');
+    Check(SR.QuerySelector(':host') = nil, 'shadow query cannot return the host');
 
+    GpDefaultEventLoop.RunMicrotasks;
     var NamedChanges := 0;
     var DefChanges := 0;
     Named.AddEventListener('slotchange',
@@ -127,21 +141,27 @@ begin
     var Extra := Doc.CreateElement('span');
     Extra.SetAttribute('slot', 'a');
     Host.AppendChild(Extra);
-    Check(NamedChanges = 1, 'slotchange on named append');
-    Check(DefChanges = 0, 'no slotchange on default for named append');
     Host.AppendChild(Doc.CreateTextNode('more'));
-    Check(NamedChanges = 1, 'no named slotchange for text append');
-    Check(DefChanges = 1, 'slotchange on default text append');
     Host.RemoveChild(Extra);
-    Check(NamedChanges = 2, 'slotchange on named remove');
     Extra.Free;
     Doc.GetElementById('s2').SetAttribute('slot', 'a');
-    Check(NamedChanges = 3, 'slotchange on slot attr change');
+    Check((NamedChanges = 0) and (DefChanges = 0), 'no synchronous slotchange');
     Check(Length(SlotB.AssignedNodes()) = 0, 'slot b emptied by attr change');
     Check(Length(Named.AssignedNodes()) = 2, 'named slot gained s2');
+    GpDefaultEventLoop.RunMicrotasks;
+    Check((NamedChanges = 1) and (DefChanges = 1), 'one event per signaled slot');
+    var FallbackChanges := 0;
+    Missing.AddEventListener('slotchange',
+      procedure(const AEvent: TGpEvent) begin Inc(FallbackChanges); end);
+    Missing.AppendChild(Doc.CreateTextNode('fallback'));
+    Check(FallbackChanges = 0, 'fallback signals asynchronously');
+    GpDefaultEventLoop.RunMicrotasks;
+    Check(FallbackChanges = 1, 'fallback signals when unassigned');
+    Host.AppendChild(Doc.CreateTextNode('pending on destruction'));
   finally
     Doc.Free;
   end;
+  GpDefaultEventLoop.RunMicrotasks;
 
   // ---- 25.f: flattened assignment through a nested slot ----
   Doc := TGpDocument.Parse('<body><div id=h1><span id=leaf slot="a">leaf</span></div></body>');
@@ -175,7 +195,7 @@ begin
     Check(Doc.GetElementById('x').AssignedSlot = nil, 'closed assignedSlot gated');
     Check(Doc.GetElementById('x').HasAssignedSlot, 'closed hasAssignedSlot');
     Check(Length((SRC.Child[0] as TGpElement).AssignedNodes()) = 1, 'closed slot assignedNodes');
-    Check(HostC.Matches(':host'), 'closed host still matches :host');
+    Check(SRC.QuerySelector(':host > slot') <> nil, 'closed root uses its host as scope');
   finally
     Doc.Free;
   end;
@@ -197,6 +217,10 @@ begin
     Check(Doc.GetElementById('y').AssignedSlot = SlotM, 'manual assigned y');
     SlotM.AssignSlotNodes([]);
     Check(Length(SlotM.AssignedNodes()) = 0, 'manual assign empty clears');
+    var Manual := Doc.GetElementById('y');
+    SlotM.AssignSlotNodes([Manual]);
+    HostM.RemoveChild(Manual).Free;
+    Check(Length(SlotM.AssignedNodes()) = 0, 'freed manual assignee forgotten');
   finally
     Doc.Free;
   end;
@@ -205,10 +229,11 @@ begin
   Doc := TGpDocument.Parse('<body><div class="outer"><div id=h></div></div></body>');
   try
     var HostH := Doc.GetElementById('h');
-    HostH.AttachShadow;
-    Check(HostH.Matches(':host-context(.outer)'), ':host-context ancestor');
-    Check(HostH.Matches(':host-context(div)'), ':host-context self');
-    Check(not HostH.Matches(':host-context(.nope)'), ':host-context no match');
+    var ContextRoot := HostH.AttachShadow;
+    ContextRoot.InnerHTML := '<i></i>';
+    Check(ContextRoot.QuerySelector(':host-context(.outer) i') <> nil, ':host-context ancestor');
+    Check(ContextRoot.QuerySelector(':host-context(div) i') <> nil, ':host-context self');
+    Check(ContextRoot.QuerySelector(':host-context(.nope) i') = nil, ':host-context no match');
     var Spec: TGpCssSpecificity;
     Spec := TGpCss.SpecificityOf(TGpCss.ParseSelectorList(':host')[0]);
     Check((Spec.A = 0) and (Spec.B = 1) and (Spec.C = 0), ':host specificity');
@@ -218,6 +243,84 @@ begin
     Check((Spec.A = 0) and (Spec.B = 0) and (Spec.C = 2), '::slotted(span) specificity');
     Spec := TGpCss.SpecificityOf(TGpCss.ParseSelectorList('::slotted(.a)')[0]);
     Check((Spec.A = 0) and (Spec.B = 1) and (Spec.C = 1), '::slotted(.a) specificity');
+  finally
+    Doc.Free;
+  end;
+
+  Doc := TGpDocument.Parse('<x-card id=h><template shadowrootmode=OPEN shadowrootserializable ' +
+    'shadowrootclonable shadowrootdelegatesfocus shadowrootslotassignment=manual>' +
+    '<div id=nested><template shadowrootmode=closed shadowrootserializable><b>nested</b></template></div>' +
+    '</template><template shadowrootmode=open>duplicate</template><span>light</span></x-card>' +
+    '<button id=invalid><template shadowrootmode=open>inert</template></button>' +
+    '<x-invalid id=mode><template shadowrootmode=invalid>inert</template></x-invalid>' +
+    '<svg id=foreign></svg><font-face id=reserved></font-face>');
+  try
+    Host := Doc.GetElementById('h');
+    SR := Host.ShadowRoot;
+    Check((SR <> nil) and SR.Serializable and SR.Clonable and SR.DelegatesFocus, 'declarative flags');
+    Check(SR.SlotAssignment = gpSlotAssignmentManual, 'declarative slot mode');
+    Check((Host.ChildCount = 2) and (Host.FirstChild is TGpTemplateElement), 'first template consumed');
+    Inner := SR.GetElementById('nested');
+    Check((Inner <> nil) and Inner.HasShadowRoot and (Inner.ShadowRoot = nil), 'nested closed root');
+    Check(Inner.OwnerDocument = Doc, 'declarative owner document');
+    Check(Pos('shadowrootmode="closed"', Host.GetHTML(True)) > 0, 'getHTML includes nested closed root');
+    Check(Host.GetHTML(False, [SR]).StartsWith('<template shadowrootmode="open"'),
+      'getHTML includes an explicitly selected root');
+    Check(Pos('nested', Host.GetHTML()) = 0, 'getHTML defaults to light markup');
+    Check(Pos('nested', Host.OuterHTML) = 0, 'outerHTML excludes shadow trees');
+    var Clone := Host.Clone(True) as TGpElement;
+    try
+      Check(Clone.ShadowRoot.GetElementById('nested') <> nil, 'clonable root copied');
+    finally
+      Clone.Free;
+    end;
+    CheckAttachRejected(Host, gpShadowClosed, 'declarative mode mismatch throws');
+    Check((Host.AttachShadow = SR) and (SR.ChildCount = 0), 'same-mode attach reuses and empties root');
+    CheckAttachRejected(Host, gpShadowOpen, 'reclaimed root rejects another attach');
+    CheckAttachRejected(Doc.GetElementById('invalid'), gpShadowOpen, 'disallowed HTML tag');
+    CheckAttachRejected(Doc.GetElementById('foreign'), gpShadowOpen, 'foreign namespace');
+    var NullNS := Doc.CreateElementNS('', 'div');
+    try
+      CheckAttachRejected(NullNS, gpShadowOpen, 'explicit null namespace is not HTML');
+    finally
+      NullNS.Free;
+    end;
+    CheckAttachRejected(Doc.GetElementById('reserved'), gpShadowOpen, 'reserved custom element name');
+    Check(Doc.GetElementById('invalid').FirstChild is TGpTemplateElement, 'invalid host keeps template');
+    Check(not Doc.GetElementById('mode').HasShadowRoot, 'invalid mode keeps template');
+
+    const Markup = '<div id=fragment-host>left<template shadowrootmode=open><b>inside</b></template>right</div>';
+    Host.InnerHTML := Markup;
+    Check(not Host.FirstElementChild.HasShadowRoot, 'innerHTML disables declarative roots');
+    Host.SetHTMLUnsafe(Markup);
+    Check(Host.FirstElementChild.ShadowRoot.InnerHTML = '<b>inside</b>', 'setHTMLUnsafe enables roots');
+    Check(Host.FirstElementChild.ChildCount = 1, 'fragment light text coalesced across template');
+    Check(Host.FirstElementChild.ShadowRoot.FirstChild.OwnerDocument = Doc, 'fragment shadow adoption');
+    Host.SetHTMLUnsafe('<template shadowrootmode=open>top-level</template>');
+    Check(Host.FirstChild is TGpTemplateElement, 'top-level fragment template stays inert');
+  finally
+    Doc.Free;
+  end;
+  GpDefaultEventLoop.RunMicrotasks;
+
+  Doc := TGpDocument.Parse('<div id=h>left<template shadowrootmode=closed shadowrootserializable>' +
+    '<script>unsafe()</script><b>safe</b></template>right</div>');
+  try
+    Host := Doc.GetElementById('h');
+    Check(Host.ChildCount = 1, 'document parser leaves no text boundary at the template');
+    GpDefaultSanitizer.Sanitize(Doc, True);
+    Check(Pos('<script', Host.GetHTML(True)) = 0, 'sanitizer visits an existing closed root');
+    Check(Pos('<b>safe</b>', Host.GetHTML(True)) > 0, 'sanitizer preserves safe closed content');
+    var Sanitizer: TGpSanitizer;
+    Check(TGpSanitizer.TryCreate(Default(TGpSanitizerConfig), Sanitizer), 'valid sanitizer config');
+    try
+      Host.SetHTML('<div><template shadowrootmode=open><script>unsafe()</script><b>safe</b></template></div>',
+        Sanitizer);
+      Check(Host.FirstElementChild.ShadowRoot.InnerHTML = '<b>safe</b>',
+        'safe fragment sanitizes contents before attaching the root');
+    finally
+      Sanitizer.Free;
+    end;
   finally
     Doc.Free;
   end;

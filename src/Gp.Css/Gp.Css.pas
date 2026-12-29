@@ -791,8 +791,10 @@ type
     // matches nothing for :scope). The unscoped forms use the element
     // itself as scope (matches() semantics).
     class function MatchesScope(const AElement: TGpElement; const ASelectorText: string; const AScope: TGpElement): Boolean; static;
-    class function MatchesComplexScope(const AElement: TGpElement; const Sel: TGpCssComplexSelector; const AScope: TGpElement): Boolean; static;
-    class function MatchesListScope(const AElement: TGpElement; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean; static;
+    class function MatchesComplexScope(const AElement: TGpElement; const Sel: TGpCssComplexSelector;
+      const AScope: TGpElement; const AShadowHost: TGpElement = nil): Boolean; static;
+    class function MatchesListScope(const AElement: TGpElement; const Sels: TGpCssSelectorList;
+      const AScope: TGpElement; const AShadowHost: TGpElement = nil): Boolean; static;
 
     // Selector invalidation snapshot (31.d): match results for a subtree
     // at one point in time; see InvalidatedElements.
@@ -1025,7 +1027,7 @@ begin
   Text := LoadUAResourceText;
   if Text = '' then
     Text := GUAStyleSheetFallback;
-  Sheet := ParseStyleSheet(Text);
+  Sheet := ParseStyleSheet(Text + ' slot{display:contents}');
   Sheet.Origin := gpCssOriginUA;
   if TInterlocked.CompareExchange<TGpCssStyleSheet>(GUASheet, Sheet, nil) <> nil then
     Sheet.Free;
@@ -6788,7 +6790,8 @@ begin
   end;
 end;
 
-function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector; const AScope: TGpElement): Boolean;
+function MatchSimple(const E: TGpElement; const S: TGpCssSimpleSelector;
+  const AScope, AShadowHost: TGpElement): Boolean;
 var
   AttrVal, WantVal: string;
   Parts: TArray<string>;
@@ -6903,17 +6906,17 @@ begin
         else if S.Name = 'not' then
         begin
           Result := True;
-          if TGpCss.MatchesListScope(E, Nested, AScope) then
+          if TGpCss.MatchesListScope(E, Nested, AScope, AShadowHost) then
             Result := False;
         end
         else if (S.Name = 'is') or (S.Name = 'where') then
-          Result := TGpCss.MatchesListScope(E, Nested, AScope)
+          Result := TGpCss.MatchesListScope(E, Nested, AScope, AShadowHost)
         else if S.Name = 'has' then
           Result := MatchHas(E, S.Arg)
         else if S.Name = 'host' then
-          Result := E.HasShadowRoot and ((S.Arg = '') or MatchArgCompound(E, S.Arg, AScope))
+          Result := (E = AShadowHost) and ((S.Arg = '') or MatchArgCompound(E, S.Arg, AScope))
         else if S.Name = 'host-context' then
-          Result := E.HasShadowRoot and MatchHostContext(E, S.Arg, AScope)
+          Result := (E = AShadowHost) and MatchHostContext(E, S.Arg, AScope)
         // ---- element state (31.a) ----
         else if S.Name = 'scope' then
           Result := (AScope <> nil) and (E = AScope)
@@ -7026,7 +7029,8 @@ begin
   end;
 end;
 
-function MatchCompound(const E: TGpElement; const C: TGpCssCompoundSelector; const AScope: TGpElement): Boolean;
+function MatchCompound(const E: TGpElement; const C: TGpCssCompoundSelector;
+  const AScope, AShadowHost: TGpElement): Boolean;
 var
   I: Integer;
 begin
@@ -7034,12 +7038,20 @@ begin
   if E = nil then
     Exit;
   for I := 0 to High(C.Simples) do
-    if not MatchSimple(E, C.Simples[I], AScope) then
+  begin
+    var S := C.Simples[I];
+    if (E = AShadowHost) and ((S.Kind <> gpCssSimplePseudoClass) or
+      ((S.Name <> 'host') and (S.Name <> 'host-context') and
+       (S.Name <> 'is') and (S.Name <> 'where'))) then
       Exit;
+    if not MatchSimple(E, S, AScope, AShadowHost) then
+      Exit;
+  end;
   Result := True;
 end;
 
-function MatchComplexFrom(const E: TGpElement; const Sel: TGpCssComplexSelector; const Idx: Integer; const AScope: TGpElement): Boolean;
+function MatchComplexFrom(const E: TGpElement; const Sel: TGpCssComplexSelector;
+  const Idx: Integer; const AScope, AShadowHost: TGpElement): Boolean;
 var
   Comb: TGpCssCombinator;
   ParentEl, Prev: TGpElement;
@@ -7052,20 +7064,24 @@ begin
     Exit;
   if (Idx < 0) or (Idx >= Length(Sel.Compounds)) then
     Exit;
-  if not MatchCompound(E, Sel.Compounds[Idx], AScope) then
+  if not MatchCompound(E, Sel.Compounds[Idx], AScope, AShadowHost) then
     Exit;
   if Idx = 0 then
     Exit(True);
+  if E = AShadowHost then
+    Exit;
   Comb := Sel.Compounds[Idx].Combinator;
   case Comb of
     gpCssCombChild:
       begin
         ParentEl := nil;
         if (E.Parent <> nil) and (E.Parent.Kind = gpNodeElement) then
-          ParentEl := TGpElement(E.Parent);
+          ParentEl := TGpElement(E.Parent)
+        else if (E.Parent is TGpShadowRoot) and (TGpShadowRoot(E.Parent).Host = AShadowHost) then
+          ParentEl := AShadowHost;
         if ParentEl = nil then
           Exit;
-        Exit(MatchComplexFrom(ParentEl, Sel, Idx - 1, AScope));
+        Exit(MatchComplexFrom(ParentEl, Sel, Idx - 1, AScope, AShadowHost));
       end;
     gpCssCombDescendant:
       begin
@@ -7074,9 +7090,11 @@ begin
         begin
           if P.Kind = gpNodeElement then
           begin
-            if MatchComplexFrom(TGpElement(P), Sel, Idx - 1, AScope) then
+            if MatchComplexFrom(TGpElement(P), Sel, Idx - 1, AScope, AShadowHost) then
               Exit(True);
           end;
+          if (P is TGpShadowRoot) and (TGpShadowRoot(P).Host = AShadowHost) then
+            Exit(MatchComplexFrom(AShadowHost, Sel, Idx - 1, AScope, AShadowHost));
           P := P.Parent;
         end;
       end;
@@ -7085,23 +7103,24 @@ begin
         Prev := PrevSiblingElement(E);
         if Prev = nil then
           Exit;
-        Exit(MatchComplexFrom(Prev, Sel, Idx - 1, AScope));
+        Exit(MatchComplexFrom(Prev, Sel, Idx - 1, AScope, AShadowHost));
       end;
     gpCssCombSubsequentSibling:
       begin
         Prevs := PrevSiblingElements(E);
         for I := 0 to High(Prevs) do
-          if MatchComplexFrom(Prevs[I], Sel, Idx - 1, AScope) then
+          if MatchComplexFrom(Prevs[I], Sel, Idx - 1, AScope, AShadowHost) then
             Exit(True);
       end;
   end;
 end;
 
-class function TGpCss.MatchesComplexScope(const AElement: TGpElement; const Sel: TGpCssComplexSelector; const AScope: TGpElement): Boolean;
+class function TGpCss.MatchesComplexScope(const AElement: TGpElement; const Sel: TGpCssComplexSelector;
+  const AScope, AShadowHost: TGpElement): Boolean;
 begin
   if Length(Sel.Compounds) = 0 then
     Exit(False);
-  Result := MatchComplexFrom(AElement, Sel, High(Sel.Compounds), AScope);
+  Result := MatchComplexFrom(AElement, Sel, High(Sel.Compounds), AScope, AShadowHost);
 end;
 
 class function TGpCss.MatchesComplex(const AElement: TGpElement; const Sel: TGpCssComplexSelector): Boolean;
@@ -7109,13 +7128,14 @@ begin
   Result := MatchesComplexScope(AElement, Sel, AElement);
 end;
 
-class function TGpCss.MatchesListScope(const AElement: TGpElement; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean;
+class function TGpCss.MatchesListScope(const AElement: TGpElement; const Sels: TGpCssSelectorList;
+  const AScope, AShadowHost: TGpElement): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   for I := 0 to High(Sels) do
-    if MatchesComplexScope(AElement, Sels[I], AScope) then
+    if MatchesComplexScope(AElement, Sels[I], AScope, AShadowHost) then
       Exit(True);
 end;
 

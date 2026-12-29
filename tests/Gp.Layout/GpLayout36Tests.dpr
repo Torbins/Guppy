@@ -139,6 +139,32 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
 
+  Doc := TGpDocument.Parse('<div id=host style="display:flex">' +
+    '<template shadowrootmode=closed><div id=before></div>' +
+    '<slot name=shown style="font-size:25px"><b id=suppressed>fallback</b></slot>' +
+    '<slot name=missing><b id=fallback>visible</b></slot></template>' +
+    '<span id=hidden>hidden</span><span id=shown slot=shown>shown</span></div>');
+  try
+    var Host := Doc.GetElementById('host');
+    Styled := TGpStyledTree.BuildDefault(Host, [TGpCss.UAStyleSheet]);
+    try
+      Root := TGpBox.BuildFrom(Styled);
+      try
+        Check(Root.ChildCount = 3, 'shadow flex has three composed children');
+        Check(Root.Child(0).Element.Id = 'before', 'shadow child renders first');
+        Check(Root.Child(1).SourceNode = Doc.GetElementById('shown'), 'slot distributes the original DOM node');
+        Check(Root.Child(1).Style.GetPropertyValue('font-size') = '25px', 'assigned node inherits from slot');
+        Check(Root.Child(2).Element.Id = 'fallback', 'empty slot renders fallback');
+      finally
+        Root.Free;
+      end;
+    finally
+      Styled.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   // ---- 36.a: anonymous block wrapping + whitespace-only handling ----
   Root := BoxFromHtml(
     '<div id="root"><div class="b">block</div>   <span>inline</span> tail <div class="b">block2</div>   </div>',

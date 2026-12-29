@@ -43,6 +43,11 @@ type
 
   TGpEventTarget = class;
 
+  TGpEventPathEntry = record
+    Target: TGpEventTarget;
+    ClosedRoots: TArray<TObject>;
+  end;
+
   // Event constructor init dictionary (28.b).
   TGpEventInit = record
     Bubbles: Boolean;
@@ -65,7 +70,7 @@ type
     FImmediatePropagationStopped: Boolean;
     FInPassive: Boolean;
     FIsTrusted: Boolean;
-    FPath: TArray<TObject>;
+    FPath: TArray<TGpEventPathEntry>;
     FTimeStamp: UInt64;
     procedure InitFields(const AType: string; ABubbles, ACancelable, AComposed: Boolean);
     function GetTarget: TObject;
@@ -86,7 +91,7 @@ type
     procedure MarkTrusted;
     // reset for redispatch
     procedure Reset(const ANewTarget: TObject);
-    function ComposedPath: TArray<TObject>; // raw invocation path, target -> root/window
+    function ComposedPath: TArray<TObject>;
     // ---- W3 ----
     function GetCancelBubble: Boolean;
     procedure SetCancelBubble(const AValue: Boolean);
@@ -969,9 +974,9 @@ type
     // Target-only dispatch skips both ancestor phases. False if default is canceled.
     function DispatchEvent(const AEvent: TGpEvent; ATargetOnly: Boolean = False): Boolean;
     function ParentEventTarget: TGpEventTarget; virtual;
-    // Event-aware parent in the dispatch path: shadow roots cross to
-    // their host only for composed events (28.c). Default: ParentEventTarget.
+    // Event-aware parent during path construction (before invoking listeners).
     function ParentEventTargetForEvent(AEvent: TGpEvent): TGpEventTarget; virtual;
+    function ClosedEventRoots: TArray<TObject>; virtual;
     // Window target appended at the top of the path (28.d); only
     // document-rooted trees (Gp.Dom) supply one. Default nil.
     function WindowEventTarget: TGpEventTarget; virtual;
@@ -1089,7 +1094,13 @@ function TGpEvent.AdjustForCurrentTarget(AObject: TObject): TObject;
 begin
   Result := AObject;
   if (AObject <> nil) and (FCurrentTarget is TGpEventTarget) then
-    Result := TGpEventTarget(FCurrentTarget).AdjustEventTarget(AObject);
+  begin
+    var Observer := TGpEventTarget(FCurrentTarget);
+    if (Observer is TGpWindowEventTarget) and (Length(FPath) > 1) and
+      (FPath[High(FPath)].Target = Observer) then
+      Observer := FPath[High(FPath) - 1].Target;
+    Result := Observer.AdjustEventTarget(AObject);
+  end;
 end;
 
 function TGpEvent.GetTarget: TObject;
@@ -1127,7 +1138,43 @@ end;
 
 function TGpEvent.ComposedPath: TArray<TObject>;
 begin
-  Result := FPath;
+  Result := nil;
+  if FCurrentTarget = nil then
+    Exit;
+  var CurrentRoots: TArray<TObject> := nil;
+  for var Entry in FPath do
+    if Entry.Target = FCurrentTarget then
+    begin
+      CurrentRoots := Entry.ClosedRoots;
+      Break;
+    end;
+  SetLength(Result, Length(FPath));
+  var Count := 0;
+  for var Entry in FPath do
+  begin
+    var Visible := True;
+    for var ClosedRoot in Entry.ClosedRoots do
+    begin
+      var Inside := False;
+      for var CurrentRoot in CurrentRoots do
+        if CurrentRoot = ClosedRoot then
+        begin
+          Inside := True;
+          Break;
+        end;
+      if not Inside then
+      begin
+        Visible := False;
+        Break;
+      end;
+    end;
+    if Visible then
+    begin
+      Result[Count] := Entry.Target;
+      Inc(Count);
+    end;
+  end;
+  SetLength(Result, Count);
 end;
 
 procedure TGpEvent.Reset(const ANewTarget: TObject);
@@ -1694,6 +1741,14 @@ begin
   Result := ParentEventTarget;
 end;
 
+function TGpEventTarget.ClosedEventRoots: TArray<TObject>;
+begin
+  Result := nil;
+  var Parent := ParentEventTarget;
+  if Parent <> nil then
+    Result := Parent.ClosedEventRoots;
+end;
+
 function TGpEventTarget.WindowEventTarget: TGpEventTarget;
 begin
   Result := nil;
@@ -1765,62 +1820,52 @@ begin
 end;
 
 function TGpEventTarget.DispatchEvent(const AEvent: TGpEvent; ATargetOnly: Boolean): Boolean;
-var
-  Path: TArray<TGpEventTarget>;
-  P: TGpEventTarget;
-  N, I: Integer;
 begin
   if AEvent = nil then
     Exit(True);
+  if AEvent.FPath <> nil then
+    Exit(False);
   AEvent.FTarget := Self;
   AEvent.FDefaultPrevented := False;
   AEvent.FPropagationStopped := False;
   AEvent.FImmediatePropagationStopped := False;
-  // build ancestor path (excluding self) via the event-aware parent:
-  // shadow roots cross to their host only for composed events (28.c),
-  // and the window target tops the path (28.d)
-  Path := nil;
-  P := nil;
-  if not ATargetOnly then
-    P := Self;
-  while P <> nil do
-  begin
-    var Next := P.ParentEventTargetForEvent(AEvent);
-    if Next = nil then
-      Next := P.WindowEventTarget;
-    if Next = nil then
-      Break;
-    SetLength(Path, Length(Path) + 1);
-    Path[High(Path)] := Next;
-    P := Next;
-  end;
-  N := Length(Path);
-  // composedPath snapshot: target -> root
-  SetLength(AEvent.FPath, N + 1);
-  AEvent.FPath[0] := Self;
-  for I := 0 to N - 1 do
-    AEvent.FPath[I + 1] := Path[I];
-  // capture: root -> parent (not target)
-  for I := N - 1 downto 0 do
-  begin
-    if AEvent.FPropagationStopped then
-      Break;
-    InvokeListeners(Path[I], AEvent, AEvent.FType, gpPhaseCapture, True, False);
-  end;
-  // at-target (DOM): capture listeners in the capturing pass, then
-  // non-capture listeners; stopPropagation in between stops the second
-  if not AEvent.FPropagationStopped then
-    InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, True, False);
-  if not AEvent.FPropagationStopped then
-    InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, False, True);
-  // bubble: parent -> root
-  if AEvent.FBubbles and not AEvent.FPropagationStopped then
-    for I := 0 to N - 1 do
+  try
+    var P: TGpEventTarget := Self;
+    while P <> nil do
+    begin
+      SetLength(AEvent.FPath, Length(AEvent.FPath) + 1);
+      AEvent.FPath[High(AEvent.FPath)].Target := P;
+      AEvent.FPath[High(AEvent.FPath)].ClosedRoots := P.ClosedEventRoots;
+      if ATargetOnly then
+        Break;
+      var Next := P.ParentEventTargetForEvent(AEvent);
+      if Next = nil then
+        Next := P.WindowEventTarget;
+      P := Next;
+    end;
+    for var I := High(AEvent.FPath) downto 1 do
     begin
       if AEvent.FPropagationStopped then
         Break;
-      InvokeListeners(Path[I], AEvent, AEvent.FType, gpPhaseBubble, False, True);
+      InvokeListeners(AEvent.FPath[I].Target, AEvent, AEvent.FType, gpPhaseCapture, True, False);
     end;
+    // At target, invoke capture listeners before non-capture listeners.
+    if not AEvent.FPropagationStopped then
+      InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, True, False);
+    if not AEvent.FPropagationStopped then
+      InvokeListeners(Self, AEvent, AEvent.FType, gpPhaseAtTarget, False, True);
+    if AEvent.FBubbles then
+      for var I := 1 to High(AEvent.FPath) do
+      begin
+        if AEvent.FPropagationStopped then
+          Break;
+        InvokeListeners(AEvent.FPath[I].Target, AEvent, AEvent.FType, gpPhaseBubble, False, True);
+      end;
+  finally
+    AEvent.FPath := nil;
+    AEvent.FEventPhase := gpPhaseNone;
+    AEvent.FCurrentTarget := nil;
+  end;
   // default action (28.e): runs unless prevented (propagation stopping
   // does not cancel it); exceptions never cross the dispatch boundary
   if not AEvent.FDefaultPrevented then
@@ -1830,8 +1875,6 @@ begin
     except
     end;
   end;
-  AEvent.FEventPhase := gpPhaseNone;
-  AEvent.FCurrentTarget := nil;
   Result := not (AEvent.FCancelable and AEvent.FDefaultPrevented);
 end;
 

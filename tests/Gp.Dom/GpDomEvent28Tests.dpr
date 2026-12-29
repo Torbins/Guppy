@@ -123,7 +123,12 @@ begin
       end);
     Win.AddEventListener('cc', procedure(const E: TGpEvent) begin Log('win-bub'); end);
     var EvC := TGpEvent.Create('cc', True, False, True);
-    try Btn.DispatchEvent(EvC); finally EvC.Free; end;
+    try
+      Btn.DispatchEvent(EvC);
+      Check(Length(EvC.ComposedPath) = 0, 'composed path cleared after dispatch');
+    finally
+      EvC.Free;
+    end;
     Check(Order[0] = 'win-cap', 'composed capture starts at window');
     Check(Order[1] = 'doc-cap', 'composed capture document');
     Check(Order[2] = 'host-cap', 'composed capture host');
@@ -160,6 +165,37 @@ begin
     var EvCl := TGpEvent.Create('cl', True, False, True);
     try Btn2.DispatchEvent(EvCl); finally EvCl.Free; end;
     Check(ClosedSeen = Host2, 'closed shadow retargets to host');
+
+    // Non-composed light events go through their assigned slot, then continue
+    // outward. Closed-root entries are visible only to listeners inside.
+    var Light := Doc.CreateElement('span');
+    Host2.AppendChild(Light);
+    SR2.InnerHTML := '<slot></slot>';
+    var Slot := SR2.FirstElementChild;
+    var LightPathInside, LightPathOutside: TArray<TObject>;
+    Slot.AddEventListener('light', procedure(const E: TGpEvent)
+      begin
+        SeenTarget := E.Target;
+        LightPathInside := E.ComposedPath;
+      end);
+    Host2.AddEventListener('light', procedure(const E: TGpEvent)
+      begin
+        LightPathOutside := E.ComposedPath;
+      end);
+    var LightEvent := TGpEvent.Create('light', True);
+    try
+      Light.DispatchEvent(LightEvent);
+      Check(SeenTarget = Light, 'slotted event keeps light target inside shadow');
+      Check((Length(LightPathInside) >= 4) and (LightPathInside[0] = Light) and
+        (LightPathInside[1] = Slot) and (LightPathInside[2] = SR2) and
+        (LightPathInside[3] = Host2), 'non-composed light event takes slot limb');
+      Check((Length(LightPathOutside) = Length(LightPathInside) - 2) and
+        (LightPathOutside[0] = Light) and (LightPathOutside[1] = Host2),
+        'outside listener cannot see closed slot limb');
+      Check(Length(LightEvent.ComposedPath) = 0, 'non-composed path cleared');
+    finally
+      LightEvent.Free;
+    end;
 
     // ---- window tops a plain in-document path (28.d) ----
     Order := nil;

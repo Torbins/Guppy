@@ -525,6 +525,7 @@ type
     FOwnerDocument: TGpDocument;
     FChildrenCollection: TGpHTMLCollection;
     FChildNodes: TGpChildNodes;
+    FManualSlot: TGpElement;
     FAttributes: TArray<TGpAttr>;
     FNamespaceURI: string;
     FPrefix: string;
@@ -611,6 +612,7 @@ type
     // documents supply the window event target; target adjustment
     // retargets shadow-internal targets to their host for outer trees.
     function ParentEventTargetForEvent(AEvent: TGpEvent): TGpEventTarget; override;
+    function ClosedEventRoots: TArray<TObject>; override;
     function WindowEventTarget: TGpEventTarget; override;
     function AdjustEventTarget(ATarget: TObject): TObject; override;
     // 27.c dirty bits: set on the mutated node and every ancestor, so a
@@ -877,6 +879,9 @@ type
 
   TGpSlotAssignmentMode = (gpSlotAssignmentAutomatic, gpSlotAssignmentManual);
 
+  EGpShadowNotSupported = class(Exception);
+  TGpTemplateElement = class;
+
   TGpShadowRoot = class(TGpDocumentFragment)
   private
     FMode: TGpShadowRootMode;
@@ -884,6 +889,7 @@ type
     FDelegatesFocus: Boolean;
     FClonable: Boolean;
     FSerializable: Boolean;
+    FDeclarative: Boolean;
     FReferenceTarget: string;
     function GetHost: TGpElement;
     procedure SetSlotAssignment(const AValue: TGpSlotAssignmentMode);
@@ -895,8 +901,6 @@ type
     function GetNilStyleSheets: TGpStyleSheetList;
   public
     constructor Create;
-    // ShadowRootInit flags (W1): recorded, behavior staged (focus 51,
-    // clone/serialize options with declarative shadow DOM).
     property DelegatesFocus: Boolean read FDelegatesFocus write FDelegatesFocus;
     property Clonable: Boolean read FClonable write FClonable;
     property Serializable: Boolean read FSerializable write FSerializable;
@@ -919,10 +923,11 @@ type
     // W2: ASanitizer is a TGpSanitizer (Gp.Dom.Markup) or nil for the default
     // one. SetHTML parses into an inert container, sanitizes in safe mode,
     // then replaces the children; SetHTMLUnsafe sanitizes (unsafe mode) only
-    // when a sanitizer is given. Declarative shadow roots are staged.
+    // when a sanitizer is given.
     procedure SetHTML(const AHtml: string; ASanitizer: TObject = nil);
     procedure SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject = nil);
-    function GetHTML: string;
+    function GetHTML(ASerializableShadowRoots: Boolean = False;
+      const AShadowRoots: TArray<TGpShadowRoot> = nil): string;
     property Host: TGpElement read GetHost;
     property Mode: TGpShadowRootMode read FMode;
     property SlotAssignment: TGpSlotAssignmentMode read FSlotAssignment write SetSlotAssignment;
@@ -1085,6 +1090,7 @@ type
     FDatasetObj: TGpDOMStringMap;   // owned; bound to this element (29.a)
     FPartList: TGpDOMTokenList; // owned, lazily created (W1)
     FShadowRoot: TGpShadowRoot;
+    FExplicitNullNamespace: Boolean; // CreateElement's legacy unqualified HTML uses '' too
     FAssignedNodes: TGpNodeList;       // slot elements: last computed assignment (slotchange change detection)
     FManualAssignedNodes: TGpNodeList; // slot elements: manual assignment (assign())
     FEditContext: TObject;
@@ -1231,7 +1237,8 @@ type
     // See TGpShadowRoot.SetHTML (W2).
     procedure SetHTML(const AHtml: string; ASanitizer: TObject = nil);
     procedure SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject = nil);
-    function GetHTML: string;
+    function GetHTML(ASerializableShadowRoots: Boolean = False;
+      const AShadowRoots: TArray<TGpShadowRoot> = nil): string;
     function ComputedStyleMap: TObject;
     function GetAttributeStyleMap: TObject;
     property AttributeStyleMap: TObject read GetAttributeStyleMap;
@@ -1500,6 +1507,9 @@ type
     property ShadowRoot: TGpShadowRoot read GetShadowRoot; // nil when unattached or closed
     function HasShadowRoot: Boolean; // attached, including closed roots
     function AttachShadow(const AMode: TGpShadowRootMode = gpShadowOpen): TGpShadowRoot;
+    function AttachDeclarativeShadow(ATemplate: TGpTemplateElement): TGpShadowRoot;
+    function ComposedChildren: TGpNodeList;
+    function ComposedParent: TGpNode;
     function IsSlotElement: Boolean;
     function AssignedNodes(const AFlatten: Boolean = False): TGpNodeList;
     function AssignedElements(const AFlatten: Boolean = False): TGpElementList;
@@ -1665,10 +1675,13 @@ type
   TGpTemplateElement = class(TGpElement)
   private
     FContent: TGpDocumentFragment;
+    FParserShadowTarget: TGpShadowRoot;
   public
     constructor Create;
     destructor Destroy; override;
     property Content: TGpDocumentFragment read FContent;
+    procedure RedirectParserContent(AShadowRoot: TGpShadowRoot);
+    function ParserContent: TGpDocumentFragment;
     function GetHtmlFor: string;
     procedure SetHtmlFor(const AValue: string);
     property HtmlFor: string read GetHtmlFor write SetHtmlFor;
@@ -1715,6 +1728,7 @@ type
     FReadyState: TGpReadyState;
     FURL: string;
     FWindow: TGpEventTarget; // lazily created window event target (28.d)
+    FSlotEventLoop: TGpEventLoop; // borrowed from the bound realm
     FSelection: TGpSelection; // owned, lazy (39.e)
     FPendingNavigationUrl: string; // navigation sink fallback (28.e) when no browsing context hook (49)
     FNavigationHook: TGpNavigationHook; // installed by the owning TGpBrowsingContext (49)
@@ -1767,6 +1781,7 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    procedure SetSlotEventLoop(ALoop: TGpEventLoop);
     class function Parse(const AHtml: string): TGpDocument; overload; static;
     class function Parse(const AHtml: string; const AScriptingEnabled: Boolean): TGpDocument; overload; static;
     class function FromHtml(const AHtml: string): TGpDocument; static; inline;
@@ -2379,6 +2394,7 @@ procedure GpEndDrag(ASource: TGpElement; ATransfer: TGpDataTransfer);
 // Script executor seam (50). GpExecuteDocumentScript returns Ok=False
 // when no executor is installed; script errors never throw across it.
 procedure GpSetDocumentScriptExecutor(ADocument: TGpDocument; const AExecutor: TGpScriptExecutor);
+function ShadowRootOfNode(N: TGpNode): TGpShadowRoot; // engine access, including closed roots
 function GpDocumentScriptExecutor(ADocument: TGpDocument): TGpScriptExecutor;
 function GpExecuteDocumentScript(ADocument: TGpDocument; const ASource, ABaseUrl: string): TGpScriptResult;
 // @import resolver setter (the ImportResolver property is the read side).
@@ -2482,7 +2498,10 @@ begin
   begin
     N.FStyleDirty := True;
     N.FLayoutDirty := True;
-    N := N.Parent;
+    if N is TGpShadowRoot then
+      N := TGpShadowRoot(N).Host
+    else
+      N := N.Parent;
   end;
   if System.Length(GInvalidationHooks) = 0 then
     Exit;
@@ -2497,17 +2516,95 @@ begin
   end;
 end;
 
-// ---------- shadow slots (25.f) ----------
+// ---------- mutation and slot notification ----------
+
+type
+  TGpDomNotification = class(TInterfacedObject)
+    EventLoop: TGpEventLoop;
+    Delivering: Boolean;
+    Observers: TArray<IGpMutationDeliveryState>;
+    Slots: TArray<TGpElement>;
+    destructor Destroy; override;
+    procedure Deliver;
+  end;
+
+var
+  GDomNotifications: TArray<TGpDomNotification>; // owned by queued callbacks
+
+destructor TGpDomNotification.Destroy;
+begin
+  for var I := 0 to High(GDomNotifications) do
+    if GDomNotifications[I] = Self then
+    begin
+      Delete(GDomNotifications, I, 1);
+      Break;
+    end;
+  inherited Destroy;
+end;
+
+procedure TGpDomNotification.Deliver;
+begin
+  Delivering := True;
+  for var State in Observers do
+    if State.Alive then
+      TGpMutationObserver(State.Observer).DeliverPendingRecords;
+  for var I := 0 to High(Slots) do
+  begin
+    var Slot := Slots[I];
+    if Slot = nil then
+      Continue;
+    var Event := TGpEvent.Create('slotchange', True);
+    try
+      Event.MarkTrusted;
+      Slot.DispatchEvent(Event);
+    finally
+      Event.Free;
+    end;
+  end;
+end;
+
+function PendingDomNotification(ALoop: TGpEventLoop): TGpDomNotification;
+begin
+  if ALoop = nil then
+    ALoop := GpDefaultEventLoop;
+  for var Batch in GDomNotifications do
+    if not Batch.Delivering and (Batch.EventLoop = ALoop) then
+      Exit(Batch);
+  var Batch := TGpDomNotification.Create;
+  var Lifetime: IInterface := Batch;
+  Batch.EventLoop := ALoop;
+  GDomNotifications := GDomNotifications + [Batch];
+  ALoop.QueueMicrotask(
+    procedure
+    begin
+      if Lifetime <> nil then
+        Batch.Deliver;
+    end);
+  Result := Batch;
+end;
+
+// ---------- shadow slots ----------
 // Assignment is recomputed on demand (find-a-slot / find-slottables) and
 // refreshed after mutations by comparing each slot's assigned list with its
-// cached list; a change dispatches slotchange synchronously (the spec queues
-// it in a microtask with the signal slots — staged; MutationObserver itself
-// queues on the microtask queue since step 27.a).
+// cached list; a change signals the slot for the next microtask checkpoint.
 
 var
   GSlotHosts: TArray<TGpElement> = nil; // hosts queued for assignment refresh
   GSlotRefreshRunning: Boolean = False;
   GSlotSuppressDepth: Integer = 0;
+
+procedure SignalSlot(ASlot: TGpElement);
+begin
+  var Loop: TGpEventLoop := nil;
+  var Document := ASlot.OwnerDocument;
+  if Document <> nil then
+    Loop := Document.FSlotEventLoop;
+  var Batch := PendingDomNotification(Loop);
+  for var Slot in Batch.Slots do
+    if Slot = ASlot then
+      Exit;
+  Batch.Slots := Batch.Slots + [ASlot];
+end;
 
 function IsSlotElementNode(N: TGpNode): Boolean;
 begin
@@ -2515,8 +2612,9 @@ begin
   // (tests construct them), and TGpElement-only fields must not be read
   // through them.
   Result := (N <> nil) and (N is TGpElement) and
+    not TGpElement(N).FExplicitNullNamespace and
     ((N.NamespaceURI = '') or (N.NamespaceURI = 'http://www.w3.org/1999/xhtml')) and
-    SameText(N.Name, 'slot');
+    (N.LocalName = 'slot');
 end;
 
 function ShadowRootOfNode(N: TGpNode): TGpShadowRoot;
@@ -2528,7 +2626,7 @@ end;
 
 function SlotNameOf(N: TGpNode): string;
 begin
-  Result := TGpElement(N).GetAttributeOrDefault('name', '');
+  Result := TGpElement(N).GetAttributeNS('', 'name');
 end;
 
 function IsSlottableNode(N: TGpNode): Boolean;
@@ -2540,7 +2638,7 @@ function SlottableNameOf(N: TGpNode): string;
 begin
   Result := '';
   if N is TGpElement then
-    Result := TGpElement(N).GetAttributeOrDefault('slot', '');
+    Result := TGpElement(N).GetAttributeNS('', 'slot');
 end;
 
 function NodeListContains(const AList: TGpNodeList; const ANode: TGpNode): Boolean;
@@ -2549,6 +2647,20 @@ begin
     if X = ANode then
       Exit(True);
   Result := False;
+end;
+
+procedure ForgetManualSlot(ANode: TGpNode);
+begin
+  var Slot := ANode.FManualSlot;
+  if Slot = nil then
+    Exit;
+  ANode.FManualSlot := nil;
+  for var I := 0 to High(Slot.FManualAssignedNodes) do
+    if Slot.FManualAssignedNodes[I] = ANode then
+    begin
+      Delete(Slot.FManualAssignedNodes, I, 1);
+      Exit;
+    end;
 end;
 
 procedure CollectSlotElements(const ARoot: TGpNode; var AList: TArray<TGpElement>);
@@ -2592,9 +2704,8 @@ begin
     Exit;
   if SR.FSlotAssignment = gpSlotAssignmentManual then
   begin
-    for var S in SlotsOfShadow(SR) do
-      if NodeListContains(S.FManualAssignedNodes, ANode) then
-        Exit(S);
+    if (ANode.FManualSlot <> nil) and (ANode.FManualSlot.Root = SR) then
+      Result := ANode.FManualSlot;
     Exit;
   end;
   Wanted := SlottableNameOf(ANode);
@@ -2647,8 +2758,14 @@ begin
   if System.Length(L) = 0 then
   begin
     SetLength(L, ASlot.ChildCount);
-    for var I := 0 to ASlot.ChildCount - 1 do
-      L[I] := ASlot.Child[I];
+    var Count := 0;
+    for var Child in ASlot.ChildNodes do
+      if IsSlottableNode(Child) then
+      begin
+        L[Count] := Child;
+        Inc(Count);
+      end;
+    SetLength(L, Count);
   end;
   for var N in L do
   begin
@@ -2682,7 +2799,6 @@ end;
 procedure RefreshHostSlots(const AHost: TGpElement);
 var
   SR: TGpShadowRoot;
-  Ev: TGpEvent;
   NewList: TGpNodeList;
 begin
   if (AHost = nil) or AHost.FDestroying then
@@ -2697,13 +2813,8 @@ begin
     NewList := FindSlottablesForSlot(S);
     if not SameNodeSequence(NewList, S.FAssignedNodes) then
     begin
-      S.FAssignedNodes := Copy(NewList);
-      Ev := TGpEvent.Create('slotchange', True, False, False);
-      try
-        S.DispatchEvent(Ev);
-      finally
-        Ev.Free;
-      end;
+      S.FAssignedNodes := NewList;
+      SignalSlot(S);
     end;
   end;
 end;
@@ -2895,23 +3006,15 @@ begin
 end;
 
 procedure TGpMutationObserver.ScheduleDelivery;
-var
-  State: IGpMutationDeliveryState;
-  Loop: TGpEventLoop;
 begin
   if FDeliveryScheduled then
     Exit;
   FDeliveryScheduled := True;
-  State := FDeliveryState;
-  Loop := FEventLoop;
-  if Loop = nil then
-    Loop := GpDefaultEventLoop;
-  Loop.QueueMicrotask(
-    procedure
-    begin
-      if State.Alive then
-        TGpMutationObserver(State.Observer).DeliverPendingRecords;
-    end);
+  var Batch := PendingDomNotification(FEventLoop);
+  for var State in Batch.Observers do
+    if State = FDeliveryState then
+      Exit;
+  Batch.Observers := Batch.Observers + [FDeliveryState];
 end;
 
 function TGpMutationObserver.TakeRecords: TGpMutationRecords;
@@ -3260,6 +3363,24 @@ begin
   R.PreviousSibling := APrev;
   R.NextSibling := ANext;
   Result := QueueMutationRecord(R);
+  if ATarget.Root is TGpShadowRoot then
+  begin
+    if IsSlotElementNode(ATarget) and (FindSlottablesForSlot(TGpElement(ATarget)) = nil) then
+      SignalSlot(TGpElement(ATarget));
+    var RemovedSlots: TArray<TGpElement> := nil;
+    for var Removed in ARemoved do
+    begin
+      if IsSlotElementNode(Removed) then
+        RemovedSlots := RemovedSlots + [TGpElement(Removed)];
+      CollectSlotElements(Removed, RemovedSlots);
+    end;
+    for var Slot in RemovedSlots do
+      if Slot.FAssignedNodes <> nil then
+      begin
+        Slot.FAssignedNodes := nil;
+        SignalSlot(Slot);
+      end;
+  end;
   NotifyDomInvalidation(ATarget, gpMutationChildList);
   QueueSlotRefreshForTarget(ATarget);
 end;
@@ -3355,9 +3476,10 @@ function NextSiblingOf(N: TGpNode): TGpNode; forward;
 // Selectors: single engine in Gp.Css (parse once per call, then match).
 // Invalid selector list -> empty list -> no match (no exception).
 
-function ElementMatchesListScope(const E: TGpElement; const Sels: TGpCssSelectorList; const AScope: TGpElement): Boolean; inline;
+function ElementMatchesListScope(const E: TGpElement; const Sels: TGpCssSelectorList;
+  const AScope: TGpElement; const AShadowHost: TGpElement = nil): Boolean; inline;
 begin
-  Result := (E <> nil) and (System.Length(Sels) > 0) and TGpCss.MatchesListScope(E, Sels, AScope);
+  Result := (E <> nil) and (System.Length(Sels) > 0) and TGpCss.MatchesListScope(E, Sels, AScope, AShadowHost);
 end;
 
 function ElementMatchesList(const E: TGpElement; const Sels: TGpCssSelectorList): Boolean; inline;
@@ -3392,27 +3514,40 @@ begin
   end;
 end;
 
+function QueryShadowHost(ARoot: TGpNode): TGpElement;
+begin
+  Result := nil;
+  if ARoot <> nil then
+  begin
+    var R := ARoot.Root;
+    if R is TGpShadowRoot then
+      Result := TGpShadowRoot(R).Host;
+  end;
+end;
+
 // pre-order; includes Root itself when it is an element
-procedure CollectMatchesList(const Root: TGpNode; const Sels: TGpCssSelectorList; const Results: TList<TGpElement>; const AScope: TGpElement);
+procedure CollectMatchesList(const Root: TGpNode; const Sels: TGpCssSelectorList;
+  const Results: TList<TGpElement>; const AScope, AShadowHost: TGpElement);
 begin
   if Root = nil then
     Exit;
-  if (Root.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(Root), Sels, AScope) then
+  if (Root.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(Root), Sels, AScope, AShadowHost) then
     Results.Add(TGpElement(Root));
   for var C in Root.ChildNodes do
-    CollectMatchesList(C, Sels, Results, AScope);
+    CollectMatchesList(C, Sels, Results, AScope, AShadowHost);
 end;
 
-function FirstMatchList(const Root: TGpNode; const Sels: TGpCssSelectorList; const AScope: TGpElement): TGpElement;
+function FirstMatchList(const Root: TGpNode; const Sels: TGpCssSelectorList;
+  const AScope, AShadowHost: TGpElement): TGpElement;
 begin
   Result := nil;
   if Root = nil then
     Exit;
-  if (Root.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(Root), Sels, AScope) then
+  if (Root.Kind = gpNodeElement) and ElementMatchesListScope(TGpElement(Root), Sels, AScope, AShadowHost) then
     Exit(TGpElement(Root));
   for var C in Root.ChildNodes do
   begin
-    Result := FirstMatchList(C, Sels, AScope);
+    Result := FirstMatchList(C, Sels, AScope, AShadowHost);
     if Result <> nil then
       Exit;
   end;
@@ -3430,10 +3565,11 @@ begin
   if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
   Scope := ScopeElementFor(ARoot);
+  var ShadowHost := QueryShadowHost(ARoot);
   L := TList<TGpElement>.Create;
   try
     for var C in ARoot.ChildNodes do
-      CollectMatchesList(C, Sels, L, Scope);
+      CollectMatchesList(C, Sels, L, Scope, ShadowHost);
     Result := L.ToArray;
   finally
     L.Free;
@@ -3450,9 +3586,10 @@ begin
   if (ARoot = nil) or (System.Length(Sels) = 0) then
     Exit;
   Scope := ScopeElementFor(ARoot);
+  var ShadowHost := QueryShadowHost(ARoot);
   for var C in ARoot.ChildNodes do
   begin
-    Result := FirstMatchList(C, Sels, Scope);
+    Result := FirstMatchList(C, Sels, Scope, ShadowHost);
     if Result <> nil then
       Exit;
   end;
@@ -3774,6 +3911,7 @@ end;
 destructor TGpNode.Destroy;
 begin
   FDestroying := True;
+  ForgetManualSlot(Self);
   UnregisterObservedTarget(Self);
   ScrubPendingRecordsForNode(Self);
   Clear;
@@ -4128,7 +4266,9 @@ begin
   Result := Local;
 end;
 
-function SerializeNodeHTML(N: TGpNode; const AChildrenOnly: Boolean; const ARawTextParent: Boolean = False): string;
+function SerializeNodeHTML(N: TGpNode; const AChildrenOnly: Boolean;
+  const ARawTextParent: Boolean = False; ASerializableShadowRoots: Boolean = False;
+  const AShadowRoots: TArray<TGpShadowRoot> = nil): string;
 var
   C: TGpNode;
   A: TGpAttr;
@@ -4147,18 +4287,42 @@ begin
     Exit('');
   // children first
   ChildHTML := '';
+  var SR := ShadowRootOfNode(N);
+  var IncludeShadow := (SR <> nil) and ASerializableShadowRoots and SR.Serializable;
+  if SR <> nil then
+    for var Selected in AShadowRoots do
+      if Selected = SR then
+      begin
+        IncludeShadow := True;
+        Break;
+      end;
+  if IncludeShadow then
+  begin
+    if SR.Mode = gpShadowOpen then
+      ChildHTML := '<template shadowrootmode="open"'
+    else
+      ChildHTML := '<template shadowrootmode="closed"';
+    if SR.DelegatesFocus then
+      ChildHTML := ChildHTML + ' shadowrootdelegatesfocus=""';
+    if SR.Serializable then
+      ChildHTML := ChildHTML + ' shadowrootserializable=""';
+    if SR.SlotAssignment = gpSlotAssignmentManual then
+      ChildHTML := ChildHTML + ' shadowrootslotassignment="manual"';
+    if SR.Clonable then
+      ChildHTML := ChildHTML + ' shadowrootclonable=""';
+    if SR.ReferenceTarget <> '' then
+      ChildHTML := ChildHTML + ' shadowrootreferencetarget="' + EscapeAttrHTML(SR.ReferenceTarget) + '"';
+    ChildHTML := ChildHTML + '>' +
+      SerializeNodeHTML(SR, True, False, ASerializableShadowRoots, AShadowRoots) + '</template>';
+  end;
   RawParent := (N.Kind = gpNodeElement) and IsHTMLSerializationNamespace(N.NamespaceURI) and
     (IsRawTextSerialization(N.Name) or
      (SameText(N.Name, 'noscript') and NodeScriptingEnabled(N)));
-  for C in N.ChildNodes do
-    ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
-  // PLAN 24.b: <template> serializes its Content fragment
+  var Container := N;
   if N is TGpTemplateElement then
-  begin
-    ChildHTML := '';
-    for C in TGpTemplateElement(N).Content.ChildNodes do
-      ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent);
-  end;
+    Container := TGpTemplateElement(N).Content;
+  for C in Container.ChildNodes do
+    ChildHTML := ChildHTML + SerializeNodeHTML(C, False, RawParent, ASerializableShadowRoots, AShadowRoots);
   if AChildrenOnly then
     Exit(ChildHTML);
   case N.Kind of
@@ -4274,7 +4438,11 @@ begin
   if ContextElement <> nil then
     Scripting := NodeScriptingEnabled(ContextElement)
   else
+  begin
+    ContextTagName := 'body';
+    ContextNamespaceURI := 'http://www.w3.org/1999/xhtml';
     Scripting := NodeScriptingEnabled(Self);
+  end;
   SlotRefreshBegin;
   try
     Clear;
@@ -4438,6 +4606,8 @@ begin
         // the spec's clone steps. Namespace/prefix/local name copied below.
         Result := TGpElement.CreateForTag(FName, FNamespaceURI);
         Result.FName := FName;
+        if Self is TGpElement then
+          TGpElement(Result).FExplicitNullNamespace := TGpElement(Self).FExplicitNullNamespace;
         for var A in FAttributes do
         begin
           SetLength(Result.FAttributes, System.Length(Result.FAttributes) + 1);
@@ -4483,6 +4653,19 @@ begin
   if ADeep and (Self is TGpTemplateElement) and (Result is TGpTemplateElement) then
     for var C in TGpTemplateElement(Self).Content.ChildNodes do
       TGpTemplateElement(Result).Content.AppendChild(C.Clone(True));
+  var SR := ShadowRootOfNode(Self);
+  if (SR <> nil) and SR.Clonable then
+  begin
+    var ClonedRoot := TGpElement(Result).AttachShadow(SR.Mode);
+    ClonedRoot.FDeclarative := SR.FDeclarative;
+    ClonedRoot.FClonable := True;
+    ClonedRoot.FSerializable := SR.FSerializable;
+    ClonedRoot.FDelegatesFocus := SR.FDelegatesFocus;
+    ClonedRoot.FSlotAssignment := SR.FSlotAssignment;
+    ClonedRoot.FReferenceTarget := SR.FReferenceTarget;
+    for var C in SR.ChildNodes do
+      ClonedRoot.AppendChild(C.Clone(ADeep));
+  end;
 end;
 
 function TGpNode.Root: TGpNode;
@@ -4599,19 +4782,31 @@ end;
 
 function TGpNode.ParentEventTargetForEvent(AEvent: TGpEvent): TGpEventTarget;
 begin
-  // 28.c: a shadow root's dispatch parent is its host, but only composed
-  // events cross the shadow boundary (path truncates at the shadow root
-  // otherwise). Slottable nodes follow the light tree (staged: no slot
-  // limb in the path).
   if Self is TGpShadowRoot then
   begin
-    if (AEvent <> nil) and AEvent.Composed then
-      Result := TGpShadowRoot(Self).Host
-    else
-      Result := nil;
-  end
-  else
+    if (AEvent <> nil) and (AEvent.Composed or
+      ((AEvent.Target is TGpNode) and (TGpNode(AEvent.Target).Root <> Self))) then
+      Exit(TGpShadowRoot(Self).Host);
+    Exit(nil);
+  end;
+  Result := FindSlotForNode(Self, False);
+  if Result = nil then
     Result := Parent;
+end;
+
+function TGpNode.ClosedEventRoots: TArray<TObject>;
+begin
+  Result := nil;
+  var R := Root;
+  while R is TGpShadowRoot do
+  begin
+    var SR := TGpShadowRoot(R);
+    if SR.Mode = gpShadowClosed then
+      Result := Result + [SR];
+    if SR.Host = nil then
+      Break;
+    R := SR.Host.Root;
+  end;
 end;
 
 function TGpNode.WindowEventTarget: TGpEventTarget;
@@ -4623,7 +4818,7 @@ end;
 
 function TGpNode.AdjustEventTarget(ATarget: TObject): TObject;
 var
-  N, R, MyRoot: TGpNode;
+  N, R, Observer: TGpNode;
 begin
   // 28.c retargeting: while the target lives in a shadow tree other than
   // this node's tree, replace it with that tree's host.
@@ -4631,14 +4826,22 @@ begin
   if not (ATarget is TGpNode) then
     Exit;
   N := TGpNode(ATarget);
-  MyRoot := Root;
   while N <> nil do
   begin
     R := N.Root;
-    if (R is TGpShadowRoot) and (R <> MyRoot) then
-      N := TGpShadowRoot(R).Host
-    else
+    if not (R is TGpShadowRoot) then
       Break;
+    Observer := Root;
+    while (Observer <> R) and (Observer is TGpShadowRoot) do
+    begin
+      var Host := TGpShadowRoot(Observer).Host;
+      if Host = nil then
+        Break;
+      Observer := Host.Root;
+    end;
+    if Observer = R then
+      Break;
+    N := TGpShadowRoot(R).Host;
   end;
   Result := N;
 end;
@@ -4876,33 +5079,35 @@ begin
     Result := GpDefaultSanitizer;
 end;
 
-// Parses AHtml with AContext's tag as the fragment-parsing context into an
-// inert detached container, sanitizes it with ASanitizer (if any), then
-// replaces ATarget's children (template targets use their contents).
 procedure SetHTMLInto(ATarget: TGpNode; AContext: TGpElement; const AHtml: string;
   ASanitizer: TGpSanitizer; ASafe: Boolean);
 var
-  T: TGpElement;
-  Src: TGpNode;
-  Nodes: TArray<TGpNode>;
+  Fragment: TGpDocumentFragment;
+  TagName, NamespaceURI, Encoding: string;
 begin
   if ATarget is TGpTemplateElement then
     ATarget := TGpTemplateElement(ATarget).Content;
-  T := TGpElement.CreateForTag(AContext.FName, AContext.FNamespaceURI);
+  FragmentContextFor(AContext, TagName, NamespaceURI, Encoding);
+  Fragment := TGpHtmlTreeBuilder.BuildFragment(AHtml, TagName, NamespaceURI, Encoding,
+    NodeScriptingEnabled(AContext));
   try
-    T.FOwnerDocument := AContext.OwnerDocument;
-    T.InnerHTML := AHtml;
-    Src := T;
-    if T is TGpTemplateElement then
-      Src := TGpTemplateElement(T).Content;
+    SetOwnerDocumentRecursive(Fragment, nil);
     if ASanitizer <> nil then
-      ASanitizer.Sanitize(Src, ASafe);
-    Nodes := nil;
-    while Src.FirstChild <> nil do
-      Nodes := Nodes + [Src.RemoveChild(Src.FirstChild)];
-    ATarget.ReplaceChildren(Nodes);
+      ASanitizer.Sanitize(Fragment, ASafe);
+    TGpHtmlTreeBuilder.ActivateDeclarativeShadowRoots(Fragment);
+    SlotRefreshBegin;
+    try
+      ATarget.Clear;
+      while Fragment.FirstChild <> nil do
+      begin
+        var Moved := ATarget.AppendChild(Fragment.FirstChild);
+        SetOwnerDocumentRecursive(Moved, RootOwnerDocument(ATarget));
+      end;
+    finally
+      SlotRefreshEnd;
+    end;
   finally
-    T.Free;
+    Fragment.Free;
   end;
 end;
 
@@ -6731,6 +6936,7 @@ begin
   FDatasetObj := TGpDOMStringMap.Create(Self);
   FShadowRoot := nil;
   FNamespaceURI := ANamespaceURI;
+  FExplicitNullNamespace := ANamespaceURI = '';
   SplitQualifiedName(ATagName, FPrefix, FLocalName);
 end;
 
@@ -7127,6 +7333,18 @@ begin
     Doc.FEnsureLayout();
 end;
 
+procedure TGpTemplateElement.RedirectParserContent(AShadowRoot: TGpShadowRoot);
+begin
+  FParserShadowTarget := AShadowRoot;
+end;
+
+function TGpTemplateElement.ParserContent: TGpDocumentFragment;
+begin
+  Result := FContent;
+  if FParserShadowTarget <> nil then
+    Result := FParserShadowTarget;
+end;
+
 function TGpElement.GetScrollWidth: Integer;
 begin
   EnsureLayoutMetrics;
@@ -7371,15 +7589,16 @@ end;
 
 procedure TGpElement.SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject);
 begin
+  var Sanitizer: TGpSanitizer := nil;
   if ASanitizer is TGpSanitizer then
-    SetHTMLInto(Self, Self, AHtml, TGpSanitizer(ASanitizer), False)
-  else
-    InnerHTML := AHtml;
+    Sanitizer := TGpSanitizer(ASanitizer);
+  SetHTMLInto(Self, Self, AHtml, Sanitizer, False);
 end;
 
-function TGpElement.GetHTML: string;
+function TGpElement.GetHTML(ASerializableShadowRoots: Boolean;
+  const AShadowRoots: TArray<TGpShadowRoot>): string;
 begin
-  Result := InnerHTML;
+  Result := SerializeNodeHTML(Self, True, False, ASerializableShadowRoots, AShadowRoots);
 end;
 
 function TGpElement.ComputedStyleMap: TObject;
@@ -7621,6 +7840,17 @@ end;
 
 destructor TGpElement.Destroy;
 begin
+  FDestroying := True;
+  for var Batch in GDomNotifications do
+    for var I := 0 to High(Batch.Slots) do
+      if Batch.Slots[I] = Self then
+        Batch.Slots[I] := nil;
+  for var I := 0 to High(GSlotHosts) do
+    if GSlotHosts[I] = Self then
+      GSlotHosts[I] := nil;
+  for var Node in FManualAssignedNodes do
+    Node.FManualSlot := nil;
+  FManualAssignedNodes := nil;
   FValidityObj.Free;
   FStyleDecl.Free;
   FClassListObj.Free;
@@ -7646,18 +7876,96 @@ begin
   inherited Destroy;
 end;
 
+function IsValidShadowHost(const E: TGpElement): Boolean;
+const
+  Hosts: array[0..17] of string = ('article', 'aside', 'blockquote', 'body',
+    'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'main',
+    'nav', 'p', 'section', 'span');
+  Reserved: array[0..7] of string = ('annotation-xml', 'color-profile',
+    'font-face', 'font-face-src', 'font-face-uri', 'font-face-format',
+    'font-face-name', 'missing-glyph');
+begin
+  if E.FExplicitNullNamespace or not IsHTMLSerializationNamespace(E.NamespaceURI) then
+    Exit(False);
+  var Local := E.LocalName;
+  for var Host in Hosts do
+    if Local = Host then
+      Exit(True);
+  if (Pos('-', Local) = 0) or not CharInSet(Local[1], ['a'..'z']) then
+    Exit(False);
+  for var Ch in Local do
+    if CharInSet(Ch, ['A'..'Z', #0, #9, #10, #12, #13, ' ', '/', '>']) then
+      Exit(False);
+  for var Name in Reserved do
+    if Local = Name then
+      Exit(False);
+  Result := True;
+end;
+
 function TGpElement.AttachShadow(const AMode: TGpShadowRootMode): TGpShadowRoot;
 begin
-  // Staged: a second attach returns the existing root (the spec throws
-  // NotSupportedError, and validates the host name/namespace).
-  if FShadowRoot = nil then
+  if not IsValidShadowHost(Self) then
+    raise EGpShadowNotSupported.Create('NotSupportedError: invalid shadow host');
+  if FShadowRoot <> nil then
   begin
-    FShadowRoot := TGpShadowRoot.Create;
-    FShadowRoot.FMode := AMode;
-    FShadowRoot.FContextElement := Self;
-    FShadowRoot.FOwnerDocument := GetOwnerDocument;
+    if not FShadowRoot.FDeclarative or (FShadowRoot.Mode <> AMode) then
+      raise EGpShadowNotSupported.Create('NotSupportedError: shadow root already attached');
+    FShadowRoot.FDeclarative := False;
+    FShadowRoot.Clear;
+    Exit(FShadowRoot);
   end;
+  FShadowRoot := TGpShadowRoot.Create;
+  FShadowRoot.FMode := AMode;
+  FShadowRoot.FContextElement := Self;
+  FShadowRoot.FOwnerDocument := GetOwnerDocument;
+  BumpMutation;
+  NotifyDomInvalidation(Self, gpMutationChildList);
   Result := FShadowRoot;
+end;
+
+function TGpElement.AttachDeclarativeShadow(ATemplate: TGpTemplateElement): TGpShadowRoot;
+begin
+  Result := nil;
+  if (FShadowRoot <> nil) or not IsValidShadowHost(Self) then
+    Exit;
+  var Mode := ATemplate.ShadowRootMode;
+  if Mode = 'open' then
+    Result := AttachShadow(gpShadowOpen)
+  else if Mode = 'closed' then
+    Result := AttachShadow(gpShadowClosed)
+  else
+    Exit;
+  Result.FDeclarative := True;
+  Result.FDelegatesFocus := ATemplate.ShadowRootDelegatesFocus;
+  Result.FSerializable := ATemplate.ShadowRootSerializable;
+  Result.FClonable := ATemplate.ShadowRootClonable;
+  Result.FReferenceTarget := ATemplate.ShadowRootReferenceTarget;
+  if ATemplate.ShadowRootSlotAssignment = 'manual' then
+    Result.FSlotAssignment := gpSlotAssignmentManual;
+end;
+
+function TGpElement.ComposedChildren: TGpNodeList;
+begin
+  var Container: TGpNode := Self;
+  if HasShadowRoot then
+    Container := FShadowRoot
+  else if IsSlotElementNode(Self) and (Root is TGpShadowRoot) then
+  begin
+    Result := FindSlottablesForSlot(Self);
+    if System.Length(Result) <> 0 then
+      Exit;
+  end;
+  Result := NodeChildrenSnapshot(Container);
+end;
+
+function TGpElement.ComposedParent: TGpNode;
+begin
+  Result := FindSlotForNode(Self, False);
+  if Result <> nil then
+    Exit;
+  Result := Parent;
+  if Result is TGpShadowRoot then
+    Result := TGpShadowRoot(Result).Host;
 end;
 
 function TGpElement.GetShadowRoot: TGpShadowRoot;
@@ -7715,24 +8023,26 @@ begin
   R := Root;
   if not (R is TGpShadowRoot) then
     Exit;
-  // Remove each node from any other slot's manual assignment in this tree.
-  for var S in SlotsOfShadow(TGpShadowRoot(R)) do
-    if S <> Self then
-      for var I := High(S.FManualAssignedNodes) downto 0 do
-        if NodeListContains(ANodes, S.FManualAssignedNodes[I]) then
-        begin
-          for var J := I to High(S.FManualAssignedNodes) - 1 do
-            S.FManualAssignedNodes[J] := S.FManualAssignedNodes[J + 1];
-          SetLength(S.FManualAssignedNodes, System.Length(S.FManualAssignedNodes) - 1);
-        end;
   Mine := nil;
   for var N in ANodes do
     if IsSlottableNode(N) and not NodeListContains(Mine, N) then
     begin
-      SetLength(Mine, System.Length(Mine) + 1);
-      Mine[High(Mine)] := N;
+      if (N.FManualSlot <> nil) and (N.FManualSlot <> Self) then
+      begin
+        var PreviousSlot := N.FManualSlot;
+        ForgetManualSlot(N);
+        if PreviousSlot.Root is TGpShadowRoot then
+          QueueSlotHost(TGpShadowRoot(PreviousSlot.Root).Host);
+      end;
+      Mine := Mine + [N];
     end;
+  for var N in FManualAssignedNodes do
+    N.FManualSlot := nil;
   FManualAssignedNodes := Mine;
+  for var N in Mine do
+    N.FManualSlot := Self;
+  BumpMutation;
+  NotifyDomInvalidation(Self, gpMutationChildList);
   QueueSlotRefreshForTarget(Self);
 end;
 
@@ -7753,6 +8063,8 @@ begin
   if FSlotAssignment = AValue then
     Exit;
   FSlotAssignment := AValue;
+  BumpMutation;
+  NotifyDomInvalidation(Self, gpMutationChildList);
   QueueSlotRefreshForTarget(Self);
 end;
 
@@ -7829,18 +8141,17 @@ end;
 
 procedure TGpShadowRoot.SetHTMLUnsafe(const AHtml: string; ASanitizer: TObject);
 begin
+  var Sanitizer: TGpSanitizer := nil;
   if ASanitizer is TGpSanitizer then
-  begin
-    if Host <> nil then
-      SetHTMLInto(Self, Host, AHtml, TGpSanitizer(ASanitizer), False);
-  end
-  else
-    InnerHTML := AHtml;
+    Sanitizer := TGpSanitizer(ASanitizer);
+  if Host <> nil then
+    SetHTMLInto(Self, Host, AHtml, Sanitizer, False);
 end;
 
-function TGpShadowRoot.GetHTML: string;
+function TGpShadowRoot.GetHTML(ASerializableShadowRoots: Boolean;
+  const AShadowRoots: TArray<TGpShadowRoot>): string;
 begin
-  Result := InnerHTML;
+  Result := SerializeNodeHTML(Self, True, False, ASerializableShadowRoots, AShadowRoots);
 end;
 
 // ---------- TGpCSSStyleDeclaration (29.c: Gp.Css declaration parser) ----------
@@ -8916,7 +9227,12 @@ end;
 
 function TGpTemplateElement.GetShadowRootMode: string;
 begin
-  Result := GetAttributeOrDefault('shadowrootmode', '');
+  var Value := GetAttributeNS('', 'shadowrootmode');
+  if AsciiPositionMatch(Value, 'open') then
+    Exit('open');
+  if AsciiPositionMatch(Value, 'closed') then
+    Exit('closed');
+  Result := '';
 end;
 
 procedure TGpTemplateElement.SetShadowRootMode(const AValue: string);
@@ -8926,7 +9242,7 @@ end;
 
 function TGpTemplateElement.GetShadowRootDelegatesFocus: Boolean;
 begin
-  Result := HasAttribute('shadowrootdelegatesfocus');
+  Result := HasAttributeNS('', 'shadowrootdelegatesfocus');
 end;
 
 procedure TGpTemplateElement.SetShadowRootDelegatesFocus(const AValue: Boolean);
@@ -8939,7 +9255,7 @@ end;
 
 function TGpTemplateElement.GetShadowRootClonable: Boolean;
 begin
-  Result := HasAttribute('shadowrootclonable');
+  Result := HasAttributeNS('', 'shadowrootclonable');
 end;
 
 procedure TGpTemplateElement.SetShadowRootClonable(const AValue: Boolean);
@@ -8952,7 +9268,7 @@ end;
 
 function TGpTemplateElement.GetShadowRootSerializable: Boolean;
 begin
-  Result := HasAttribute('shadowrootserializable');
+  Result := HasAttributeNS('', 'shadowrootserializable');
 end;
 
 procedure TGpTemplateElement.SetShadowRootSerializable(const AValue: Boolean);
@@ -8965,7 +9281,7 @@ end;
 
 function TGpTemplateElement.GetShadowRootReferenceTarget: string;
 begin
-  Result := GetAttributeOrDefault('shadowrootreferencetarget', '');
+  Result := GetAttributeNS('', 'shadowrootreferencetarget');
 end;
 
 procedure TGpTemplateElement.SetShadowRootReferenceTarget(const AValue: string);
@@ -8975,7 +9291,9 @@ end;
 
 function TGpTemplateElement.GetShadowRootSlotAssignment: string;
 begin
-  Result := GetAttributeOrDefault('shadowrootslotassignment', '');
+  if AsciiPositionMatch(GetAttributeNS('', 'shadowrootslotassignment'), 'manual') then
+    Exit('manual');
+  Result := 'named';
 end;
 
 procedure TGpTemplateElement.SetShadowRootSlotAssignment(const AValue: string);
@@ -9862,6 +10180,28 @@ begin
     BumpMutation;
 end;
 
+procedure TGpDocument.SetSlotEventLoop(ALoop: TGpEventLoop);
+begin
+  if FSlotEventLoop = ALoop then
+    Exit;
+  FSlotEventLoop := ALoop;
+  var Destination := ALoop;
+  if Destination = nil then
+    Destination := GpDefaultEventLoop;
+  var Pending := Copy(GDomNotifications);
+  for var Batch in Pending do
+    if not Batch.Delivering and (Batch.EventLoop <> Destination) then
+      for var I := 0 to High(Batch.Slots) do
+      begin
+        var Slot := Batch.Slots[I];
+        if (Slot <> nil) and (Slot.OwnerDocument = Self) then
+        begin
+          Batch.Slots[I] := nil;
+          SignalSlot(Slot);
+        end;
+      end;
+end;
+
 function TGpDocument.GetWindowTarget: TGpEventTarget;
 begin
   if FWindow = nil then
@@ -10646,6 +10986,7 @@ begin
   Result := TGpElement.CreateForTag(AQualifiedName, ANamespaceURI);
   Result.FName := AQualifiedName; // single-arg factory path lower-cases; restore source case
   Result.FNamespaceURI := ANamespaceURI;
+  Result.FExplicitNullNamespace := ANamespaceURI = '';
   SplitQualifiedName(AQualifiedName, Result.FPrefix, Result.FLocalName);
   Result.FOwnerDocument := Self;
   if Result is TGpTemplateElement then
@@ -10722,7 +11063,7 @@ end;
 // subtree including ARoot itself (ARoot is usually a document/fragment)
 class function TGpDom.QuerySelector(const ARoot: TGpNode; const ASelector: string): TGpElement;
 begin
-  Result := FirstMatchList(ARoot, TGpCss.ParseSelectorList(ASelector), ScopeElementFor(ARoot));
+  Result := FirstMatchList(ARoot, TGpCss.ParseSelectorList(ASelector), ScopeElementFor(ARoot), QueryShadowHost(ARoot));
 end;
 
 class function TGpDom.QuerySelectorAll(const ARoot: TGpNode; const ASelector: string): TGpElementList;
@@ -10736,7 +11077,7 @@ begin
     Exit;
   L := TList<TGpElement>.Create;
   try
-    CollectMatchesList(ARoot, Sels, L, ScopeElementFor(ARoot));
+    CollectMatchesList(ARoot, Sels, L, ScopeElementFor(ARoot), QueryShadowHost(ARoot));
     Result := L.ToArray;
   finally
     L.Free;
@@ -11188,15 +11529,21 @@ end;
 
 class function TGpDocument.ParseHTMLUnsafe(const AHtml: string; ASanitizer: TObject): TGpDocument;
 begin
-  Result := TGpDocument.Parse(AHtml);
   if ASanitizer is TGpSanitizer then
+  begin
+    Result := TGpHtmlTreeBuilder.Build(AHtml, False, False);
     TGpSanitizer(ASanitizer).Sanitize(Result, False);
+    TGpHtmlTreeBuilder.ActivateDeclarativeShadowRoots(Result);
+  end
+  else
+    Result := TGpDocument.Parse(AHtml);
 end;
 
 class function TGpDocument.ParseHTML(const AHtml: string; ASanitizer: TObject): TGpDocument;
 begin
-  Result := TGpDocument.Parse(AHtml);
+  Result := TGpHtmlTreeBuilder.Build(AHtml, False, False);
   ResolveSanitizer(ASanitizer).Sanitize(Result, True);
+  TGpHtmlTreeBuilder.ActivateDeclarativeShadowRoots(Result);
 end;
 
 procedure TGpDocument.Open;

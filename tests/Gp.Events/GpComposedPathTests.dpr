@@ -38,7 +38,6 @@ begin Result := FParent; end;
 var
   Root, Mid, Leaf: TTarget;
   Ev: TGpEvent;
-  P: TArray<TObject>;
   SeenLen, FirstIsTarget, LastIsRoot, SeenOrder: Integer;
 
 procedure OnGo(const E: TGpEvent);
@@ -67,12 +66,7 @@ begin
       Check(FirstIsTarget = 1, 'first = target');
       Check(LastIsRoot = 1, 'last = root');
       Check(SeenOrder = 1, 'order target->root');
-      // available after dispatch
-      P := Ev.ComposedPath;
-      Check(Length(P) = 3, 'composedPath after dispatch');
-      Check(P[0] = Leaf, 'after first');
-      Check(P[1] = Mid, 'after mid');
-      Check(P[2] = Root, 'after root');
+      Check(Length(Ev.ComposedPath) = 0, 'composedPath clears after dispatch');
     finally
       Ev.Free;
     end;
@@ -85,7 +79,7 @@ begin
     try
       Root.DispatchEvent(Ev);
       Check(SeenLen = 1, 'single node path len 1');
-      Check(Length(Ev.ComposedPath) = 1, 'single after');
+      Check(Length(Ev.ComposedPath) = 0, 'single after');
     finally
       Ev.Free;
     end;

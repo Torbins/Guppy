@@ -637,8 +637,9 @@ begin
           end;
           if E is TGpTemplateElement then
             SanitizeChildren(TGpTemplateElement(E).Content, ASafe);
-          if E.HasShadowRoot then
-            SanitizeChildren(E.ShadowRoot, ASafe);
+          var Shadow := ShadowRootOfNode(E);
+          if Shadow <> nil then
+            SanitizeChildren(Shadow, ASafe);
           SanitizeChildren(E, ASafe);
         end;
     end;

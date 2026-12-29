@@ -1197,7 +1197,7 @@ begin
   HasParent := False;
   if AElement <> nil then
   begin
-    P := AElement.Parent;
+    P := AElement.ComposedParent;
     while (P <> nil) and (P.Kind <> gpNodeElement) do
       P := P.Parent;
     if (P <> nil) and (P.Kind = gpNodeElement) then
