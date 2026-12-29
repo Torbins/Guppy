@@ -97,7 +97,7 @@ begin
     Html :=
       '<!doctype html><html><head><title>Headless</title>' +
       '<style>body { font-family: sans-serif; } h1 { color: #204060; }</style></head>' +
-      '<body><h1>Hello from GeckoPas</h1>' +
+      '<body><h1>Hello from Guppy</h1>' +
       '<p id="msg">original</p>' +
       '<script>' +
       'document.getElementById(''msg'').textContent = ''mutated by script'';' +

@@ -1,12 +1,14 @@
-# GeckoPas
+# Guppy
 
-**GeckoPas** is a plan for a **Delphi-native web engine**.
+<p align="center"><img src="Guppy.png" alt="Guppy logo" width="256"></p>
+
+**Guppy** is a plan for a **Delphi-native web engine**.
 
 The engine is intended to be written almost entirely in modern Object Pascal. Firefox Gecko in `firefox/` is kept as a **source-only reference** for algorithms, architecture, data tables, and tests. **No Gecko runtime is used.**
 
 ## Status
 
-**Phase 0 + initial Phase 1 executed.** `LICENSE` = **MPL-2.0**, `NOTICE`, `GeckoPas.dpk`, `Gp.Base` (`TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`), **`Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`**, `tests/CompilerFeatures`, `tests/Gp.Base`. **Win64 dcc64 37.0 verified:** package compiles; `CompilerFeatures PASS`; `GpBaseTests PASS`; `GpTextEncodingTests PASS`; `GpCollectionsTests PASS`; `GpUrlTests PASS`; `GpHtmlTokenizerTests PASS`; `GpHtmlEntitiesTests PASS`; `GpHtmlTreeBuilderTests PASS`; `GpDomTests PASS`; `GpDomMutationObserverTests PASS`; `GpAbortControllerTests PASS`; `GpCssTests PASS`; `GpStyleTests PASS`. **Gp.Html.Tokenizer**, **Gp.Html.Entities**, **Gp.Html.TreeBuilder**, **Gp.Dom**, **Gp.Css**, **Gp.Style** included (CSS Syntax 3 tokenizer + stylesheet parser + selector matching + staged `getComputedStyle` subset + `Gp.Style` computed style). **No web-engine rendering/networking/full CSS cascade/layout/JS yet**, no Gecko runtime linked, no Gecko component ported.
+**Phase 0 + initial Phase 1 executed.** `LICENSE` = **MPL-2.0**, `NOTICE`, `Guppy.dpk`, `Gp.Base` (`TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`), **`Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`**, `tests/CompilerFeatures`, `tests/Gp.Base`. **Win64 dcc64 37.0 verified:** package compiles; `CompilerFeatures PASS`; `GpBaseTests PASS`; `GpTextEncodingTests PASS`; `GpCollectionsTests PASS`; `GpUrlTests PASS`; `GpHtmlTokenizerTests PASS`; `GpHtmlEntitiesTests PASS`; `GpHtmlTreeBuilderTests PASS`; `GpDomTests PASS`; `GpDomMutationObserverTests PASS`; `GpAbortControllerTests PASS`; `GpCssTests PASS`; `GpStyleTests PASS`. **Gp.Html.Tokenizer**, **Gp.Html.Entities**, **Gp.Html.TreeBuilder**, **Gp.Dom**, **Gp.Css**, **Gp.Style** included (CSS Syntax 3 tokenizer + stylesheet parser + selector matching + staged `getComputedStyle` subset + `Gp.Style` computed style). **No web-engine rendering/networking/full CSS cascade/layout/JS yet**, no Gecko runtime linked, no Gecko component ported.
 
 ## Non-goals
 
@@ -21,7 +23,8 @@ The engine is intended to be written almost entirely in modern Object Pascal. Fi
 ## Layout
 
 ```
-GeckoPas/
+Guppy/
+├─ Guppy.{png,svg,ico}  project logo (PNG/SVG/Windows icon)
 ├─ docs/            project documentation
 │  └─ adr/          architecture decision records
 ├─ src/             Pascal source (empty skeleton)
@@ -56,7 +59,7 @@ GeckoPas/
 
 ## Hard lines
 
-- Do not modify `firefox/` for GeckoPas work.
+- Do not modify `firefox/` for Guppy work.
 - Do not link Gecko or SpiderMonkey.
 - Do not claim a feature works until a test proves it.
 - Keep MPL-2.0 notices on any copied/adapted Gecko material.

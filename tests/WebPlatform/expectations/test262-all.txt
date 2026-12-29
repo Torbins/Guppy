@@ -1,4 +1,4 @@
-# Keys of cases GeckoPas is expected to pass (generated with --update).
+# Keys of cases Guppy is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
 annexB\built-ins\RegExp\RegExp-decimal-escape-not-capturing.js	
 annexB\built-ins\RegExp\RegExp-invalid-control-escape-character-class-range.js	>

@@ -1,6 +1,6 @@
 # Pascal style + modern Delphi contract
 
-GeckoPas is **Pascal**, not C++ translated token-for-token.
+Guppy is **Pascal**, not C++ translated token-for-token.
 
 ## Language baseline
 
@@ -95,7 +95,7 @@ No `with`, no `goto`, no `FreeOnTerminate`, no `DisposeOf` on non-ARC paths with
 
 - Units: `Gp.Base`, `Gp.Utf8`, `Gp.Types`, `Gp.Collections`, `Gp.Url`, `Gp.Net`, `Gp.Html`, `Gp.Dom`, `Gp.Css`, `Gp.Style`, `Gp.Layout`, `Gp.Text`, `Gp.Paint`, `Gp.Render`, `Gp.Js`, `Gp.Web`, `Gp.Ui`.
 - Types: `TGp*`. Interfaces: `IGp*` (not `nsI*`). Records: `TGp*`. Events: `TGp*Event`. Results: `TGpResult`. No `ns`/`moz`/`JS` prefixes.
-- `TGeckoPasBrowser`, not `TGeckoBrowser` wrapper around Gecko.
+- `TGuppyBrowser`, not `TGeckoBrowser` wrapper around Gecko.
 
 ## No C++ remnants
 

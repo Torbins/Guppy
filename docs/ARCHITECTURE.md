@@ -27,7 +27,7 @@ Gp.Paint ........ display list, stacking, backgrounds, borders, clipping, transf
 Gp.Render ....... TGpCanvas, TGpBitmap, software renderer, optional sinks
 Gp.Js ........... Pascal ECMAScript engine, realm, objects, promises, jobs, DOM binding, natives; optional LLVM 24 JIT backend
 Gp.Web .......... BrowsingContext, navigation, history, forms, input, timers, events, sandbox
-Gp.Ui ........... VCL/FMX TGeckoPasBrowser, event marshaling, input, screenshot
+Gp.Ui ........... VCL/FMX TGuppyBrowser, event marshaling, input, screenshot
 ```
 
 ## Pipeline
@@ -60,7 +60,7 @@ See `docs/STYLE.md` and `docs/DELPHI-FEATURES.md`.
 
 ## Rendering
 
-`TGpRenderer` interface. First renderer: **`TGpRendererSoft`** to `TGpBitmap`. VCL/FMX `TGeckoPasBrowser` blits output. Optional Direct2D/FMX/Skia4Delphi are **sinks**, not engine replacements. No Gecko rendering. No screenshot-comparison against Gecko inside engine tests except offline reference data.
+`TGpRenderer` interface. First renderer: **`TGpRendererSoft`** to `TGpBitmap`. VCL/FMX `TGuppyBrowser` blits output. Optional Direct2D/FMX/Skia4Delphi are **sinks**, not engine replacements. No Gecko rendering. No screenshot-comparison against Gecko inside engine tests except offline reference data.
 
 ## JavaScript
 

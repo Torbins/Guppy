@@ -308,7 +308,7 @@ begin
   FClient.HandleRedirects := False;
   FClient.AllowCookies := False;
   FClient.Accept := '*/*';
-  FClient.UserAgent := 'GeckoPas';
+  FClient.UserAgent := 'Guppy';
 end;
 
 destructor TGpHttpSinkHttpClient.Destroy;

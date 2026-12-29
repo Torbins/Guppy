@@ -1,4 +1,4 @@
-# Keys of cases GeckoPas is expected to pass (generated with --update).
+# Keys of cases Guppy is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
 url#2	http://user:pass@foo:21/bar;par?b#c  base=http://example.org/foo/bar
 url#13	http://f:/c  base=http://example.org/foo/bar

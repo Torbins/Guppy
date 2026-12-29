@@ -3745,7 +3745,7 @@ begin
   // Navigator
   FNavigatorObj := Singleton(1, FNavigatorProto);
   DefData(FNavigatorObj, 'userAgent',
-    TGpJsValue.MakeString('GeckoPas/1.0 (Win64)'), True, True, True);
+    TGpJsValue.MakeString('Guppy/1.0 (Win64)'), True, True, True);
   DefData(FNavigatorObj, 'platform',
     TGpJsValue.MakeString('Win64'), True, True, True);
   DefData(FNavigatorObj, 'language',

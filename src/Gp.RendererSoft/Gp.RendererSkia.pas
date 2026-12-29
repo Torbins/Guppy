@@ -748,7 +748,7 @@ end;
 
 // VCL bitmap sink registration (see Gp.RendererVcl.TGpVclRendererKind):
 // linking this unit makes gpVclSkia selectable, e.g. by
-// TGeckoPasBrowser.RendererKind in Gp.Browser.Vcl.
+// TGuppyBrowser.RendererKind in Gp.Browser.Vcl.
 type
   TGpSkiaBitmapSink = class(TInterfacedObject, IGpVclBitmapSink)
   public

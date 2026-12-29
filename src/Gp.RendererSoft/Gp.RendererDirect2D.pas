@@ -815,7 +815,7 @@ end;
 
 // VCL bitmap sink registration (see Gp.RendererVcl.TGpVclRendererKind):
 // linking this unit makes gpVclDirect2D selectable, e.g. by
-// TGeckoPasBrowser.RendererKind in Gp.Browser.Vcl.
+// TGuppyBrowser.RendererKind in Gp.Browser.Vcl.
 type
   TGpDirect2DBitmapSink = class(TInterfacedObject, IGpVclBitmapSink)
   public

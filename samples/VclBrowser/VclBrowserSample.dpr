@@ -2,7 +2,7 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// VCL sample (step 53): TGeckoPasBrowser in a hand-built form (no .dfm).
+// VCL sample (step 53): TGuppyBrowser in a hand-built form (no .dfm).
 // Type a URL (http/https/data/file/about) and press Go; the window
 // caption tracks the page title via OnTitleChange.
 
@@ -79,7 +79,7 @@ uses
 type
   TMainForm = class(TForm)
   private
-    FBrowser: TGeckoPasBrowser;
+    FBrowser: TGuppyBrowser;
     FAddr: TEdit;
     FRenderer: TComboBox;
     procedure GoClick(Sender: TObject);
@@ -98,7 +98,7 @@ var
   BackBtn: TButton;
 begin
   inherited CreateNew(AOwner);
-  Caption := 'GeckoPas VCL Browser Sample';
+  Caption := 'Guppy VCL Browser Sample';
   Width := 900;
   Height := 620;
 
@@ -123,7 +123,7 @@ begin
 
   // Live renderer switch: Soft (GDI) / Direct2D / Skia sinks. The
   // Direct2D and Skia units are linked above, which registers their
-  // bitmap sinks with TGpRendererVcl (see TGeckoPasBrowser.RendererKind).
+  // bitmap sinks with TGpRendererVcl (see TGuppyBrowser.RendererKind).
   FRenderer := TComboBox.Create(Self);
   FRenderer.Parent := Bar;
   FRenderer.Align := alRight;
@@ -140,15 +140,15 @@ begin
   FAddr.Align := alClient;
   FAddr.Text := 'about:blank';
 
-  FBrowser := TGeckoPasBrowser.Create(Self);
+  FBrowser := TGuppyBrowser.Create(Self);
   FBrowser.Parent := Self;
   FBrowser.Align := alClient;
   FBrowser.TabStop := True;
   FBrowser.OnTitleChange := TitleChanged;
   FBrowser.OnError := ErrorShown;
   FBrowser.LoadHTML(
-    '<!doctype html><title>GeckoPas VCL Sample</title>' +
-    '<h1 style="color:#204060">Hello from TGeckoPasBrowser</h1>' +
+    '<!doctype html><title>Guppy VCL Sample</title>' +
+    '<h1 style="color:#204060">Hello from TGuppyBrowser</h1>' +
     '<p style="font-size:12px">12px text HgpyWMWM</p>' +
     '<p style="font-size:16px">16px text HgpyWMWM</p>' +
     '<p style="font-size:24px">24px text HgpyWMWM</p>' +
@@ -181,7 +181,7 @@ end;
 procedure TMainForm.TitleChanged(Sender: TObject);
 begin
   if FBrowser.Title <> '' then
-    Caption := FBrowser.Title + ' - GeckoPas VCL Sample';
+    Caption := FBrowser.Title + ' - Guppy VCL Sample';
 end;
 
 var

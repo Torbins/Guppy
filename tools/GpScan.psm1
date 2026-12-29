@@ -6,7 +6,7 @@
 
 function Get-RepoRoot { Split-Path -Parent $PSScriptRoot }
 
-# Tracked + new not-ignored GeckoPas files (never firefox/ or llvm-project/).
+# Tracked + new not-ignored Guppy files (never firefox/ or llvm-project/).
 function Get-TrackedFiles([string[]]$Patterns) {
   Push-Location (Get-RepoRoot)
   try {

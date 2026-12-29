@@ -16,7 +16,7 @@ Pascal Gp.Js
        -> native code calling stable cdecl Pascal runtime helpers
 ```
 
-No SpiderMonkey, V8, JavaScriptCore, Gecko, `JSContext`, `jsval`, XPCOM, `nsXPConnect`, `xul.dll`, `mozglue.dll`, `nss3.dll`, or C++ shim. No external JS DLL. No C++ JavaScript engine. No `.cpp`/`.h` added to GeckoPas.
+No SpiderMonkey, V8, JavaScriptCore, Gecko, `JSContext`, `jsval`, XPCOM, `nsXPConnect`, `xul.dll`, `mozglue.dll`, `nss3.dll`, or C++ shim. No external JS DLL. No C++ JavaScript engine. No `.cpp`/`.h` added to Guppy.
 
 `llvm-project/` is a separate ignored upstream LLVM source checkout. Do not edit it. `firefox/` is Gecko source-only reference. Do not edit or link it. Build LLVM separately; do not commit build artifacts.
 
@@ -27,7 +27,7 @@ No SpiderMonkey, V8, JavaScriptCore, Gecko, `JSContext`, `jsval`, XPCOM, `nsXPCo
 Currently verified local source checkout:
 
 ```text
-C:\dev\GeckoPas\llvm-project
+C:\dev\Guppy\llvm-project
 commit f9964246a15b175726dff0bbab1345215430de86
 git describe llvmorg-24-init-23664-gf9964246a15b
 source-reported version 24.0.0
@@ -40,8 +40,8 @@ The checkout is **24.0.0git**, not proof of tagged `llvmorg-24.0.0`. Pin exact c
 Observed on Embarcadero Delphi `dcc64` 37.0, Windows x64, MSVC 19.51.36263.0, CMake 4.3.1, Visual Studio Community 2026 18.11.4, Windows SDK 10.0.26100.0.
 
 ```powershell
-cmake -S C:\dev\GeckoPas\llvm-project\llvm `
-  -B C:\dev\GeckoPas-llvm24-build `
+cmake -S C:\dev\Guppy\llvm-project\llvm `
+  -B C:\dev\Guppy-llvm24-build `
   -G "Visual Studio 18 2026" `
   -A x64 `
   -DCMAKE_BUILD_TYPE=Release `
@@ -54,7 +54,7 @@ cmake -S C:\dev\GeckoPas\llvm-project\llvm `
   -DLLVM_BUILD_LLVM_C_DYLIB=ON `
   -DPython3_EXECUTABLE=<path-to-python.exe>
 
-cmake --build C:\dev\GeckoPas-llvm24-build `
+cmake --build C:\dev\Guppy-llvm24-build `
   --config Release `
   --target LLVM-C
 ```
@@ -66,7 +66,7 @@ Output:
 <build>\Release\lib\LLVM-C.lib
 ```
 
-Use a build directory **outside** `llvm-project/`, `firefox/`, and this repo. Build `LLVM-C`, not a C++ GeckoPas shim. `LLVM_BUILD_LLVM_C_DYLIB` is LLVM’s own C API DLL, not `GeckoPasShim`.
+Use a build directory **outside** `llvm-project/`, `firefox/`, and this repo. Build `LLVM-C`, not a C++ Guppy shim. `LLVM_BUILD_LLVM_C_DYLIB` is LLVM’s own C API DLL, not `GuppyShim`.
 
 ## LLVM-C API surface used by verification
 
@@ -124,7 +124,7 @@ Relevant headers in source checkout `llvm-project/llvm/include/llvm-c/`: `Core.h
 - Baseline first; no speculation. Keep pure-Pascal interpreter as oracle/fallback.
 - Emit explicit JS runtime calls. Do not assume LLVM `add`, `icmp`, `fcmp`, loads/stores implement JS `+`, `==`, `===`, `ToPrimitive`, `ToNumber`, `ToString`, property lookup, prototype semantics, `this`, etc.
 - Preserve evaluation order, exceptions, side effects, reentrancy, `NaN`, `-0`, `undefined`, `null`, BigInt, Symbol, strings, object shapes, and async ordering.
-- JavaScript `throw`/`try`/`catch`/`finally` is not automatically LLVM native EH. Simplest GeckoPas model is explicit status + control flow; no throwing across native boundaries. LLVM native EH is separate and must not leak Delphi exceptions.
+- JavaScript `throw`/`try`/`catch`/`finally` is not automatically LLVM native EH. Simplest Guppy model is explicit status + control flow; no throwing across native boundaries. LLVM native EH is separate and must not leak Delphi exceptions.
 - JS GC is not LLVM GC. `Gp.Js` must define roots, handles, safe points, stack maps if used, write barriers, object invalidation, pinning/stable storage, reentrancy, generated-code invalidation, and shutdown order. `LLVMOrcThreadSafeContext` does not make JS/DOM thread-safe.
 - Core is single-threaded first; DOM only on DOM thread; workers never mutate DOM. JIT compilation concurrency, if added, uses LLVM 24 `ThreadSafeContext`, explicit ownership, no exceptions across threads, and safe activation. `TGpResult`, no `FreeOnTerminate`.
 - Generated code memory is owned by `LLJIT`; do not `VirtualFree`; dispose only after no generated function can be called. `LLVMOrcDisposeLLJIT` returns `LLVMErrorRef`.
@@ -133,7 +133,7 @@ Relevant headers in source checkout `llvm-project/llvm/include/llvm-c/`: `Core.h
 
 ## Packaging and license
 
-Ship `LLVM-C.dll` app-local or document dependency. Ship required LLVM notices/license and matching MSVC runtime; run `dumpbin /dependents`. LLVM 24 is **Apache-2.0 WITH LLVM-exception**, separate from GeckoPas MPL-2.0. Third-party LLVM components can have separate licenses. No LLVM source/artifact is copied or committed here. `NOTICE` records optional external LLVM; no third-party LLVM material is attributed as incorporated. Re-verify and update `NOTICE`, `docs/LICENSES`, `docs/DEPENDENCIES` for exact shipped artifacts before shipping runtime. This is not legal advice.
+Ship `LLVM-C.dll` app-local or document dependency. Ship required LLVM notices/license and matching MSVC runtime; run `dumpbin /dependents`. LLVM 24 is **Apache-2.0 WITH LLVM-exception**, separate from Guppy MPL-2.0. Third-party LLVM components can have separate licenses. No LLVM source/artifact is copied or committed here. `NOTICE` records optional external LLVM; no third-party LLVM material is attributed as incorporated. Re-verify and update `NOTICE`, `docs/LICENSES`, `docs/DEPENDENCIES` for exact shipped artifacts before shipping runtime. This is not legal advice.
 
 ## Verification required before implementation claims
 

@@ -2,13 +2,13 @@
 
 ## Current state
 
-**GeckoPas is licensed Mozilla Public License 2.0 (MPL-2.0).** `LICENSE` at repository root + `NOTICE`. Original Pascal code uses MPL-2.0 notice. **Third-party source and data are incorporated where attributed in `NOTICE`;** no Gecko runtime is linked. No Gecko/SpiderMonkey runtime is shipped. **Do not remove upstream notices.** Update `NOTICE` before committing copied/adapted material or shipping a new third-party runtime artifact.
+**Guppy is licensed Mozilla Public License 2.0 (MPL-2.0).** `LICENSE` at repository root + `NOTICE`. Original Pascal code uses MPL-2.0 notice. **Third-party source and data are incorporated where attributed in `NOTICE`;** no Gecko runtime is linked. No Gecko/SpiderMonkey runtime is shipped. **Do not remove upstream notices.** Update `NOTICE` before committing copied/adapted material or shipping a new third-party runtime artifact.
 
 ## Optional LLVM 24 JIT backend
 
-ADR-0004 approves optional **source-built LLVM 24** `LLVM-C` native JIT codegen for `Gp.Js`. No LLVM runtime artifact is committed to this repository. Build LLVM 24 separately from a pinned upstream source checkout; currently verified source commit `f9964246a15b175726dff0bbab1345215430de86`, source-reported version `24.0.0`, git description `llvmorg-24-init-23664-gf9964246a15b`. Do not use prebuilt LLVM 18 or another LLVM version as a substitute. Do not edit `firefox/` or `llvm-project/` for GeckoPas work.
+ADR-0004 approves optional **source-built LLVM 24** `LLVM-C` native JIT codegen for `Gp.Js`. No LLVM runtime artifact is committed to this repository. Build LLVM 24 separately from a pinned upstream source checkout; currently verified source commit `f9964246a15b175726dff0bbab1345215430de86`, source-reported version `24.0.0`, git description `llvmorg-24-init-23664-gf9964246a15b`. Do not use prebuilt LLVM 18 or another LLVM version as a substitute. Do not edit `firefox/` or `llvm-project/` for Guppy work.
 
-LLVM is licensed **Apache-2.0 WITH LLVM-exception**; see `llvm-project/LICENSE.TXT` in the source checkout. Third-party components inside LLVM can have separate licenses. No LLVM source is copied into GeckoPas. `NOTICE` records optional external LLVM without adding third-party attributed material. A product shipping `LLVM-C.dll`, `LLVM-C.lib`, or object code emitted by LLVM must ship required LLVM license/notice files and matching MSVC runtime/redistributables according to the exact LLVM build. The LLVM exception does not remove notice obligations for separately licensed third-party components or MSVC. This is not legal advice; license review remains required for distribution.
+LLVM is licensed **Apache-2.0 WITH LLVM-exception**; see `llvm-project/LICENSE.TXT` in the source checkout. Third-party components inside LLVM can have separate licenses. No LLVM source is copied into Guppy. `NOTICE` records optional external LLVM without adding third-party attributed material. A product shipping `LLVM-C.dll`, `LLVM-C.lib`, or object code emitted by LLVM must ship required LLVM license/notice files and matching MSVC runtime/redistributables according to the exact LLVM build. The LLVM exception does not remove notice obligations for separately licensed third-party components or MSVC. This is not legal advice; license review remains required for distribution.
 
 No C++ shim is added. The `llvm-c` C API is called directly from Delphi. `LLVM-C.dll` itself is native C++ LLVM internally; its imports include `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `api-ms-win-crt-*`, OS libraries, `SHELL32.dll`, and `ole32.dll`. Packaging must run `dumpbin /dependents` and inventory runtime files.
 
@@ -25,7 +25,7 @@ If you copy or adapt Gecko code/tests/data:
 - ensure source availability for MPL-covered files per MPL-2.0;
 - check **third_party** licenses separately. `firefox/third_party` includes separately licensed components; verify each.
 
-## Original GeckoPas code
+## Original Guppy code
 
 **MPL-2.0** (`LICENSE`, `NOTICE`, `docs/adr/0003-mpl-2.0.md`). Original files carry MPL notice. MPL file-level weak copyleft; source availability; no trademark grant. Adapted Gecko files keep upstream notices + attribution.
 
@@ -45,7 +45,7 @@ Imported so far (PLAN R8), unmodified, data only, in `tests/WebPlatform/data/` (
 - css-parsing-tests `*.json` (10 files) — downloaded from SimonSapin/css-parsing-tests @ `203ce36`, **CC0** public domain (`css-parsing/LICENSE-css-parsing-tests.txt`).
 - Unicode line/grapheme break test files (`unicode/LineBreakTest.txt` Unicode 15.1 untailored, `unicode/GraphemeBreakTest.txt` Unicode 17.0) — copied unmodified from the vendored ICU4X data in the `firefox/` checkout (`third_party/rust/icu_segmenter/tests/testdata/`); **Unicode License** (© Unicode, Inc.; terms in `unicode/LICENSE-unicode.txt`). Generated break tables in `src/Gp.Text/GpTextBreakTables.inc` derive from Python `unicodedata` (Unicode 16) via `tools/gen_text_tables.py`.
 
-Expectation files in `tests/WebPlatform/expectations/` are GeckoPas-generated (list of test keys GeckoPas passes); MPL-2.0.
+Expectation files in `tests/WebPlatform/expectations/` are Guppy-generated (list of test keys Guppy passes); MPL-2.0.
 
 Imported so far (PLAN 26.a), unmodified reference data in `webidl/` (provenance in `webidl/README.md`, mapping in `webidl/MAPPING.md`):
 

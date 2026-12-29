@@ -1,4 +1,4 @@
-# Keys of cases GeckoPas is expected to pass (generated with --update).
+# Keys of cases Guppy is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
 adoption01#1	<a><p></a></p>
 adoption01#2	<a>1<p>2</a>3</p>

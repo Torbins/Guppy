@@ -50,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(
                 200,
                 "Hello HTTP",
-                headers=[("X-GeckoPas-Test", "yes")],
+                headers=[("X-Guppy-Test", "yes")],
             )
         elif self.path == "/echo":
             payload = {
@@ -149,7 +149,7 @@ def main() -> None:
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     if args.https:
-        cert_dir = tempfile.mkdtemp(prefix="geckopas-gpnet-cert-")
+        cert_dir = tempfile.mkdtemp(prefix="guppy-gpnet-cert-")
         cert_path, key_path = make_server_certificate(cert_dir)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert_path, key_path)

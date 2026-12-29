@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-/* GeckoPas UA stylesheet (PLAN 32.a), adapted from Firefox
+/* Guppy UA stylesheet (PLAN 32.a), adapted from Firefox
  * layout/style/res/html.css @ 46b47ff (MPL-2.0, see NOTICE).
  * Adaptations for the staged engine: Gecko-specific constructs dropped
  * (-moz-* selectors/values, the embedded @font-face payload, the
@@ -12,7 +12,7 @@
  * replaced by plain keywords; [hidden] included as a UA rule (Gecko
  * implements it as a presentation attribute; the until-found exception
  * is staged out). Embedded at build time via ua.rc/ua.res (RCDATA
- * GECKOPAS_UA_CSS in Gp.Css); rebuild ua.res with brcc32 after editing.
+ * GUPPY_UA_CSS in Gp.Css); rebuild ua.res with brcc32 after editing.
  */
 
 article,

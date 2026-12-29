@@ -1,18 +1,18 @@
-GeckoPas
+Guppy
 
-Copyright (c) 2026 GeckoPas contributors.
+Copyright (c) 2026 Guppy contributors.
 
 This source form is subject to the terms of the Mozilla Public License, v. 2.0.
 A copy of the MPL-2.0 is in LICENSE at the repository root.
 
-No third-party source code has been incorporated into GeckoPas in this initial skeleton.
+No third-party source code has been incorporated into Guppy in this initial skeleton.
 No Gecko or SpiderMonkey runtime is linked or distributed.
-No LLVM runtime artifact is committed. ADR-0004 approves optional source-built LLVM 24 `LLVM-C.dll` as a non-Gecko JIT backend; a product shipping LLVM must include LLVM's Apache-2.0 WITH LLVM-exception notice, third-party notices, and matching runtime requirements. No LLVM source is copied into GeckoPas.
+No LLVM runtime artifact is committed. ADR-0004 approves optional source-built LLVM 24 `LLVM-C.dll` as a non-Gecko JIT backend; a product shipping LLVM must include LLVM's Apache-2.0 WITH LLVM-exception notice, third-party notices, and matching runtime requirements. No LLVM source is copied into Guppy.
 
 Firefox Gecko source reference:
-- `firefox/` is an ignored upstream checkout, not part of GeckoPas commits, not distributed, not linked, and not required at build time.
+- `firefox/` is an ignored upstream checkout, not part of Guppy commits, not distributed, not linked, and not required at build time.
 - Gecko upstream is Mozilla Public License 2.0; see `firefox/toolkit/content/license.html`, `firefox/third_party`, and per-file headers.
-- When GeckoPas copies or adapts Gecko files, tests, data, or algorithms, preserve upstream copyright + MPL-2.0 notices, mark modifications, and add attribution below.
+- When Guppy copies or adapts Gecko files, tests, data, or algorithms, preserve upstream copyright + MPL-2.0 notices, mark modifications, and add attribution below.
 - `firefox/third_party` components have their own licenses; verify before copying.
 
 Attributed material:
@@ -48,7 +48,7 @@ Attributed material:
   ISO-8859-10, ISO-8859-14, and ISO-8859-16 single-byte high tables in
   src/Gp.Base/Gp.TextEncoding.SingleByte.inc adapted from
   firefox/third_party/rust/encoding_rs src/data.rs, with WHATWG license notice
-  (LICENSE-WHATWG) copied to docs/LICENSE-WHATWG.txt. GeckoPas converts tables
+  (LICENSE-WHATWG) copied to docs/LICENSE-WHATWG.txt. Guppy converts tables
   to Pascal; implements only single-byte encodings; labels and canonical names
   are not changed. Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
   Full license in docs/LICENSE-WHATWG.txt.
@@ -57,7 +57,7 @@ Attributed material:
   src/Gp.Html/Gp.Html.TreeBuilder.pas adapted from Firefox checkout @
   46b47ff24af5662c33b8651a14f683c6eb03b1f6
   `parser/html/javasrc/TreeBuilder.java`, `AttributeName.java`, `ElementName.java`
-  (Firefox snapshot of nu.validator.htmlparser); GeckoPas implementation rewritten
+  (Firefox snapshot of nu.validator.htmlparser); Guppy implementation rewritten
   in Delphi; tables + algorithm checked against WHATWG HTML. Original copyright
   and permission notice for those source files:
 
@@ -105,7 +105,7 @@ Attributed material:
 
 - IDNA2008 protocol (ToASCII/ToUnicode operations, hyphen restrictions, leading
   combining mark check, contextual rules, Bidi rule) implemented per
-  RFC 5891, RFC 5892, RFC 5893. GeckoPas implementation in Delphi;
+  RFC 5891, RFC 5892, RFC 5893. Guppy implementation in Delphi;
   algorithms and contextual rule sets follow the RFCs. Contextual rules
   (Appendix A of RFC 5892) reproduced per specification.
 
@@ -119,7 +119,7 @@ Attributed material:
   `firefox/dom/webidl/`. Reference data only; not compiled or linked.
   Each file keeps its upstream MPL-2.0 header (Copyright Mozilla
   Foundation and contributors, where stated in the file). Mapping to the
-  Pascal APIs: webidl/MAPPING.md. GeckoPas implementation in Delphi is
+  Pascal APIs: webidl/MAPPING.md. Guppy implementation in Delphi is
   original; the .webidl files are the interface specification source.
 
 - Sanitizer API built-in safe default configuration (PLAN W2):

@@ -110,11 +110,11 @@ begin
   Check(U.QueryDecoded = 'x= ', 'QueryDecoded');
   Check(U.FragmentDecoded = 'a b', 'FragmentDecoded');
 
-  Check(TGpUrl.TryParse('file:///C:/dev/GeckoPas', U), 'parse file windows');
+  Check(TGpUrl.TryParse('file:///C:/dev/Guppy', U), 'parse file windows');
   Check(U.IsFile, 'IsFile');
   Check(U.SchemeKind = gpUrlSchemeFile, 'file kind');
-  Check(U.Path = '/C:/dev/GeckoPas', 'file path');
-  Check(U.FilePath = 'C:\dev\GeckoPas', 'file FilePath');
+  Check(U.Path = '/C:/dev/Guppy', 'file path');
+  Check(U.FilePath = 'C:\dev\Guppy', 'file FilePath');
   Check(U.Origin.IsOpaque, 'file origin opaque');
   Check(U.OriginString = 'null', 'file origin null');
 

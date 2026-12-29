@@ -18,7 +18,7 @@ Use **LLVM 24**, compiled from pinned upstream source, as an **optional JIT back
 
 - `Gp.Js` remains a **Pascal ECMAScript engine**. JavaScript lexing/parsing, semantics, realm/object model, GC, exceptions, promises/jobs, DOM binding, native callbacks, and source maps remain Pascal responsibilities or are called through stable Pascal-owned runtime helpers.
 - The optional backend is `TGpJsLlvmJit` (name may be finalized when implemented). It lowers already-validated Pascal bytecode/own IR to LLVM IR. It does not replace `Gp.Js`, does not call SpiderMonkey, and does not make `Gp.Js` a C++ engine.
-- Use **ORC LLJIT** through LLVM’s **C API** `llvm-c/` / `LLVM-C`. On Win64 this is source-built `LLVM-C.dll`; no GeckoPas C++ shim is added. No `.cpp`/`.h` files are added to GeckoPas. `LLVM-C.dll` itself is native C++ LLVM internally.
+- Use **ORC LLJIT** through LLVM’s **C API** `llvm-c/` / `LLVM-C`. On Win64 this is source-built `LLVM-C.dll`; no Guppy C++ shim is added. No `.cpp`/`.h` files are added to Guppy. `LLVM-C.dll` itself is native C++ LLVM internally.
 - Pin exact LLVM source. Currently verified local source: `llvm-project`, commit `f9964246a15b175726dff0bbab1345215430de86`, `git describe` `llvmorg-24-init-23664-gf9964246a15b`, source-reported LLVM `24.0.0`. `llvm-project/` is not a tagged `llvmorg-24.0.0` release unless separately verified. Build `LLVM_TARGETS_TO_BUILD=X86`, `LLVM_BUILD_LLVM_C_DYLIB=ON`, Win64. Do not substitute prebuilt LLVM 18 or another version. Check `LLVMGetVersion` at startup.
 - `LLVM-C` is pinned-version API; `llvm-c/LLJIT.h` marks LLJIT experimental/not stable. Wrap it in Pascal `Gp.LlvmC` / `Gp.Js.Llvm` units. Hand-written or generated Pascal bindings target exactly this LLVM version. No official Delphi binding is assumed.
 - `llvm-c` uses `extern "C"`, C calling convention, `LLVMBool`, `size_t`, `uint64_t`, opaque pointers, `char*`, `char**`. Delphi Win64 uses `cdecl`, `PAnsiChar`, `NativeUInt`, `UInt64`, `Pointer`, `Integer` for `LLVMBool`, explicit UTF-8 `UTF8String`/`RawByteString` conversions. No silent ANSI/UTF-16 casts. `UTF8String` is used for LLVM names/IR; JavaScript strings remain UTF-16 in `Gp.Js`.
@@ -33,7 +33,7 @@ Use **LLVM 24**, compiled from pinned upstream source, as an **optional JIT back
 
 ## Verification already run
 
-A temporary Win64 Delphi probe outside this repository was run. It did not modify GeckoPas or `llvm-project`.
+A temporary Win64 Delphi probe outside this repository was run. It did not modify Guppy or `llvm-project`.
 
 - LLVM source configuration succeeded with CMake `Visual Studio 18 2026`, x64, `LLVM_TARGETS_TO_BUILD=X86`, `LLVM_BUILD_LLVM_C_DYLIB=ON`.
 - `cmake --build ... --config Release --target LLVM-C` produced source-built `LLVM-C.dll` and `LLVM-C.lib`. Nonfatal build warnings occurred; no LLVM test suite was run.

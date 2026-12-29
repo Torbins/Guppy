@@ -5,7 +5,7 @@
 // Gp.Browser - framework-free browser controller (plan step 53).
 // TGpBrowser owns a TGpBrowsingContext (49), a TGpViewport (52) and a
 // TGpJsDocumentScripts host (50) and exposes the embedder API the VCL/FMX
-// TGeckoPasBrowser controls wrap: Navigate/LoadHTML, history traversal,
+// TGuppyBrowser controls wrap: Navigate/LoadHTML, history traversal,
 // EvalJS, GetHTML/SetHTML, InsertCSS, SaveScreenshot, resize/zoom/DPI,
 // trusted key/pointer dispatch, and OnLoad/OnDOMReady/OnLocationChange/
 // OnProgress/OnConsole/OnError/OnTitleChange notifications. Widgets own

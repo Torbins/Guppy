@@ -921,7 +921,7 @@ function TGpCssMutationSerial: UInt64;
 
 implementation
 
-// UA stylesheet resource (32.a): resources/ua.res (RCDATA GECKOPAS_UA_CSS),
+// UA stylesheet resource (32.a): resources/ua.res (RCDATA GUPPY_UA_CSS),
 // rebuilt from resources/ua.css with brcc32 (see resources/ua.rc).
 {$R '..\..\resources\ua.res'}
 
@@ -1000,7 +1000,7 @@ var
 begin
   Result := '';
   try
-    S := TResourceStream.Create(HInstance, 'GECKOPAS_UA_CSS', RT_RCDATA);
+    S := TResourceStream.Create(HInstance, 'GUPPY_UA_CSS', RT_RCDATA);
     try
       SetLength(Bytes, S.Size);
       if Length(Bytes) > 0 then

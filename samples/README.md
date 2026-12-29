@@ -7,11 +7,11 @@ sample directory with
 (run it from the sample's own directory so the relative unit paths
 resolve). No Gecko runtime.
 
-- `VclBrowser/VclBrowserSample.dpr` — `TGeckoPasBrowser` (VCL) filling
+- `VclBrowser/VclBrowserSample.dpr` — `TGuppyBrowser` (VCL) filling
   a form with an address bar (back/go); the caption tracks the page
   title via `OnTitleChange`. Scripts run during load.
 - `FmxBrowser/FmxBrowserSample.dpr` — the FMX sibling
-  `TGeckoPasBrowserFmx` with the same shell shape.
+  `TGuppyBrowserFmx` with the same shell shape.
 - `HeadlessScreenshot/HeadlessScreenshot.dpr` — console program over
   the framework-free `TGpBrowser` core: loads HTML (script mutates the
   DOM, `console.log` goes to stdout via `OnConsole`), evaluates JS,

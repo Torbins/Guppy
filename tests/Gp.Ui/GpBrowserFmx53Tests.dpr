@@ -2,7 +2,7 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// Step 53: TGeckoPasBrowserFmx (FMX) headless smoke - construction,
+// Step 53: TGuppyBrowserFmx (FMX) headless smoke - construction,
 // LoadHTML/Navigate/EvalJS/GetHTML/InsertCSS/SaveScreenshot delegation
 // to the TGpBrowser core, and control resize syncing the viewport.
 
@@ -99,7 +99,7 @@ type
 
 procedure TWindowEvents.Alert(Sender: TObject; const AMessage: string);
 begin
-  Check((Sender is TGeckoPasBrowserFmx) and (AMessage = 'loaded'), 'fmx alert event');
+  Check((Sender is TGuppyBrowserFmx) and (AMessage = 'loaded'), 'fmx alert event');
   Inc(Alerts);
 end;
 
@@ -123,25 +123,25 @@ end;
 
 procedure TWindowEvents.LocationChanged(Sender: TObject);
 begin
-  Check(Sender is TGeckoPasBrowserFmx, 'fmx location-change sender');
+  Check(Sender is TGuppyBrowserFmx, 'fmx location-change sender');
   Inc(LocationChanges);
 end;
 
 procedure TWindowEvents.LoadDone(Sender: TObject);
 begin
-  if Sender is TGeckoPasBrowserFmx then
-    BusyDuringLoad := TGeckoPasBrowserFmx(Sender).Busy;
+  if Sender is TGuppyBrowserFmx then
+    BusyDuringLoad := TGuppyBrowserFmx(Sender).Busy;
 end;
 
 var
-  C: TGeckoPasBrowserFmx;
+  C: TGuppyBrowserFmx;
   Events: TWindowEvents;
   ShotPath: string;
   Bytes: TBytes;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
-  C := TGeckoPasBrowserFmx.Create(nil);
+  C := TGuppyBrowserFmx.Create(nil);
   Events := TWindowEvents.Create;
   try
     C.Width := 250;
@@ -244,7 +244,7 @@ begin
       'fmx ScreenshotPng PNG magic');
     var LoanLoader := TGpLoader.Create;
     try
-      var C2 := TGeckoPasBrowserFmx.Create(nil, LoanLoader);
+      var C2 := TGuppyBrowserFmx.Create(nil, LoanLoader);
       try
         Check((C2.Browser.Loader = LoanLoader) and (C2.Loader = LoanLoader),
           'fmx borrowed loader injected');

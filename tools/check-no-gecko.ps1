@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# PLAN steps 15/62: GeckoPas must not link or embed Gecko/SpiderMonkey/XPCOM.
+# PLAN steps 15/62: Guppy must not link or embed Gecko/SpiderMonkey/XPCOM.
 # 1. No native sources/binaries tracked outside firefox/ + llvm-project/.
 # 2. No Gecko/XPCOM/SpiderMonkey identifiers in Pascal + include code (comments ignored).
 # 3. No Gecko runtime DLL names in Pascal + include string literals (external/LoadLibrary).
@@ -17,7 +17,7 @@ $problems = New-Object System.Collections.Generic.List[string]
 
 $geckoDll = '(?i)\b(xul|mozglue|nss3|nspr4|plc4|plds4|smime3|ssl3|softokn3|freebl3|mozjs[\w-]*|gkcodecs|lgpllibs|mozavcodec|mozavutil)\.dll\b'
 # Case-sensitive: Gecko/SpiderMonkey API shapes, not English words.
-$geckoIdent = '\b(nsI[A-Z]\w*|nsCOMPtr|nsresult|NS_[A-Z_]{3,}|XPCOM\w*|XRE_\w+|JSContext|JSObject|JSRuntime|JSAutoRealm|jsval|JS::\w+|SpiderMonkey|GeckoPasShim)\b'
+$geckoIdent = '\b(nsI[A-Z]\w*|nsCOMPtr|nsresult|NS_[A-Z_]{3,}|XPCOM\w*|XRE_\w+|JSContext|JSObject|JSRuntime|JSAutoRealm|jsval|JS::\w+|SpiderMonkey|GuppyShim)\b'
 
 foreach ($f in Get-TrackedFiles @('*')) {
   if ($f -match '(?i)\.(c|cc|cpp|cxx|h|hh|hpp|hxx|lib|a|obj|o|dll|so|dylib|bpl|dcp|dcu|exe)$') {

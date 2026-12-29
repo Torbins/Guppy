@@ -1,7 +1,7 @@
-// GeckoPas UA stylesheet resource (PLAN 32.a).
+// Guppy UA stylesheet resource (PLAN 32.a).
 // Compile to ua.res with the Delphi resource compiler before building:
 //   brcc32 -r ua.rc
 // (dcc64 links the committed ua.res via {$R} in Gp.Css; rebuild ua.res
 // whenever ua.css changes.)
 
-GECKOPAS_UA_CSS RCDATA "ua.css"
+GUPPY_UA_CSS RCDATA "ua.css"

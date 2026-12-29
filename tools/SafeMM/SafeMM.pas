@@ -109,7 +109,7 @@ Change log:
     assertion failure or a crash if two threads tried to free a large
      block at the same time.
 
-  GeckoPas test copy: allocation failures activate a precommitted emergency
+  Guppy test copy: allocation failures activate a precommitted emergency
   arena before raising the Delphi out-of-memory error.
 
 Todo (from Ben):

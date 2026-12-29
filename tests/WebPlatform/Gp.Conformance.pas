@@ -267,7 +267,7 @@ var
 begin
   SB := TStringBuilder.Create;
   try
-    SB.Append('# Keys of cases GeckoPas is expected to pass (generated with --update).'#10);
+    SB.Append('# Keys of cases Guppy is expected to pass (generated with --update).'#10);
     SB.Append('# Format: <key><TAB><escaped description>. Only the key is compared.'#10);
     for var R in AResults do
       if R.Status = gpConfPass then

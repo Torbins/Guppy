@@ -7,7 +7,7 @@
 - **Architecture:** Gecko pipeline; `BrowsingContext`; docshell-like navigation; event targets; style→layout→paint; `nsIWebProgressListener` → `TGp...` event names as *inspiration*.
 - **Algorithms:** HTML5 tokenizer/tree builder; entities; selector matching; cascade; formatting contexts; line breaking; tables; flex/grid; paint order; URL parsing; JS semantics; networking state machines. Reimplement in Pascal.
 - **Data tables:** generated entity tables; element/attribute names; Unicode tables; CSS property lists; `omni`-like resources as data; test fixtures. Convert to Pascal `const`, generated `.inc`, JSON/XML resources, or test data.
-- **Tests:** html5lib, Web Platform Tests, CSS tests, JS test262-style tests, Gecko reftests. Import as **data**. Do not invoke Gecko to produce expected output for GeckoPas tests.
+- **Tests:** html5lib, Web Platform Tests, CSS tests, JS test262-style tests, Gecko reftests. Import as **data**. Do not invoke Gecko to produce expected output for Guppy tests.
 - **Interfaces shape:** WebIDL names and semantics inspire `TGpDom`; `nsIWebNavigation`, `nsIWebProgressListener`, `nsIBaseWindow`, `nsIWebBrowserChrome`, `nsIDOMWindowUtils`, `nsIAppShellService` inspire `TGp...`, but **not** binary compatibility.
 
 ## Not allowed

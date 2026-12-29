@@ -2,7 +2,7 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// FMX sample (step 53): TGeckoPasBrowserFmx in a hand-built form
+// FMX sample (step 53): TGuppyBrowserFmx in a hand-built form
 // (no .fmx resource). Type a URL and press Go; the window caption
 // tracks the page title via OnTitleChange.
 
@@ -80,7 +80,7 @@ uses
 type
   TMainForm = class(TForm)
   private
-    FBrowser: TGeckoPasBrowserFmx;
+    FBrowser: TGuppyBrowserFmx;
     FAddr: TEdit;
     procedure GoClick(Sender: TObject);
     procedure BackClick(Sender: TObject);
@@ -96,7 +96,7 @@ var
   GoBtn, BackBtn: TButton;
 begin
   inherited CreateNew(AOwner);
-  Caption := 'GeckoPas FMX Browser Sample';
+  Caption := 'Guppy FMX Browser Sample';
   Width := 900;
   Height := 620;
 
@@ -124,14 +124,14 @@ begin
   FAddr.Align := TAlignLayout.Client;
   FAddr.Text := 'about:blank';
 
-  FBrowser := TGeckoPasBrowserFmx.Create(Self);
+  FBrowser := TGuppyBrowserFmx.Create(Self);
   FBrowser.Parent := Self;
   FBrowser.Align := TAlignLayout.Client;
   FBrowser.OnTitleChange := TitleChanged;
   FBrowser.OnError := ErrorShown;
   FBrowser.LoadHTML(
-    '<!doctype html><title>GeckoPas FMX Sample</title>' +
-    '<h1 style="color:#204060">Hello from TGeckoPasBrowserFmx</h1>' +
+    '<!doctype html><title>Guppy FMX Sample</title>' +
+    '<h1 style="color:#204060">Hello from TGuppyBrowserFmx</h1>' +
     '<p id="msg">Edit the address bar and press Go.</p>' +
     '<script>document.getElementById(''msg'').textContent = ''JavaScript ran during load.'';' +
     'console.log(''sample loaded'');</script>');
@@ -155,7 +155,7 @@ end;
 procedure TMainForm.TitleChanged(Sender: TObject);
 begin
   if FBrowser.Title <> '' then
-    Caption := FBrowser.Title + ' - GeckoPas FMX Sample';
+    Caption := FBrowser.Title + ' - Guppy FMX Sample';
 end;
 
 var

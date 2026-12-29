@@ -146,7 +146,7 @@ begin
       Resp := R.Value;
       CheckInt(Resp.StatusCode, 200, AName + ' GET /hello status');
       CheckStr(BodyText(Resp), 'Hello HTTP', AName + ' GET /hello body');
-      CheckStr(Resp.Headers.Get('X-GeckoPas-Test'), 'yes', AName + ' custom response header');
+      CheckStr(Resp.Headers.Get('X-Guppy-Test'), 'yes', AName + ' custom response header');
       CheckContains(Resp.Headers.Get('Content-Type'), 'text/plain', AName + ' content type');
       CheckStr(Resp.Url.Serialize, BaseUrl + '/hello', AName + ' response URL');
     end
@@ -198,14 +198,14 @@ begin
     Req.Method := hmPost;
     Req.Body := TEncoding.UTF8.GetBytes('payload');
     Req.Headers.Add('Content-Type', 'text/plain');
-    Req.Headers.Add('X-GeckoPas-Test', 'feature');
+    Req.Headers.Add('X-Guppy-Test', 'feature');
     R := Client.Send(Req);
     Check(R.IsOk, AName + ' POST /echo ok');
     if R.IsOk then
     begin
       CheckContains(BodyText(R.Value), '"method": "POST"', AName + ' POST method');
       CheckContains(BodyText(R.Value), '"body": "payload"', AName + ' POST body');
-      CheckContains(BodyText(R.Value), '"x-geckopas-test": "feature"', AName + ' POST custom header');
+      CheckContains(BodyText(R.Value), '"x-guppy-test": "feature"', AName + ' POST custom header');
       CheckContains(BodyText(R.Value), '"content-type": "text/plain"', AName + ' POST content type');
       CheckContains(BodyText(R.Value), '"content-length": "7"', AName + ' POST content length');
     end

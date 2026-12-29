@@ -1,6 +1,6 @@
 # Conformance test data (imported, unmodified)
 
-Data only — never compiled or linked into GeckoPas. Files are byte-exact copies (`-text` in `.gitattributes`); do not edit them. To refresh, copy again from a newer upstream and update the commit below and the expectation files.
+Data only — never compiled or linked into Guppy. Files are byte-exact copies (`-text` in `.gitattributes`); do not edit them. To refresh, copy again from a newer upstream and update the commit below and the expectation files.
 
 Imported 2026-12-02 from the local `firefox/` checkout, commit `46b47ff24af5662c33b8651a14f683c6eb03b1f6` (2026-11-29).
 

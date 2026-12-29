@@ -5,11 +5,11 @@
 - `dcc32.EXE`: `C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\dcc32.EXE` (present; not tested).
 - `dcc64.exe`: `C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\dcc64.exe`.
 - **Win64 first.** Build/run `tests/CompilerFeatures` on **Win64**.
-- Gecko C++/Rust toolchain is **not required** for GeckoPas core; `firefox/` is reference only.
+- Gecko C++/Rust toolchain is **not required** for Guppy core; `firefox/` is reference only.
 
 ## Verified in this workspace (not memory)
 
-`tests/CompilerFeatures/CompilerFeatures.dpr` built with **dcc64 37.0** and ran `CompilerFeatures PASS`. `tests/Gp.Base/GpBaseTests.dpr` built with **dcc64 37.0** and ran `GpBaseTests PASS`. `tests/Gp.Base/GpTextEncodingTests.dpr` ran `GpTextEncodingTests PASS`. `tests/Gp.Base/GpCollectionsTests.dpr` ran `GpCollectionsTests PASS`. `packages/GeckoPas.dpk` built with **dcc64 37.0**.
+`tests/CompilerFeatures/CompilerFeatures.dpr` built with **dcc64 37.0** and ran `CompilerFeatures PASS`. `tests/Gp.Base/GpBaseTests.dpr` built with **dcc64 37.0** and ran `GpBaseTests PASS`. `tests/Gp.Base/GpTextEncodingTests.dpr` ran `GpTextEncodingTests PASS`. `tests/Gp.Base/GpCollectionsTests.dpr` ran `GpCollectionsTests PASS`. `packages/Guppy.dpk` built with **dcc64 37.0**.
 
 Runtime prints:
 

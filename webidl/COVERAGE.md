@@ -409,7 +409,7 @@ XPathNSResolver XPathResult XSLTProcessor
 
 ## Excluded — Gecko-internal, chrome-only, test-only, legacy Mozilla
 
-Never imported: not part of the web platform GeckoPas implements.
+Never imported: not part of the web platform Guppy implements.
 
 ```
 APZTestData AddonEvent AddonManager AnonymousContent AppInfo

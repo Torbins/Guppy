@@ -2,9 +2,9 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-package GeckoPas.Fmx;
+package Guppy.Fmx;
 
-// Optional FMX sinks for GeckoPas (output only; not engine; no Gecko).
+// Optional FMX sinks for Guppy (output only; not engine; no Gecko).
 
 {$RUNONLY}
 {$IMPLICITBUILD OFF}
@@ -18,7 +18,7 @@ package GeckoPas.Fmx;
 requires
   rtl,
   fmx,
-  GeckoPas;
+  Guppy;
 
 contains
   Gp.RendererFmx in '..\src\Gp.RendererSoft\Gp.RendererFmx.pas',

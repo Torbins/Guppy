@@ -2,7 +2,7 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// Gp.Browser.Vcl - TGeckoPasBrowser, the VCL browser control (plan step
+// Gp.Browser.Vcl - TGuppyBrowser, the VCL browser control (plan step
 // 53). A thin TCustomControl shell over the framework-free TGpBrowser
 // core (Gp.Browser): OS messages map to viewport resize/scroll and to
 // trusted key/pointer dispatch; Paint blits the display list through
@@ -24,32 +24,32 @@ uses
   Gp.Viewport, Gp.Render, Gp.RendererVcl, Gp.Window;
 
 type
-  TGeckoPasErrorEvent = procedure(Sender: TObject; const AMessage: string) of object;
-  TGeckoPasProgressEvent = procedure(Sender: TObject; APhase: TGpLoadPhase;
+  TGuppyErrorEvent = procedure(Sender: TObject; const AMessage: string) of object;
+  TGuppyProgressEvent = procedure(Sender: TObject; APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64) of object;
-  TGeckoPasConsoleEvent = procedure(Sender: TObject; const ALevel, AMessage: string) of object;
-  TGeckoPasAlertEvent = procedure(Sender: TObject; const AMessage: string) of object;
-  TGeckoPasConfirmEvent = procedure(Sender: TObject; const AMessage: string; var AResult: Boolean) of object;
-  TGeckoPasPromptEvent = procedure(Sender: TObject; const AMessage: string;
+  TGuppyConsoleEvent = procedure(Sender: TObject; const ALevel, AMessage: string) of object;
+  TGuppyAlertEvent = procedure(Sender: TObject; const AMessage: string) of object;
+  TGuppyConfirmEvent = procedure(Sender: TObject; const AMessage: string; var AResult: Boolean) of object;
+  TGuppyPromptEvent = procedure(Sender: TObject; const AMessage: string;
     var AValue: string; var AAccepted: Boolean) of object;
-  TGeckoPasWindowRequestEvent = procedure(Sender: TObject;
+  TGuppyWindowRequestEvent = procedure(Sender: TObject;
     const AUrl, ATarget, AFeatures: string; var AHandled: Boolean) of object;
 
-  TGeckoPasBrowser = class(TCustomControl)
+  TGuppyBrowser = class(TCustomControl)
   private
     FBrowser: TGpBrowser; // owned
     FOnLoad: TNotifyEvent;
     FOnDOMReady: TNotifyEvent;
     FOnLocationChange: TNotifyEvent;
     FOnTitleChange: TNotifyEvent;
-    FOnError: TGeckoPasErrorEvent;
-    FOnProgress: TGeckoPasProgressEvent;
-    FOnConsole: TGeckoPasConsoleEvent;
-    FOnAlert: TGeckoPasAlertEvent;
-    FOnConfirm: TGeckoPasConfirmEvent;
-    FOnPrompt: TGeckoPasPromptEvent;
+    FOnError: TGuppyErrorEvent;
+    FOnProgress: TGuppyProgressEvent;
+    FOnConsole: TGuppyConsoleEvent;
+    FOnAlert: TGuppyAlertEvent;
+    FOnConfirm: TGuppyConfirmEvent;
+    FOnPrompt: TGuppyPromptEvent;
     FOnPrint: TNotifyEvent;
-    FOnBlankWindowRequest: TGeckoPasWindowRequestEvent;
+    FOnBlankWindowRequest: TGuppyWindowRequestEvent;
     FRendererKind: TGpVclRendererKind;
     procedure InitBrowser(const ALoader: TGpLoader);
     function GetLocation: string;
@@ -131,14 +131,14 @@ type
     property OnDOMReady: TNotifyEvent read FOnDOMReady write FOnDOMReady;
     property OnLocationChange: TNotifyEvent read FOnLocationChange write FOnLocationChange;
     property OnTitleChange: TNotifyEvent read FOnTitleChange write FOnTitleChange;
-    property OnError: TGeckoPasErrorEvent read FOnError write FOnError;
-    property OnProgress: TGeckoPasProgressEvent read FOnProgress write FOnProgress;
-    property OnConsole: TGeckoPasConsoleEvent read FOnConsole write FOnConsole;
-    property OnAlert: TGeckoPasAlertEvent read FOnAlert write FOnAlert;
-    property OnConfirm: TGeckoPasConfirmEvent read FOnConfirm write FOnConfirm;
-    property OnPrompt: TGeckoPasPromptEvent read FOnPrompt write FOnPrompt;
+    property OnError: TGuppyErrorEvent read FOnError write FOnError;
+    property OnProgress: TGuppyProgressEvent read FOnProgress write FOnProgress;
+    property OnConsole: TGuppyConsoleEvent read FOnConsole write FOnConsole;
+    property OnAlert: TGuppyAlertEvent read FOnAlert write FOnAlert;
+    property OnConfirm: TGuppyConfirmEvent read FOnConfirm write FOnConfirm;
+    property OnPrompt: TGuppyPromptEvent read FOnPrompt write FOnPrompt;
     property OnPrint: TNotifyEvent read FOnPrint write FOnPrint;
-    property OnBlankWindowRequest: TGeckoPasWindowRequestEvent read FOnBlankWindowRequest write FOnBlankWindowRequest;
+    property OnBlankWindowRequest: TGuppyWindowRequestEvent read FOnBlankWindowRequest write FOnBlankWindowRequest;
   end;
 
 procedure Register;
@@ -180,21 +180,21 @@ begin
   end;
 end;
 
-{ ---- TGeckoPasBrowser ---- }
+{ ---- TGuppyBrowser ---- }
 
-constructor TGeckoPasBrowser.Create(AOwner: TComponent);
+constructor TGuppyBrowser.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   InitBrowser(nil);
 end;
 
-constructor TGeckoPasBrowser.Create(AOwner: TComponent; const ALoader: TGpLoader);
+constructor TGuppyBrowser.Create(AOwner: TComponent; const ALoader: TGpLoader);
 begin
   inherited Create(AOwner);
   InitBrowser(ALoader);
 end;
 
-procedure TGeckoPasBrowser.InitBrowser(const ALoader: TGpLoader);
+procedure TGuppyBrowser.InitBrowser(const ALoader: TGpLoader);
 begin
   // TabStop is left at the TCustomControl default: setting it here
   // raises on a handle-less control (no parent window). Embedders set
@@ -269,74 +269,74 @@ begin
     end;
 end;
 
-destructor TGeckoPasBrowser.Destroy;
+destructor TGuppyBrowser.Destroy;
 begin
   FBrowser.Free;
   inherited Destroy;
 end;
 
-function TGeckoPasBrowser.GetLocation: string;
+function TGuppyBrowser.GetLocation: string;
 begin
   Result := FBrowser.Location;
 end;
 
-procedure TGeckoPasBrowser.SetLocation(const AValue: string);
+procedure TGuppyBrowser.SetLocation(const AValue: string);
 begin
   Navigate(AValue);
 end;
 
-function TGeckoPasBrowser.GetTitle: string;
+function TGuppyBrowser.GetTitle: string;
 begin
   Result := FBrowser.Title;
 end;
 
-function TGeckoPasBrowser.GetBrowsingContext: TGpBrowsingContext;
+function TGuppyBrowser.GetBrowsingContext: TGpBrowsingContext;
 begin
   Result := FBrowser.BrowsingContext;
 end;
 
-function TGeckoPasBrowser.GetViewport: TGpViewport;
+function TGuppyBrowser.GetViewport: TGpViewport;
 begin
   Result := FBrowser.Viewport;
 end;
 
-function TGeckoPasBrowser.GetDocument: TGpDocument;
+function TGuppyBrowser.GetDocument: TGpDocument;
 begin
   Result := FBrowser.Document;
 end;
 
-function TGeckoPasBrowser.GetWindow: TGpWindow;
+function TGuppyBrowser.GetWindow: TGpWindow;
 begin
   SyncSize;
   Result := FBrowser.Window;
 end;
 
-function TGeckoPasBrowser.GetCanGoBack: Boolean;
+function TGuppyBrowser.GetCanGoBack: Boolean;
 begin
   Result := FBrowser.CanGoBack;
 end;
 
-function TGeckoPasBrowser.GetCanGoForward: Boolean;
+function TGuppyBrowser.GetCanGoForward: Boolean;
 begin
   Result := FBrowser.CanGoForward;
 end;
 
-function TGeckoPasBrowser.GetEnableJavaScript: Boolean;
+function TGuppyBrowser.GetEnableJavaScript: Boolean;
 begin
   Result := FBrowser.EnableJavaScript;
 end;
 
-procedure TGeckoPasBrowser.SetEnableJavaScript(AValue: Boolean);
+procedure TGuppyBrowser.SetEnableJavaScript(AValue: Boolean);
 begin
   FBrowser.EnableJavaScript := AValue;
 end;
 
-function TGeckoPasBrowser.GetRendererKind: TGpVclRendererKind;
+function TGuppyBrowser.GetRendererKind: TGpVclRendererKind;
 begin
   Result := FRendererKind;
 end;
 
-procedure TGeckoPasBrowser.SetRendererKind(const AValue: TGpVclRendererKind);
+procedure TGuppyBrowser.SetRendererKind(const AValue: TGpVclRendererKind);
 begin
   if FRendererKind <> AValue then
   begin
@@ -345,7 +345,7 @@ begin
   end;
 end;
 
-procedure TGeckoPasBrowser.SyncSize;
+procedure TGuppyBrowser.SyncSize;
 begin
   if (FBrowser <> nil) and (Width > 0) and (Height > 0) and
      ((FBrowser.Viewport.WidthCss <> Width) or
@@ -353,92 +353,92 @@ begin
     FBrowser.Resize(Width, Height);
 end;
 
-function TGeckoPasBrowser.Navigate(const AUrl: string): Boolean;
+function TGuppyBrowser.Navigate(const AUrl: string): Boolean;
 begin
   SyncSize;
   Result := FBrowser.Navigate(AUrl);
   Invalidate;
 end;
 
-function TGeckoPasBrowser.LoadHTML(const AHtml: string; const ABaseUrl: string = ''): Boolean;
+function TGuppyBrowser.LoadHTML(const AHtml: string; const ABaseUrl: string = ''): Boolean;
 begin
   SyncSize;
   Result := FBrowser.LoadHTML(AHtml, ABaseUrl);
   Invalidate;
 end;
 
-procedure TGeckoPasBrowser.SetHTML(const AHtml: string; const ABaseUrl: string = '');
+procedure TGuppyBrowser.SetHTML(const AHtml: string; const ABaseUrl: string = '');
 begin
   LoadHTML(AHtml, ABaseUrl);
 end;
 
-function TGeckoPasBrowser.Back: Boolean;
+function TGuppyBrowser.Back: Boolean;
 begin
   Result := FBrowser.Back;
   Invalidate;
 end;
 
-function TGeckoPasBrowser.Forward: Boolean;
+function TGuppyBrowser.Forward: Boolean;
 begin
   Result := FBrowser.Forward;
   Invalidate;
 end;
 
-function TGeckoPasBrowser.Reload: Boolean;
+function TGuppyBrowser.Reload: Boolean;
 begin
   Result := FBrowser.Reload;
   Invalidate;
 end;
 
-function TGeckoPasBrowser.EvalJS(const ASource: string): string;
+function TGuppyBrowser.EvalJS(const ASource: string): string;
 begin
   SyncSize;
   Result := FBrowser.EvalJS(ASource);
   Invalidate; // script may have mutated the DOM
 end;
 
-function TGeckoPasBrowser.GetHTML: string;
+function TGuppyBrowser.GetHTML: string;
 begin
   Result := FBrowser.GetHTML;
 end;
 
-procedure TGeckoPasBrowser.InsertCSS(const ACssText: string);
+procedure TGuppyBrowser.InsertCSS(const ACssText: string);
 begin
   FBrowser.InsertCSS(ACssText);
   Invalidate;
 end;
 
-function TGeckoPasBrowser.SaveScreenshot(const AFileName: string): Boolean;
+function TGuppyBrowser.SaveScreenshot(const AFileName: string): Boolean;
 begin
   Result := FBrowser.SaveScreenshot(AFileName);
 end;
 
-function TGeckoPasBrowser.ScreenshotPng: RawByteString;
+function TGuppyBrowser.ScreenshotPng: RawByteString;
 begin
   Result := FBrowser.ScreenshotPng;
 end;
 
-function TGeckoPasBrowser.GetLoader: TGpLoader;
+function TGuppyBrowser.GetLoader: TGpLoader;
 begin
   Result := FBrowser.Loader;
 end;
 
-function TGeckoPasBrowser.GetBusy: Boolean;
+function TGuppyBrowser.GetBusy: Boolean;
 begin
   Result := FBrowser.Busy;
 end;
 
-function TGeckoPasBrowser.GetAllowLocalFileAccess: Boolean;
+function TGuppyBrowser.GetAllowLocalFileAccess: Boolean;
 begin
   Result := FBrowser.AllowLocalFileAccess;
 end;
 
-procedure TGeckoPasBrowser.SetAllowLocalFileAccess(AValue: Boolean);
+procedure TGuppyBrowser.SetAllowLocalFileAccess(AValue: Boolean);
 begin
   FBrowser.AllowLocalFileAccess := AValue;
 end;
 
-procedure TGeckoPasBrowser.Paint;
+procedure TGuppyBrowser.Paint;
 var
   List: TGpDisplayList;
   Bmp: TBitmap;
@@ -467,33 +467,33 @@ begin
   end;
 end;
 
-procedure TGeckoPasBrowser.Resize;
+procedure TGuppyBrowser.Resize;
 begin
   inherited Resize;
   if (FBrowser <> nil) and (Width > 0) and (Height > 0) then
     FBrowser.Resize(Width, Height);
 end;
 
-procedure TGeckoPasBrowser.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+procedure TGuppyBrowser.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   SetFocus;
   FBrowser.DispatchPointer('mousedown', X, Y, Ord(Button));
   inherited MouseDown(Button, Shift, X, Y);
 end;
 
-procedure TGeckoPasBrowser.MouseMove(Shift: TShiftState; X, Y: Integer);
+procedure TGuppyBrowser.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
   FBrowser.DispatchPointer('mousemove', X, Y, -1);
   inherited MouseMove(Shift, X, Y);
 end;
 
-procedure TGeckoPasBrowser.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+procedure TGuppyBrowser.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   FBrowser.DispatchPointer('mouseup', X, Y, Ord(Button));
   inherited MouseUp(Button, Shift, X, Y);
 end;
 
-function TGeckoPasBrowser.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+function TGuppyBrowser.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
 begin
   Result := False;
   if FBrowser <> nil then
@@ -506,13 +506,13 @@ begin
     Result := inherited DoMouseWheel(Shift, WheelDelta, MousePos);
 end;
 
-procedure TGeckoPasBrowser.KeyDown(var Key: Word; Shift: TShiftState);
+procedure TGuppyBrowser.KeyDown(var Key: Word; Shift: TShiftState);
 begin
   FBrowser.DispatchKey(MapVclKey(Key, Shift), True);
   inherited KeyDown(Key, Shift);
 end;
 
-procedure TGeckoPasBrowser.KeyUp(var Key: Word; Shift: TShiftState);
+procedure TGuppyBrowser.KeyUp(var Key: Word; Shift: TShiftState);
 begin
   FBrowser.DispatchKey(MapVclKey(Key, Shift), False);
   inherited KeyUp(Key, Shift);
@@ -520,7 +520,7 @@ end;
 
 procedure Register;
 begin
-  RegisterComponents('GeckoPas', [TGeckoPasBrowser]);
+  RegisterComponents('Guppy', [TGuppyBrowser]);
 end;
 
 end.

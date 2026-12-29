@@ -39,7 +39,7 @@ iOSSimulator/
 *.exe
 *.map
 
-# GeckoPas outputs
+# Guppy outputs
 /dist/
 /artifacts/
 /tests/artifacts/

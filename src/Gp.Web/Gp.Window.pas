@@ -20,7 +20,7 @@ uses
 
 var
   { HTML 8.10.1.6 "PDF viewing support": each user agent has a PDF viewer
-    supported boolean (implementation-defined). GeckoPas has no inline PDF
+    supported boolean (implementation-defined). Guppy has no inline PDF
     viewer, so it defaults to False and the navigator's plugin/MimeType
     arrays stay empty; an embedder that ships one flips this before
     creating windows (navigators created afterwards report it through
@@ -1878,8 +1878,8 @@ begin
   inherited Create;
   FAppCodeName := 'Mozilla';
   FAppName := 'Netscape';
-  FAppVersion := '5.0 (GeckoPas)';
-  FUserAgent := 'GeckoPas';
+  FAppVersion := '5.0 (Guppy)';
+  FUserAgent := 'Guppy';
   FProduct := 'Gecko';
   FLanguage := 'en-US';
   FLanguages := TGpDOMStringList.Create(['en-US']);

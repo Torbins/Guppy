@@ -2,7 +2,7 @@
 
 ## Goal
 
-Create a **Delphi-native web engine**, called **GeckoPas**, written almost entirely in modern Object Pascal.
+Create a **Delphi-native web engine**, called **Guppy**, written almost entirely in modern Object Pascal.
 
 Core responsibilities, eventually, are Pascal:
 
@@ -20,7 +20,7 @@ Core responsibilities, eventually, are Pascal:
 
 ## Borrowing from Firefox Gecko
 
-`C:\dev\GeckoPas\firefox` is a **reference checkout**. We may borrow:
+`C:\dev\Guppy\firefox` is a **reference checkout**. We may borrow:
 
 - ideas, architecture, interfaces shape.
 - algorithms, reimplemented in Pascal.
@@ -62,7 +62,7 @@ Allowed external boundaries, each explicitly documented:
 
 A Win64 Delphi app can:
 
-1. Create `TGeckoPasBrowser`.
+1. Create `TGuppyBrowser`.
 2. `Navigate('about:blank')`, `LoadHTML`, local `file:`, `data:`, `http(s):`.
 3. Parse HTML5 into `TGpDom`.
 4. Parse CSS + `<style>`, match selectors, compute styles.
@@ -85,4 +85,4 @@ A Win64 Delphi app can:
 
 ## Current status
 
-**MPL-2.0** chosen. Initial skeleton executed: `GeckoPas.dpk`, `Gp.Base`, `Gp.Url`, `tests/CompilerFeatures`, `tests/Gp.Base`, `tests/Gp.Url`, `tests/Gp.Html`. **Win64 dcc64 37.0 verified:** package compile; `CompilerFeatures PASS`; `GpBaseTests PASS`. **Gp.Html.Tokenizer**, **Gp.Html.Entities**, **Gp.Html.TreeBuilder**, **Gp.Dom** implemented; **no full DOM mutation/events, CSS/layout/paint/network/JS** implemented or conformance-tested. No Gecko runtime linked.
+**MPL-2.0** chosen. Initial skeleton executed: `Guppy.dpk`, `Gp.Base`, `Gp.Url`, `tests/CompilerFeatures`, `tests/Gp.Base`, `tests/Gp.Url`, `tests/Gp.Html`. **Win64 dcc64 37.0 verified:** package compile; `CompilerFeatures PASS`; `GpBaseTests PASS`. **Gp.Html.Tokenizer**, **Gp.Html.Entities**, **Gp.Html.TreeBuilder**, **Gp.Dom** implemented; **no full DOM mutation/events, CSS/layout/paint/network/JS** implemented or conformance-tested. No Gecko runtime linked.

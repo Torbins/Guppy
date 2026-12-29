@@ -143,7 +143,7 @@ compaction and parallelism.
 
 SpiderMonkey itself has one nursery per runtime, not per job/activation,
 because the nursery is also a contiguous bump-allocation space
-(semispace flip, `isInside` checks). A GeckoPas analogue is *possible* in
+(semispace flip, `isInside` checks). A Guppy analogue is *possible* in
 the non-moving design — records already carry a `PoolId`, minor GC could
 be scoped per pool, and escape is handled by promotion/traversal — but:
 

@@ -2,7 +2,7 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// Step 53: TGeckoPasBrowser (VCL) headless smoke - construction,
+// Step 53: TGuppyBrowser (VCL) headless smoke - construction,
 // LoadHTML/Navigate/EvalJS/GetHTML/InsertCSS/SaveScreenshot delegation
 // to the TGpBrowser core, and control resize syncing the viewport.
 
@@ -98,7 +98,7 @@ type
 procedure TWindowEvents.NewWindow(Sender: TObject;
   const AUrl, ATarget, AFeatures: string; var AHandled: Boolean);
 begin
-  Check(Sender is TGeckoPasBrowser, 'vcl new-window sender');
+  Check(Sender is TGuppyBrowser, 'vcl new-window sender');
   Check((AUrl = 'https://example.test/details') and (ATarget = '_blank'),
     'vcl new-window request URL and target');
   Inc(Requests);
@@ -108,25 +108,25 @@ end;
 
 procedure TWindowEvents.LocationChanged(Sender: TObject);
 begin
-  Check(Sender is TGeckoPasBrowser, 'vcl location-change sender');
+  Check(Sender is TGuppyBrowser, 'vcl location-change sender');
   Inc(LocationChanges);
 end;
 
 procedure TWindowEvents.LoadDone(Sender: TObject);
 begin
-  if Sender is TGeckoPasBrowser then
-    BusyDuringLoad := TGeckoPasBrowser(Sender).Busy;
+  if Sender is TGuppyBrowser then
+    BusyDuringLoad := TGuppyBrowser(Sender).Busy;
 end;
 
 var
-  C: TGeckoPasBrowser;
+  C: TGuppyBrowser;
   Events: TWindowEvents;
   ShotPath: string;
   Bytes: TBytes;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
-  C := TGeckoPasBrowser.Create(nil);
+  C := TGuppyBrowser.Create(nil);
   Events := TWindowEvents.Create;
   try
     C.Width := 250;
@@ -233,7 +233,7 @@ begin
       'vcl ScreenshotPng PNG magic');
     var LoanLoader := TGpLoader.Create;
     try
-      var C2 := TGeckoPasBrowser.Create(nil, LoanLoader);
+      var C2 := TGuppyBrowser.Create(nil, LoanLoader);
       try
         Check((C2.Browser.Loader = LoanLoader) and (C2.Loader = LoanLoader),
           'vcl borrowed loader injected');

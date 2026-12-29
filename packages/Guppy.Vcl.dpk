@@ -2,9 +2,9 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-package GeckoPas.Vcl;
+package Guppy.Vcl;
 
-// Optional VCL sinks/backends for GeckoPas (output only; not engine; no Gecko).
+// Optional VCL sinks/backends for Guppy (output only; not engine; no Gecko).
 
 {$RUNONLY}
 {$IMPLICITBUILD OFF}
@@ -21,7 +21,7 @@ requires
   vclimg,
   Skia.Package.RTL,
   Skia.Package.VCL,
-  GeckoPas;
+  Guppy;
 
 contains
   Gp.PngImage.Vcl in '..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',

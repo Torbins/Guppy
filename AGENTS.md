@@ -1,8 +1,8 @@
-# GeckoPas repository instructions
+# Guppy repository instructions
 
 ## Product goal
 
-Build a **Delphi-native web engine**. Use Firefox Gecko in `firefox/` only as **source reference**: algorithms, architecture, data, tests. **Do not link or embed actual Gecko.** No XPCOM, no `xul.dll`, no SpiderMonkey, no C++ shim.
+The product is **Guppy**, a **Delphi-native web engine**. The `Gp` unit/type prefix is retained; only the product name changed. Use Firefox Gecko in `firefox/` only as **source reference**: algorithms, architecture, data, tests. **Do not link or embed actual Gecko.** No XPCOM, no `xul.dll`, no SpiderMonkey, no C++ shim.
 
 ## Layout rules
 

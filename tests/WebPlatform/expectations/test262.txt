@@ -1,4 +1,4 @@
-# Keys of cases GeckoPas is expected to pass (generated with --update).
+# Keys of cases Guppy is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
 language\types\boolean\S8.3_A1_T1.js	Assign true and false to variables
 language\types\boolean\S8.3_A1_T2.js	Check type of true/false and its equality

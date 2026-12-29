@@ -8,7 +8,7 @@ interfaces (`HTMLAllCollection`, `HTMLCollection`,
 they are not elements. The files are reference data only; nothing is
 generated from them at build time (this hand-written mapping is the 26.a
 deliverable; a generator can replace it later). No Gecko code is linked;
-the Pascal classes below are original GeckoPas implementations.
+the Pascal classes below are original Guppy implementations.
 
 **Presence completeness (26.f):** every attribute/method declared in the
 imported WebIDL files exists on its Delphi class — `GpWebIdlConformanceTests`
