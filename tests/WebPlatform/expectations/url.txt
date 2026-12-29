@@ -1,15 +1,36 @@
 # Keys of cases Guppy is expected to pass (generated with --update).
 # Format: <key><TAB><escaped description>. Only the key is compared.
+url#1	http://example\t.\norg  base=http://example.org/foo/bar
 url#2	http://user:pass@foo:21/bar;par?b#c  base=http://example.org/foo/bar
+url#3	https://test:@test
+url#4	https://:@test
+url#5	non-special://test:@test/x
+url#6	non-special://:@test/x
+url#7	http:foo.com  base=http://example.org/foo/bar
+url#8	\t   :foo.com   \n  base=http://example.org/foo/bar
+url#9	 foo.com    base=http://example.org/foo/bar
+url#10	a:\t foo.com  base=http://example.org/foo/bar
+url#11	http://f:21/ b ? d # e   base=http://example.org/foo/bar
+url#12	lolscheme:x x#x x
 url#13	http://f:/c  base=http://example.org/foo/bar
 url#14	http://f:0/c  base=http://example.org/foo/bar
 url#15	http://f:00000000000000/c  base=http://example.org/foo/bar
+url#16	http://f:00000000000000000000080/c  base=http://example.org/foo/bar
+url#17	http://f:b/c  base=http://example.org/foo/bar
+url#18	http://f: /c  base=http://example.org/foo/bar
 url#19	http://f:\n/c  base=http://example.org/foo/bar
+url#20	http://f:fifty-two/c  base=http://example.org/foo/bar
+url#21	http://f:999999/c  base=http://example.org/foo/bar
+url#22	non-special://f:999999/c  base=http://example.org/foo/bar
+url#23	http://f: 21 / b ? d # e   base=http://example.org/foo/bar
 url#24	  base=http://example.org/foo/bar
+url#25	  \t  base=http://example.org/foo/bar
 url#26	:foo.com/  base=http://example.org/foo/bar
+url#27	:foo.com\\  base=http://example.org/foo/bar
 url#28	:  base=http://example.org/foo/bar
 url#29	:a  base=http://example.org/foo/bar
 url#30	:/  base=http://example.org/foo/bar
+url#31	:\\  base=http://example.org/foo/bar
 url#32	:#  base=http://example.org/foo/bar
 url#33	#  base=http://example.org/foo/bar
 url#34	#/  base=http://example.org/foo/bar
@@ -18,10 +39,24 @@ url#36	#;?  base=http://example.org/foo/bar
 url#37	?  base=http://example.org/foo/bar
 url#38	/  base=http://example.org/foo/bar
 url#39	:23  base=http://example.org/foo/bar
+url#40	/:23  base=http://example.org/foo/bar
+url#41	\\x  base=http://example.org/foo/bar
+url#42	\\\\x\\hello  base=http://example.org/foo/bar
 url#43	::  base=http://example.org/foo/bar
 url#44	::23  base=http://example.org/foo/bar
+url#45	foo://  base=http://example.org/foo/bar
 url#46	http://a:b@c:29/d  base=http://example.org/foo/bar
+url#47	http://\u00E9@\u00E9
+url#48	http://\u00E9@example.com
+url#49	http::@c:29  base=http://example.org/foo/bar
+url#50	http://&a:foo(b]c@d:2/  base=http://example.org/foo/bar
+url#51	http://::@c@d:2  base=http://example.org/foo/bar
 url#52	http://foo.com:b@d/  base=http://example.org/foo/bar
+url#53	http://foo.com/\\@  base=http://example.org/foo/bar
+url#54	http:\\\\foo.com\\  base=http://example.org/foo/bar
+url#55	http:\\\\a\\b:c\\d@foo.com\\  base=http://example.org/foo/bar
+url#56	http://a:b@c\\
+url#57	ws://a@b\\c
 url#58	foo:/  base=http://example.org/foo/bar
 url#59	foo:/bar.com/  base=http://example.org/foo/bar
 url#60	foo://///////  base=http://example.org/foo/bar
@@ -32,36 +67,77 @@ url#64	//foo/bar  base=http://example.org/foo/bar
 url#65	http://foo/path;a??e#f#g  base=http://example.org/foo/bar
 url#66	http://foo/abcd?efgh?ijkl  base=http://example.org/foo/bar
 url#67	http://foo/abcd#foo?bar  base=http://example.org/foo/bar
+url#68	[61:24:74]:98  base=http://example.org/foo/bar
+url#69	http:[61:27]/:foo  base=http://example.org/foo/bar
+url#70	http://[1::2]:3:4  base=http://example.org/foo/bar
+url#71	http://2001::1  base=http://example.org/foo/bar
+url#72	http://2001::1]  base=http://example.org/foo/bar
+url#73	http://2001::1]:80  base=http://example.org/foo/bar
 url#74	http://[2001::1]  base=http://example.org/foo/bar
+url#75	http://[::127.0.0.1]  base=http://example.org/foo/bar
+url#76	http://[::127.0.0.1.]  base=http://example.org/foo/bar
+url#77	http://[0:0:0:0:0:0:13.1.68.3]  base=http://example.org/foo/bar
+url#78	http://[2001::1]:80  base=http://example.org/foo/bar
+url#79	http:/example.com/  base=http://example.org/foo/bar
+url#80	http:/  base=http://example.com/
+url#81	ftp:/example.com/  base=http://example.org/foo/bar
+url#82	https:/example.com/  base=http://example.org/foo/bar
 url#83	madeupscheme:/example.com/  base=http://example.org/foo/bar
 url#84	file:/example.com/  base=http://example.org/foo/bar
+url#85	file://example:1/
+url#86	file://example:test/
+url#87	file://example%/
+url#88	file://[example]/
 url#89	ftps:/example.com/  base=http://example.org/foo/bar
 url#90	gopher:/example.com/  base=http://example.org/foo/bar
+url#91	ws:/example.com/  base=http://example.org/foo/bar
+url#92	wss:/example.com/  base=http://example.org/foo/bar
 url#93	data:/example.com/  base=http://example.org/foo/bar
 url#94	javascript:/example.com/  base=http://example.org/foo/bar
 url#95	mailto:/example.com/  base=http://example.org/foo/bar
+url#96	http:example.com/  base=http://example.org/foo/bar
+url#97	ftp:example.com/  base=http://example.org/foo/bar
+url#98	https:example.com/  base=http://example.org/foo/bar
 url#99	madeupscheme:example.com/  base=http://example.org/foo/bar
 url#100	ftps:example.com/  base=http://example.org/foo/bar
 url#101	gopher:example.com/  base=http://example.org/foo/bar
+url#102	ws:example.com/  base=http://example.org/foo/bar
+url#103	wss:example.com/  base=http://example.org/foo/bar
 url#104	data:example.com/  base=http://example.org/foo/bar
 url#105	javascript:example.com/  base=http://example.org/foo/bar
 url#106	mailto:example.com/  base=http://example.org/foo/bar
 url#107	/a/b/c  base=http://example.org/foo/bar
+url#108	/a/ /c  base=http://example.org/foo/bar
 url#109	/a%2fc  base=http://example.org/foo/bar
 url#110	/a/%2f/c  base=http://example.org/foo/bar
+url#111	#\u03B2  base=http://example.org/foo/bar
 url#112	data:text/html,test#test  base=http://example.org/foo/bar
 url#113	tel:1234567890  base=http://example.org/foo/bar
 url#114	ssh://example.com/foo/bar.git  base=http://example.org/
+url#115	file:c:\\foo\\bar.html  base=file:///tmp/mock/path
+url#116	  File:c|////foo\\bar.html  base=file:///tmp/mock/path
+url#117	C|/foo/bar  base=file:///tmp/mock/path
+url#118	/C|\\foo\\bar  base=file:///tmp/mock/path
+url#119	//C|/foo/bar  base=file:///tmp/mock/path
 url#120	//server/file  base=file:///tmp/mock/path
+url#121	\\\\server\\file  base=file:///tmp/mock/path
+url#122	/\\server/file  base=file:///tmp/mock/path
 url#123	file:///foo/bar.txt  base=file:///tmp/mock/path
 url#124	file:///home/me  base=file:///tmp/mock/path
 url#125	//  base=file:///tmp/mock/path
 url#126	///  base=file:///tmp/mock/path
 url#127	///test  base=file:///tmp/mock/path
 url#128	file://test  base=file:///tmp/mock/path
+url#129	file://localhost  base=file:///tmp/mock/path
+url#130	file://localhost/  base=file:///tmp/mock/path
+url#131	file://localhost/test  base=file:///tmp/mock/path
 url#132	test  base=file:///tmp/mock/path
+url#133	file:test  base=file:///tmp/mock/path
 url#134	file:///w|m
 url#135	file:///w||m
+url#136	file:///w|/m
+url#137	file:C|/m/
+url#138	file:C||/m/
 url#139	http://example.com/././foo
 url#140	http://example.com/./.foo
 url#141	http://example.com/foo/.
@@ -73,60 +149,111 @@ url#146	http://example.com/foo/bar/../ton
 url#147	http://example.com/foo/bar/../ton/../../a
 url#148	http://example.com/foo/../../..
 url#149	http://example.com/foo/../../../ton
+url#150	http://example.com/foo/%2e
 url#151	http://example.com/foo/%2e%2
+url#152	http://example.com/foo/%2e./%2e%2e/.%2e/%2e.bar
+url#153	http://example.com////../..
+url#154	http://example.com/foo/bar//../..
+url#155	http://example.com/foo/bar//..
 url#156	http://example.com/foo
 url#157	http://example.com/%20foo
 url#158	http://example.com/foo%
 url#159	http://example.com/foo%2
 url#160	http://example.com/foo%2zbar
+url#161	http://example.com/foo%2\u00C2\u00A9zbar
 url#162	http://example.com/foo%41%7a
+url#163	http://example.com/foo\t\u0091%91
 url#164	http://example.com/foo%00%51
 url#165	http://example.com/(%28:%3A%29)
 url#166	http://example.com/%3A%3a%3C%3c
+url#167	http://example.com/foo\tbar
+url#168	http://example.com\\\\foo\\\\bar
 url#169	http://example.com/%7Ffp3%3Eju%3Dduvgw%3Dd
 url#170	http://example.com/@asdf%40
+url#171	http://example.com/\u4F60\u597D\u4F60\u597D
+url#172	http://example.com/\u2025/foo
+url#173	http://example.com/\uFEFF/foo
+url#174	http://example.com/\u202E/foo/\u202D/bar
 url#175	http://www.google.com/foo?bar=baz#
+url#176	http://www.google.com/foo?bar=baz# \u00BB
+url#177	data:test# \u00BB
 url#178	http://www.google.com
+url#179	http://192.0x00A80001
 url#180	http://www/foo%2Ehtml
+url#181	http://www/foo/%2E/html
+url#182	http://user:pass@/
+url#183	http://%25DOMAIN:foobar@foodomain.com/
+url#184	http:\\\\www.google.com\\foo
+url#185	http://foo:80/
 url#186	http://foo:81/
 url#187	httpa://foo:80/
+url#188	http://foo:-80/
+url#189	https://foo:443/
 url#190	https://foo:80/
+url#191	ftp://foo:21/
 url#192	ftp://foo:80/
 url#193	gopher://foo:70/
 url#194	gopher://foo:443/
+url#195	ws://foo:80/
 url#196	ws://foo:81/
 url#197	ws://foo:443/
 url#198	ws://foo:815/
 url#199	wss://foo:80/
 url#200	wss://foo:81/
+url#201	wss://foo:443/
 url#202	wss://foo:815/
+url#203	http:/example.com/
+url#204	ftp:/example.com/
+url#205	https:/example.com/
 url#206	madeupscheme:/example.com/
 url#207	file:/example.com/
 url#208	ftps:/example.com/
 url#209	gopher:/example.com/
+url#210	ws:/example.com/
+url#211	wss:/example.com/
 url#212	data:/example.com/
 url#213	javascript:/example.com/
 url#214	mailto:/example.com/
+url#215	http:example.com/
+url#216	ftp:example.com/
+url#217	https:example.com/
 url#218	madeupscheme:example.com/
 url#219	ftps:example.com/
 url#220	gopher:example.com/
+url#221	ws:example.com/
+url#222	wss:example.com/
 url#223	data:example.com/
 url#224	javascript:example.com/
 url#225	mailto:example.com/
+url#226	https://example.com/aaa/bbb/%2e%2e?query
+url#227	http:@www.example.com
+url#228	http:/@www.example.com
 url#229	http://@www.example.com
+url#230	http:a:b@www.example.com
+url#231	http:/a:b@www.example.com
 url#232	http://a:b@www.example.com
 url#233	http://@pple.com
+url#234	http::b@www.example.com
+url#235	http:/:b@www.example.com
 url#236	http://:b@www.example.com
 url#237	http:/:@/www.example.com
+url#238	http://user@/www.example.com
 url#239	http:@/www.example.com
 url#240	http:/@/www.example.com
+url#241	http://@/www.example.com
 url#242	https:@/www.example.com
 url#243	http:a:b@/www.example.com
 url#244	http:/a:b@/www.example.com
+url#245	http://a:b@/www.example.com
 url#246	http::@/www.example.com
+url#247	http:a:@www.example.com
+url#248	http:/a:@www.example.com
+url#249	http://a:@www.example.com
 url#250	http://www.@pple.com
 url#251	http:@:www.example.com
 url#252	http:/@:www.example.com
+url#253	http://@:www.example.com
+url#254	http://:@www.example.com
 url#255	/  base=http://www.example.com/test
 url#256	/test.txt  base=http://www.example.com/test
 url#257	.  base=http://www.example.com/test
@@ -136,44 +263,114 @@ url#260	./test.txt  base=http://www.example.com/test
 url#261	../test.txt  base=http://www.example.com/test
 url#262	../aaa/test.txt  base=http://www.example.com/test
 url#263	../../test.txt  base=http://www.example.com/test
+url#264	\u4E2D/test.txt  base=http://www.example.com/test
 url#265	http://www.example2.com  base=http://www.example.com/test
 url#266	//www.example2.com  base=http://www.example.com/test
+url#267	file:...  base=http://www.example.com/test
 url#268	file:..  base=http://www.example.com/test
+url#269	file:a  base=http://www.example.com/test
 url#270	file:.
 url#271	file:.  base=http://www.example.com/test
 url#272	http://ExAmPlE.CoM  base=http://other.com/
+url#273	http://example example.com  base=http://other.com/
+url#274	http://Goo%20 goo%7C|.com  base=http://other.com/
+url#275	http://[]  base=http://other.com/
+url#276	http://[:]  base=http://other.com/
+url#277	http://GOO\u00A0\u3000goo.com  base=http://other.com/
+url#278	http://GOO\u200B\u2060\uFEFFgoo.com  base=http://other.com/
+url#279	\u0000\u001B\u0004\u0012 http://example.com/\u001F \r 
+url#280	\u007Fhttp://example.com/
+url#281	\u007Fjavascript:alert(1)  base=http://example.org/foo/bar
+url#282	http://example.com/\u007F
+url#283	non-special:opaque  
+url#284	non-special:opaque  ?hi
+url#285	non-special:opaque  #hi
+url#286	non-special:opaque  x?hi
 url#287	non-special:opaque  x#hi
+url#288	non-special:opaque \t\t  \t#hi
+url#289	non-special:opaque \t\t  #hi
+url#290	non-special:opaque\t\t  \r #hi
+url#291	http://www.foo\u3002bar.com  base=http://other.com/
+url#292	http://\uFDD0zyx.com  base=http://other.com/
+url#293	http://%ef%b7%90zyx.com  base=http://other.com/
+url#294	https://\uFFFD
+url#295	https://%EF%BF%BD
+url#296	https://x/\uFFFD?\uFFFD#\uFFFD
 url#297	http://a.b.c.xn--pokxncvks
 url#298	http://10.0.0.xn--pokxncvks
 url#299	http://a.b.c.XN--pokxncvks
 url#300	http://a.b.c.Xn--pokxncvks
 url#301	http://10.0.0.XN--pokxncvks
 url#302	http://10.0.0.xN--pokxncvks
+url#303	http://\uFF27\uFF4F.com  base=http://other.com/
+url#304	http://\uFF05\uFF14\uFF11.com  base=http://other.com/
+url#305	http://%ef%bc%85%ef%bc%94%ef%bc%91.com  base=http://other.com/
+url#306	http://\uFF05\uFF10\uFF10.com  base=http://other.com/
+url#307	http://%ef%bc%85%ef%bc%90%ef%bc%90.com  base=http://other.com/
+url#308	http://\u4F60\u597D\u4F60\u597D  base=http://other.com/
+url#309	https://fa\u00DF.ExAmPlE/
+url#310	sc://fa\u00DF.ExAmPlE/
+url#311	http://%zz%66%a.com  base=http://other.com/
+url#312	http://%25  base=http://other.com/
+url#313	http://hello%00  base=http://other.com/
+url#314	http://%30%78%63%30%2e%30%32%35%30.01  base=http://other.com/
+url#315	http://%30%78%63%30%2e%30%32%35%30.01%2e  base=http://other.com/
+url#316	http://192.168.0.257  base=http://other.com/
+url#317	http://%3g%78%63%30%2e%30%32%35%30%2E.01  base=http://other.com/
+url#318	http://192.168.0.1 hello  base=http://other.com/
+url#319	https://x x:12
+url#320	http://\uFF10\uFF38\uFF43\uFF10\uFF0E\uFF10\uFF12\uFF15\uFF10\uFF0E\uFF10\uFF11  base=http://other.com/
 url#321	http://./
 url#322	http://../
+url#323	h://.
+url#324	http://[www.google.com]/
+url#325	http://[google.com]  base=http://other.com/
+url#326	http://[::1.2.3.4x]  base=http://other.com/
+url#327	http://[::1.2.3.]  base=http://other.com/
+url#328	http://[::1.2.]  base=http://other.com/
+url#329	http://[::.1.2]  base=http://other.com/
+url#330	http://[::1.]  base=http://other.com/
+url#331	http://[::.1]  base=http://other.com/
+url#332	http://[::%31]  base=http://other.com/
+url#333	http://%5B::1]  base=http://other.com/
+url#334	http://foo:\uD83D\uDCA9@example.com/bar  base=http://other.com/
+url#335	http://\uD83D\uDE00x@host/
+url#336	http://a:\uD83D\uDE00x@host/
+url#337	http://\uD83D\uDE00@host/
+url#338	https://localhost?q=\uD83D\uDD25
+url#339	https://localhost#\uD83D\uDD25
 url#340	#  base=test:test
 url#341	#x  base=mailto:x@x.com
 url#342	#x  base=data:,
 url#343	#x  base=about:blank
 url#344	#x:y  base=about:blank
+url#345	#  base=test:test?test
+url#346	https://@test@test@example:800/  base=http://doesnotmatter/
+url#347	https://@@@example  base=http://doesnotmatter/
+url#348	http://`{}:`{}@h/`{}?`{}  base=http://doesnotmatter/
+url#349	http://host/?'
 url#350	notspecial://host/?'
 url#351	/some/path  base=http://user@example.org/smth
 url#352	  base=http://user:pass@example.org:21/smth
 url#353	/some/path  base=http://user:pass@example.org:21/smth
 url#354	i  base=sc:sd
 url#355	i  base=sc:sd/sd
+url#356	i  base=sc:/pa/pa
 url#357	i  base=sc://ho/pa
 url#358	i  base=sc:///pa/pa
 url#359	../i  base=sc:sd
 url#360	../i  base=sc:sd/sd
+url#361	../i  base=sc:/pa/pa
 url#362	../i  base=sc://ho/pa
 url#363	../i  base=sc:///pa/pa
 url#364	/i  base=sc:sd
 url#365	/i  base=sc:sd/sd
+url#366	/i  base=sc:/pa/pa
 url#367	/i  base=sc://ho/pa
 url#368	/i  base=sc:///pa/pa
 url#369	?i  base=sc:sd
 url#370	?i  base=sc:sd/sd
+url#371	?i  base=sc:/pa/pa
 url#372	?i  base=sc://ho/pa
 url#373	?i  base=sc:///pa/pa
 url#374	#i  base=sc:sd
@@ -181,43 +378,239 @@ url#375	#i  base=sc:sd/sd
 url#376	#i  base=sc:/pa/pa
 url#377	#i  base=sc://ho/pa
 url#378	#i  base=sc:///pa/pa
+url#379	about:/../
+url#380	data:/../
+url#381	javascript:/../
+url#382	mailto:/../
+url#383	sc://\u00F1.test/
 url#384	sc://%/
+url#385	sc://@/
+url#386	sc://te@s:t@/
+url#387	sc://:/
+url#388	sc://:12/
+url#389	x  base=sc://\u00F1
 url#390	sc:\\../
 url#391	sc::a@example.net
 url#392	wow:%NBD
 url#393	wow:%1G
+url#394	wow:\uFFFF
+url#395	sc://a\u0000b/
+url#396	sc://a b/
+url#397	sc://a<b
+url#398	sc://a>b
+url#399	sc://a[b/
+url#400	sc://a\\b/
+url#401	sc://a]b/
+url#402	sc://a^b
+url#403	sc://a|b/
+url#404	foo://ho\tst/
+url#405	foo://ho\nst/
+url#406	foo://ho\rst/
+url#407	http://a\u0000b/
+url#408	http://a\u0001b/
+url#409	http://a\u0002b/
+url#410	http://a\u0003b/
+url#411	http://a\u0004b/
+url#412	http://a\u0005b/
+url#413	http://a\u0006b/
+url#414	http://a\u0007b/
+url#415	http://a\u0008b/
+url#416	http://a\u000Bb/
+url#417	http://a\u000Cb/
+url#418	http://a\u000Eb/
+url#419	http://a\u000Fb/
+url#420	http://a\u0010b/
+url#421	http://a\u0011b/
+url#422	http://a\u0012b/
+url#423	http://a\u0013b/
+url#424	http://a\u0014b/
+url#425	http://a\u0015b/
+url#426	http://a\u0016b/
+url#427	http://a\u0017b/
+url#428	http://a\u0018b/
+url#429	http://a\u0019b/
+url#430	http://a\u001Ab/
+url#431	http://a\u001Bb/
+url#432	http://a\u001Cb/
+url#433	http://a\u001Db/
+url#434	http://a\u001Eb/
+url#435	http://a\u001Fb/
+url#436	http://a b/
+url#437	http://a%b/
+url#438	http://a<b
+url#439	http://a>b
+url#440	http://a[b/
+url#441	http://a]b/
+url#442	http://a^b
+url#443	http://a|b/
+url#444	http://a\u007Fb/
+url#445	http://ho\tst/
+url#446	http://ho\nst/
+url#447	http://ho\rst/
+url#448	http://ho%00st/
+url#449	http://ho%01st/
+url#450	http://ho%02st/
+url#451	http://ho%03st/
+url#452	http://ho%04st/
+url#453	http://ho%05st/
+url#454	http://ho%06st/
+url#455	http://ho%07st/
+url#456	http://ho%08st/
+url#457	http://ho%09st/
+url#458	http://ho%0Ast/
+url#459	http://ho%0Bst/
+url#460	http://ho%0Cst/
+url#461	http://ho%0Dst/
+url#462	http://ho%0Est/
+url#463	http://ho%0Fst/
+url#464	http://ho%10st/
+url#465	http://ho%11st/
+url#466	http://ho%12st/
+url#467	http://ho%13st/
+url#468	http://ho%14st/
+url#469	http://ho%15st/
+url#470	http://ho%16st/
+url#471	http://ho%17st/
+url#472	http://ho%18st/
+url#473	http://ho%19st/
+url#474	http://ho%1Ast/
+url#475	http://ho%1Bst/
+url#476	http://ho%1Cst/
+url#477	http://ho%1Dst/
+url#478	http://ho%1Est/
+url#479	http://ho%1Fst/
+url#480	http://ho%20st/
+url#481	http://ho%23st/
+url#482	http://ho%25st/
+url#483	http://ho%2Fst/
+url#484	http://ho%3Ast/
+url#485	http://ho%3Cst/
+url#486	http://ho%3Est/
+url#487	http://ho%3Fst/
+url#488	http://ho%40st/
+url#489	http://ho%5Bst/
+url#490	http://ho%5Cst/
+url#491	http://ho%5Dst/
+url#492	http://ho%7Cst/
+url#493	http://ho%7Fst/
 url#494	http://!"$&'()*+,-.;=_`{}~/
+url#495	sc://\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000B\u000C\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F\u007F!"$%&'()*+,-.;=_`{}~/
+url#496	ftp://example.com%80/
+url#497	ftp://example.com%A0/
+url#498	https://example.com%80/
+url#499	https://example.com%A0/
+url#500	ftp://%e2%98%83
+url#501	https://%e2%98%83
 url#502	http://127.0.0.1:10100/relative_import.html
 url#503	http://facebook.com/?foo=%7B%22abc%22
 url#504	https://localhost:3000/jqueryui@1.2.3
+url#505	h\tt\nt\rp://h\to\ns\rt:9\t0\n0\r0/p\ta\nt\rh?q\tu\ne\rry#f\tr\na\rg
 url#506	?a=b&c=d  base=http://example.org/foo/bar
 url#507	??a=b&c=d  base=http://example.org/foo/bar
+url#508	http:  base=http://example.org/foo/bar
+url#509	http:  base=https://example.org/foo/bar
 url#510	sc:  base=https://example.org/foo/bar
+url#511	http://foo.bar/baz?qux#foo\u0008bar
+url#512	http://foo.bar/baz?qux#foo"bar
+url#513	http://foo.bar/baz?qux#foo<bar
+url#514	http://foo.bar/baz?qux#foo>bar
+url#515	http://foo.bar/baz?qux#foo`bar
 url#516	http://1.2.3.4/  base=http://other.com/
+url#517	http://1.2.3.4./  base=http://other.com/
+url#518	http://192.168.257  base=http://other.com/
+url#519	http://192.168.257.  base=http://other.com/
 url#520	http://192.168.257.com  base=http://other.com/
+url#521	http://256  base=http://other.com/
 url#522	http://256.com  base=http://other.com/
+url#523	http://999999999  base=http://other.com/
+url#524	http://999999999.  base=http://other.com/
 url#525	http://999999999.com  base=http://other.com/
+url#526	http://10000000000  base=http://other.com/
 url#527	http://10000000000.com  base=http://other.com/
+url#528	http://4294967295  base=http://other.com/
+url#529	http://4294967296  base=http://other.com/
+url#530	http://18446744073709551616  base=http://other.com/
+url#531	http://18446744075840258049  base=http://other.com/
+url#532	http://0xffffffff  base=http://other.com/
+url#533	http://0xffffffff1  base=http://other.com/
+url#534	http://256.256.256.256  base=http://other.com/
+url#535	https://0x.0x.0
+url#536	https://0x.0x.0x.0x
+url#537	https://00.00.00.00
+url#538	https://0000000000000000000000000000000000000000177.0.0.1
+url#539	https://0x100000000/test
+url#540	https://256.0.0.1/test
 url#541	file:///C%3A/
 url#542	file:///C%7C/
+url#543	file://%43%3A
+url#544	file://%43%7C
+url#545	file://%43|
+url#546	file://C%7C
+url#547	file://%43%7C/
+url#548	https://%43%7C/
+url#549	asdf://%43|/
+url#550	asdf://%43%7C/
 url#551	pix/submit.gif  base=file:///C:/Users/Domenic/Dropbox/GitHub/tmpvar/jsdom/test/level2/html/files/anchor.html
+url#552	..  base=file:///C:/
 url#553	..  base=file:///
+url#554	/  base=file:///C:/a/b
+url#555	/  base=file://h/C:/a/b
 url#556	/  base=file://h/a/b
+url#557	//d:  base=file:///C:/a/b
+url#558	//d:/..  base=file:///C:/a/b
 url#559	..  base=file:///ab:/
 url#560	..  base=file:///1:/
 url#561	  base=file:///test?test#test
+url#562	file:  base=file:///test?test#test
 url#563	?x  base=file:///test?test#test
+url#564	file:?x  base=file:///test?test#test
 url#565	#x  base=file:///test?test#test
+url#566	file:#x  base=file:///test?test#test
+url#567	file:\\\\//
+url#568	file:\\\\\\\\
+url#569	file:\\\\\\\\?fox
+url#570	file:\\\\\\\\#guppy
+url#571	file://spider///
+url#572	file:\\\\localhost//
+url#573	file:///localhost//cat
+url#574	file://\\/localhost//cat
+url#575	file://localhost//a//../..//
+url#576	/////mouse  base=file:///elephant
+url#577	\\//pig  base=file://lion/
+url#578	\\/localhost//pig  base=file://lion/
+url#579	//localhost//pig  base=file://lion/
+url#580	/..//localhost//pig  base=file://lion/
 url#581	file://  base=file://ape/
 url#582	/rooibos  base=file://tea/
 url#583	/?chai  base=file://tea/
+url#584	C|  base=file://host/dir/file
+url#585	C|  base=file://host/D:/dir1/dir2/file
+url#586	C|#  base=file://host/dir/file
+url#587	C|?  base=file://host/dir/file
+url#588	C|/  base=file://host/dir/file
+url#589	C|\n/  base=file://host/dir/file
+url#590	C|\\  base=file://host/dir/file
 url#591	C  base=file://host/dir/file
 url#592	C|a  base=file://host/dir/file
+url#593	/c:/foo/bar  base=file:///c:/baz/qux
+url#594	/c|/foo/bar  base=file:///c:/baz/qux
+url#595	file:\\c:\\foo\\bar  base=file:///c:/baz/qux
+url#596	/c:/foo/bar  base=file://host/path
 url#597	..  base=abc://x/y/z/C:/
+url#598	..  base=file://x/C:/
 url#599	file://example.net/C:/
 url#600	file://1.2.3.4/C:/
 url#601	file://[1::8]/C:/
+url#602	C|/  base=file://host/
+url#603	/C:/  base=file://host/
+url#604	file:C:/  base=file://host/
+url#605	file:/C:/  base=file://host/
+url#606	//C:/  base=file://host/
+url#607	file://C:/  base=file://host/
+url#608	///C:/  base=file://host/
 url#609	file:///C:/  base=file://host/
+url#610	file:/C|/
+url#611	file://C|/
 url#612	file:
 url#613	file:?q=v
 url#614	file:#frag
@@ -225,14 +618,49 @@ url#615	file:///Y:
 url#616	file:///Y:/
 url#617	file:///./Y
 url#618	file:///./Y:
+url#619	\\\\\\.\\Y:
 url#620	file:///y:
 url#621	file:///y:/
 url#622	file:///./y
 url#623	file:///./y:
+url#624	\\\\\\.\\y:
+url#625	file://localhost//a//../..//foo
+url#626	file://localhost////foo
+url#627	file:////foo
 url#628	file:///one/two  base=file:///
+url#629	file:////one/two  base=file:///
 url#630	//one/two  base=file:///
 url#631	///one/two  base=file:///
+url#632	////one/two  base=file:///
+url#633	file:///.//  base=file:////
+url#634	file:.//p
+url#635	file:/.//p
+url#636	https://[0:1:2:3:4:5:192.0.02.1]/
+url#637	https://[192.0.2.1::]/
+url#638	http://[1:0::]  base=http://example.net/
+url#639	http://[0:1:2:3:4:5:6:7:8]  base=http://example.net/
+url#640	https://[0::0::0]
+url#641	https://[0:.0]
+url#642	https://[0:0:]
+url#643	https://[0:1:2:3:4:5:6:7.0.0.0.1]
+url#644	https://[0:1.00.0.0.0]
+url#645	https://[0:1.290.0.0.0]
+url#646	https://[0:1.23.23]
+url#647	http://?
+url#648	http://#
+url#649	http://f:4294967377/c  base=http://example.org/
+url#650	http://f:18446744073709551697/c  base=http://example.org/
+url#651	http://f:340282366920938463463374607431768211537/c  base=http://example.org/
+url#652	sc://\u00F1
+url#653	sc://\u00F1?x
+url#654	sc://\u00F1#x
+url#655	#x  base=sc://\u00F1
+url#656	?x  base=sc://\u00F1
+url#657	sc://?
+url#658	sc://#
 url#659	///  base=sc://x/
+url#660	////  base=sc://x/
+url#661	////x/  base=sc://x/
 url#662	tftp://foobar.com/someconfig;mode=netascii
 url#663	telnet://user:pass@foobar.com:23/
 url#664	ut2004://10.10.10.10:7777/Index.ut2
@@ -245,8 +673,27 @@ url#670	ldap://localhost:389/ou=People,o=JNDITutorial
 url#671	git+https://github.com/foo/bar
 url#672	urn:ietf:rfc:2648
 url#673	tag:joe@example.org,2001:foo/bar
+url#674	non-spec:/.//
+url#675	non-spec:/..//
+url#676	non-spec:/a/..//
+url#677	non-spec:/.//path
+url#678	non-spec:/..//path
+url#679	non-spec:/a/..//path
+url#680	/.//path  base=non-spec:/p
+url#681	/..//path  base=non-spec:/p
+url#682	..//path  base=non-spec:/p
+url#683	a/..//path  base=non-spec:/p
+url#684	  base=non-spec:/..//p
+url#685	path  base=non-spec:/..//p
+url#686	../path  base=non-spec:/.//p
+url#687	non-special://%E2%80%A0/
+url#688	non-special://H%4fSt/path
+url#689	non-special://[1:2:0:0:5:0:0:0]/
+url#690	non-special://[1:2:0:0:0:0:0:3]/
 url#691	non-special://[1:2::3]:80/
 url#692	non-special://[:80/
+url#693	blob:https://example.com:443/
+url#694	blob:http://example.org:88/
 url#695	blob:d3958f5c-0777-0845-9dcf-2cb28783acaf
 url#696	blob:
 url#697	blob:blob:
@@ -259,9 +706,14 @@ url#703	blob:wss://example.org/
 url#704	blob:http%3a//example.org/
 url#705	http://0x7f.0.0.0x7g
 url#706	http://0X7F.0.0.0X7G
+url#707	http://[::127.0.0.0.1]
 url#708	http://[0:1:0:1:0:1:0:1]
 url#709	http://[1:0:1:0:1:0:1:0]
+url#710	http://example.org/test?"
 url#711	http://example.org/test?#
+url#712	http://example.org/test?<
+url#713	http://example.org/test?>
+url#714	http://example.org/test?\u2323
 url#715	http://example.org/test?%23%23
 url#716	http://example.org/test?%GH
 url#717	http://example.org/test?a#%EF
@@ -271,54 +723,184 @@ url#720	a/
 url#721	a//
 url#722	test-a-colon.html  base=a:
 url#723	test-a-colon-b.html  base=a:b
+url#724	test-a-colon-slash.html  base=a:/
 url#725	test-a-colon-slash-slash.html  base=a://
+url#726	test-a-colon-slash-b.html  base=a:/b
 url#727	test-a-colon-slash-slash-b.html  base=a://b
+url#728	http://example.org/test?a#b\u0000c
+url#729	non-spec://example.org/test?a#b\u0000c
+url#730	non-spec:/test?a#b\u0000c
+url#731	10.0.0.7:8080/foo.html  base=file:///some/dir/bar.html
 url#732	a!@$*=/foo.html  base=file:///some/dir/bar.html
 url#733	a1234567890-+.:foo/bar  base=http://example.com/dir/file
+url#734	file://a\u00ADb/p
+url#735	file://a%C2%ADb/p
+url#736	file://loC\uD835\uDC00\uD835\uDC0B\uD835\uDC07\uD835\uDC28\uD835\uDC2C\uD835\uDC2D/usr/bin
+url#737	file://\u00AD/p
+url#738	file://%C2%AD/p
 url#739	file://xn--/p
 url#740	#link  base=https://example.org/##link
+url#741	non-special:cannot-be-a-base-url-\u0000\u0001\u001F\u001E~\u007F\u0080
 url#742	non-special:cannot-be-a-base-url-!"$%&'()*+,-.;<=>@[\\]^_`{|}~@/
+url#743	https://www.example.com/path{\u007Fpath.html?query'\u007F=query#fragment<\u007Ffragment
+url#744	https://user:pass[\u007F@foo/bar  base=http://example.org
+url#745	foo:// !"$%&'()*+,-.;<=>@[\\]^_`{|}~@host/
+url#746	wss:// !"$%&'()*+,-.;<=>@[]^_`{|}~@host/
+url#747	foo://joe: !"$%&'()*+,-.:;<=>@[\\]^_`{|}~@host/
+url#748	wss://joe: !"$%&'()*+,-.:;<=>@[]^_`{|}~@host/
 url#749	foo://!"$%&'()*+,-.;=_`{}~/
 url#750	wss://!"$&'()*+,-.;=_`{}~/
+url#751	foo://host/ !"$%&'()*+,-./:;<=>@[\\]^_`{|}~
+url#752	wss://host/ !"$%&'()*+,-./:;<=>@[\\]^_`{|}~
+url#753	foo://host/dir/? !"$%&'()*+,-./:;<=>?@[\\]^_`{|}~
+url#754	wss://host/dir/? !"$%&'()*+,-./:;<=>?@[\\]^_`{|}~
+url#755	foo://host/dir/# !"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~
+url#756	wss://host/dir/# !"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~
 url#757	abc:rootless  base=abc://host/path
 url#758	abc:rootless  base=abc:/path
 url#759	abc:rootless  base=abc:path
 url#760	abc:/rooted  base=abc://host/path
 url#761	#
 url#762	?
+url#763	http://1.2.3.4.5  base=http://other.com/
+url#764	http://1.2.3.4.5.  base=http://other.com/
+url#765	http://0..0x300/
+url#766	http://0..0x300./
+url#767	http://256.256.256.256.256  base=http://other.com/
+url#768	http://256.256.256.256.256.  base=http://other.com/
+url#769	http://1.2.3.08
+url#770	http://1.2.3.08.
+url#771	http://1.2.3.09
+url#772	http://09.2.3.4
+url#773	http://09.2.3.4.
+url#774	http://01.2.3.4.5
+url#775	http://01.2.3.4.5.
+url#776	http://0x100.2.3.4
+url#777	http://0x100.2.3.4.
+url#778	http://0x1.2.3.4.5
+url#779	http://0x1.2.3.4.5.
+url#780	http://foo.1.2.3.4
+url#781	http://foo.1.2.3.4.
+url#782	http://foo.2.3.4
+url#783	http://foo.2.3.4.
+url#784	http://foo.09
+url#785	http://foo.09.
+url#786	http://foo.0x4
+url#787	http://foo.0x4.
 url#788	http://foo.09..
+url#789	http://0999999999999999999/
+url#790	http://foo.0x
+url#791	http://foo.0XFfFfFfFfFfFfFfFfFfAcE123
+url#792	http://\uD83D\uDCA9.123/
+url#793	https://\u0000y
+url#794	https://x/\u0000y
+url#795	https://x/?\u0000y
+url#796	https://x/?#\u0000y
+url#797	https://\uFFFFy
+url#798	https://x/\uFFFFy
+url#799	https://x/?\uFFFFy
+url#800	https://x/?#\uFFFFy
+url#801	non-special:\u0000y
+url#802	non-special:x/\u0000y
+url#803	non-special:x/?\u0000y
+url#804	non-special:x/?#\u0000y
+url#805	non-special:\uFFFFy
+url#806	non-special:x/\uFFFFy
+url#807	non-special:x/?\uFFFFy
+url#808	non-special:x/?#\uFFFFy
 url#809	
+url#810	https://example.com/"quoted"
+url#811	https://a%C2%ADb/
+url#812	https://\u00AD/
+url#813	https://%C2%AD/
 url#814	https://xn--/
 url#815	constructor:example
 url#816	constructor:/example
+url#817	constructor://HOST:80
 url#818	data://example.com:8080/pathname?search#hash
 url#819	data:///test
+url#820	data://test/a/../b
+url#821	data://:443
+url#822	data://test:test
+url#823	data://[:1]
 url#824	javascript://example.com:8080/pathname?search#hash
 url#825	javascript:///test
+url#826	javascript://test/a/../b
+url#827	javascript://:443
+url#828	javascript://test:test
+url#829	javascript://[:1]
 url#830	mailto://example.com:8080/pathname?search#hash
 url#831	mailto:///test
+url#832	mailto://test/a/../b
+url#833	mailto://:443
+url#834	mailto://test:test
+url#835	mailto://[:1]
 url#836	intent://example.com:8080/pathname?search#hash
 url#837	intent:///test
+url#838	intent://test/a/../b
+url#839	intent://:443
+url#840	intent://test:test
+url#841	intent://[:1]
 url#842	urn://example.com:8080/pathname?search#hash
 url#843	urn:///test
+url#844	urn://test/a/../b
+url#845	urn://:443
+url#846	urn://test:test
+url#847	urn://[:1]
 url#848	turn://example.com:8080/pathname?search#hash
 url#849	turn:///test
+url#850	turn://test/a/../b
+url#851	turn://:443
+url#852	turn://test:test
+url#853	turn://[:1]
 url#854	stun://example.com:8080/pathname?search#hash
 url#855	stun:///test
+url#856	stun://test/a/../b
+url#857	stun://:443
+url#858	stun://test:test
+url#859	stun://[:1]
+url#860	w://x:0
+url#861	west://x:0
 url#862	android://x:0/a
 url#863	drivefs://x:0/a
 url#864	chromeos-steam://x:0/a
 url#865	steam://x:0/a
 url#866	materialized-view://x:0/a
+url#867	android-app://x:0
+url#868	chrome-distiller://x:0
+url#869	chrome-extension://x:0
+url#870	chrome-native://x:0
+url#871	chrome-resource://x:0
+url#872	chrome-search://x:0
+url#873	fuchsia-dir://x:0
+url#874	isolated-app://x:0
+url#875	///test  base=http://example.org/
+url#876	///\\//\\//test  base=http://example.org/
+url#877	///example.org/path  base=http://example.org/
+url#878	///example.org/../path  base=http://example.org/
+url#879	///example.org/../../  base=http://example.org/
+url#880	///example.org/../path/../../  base=http://example.org/
+url#881	///example.org/../path/../../path  base=http://example.org/
+url#882	/\\/\\//example.org/../path  base=http://example.org/
 url#883	///abcdef/../  base=file:///
+url#884	/\\//\\/a/../  base=file:///
 url#885	//a/../  base=file:///
 url#886	non-special:\\\\opaque
 url#887	non-special:\\\\opaque/path
 url#888	non-special:\\\\opaque\\path
 url#889	non-special:\\/opaque
 url#890	non-special:/\\path
+url#891	non-special://host\\a
 url#892	non-special://host/a\\b
 url#893	\\a  base=foo://foo/a
 url#894	\\/a  base=foo://foo/a
 url#895	\\\\a  base=foo://foo/a
+url#896	data:text/plain,test#<foo> <bar>
+url#897	about:blank#<foo> <bar>
+url#898	data:text/plain,test#\u0000\u0001\t\n\r\u001F !"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\u007F\u0080\u0081\u00C9\u00E9
+url#899	about:blank#\u0000\u0001\t\n\r\u001F !"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\u007F\u0080\u0081\u00C9\u00E9
 url#900	p  base=git://host?q#r
+url#901	?q2  base=git://host?q#r
+url#902	#h  base=git://host?q#r
+url#903	?q2  base=git:/.//a?q#r
+url#904	#h  base=git:/.//a?q#r

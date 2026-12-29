@@ -65,8 +65,8 @@ begin
   Check(U.SchemeKind = gpUrlSchemeHttp, 'schemekind http');
   Check(U.Host = 'example.com', 'host lowercase');
   Check(U.HostName = 'example.com', 'HostName');
-  Check(U.Port = 80, 'port');
-  Check(U.HasPort, 'HasPort');
+  Check(not U.HasPort, 'default port is null');
+  Check(U.Port = -1, 'port null for default');
   Check(U.EffectivePort = 80, 'EffectivePort');
   Check(U.Path = '/b', 'dot segment removal');
   Check(U.Query = 'x=1', 'query');
@@ -74,7 +74,7 @@ begin
   Check(U.Fragment = 'frag', 'fragment');
   Check(U.HasFragment, 'HasFragment');
   Check(U.PathAndQuery = '/b?x=1', 'PathAndQuery');
-  Check(U.Serialize = 'http://example.com:80/b?x=1#frag', 'Serialize http');
+  Check(U.Serialize = 'http://example.com/b?x=1#frag', 'Serialize http');
   Check(U.ToString = U.Serialize, 'ToString');
   Check(U.IsHttp, 'IsHttp');
   Check(not U.IsHttps, 'not IsHttps');

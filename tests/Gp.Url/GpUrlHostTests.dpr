@@ -157,8 +157,8 @@ end;
 
 procedure TestForbiddenCodePoints;
 const
-  Forbidden: array[0..13] of string = (
-    'a b', 'a\b', 'a^b', 'a|b', 'a<b', 'a>b',
+  Forbidden: array[0..12] of string = (
+    'a b', 'a^b', 'a|b', 'a<b', 'a>b',
     'a[b', 'a]b', 'a:b', 'a' + #0 + 'b', 'a' + #$7F + 'b',
     'a%b', 'a%', 'a%GG'
   );
@@ -169,6 +169,7 @@ begin
     CheckReject('http://' + F + '/', 'forbidden host code point');
   CheckReject('http://example example.com', 'space in host');
   CheckReject('http://Goo%20 goo%7C|.com', 'mixed invalid host');
+  CheckHost('http://a\b/', 'a', 'backslash ends special host');
 end;
 
 procedure TestPort;
@@ -186,7 +187,7 @@ begin
   CheckReject('http://a:+80/', 'port plus');
   CheckReject('http://a: 80/', 'port space');
   CheckReject('http://a::80/', 'port colon');
-  Check(TGpUrl.TryParse('http://a:00080/', U) and U.HasPort and (U.Port = 80), 'port leading zeros');
+  Check(TGpUrl.TryParse('http://a:00080/', U) and (not U.HasPort) and (U.EffectivePort = 80), 'port leading zeros default null');
   Check(TGpUrl.TryParse('http://a:0/', U) and U.HasPort and (U.Port = 0), 'port zero');
   Check(TGpUrl.TryParse('http://a:65535/', U) and (U.Port = 65535), 'port max');
   Check(TGpUrl.TryParse('http://a:/', U) and not U.HasPort, 'empty port');

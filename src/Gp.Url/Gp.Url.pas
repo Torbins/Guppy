@@ -194,16 +194,6 @@ function IsHexChar(C: Char): Boolean; forward;
 
 function HexValue(C: Char): Integer; forward;
 
-function ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts): Boolean; forward;
-
-function CleanUrlInput(const S: string): string;
-begin
-  Result := S;
-  Result := StringReplace(Result, #9, '', [rfReplaceAll]);
-  Result := StringReplace(Result, #10, '', [rfReplaceAll]);
-  Result := StringReplace(Result, #13, '', [rfReplaceAll]);
-end;
-
 procedure TGpUrlParts.Clear;
 begin
   Scheme := '';
@@ -439,104 +429,6 @@ begin
   Result := gpIpv4Valid;
 end;
 
-function ParseIpv6Group(const S: string; out AValue: Word): Boolean;
-var
-  C: Char;
-  Digit: Integer;
-  N: Integer;
-begin
-  Result := False;
-  AValue := 0;
-  N := Length(S);
-  if (N = 0) or (N > 4) then
-    Exit;
-  for C in S do
-  begin
-    Digit := HexValue(C);
-    if Digit < 0 then
-      Exit;
-    AValue := Word((AValue * 16) + Digit);
-  end;
-  Result := True;
-end;
-
-function ParseStrictIpv4ForIpv6(const S: string; out AValue: Cardinal): Boolean;
-var
-  Pieces: TArray<string>;
-  Piece: string;
-  I: Integer;
-  N: Cardinal;
-  Value: UInt64;
-begin
-  Result := False;
-  AValue := 0;
-  Pieces := S.Split(['.']);
-  if Length(Pieces) <> 4 then
-    Exit;
-  N := 0;
-  for I := 0 to 3 do
-  begin
-    Piece := Pieces[I];
-    if (Piece = '') or (Length(Piece) > 3) or not AllDecimal(Piece) then
-      Exit;
-    if (Length(Piece) > 1) and (Piece[1] = '0') then
-      Exit;
-    if not ParseIpv4NumberDigits(Piece, 10, Value) or (Value > 255) then
-      Exit;
-    N := N * Cardinal(256) + Cardinal(Value);
-  end;
-  AValue := Cardinal(N);
-  Result := True;
-end;
-
-procedure AppendWord(var AValues: TArray<Word>; const AValue: Word);
-var
-  OldLen: Integer;
-begin
-  OldLen := Length(AValues);
-  SetLength(AValues, OldLen + 1);
-  AValues[OldLen] := AValue;
-end;
-
-function ParseIpv6Segment(const S: string; out AValues: TArray<Word>): Boolean;
-var
-  Pieces: TArray<string>;
-  Piece: string;
-  I, LastIdx, P: Integer;
-  Group: Word;
-  Ipv4: Cardinal;
-begin
-  Result := False;
-  AValues := nil;
-  if S = '' then
-    Exit(True);
-  Pieces := S.Split([':']);
-  LastIdx := High(Pieces);
-  for I := 0 to LastIdx do
-  begin
-    Piece := Pieces[I];
-    if Piece = '' then
-      Exit;
-    P := Pos('.', Piece);
-    if P > 0 then
-    begin
-      if I <> LastIdx then
-        Exit;
-      if not ParseStrictIpv4ForIpv6(Piece, Ipv4) then
-        Exit;
-      AppendWord(AValues, Word(Ipv4 shr 16));
-      AppendWord(AValues, Word(Ipv4 and $FFFF));
-    end
-    else
-    begin
-      if not ParseIpv6Group(Piece, Group) then
-        Exit;
-      AppendWord(AValues, Group);
-    end;
-  end;
-  Result := True;
-end;
-
 function Ipv6ToString(const AGroups: TArray<Word>): string;
 var
   I, BestStart, BestLen, RunStart, RunLen: Integer;
@@ -596,81 +488,6 @@ begin
   finally
     SB.Free;
   end;
-end;
-
-function TryNormalizeIPv6(const AInput: string; out ANormalized: string): Boolean;
-var
-  S, HeadStr, TailStr: string;
-  Head, Tail, Full: TArray<Word>;
-  DoubleColonPos, Total, I, OutPos: Integer;
-  HasCompression: Boolean;
-begin
-  Result := False;
-  ANormalized := '';
-  S := AInput;
-  if S = '' then
-    Exit;
-
-  DoubleColonPos := Pos('::', S);
-  HasCompression := DoubleColonPos > 0;
-  if HasCompression then
-  begin
-    HeadStr := Copy(S, 1, DoubleColonPos - 1);
-    TailStr := Copy(S, DoubleColonPos + 2, MaxInt);
-    if Pos('::', TailStr) > 0 then
-      Exit;
-    if not ParseIpv6Segment(HeadStr, Head) then
-      Exit;
-    if not ParseIpv6Segment(TailStr, Tail) then
-      Exit;
-    Total := Length(Head) + Length(Tail);
-    if Total > 7 then
-      Exit;
-    SetLength(Full, 8);
-    OutPos := 0;
-    for I := 0 to High(Head) do
-    begin
-      Full[OutPos] := Head[I];
-      Inc(OutPos);
-    end;
-    for I := 0 to 8 - Total - 1 do
-    begin
-      Full[OutPos] := 0;
-      Inc(OutPos);
-    end;
-    for I := 0 to High(Tail) do
-    begin
-      Full[OutPos] := Tail[I];
-      Inc(OutPos);
-    end;
-  end
-  else
-  begin
-    if not ParseIpv6Segment(S, Full) then
-      Exit;
-    if Length(Full) <> 8 then
-      Exit;
-  end;
-
-  ANormalized := Ipv6ToString(Full);
-  Result := True;
-end;
-
-function ContainsForbiddenHostCodePoint(const S: string): Boolean;
-var
-  C: Char;
-  N: Integer;
-begin
-  Result := True;
-  for C in S do
-  begin
-    N := Ord(C);
-    if (N <= $1F) or (N = $7F) or (C = ' ') or (C = '#') or (C = '/') or
-       (C = '<') or (C = '>') or (C = '?') or (C = '@') or (C = '[') or
-       (C = '\') or (C = ']') or (C = '^') or (C = '|') then
-      Exit;
-  end;
-  Result := False;
 end;
 
 class function TGpPercent.Encode(const S: string): string;
@@ -1224,264 +1041,1334 @@ begin
   Result := -1;
 end;
 
-class function TGpUrl.TryParseReference(const AInput: string; out AReference: TGpUrlParts): Boolean;
-var
-  S, Rest, Scheme, Frag, BeforeFrag: string;
-  P, HashPos, QPos, SchemePos: Integer;
-  SchemeFound, ValidAuthority: Boolean;
+type
+  TGpUrlEncodeSet = (gpUrlEncC0, gpUrlEncFragment, gpUrlEncQuery,
+    gpUrlEncSpecialQuery, gpUrlEncPath, gpUrlEncUserinfo);
+  TGpBasicUrlState = (bpasSchemeStart, bpasScheme, bpasNoScheme,
+    bpasSpecialRelativeOrAuthority, bpasPathOrAuthority, bpasRelative,
+    bpasRelativeSlash, bpasSpecialAuthoritySlashes,
+    bpasSpecialAuthorityIgnoreSlashes, bpasAuthority, bpasHost, bpasPort,
+    bpasFile, bpasFileSlash, bpasFileHost, bpasPathStart, bpasPath,
+    bpasOpaquePath, bpasQuery, bpasFragment);
+
+const
+  gpUrlEofCodePoint = Cardinal($110000);
+
+function IsAsciiAlphaCP(const CP: Cardinal): Boolean;
 begin
-  AReference.Clear;
-  S := CleanUrlInput(AInput);
-  SchemeFound := False;
-  Scheme := '';
-  Rest := S;
-  SchemePos := Pos(':', S);
-  if SchemePos > 1 then
-  begin
-    Scheme := Copy(S, 1, SchemePos - 1);
-    if IsValidScheme(Scheme) then
-    begin
-      SchemeFound := True;
-      Rest := Copy(S, SchemePos + 1, MaxInt);
-    end;
-  end;
-  AReference.Scheme := LowerCase(Scheme);
-  HashPos := Pos('#', Rest);
-  if HashPos > 0 then
-  begin
-    Frag := Copy(Rest, HashPos + 1, MaxInt);
-    BeforeFrag := Copy(Rest, 1, HashPos - 1);
-    AReference.HasFragment := True;
-    AReference.Fragment := Frag;
-  end
-  else
-    BeforeFrag := Rest;
-  QPos := Pos('?', BeforeFrag);
-  if QPos > 0 then
-  begin
-    AReference.HasQuery := True;
-    AReference.Query := Copy(BeforeFrag, QPos + 1, MaxInt);
-    BeforeFrag := Copy(BeforeFrag, 1, QPos - 1);
-  end;
-  if SchemeFound and (SchemeKindFor(Scheme) in [gpUrlSchemeData, gpUrlSchemeAbout, gpUrlSchemeJavascript, gpUrlSchemeMailto, gpUrlSchemeBlob, gpUrlSchemeCustom, gpUrlSchemeWss, gpUrlSchemeWs]) then
-  begin
-    if not BeforeFrag.StartsWith('//') then
-    begin
-      AReference.CannotBeABase := True;
-      AReference.Opaque := BeforeFrag;
-      if AReference.HasQuery then
-        AReference.Opaque := AReference.Opaque + '?' + AReference.Query;
-      AReference.Path := '';
-      AReference.IsValid := True;
-      Exit(True);
-    end;
-  end;
-  if BeforeFrag.StartsWith('//') then
-  begin
-    AReference.HasAuthority := True;
-    P := Pos('/', Copy(BeforeFrag, 3, MaxInt));
-    if P > 0 then
-    begin
-      if not ParseAuthority(Copy(BeforeFrag, 3, P - 1), AReference) then
-        Exit(False);
-      AReference.Path := Copy(BeforeFrag, P + 2, MaxInt);
-    end
-    else
-    begin
-      if not ParseAuthority(Copy(BeforeFrag, 3, MaxInt), AReference) then
-        Exit(False);
-      AReference.Path := '';
-    end;
-  end
-  else
-  begin
-    AReference.HasAuthority := False;
-    AReference.Path := BeforeFrag;
-  end;
-  if AReference.HasAuthority and (AReference.Path = '') then
-  begin
-    if (AReference.Host <> '') or
-       (TGpUrl.SchemeKindFor(AReference.Scheme) in
-         [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) then
-      AReference.Path := '/';
-  end;
-  ValidAuthority := True;
-  AReference.IsValid := ValidAuthority;
-  Result := ValidAuthority;
+  Result := ((CP >= Ord('A')) and (CP <= Ord('Z'))) or
+    ((CP >= Ord('a')) and (CP <= Ord('z')));
 end;
 
-{ WHATWG userinfo percent-encode: UTF-8 percent-encode non-ASCII code points
-  (e.g. 'é' -> '%C3%A9'); ASCII, including the ':' user:password separator, is
-  preserved. }
-function EncodeUserInfo(const AValue: string): string;
+function IsAsciiDigitCP(const CP: Cardinal): Boolean;
+begin
+  Result := (CP >= Ord('0')) and (CP <= Ord('9'));
+end;
+
+function IsAsciiAlnumCP(const CP: Cardinal): Boolean;
+begin
+  Result := IsAsciiAlphaCP(CP) or IsAsciiDigitCP(CP);
+end;
+
+function IsHexDigitCP(const CP: Cardinal): Boolean;
+begin
+  Result := IsAsciiDigitCP(CP) or
+    ((CP >= Ord('A')) and (CP <= Ord('F'))) or
+    ((CP >= Ord('a')) and (CP <= Ord('f')));
+end;
+
+function HexDigitValueCP(const CP: Cardinal): Integer;
+begin
+  Result := -1;
+  if IsAsciiDigitCP(CP) then
+    Result := Integer(CP - Ord('0'))
+  else if (CP >= Ord('A')) and (CP <= Ord('F')) then
+    Result := Integer(CP - Ord('A') + 10)
+  else if (CP >= Ord('a')) and (CP <= Ord('f')) then
+    Result := Integer(CP - Ord('a') + 10);
+end;
+
+function IsSpecialSchemeName(const S: string): Boolean;
+begin
+  Result := (S = 'ftp') or (S = 'file') or (S = 'http') or (S = 'https') or
+    (S = 'ws') or (S = 'wss');
+end;
+
+procedure AppendByteToArray(var AValues: TArray<Byte>; const B: Byte);
+begin
+  SetLength(AValues, Length(AValues) + 1);
+  AValues[High(AValues)] := B;
+end;
+
+procedure AppendUtf8Bytes(const CPIn: Cardinal; var AValues: TArray<Byte>);
 var
-  I: Integer;
   CP: Cardinal;
-  U8: UTF8String;
-  Ch: AnsiChar;
+begin
+  CP := CPIn;
+  if (CP >= $D800) and (CP <= $DFFF) then
+    CP := $FFFD;
+  if CP < $80 then
+    AppendByteToArray(AValues, Byte(CP))
+  else if CP < $800 then
+  begin
+    AppendByteToArray(AValues, Byte($C0 or (CP shr 6)));
+    AppendByteToArray(AValues, Byte($80 or (CP and $3F)));
+  end
+  else if CP < $10000 then
+  begin
+    AppendByteToArray(AValues, Byte($E0 or (CP shr 12)));
+    AppendByteToArray(AValues, Byte($80 or ((CP shr 6) and $3F)));
+    AppendByteToArray(AValues, Byte($80 or (CP and $3F)));
+  end
+  else
+  begin
+    AppendByteToArray(AValues, Byte($F0 or (CP shr 18)));
+    AppendByteToArray(AValues, Byte($80 or ((CP shr 12) and $3F)));
+    AppendByteToArray(AValues, Byte($80 or ((CP shr 6) and $3F)));
+    AppendByteToArray(AValues, Byte($80 or (CP and $3F)));
+  end;
+end;
+
+function PercentEncodeCodePoint(const CP: Cardinal;
+  ASet: TGpUrlEncodeSet): string;
+var
+  Bytes: TArray<Byte>;
+  B: Byte;
+  InSet: Boolean;
+begin
+  Bytes := nil;
+  AppendUtf8Bytes(CP, Bytes);
+  Result := '';
+  for B in Bytes do
+  begin
+    InSet := (B <= $1F) or (B >= $7F);
+    if not InSet then
+      case ASet of
+        gpUrlEncFragment:
+          InSet := (B = 32) or (B = 34) or (B = 60) or (B = 62) or (B = 96);
+        gpUrlEncQuery:
+          InSet := (B = 32) or (B = 34) or (B = 35) or (B = 60) or (B = 62);
+        gpUrlEncSpecialQuery:
+          InSet := (B = 32) or (B = 34) or (B = 35) or (B = 39) or
+            (B = 60) or (B = 62);
+        gpUrlEncPath:
+          InSet := (B = 32) or (B = 34) or (B = 35) or (B = 60) or (B = 62) or
+            (B = 63) or (B = 94) or (B = 96) or (B = 123) or (B = 125);
+        gpUrlEncUserinfo:
+          InSet := (B = 32) or (B = 34) or (B = 35) or (B = 47) or (B = 58) or
+            (B = 59) or (B = 60) or (B = 61) or (B = 62) or (B = 63) or
+            (B = 64) or ((B >= 91) and (B <= 93)) or (B = 94) or (B = 96) or
+            (B = 123) or (B = 124) or (B = 125);
+      else
+        InSet := False;
+      end;
+    if InSet then
+      Result := Result + '%' + IntToHex(B, 2)
+    else
+      Result := Result + Char(B);
+  end;
+end;
+
+function PercentEncodeText(const S: string; ASet: TGpUrlEncodeSet): string;
+var
+  CP: Cardinal;
 begin
   Result := '';
-  I := 1;
-  while I <= Length(AValue) do
+  for CP in TGpUnicode.CodePoints(S) do
+    Result := Result + PercentEncodeCodePoint(CP, ASet);
+end;
+
+function SplitOnSlashStrict(const P: string): TArray<string>;
+var
+  Start, I, L: Integer;
+begin
+  Result := nil;
+  Start := 1;
+  L := Length(P);
+  for I := 1 to L + 1 do
+    if (I > L) or (P[I] = '/') then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Copy(P, Start, I - Start);
+      Start := I + 1;
+    end;
+end;
+
+function PathListFromPathString(const P: string): TArray<string>;
+begin
+  Result := nil;
+  if P <> '' then
   begin
-    CP := Ord(AValue[I]);
-    if (CP >= $D800) and (CP <= $DBFF) and (I < Length(AValue)) then
-    begin
-      CP := Cardinal($10000 + ((Int64(CP) - $D800) shl 10) + (Ord(AValue[I + 1]) - $DC00));
-      Inc(I);
-    end;
-    if CP <= $7F then
-      Result := Result + Char(CP)
+    if P[1] = '/' then
+      Result := SplitOnSlashStrict(Copy(P, 2, MaxInt))
     else
-    begin
-      U8 := TGpUtf8.Encode(TGpUnicode.CodePointToString(CP));
-      for Ch in U8 do
-        Result := Result + '%' + IntToHex(Byte(Ch), 2);
-    end;
-    Inc(I);
+      Result := SplitOnSlashStrict(P);
   end;
 end;
 
-function ParseAuthority(const AAuthority: string; var AReference: TGpUrlParts): Boolean;
+function PathStringFromList(const AList: TArray<string>): string;
 var
-  Auth, UserInfo, HostPort, Host, PortStr, NormalizedHost, Ipv6Host: string;
-  P, BracketEnd: Integer;
-  PortValue: UInt64;
-  PortNumber: Integer;
-  Ipv4Result: TGpIpv4ParseResult;
-  HasUserInfo: Boolean;
+  Seg: string;
 begin
-  Auth := AAuthority;
-  P := LastDelimiter('@', Auth);
-  HasUserInfo := P > 0;
-  if P > 0 then
-  begin
-    UserInfo := Copy(Auth, 1, P - 1);
-    HostPort := Copy(Auth, P + 1, MaxInt);
-    { WHATWG userinfo percent-encode: UTF-8 percent-encode non-ASCII
-      (e.g. 'é' -> '%C3%A9'); ASCII, incl. the ':' user:password separator,
-      is preserved. }
-    UserInfo := EncodeUserInfo(UserInfo);
-  end
-  else
-  begin
-    UserInfo := '';
-    HostPort := Auth;
-  end;
-  AReference.UserInfo := UserInfo;
+  Result := '';
+  for Seg in AList do
+    Result := Result + '/' + Seg;
+end;
 
-  if HostPort.StartsWith('[') then
-  begin
-    BracketEnd := Pos(']', HostPort);
-    if BracketEnd = 0 then
-      Exit(False);
-    if not TryNormalizeIPv6(Copy(HostPort, 2, BracketEnd - 2), Ipv6Host) then
-      Exit(False);
-    Host := '[' + Ipv6Host + ']';
-    PortStr := '';
-    if Length(HostPort) > BracketEnd then
+procedure AppendPathSegment(var AList: TArray<string>; const ASeg: string);
+begin
+  SetLength(AList, Length(AList) + 1);
+  AList[High(AList)] := ASeg;
+end;
+
+function ClonePathList(const AList: TArray<string>): TArray<string>;
+var
+  Seg: string;
+begin
+  Result := nil;
+  for Seg in AList do
+    AppendPathSegment(Result, Seg);
+end;
+
+function IsSingleDotSegment(const S: string): Boolean;
+begin
+  Result := (S = '.') or SameText(S, '%2e');
+end;
+
+function IsDoubleDotSegment(const S: string): Boolean;
+begin
+  Result := (S = '..') or SameText(S, '.%2e') or SameText(S, '%2e.') or
+    SameText(S, '%2e%2e');
+end;
+
+function IsNormalizedDriveSegment(const S: string): Boolean;
+var
+  CPs: TArray<Cardinal>;
+begin
+  Result := False;
+  CPs := TGpUnicode.CodePoints(S);
+  if Length(CPs) = 2 then
+    Result := IsAsciiAlphaCP(CPs[0]) and (CPs[1] = Ord(':'));
+end;
+
+function IsWindowsDriveString(const S: string): Boolean;
+var
+  CPs: TArray<Cardinal>;
+begin
+  Result := False;
+  CPs := TGpUnicode.CodePoints(S);
+  if Length(CPs) = 2 then
+    Result := IsAsciiAlphaCP(CPs[0]) and
+      ((CPs[1] = Ord(':')) or (CPs[1] = Ord('|')));
+end;
+
+procedure NormalizeDriveString(var S: string);
+begin
+  if Length(S) >= 2 then
+    S[2] := ':';
+end;
+
+function StartsWithWindowsDriveLetter(const CPs: TArray<Cardinal>;
+  AStart: Integer): Boolean;
+var
+  Remaining: Integer;
+begin
+  Result := False;
+  Remaining := Length(CPs) - AStart;
+  if Remaining >= 2 then
+    if IsAsciiAlphaCP(CPs[AStart]) and
+      ((CPs[AStart + 1] = Ord(':')) or (CPs[AStart + 1] = Ord('|'))) then
     begin
-      if HostPort[BracketEnd + 1] <> ':' then
-        Exit(False);
-      PortStr := Copy(HostPort, BracketEnd + 2, MaxInt);
+      Result := (Remaining = 2);
+      if Remaining > 2 then
+        Result := (CPs[AStart + 2] = Ord('/')) or (CPs[AStart + 2] = Ord('\')) or
+          (CPs[AStart + 2] = Ord('?')) or (CPs[AStart + 2] = Ord('#'));
+    end;
+end;
+
+procedure ShortenPathList(var AList: TArray<string>; const AScheme: string);
+begin
+  if (AScheme = 'file') and (Length(AList) = 1) and
+    IsNormalizedDriveSegment(AList[0]) then
+  begin
+    { Keep the drive segment. }
+  end
+  else if Length(AList) > 0 then
+    SetLength(AList, Length(AList) - 1);
+end;
+
+function Ipv4NumberIsValid(const S: string): Boolean;
+var
+  Text: string;
+  CPs: TArray<Cardinal>;
+  CP: Cardinal;
+  R: Integer;
+  Digit: Integer;
+begin
+  Result := False;
+  if S = '' then
+    Exit;
+  Text := S;
+  R := 10;
+  if (Length(Text) >= 2) and (Text[1] = '0') and
+    ((Text[2] = 'x') or (Text[2] = 'X')) then
+  begin
+    R := 16;
+    Text := Copy(Text, 3, MaxInt);
+  end
+  else if (Length(Text) >= 2) and (Text[1] = '0') then
+  begin
+    R := 8;
+    Text := Copy(Text, 2, MaxInt);
+  end;
+  if Text = '' then
+  begin
+    Result := True;
+    Exit;
+  end;
+  Result := True;
+  CPs := TGpUnicode.CodePoints(Text);
+  for CP in CPs do
+  begin
+    Digit := HexDigitValueCP(CP);
+    if (Digit < 0) or (Digit >= R) then
+      Result := False;
+  end;
+end;
+
+function EndsInNumberChecker(const S: string): Boolean;
+var
+  Parts: TArray<string>;
+  Last: string;
+  CP: Cardinal;
+  AllDigits: Boolean;
+begin
+  Result := False;
+  if S = '' then
+    Exit;
+  Parts := SplitOnSlashStrict(StringReplace(S, '.', '/', [rfReplaceAll]));
+  if Length(Parts) > 0 then
+    if Parts[High(Parts)] = '' then
+      SetLength(Parts, Length(Parts) - 1);
+  if Length(Parts) = 0 then
+    Exit;
+  Last := Parts[High(Parts)];
+  if Last = '' then
+    Exit;
+  AllDigits := True;
+  for CP in TGpUnicode.CodePoints(Last) do
+    if not IsAsciiDigitCP(CP) then
+      AllDigits := False;
+  if AllDigits then
+    Result := True
+  else
+    Result := Ipv4NumberIsValid(Last);
+end;
+
+function IsForbiddenHostCodePoint(const CP: Cardinal): Boolean;
+begin
+  Result := (CP = 0) or (CP = 9) or (CP = 10) or (CP = 13) or (CP = 32) or
+    (CP = 35) or (CP = 47) or (CP = 58) or (CP = 60) or (CP = 62) or
+    (CP = 63) or (CP = 64) or (CP = 91) or (CP = 92) or (CP = 93) or
+    (CP = 94) or (CP = 124);
+end;
+
+function IsForbiddenDomainCodePoint(const CP: Cardinal): Boolean;
+begin
+  Result := (CP <= $1F) or (CP = 32) or (CP = 35) or (CP = 37) or
+    (CP = 47) or (CP = 58) or (CP = 60) or (CP = 62) or (CP = 63) or
+    (CP = 64) or (CP = 91) or (CP = 92) or (CP = 93) or (CP = 94) or
+    (CP = 124) or (CP = 127);
+end;
+
+function ParseIPv6Value(const S: string; out ANormalized: string): Boolean;
+var
+  CPs: TArray<Cardinal>;
+  Address: TArray<Word>;
+  P, PieceIndex, Compress, Value, Len2, NumbersSeen, IPv4Piece, Num: Integer;
+  Swaps, TmpWord: Integer;
+  Failed, Done: Boolean;
+  C: Cardinal;
+  TmpW: Word;
+
+  function At(const Index: Integer): Cardinal;
+  begin
+    Result := gpUrlEofCodePoint;
+    if (Index >= 0) and (Index < Length(CPs)) then
+      Result := CPs[Index];
+  end;
+
+begin
+  Result := False;
+  ANormalized := '';
+  CPs := TGpUnicode.CodePoints(S);
+  SetLength(Address, 8);
+  P := 0;
+  PieceIndex := 0;
+  Compress := -1;
+  Failed := False;
+  Done := False;
+  C := At(P);
+  if C = Ord(':') then
+  begin
+    if At(P + 1) <> Ord(':') then
+      Failed := True
+    else
+    begin
+      P := P + 2;
+      PieceIndex := 1;
+      Compress := PieceIndex;
+    end;
+  end;
+  while (not Failed) and (not Done) and (At(P) <> gpUrlEofCodePoint) do
+  begin
+    if PieceIndex = 8 then
+    begin
+      Failed := True;
+      Break;
+    end;
+    if At(P) = Ord(':') then
+    begin
+      if Compress >= 0 then
+      begin
+        Failed := True;
+        Break;
+      end;
+      Inc(P);
+      Inc(PieceIndex);
+      Compress := PieceIndex;
+      Continue;
+    end;
+    Value := 0;
+    Len2 := 0;
+    while (Len2 < 4) and IsHexDigitCP(At(P)) do
+    begin
+      Value := (Value * 16) + HexDigitValueCP(At(P));
+      Inc(P);
+      Inc(Len2);
+    end;
+    if At(P) = Ord('.') then
+    begin
+      if Len2 = 0 then
+        Failed := True
+      else
+      begin
+        Dec(P, Len2);
+        if PieceIndex > 6 then
+          Failed := True
+        else
+        begin
+          NumbersSeen := 0;
+          while (At(P) <> gpUrlEofCodePoint) and (not Failed) do
+          begin
+            IPv4Piece := -1;
+            if NumbersSeen > 0 then
+            begin
+              if (At(P) = Ord('.')) and (NumbersSeen < 4) then
+                Inc(P)
+              else
+                Failed := True;
+            end;
+            if (not Failed) and (not IsAsciiDigitCP(At(P))) then
+              Failed := True;
+            while (not Failed) and IsAsciiDigitCP(At(P)) do
+            begin
+              Num := Integer(At(P) - Ord('0'));
+              if IPv4Piece < 0 then
+                IPv4Piece := Num
+              else if IPv4Piece = 0 then
+                Failed := True
+              else
+                IPv4Piece := (IPv4Piece * 10) + Num;
+              if IPv4Piece > 255 then
+                Failed := True
+              else
+                Inc(P);
+            end;
+            if not Failed then
+            begin
+              Address[PieceIndex] := Word((Address[PieceIndex] * 256) + IPv4Piece);
+              Inc(NumbersSeen);
+              if (NumbersSeen = 2) or (NumbersSeen = 4) then
+                Inc(PieceIndex);
+            end;
+          end;
+          if NumbersSeen <> 4 then
+            Failed := True;
+        end;
+      end;
+      Done := True;
+    end
+    else
+    begin
+      if At(P) = Ord(':') then
+      begin
+        Inc(P);
+        if At(P) = gpUrlEofCodePoint then
+          Failed := True;
+      end
+      else if At(P) <> gpUrlEofCodePoint then
+        Failed := True;
+      if not Failed then
+      begin
+        Address[PieceIndex] := Word(Value);
+        Inc(PieceIndex);
+      end;
+    end;
+  end;
+  if Failed then
+    Exit;
+  if Compress >= 0 then
+  begin
+    Swaps := PieceIndex - Compress;
+    PieceIndex := 7;
+    while (PieceIndex <> 0) and (Swaps > 0) do
+    begin
+      TmpWord := Compress + Swaps - 1;
+      TmpW := Address[PieceIndex];
+      Address[PieceIndex] := Address[TmpWord];
+      Address[TmpWord] := TmpW;
+      Dec(PieceIndex);
+      Dec(Swaps);
     end;
   end
-  else
+  else if PieceIndex <> 8 then
+    Exit;
+  ANormalized := Ipv6ToString(Address);
+  Result := True;
+end;
+
+function PercentDecodeHostBytes(const AInput: string): TBytes;
+var
+  CPs: TArray<Cardinal>;
+  Acc: TArray<Byte>;
+  Bytes: TArray<Byte>;
+  I: Integer;
+  B: Byte;
+begin
+  CPs := TGpUnicode.CodePoints(AInput);
+  Acc := nil;
+  I := 0;
+  while I < Length(CPs) do
   begin
-    P := LastDelimiter(':', HostPort);
+    if (CPs[I] = Ord('%')) and (I + 2 < Length(CPs)) and
+      IsHexDigitCP(CPs[I + 1]) and IsHexDigitCP(CPs[I + 2]) then
+    begin
+      AppendByteToArray(Acc, Byte((HexDigitValueCP(CPs[I + 1]) * 16) +
+        HexDigitValueCP(CPs[I + 2])));
+      Inc(I, 3);
+    end
+    else
+    begin
+      Bytes := nil;
+      AppendUtf8Bytes(CPs[I], Bytes);
+      for B in Bytes do
+        AppendByteToArray(Acc, B);
+      Inc(I);
+    end;
+  end;
+  SetLength(Result, Length(Acc));
+  if Length(Acc) > 0 then
+    Move(Acc[0], Result[0], Length(Acc));
+end;
+
+function DecodeUtf8NoBomBytes(const ABytes: TBytes): string;
+var
+  Slice: TBytes;
+  Start, I: Integer;
+begin
+  Start := 0;
+  if (Length(ABytes) >= 3) and (ABytes[0] = $EF) and (ABytes[1] = $BB) and
+    (ABytes[2] = $BF) then
+    Start := 3;
+  SetLength(Slice, Length(ABytes) - Start);
+  for I := Start to High(ABytes) do
+    Slice[I - Start] := ABytes[I];
+  Result := DecodeUtf8Replacement(Slice);
+end;
+
+function IsAsciiText(const S: string): Boolean;
+var
+  CP: Cardinal;
+begin
+  Result := True;
+  for CP in TGpUnicode.CodePoints(S) do
+    if CP > 127 then
+      Result := False;
+end;
+
+function LowerAsciiText(const S: string): string;
+var
+  CPs: TArray<Cardinal>;
+  CP: Cardinal;
+  I: Integer;
+begin
+  Result := '';
+  CPs := TGpUnicode.CodePoints(S);
+  for I := 0 to High(CPs) do
+  begin
+    CP := CPs[I];
+    if (CP >= Ord('A')) and (CP <= Ord('Z')) then
+      CP := CP + 32;
+    Result := Result + TGpUnicode.CodePointToString(CP);
+  end;
+end;
+
+function ParseHostValue(const AInput: string; AIsOpaque: Boolean;
+  out AHost: string): Boolean;
+var
+  CP: Cardinal;
+  Domain, AsciiDomain, Normalized: string;
+  IdnaError: TGpIdnaError;
+  Ipv4Result: TGpIpv4ParseResult;
+begin
+  Result := False;
+  AHost := '';
+  try
+    if AInput.StartsWith('[') then
+    begin
+      if not AInput.EndsWith(']') then
+        Exit;
+      if not ParseIPv6Value(Copy(AInput, 2, Length(AInput) - 2), Normalized) then
+        Exit;
+      AHost := '[' + Normalized + ']';
+      Result := True;
+    end
+    else if AIsOpaque then
+    begin
+      for CP in TGpUnicode.CodePoints(AInput) do
+        if IsForbiddenHostCodePoint(CP) then
+          Exit;
+      AHost := PercentEncodeText(AInput, gpUrlEncC0);
+      Result := True;
+    end
+    else
+    begin
+      Domain := DecodeUtf8NoBomBytes(PercentDecodeHostBytes(AInput));
+      if IsAsciiText(Domain) then
+        AsciiDomain := LowerAsciiText(Domain)
+      else
+      begin
+        AsciiDomain := TGpIdna.ToAscii(Domain, IdnaError);
+        if IdnaError <> gieNone then
+          Exit;
+      end;
+      if AsciiDomain = '' then
+        Exit;
+      for CP in TGpUnicode.CodePoints(AsciiDomain) do
+        if IsForbiddenDomainCodePoint(CP) then
+          Exit;
+      if EndsInNumberChecker(AsciiDomain) then
+      begin
+        Ipv4Result := ParseIpv4Host(AsciiDomain, Normalized);
+        if Ipv4Result <> gpIpv4Valid then
+          Exit;
+        AHost := Normalized;
+      end
+      else
+        AHost := AsciiDomain;
+      Result := True;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+function TryParseBasicUrl(const AInput: string; AHasBase: Boolean;
+  const ABase: TGpUrlParts; out AParts: TGpUrlParts): Boolean;
+var
+  RawCPs, CPs: TArray<Cardinal>;
+  CP: Cardinal;
+  First, Last, LenCP, Ptr: Integer;
+  State: TGpBasicUrlState;
+  Failed: Boolean;
+  C: Cardinal;
+  Buffer: string;
+  BufferCpCount: Integer;
+  SchemeS, UsernameS, PasswordS, HostS, QueryS, FragmentS, OpaqueS: string;
+  HasHost, PasswordSeen, AtSignSeen, InsideBrackets: Boolean;
+  PortVal: Integer;
+  PathList: TArray<string>;
+  IsOpaque: Boolean;
+  HasQuery, HasFragment: Boolean;
+  BaseScheme, BaseUser, BasePass: string;
+  BasePasswordSeen: Boolean;
+  BasePathList: TArray<string>;
+  Enc: string;
+  P: Integer;
+  PortBig: Boolean;
+  PortNum: UInt64;
+
+  function RemainingStartsWith(const Ch: Cardinal): Boolean;
+  begin
+    Result := (Ptr + 1 < LenCP) and (CPs[Ptr + 1] = Ch);
+  end;
+
+  function IsSpecialNow: Boolean;
+  begin
+    Result := IsSpecialSchemeName(SchemeS);
+  end;
+
+begin
+  Result := False;
+  AParts.Clear;
+  RawCPs := TGpUnicode.CodePoints(AInput);
+  CPs := nil;
+  for CP in RawCPs do
+    if (CP <> 9) and (CP <> 10) and (CP <> 13) then
+    begin
+      SetLength(CPs, Length(CPs) + 1);
+      CPs[High(CPs)] := CP;
+    end;
+  First := 0;
+  Last := High(CPs);
+  while (First <= Last) and (CPs[First] <= 32) do
+    Inc(First);
+  while (Last >= First) and (CPs[Last] <= 32) do
+    Dec(Last);
+  if Last >= First then
+  begin
+    SetLength(RawCPs, Last - First + 1);
+    Move(CPs[First], RawCPs[0], (Last - First + 1) * SizeOf(Cardinal));
+    CPs := RawCPs;
+  end
+  else
+    CPs := nil;
+  LenCP := Length(CPs);
+
+  BaseScheme := '';
+  BaseUser := '';
+  BasePass := '';
+  BasePasswordSeen := False;
+  BasePathList := nil;
+  if AHasBase then
+  begin
+    BaseScheme := LowerAsciiText(ABase.Scheme);
+    P := Pos(':', ABase.UserInfo);
     if P > 0 then
     begin
-      Host := Copy(HostPort, 1, P - 1);
-      PortStr := Copy(HostPort, P + 1, MaxInt);
+      BaseUser := Copy(ABase.UserInfo, 1, P - 1);
+      BasePass := Copy(ABase.UserInfo, P + 1, MaxInt);
+      BasePasswordSeen := True;
     end
     else
-    begin
-      Host := HostPort;
-      PortStr := '';
-    end;
-    if Host = '' then
-    begin
-      if (TGpUrl.SchemeKindFor(AReference.Scheme) in
-           [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) or
-         HasUserInfo or (P > 0) or (PortStr <> '') then
-        Exit(False);
-    end
-    else
-    begin
-      if ContainsForbiddenHostCodePoint(Host) or (Pos(':', Host) > 0) then
-        Exit(False);
-      if (Pos('%', Host) > 0) and
-         (TGpUrl.SchemeKindFor(AReference.Scheme) in
-           [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) then
-      begin
-        var PercentDecodedHost: string;
-        if not TGpPercent.TryDecode(Host, PercentDecodedHost) then
-          Exit(False);
-        if ContainsForbiddenHostCodePoint(PercentDecodedHost) then
-          Exit(False);
-        Host := PercentDecodedHost;
-        { A percent-decoded host must not contain a literal ':' (e.g. from
-          %3A) or a bare '%' (e.g. from %25), as those are invalid in a host. }
-        if (Pos(':', Host) > 0) or (Pos('%', Host) > 0) then
-          Exit(False);
-      end;
-      Host := LowerCase(Host);
-      { IDNA2008 ToASCII for non-ASCII hosts in special schemes (RFC 5891). }
-      if (TGpUrl.SchemeKindFor(AReference.Scheme) in
-           [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss]) then
-      begin
-        var HasNonAscii: Boolean := False;
-        var Ch: Char;
-        for Ch in Host do
-        begin
-          if Ord(Ch) > $7F then
-          begin
-            HasNonAscii := True;
-            Break;
-          end;
-        end;
-        if HasNonAscii then
-        begin
-          var AsciiHost: UnicodeString;
-          var IdnaError: TGpIdnaError;
-          AsciiHost := TGpIdna.ToAscii(Host, IdnaError);
-          if IdnaError <> gieNone then
-            Exit(False);
-          Host := AsciiHost;
-        end;
-      end;
-      { WHATWG: file://localhost/... is equivalent to file:///... (empty host). }
-      if (TGpUrl.SchemeKindFor(AReference.Scheme) = gpUrlSchemeFile) and
-         (Host = 'localhost') then
-        Host := '';
-      Ipv4Result := ParseIpv4Host(Host, NormalizedHost);
-      if Ipv4Result = gpIpv4Invalid then
-        Exit(False);
-      if Ipv4Result = gpIpv4Valid then
-        Host := NormalizedHost;
-    end;
+      BaseUser := ABase.UserInfo;
+    if not ABase.CannotBeABase then
+      BasePathList := PathListFromPathString(ABase.Path);
   end;
 
-  if PortStr <> '' then
+  Ptr := 0;
+  State := bpasSchemeStart;
+  Failed := False;
+  Buffer := '';
+  BufferCpCount := 0;
+  SchemeS := '';
+  UsernameS := '';
+  PasswordS := '';
+  HostS := '';
+  QueryS := '';
+  FragmentS := '';
+  OpaqueS := '';
+  HasHost := False;
+  PasswordSeen := False;
+  AtSignSeen := False;
+  InsideBrackets := False;
+  PortVal := -1;
+  PathList := nil;
+  IsOpaque := False;
+  HasQuery := False;
+  HasFragment := False;
+
+  while not Failed do
   begin
-    if not AllDecimal(PortStr) then
-      Exit(False);
-    if not ParseIpv4NumberDigits(PortStr, 10, PortValue) then
-      Exit(False);
-    if PortValue > 65535 then
-      Exit(False);
-    PortNumber := Integer(PortValue);
-    AReference.HasPort := True;
-    AReference.Port := PortNumber;
+    C := gpUrlEofCodePoint;
+    if (Ptr >= 0) and (Ptr < LenCP) then
+      C := CPs[Ptr];
+    case State of
+      bpasSchemeStart:
+        begin
+          if IsAsciiAlphaCP(C) then
+          begin
+            Buffer := Buffer + Char(C);
+            Inc(BufferCpCount);
+            if (C >= Ord('A')) and (C <= Ord('Z')) then
+              Buffer[Length(Buffer)] := Char(C + 32);
+            State := bpasScheme;
+          end
+          else
+          begin
+            State := bpasNoScheme;
+            Dec(Ptr);
+          end;
+        end;
+      bpasScheme:
+        begin
+          if IsAsciiAlnumCP(C) or (C = Ord('+')) or (C = Ord('-')) or (C = Ord('.')) then
+          begin
+            Buffer := Buffer + TGpUnicode.CodePointToString(C);
+            Inc(BufferCpCount);
+            if (C >= Ord('A')) and (C <= Ord('Z')) then
+              Buffer[Length(Buffer)] := Char(C + 32);
+          end
+          else if C = Ord(':') then
+          begin
+            SchemeS := Buffer;
+            Buffer := '';
+            BufferCpCount := 0;
+            if SchemeS = 'file' then
+              State := bpasFile
+            else if IsSpecialSchemeName(SchemeS) and AHasBase and
+              (BaseScheme = SchemeS) then
+              State := bpasSpecialRelativeOrAuthority
+            else if IsSpecialSchemeName(SchemeS) then
+              State := bpasSpecialAuthoritySlashes
+            else if RemainingStartsWith(Ord('/')) then
+            begin
+              State := bpasPathOrAuthority;
+              Inc(Ptr);
+            end
+            else
+            begin
+              IsOpaque := True;
+              OpaqueS := '';
+              State := bpasOpaquePath;
+            end;
+          end
+          else
+          begin
+            Buffer := '';
+            BufferCpCount := 0;
+            State := bpasNoScheme;
+            Ptr := -1;
+          end;
+        end;
+      bpasNoScheme:
+        begin
+          if (not AHasBase) or (ABase.CannotBeABase and (C <> Ord('#'))) then
+            Failed := True
+          else if ABase.CannotBeABase and (C = Ord('#')) then
+          begin
+            SchemeS := BaseScheme;
+            IsOpaque := True;
+            OpaqueS := ABase.Opaque;
+            QueryS := ABase.Query;
+            HasQuery := ABase.HasQuery;
+            FragmentS := '';
+            HasFragment := True;
+            State := bpasFragment;
+          end
+          else if BaseScheme <> 'file' then
+          begin
+            State := bpasRelative;
+            Dec(Ptr);
+          end
+          else
+          begin
+            State := bpasFile;
+            Dec(Ptr);
+          end;
+        end;
+      bpasSpecialRelativeOrAuthority:
+        begin
+          if (C = Ord('/')) and RemainingStartsWith(Ord('/')) then
+          begin
+            State := bpasSpecialAuthorityIgnoreSlashes;
+            Inc(Ptr);
+          end
+          else
+          begin
+            State := bpasRelative;
+            Dec(Ptr);
+          end;
+        end;
+      bpasPathOrAuthority:
+        begin
+          if C = Ord('/') then
+            State := bpasAuthority
+          else
+          begin
+            State := bpasPath;
+            Dec(Ptr);
+          end;
+        end;
+      bpasRelative:
+        begin
+          SchemeS := BaseScheme;
+          if C = Ord('/') then
+            State := bpasRelativeSlash
+          else if IsSpecialNow and (C = Ord('\')) then
+            State := bpasRelativeSlash
+          else
+          begin
+            UsernameS := BaseUser;
+            PasswordS := BasePass;
+            PasswordSeen := BasePasswordSeen;
+            HostS := ABase.Host;
+            HasHost := ABase.HasAuthority;
+            if ABase.HasPort then
+              PortVal := ABase.Port
+            else
+              PortVal := -1;
+            PathList := ClonePathList(BasePathList);
+            QueryS := ABase.Query;
+            HasQuery := ABase.HasQuery;
+            if C = Ord('?') then
+            begin
+              QueryS := '';
+              HasQuery := True;
+              State := bpasQuery;
+            end
+            else if C = Ord('#') then
+            begin
+              FragmentS := '';
+              HasFragment := True;
+              State := bpasFragment;
+            end
+            else if C <> gpUrlEofCodePoint then
+            begin
+              HasQuery := False;
+              QueryS := '';
+              ShortenPathList(PathList, SchemeS);
+              State := bpasPath;
+              Dec(Ptr);
+            end;
+          end;
+        end;
+      bpasRelativeSlash:
+        begin
+          if IsSpecialNow and ((C = Ord('/')) or (C = Ord('\'))) then
+            State := bpasSpecialAuthorityIgnoreSlashes
+          else if C = Ord('/') then
+            State := bpasAuthority
+          else
+          begin
+            UsernameS := BaseUser;
+            PasswordS := BasePass;
+            PasswordSeen := BasePasswordSeen;
+            HostS := ABase.Host;
+            HasHost := ABase.HasAuthority;
+            if ABase.HasPort then
+              PortVal := ABase.Port
+            else
+              PortVal := -1;
+            State := bpasPath;
+            Dec(Ptr);
+          end;
+        end;
+      bpasSpecialAuthoritySlashes:
+        begin
+          if (C = Ord('/')) and RemainingStartsWith(Ord('/')) then
+          begin
+            State := bpasSpecialAuthorityIgnoreSlashes;
+            Inc(Ptr);
+          end
+          else
+          begin
+            State := bpasSpecialAuthorityIgnoreSlashes;
+            Dec(Ptr);
+          end;
+        end;
+      bpasSpecialAuthorityIgnoreSlashes:
+        begin
+          if (C <> Ord('/')) and (C <> Ord('\')) then
+          begin
+            State := bpasAuthority;
+            Dec(Ptr);
+          end;
+        end;
+      bpasAuthority:
+        begin
+          if C = Ord('@') then
+          begin
+            if AtSignSeen then
+              Buffer := '%40' + Buffer;
+            AtSignSeen := True;
+            for CP in TGpUnicode.CodePoints(Buffer) do
+            begin
+              if (CP = Ord(':')) and (not PasswordSeen) then
+                PasswordSeen := True
+              else
+              begin
+                Enc := PercentEncodeCodePoint(CP, gpUrlEncUserinfo);
+                if PasswordSeen then
+                  PasswordS := PasswordS + Enc
+                else
+                  UsernameS := UsernameS + Enc;
+              end;
+            end;
+            Buffer := '';
+            BufferCpCount := 0;
+          end
+          else if (C = gpUrlEofCodePoint) or (C = Ord('/')) or (C = Ord('?')) or
+            (C = Ord('#')) or (IsSpecialNow and (C = Ord('\'))) then
+          begin
+            if AtSignSeen and (Buffer = '') then
+              Failed := True
+            else
+            begin
+              Dec(Ptr, BufferCpCount + 1);
+              Buffer := '';
+              BufferCpCount := 0;
+              State := bpasHost;
+            end;
+          end
+          else
+          begin
+            Buffer := Buffer + TGpUnicode.CodePointToString(C);
+            Inc(BufferCpCount);
+          end;
+        end;
+      bpasHost:
+        begin
+          if (C = Ord(':')) and (not InsideBrackets) then
+          begin
+            if Buffer = '' then
+              Failed := True
+            else if not ParseHostValue(Buffer, not IsSpecialSchemeName(SchemeS), HostS) then
+              Failed := True
+            else
+            begin
+              HasHost := True;
+              Buffer := '';
+              BufferCpCount := 0;
+              State := bpasPort;
+            end;
+          end
+          else if (C = gpUrlEofCodePoint) or (C = Ord('/')) or (C = Ord('?')) or
+            (C = Ord('#')) or (IsSpecialNow and (C = Ord('\'))) then
+          begin
+            Dec(Ptr);
+            if IsSpecialSchemeName(SchemeS) and (Buffer = '') then
+              Failed := True
+            else if not ParseHostValue(Buffer, not IsSpecialSchemeName(SchemeS), HostS) then
+              Failed := True
+            else
+            begin
+              HasHost := True;
+              Buffer := '';
+              BufferCpCount := 0;
+              State := bpasPathStart;
+            end;
+          end
+          else
+          begin
+            if C = Ord('[') then
+              InsideBrackets := True;
+            if C = Ord(']') then
+              InsideBrackets := False;
+            Buffer := Buffer + TGpUnicode.CodePointToString(C);
+            Inc(BufferCpCount);
+          end;
+        end;
+      bpasPort:
+        begin
+          if IsAsciiDigitCP(C) then
+          begin
+            Buffer := Buffer + Char(C);
+            Inc(BufferCpCount);
+          end
+          else if (C = gpUrlEofCodePoint) or (C = Ord('/')) or (C = Ord('?')) or
+            (C = Ord('#')) or (IsSpecialNow and (C = Ord('\'))) then
+          begin
+            if Buffer <> '' then
+            begin
+              PortNum := 0;
+              PortBig := False;
+              for CP in TGpUnicode.CodePoints(Buffer) do
+              begin
+                if not PortBig then
+                begin
+                  PortNum := (PortNum * 10) + UInt64(CP - Ord('0'));
+                  if PortNum > 65535 then
+                    PortBig := True;
+                end;
+              end;
+              if PortBig then
+                Failed := True
+              else if Integer(PortNum) = TGpUrl.DefaultPort(SchemeS) then
+                PortVal := -1
+              else
+                PortVal := Integer(PortNum);
+              Buffer := '';
+              BufferCpCount := 0;
+            end;
+            if not Failed then
+            begin
+              State := bpasPathStart;
+              Dec(Ptr);
+            end;
+          end
+          else
+            Failed := True;
+        end;
+      bpasFile:
+        begin
+          SchemeS := 'file';
+          HostS := '';
+          HasHost := True;
+          if (C = Ord('/')) or (C = Ord('\')) then
+            State := bpasFileSlash
+          else if AHasBase and (BaseScheme = 'file') then
+          begin
+            HostS := ABase.Host;
+            HasHost := ABase.HasAuthority;
+            PathList := ClonePathList(BasePathList);
+            QueryS := ABase.Query;
+            HasQuery := ABase.HasQuery;
+            if C = Ord('?') then
+            begin
+              QueryS := '';
+              HasQuery := True;
+              State := bpasQuery;
+            end
+            else if C = Ord('#') then
+            begin
+              FragmentS := '';
+              HasFragment := True;
+              State := bpasFragment;
+            end
+            else if C <> gpUrlEofCodePoint then
+            begin
+              HasQuery := False;
+              QueryS := '';
+              if StartsWithWindowsDriveLetter(CPs, Ptr) then
+                PathList := nil
+              else
+                ShortenPathList(PathList, SchemeS);
+              State := bpasPath;
+              Dec(Ptr);
+            end;
+          end
+          else
+          begin
+            State := bpasPath;
+            Dec(Ptr);
+          end;
+        end;
+      bpasFileSlash:
+        begin
+          if (C = Ord('/')) or (C = Ord('\')) then
+            State := bpasFileHost
+          else
+          begin
+            if AHasBase and (BaseScheme = 'file') then
+            begin
+              HostS := ABase.Host;
+              HasHost := ABase.HasAuthority;
+              if (not StartsWithWindowsDriveLetter(CPs, Ptr)) and
+                (Length(BasePathList) > 0) and
+                IsNormalizedDriveSegment(BasePathList[0]) then
+                AppendPathSegment(PathList, BasePathList[0]);
+            end;
+            State := bpasPath;
+            Dec(Ptr);
+          end;
+        end;
+      bpasFileHost:
+        begin
+          if (C = gpUrlEofCodePoint) or (C = Ord('/')) or (C = Ord('\')) or
+            (C = Ord('?')) or (C = Ord('#')) then
+          begin
+            Dec(Ptr);
+            if IsWindowsDriveString(Buffer) then
+              State := bpasPath
+            else if Buffer = '' then
+            begin
+              HostS := '';
+              HasHost := True;
+              Buffer := '';
+              BufferCpCount := 0;
+              State := bpasPathStart;
+            end
+            else if not ParseHostValue(Buffer, False, HostS) then
+              Failed := True
+            else
+            begin
+              if HostS = 'localhost' then
+                HostS := '';
+              HasHost := True;
+              Buffer := '';
+              BufferCpCount := 0;
+              State := bpasPathStart;
+            end;
+          end
+          else
+          begin
+            Buffer := Buffer + TGpUnicode.CodePointToString(C);
+            Inc(BufferCpCount);
+          end;
+        end;
+      bpasPathStart:
+        begin
+          if IsSpecialSchemeName(SchemeS) then
+          begin
+            State := bpasPath;
+            if (C <> Ord('/')) and (C <> Ord('\')) then
+              Dec(Ptr);
+          end
+          else if C = Ord('?') then
+          begin
+            QueryS := '';
+            HasQuery := True;
+            State := bpasQuery;
+          end
+          else if C = Ord('#') then
+          begin
+            FragmentS := '';
+            HasFragment := True;
+            State := bpasFragment;
+          end
+          else if C <> gpUrlEofCodePoint then
+          begin
+            State := bpasPath;
+            if C <> Ord('/') then
+              Dec(Ptr);
+          end;
+        end;
+      bpasPath:
+        begin
+          if (C = gpUrlEofCodePoint) or (C = Ord('/')) or
+            (IsSpecialSchemeName(SchemeS) and (C = Ord('\'))) or
+            (C = Ord('?')) or (C = Ord('#')) then
+          begin
+            if IsDoubleDotSegment(Buffer) then
+            begin
+              ShortenPathList(PathList, SchemeS);
+              if not ((C = Ord('/')) or
+                (IsSpecialSchemeName(SchemeS) and (C = Ord('\')))) then
+                AppendPathSegment(PathList, '');
+            end
+            else if IsSingleDotSegment(Buffer) then
+            begin
+              if not ((C = Ord('/')) or
+                (IsSpecialSchemeName(SchemeS) and (C = Ord('\')))) then
+                AppendPathSegment(PathList, '');
+            end
+            else
+            begin
+              if (SchemeS = 'file') and (Length(PathList) = 0) and
+                IsWindowsDriveString(Buffer) then
+                NormalizeDriveString(Buffer);
+              AppendPathSegment(PathList, Buffer);
+            end;
+            Buffer := '';
+            BufferCpCount := 0;
+            if C = Ord('?') then
+            begin
+              QueryS := '';
+              HasQuery := True;
+              State := bpasQuery;
+            end;
+            if C = Ord('#') then
+            begin
+              FragmentS := '';
+              HasFragment := True;
+              State := bpasFragment;
+            end;
+          end
+          else
+          begin
+            Buffer := Buffer + PercentEncodeCodePoint(C, gpUrlEncPath);
+            Inc(BufferCpCount);
+          end;
+        end;
+      bpasOpaquePath:
+        begin
+          if C = Ord('?') then
+          begin
+            QueryS := '';
+            HasQuery := True;
+            State := bpasQuery;
+          end
+          else if C = Ord('#') then
+          begin
+            FragmentS := '';
+            HasFragment := True;
+            State := bpasFragment;
+          end
+          else if C = 32 then
+          begin
+            if RemainingStartsWith(Ord('?')) or RemainingStartsWith(Ord('#')) then
+              OpaqueS := OpaqueS + '%20'
+            else
+              OpaqueS := OpaqueS + ' ';
+          end
+          else if C <> gpUrlEofCodePoint then
+            OpaqueS := OpaqueS + PercentEncodeCodePoint(C, gpUrlEncC0);
+        end;
+      bpasQuery:
+        begin
+          if (C = Ord('#')) or (C = gpUrlEofCodePoint) then
+          begin
+            if IsSpecialSchemeName(SchemeS) then
+              QueryS := QueryS + PercentEncodeText(Buffer, gpUrlEncSpecialQuery)
+            else
+              QueryS := QueryS + PercentEncodeText(Buffer, gpUrlEncQuery);
+            Buffer := '';
+            BufferCpCount := 0;
+            if C = Ord('#') then
+            begin
+              FragmentS := '';
+              HasFragment := True;
+              State := bpasFragment;
+            end;
+          end
+          else if C <> gpUrlEofCodePoint then
+          begin
+            Buffer := Buffer + TGpUnicode.CodePointToString(C);
+            Inc(BufferCpCount);
+          end;
+        end;
+      bpasFragment:
+        begin
+          if C <> gpUrlEofCodePoint then
+            FragmentS := FragmentS + PercentEncodeCodePoint(C, gpUrlEncFragment);
+        end;
+    end;
+    if Failed then
+      Break;
+    if Ptr >= LenCP then
+      Break;
+    Inc(Ptr);
+  end;
+  if Failed then
+    Exit;
+  if SchemeS = '' then
+    Exit;
+  AParts.Clear;
+  AParts.Scheme := SchemeS;
+  if PasswordSeen then
+    AParts.UserInfo := UsernameS + ':' + PasswordS
+  else
+    AParts.UserInfo := UsernameS;
+  AParts.Host := HostS;
+  AParts.HasAuthority := HasHost;
+  AParts.Port := PortVal;
+  AParts.HasPort := PortVal >= 0;
+  if IsOpaque then
+  begin
+    AParts.CannotBeABase := True;
+    AParts.Opaque := OpaqueS;
+    AParts.Path := '';
   end
   else
   begin
-    AReference.HasPort := False;
-    AReference.Port := -1;
+    AParts.CannotBeABase := False;
+    AParts.Opaque := '';
+    AParts.Path := PathStringFromList(PathList);
   end;
-
-  AReference.Host := Host;
+  AParts.Query := QueryS;
+  AParts.HasQuery := HasQuery;
+  AParts.Fragment := FragmentS;
+  AParts.HasFragment := HasFragment;
+  AParts.IsValid := True;
   Result := True;
+end;
+
+class function TGpUrl.TryParseReference(const AInput: string;
+  out AReference: TGpUrlParts): Boolean;
+begin
+  Result := TryParseBasicUrl(AInput, False, Default(TGpUrlParts), AReference);
 end;
 
 class function TGpUrl.TryParse(const AInput: string; out AUrl: TGpUrl): Boolean;
@@ -1489,37 +2376,16 @@ var
   R: TGpUrlParts;
 begin
   AUrl.Clear;
-  if not TryParseReference(AInput, R) then
-    Exit(False);
-  if R.Scheme = '' then
-    Exit(False);
-  if not R.IsValid then
-    Exit(False);
-  if R.CannotBeABase then
+  Result := False;
+  if TryParseBasicUrl(AInput, False, Default(TGpUrlParts), R) then
   begin
     AUrl.FParts := R;
-    Exit(True);
+    Result := True;
   end;
-  if SchemeKindFor(R.Scheme) in [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss] then
-  begin
-    if not R.HasAuthority then
-    begin
-      if SchemeKindFor(R.Scheme) = gpUrlSchemeFile then
-        R.HasAuthority := True
-      else
-        Exit(False);
-    end;
-    R.Path := RemoveDotSegments(R.Path);
-    if R.Path = '' then
-      R.Path := '/';
-  end;
-  if (SchemeKindFor(R.Scheme) = gpUrlSchemeFile) and (R.Path = '') then
-    R.Path := '/';
-  AUrl.FParts := R;
-  Result := True;
 end;
 
-class function TGpUrl.TryParseAbsolute(const AInput: string; out AUrl: TGpUrl): Boolean;
+class function TGpUrl.TryParseAbsolute(const AInput: string;
+  out AUrl: TGpUrl): Boolean;
 begin
   Result := TryParse(AInput, AUrl);
 end;
@@ -1532,51 +2398,43 @@ end;
 
 class function TGpUrl.RemoveDotSegments(const APath: string): string;
 var
-  SL: TStringList;
-  Segments: TStringList;
-  S: string;
-  TrailingSlash: Boolean;
-  I: Integer;
-  HadLeadingSlash: Boolean;
+  List, OutList: TArray<string>;
+  Seg: string;
+  Leading, TrailingSlash: Boolean;
 begin
-  SL := TStringList.Create;
-  Segments := TStringList.Create;
-  try
-    SL.StrictDelimiter := True;
-    SL.Delimiter := '/';
-    SL.DelimitedText := APath;
-    HadLeadingSlash := APath.StartsWith('/');
-    TrailingSlash := APath.EndsWith('/') or APath.EndsWith('/.') or APath.EndsWith('/..');
-    for I := 0 to SL.Count - 1 do
+  Result := '';
+  if APath = '' then
+    Exit;
+  Leading := APath[1] = '/';
+  List := PathListFromPathString(APath);
+  OutList := nil;
+  for Seg in List do
+  begin
+    if IsSingleDotSegment(Seg) then
+      Continue;
+    if IsDoubleDotSegment(Seg) then
     begin
-      S := SL[I];
-      if (S = '') or (S = '.') then
-        Continue;
-      if S = '..' then
-      begin
-        if Segments.Count > 0 then
-          Segments.Delete(Segments.Count - 1);
-      end
-      else
-        Segments.Add(S);
-    end;
-    Result := '';
-    if HadLeadingSlash then
-      Result := '/';
-    for I := 0 to Segments.Count - 1 do
-    begin
-      Result := Result + Segments[I];
-      if I < Segments.Count - 1 then
-        Result := Result + '/';
-    end;
-    if TrailingSlash and (Segments.Count > 0) then
-      Result := Result + '/';
-    if (Result = '') and HadLeadingSlash then
-      Result := '/';
-  finally
-    SL.Free;
-    Segments.Free;
+      if Length(OutList) > 0 then
+        SetLength(OutList, Length(OutList) - 1);
+    end
+    else
+      AppendPathSegment(OutList, Seg);
   end;
+  TrailingSlash := False;
+  if Length(List) > 0 then
+    TrailingSlash := IsSingleDotSegment(List[High(List)]) or
+      IsDoubleDotSegment(List[High(List)]) or APath.EndsWith('/');
+  Result := PathStringFromList(OutList);
+  if not Leading then
+  begin
+    if Result.StartsWith('/') then
+      Result := Copy(Result, 2, MaxInt);
+  end;
+  if TrailingSlash and ((Result <> '') or Leading) and
+    (not Result.EndsWith('/')) then
+    Result := Result + '/';
+  if Leading and (Result = '') then
+    Result := '/';
 end;
 
 function TGpUrl.Resolve(const AReference: string): TGpUrl;
@@ -1596,123 +2454,115 @@ begin
     raise EGpUrlException.Create('Cannot resolve URL reference');
 end;
 
-class function TGpUrl.TryResolve(const ABase: TGpUrl; const AReference: string; out AResolved: TGpUrl): Boolean;
+class function TGpUrl.TryResolve(const ABase: TGpUrl;
+  const AReference: string; out AResolved: TGpUrl): Boolean;
 var
   R: TGpUrlParts;
-  Ref: TGpUrl;
 begin
   AResolved.Clear;
-  if ABase.CannotBeABase then
+  Result := False;
+  if ABase.Scheme = '' then
+    Exit;
+  if TryParseBasicUrl(AReference, True, ABase.FParts, R) then
   begin
-    if AReference = '' then
-    begin
-      AResolved := ABase;
-      AResolved.FParts.HasFragment := False;
-      AResolved.FParts.Fragment := '';
-      Exit(True);
-    end;
-    if AReference.StartsWith('#') then
-    begin
-      AResolved := ABase;
-      AResolved.FParts.HasFragment := True;
-      AResolved.FParts.Fragment := Copy(AReference, 2, MaxInt);
-      Exit(True);
-    end;
-    if TGpUrl.TryParse(AReference, Ref) then
-    begin
-      AResolved := Ref;
-      Exit(True);
-    end;
-    Exit(False);
+    AResolved.FParts := R;
+    Result := True;
   end;
-  if TryParse(AReference, Ref) then
-  begin
-    AResolved := Ref;
-    Exit(True);
-  end;
-  if not TryParseReference(AReference, R) then
-    Exit(False);
-  if not R.IsValid then
-    Exit(False);
-  Ref.FParts := R;
-  Result := TryResolve(ABase, Ref, AResolved);
 end;
 
-class function TGpUrl.TryResolve(const ABase, AReference: TGpUrl; out AResolved: TGpUrl): Boolean;
+class function TGpUrl.TryResolve(const ABase, AReference: TGpUrl;
+  out AResolved: TGpUrl): Boolean;
 var
-  BasePath, MergedPath, RefPath: string;
+  Ref: TGpUrlParts;
+  Merged: string;
   P: Integer;
 begin
   AResolved.Clear;
-  if AReference.Scheme <> '' then
+  Result := False;
+  Ref := AReference.FParts;
+  if Ref.Scheme <> '' then
   begin
-    AResolved := AReference;
-    Exit(True);
-  end;
-  if ABase.Scheme = '' then
-    Exit(False);
-  AResolved.FParts := ABase.FParts;
-  AResolved.FParts.HasFragment := AReference.HasFragment;
-  AResolved.FParts.Fragment := AReference.Fragment;
-  if not AReference.HasQuery and not AReference.HasFragment and not AReference.HasAuthority and
-     (AReference.Path = '') and (AReference.Opaque = '') then
-  begin
-    if not ABase.CannotBeABase then
-      Exit(True);
-  end;
-  if AReference.HasAuthority then
-  begin
-    AResolved.FParts.UserInfo := AReference.UserInfo;
-    AResolved.FParts.Host := AReference.Host;
-    AResolved.FParts.Port := AReference.Port;
-    AResolved.FParts.HasPort := AReference.HasPort;
-    AResolved.FParts.HasAuthority := True;
-    RefPath := AReference.Path;
-    if RefPath = '' then
-      RefPath := '/';
-    AResolved.FParts.Path := RemoveDotSegments(RefPath);
-    AResolved.FParts.HasQuery := AReference.HasQuery;
-    AResolved.FParts.Query := AReference.Query;
-    Exit(True);
-  end;
-  if AReference.Path = '' then
-  begin
-    if AReference.HasQuery then
-    begin
-      AResolved.FParts.HasQuery := True;
-      AResolved.FParts.Query := AReference.Query;
-    end;
-    Exit(True);
-  end;
-  RefPath := AReference.Path;
-  if RefPath.StartsWith('/') then
-    MergedPath := RefPath
-  else
-  begin
-    BasePath := ABase.Path;
-    if BasePath = '' then
-      MergedPath := '/' + RefPath
+    if TryParse(AReference.Serialize, AResolved) then
+      Result := True
     else
     begin
-      P := LastDelimiter('/', BasePath);
-      if P > 0 then
-        MergedPath := Copy(BasePath, 1, P) + RefPath
-      else
-        MergedPath := '/' + RefPath;
+      AResolved := AReference;
+      Result := True;
     end;
+    Exit;
   end;
-  AResolved.FParts.Path := RemoveDotSegments(MergedPath);
-  AResolved.FParts.HasQuery := AReference.HasQuery;
-  AResolved.FParts.Query := AReference.Query;
+  if ABase.Scheme = '' then
+    Exit;
+  AResolved.FParts := ABase.FParts;
+  AResolved.FParts.HasFragment := Ref.HasFragment;
+  AResolved.FParts.Fragment := Ref.Fragment;
+  AResolved.FParts.CannotBeABase := ABase.FParts.CannotBeABase;
+  AResolved.FParts.Opaque := ABase.FParts.Opaque;
+  if Ref.HasAuthority then
+  begin
+    AResolved.FParts.UserInfo := Ref.UserInfo;
+    AResolved.FParts.Host := Ref.Host;
+    AResolved.FParts.Port := Ref.Port;
+    AResolved.FParts.HasPort := Ref.HasPort;
+    AResolved.FParts.HasAuthority := True;
+    AResolved.FParts.CannotBeABase := False;
+    AResolved.FParts.Opaque := '';
+    AResolved.FParts.Path := RemoveDotSegments(Ref.Path);
+    AResolved.FParts.HasQuery := Ref.HasQuery;
+    AResolved.FParts.Query := Ref.Query;
+    Result := True;
+    Exit;
+  end;
+  if ABase.CannotBeABase then
+  begin
+    if Ref.HasQuery then
+    begin
+      AResolved.FParts.HasQuery := True;
+      AResolved.FParts.Query := Ref.Query;
+    end;
+    Result := True;
+    Exit;
+  end;
+  if Ref.Path = '' then
+  begin
+    if Ref.HasQuery then
+    begin
+      AResolved.FParts.HasQuery := True;
+      AResolved.FParts.Query := Ref.Query;
+    end;
+    Result := True;
+    Exit;
+  end;
+  if Ref.Path.StartsWith('/') then
+    Merged := Ref.Path
+  else
+  begin
+    P := LastDelimiter('/', ABase.Path);
+    if P > 0 then
+      Merged := Copy(ABase.Path, 1, P) + Ref.Path
+    else
+      Merged := '/' + Ref.Path;
+  end;
+  AResolved.FParts.Path := RemoveDotSegments(Merged);
+  AResolved.FParts.HasQuery := Ref.HasQuery;
+  AResolved.FParts.Query := Ref.Query;
   Result := True;
 end;
 
 function TGpUrl.GetOrigin: TGpUrlOrigin;
 var
   K: TGpUrlSchemeKind;
+  Inner: TGpUrl;
 begin
   Result := TGpUrlOrigin.OpaqueOrigin;
   K := SchemeKindFor(FParts.Scheme);
+  if K = gpUrlSchemeBlob then
+  begin
+    if FParts.CannotBeABase and TryParse(FParts.Opaque, Inner) and
+      (Inner.SchemeKind in [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFile]) then
+      Result := Inner.Origin;
+    Exit;
+  end;
   if K in [gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeFtp, gpUrlSchemeWs, gpUrlSchemeWss] then
   begin
     Result.Scheme := FParts.Scheme;
@@ -1743,14 +2593,24 @@ begin
 end;
 
 function TGpUrl.GetAuthority: string;
+var
+  U, Pwd: string;
 begin
   Result := '';
   if not FParts.HasAuthority then
     Exit;
-  if FParts.UserInfo <> '' then
-    Result := FParts.UserInfo + '@';
+  U := GetUser;
+  Pwd := GetPassword;
+  if (U <> '') or (Pwd <> '') then
+  begin
+    Result := U;
+    if Pwd <> '' then
+      Result := Result + ':' + Pwd;
+    Result := Result + '@';
+  end;
   Result := Result + FParts.Host;
-  if FParts.HasPort and (FParts.Port >= 0) then
+  if FParts.HasPort and (FParts.Port >= 0) and
+    (FParts.Port <> DefaultPort(FParts.Scheme)) then
     Result := Result + ':' + IntToStr(FParts.Port);
 end;
 
@@ -1960,33 +2820,45 @@ end;
 
 procedure TGpUrl.Normalize;
 begin
-  if FParts.HasAuthority then
+  if not FParts.CannotBeABase then
     FParts.Path := RemoveDotSegments(FParts.Path);
-  FParts.Host := LowerCase(FParts.Host);
+  if IsSpecialSchemeName(FParts.Scheme) then
+    FParts.Host := LowerCase(FParts.Host);
 end;
 
 function TGpUrl.Serialize: string;
+var
+  U, Pwd: string;
+  Segs: TArray<string>;
 begin
   Result := FParts.Scheme + ':';
-  if FParts.CannotBeABase then
-  begin
-    Result := Result + FParts.Opaque;
-    if FParts.HasQuery then
-      Result := Result + '?' + FParts.Query;
-    if FParts.HasFragment then
-      Result := Result + '#' + FParts.Fragment;
-    Exit;
-  end;
   if FParts.HasAuthority then
   begin
     Result := Result + '//';
-    if FParts.UserInfo <> '' then
-      Result := Result + FParts.UserInfo + '@';
+    U := GetUser;
+    Pwd := GetPassword;
+    if (U <> '') or (Pwd <> '') then
+    begin
+      Result := Result + U;
+      if Pwd <> '' then
+        Result := Result + ':' + Pwd;
+      Result := Result + '@';
+    end;
     Result := Result + FParts.Host;
-    if FParts.HasPort and (FParts.Port >= 0) then
+    if FParts.HasPort and (FParts.Port >= 0) and
+      (FParts.Port <> DefaultPort(FParts.Scheme)) then
       Result := Result + ':' + IntToStr(FParts.Port);
+  end
+  else if not FParts.CannotBeABase then
+  begin
+    Segs := PathListFromPathString(FParts.Path);
+    if (Length(Segs) > 1) and (Segs[0] = '') then
+      Result := Result + '/.';
   end;
-  Result := Result + FParts.Path;
+  if FParts.CannotBeABase then
+    Result := Result + FParts.Opaque
+  else
+    Result := Result + FParts.Path;
   if FParts.HasQuery then
     Result := Result + '?' + FParts.Query;
   if FParts.HasFragment then
