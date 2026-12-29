@@ -2373,6 +2373,7 @@ function GpDocumentClipboard(ADocument: TGpDocument): IGpClipboardSink;
 procedure GpSetDocumentClipboard(ADocument: TGpDocument; ASink: IGpClipboardSink);
 // Default validation message for a control's current flags (51).
 function GpValidationMessageFor(AElement: TGpElement): string;
+function GpUsesHtmlNamespace(const AElement: TGpElement): Boolean;
 // Focusability + sequential (Tab) navigation (51).
 function GpIsFocusableElement(AElement: TGpElement): Boolean;
 function GpFocusNextElement(ADocument: TGpDocument; AForward: Boolean): Boolean;
@@ -4792,6 +4793,12 @@ begin
   Result := FindSlotForNode(Self, False);
   if Result = nil then
     Result := Parent;
+end;
+
+function GpUsesHtmlNamespace(const AElement: TGpElement): Boolean;
+begin
+  Result := not AElement.FExplicitNullNamespace and
+    IsHTMLSerializationNamespace(AElement.NamespaceURI);
 end;
 
 function TGpNode.ClosedEventRoots: TArray<TObject>;

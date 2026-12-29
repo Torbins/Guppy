@@ -350,38 +350,8 @@ begin
 end;
 
 class function TGpCssGlobal.Escape(const AIdent: string): string;
-var
-  I, Code: Integer;
-  C: Char;
-
-  procedure AppendEscapedCode(const ACode: Integer);
-  begin
-    Result := Result + '\' + LowerCase(IntToHex(ACode, 0)) + ' ';
-  end;
-
 begin
-  Result := '';
-  for I := 1 to Length(AIdent) do
-  begin
-    C := AIdent[I];
-    Code := Ord(C);
-    if Code = 0 then
-      Result := Result + #$FFFD
-    else if ((Code >= 1) and (Code <= 31)) or (Code = 127) then
-      AppendEscapedCode(Code)
-    else if (I = 1) and (C >= '0') and (C <= '9') then
-      AppendEscapedCode(Code)
-    else if (I = 2) and (C >= '0') and (C <= '9') and (Length(AIdent) >= 1) and (AIdent[1] = '-') then
-      AppendEscapedCode(Code)
-    else if (I = 1) and (C = '-') and (Length(AIdent) = 1) then
-      Result := Result + '\-'
-    else if (Code >= 128) or (C = '-') or (C = '_') or
-      ((C >= '0') and (C <= '9')) or ((C >= 'a') and (C <= 'z')) or
-      ((C >= 'A') and (C <= 'Z')) then
-      Result := Result + C
-    else
-      Result := Result + '\' + C;
-  end;
+  Result := TGpCss.EscapeIdentifier(AIdent);
 end;
 
 class function TGpCssGlobal.RegisterProperty(const ADefinition: TGpPropertyDefinition): Boolean;

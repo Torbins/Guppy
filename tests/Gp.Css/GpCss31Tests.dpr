@@ -542,6 +542,172 @@ begin
   end;
 end;
 
+procedure TestSelectorNamespaces;
+const
+  SvgNS = 'http://www.w3.org/2000/svg';
+  HtmlNS = 'http://www.w3.org/1999/xhtml';
+  XLinkNS = 'http://www.w3.org/1999/xlink';
+  MathNS = 'http://www.w3.org/1998/Math/MathML';
+var
+  Doc: TGpDocument;
+  Sheet: TGpCssStyleSheet;
+  HTMLLink, SVGLink, SVG, BareLink, Qualified, Gradient: TGpElement;
+  CS: TGpCssComputedStyle;
+begin
+  Doc := TGpDocument.Parse('<!doctype html><style>@namespace m "' + MathNS +
+    '"; m|mi { --math: yes; } *|mi { --local: yes; }</style>' +
+    '<a id="html" class="link" href="plain" lang="en-US"></a>' +
+    '<svg id="svg"><a id="svg-link" class="link" href="plain" xlink:href="foreign"></a>' +
+    '<linearGradient id="gradient"></linearGradient></svg><math><mi id="math">x</mi></math>');
+  try
+    HTMLLink := Doc.GetElementById('html');
+    SVGLink := Doc.GetElementById('svg-link');
+    SVG := Doc.GetElementById('svg');
+    Gradient := Doc.GetElementById('gradient');
+    BareLink := Doc.CreateElementNS('', 'a');
+    Doc.Body.AppendChild(BareLink);
+    Qualified := Doc.CreateElementNS(SvgNS, 'dom:a');
+    SVG.AppendChild(Qualified);
+
+    Check(HTMLLink.Matches('*|A[LANG|=en]'), 'HTML case and dash-match operator');
+    Check(SVGLink.Matches('*|a[*|href="foreign"]'), 'wildcard attributes check all namespaces');
+    Check(SVGLink.Matches('[|href=plain]') and not SVGLink.Matches('[href=foreign]'),
+      'unprefixed attributes are in no namespace');
+    Check(BareLink.Matches('|a') and not HTMLLink.Matches('|a'), 'explicit empty element namespace');
+    Check(Gradient.Matches('*|linearGradient') and not Gradient.Matches('*|lineargradient'),
+      'foreign local names are case-sensitive');
+    Check(not Qualified.Matches('*|a:first-of-type'), 'of-type ignores the DOM prefix');
+    Check(not BareLink.Matches('|A'), 'explicitly non-namespaced local names are case-sensitive');
+    Check(BareLink.Matches('|a:first-of-type'), 'of-type distinguishes namespaces');
+    Check(Doc.QuerySelector('s|a, #html') = nil, 'DOM queries have no stylesheet prefix bindings');
+    Check(Doc.QuerySelector('a |a') = nil, 'whitespace before empty namespace starts another compound');
+    Check(Doc.QuerySelector('a| a') = nil, 'no whitespace after namespace separator');
+    Check(Doc.QuerySelector('[*|*]') = nil, 'attribute local name cannot be a wildcard');
+    Check(Length(TGpCss.ParseSelectorList('*|a,')) = 0, 'namespace selector list rejects trailing comma');
+    var MathStyle := Doc.GetComputedStyle(Doc.GetElementById('math'));
+    try
+      Check((MathStyle.GetPropertyValue('--math') = 'yes') and
+        (MathStyle.GetPropertyValue('--local') = 'yes'), 'document cascade matches MathML namespaces');
+    finally
+      MathStyle.Free;
+    end;
+
+    Sheet := TGpCss.ParseStyleSheet(
+      '@layer base; @namespace "' + HtmlNS + '"; ' +
+      '@namespace s "urn:unused"; @namespace s url(' + SvgNS + '); ' +
+      '@namespace x url("' + XLinkNS + '"); @namespace s\|v "' + SvgNS + '"; ' +
+      '@namespace bad url(bad argument); @namespace invalid "urn:no" extra; ' +
+      'a { --type: html; } .link { --implicit: html; } * { --universal: html; } ' +
+      '*|a { --any: yes; } |a { --null: yes; } s|* { --svg: yes; } ' +
+      's\|v|a { --escaped: yes; } S|a, *|a { --wrong-case: yes; } ' +
+      'bad|a, *|a { --malformed-url: yes; } invalid|a, *|a { --malformed-prelude: yes; } ' +
+      's|svg > s|a[x|href=foreign][href=plain] { --qualified: yes; } ' +
+      's|svg:has(> s|a[x|href=foreign]) { --has: yes; } ' +
+      's|a:nth-child(1 of s|a) { --nth: yes; } ' +
+      's|a:is(missing|a#svg-link, .link) { --is: yes; } ' +
+      's|a:is(.link, missing|a#svg-link) { --specificity: low; } ' +
+      's|a.link.link { --specificity: high; } ' +
+      's|a:not(.link) { --not-class: yes; } ' +
+      's|a:not(missing|a), *|a { --invalid-not: yes; } ' +
+      '*|a:not(*.link) { --explicit-default: yes; } ' +
+      '@scope (s|svg) { s|a { --scope: yes; } } ' +
+      '@supports selector(s|a) { s|a { --supports: yes; } } ' +
+      '@media all { s|a { --group: yes; } } ' +
+      'body { > s|svg > s|a { --nested: yes; } } ' +
+      '@namespace late "' + SvgNS + '"; late|a, *|a { --late: yes; }');
+    try
+      CS := TGpCss.GetComputedStyle(HTMLLink, [Sheet]);
+      Check(CS.HasProperty('--type') and CS.HasProperty('--implicit') and CS.HasProperty('--universal'),
+        'default namespace applies to type, universal and implicit universal');
+      Check(CS.HasProperty('--any') and not CS.HasProperty('--svg'), 'wildcard matches HTML; SVG prefix does not');
+      CS := TGpCss.GetComputedStyle(SVGLink, [Sheet]);
+      Check(not CS.HasProperty('--type') and not CS.HasProperty('--implicit') and not CS.HasProperty('--universal'),
+        'default HTML namespace excludes SVG');
+      Check(CS.HasProperty('--any') and CS.HasProperty('--svg') and CS.HasProperty('--qualified') and
+        CS.HasProperty('--escaped'), 'namespace prefixes, rebinding, and namespaced and plain attributes');
+      Check(CS.HasProperty('--is') and not CS.HasProperty('--not-class') and
+        CS.HasProperty('--explicit-default') and CS.HasProperty('--nth'), 'namespace context in functional pseudos');
+      Check(CS.GetPropertyValue('--specificity') = 'high', 'invalid forgiving branch adds no specificity');
+      Check(CS.HasProperty('--scope') and CS.HasProperty('--supports') and CS.HasProperty('--group') and
+        CS.HasProperty('--nested'), 'namespace context in grouped and nested rules');
+      Check(not CS.HasProperty('--wrong-case') and not CS.HasProperty('--late') and
+        not CS.HasProperty('--invalid-not') and not CS.HasProperty('--malformed-url') and
+        not CS.HasProperty('--malformed-prelude'), 'invalid namespace bindings invalidate the selector list');
+      Check(TGpCss.GetComputedStyle(SVG, [Sheet]).HasProperty('--has'), 'namespace in relative selector');
+      Check(TGpCss.GetComputedStyle(BareLink, [Sheet]).HasProperty('--null'), 'explicit null overrides default');
+      Check(TGpCss.GetComputedStyle(Qualified, [Sheet]).HasProperty('--escaped'), 'cascade index uses local name');
+    finally
+      Sheet.Free;
+    end;
+
+    Sheet := TGpCss.ParseStyleSheet('@namespace ""; a { --empty-default: yes; }');
+    try
+      Check(TGpCss.GetComputedStyle(BareLink, [Sheet]).HasProperty('--empty-default'), 'empty default namespace');
+      Check(not TGpCss.GetComputedStyle(HTMLLink, [Sheet]).HasProperty('--empty-default'),
+        'empty default is distinct from no declaration');
+    finally
+      Sheet.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+end;
+
+function LoadNamespaceImport(const AUrl: string): TGpCssImportResult;
+begin
+  Result := Default(TGpCssImportResult);
+  if AUrl = 'https://example.test/foreign.css' then
+  begin
+    Result.Ok := True;
+    Result.Text := '@namespace n "http://www.w3.org/2000/svg"; ' +
+      '@namespace "http://www.w3.org/2000/svg"; n|a { --import-prefix: yes; } a { --import-default: yes; }';
+  end
+  else if AUrl = 'https://example.test/plain.css' then
+  begin
+    Result.Ok := True;
+    Result.Text := 'n|a, a { --leaked-prefix: yes; } a { --no-default: yes; }';
+  end;
+end;
+
+procedure TestNamespaceSheetBoundaries;
+var
+  Doc: TGpDocument;
+  Sheet, Other: TGpCssStyleSheet;
+  HTMLLink, SVGLink: TGpElement;
+  CS: TGpCssComputedStyle;
+begin
+  Doc := TGpDocument.Parse('<a id="html"></a><svg><a id="svg-link"></a></svg>');
+  Sheet := TGpCss.ParseStyleSheet('@import "foreign.css" layer(imported) all; @import "plain.css"; ' +
+    '@namespace n "http://www.w3.org/1999/xhtml"; n|a { --main: yes; }');
+  Other := TGpCss.ParseStyleSheet('n|a, a { --other-sheet: yes; }');
+  try
+    HTMLLink := Doc.GetElementById('html');
+    SVGLink := Doc.GetElementById('svg-link');
+    Check(TGpCss.ResolveImports(Sheet, 'https://example.test/main.css', LoadNamespaceImport), 'resolve namespace imports');
+    CS := TGpCss.GetComputedStyle(HTMLLink, [Sheet, Other]);
+    Check(CS.HasProperty('--main') and CS.HasProperty('--no-default') and
+      not CS.HasProperty('--import-prefix') and not CS.HasProperty('--import-default') and
+      not CS.HasProperty('--leaked-prefix') and not CS.HasProperty('--other-sheet'), 'namespace isolation across sheets');
+    CS := TGpCss.GetComputedStyle(SVGLink, [Sheet, Other]);
+    Check(CS.HasProperty('--import-prefix') and CS.HasProperty('--import-default') and
+      CS.HasProperty('--no-default') and not CS.HasProperty('--main'), 'imports retain their own namespace bindings');
+
+    Other.ReplaceSync('n|a { --edited: yes; }');
+    Check(Other.InsertRule('@namespace n "http://www.w3.org/2000/svg";', 0) = 0, 'insert namespace declaration');
+    Check(TGpCss.GetComputedStyle(SVGLink, [Other]).HasProperty('--edited'), 'insert refreshes namespace bindings');
+    Other.Rules[0].CssText := '@namespace n "http://www.w3.org/1999/xhtml";';
+    TGpCssStyleRule(Other.Rules[1]).SelectorText := 'n|*';
+    Check(TGpCss.GetComputedStyle(HTMLLink, [Other]).HasProperty('--edited'), 'edit declaration and selector');
+    Check(not TGpCss.GetComputedStyle(SVGLink, [Other]).HasProperty('--edited'), 'edit replaces old binding');
+    Other.DeleteRule(0);
+    Check(not TGpCss.GetComputedStyle(HTMLLink, [Other]).HasProperty('--edited'), 'delete removes namespace binding');
+  finally
+    Other.Free;
+    Sheet.Free;
+    Doc.Free;
+  end;
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   TestElementState;
@@ -549,5 +715,7 @@ begin
   TestScopeAndHas;
   TestNthOfLangDirDefined;
   TestInvalidationSnapshot;
+  TestSelectorNamespaces;
+  TestNamespaceSheetBoundaries;
   Writeln('GpCss31Tests PASS');
 end.
