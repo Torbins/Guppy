@@ -99,6 +99,11 @@ type
     Offset: Integer; // UTF-16 offset of Text within the source text box (39.e)
   end;
 
+  TGpBoxFragment = record
+    Rect: TGpLayoutRect;
+    BlockStart, BlockEnd: Boolean;
+  end;
+
   TGpBox = class(TGpTree)
   private
     FKind: TGpBoxKind;
@@ -106,11 +111,14 @@ type
     FSourceNode: TGpNode; // non-owning source DOM node (39.e selection mapping)
     FStyle: TGpComputedStyle;
     FRect: TGpLayoutRect;
+    FContentRect: TGpLayoutRect;
     FFrameRect: TGpLayoutRect;
     FImageBytes: TBytes;
     FText: string; // text for inline-text/marker/generated-content boxes, '' otherwise
     FLineRects: TArray<TGpLayoutRect>; // 37.b: line boxes of this box's inline formatting contexts
     FTextFragments: TArray<TGpTextFragment>; // 39.b: placed text atoms of this box
+    FBoxFragments: TArray<TGpBoxFragment>;
+    FColumnRules: TArray<TGpLayoutRect>;
     FScrollLeft, FScrollTop: Double; // 37.g scroll offsets (applied at layout time)
     FSvgPoints: TArray<TGpPointF>; // 37.j transformed paint points for shape boxes
     class function SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>; static;
@@ -142,6 +150,8 @@ type
     property SourceNode: TGpNode read FSourceNode;
     property Style: TGpComputedStyle read FStyle;
     property Rect: TGpLayoutRect read FRect;
+    property BoxFragments: TArray<TGpBoxFragment> read FBoxFragments;
+    property ColumnRules: TArray<TGpLayoutRect> read FColumnRules;
     property FrameRect: TGpLayoutRect read FFrameRect;
     property ImageBytes: TBytes read FImageBytes;
     property Text: string read FText;
@@ -184,7 +194,7 @@ type
 implementation
 
 uses
-  Gp.Dom.HtmlElements, Gp.Url;
+  System.Generics.Collections, Gp.Dom.HtmlElements, Gp.Url;
 
 function ClipsAxis(const AOverflow: string): Boolean; inline;
 begin
@@ -379,6 +389,37 @@ begin
     (AKind = gpBoxReplaced) or (AKind = gpBoxAnonymousInline) or (AKind = gpBoxMarker);
 end;
 
+function IsFlexContainer(const ABox: TGpBox): Boolean;
+begin
+  if ABox.Kind = gpBoxFlex then
+    Exit(True);
+  if not (ABox.Kind in [gpBoxAbsolute, gpBoxFixed, gpBoxFloat]) then
+    Exit(False);
+  var Display := ABox.Style.GetPropertyValue('display');
+  Result := SameText(Display, 'flex') or SameText(Display, 'inline-flex');
+end;
+
+function IsGridContainer(const ABox: TGpBox): Boolean;
+begin
+  if ABox.Kind = gpBoxGrid then
+    Exit(True);
+  if not (ABox.Kind in [gpBoxAbsolute, gpBoxFixed, gpBoxFloat]) then
+    Exit(False);
+  var Display := ABox.Style.GetPropertyValue('display');
+  Result := SameText(Display, 'grid') or SameText(Display, 'inline-grid');
+end;
+
+function IsInlineFlexGrid(const ABox: TGpBox): Boolean;
+begin
+  Result := ((ABox.Kind = gpBoxFlex) and SameText(ABox.Style.GetPropertyValue('display'), 'inline-flex')) or
+    ((ABox.Kind = gpBoxGrid) and SameText(ABox.Style.GetPropertyValue('display'), 'inline-grid'));
+end;
+
+function IsBlockLevelBox(const ABox: TGpBox): Boolean;
+begin
+  Result := IsBlockLevelBoxKind(ABox.Kind) and not IsInlineFlexGrid(ABox);
+end;
+
 function IsWhitespaceOnlyText(const S: string): Boolean;
 var
   I: Integer;
@@ -398,11 +439,14 @@ begin
   ABox.FSourceNode := nil;
   ABox.FStyle := TGpComputedStyle.Create(nil);
   ABox.FRect := Default(TGpLayoutRect);
+  ABox.FContentRect := Default(TGpLayoutRect);
   ABox.FFrameRect := Default(TGpLayoutRect);
   ABox.FImageBytes := nil;
   ABox.FText := '';
   ABox.FLineRects := nil;
   ABox.FTextFragments := nil;
+  ABox.FBoxFragments := nil;
+  ABox.FColumnRules := nil;
   ABox.FScrollLeft := 0;
   ABox.FScrollTop := 0;
   ABox.FSvgPoints := nil;
@@ -509,7 +553,7 @@ begin
     end;
     for J := 0 to High(Parts) do
     begin
-      if IsBlockLevelBoxKind(Parts[J].Kind) then
+      if IsBlockLevelBox(Parts[J]) then
         HadBlock := True;
       SetLength(Seq, Length(Seq) + 1);
       Seq[High(Seq)] := Parts[J];
@@ -527,7 +571,7 @@ begin
   Run := nil;
   for I := 0 to High(Seq) do
   begin
-    if IsBlockLevelBoxKind(Seq[I].Kind) then
+    if IsBlockLevelBox(Seq[I]) then
     begin
       FlushRunToClone;
       SetLength(Grouped, Length(Grouped) + 1);
@@ -549,14 +593,16 @@ class procedure TGpBox.ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGp
 // block-level children, (2) wrap maximal inline runs in anonymous
 // block boxes when the container also has block-level children,
 // dropping whitespace-only text at run edges (and whitespace-only runs
-// between blocks). Pure-inline containers (inline formatting contexts)
-// keep their children as-is; flex/grid/table containers are not wrapped.
+// between blocks). Pure-inline containers keep their children as-is.
+// Flex and grid wrap only direct text runs as anonymous items.
 var
   Raw, Stage1, Stage2, Run: TArray<TGpBox>;
   I, J: Integer;
   HasBlock: Boolean;
   Parts: TArray<TGpBox>;
   Anon: TGpBox;
+  InheritedStyle: TGpComputedStyle;
+  InheritedStyleReady: Boolean;
 
   procedure DetachAll(const AB: TGpBox; var AOut: TArray<TGpBox>);
   begin
@@ -599,10 +645,25 @@ var
     Run := nil;
     if Length(Kept) = 0 then
       Exit;
+    if not InheritedStyleReady then
+    begin
+      var Items: TGpStyledPropertyList;
+      SetLength(Items, ABox.Style.Count);
+      var Count := 0;
+      for var Value in ABox.Style.Items do
+        if TGpStyle.IsInheritedProperty(Value.Name) then
+        begin
+          Items[Count] := Value;
+          Inc(Count);
+        end;
+      SetLength(Items, Count);
+      InheritedStyle := TGpComputedStyle.Create(Items);
+      InheritedStyleReady := True;
+    end;
     Anon := AcquireBox(APool);
     Anon.FKind := gpBoxAnonymousBlock;
     Anon.FElement := nil;
-    Anon.FStyle := ABox.FStyle;
+    Anon.FStyle := InheritedStyle;
     for RI := 0 to High(Kept) do
       Anon.BaseAddChild(Kept[RI]);
     SetLength(Stage2, Length(Stage2) + 1);
@@ -610,6 +671,34 @@ var
   end;
 
 begin
+  InheritedStyleReady := False;
+  if IsFlexContainer(ABox) or IsGridContainer(ABox) then
+  begin
+    DetachAll(ABox, Raw);
+    Stage2 := nil;
+    Run := nil;
+    for var Item in Raw do
+      if Item.Kind = gpBoxInlineText then
+      begin
+        SetLength(Run, Length(Run) + 1);
+        Run[High(Run)] := Item;
+      end
+      else
+      begin
+        FlushRunToAnon;
+        if Item.Kind = gpBoxInline then
+        begin
+          Item.FKind := gpBoxBlock;
+          ApplyFixupTo(Item, APool);
+        end;
+        SetLength(Stage2, Length(Stage2) + 1);
+        Stage2[High(Stage2)] := Item;
+      end;
+    FlushRunToAnon;
+    for var Item in Stage2 do
+      ABox.BaseAddChild(Item);
+    Exit;
+  end;
   if (ABox.Kind <> gpBoxBlock) and (ABox.Kind <> gpBoxListItem) and
     (ABox.Kind <> gpBoxTableCell) and (ABox.Kind <> gpBoxRoot) and
     (ABox.Kind <> gpBoxAnonymousBlock) then
@@ -636,7 +725,7 @@ begin
   end;
   HasBlock := False;
   for I := 0 to High(Stage1) do
-    if IsBlockLevelBoxKind(Stage1[I].Kind) then
+    if IsBlockLevelBox(Stage1[I]) then
       HasBlock := True;
   if not HasBlock then
   begin
@@ -649,7 +738,7 @@ begin
   Run := nil;
   for I := 0 to High(Stage1) do
   begin
-    if IsBlockLevelBoxKind(Stage1[I].Kind) then
+    if IsBlockLevelBox(Stage1[I]) then
     begin
       FlushRunToAnon;
       SetLength(Stage2, Length(Stage2) + 1);
@@ -1003,6 +1092,11 @@ var
       Exit;
     Right := Max(Right, ABox.Rect.Right);
     Bottom := Max(Bottom, ABox.Rect.Bottom);
+    for var Fragment in ABox.FBoxFragments do
+    begin
+      Right := Max(Right, Fragment.Rect.Right);
+      Bottom := Max(Bottom, Fragment.Rect.Bottom);
+    end;
     if ABox.ClipsOverflow and ((AViewportBody = nil) or (ABox.Element <> AViewportBody)) then
       Exit; // a nested scroll container contributes its box, not its clipped contents
     for var I := 0 to ABox.ChildCount - 1 do
@@ -1659,13 +1753,22 @@ type
   TGpInlineAtom = record
     Src: TGpBox;
     Text: string;
-    W, H: Double;
+    W, H, MinW: Double;
     X, Y: Double; // placement, filled by LayoutInlineRun
     IsSpace: Boolean;
     IsBreak: Boolean;
     VAlign: string;
     SrcOffset: Integer; // UTF-16 offset within Src.Text (39.e)
   end;
+
+function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
+  const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
+  const AIsRoot: Boolean = False; const AContainingHeight: Double = -1;
+  const AIgnoreHeight: Boolean = False): TGpLayoutRect; forward;
+procedure IntrinsicWidths(const ABox: TGpBox; out AMin, AMax: Double;
+  const AIgnoreWidth: Boolean = False); forward;
+function HEdges(const AStyle: TGpComputedStyle): Double; forward;
+function VEdges(const AStyle: TGpComputedStyle): Double; forward;
 
 function FontSizeOf(const AStyle: TGpComputedStyle): Double;
 begin
@@ -1732,7 +1835,7 @@ begin
 end;
 
 procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW, AvailH: Double;
-  var AAtoms: TArray<TGpInlineAtom>);
+  var AAtoms: TArray<TGpInlineAtom>; const AIntrinsic: Boolean = False);
 
   procedure AppendAtom(const ASrc: TGpBox; const AText: string; const AW, AH: Double;
     const AIsSpace, AIsBreak: Boolean; const AOffset: Integer = 0);
@@ -1741,6 +1844,7 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW, AvailH: Double;
     AAtoms[High(AAtoms)].Src := ASrc;
     AAtoms[High(AAtoms)].Text := AText;
     AAtoms[High(AAtoms)].W := AW;
+    AAtoms[High(AAtoms)].MinW := AW;
     AAtoms[High(AAtoms)].H := AH;
     AAtoms[High(AAtoms)].X := 0;
     AAtoms[High(AAtoms)].Y := 0;
@@ -1820,6 +1924,23 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW, AvailH: Double;
     Tag: string;
     RW, RH: Double;
   begin
+    if IsInlineFlexGrid(AB) then
+    begin
+      var Edges := HEdges(AB.Style);
+      if AIntrinsic then
+      begin
+        IntrinsicWidths(AB, RW, RH);
+        AppendAtom(AB, '', RH + Edges, 0, False, False);
+        AAtoms[High(AAtoms)].MinW := RW + Edges;
+      end
+      else
+      begin
+        LayoutBoxInternal(AB, AvailW, 0, 0, 0, 0, False, False, True, AvailH);
+        AppendAtom(AB, '', AB.FContentRect.Width + Edges,
+          AB.FContentRect.Height + VEdges(AB.Style), False, False);
+      end;
+      Exit;
+    end;
     if AB.Kind = gpBoxInlineText then
     begin
       AddTextAtoms(AB);
@@ -2017,6 +2138,7 @@ begin
       SetLength(SrcList, Length(SrcList) + 1);
       SrcList[High(SrcList)] := Atoms[I].Src;
       Atoms[I].Src.FTextFragments := nil;
+      Atoms[I].Src.FBoxFragments := nil;
     end;
     if (not Atoms[I].IsSpace) and (not Atoms[I].IsBreak) and (Atoms[I].Text <> '') then
     begin
@@ -2034,6 +2156,12 @@ begin
   begin
     if Atoms[I].Src = nil then
       Continue;
+    if IsInlineFlexGrid(Atoms[I].Src) then
+    begin
+      LayoutBoxInternal(Atoms[I].Src, AWidth, Atoms[I].X, Atoms[I].Y,
+        Atoms[I].Src.FContentRect.Width, 0, True, False, True, AHeight);
+      Continue;
+    end;
     if Atoms[I].IsBreak then
     begin
       if Atoms[I].Src.FRect.Width = 0 then
@@ -2715,12 +2843,7 @@ begin
     WalkShape(ABox.Child(CI), TGpMatrix.Identity);
 end;
 
-function HEdges(const AStyle: TGpComputedStyle): Double; forward;
-function VEdges(const AStyle: TGpComputedStyle): Double; forward;
-
-function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
-  const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
-  const AIsRoot: Boolean = False; const AContainingHeight: Double = -1): TGpLayoutRect; forward;
+function IsBorderBox(const AStyle: TGpComputedStyle): Boolean; forward;
 
 // ---------- 37.h tables (staged auto + fixed) ----------
 
@@ -3126,10 +3249,193 @@ end;
 // lay out ABox's children for flex / grid / multi-column containers and
 // return the content height consumed (used when height is auto).
 function LayoutFlexChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double; forward;
-function LayoutGridChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double; forward;
-function LayoutMulticolChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW: Double): Double; forward;
+function LayoutGridChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double;
+  const AIntrinsicWidth: PDouble = nil; const AMinContent: Boolean = False): Double; forward;
+function LayoutMulticolChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double; forward;
 
 procedure LayoutAbsPass(const ARoot: TGpBox; const AViewportW, AViewportH: Double); forward;
+
+function DeclaredSize(const ABox: TGpBox; const AProp: string): Boolean;
+begin
+  var Value := StyleLowerOf(ABox.Style, AProp);
+  Result := (ABox.Kind <> gpBoxAnonymousBlock) and (Value <> '') and (Value <> 'auto');
+end;
+
+procedure IntrinsicWidths(const ABox: TGpBox; out AMin, AMax: Double; const AIgnoreWidth: Boolean);
+var
+  Atoms: TArray<TGpInlineAtom>;
+  MinWidth, MaxWidth, LineWidth, WordWidth, PendingSpace, Gap: Double;
+  InlineRun, SumChildren: Boolean;
+
+  procedure FinishRun;
+  begin
+    if not InlineRun then
+      Exit;
+    LineWidth := 0;
+    WordWidth := 0;
+    PendingSpace := 0;
+    for var Atom in Atoms do
+      if Atom.IsBreak then
+      begin
+        AMax := Max(AMax, LineWidth);
+        AMin := Max(AMin, WordWidth);
+        LineWidth := 0;
+        WordWidth := 0;
+        PendingSpace := 0;
+      end
+      else if Atom.IsSpace then
+      begin
+        AMin := Max(AMin, WordWidth);
+        WordWidth := 0;
+        if LineWidth > 0 then
+          PendingSpace := Atom.W;
+      end
+      else
+      begin
+        WordWidth := WordWidth + Atom.MinW;
+        LineWidth := LineWidth + PendingSpace + Atom.W;
+        PendingSpace := 0;
+      end;
+    AMax := Max(AMax, LineWidth);
+    AMin := Max(AMin, WordWidth);
+    Atoms := nil;
+    InlineRun := False;
+  end;
+
+begin
+  AMin := 0;
+  AMax := 0;
+  var WidthValue := StyleLowerOf(ABox.Style, 'width');
+  if not AIgnoreWidth and DeclaredSize(ABox, 'width') and (Pos('%', WidthValue) = 0) and
+    (Pos('content', WidthValue) = 0) then
+  begin
+    AMax := WidthPx(ABox.Style, 'width', 0, 0);
+    if IsBorderBox(ABox.Style) then
+      AMax := Max(0, AMax - HEdges(ABox.Style) + PxVal(ABox.Style, 'margin-left', 0) +
+        PxVal(ABox.Style, 'margin-right', 0));
+    AMin := AMax;
+  end
+  else if ABox.Kind = gpBoxReplaced then
+  begin
+    ReplacedContentSize(ABox, 0, -1, AMax, MaxWidth);
+    AMin := AMax;
+  end
+  else if IsGridContainer(ABox) then
+  begin
+    LayoutGridChildren(ABox, 0, 0, -1, -1, @AMin, True);
+    LayoutGridChildren(ABox, 0, 0, -1, -1, @AMax, False);
+  end
+  else
+  begin
+    InlineRun := False;
+    SumChildren := IsFlexContainer(ABox) and
+      (Pos('column', StyleLowerOf(ABox.Style, 'flex-direction')) <> 1);
+    Gap := 0;
+    for var I := 0 to ABox.ChildCount - 1 do
+    begin
+      var Child := ABox.Child(I);
+      if (Child.Kind = gpBoxNone) or IsAbsPosBox(Child) then
+        Continue;
+      if not (IsFlexContainer(ABox) or IsGridContainer(ABox)) and
+        (IsInlineLevelBoxKind(Child.Kind) or IsInlineFlexGrid(Child)) then
+      begin
+        CollectInlineAtoms(Child, 0, -1, Atoms, True);
+        InlineRun := True;
+        Continue;
+      end;
+      FinishRun;
+      IntrinsicWidths(Child, MinWidth, MaxWidth);
+      if SumChildren and (Child.Kind <> gpBoxAnonymousBlock) then
+      begin
+        var BasisValue := StyleLowerOf(Child.Style, 'flex-basis');
+        if Pos('%', BasisValue) = 0 then
+        begin
+          var BaseSize := WidthPx(Child.Style, 'flex-basis', 0, -1);
+          if BaseSize >= 0 then
+          begin
+            if IsBorderBox(Child.Style) then
+              BaseSize := Max(0, BaseSize - HEdges(Child.Style) +
+                PxVal(Child.Style, 'margin-left', 0) + PxVal(Child.Style, 'margin-right', 0));
+            if PxVal(Child.Style, 'flex-grow', 0) = 0 then
+              MaxWidth := Min(MaxWidth, BaseSize);
+            if PxVal(Child.Style, 'flex-shrink', 1) = 0 then
+              MinWidth := Max(MinWidth, BaseSize);
+            MaxWidth := Max(MinWidth, MaxWidth);
+          end;
+        end;
+      end;
+      if Child.Kind <> gpBoxAnonymousBlock then
+      begin
+        MinWidth := MinWidth + HEdges(Child.Style);
+        MaxWidth := MaxWidth + HEdges(Child.Style);
+      end;
+      if SumChildren then
+      begin
+        AMax := AMax + Gap + MaxWidth;
+        if Pos('wrap', StyleLowerOf(ABox.Style, 'flex-wrap')) = 1 then
+          AMin := Max(AMin, MinWidth)
+        else
+          AMin := AMin + Gap + MinWidth;
+        Gap := PxVal(ABox.Style, 'column-gap', 0);
+      end
+      else
+      begin
+        AMin := Max(AMin, MinWidth);
+        AMax := Max(AMax, MaxWidth);
+      end;
+    end;
+    FinishRun;
+    if not AIgnoreWidth and (WidthValue = 'min-content') and (ABox.Kind <> gpBoxAnonymousBlock) then
+      AMax := AMin;
+    var WhiteSpace := StyleLowerOf(ABox.Style, 'white-space');
+    if (WhiteSpace = 'nowrap') or (WhiteSpace = 'pre') then
+      AMin := AMax;
+  end;
+  if ABox.Kind <> gpBoxAnonymousBlock then
+  begin
+    var MaxConstraint := PxVal(ABox.Style, 'max-width', -1);
+    if MaxConstraint >= 0 then
+    begin
+      AMin := Min(AMin, MaxConstraint);
+      AMax := Min(AMax, MaxConstraint);
+    end;
+    var MinConstraint := PxVal(ABox.Style, 'min-width', 0);
+    AMin := Max(AMin, MinConstraint);
+    AMax := Max(AMax, MinConstraint);
+  end;
+end;
+
+function ShrinkToFitWidth(const ABox: TGpBox; const AAvailable: Double): Double;
+var
+  MinWidth, MaxWidth: Double;
+begin
+  IntrinsicWidths(ABox, MinWidth, MaxWidth);
+  Result := Max(MinWidth, Min(MaxWidth, AAvailable));
+end;
+
+procedure DistributeSpace(const AAlignment: string; const AFree: Double; const ACount: Integer;
+  out AOffset, ABetween: Double);
+begin
+  AOffset := 0;
+  ABetween := 0;
+  if AAlignment = 'center' then
+    AOffset := AFree / 2
+  else if (AAlignment = 'end') or (AAlignment = 'flex-end') or (AAlignment = 'self-end') or
+    (AAlignment = 'right') then
+    AOffset := AFree
+  else if (AAlignment = 'space-between') and (ACount > 1) then
+    ABetween := Max(0, AFree) / (ACount - 1)
+  else if (AAlignment = 'space-around') and (ACount > 0) then
+  begin
+    ABetween := Max(0, AFree) / ACount;
+    AOffset := ABetween / 2;
+  end
+  else if AAlignment = 'space-evenly' then
+  begin
+    ABetween := Max(0, AFree) / (ACount + 1);
+    AOffset := ABetween;
+  end;
+end;
 
 // 35.d: parses `anchor(<side>[, <length>])` — side lowercased, extra is a
 // px length added after the anchor edge (percentages staged to 0).
@@ -3211,7 +3517,7 @@ end;
 
 function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
   const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
-  const AIsRoot: Boolean = False; const AContainingHeight: Double = -1): TGpLayoutRect;
+  const AIsRoot: Boolean; const AContainingHeight: Double; const AIgnoreHeight: Boolean): TGpLayoutRect;
 var
   S: TGpComputedStyle;
   ML, MR, MT, MB: Double;
@@ -3263,6 +3569,9 @@ var
 
 begin
   S := ABox.Style;
+  ABox.FLineRects := nil;
+  ABox.FBoxFragments := nil;
+  ABox.FColumnRules := nil;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
   MT := PxVal(S, 'margin-top', 0); MB := PxVal(S, 'margin-bottom', 0);
   // 37.a: the effective top margin (collapsed with the first-child chain
@@ -3299,6 +3608,14 @@ begin
     ReplacedContentSize(ABox, AContainingWidth, AContainingHeight, RepW, RepH);
     ContentW := RepW; // 37.c: CSS > attrs > intrinsic (already content-box adjusted)
   end
+  else if WidthDecl and (Pos('content', StyleLowerOf(S, 'width')) > 0) then
+  begin
+    var MinWidth, MaxWidth: Double;
+    IntrinsicWidths(ABox, MinWidth, MaxWidth);
+    ContentW := MaxWidth;
+    if StyleLowerOf(S, 'width') = 'fit-content' then
+      ContentW := Max(MinWidth, Min(MaxWidth, AContainingWidth - HEdges(S)));
+  end
   else if WidthDecl then
   begin
     ContentW := WidthPx(S, 'width', AContainingWidth, 0);
@@ -3331,6 +3648,8 @@ begin
       end;
     end;
   end
+  else if IsInlineFlexGrid(ABox) then
+    ContentW := ShrinkToFitWidth(ABox, AContainingWidth - HEdges(S))
   else
     ContentW := AContainingWidth - ML - MR - BL - BR - PL - PR;
   if ContentW < 0 then
@@ -3377,9 +3696,9 @@ begin
     DefH := AForcedContentH
   else
   begin
-    DefH := HeightValuePx(S, AContainingHeight);
-    if ABox.Kind = gpBoxAnonymousBlock then
-      DefH := -1;
+    DefH := -1;
+    if not AIgnoreHeight and (ABox.Kind <> gpBoxAnonymousBlock) then
+      DefH := HeightValuePx(S, AContainingHeight);
     if DefH >= 0 then
     begin
       if BorderBox then
@@ -3395,9 +3714,9 @@ begin
       DefH := SvgAttrFloat(ABox.Element, 'height', 150); // 37.j attr or default
   end;
 
-  if ABox.Kind = gpBoxFlex then
+  if IsFlexContainer(ABox) then
     KidsH := LayoutFlexChildren(ABox, ContentX, ContentY, ContentW, DefH)
-  else if ABox.Kind = gpBoxGrid then
+  else if IsGridContainer(ABox) then
     KidsH := LayoutGridChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else if ABox.Kind = gpBoxSvg then
     KidsH := LayoutSvgChildren(ABox, ContentX, ContentY, ContentW, DefH)
@@ -3405,7 +3724,7 @@ begin
     KidsH := LayoutTableChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else
   begin
-   KidsH := LayoutMulticolChildren(ABox, ContentX, ContentY, ContentW); // -1 when not multi-column
+   KidsH := LayoutMulticolChildren(ABox, ContentX, ContentY, ContentW, DefH); // -1 when not multi-column
     if KidsH < 0 then
     begin
   // 37.a/37.b/37.e normal-flow layout with a pending-margin accumulator:
@@ -3433,7 +3752,7 @@ begin
     ChildBox := ABox.Child(I);
     if ChildBox.Kind = gpBoxNone then
       Continue;
-    var IsBlockLev := IsBlockLevelBoxKind(ChildBox.Kind) or
+    var IsBlockLev := IsBlockLevelBox(ChildBox) or
       ((ChildBox.Kind = gpBoxReplaced) and (StyleLowerOf(ChildBox.Style, 'display') = 'block'));
     if not IsBlockLev then
     begin
@@ -3581,6 +3900,7 @@ begin
   if IsFrameElement(ABox.Element) then
     ABox.FFrameRect := TGpLayoutRect.Create(ABox.FRect.Left + PL, ABox.FRect.Top + PT,
       ContentW, ContentH);
+  ABox.FContentRect := TGpLayoutRect.Create(ContentX, ContentY, ContentW, ContentH);
   Result := RUnshifted; // flow uses unshifted normal-flow position
 end;
 
@@ -3660,9 +3980,8 @@ procedure LayoutAbsPass(const ARoot: TGpBox; const AViewportW, AViewportH: Doubl
 // positioned ancestor's padding box, or the initial containing block =
 // viewport staged as root width x root height). anchor(<side>) insets
 // resolve against the sibling/ancestor anchor box (35.d carried over).
-// Staged: no static-position calculation (missing insets fall back to
-// the containing block origin), fixed uses the staged viewport, sticky
-// stays in flow (scroll-driven offsets are later).
+// Flex static positions use the parent's content box; other layouts use
+// the containing block origin when neither inset on an axis is given.
 var
   AbsBoxes: TArray<TGpBox>;
   I, J: Integer;
@@ -3754,6 +4073,12 @@ begin
     StretchH := CanStretch and HasTop and HasBottom and ((HeightValue = '') or (HeightValue = 'auto'));
     ContentW := Max(0, CB.Width - LeftV - RightV - HEdges(B.Style));
     ContentH := Max(0, CB.Height - TopV - BottomV - VEdges(B.Style));
+    var FlexChild := (ParentBox <> nil) and IsFlexContainer(ParentBox);
+    if CanStretch and FlexChild and not StretchW and not DeclaredSize(B, 'width') then
+    begin
+      ContentW := ShrinkToFitWidth(B, ContentW);
+      StretchW := True;
+    end;
     MeasureR := LayoutBoxInternal(B, CB.Width, CB.Left, CB.Top, ContentW, ContentH,
       StretchW, StretchH, False, CB.Height);
     ML2 := PxVal(B.Style, 'margin-left', 0);
@@ -3766,6 +4091,44 @@ begin
     OuterH := MeasureR.Height + MT2 + PxVal(B.Style, 'margin-bottom', 0);
     AXF := CB.Left;
     AYF := CB.Top;
+    if FlexChild then
+    begin
+      var Content := ParentBox.FContentRect;
+      var Direction := StyleLowerOf(ParentBox.Style, 'flex-direction');
+      var MainAlign := StyleLowerOf(ParentBox.Style, 'justify-content');
+      var CrossAlign := StyleLowerOf(B.Style, 'align-self');
+      if (CrossAlign = '') or (CrossAlign = 'auto') then
+        CrossAlign := StyleLowerOf(ParentBox.Style, 'align-items');
+      if MainAlign = 'space-between' then
+        MainAlign := 'start';
+      var IsColumn := Pos('column', Direction) = 1;
+      var IsReverse := Pos('reverse', Direction) > 0;
+      var MainFree, CrossFree, MainOffset, CrossOffset, Unused: Double;
+      if IsColumn then
+      begin
+        MainFree := Content.Height - OuterH;
+        CrossFree := Content.Width - OuterW;
+      end
+      else
+      begin
+        MainFree := Content.Width - OuterW;
+        CrossFree := Content.Height - OuterH;
+      end;
+      DistributeSpace(MainAlign, MainFree, 1, MainOffset, Unused);
+      if IsReverse and (MainAlign <> 'start') and (MainAlign <> 'end') then
+        MainOffset := MainFree - MainOffset;
+      DistributeSpace(CrossAlign, CrossFree, 1, CrossOffset, Unused);
+      if IsColumn then
+      begin
+        AXF := Content.Left + CrossOffset;
+        AYF := Content.Top + MainOffset;
+      end
+      else
+      begin
+        AXF := Content.Left + MainOffset;
+        AYF := Content.Top + CrossOffset;
+      end;
+    end;
     if (AnchorBox <> nil) and ParseAnchorCall(B.Style.GetPropertyValue('left'), Side, ExtraPx) then
       AXF := AnchorCoordX(AnchorBox.FRect, Side) + ExtraPx - ML2 - BL2
     else if (AnchorBox <> nil) and ParseAnchorCall(B.Style.GetPropertyValue('right'), Side, ExtraPx) then
@@ -3853,34 +4216,175 @@ begin
   end;
 end;
 
-function FlexMainExtra(const AIt: TGpBox; const AIsColumn: Boolean): Double;
+function ItemEdges(const AIt: TGpBox; const AVertical: Boolean): Double;
 begin
-  if AIsColumn then
+  if AIt.Kind = gpBoxAnonymousBlock then
+    Exit(0);
+  if AVertical then
     Result := VEdges(AIt.Style)
   else
     Result := HEdges(AIt.Style);
 end;
 
+function TextBaseline(const ABox: TGpBox; const ALast: Boolean; out APosition: Double): Boolean;
+begin
+  if ABox.TextFragmentCount > 0 then
+  begin
+    var Index := 0;
+    if ALast then
+      Index := ABox.TextFragmentCount - 1;
+    APosition := ABox.TextFragment(Index).Rect.Top + FontSizeOf(ABox.Style) * 0.8;
+    Exit(True);
+  end;
+  for var I := 0 to ABox.ChildCount - 1 do
+  begin
+    var Index := I;
+    if ALast then
+      Index := ABox.ChildCount - 1 - I;
+    if not IsAbsPosBox(ABox.Child(Index)) and TextBaseline(ABox.Child(Index), ALast, APosition) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
 function LayoutFlexChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double;
 var
   Items: TArray<TGpBox>;
-  Basis, Grow, Shrink, OrderV: TArray<Double>;
+  Basis, MainSizes, MainMin, MainMax, Grow, Shrink, OrderV: TArray<Double>;
   N, I, J: Integer;
   Dir, WrapVal, Justify, AlignItems: string;
   IsColumn, IsReverse, DoWrap: Boolean;
   GapMain, GapCross: Double;
   S: TGpComputedStyle;
   BasisTok: string;
-  TotalGrow, TotalShrinkBasis, FreeMain, MainAvail, TotalOuter: Double;
+  FreeMain, MainAvail: Double;
   LineStarts, LineEnds: TArray<Integer>;
   LineTotal, AccumH, LineH, StartOff, Between: Double;
-  LI, II, Idx: Integer;
-  CursorMain, CursorCross, OuterCross, BoxMain, OuterMain: Double;
-  R: TGpLayoutRect;
+  LI, Idx: Integer;
+  CursorMain, CursorCross, OuterCross, OuterMain: Double;
   AlignVal: string;
   HasDeclCross: Boolean;
   TmpBox: TGpBox;
   TmpD: Double;
+  MinWidth, MaxWidth: Double;
+  CrossAvail: Double;
+  LineCross, LineBaselines, ItemBaselines: TArray<Double>;
+
+  function ItemAlign(const AItem: TGpBox): string;
+  begin
+    Result := BoxStyleLower(AItem, 'align-self');
+    if (Result = '') or (Result = 'auto') then
+      Result := AlignItems;
+  end;
+
+  procedure MeasureColumnItem(const AItem: TGpBox; const AHeight: Double);
+  var
+    Width: Double;
+    ForceWidth: Boolean;
+  begin
+    ForceWidth := not DeclaredSize(AItem, 'width') and (AItem.Kind <> gpBoxReplaced);
+    Width := 0;
+    if ForceWidth then
+      Width := ShrinkToFitWidth(AItem, AContentW - ItemEdges(AItem, False));
+    LayoutBoxInternal(AItem, AContentW, AContentX, AContentY, Width, AHeight,
+      ForceWidth, True, False, ADefiniteH);
+  end;
+
+  function ClampMain(const AIndex: Integer; const ASize: Double): Double;
+  begin
+    Result := Max(MainMin[AIndex], Min(ASize, MainMax[AIndex]));
+  end;
+
+  procedure ResolveLine(const AFirst, ALast: Integer);
+  var
+    Frozen: TArray<Boolean>;
+    Available, Hypothetical, Remaining, Factor, FactorSum, Weight, TotalWeight,
+      InitialFree, Tentative, Violations: Double;
+    Growth, Changed: Boolean;
+  begin
+    if MainAvail < 0 then
+    begin
+      for var I := AFirst to ALast do
+        MainSizes[I] := ClampMain(I, Basis[I]);
+      Exit;
+    end;
+    Available := MainAvail - GapMain * (ALast - AFirst);
+    Hypothetical := 0;
+    for var I := AFirst to ALast do
+    begin
+      Available := Available - ItemEdges(Items[I], IsColumn);
+      Hypothetical := Hypothetical + ClampMain(I, Basis[I]);
+    end;
+    Growth := Hypothetical < Available;
+    SetLength(Frozen, ALast - AFirst + 1);
+    for var I := AFirst to ALast do
+    begin
+      Factor := Shrink[I];
+      if Growth then
+        Factor := Grow[I];
+      MainSizes[I] := ClampMain(I, Basis[I]);
+      Frozen[I - AFirst] := (Factor = 0) or
+        (Growth and (Basis[I] > MainSizes[I])) or (not Growth and (Basis[I] < MainSizes[I]));
+    end;
+    InitialFree := Available;
+    for var I := AFirst to ALast do
+      if Frozen[I - AFirst] then
+        InitialFree := InitialFree - MainSizes[I]
+      else
+        InitialFree := InitialFree - Basis[I];
+    repeat
+      Remaining := Available;
+      TotalWeight := 0;
+      FactorSum := 0;
+      for var I := AFirst to ALast do
+        if Frozen[I - AFirst] then
+          Remaining := Remaining - MainSizes[I]
+        else
+        begin
+          Remaining := Remaining - Basis[I];
+          if Growth then
+          begin
+            FactorSum := FactorSum + Grow[I];
+            TotalWeight := TotalWeight + Grow[I];
+          end
+          else
+          begin
+            FactorSum := FactorSum + Shrink[I];
+            TotalWeight := TotalWeight + Shrink[I] * Basis[I];
+          end;
+        end;
+      if TotalWeight <= 0 then
+        Break;
+      if (FactorSum < 1) and (Abs(InitialFree * FactorSum) < Abs(Remaining)) then
+        Remaining := InitialFree * FactorSum;
+      Violations := 0;
+      for var I := AFirst to ALast do
+        if not Frozen[I - AFirst] then
+        begin
+          Weight := Shrink[I] * Basis[I];
+          if Growth then
+            Weight := Grow[I];
+          Tentative := Basis[I] + Remaining * Weight / TotalWeight;
+          MainSizes[I] := ClampMain(I, Tentative);
+          Violations := Violations + MainSizes[I] - Tentative;
+        end;
+      Changed := False;
+      if Abs(Violations) > 0.00001 then
+        for var I := AFirst to ALast do
+          if not Frozen[I - AFirst] then
+          begin
+            Weight := Shrink[I] * Basis[I];
+            if Growth then
+              Weight := Grow[I];
+            Tentative := Basis[I] + Remaining * Weight / TotalWeight;
+            if (MainSizes[I] - Tentative) * Violations > 0 then
+            begin
+              Frozen[I - AFirst] := True;
+              Changed := True;
+            end;
+          end;
+    until not Changed;
+  end;
 begin
   Result := 0;
   N := ABox.ChildCount;
@@ -3900,6 +4404,8 @@ begin
   if Justify = '' then
     Justify := 'normal';
   AlignItems := BoxStyleLower(ABox, 'align-items');
+  if (AlignItems = '') or (AlignItems = 'normal') then
+    AlignItems := 'stretch';
   GapMain := PxVal(ABox.Style, 'column-gap', 0);
   GapCross := PxVal(ABox.Style, 'row-gap', 0);
   if IsColumn then
@@ -3909,10 +4415,8 @@ begin
   end;
   for I := 0 to N - 1 do
   begin
-    // every child box is a flex item (36.b kinds included; text items
-    // size 0 main-axis until text layout in 38, staged)
     if (ABox.Child(I).Kind = gpBoxNone) or IsAbsPosBox(ABox.Child(I)) then
-      Continue; // 37.f: abs/fixed children are not flex items
+      Continue;
     SetLength(Items, Length(Items) + 1);
     Items[High(Items)] := ABox.Child(I);
   end;
@@ -3920,6 +4424,9 @@ begin
   if N = 0 then
     Exit(0);
   SetLength(Basis, N);
+  SetLength(MainSizes, N);
+  SetLength(MainMin, N);
+  SetLength(MainMax, N);
   SetLength(Grow, N);
   SetLength(Shrink, N);
   SetLength(OrderV, N);
@@ -3929,35 +4436,52 @@ begin
   for I := 0 to N - 1 do
   begin
     S := Items[I].Style;
-    Grow[I] := PxVal(S, 'flex-grow', 0);
-    Shrink[I] := PxVal(S, 'flex-shrink', 1);
-    if not S.HasProperty('flex-shrink') then
-      Shrink[I] := 1;
+    Grow[I] := Max(0, PxVal(S, 'flex-grow', 0));
+    Shrink[I] := Max(0, PxVal(S, 'flex-shrink', 1));
     OrderV[I] := PxVal(S, 'order', 0);
-    BasisTok := AsciiLower(Trim(S.GetPropertyValue('flex-basis')));
-    if (BasisTok <> '') and (BasisTok <> 'auto') and (BasisTok <> 'content') and
-      (BasisTok <> 'min-content') and (BasisTok <> 'max-content') and (BasisTok <> 'fit-content') then
+    var BasisProperty := 'flex-basis';
+    BasisTok := BoxStyleLower(Items[I], BasisProperty);
+    if Items[I].Kind = gpBoxAnonymousBlock then
+    begin
+      BasisTok := 'content';
+      Grow[I] := 0;
+      Shrink[I] := 1;
+      OrderV[I] := 0;
+    end;
+    if (BasisTok = '') or (BasisTok = 'auto') then
     begin
       if IsColumn then
-        Basis[I] := WidthPx(S, 'flex-basis', Max(ADefiniteH, 0), 0)
+        BasisProperty := 'height'
       else
-        Basis[I] := WidthPx(S, 'flex-basis', AContentW, 0);
-    end
+        BasisProperty := 'width';
+      BasisTok := BoxStyleLower(Items[I], BasisProperty);
+    end;
+    if (MainAvail < 0) and (Pos('%', BasisTok) > 0) then
+      BasisTok := 'content';
+    var DeclaredBasis := (BasisTok <> '') and (BasisTok <> 'auto') and (BasisTok <> 'content') and
+      (Pos('content', BasisTok) = 0);
+    if DeclaredBasis then
+      Basis[I] := WidthPx(S, BasisProperty, Max(0, MainAvail), 0)
     else if IsColumn then
     begin
-      if S.HasProperty('height') and (Trim(S.GetPropertyValue('height')) <> 'auto') then
-        Basis[I] := WidthPx(S, 'height', Max(ADefiniteH, 0), 0)
-      else
-        Basis[I] := 0; // content-based main sizing needs text layout (staged)
+      var MeasureWidth := AContentW;
+      if DoWrap or (ItemAlign(Items[I]) <> 'stretch') then
+        MeasureWidth := ShrinkToFitWidth(Items[I], AContentW - ItemEdges(Items[I], False)) +
+          ItemEdges(Items[I], False);
+      LayoutBoxInternal(Items[I], MeasureWidth, AContentX, AContentY, 0, 0,
+        False, False, True, ADefiniteH, True);
+      Basis[I] := Items[I].FContentRect.Height;
     end
     else
     begin
-      if S.HasProperty('width') and (Trim(S.GetPropertyValue('width')) <> 'auto') then
-        Basis[I] := WidthPx(S, 'width', AContentW, 0)
-      else
-        Basis[I] := 0; // content-based main sizing needs text layout (staged)
+      IntrinsicWidths(Items[I], MinWidth, MaxWidth, True);
+      Basis[I] := MaxWidth;
+      if BasisTok = 'min-content' then
+        Basis[I] := MinWidth
+      else if BasisTok = 'fit-content' then
+        Basis[I] := Max(MinWidth, Min(MaxWidth, AContentW - ItemEdges(Items[I], False)));
     end;
-    if IsBorderBox(S) then
+    if DeclaredBasis and IsBorderBox(S) then
     begin
       if IsColumn then
         Basis[I] := Basis[I] - PxVal(S, 'padding-top', 0) - PxVal(S, 'padding-bottom', 0) -
@@ -3968,6 +4492,24 @@ begin
     end;
     if Basis[I] < 0 then
       Basis[I] := 0;
+    var Dimension := 'width';
+    if IsColumn then
+      Dimension := 'height';
+    MainMin[I] := 0;
+    MainMax[I] := MaxDouble;
+    if Items[I].Kind <> gpBoxAnonymousBlock then
+    begin
+      MainMin[I] := WidthPx(S, 'min-' + Dimension, Max(0, MainAvail), 0);
+      MainMax[I] := WidthPx(S, 'max-' + Dimension, Max(0, MainAvail), MaxDouble);
+    end;
+    if not IsColumn and ((Items[I].Kind = gpBoxAnonymousBlock) or (BoxStyleLower(Items[I], 'min-width') = 'auto')) and
+      not ClipsAxis(Items[I].OverflowFor(gpScrollHorizontal)) then
+    begin
+      IntrinsicWidths(Items[I], MinWidth, MaxWidth, True);
+      MainMin[I] := Min(MinWidth, MainMax[I]);
+      if DeclaredSize(Items[I], 'width') then
+        MainMin[I] := Min(MainMin[I], WidthPx(S, 'width', AContentW, MainMin[I]));
+    end;
   end;
   // order: stable bubble sort by `order`
   for I := 1 to N - 1 do
@@ -3976,53 +4518,22 @@ begin
       begin
         TmpBox := Items[J - 1]; Items[J - 1] := Items[J]; Items[J] := TmpBox;
         TmpD := Basis[J - 1]; Basis[J - 1] := Basis[J]; Basis[J] := TmpD;
+        TmpD := MainMin[J - 1]; MainMin[J - 1] := MainMin[J]; MainMin[J] := TmpD;
+        TmpD := MainMax[J - 1]; MainMax[J - 1] := MainMax[J]; MainMax[J] := TmpD;
         TmpD := Grow[J - 1]; Grow[J - 1] := Grow[J]; Grow[J] := TmpD;
         TmpD := Shrink[J - 1]; Shrink[J - 1] := Shrink[J]; Shrink[J] := TmpD;
         TmpD := OrderV[J - 1]; OrderV[J - 1] := OrderV[J]; OrderV[J] := TmpD;
       end;
-  // grow/shrink (nowrap only; wrap lines keep hypothetical sizes, staged)
-  if MainAvail >= 0 then
-  begin
-    TotalOuter := 0;
-    for I := 0 to N - 1 do
-      TotalOuter := TotalOuter + Basis[I] + FlexMainExtra(Items[I], IsColumn);
-    if N > 1 then
-      TotalOuter := TotalOuter + GapMain * (N - 1);
-    FreeMain := MainAvail - TotalOuter;
-    if (FreeMain > 0) and not DoWrap then
-    begin
-      TotalGrow := 0;
-      for I := 0 to N - 1 do
-        TotalGrow := TotalGrow + Grow[I];
-      if TotalGrow > 0 then
-        for I := 0 to N - 1 do
-          Basis[I] := Basis[I] + FreeMain * Grow[I] / TotalGrow;
-    end
-    else if (FreeMain < 0) and not DoWrap then
-    begin
-      TotalShrinkBasis := 0;
-      for I := 0 to N - 1 do
-        TotalShrinkBasis := TotalShrinkBasis + Shrink[I] * Basis[I];
-      if TotalShrinkBasis > 0 then
-        for I := 0 to N - 1 do
-        begin
-          Basis[I] := Basis[I] + FreeMain * Shrink[I] * Basis[I] / TotalShrinkBasis;
-          if Basis[I] < 0 then
-            Basis[I] := 0;
-        end;
-    end;
-  end;
-  // line breaking (row + wrap only; column wrap staged as nowrap)
   LineStarts := nil;
   LineEnds := nil;
-  if DoWrap and not IsColumn and (AContentW > 0) then
+  if DoWrap and (MainAvail >= 0) then
   begin
     var StartIdx := 0;
     var Acc := 0.0;
     for I := 0 to N - 1 do
     begin
-      var OuterI := Basis[I] + FlexMainExtra(Items[I], IsColumn);
-      if (I > StartIdx) and (Acc + GapMain + OuterI > AContentW) then
+      var OuterI := ClampMain(I, Basis[I]) + ItemEdges(Items[I], IsColumn);
+      if (I > StartIdx) and (Acc + GapMain + OuterI > MainAvail) then
       begin
         SetLength(LineStarts, Length(LineStarts) + 1);
         LineStarts[High(LineStarts)] := StartIdx;
@@ -4048,177 +4559,165 @@ begin
     LineEnds[0] := N - 1;
   end;
 
-  AccumH := 0;
-  CursorCross := AContentY;
+  SetLength(LineCross, Length(LineStarts));
+  SetLength(LineBaselines, Length(LineStarts));
+  SetLength(ItemBaselines, N);
+  CrossAvail := ADefiniteH;
+  if IsColumn then
+    CrossAvail := AContentW;
+  AccumH := GapCross * High(LineStarts);
   for LI := 0 to High(LineStarts) do
   begin
-    // justify along main axis for this line
-    LineTotal := 0;
+    ResolveLine(LineStarts[LI], LineEnds[LI]);
+    var BaselineDescent := 0.0;
     for Idx := LineStarts[LI] to LineEnds[LI] do
-      LineTotal := LineTotal + Basis[Idx] + FlexMainExtra(Items[Idx], IsColumn);
-    if LineEnds[LI] > LineStarts[LI] then
-      LineTotal := LineTotal + GapMain * (LineEnds[LI] - LineStarts[LI]);
-    var Leftover := 0.0;
-    if MainAvail >= 0 then
-      Leftover := MainAvail - LineTotal;
-    if Leftover < 0 then
-      Leftover := 0;
-    StartOff := 0;
-    Between := 0;
-    var LineCount := LineEnds[LI] - LineStarts[LI] + 1;
-    if Justify = 'center' then
-      StartOff := Leftover / 2
-    else if Justify = 'flex-end' then
-      StartOff := Leftover
-    else if Justify = 'space-between' then
     begin
-      if LineCount > 1 then
-        Between := Leftover / (LineCount - 1);
-    end
-    else if Justify = 'space-around' then
-    begin
-      if LineCount > 0 then
-      begin
-        Between := Leftover / LineCount;
-        StartOff := Between / 2;
-      end;
-    end
-    else if Justify = 'space-evenly' then
-    begin
-      Between := Leftover / (LineCount + 1);
-      StartOff := Between;
-    end;
-    LineH := 0;
-    CursorMain := StartOff;
-    // measure pass
-    for II := LineStarts[LI] to LineEnds[LI] do
-    begin
-      Idx := II;
-      if IsReverse then
-        Idx := LineEnds[LI] - (II - LineStarts[LI]);
       if IsColumn then
       begin
-        R := LayoutBoxInternal(Items[Idx], AContentW, AContentX, AContentY + CursorMain, 0, Basis[Idx], False, True, False, ADefiniteH);
-        OuterCross := R.Width + PxVal(Items[Idx].Style, 'margin-left', 0) + PxVal(Items[Idx].Style, 'margin-right', 0);
-        OuterMain := R.Height + PxVal(Items[Idx].Style, 'margin-top', 0) + PxVal(Items[Idx].Style, 'margin-bottom', 0);
+        MeasureColumnItem(Items[Idx], MainSizes[Idx]);
+        OuterCross := Items[Idx].FContentRect.Width + ItemEdges(Items[Idx], False);
       end
       else
       begin
-        R := LayoutBoxInternal(Items[Idx], Basis[Idx], AContentX + CursorMain, CursorCross, Basis[Idx], 0, True, False, False, ADefiniteH);
-        OuterCross := R.Height + PxVal(Items[Idx].Style, 'margin-top', 0) + PxVal(Items[Idx].Style, 'margin-bottom', 0);
-        OuterMain := R.Width + PxVal(Items[Idx].Style, 'margin-left', 0) + PxVal(Items[Idx].Style, 'margin-right', 0);
-      end;
-      BoxMain := Basis[Idx];
-      S := Items[Idx].Style;
-      AlignVal := BoxStyleLower(Items[Idx], 'align-self');
-      if (AlignVal = '') or (AlignVal = 'auto') then
-        AlignVal := AlignItems;
-      if IsColumn then
-      begin
-        HasDeclCross := S.HasProperty('width') and (Trim(S.GetPropertyValue('width')) <> 'auto') and (Trim(S.GetPropertyValue('width')) <> '');
-        // final placement (cross axis X)
-        var DX := 0.0;
-        var ForcedW := 0.0;
-        var UseForcedW := False;
-        if ((AlignVal = 'stretch') or (AlignVal = 'normal')) and not HasDeclCross then
+        LayoutBoxInternal(Items[Idx], AContentW, AContentX, AContentY, MainSizes[Idx], 0,
+          True, False, False, ADefiniteH);
+        OuterCross := Items[Idx].FContentRect.Height + ItemEdges(Items[Idx], True);
+        AlignVal := ItemAlign(Items[Idx]);
+        if Pos('baseline', AlignVal) > 0 then
         begin
-          ForcedW := AContentW - HEdges(S);
-          if ForcedW < 0 then
-            ForcedW := 0;
-          UseForcedW := True;
-        end
-        else if AlignVal = 'center' then
-          DX := (AContentW - OuterCross) / 2
-        else if AlignVal = 'flex-end' then
-          DX := AContentW - OuterCross;
-        if DX < 0 then
-          DX := 0;
-        LayoutBoxInternal(Items[Idx], AContentW, AContentX + DX, AContentY + CursorMain, ForcedW, Basis[Idx], UseForcedW, True, False, ADefiniteH);
-        if OuterMain > LineH then
-          LineH := OuterMain; // reused as max main size on column lines
-      end
-      else
-      begin
-        if OuterCross > LineH then
-          LineH := OuterCross;
-      end;
-      CursorMain := CursorMain + BoxMain + FlexMainExtra(Items[Idx], IsColumn) + GapMain + Between;
-    end;
-    if not IsColumn then
-    begin
-      // align pass needs final LineH: re-layout non-stretch / stretch items
-      CursorMain := StartOff;
-      for II := LineStarts[LI] to LineEnds[LI] do
-      begin
-        Idx := II;
-        if IsReverse then
-          Idx := LineEnds[LI] - (II - LineStarts[LI]);
-        S := Items[Idx].Style;
-        AlignVal := BoxStyleLower(Items[Idx], 'align-self');
-        if (AlignVal = '') or (AlignVal = 'auto') then
-          AlignVal := AlignItems;
-        HasDeclCross := S.HasProperty('height') and (Trim(S.GetPropertyValue('height')) <> 'auto') and (Trim(S.GetPropertyValue('height')) <> '');
-        var DY := 0.0;
-        var ForcedH := 0.0;
-        var UseForcedH := False;
-        if ((AlignVal = 'stretch') or (AlignVal = 'normal')) and not HasDeclCross then
-        begin
-          ForcedH := LineH - VEdges(S);
-          if ForcedH < 0 then
-            ForcedH := 0;
-          UseForcedH := True;
-        end
-        else
-        begin
-          // measure current outer cross from its laid-out rect
-          var CurOuter := Items[Idx].Rect.Height + PxVal(S, 'margin-top', 0) + PxVal(S, 'margin-bottom', 0);
-          if AlignVal = 'center' then
-            DY := (LineH - CurOuter) / 2
-          else if AlignVal = 'flex-end' then
-            DY := LineH - CurOuter;
-          if DY < 0 then
-            DY := 0;
+          var Baseline: Double;
+          if TextBaseline(Items[Idx], AlignVal = 'last baseline', Baseline) then
+            ItemBaselines[Idx] := Baseline - AContentY
+          else
+            ItemBaselines[Idx] := OuterCross - PxVal(Items[Idx].Style, 'margin-bottom', 0);
+          LineBaselines[LI] := Max(LineBaselines[LI], ItemBaselines[Idx]);
+          BaselineDescent := Max(BaselineDescent, OuterCross - ItemBaselines[Idx]);
         end;
-        LayoutBoxInternal(Items[Idx], Basis[Idx], AContentX + CursorMain, CursorCross + DY, Basis[Idx], ForcedH, True, UseForcedH, False, ADefiniteH);
-        CursorMain := CursorMain + Basis[Idx] + FlexMainExtra(Items[Idx], IsColumn) + GapMain + Between;
       end;
-      AccumH := AccumH + LineH;
-      CursorCross := CursorCross + LineH + GapCross;
+      LineCross[LI] := Max(LineCross[LI], OuterCross);
+    end;
+    LineCross[LI] := Max(LineCross[LI], LineBaselines[LI] + BaselineDescent);
+    if not DoWrap and (CrossAvail >= 0) then
+      LineCross[LI] := CrossAvail;
+    AccumH := AccumH + LineCross[LI];
+  end;
+
+  var CrossOffset: Double := 0;
+  var CrossBetween: Double := 0;
+  if DoWrap and (CrossAvail >= 0) then
+  begin
+    var CrossAlign := BoxStyleLower(ABox, 'align-content');
+    if (CrossAlign = '') or (CrossAlign = 'normal') or (CrossAlign = 'stretch') then
+    begin
+      var Extra := Max(0, CrossAvail - AccumH) / Length(LineCross);
+      for LI := 0 to High(LineCross) do
+        LineCross[LI] := LineCross[LI] + Extra;
     end
     else
-    begin
-      // column: LineH accumulated per-item above is wrong shape; recompute from CursorMain
-      AccumH := CursorMain - GapMain - Between;
-      if AccumH < 0 then
-        AccumH := 0;
-    end;
+      DistributeSpace(CrossAlign, CrossAvail - AccumH, Length(LineCross), CrossOffset, CrossBetween);
   end;
+  CursorCross := CrossOffset;
+  Result := AccumH;
   if IsColumn then
-    Result := AccumH
-  else
+    Result := 0;
+  for LI := 0 to High(LineStarts) do
   begin
-    Result := AccumH;
-    if Length(LineStarts) > 1 then
-      Result := Result + GapCross * (Length(LineStarts) - 1);
+    LineTotal := GapMain * (LineEnds[LI] - LineStarts[LI]);
+    for Idx := LineStarts[LI] to LineEnds[LI] do
+      LineTotal := LineTotal + MainSizes[Idx] + ItemEdges(Items[Idx], IsColumn);
+    FreeMain := 0;
+    if MainAvail >= 0 then
+      FreeMain := MainAvail - LineTotal;
+    DistributeSpace(Justify, FreeMain, LineEnds[LI] - LineStarts[LI] + 1, StartOff, Between);
+    if IsReverse and ((Justify = 'start') or (Justify = 'end') or (Justify = 'right')) then
+      StartOff := FreeMain - StartOff;
+    CursorMain := StartOff;
+    LineH := LineCross[LI];
+    var CrossStart := CursorCross;
+    if WrapVal = 'wrap-reverse' then
+      CrossStart := Max(AccumH, CrossAvail) - CursorCross - LineH;
+    for Idx := LineStarts[LI] to LineEnds[LI] do
+    begin
+      var Item := Items[Idx];
+      AlignVal := ItemAlign(Item);
+      OuterMain := MainSizes[Idx] + ItemEdges(Item, IsColumn);
+      var MainStart := CursorMain;
+      if IsReverse then
+      begin
+        var ReverseSize := MainAvail;
+        if ReverseSize < 0 then
+          ReverseSize := LineTotal;
+        MainStart := ReverseSize - CursorMain - OuterMain;
+      end;
+      var CrossSize: Double := 0;
+      var CrossPos: Double := 0;
+      var ForceCross := False;
+      if IsColumn then
+      begin
+        HasDeclCross := DeclaredSize(Item, 'width');
+        OuterCross := Item.FContentRect.Width + ItemEdges(Item, False);
+      end
+      else
+      begin
+        HasDeclCross := DeclaredSize(Item, 'height');
+        OuterCross := Item.FContentRect.Height + ItemEdges(Item, True);
+      end;
+      if (AlignVal = 'stretch') and not HasDeclCross and (Item.Kind <> gpBoxReplaced) then
+      begin
+        CrossSize := Max(0, LineH - ItemEdges(Item, not IsColumn));
+        ForceCross := True;
+      end
+      else if not IsColumn and (Pos('baseline', AlignVal) > 0) then
+        CrossPos := LineBaselines[LI] - ItemBaselines[Idx]
+      else
+      begin
+        DistributeSpace(AlignVal, LineH - OuterCross, 1, CrossPos, TmpD);
+        if (WrapVal = 'wrap-reverse') and (AlignVal <> 'center') and
+          (AlignVal <> 'start') and (AlignVal <> 'end') then
+          CrossPos := LineH - OuterCross - CrossPos;
+      end;
+      if IsColumn then
+      begin
+        if not HasDeclCross and not ForceCross and (Item.Kind <> gpBoxReplaced) then
+        begin
+          CrossSize := ShrinkToFitWidth(Item, LineH - ItemEdges(Item, False));
+          ForceCross := True;
+        end;
+        LayoutBoxInternal(Item, AContentW, AContentX + CrossStart + CrossPos, AContentY + MainStart,
+          CrossSize, MainSizes[Idx], ForceCross, True, False, ADefiniteH);
+      end
+      else
+        LayoutBoxInternal(Item, AContentW, AContentX + MainStart, AContentY + CrossStart + CrossPos,
+          MainSizes[Idx], CrossSize, True, ForceCross, False, ADefiniteH);
+      CursorMain := CursorMain + OuterMain + GapMain + Between;
+    end;
+    if IsColumn then
+      Result := Max(Result, LineTotal);
+    CursorCross := CursorCross + LineH + GapCross + CrossBetween;
   end;
 end;
 
-function LayoutGridChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double;
+function LayoutGridChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double;
+  const AIntrinsicWidth: PDouble; const AMinContent: Boolean): Double;
 var
   Items: TArray<TGpBox>;
-  N, I, J, K: Integer;
-  ColSizes, RowSizes: TArray<Double>;
-  ColKnown, RowKnown: TArray<Boolean>;
+  N, I, K: Integer;
+  ColSizes, RowSizes, ColFr, RowFr: TArray<Double>;
+  ColKnown, RowKnown, ColStretch, RowStretch: TArray<Boolean>;
   ItemCol, ItemRow, ItemColSpan, ItemRowSpan: TArray<Integer>;
   Grid: TArray<TArray<Boolean>>;
   GapX, GapY: Double;
   CursorR, CursorC: Integer;
-  RowsNeeded, RowCount, ColCount: Integer;
-  AccumH, CellW, CellH, CellX: Double;
+  RowCount, ColCount, OffsetR, OffsetC: Integer;
+  CellW, CellH, CellX, CellY: Double;
   R: TGpLayoutRect;
   JustifyItems, AlignItems: string;
+  Areas: TArray<TArray<string>>;
+  AreaCols: Integer;
+  ExplicitCol, ExplicitRow: TArray<Boolean>;
 
-  procedure ParseTrackList(const AValue: string; const Avail, AGap: Double; var ASizes: TArray<Double>; var AKnown: TArray<Boolean>);
+  procedure ParseTrackList(const AValue: string; const Avail: Double;
+    out ASizes, AFr: TArray<Double>; out AKnown, AStretch: TArray<Boolean>);
   var
     Toks, Expanded: TArray<string>;
     TI, RI: Integer;
@@ -4227,14 +4726,13 @@ var
     CountStr, RestStr: string;
     CountN, Code: Integer;
     SubToks: TArray<string>;
-    IsFr: Boolean;
-    FrW: TArray<Double>;
-    FixedSum, FrTotal, Distributable: Double;
     Num: Double;
     Part: string;
   begin
     ASizes := nil;
+    AFr := nil;
     AKnown := nil;
+    AStretch := nil;
     Expanded := nil;
     if (Trim(AValue) = '') or SameText(Trim(AValue), 'none') then
       Exit; // no explicit tracks (implicit tracks are measured)
@@ -4275,15 +4773,29 @@ var
         Expanded[High(Expanded)] := Tok;
       end;
     end;
-    FrW := nil;
-    SetLength(FrW, Length(Expanded));
+    var TrackCount := 0;
+    var InNames := False;
+    for var Token in Expanded do
+    begin
+      if Token[1] = '[' then
+        InNames := True;
+      if not InNames then
+      begin
+        Expanded[TrackCount] := Token;
+        Inc(TrackCount);
+      end;
+      if Token[Length(Token)] = ']' then
+        InNames := False;
+    end;
+    SetLength(Expanded, TrackCount);
+    SetLength(AFr, Length(Expanded));
     SetLength(ASizes, Length(Expanded));
     SetLength(AKnown, Length(Expanded));
+    SetLength(AStretch, Length(Expanded));
     for TI := 0 to High(Expanded) do
     begin
       Tok := Expanded[TI];
       LowerTok := AsciiLower(Trim(Tok));
-      IsFr := False;
       // minmax(a, b): staged take the max part b
       if Copy(LowerTok, 1, 7) = 'minmax(' then
       begin
@@ -4298,19 +4810,16 @@ var
       end;
       AKnown[TI] := True;
       ASizes[TI] := 0;
-      FrW[TI] := 0;
       if (LowerTok = 'none') or (LowerTok = '') then
         ASizes[TI] := 0
       else if (Length(LowerTok) >= 2) and (Copy(LowerTok, Length(LowerTok) - 1, 2) = 'fr') then
       begin
-        IsFr := True;
         Part := Trim(Copy(LowerTok, 1, Length(LowerTok) - 2));
         Val(Part, Num, Code);
         if Code <> 0 then
           Num := 1;
-        FrW[TI] := Num;
-        if Avail < 0 then
-          AKnown[TI] := False;
+        AFr[TI] := Max(0.0, Num);
+        AKnown[TI] := False;
       end
       else if (Length(LowerTok) >= 1) and (LowerTok[Length(LowerTok)] = '%') then
       begin
@@ -4322,7 +4831,10 @@ var
       end
       else if (LowerTok = 'auto') or (LowerTok = 'min-content') or (LowerTok = 'max-content') or
         (LowerTok = 'fit-content') or (Copy(LowerTok, 1, 4) = 'fit-') then
-        AKnown[TI] := False // auto tracks measured from items (staged)
+      begin
+        AKnown[TI] := False;
+        AStretch[TI] := LowerTok = 'auto';
+      end
       else
       begin
         Part := LowerTok;
@@ -4343,124 +4855,155 @@ var
         else
           AKnown[TI] := False;
       end;
-      if IsFr then
-        ASizes[TI] := 0;
-    end;
-    FixedSum := 0;
-    FrTotal := 0;
-    for TI := 0 to High(ASizes) do
-    begin
-      FixedSum := FixedSum + ASizes[TI];
-      FrTotal := FrTotal + FrW[TI];
-    end;
-    if (FrTotal > 0) and (Avail >= 0) then
-    begin
-      Distributable := Avail - FixedSum;
-      if Length(ASizes) > 1 then
-        Distributable := Distributable - AGap * (Length(ASizes) - 1);
-      if Distributable < 0 then
-        Distributable := 0;
-      for TI := 0 to High(ASizes) do
-        if FrW[TI] > 0 then
-          ASizes[TI] := FrW[TI] / FrTotal * Distributable;
     end;
   end;
 
-  procedure ParseGridLine(const AValue: string; out AStart, ASpan: Integer);
+  procedure ParseAreas;
   var
-    Parts: TArray<string>;
-    PI: Integer;
-    StartLine, StartSpan, EndLine, EndSpan: Integer;
-    StartHas, EndHas, StartIsSpan, EndIsSpan: Boolean;
-
-    procedure ParsePart(const AP: string; out AHasLine: Boolean; out ALine: Integer; out AIsSpan: Boolean; out ASpan: Integer);
-    var
-      T, L: string;
-      C2: Integer;
-      V: Double;
-    begin
-      AHasLine := False;
-      ALine := 0;
-      AIsSpan := False;
-      ASpan := 1;
-      T := Trim(AP);
-      L := AsciiLower(T);
-      if L = '' then
-        Exit;
-      if Copy(L, 1, 4) = 'span' then
-      begin
-        AIsSpan := True;
-        Val(Trim(Copy(T, 5, MaxInt)), V, C2);
-        if C2 = 0 then
-          ASpan := Trunc(V);
-        if ASpan < 1 then
-          ASpan := 1;
-        Exit;
-      end;
-      Val(T, V, C2);
-      if (C2 = 0) and (V = Trunc(V)) and (V >= 1) then
-      begin
-        AHasLine := True;
-        ALine := Trunc(V);
-      end;
-    end;
-
+    P, First: Integer;
+    Quote: Char;
+    Value: string;
+    Row: TArray<string>;
   begin
-    AStart := 0;
-    ASpan := 1;
-    Parts := nil;
-    // split on '/' at top level (values are short; plain split is fine)
-    var Cur := '';
-    for PI := 1 to Length(AValue) do
+    Value := ABox.Style.GetPropertyValue('grid-template-areas');
+    P := 1;
+    while P <= Length(Value) do
     begin
-      if AValue[PI] = '/' then
+      if Value[P] <= ' ' then
       begin
-        SetLength(Parts, Length(Parts) + 1);
-        Parts[High(Parts)] := Cur;
-        Cur := '';
+        Inc(P);
+        Continue;
+      end;
+      Quote := Value[P];
+      if not CharInSet(Quote, ['"', '''']) then
+        Break;
+      Inc(P);
+      First := P;
+      while (P <= Length(Value)) and (Value[P] <> Quote) do
+        Inc(P);
+      if P > Length(Value) then
+        Break;
+      Row := SplitSpaceTopLevel(Copy(Value, First, P - First));
+      if (Length(Row) = 0) or ((AreaCols > 0) and (Length(Row) <> AreaCols)) then
+        Break;
+      AreaCols := Length(Row);
+      SetLength(Areas, Length(Areas) + 1);
+      Areas[High(Areas)] := Row;
+      Inc(P);
+    end;
+    if P <= Length(Value) then
+    begin
+      Areas := nil;
+      AreaCols := 0;
+      Exit;
+    end;
+    var Bounds := TDictionary<string, TGpLayoutRect>.Create;
+    try
+      for var Y := 0 to High(Areas) do
+        for var X := 0 to AreaCols - 1 do
+        begin
+          var Name := Areas[Y][X];
+          if Name[1] = '.' then
+            Continue;
+          var R: TGpLayoutRect;
+          if Bounds.TryGetValue(Name, R) then
+          begin
+            var Left := Min(R.Left, X);
+            R := TGpLayoutRect.Create(Left, R.Top, Max(R.Right, X + 1) - Left, Y + 1 - R.Top);
+          end
+          else
+            R := TGpLayoutRect.Create(X, Y, 1, 1);
+          Bounds.AddOrSetValue(Name, R);
+        end;
+      for var Entry in Bounds do
+        for var Y := Trunc(Entry.Value.Top) to Trunc(Entry.Value.Bottom) - 1 do
+          for var X := Trunc(Entry.Value.Left) to Trunc(Entry.Value.Right) - 1 do
+            if Areas[Y][X] <> Entry.Key then
+            begin
+              Areas := nil;
+              AreaCols := 0;
+              Exit;
+            end;
+    finally
+      Bounds.Free;
+    end;
+  end;
+
+  function AreaLine(const AName: string; const AColumns, AEnd: Boolean; out ALine: Integer): Boolean;
+  begin
+    Result := False;
+    ALine := MaxInt;
+    if AEnd then
+      ALine := 0;
+    for var Y := 0 to High(Areas) do
+      for var X := 0 to AreaCols - 1 do
+        if (Areas[Y][X] = AName) and (AName[1] <> '.') then
+        begin
+          Result := True;
+          var Line := Y;
+          if AColumns then
+            Line := X;
+          if AEnd then
+            ALine := Max(ALine, Line + 1)
+          else
+            ALine := Min(ALine, Line);
+        end;
+  end;
+
+  procedure ParseGridLine(const AStyle: TGpComputedStyle; const AAxis: string;
+    const AExplicitCount: Integer; out AStart, ASpan: Integer; out AExplicit: Boolean);
+  var
+    StartLine, EndLine, StartSpan, EndSpan: Integer;
+    StartHas, EndHas: Boolean;
+
+    function ParsePart(const AValue: string; const AIsEnd: Boolean; out ALine, APartSpan: Integer): Boolean;
+    var
+      N: Integer;
+    begin
+      Result := False;
+      ALine := 0;
+      APartSpan := 1;
+      var Token := Trim(AValue);
+      if (Token = '') or SameText(Token, 'auto') then
+        Exit;
+      if Pos('span ', AsciiLower(Token)) = 1 then
+      begin
+        if TryStrToInt(Trim(Copy(Token, 6, MaxInt)), N) then
+          APartSpan := EnsureRange(N, 1, 1024);
+      end
+      else if TryStrToInt(Token, N) and (N <> 0) then
+      begin
+        N := EnsureRange(N, -1024, 1024);
+        if N < 0 then
+          ALine := AExplicitCount + 1 + N
+        else
+          ALine := N - 1;
+        Result := True;
       end
       else
-        Cur := Cur + AValue[PI];
-    end;
-    SetLength(Parts, Length(Parts) + 1);
-    Parts[High(Parts)] := Cur;
-    ParsePart(Parts[0], StartHas, StartLine, StartIsSpan, StartSpan);
-    EndHas := False;
-    EndLine := 0;
-    EndIsSpan := False;
-    EndSpan := 1;
-    if Length(Parts) > 1 then
-      ParsePart(Parts[1], EndHas, EndLine, EndIsSpan, EndSpan);
-    if StartHas then
-    begin
-      AStart := StartLine - 1;
-      if EndHas then
       begin
-        ASpan := EndLine - StartLine;
-        if ASpan < 1 then
-          ASpan := 1;
-      end
-      else if EndIsSpan then
-        ASpan := EndSpan;
-    end
-    else if StartIsSpan then
-      ASpan := StartSpan;
-  end;
-
-  procedure EnsureGrid(const AR, AC: Integer);
-  var
-    GI: Integer;
-  begin
-    while Length(Grid) <= AR do
-    begin
-      SetLength(Grid, Length(Grid) + 1);
-      Grid[High(Grid)] := nil;
-      SetLength(Grid[High(Grid)], 1024);
+        Result := AreaLine(Token, AAxis = 'grid-column', AIsEnd, ALine);
+        if not Result and (Copy(Token, Length(Token) - 5, 6) = '-start') then
+          Result := AreaLine(Copy(Token, 1, Length(Token) - 6), AAxis = 'grid-column', False, ALine)
+        else if not Result and (Copy(Token, Length(Token) - 3, 4) = '-end') then
+          Result := AreaLine(Copy(Token, 1, Length(Token) - 4), AAxis = 'grid-column', True, ALine);
+      end;
     end;
-    // rows are wide fixed-capacity occupancy rows (staged cap 1024 cols)
-    for GI := 0 to AR do
-      if Length(Grid[GI]) = 0 then
-        SetLength(Grid[GI], 1024);
+  begin
+    StartHas := ParsePart(AStyle.GetPropertyValue(AAxis + '-start'), False, StartLine, StartSpan);
+    EndHas := ParsePart(AStyle.GetPropertyValue(AAxis + '-end'), True, EndLine, EndSpan);
+    AExplicit := StartHas or EndHas;
+    AStart := 0;
+    ASpan := Max(StartSpan, EndSpan);
+    if StartHas and EndHas then
+    begin
+      AStart := Min(StartLine, EndLine);
+      ASpan := Max(1, Abs(EndLine - StartLine));
+    end
+    else if StartHas then
+      AStart := StartLine
+    else if EndHas then
+      AStart := EndLine - ASpan;
   end;
 
   function CellsFree(const AR, AC, ARSpan, ACSpan: Integer): Boolean;
@@ -4484,11 +5027,185 @@ var
   var
     DI, DJ: Integer;
   begin
-    EnsureGrid(AR + ARSpan - 1, AC + ACSpan - 1);
+    if Length(Grid) < AR + ARSpan then
+      SetLength(Grid, AR + ARSpan);
     for DI := AR to AR + ARSpan - 1 do
+    begin
+      if Length(Grid[DI]) < AC + ACSpan then
+        SetLength(Grid[DI], AC + ACSpan);
       for DJ := AC to AC + ACSpan - 1 do
-        if (DJ >= 0) and (DJ < Length(Grid[DI])) then
-          Grid[DI][DJ] := True;
+        Grid[DI][DJ] := True;
+    end;
+  end;
+
+  procedure SwapAxes;
+  begin
+    var Positions := ItemCol;
+    ItemCol := ItemRow;
+    ItemRow := Positions;
+    var Spans := ItemColSpan;
+    ItemColSpan := ItemRowSpan;
+    ItemRowSpan := Spans;
+    var Explicit := ExplicitCol;
+    ExplicitCol := ExplicitRow;
+    ExplicitRow := Explicit;
+    var Count := ColCount;
+    ColCount := RowCount;
+    RowCount := Count;
+  end;
+
+  procedure ExtendTracks(const ACount, ABefore: Integer; const AImplicit: string;
+    const AAvailable: Double; var ASizes, AFr: TArray<Double>; var AKnown, AStretch: TArray<Boolean>);
+  var
+    Sizes, Fr: TArray<Double>;
+    Known, Stretch: TArray<Boolean>;
+  begin
+    ParseTrackList(AImplicit, AAvailable, Sizes, Fr, Known, Stretch);
+    if Length(Sizes) = 0 then
+      ParseTrackList('auto', AAvailable, Sizes, Fr, Known, Stretch);
+    var ExplicitCount := Length(ASizes);
+    SetLength(ASizes, ACount);
+    SetLength(AFr, ACount);
+    SetLength(AKnown, ACount);
+    SetLength(AStretch, ACount);
+    for var T := ExplicitCount - 1 downto 0 do
+    begin
+      ASizes[T + ABefore] := ASizes[T];
+      AFr[T + ABefore] := AFr[T];
+      AKnown[T + ABefore] := AKnown[T];
+      AStretch[T + ABefore] := AStretch[T];
+    end;
+    for var T := 0 to ACount - 1 do
+      if (T < ABefore) or (T >= ABefore + ExplicitCount) then
+      begin
+        var Index := T - ABefore;
+        if Index >= 0 then
+          Index := Index - ExplicitCount;
+        Index := (Index mod Length(Sizes) + Length(Sizes)) mod Length(Sizes);
+        ASizes[T] := Sizes[Index];
+        AFr[T] := Fr[Index];
+        AKnown[T] := Known[Index];
+        AStretch[T] := Stretch[Index];
+      end;
+  end;
+
+  function TrackExtent(const ASizes: TArray<Double>; const AStart, ASpan: Integer;
+    const AGap: Double): Double;
+  begin
+    Result := AGap * Max(0, ASpan - 1);
+    for var T := AStart to AStart + ASpan - 1 do
+      Result := Result + ASizes[T];
+  end;
+
+  procedure GrowTracks(const AStart, ASpan: Integer; const AOuter, AGap: Double;
+    var ASizes: TArray<Double>; const AKnown: TArray<Boolean>);
+  begin
+    var Deficit := AOuter - TrackExtent(ASizes, AStart, ASpan, AGap);
+    if Deficit <= 0 then
+      Exit;
+    var GrowCount := 0;
+    for var T := AStart to AStart + ASpan - 1 do
+      if not AKnown[T] then
+        Inc(GrowCount);
+    if GrowCount > 0 then
+      for var T := AStart to AStart + ASpan - 1 do
+        if not AKnown[T] then
+          ASizes[T] := ASizes[T] + Deficit / GrowCount;
+  end;
+
+  procedure AlignTracks(const AAlignment: string; const AAvailable: Double;
+    const AFr: TArray<Double>; const AStretch: TArray<Boolean>; var ASizes: TArray<Double>;
+    var AGap: Double; out AOffset: Double);
+  var
+    Frozen: TArray<Boolean>;
+    Remaining, Weight, Fraction, BetweenTracks: Double;
+    StretchCount: Integer;
+  begin
+    AOffset := 0;
+    if AAvailable < 0 then
+    begin
+      Fraction := 0;
+      for var T := 0 to High(ASizes) do
+        if AFr[T] > 0 then
+          Fraction := Max(Fraction, ASizes[T] / Max(1.0, AFr[T]));
+      for var T := 0 to High(ASizes) do
+        if AFr[T] > 0 then
+          ASizes[T] := Max(ASizes[T], Fraction * AFr[T]);
+      Exit;
+    end;
+    Remaining := AAvailable - AGap * Max(0, High(ASizes));
+    Weight := 0;
+    StretchCount := 0;
+    SetLength(Frozen, Length(ASizes));
+    for var T := 0 to High(ASizes) do
+    begin
+      Frozen[T] := AFr[T] <= 0;
+      if Frozen[T] then
+        Remaining := Remaining - ASizes[T]
+      else
+        Weight := Weight + AFr[T];
+      if AStretch[T] then
+        Inc(StretchCount);
+    end;
+    // Freeze flexible tracks whose intrinsic minimum exceeds their share.
+    var Changed: Boolean;
+    repeat
+      Changed := False;
+      Fraction := Max(0, Remaining) / Max(1.0, Weight);
+      for var T := 0 to High(ASizes) do
+        if not Frozen[T] and (ASizes[T] > Fraction * AFr[T]) then
+        begin
+          Frozen[T] := True;
+          Weight := Weight - AFr[T];
+          Remaining := Remaining - ASizes[T];
+          Changed := True;
+        end;
+    until not Changed;
+    for var T := 0 to High(ASizes) do
+      if not Frozen[T] then
+        ASizes[T] := Fraction * AFr[T];
+    Remaining := AAvailable - TrackExtent(ASizes, 0, Length(ASizes), AGap);
+    if (StretchCount > 0) and (Remaining > 0) and
+      ((AAlignment = '') or (AAlignment = 'normal') or (AAlignment = 'stretch')) then
+    begin
+      for var T := 0 to High(ASizes) do
+        if AStretch[T] then
+          ASizes[T] := ASizes[T] + Remaining / StretchCount;
+    end
+    else
+    begin
+      DistributeSpace(AAlignment, Remaining, Length(ASizes), AOffset, BetweenTracks);
+      AGap := AGap + BetweenTracks;
+    end;
+  end;
+
+  procedure GrowTowardPreferred(const APreferred: TArray<Double>);
+  begin
+    var Free := Max(0, AContentW - TrackExtent(ColSizes, 0, ColCount, GapX));
+    while Free > 0.00001 do
+    begin
+      var GrowCount := 0;
+      for var C := 0 to High(ColSizes) do
+        if APreferred[C] - ColSizes[C] > 0.00001 then
+          Inc(GrowCount);
+      if GrowCount = 0 then
+        Break;
+      var Share := Free / GrowCount;
+      for var C := 0 to High(ColSizes) do
+        if APreferred[C] - ColSizes[C] > 0.00001 then
+        begin
+          var Growth := Min(Share, APreferred[C] - ColSizes[C]);
+          ColSizes[C] := ColSizes[C] + Growth;
+          Free := Free - Growth;
+        end;
+    end;
+  end;
+
+  function GridOrder(const AItem: TGpBox): Double;
+  begin
+    if AItem.Kind = gpBoxAnonymousBlock then
+      Exit(0);
+    Result := PxVal(AItem.Style, 'order', 0);
   end;
 
 begin
@@ -4501,77 +5218,105 @@ begin
       Items[High(Items)] := ABox.Child(I);
     end;
   N := Length(Items);
-  if N = 0 then
-  begin
-    // still size tracks for an empty container height: no rows
-    Exit(0);
-  end;
   GapX := PxVal(ABox.Style, 'column-gap', 0);
   GapY := PxVal(ABox.Style, 'row-gap', 0);
-  // grid-template-columns: auto -> single full-width column (staged)
-  ParseTrackList(ABox.Style.GetPropertyValue('grid-template-columns'), AContentW, GapX, ColSizes, ColKnown);
-  if Length(ColSizes) = 0 then
+  for I := 1 to N - 1 do
   begin
-    SetLength(ColSizes, 1);
-    ColSizes[0] := AContentW;
-    SetLength(ColKnown, 1);
-    ColKnown[0] := True;
+    var Item := Items[I];
+    var Order := GridOrder(Item);
+    var Index := I;
+    while (Index > 0) and (Order < GridOrder(Items[Index - 1])) do
+    begin
+      Items[Index] := Items[Index - 1];
+      Dec(Index);
+    end;
+    Items[Index] := Item;
   end;
-  ParseTrackList(ABox.Style.GetPropertyValue('grid-template-rows'), ADefiniteH, GapY, RowSizes, RowKnown);
-  ColCount := Length(ColSizes);
+  ParseTrackList(ABox.Style.GetPropertyValue('grid-template-columns'), AContentW, ColSizes, ColFr, ColKnown, ColStretch);
+  ParseTrackList(ABox.Style.GetPropertyValue('grid-template-rows'), ADefiniteH, RowSizes, RowFr, RowKnown, RowStretch);
+  AreaCols := 0;
+  ParseAreas;
+  ColCount := Max(Length(ColSizes), AreaCols);
+  RowCount := Max(Length(RowSizes), Length(Areas));
+  var ExplicitCols := ColCount;
+  var ExplicitRows := RowCount;
   JustifyItems := BoxStyleLower(ABox, 'justify-items');
   AlignItems := BoxStyleLower(ABox, 'align-items');
   SetLength(ItemCol, N);
   SetLength(ItemRow, N);
   SetLength(ItemColSpan, N);
   SetLength(ItemRowSpan, N);
-  Grid := nil;
-  for I := 0 to N - 1 do
-  begin
-    ParseGridLine(Items[I].Style.GetPropertyValue('grid-column'), ItemCol[I], ItemColSpan[I]);
-    ParseGridLine(Items[I].Style.GetPropertyValue('grid-row'), ItemRow[I], ItemRowSpan[I]);
-  end;
-  // Explicit starts are stored 0-based with a sentinel problem: line 1 -> cell 0
-  // is indistinguishable from auto. Re-parse with explicit flags:
-  var ExplicitCol: TArray<Boolean>;
-  var ExplicitRow: TArray<Boolean>;
   SetLength(ExplicitCol, N);
   SetLength(ExplicitRow, N);
+  OffsetC := 0;
+  OffsetR := 0;
   for I := 0 to N - 1 do
   begin
-    var CV := AsciiLower(Trim(Items[I].Style.GetPropertyValue('grid-column')));
-    var RV := AsciiLower(Trim(Items[I].Style.GetPropertyValue('grid-row')));
-    ExplicitCol[I] := (CV <> '') and (CV <> 'auto') and (CV[1] >= '0') and (CV[1] <= '9');
-    ExplicitRow[I] := (RV <> '') and (RV <> 'auto') and (RV[1] >= '0') and (RV[1] <= '9');
-    if ExplicitCol[I] and (ItemCol[I] < 0) then
-      ItemCol[I] := 0;
+    var Item := Items[I];
+    if Item.Kind = gpBoxAnonymousBlock then
+    begin
+      ItemColSpan[I] := 1;
+      ItemRowSpan[I] := 1;
+      Continue;
+    end;
+    ParseGridLine(Item.Style, 'grid-column', ExplicitCols, ItemCol[I], ItemColSpan[I], ExplicitCol[I]);
+    ParseGridLine(Item.Style, 'grid-row', ExplicitRows, ItemRow[I], ItemRowSpan[I], ExplicitRow[I]);
+    OffsetC := Max(OffsetC, -ItemCol[I]);
+    OffsetR := Max(OffsetR, -ItemRow[I]);
   end;
-  // pass 1: both axes explicit
+  ColCount := ColCount + OffsetC;
+  RowCount := RowCount + OffsetR;
+  for I := 0 to N - 1 do
+  begin
+    if ExplicitCol[I] then
+      Inc(ItemCol[I], OffsetC);
+    if ExplicitRow[I] then
+      Inc(ItemRow[I], OffsetR);
+  end;
+  var Flow := BoxStyleLower(ABox, 'grid-auto-flow');
+  var ByColumn := Pos('column', Flow) > 0;
+  var Dense := Pos('dense', Flow) > 0;
+  if ByColumn then
+    SwapAxes;
+
   for I := 0 to N - 1 do
     if ExplicitCol[I] and ExplicitRow[I] then
+      Occupy(ItemRow[I], ItemCol[I], ItemRowSpan[I], ItemColSpan[I]);
+  // Items locked to a major-axis track are placed before the auto cursor runs.
+  for I := 0 to N - 1 do
+    if ExplicitRow[I] and not ExplicitCol[I] then
     begin
+      var Column := 0;
+      if not Dense then
+        for var Earlier := 0 to I - 1 do
+          if ExplicitRow[Earlier] and not ExplicitCol[Earlier] and (ItemRow[Earlier] = ItemRow[I]) then
+            Column := Max(Column, ItemCol[Earlier] + ItemColSpan[Earlier]);
+      while not CellsFree(ItemRow[I], Column, ItemRowSpan[I], ItemColSpan[I]) do
+        Inc(Column);
+      ItemCol[I] := Column;
       Occupy(ItemRow[I], ItemCol[I], ItemRowSpan[I], ItemColSpan[I]);
     end;
-  // pass 2: rest, row-major auto flow (staged; grid-auto-flow column/dense ignored)
+  for I := 0 to N - 1 do
+    ColCount := Max(ColCount, ItemCol[I] + ItemColSpan[I]);
   CursorR := 0;
   CursorC := 0;
   for I := 0 to N - 1 do
   begin
-    if ExplicitCol[I] and ExplicitRow[I] then
+    if ExplicitRow[I] then
       Continue;
+    if Dense then
+    begin
+      CursorR := 0;
+      CursorC := 0;
+    end;
     if ExplicitCol[I] then
     begin
-      var RR := 0;
-      while not CellsFree(RR, ItemCol[I], ItemRowSpan[I], ItemColSpan[I]) do
-        Inc(RR);
-      ItemRow[I] := RR;
-    end
-    else if ExplicitRow[I] then
-    begin
-      var CC := 0;
-      while not CellsFree(ItemRow[I], CC, ItemRowSpan[I], ItemColSpan[I]) do
-        Inc(CC);
-      ItemCol[I] := CC;
+      if ItemCol[I] < CursorC then
+        Inc(CursorR);
+      CursorC := ItemCol[I];
+      while not CellsFree(CursorR, CursorC, ItemRowSpan[I], ItemColSpan[I]) do
+        Inc(CursorR);
+      ItemRow[I] := CursorR;
     end
     else
     begin
@@ -4596,254 +5341,455 @@ begin
           Inc(CC);
       end;
       CursorR := ItemRow[I];
-      CursorC := ItemCol[I] + ItemColSpan[I];
+      CursorC := ItemCol[I];
     end;
     Occupy(ItemRow[I], ItemCol[I], ItemRowSpan[I], ItemColSpan[I]);
   end;
-  // extend columns if placement overflowed the template (staged: 0-width)
-  ColCount := Length(ColSizes);
   for I := 0 to N - 1 do
-    if ItemCol[I] + ItemColSpan[I] > ColCount then
-      ColCount := ItemCol[I] + ItemColSpan[I];
-  if ColCount > Length(ColSizes) then
-  begin
-    // appended tracks are 0-width staged; their sizes are already 0
-    SetLength(ColSizes, ColCount);
-    SetLength(ColKnown, ColCount);
-  end;
-  RowsNeeded := 0;
-  for I := 0 to N - 1 do
-    if ItemRow[I] + ItemRowSpan[I] > RowsNeeded then
-      RowsNeeded := ItemRow[I] + ItemRowSpan[I];
-  RowCount := Length(RowSizes);
-  if RowsNeeded > RowCount then
-    RowCount := RowsNeeded;
-  // appended (implicit) rows zero-fill to Known=False = measured below;
-  // template rows keep their ParseTrackList sizes/known flags
-  SetLength(RowSizes, RowCount);
-  SetLength(RowKnown, RowCount);
-  // measure pass: lay items at provisional Y, collect row heights / auto col widths
-  var RowHeights: TArray<Double>;
-  SetLength(RowHeights, RowCount);
-  for I := 0 to RowCount - 1 do
-  begin
-    if (I < Length(RowSizes)) and (I < Length(RowKnown)) and RowKnown[I] then
-      RowHeights[I] := RowSizes[I]
-    else
-      RowHeights[I] := 0;
-  end;
-  // auto column tracks: staged 0 (content-based track sizing needs shrink-to-fit)
-  for I := 0 to N - 1 do
-  begin
-    CellW := 0;
-    for K := ItemCol[I] to ItemCol[I] + ItemColSpan[I] - 1 do
-      if K <= High(ColSizes) then
-        CellW := CellW + ColSizes[K];
-    if ItemColSpan[I] > 1 then
-      CellW := CellW + GapX * (ItemColSpan[I] - 1);
-    CellX := 0;
-    for K := 0 to ItemCol[I] - 1 do
-      if K <= High(ColSizes) then
-        CellX := CellX + ColSizes[K] + GapX;
-    var JS := BoxStyleLower(Items[I], 'justify-self');
-    if (JS = '') or (JS = 'auto') then
-      JS := JustifyItems;
-    var StretchW := (JS = 'stretch') or (JS = 'normal') or (JS = '');
-    var HasDeclW := Items[I].Style.HasProperty('width') and (Trim(Items[I].Style.GetPropertyValue('width')) <> 'auto');
-    var ForcedW := 0.0;
-    var UseForcedW := False;
-    if StretchW and not HasDeclW then
-    begin
-      ForcedW := CellW - HEdges(Items[I].Style);
-      if ForcedW < 0 then
-        ForcedW := 0;
-      UseForcedW := True;
-    end;
-    R := LayoutBoxInternal(Items[I], CellW, AContentX + CellX, AContentY, ForcedW, 0, UseForcedW, False, False, ADefiniteH);
-    var OuterH := R.Height + PxVal(Items[I].Style, 'margin-top', 0) + PxVal(Items[I].Style, 'margin-bottom', 0);
-    var SpanR := ItemRowSpan[I];
-    if SpanR < 1 then
-      SpanR := 1;
-    var PerRow := OuterH / SpanR;
-    for K := ItemRow[I] to ItemRow[I] + SpanR - 1 do
-      if K <= High(RowHeights) then
-      begin
-        var Templated := (K < Length(RowKnown)) and RowKnown[K];
-        if (not Templated) and (PerRow > RowHeights[K]) then
-          RowHeights[K] := PerRow;
-      end;
-  end;
-  // final pass
-  AccumH := 0;
-  for J := 0 to RowCount - 1 do
-  begin
+    RowCount := Max(RowCount, ItemRow[I] + ItemRowSpan[I]);
+  if ByColumn then
+    SwapAxes;
+  ExtendTracks(ExplicitCols, 0, 'auto', AContentW, ColSizes, ColFr, ColKnown, ColStretch);
+  ExtendTracks(ExplicitRows, 0, 'auto', ADefiniteH, RowSizes, RowFr, RowKnown, RowStretch);
+  ExtendTracks(ColCount, OffsetC, ABox.Style.GetPropertyValue('grid-auto-columns'), AContentW,
+    ColSizes, ColFr, ColKnown, ColStretch);
+  ExtendTracks(RowCount, OffsetR, ABox.Style.GetPropertyValue('grid-auto-rows'), ADefiniteH,
+    RowSizes, RowFr, RowKnown, RowStretch);
+
+  var Preferred := Copy(ColSizes);
+  for var SpanPass := 0 to 1 do
     for I := 0 to N - 1 do
-    begin
-      if (ItemRow[I] > J) or (J >= ItemRow[I] + ItemRowSpan[I]) then
-        Continue;
-      CellW := 0;
-      for K := ItemCol[I] to ItemCol[I] + ItemColSpan[I] - 1 do
-        if K <= High(ColSizes) then
-          CellW := CellW + ColSizes[K];
-      if ItemColSpan[I] > 1 then
-        CellW := CellW + GapX * (ItemColSpan[I] - 1);
-      CellH := 0;
-      var CellY0 := AContentY;
-      for K := 0 to ItemRow[I] - 1 do
-        CellY0 := CellY0 + RowHeights[K] + GapY;
-      for K := ItemRow[I] to ItemRow[I] + ItemRowSpan[I] - 1 do
-        if K <= High(RowHeights) then
-          CellH := CellH + RowHeights[K];
-      if ItemRowSpan[I] > 1 then
-        CellH := CellH + GapY * (ItemRowSpan[I] - 1);
-      CellX := 0;
-      for K := 0 to ItemCol[I] - 1 do
-        if K <= High(ColSizes) then
-          CellX := CellX + ColSizes[K] + GapX;
-      var JS2 := BoxStyleLower(Items[I], 'justify-self');
-      if (JS2 = '') or (JS2 = 'auto') then
-        JS2 := JustifyItems;
-      var AlignSelfVal := BoxStyleLower(Items[I], 'align-self');
-      if (AlignSelfVal = '') or (AlignSelfVal = 'auto') then
-        AlignSelfVal := AlignItems;
-      var StretchW2 := (JS2 = 'stretch') or (JS2 = 'normal') or (JS2 = '');
-      var StretchH := (AlignSelfVal = 'stretch') or (AlignSelfVal = 'normal') or (AlignSelfVal = '');
-      var HasDeclW2 := Items[I].Style.HasProperty('width') and (Trim(Items[I].Style.GetPropertyValue('width')) <> 'auto');
-      var HasDeclH2 := Items[I].Style.HasProperty('height') and (Trim(Items[I].Style.GetPropertyValue('height')) <> 'auto');
-      var ForcedW2 := 0.0;
-      var UseForcedW2 := False;
-      var ForcedH2 := 0.0;
-      var UseForcedH2 := False;
-      var DX := 0.0;
-      var DY := 0.0;
-      var CurR := Items[I].Rect;
-      var OuterW := CurR.Width + PxVal(Items[I].Style, 'margin-left', 0) + PxVal(Items[I].Style, 'margin-right', 0);
-      var OuterH2 := CurR.Height + PxVal(Items[I].Style, 'margin-top', 0) + PxVal(Items[I].Style, 'margin-bottom', 0);
-      if StretchW2 and not HasDeclW2 then
+      if (ItemColSpan[I] > 1) = (SpanPass = 1) then
       begin
-        ForcedW2 := CellW - HEdges(Items[I].Style);
-        if ForcedW2 < 0 then
-          ForcedW2 := 0;
-        UseForcedW2 := True;
-      end
-      else if JS2 = 'center' then
-        DX := (CellW - OuterW) / 2
-      else if JS2 = 'end' then
-        DX := CellW - OuterW;
-      if StretchH and not HasDeclH2 then
-      begin
-        ForcedH2 := CellH - VEdges(Items[I].Style);
-        if ForcedH2 < 0 then
-          ForcedH2 := 0;
-        UseForcedH2 := True;
-      end
-      else if AlignSelfVal = 'center' then
-        DY := (CellH - OuterH2) / 2
-      else if AlignSelfVal = 'end' then
-        DY := CellH - OuterH2;
-      if DX < 0 then
-        DX := 0;
-      if DY < 0 then
-        DY := 0;
-      LayoutBoxInternal(Items[I], CellW, AContentX + CellX + DX, CellY0 + DY, ForcedW2, ForcedH2, UseForcedW2, UseForcedH2, False, ADefiniteH);
-    end;
-    AccumH := AccumH + RowHeights[J];
+        var MinWidth, MaxWidth: Double;
+        IntrinsicWidths(Items[I], MinWidth, MaxWidth);
+        var PreferredWidth := MaxWidth;
+        for K := ItemCol[I] to ItemCol[I] + ItemColSpan[I] - 1 do
+          if (ColFr[K] > 0) and (AContentW >= 0) then
+            PreferredWidth := MinWidth;
+        var Extra := ItemEdges(Items[I], False);
+        GrowTracks(ItemCol[I], ItemColSpan[I], MinWidth + Extra, GapX, ColSizes, ColKnown);
+        GrowTracks(ItemCol[I], ItemColSpan[I], PreferredWidth + Extra, GapX, Preferred, ColKnown);
+      end;
+  if AIntrinsicWidth <> nil then
+  begin
+    if not AMinContent then
+      ColSizes := Preferred;
+    var Offset: Double;
+    AlignTracks('', -1, ColFr, ColStretch, ColSizes, GapX, Offset);
+    AIntrinsicWidth^ := TrackExtent(ColSizes, 0, ColCount, GapX);
+    Exit;
   end;
-  Result := AccumH;
-  if RowCount > 1 then
-    Result := Result + GapY * (RowCount - 1);
+  GrowTowardPreferred(Preferred);
+  var OffsetX, OffsetY: Double;
+  AlignTracks(BoxStyleLower(ABox, 'justify-content'), AContentW, ColFr, ColStretch, ColSizes, GapX, OffsetX);
+  var Widths: TArray<Double>;
+  var ForcedWidths: TArray<Boolean>;
+  var AlignX: TArray<string>;
+  var OuterHeights: TArray<Double>;
+  SetLength(Widths, N);
+  SetLength(ForcedWidths, N);
+  SetLength(AlignX, N);
+  SetLength(OuterHeights, N);
+  for I := 0 to N - 1 do
+  begin
+    var Item := Items[I];
+    CellW := TrackExtent(ColSizes, ItemCol[I], ItemColSpan[I], GapX);
+    AlignX[I] := BoxStyleLower(Item, 'justify-self');
+    if (AlignX[I] = '') or (AlignX[I] = 'auto') or (Item.Kind = gpBoxAnonymousBlock) then
+      AlignX[I] := JustifyItems;
+    ForcedWidths[I] := not DeclaredSize(Item, 'width') and (Item.Kind <> gpBoxReplaced);
+    if ForcedWidths[I] then
+    begin
+      Widths[I] := Max(0, CellW - ItemEdges(Item, False));
+      if (AlignX[I] <> 'stretch') and (AlignX[I] <> 'normal') and (AlignX[I] <> '') then
+        Widths[I] := ShrinkToFitWidth(Item, Widths[I]);
+    end;
+    R := LayoutBoxInternal(Item, CellW, AContentX, AContentY, Widths[I], 0, ForcedWidths[I],
+      False, True, ADefiniteH);
+    OuterHeights[I] := R.Height;
+    if Item.Kind <> gpBoxAnonymousBlock then
+      OuterHeights[I] := OuterHeights[I] + PxVal(Item.Style, 'margin-top', 0) + PxVal(Item.Style, 'margin-bottom', 0);
+  end;
+  for var SpanPass := 0 to 1 do
+    for I := 0 to N - 1 do
+      if (ItemRowSpan[I] > 1) = (SpanPass = 1) then
+        GrowTracks(ItemRow[I], ItemRowSpan[I], OuterHeights[I], GapY, RowSizes, RowKnown);
+  AlignTracks(BoxStyleLower(ABox, 'align-content'), ADefiniteH, RowFr, RowStretch, RowSizes, GapY, OffsetY);
+  for I := 0 to N - 1 do
+  begin
+    var Item := Items[I];
+    CellW := TrackExtent(ColSizes, ItemCol[I], ItemColSpan[I], GapX);
+    CellH := TrackExtent(RowSizes, ItemRow[I], ItemRowSpan[I], GapY);
+    CellX := AContentX + OffsetX + TrackExtent(ColSizes, 0, ItemCol[I], GapX);
+    CellY := AContentY + OffsetY + TrackExtent(RowSizes, 0, ItemRow[I], GapY);
+    if ItemCol[I] > 0 then CellX := CellX + GapX;
+    if ItemRow[I] > 0 then CellY := CellY + GapY;
+    var AlignY := BoxStyleLower(Item, 'align-self');
+    if (AlignY = '') or (AlignY = 'auto') or (Item.Kind = gpBoxAnonymousBlock) then
+      AlignY := AlignItems;
+    var ForceH := ((AlignY = 'stretch') or (AlignY = 'normal') or (AlignY = '')) and
+      not DeclaredSize(Item, 'height') and (Item.Kind <> gpBoxReplaced);
+    var OuterW := Item.Rect.Width;
+    if Item.Kind <> gpBoxAnonymousBlock then
+    begin
+      OuterW := OuterW + PxVal(Item.Style, 'margin-left', 0) + PxVal(Item.Style, 'margin-right', 0);
+      if not IsBorderBox(Item.Style) then
+        OuterW := OuterW + BorderWidthPx(Item.Style, 'left') + BorderWidthPx(Item.Style, 'right');
+    end;
+    var DX, DY, Unused: Double;
+    DistributeSpace(AlignX[I], CellW - OuterW, 1, DX, Unused);
+    DistributeSpace(AlignY, CellH - OuterHeights[I], 1, DY, Unused);
+    LayoutBoxInternal(Item, CellW, CellX + DX, CellY + DY, Widths[I],
+      Max(0, CellH - ItemEdges(Item, True)), ForcedWidths[I], ForceH, True, CellH);
+  end;
+  Result := TrackExtent(RowSizes, 0, RowCount, GapY);
 end;
 
-function LayoutMulticolChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW: Double): Double;
+function LayoutMulticolChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW,
+  ADefiniteH: Double): Double;
+type
+  TColumn = record
+    FirstY, EndY, DX, DY: Double;
+  end;
 var
   Items: TArray<TGpBox>;
-  N, I, J: Integer;
-  ColCountWanted, ColCountByWidth, ColNum: Integer;
-  ColWidthPx, Gap: Double;
-  ColW: Double;
-  Heights: TArray<Double>;
-  ColOf: TArray<Integer>;
-  ColHeights: TArray<Double>;
-  R: TGpLayoutRect;
+  ColNum: Integer;
+  ColW, Gap, RuleWidth, ActualY: Double;
+
+  procedure LayoutColumnSet(const AFirst, AEnd: Integer; const ALast: Boolean);
+  var
+    Breaks, Forced: TArray<Double>;
+    Columns: TArray<TColumn>;
+    InlineRun: TArray<TGpBox>;
+    LogicalY, Height, EndY, ColumnTop, UsedHeight: Double;
+    FirstLine: Integer;
+    Band: TGpFloatBand;
+
+    procedure AddPoint(var APoints: TArray<Double>; const AY: Double);
+    begin
+      SetLength(APoints, Length(APoints) + 1);
+      APoints[High(APoints)] := AY;
+    end;
+
+    function IsColumnBreak(const AChild: TGpBox; const AProp: string): Boolean;
+    begin
+      Result := (AChild.Kind <> gpBoxAnonymousBlock) and (BoxStyleLower(AChild, AProp) = 'column');
+    end;
+
+    procedure CollectBreaks(const AChild: TGpBox);
+    begin
+      var Avoid := BoxStyleLower(AChild, 'break-inside');
+      if not (AChild.Kind in [gpBoxBlock, gpBoxAnonymousBlock, gpBoxListItem]) or
+        AChild.ClipsOverflow or (Avoid = 'avoid') or (Avoid = 'avoid-column') or
+        (PxVal(AChild.Style, 'column-count', 0) > 0) or
+        (PxVal(AChild.Style, 'column-width', 0) > 0) then
+        Exit;
+      for var Y := 1 to High(AChild.FLineRects) do
+        AddPoint(Breaks, AChild.FLineRects[Y].Top);
+      for var C := 0 to AChild.ChildCount - 1 do
+      begin
+        var Child := AChild.Child(C);
+        if not IsAbsPosBox(Child) and IsBlockLevelBox(Child) then
+        begin
+          var StartY := Child.Rect.Top - BorderWidthPx(Child.Style, 'top');
+          AddPoint(Breaks, StartY);
+          if IsColumnBreak(Child, 'break-before') then
+            AddPoint(Forced, StartY);
+          CollectBreaks(Child);
+          if IsColumnBreak(Child, 'break-after') then
+          begin
+            AddPoint(Breaks, Child.Rect.Top + Child.Rect.Height);
+            AddPoint(Forced, Child.Rect.Top + Child.Rect.Height);
+          end;
+        end;
+      end;
+    end;
+
+    procedure FlushInline;
+    begin
+      if Length(InlineRun) = 0 then
+        Exit;
+      var StartLine := ABox.LineCount;
+      LogicalY := LogicalY + LayoutInlineRun(ABox, InlineRun, AContentX, LogicalY, ColW, -1, Band);
+      for var L := StartLine + 1 to ABox.LineCount - 1 do
+        AddPoint(Breaks, ABox.FLineRects[L].Top);
+      InlineRun := nil;
+      AddPoint(Breaks, LogicalY);
+    end;
+
+    function NextBreak(const AStart, AForcedEnd: Integer; const AHeight: Double): Integer;
+    begin
+      Result := AStart + 1;
+      while (Result < AForcedEnd) and
+        (Breaks[Result + 1] - Breaks[AStart] <= AHeight + 0.00001) do
+        Inc(Result);
+    end;
+
+    function LayoutColumns(const AHeight: Double; const ASave: Boolean): Integer;
+    begin
+      Result := 0;
+      var Start := 0;
+      var ForceIndex := 0;
+      var ForcedEnd := 1;
+      while Start < High(Breaks) do
+      begin
+        if Start >= ForcedEnd - 1 then
+        begin
+          while (ForceIndex < Length(Forced)) and (Forced[ForceIndex] <= Breaks[Start]) do
+            Inc(ForceIndex);
+          ForcedEnd := High(Breaks);
+          if ForceIndex < Length(Forced) then
+          begin
+            ForcedEnd := Start + 1;
+            while (ForcedEnd < High(Breaks)) and (Breaks[ForcedEnd] < Forced[ForceIndex]) do
+              Inc(ForcedEnd);
+          end;
+        end;
+        var Next := NextBreak(Start, ForcedEnd, AHeight);
+        if ASave then
+        begin
+          SetLength(Columns, Result + 1);
+          Columns[Result].FirstY := Breaks[Start];
+          Columns[Result].EndY := Breaks[Next];
+          Columns[Result].DX := Result * (ColW + Gap);
+          Columns[Result].DY := ColumnTop - Breaks[Start];
+          UsedHeight := Max(UsedHeight, Breaks[Next] - Breaks[Start]);
+        end;
+        Inc(Result);
+        Start := Next;
+      end;
+    end;
+
+    function ColumnAt(const AY: Double): Integer;
+    begin
+      Result := 0;
+      var Last := High(Columns);
+      while Result < Last do
+      begin
+        var Mid := (Result + Last) div 2;
+        if AY < Columns[Mid].EndY then
+          Last := Mid
+        else
+          Result := Mid + 1;
+      end;
+    end;
+
+    function MoveRect(const ARect: TGpLayoutRect): TGpLayoutRect;
+    begin
+      var C := ColumnAt(ARect.Top);
+      Result := ARect.Offset(Columns[C].DX, Columns[C].DY);
+    end;
+
+    procedure FragmentBox(const AChild: TGpBox);
+    begin
+      if (AChild.Kind = gpBoxNone) or IsAbsPosBox(AChild) then
+        Exit;
+      var Bounds := AChild.FRect;
+      var BorderTop := BorderWidthPx(AChild.Style, 'top');
+      if AChild.Kind in [gpBoxAnonymousBlock, gpBoxInline, gpBoxInlineText, gpBoxMarker] then
+        BorderTop := 0;
+      var StartCol := ColumnAt(Bounds.Top - BorderTop);
+      var EndCol := StartCol;
+      while (EndCol < High(Columns)) and (Bounds.Top - BorderTop + Bounds.Height > Columns[EndCol].EndY + 0.00001) do
+        Inc(EndCol);
+      if (StartCol < EndCol) and IsBlockLevelBoxKind(AChild.Kind) then
+      begin
+        SetLength(AChild.FBoxFragments, EndCol - StartCol + 1);
+        for var C := StartCol to EndCol do
+        begin
+          var PieceTop := Max(Bounds.Top - BorderTop, Columns[C].FirstY);
+          var PieceEnd := Min(Bounds.Top - BorderTop + Bounds.Height, Columns[C].EndY);
+          var Piece := TGpLayoutRect.Create(Bounds.Left + Columns[C].DX,
+            PieceTop + Columns[C].DY, Bounds.Width, Max(0, PieceEnd - PieceTop));
+          AChild.FBoxFragments[C - StartCol].Rect := Piece;
+          AChild.FBoxFragments[C - StartCol].BlockStart := C = StartCol;
+          AChild.FBoxFragments[C - StartCol].BlockEnd := C = EndCol;
+        end;
+        AChild.FRect := AChild.FBoxFragments[0].Rect;
+      end
+      else
+      begin
+        AChild.FRect := Bounds.Offset(Columns[StartCol].DX, Columns[StartCol].DY);
+        for var F := 0 to High(AChild.FBoxFragments) do
+          AChild.FBoxFragments[F].Rect := MoveRect(AChild.FBoxFragments[F].Rect);
+      end;
+      if IsFrameElement(AChild.Element) then
+        AChild.FFrameRect := MoveRect(AChild.FFrameRect);
+      AChild.FContentRect := MoveRect(AChild.FContentRect);
+      for var L := 0 to High(AChild.FLineRects) do
+        AChild.FLineRects[L] := MoveRect(AChild.FLineRects[L]);
+      var PreviousColumn := -1;
+      for var F := 0 to High(AChild.FTextFragments) do
+      begin
+        var C := ColumnAt(AChild.FTextFragments[F].Rect.Top);
+        var TextRect := MoveRect(AChild.FTextFragments[F].Rect);
+        AChild.FTextFragments[F].Rect := TextRect;
+        if StartCol = EndCol then
+          Continue;
+        if C <> PreviousColumn then
+        begin
+          SetLength(AChild.FBoxFragments, Length(AChild.FBoxFragments) + 1);
+          AChild.FBoxFragments[High(AChild.FBoxFragments)].Rect := TextRect;
+          PreviousColumn := C;
+        end
+        else
+        begin
+          var BoundsRect := AChild.FBoxFragments[High(AChild.FBoxFragments)].Rect;
+          var Left := Min(BoundsRect.Left, TextRect.Left);
+          var Top := Min(BoundsRect.Top, TextRect.Top);
+          AChild.FBoxFragments[High(AChild.FBoxFragments)].Rect := TGpLayoutRect.Create(Left, Top,
+            Max(BoundsRect.Right, TextRect.Right) - Left, Max(BoundsRect.Bottom, TextRect.Bottom) - Top);
+        end;
+      end;
+      if (StartCol < EndCol) and (Length(AChild.FTextFragments) > 0) then
+        AChild.FRect := AChild.FBoxFragments[0].Rect;
+      for var C := 0 to High(AChild.FColumnRules) do
+        AChild.FColumnRules[C] := MoveRect(AChild.FColumnRules[C]);
+      for var P := 0 to High(AChild.FSvgPoints) do
+      begin
+        AChild.FSvgPoints[P].X := AChild.FSvgPoints[P].X + Columns[StartCol].DX;
+        AChild.FSvgPoints[P].Y := AChild.FSvgPoints[P].Y + Columns[StartCol].DY;
+      end;
+      for var C := 0 to AChild.ChildCount - 1 do
+        FragmentBox(AChild.Child(C));
+    end;
+
+  begin
+    if AFirst = AEnd then
+      Exit;
+    Band := Default(TGpFloatBand);
+    Band.LeftBottom := -1;
+    Band.RightBottom := -1;
+    FirstLine := ABox.LineCount;
+    LogicalY := AContentY;
+    AddPoint(Breaks, LogicalY);
+    for var C := AFirst to AEnd - 1 do
+    begin
+      var Child := Items[C];
+      if not IsBlockLevelBox(Child) and
+        not ((Child.Kind = gpBoxReplaced) and (BoxStyleLower(Child, 'display') = 'block')) then
+      begin
+        SetLength(InlineRun, Length(InlineRun) + 1);
+        InlineRun[High(InlineRun)] := Child;
+        Continue;
+      end;
+      FlushInline;
+      if IsColumnBreak(Child, 'break-before') then
+        AddPoint(Forced, LogicalY);
+      var R := LayoutBoxInternal(Child, ColW, AContentX, LogicalY, 0, 0, False, False, True);
+      CollectBreaks(Child);
+      var Margins: Double := 0;
+      if Child.Kind <> gpBoxAnonymousBlock then
+        Margins := PxVal(Child.Style, 'margin-top', 0) + PxVal(Child.Style, 'margin-bottom', 0);
+      LogicalY := LogicalY + R.Height + Margins;
+      AddPoint(Breaks, LogicalY);
+      if IsColumnBreak(Child, 'break-after') then
+        AddPoint(Forced, LogicalY);
+    end;
+    FlushInline;
+    EndY := LogicalY;
+    TArray.Sort<Double>(Breaks);
+    TArray.Sort<Double>(Forced);
+    var Count := 1;
+    for var P := 1 to High(Breaks) do
+      if (Breaks[P] > Breaks[Count - 1] + 0.00001) and
+        (Breaks[P] > AContentY) and (Breaks[P] <= EndY) then
+      begin
+        Breaks[Count] := Breaks[P];
+        Inc(Count);
+      end;
+    SetLength(Breaks, Count);
+    ColumnTop := ActualY;
+    UsedHeight := 0;
+    Height := Max(0, EndY - AContentY);
+    var Available := Max(0, AContentY + ADefiniteH - ActualY);
+    var Fill := BoxStyleLower(ABox, 'column-fill');
+    if (Fill = 'auto') and ALast and (ADefiniteH >= 0) then
+      Height := Available
+    else
+    begin
+      var LowHeight: Double := 0;
+      for var P := 1 to High(Breaks) do
+        LowHeight := Max(LowHeight, Breaks[P] - Breaks[P - 1]);
+      if ADefiniteH >= 0 then
+        Height := Min(Height, Available);
+      while Height - LowHeight > 0.00001 do
+      begin
+        var Mid := (Height + LowHeight) / 2;
+        if LayoutColumns(Mid, False) <= ColNum then
+          Height := Mid
+        else
+          LowHeight := Mid;
+      end;
+    end;
+    if LayoutColumns(Height, True) = 0 then
+      Exit;
+    for var C := AFirst to AEnd - 1 do
+      FragmentBox(Items[C]);
+    for var L := FirstLine to High(ABox.FLineRects) do
+      ABox.FLineRects[L] := MoveRect(ABox.FLineRects[L]);
+    if (Fill = 'auto') and ALast and (ADefiniteH >= 0) then
+      UsedHeight := Max(UsedHeight, Available);
+    if (RuleWidth > 0) and (UsedHeight > 0) then
+      for var C := 1 to High(Columns) do
+      begin
+        var Rule := Length(ABox.FColumnRules);
+        SetLength(ABox.FColumnRules, Rule + 1);
+        ABox.FColumnRules[Rule] := TGpLayoutRect.Create(
+          AContentX + Columns[C].DX - (Gap + RuleWidth) / 2, ActualY, RuleWidth, UsedHeight);
+      end;
+    ActualY := ActualY + UsedHeight;
+  end;
+
 begin
-  Items := nil;
-  Gap := PxVal(ABox.Style, 'column-gap', 0);
-  ColWidthPx := PxVal(ABox.Style, 'column-width', 0);
-  if AsciiLower(Trim(ABox.Style.GetPropertyValue('column-count'))) = 'auto' then
-    ColCountWanted := 0
-  else
-  begin
-    var CN := PxVal(ABox.Style, 'column-count', 0);
-    ColCountWanted := Trunc(CN);
-  end;
-  ColCountByWidth := 0;
-  if ColWidthPx > 0 then
-  begin
-    ColCountByWidth := Trunc((AContentW + Gap) / (ColWidthPx + Gap));
-    if ColCountByWidth < 1 then
-      ColCountByWidth := 1;
-  end;
-  if ColCountWanted > 0 then
-    ColNum := ColCountWanted
-  else
-    ColNum := ColCountByWidth;
-  if (ColCountWanted > 0) and (ColCountByWidth > 0) and (ColCountByWidth < ColNum) then
-    ColNum := ColCountByWidth;
-  if ColNum <= 1 then
+  var RequestedWidth := PxVal(ABox.Style, 'column-width', 0);
+  var RequestedCount := PxVal(ABox.Style, 'column-count', 0);
+  if (RequestedCount <= 0) and (RequestedWidth <= 0) then
     Exit(-1);
-  for I := 0 to ABox.ChildCount - 1 do
+  if ABox.Kind = gpBoxAnonymousBlock then
+    Exit(-1);
+  Gap := Max(0, WidthPx(ABox.Style, 'column-gap', AContentW, FontSizeOf(ABox.Style)));
+  ColNum := Trunc(EnsureRange(RequestedCount, 1, 1024));
+  if RequestedWidth > 0 then
   begin
-    var CB := ABox.Child(I);
-    if IsBlockLevelBoxKind(CB.Kind) then
+    var CountByWidth := Trunc(EnsureRange((AContentW + Gap) / (RequestedWidth + Gap), 1, 1024));
+    if RequestedCount > 0 then
+      ColNum := Min(ColNum, CountByWidth)
+    else
+      ColNum := CountByWidth;
+  end;
+  ColW := Max(0, (AContentW - Gap * (ColNum - 1)) / ColNum);
+  RuleWidth := 0;
+  var RuleStyle := BoxStyleLower(ABox, 'column-rule-style');
+  if (RuleStyle <> '') and (RuleStyle <> 'none') and (RuleStyle <> 'hidden') then
+  begin
+    var RuleValue := BoxStyleLower(ABox, 'column-rule-width');
+    if RuleValue = 'thin' then RuleWidth := 1
+    else if (RuleValue = '') or (RuleValue = 'medium') then RuleWidth := 3
+    else if RuleValue = 'thick' then RuleWidth := 5
+    else RuleWidth := PxVal(ABox.Style, 'column-rule-width', 0);
+  end;
+  for var I := 0 to ABox.ChildCount - 1 do
+    if (ABox.Child(I).Kind <> gpBoxNone) and not IsAbsPosBox(ABox.Child(I)) then
     begin
       SetLength(Items, Length(Items) + 1);
-      Items[High(Items)] := CB;
+      Items[High(Items)] := ABox.Child(I);
     end;
-  end;
-  N := Length(Items);
-  if N = 0 then
-    Exit(0);
-  ColW := (AContentW - Gap * (ColNum - 1)) / ColNum;
-  if ColW < 0 then
-    ColW := 0;
-  SetLength(Heights, N);
-  for I := 0 to N - 1 do
-  begin
-    R := LayoutBoxInternal(Items[I], ColW, AContentX, AContentY, 0, 0, False, False);
-    Heights[I] := R.Height + PxVal(Items[I].Style, 'margin-top', 0) + PxVal(Items[I].Style, 'margin-bottom', 0);
-  end;
-  // greedy balancing (staged: shortest-column assignment for atomic
-  // block children; spec fragmentation fills sequentially then balances)
-  SetLength(ColOf, N);
-  SetLength(ColHeights, ColNum);
-  for I := 0 to ColNum - 1 do
-    ColHeights[I] := 0;
-  for I := 0 to N - 1 do
-  begin
-    var Best := 0;
-    for J := 1 to ColNum - 1 do
-      if ColHeights[J] < ColHeights[Best] then
-        Best := J;
-    ColOf[I] := Best;
-    ColHeights[Best] := ColHeights[Best] + Heights[I];
-  end;
-  // final pass in column order at column X positions
-  var ColY: TArray<Double>;
-  SetLength(ColY, ColNum);
-  for I := 0 to ColNum - 1 do
-    ColY[I] := AContentY;
-  // iterate items in document order but place at their column cursor;
-  // items in the same column stack in document order
-  for I := 0 to N - 1 do
-  begin
-    var C := ColOf[I];
-    LayoutBoxInternal(Items[I], ColW, AContentX + C * (ColW + Gap), ColY[C], 0, 0, False, False);
-    ColY[C] := ColY[C] + Heights[I];
-  end;
-  Result := 0;
-  for I := 0 to ColNum - 1 do
-    if ColHeights[I] > Result then
-      Result := ColHeights[I];
+  var First := 0;
+  ActualY := AContentY;
+  for var I := 0 to High(Items) do
+    if IsBlockLevelBox(Items[I]) and (Items[I].Kind <> gpBoxAnonymousBlock) and
+      (BoxStyleLower(Items[I], 'column-span') = 'all') then
+    begin
+      LayoutColumnSet(First, I, False);
+      var R := LayoutBoxInternal(Items[I], AContentW, AContentX, ActualY, 0, 0, False, False, True);
+      ActualY := ActualY + R.Height + PxVal(Items[I].Style, 'margin-top', 0) +
+        PxVal(Items[I].Style, 'margin-bottom', 0);
+      First := I + 1;
+    end;
+  LayoutColumnSet(First, Length(Items), True);
+  Result := ActualY - AContentY;
 end;
 
 class function TGpLayout.UAStyleSheet: TGpCssStyleSheet;

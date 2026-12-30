@@ -12,6 +12,7 @@ program GpCss35Tests;
 uses
   System.SysUtils,
   System.Math,
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
@@ -58,13 +59,14 @@ end;
 
 var
   GBoxes: TArray<TGpBox>;
+  GDocs: TArray<TGpDocument>;
 
 function BuildBox(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>): TGpBox;
 var
   Styled: TGpStyledTree;
   N: Integer;
 begin
-  Styled := TGpStyledTree.BuildDefault(AElement, ASheets);
+  Styled := TGpStyledTree.BuildDefault(AElement, TGpLayout.WithUA(ASheets));
   try
     Result := TGpBox.BuildFrom(Styled);
   finally
@@ -82,6 +84,8 @@ var
   Sheets: TArray<TGpCssStyleSheet>;
 begin
   Doc := TGpDocument.Parse(AHtml);
+  SetLength(GDocs, Length(GDocs) + 1);
+  GDocs[High(GDocs)] := Doc;
   Sheet := TGpCss.ParseStyleSheet(ACss);
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   try
@@ -89,8 +93,242 @@ begin
     TGpLayout.LayoutBlock(Result, AContainingWidth, 0, 0);
   finally
     Sheet.Free;
-    Doc.Free;
   end;
+end;
+
+procedure TestFlexCompletion;
+const
+  Children = '<div id="root"><div class="a"></div><div class="b"></div><div class="c"></div></div>';
+var
+  Box: TGpBox;
+begin
+  Box := LayoutDoc('<div id="root">word<div><div style="width:40px">x</div></div></div>',
+    '#root { display:flex; width:200px; font: 10px/10px sans-serif; }');
+  CheckNear(Box.Child(0).Rect.Width, 20, '35.g anonymous flex text intrinsic basis');
+  CheckNear(Box.Child(1).Rect.Width, 40, '35.g content basis from nested block');
+  Check(Box.Child(0).Child(0).TextFragmentCount = 1, '35.g flex text is line-laid');
+
+  Box := LayoutDoc('<div id="root">x<span class="flex"><b>one two</b></span>z</div>',
+    '#root { font: 10px/10px sans-serif; } .flex { display:inline-flex; }');
+  CheckNear(Box.Child(1).Rect.Left, 5, '35.g inline flex is placed in the line');
+  CheckNear(Box.Child(1).Rect.Width, 35, '35.g inline flex shrink-to-fit');
+  CheckNear(Box.Child(2).Rect.Left, 40, '35.g text follows inline flex');
+
+  Box := LayoutDoc('<div id="root"><span class="flex"><b></b><b></b></span></div>',
+    '.flex { display:inline-flex; gap:5px; } .flex > b { flex:0 0 40px; }');
+  CheckNear(Box.Child(0).Rect.Width, 85, '35.g inline flex intrinsic width honors inflexible bases and gap');
+
+  Box := LayoutDoc(Children,
+    '#root { display:flex; align-items:baseline; width:200px; }' +
+    '.a { height:20px; width:30px; } .b { height:40px; width:30px; }' +
+    '.c { height:10px; width:30px; align-self:start; }');
+  CheckNear(Box.Child(0).Rect.Top, 20, '35.g synthesized flex baseline');
+  CheckNear(Box.Child(2).Rect.Top, 0, '35.g align-self overrides baseline');
+
+  Box := LayoutDoc('<div id="root"><div class="a">x</div><div class="b">x</div></div>',
+    '#root { display:flex; align-items:baseline; width:200px; }' +
+    '.a { font:10px/10px sans-serif; } .b { font:20px/20px sans-serif; }');
+  CheckNear(Box.Child(0).Rect.Top, 8, '35.g aligns first text baselines');
+
+  Box := LayoutDoc(Children,
+    '#root { display:flex; flex-flow:column wrap; width:200px; height:75px;' +
+    ' gap:5px 10px; align-content:start; }' +
+    '#root > div { height:30px; width:40px; }');
+  CheckNear(Box.Child(1).Rect.Top, 35, '35.g column wrap main gap');
+  CheckNear(Box.Child(2).Rect.Top, 0, '35.g wraps to top of next column');
+  CheckNear(Box.Child(2).Rect.Left, 50, '35.g column wrap cross gap');
+
+  Box := LayoutDoc(Children,
+    '#root { display:flex; flex-wrap:wrap-reverse; width:100px; height:60px; align-content:start; }' +
+    '#root > div { width:60px; height:10px; flex-grow:1; }');
+  CheckNear(Box.Child(0).Rect.Top, 50, '35.g wrap-reverse cross start');
+  CheckNear(Box.Child(2).Rect.Top, 30, '35.g wrap-reverse reverses lines');
+  CheckNear(Box.Child(2).Rect.Width, 100, '35.g flex grow runs on each wrapped line');
+
+  Box := LayoutDoc(Children,
+    '#root { display:flex; position:relative; width:200px; height:80px;' +
+    ' justify-content:center; align-items:center; }' +
+    '.a, .c { width:20px; height:20px; }' +
+    '.b { position:absolute; width:30px; height:10px; }');
+  CheckNear(Box.Child(0).Rect.Left, 80, '35.g absolute child takes no flex space');
+  CheckNear(Box.Child(2).Rect.Left, 100, '35.g flex siblings stay adjacent');
+  CheckNear(Box.Child(1).Rect.Left, 85, '35.g absolute flex static main position');
+  CheckNear(Box.Child(1).Rect.Top, 35, '35.g absolute flex static cross position');
+end;
+
+procedure TestGridCompletion;
+const
+  Children = '<div id="root"><div class="a"></div><div class="b"></div><div class="c"></div></div>';
+var
+  Box: TGpBox;
+begin
+  Box := LayoutDoc(Children,
+    '#root { display:grid; width:160px; grid-template:"head head" 15px "side main" 25px / 60px 100px; }' +
+    '.a { grid-area:main; } .b { grid-area:head; } .c { grid-area:side; }');
+  CheckNear(Box.Child(0).Rect.Left, 60, '35.g named area column');
+  CheckNear(Box.Child(0).Rect.Top, 15, '35.g named area row');
+  CheckNear(Box.Child(1).Rect.Width, 160, '35.g named area spans two tracks');
+  CheckNear(Box.Child(2).Rect.Height, 25, '35.g named area row height');
+
+  Box := LayoutDoc(Children,
+    '#root { display:grid; width:180px; grid-template-columns:40px 50px; grid-template-rows:20px 30px;' +
+    ' grid-auto-flow:column; grid-auto-columns:90px; }' +
+    '.b { grid-row:-2 / -1; grid-column-end:-1; }');
+  CheckNear(Box.Child(1).Rect.Left, 40, '35.g negative end-only column');
+  CheckNear(Box.Child(1).Rect.Top, 20, '35.g negative row lines');
+  CheckNear(Box.Child(2).Rect.Top, 20, '35.g column auto flow advances down rows');
+  CheckNear(Box.Child(2).Rect.Left, 0, '35.g column auto flow stays in first column');
+
+  Box := LayoutDoc(Children,
+    '#root { display:grid; width:120px; grid-template-columns:40px 40px 40px;' +
+    ' grid-auto-flow:dense; grid-auto-rows:10px; } .a,.b { grid-column:span 2; }');
+  CheckNear(Box.Child(1).Rect.Top, 10, '35.g span wraps to next row');
+  CheckNear(Box.Child(2).Rect.Left, 80, '35.g dense backfills first row hole');
+  CheckNear(Box.Child(2).Rect.Top, 0, '35.g dense backfill row');
+
+  Box := LayoutDoc(Children,
+    '#root { display:grid; width:100px; grid-template-rows:20px 20px 20px;' +
+    ' grid-auto-flow:dense column; grid-auto-columns:50px; } .a,.b { grid-row:span 2; }');
+  CheckNear(Box.Child(1).Rect.Left, 50, '35.g column dense wraps to implicit column');
+  CheckNear(Box.Child(2).Rect.Top, 40, '35.g column dense backfills previous column');
+
+  Box := LayoutDoc('<div id="root"><div class="a">wide</div><div class="b"></div></div>',
+    '#root { display:grid; width:160px; height:100px; font:10px/10px sans-serif;' +
+    ' grid-template-columns:auto 30px; grid-template-rows:20px 10px;' +
+    ' justify-content:space-between; align-content:space-evenly; }' +
+    '.b { grid-column:2; grid-row:2; }');
+  CheckNear(Box.Child(0).Rect.Width, 20, '35.g auto track sizes to text');
+  CheckNear(Box.Child(0).Rect.Top, 70 / 3, '35.g grid align-content distribution');
+  CheckNear(Box.Child(1).Rect.Left, 130, '35.g grid justify-content distribution');
+
+  Box := LayoutDoc(Children,
+    '#root { display:grid; width:130px; grid-template-columns:50px 60px; grid-auto-columns:20px; }' +
+    '.a { grid-column:-4 / -3; grid-row:1; } .b { grid-column:1; grid-row:1; }');
+  CheckNear(Box.Child(0).Rect.Width, 20, '35.g negative line creates leading implicit track');
+  CheckNear(Box.Child(1).Rect.Left, 20, '35.g explicit tracks follow leading implicit tracks');
+
+  Box := LayoutDoc('<div id="root"><div>word word</div><div></div></div>',
+    '#root { display:grid; width:60px; font:10px/10px sans-serif; grid-template-columns:auto 30px; }');
+  CheckNear(Box.Child(0).Rect.Width, 30, '35.g auto track fits between intrinsic min and max');
+  CheckNear(Box.Child(0).Rect.Height, 20, '35.g auto row measures content at resolved track width');
+
+  Box := LayoutDoc('<div id="root"><span id="grid"><b></b><b></b></span></div>',
+    '#grid { display:inline-grid; grid-template-columns:25px 35px; }');
+  CheckNear(Box.Child(0).Rect.Width, 60, '35.g inline grid intrinsic width includes its tracks');
+end;
+
+procedure TestContainerCompletion(const ACtx: TGpMediaContext);
+var
+  Document: TGpDocument;
+  Rules: TGpCssStyleSheet;
+  Sheets: TArray<TGpCssStyleSheet>;
+  Inner, Leaf: TGpElement;
+  W, H: Double;
+begin
+  Document := TGpDocument.Parse('<div id="outer"><div id="inner"><span id="leaf">x</span></div>' +
+    '<div id="typed"><span id="other">y</span></div></div>');
+  Rules := TGpCss.ParseStyleSheet(
+    '#outer { container:outer / size; width:600px; height:200px; --basis:210px; --theme:dark; }' +
+    '#inner { width:100px; color:black; }' +
+    '#typed { container:computed / inline-size; width:calc(var(--basis) + 10px); }' +
+    '@container outer (min-width:500px) {' +
+    ' #inner { container:inner / inline-size; width:50%; max-width:280px; } }' +
+    '@container inner (width:280px) {' +
+    ' #leaf { color:green; width:50cqw; height:50cqh; }' +
+    ' #inner { color:red; } #inner::before { content:"self"; width:25cqw; } }' +
+    '@container (min-height:190px) { #leaf { background-color:blue; } }' +
+    '@container computed (width:220px) and style(--theme:dark) {' +
+    ' #other { width:50cqw; font-size:10cqw; color:purple; } }');
+  try
+    Sheets := [Rules];
+    Inner := Document.QuerySelector('#inner');
+    Leaf := Document.QuerySelector('#leaf');
+    var Style := TGpStyle.ComputedStyleCtx(Leaf, Sheets, ACtx);
+    Check(Style.GetPropertyValue('color') = 'green', '35.g inner container from outer query cascade');
+    Check(Style.GetPropertyValue('background-color') = 'blue', '35.g height skips inline-size container');
+    Check(Style.GetPropertyValue('width') = '140px', '35.g cqw uses new nearest inline-size container');
+    Check(Style.GetPropertyValue('height') = '100px', '35.g cqh uses nearest block-axis container');
+    Check(TGpCss.ContainerSizeFor(Leaf, Sheets, ACtx, W, H), '35.g resolved container axes');
+    CheckNear(W, 280, '35.g percentage size and max-width in full cascade');
+    CheckNear(H, 200, '35.g size for block-axis units');
+    Check(TGpCss.GetComputedStyleCtx(Inner, Sheets, ACtx).GetPropertyValue('color') = 'black',
+      '35.g principal box does not query itself');
+    Check(TGpCss.ContainerMatches(Inner, Sheets, ACtx, 'inner (width:280px)', True),
+      '35.g query can include originating element');
+    Style := TGpStyle.ComputedStyleForPseudoCtx(Inner, Sheets, ACtx, 'before');
+    Check(Style.GetPropertyValue('content') = '"self"', '35.g pseudo queries its originating element');
+    Check(Style.GetPropertyValue('width') = '70px', '35.g pseudo container units use originating element');
+    Style := TGpStyle.ComputedStyleCtx(Document.QuerySelector('#other'), Sheets, ACtx);
+    Check(Style.GetPropertyValue('color') = 'purple', '35.g query uses typed size and inherited custom property');
+    Check(Style.GetPropertyValue('width') = '110px', '35.g container units use computed calc and var values');
+    Check(Style.GetPropertyValue('font-size') = '22px', '35.g container units resolve in font sizes');
+  finally
+    Rules.Free;
+    Document.Free;
+  end;
+end;
+
+procedure TestMulticolCompletion;
+var
+  Box, Paragraph, Text: TGpBox;
+  List: TGpDisplayList;
+  Rules, Backgrounds: Integer;
+begin
+  Box := LayoutDoc('<div id="root"><p>one two six ten</p><h2>span</h2><p>red tan six ten</p></div>',
+    '#root { width:80px; column-count:2; column-gap:20px; column-rule:2px dashed currentcolor;' +
+    ' color:red; font:10px/10px sans-serif; }' +
+    'p { margin:0; background-color:yellow; } h2 { margin:0; height:12px; column-span:all; }');
+  Paragraph := Box.Child(0);
+  Text := Paragraph.Child(0);
+  Check(Length(Paragraph.BoxFragments) = 2, '35.g paragraph is fragmented across columns');
+  Check(Text.TextFragmentCount = 4, '35.g all text fragments survive');
+  CheckNear(Text.TextFragment(2).Rect.Left, 50, '35.g text flows sequentially into second column');
+  CheckNear(Text.TextFragment(2).Rect.Top, 0, '35.g second column starts at set top');
+  CheckNear(Box.Child(1).Rect.Width, 80, '35.g spanner uses full width');
+  CheckNear(Box.Child(1).Rect.Top, 20, '35.g spanner follows balanced column set');
+  CheckNear(Box.Child(2).Rect.Top, 32, '35.g new column set below spanner');
+  List := TGpRender.BuildDisplayList(Box);
+  Rules := 0;
+  Backgrounds := 0;
+  for var I := 0 to List.Count - 1 do
+  begin
+    var Item := List.Item(I);
+    if (Item.Kind = gpRenderBorder) and (Item.Color = 'red') then
+    begin
+      Inc(Rules);
+      CheckNear(Item.Rect.Left, 39, '35.g column rule centered in gap');
+      CheckNear(Item.Rect.Width, 2, '35.g column rule thickness');
+      CheckNear(Item.Rect.Height, 20, '35.g rule ends at column set boundary');
+      Check(Item.BorderStyles[3] = 'dashed', '35.g rule uses border painter style');
+    end;
+    if (Item.Kind = gpRenderBackground) and (Item.Color = 'yellow') then
+      Inc(Backgrounds);
+  end;
+  Check(Rules = 2, '35.g column rule per set, none through spanner');
+  Check(Backgrounds = 4, '35.g each block fragment paints its background');
+  TGpLayout.LayoutBlock(Box, 80, 0, 0);
+  Check(Length(Text.BoxFragments) = 2, '35.g repeated layout replaces text fragment bounds');
+
+  Box := LayoutDoc('<div id="root">one two six ten<h2>span</h2></div>',
+    '#root { width:80px; column-count:2; column-gap:20px; font:10px/10px sans-serif; }' +
+    'h2 { margin:0; height:12px; column-span:all; }');
+  CheckNear(Box.Child(0).Child(0).TextFragment(2).Rect.Left, 50, '35.g anonymous wrapper fragments its text');
+  CheckNear(Box.Child(1).Rect.Top, 20, '35.g spanner follows anonymous column set');
+
+  Box := LayoutDoc('<div id="root"><div>one two three four</div></div>',
+    '#root { width:60px; height:20px; column-count:2; column-fill:auto; gap:0;' +
+    ' font:10px/10px sans-serif; }');
+  Text := Box.Child(0).Child(0);
+  CheckNear(Text.TextFragment(1).Rect.Top, 10, '35.g sequential fill uses definite column height');
+  CheckNear(Text.TextFragment(2).Rect.Left, 30, '35.g sequential fill advances once full');
+
+  Box := LayoutDoc('<div id="root"><div></div><div class="break"></div><div></div></div>',
+    '#root { width:100px; column-count:2; column-gap:0; }' +
+    '#root > div { height:10px; } .break { break-before:column; }');
+  CheckNear(Box.Child(1).Rect.Left, 50, '35.g forced column break');
+  CheckNear(Box.Child(2).Rect.Top, 10, '35.g sequential placement after forced break');
+  TGpLayout.LayoutBlock(Box, 100, 0, 0);
+  CheckNear(Box.Child(2).Rect.Top, 10, '35.g repeated layout rebuilds fragmentation');
 end;
 
 var
@@ -285,7 +523,7 @@ begin
     '.c { display: block; height: 20px; margin: 0; padding: 0; border: 0; }');
   CheckNear(Root.Child(0).Rect.Width, 200, '35 multicol column width');
   CheckNear(Root.Child(1).Rect.Left, 200, '35 multicol second child in column 2');
-  CheckNear(Root.Child(2).Rect.Top, 10, '35 multicol balancing stacks in shortest column');
+  CheckNear(Root.Child(2).Rect.Top, 10, '35 multicol balancing preserves source order');
   CheckNear(Root.Rect.Height, 30, '35 multicol height is tallest column');
 
   // ---- 35.d anchor positioning (sibling anchor) ----
@@ -298,9 +536,17 @@ begin
   CheckNear(Root.Child(1).Rect.Top, 50, '35 anchor top at anchor bottom edge');
   CheckNear(Root.Child(2).Rect.Top, 50, '35 anchored absolute is out of flow');
 
+  TestFlexCompletion;
+  TestGridCompletion;
+  TestContainerCompletion(Ctx);
+  TestMulticolCompletion;
+
   for var BuiltBox in GBoxes do
     BuiltBox.Free;
   GBoxes := nil;
+  for var BuiltDoc in GDocs do
+    BuiltDoc.Free;
+  GDocs := nil;
 
   Writeln('GpCss35Tests PASS');
 end.

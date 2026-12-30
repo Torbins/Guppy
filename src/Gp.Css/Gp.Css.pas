@@ -751,6 +751,11 @@ type
     AnyPointer: string;      // fine/coarse/none
   end;
 
+  // Gp.Style supplies computed values without making the cascade depend
+  // on the computed-value layer.
+  TGpQueryStyleProvider = function(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+    const ACtx: TGpMediaContext; const AParent: TGpCssComputedStyle; const AHasParent: Boolean): TGpCssComputedStyle;
+
   // window.matchMedia hook (34.b, consumed by step 46 bindings):
   // Media is the normalized query text, Matches is its evaluation
   // against the context supplied to MatchMedia. Staged: a snapshot —
@@ -851,27 +856,20 @@ type
     // TGpMediaQueryList).
     class function MatchMedia(const AQuery: string; const AContext: TGpMediaContext): TGpMediaQueryList; static;
 
-    // Container queries (35.c, staged): nearest ancestor whose computed
-    // container-type is size/inline-size is the query container (named
-    // preludes require a container-name match); size features evaluate
-    // against its computed width/height (declared px, else % of the
-    // media context, else the media context size), style() features
-    // against its custom properties. A container rule on the element
-    // whose style is being computed for container detection is skipped
-    // (guarded recursion — container-type/width come from base rules).
+    // Pseudo-element callers can include their originating element.
     class function ContainerMatches(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
-      const AMediaContext: TGpMediaContext; const APrelude: string): Boolean; static;
-    // Size of the applicable container for AElement (35.c), for
-    // container-unit (cqw/cqh/...) resolution in Gp.Style. False when
-    // there is no container ancestor.
+      const AMediaContext: TGpMediaContext; const APrelude: string; const AIncludeSelf: Boolean = False): Boolean; static;
+    // The inline and block axes can use different containers. An axis with
+    // no eligible container uses the viewport fallback for container units.
     class function ContainerSizeFor(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
-      const AMediaContext: TGpMediaContext; out AWidth, AHeight: Double): Boolean; static;
+      const AMediaContext: TGpMediaContext; out AWidth, AHeight: Double; const AIncludeSelf: Boolean = False;
+      const AStyleProvider: TGpQueryStyleProvider = nil): Boolean; static;
 
     // @starting-style cascade (35.f, staged): only rules inside
     // @starting-style blocks (top-level or nested in a style rule)
     // contribute; the normal cascade excludes them.
     class function GetStartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
-      const AMediaContext: TGpMediaContext): TGpCssComputedStyle; static;
+      const AMediaContext: TGpMediaContext; const AStyleProvider: TGpQueryStyleProvider = nil): TGpCssComputedStyle; static;
 
     // Transitions/animations sampling (35.f, staged pure engine — no
     // render clock yet): easing progress for a CSS timing function at
@@ -902,10 +900,14 @@ type
     // ('::before', ':before' and 'before' are equivalent); inline style
     // never applies. GetComputedStyleCtx above is the APseudo='' form
     // (pseudo-element rules excluded).
-    class function GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle; static;
+    class function GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext; const APseudo: string;
+      const AStyleProvider: TGpQueryStyleProvider = nil): TGpCssComputedStyle; static;
     // Mode form (35.f): AStartingOnly selects @starting-style rules
     // instead of the normal cascade.
-    class function GetComputedStyleCtxPseudoMode(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string; const AStartingOnly: Boolean): TGpCssComputedStyle; static;
+    class function GetComputedStyleCtxPseudoMode(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+      const AMediaContext: TGpMediaContext; const APseudo: string; const AStartingOnly: Boolean;
+      const AStyleProvider: TGpQueryStyleProvider = nil): TGpCssComputedStyle; static;
     // Shared UA-origin stylesheet (32.a): resources/ua.css embedded as
     // RCDATA; unit-owned singleton, freed at finalization — do not Free.
     class function UAStyleSheet: TGpCssStyleSheet; static;
@@ -944,6 +946,7 @@ implementation
 {$R '..\..\resources\ua.res'}
 
 uses
+  System.Math,
   Gp.Url, // @import resolution against the sheet base URL (30.b)
   Gp.Color, // precise color token classification for shorthands (33.a)
   Gp.Types, // TGpRgba (color parsing)
@@ -954,10 +957,6 @@ uses
 
 var
   GCssMutationSerial: UInt64 = 0;
-  // >0 while computing an ancestor's style for container detection
-  // (35.c): @container rules are skipped then, so container-type and
-  // container size come from base (non-container) rules only.
-  GContainerEvalDepth: Integer = 0;
   // CSS.registerProperty() registrations (W4): merged into
   // RegisteredProperties after sheet @property rules (later wins).
   GRegisteredGlobals: TGpCssRegisteredPropertyList = nil;
@@ -7695,6 +7694,12 @@ begin
     CopyNames(ColumnsNames)
   else if APropKey = 'container' then
     CopyNames(ContainerNames)
+  else if (APropKey = 'grid-row') or (APropKey = 'grid-column') then
+    Result := [APropKey + '-start', APropKey + '-end']
+  else if APropKey = 'grid-area' then
+    Result := ['grid-row-start', 'grid-column-start', 'grid-row-end', 'grid-column-end']
+  else if APropKey = 'grid-template' then
+    Result := ['grid-template-areas', 'grid-template-rows', 'grid-template-columns']
   else if APropKey = 'column-rule' then
     CopyNames(ColumnRuleNames);
 end;
@@ -8363,6 +8368,67 @@ begin
     AddPair('animation-direction', AnDir);
     AddPair('animation-fill-mode', AnFill);
     AddPair('animation-play-state', AnPlay);
+    Result := True;
+  end
+  else if (APropKey = 'grid-row') or (APropKey = 'grid-column') or (APropKey = 'grid-area') then
+  begin
+    var Lines := SplitTopLevelChar(AValue, '/');
+    var Names := ShorthandLonghandNames(APropKey);
+    if (Length(Lines) = 0) or (Length(Lines) > Length(Names)) then
+      Exit;
+    for I := 0 to High(Lines) do
+      Lines[I] := Trim(Lines[I]);
+    for I := 0 to High(Names) do
+    begin
+      var Line := 'auto';
+      if I <= High(Lines) then
+        Line := Lines[I]
+      else
+      begin
+        var Source := 0;
+        if (I = 3) and (Length(Lines) > 1) then
+          Source := 1;
+        var First := Lines[Source];
+        if (First <> '') and (Pos(' ', First) = 0) and
+          not CharInSet(First[1], ['0'..'9', '+', '-']) then
+          Line := First;
+      end;
+      AddPair(Names[I], Line);
+    end;
+    Result := True;
+  end
+  else if APropKey = 'grid-template' then
+  begin
+    var Axes := SplitTopLevelChar(AValue, '/');
+    if (Length(Axes) = 0) or (Length(Axes) > 2) then
+      Exit;
+    var Rows := '';
+    var Areas := '';
+    var Columns := 'none';
+    var PendingRow := False;
+    if Length(Axes) = 2 then
+      Columns := Trim(Axes[1]);
+    for var Token in SplitValueTopLevelSpace(Trim(Axes[0])) do
+      if (Token <> '') and CharInSet(Token[1], ['"', '''']) then
+      begin
+        if PendingRow then
+          Rows := Rows + ' auto';
+        Areas := Areas + ' ' + Token;
+        PendingRow := True;
+      end
+      else
+      begin
+        Rows := Rows + ' ' + Token;
+        if (Token <> '') and (Token[1] <> '[') then
+          PendingRow := False;
+      end;
+    if PendingRow then
+      Rows := Rows + ' auto';
+    if Areas = '' then
+      Areas := 'none';
+    AddPair('grid-template-areas', Trim(Areas));
+    AddPair('grid-template-rows', Trim(Rows));
+    AddPair('grid-template-columns', Columns);
     Result := True;
   end
   else if APropKey = 'columns' then
@@ -9441,7 +9507,30 @@ begin
       end;
 end;
 
-// ---------- container queries (35.c, staged) ----------
+// ---------- container queries ----------
+
+threadvar
+  GQueryStyles: TDictionary<TGpElement, TGpCssComputedStyle>;
+
+function QueryStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const ACtx: TGpMediaContext; const AStyleProvider: TGpQueryStyleProvider): TGpCssComputedStyle;
+begin
+  if not GQueryStyles.TryGetValue(AElement, Result) then
+  begin
+    if Assigned(AStyleProvider) then
+    begin
+      var Parent := AElement.Parent;
+      var HasParent := (Parent <> nil) and (Parent.Kind = gpNodeElement);
+      var ParentStyle := TGpCssComputedStyle.Create(nil);
+      if HasParent then
+        ParentStyle := QueryStyle(TGpElement(Parent), ASheets, ACtx, AStyleProvider);
+      Result := AStyleProvider(AElement, ASheets, ACtx, ParentStyle, HasParent);
+    end
+    else
+      Result := TGpCss.GetComputedStyleCtx(AElement, ASheets, ACtx);
+    GQueryStyles.Add(AElement, Result);
+  end;
+end;
 
 procedure ParseContainerPrelude(const APrelude: string; out AName, AQuery: string);
 var
@@ -9462,34 +9551,112 @@ begin
   AQuery := Trim(Copy(S, I, MaxInt));
 end;
 
-function ContainerSizePx(const AStyle: TGpCssComputedStyle; const AProp: string; const AFallback: Double): Double;
+function ParseLengthPx(const S: string; out Val: Double): Boolean; forward;
+
+function ContainerLength(const AValue: string; const ABasis, AFont: Double;
+  const ACtx: TGpMediaContext; out ASize: Double): Boolean;
 var
-  V, NumStr: string;
+  V: string;
   N: Double;
   Code: Integer;
 begin
-  Result := AFallback;
-  V := Trim(AStyle.GetPropertyValue(AProp));
-  if (V = '') or (AsciiLower(V) = 'auto') or (AsciiLower(V) = 'none') then
-    Exit;
+  V := AsciiLower(Trim(AValue));
+  ASize := 0;
   if (Length(V) >= 2) and (V[Length(V)] = '%') then
   begin
     Val(Trim(Copy(V, 1, Length(V) - 1)), N, Code);
-    if Code = 0 then
-      Result := N * AFallback / 100;
+    Result := (Code = 0) and (ABasis >= 0);
+    if Result then
+      ASize := N * ABasis / 100;
     Exit;
   end;
-  NumStr := V;
-  if (Length(V) >= 2) and (Copy(AsciiLower(V), Length(V) - 1, 2) = 'px') then
-    NumStr := Trim(Copy(V, 1, Length(V) - 2));
-  Val(NumStr, N, Code);
-  if Code = 0 then
-    Result := N;
+  var UnitName := Copy(V, Length(V) - 1, 2);
+  if (UnitName = 'vw') or (UnitName = 'vh') then
+  begin
+    Val(Copy(V, 1, Length(V) - 2), N, Code);
+    if Code = 0 then
+      if UnitName = 'vw' then
+        ASize := N * ACtx.Width / 100
+      else
+        ASize := N * ACtx.Height / 100;
+    Result := Code = 0;
+    Exit;
+  end;
+  Result := ParseLengthPx(V, ASize);
+  if Result and (UnitName = 'em') and (Copy(V, Length(V) - 2, 3) <> 'rem') then
+    ASize := ASize * AFont / 16;
+end;
+
+function CascadedContainerSize(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const ACtx: TGpMediaContext; const AAxis: string; const AStyleProvider: TGpQueryStyleProvider): Double;
+var
+  Basis, Size, Font, Edge, Edges: Double;
+  S: TGpCssComputedStyle;
+  Sides: TArray<string>;
+begin
+  S := QueryStyle(AElement, ASheets, ACtx, AStyleProvider);
+  var Horizontal := AAxis = 'width';
+  Basis := -1;
+  if Horizontal then
+    Basis := ACtx.Width;
+  var SizeValue := Trim(S.GetPropertyValue(AAxis));
+  var Parent := AElement.Parent;
+  if (Parent <> nil) and (Parent.Kind = gpNodeElement) and
+    (Horizontal or (Pos('%', SizeValue) > 0) or (SizeValue = 'inherit')) then
+    Basis := CascadedContainerSize(TGpElement(Parent), ASheets, ACtx, AAxis, AStyleProvider);
+  if not ParseLengthPx(S.GetPropertyValue('font-size'), Font) then
+    Font := 16;
+  var Definite := ContainerLength(SizeValue, Basis, Font, ACtx, Size);
+  if SizeValue = 'inherit' then
+  begin
+    Definite := Basis >= 0;
+    Size := Basis;
+  end;
+  if not Definite then
+  begin
+    if Horizontal then
+      Size := Basis
+    else if SameText(S.GetPropertyValue('container-type'), 'size') then
+      Size := 0
+    else
+      Exit(-1);
+  end;
+  var Limit: Double;
+  if ContainerLength(S.GetPropertyValue('max-' + AAxis), Basis, Font, ACtx, Limit) then
+    Size := Min(Size, Limit);
+  if ContainerLength(S.GetPropertyValue('min-' + AAxis), Basis, Font, ACtx, Limit) then
+    Size := Max(Size, Limit);
+  if (Horizontal and not Definite) or SameText(S.GetPropertyValue('box-sizing'), 'border-box') then
+  begin
+    Edges := 0;
+    if Horizontal then Sides := ['left', 'right'] else Sides := ['top', 'bottom'];
+    for var Side in Sides do
+    begin
+      if ContainerLength(S.GetPropertyValue('padding-' + Side), Basis, Font, ACtx, Edge) then
+        Edges := Edges + Edge;
+      var BorderStyle := S.GetPropertyValue('border-' + Side + '-style');
+      if (BorderStyle <> '') and (BorderStyle <> 'none') and (BorderStyle <> 'hidden') then
+      begin
+        var BorderWidth := S.GetPropertyValue('border-' + Side + '-width');
+        if BorderWidth = 'thin' then Edge := 1
+        else if BorderWidth = 'thick' then Edge := 5
+        else if not ContainerLength(BorderWidth, Basis, Font, ACtx, Edge) then Edge := 3;
+        Edges := Edges + Edge;
+      end;
+      if Horizontal and not Definite and
+        ContainerLength(S.GetPropertyValue('margin-' + Side), Basis, Font, ACtx, Edge) then
+        Edges := Edges + Edge;
+    end;
+    Size := Size - Edges;
+  end;
+  Result := Max(0, Size);
 end;
 
 function FindQueryContainer(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
   const AMediaContext: TGpMediaContext; const AName: string;
-  out AStyle: TGpCssComputedStyle; out AWidth, AHeight: Double; out AType: string): Boolean;
+  const AIncludeSelf, ANeedsWidth, ANeedsHeight: Boolean;
+  out AStyle: TGpCssComputedStyle; out AWidth, AHeight: Double; out AType: string;
+  const AStyleProvider: TGpQueryStyleProvider): Boolean;
 var
   P: TGpNode;
   Anc: TGpElement;
@@ -9497,7 +9664,7 @@ var
   CType, CNames: string;
   NameParts: TArray<string>;
   I: Integer;
-  Matched: Boolean;
+  Matched, OwnCache: Boolean;
 begin
   Result := False;
   AStyle := TGpCssComputedStyle.Create(nil);
@@ -9506,15 +9673,21 @@ begin
   AType := '';
   if AElement = nil then
     Exit;
-  Inc(GContainerEvalDepth);
+  OwnCache := GQueryStyles = nil;
+  if OwnCache then
+    GQueryStyles := TDictionary<TGpElement, TGpCssComputedStyle>.Create;
   try
-    P := AElement.Parent;
+    // A pseudo-element is a child of its originating element for this search.
+    P := AElement;
+    if not AIncludeSelf then
+      P := P.Parent;
     while (P <> nil) and (P.Kind = gpNodeElement) do
     begin
       Anc := TGpElement(P);
-      AncStyle := TGpCss.GetComputedStyleCtxPseudoMode(Anc, ASheets, AMediaContext, '', False);
+      AncStyle := QueryStyle(Anc, ASheets, AMediaContext, AStyleProvider);
       CType := AsciiLower(Trim(AncStyle.GetPropertyValue('container-type')));
-      if (CType = 'size') or (CType = 'inline-size') then
+      if (CType = 'size') or ((CType = 'inline-size') and not ANeedsHeight) or
+        (not ANeedsWidth and not ANeedsHeight) then
       begin
         Matched := AName = '';
         if not Matched then
@@ -9529,20 +9702,24 @@ begin
         begin
           AStyle := AncStyle;
           AType := CType;
-          AWidth := ContainerSizePx(AncStyle, 'width', AMediaContext.Width);
-          AHeight := ContainerSizePx(AncStyle, 'height', AMediaContext.Height);
+          if ANeedsWidth then
+            AWidth := CascadedContainerSize(Anc, ASheets, AMediaContext, 'width', AStyleProvider);
+          if (CType = 'size') and (ANeedsWidth or ANeedsHeight) then
+            AHeight := CascadedContainerSize(Anc, ASheets, AMediaContext, 'height', AStyleProvider);
           Exit(True);
         end;
       end;
       P := P.Parent;
     end;
   finally
-    Dec(GContainerEvalDepth);
+    if OwnCache then
+      FreeAndNil(GQueryStyles);
   end;
 end;
 
 function EvalContainerPrelude(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
-  const AMediaContext: TGpMediaContext; const APrelude: string): Boolean;
+  const AMediaContext: TGpMediaContext; const APrelude: string; const AIncludeSelf: Boolean;
+  const AStyleProvider: TGpQueryStyleProvider): Boolean;
 var
   QName, Query, Part, PartLower: string;
   CStyle: TGpCssComputedStyle;
@@ -9551,7 +9728,7 @@ var
   Ctx: TGpMediaContext;
   Alts, AndParts: TArray<string>;
   AI, PI2: Integer;
-  AltOk: Boolean;
+  AltOk, NeedsWidth, NeedsHeight: Boolean;
   Inner, DeclName, DeclValue, Actual: string;
   Decls: TGpCssDeclarationList;
   DI: Integer;
@@ -9560,22 +9737,30 @@ begin
   ParseContainerPrelude(APrelude, QName, Query);
   if Query = '' then
     Exit(False);
-  if not FindQueryContainer(AElement, ASheets, AMediaContext, QName, CStyle, CW, CH, CType) then
+  Alts := SplitTopLevelChar(Query, ',');
+  NeedsWidth := False;
+  NeedsHeight := False;
+  for var Alt in Alts do
+    for var Feature in SplitTopLevel(Trim(Alt), 'and') do
+    begin
+      PartLower := AsciiLower(Trim(Feature));
+      if (Pos('style(', PartLower) = 1) or (Pos('(style(', PartLower) = 1) then
+        Continue;
+      NeedsWidth := True;
+      NeedsHeight := NeedsHeight or (Pos('height', PartLower) > 0) or
+        (Pos('aspect-ratio', PartLower) > 0) or (Pos('orientation', PartLower) > 0) or
+        (Pos('block-size', PartLower) > 0);
+    end;
+  if not FindQueryContainer(AElement, ASheets, AMediaContext, QName, AIncludeSelf,
+    NeedsWidth, NeedsHeight, CStyle, CW, CH, CType, AStyleProvider) then
     Exit(False);
   Ctx := AMediaContext;
   Ctx.Width := CW;
   Ctx.Height := CH;
-  if Ctx.Orientation = '' then
-  begin
-    if (CW > 0) and (CH > 0) then
-    begin
-      if CW >= CH then
-        Ctx.Orientation := 'landscape'
-      else
-        Ctx.Orientation := 'portrait';
-    end;
-  end;
-  Alts := SplitTopLevelChar(Query, ',');
+  if CW >= CH then
+    Ctx.Orientation := 'landscape'
+  else
+    Ctx.Orientation := 'portrait';
   for AI := 0 to High(Alts) do
   begin
     AltOk := True;
@@ -9618,10 +9803,9 @@ begin
       end
       else
       begin
-        if (CType = 'inline-size') and ((Pos('height', PartLower) > 0) or
-          (Pos('aspect-ratio', PartLower) > 0) or (Pos('orientation', PartLower) > 0)) then
-          AltOk := False
-        else if not TGpCss.MediaMatches(Part, Ctx) then
+        PartLower := StringReplace(PartLower, 'inline-size', 'width', [rfReplaceAll]);
+        PartLower := StringReplace(PartLower, 'block-size', 'height', [rfReplaceAll]);
+        if not TGpCss.MediaMatches(PartLower, Ctx) then
           AltOk := False;
       end;
       if not AltOk then
@@ -9633,18 +9817,31 @@ begin
 end;
 
 class function TGpCss.ContainerMatches(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
-  const AMediaContext: TGpMediaContext; const APrelude: string): Boolean;
+  const AMediaContext: TGpMediaContext; const APrelude: string; const AIncludeSelf: Boolean): Boolean;
 begin
-  Result := EvalContainerPrelude(AElement, ASheets, AMediaContext, APrelude);
+  Result := EvalContainerPrelude(AElement, ASheets, AMediaContext, APrelude, AIncludeSelf, nil);
 end;
 
 class function TGpCss.ContainerSizeFor(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
-  const AMediaContext: TGpMediaContext; out AWidth, AHeight: Double): Boolean;
+  const AMediaContext: TGpMediaContext; out AWidth, AHeight: Double; const AIncludeSelf: Boolean;
+  const AStyleProvider: TGpQueryStyleProvider): Boolean;
 var
   CStyle: TGpCssComputedStyle;
   CType: string;
+  Unused, BlockSize: Double;
 begin
-  Result := FindQueryContainer(AElement, ASheets, AMediaContext, '', CStyle, AWidth, AHeight, CType);
+  Result := FindQueryContainer(AElement, ASheets, AMediaContext, '', AIncludeSelf, True, False,
+    CStyle, AWidth, AHeight, CType, AStyleProvider);
+  if not Result then
+    AWidth := AMediaContext.Width;
+  if CType <> 'size' then
+  begin
+    if FindQueryContainer(AElement, ASheets, AMediaContext, '', AIncludeSelf, False, True,
+      CStyle, Unused, BlockSize, CType, AStyleProvider) then
+      AHeight := BlockSize
+    else
+      AHeight := AMediaContext.Height;
+  end;
 end;
 
 class function TGpCss.GetComputedStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
@@ -9652,17 +9849,21 @@ begin
   Result := GetComputedStyleCtxPseudo(AElement, ASheets, AMediaContext, '');
 end;
 
-class function TGpCss.GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string): TGpCssComputedStyle;
+class function TGpCss.GetComputedStyleCtxPseudo(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const APseudo: string; const AStyleProvider: TGpQueryStyleProvider): TGpCssComputedStyle;
 begin
-  Result := GetComputedStyleCtxPseudoMode(AElement, ASheets, AMediaContext, APseudo, False);
+  Result := GetComputedStyleCtxPseudoMode(AElement, ASheets, AMediaContext, APseudo, False, AStyleProvider);
 end;
 
-class function TGpCss.GetStartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpCssComputedStyle;
+class function TGpCss.GetStartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const AStyleProvider: TGpQueryStyleProvider): TGpCssComputedStyle;
 begin
-  Result := GetComputedStyleCtxPseudoMode(AElement, ASheets, AMediaContext, '', True);
+  Result := GetComputedStyleCtxPseudoMode(AElement, ASheets, AMediaContext, '', True, AStyleProvider);
 end;
 
-class function TGpCss.GetComputedStyleCtxPseudoMode(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext; const APseudo: string; const AStartingOnly: Boolean): TGpCssComputedStyle;
+class function TGpCss.GetComputedStyleCtxPseudoMode(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const AMediaContext: TGpMediaContext; const APseudo: string; const AStartingOnly: Boolean;
+  const AStyleProvider: TGpQueryStyleProvider): TGpCssComputedStyle;
 var
   Cands: TArray<TGpCssCandidate>;
   CandCount: Integer;
@@ -9787,22 +9988,8 @@ begin
     if I = PreviousRule then
       Continue;
     PreviousRule := I;
-    // @starting-style rules feed only the starting cascade (35.f);
-    // @container rules evaluate per element (35.c) — while computing a
-    // container ancestor's own style they are skipped (guard).
     if Flat[I].IsStarting <> AStartingOnly then
       Continue;
-    if Length(Flat[I].ContainerPreludes) > 0 then
-    begin
-      if GContainerEvalDepth > 0 then
-        Continue;
-      var ContainerOk := True;
-      for var CI := 0 to High(Flat[I].ContainerPreludes) do
-        if not EvalContainerPrelude(AElement, ASheets, AMediaContext, Flat[I].ContainerPreludes[CI]) then
-          ContainerOk := False;
-      if not ContainerOk then
-        Continue;
-    end;
     StyleRule := Flat[I].Rule;
     var FlatSelectors := FlatRuleSelectors(Flat[I]);
     if Length(FlatSelectors) = 0 then
@@ -9839,6 +10026,15 @@ begin
         Continue;
       if TGpCss.MatchesComplexScope(AElement, Sel, CascadeScope) then
       begin
+        var ContainerOk := True;
+        for var Prelude in Flat[I].ContainerPreludes do
+          if not EvalContainerPrelude(AElement, ASheets, AMediaContext, Prelude, PseudoName <> '', AStyleProvider) then
+          begin
+            ContainerOk := False;
+            Break;
+          end;
+        if not ContainerOk then
+          Break;
         Spec := TGpCss.SpecificityOf(Sel);
         for var D := 0 to High(FlatDecls) do
         begin
@@ -10119,7 +10315,7 @@ var
 const
   BorderStyleKw = 'none,hidden,dotted,dashed,solid,double,groove,ridge,inset,outset';
   OverflowKw = 'visible,hidden,scroll,auto,clip';
-  AlignKw = 'normal,stretch,baseline,center,start,end,flex-start,flex-end,space-between,space-around,space-evenly,self-start,self-end';
+  AlignKw = 'normal,stretch,baseline,first baseline,last baseline,center,start,end,flex-start,flex-end,space-between,space-around,space-evenly,self-start,self-end';
   BoxKw = 'border-box,padding-box,content-box';
 
 begin
@@ -10162,7 +10358,7 @@ begin
   Add('left', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
   Add('float', 'none', gpCssPropKeyword, False, False, False, True, 'none,left,right,inline-start,inline-end');
   Add('clear', 'none', gpCssPropKeyword, False, False, False, True, 'none,left,right,both,inline-start,inline-end');
-  Add('width', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
+  Add('width', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto,min-content,max-content,fit-content');
   Add('height', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
   Add('min-width', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
   Add('max-width', 'none', gpCssPropLengthPctAuto, False, True, True, True, 'none,auto');
@@ -10302,11 +10498,18 @@ begin
   Add('grid', '', gpCssPropAny, False, False, False, False);
   Add('grid-template-columns', 'none', gpCssPropAny, False, True, True, True);
   Add('grid-template-rows', 'none', gpCssPropAny, False, True, True, True);
+  Add('grid-template-areas', 'none', gpCssPropAny, False, False, True, True);
+  Add('grid-auto-columns', 'auto', gpCssPropAny, False, True, True, True);
+  Add('grid-auto-rows', 'auto', gpCssPropAny, False, True, True, True);
   Add('grid-column', 'auto', gpCssPropAny, False, False, True, True);
   Add('grid-row', 'auto', gpCssPropAny, False, False, True, True);
   Add('grid-area', 'auto', gpCssPropAny, False, False, False, False);
   Add('grid-template', '', gpCssPropAny, False, False, False, False);
-  Add('grid-auto-flow', 'row', gpCssPropKeyword, False, False, False, True, 'row,column,row dense,column dense,dense');
+  Add('grid-row-start', 'auto', gpCssPropAny, False, False, True, True);
+  Add('grid-row-end', 'auto', gpCssPropAny, False, False, True, True);
+  Add('grid-column-start', 'auto', gpCssPropAny, False, False, True, True);
+  Add('grid-column-end', 'auto', gpCssPropAny, False, False, True, True);
+  Add('grid-auto-flow', 'row', gpCssPropKeyword, False, False, True, True, 'row,column,row dense,column dense,dense,dense row,dense column');
   // container queries (35.c)
   Add('container-type', 'normal', gpCssPropKeyword, False, False, False, True, 'normal,size,inline-size');
   Add('container-name', 'none', gpCssPropString, False, False, False, True);
@@ -10320,6 +10523,10 @@ begin
   Add('column-count', 'auto', gpCssPropInteger, False, False, True, True, 'auto');
   Add('column-width', 'auto', gpCssPropLength, False, False, True, True, 'auto');
   Add('column-span', 'none', gpCssPropKeyword, False, False, False, True, 'none,all');
+  Add('column-fill', 'balance', gpCssPropKeyword, False, False, True, True, 'auto,balance,balance-all');
+  Add('break-before', 'auto', gpCssPropKeyword, False, False, True, True, 'auto,avoid,column,avoid-column');
+  Add('break-after', 'auto', gpCssPropKeyword, False, False, True, True, 'auto,avoid,column,avoid-column');
+  Add('break-inside', 'auto', gpCssPropKeyword, False, False, True, True, 'auto,avoid,avoid-column');
   Add('column-rule-width', 'medium', gpCssPropLength, False, True, False, True, 'thin,medium,thick');
   Add('column-rule-style', 'none', gpCssPropKeyword, False, False, False, True, BorderStyleKw);
   Add('column-rule-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');

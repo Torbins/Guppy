@@ -539,7 +539,6 @@ procedure CollectBoxRects(ABox: TGpBox; AElement: TGpElement;
   var ARects: TArray<TGpRectF>; const AScroll: TGpScroll);
 var
   I: Integer;
-  R: TGpRectF;
   C: TGpBox;
 begin
   if ABox = nil then
@@ -549,9 +548,18 @@ begin
     Scroll := Default(TGpScroll);
   if EffectiveBoxElement(ABox) = AElement then
   begin
-    R := ABox.Rect.Offset(-Scroll.Left, -Scroll.Top);
-    SetLength(ARects, Length(ARects) + 1);
-    ARects[High(ARects)] := R;
+    var Fragments := ABox.BoxFragments;
+    if Length(Fragments) = 0 then
+    begin
+      SetLength(ARects, Length(ARects) + 1);
+      ARects[High(ARects)] := ABox.Rect.Offset(-Scroll.Left, -Scroll.Top);
+    end
+    else
+      for var Fragment in Fragments do
+      begin
+        SetLength(ARects, Length(ARects) + 1);
+        ARects[High(ARects)] := Fragment.Rect.Offset(-Scroll.Left, -Scroll.Top);
+      end;
   end;
   for I := 0 to ABox.ChildCount - 1 do
   begin
@@ -1129,6 +1137,16 @@ begin
   if ABox.Kind = gpBoxFixed then
     Scroll := Default(TGpScroll);
   var Inside := ABox.Rect.Contains(AX + Scroll.Left, AY + Scroll.Top);
+  if Length(ABox.BoxFragments) > 0 then
+  begin
+    Inside := False;
+    for var Fragment in ABox.BoxFragments do
+      if Fragment.Rect.Contains(AX + Scroll.Left, AY + Scroll.Top) then
+      begin
+        Inside := True;
+        Break;
+      end;
+  end;
   if not Inside and (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) and
     ABox.ClipsOverflow then
     Exit;

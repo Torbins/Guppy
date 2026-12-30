@@ -225,7 +225,7 @@ type
     PercentOk: Boolean;
     ViewportW: Double;
     ViewportH: Double;
-    ContainerW: Double; // 35.c container units; 0 = no container
+    ContainerW: Double; // negative denotes an unavailable basis
     ContainerH: Double;
     PixelsAndPercentOnly: Boolean;
   end;
@@ -468,22 +468,22 @@ var
     end
     else if (UnitStr = 'cqw') or (UnitStr = 'cqi') then
     begin
-      if ACtx.ContainerW <= 0 then Failed := True
+      if ACtx.ContainerW < 0 then Failed := True
       else Result.V := Num * ACtx.ContainerW / 100;
     end
     else if (UnitStr = 'cqh') or (UnitStr = 'cqb') then
     begin
-      if ACtx.ContainerH <= 0 then Failed := True
+      if ACtx.ContainerH < 0 then Failed := True
       else Result.V := Num * ACtx.ContainerH / 100;
     end
     else if UnitStr = 'cqmin' then
     begin
-      if (ACtx.ContainerW <= 0) or (ACtx.ContainerH <= 0) then Failed := True
+      if (ACtx.ContainerW < 0) or (ACtx.ContainerH < 0) then Failed := True
       else Result.V := Num * Min(ACtx.ContainerW, ACtx.ContainerH) / 100;
     end
     else if UnitStr = 'cqmax' then
     begin
-      if (ACtx.ContainerW <= 0) or (ACtx.ContainerH <= 0) then Failed := True
+      if (ACtx.ContainerW < 0) or (ACtx.ContainerH < 0) then Failed := True
       else Result.V := Num * Max(ACtx.ContainerW, ACtx.ContainerH) / 100;
     end
     else if UnitStr = 'ch' then
@@ -635,7 +635,8 @@ begin
     Result := False;
 end;
 
-function FontSizeValueToPx(const AValue: string; const AParentPx, ARemPx, AW, AH: Double): Double;
+function FontSizeValueToPx(const AValue: string; const AParentPx, ARemPx, AW, AH: Double;
+  const AContainerW: Double = -1; const AContainerH: Double = -1): Double;
 var
   Ctx: TGpLengthContext;
   Number: TGpCssNumber;
@@ -650,6 +651,8 @@ begin
   Ctx.PercentOk := True;
   Ctx.ViewportW := AW;
   Ctx.ViewportH := AH;
+  Ctx.ContainerW := AContainerW;
+  Ctx.ContainerH := AContainerH;
   if TryEvalLengthExpr(AValue, Ctx, Number) then
     Result := Number.V;
 end;
@@ -1236,6 +1239,28 @@ begin
   Result := ComputedStyleFromCtxPseudo(AElement, ASheets, AMediaContext, OriginStyle, AElement <> nil, APseudo);
 end;
 
+function ComputedQueryStyle(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
+  const ACtx: TGpMediaContext; const AParent: TGpCssComputedStyle; const AHasParent: Boolean): TGpCssComputedStyle;
+var
+  ParentItems: TGpStyledPropertyList;
+  Items: TGpCssDeclarationList;
+begin
+  SetLength(ParentItems, AParent.Count);
+  for var I := 0 to High(ParentItems) do
+  begin
+    ParentItems[I].Name := AParent.Items[I].Name;
+    ParentItems[I].Value := AParent.Items[I].Value;
+  end;
+  var Style := TGpStyle.ComputedStyleFromCtx(AElement, ASheets, ACtx, TGpComputedStyle.Create(ParentItems), AHasParent);
+  SetLength(Items, Style.Count);
+  for var I := 0 to High(Items) do
+  begin
+    Items[I].Name := Style.Items[I].Name;
+    Items[I].Value := Style.Items[I].Value;
+  end;
+  Result := TGpCssComputedStyle.Create(Items);
+end;
+
 class function TGpStyle.StartingStyleCtx(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>; const AMediaContext: TGpMediaContext): TGpComputedStyle;
 var
   Base: TGpCssComputedStyle;
@@ -1245,7 +1270,7 @@ begin
   Items := nil;
   if AElement <> nil then
   begin
-    Base := TGpCss.GetStartingStyleCtx(AElement, ASheets, AMediaContext);
+  Base := TGpCss.GetStartingStyleCtx(AElement, ASheets, AMediaContext, ComputedQueryStyle);
     for I := 0 to Base.Count - 1 do
     begin
       SetLength(Items, Length(Items) + 1);
@@ -1364,12 +1389,20 @@ var
     Result := AValue;
     if not TGpCss.FindProperty(AName, Info) then
       Exit;
+    if (Info.Kind in [gpCssPropLength, gpCssPropLengthPct, gpCssPropLengthPctAuto]) and
+      not ContainerCacheDone and (Pos('cq', AsciiLower(AValue)) > 0) then
+    begin
+      ContainerCacheDone := True;
+      TGpCss.ContainerSizeFor(AElement, ASheets, AMediaContext, ContainerCacheW, ContainerCacheH,
+        APseudo <> '', ComputedQueryStyle);
+    end;
     if AName = 'font-size' then
     begin
       var RemPx: Double := 16;
       if Pos('rem', AsciiLower(AValue)) > 0 then
         RemPx := RemBasisPx;
-      Px := FontSizeValueToPx(AValue, ParentFontPx, RemPx, AMediaContext.Width, AMediaContext.Height);
+      Px := FontSizeValueToPx(AValue, ParentFontPx, RemPx, AMediaContext.Width, AMediaContext.Height,
+        ContainerCacheW, ContainerCacheH);
       if Px >= 0 then
       begin
         OwnFontPx := Px;
@@ -1382,18 +1415,13 @@ var
     case Info.Kind of
       gpCssPropLength, gpCssPropLengthPct, gpCssPropLengthPctAuto:
         begin
-          LV := AsciiLower(AValue);
+           LV := AsciiLower(AValue);
           Ctx.EmPx := OwnFontPx;
           // Resolving either basis can cascade styles on ancestors.
           if Pos('rem', LV) > 0 then
             Ctx.RemPx := RemBasisPx;
           Ctx.ViewportW := AMediaContext.Width;
           Ctx.ViewportH := AMediaContext.Height;
-          if (APseudo = '') and not ContainerCacheDone and (Pos('cq', LV) > 0) then
-          begin
-            ContainerCacheDone := True;
-            TGpCss.ContainerSizeFor(AElement, ASheets, AMediaContext, ContainerCacheW, ContainerCacheH);
-          end;
           Ctx.ContainerW := ContainerCacheW;
           Ctx.ContainerH := ContainerCacheH;
           if AName = 'line-height' then
@@ -1438,10 +1466,7 @@ begin
   if AElement = nil then
     Exit(TGpComputedStyle.Create(nil));
 
-  if APseudo <> '' then
-    Base := TGpCss.GetComputedStyleCtxPseudo(AElement, ASheets, AMediaContext, APseudo)
-  else
-    Base := TGpCss.GetComputedStyleCtx(AElement, ASheets, AMediaContext);
+  Base := TGpCss.GetComputedStyleCtxPseudo(AElement, ASheets, AMediaContext, APseudo, ComputedQueryStyle);
   Base := ExpandShorthands(Base);
 
   // Lookup maps for the passes below (freed before returning).
@@ -1600,8 +1625,8 @@ begin
   OwnFontPx := ParentFontPx;
   RemPxCache := -1;
   ContainerCacheDone := False;
-  ContainerCacheW := 0;
-  ContainerCacheH := 0;
+  ContainerCacheW := -1;
+  ContainerCacheH := -1;
   for I := 0 to High(Props) do
   begin
     var PName := Props[I].Name;

@@ -1831,49 +1831,57 @@ begin
       TotalM, HasTotal, nil);
     Exit; // shapes have no painted children (staged)
   end;
-  Radius := CornerRadiusOf(ABox.Style, ABox.Rect);
   Alpha := OpacityOf(ABox.Style);
   Grouped := Alpha < 1;
   if Grouped then
     AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
-  AppendStamped(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, ABox.Rect, Tag), TotalM, HasTotal, nil);
-  // 39.d box-shadows paint behind the background (outset; inset staged in painters)
-  Shadows := ParseShadows(ABox.Style, ABox.Rect);
-  for I := 0 to High(Shadows) do
-    AppendStamped(AOut, Shadows[I], TotalM, HasTotal, Radius);
-  // background-color: emit gpRenderBackground when set (not transparent/empty)
-  if (ABox.Style.HasProperty('background-color')) then
+  var Fragments := ABox.BoxFragments;
+  if Length(Fragments) = 0 then
   begin
-    Bg := Trim(ABox.Style.GetPropertyValue('background-color'));
+    SetLength(Fragments, 1);
+    Fragments[0].Rect := ABox.Rect;
+    Fragments[0].BlockStart := True;
+    Fragments[0].BlockEnd := True;
+  end;
+  Bg := Trim(ABox.Style.GetPropertyValue('background-color'));
+  for var Fragment in Fragments do
+  begin
+    var R := Fragment.Rect;
+    Radius := CornerRadiusOf(ABox.Style, R);
+    if Length(Radius) = 4 then
+    begin
+      if not Fragment.BlockStart then
+      begin
+        Radius[0] := 0;
+        Radius[1] := 0;
+      end;
+      if not Fragment.BlockEnd then
+      begin
+        Radius[2] := 0;
+        Radius[3] := 0;
+      end;
+    end;
+    AppendStamped(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, R, Tag), TotalM, HasTotal, nil);
+    Shadows := ParseShadows(ABox.Style, R);
+    for I := 0 to High(Shadows) do
+      AppendStamped(AOut, Shadows[I], TotalM, HasTotal, Radius);
     if (Bg <> '') and (AsciiLowerLocal(Bg) <> 'transparent') then
-      AppendStamped(AOut, TGpRenderItem.CreateBackground(ABox.Kind, ABox.Rect, Tag, Bg),
+      AppendStamped(AOut, TGpRenderItem.CreateBackground(ABox.Kind, R, Tag, Bg), TotalM, HasTotal, Radius);
+    if AnyBorder(ABox.Style) then
+    begin
+      var Widths: TArray<Double> := [BorderSideWidth(ABox.Style, 'top'), BorderSideWidth(ABox.Style, 'right'),
+        BorderSideWidth(ABox.Style, 'bottom'), BorderSideWidth(ABox.Style, 'left')];
+      if not Fragment.BlockStart then Widths[0] := 0;
+      if not Fragment.BlockEnd then Widths[2] := 0;
+      var Colors: TArray<string> := [BorderSideColor(ABox.Style, 'top'), BorderSideColor(ABox.Style, 'right'),
+        BorderSideColor(ABox.Style, 'bottom'), BorderSideColor(ABox.Style, 'left')];
+      var Styles: TArray<string> := [BorderSideStyle(ABox.Style, 'top'), BorderSideStyle(ABox.Style, 'right'),
+        BorderSideStyle(ABox.Style, 'bottom'), BorderSideStyle(ABox.Style, 'left')];
+      AppendStamped(AOut, TGpRenderItem.CreateBorder(ABox.Kind, R, Tag, Colors[3], Widths, Colors, Styles),
         TotalM, HasTotal, Radius);
+    end;
   end;
-  // 39.a border: emit gpRenderBorder with per-side widths/colors/styles
-  // (top,right,bottom,left; currentColor resolved; Color = left color)
-  if AnyBorder(ABox.Style) then
-  begin
-    var Widths: TArray<Double>;
-    var Colors: TArray<string>;
-    var Styles: TArray<string>;
-    SetLength(Widths, 4);
-    SetLength(Colors, 4);
-    SetLength(Styles, 4);
-    Widths[0] := BorderSideWidth(ABox.Style, 'top');
-    Widths[1] := BorderSideWidth(ABox.Style, 'right');
-    Widths[2] := BorderSideWidth(ABox.Style, 'bottom');
-    Widths[3] := BorderSideWidth(ABox.Style, 'left');
-    Colors[0] := BorderSideColor(ABox.Style, 'top');
-    Colors[1] := BorderSideColor(ABox.Style, 'right');
-    Colors[2] := BorderSideColor(ABox.Style, 'bottom');
-    Colors[3] := BorderSideColor(ABox.Style, 'left');
-    Styles[0] := BorderSideStyle(ABox.Style, 'top');
-    Styles[1] := BorderSideStyle(ABox.Style, 'right');
-    Styles[2] := BorderSideStyle(ABox.Style, 'bottom');
-    Styles[3] := BorderSideStyle(ABox.Style, 'left');
-    AppendStamped(AOut, TGpRenderItem.CreateBorder(ABox.Kind, ABox.Rect, Tag, Colors[3], Widths, Colors, Styles),
-      TotalM, HasTotal, Radius);
-  end;
+  Radius := CornerRadiusOf(ABox.Style, ABox.Rect);
   // 39.c image: <img> replaced boxes paint their content rect
   if Tag = 'img' then
   begin
@@ -1895,6 +1903,16 @@ begin
   Clipped := not UsesViewportOverflow and ABox.ClipsOverflow;
   if Clipped then
     AppendStamped(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox)), TotalM, HasTotal, Radius);
+  if Length(ABox.ColumnRules) > 0 then
+  begin
+    var Style := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('column-rule-style')));
+    var Color := Trim(ABox.Style.GetPropertyValue('column-rule-color'));
+    if (Color = '') or SameText(Color, 'currentcolor') or SameText(Color, 'canvastext') then
+      Color := ResolveCurrentColor(ABox.Style);
+    for var Rule in ABox.ColumnRules do
+      AppendStamped(AOut, TGpRenderItem.CreateBorder(ABox.Kind, Rule, Tag, Color,
+        [0, 0, 0, Rule.Width], ['', '', '', Color], ['', '', '', Style]), TotalM, HasTotal, nil);
+  end;
   if Assigned(AFrameSource) and ((Tag = 'iframe') or (Tag = 'frame')) then
     CollectFrame(ABox, AOut, TotalM, HasTotal, AFrameSource);
   // 39.d stacking categories among children (stable): neg-z, block, float,
