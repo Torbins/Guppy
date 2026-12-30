@@ -208,6 +208,7 @@ begin
     end;
   FHost.InstallOn(FContext);
   FViewport := TGpViewport.Create(AWidthCss, AHeightCss);
+  FViewport.BeforeLayout := FContext.RefreshSvgResources;
   FViewport.OnScroll := RequestRepaint;
   FContext.OnDocumentChange := FollowDocument;
   FContext.OnFrameChange := FrameChanged;

@@ -53,7 +53,7 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Math, Gp.Color, Gp.Svg.Geometry;
+  System.SysUtils, System.Math, Gp.Color, Gp.Css, Gp.Svg.Geometry;
 
 constructor TGpSvgScene.Create(const AItems: TArray<TGpRenderItem>; AWidth, AHeight: Integer);
 begin
@@ -141,7 +141,7 @@ var
   function Attr(const Name, DefaultValue: string): string;
   begin
     for var Element in Chain do
-      if Element.GetAttribute(Name, Result) then
+      if Element.GetAttribute(Name, Result) and (Trim(Result) <> '') then
         Exit(Trim(Result));
     Result := DefaultValue;
   end;
@@ -183,15 +183,12 @@ begin
     Exit(ResolveCurrentColor(ABox.Style));
   if not SameText(Copy(Result, 1, 4), 'url(') then
     Exit;
-  var Close := Pos(')', Result);
-  if Close = 0 then
+  var Ref, Fallback: string;
+  if not TGpCss.TryReadUrl(Result, Ref, Fallback) then
     Exit('none');
-  var Ref := Trim(Copy(Result, 5, Close - 5));
-  Result := Trim(Copy(Result, Close + 1, MaxInt));
+  Result := Fallback;
   if SameText(Result, 'currentcolor') then
     Result := ResolveCurrentColor(ABox.Style);
-  if (Length(Ref) >= 2) and CharInSet(Ref[1], ['''', '"']) and (Ref[1] = Ref[Length(Ref)]) then
-    Ref := Copy(Ref, 2, Length(Ref) - 2);
   Doc := ABox.Element.OwnerDocument;
   if Doc = nil then
     Exit;
@@ -328,15 +325,9 @@ var
 
 begin
   Result := False;
-  var Text := Trim(Paint);
-  if not SameText(Copy(Text, 1, 4), 'url(') then
+  var Ref, Fallback: string;
+  if not TGpCss.TryReadUrl(Paint, Ref, Fallback) then
     Exit;
-  var Close := Pos(')', Text);
-  if Close < 5 then
-    Exit;
-  var Ref := Trim(Copy(Text, 5, Close - 5));
-  if (Length(Ref) >= 2) and CharInSet(Ref[1], ['"', '''']) then
-    Ref := Ref.DeQuotedString(Ref[1]);
   var Pattern := GpSvgReference(Box.Element, Ref);
   var Content: TGpElement := nil;
   var ViewBox, Basis: TGpLayoutRect;

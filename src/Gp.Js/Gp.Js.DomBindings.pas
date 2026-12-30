@@ -154,6 +154,15 @@ type
   TNodeHolder = class(TGpJsInternalData)
   public
     Node: TGpNode;
+    SvgClassName, SvgHref: TGpWeak<IGpJsObject>;
+  end;
+
+  TSvgAnimatedStringHolder = class(TGpJsTracedInternalData)
+  public
+    Element: TGpJsValue;
+    Attribute: string;
+    procedure TraceGC(const ATracer: IGpJsGCTracer); override;
+    procedure ClearGCRefs; override;
   end;
 
   TEventTargetHolder = class(TGpJsInternalData)
@@ -310,6 +319,7 @@ type
     FNodeProto: IGpJsObject;
     FElementProto: IGpJsObject;
     FHTMLElementProto: IGpJsObject;
+    FSvgPrototypes: TDictionary<string, IGpJsObject>;
     FDocumentProto: IGpJsObject;
     FTextProto: IGpJsObject;
     FFragProto: IGpJsObject;
@@ -445,6 +455,8 @@ type
     procedure BuildClassListMethods;
     procedure BuildStyleMethods;
     procedure BuildPrototypes;
+    procedure BuildSvgPrototypes(const AObjectPrototype: IGpJsObject);
+    function SvgAnimatedStringFor(const AAttribute: string): TGpJsNativeFunc;
     procedure BuildSingletons;
     procedure InstallGlobals;
     procedure MirrorGlobal(const AName: string; const AValue: TGpJsValue;
@@ -760,6 +772,7 @@ begin
   Shutdown;
   FCache.Free;
   FCustomDefs.Free;
+  FSvgPrototypes.Free;
   inherited Destroy;
 end;
 
@@ -799,6 +812,9 @@ begin
       ATracer.VisitValue(S);
   for I := 0 to High(FHistoryStates) do
     ATracer.VisitValue(FHistoryStates[I]);
+  if FSvgPrototypes <> nil then
+    for var Proto in FSvgPrototypes.Values do
+      ATracer.VisitValue(TGpJsValue.MakeObject(Proto));
 end;
 
 procedure TGpJsDomBindingState.ClearGCEdges;
@@ -808,6 +824,8 @@ begin
   FWhenDefined := nil;
   if FCustomDefs <> nil then
     FCustomDefs.Clear;
+  if FSvgPrototypes <> nil then
+    FSvgPrototypes.Clear;
 end;
 
 function TGpJsDomBindingState.Builtins: TGpJsBuiltins;
@@ -1152,8 +1170,26 @@ begin
     Proto := FShadowProto
   else if ANode is TGpDocument then
     Proto := FDocumentProto
+  else if ANode is TGpSvgElement then
+  begin
+    var Tag := TGpSvgElement(ANode).LocalName;
+    var Name := UpperCase(Copy(Tag, 1, 1)) + Copy(Tag, 2, MaxInt);
+    if Tag = 'svg' then
+      Name := 'SVG'
+    else if Tag = 'tspan' then
+      Name := 'TSpan'
+    else if Tag.StartsWith('fe') then
+      Name := 'FE' + Copy(Tag, 3, MaxInt);
+    if not FSvgPrototypes.TryGetValue('SVG' + Name + 'Element', Proto) then
+      Proto := FSvgPrototypes['SVGElement'];
+  end
   else if ANode is TGpElement then
-    Proto := FElementProto
+  begin
+    if TGpElement(ANode).NamespaceURI = 'http://www.w3.org/1999/xhtml' then
+      Proto := FHTMLElementProto
+    else
+      Proto := FElementProto;
+  end
   else if ANode is TGpAttr then
     Proto := FAttrProto
   else if ANode is TGpText then
@@ -1712,7 +1748,19 @@ begin
     else if N = 'offsetWidth' then
       AResult := TGpJsValue.MakeNumber(El.OffsetWidth)
     else if N = 'offsetHeight' then
-      AResult := TGpJsValue.MakeNumber(El.OffsetHeight);
+      AResult := TGpJsValue.MakeNumber(El.OffsetHeight)
+    else if N = 'ownerSVGElement' then
+    begin
+      if not (El is TGpSvgElement) then
+        Exit(ThrowNamed('TypeError', 'Illegal invocation'));
+      AResult := WrapNode(TGpSvgElement(El).OwnerSVGElement);
+    end
+    else if N = 'viewportElement' then
+    begin
+      if not (El is TGpSvgElement) then
+        Exit(ThrowNamed('TypeError', 'Illegal invocation'));
+      AResult := WrapNode(TGpSvgElement(El).ViewportElement);
+    end;
   end;
 end;
 
@@ -3042,6 +3090,122 @@ end;
 
 { ---- prototypes ---- }
 
+procedure TSvgAnimatedStringHolder.TraceGC(const ATracer: IGpJsGCTracer);
+begin
+  ATracer.VisitValue(Element);
+end;
+
+procedure TSvgAnimatedStringHolder.ClearGCRefs;
+begin
+  Element := TGpJsValue.MakeUndefined;
+end;
+
+function TGpJsDomBindingState.SvgAnimatedStringFor(const AAttribute: string): TGpJsNativeFunc;
+begin
+  Result := function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+    out AResult: TGpJsValue): Boolean
+  begin
+    AResult := TGpJsValue.MakeUndefined;
+    var Data := DataOf(AThis);
+    if not (Data is TNodeHolder) or not (TNodeHolder(Data).Node is TGpSvgElement) or FDisposed then
+      Exit(ThrowNamed('TypeError', 'Illegal invocation'));
+    var Node := TNodeHolder(Data);
+    var Obj: IGpJsObject;
+    if AAttribute = 'href' then
+      Node.SvgHref.TryGet(Obj)
+    else
+      Node.SvgClassName.TryGet(Obj);
+    if Obj = nil then
+    begin
+      Obj := NewObj(FSvgPrototypes['SVGAnimatedString']);
+      var Holder := TSvgAnimatedStringHolder.Create;
+      Holder.Element := AThis;
+      Holder.Attribute := AAttribute;
+      Obj.SetInternalData(Holder);
+      if AAttribute = 'href' then
+        Node.SvgHref.Reset(Obj)
+      else
+        Node.SvgClassName.Reset(Obj);
+    end;
+    AResult := TGpJsValue.MakeObject(Obj);
+    Result := True;
+  end;
+end;
+
+procedure TGpJsDomBindingState.BuildSvgPrototypes(const AObjectPrototype: IGpJsObject);
+var
+  BaseValue: TGpJsNativeFunc;
+  Animated, Element, Graphics, Geometry, TextContent, TextPositioning, Gradient: IGpJsObject;
+begin
+  FSvgPrototypes := TDictionary<string, IGpJsObject>.Create;
+  Animated := NewObj(AObjectPrototype);
+  Element := NewObj(FElementProto);
+  Graphics := NewObj(Element);
+  Geometry := NewObj(Graphics);
+  TextContent := NewObj(Graphics);
+  TextPositioning := NewObj(TextContent);
+  Gradient := NewObj(Element);
+  FSvgPrototypes.Add('SVGAnimatedString', Animated);
+  FSvgPrototypes.Add('SVGElement', Element);
+  FSvgPrototypes.Add('SVGGraphicsElement', Graphics);
+  FSvgPrototypes.Add('SVGGeometryElement', Geometry);
+  FSvgPrototypes.Add('SVGTextContentElement', TextContent);
+  FSvgPrototypes.Add('SVGTextPositioningElement', TextPositioning);
+  FSvgPrototypes.Add('SVGGradientElement', Gradient);
+  for var Name in ['A', 'G', 'SVG', 'Use', 'Image', 'ForeignObject', 'Symbol', 'Switch', 'Defs'] do
+    FSvgPrototypes.Add('SVG' + Name + 'Element', NewObj(Graphics));
+  for var Name in ['Rect', 'Circle', 'Ellipse', 'Line', 'Path', 'Polygon', 'Polyline'] do
+    FSvgPrototypes.Add('SVG' + Name + 'Element', NewObj(Geometry));
+  for var Name in ['ClipPath', 'Filter', 'Mask', 'Marker', 'Pattern', 'Stop', 'FEGaussianBlur', 'FEOffset',
+    'FEFlood', 'FEColorMatrix', 'FEComponentTransfer', 'FEBlend', 'FEComposite', 'FEMerge', 'FEMergeNode',
+    'FEMorphology', 'FEDropShadow', 'FETile', 'FEDisplacementMap', 'FEConvolveMatrix'] do
+    FSvgPrototypes.Add('SVG' + Name + 'Element', NewObj(Element));
+  for var Name in ['LinearGradient', 'RadialGradient'] do
+    FSvgPrototypes.Add('SVG' + Name + 'Element', NewObj(Gradient));
+  FSvgPrototypes.Add('SVGTextElement', NewObj(TextPositioning));
+  FSvgPrototypes.Add('SVGTSpanElement', NewObj(TextPositioning));
+  FSvgPrototypes.Add('SVGTextPathElement', NewObj(TextContent));
+  DefGetter(Element, 'ownerSVGElement', ElementGetterFor('ownerSVGElement'));
+  DefGetter(Element, 'viewportElement', ElementGetterFor('viewportElement'));
+  DefGetter(Element, 'className', SvgAnimatedStringFor('class'));
+  for var Name in ['SVGAElement', 'SVGUseElement', 'SVGImageElement', 'SVGTextPathElement',
+    'SVGGradientElement', 'SVGPatternElement'] do
+    DefGetter(FSvgPrototypes[Name], 'href', SvgAnimatedStringFor('href'));
+
+  BaseValue := function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+    out AResult: TGpJsValue): Boolean
+  begin
+    AResult := TGpJsValue.MakeUndefined;
+    var Data := DataOf(AThis);
+    var El: TGpElement;
+    if not (Data is TSvgAnimatedStringHolder) or
+      not ElementOf(TSvgAnimatedStringHolder(Data).Element, El) then
+      Exit(ThrowNamed('TypeError', 'Illegal invocation'));
+    var Attr := TSvgAnimatedStringHolder(Data).Attribute;
+    var Value: string;
+    if not El.GetAttribute(Attr, Value) and (Attr = 'href') then
+      Value := El.GetAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    AResult := TGpJsValue.MakeString(Value);
+    Result := True;
+  end;
+  DefGetter(Animated, 'animVal', BaseValue);
+  DefGetterSetter(Animated, 'baseVal', BaseValue,
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>;
+      out AResult: TGpJsValue): Boolean
+    begin
+      AResult := TGpJsValue.MakeUndefined;
+      var Data := DataOf(AThis);
+      var El: TGpElement;
+      if not (Data is TSvgAnimatedStringHolder) or
+        not ElementOf(TSvgAnimatedStringHolder(Data).Element, El) then
+        Exit(ThrowNamed('TypeError', 'Illegal invocation'));
+      var Value: string;
+      Result := StrArg(AArgs, 0, Value);
+      if Result then
+        El.SetAttribute(TSvgAnimatedStringHolder(Data).Attribute, Value);
+    end);
+end;
+
 procedure TGpJsDomBindingState.BuildPrototypes;
 var
   ObjProto: IGpJsObject;
@@ -3051,8 +3215,9 @@ var
 begin
   ObjProto := Builtins.ObjectPrototype;
   FNodeProto := NewObj(ObjProto);
-  FHTMLElementProto := NewObj(FNodeProto);
-  FElementProto := NewObj(FHTMLElementProto);
+  FElementProto := NewObj(FNodeProto);
+  FHTMLElementProto := NewObj(FElementProto);
+  BuildSvgPrototypes(ObjProto);
   FDocumentProto := NewObj(FNodeProto);
   FTextProto := NewObj(FNodeProto);
   FFragProto := NewObj(FNodeProto);
@@ -5821,6 +5986,23 @@ begin
     FHTMLElementProto);
   MirrorGlobal('HTMLElement', TGpJsValue.MakeObject(CtorObj),
     True, False, True);
+  for var Svg in FSvgPrototypes do
+  begin
+    CtorObj := MakeCtor(Svg.Key, Illegal(Svg.Key), 0, Svg.Value);
+    MirrorGlobal(Svg.Key, TGpJsValue.MakeObject(CtorObj), True, False, True);
+  end;
+  for var Svg in FSvgPrototypes do
+  begin
+    var ChildCtor, ParentCtor: TGpJsValue;
+    var Parent := Svg.Value.Prototype;
+    if (Parent <> nil) and Parent.TryGetOwnValue('constructor', ParentCtor) and
+      Svg.Value.TryGetOwnValue('constructor', ChildCtor) and TryAsObj(ChildCtor, CtorObj) then
+    begin
+      var ParentObj: IGpJsObject;
+      if (Svg.Key <> 'SVGAnimatedString') and TryAsObj(ParentCtor, ParentObj) then
+        CtorObj.TrySetPrototype(ParentObj);
+    end;
+  end;
   CtorObj := MakeCtor('Document', Illegal('Document'), 0, FDocumentProto);
   MirrorGlobal('Document', TGpJsValue.MakeObject(CtorObj), True, False, True);
 

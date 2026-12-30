@@ -247,8 +247,10 @@ begin
   ReportMemoryLeaksOnShutdown := True;
   Doc := TGpDocument.Parse(
     '<!doctype html><html><head><title>T46</title></head><body>' +
-    '<div id="app" class="a"><p id="txt">hello</p><span>x</span></div>' +
-    '</body></html>');
+     '<div id="app" class="a"><p id="txt">hello</p><span>x</span></div>' +
+     '<svg id="svg"><g id="svg-group"><rect id="svg-rect" class="old"/>' +
+     '<use id="svg-use" xlink:href="#svg-rect"/></g></svg>' +
+     '</body></html>');
   Doc.URL := 'https://example.test/page?x=1#top';
   Realm := TGpJsRealm.Create;
   Bindings := TGpJsDomBindings.Create(Realm, Doc, FetchHandler);
@@ -276,6 +278,26 @@ begin
     CheckBool('document.body instanceof Node', True, 'body instanceof Node');
     CheckBool('document.body instanceof HTMLElement', True,
       'body instanceof HTMLElement');
+    CheckBool('document.querySelector("#svg") instanceof SVGSVGElement && ' +
+      'document.querySelector("#svg-group") instanceof SVGGraphicsElement && ' +
+      'document.querySelector("#svg-rect") instanceof SVGGeometryElement && ' +
+      '!(document.querySelector("#svg-rect") instanceof HTMLElement)', True, 'SVG prototype hierarchy');
+    CheckBool('Object.getPrototypeOf(SVGRectElement) === SVGGeometryElement && ' +
+      'Object.getPrototypeOf(SVGElement) === Element', True, 'SVG interface constructor inheritance');
+    CheckBool('document.querySelector("#svg-rect").ownerSVGElement === document.querySelector("#svg") && ' +
+      'document.querySelector("#svg-rect").viewportElement === document.querySelector("#svg") && ' +
+      'document.querySelector("#svg").ownerSVGElement === null', True, 'SVG viewport ownership');
+    CheckBool('document.createElementNS("http://www.w3.org/2000/svg", "s:rect") instanceof SVGRectElement && ' +
+      'document.querySelector("#svg-rect").cloneNode() instanceof SVGRectElement', True, 'SVG factory and cloning');
+    CheckBool('(function(){var svgUse = document.querySelector("#svg-use"); var svgHref = svgUse.href; ' +
+      'return svgHref === svgUse.href && svgHref instanceof SVGAnimatedString && svgHref.baseVal === "#svg-rect";})()',
+      True, 'SVG href reflects XLink with stable wrapper identity');
+    CheckBool('(function(){var svgUse = document.querySelector("#svg-use"); var svgHref = svgUse.href; ' +
+      'svgHref.baseVal = "#other"; return svgUse.getAttribute("href") === "#other" && svgHref.animVal === "#other";})()',
+      True, 'SVG animated href mutates the presentation attribute');
+    CheckBool('(function(){var svgRect = document.querySelector("#svg-rect"); var svgClass = svgRect.className; ' +
+      'svgRect.setAttribute("class", "new"); return svgClass.baseVal === "new" && svgClass === svgRect.className;})()',
+      True, 'SVG className stays live');
     CheckBool('document instanceof Node', True, 'document instanceof Node');
     CheckBool('document.documentElement === document.querySelector(''html'')',
       True, 'documentElement identity');

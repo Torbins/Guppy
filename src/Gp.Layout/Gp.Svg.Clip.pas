@@ -39,7 +39,7 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Math, System.StrUtils, Gp.Svg.Geometry, Gp.Svg.BoxGeometry;
+  System.SysUtils, System.Math, System.StrUtils, Gp.Css, Gp.Svg.Geometry, Gp.Svg.BoxGeometry;
 
 const
   SvgNamespace = 'http://www.w3.org/2000/svg';
@@ -175,15 +175,9 @@ begin
   Result := nil;
   if (AElement = nil) or (AElement.NamespaceURI <> SvgNamespace) then
     Exit;
-  var Text := Trim(AValue);
-  if not SameText(Copy(Text, 1, 4), 'url(') then
+  var Ref, Rest: string;
+  if not TGpCss.TryReadUrl(AValue, Ref, Rest) or (Rest <> '') then
     Exit;
-  var Close := LastDelimiter(')', Text);
-  if (Close <= 5) or (Close <> Length(Text)) then
-    Exit;
-  var Ref := Trim(Copy(Text, 5, Close - 5));
-  if (Length(Ref) >= 2) and CharInSet(Ref[1], ['"', '''']) then
-    Ref := Ref.DeQuotedString(Ref[1]);
   var Target := GpSvgReference(AElement, Ref);
   if (Target <> nil) and (Target.NamespaceURI = SvgNamespace) and SameText(Target.LocalName, ATag) then
     Result := Target;
@@ -197,9 +191,9 @@ begin
   if (ABox.Kind = gpBoxNone) or ABox.IsSvgMarkerInstance or ABox.IsSvgMarkerTemplate then
     Exit;
   var Tag := TGpSvgGeometry.ElemTagLower(ABox.Element);
-  if not ARoot and not (ABox.IsSvgTextRun or ABox.SvgUseViewport or
+  if not ARoot and not (ABox.IsSvgTextRun or
     MatchText(Tag, ['rect', 'circle', 'ellipse', 'line', 'path', 'polygon', 'polyline',
-      'use', 'text', 'tspan', 'textpath', 'g', 'a', 'switch', 'svg'])) then
+      'use', 'text', 'tspan', 'textpath'])) then
     Exit;
   var Node := TGpSvgClipNode.Create;
   Result := Node;

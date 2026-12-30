@@ -22,7 +22,8 @@ Attributed material:
 - Conformance test data in tests/WebPlatform/data/ (data only; not compiled or
   linked; unmodified copies). Source, upstream commit and per-file licenses:
   tests/WebPlatform/data/README.md.
-  - web-platform-tests: urltestdata.json, tree-construction README.
+  - web-platform-tests: urltestdata.json, tree-construction README, and SVG
+    reftests and crash fixtures under tests/WebPlatform/data/svg-reftests/.
     Copyright (c) web-platform-tests contributors. 3-Clause BSD License;
     full text in tests/WebPlatform/data/LICENSE-wpt.md.
   - html5lib-tests tree-construction *.dat (via web-platform-tests).

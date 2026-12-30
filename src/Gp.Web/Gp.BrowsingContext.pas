@@ -183,6 +183,8 @@ type
       FLoadChunkSize: Integer;
       FInheritedOrigin: TGpUrlOrigin;
       FHasInheritedOrigin: Boolean;
+      FSvgResourceDocument: TGpDocument;
+      FSvgResourceSerial: UInt64;
     function GetDocument: TGpDocument;
     function GetWindow: TGpWindow;
     function GetUrl: string;
@@ -281,6 +283,7 @@ type
       and frees contexts whose frame left the document. }
     procedure SyncFrames;
     function FrameViewport(AWidth, AHeight: Double): TGpViewport;
+    procedure RefreshSvgResources(ADocument: TGpDocument);
     property OnFrameChange: TGpFrameChangeEvent read FOnFrameChange write FOnFrameChange;
     function OriginString: string;
     { True when both origins are non-opaque and equal; opaque origins are
@@ -727,6 +730,7 @@ begin
   if FFrameViewport = nil then
   begin
     FFrameViewport := TGpViewport.Create(AWidth, AHeight);
+    FFrameViewport.BeforeLayout := RefreshSvgResources;
     GetWindow.Viewport := FFrameViewport;
     FFrameViewport.AttachToDocument(GetDocument, True);
   end
@@ -1087,6 +1091,16 @@ begin
   Doc.StoreImageResource(AUrl, Bytes);
 end;
 
+procedure TGpBrowsingContext.RefreshSvgResources(ADocument: TGpDocument);
+begin
+  if (ADocument = nil) or (ADocument.ReadyState <> gpReadyComplete) or
+    ((ADocument = FSvgResourceDocument) and (GpDomMutationSerial = FSvgResourceSerial)) then
+    Exit;
+  TGpSvgResourceLoader.LoadReferences(ADocument, FLoader, StoreImageResponse);
+  FSvgResourceDocument := ADocument;
+  FSvgResourceSerial := GpDomMutationSerial;
+end;
+
 procedure TGpBrowsingContext.LoadImages(ADocument: TGpDocument; AFetch: TResourceFetch);
 var
   Res: TGpLoadResult;
@@ -1118,6 +1132,8 @@ begin
     LateFetch.Free;
   end;
   TGpSvgResourceLoader.LoadReferences(ADocument, FLoader, StoreImageResponse);
+  FSvgResourceDocument := ADocument;
+  FSvgResourceSerial := GpDomMutationSerial;
 end;
 
 function PipelineIsJavaScriptType(const AType: string): Boolean;

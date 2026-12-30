@@ -341,9 +341,9 @@ const
   SvgNs = ' xmlns="http://www.w3.org/2000/svg"';
   Markup = '<!doctype html><body style="margin:0"><svg width="110" height="20">' +
     '<rect id="target" width="1" height="1" fill="black"/>' +
-    '<use href="art.svg#tile" x="5" width="15" height="15"/>' +
+    '<use id="live-use" href="art.svg#tile" x="5" width="15" height="15"/>' +
     '<use href="art.svg#tile" x="25" width="15" height="15"/>' +
-    '<image href="art.svg" x="45" width="15" height="15"/>' +
+    '<image id="live-image" href="art.svg" x="45" width="15" height="15"/>' +
     '<image href="color.png" x="65" width="15" height="15"/>' +
     '<use href="art.svg#cycle" x="85"/><use href="missing.svg#tile" x="90"/>' +
     '<image href="missing.png" x="95" width="10" height="10"/></svg>';
@@ -357,6 +357,8 @@ begin
   var Art := TPath.Combine(Dir, 'art.svg');
   var Other := TPath.Combine(Dir, 'other.svg');
   var Png := TPath.Combine(Dir, 'color.png');
+  var NewArt := TPath.Combine(Dir, 'new.svg');
+  var NewPng := TPath.Combine(Dir, 'new.png');
   var Base := 'file:///' + StringReplace(TPath.Combine(Dir, 'index.html'), '\', '/', [rfReplaceAll]);
   try
     TFile.WriteAllText(Art, '<svg' + SvgNs + ' viewBox="0 0 10 10">' +
@@ -371,6 +373,9 @@ begin
     finally
       Stream.Free;
     end;
+    TFile.WriteAllText(NewArt, '<svg' + SvgNs + ' viewBox="0 0 10 10">' +
+      '<symbol id="tile" viewBox="0 0 10 10"><rect width="10" height="10" fill="blue"/></symbol></svg>');
+    TFile.Copy(Png, NewPng);
     Browser := TGpBrowser.Create(nil, 120, 40);
     try
       Check(Browser.LoadHTML(Markup, Base), 'load external SVG resources');
@@ -383,6 +388,16 @@ begin
       var Missing := Canvas.Pixel(95, 7);
       Check((Missing.R = 255) and (Missing.G = 255) and (Missing.B = 255),
         Format('missing and cyclic references paint nothing (%d,%d,%d)', [Missing.R, Missing.G, Missing.B]));
+      var LiveUse := Browser.Document.GetElementById('live-use');
+      var LiveImage := Browser.Document.GetElementById('live-image');
+      LiveUse.SetAttribute('href', 'new.svg#tile');
+      LiveImage.SetAttribute('href', 'new.png');
+      Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 120, 40, TGpRgba.Create(255, 255, 255));
+      Check(Canvas.Pixel(10, 7) = TGpRgba.Create(0, 0, 255), 'live SVG use fetches its new source');
+      Check(Canvas.Pixel(50, 7) = TGpRgba.Create(255, 0, 0), 'live SVG image fetches its new raster source');
+      LiveImage.RemoveAttribute('href');
+      Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 120, 40, TGpRgba.Create(255, 255, 255));
+      Check(Canvas.Pixel(50, 7) = TGpRgba.Create(255, 255, 255), 'removing SVG image href clears its pixels');
       Browser.AllowLocalFileAccess := False;
       Check(Browser.LoadHTML(Markup, Base), 'load SVG with local resources denied');
       Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 120, 40, TGpRgba.Create(255, 255, 255));
@@ -394,9 +409,45 @@ begin
     end;
   finally
     DeleteFile(Png);
+    DeleteFile(NewPng);
+    DeleteFile(NewArt);
     DeleteFile(Other);
     DeleteFile(Art);
     RemoveDir(Dir);
+  end;
+end;
+
+procedure CheckLiveSvgPaint;
+begin
+  var Browser := TGpBrowser.Create(nil, 100, 60);
+  try
+    Check(Browser.LoadHTML('<!doctype html><body style="margin:0"><svg width="100" height="60">' +
+      '<defs><linearGradient id="paint"><stop id="stop" stop-color="red"/></linearGradient>' +
+      '<clipPath id="clip"><rect id="edge" x="10" width="30" height="30"/></clipPath>' +
+      '<filter id="effect" x="0" y="0" width="100" height="60" filterUnits="userSpaceOnUse">' +
+      '<feOffset id="offset"/></filter></defs>' +
+      '<rect id="shape" width="30" height="30" fill="url(#paint)" clip-path="url(#clip)" filter="url(#effect)"/>' +
+      '</svg>'), 'load live SVG paint scene');
+    var Clear := TGpRgba.Create(255, 255, 255);
+    var Before := Browser.BuildDisplayList;
+    var Canvas := TGpRendererSoft.Render(Before, 100, 60, Clear);
+    Check((Canvas.Pixel(15, 10) = TGpRgba.Create(255, 0, 0)) and (Canvas.Pixel(5, 10) = Clear),
+      'initial SVG resource layers');
+    var Doc := Browser.Document;
+    Doc.GetElementById('stop').Style.SetProperty('stop-color', 'lime', '');
+    Doc.GetElementById('edge').SetAttribute('x', '20');
+    Doc.GetElementById('offset').SetAttribute('dx', '10');
+    Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 100, 60, Clear);
+    Check((Canvas.Pixel(25, 10) = TGpRgba.Create(0, 255, 0)) and (Canvas.Pixel(15, 10) = Clear),
+      'live mutations rebuild paint servers and post-filter clip geometry');
+    Check(Browser.Viewport.ElementFromPoint(25, 10) = Doc.GetElementById('shape'),
+      'live SVG clip updates hit testing');
+    Check(Browser.Viewport.ElementFromPoint(15, 10) <> Doc.GetElementById('shape'),
+      'changed SVG clip excludes the previous hit');
+    Canvas := TGpRendererSoft.Render(Before, 100, 60, Clear);
+    Check(Canvas.Pixel(15, 10) = TGpRgba.Create(255, 0, 0), 'old display list retains its SVG resources');
+  finally
+    Browser.Free;
   end;
 end;
 
@@ -920,6 +971,7 @@ begin
     CheckNamedFrame(Loader);
   CheckLocalImages;
   CheckSvgResources;
+  CheckLiveSvgPaint;
     CheckViewportScrolling;
     CheckWheelRouting;
     CheckWindowHandlerWiring(Loader);

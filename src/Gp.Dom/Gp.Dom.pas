@@ -1600,6 +1600,12 @@ type
   end;
 
 
+  TGpSvgElement = class(TGpElement)
+  public
+    function OwnerSVGElement: TGpSvgElement;
+    function ViewportElement: TGpSvgElement;
+  end;
+
 // CSSStyleDeclaration (29.c): backed by the Gp.Css declaration parser
   // (TGpCss.ParseDeclarations handles !important and error recovery).
   // Element-bound instances read/write the element's `style` attribute
@@ -6960,6 +6966,8 @@ class function TGpElement.CreateForTag(const ATagName: string;
 var
   IsHTML: Boolean;
 begin
+  if ANamespaceURI = 'http://www.w3.org/2000/svg' then
+    Exit(TGpSvgElement.Create(ATagName, ANamespaceURI));
   // Dispatch lives in Gp.Dom.HtmlElements (TGpHTML* classes); nil means no
   // specific interface applies and a plain TGpElement is created here.
   Result := GpCreateHtmlElementForTag(ATagName, ANamespaceURI);
@@ -6970,6 +6978,32 @@ begin
     Result := TGpElement.Create(ATagName)
   else
     Result := TGpElement.Create(ATagName, ANamespaceURI);
+end;
+
+function TGpSvgElement.OwnerSVGElement: TGpSvgElement;
+begin
+  var Ancestor := ParentElement;
+  while Ancestor <> nil do
+  begin
+    if (Ancestor is TGpSvgElement) and (Ancestor.LocalName = 'svg') then
+      Exit(TGpSvgElement(Ancestor));
+    Ancestor := Ancestor.ParentElement;
+  end;
+  Result := nil;
+end;
+
+function TGpSvgElement.ViewportElement: TGpSvgElement;
+begin
+  var Ancestor := ParentElement;
+  while Ancestor <> nil do
+  begin
+    if (Ancestor is TGpSvgElement) and ((Ancestor.LocalName = 'svg') or
+      (Ancestor.LocalName = 'symbol') or (Ancestor.LocalName = 'foreignObject') or
+      (Ancestor.LocalName = 'pattern') or (Ancestor.LocalName = 'marker')) then
+      Exit(TGpSvgElement(Ancestor));
+    Ancestor := Ancestor.ParentElement;
+  end;
+  Result := nil;
 end;
 
 // ---------- Attr nodes (ADR-0007) ----------
@@ -8357,9 +8391,26 @@ begin
   end;
 end;
 
+function CssomDeclarations(const AText: string): TGpCssDeclarationList;
+begin
+  var Decls := TGpCss.ParseDeclarations(AText);
+  var Count := 0;
+  for var Decl in Decls do
+  begin
+    var Info: TGpCssPropertyInfo;
+    if TGpCss.FindProperty(Decl.Name, Info) and (Info.Kind = gpCssPropSvg) and
+      not TGpCss.SupportsPropertyValue(Decl.Name, Decl.Value) then
+      Continue;
+    Decls[Count] := Decl;
+    Inc(Count);
+  end;
+  SetLength(Decls, Count);
+  Result := NormalizeDecls(Decls);
+end;
+
 function ReadDeclsOf(ADecl: TGpCSSStyleDeclaration): TGpCssDeclarationList;
 begin
-  Result := NormalizeDecls(TGpCss.ParseDeclarations(ADecl.ReadText));
+  Result := CssomDeclarations(ADecl.ReadText);
 end;
 
 procedure WriteDeclsOf(ADecl: TGpCSSStyleDeclaration; const AList: TGpCssDeclarationList);
@@ -8386,8 +8437,7 @@ begin
   if FElement = nil then
     Result := ''
   else
-    Result := TGpCss.SerializeDeclarations(
-      NormalizeDecls(TGpCss.ParseDeclarations(FElement.GetAttributeOrDefault('style', ''))));
+    Result := TGpCss.SerializeDeclarations(CssomDeclarations(FElement.GetAttributeOrDefault('style', '')));
 end;
 
 procedure TGpCSSStyleDeclaration.WriteText(const AText: string);
@@ -8492,6 +8542,10 @@ begin
     RemoveProperty(AName);
     Exit;
   end;
+  var Info: TGpCssPropertyInfo;
+  if TGpCss.FindProperty(Key, Info) and (Info.Kind = gpCssPropSvg) and
+    not TGpCss.SupportsPropertyValue(Key, V) then
+    Exit;
   Decls := ReadDeclsOf(Self);
   Idx := FindDecl(Decls, Key);
   if Idx >= 0 then

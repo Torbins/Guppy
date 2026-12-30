@@ -31,6 +31,12 @@ Downloaded 2026-12-13 from upstream css-parsing-tests, `https://github.com/Simon
 
 Not imported: `color_*.json` (CSS Color syntax; tracked with step 33.b), `generate_color_json.py`.
 
+`svg-reftests/` contains unmodified fixtures and their references from
+[web-platform-tests @ `70b4854e7f37705a169be05bd59b816d4fc5aeaa`](https://github.com/web-platform-tests/wpt/tree/70b4854e7f37705a169be05bd59b816d4fc5aeaa).
+Upstream paths are preserved relative to that directory. The 3-Clause BSD
+license is in `svg-reftests/LICENSE.md`; `CheckUpstreamSvg` in `GpReftestTests`
+lists the selected pairs and crash fixtures.
+
 Copied 2026-12-13 from the local `firefox/` checkout (vendored ICU4X test data):
 
 | Directory | Upstream path in `firefox/` | Origin | License |

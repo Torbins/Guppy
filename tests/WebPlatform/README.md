@@ -8,6 +8,7 @@ Data-driven runs of imported upstream test data against Guppy. They report count
 | `GpHtml5libTreeTests` | `data/html5lib-tree/*.dat` (html5lib tree construction) | `expectations/html5lib-tree.txt` | 23.a |
 | `GpHtml5libTokenizerTests` | `data/html5lib-tokenizer/*.test` (html5lib tokenizer) | `expectations/html5lib-tokenizer.txt` | 21.a |
 | `GpCssParsingTests` | `data/css-parsing/*.json` (css-parsing-tests, CSS Syntax 3) | `expectations/css-parsing.txt` | 30.a |
+| `GpReftestTests` (SVG cases) | `data/svg-reftests/` (web-platform-tests) | 12 reference pairs and 2 crash fixtures | 37.j.5, 56 |
 | `GpTest262Tests` | test262 tree at runtime (`firefox/js/src/tests/test262`, not imported; subset by default, whole tree with `--all`) | `expectations/test262.txt` (subset); `expectations/test262-all.txt` (`--all`) | 48 |
 | `GpConformanceHarnessTests` | — (self-tests of the harness) | — | R8 |
 
@@ -58,6 +59,14 @@ GpWptUrlTests.exe [--verbose] [--update] [--report=out.json] [--root=<tests\WebP
 ```
 
 `tools/run-tests.ps1` builds and runs these with the other tests (working directory = this folder, so `data/` and `expectations/` are found automatically).
+
+The SVG adapter in `tests/Gp.Render/GpReftestTests.dpr` renders the selected
+static reftests with the software sink. It embeds standalone SVG fixtures in
+the HTML document pipeline and supplies viewport dimensions when the SVG omits
+them. The marker-cycle crash fixture's layout flush is performed by the
+adapter. The gradient pair uses WPT's one-channel-unit tolerance. The two
+filter pairs allow up to 600 differing pixels with a 32-unit channel delta for
+fractional-edge sampling in the software sink; all other pairs compare exactly.
 
 ## Tokenizer adapter
 

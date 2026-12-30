@@ -1624,14 +1624,20 @@ begin
          'word-spacing', 'white-space', 'clip-path', 'clip-rule', 'mask', 'mask-type', 'filter',
          'flood-color', 'flood-opacity', 'color-interpolation-filters', 'color-interpolation'] do
       begin
-        if not BaseMap.ContainsKey(Name) and AElement.GetAttribute(Name, Value) then
-          BaseMap.Add(Name, Trim(Value));
+         if not BaseMap.ContainsKey(Name) and AElement.GetAttribute(Name, Value) then
+         begin
+           var Info: TGpCssPropertyInfo;
+           if not TGpCss.FindProperty(Name, Info) or (Info.Kind <> gpCssPropSvg) or
+             TGpCss.SupportsPropertyValue(Name, Value) then
+             BaseMap.Add(Name, Trim(Value));
+         end;
       end;
-      if AElement.GetAttribute('marker', Value) then
+      if AElement.GetAttribute('marker', Value) and TGpCss.SupportsPropertyValue('marker', Value) then
         for var Part in ['marker-start', 'marker-mid', 'marker-end'] do
           if not BaseMap.ContainsKey(Part) then
             BaseMap.Add(Part, Trim(Value));
-      if not BaseMap.ContainsKey('mask-image') and AElement.GetAttribute('mask', Value) then
+      if not BaseMap.ContainsKey('mask-image') and AElement.GetAttribute('mask', Value) and
+        TGpCss.SupportsPropertyValue('mask-image', Value) then
         BaseMap.Add('mask-image', Trim(Value));
       if not BaseMap.ContainsKey('transform') and AElement.GetAttribute('transform', Value) then
       begin
@@ -1865,8 +1871,12 @@ begin
     else
       FinalValue := Props[I].Initial;
 
-    // invalid var() -> treat as unset
-    if Declared and (Trim(ResolvedValue) = '') and (Trim(RawValue) <> '') and not IsCascadeKeyword(RawValue) then
+    // Invalid substitution is treated as unset.
+    var Info: TGpCssPropertyInfo;
+    if Declared and not IsCascadeKeyword(RawValue) and
+      (((Trim(ResolvedValue) = '') and (Trim(RawValue) <> '')) or
+       ((RawValue <> ResolvedValue) and TGpCss.FindProperty(PName, Info) and
+        (Info.Kind = gpCssPropSvg) and not TGpCss.ValidatePropertyValue(Info, ResolvedValue))) then
     begin
       if Props[I].Inherit and HasParentVal then
         FinalValue := ParentVal
@@ -1889,8 +1899,21 @@ begin
     var UKey := PropKey(UName);
     if IsCustomProperty(UName) then
       Continue;
-    if StagedIndexOf(UKey) < 0 then
-      AddItem(UName, TypedValue(UName, TGpStyle.ResolveValue(Base.Items[UI].Value, CustomResolved, 0)));
+    if StagedIndexOf(UKey) >= 0 then
+      Continue;
+    if AElement.NamespaceURI = 'http://www.w3.org/2000/svg' then
+    begin
+      var Emitted := False;
+      for var Prop in Props do
+        if Prop.Name = UKey then
+        begin
+          Emitted := True;
+          Break;
+        end;
+      if Emitted then
+        Continue;
+    end;
+    AddItem(UName, TypedValue(UName, TGpStyle.ResolveValue(Base.Items[UI].Value, CustomResolved, 0)));
   end;
 
   SetLength(Items, ItemCount);

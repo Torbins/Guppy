@@ -57,6 +57,7 @@ type
   end;
 
   TGpViewportScrollEvent = procedure of object;
+  TGpViewportBeforeLayoutEvent = procedure(ADocument: TGpDocument) of object;
 
   TGpViewport = class
   strict private
@@ -77,6 +78,7 @@ type
       FOverflow: array[TGpScrollAxis] of string;
       FOverflowBody: TGpElement; // body whose overflow propagates to the viewport
       FOnScroll: TGpViewportScrollEvent;
+      FBeforeLayout: TGpViewportBeforeLayoutEvent;
     function GetScroll: TGpScroll;
     function GetRootBox: TGpBox;
     function GetOverflowBody: TGpElement;
@@ -141,6 +143,7 @@ type
       point (the embedder input loop hook, 53). }
     function DispatchPointerAt(const AType: string; AX, AY: Double; AButton: Integer = 0): Boolean;
     property Document: TGpDocument read FDocument;
+    property BeforeLayout: TGpViewportBeforeLayoutEvent read FBeforeLayout write FBeforeLayout;
     property RootBox: TGpBox read GetRootBox;
     property OverflowBody: TGpElement read GetOverflowBody;
     property WidthCss: Double read FWidthCss;
@@ -621,6 +624,8 @@ begin
     FOverflowBody := nil;
     if FDocument = nil then
       Exit;
+    if Assigned(FBeforeLayout) then
+      FBeforeLayout(FDocument);
     if FDocument.DocumentElement <> nil then
     begin
       List := FDocument.StyleSheets;

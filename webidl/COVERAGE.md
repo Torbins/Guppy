@@ -260,6 +260,12 @@ ImageDecoder OffscreenCanvas OffscreenCanvasRenderingContext2D
 
 ## W15 — SVG and MathML DOM [23.f, 37.j]
 
+37.j.5 establishes the SVG element factory and JS prototype hierarchy used by
+inline SVG, namespace creation, and cloning. `GpJs46Tests` covers
+`ownerSVGElement`, `viewportElement`, and live `SVGAnimatedString` reflection
+for `className` and URI-reference `href`. This is a partial implementation;
+these files remain assigned to W15 until their full interfaces can be imported.
+
 ```
 MathMLAnchorElement MathMLElement SVGAElement SVGAngle SVGAnimateElement
 SVGAnimateMotionElement SVGAnimateTransformElement SVGAnimatedAngle

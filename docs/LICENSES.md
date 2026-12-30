@@ -40,6 +40,7 @@ Web Platform Tests, html5lib, test262-style, CSS, reftests have own licenses; ve
 Imported so far (PLAN R8), unmodified, data only, in `tests/WebPlatform/data/` (provenance table + upstream commit in its `README.md`):
 
 - WHATWG URL `urltestdata.json` — web-platform-tests, **3-Clause BSD** (`LICENSE-wpt.md`).
+- SVG reftests and crash fixtures — web-platform-tests, **3-Clause BSD** (`svg-reftests/LICENSE.md`).
 - html5lib tree-construction `*.dat` (62 files) — html5lib-tests via web-platform-tests, **MIT** (`html5lib-tree/LICENSE-html5lib.txt`) + WPT **3-Clause BSD**.
 - html5lib tokenizer `*.test` (13 files) — downloaded from upstream html5lib-tests @ `c5495c5`, **MIT** (`html5lib-tokenizer/LICENSE-html5lib-tests.txt`).
 - css-parsing-tests `*.json` (10 files) — downloaded from SimonSapin/css-parsing-tests @ `203ce36`, **CC0** public domain (`css-parsing/LICENSE-css-parsing-tests.txt`).

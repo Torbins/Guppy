@@ -435,7 +435,7 @@ type
   TGpCssPropertyKind = (
     gpCssPropAny, gpCssPropKeyword, gpCssPropLength, gpCssPropLengthPct,
     gpCssPropLengthPctAuto, gpCssPropNumber, gpCssPropInteger,
-    gpCssPropColor, gpCssPropTime, gpCssPropString);
+    gpCssPropColor, gpCssPropTime, gpCssPropString, gpCssPropSvg);
 
   TGpCssPropertyInfo = record
     Name: string; // canonical lowercase name
@@ -932,6 +932,7 @@ type
     // Value validation against a registry entry (33.b grammar subset);
     // css-wide keywords always validate.
     class function ValidatePropertyValue(const AInfo: TGpCssPropertyInfo; const AValue: string): Boolean; static;
+    class function TryReadUrl(const AValue: string; out AUrl, ARemainder: string): Boolean; static;
   end;
 
 // Bumped by every CSSOM mutation (insert/delete/replaceSync, rule
@@ -4070,6 +4071,16 @@ begin
     // !important
     Important := DetectImportant(ValueToks);
     TrimWsEnds(ValueToks);
+    var BadSvgValue := False;
+    for var Token in ValueToks do
+      if Token.Kind in [gpCssBadUrl, gpCssBadString] then
+      begin
+        var Info: TGpCssPropertyInfo;
+        BadSvgValue := TGpCss.FindProperty(Name, Info) and (Info.Kind = gpCssPropSvg);
+        Break;
+      end;
+    if BadSvgValue then
+      Continue;
     // custom property names are case-sensitive; keep everything else as-is for output
     SetLength(Result, Length(Result) + 1);
     Result[High(Result)].Name := Name;
@@ -7716,6 +7727,8 @@ end;
 // False for non-shorthands and for invalid component counts (the
 // declaration then stays unexpanded — invalid shorthands are dropped
 // by the caller keeping only the shorthand candidate itself).
+function ValueHasVarRef(const AValue: string): Boolean; forward;
+
 function ExpandStagedShorthand(const APropKey, AValue: string; out ANames, AValues: TArray<string>): Boolean;
 const
   Sides: array[0..3] of string = ('top', 'right', 'bottom', 'left');
@@ -7799,7 +7812,7 @@ begin
           Exit;
         Mode := Part;
       end
-      else if (Image = '') and (SameText(Part, 'none') or
+      else if (Image = '') and (SameText(Part, 'none') or ValueHasVarRef(Part) or
         (SameText(Copy(Part, 1, 4), 'url(') and Part.EndsWith(')'))) then
         Image := Part
       else
@@ -10443,7 +10456,7 @@ begin
   Add('text-decoration-color', 'currentcolor', gpCssPropColor, False, True, False, True, 'currentcolor');
   Add('text-decoration-style', 'solid', gpCssPropKeyword, False, False, False, True, 'solid,double,dotted,dashed,wavy');
   Add('box-sizing', 'content-box', gpCssPropKeyword, False, False, True, True, 'content-box,border-box');
-  Add('clip-path', 'none', gpCssPropAny, False, True, False, True);
+  Add('clip-path', 'none', gpCssPropSvg, False, True, False, True, 'none');
   Add('transform', 'none', gpCssPropAny, False, True, False, True);
   Add('pointer-events', 'auto', gpCssPropKeyword, True, False, False, True,
     'auto,none,visiblepainted,visiblefill,visiblestroke,visible,fill,stroke,painted,all,bounding-box');
@@ -10522,7 +10535,30 @@ begin
   Add('unicode-bidi', 'normal', gpCssPropKeyword, False, False, False, False, 'normal,embed,isolate,bidi-override,isolate-override,plaintext');
   Add('mix-blend-mode', 'normal', gpCssPropKeyword, False, False, False, False, 'normal,multiply,screen,overlay,darken,lighten,color-dodge,color-burn,hard-light,soft-light,difference,exclusion,hue,saturation,color,luminosity');
   Add('isolation', 'auto', gpCssPropKeyword, False, False, False, False, 'auto,isolate');
-  Add('filter', 'none', gpCssPropAny, False, True, False, False);
+  Add('filter', 'none', gpCssPropSvg, False, True, False, False, 'none');
+  Add('fill', 'black', gpCssPropSvg, True, True, False, False, 'none,context-fill,context-stroke');
+  Add('stroke', 'none', gpCssPropSvg, True, True, False, False, 'none,context-fill,context-stroke');
+  Add('fill-rule', 'nonzero', gpCssPropSvg, True, False, False, False, 'nonzero,evenodd');
+  Add('clip-rule', 'nonzero', gpCssPropSvg, True, False, False, False, 'nonzero,evenodd');
+  for var Name in ['fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity'] do
+    Add(Name, '1', gpCssPropSvg, (Name = 'fill-opacity') or (Name = 'stroke-opacity'), True, False, False);
+  for var Name in ['stop-color', 'flood-color'] do
+    Add(Name, 'black', gpCssPropSvg, False, True, False, False);
+  Add('stroke-width', '1', gpCssPropSvg, True, True, True, False);
+  Add('stroke-dashoffset', '0', gpCssPropSvg, True, True, False, False);
+  Add('stroke-dasharray', 'none', gpCssPropSvg, True, True, False, False, 'none');
+  Add('stroke-linecap', 'butt', gpCssPropSvg, True, False, False, False, 'butt,round,square');
+  Add('stroke-linejoin', 'miter', gpCssPropSvg, True, False, False, False, 'miter,round,bevel,miter-clip,arcs');
+  Add('stroke-miterlimit', '4', gpCssPropSvg, True, True, False, False);
+  Add('vector-effect', 'none', gpCssPropSvg, False, False, False, False, 'none,non-scaling-stroke');
+  for var Name in ['marker', 'marker-start', 'marker-mid', 'marker-end'] do
+    Add(Name, 'none', gpCssPropSvg, True, False, False, False, 'none');
+  Add('mask', 'none', gpCssPropSvg, False, False, False, False);
+  Add('mask-image', 'none', gpCssPropSvg, False, False, False, False, 'none');
+  Add('mask-type', 'luminance', gpCssPropSvg, False, False, False, False, 'alpha,luminance');
+  Add('mask-mode', 'match-source', gpCssPropSvg, False, False, False, False, 'alpha,luminance,match-source');
+  Add('color-interpolation', 'sRGB', gpCssPropSvg, True, False, False, False, 'auto,srgb,linearrgb');
+  Add('color-interpolation-filters', 'linearRGB', gpCssPropSvg, True, False, False, False, 'auto,srgb,linearrgb');
   Add('box-shadow', 'none', gpCssPropAny, False, True, False, False);
   Add('transform-origin', '50% 50%', gpCssPropAny, False, True, False, False);
   Add('order', '0', gpCssPropInteger, False, True, True, True);
@@ -10608,6 +10644,114 @@ begin
   end;
 end;
 
+class function TGpCss.TryReadUrl(const AValue: string; out AUrl, ARemainder: string): Boolean;
+begin
+  Result := False;
+  AUrl := '';
+  ARemainder := '';
+  var Source := Trim(Preprocess(AValue));
+  if not SameText(Copy(Source, 1, 4), 'url(') then
+    Exit;
+  var Toks := Tokenize(Source);
+  var Last := 0;
+  if Toks[0].Kind = gpCssUrl then
+  begin
+    if (Toks[0].EndPos <= 4) or (Source[Toks[0].EndPos - 1] <> ')') then
+      Exit;
+    AUrl := Toks[0].Value;
+  end
+  else if Toks[0].Kind = gpCssFunction then
+  begin
+    var I := 1;
+    while Toks[I].Kind = gpCssWhitespace do
+      Inc(I);
+    if Toks[I].Kind <> gpCssString then
+      Exit;
+    var Value := Toks[I].Value;
+    Inc(I);
+    while Toks[I].Kind = gpCssWhitespace do
+      Inc(I);
+    if Toks[I].Kind <> gpCssCloseParen then
+      Exit;
+    Last := I;
+    AUrl := Value;
+  end
+  else
+    Exit;
+  ARemainder := Trim(Copy(Source, Toks[Last].EndPos, MaxInt));
+  Result := True;
+end;
+
+function IsSvgColor(const S: string): Boolean;
+begin
+  var Color: TGpRgba;
+  Result := SameText(S, 'currentcolor') or SameText(S, 'canvastext') or
+    TGpColor.TryParseCssColorRgba(S, Color);
+end;
+
+function ValidateSvgProperty(const AName, AValue: string): Boolean;
+begin
+  var Url, Rest: string;
+  if (AName = 'fill') or (AName = 'stroke') then
+  begin
+    if TGpCss.TryReadUrl(AValue, Url, Rest) then
+      Exit((Rest = '') or SameText(Rest, 'none') or IsSvgColor(Rest));
+    Exit(IsSvgColor(AValue));
+  end;
+  if (AName = 'stop-color') or (AName = 'flood-color') then
+    Exit(IsSvgColor(AValue));
+  if AName = 'mask' then
+  begin
+    var Names, Values: TArray<string>;
+    Exit(ExpandStagedShorthand(AName, AValue, Names, Values) and
+      TGpCss.SupportsPropertyValue('mask-image', Values[0]));
+  end;
+  if (AName = 'clip-path') or (AName = 'filter') or (AName = 'mask-image') or
+    AName.StartsWith('marker') then
+    Exit(TGpCss.TryReadUrl(AValue, Url, Rest) and (Rest = ''));
+  if AName.EndsWith('-opacity') then
+  begin
+    var Tokens := TGpCss.Tokenize(AValue);
+    Exit((Length(Tokens) = 2) and (Tokens[0].Kind in [gpCssNumber, gpCssPercentage]));
+  end;
+  if AName = 'stroke-miterlimit' then
+  begin
+    var Number: Double;
+    Exit(TryParseDotFloat(AValue, Number) and (Number >= 1));
+  end;
+  if (AName = 'stroke-width') or (AName = 'stroke-dashoffset') or (AName = 'stroke-dasharray') then
+  begin
+    var Count := 0;
+    var AfterComma := False;
+    var Separated := True;
+    for var Tok in TGpCss.Tokenize(AValue) do
+      case Tok.Kind of
+        gpCssWhitespace: Separated := True;
+        gpCssEof: ;
+        gpCssComma:
+          begin
+            if (AName <> 'stroke-dasharray') or (Count = 0) or AfterComma then
+              Exit(False);
+            AfterComma := True;
+            Separated := True;
+          end;
+        gpCssNumber, gpCssPercentage, gpCssDimension:
+          begin
+            if not Separated or ((Tok.Kind = gpCssDimension) and not IsLengthToken(Tok.Repr + Tok.UnitName)) or
+              ((Tok.Number < 0) and (AName <> 'stroke-dashoffset')) then
+              Exit(False);
+            Inc(Count);
+            AfterComma := False;
+            Separated := False;
+          end;
+      else
+        Exit(False);
+      end;
+    Exit(not AfterComma and ((Count = 1) or ((Count > 1) and (AName = 'stroke-dasharray'))));
+  end;
+  Result := False;
+end;
+
 class function TGpCss.ValidatePropertyValue(const AInfo: TGpCssPropertyInfo; const AValue: string): Boolean;
 var
   V, L: string;
@@ -10643,6 +10787,8 @@ begin
     Exit(True);
   if InKeywords(V) then
     Exit(True);
+  if AInfo.Kind = gpCssPropSvg then
+    Exit(ValidateSvgProperty(AInfo.Name, V));
   Tokens := SplitValueTopLevelSpace(V);
   if Length(Tokens) = 0 then
     Exit;

@@ -19,6 +19,8 @@ program GpReftestTests;
 uses
   System.SysUtils,
   System.Classes,
+  System.Diagnostics,
+  System.IOUtils,
   Vcl.Imaging.pngimage,
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
@@ -79,9 +81,13 @@ var
 begin
   Doc := TGpDocument.Parse(AHtml);
   Sheet := TGpCss.ParseStyleSheet(ACss);
-  Sheets := TGpLayout.WithUA(TArray<TGpCssStyleSheet>.Create(Sheet));
   Box := nil;
   try
+    var DocumentSheets := Doc.StyleSheets;
+    SetLength(Sheets, DocumentSheets.Length);
+    for var I := 0 to High(Sheets) do
+      Sheets[I] := TGpCssStyleSheet(DocumentSheets.Item(I));
+    Sheets := TGpLayout.WithUA(Sheets + [Sheet]);
     Styled := TGpStyledTree.BuildDefault(Doc.DocumentElement, Sheets);
     try
       Box := TGpBox.BuildFrom(Styled);
@@ -98,7 +104,7 @@ begin
 end;
 
 procedure CheckRefEq(const ACase, AActualHtml, AActualCss, ARefHtml, ARefCss: string;
-  const AW, AH: Integer);
+  const AW, AH: Integer; ATolerance: Integer = 0; AMaxDifferent: Integer = MaxInt);
 var
   A, B: TGpCanvas;
   X, Y: Integer;
@@ -108,17 +114,202 @@ begin
   A := RenderHtml(AActualHtml, AActualCss, AW, AH);
   B := RenderHtml(ARefHtml, ARefCss, AW, AH);
   Diff := 0;
+  var MaxDiff := 0;
+  var First := '';
   for Y := 0 to AH - 1 do
     for X := 0 to AW - 1 do
     begin
       PA := A.Pixel(X, Y);
       PB := B.Pixel(X, Y);
-      if (PA.R <> PB.R) or (PA.G <> PB.G) or (PA.B <> PB.B) then
+      var PixelDiff := Abs(Integer(PA.R) - PB.R);
+      if Abs(Integer(PA.G) - PB.G) > PixelDiff then
+        PixelDiff := Abs(Integer(PA.G) - PB.G);
+      if Abs(Integer(PA.B) - PB.B) > PixelDiff then
+        PixelDiff := Abs(Integer(PA.B) - PB.B);
+      if PixelDiff > 0 then
+      begin
+        if Diff = 0 then
+          First := Format('(%d,%d): #%2.2x%2.2x%2.2x vs #%2.2x%2.2x%2.2x',
+            [X, Y, PA.R, PA.G, PA.B, PB.R, PB.G, PB.B]);
+        if PixelDiff > MaxDiff then
+          MaxDiff := PixelDiff;
         Inc(Diff);
+      end;
     end;
-  if Diff <> 0 then
-    Writeln('ref diff ', ACase, ': ', Diff, ' differing pixels');
-  Check(Diff = 0, ACase);
+  if (MaxDiff > ATolerance) or (Diff > AMaxDifferent) then
+    Writeln('ref diff ', ACase, ': ', Diff, ' differing pixels; max channel delta ', MaxDiff, '; first ', First);
+  Check((MaxDiff <= ATolerance) and (Diff <= AMaxDifferent), ACase);
+end;
+
+procedure CheckUpstreamSvg;
+var
+  Root: string;
+
+  function Input(const APath: string): string;
+  begin
+    Result := TFile.ReadAllText(TPath.Combine(Root, APath), TEncoding.UTF8);
+  end;
+
+  procedure Compare(const APath, AReference: string; W, H: Integer; ATolerance: Integer = 0;
+    AMaxDifferent: Integer = MaxInt);
+  begin
+    var Css := '';
+    if APath.EndsWith('.svg') then
+      Css := Format('body {margin:0} body > svg:not([width]) {width:%dpx} ' +
+        'body > svg:not([height]) {height:%dpx}', [W, H]);
+    CheckRefEq('WPT ' + APath, Input(APath), Css, Input(AReference), Css, W, H, ATolerance, AMaxDifferent);
+  end;
+
+begin
+  Root := ExpandFileName('../WebPlatform/data/svg-reftests');
+  if not TDirectory.Exists(Root) then
+    Root := ExpandFileName('tests/WebPlatform/data/svg-reftests');
+  Compare('svg/shapes/rect-05.svg', 'svg/shapes/rect-05-ref.svg', 120, 120);
+  Compare('svg/painting/negative-dashoffset-odd-dasharray.html',
+    'svg/painting/negative-dashoffset-odd-dasharray-ref.html', 640, 380);
+  Compare('svg/pservers/reftests/linear-gradient-transform-empty-attr.svg',
+    'svg/pservers/reftests/reference/green-100x100.svg', 120, 140, 1);
+  Compare('svg/struct/reftests/use-symbol-dimensions-override-001.svg',
+    'svg/struct/reftests/reference/green-100x100.svg', 820, 640);
+  Compare('svg/text/reftests/textpath-path-attr-use-up-to-first-error.svg',
+    'svg/text/reftests/textpath-path-attr-ref.svg', 420, 220);
+  Compare('css/filter-effects/svg-feoffset-001.html', 'css/filter-effects/reference/svg-feoffset-ref.html',
+    540, 580, 32, 600);
+  Compare('css/filter-effects/svg-feflood-001.html', 'css/filter-effects/reference/svg-feflood-ref.html',
+    540, 580, 32, 600);
+  Compare('css/css-masking/mask-image/bad-mask-image-svg-2.html',
+    'css/css-masking/mask-image/reference/mask-image-ref.html', 340, 280);
+  Compare('css/css-masking/clip-path-svg-content/clip-path-clip-nested-twice.svg',
+    'css/css-masking/clip-path-svg-content/reference/clip-path-square-002-ref.svg', 220, 220);
+  Compare('css/css-masking/clip-path-svg-content/clip-path-invalid.svg',
+    'css/css-masking/clip-path-svg-content/reference/clip-path-invisible-ref.svg', 220, 220);
+  for var Name in ['mask-type-001.svg', 'mask-type-002.svg'] do
+    Compare('css/css-masking/mask-svg-content/' + Name,
+      'css/css-masking/mask-svg-content/reference/mask-green-square-001-ref.svg', 220, 220);
+  Check(RenderHtml(Input('svg/crashtests/negative-viewbox.html'), '', 120, 70).Pixel(20, 20) =
+    TGpRgba.Create(255, 255, 255), 'WPT negative viewBox renders safely');
+  Check(RenderHtml(Input('svg/painting/marker-with-clip-path-cycle-crash.html'), '', 130, 130).Pixel(50, 50) =
+    TGpRgba.Create(0, 128, 0), 'WPT marker and clip reference cycle preserves the source path');
+end;
+
+procedure CheckSvgPaintValidation;
+begin
+  Check(TGpCss.Supports('(fill: url("#paint") red) and (stroke-dasharray: 3px, 4%) and (mask-mode:alpha)'),
+    'supports accepts SVG paint, stroke and mask grammar');
+  Check(not TGpCss.SupportsPropertyValue('fill', 'url("#paint"'),
+    'supports rejects malformed resource syntax');
+  Check(not TGpCss.SupportsPropertyValue('fill', 'url(#paint) chartreuseish') and
+    not TGpCss.SupportsPropertyValue('clip-rule', 'evenodd nonzero') and
+    not TGpCss.SupportsPropertyValue('stroke-dasharray', '1,,2') and
+    not TGpCss.SupportsPropertyValue('stroke-width', '-3px'), 'supports rejects invalid SVG tokens');
+  Check(TGpCss.SupportsPropertyValue('filter', 'var(--fog)') and
+    not TGpCss.SupportsPropertyValue('filter', 'blur(3px)'), 'supports reports the implemented filter grammar');
+
+  var Doc := TGpDocument.Parse('<svg><rect id="target" style="fill:blue;fill:invalid;fill:url(#bad url)"/></svg>');
+  try
+    var Target := Doc.GetElementById('target');
+    Check(Target.Style.GetPropertyValue('fill') = 'blue', 'CSSOM ignores invalid SVG declaration');
+    Target.Style.SetProperty('fill', 'lime', '');
+    Target.Style.SetProperty('fill', 'url(#missing) invalid', '');
+    Check(Target.Style.GetPropertyValue('fill') = 'lime', 'invalid CSSOM edit preserves SVG paint');
+    Target.Style.SetProperty('--paint', 'invalid', '');
+    Target.Style.SetProperty('fill', 'var(--paint)', '');
+    var Computed := Doc.GetComputedStyle(Target);
+    try
+      var Value := Computed.GetPropertyValue('fill');
+      Check(Value = 'black', 'SVG computed style exposes the initial paint after invalid substitution: ' + Value);
+    finally
+      Computed.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+  CheckRefEq('invalid SVG paint declarations preserve author and presentation fallback',
+    '<svg width="40" height="40"><g fill="blue"><rect fill="invalid" width="20" height="20"/>' +
+    '<rect class="test" x="20" width="20" height="20"/></g></svg>',
+    '.test {fill:red;fill:invalid;stroke-width:-2px}',
+    '<svg width="40" height="40"><rect width="20" height="20" fill="blue"/>' +
+    '<rect x="20" width="20" height="20" fill="red"/></svg>', '', 60, 60);
+end;
+
+procedure ProfileSvg;
+const
+  Side = 384;
+  Runs = 5;
+  Header = '<!doctype html><body style="margin:0"><svg width="384" height="384" style="display:block">';
+  Stroke = '" fill="none" stroke="blue" stroke-width="1"/>';
+
+  procedure Measure(const AName, AMarkup: string);
+  begin
+    var Doc := TGpDocument.Parse(Header + AMarkup + '</svg>');
+    try
+      var Sheets := TGpLayout.WithUA(nil);
+      var LayoutTicks, ListTicks, RasterTicks: Int64;
+      LayoutTicks := 0;
+      ListTicks := 0;
+      RasterTicks := 0;
+      for var Run := 0 to Runs do
+      begin
+        var Timer := TStopwatch.StartNew;
+        var Styled := TGpStyledTree.BuildDefault(Doc.DocumentElement, Sheets);
+        try
+          var Box := TGpBox.BuildFrom(Styled);
+          try
+            TGpLayout.LayoutBlock(Box, Side, 0, 0);
+            var LaidOut := Timer.ElapsedTicks;
+            var List := TGpRender.BuildDisplayList(Box);
+            var Listed := Timer.ElapsedTicks;
+            var Canvas := TGpRendererSoft.Render(List, Side, Side, TGpRgba.Create(255, 255, 255));
+            var Rendered := Timer.ElapsedTicks;
+            Check((List.Count > 0) and (Canvas.Width = Side), AName + ' produced a frame');
+            if Run > 0 then
+            begin
+              Inc(LayoutTicks, LaidOut);
+              Inc(ListTicks, Listed - LaidOut);
+              Inc(RasterTicks, Rendered - Listed);
+            end;
+          finally
+            Box.Free;
+          end;
+        finally
+          Styled.Free;
+        end;
+      end;
+      var Ms := 1000.0 / (Runs * TStopwatch.Frequency);
+      Writeln(Format('%s: layout %.2f ms; display list %.2f ms; software raster %.2f ms',
+        [AName, LayoutTicks * Ms, ListTicks * Ms, RasterTicks * Ms]));
+    finally
+      Doc.Free;
+    end;
+  end;
+
+begin
+  var Markup := TStringBuilder.Create;
+  try
+    Markup.Append('<path d="M2 2');
+    for var I := 0 to 511 do
+    begin
+      var X := 2 + (I mod 32) * 4;
+      var Y := 2 + (I div 32) * 2;
+      Markup.Append(Format('C%d %d %d %d %d %d', [X, Y + 2, X + 2, Y + 2, X + 2, Y]));
+    end;
+    Markup.Append(Stroke);
+    Measure('512 cubic path segments', Markup.ToString);
+    Markup.Clear;
+    Markup.Append('<defs><radialGradient id="g"><stop stop-color="white"/>' +
+      '<stop offset=".45" stop-color="red"/><stop offset="1" stop-color="navy"/></radialGradient></defs>');
+    Markup.Append('<rect width="384" height="384" fill="url(#g)"/>');
+    Measure('384 x 384 radial gradient', Markup.ToString);
+    Markup.Clear;
+    Markup.Append('<defs><symbol id="tile" viewBox="0 0 12 12"><rect width="12" height="12" rx="2"/>' +
+      '<path d="M2 6H10" stroke="white"/></symbol></defs>');
+    for var I := 0 to 255 do
+      Markup.Append(Format('<use href="#tile" x="%d" y="%d" width="16" height="16"/>',
+        [(I mod 16) * 24, (I div 16) * 24]));
+    Measure('256 symbol instances', Markup.ToString);
+  finally
+    Markup.Free;
+  end;
 end;
 
 procedure CheckSvg;
@@ -511,6 +702,11 @@ var
 
 begin
   ReportMemoryLeaksOnShutdown := True;
+  if FindCmdLineSwitch('profile-svg', ['-'], True) then
+  begin
+    ProfileSvg;
+    Exit;
+  end;
 
   // flex row vs fixed table: same two 50x50 cells (red | blue)
   CheckRefEq('reftest flex-vs-table',
@@ -554,6 +750,8 @@ begin
   CheckSvgResources;
   CheckSvgText;
   CheckSvgEffects;
+  CheckSvgPaintValidation;
+  CheckUpstreamSvg;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',

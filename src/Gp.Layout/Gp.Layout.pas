@@ -1625,13 +1625,9 @@ var
       Inc(Slot);
       if Remaining^ = 0 then
         Break;
-      var URL := Trim(B.Style.GetPropertyValue(Name));
-      if not LowerCase(URL).StartsWith('url(') or not URL.EndsWith(')') then
-        Continue;
-      URL := Trim(Copy(URL, 5, Length(URL) - 5));
-      if (Length(URL) > 1) and CharInSet(URL[1], ['"', '''']) then
-        URL := URL.DeQuotedString(URL[1]);
-      if not URL.StartsWith('#') or (Length(URL) < 2) then
+      var URL, Remainder: string;
+      if not TGpCss.TryReadUrl(B.Style.GetPropertyValue(Name), URL, Remainder) or
+        (Remainder <> '') or not URL.StartsWith('#') or (Length(URL) < 2) then
         Continue;
       var Target := GpSvgReference(B.Element, URL);
       if (Target = nil) or (Target.NamespaceURI <> B.Element.NamespaceURI) or
