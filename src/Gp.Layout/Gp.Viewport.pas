@@ -1125,6 +1125,8 @@ begin
   Result := nil;
   if (ABox = nil) or (ABox.Kind = gpBoxNone) then
     Exit;
+  if ABox.IsSvgMarkerTemplate or ABox.IsSvgMarkerInstance then
+    Exit;
   var SvgViewport := IsSvgViewportElement(ABox.Element);
   var SvgUse := False;
   if ABox.Kind = gpBoxSvgShape then
@@ -1148,8 +1150,32 @@ begin
       ChildClips := Copy(ChildClips, 0, Count);
   end;
   var Blocked := Length(ChildClips) > 0;
-  var Inside := ABox.Rect.Contains(AX + Scroll.Left, AY + Scroll.Top);
-  if Length(ABox.BoxFragments) > 0 then
+  var P := TGpPointF.Create(AX + Scroll.Left, AY + Scroll.Top);
+  var Inside := ABox.Rect.Contains(P.X, P.Y);
+  if ABox.Kind = gpBoxSvgShape then
+    Inside := ABox.SvgContains(P)
+  else if SvgViewport then
+  begin
+    var Clip := ABox.SvgClip;
+    Clip.Axes := [gpScrollHorizontal, gpScrollVertical];
+    if ABox.SvgOuterViewport then
+    begin
+      var ToLocal: TGpMatrix;
+      Inside := ABox.SvgBoxTransform.TryInverse(ToLocal);
+      if Inside then
+      begin
+        var Local := ToLocal.TransformPoint(P);
+        Inside := ABox.Rect.Contains(Local.X, Local.Y);
+      end;
+    end
+    else
+      Inside := Clip.Contains(P);
+    var Events := LowerCase(ABox.Style.GetPropertyValue('pointer-events'));
+    Inside := Inside and (Events <> 'none') and
+      (not ((Events = 'auto') or Events.StartsWith('visible')) or
+       SameText(ABox.Style.GetPropertyValue('visibility'), 'visible'));
+  end;
+  if not SvgViewport and (Length(ABox.BoxFragments) > 0) then
   begin
     Inside := False;
     for var Fragment in ABox.BoxFragments do
@@ -1159,18 +1185,15 @@ begin
         Break;
       end;
   end;
-  if (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) then
+  if SvgViewport or ((ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody))) then
   begin
     var Axes := ABox.OverflowClipAxes;
     if Axes <> [] then
     begin
       var Port := ABox.ScrollportRect;
-      if SvgViewport then
-        Port := ABox.SvgClipRect;
-      var X := AX + Scroll.Left;
-      var Y := AY + Scroll.Top;
-      if ((gpScrollHorizontal in Axes) and ((X < Port.Left) or (X >= Port.Right))) or
-        ((gpScrollVertical in Axes) and ((Y < Port.Top) or (Y >= Port.Bottom))) then
+      if (SvgViewport and not ABox.SvgClip.Contains(P)) or
+        (not SvgViewport and (((gpScrollHorizontal in Axes) and ((P.X < Port.Left) or (P.X >= Port.Right))) or
+         ((gpScrollVertical in Axes) and ((P.Y < Port.Top) or (P.Y >= Port.Bottom))))) then
         ChildClips := ChildClips + [ABox];
     end;
   end;
@@ -1185,9 +1208,6 @@ begin
         Exit(Hit);
       end;
     end;
-  if (ABox.Kind = gpBoxSvgShape) and
-    not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
-    Exit;
   if Inside and not Blocked then
     Result := ABox;
 end;

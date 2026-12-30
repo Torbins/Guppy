@@ -68,6 +68,7 @@ type
   private
     FItems: TGpStyledPropertyList;
     FIndex: IGpComputedStyleIndex;
+    FSvgPresentationTransform, FSvgDeclaredTransformOrigin: Boolean;
   public
     class function Create(const AItems: TGpStyledPropertyList): TGpComputedStyle; static;
     function Count: Integer; inline;
@@ -75,6 +76,8 @@ type
     function GetPropertyValue(const AName: string): string; // '' when absent
     function TryGetPropertyValue(const AName: string; out AValue: string): Boolean;
     property Items: TGpStyledPropertyList read FItems;
+    property SvgPresentationTransform: Boolean read FSvgPresentationTransform;
+    property SvgDeclaredTransformOrigin: Boolean read FSvgDeclaredTransformOrigin;
   end;
 
   TGpStylePropInfo = record
@@ -112,6 +115,9 @@ type
     class function ResolveValue(const AValue: string; const ACustomProps: TGpComputedStyle; const ADepth: Integer = 0): string; static;
     // Resolve deferred px-and-percentage math against a definite layout basis.
     class function TryResolveLengthPercentage(const AValue: string; APercentBasis: Double;
+      out APx: Double): Boolean; static;
+    class function TryResolveSvgLength(const AValue: string; APercentBasis, AFont, ARootFont,
+      AViewportWidth, AViewportHeight: Double;
       out APx: Double): Boolean; static;
   end;
 
@@ -401,6 +407,18 @@ var
       Failed := True;
       Exit;
     end;
+    if (I < Length(S)) and CharInSet(S[I], ['e', 'E']) then
+    begin
+      var Exponent := I + 1;
+      if CharInSet(S[Exponent], ['+', '-']) then
+        Inc(Exponent);
+      if (Exponent <= Length(S)) and CharInSet(S[Exponent], ['0'..'9']) then
+      begin
+        I := Exponent + 1;
+        while (I <= Length(S)) and CharInSet(S[I], ['0'..'9']) do
+          Inc(I);
+      end;
+    end;
     NumStr := Copy(S, PosIdx, I - PosIdx);
     if not TryStrToFloat(NumStr, Num, GCssNumberFormat) then
     begin
@@ -613,6 +631,25 @@ begin
   Ctx.PixelsAndPercentOnly := True;
   APx := 0;
   Result := TryEvalLengthExpr(AValue, Ctx, Number) and (Number.IsLength or (Number.V = 0));
+  if Result then
+    APx := Number.V;
+end;
+
+class function TGpStyle.TryResolveSvgLength(const AValue: string; APercentBasis, AFont, ARootFont,
+  AViewportWidth, AViewportHeight: Double; out APx: Double): Boolean;
+begin
+  var Context := Default(TGpLengthContext);
+  Context.EmPx := AFont;
+  Context.RemPx := ARootFont;
+  Context.ViewportW := AViewportWidth;
+  Context.ViewportH := AViewportHeight;
+  Context.ContainerW := -1;
+  Context.ContainerH := -1;
+  Context.PercentOk := APercentBasis >= 0;
+  Context.PercentBasisPx := APercentBasis;
+  var Number: TGpCssNumber;
+  Result := TryEvalLengthExpr(AValue, Context, Number) and not IsNan(Number.V) and not IsInfinite(Number.V);
+  APx := 0;
   if Result then
     APx := Number.V;
 end;
@@ -989,7 +1026,7 @@ begin
 end;
 
 // split top-level whitespace (not inside parens/strings)
-function SplitTopLevelSpace(const S: string): TArray<string>;
+function SplitTopLevelSpace(const S: string; ACommaSeparates: Boolean = False): TArray<string>;
 var
   Depth, I, N: Integer;
   Cur: string;
@@ -1023,7 +1060,7 @@ begin
       Inc(Depth)
     else if (Ch = ')') or (Ch = ']') then
       Dec(Depth);
-    if (Depth = 0) and (Ch <= ' ') then
+    if (Depth = 0) and ((Ch <= ' ') or (ACommaSeparates and (Ch = ','))) then
     begin
       if Cur <> '' then
       begin
@@ -1323,6 +1360,13 @@ var
 
   procedure AddSvgProperty(const AName, AInitial: string; AInherit: Boolean);
   begin
+    for var Index := 0 to High(Props) do
+      if Props[Index].Name = AName then
+      begin
+        Props[Index].Initial := AInitial;
+        Props[Index].Inherit := AInherit;
+        Exit;
+      end;
     var Prop: TGpStylePropInfo;
     Prop.Name := AName;
     Prop.Initial := AInitial;
@@ -1396,6 +1440,30 @@ var
   begin
     Ctx := Default(TGpLengthContext);
     Result := AValue;
+    if (AElement.NamespaceURI = 'http://www.w3.org/2000/svg') and
+      ((AName = 'stroke-width') or (AName = 'stroke-dasharray') or (AName = 'stroke-dashoffset')) then
+    begin
+      Ctx.EmPx := OwnFontPx;
+      if Pos('rem', AsciiLower(AValue)) > 0 then
+        Ctx.RemPx := RemBasisPx;
+      Ctx.ViewportW := AMediaContext.Width;
+      Ctx.ViewportH := AMediaContext.Height;
+      Ctx.ContainerW := -1;
+      Ctx.ContainerH := -1;
+      if AName = 'stroke-dasharray' then
+      begin
+        var Parts := SplitTopLevelSpace(AValue, True);
+        for var I := 0 to High(Parts) do
+          if TryEvalLengthExpr(Parts[I], Ctx, Number) and Number.IsLength and
+            not IsInfinite(Number.V) and not IsNan(Number.V) then
+            Parts[I] := FloatToStr(Number.V, GCssNumberFormat) + 'px';
+        Exit(string.Join(' ', Parts));
+      end;
+      if TryEvalLengthExpr(AValue, Ctx, Number) and Number.IsLength and
+        not IsInfinite(Number.V) and not IsNan(Number.V) then
+        Result := FloatToStr(Number.V, GCssNumberFormat) + 'px';
+      Exit;
+    end;
     if not TGpCss.FindProperty(AName, Info) then
       Exit;
     if (Info.Kind in [gpCssPropLength, gpCssPropLengthPct, gpCssPropLengthPctAuto]) and
@@ -1494,34 +1562,71 @@ begin
     if not BaseMap.ContainsKey(BKey) then
       BaseMap.Add(BKey, Base.Items[BI].Value);
   end;
+  var SvgPresentationTransform := False;
+  var SvgDeclaredTransformOrigin := False;
   if AElement.NamespaceURI = 'http://www.w3.org/2000/svg' then
   begin
-    var FirstSvgProp := Length(Props);
+    Props := Copy(Props);
     AddSvgProperty('fill', 'black', True);
     AddSvgProperty('fill-rule', 'nonzero', True);
     AddSvgProperty('fill-opacity', '1', True);
     AddSvgProperty('stroke', 'none', True);
     AddSvgProperty('stroke-opacity', '1', True);
     AddSvgProperty('stroke-width', '1', True);
+    AddSvgProperty('stroke-linecap', 'butt', True);
+    AddSvgProperty('stroke-linejoin', 'miter', True);
+    AddSvgProperty('stroke-miterlimit', '4', True);
+    AddSvgProperty('stroke-dasharray', 'none', True);
+    AddSvgProperty('stroke-dashoffset', '0', True);
+    AddSvgProperty('vector-effect', 'none', False);
+    AddSvgProperty('pointer-events', 'auto', True);
+    AddSvgProperty('transform-origin', '0px 0px', False);
+    if SameText(AElement.LocalName, 'svg') and ((AElement.ParentElement = nil) or
+      (AElement.ParentElement.NamespaceURI <> AElement.NamespaceURI)) then
+      AddSvgProperty('transform-origin', '50% 50%', False);
+    AddSvgProperty('marker-start', 'none', True);
+    AddSvgProperty('marker-mid', 'none', True);
+    AddSvgProperty('marker-end', 'none', True);
+    AddSvgProperty('x', '0', False);
+    AddSvgProperty('y', '0', False);
+    AddSvgProperty('cx', '0', False);
+    AddSvgProperty('cy', '0', False);
+    AddSvgProperty('r', '0', False);
+    AddSvgProperty('rx', 'auto', False);
+    AddSvgProperty('ry', 'auto', False);
+    AddSvgProperty('d', 'none', False);
     AddSvgProperty('stop-color', 'black', False);
     AddSvgProperty('stop-opacity', '1', False);
     if APseudo = '' then
     begin
       var Value: string;
-      for var Index := FirstSvgProp to High(Props) do
+      for var Name in ['fill', 'fill-rule', 'fill-opacity', 'stroke', 'stroke-opacity', 'stroke-width',
+        'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
+        'vector-effect', 'pointer-events', 'transform-origin', 'marker-start', 'marker-mid', 'marker-end',
+        'stop-color', 'stop-opacity', 'x', 'y', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height',
+        'd', 'font-size', 'visibility'] do
       begin
-        var Name := Props[Index].Name;
         if not BaseMap.ContainsKey(Name) and AElement.GetAttribute(Name, Value) then
           BaseMap.Add(Name, Trim(Value));
       end;
+      if AElement.GetAttribute('marker', Value) then
+        for var Part in ['marker-start', 'marker-mid', 'marker-end'] do
+          if not BaseMap.ContainsKey(Part) then
+            BaseMap.Add(Part, Trim(Value));
+      if not BaseMap.ContainsKey('transform') and AElement.GetAttribute('transform', Value) then
+      begin
+        SvgPresentationTransform := True;
+        BaseMap.Add('transform', Trim(Value));
+      end;
+      SvgDeclaredTransformOrigin := BaseMap.ContainsKey('transform-origin');
       if not BaseMap.ContainsKey('opacity') and AElement.GetAttribute('opacity', Value) then
         BaseMap.Add('opacity', Trim(Value));
-      if SameText(AElement.LocalName, 'svg') then
+      if SameText(AElement.LocalName, 'svg') or SameText(AElement.LocalName, 'marker') then
       begin
         if not AElement.GetAttribute('overflow', Value) then
         begin
           Value := 'visible';
-          if AElement.ParentElement <> nil then
+          if (AElement.ParentElement <> nil) or SameText(AElement.LocalName, 'marker') then
             Value := 'hidden';
         end;
         for var Axis in ['x', 'y'] do
@@ -1772,6 +1877,8 @@ begin
   FreeAndNil(ParentMap);
   FreeAndNil(RegMap);
   Result := TGpComputedStyle.Create(Items);
+  Result.FSvgPresentationTransform := SvgPresentationTransform;
+  Result.FSvgDeclaredTransformOrigin := SvgDeclaredTransformOrigin;
 end;
 
 initialization

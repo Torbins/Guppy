@@ -7661,6 +7661,8 @@ begin
     CopyNames(BgNames)
   else if APropKey = 'font' then
     CopyNames(FontNames)
+  else if APropKey = 'marker' then
+    Result := ['marker-start', 'marker-mid', 'marker-end']
   else if (APropKey = 'border-top') or (APropKey = 'border-right') or
     (APropKey = 'border-bottom') or (APropKey = 'border-left') then
   begin
@@ -7774,6 +7776,14 @@ begin
     FourValues;
     for I := 0 to 3 do
       AddPair('border-' + Sides[I] + '-' + Kind, V[I]);
+    Result := True;
+  end
+  else if APropKey = 'marker' then
+  begin
+    if Length(Parts) <> 1 then
+      Exit;
+    for var Name in ShorthandLonghandNames(APropKey) do
+      AddPair(Name, Parts[0]);
     Result := True;
   end
   else if APropKey = 'overflow' then
@@ -10409,7 +10419,8 @@ begin
   Add('box-sizing', 'content-box', gpCssPropKeyword, False, False, True, True, 'content-box,border-box');
   Add('clip-path', 'none', gpCssPropAny, False, True, False, True);
   Add('transform', 'none', gpCssPropAny, False, True, False, True);
-  Add('pointer-events', 'auto', gpCssPropKeyword, False, False, False, True, 'auto,none,visiblepainted,visiblefill,visiblestroke,visible,color,fill,stroke,painted');
+  Add('pointer-events', 'auto', gpCssPropKeyword, True, False, False, True,
+    'auto,none,visiblepainted,visiblefill,visiblestroke,visible,fill,stroke,painted,all,bounding-box');
   Add('user-select', 'auto', gpCssPropKeyword, False, False, False, True, 'auto,none,text,contain,all');
   Add('content', 'normal', gpCssPropAny, False, False, False, True);
   // 33.a additions: longhands emitted by Gp.Style (Staged) […]

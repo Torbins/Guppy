@@ -189,6 +189,65 @@ begin
     (Canvas.Pixel(18, 6) = TGpRgba.Create(0, 0, 255)), 'SVG inline viewports occupy adjacent line atoms');
 end;
 
+procedure CheckSvgGeometry;
+const
+  White: TGpRgba = (R: 255; G: 255; B: 255; A: 255);
+  Blue: TGpRgba = (R: 0; G: 0; B: 255; A: 255);
+  Css = 'body {margin:0} line, .outline {stroke:blue; stroke-width:8; fill:none}';
+begin
+  var Canvas := RenderHtml('<svg width="120" height="95">' +
+    '<line x1="12" y1="12" x2="28" y2="12"/>' +
+    '<line x1="44" y1="12" x2="60" y2="12" stroke-linecap="square"/>' +
+    '<line x1="76" y1="12" x2="92" y2="12" stroke-linecap="round"/>' +
+    '<line x1="110" y1="12" x2="110" y2="12" stroke-linecap="round"/>' +
+    '<path class="outline" d="M10 40h12v-12"/>' +
+    '<path class="outline" d="M40 40h12v-12" stroke-miterlimit="1"/>' +
+    '<path class="outline" d="M70 40h12v-12" stroke-linejoin="round"/>' +
+    '<path class="outline" d="M10 56H100 M10 68H100" stroke-dasharray="8 4 4" stroke-dashoffset="2"/>' +
+    '<line x1="10" y1="82" x2="90" y2="82" pathLength="40" stroke-dasharray="5 5"/>' +
+    '</svg>', Css, 120, 95);
+  Check((Canvas.Pixel(9, 12) = White) and (Canvas.Pixel(12, 12) = Blue), '37j.1 butt cap');
+  Check(Canvas.Pixel(40, 8) = Blue, '37j.1 square cap extends by half a stroke');
+  Check((Canvas.Pixel(72, 8) = White) and (Canvas.Pixel(73, 12) = Blue), '37j.1 round cap shape');
+  Check(Canvas.Pixel(110, 12) = Blue, '37j.1 round cap on zero-length line');
+  Check((Canvas.Pixel(25, 43) = Blue) and (Canvas.Pixel(55, 43) = White),
+    '37j.1 miter tip and miter-limit bevel fallback');
+  Check((Canvas.Pixel(85, 43) = White) and (Canvas.Pixel(84, 41) = Blue), '37j.1 round join');
+  Check((Canvas.Pixel(14, 56) = Blue) and (Canvas.Pixel(17, 56) = White) and
+    (Canvas.Pixel(27, 56) = White) and (Canvas.Pixel(14, 68) = Blue),
+    '37j.1 odd dash arrays repeat and phase restarts at moveto');
+  Check((Canvas.Pixel(18, 82) = Blue) and (Canvas.Pixel(23, 82) = White),
+    '37j.1 pathLength calibrates dash distances');
+
+  Canvas := RenderHtml('<svg width="120" height="80" viewBox="0 0 60 40">' +
+    '<path d="M4 8H24" stroke="blue" stroke-width="4" vector-effect="non-scaling-stroke"/>' +
+    '<path d="M4 16H24" stroke="blue" stroke-width="4"/>' +
+    '<g stroke="blue" stroke-width="2em" font-size="4px">' +
+    '<path d="M32 8H56" style="font-size:1px"/></g>' +
+    '<svg x="30" y="20" width="16" height="16" transform="rotate(45 38 28)">' +
+    '<rect x="-20" y="-20" width="56" height="56" fill="blue"/></svg></svg>', Css, 120, 80);
+  Check((Canvas.Pixel(16, 16) = Blue) and (Canvas.Pixel(16, 19) = White) and
+    (Canvas.Pixel(16, 35) = Blue), '37j.1 vector-effect stroke width is independent of viewBox scale');
+  Check((Canvas.Pixel(84, 21) = Blue) and (Canvas.Pixel(84, 25) = White),
+    '37j.1 inherited stroke lengths use the declaring font size');
+  Check((Canvas.Pixel(76, 56) = Blue) and (Canvas.Pixel(57, 37) = White),
+    '37j.1 clip tracks the rotated viewport instead of its bounding box');
+  Check((Canvas.Pixel(70, 39).R > 0) and (Canvas.Pixel(70, 39).R < 255),
+    '37j.1 transformed clip retains subpixel edge coverage');
+
+  Canvas := RenderHtml('<svg width="100" height="80"><defs>' +
+    '<marker id="arrow" markerWidth="6" markerHeight="4" viewBox="0 0 6 4" ' +
+    'refX="3" refY="2" orient="auto-start-reverse" markerUnits="userSpaceOnUse">' +
+    '<rect x="3" width="3" height="4" fill="red"/></marker>' +
+    '<marker id="dot" markerWidth="4" markerHeight="4" viewBox="0 0 4 4" refX="2" refY="2">' +
+    '<rect width="4" height="4" fill="context-stroke"/></marker>' +
+    '</defs><path d="M20 20 H50 V50" fill="none" stroke="blue" stroke-width="2" ' +
+    'style="marker:url(#arrow);marker-mid:url(#dot)"/></svg>', Css, 100, 80);
+  Check(Canvas.Pixel(18, 20) = TGpRgba.Create(255, 0, 0), '37j.1 marker-start auto-start-reverse');
+  Check(Canvas.Pixel(52, 18) = Blue, '37j.1 CSS marker-mid uses context-stroke and strokeWidth units');
+  Check(Canvas.Pixel(50, 52) = TGpRgba.Create(255, 0, 0), '37j.1 marker-end follows the path tangent');
+end;
+
 var
   Grad: TGpCanvas;
   PngA, PngB: RawByteString;
@@ -234,6 +293,7 @@ begin
   Check(Grad.Pixel(2, 20).R > 200, 'reftest gradient left is red-ish');
   Check(Grad.Pixel(97, 20).B > 200, 'reftest gradient right is blue-ish');
   CheckSvg;
+  CheckSvgGeometry;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',

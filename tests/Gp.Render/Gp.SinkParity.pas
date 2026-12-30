@@ -49,7 +49,11 @@ begin
     '<path d="M0 0h40v30h-40z M12 10h17v12h-17z" fill-rule="evenodd" fill="url(#linear)"/>' +
     '</g></svg><rect x="72" y="7" width="38" height="38" fill="url(#radial)"/>' +
     '<path d="M73 76 L90 52 107 76" fill="none" stroke="red" stroke-width="8"/>' +
-    '<path d="M114 67 L122 51 130 67 Z" fill="none" stroke="red" stroke-width="5"/></svg>');
+     '<path d="M114 67 L122 51 130 67 Z" fill="none" stroke="red" stroke-width="5"/>' +
+     '<line x1="7" y1="18" x2="28" y2="18" stroke="blue" stroke-width="6" ' +
+     'stroke-dasharray="5 9" stroke-linecap="round"/>' +
+     '<svg x="4" y="54" width="20" height="20" transform="rotate(45 14 64)">' +
+     '<rect x="-20" y="-20" width="60" height="60" fill="lime"/></svg></svg>');
   try
     var Styled := TGpStyledTree.BuildDefault(Doc.GetElementById('scene'), nil);
     try
@@ -89,6 +93,12 @@ begin
   ACheck((P.R > 230) and (P.G < 110), 'native SVG rasterizes the stroke join');
   P := AGetPixel(122, 47);
   ACheck((P.R > 230) and (P.G < 110), 'native SVG closed stroke keeps its miter join');
+  P := AGetPixel(5, 18);
+  ACheck((P.B > 230) and (P.R < 20) and (AGetPixel(16, 18) = White),
+    'SVG stroke outlines preserve dash gaps and round caps across sinks');
+  P := AGetPixel(14, 64);
+  ACheck((P.G > 230) and (P.R < 20) and (AGetPixel(1, 52) = White),
+    'SVG viewport clipping follows the rotated viewport across sinks');
 end;
 
 function R(const AX, AY, AW, AH: Double): TGpLayoutRect;

@@ -82,6 +82,7 @@ type
     SvgContours: TArray<Integer>;
     SvgMatrix: TGpMatrix; // user coordinates to layout coordinates
     SvgFillGradient, SvgStrokeGradient: TGpSvgGradient;
+    SvgClips: TArray<TGpSvgViewportClip>;
     SvgStrokeWidth, SvgFillOpacity, SvgStrokeOpacity: Double;
     SvgEvenOdd: Boolean;
     // 39.a per-side border (top,right,bottom,left); gpRenderBorder only.
@@ -1768,6 +1769,16 @@ var
 begin
   AGradient := Default(TGpSvgGradient);
   Result := Trim(APaint);
+  if SameText(Result, 'context-stroke') or SameText(Result, 'context-fill') then
+  begin
+    var Ancestor := ABox.ParentBox;
+    while (Ancestor <> nil) and not Ancestor.IsSvgMarkerInstance do
+      Ancestor := Ancestor.ParentBox;
+    if (Ancestor = nil) or (Ancestor.ParentBox = nil) then
+      Exit('none');
+    var Target := Ancestor.ParentBox;
+    Exit(ResolveSvgPaint(Target, Target.Style.GetPropertyValue(Copy(Result, 9, MaxInt)), AGradient));
+  end;
   if SameText(Result, 'currentcolor') then
     Exit(ResolveCurrentColor(ABox.Style));
   if not SameText(Copy(Result, 1, 4), 'url(') then
@@ -1899,6 +1910,19 @@ procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource;
   const AClips: TArray<TGpActiveClip> = nil); forward;
 
+function NeedsExactSvgClip(const Box: TGpBox; const Matrix: TGpMatrix; const Scroll: TGpPointF): Boolean;
+begin
+  var Clip := Box.SvgClip;
+  if Clip.Axes = [] then
+    Exit(False);
+  if (Clip.ToLocal.B <> 0) or (Clip.ToLocal.C <> 0) or (Matrix.B <> 0) or (Matrix.C <> 0) then
+    Exit(True);
+  var A := Matrix.TransformPoint(TGpPointF.Create(Box.SvgClipRect.Left, Box.SvgClipRect.Top)) - Scroll;
+  var B := Matrix.TransformPoint(TGpPointF.Create(Box.SvgClipRect.Right, Box.SvgClipRect.Bottom)) - Scroll;
+  Result := ((gpScrollHorizontal in Clip.Axes) and ((Frac(A.X) <> 0) or (Frac(B.X) <> 0))) or
+    ((gpScrollVertical in Clip.Axes) and ((Frac(A.Y) <> 0) or (Frac(B.Y) <> 0)));
+end;
+
 procedure OffsetPaintItems(var AOut: TArray<TGpRenderItem>; AFirst: Integer;
   DX, DY: Double; const AParentM: TGpMatrix; AHasParentM: Boolean);
 var
@@ -1924,6 +1948,12 @@ begin
     if (Item.Kind = gpRenderSvgShape) and (Length(Item.SvgContours) <> 0) then
     begin
       Item.SvgMatrix := ToParent * Item.SvgMatrix;
+      if Length(Item.SvgClips) <> 0 then
+      begin
+        Item.SvgClips := Copy(Item.SvgClips);
+        for var J := 0 to High(Item.SvgClips) do
+          Item.SvgClips[J].ToLocal := Item.SvgClips[J].ToLocal * ToChild;
+      end;
       if Length(Item.SvgFillGradient.Stops) <> 0 then
         Item.SvgFillGradient.Inverse := Item.SvgFillGradient.Inverse * ToChild;
       if Length(Item.SvgStrokeGradient.Stops) <> 0 then
@@ -1998,7 +2028,7 @@ var
   Shadows: TArray<TGpRenderItem>;
   ChildClips: TArray<TGpActiveClip>;
 begin
-  if (ABox = nil) or (ABox.Kind = gpBoxNone) then Exit;
+  if (ABox = nil) or (ABox.Kind = gpBoxNone) or ABox.IsSvgMarkerTemplate then Exit;
   if (Length(AClips) > 0) and (ABox.Kind in [gpBoxAbsolute, gpBoxFixed]) then
   begin
     var Count := Length(AClips);
@@ -2024,7 +2054,9 @@ begin
     Exit;
   end;
   // 39.d: accumulated CSS transform (own transform over ancestors)
-  HasOwn := ParseTransformMatrix(ABox.Style, ABox.Rect, OwnM);
+  OwnM := TGpMatrix.Identity;
+  HasOwn := (ABox.Kind <> gpBoxSvgShape) and not IsSvgViewportElement(ABox.Element) and
+    ParseTransformMatrix(ABox.Style, ABox.Rect, OwnM);
   if AHasParentM and HasOwn then
   begin
     TotalM := AParentM * OwnM;
@@ -2075,24 +2107,62 @@ begin
     Item.SvgEvenOdd := SameText(ABox.Style.GetPropertyValue('fill-rule'), 'evenodd');
     Item.SvgFillOpacity := EnsureRange(SvgNumber(ABox.Style.GetPropertyValue('fill-opacity'), 1, 1), 0.0, 1.0);
     Item.SvgStrokeOpacity := EnsureRange(SvgNumber(ABox.Style.GetPropertyValue('stroke-opacity'), 1, 1), 0.0, 1.0);
-    var Viewport := ABox.SvgViewport;
-    Item.SvgStrokeWidth := Max(0, SvgNumber(ABox.Style.GetPropertyValue('stroke-width'), 1,
-      Hypot(Viewport.Width, Viewport.Height) / Sqrt(2)));
+    Item.SvgStrokeWidth := 0;
+    var Ancestor := ABox.ParentBox;
+    while Ancestor <> nil do
+    begin
+      if IsSvgViewportElement(Ancestor.Element) or Ancestor.IsSvgMarkerInstance then
+      begin
+        var Clip := Ancestor.SvgClip;
+        if NeedsExactSvgClip(Ancestor, TotalM, APaint.Scroll) then
+          Item.SvgClips := Item.SvgClips + [Clip];
+      end;
+      Ancestor := Ancestor.ParentBox;
+    end;
     Alpha := OpacityOf(ABox.Style);
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
-    AppendStamped(AOut, Item, TotalM, HasTotal, nil);
+    if (Item.Color <> 'none') or (Length(Item.SvgFillGradient.Stops) > 0) then
+    begin
+      var FillItem := Item;
+      FillItem.StrokeColor := 'none';
+      FillItem.SvgStrokeGradient := Default(TGpSvgGradient);
+      AppendStamped(AOut, FillItem, TotalM, HasTotal, nil);
+    end;
+    if (Length(ABox.SvgStrokeContours) > 0) and
+      ((Item.StrokeColor <> 'none') or (Length(Item.SvgStrokeGradient.Stops) > 0)) then
+    begin
+      Item.Points := ABox.SvgStrokePoints;
+      Item.SvgContours := ABox.SvgStrokeContours;
+      Item.SvgEvenOdd := False;
+      Item.Color := Item.StrokeColor;
+      Item.SvgFillOpacity := Item.SvgStrokeOpacity;
+      Item.SvgFillGradient := Item.SvgStrokeGradient;
+      Item.StrokeColor := 'none';
+      Item.SvgStrokeGradient := Default(TGpSvgGradient);
+      AppendStamped(AOut, Item, TotalM, HasTotal, nil);
+    end;
+    for var Index := 0 to ABox.ChildCount - 1 do
+      if ABox.Child(Index).IsSvgMarkerInstance then
+        CollectBox(ABox.Child(Index), AOut, TotalM, HasTotal, APaint, AFrameSource, AClips);
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
     Exit;
   end;
-  if (ABox.Kind = gpBoxSvgShape) and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'use') and
+  if (ABox.Kind = gpBoxSvgShape) and not ABox.IsSvgMarkerInstance and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'use') and
     (Tag <> 'switch') then
     Exit;
   Alpha := OpacityOf(ABox.Style);
   Grouped := Alpha < 1;
   if Grouped then
     AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
+  var ChildMatrix := TotalM;
+  var ChildHasMatrix := HasTotal;
+  if ABox.SvgOuterViewport and not ABox.SvgBoxTransform.IsIdentity then
+  begin
+    TotalM := TotalM * ABox.SvgBoxTransform;
+    HasTotal := True;
+  end;
   var Fragments := ABox.BoxFragments;
   if Length(Fragments) = 0 then
   begin
@@ -2166,12 +2236,16 @@ begin
   // 39.e input/textarea selection highlight + caret (inside any clip)
   if (ABox.Kind = gpBoxReplaced) and ((Tag = 'input') or (Tag = 'textarea')) then
     AppendInputSelectionItems(AOut, ABox, Tag, TotalM, HasTotal);
+  TotalM := ChildMatrix;
+  HasTotal := ChildHasMatrix;
   // 37.g/39.d: overflow clipping wraps descendants (both axes staged)
   UsesViewportOverflow := (ABox = APaint.Root) or
     ((APaint.OverflowBody <> nil) and (ABox.Element = APaint.OverflowBody));
   var ClipAxes := ABox.OverflowClipAxes;
-  Clipped := not UsesViewportOverflow and (ClipAxes <> []);
-  var SvgViewport := IsSvgViewportElement(ABox.Element);
+  var SvgViewport := IsSvgViewportElement(ABox.Element) or ABox.IsSvgMarkerInstance;
+  Clipped := (SvgViewport or not UsesViewportOverflow) and (ClipAxes <> []);
+  if SvgViewport and NeedsExactSvgClip(ABox, TotalM, APaint.Scroll) then
+    Clipped := False;
   ChildClips := AClips;
   if Clipped then
   begin

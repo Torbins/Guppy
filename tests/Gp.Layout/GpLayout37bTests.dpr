@@ -572,6 +572,43 @@ begin
   CheckNear(PathBox.Rect.Width, 30, '37j path bounds width');
   CheckNear(PathBox.Rect.Height, 20, '37j path bounds height');
 
+  Root := LayoutDoc('<div id="root"><svg width="200" viewBox="0 0 100 50">' +
+    '<path class="curve" d="M0 0 Q10 30 20 10"/>' +
+    '<path class="curve large" d="M0 0 Q10 30 20 10"/>' +
+    '<rect class="geo" x="99" width="1" height="1" transform="translate(100 0)"/>' +
+    '<ellipse cx="5e0" cy="5" ry="2"/>' +
+    '<path class="css-path" d="M0 0 H1"/></svg></div>',
+    '#root, svg { display:block } .curve { transform:skewX(45deg) } ' +
+    '.large { transform:scale(12) skewX(45deg) } ' +
+    '.geo { font-size:5px; x:2em; y:0.25in; width:10mm; height:25%; ' +
+    'transform-box:fill-box; transform-origin:right bottom; transform:scale(0.5) } ' +
+    '.css-path { d:path("M10 10 H20 V20 Z") }');
+  Shapes := nil;
+  CollectByKind(Root, gpBoxSvgShape, Shapes);
+  Check(Length(Shapes) = 5, '37j.1 geometry boxes');
+  CheckNear(Root.Child(0).Rect.Height, 100, '37j.1 root auto height uses viewBox ratio');
+  CheckNear(Shapes[0].Rect.Right, 64, '37j.1 exact transformed quadratic x extremum');
+  CheckNear(Shapes[0].Rect.Bottom, 36, '37j.1 exact quadratic y extremum');
+  Check(Length(Shapes[1].SvgPoints) > Length(Shapes[0].SvgPoints), '37j.1 flattening adapts to magnification');
+  CheckNear(Shapes[2].Rect.Left, 20 + 96 / 2.54, '37j.1 CSS geometry and right transform origin');
+  CheckNear(Shapes[2].Rect.Top, 48 + 12.5, '37j.1 CSS transform replaces presentation transform');
+  CheckNear(Shapes[2].Rect.Width, 96 / 2.54, '37j.1 absolute length in millimeters');
+  CheckNear(Shapes[3].Rect.Width, 8, '37j.1 auto ellipse radius uses the other radius');
+  CheckNear(Shapes[3].Rect.Left, 6, '37j.1 SVG lengths accept exponents');
+  CheckNear(Shapes[4].Rect.Left, 20, '37j.1 CSS d overrides path data');
+
+  Root := LayoutDoc('<div id="root"><svg height="40" viewBox="0 0 80 40">' +
+    '<g style="transform-box:fill-box;transform-origin:center;transform:rotate(180deg)">' +
+    '<rect x="10" y="10" width="10" height="10" transform="translate(50)" style="transform:none"/>' +
+    '<rect x="30" y="20" width="10" height="10"/></g></svg></div>',
+    '#root, svg { display:block }');
+  Shapes := nil;
+  CollectByKind(Root, gpBoxSvgShape, Shapes);
+  Check(Length(Shapes) = 3, '37j.1 transformed group and children');
+  CheckNear(Root.Child(0).Rect.Width, 80, '37j.1 root auto width uses viewBox ratio');
+  CheckNear(Shapes[1].Rect.Left, 30, '37j.1 group rotates around the center of child geometry');
+  CheckNear(Shapes[2].Rect.Left, 10, '37j.1 CSS transform none suppresses presentation transform');
+
   for var BuiltBox in GBoxes do
     BuiltBox.Free;
   GBoxes := nil;

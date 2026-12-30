@@ -636,43 +636,44 @@ var
 
   procedure Sample(const P: TGpPointF; out Filled, Stroked: Boolean);
   begin
-    var Winding := 0;
+    Filled := HasFill and SvgContainsPoint(Points, AItem.SvgContours, P, AItem.SvgEvenOdd);
     Stroked := False;
+    if not HasStroke then
+      Exit;
     for var Contour := 0 to High(AItem.SvgContours) do
     begin
       var First := AItem.SvgContours[Contour];
       var Last := High(Points);
       if Contour < High(AItem.SvgContours) then
         Last := AItem.SvgContours[Contour + 1] - 1;
-      for var Index := First to Last do
+      for var Index := First to Last - 1 do
       begin
         var A := Points[Index];
-        var B := Points[First]; // fill implicitly closes open contours
-        if Index < Last then
-          B := Points[Index + 1];
+        var B := Points[Index + 1];
         var DX := B.X - A.X;
         var DY := B.Y - A.Y;
         var PX := P.X - A.X;
         var PY := P.Y - A.Y;
         var Cross := DX * PY - DY * PX;
-        if HasFill then
-          if (A.Y <= P.Y) and (B.Y > P.Y) and (Cross > 0) then
-            Inc(Winding)
-          else if (B.Y <= P.Y) and (A.Y > P.Y) and (Cross < 0) then
-            Dec(Winding);
-        if HasStroke and not Stroked and (Index < Last) then
-        begin
-          var LengthSquared := Sqr(DX) + Sqr(DY);
-          var Along := PX * DX + PY * DY;
-          Stroked := (LengthSquared > 0) and (Along >= 0) and (Along <= LengthSquared) and
-            (Sqr(Cross) <= Sqr(HalfStroke) * LengthSquared);
-        end;
+        var LengthSquared := Sqr(DX) + Sqr(DY);
+        var Along := PX * DX + PY * DY;
+        Stroked := (LengthSquared > 0) and (Along >= 0) and (Along <= LengthSquared) and
+          (Sqr(Cross) <= Sqr(HalfStroke) * LengthSquared);
+        if Stroked then
+          Exit;
       end;
     end;
-    if AItem.SvgEvenOdd then
-      Filled := Odd(Winding)
-    else
-      Filled := Winding <> 0;
+  end;
+
+  function InClips(const P: TGpPointF): Boolean;
+  begin
+    if Length(AItem.SvgClips) = 0 then
+      Exit(True);
+    var Local := InverseLayout.TransformPoint(P);
+    for var Clip in AItem.SvgClips do
+      if not Clip.Contains(Local) then
+        Exit(False);
+    Result := True;
   end;
 
   procedure PaintSampled(X, Y, Coverage: Integer; AColor: TGpRgba; const AOpacity: Double;
@@ -743,8 +744,10 @@ begin
         for var SX := 0 to Samples - 1 do
         begin
           var Filled, Stroked: Boolean;
-          Sample(InverseUser.TransformPoint(TGpPointF.Create(X + (SX + 0.5) / Samples,
-            Y + (SY + 0.5) / Samples)), Filled, Stroked);
+          var P := TGpPointF.Create(X + (SX + 0.5) / Samples, Y + (SY + 0.5) / Samples);
+          if not InClips(P) then
+            Continue;
+          Sample(InverseUser.TransformPoint(P), Filled, Stroked);
           if Filled then Inc(FillCoverage);
           if Stroked then Inc(StrokeCoverage);
         end;

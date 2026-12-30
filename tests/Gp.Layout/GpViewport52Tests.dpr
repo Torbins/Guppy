@@ -457,5 +457,49 @@ begin
     Doc.Free;
   end;
 
+  Doc := TGpDocument.Parse('<!doctype html><body style="margin:0">' +
+    '<style>#ghost {pointer-events:stroke} #box {pointer-events:bounding-box} ' +
+    '#all {pointer-events:all} #hole {transform:translateX(2px)}</style>' +
+    '<svg width="140" height="110" style="display:block"><defs>' +
+    '<marker id="tip" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refY="5">' +
+    '<rect id="marker-ink" width="10" height="10"/></marker></defs>' +
+    '<circle id="circle" cx="18" cy="18" r="10"/>' +
+    '<circle id="box" cx="42" cy="18" r="10"/>' +
+    '<path id="hole" fill-rule="evenodd" d="M58 8h20v20h-20z M63 13h10v10h-10z"/>' +
+    '<g pointer-events="none"><rect id="ignored" x="83" y="8" width="20" height="20"/>' +
+    '<rect id="all" x="110" y="8" width="20" height="20" fill="none" visibility="hidden"/></g>' +
+    '<line id="ghost" x1="12" x2="58" y1="45" y2="45" stroke-width="8" visibility="hidden"/>' +
+    '<line id="dash" x1="12" x2="58" y1="63" y2="63" stroke="blue" stroke-width="6" ' +
+    'stroke-dasharray="8 8" marker-end="url(#tip)"/>' +
+    '<svg x="75" y="45" width="30" height="30" transform="rotate(45 90 60)">' +
+    '<rect id="rotated" x="-20" y="-20" width="70" height="70"/></svg>' +
+    '</svg>');
+  try
+    VP := TGpViewport.Create(140, 110);
+    try
+      VP.AttachToDocument(Doc);
+      Check(VP.ElementFromPoint(18, 18) = Doc.GetElementById('circle'), '37j.1 hit circle fill');
+      Check(VP.ElementFromPoint(9, 9) <> Doc.GetElementById('circle'), '37j.1 circle does not hit AABB corner');
+      Check(VP.ElementFromPoint(33, 9) = Doc.GetElementById('box'), '37j.1 pointer-events bounding-box');
+      Check(VP.ElementFromPoint(61, 18) = Doc.GetElementById('hole'), '37j.1 hit transformed path');
+      Check(VP.ElementFromPoint(69, 18) <> Doc.GetElementById('hole'), '37j.1 even-odd hole excludes hits');
+      Check(VP.ElementFromPoint(91, 18) <> Doc.GetElementById('ignored'), '37j.1 pointer-events none inherits');
+      Check(VP.ElementFromPoint(118, 18) = Doc.GetElementById('all'), '37j.1 all ignores visibility and paint');
+      Check(VP.ElementFromPoint(15, 43) = Doc.GetElementById('ghost'), '37j.1 stroke hits an unpainted hidden stroke');
+      Check(VP.ElementFromPoint(15, 39) <> Doc.GetElementById('ghost'), '37j.1 stroke hit excludes exterior');
+      Check(VP.ElementFromPoint(16, 63) = Doc.GetElementById('dash'), '37j.1 dashed stroke hits painted dash');
+      Check(VP.ElementFromPoint(23, 63) <> Doc.GetElementById('dash'), '37j.1 dash gap excludes hit');
+      Check(VP.ElementFromPoint(63, 63) <> Doc.GetElementById('marker-ink'), '37j.1 marker ink is not a DOM target');
+      Check(VP.ElementFromPoint(90, 60) = Doc.GetElementById('rotated'), '37j.1 hit inside rotated viewport');
+      Check(VP.ElementFromPoint(70, 40) <> Doc.GetElementById('rotated'), '37j.1 rotated clip rejects AABB corner');
+      VP.Resize(146, 112);
+      Check(VP.ElementFromPoint(16, 63) = Doc.GetElementById('dash'), '37j.1 marker instances survive viewport relayout');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.

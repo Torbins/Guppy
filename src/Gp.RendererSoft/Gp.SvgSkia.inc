@@ -105,6 +105,14 @@ begin
       Exit(False);
   if (Fill = nil) and (Stroke = nil) then
     Exit;
+  if (Stroke = nil) and (Length(AItem.SvgFillGradient.Stops) = 0) then
+  begin
+    // Solid fills and prebuilt stroke outlines are already in layout coordinates.
+    LayoutToUser := TGpMatrix.Identity;
+    UserToCanvas := TGpMatrix.Identity;
+    if AItem.HasTransform then
+      UserToCanvas := AItem.Transform;
+  end;
   var Builder: ISkPathBuilder := TSkPathBuilder.Create;
   if AItem.SvgEvenOdd then
     Builder.FillType := TSkPathFillType.EvenOdd;
@@ -128,11 +136,41 @@ begin
   var Path := Builder.Snapshot;
   if Path = nil then
     Exit(False);
-  ACanvas.Save;
+  var NeedsSave := AHasClip or (Length(AItem.SvgClips) > 0) or not UserToCanvas.IsIdentity;
+  if NeedsSave then
+    ACanvas.Save;
   try
     if AHasClip then
       ACanvas.ClipRect(RectF(AClip.Left, AClip.Top, AClip.Right, AClip.Bottom));
-    ACanvas.Concat(SvgCanvasMatrix(UserToCanvas));
+    if Length(AItem.SvgClips) > 0 then
+    begin
+      var ToLayout := TGpMatrix.Identity;
+      if AItem.HasTransform and not AItem.Transform.TryInverse(ToLayout) then
+        Exit;
+      for var Clip in AItem.SvgClips do
+      begin
+        var ToClip := Clip.ToLocal * ToLayout;
+        var FromClip: TGpMatrix;
+        if not ToClip.TryInverse(FromClip) then
+          Exit;
+        ACanvas.Concat(SvgCanvasMatrix(FromClip));
+        var R := ACanvas.GetLocalClipBounds;
+        if gpScrollHorizontal in Clip.Axes then
+        begin
+          R.Left := Clip.Rect.Left;
+          R.Right := Clip.Rect.Right;
+        end;
+        if gpScrollVertical in Clip.Axes then
+        begin
+          R.Top := Clip.Rect.Top;
+          R.Bottom := Clip.Rect.Bottom;
+        end;
+        ACanvas.ClipRect(R, TSkClipOp.Intersect, True);
+        ACanvas.Concat(SvgCanvasMatrix(ToClip));
+      end;
+    end;
+    if not UserToCanvas.IsIdentity then
+      ACanvas.Concat(SvgCanvasMatrix(UserToCanvas));
     if Fill <> nil then
       ACanvas.DrawPath(Path, Fill);
     if Stroke <> nil then
@@ -142,6 +180,7 @@ begin
       ACanvas.DrawPath(Path, Stroke);
     end;
   finally
-    ACanvas.Restore;
+    if NeedsSave then
+      ACanvas.Restore;
   end;
 end;
