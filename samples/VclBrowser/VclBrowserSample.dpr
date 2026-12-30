@@ -13,6 +13,8 @@ program VclBrowserSample;
 {$HIGHCHARUNICODE ON}
 {$INLINE ON}
 
+{$R *.res}
+
 uses
   System.SysUtils, System.Classes,
   Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls,

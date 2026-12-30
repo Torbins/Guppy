@@ -1,11 +1,21 @@
 # Samples
 
-All samples are single-file programs (forms built in code; no .dfm/.fmx
-resources) with explicit unit paths, compiled like the tests: from the
-sample directory with
-`dcc64 -B -Q -NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;FMX;Data <Sample>.dpr`
-(run it from the sample's own directory so the relative unit paths
-resolve). No Gecko runtime.
+The samples build their forms in code and use explicit unit paths. Run
+the commands from the sample's own directory so the relative paths
+resolve. No Gecko runtime.
+
+The VCL and FMX Delphi projects embed the shared Windows manifest
+[`Sample.manifest`](Sample.manifest). When building directly with
+`dcc64`, compile the manifest resource first. For example, in PowerShell
+from `samples/VclBrowser`:
+
+```powershell
+brcc32 -foVclBrowserSample.res ..\Sample.rc
+dcc64 -B -Q '-NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;FMX;Data' VclBrowserSample.dpr
+```
+
+Use `FmxBrowserSample` for the FMX build. The headless sample only needs
+the `dcc64` command with `HeadlessScreenshot.dpr`.
 
 - `VclBrowser/VclBrowserSample.dpr` — `TGuppyBrowser` (VCL) filling
   a form with an address bar (back/go); the caption tracks the page

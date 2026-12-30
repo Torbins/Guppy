@@ -13,6 +13,10 @@ program FmxBrowserSample;
 {$HIGHCHARUNICODE ON}
 {$INLINE ON}
 
+{$IFDEF MSWINDOWS}
+{$R *.res}
+{$ENDIF}
+
 uses
   System.SysUtils, System.Classes,
   FMX.Forms, FMX.Controls, FMX.StdCtrls, FMX.Layouts, FMX.Types, FMX.Edit,
