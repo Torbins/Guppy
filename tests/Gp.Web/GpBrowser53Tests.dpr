@@ -241,6 +241,58 @@ begin
   end;
 end;
 
+procedure CheckProportionalText;
+const
+  FirstWords: array[0..1] of string = ('click', 'About');
+begin
+  var Browser := TGpBrowser.Create(nil, 400, 160);
+  var Native := TGpTextEngine.Create;
+  try
+    Native.Sink := TGpWinGdiFontSink.Create;
+    Check(Browser.LoadHTML('<!doctype html><style>body { font: 12px Tahoma }</style>' +
+      '<p>click on</p><p><strong>About FreeLaunch</strong></p>'), 'load proportional text');
+    var List := Browser.BuildDisplayList;
+    var Request := TGpTextEngine.DefaultRequest;
+    Request.Families := ['Tahoma'];
+    Request.SizePx := 12;
+    for var FirstWord in FirstWords do
+    begin
+      var NextWord := 'on';
+      Request.Weight := 400;
+      if FirstWord = 'About' then
+      begin
+        NextWord := 'FreeLaunch';
+        Request.Weight := 700;
+      end;
+      var FirstIndex := -1;
+      var NextIndex := -1;
+      for var I := 0 to List.Count - 1 do
+      begin
+        var Item := List.Item(I);
+        if Item.Kind <> gpRenderText then
+          Continue;
+        if Item.Text = FirstWord then
+          FirstIndex := I;
+        if Item.Text = NextWord then
+          NextIndex := I;
+      end;
+      Check((FirstIndex >= 0) and (NextIndex >= 0), 'find both words: ' + FirstWord);
+      var First := List.Item(FirstIndex);
+      var Next := List.Item(NextIndex);
+      var Measured := Native.ShapeText(Request, FirstWord);
+      var Space := Native.ShapeText(Request, ' ').Width;
+      Check(SameText(First.FaceFamily, 'Tahoma') and (First.FontWeightInt = Request.Weight),
+        'paint uses the requested face and weight: ' + FirstWord);
+      Check((Measured.Width > 0) and (Space > 0) and (Abs(First.Rect.Width - Measured.Width) < 0.01) and
+        (Abs(Next.Rect.Left - First.Rect.Right - Space) < 0.01) and
+        (Abs(Next.Rect.Top - First.Rect.Top) < 0.01), 'layout uses native word and space widths: ' + FirstWord);
+    end;
+  finally
+    Native.Free;
+    Browser.Free;
+  end;
+end;
+
 procedure CheckLocalImages;
 var
   Dir, MainPath, FramePath, ImagePath, BadPath, BaseUrl: string;
@@ -821,6 +873,7 @@ var
 
 begin
   ReportMemoryLeaksOnShutdown := True;
+  CheckProportionalText;
   LoadCount := 0;
   ReadyCount := 0;
   ProgressCount := 0;

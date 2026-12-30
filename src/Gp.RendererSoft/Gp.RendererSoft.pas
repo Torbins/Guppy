@@ -1333,7 +1333,7 @@ begin
       LF.lfOutPrecision := OUT_DEFAULT_PRECIS;
       LF.lfQuality := ANTIALIASED_QUALITY;
       LF.lfPitchAndFamily := DEFAULT_PITCH;
-      StrLCopy(@LF.lfFaceName[0], PWideChar(FaceName), Length(FaceName));
+      StrLCopy(@LF.lfFaceName[0], PWideChar(FaceName), LF_FACESIZE - 1);
       Font := CreateFontIndirectW(LF);
       if Font = 0 then Exit;
       OldFont := SelectObject(MemDC, Font);

@@ -169,7 +169,7 @@ type
 implementation
 
 uses
-  Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements, Gp.Events;
+  Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements, Gp.Events, Gp.Text;
 
 constructor TGpBrowser.Create(const ALoader: TGpLoader = nil;
   AWidthCss: Double = 1024; AHeightCss: Double = 768);
@@ -177,6 +177,9 @@ var
   Ctx: TGpBrowser;
 begin
   inherited Create;
+  var TextEngine := TGpTextEngine.Shared;
+  if not TextEngine.HasSink then
+    TextEngine.Sink := TGpWinGdiFontSink.Create;
   Ctx := Self;
   FEnableJavaScript := True;
   FAllowLocalFileAccess := True;

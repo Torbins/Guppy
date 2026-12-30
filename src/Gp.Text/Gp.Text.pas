@@ -118,6 +118,7 @@ type
     class var FShared: TGpTextEngine;
     class var FOutlineEngine: TGpTextEngine;
     procedure SetSink(const ASink: IGpFontSink);
+    function MatchFace(const ARequest: TGpFontRequest; out AFace: TGpFontFace): Boolean;
   public
     destructor Destroy; override;
     class function Shared: TGpTextEngine; static;
@@ -1461,7 +1462,7 @@ begin
   Result := Default(TGpGlyphRun);
   Result.SizePx := ARequest.SizePx;
   Result.Text := AText;
-  if (FSink <> nil) and (FDatabase <> nil) and FDatabase.TryMatch(ARequest, Face) then
+  if MatchFace(ARequest, Face) then
   begin
     Result.Face := Face;
     if FSink.ShapeGlyphs(Face, ARequest.SizePx, AText, Result.Glyphs, Result.Advances) then
@@ -1501,12 +1502,25 @@ begin
   end;
 end;
 
+function TGpTextEngine.MatchFace(const ARequest: TGpFontRequest; out AFace: TGpFontFace): Boolean;
+begin
+  Result := (FDatabase <> nil) and FDatabase.TryMatch(ARequest, AFace);
+  if Result and (FSink is TGpWinGdiFontSink) then
+  begin
+    // Ask GDI for the same synthesized bold or slant that the painter uses.
+    if (ARequest.Weight >= 600) and (AFace.Weight < 600) then
+      AFace.Weight := ARequest.Weight;
+    if AFace.Style = gfsNormal then
+      AFace.Style := ARequest.Style;
+  end;
+end;
+
 procedure TGpTextEngine.FontMetrics(const ARequest: TGpFontRequest; out AAscent, ADescent: Double);
 begin
   var Metrics: IGpFontMetricsSink;
   var Face: TGpFontFace;
   if (ARequest.SizePx > 0) and Supports(FSink, IGpFontMetricsSink, Metrics) and
-    FDatabase.TryMatch(ARequest, Face) and Metrics.FontMetrics(Face, ARequest.SizePx, AAscent, ADescent) then
+    MatchFace(ARequest, Face) and Metrics.FontMetrics(Face, ARequest.SizePx, AAscent, ADescent) then
     Exit;
   AAscent := ARequest.SizePx * 0.8;
   ADescent := ARequest.SizePx - AAscent;
@@ -1519,9 +1533,11 @@ function AddFontMemResourceEx(P: Pointer; CJ: Cardinal; PDV: Pointer; var PCFont
 function RemoveFontMemResourceEx(H: NativeUInt): LongBool; stdcall;
   external 'gdi32.dll' name 'RemoveFontMemResourceEx';
 
-var
-  GEnumNames: TArray<string>;
-  GEnumFaces: TArray<TGpFontFace>;
+type
+  TGpEnumFontNames = TArray<string>;
+  PGpEnumFontNames = ^TGpEnumFontNames;
+  TGpEnumFontFaces = TArray<TGpFontFace>;
+  PGpEnumFontFaces = ^TGpEnumFontFaces;
 
 function EnumFamiliesCallback(LPElf: PEnumLogFontExW; LPNTM: PTextMetricW; FontType: UINT; LParam: LPARAM): Integer; stdcall;
 var
@@ -1534,13 +1550,14 @@ begin
   if Name = '' then
     Exit;
   Found := False;
-  for I := 0 to High(GEnumNames) do
-    if SameText(GEnumNames[I], Name) then
+  var Names := PGpEnumFontNames(LParam);
+  for I := 0 to High(Names^) do
+    if SameText(Names^[I], Name) then
       Found := True;
   if not Found then
   begin
-    SetLength(GEnumNames, Length(GEnumNames) + 1);
-    GEnumNames[High(GEnumNames)] := Name;
+    SetLength(Names^, Length(Names^) + 1);
+    Names^[High(Names^)] := Name;
   end;
 end;
 
@@ -1557,11 +1574,12 @@ begin
   else
     Face.Style := gfsNormal;
   Face.StretchPct := 100; // GDI LOGFONT has no reliable stretch (staged)
-  Face.FaceId := Length(GEnumFaces);
+  var Faces := PGpEnumFontFaces(LParam);
+  Face.FaceId := Length(Faces^);
   Face.IsCustom := False;
   Face.SourceUrl := '';
-  SetLength(GEnumFaces, Length(GEnumFaces) + 1);
-  GEnumFaces[High(GEnumFaces)] := Face;
+  SetLength(Faces^, Length(Faces^) + 1);
+  Faces^[High(Faces^)] := Face;
 end;
 
 destructor TGpWinGdiFontSink.Destroy;
@@ -1578,18 +1596,17 @@ var
   DC: HDC;
   LF: TLogFontW;
 begin
-  GEnumNames := nil;
+  Result := nil;
   DC := GetDC(0);
   if DC = 0 then
     Exit(nil);
   try
     LF := Default(TLogFontW);
     LF.lfCharSet := DEFAULT_CHARSET;
-    EnumFontFamiliesExW(DC, LF, @EnumFamiliesCallback, 0, 0);
+    EnumFontFamiliesExW(DC, LF, @EnumFamiliesCallback, LPARAM(@Result), 0);
   finally
     ReleaseDC(0, DC);
   end;
-  Result := GEnumNames;
 end;
 
 function TGpWinGdiFontSink.EnumerateFaces(const AFamily: string): TArray<TGpFontFace>;
@@ -1597,19 +1614,20 @@ var
   DC: HDC;
   LF: TLogFontW;
 begin
-  GEnumFaces := nil;
+  Result := nil;
+  if Length(AFamily) >= LF_FACESIZE then
+    Exit;
   DC := GetDC(0);
   if DC = 0 then
     Exit(nil);
   try
     LF := Default(TLogFontW);
     LF.lfCharSet := DEFAULT_CHARSET;
-    StrLCopy(@LF.lfFaceName[0], PWideChar(AFamily), Length(AFamily));
-    EnumFontFamiliesExW(DC, LF, @EnumFacesCallback, 0, 0);
+    StrLCopy(@LF.lfFaceName[0], PWideChar(AFamily), LF_FACESIZE - 1);
+    EnumFontFamiliesExW(DC, LF, @EnumFacesCallback, LPARAM(@Result), 0);
   finally
     ReleaseDC(0, DC);
   end;
-  Result := GEnumFaces;
 end;
 
 function TGpWinGdiFontSink.GenericFamily(const AGeneric: string): string;

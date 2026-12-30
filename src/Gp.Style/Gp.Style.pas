@@ -1426,9 +1426,36 @@ var
     Result := RemPxCache;
   end;
 
-  // Typed computed values (33.b/33.d): resolves lengths/calc to px and
-  // canonicalizes modern functional colors; everything else passes
-  // through unchanged (keywords, %, authored color forms).
+  function RelativeFontWeight(const AKeyword: string): string;
+  begin
+    var Weight: Double;
+    var Code: Integer;
+    var ParentWeight := '';
+    if AHasParent then
+      ParentMap.TryGetValue('font-weight', ParentWeight);
+    Val(ParentWeight, Weight, Code);
+    if Code <> 0 then
+    begin
+      Weight := 400;
+      if SameText(Trim(ParentWeight), 'bold') then
+        Weight := 700;
+    end;
+    if AKeyword = 'bolder' then
+    begin
+      if Weight < 350 then Exit('400');
+      if Weight < 550 then Exit('700');
+      if Weight < 900 then Exit('900');
+    end
+    else
+    begin
+      if Weight >= 750 then Exit('700');
+      if Weight >= 550 then Exit('400');
+      if Weight >= 100 then Exit('100');
+    end;
+    Result := FloatToStr(Weight, GCssNumberFormat);
+  end;
+
+  // Resolve lengths, relative font weights and modern functional colors.
   function TypedValue(const AName, AValue: string): string;
   var
     Info: TGpCssPropertyInfo;
@@ -1440,6 +1467,12 @@ var
   begin
     Ctx := Default(TGpLengthContext);
     Result := AValue;
+    if AName = 'font-weight' then
+    begin
+      var WeightKeyword := AsciiLower(Trim(AValue));
+      if (WeightKeyword = 'bolder') or (WeightKeyword = 'lighter') then
+        Exit(RelativeFontWeight(WeightKeyword));
+    end;
     if (AElement.NamespaceURI = 'http://www.w3.org/2000/svg') and
       ((AName = 'stroke-width') or (AName = 'stroke-dasharray') or (AName = 'stroke-dashoffset')) then
     begin

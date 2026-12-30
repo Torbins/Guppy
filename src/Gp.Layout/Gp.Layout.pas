@@ -2545,8 +2545,9 @@ var
 begin
   Result := TGpTextEngine.DefaultRequest;
   Result.Families := TGpTextEngine.ParseFamilyList(AStyle.GetPropertyValue('font-family'));
-  if Length(Result.Families) = 0 then
-    Result.Families := ['sans-serif'];
+  if (Length(Result.Families) = 0) or
+    not SameText(Result.Families[High(Result.Families)], 'sans-serif') then
+    Result.Families := Result.Families + ['sans-serif'];
   Result.SizePx := FontSizeOf(AStyle);
   WStr := StyleLowerOf(AStyle, 'font-weight');
   if SameText(WStr, 'bold') then

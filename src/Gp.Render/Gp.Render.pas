@@ -773,22 +773,6 @@ begin
   if Code = 0 then Result := N;
 end;
 
-function FontSizePxOf(const S: TGpComputedStyle): Double;
-var
-  V: string;
-begin
-  V := AsciiLowerLocal(Trim(S.GetPropertyValue('font-size')));
-  if V = 'xx-small' then Exit(9);
-  if V = 'x-small' then Exit(10);
-  if V = 'small' then Exit(13);
-  if V = 'large' then Exit(18);
-  if V = 'x-large' then Exit(24);
-  if V = 'xx-large' then Exit(32);
-  Result := PxOf(S, 'font-size', 16);
-  if Result < 0 then
-    Result := 16;
-end;
-
 // length that may be px or % of AFontSize (text-decoration metrics, 39.b)
 function LengthOrPctPx(const S: TGpComputedStyle; const AProp: string;
   const AFontSizePx, ADefault: Double): Double;
@@ -867,67 +851,6 @@ begin
     Scan(S.GetPropertyValue('text-decoration'));
 end;
 
-procedure ShapeFragmentGlyphs(const ABox: TGpBox; const AText: string;
-  out AFaceFamily: string; out AGlyphs: TArray<Word>; out AAdvances: TArray<Double>);
-var
-  Req: TGpFontRequest;
-  Run: TGpGlyphRun;
-  WStr, FStyle: string;
-  N: Double;
-  Code: Integer;
-begin
-  AFaceFamily := '';
-  AGlyphs := nil;
-  AAdvances := nil;
-  Req := TGpTextEngine.DefaultRequest;
-  Req.Families := TGpTextEngine.ParseFamilyList(ABox.Style.GetPropertyValue('font-family'));
-  if Length(Req.Families) = 0 then
-    Req.Families := ['sans-serif'];
-  Req.SizePx := FontSizePxOf(ABox.Style);
-  WStr := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('font-weight')));
-  if WStr = 'bold' then
-    Req.Weight := 700
-  else if WStr = 'bolder' then
-    Req.Weight := 700
-  else if WStr = 'lighter' then
-    Req.Weight := 300
-  else
-  begin
-    Val(WStr, N, Code);
-    if Code = 0 then
-      Req.Weight := Trunc(N);
-  end;
-  FStyle := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('font-style')));
-  if Pos('italic', FStyle) = 1 then
-    Req.Style := gfsItalic
-  else if Pos('oblique', FStyle) = 1 then
-    Req.Style := gfsOblique;
-  Run := TGpTextEngine.Shared.ShapeText(Req, AText);
-  AFaceFamily := Run.Face.Family;
-  AGlyphs := Run.Glyphs;
-  AAdvances := Run.Advances;
-end;
-
-function FontWeightOf(const S: TGpComputedStyle): Integer;
-var
-  V: string;
-  N: Double;
-  Code: Integer;
-begin
-  Result := 400;
-  V := AsciiLowerLocal(Trim(S.GetPropertyValue('font-weight')));
-  if (V = 'bold') or (V = 'bolder') then
-    Result := 700
-  else if V = 'lighter' then
-    Result := 300
-  else
-  begin
-    Val(V, N, Code);
-    if Code = 0 then
-      Result := Trunc(N);
-  end;
-end;
-
 procedure AppendStamped(var AOut: TArray<TGpRenderItem>; const AItem: TGpRenderItem;
   const ATotal: TGpMatrix; const AHasTotal: Boolean; const ARadius: TArray<Double>); forward;
 function SelectionRangeOf(const ABox: TGpBox): TGpRange; forward;
@@ -939,28 +862,29 @@ procedure AppendTextItems(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox;
 var
   I: Integer;
   Frag: TGpTextFragment;
-  ColorVal, Family, Face: string;
-  FontSize: Double;
-  Glyphs: TArray<Word>;
-  Advances: TArray<Double>;
+  ColorVal, Family: string;
+  Request: TGpFontRequest;
   DecoColor, DecoStyle: string;
-  FStyle: string;
   SelRange: TGpRange;
+
+  function TextItem(const ARect: TGpLayoutRect; const AText: string): TGpRenderItem;
+  const
+    StyleNames: array[TGpFontStyleKind] of string = ('normal', 'italic', 'oblique');
+  begin
+    var Run := TGpTextEngine.Shared.ShapeText(Request, AText);
+    Result := TGpRenderItem.CreateText(ARect, AText, ColorVal, Request.SizePx,
+      Family, Run.Face.Weight, StyleNames[Run.Face.Style], Run.Face.Family, Run.Glyphs, Run.Advances,
+      DecorationLinesOf(ABox.Style), DecoColor, DecoStyle,
+      LengthOrPctPx(ABox.Style, 'text-decoration-thickness', Request.SizePx, 0),
+      LengthOrPctPx(ABox.Style, 'text-underline-offset', Request.SizePx, Request.SizePx * 0.15));
+  end;
+
 begin
   ColorVal := ResolveCurrentColor(ABox.Style);
-  FontSize := FontSizePxOf(ABox.Style);
-  if FontSize = 0 then
+  Request := InlineFontRequest(ABox.Style);
+  if Request.SizePx = 0 then
     Exit;
   Family := Trim(ABox.Style.GetPropertyValue('font-family'));
-  FStyle := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('font-style')));
-  if (FStyle = '') or (Pos('normal', FStyle) = 1) then
-    FStyle := 'normal'
-  else if Pos('italic', FStyle) = 1 then
-    FStyle := 'italic'
-  else if Pos('oblique', FStyle) = 1 then
-    FStyle := 'oblique'
-  else
-    FStyle := 'normal';
   DecoColor := Trim(ABox.Style.GetPropertyValue('text-decoration-color'));
   if (DecoColor = '') or SameText(DecoColor, 'currentcolor') or SameText(DecoColor, 'canvastext') then
     DecoColor := ColorVal;
@@ -973,16 +897,11 @@ begin
     for I := 0 to ABox.TextFragmentCount - 1 do
     begin
       Frag := ABox.TextFragment(I);
-      ShapeFragmentGlyphs(ABox, Frag.Text, Face, Glyphs, Advances);
       // 39.e: selection highlight paints below the glyphs of this fragment
       if FragmentSelected(ABox, Frag, SelRange) then
         AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
           ATotal, AHasTotal, nil);
-      var Item := TGpRenderItem.CreateText(Frag.Rect, Frag.Text, ColorVal, FontSize,
-        Family, FontWeightOf(ABox.Style), FStyle, Face, Glyphs, Advances,
-        DecorationLinesOf(ABox.Style), DecoColor, DecoStyle,
-        LengthOrPctPx(ABox.Style, 'text-decoration-thickness', FontSize, 0),
-        LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15));
+      var Item := TextItem(Frag.Rect, Frag.Text);
       Item.HasBaseline := True;
       Item.BaselineOffset := Frag.BaselineOffset;
       Item.RightToLeft := Frag.RightToLeft;
@@ -992,19 +911,13 @@ begin
   else if not ABox.InlineFormatted and (ABox.Text <> '') and (ABox.Rect.Width > 0) and (ABox.Rect.Height > 0) then
   begin
     // marker/text box that never went through the IFC: single item fallback
-    ShapeFragmentGlyphs(ABox, ABox.Text, Face, Glyphs, Advances);
     Frag.Rect := ABox.Rect;
     Frag.Text := ABox.Text;
     Frag.Offset := 0;
     if FragmentSelected(ABox, Frag, SelRange) then
       AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
         ATotal, AHasTotal, nil);
-    AppendStamped(AOut, TGpRenderItem.CreateText(ABox.Rect, ABox.Text, ColorVal, FontSize,
-      Family, FontWeightOf(ABox.Style), FStyle, Face, Glyphs, Advances,
-      DecorationLinesOf(ABox.Style), DecoColor, DecoStyle,
-      LengthOrPctPx(ABox.Style, 'text-decoration-thickness', FontSize, 0),
-      LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)),
-      ATotal, AHasTotal, nil);
+    AppendStamped(AOut, TextItem(ABox.Rect, ABox.Text), ATotal, AHasTotal, nil);
   end;
 end;
 
@@ -1558,24 +1471,17 @@ var
   SelStart, SelEnd: Integer;
   HasSelAttrs, Focused: Boolean;
   Content: TGpLayoutRect;
-  FontSize, LineH: Double;
-  ColorVal, Face: string;
-  Glyphs: TArray<Word>;
-  Advances: TArray<Double>;
+  LineH: Double;
+  ColorVal: string;
+  Request: TGpFontRequest;
   Prefix: string;
   I, Lines: Integer;
   XEnd, XStart, CaretX, CaretY: Double;
   LastNl: Integer;
 
   function MeasurePrefix(const AText: string): Double;
-  var
-    J: Integer;
   begin
-    Result := 0;
-    if AText = '' then Exit;
-    ShapeFragmentGlyphs(ABox, AText, Face, Glyphs, Advances);
-    for J := 0 to High(Advances) do
-      Result := Result + Advances[J];
+    Result := TGpTextEngine.Shared.ShapeText(Request, AText).Width;
   end;
 
 begin
@@ -1608,8 +1514,8 @@ begin
   if SelEnd > Length(Value) then SelEnd := Length(Value);
   if (not Focused) and (not HasSelAttrs) then Exit;
   Content := ContentRectOf(ABox);
-  FontSize := FontSizePxOf(ABox.Style);
-  LineH := FontSize * 1.2;
+  Request := InlineFontRequest(ABox.Style);
+  LineH := Request.SizePx * 1.2;
   ColorVal := ResolveCurrentColor(ABox.Style);
   // selection highlight (staged single-rect approximation for textarea)
   if SelEnd > SelStart then
