@@ -74,7 +74,7 @@ begin
   GBoxes[N] := Result;
 end;
 
-function LayoutDoc(const AHtml, ACss: string): TGpBox;
+function LayoutDoc(const AHtml, ACss: string; const AX: Double = 0; const AY: Double = 0): TGpBox;
 var
   Doc: TGpDocument;
   Sheet: TGpCssStyleSheet;
@@ -85,7 +85,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   try
     Result := BuildBox(Doc.QuerySelector('#root'), Sheets);
-    TGpLayout.LayoutBlock(Result, 800, 0, 0);
+    TGpLayout.LayoutBlock(Result, 800, AX, AY);
   finally
     Sheet.Free;
     Doc.Free;
@@ -402,8 +402,8 @@ begin
     '.f { display: block; float: left; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }' +
     '.b { display: block; height: 10px; margin: 0; padding: 0; border: 0; }');
   CheckNear(Root.Child(0).Rect.Left, 0, '37e left float at content left');
-  CheckNear(Root.Child(1).Rect.Left, 100, '37e following block narrowed by float band (staged)');
-  CheckNear(Root.Child(1).Rect.Width, 300, '37e following block width narrowed');
+  CheckNear(Root.Child(1).Rect.Left, 0, '37e following block keeps its normal origin');
+  CheckNear(Root.Child(1).Rect.Width, 400, '37e following block keeps its normal width');
   CheckNear(Root.Rect.Height, 10, '37e non-BFC container ignores float height');
 
   Root := LayoutDoc(
@@ -425,12 +425,113 @@ begin
     '<div id="root"><div class="f"></div>aaaa bbbb cccc dddd eeee ffff gggg hhhh</div>',
     '#root { display: block; width: 400px; font-size: 20px; margin: 0; padding: 0; border: 0; }' +
     '.f { display: block; float: left; width: 100px; height: 50px; margin: 0; padding: 0; border: 0; }');
-  // text is wrapped in an anonymous block by fix-up; its line boxes are
-  // recorded on that box, narrowed by the float band of the root pass
+  // The anonymous text block shares the root's exclusions.
   Check(Root.ChildCount = 2, '37e float + anonymous text block');
   Check(Root.Child(1).LineCount >= 2, '37e inline text beside float wraps');
   CheckNear(Root.Child(1).LineRect(0).Left, 100, '37e first line narrowed by float band');
   CheckNear(Root.Child(1).LineRect(1).Left, 100, '37e second line still beside float');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="a"></div><div class="b"></div><div class="r"></div>' +
+    '<div class="d"></div><div class="later"></div></div>',
+    '#root { width: 200px; display: flow-root; } div { margin: 0; }' +
+    '.a,.b,.d,.later { float: left; } .a { width: 60px; height: 30px; }' +
+    '.b { width: 50px; height: 70px; } .r { float: right; width: 40px; height: 50px; }' +
+    '.d { width: 85px; height: 20px; } .later { width: 20px; height: 10px; }');
+  CheckNear(Root.Child(1).Rect.Left, 60, '37e same-side floats sit side by side');
+  CheckNear(Root.Child(2).Rect.Left, 160, '37e opposing float uses the right edge');
+  CheckNear(Root.Child(3).Rect.Top, 50, '37e float drops to the first band it fits');
+  CheckNear(Root.Child(3).Rect.Left, 110, '37e lower float still clears the tall left float horizontally');
+  CheckNear(Root.Child(4).Rect.Top, 70, '37e later float cannot rise above a previous float');
+  CheckNear(Root.Rect.Height, 80, '37e flow-root includes the deepest float');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="a">aaaa bbbb</div><div class="b">aa</div><div class="c"></div></div>',
+    '#root { width: 65px; display: flow-root; font-size: 20px; line-height: 20px; direction: rtl; }' +
+    '.a,.b,.c { float: inline-start; margin-left: auto; margin-right: auto; }' +
+    '.b { clear: inline-start; } .c { width: 10px; height: 10px; }');
+  CheckNear(Root.Child(0).Rect.Width, 65, '37e shrink-to-fit uses available width between intrinsic bounds');
+  Check(Root.Child(0).LineCount = 2, '37e auto float wraps its contents');
+  CheckNear(Root.Child(1).Rect.Width, 20, '37e shrink-to-fit is capped at max-content');
+  CheckNear(Root.Child(1).Rect.Left, 45, '37e inline-start in RTL floats right');
+  CheckNear(Root.Child(1).Rect.Top, 40, '37e a logical clear also applies to floats');
+  CheckNear(Root.Child(2).Rect.Left, 35, '37e right floats pack against their predecessors');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="word">aaaa</div><img class="img" src="' + Png20x10 + '"></div>',
+    '#root { display: block; width: 30px; font-size: 20px; } .word,.img { float: left; }');
+  CheckNear(Root.Child(0).Rect.Width, 40, '37e unbreakable float content keeps its min-content width');
+  CheckNear(Root.Child(1).Rect.Width, 20, '37e floated image retains its intrinsic width');
+  CheckNear(Root.Child(1).Rect.Height, 10, '37e floated image retains its intrinsic height');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="short"></div><div class="tall"></div><section><div>' +
+    'aa<br>bb<br>cc<br>dd</div></section></div>',
+    '#root { width: 180px; font-size: 20px; line-height: 20px; } section,div { display: block; }' +
+    '.short { float: left; width: 40px; height: 20px; } .tall { float: left; width: 30px; height: 40px; }' +
+    'section { width: 50%; }');
+  CheckNear(Root.Child(2).Rect.Width, 90, '37e descendant percentage width keeps full containing basis');
+  CheckNear(Root.Child(2).Child(0).LineRect(0).Left, 70, '37e exclusions reach nested lines');
+  CheckNear(Root.Child(2).Child(0).LineRect(1).Left, 70, '37e staggered bands retain the tall adjacent float');
+  CheckNear(Root.Child(2).Child(0).LineRect(2).Left, 0, '37e line returns to full width below the floats');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="left"></div><div class="right"></div><div class="text">aa<br>bb<br>cc</div></div>',
+    '#root, .text { display: block; } #root { width: 160px; font-size: 20px; line-height: 20px; }' +
+    '.left { float: left; width: 100px; height: 40px; } .right { float: right; width: 140px; height: 40px; }');
+  CheckNear(Root.Child(1).Rect.Top, 40, '37e opposing float starts in a lower band');
+  CheckNear(Root.Child(2).LineRect(0).Top, 0, '37e lower float does not constrain lines above it');
+  CheckNear(Root.Child(2).LineRect(1).Left, 100, '37e line ending at next band still uses the earlier band');
+  CheckNear(Root.Child(2).LineRect(2).Left, 0, '37e line at new band fits beside the right float');
+
+  Root := LayoutDoc(
+    '<div id="root"><section><div class="f"></div></section><div class="clip">aa</div>' +
+    '<div class="bfc"><div class="inner"></div>bb</div><div class="clear"></div><div class="end"></div></div>',
+    '#root { width: 160px; display: flow-root; font-size: 20px; line-height: 20px; }' +
+    'section, div { display: block; }' +
+    '.f { float: left; width: 70px; height: 65px; }' +
+    '.clip { overflow: clip; } .bfc { overflow: hidden; width: 90px; }' +
+    '.inner { float: right; width: 30px; height: 25px; }' +
+    '.clear { clear: left; } .end { height: 10px; }');
+  CheckNear(Root.Child(0).Rect.Height, 0, '37e ordinary descendant does not contain its float');
+  CheckNear(Root.Child(1).Rect.Left, 0, '37e overflow:clip alone does not create a BFC');
+  CheckNear(Root.Child(1).LineRect(0).Left, 70, '37e descendant float constrains the next sibling lines');
+  CheckNear(Root.Child(2).Rect.Left, 70, '37e independent formatting context avoids the outer float');
+  CheckNear(Root.Child(2).Rect.Height, 25, '37e independent formatting context contains only its own floats');
+  CheckNear(Root.Child(3).Rect.Top, 65, '37e empty clearing block clears a descendant float');
+  CheckNear(Root.Child(4).Rect.Top, 65, '37e clearance advances subsequent flow');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div><div class="bfc">aa</div></div>',
+    '#root { display: block; width: 160px; } .f { float: left; width: 70px; height: 40px; }' +
+    '.bfc { display: flow-root; width: 75%; }');
+  CheckNear(Root.Child(1).Rect.Top, 40, '37e too-wide formatting context drops below the float');
+  CheckNear(Root.Child(1).Rect.Width, 120, '37e avoiding float does not change percentage basis');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div><div class="bfc"><div class="kid"></div></div></div>',
+    '#root { display: block; width: 180px; } .f { float: left; width: 50px; height: 45px; }' +
+    '.bfc { display: flow-root; width: 110px; margin-left: 60px; }' +
+    '.kid { display: block; height: 10px; margin: 10px 0 7px; clear: left; }');
+  CheckNear(Root.Child(1).Rect.Left, 60, '37e a BFC margin can overlap a float beside its border box');
+  CheckNear(Root.Child(1).Child(0).Rect.Top, 10, '37e BFC stops clearance and top-margin collapse through it');
+  CheckNear(Root.Child(1).Rect.Height, 27, '37e BFC stops bottom-margin collapse through it');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="f"></div><div class="b">aaaaa</div></div>',
+    '#root, .b { display: block; } #root { width: 100px; font-size: 20px; }' +
+    '.f { float: right; position: relative; top: 20px; width: 40px; height: 15px;' +
+    ' margin: 5px 10px; padding: 5px; border: 2px solid; }');
+  CheckNear(Root.Child(1).LineRect(0).Top, 39, '37e unbreakable line skips to the unshifted float margin bottom');
+  CheckNear(Root.Child(1).LineRect(0).Left, 0, '37e line below right float has full space');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="l"></div><div class="r"></div><div class="clear"></div></div>',
+    '#root { display: block; width: 100px; } .l { float: left; width: 30px; height: 15px; }' +
+    '.r { float: right; width: 30px; height: 35px; }' +
+    '.clear { display: block; clear: left; height: 10px; border-top: 2px solid; }', 10, -50);
+  CheckNear(Root.Child(2).Rect.Top, -33, '37e clearance uses the left margin bottom even at negative Y');
+  CheckNear(Root.Child(2).Rect.Left, 10, '37e right float does not shift the clearing block itself');
 
   for var BuiltBox in GBoxes do
     BuiltBox.Free;

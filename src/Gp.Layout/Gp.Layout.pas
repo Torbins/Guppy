@@ -73,7 +73,7 @@ type
     gpBoxTableCell,      // table-cell (also table-caption containment target)
     gpBoxTableColumnGroup, // table-column-group
     gpBoxTableColumn,    // table-column
-    gpBoxFloat,          // floated box (geometry is 37.e; stacks in flow staged)
+    gpBoxFloat,          // floated box
     gpBoxAbsolute,       // position:absolute (geometry staged via 35.d anchor pass / 37.f)
     gpBoxFixed,          // position:fixed (geometry staged like absolute)
     gpBoxRoot,           // root box via TGpBox.BuildRootFrom (flex/grid/table roots keep their kind)
@@ -728,7 +728,7 @@ begin
   end;
   if (ABox.Kind <> gpBoxBlock) and (ABox.Kind <> gpBoxListItem) and
     (ABox.Kind <> gpBoxTableCell) and (ABox.Kind <> gpBoxRoot) and
-    (ABox.Kind <> gpBoxAnonymousBlock) then
+    (ABox.Kind <> gpBoxAnonymousBlock) and (ABox.Kind <> gpBoxFloat) then
     Exit;
   DetachAll(ABox, Raw);
   // (1) split
@@ -1359,24 +1359,28 @@ function EstablishesBFC(const ABox: TGpBox): Boolean;
 var
   Ov: string;
 begin
+  if ABox.Kind = gpBoxAnonymousBlock then
+    Exit(False);
   Ov := StyleLowerOf(ABox.Style, 'overflow');
-  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') or (Ov = 'clip') then
+  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') then
     Exit(True);
   Ov := StyleLowerOf(ABox.Style, 'overflow-x');
-  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') or (Ov = 'clip') then
+  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') then
     Exit(True);
   Ov := StyleLowerOf(ABox.Style, 'overflow-y');
-  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') or (Ov = 'clip') then
+  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') then
     Exit(True);
   if (StyleLowerOf(ABox.Style, 'display') = 'flow-root') or IsInlineAtomicContainer(ABox) then
     Exit(True);
-  if (ABox.Kind = gpBoxFlex) or (ABox.Kind = gpBoxGrid) or (ABox.Kind = gpBoxTableCell) then
+  if ABox.Kind in [gpBoxRoot, gpBoxFlex, gpBoxGrid, gpBoxTableCell, gpBoxTableWrapper, gpBoxTable,
+    gpBoxReplaced, gpBoxFloat, gpBoxAbsolute, gpBoxFixed] then
     Exit(True);
-  if (StyleLowerOf(ABox.Style, 'float') <> 'none') and (StyleLowerOf(ABox.Style, 'float') <> '') then
+  var Parent := ABox.ParentBox;
+  if (Parent <> nil) and (IsFlexContainer(Parent) or IsGridContainer(Parent)) then
     Exit(True);
-  if (StyleLowerOf(ABox.Style, 'position') = 'absolute') or (StyleLowerOf(ABox.Style, 'position') = 'fixed') then
-    Exit(True);
-  Result := False;
+  var ColumnWidth := StyleLowerOf(ABox.Style, 'column-width');
+  Result := ((ColumnWidth <> '') and (ColumnWidth <> 'auto')) or
+    (PxVal(ABox.Style, 'column-count', 0) > 0);
 end;
 
 function IsFloatedBox(const ABox: TGpBox): Boolean;
@@ -1401,7 +1405,7 @@ begin
   Result := (P = 'absolute') or (P = 'fixed');
 end;
 
-function FirstInflowBlockChild(const ABox: TGpBox): TGpBox;
+function FirstInflowBlockChild(const ABox: TGpBox; var AFloatsBefore: Boolean): TGpBox;
 var
   I: Integer;
   C: TGpBox;
@@ -1414,8 +1418,13 @@ begin
       Continue;
     if IsInlineLevelBoxKind(C.Kind) then
       Exit(nil); // inline content before the block: no parent/first-child collapse
-    if IsFloatedBox(C) or IsAbsPosBox(C) then
-      Exit(nil); // staged: float/abs first child blocks the collapse chain
+    if IsFloatedBox(C) then
+    begin
+      AFloatsBefore := True;
+      Continue;
+    end;
+    if IsAbsPosBox(C) then
+      Continue;
     if IsBlockLevelBoxKind(C.Kind) or (C.Kind = gpBoxReplaced) then
       Exit(C);
   end;
@@ -1435,7 +1444,7 @@ begin
     if IsInlineLevelBoxKind(C.Kind) then
       Exit(nil);
     if IsFloatedBox(C) or IsAbsPosBox(C) then
-      Exit(nil);
+      Continue;
     if IsBlockLevelBoxKind(C.Kind) or (C.Kind = gpBoxReplaced) then
       Exit(C);
   end;
@@ -1468,20 +1477,34 @@ end;
 
 function IsEmptyCollapsibleBox(const ABox: TGpBox): Boolean;
 begin
-  Result := (ABox.ChildCount = 0) and
-    ((ABox.Kind = gpBoxBlock) or (ABox.Kind = gpBoxListItem) or (ABox.Kind = gpBoxAnonymousBlock) or (ABox.Kind = gpBoxRoot)) and
+  Result := (ABox.Kind in [gpBoxBlock, gpBoxListItem, gpBoxAnonymousBlock, gpBoxRoot]) and
     (PxVal(ABox.Style, 'padding-top', 0) = 0) and (PxVal(ABox.Style, 'padding-bottom', 0) = 0) and
     (BorderWidthPx(ABox.Style, 'top') = 0) and (BorderWidthPx(ABox.Style, 'bottom') = 0) and
     (DeclaredHeightPx(ABox.Style) < 0) and (PxVal(ABox.Style, 'min-height', 0) <= 0) and
     not EstablishesBFC(ABox);
+  if not Result then
+    Exit;
+  for var I := 0 to ABox.ChildCount - 1 do
+  begin
+    var Child := ABox.Child(I);
+    if (Child.Kind <> gpBoxNone) and not IsFloatedBox(Child) and not IsAbsPosBox(Child) then
+      Exit(False);
+  end;
 end;
 
-function TopCollapsibleWithFirstChild(const ABox: TGpBox): Boolean;
+function TopCollapseChild(const ABox: TGpBox; var AFloatsBefore: Boolean): TGpBox;
 begin
-  Result := ((ABox.Kind = gpBoxBlock) or (ABox.Kind = gpBoxListItem) or
-    (ABox.Kind = gpBoxAnonymousBlock) or (ABox.Kind = gpBoxRoot)) and
-    (PxVal(ABox.Style, 'padding-top', 0) = 0) and (BorderWidthPx(ABox.Style, 'top') = 0) and
-    not EstablishesBFC(ABox);
+  if not (ABox.Kind in [gpBoxBlock, gpBoxListItem, gpBoxAnonymousBlock, gpBoxRoot]) or
+    (PxVal(ABox.Style, 'padding-top', 0) <> 0) or (BorderWidthPx(ABox.Style, 'top') <> 0) or
+    EstablishesBFC(ABox) then
+    Exit(nil);
+  Result := FirstInflowBlockChild(ABox, AFloatsBefore);
+  if AFloatsBefore and (Result <> nil) and (Result.Kind <> gpBoxAnonymousBlock) then
+  begin
+    var Clear := StyleLowerOf(Result.Style, 'clear');
+    if (Clear <> '') and (Clear <> 'none') then
+      Result := nil;
+  end;
 end;
 
 function BottomCollapsibleWithLastChild(const ABox: TGpBox; const AHeightDefinite: Boolean): Boolean;
@@ -1493,10 +1516,9 @@ begin
     not EstablishesBFC(ABox);
 end;
 
-function EffectiveMarginTop(const ABox: TGpBox): Double;
+function EffectiveMarginTop(const ABox: TGpBox; const AFloatsBefore: Boolean = False): Double;
 var
   MT0, MB0: Double;
-  C: TGpBox;
 begin
   if ABox.Kind = gpBoxAnonymousBlock then
     Exit(0); // anonymous boxes have no margins of their own (36.a)
@@ -1505,12 +1527,10 @@ begin
   if IsEmptyCollapsibleBox(ABox) then
     Exit(CollapseMargin(MT0, MB0));
   Result := MT0;
-  if TopCollapsibleWithFirstChild(ABox) then
-  begin
-    C := FirstInflowBlockChild(ABox);
-    if C <> nil then
-      Result := CollapseMargin(MT0, EffectiveMarginTop(C));
-  end;
+  var FloatsBefore := AFloatsBefore;
+  var C := TopCollapseChild(ABox, FloatsBefore);
+  if C <> nil then
+    Result := CollapseMargin(MT0, EffectiveMarginTop(C, FloatsBefore));
 end;
 
 function EffectiveMarginBottom(const ABox: TGpBox; const AHeightDefinite: Boolean): Double;
@@ -1534,22 +1554,64 @@ begin
 end;
 
 type
-  // 37.e staged float bands inside one block container: rectangular
-  // bands per side (multiple same-side floats take the max width/bottom
-  // instead of side-by-side placement).
-  TGpFloatBand = record
-    LeftW, RightW: Double;
-    LeftBottom, RightBottom: Double; // absolute Y of deepest float bottom per side, -1 = none
+  TGpFloatSide = (fsNone, fsLeft, fsRight, fsBoth);
+  TGpFloatExclusion = record
+    Rect: TGpLayoutRect; // margin box, in unshifted layout coordinates
+    Side: TGpFloatSide;
   end;
+  TGpFloatContext = TList<TGpFloatExclusion>;
 
-procedure BandWidthsAt(const ABand: TGpFloatBand; const AY: Double; out ALeftW, ARightW: Double);
+function FloatSideOf(const AValue: string; const AContainingBox: TGpBox): TGpFloatSide;
 begin
-  ALeftW := 0;
-  ARightW := 0;
-  if (ABand.LeftBottom >= 0) and (AY < ABand.LeftBottom) then
-    ALeftW := ABand.LeftW;
-  if (ABand.RightBottom >= 0) and (AY < ABand.RightBottom) then
-    ARightW := ABand.RightW;
+  if AValue = 'both' then
+    Exit(fsBoth);
+  if AValue = 'left' then
+    Exit(fsLeft);
+  if AValue = 'right' then
+    Exit(fsRight);
+  if (AValue <> 'inline-start') and (AValue <> 'inline-end') then
+    Exit(fsNone);
+  if (AValue = 'inline-start') xor (StyleLowerOf(AContainingBox.Style, 'direction') = 'rtl') then
+    Result := fsLeft
+  else
+    Result := fsRight;
+end;
+
+function FloatClearance(const AFloats: TGpFloatContext; const ASide: TGpFloatSide;
+  const AY: Double): Double;
+begin
+  Result := AY;
+  if (AFloats = nil) or (ASide = fsNone) then
+    Exit;
+  for var Exclusion in AFloats do
+    if (ASide = fsBoth) or (ASide = Exclusion.Side) then
+      Result := Max(Result, Exclusion.Rect.Bottom);
+end;
+
+procedure FloatSpace(const AFloats: TGpFloatContext; const AX, AWidth, ATop, ABottom: Double;
+  out ALeft, ARight, ANextY: Double);
+begin
+  ALeft := AX;
+  ARight := AX + AWidth;
+  ANextY := Infinity;
+  if AFloats = nil then
+    Exit;
+  for var Exclusion in AFloats do
+  begin
+    var R := Exclusion.Rect;
+    if (R.Height <= 0) or (R.Bottom <= ATop) or ((R.Top >= ABottom) and (R.Top > ATop)) then
+      Continue;
+    if (Exclusion.Side = fsLeft) and (R.Right > AX) then
+    begin
+      ALeft := Max(ALeft, R.Right);
+      ANextY := Min(ANextY, R.Bottom);
+    end
+    else if (Exclusion.Side = fsRight) and (R.Left < AX + AWidth) then
+    begin
+      ARight := Min(ARight, R.Left);
+      ANextY := Min(ANextY, R.Bottom);
+    end;
+  end;
 end;
 
 function BE16At(const B: TBytes; const AOff: Integer): Integer;
@@ -1794,7 +1856,8 @@ type
 function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
   const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
   const AIsRoot: Boolean = False; const AContainingHeight: Double = -1;
-  const AIgnoreHeight: Boolean = False): TGpLayoutRect; forward;
+  const AIgnoreHeight: Boolean = False; const AFloatContext: TGpFloatContext = nil;
+  const AFlowWidth: Double = -1; const AMeasureOuterWidth: PDouble = nil): TGpLayoutRect; forward;
 procedure IntrinsicWidths(const ABox: TGpBox; out AMin, AMax: Double;
   const AIgnoreWidth: Boolean = False); forward;
 function HEdges(const AStyle: TGpComputedStyle): Double; forward;
@@ -2272,7 +2335,7 @@ begin
 end;
 
 function LayoutInlineRun(const AContainer: TGpBox; const AItems: TArray<TGpBox>;
-  const AX, AY, AWidth, AHeight: Double; const ABand: TGpFloatBand): Double;
+  const AX, AY, AWidth, AHeight: Double; const AFloats: TGpFloatContext): Double;
 type
   TVerticalExtents = record
     Ascent, Descent, FontAscent: Double;
@@ -2288,7 +2351,7 @@ var
   Metrics: TDictionary<TGpBox, TVerticalExtents>;
   Groups: TDictionary<TGpBox, TVerticalExtents>;
   Struts: TDictionary<TGpBox, Byte>;
-  LineY, Available, BandLeft, BaseAscent, BaseDescent: Double;
+  LineY, Available, LineLeft, LineRight, BandHeight, NextFloatY, BaseAscent, BaseDescent: Double;
   BaseDirection, TextAlign: string;
   BaseLevel: Integer;
 
@@ -2441,7 +2504,7 @@ var
     end;
   end;
 
-  procedure FlushLine(const AStart, AEnd: Integer; const ASoftWrap: Boolean);
+  function FlushLine(const AStart, AEnd: Integer; const ASoftWrap: Boolean): Boolean;
   type
     TPlacement = record
       Index, Level: Integer;
@@ -2476,6 +2539,7 @@ var
     end;
 
   begin
+    Result := True;
     Groups.Clear;
     Struts.Clear;
     var Hyphen := -1;
@@ -2545,6 +2609,22 @@ var
     var LineH := Ascent + Descent;
     for var Group in Groups do
       LineH := Max(LineH, Group.Value.Ascent + Group.Value.Descent);
+    // A tall line can reach a lower float. Recheck before emitting fragments.
+    if (AFloats <> nil) and (AFloats.Count > 0) and (LineH > BandHeight) then
+    begin
+      BandHeight := LineH;
+      var Left, Right, NextY: Double;
+      FloatSpace(AFloats, AX, AWidth, LineY, LineY + BandHeight, Left, Right, NextY);
+      if (Left <> LineLeft) or (Right <> LineRight) then
+        Exit(False);
+      NextFloatY := NextY;
+    end;
+    if (LineW > Available) and (NextFloatY < Infinity) then
+    begin
+      LineY := NextFloatY;
+      BandHeight := 0;
+      Exit(False);
+    end;
     Extra := 0;
     AlignOff := 0;
     if TextAlign = 'center' then
@@ -2580,7 +2660,7 @@ var
         end;
       end;
     end;
-    var X := AX + BandLeft + AlignOff;
+    var X := LineLeft + AlignOff;
     if BaseLevel = 1 then
       X := X - (Advance - LineW);
     for var I := 0 to Count - 1 do
@@ -2595,7 +2675,7 @@ var
     end;
     var N := AContainer.LineCount;
     SetLength(AContainer.FLineRects, N + 1);
-    AContainer.FLineRects[N] := TGpLayoutRect.Create(AX + BandLeft + AlignOff,
+    AContainer.FLineRects[N] := TGpLayoutRect.Create(LineLeft + AlignOff,
       LineY, LineW + Extra * SpaceCount, LineH);
     AContainer.FLastLineAscent := Ascent;
     LineY := LineY + LineH;
@@ -2639,11 +2719,11 @@ begin
   Struts := TDictionary<TGpBox, Byte>.Create;
   try
     var Start := 0;
+    BandHeight := 0;
     while Start < Length(Atoms) do
     begin
-      var RightBand: Double;
-      BandWidthsAt(ABand, LineY, BandLeft, RightBand);
-      Available := Max(0, AWidth - BandLeft - RightBand);
+      FloatSpace(AFloats, AX, AWidth, LineY, LineY + BandHeight, LineLeft, LineRight, NextFloatY);
+      Available := Max(0, LineRight - LineLeft);
       var Measure := Default(TGpInlineMeasure);
       var Candidate := -1;
       var I := Start;
@@ -2673,8 +2753,11 @@ begin
       var Forced := (I < Length(Atoms)) and (Atoms[I].Kind = ikBreak);
       if Forced then
         Inc(I);
-      FlushLine(Start, I, not Forced and (I < Length(Atoms)));
-      Start := I;
+      if FlushLine(Start, I, not Forced and (I < Length(Atoms))) then
+      begin
+        Start := I;
+        BandHeight := 0;
+      end;
     end;
   finally
     Struts.Free;
@@ -4007,7 +4090,9 @@ end;
 
 function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
   const AForcedContentW, AForcedContentH: Double; const AHasForcedW, AHasForcedH: Boolean;
-  const AIsRoot: Boolean; const AContainingHeight: Double; const AIgnoreHeight: Boolean): TGpLayoutRect;
+  const AIsRoot: Boolean; const AContainingHeight: Double; const AIgnoreHeight: Boolean;
+  const AFloatContext: TGpFloatContext; const AFlowWidth: Double;
+  const AMeasureOuterWidth: PDouble): TGpLayoutRect;
 var
   S: TGpComputedStyle;
   ML, MR, MT, MB: Double;
@@ -4015,9 +4100,6 @@ var
   BL, BR, BT, BB: Double;
   ContentX, ContentY, ContentW, ContentH: Double;
   OuterW, CurY, H: Double;
-  I: Integer;
-  ChildR: TGpLayoutRect;
-  ChildBox: TGpBox;
   WidthDecl: Boolean;
   MinW, MaxW, MinH, MaxH: Double;
   BorderBox: Boolean;
@@ -4028,14 +4110,75 @@ var
   OffX, OffY, BaseLeft, BaseTop, RW: Double;
   RUnshifted: TGpLayoutRect;
   DefH, KidsH: Double;
-  // 37.a/37.b/37.e block-loop state
-  PendingMB, ChildEffMT, TentativeTop, ClearYAbs, AvailW2, AXPass, AYPass: Double;
-  HasPending, FirstInflow, ParentTopColl, ParentBotColl, IsEmptyChild: Boolean;
-  FloatBand: TGpFloatBand;
+  PendingMB: Double;
+  HasPending, FirstInflow: Boolean;
+  Floats: TGpFloatContext;
   InlineRun: TArray<TGpBox>;
-  BandL, BandR: Double;
-  FloatOuterW, FloatBottom: Double;
-  ClearVal: string;
+  FlowWidth: Double;
+
+  procedure PlaceFloat(const AChild: TGpBox; const AStartY: Double);
+  var
+    Exclusion: TGpFloatExclusion;
+    Y, X, Left, Right, NextY, OuterWidth: Double;
+  begin
+    Exclusion.Side := FloatSideOf(StyleLowerOf(AChild.Style, 'float'), ABox);
+    Y := Max(ContentY, AStartY);
+    if Floats.Count > 0 then
+      Y := Max(Y, Floats.Last.Rect.Top);
+    Y := FloatClearance(Floats, FloatSideOf(StyleLowerOf(AChild.Style, 'clear'), ABox), Y);
+    // Size the float against its containing block before searching for a band.
+    var Width := LayoutBoxInternal(AChild, ContentW, 0, 0, 0, 0, False, False, False, DefH,
+      False, nil, -1, @OuterWidth).Width;
+    while True do
+    begin
+      FloatSpace(Floats, ContentX, ContentW, Y, Y, Left, Right, NextY);
+      if (OuterWidth <= Right - Left) or (NextY = Infinity) then
+        Break;
+      Y := NextY;
+    end;
+    X := Left;
+    if Exclusion.Side = fsRight then
+      X := Right - OuterWidth;
+    var R := LayoutBoxInternal(AChild, ContentW, X, Y, Width, 0, True, False, False, DefH);
+    Exclusion.Rect := TGpLayoutRect.Create(X, Y, Max(0, OuterWidth),
+      R.Height + PxVal(AChild.Style, 'margin-top', 0) + PxVal(AChild.Style, 'margin-bottom', 0));
+    Floats.Add(Exclusion);
+  end;
+
+  function LayoutFloatAvoidingChild(const AChild: TGpBox; const ATop, AMarginTop: Double): TGpLayoutRect;
+  var
+    Top, Height, Left, Right, NextY, NewLeft, NewRight, ExtraLeft, ExtraRight: Double;
+  begin
+    Top := ATop;
+    Height := 0;
+    var MarginLeft := PxVal(AChild.Style, 'margin-left', 0);
+    var MarginRight := PxVal(AChild.Style, 'margin-right', 0);
+    while True do
+    begin
+      FloatSpace(Floats, ContentX, ContentW, Top, Top + Height, Left, Right, NextY);
+      ExtraLeft := 0;
+      ExtraRight := 0;
+      if Left > ContentX then
+        ExtraLeft := Max(0, Left - ContentX - MarginLeft);
+      if Right < ContentX + ContentW then
+        ExtraRight := Max(0, ContentX + ContentW - Right - MarginRight);
+      var Available := Max(0, ContentW - ExtraLeft - ExtraRight);
+      Result := LayoutBoxInternal(AChild, ContentW, ContentX + ExtraLeft, Top - AMarginTop, 0, 0,
+        False, False, False, DefH, False, nil, Available);
+      if (NextY < Infinity) and (AChild.FContentRect.Width + HEdges(AChild.Style) > Available) then
+      begin
+        Top := NextY;
+        Height := 0;
+        Continue;
+      end;
+      if Result.Height <= Height then
+        Exit;
+      Height := Result.Height;
+      FloatSpace(Floats, ContentX, ContentW, Top, Top + Height, NewLeft, NewRight, NextY);
+      if (Left = NewLeft) and (Right = NewRight) then
+        Exit;
+    end;
+  end;
 
   procedure FlushInlineRun;
   var
@@ -4049,7 +4192,7 @@ var
     LineBasisHeight := DefH;
     if ABox.Kind = gpBoxAnonymousBlock then
       LineBasisHeight := AContainingHeight;
-    RunH := LayoutInlineRun(ABox, InlineRun, ContentX, Y0, ContentW, LineBasisHeight, FloatBand);
+    RunH := LayoutInlineRun(ABox, InlineRun, ContentX, Y0, ContentW, LineBasisHeight, Floats);
     CurY := Y0 + RunH;
     PendingMB := 0;
     HasPending := False;
@@ -4057,18 +4200,120 @@ var
     InlineRun := nil;
   end;
 
+  function LayoutNormalFlow: Double;
+  var
+    OwnedFloats: TGpFloatContext;
+    ChildR: TGpLayoutRect;
+  begin
+    OwnedFloats := nil;
+    Floats := AFloatContext;
+    var IsBFC := EstablishesBFC(ABox);
+    if IsBFC or (Floats = nil) then
+    begin
+      OwnedFloats := TGpFloatContext.Create;
+      Floats := OwnedFloats;
+    end;
+    try
+      // CurY excludes the last in-flow child's bottom margin. Floats do not advance it.
+      PendingMB := 0;
+      HasPending := False;
+      FirstInflow := True;
+      var FloatsBefore := Floats.Count > 0;
+      var ParentTopColl := (not AIsRoot) and (not AHasForcedW) and (not AHasForcedH) and
+        (TopCollapseChild(ABox, FloatsBefore) <> nil);
+      var ParentBotColl := BottomCollapsibleWithLastChild(ABox, DefH >= 0);
+      var ClearedEmpty := False;
+      for var I := 0 to ABox.ChildCount - 1 do
+      begin
+        var ChildBox := ABox.Child(I);
+        if (ChildBox.Kind = gpBoxNone) or IsAbsPosBox(ChildBox) then
+          Continue;
+        if not IsBlockLevelBox(ChildBox) and
+          not ((ChildBox.Kind = gpBoxReplaced) and (StyleLowerOf(ChildBox.Style, 'display') = 'block')) then
+        begin
+          SetLength(InlineRun, Length(InlineRun) + 1);
+          InlineRun[High(InlineRun)] := ChildBox;
+          Continue;
+        end;
+        FlushInlineRun;
+        var Pend := 0.0;
+        if HasPending then
+          Pend := PendingMB;
+        if IsFloatedBox(ChildBox) then
+        begin
+          PlaceFloat(ChildBox, CurY + Pend);
+          Continue;
+        end;
+
+        var ChildEffMT := EffectiveMarginTop(ChildBox, Floats.Count > 0);
+        var IsEmptyChild := IsEmptyCollapsibleBox(ChildBox);
+        var TentativeTop := CurY + CollapseMargin(Pend, ChildEffMT);
+        if FirstInflow and ParentTopColl then
+          TentativeTop := CurY;
+        var ClearedTop := TentativeTop;
+        if ChildBox.Kind <> gpBoxAnonymousBlock then
+          ClearedTop := FloatClearance(Floats, FloatSideOf(StyleLowerOf(ChildBox.Style, 'clear'), ABox),
+            TentativeTop);
+        var HasClearance := ClearedTop > TentativeTop;
+
+        if (Floats.Count > 0) and EstablishesBFC(ChildBox) then
+          ChildR := LayoutFloatAvoidingChild(ChildBox, ClearedTop, ChildEffMT)
+        else
+          ChildR := LayoutBoxInternal(ChildBox, ContentW, ContentX, ClearedTop - ChildEffMT,
+            0, 0, False, False, False, DefH, False, Floats);
+        if IsEmptyChild and not HasClearance then
+        begin
+          if not (FirstInflow and ParentTopColl) then
+          begin
+            PendingMB := TentativeTop - CurY;
+            HasPending := True;
+          end;
+          if not ParentTopColl then
+            FirstInflow := False;
+          Continue;
+        end;
+
+        CurY := ChildR.Bottom;
+        ClearedEmpty := HasClearance and IsEmptyChild;
+        if ClearedEmpty then
+        begin
+          CurY := ClearedTop;
+          PendingMB := PxVal(ChildBox.Style, 'margin-bottom', 0);
+        end
+        else
+          PendingMB := EffectiveMarginBottom(ChildBox, HeightValuePx(ChildBox.Style, DefH) >= 0);
+        HasPending := True;
+        FirstInflow := False;
+      end;
+      FlushInlineRun;
+      Result := CurY - ContentY;
+      if HasPending and (ClearedEmpty or not ParentBotColl) then
+        Result := Result + PendingMB;
+      if IsBFC then
+        Result := Max(Result, FloatClearance(Floats, fsBoth, ContentY) - ContentY);
+    finally
+      OwnedFloats.Free;
+    end;
+  end;
+
 begin
   S := ABox.Style;
-  ABox.FLineRects := nil;
-  ABox.FBoxFragments := nil;
-  ABox.FColumnRules := nil;
+  if AMeasureOuterWidth = nil then
+  begin
+    ABox.FLineRects := nil;
+    ABox.FBoxFragments := nil;
+    ABox.FColumnRules := nil;
+  end;
+  FlowWidth := AContainingWidth;
+  if AFlowWidth >= 0 then
+    FlowWidth := AFlowWidth;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
   MT := PxVal(S, 'margin-top', 0); MB := PxVal(S, 'margin-bottom', 0);
   // 37.a: the effective top margin (collapsed with the first-child chain
   // and self-collapsing empties) is what this box's rect placement and
   // its parent apply; flex/grid forced items never collapse (37/35).
   if (not AIsRoot) and (not AHasForcedW) and (not AHasForcedH) then
-    MT := EffectiveMarginTop(ABox);
+    MT := EffectiveMarginTop(ABox, (AFloatContext <> nil) and (AFloatContext.Count > 0));
   PL := PxVal(S, 'padding-left', 0); PR := PxVal(S, 'padding-right', 0);
   PT := PxVal(S, 'padding-top', 0); PB := PxVal(S, 'padding-bottom', 0);
   BL := BorderWidthPx(S, 'left'); BR := BorderWidthPx(S, 'right');
@@ -4086,6 +4331,7 @@ begin
   // box-sizing: border-box -> declared width/height include padding+border (staged; min/max still on content; no %)
   BorderBox := AsciiLower(Trim(S.GetPropertyValue('box-sizing'))) = 'border-box';
   Replaced := (ABox.Kind = gpBoxReplaced) or IsFrameElement(ABox.Element) or
+    ((ABox.Kind = gpBoxFloat) and IsReplacedElement(ABox.Element)) or
     (ABox.Element is TGpHTMLImageElement);
 
   // width: declared px or fill containing width minus horizontal edges
@@ -4104,7 +4350,7 @@ begin
     IntrinsicWidths(ABox, MinWidth, MaxWidth);
     ContentW := MaxWidth;
     if StyleLowerOf(S, 'width') = 'fit-content' then
-      ContentW := Max(MinWidth, Min(MaxWidth, AContainingWidth - HEdges(S)));
+      ContentW := Max(MinWidth, Min(MaxWidth, FlowWidth - HEdges(S)));
   end
   else if WidthDecl then
   begin
@@ -4138,10 +4384,10 @@ begin
       end;
     end;
   end
-  else if IsInlineAtomicContainer(ABox) then
-    ContentW := ShrinkToFitWidth(ABox, AContainingWidth - HEdges(S))
+  else if (AMeasureOuterWidth <> nil) or IsInlineAtomicContainer(ABox) then
+    ContentW := ShrinkToFitWidth(ABox, FlowWidth - HEdges(S))
   else
-    ContentW := AContainingWidth - ML - MR - BL - BR - PL - PR;
+    ContentW := FlowWidth - ML - MR - BL - BR - PL - PR;
   if ContentW < 0 then
     ContentW := 0;
   // min/max-width clamp (staged px; CSS2.1 order: max then min, min wins; 'none'/'auto'=no bound; no % intrinsic)
@@ -4154,13 +4400,13 @@ begin
   end;
 
   // horizontal auto margins (CSS2.1 §10.3.3; staged: only when width declared; no overconstrain adjust; no % )
-  if WidthDecl and not AHasForcedW then
+  if WidthDecl and not AHasForcedW and (ABox.Kind <> gpBoxFloat) then
   begin
     MLAuto := AsciiLower(Trim(S.GetPropertyValue('margin-left'))) = 'auto';
     MRAuto := AsciiLower(Trim(S.GetPropertyValue('margin-right'))) = 'auto';
     if MLAuto or MRAuto then
     begin
-      Remaining := AContainingWidth - (ML + MR + BL + BR + PL + PR + ContentW);
+      Remaining := FlowWidth - (ML + MR + BL + BR + PL + PR + ContentW);
       if Remaining < 0 then Remaining := 0; // auto margins -> 0 when overconstrained
       if MLAuto and MRAuto then
       begin
@@ -4171,6 +4417,11 @@ begin
     end;
   end;
   OuterW := ContentW + ML + MR + BL + BR + PL + PR;
+  if AMeasureOuterWidth <> nil then
+  begin
+    AMeasureOuterWidth^ := OuterW;
+    Exit(TGpLayoutRect.Create(0, 0, ContentW, 0));
+  end;
 
   ContentX := AX + ML + BL + PL;
   ContentY := AY + MT + BT + PT;
@@ -4214,142 +4465,9 @@ begin
     KidsH := LayoutTableChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else
   begin
-   KidsH := LayoutMulticolChildren(ABox, ContentX, ContentY, ContentW, DefH); // -1 when not multi-column
+    KidsH := LayoutMulticolChildren(ABox, ContentX, ContentY, ContentW, DefH);
     if KidsH < 0 then
-    begin
-  // 37.a/37.b/37.e normal-flow layout with a pending-margin accumulator:
-  // CurY is the content bottom of the last laid in-flow box (excluding
-  // its bottom margin); PendingMB collapses with the next top margin
-  // (sibling collapsing), is suppressed for the first child when the
-  // parent top collapses through (37.a), self-collapses for empty
-  // blocks, and is excluded from auto height when the parent bottom
-  // collapses through. Inline runs flush through the IFC (37.b);
-  // floats register bands without advancing CurY (37.e).
-  ABox.FLineRects := nil;
-  FloatBand.LeftW := 0;
-  FloatBand.RightW := 0;
-  FloatBand.LeftBottom := -1;
-  FloatBand.RightBottom := -1;
-  PendingMB := 0;
-  HasPending := False;
-  FirstInflow := True;
-  InlineRun := nil;
-  ParentTopColl := TopCollapsibleWithFirstChild(ABox) and (not AIsRoot) and
-    (not AHasForcedW) and (not AHasForcedH);
-  ParentBotColl := BottomCollapsibleWithLastChild(ABox, (DefH >= 0) or AHasForcedH);
-  for I := 0 to ABox.ChildCount - 1 do
-  begin
-    ChildBox := ABox.Child(I);
-    if ChildBox.Kind = gpBoxNone then
-      Continue;
-    var IsBlockLev := IsBlockLevelBox(ChildBox) or
-      ((ChildBox.Kind = gpBoxReplaced) and (StyleLowerOf(ChildBox.Style, 'display') = 'block'));
-    if not IsBlockLev then
-    begin
-      SetLength(InlineRun, Length(InlineRun) + 1);
-      InlineRun[High(InlineRun)] := ChildBox;
-      Continue;
-    end;
-    FlushInlineRun;
-    if IsAbsPosBox(ChildBox) then
-      Continue; // 37.f: laid in the root post-pass (LayoutAbsPass), out of flow
-    if IsFloatedBox(ChildBox) then
-    begin
-      var Pend0 := 0.0;
-      if HasPending then
-        Pend0 := PendingMB;
-      ChildR := LayoutBoxInternal(ChildBox, ContentW, ContentX, CurY + Pend0, 0, 0, False, False, False, DefH);
-      FloatOuterW := ChildR.Width + PxVal(ChildBox.Style, 'margin-left', 0) +
-        PxVal(ChildBox.Style, 'margin-right', 0);
-      if AsciiLower(Trim(ChildBox.Style.GetPropertyValue('box-sizing'))) <> 'border-box' then
-        FloatOuterW := FloatOuterW + BorderWidthPx(ChildBox.Style, 'left') + BorderWidthPx(ChildBox.Style, 'right');
-      if StyleLowerOf(ChildBox.Style, 'float') = 'right' then
-      begin
-        LayoutBoxInternal(ChildBox, ContentW, ContentX + ContentW - FloatOuterW, CurY + Pend0, 0, 0, False, False, False, DefH);
-        ChildR := ChildBox.Rect;
-      end;
-      FloatBottom := ChildR.Top + ChildR.Height + PxVal(ChildBox.Style, 'margin-bottom', 0);
-      if StyleLowerOf(ChildBox.Style, 'float') = 'right' then
-      begin
-        if FloatOuterW > FloatBand.RightW then
-          FloatBand.RightW := FloatOuterW;
-        if FloatBottom > FloatBand.RightBottom then
-          FloatBand.RightBottom := FloatBottom;
-      end
-      else
-      begin
-        if FloatOuterW > FloatBand.LeftW then
-          FloatBand.LeftW := FloatOuterW;
-        if FloatBottom > FloatBand.LeftBottom then
-          FloatBand.LeftBottom := FloatBottom;
-      end;
-      Continue; // floats do not advance CurY/Pending/FirstInflow
-    end;
-    ChildEffMT := EffectiveMarginTop(ChildBox);
-    IsEmptyChild := IsEmptyCollapsibleBox(ChildBox);
-    var Pend := 0.0;
-    if HasPending then
-      Pend := PendingMB;
-    BandWidthsAt(FloatBand, CurY + Pend, BandL, BandR);
-    AvailW2 := ContentW - BandL - BandR;
-    if AvailW2 < 0 then
-      AvailW2 := 0;
-    AXPass := ContentX + BandL;
-    if IsEmptyChild then
-    begin
-      if FirstInflow and ParentTopColl then
-        AYPass := ContentY - ChildEffMT // margin already collapsed into the parent's effective top margin
-      else
-      begin
-        var Cmb := CollapseMargin(Pend, ChildEffMT);
-        AYPass := CurY + Cmb - ChildEffMT;
-        PendingMB := Cmb;
-        HasPending := True;
-      end;
-      LayoutBoxInternal(ChildBox, AvailW2, AXPass, AYPass, 0, 0, False, False, False, DefH);
-      if not ParentTopColl then
-        FirstInflow := False;
-      Continue;
-    end;
-    ClearVal := StyleLowerOf(ChildBox.Style, 'clear');
-    ClearYAbs := -1;
-    if ClearVal = 'left' then
-      ClearYAbs := FloatBand.LeftBottom
-    else if ClearVal = 'right' then
-      ClearYAbs := FloatBand.RightBottom
-    else if ClearVal = 'both' then
-      ClearYAbs := Max(FloatBand.LeftBottom, FloatBand.RightBottom);
-    TentativeTop := CurY + CollapseMargin(Pend, ChildEffMT);
-    if FirstInflow and ParentTopColl then
-      TentativeTop := CurY;
-    if (ClearYAbs >= 0) and (ClearYAbs > TentativeTop) then
-      // clearance: top margin does not collapse; border top at/below floats
-      AYPass := ClearYAbs - ChildEffMT - BorderWidthPx(ChildBox.Style, 'top')
-    else if FirstInflow and ParentTopColl then
-      AYPass := CurY - ChildEffMT
-    else
-      AYPass := CurY + CollapseMargin(Pend, ChildEffMT) - ChildEffMT;
-    ChildR := LayoutBoxInternal(ChildBox, AvailW2, AXPass, AYPass, 0, 0, False, False, False, DefH);
-    CurY := ChildR.Top + ChildR.Height;
-    PendingMB := EffectiveMarginBottom(ChildBox, DeclaredHeightPx(ChildBox.Style) >= 0);
-    HasPending := True;
-    FirstInflow := False;
-  end;
-  FlushInlineRun;
-  KidsH := CurY - ContentY;
-  if not ParentBotColl then
-  begin
-    if HasPending then
-      KidsH := KidsH + PendingMB;
-  end;
-  if EstablishesBFC(ABox) then
-  begin
-    var DeepestFloat := Max(FloatBand.LeftBottom, FloatBand.RightBottom);
-    if (DeepestFloat >= 0) and (DeepestFloat - ContentY > KidsH) then
-      KidsH := DeepestFloat - ContentY;
-  end;
-
-    end;
+      KidsH := LayoutNormalFlow;
   end;
 
   if DefH >= 0 then
@@ -5954,7 +6072,6 @@ var
     InlineRun: TArray<TGpBox>;
     LogicalY, Height, EndY, ColumnTop, UsedHeight: Double;
     FirstLine: Integer;
-    Band: TGpFloatBand;
 
     procedure AddPoint(var APoints: TArray<Double>; const AY: Double);
     begin
@@ -6001,7 +6118,7 @@ var
       if Length(InlineRun) = 0 then
         Exit;
       var StartLine := ABox.LineCount;
-      LogicalY := LogicalY + LayoutInlineRun(ABox, InlineRun, AContentX, LogicalY, ColW, -1, Band);
+      LogicalY := LogicalY + LayoutInlineRun(ABox, InlineRun, AContentX, LogicalY, ColW, -1, nil);
       for var L := StartLine + 1 to ABox.LineCount - 1 do
         AddPoint(Breaks, ABox.FLineRects[L].Top);
       InlineRun := nil;
@@ -6155,9 +6272,6 @@ var
   begin
     if AFirst = AEnd then
       Exit;
-    Band := Default(TGpFloatBand);
-    Band.LeftBottom := -1;
-    Band.RightBottom := -1;
     FirstLine := ABox.LineCount;
     LogicalY := AContentY;
     AddPoint(Breaks, LogicalY);
