@@ -198,6 +198,104 @@ begin
   Check(Root.LineCount = 1, '37b nowrap single line');
 
   Root := LayoutDoc(
+    '<div id="root">  aa <span> </span> bb  </div>',
+    '#root { width: 100px; font-size: 20px; }');
+  CheckNear(Root.LineRect(0).Width, 50, '37b spaces collapse across inline edges');
+  CheckNear(Root.Child(2).TextFragment(0).Rect.Left, 30, '37b collapsed space advances once');
+  Check(Root.Child(2).TextFragment(0).Offset = 1, '37b collapsed space preserves source offsets');
+
+  Root := LayoutDoc(
+    '<div id="root">ab<span>cd</span> ef</div>',
+    '#root { width: 25px; font-size: 20px; }');
+  Check(Root.LineCount = 2, '37b unbreakable word spanning elements overflows as a unit');
+  CheckNear(Root.LineRect(0).Width, 40, '37b style boundaries do not introduce breaks');
+
+  Root := LayoutDoc(
+    '<div id="root"><span>&#x4E00;&#x4E01;&#x4E02;</span></div>',
+    '#root { width: 24px; font-size: 20px; } span { padding: 0 2px; }');
+  Check(Root.LineCount = 2, '37b Unicode opportunities wrap without spaces');
+  Check(Length(Root.Child(0).BoxFragments) = 2, '37b inline span fragments across lines');
+  Check(Root.Child(0).BoxFragments[0].InlineStart and not Root.Child(0).BoxFragments[0].InlineEnd and
+    Root.Child(0).BoxFragments[1].InlineEnd and not Root.Child(0).BoxFragments[1].InlineStart,
+    '37b inline edges are sliced at the line break');
+  CheckNear(Root.LineRect(0).Width, 22, '37b first fragment includes opening padding');
+  CheckNear(Root.LineRect(1).Width, 12, '37b last fragment includes closing padding');
+  Check(Root.Child(0).Child(0).TextFragment(2).Offset = 2, '37b Unicode fragments retain logical offsets');
+
+  Root := LayoutDoc('<div id="root"><span>a<div>middle</div>b</span></div>',
+    '#root { display: block; width: 150px; font-size: 20px; } #root div { display: block; }' +
+    'span { display: inline; padding-left: 2px; padding-right: 3px; }');
+  Check(Root.ChildCount = 3, '37b block split creates two inline formatting contexts');
+  Check((Root.Child(0).LineCount = 1) and (Root.Child(2).LineCount = 1),
+    '37b both inline continuations produce lines');
+  CheckNear(Root.Child(0).LineRect(0).Width, 12, '37b block-split inline keeps just its opening edge');
+  CheckNear(Root.Child(2).LineRect(0).Width, 13, '37b block-split inline keeps just its closing edge');
+  Check(not Root.Child(0).Child(0).BoxFragments[0].InlineEnd and
+    not Root.Child(2).Child(0).BoxFragments[0].InlineStart, '37b split edges are not painted inside a block split');
+
+  Root := LayoutDoc(
+    '<div id="root">&#x4E00;&#x301;&#x4E01;</div>',
+    '#root { width: 10px; font-size: 20px; }');
+  Check(Root.LineCount = 2, '37b wrapping does not split a combining sequence');
+  Check(Length(Root.Child(0).TextFragment(0).Text) = 2, '37b base and combining mark stay together');
+
+  Root := LayoutDoc('<div id="root">ab&shy;cd</div>',
+    '#root { width: 30px; font-size: 20px; }');
+  Check(Root.LineCount = 2, '37b soft hyphen is a discretionary break');
+  Check(Root.Child(0).TextFragment(1).Text = '-', '37b taken soft hyphen paints a hyphen');
+  CheckNear(Root.LineRect(0).Width, 30, '37b taken hyphen contributes to the line width');
+  Root := LayoutDoc('<div id="root">ab&shy;cd</div>',
+    '#root { width: 40px; font-size: 20px; }');
+  Check((Root.LineCount = 1) and (Root.Child(0).TextFragmentCount = 2),
+    '37b unused soft hyphen has no paint fragment');
+
+  Root := LayoutDoc('<div id="root">ab<wbr>cd</div>',
+    '#root { width: 25px; font-size: 20px; }');
+  Check(Root.LineCount = 2, '37b wbr inserts a zero-width wrapping opportunity');
+  CheckNear(Root.LineRect(0).Width, 20, '37b wbr contributes no width');
+
+  Root := LayoutDoc('<div id="root"> a  b &#10;  c</div>',
+    '#root { width: 35px; font-size: 20px; white-space: pre; }');
+  Check(Root.LineCount = 2, '37b pre wraps only at explicit breaks');
+  CheckNear(Root.LineRect(0).Width, 60, '37b pre keeps leading and trailing spaces');
+  CheckNear(Root.Child(0).TextFragment(2).Rect.Left, 20, '37b pre keeps indentation on the next line');
+
+  Root := LayoutDoc('<div id="root"> a  b &#10;  c</div>',
+    '#root { width: 100px; font-size: 20px; white-space: pre-line; }');
+  Check(Root.LineCount = 2, '37b pre-line preserves newlines');
+  CheckNear(Root.LineRect(0).Width, 30, '37b pre-line collapses and trims spaces');
+  CheckNear(Root.Child(0).TextFragment(2).Rect.Left, 0, '37b pre-line trims indentation');
+
+  Root := LayoutDoc('<div id="root">aa   bb</div>',
+    '#root { width: 25px; font-size: 20px; white-space: pre-wrap; }');
+  Check(Root.LineCount = 2, '37b pre-wrap wraps after a preserved run of spaces');
+  CheckNear(Root.LineRect(0).Width, 20, '37b pre-wrap trailing spaces hang');
+
+  Root := LayoutDoc('<div id="root">a   b</div>',
+    '#root { width: 30px; font-size: 20px; white-space: break-spaces; }');
+  Check(Root.LineCount = 2, '37b break-spaces can wrap within a run of spaces');
+  CheckNear(Root.LineRect(0).Width, 30, '37b break-spaces counts trailing spaces');
+  CheckNear(Root.Child(0).TextFragment(1).Rect.Left, 10, '37b break-spaces preserves the next leading space');
+
+  Root := LayoutDoc('<div id="root">a&#9;b</div>',
+    '#root { width: 200px; font-size: 20px; white-space: pre; }');
+  CheckNear(Root.Child(0).TextFragment(1).Rect.Left, 80, '37b pre tabs advance to the next tab stop');
+
+  Root := LayoutDoc('<div id="root">&#x5D0;&#x5D1; abc &#x5D2;</div>',
+    '#root { width: 100px; font-size: 20px; direction: rtl; text-align: start; }');
+  CheckNear(Root.LineRect(0).Left, 20, '37b RTL start alignment');
+  CheckNear(Root.Child(0).TextFragment(2).Rect.Left, 20, '37b bidi placement reverses RTL runs');
+  CheckNear(Root.Child(0).TextFragment(1).Rect.Left, 40, '37b embedded LTR run keeps its visual slot');
+  Check(Root.Child(0).TextFragment(2).RightToLeft and (Root.Child(0).TextFragment(2).Offset = 7),
+    '37b bidi fragments retain direction and logical offsets');
+
+  Root := LayoutDoc('<div id="root">aa bb cc</div>',
+    '#root { width: 55px; font-size: 20px; text-align: justify; }');
+  CheckNear(Root.LineRect(0).Width, 55, '37b justification spans the available width');
+  CheckNear(Root.Child(0).TextFragment(1).Rect.Left, 35, '37b justification stretches a space');
+  CheckNear(Root.LineRect(1).Width, 20, '37b final line is not justified');
+
+  Root := LayoutDoc(
     '<div id="root">aaaa<br>bbbb</div>',
     '#root { display: block; width: 200px; font-size: 20px; line-height: 30px; margin: 0; padding: 0; border: 0; }');
   Check(Root.LineCount = 2, '37b br forces second line');
@@ -223,14 +321,30 @@ begin
   CheckNear(Root.Child(0).Rect.Width, 260, 'flex item width resolves mixed percentage math');
   CheckNear(Root.Child(1).Rect.Width, 280, 'flex item width respects min with a percentage');
 
-  // vertical-align: tall replaced atom raises the line; text baseline-aligns to bottom
+  // A replaced box aligns its bottom margin edge with the text baseline.
   Root := LayoutDoc(
     '<div id="root">x<img class="i"></div>',
     '#root { display: block; width: 200px; font-size: 20px; margin: 0; padding: 0; border: 0; }' +
     '.i { width: 10px; height: 40px; }');
-  CheckNear(Root.LineRect(0).Height, 40, '37b line height from replaced atom');
-  CheckNear(Root.Child(0).Rect.Top, 16, '37b text baseline at line bottom');
+  CheckNear(Root.LineRect(0).Height, 46, '37b line height includes the descent below the replaced atom');
+  CheckNear(Root.Child(0).Rect.Top + Root.Child(0).TextFragment(0).BaselineOffset, 40,
+    '37b text baseline at replaced bottom');
   CheckNear(Root.Child(1).Rect.Top, 0, '37b replaced at line top');
+
+  Root := LayoutDoc('<div id="root">x<span class="item">y</span>z</div>',
+    '#root { width: 100px; font-size: 20px; } .item { display:inline-block; padding: 4px 2px; }');
+  Check(Root.LineCount = 1, '37b inline-block stays in the inline run');
+  CheckNear(Root.Child(1).Child(0).TextFragment(0).Rect.Left, 12, '37b inline-block shrink wraps and lays out its child');
+  CheckNear(Root.Child(2).TextFragment(0).Rect.Left, 24, '37b following text starts after the inline-block');
+  CheckNear(Root.Child(0).TextFragment(0).Rect.Top, Root.Child(1).Child(0).TextFragment(0).Rect.Top,
+    '37b inline-block participates with its in-flow text baseline');
+
+  Root := LayoutDoc('<div id="root">x<img class="short"><img class="tall"></div>',
+    '#root { font-size: 20px; } .short { width: 10px; height: 10px; vertical-align: bottom; }' +
+    '.tall { width: 10px; height: 50px; vertical-align: top; }');
+  CheckNear(Root.LineRect(0).Height, 50, '37b top- and bottom-aligned boxes determine the line height');
+  CheckNear(Root.Child(1).Rect.Top, 40, '37b vertical-align bottom uses the line bottom');
+  CheckNear(Root.Child(2).Rect.Top, 0, '37b vertical-align top uses the line top');
 
   // ---- 37.c replaced intrinsic size + attrs + CSS override ----
   Png20x10 := PngDataUri(20, 10);

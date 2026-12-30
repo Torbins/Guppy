@@ -26,7 +26,8 @@ unit Gp.RendererSkia;
 interface
 
 uses
-  Gp.Color, System.SysUtils, System.Math, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft, Gp.RendererVcl;
+  Gp.Color, System.SysUtils, System.Math, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics,
+  Gp.Types, Gp.Render, Gp.RendererSoft, Gp.RendererVcl, Gp.Text;
 
 type
   TGpRendererSkiaDelphi = record
@@ -281,14 +282,12 @@ begin
   Col := AlphaMulSkia(Col, AAlpha);
   APaint.Color := SkColor(Col);
   var Aabb := ItemAabbSkia(AItem);
-  // Baseline from the Skia font's own metrics: center the line box
-  // (ascent..descent+leading) in the fragment rect, like the GDI sink
-  // centers its text-metric cell. The old Top+0.8em heuristic sat
-  // 2-7px above the other sinks depending on the font.
   var Metrics: System.Skia.TSkFontMetrics;
   Font.GetMetrics(Metrics);
   var LineH := Metrics.Descent - Metrics.Ascent + Metrics.Leading;
   Baseline := Aabb.Top + Max(0, (Aabb.Height - LineH) / 2) - Metrics.Ascent;
+  if AItem.HasBaseline then
+    Baseline := Aabb.Top + AItem.BaselineOffset;
   // DrawSimpleText does no shaping: control chars (LF/CR/TAB from
   // whitespace fragments in the display list) become .notdef hollow
   // boxes, while GDI/DirectWrite render them blank. Normalize to space.
@@ -296,6 +295,18 @@ begin
   for I := 1 to Length(DrawText) do
     if Ord(DrawText[I]) < 32 then
       DrawText[I] := ' ';
+  if AItem.RightToLeft then
+  begin
+    // DrawSimpleText expects glyphs in visual order.
+    var Clusters := TGpTextSegmenter.GraphemeClusters(DrawText);
+    for I := 0 to (Length(Clusters) div 2) - 1 do
+    begin
+      var Temp := Clusters[I];
+      Clusters[I] := Clusters[High(Clusters) - I];
+      Clusters[High(Clusters) - I] := Temp;
+    end;
+    DrawText := string.Join('', Clusters);
+  end;
   ACanvas.DrawSimpleText(DrawText, Aabb.Left, Baseline, Font, APaint);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;

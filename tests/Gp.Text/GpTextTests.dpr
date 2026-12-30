@@ -59,7 +59,7 @@ begin
 end;
 
 type
-  TGpFakeFontSink = class(TInterfacedObject, IGpFontSink)
+  TGpFakeFontSink = class(TInterfacedObject, IGpFontSink, IGpFontMetricsSink)
   public
     Faces: TArray<TGpFontFace>;
     AddedFaces: TArray<TGpFontFace>;
@@ -69,6 +69,8 @@ type
     function GenericFamily(const AGeneric: string): string;
     function ShapeGlyphs(const AFace: TGpFontFace; const ASizePx: Double; const AText: UnicodeString;
       out AGlyphs: TArray<Word>; out AAdvances: TArray<Double>): Boolean;
+    function FontMetrics(const AFace: TGpFontFace; const ASizePx: Double;
+      out AAscent, ADescent: Double): Boolean;
     function AddMemoryFont(const AData: TBytes; const AFamilyHint: string;
       const AWeight: Integer; const AStyle: TGpFontStyleKind): Boolean;
   end;
@@ -160,6 +162,14 @@ begin
     AGlyphs[I - 1] := Ord(AText[I]);
     AAdvances[I - 1] := 0.6 * ASizePx;
   end;
+  Result := True;
+end;
+
+function TGpFakeFontSink.FontMetrics(const AFace: TGpFontFace; const ASizePx: Double;
+  out AAscent, ADescent: Double): Boolean;
+begin
+  AAscent := 0.7 * ASizePx;
+  ADescent := 0.3 * ASizePx;
   Result := True;
 end;
 
@@ -422,16 +432,22 @@ begin
   Sink2.Faces := [MakeFace('Arial', 400, gfsNormal)];
   TGpTextEngine.Shared.Sink := Sink2;
   try
-    var Doc := TGpDocument.Parse('<div id="root">aaaa</div>');
-    CssSheet := TGpCss.ParseStyleSheet('#root { display: block; width: 200px; font-size: 20px; font-family: Arial; margin: 0; padding: 0; border: 0; }');
+    var Doc := TGpDocument.Parse('<div id="root">aaaa aa</div>');
+    CssSheet := TGpCss.ParseStyleSheet('#root { display: block; font-size: 20px; font-family: Arial; margin: 0; padding: 0; border: 0; }');
     Sheets := TArray<TGpCssStyleSheet>.Create(CssSheet);
     try
       var Styled := TGpStyledTree.BuildDefault(Doc.QuerySelector('#root'), Sheets);
       try
         var IBox := TGpBox.BuildFrom(Styled);
         try
-          TGpLayout.LayoutBlock(IBox, 800, 0, 0);
+          TGpLayout.LayoutBlock(IBox, 70, 0, 0);
           CheckNear(IBox.LineRect(0).Width, 48, '38c IFC measures via installed sink (0.6em)');
+          Check(IBox.LineCount = 2, '37b installed font advances affect wrapping');
+          CheckNear(IBox.Child(0).TextFragment(0).BaselineOffset, 16,
+            '37b IFC uses matched font ascent plus half-leading');
+          TGpLayout.LayoutBlock(IBox, 100, 0, 0);
+          Check((IBox.LineCount = 1) and (IBox.Child(0).TextFragmentCount = 2), '37b relayout replaces the fragments');
+          CheckNear(IBox.LineRect(0).Width, 84, '37b spaces use the same font measurement as glyphs');
         finally
           IBox.Free;
         end;

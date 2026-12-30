@@ -280,6 +280,8 @@ begin
   // set from PaintTextFmx): approx. ascent+leading/2 as 0.8 of line height.
   var LineH := ACanvas.TextHeight(AItem.Text);
   Baseline := Aabb.Top + Max(0, (Aabb.Height - LineH) / 2) + LineH * 0.8;
+  if AItem.HasBaseline then
+    Baseline := Aabb.Top + AItem.BaselineOffset;
   if ALine = 'underline' then
   begin
     if AItem.UnderlineOffsetPx > 0 then
@@ -533,14 +535,26 @@ begin
   if MeasuredW > TextRect.Width then
     TextRect.Right := TextRect.Left + MeasuredW;
   var MeasuredH := ACanvas.TextHeight(AItem.Text);
-  if MeasuredH > TextRect.Height then
+  if AItem.HasBaseline then
+  begin
+    TextRect.Top := TextRect.Top + AItem.BaselineOffset - MeasuredH * 0.8;
+    TextRect.Bottom := TextRect.Top + MeasuredH;
+  end
+  else if MeasuredH > TextRect.Height then
     TextRect.Bottom := TextRect.Top + MeasuredH;
   if AHasClip then
     TextRect := IntersectRectF(TextRect, AClip);
   // Vertically centered in the fragment rect (like the GDI sink centering
   // its text-metric cell), not top-aligned: same line box placement in
   // every renderer. When the rect was grown above, center == top.
-  ACanvas.FillText(TextRect, AItem.Text, False, 1.0, [], TTextAlign.Leading, TTextAlign.Center);
+  var Flags: TFillTextFlags := [];
+  var Alignment := TTextAlign.Leading;
+  if AItem.RightToLeft then
+  begin
+    Include(Flags, TFillTextFlag.RightToLeft);
+    Alignment := TTextAlign.Trailing;
+  end;
+  ACanvas.FillText(TextRect, AItem.Text, False, 1.0, Flags, Alignment, TTextAlign.Center);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
   Col := AlphaMul(Col, AAlpha);

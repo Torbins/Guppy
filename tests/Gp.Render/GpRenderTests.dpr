@@ -250,6 +250,8 @@ begin
         Check(Length(TxDL.Item(M).Glyphs) = Length(TxDL.Item(M).Text), 'glyph run per code unit');
         Check(Length(TxDL.Item(M).Advances) = Length(TxDL.Item(M).Text), 'advances per code unit');
         Check(Abs(TxDL.Item(M).FontSizePx - 20) < 0.01, 'text font-size 20px');
+        Check(TxDL.Item(M).HasBaseline and (Abs(TxDL.Item(M).BaselineOffset - 18) < 0.01),
+          'text display item keeps its layout baseline');
         Check(TxDL.Item(M).Color = '#123456', 'text color inherited');
         if TxDL.Item(M).Text = 'Hello' then
           FoundHello := True;
@@ -264,6 +266,39 @@ begin
     Check(FoundHello, 'text fragment Hello');
     Check(FoundWorld, 'text fragment World');
   finally Sheet.Free; Doc.Free; end;
+
+  Sheet := TGpCss.ParseStyleSheet(
+    '#root { width: 25px; font-size: 20px; }' +
+    'span { background-color: red; border: 1px solid blue; }');
+  Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
+  Doc := TGpDocument.Parse('<div id="root"><span>aa bb</span></div>');
+  try
+    var Box := BuildBoxTracked(Doc.QuerySelector('#root'), Sheets);
+    TGpLayout.LayoutBlock(Box, 800, 0, 0);
+    var List := TGpRender.BuildDisplayList(Box);
+    var Backgrounds := 0;
+    var Borders := 0;
+    for var I := 0 to List.Count - 1 do
+    begin
+      var Item := List.Item(I);
+      if Item.Tag <> 'span' then
+        Continue;
+      if Item.Kind = gpRenderBackground then
+        Inc(Backgrounds)
+      else if Item.Kind = gpRenderBorder then
+      begin
+        Check((Item.BorderWidths[0] = 1) and (Item.BorderWidths[2] = 1),
+          'wrapped inline paints top and bottom borders on both lines');
+        Check((Item.BorderWidths[3] = Ord(Borders = 0)) and (Item.BorderWidths[1] = Ord(Borders = 1)),
+          'wrapped inline paints only the outer left and right edges');
+        Inc(Borders);
+      end;
+    end;
+    Check((Backgrounds = 2) and (Borders = 2), 'wrapped inline paints per line rather than its union bounds');
+  finally
+    Sheet.Free;
+    Doc.Free;
+  end;
 
   // ---- 39.c gpRenderImage: data: URI bytes carried on the item ----
   Sheet := TGpCss.ParseStyleSheet(

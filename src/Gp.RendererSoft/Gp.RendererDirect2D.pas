@@ -321,6 +321,12 @@ begin
   // size, which placed the DWrite line box lower than in the other sinks.
   var TextH := ACanvas.TextHeight(AItem.Text);
   var TextY := Aabb.Top + Max(0, (Aabb.Height - TextH) / 2);
+  Baseline := TextY + TextH * 0.8; // approximate ascent of the DirectWrite line box
+  if AItem.HasBaseline then
+  begin
+    Baseline := Aabb.Top + AItem.BaselineOffset;
+    TextY := Baseline - TextH * 0.8;
+  end;
   ACanvas.TextOut(Round(Aabb.Left), Round(TextY), AItem.Text);
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol;
@@ -328,7 +334,6 @@ begin
   Thick := AItem.DecorationThicknessPx;
   if Thick < 1 then
     Thick := 1;
-  Baseline := TextY + TextH * 0.8; // approx. baseline in the DWrite line box
   for I := 0 to High(AItem.DecorationLines) do
   begin
     Line := AItem.DecorationLines[I];

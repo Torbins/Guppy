@@ -77,6 +77,8 @@ type
     FaceFamily: string;   // matched face family from shaping ('' = fallback)
     Glyphs: TArray<Word>;
     Advances: TArray<Double>; // px per UTF-16 code unit
+    BaselineOffset: Double;
+    HasBaseline, RightToLeft: Boolean;
     DecorationLines: TArray<string>; // 'underline' | 'overline' | 'line-through'
     DecorationColor: string;         // currentColor-resolved ('' = none)
     DecorationStyle: string;         // solid|double|dotted|dashed|wavy
@@ -373,6 +375,7 @@ class function TGpRenderItem.CreateText(const ARect: TGpLayoutRect; const AText,
   const ADecorationColor, ADecorationStyle: string;
   const ADecorationThicknessPx, AUnderlineOffsetPx: Double): TGpRenderItem;
 begin
+  Result := Default(TGpRenderItem);
   Result.Kind := gpRenderText;
   Result.BoxKind := gpBoxInlineText;
   Result.Rect := ARect;
@@ -674,7 +677,7 @@ begin
   if V = 'x-large' then Exit(24);
   if V = 'xx-large' then Exit(32);
   Result := PxOf(S, 'font-size', 16);
-  if Result <= 0 then
+  if Result < 0 then
     Result := 16;
 end;
 
@@ -838,6 +841,8 @@ var
 begin
   ColorVal := ResolveCurrentColor(ABox.Style);
   FontSize := FontSizePxOf(ABox.Style);
+  if FontSize = 0 then
+    Exit;
   Family := Trim(ABox.Style.GetPropertyValue('font-family'));
   FStyle := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('font-style')));
   if (FStyle = '') or (Pos('normal', FStyle) = 1) then
@@ -865,15 +870,18 @@ begin
       if FragmentSelected(ABox, Frag, SelRange) then
         AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
           ATotal, AHasTotal, nil);
-      AppendStamped(AOut, TGpRenderItem.CreateText(Frag.Rect, Frag.Text, ColorVal, FontSize,
+      var Item := TGpRenderItem.CreateText(Frag.Rect, Frag.Text, ColorVal, FontSize,
         Family, FontWeightOf(ABox.Style), FStyle, Face, Glyphs, Advances,
         DecorationLinesOf(ABox.Style), DecoColor, DecoStyle,
         LengthOrPctPx(ABox.Style, 'text-decoration-thickness', FontSize, 0),
-        LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15)),
-        ATotal, AHasTotal, nil);
+        LengthOrPctPx(ABox.Style, 'text-underline-offset', FontSize, FontSize * 0.15));
+      Item.HasBaseline := True;
+      Item.BaselineOffset := Frag.BaselineOffset;
+      Item.RightToLeft := Frag.RightToLeft;
+      AppendStamped(AOut, Item, ATotal, AHasTotal, nil);
     end;
   end
-  else if (ABox.Text <> '') and (ABox.Rect.Width > 0) and (ABox.Rect.Height > 0) then
+  else if not ABox.InlineFormatted and (ABox.Text <> '') and (ABox.Rect.Width > 0) and (ABox.Rect.Height > 0) then
   begin
     // marker/text box that never went through the IFC: single item fallback
     ShapeFragmentGlyphs(ABox, ABox.Text, Face, Glyphs, Advances);
@@ -1848,18 +1856,24 @@ begin
   begin
     var R := Fragment.Rect;
     Radius := CornerRadiusOf(ABox.Style, R);
+    var CutLeft := False;
+    var CutRight := False;
+    if Fragment.IsInline then
+    begin
+      CutLeft := not Fragment.InlineStart;
+      CutRight := not Fragment.InlineEnd;
+      if SameText(ABox.Style.GetPropertyValue('direction'), 'rtl') then
+      begin
+        CutLeft := not Fragment.InlineEnd;
+        CutRight := not Fragment.InlineStart;
+      end;
+    end;
     if Length(Radius) = 4 then
     begin
-      if not Fragment.BlockStart then
-      begin
-        Radius[0] := 0;
-        Radius[1] := 0;
-      end;
-      if not Fragment.BlockEnd then
-      begin
-        Radius[2] := 0;
-        Radius[3] := 0;
-      end;
+      if CutLeft or not Fragment.BlockStart then Radius[0] := 0;
+      if CutRight or not Fragment.BlockStart then Radius[1] := 0;
+      if CutRight or not Fragment.BlockEnd then Radius[2] := 0;
+      if CutLeft or not Fragment.BlockEnd then Radius[3] := 0;
     end;
     AppendStamped(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, R, Tag), TotalM, HasTotal, nil);
     Shadows := ParseShadows(ABox.Style, R);
@@ -1873,6 +1887,8 @@ begin
         BorderSideWidth(ABox.Style, 'bottom'), BorderSideWidth(ABox.Style, 'left')];
       if not Fragment.BlockStart then Widths[0] := 0;
       if not Fragment.BlockEnd then Widths[2] := 0;
+      if CutLeft then Widths[3] := 0;
+      if CutRight then Widths[1] := 0;
       var Colors: TArray<string> := [BorderSideColor(ABox.Style, 'top'), BorderSideColor(ABox.Style, 'right'),
         BorderSideColor(ABox.Style, 'bottom'), BorderSideColor(ABox.Style, 'left')];
       var Styles: TArray<string> := [BorderSideStyle(ABox.Style, 'top'), BorderSideStyle(ABox.Style, 'right'),

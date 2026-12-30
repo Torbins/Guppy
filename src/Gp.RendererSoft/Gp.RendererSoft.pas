@@ -1595,13 +1595,17 @@ begin
         if GetTextMetricsW(MemDC, TM) then
         begin
           AAscent := TM.tmAscent;
-          YFudge := Round(AItem.Rect.Top + Max(0, (AItem.Rect.Height - TM.tmHeight) / 2));
+          if AItem.HasBaseline then
+            YFudge := Round(AItem.Rect.Top + AItem.BaselineOffset) - AAscent
+          else
+            YFudge := Round(AItem.Rect.Top + Max(0, (AItem.Rect.Height - TM.tmHeight) / 2));
         end
         else
           YFudge := Round(AItem.Rect.Top);
         ATextTopY := YFudge;
         ABaselineY := YFudge + AAscent;
-        TextOutW(MemDC, Round(AItem.Rect.Left), YFudge, PWideChar(AItem.Text), Length(AItem.Text));
+        ExtTextOutW(MemDC, Round(AItem.Rect.Left), YFudge,
+          Ord(AItem.RightToLeft) * ETO_RTLREADING, nil, PWideChar(AItem.Text), Length(AItem.Text), nil);
         Result := True;
       finally
         SelectObject(MemDC, OldFont);

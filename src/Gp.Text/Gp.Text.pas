@@ -57,6 +57,12 @@ type
       const AWeight: Integer; const AStyle: TGpFontStyleKind): Boolean;
   end;
 
+  IGpFontMetricsSink = interface
+    ['{46B95E64-E938-41E5-9ED6-677DF4262CAF}']
+    function FontMetrics(const AFace: TGpFontFace; const ASizePx: Double;
+      out AAscent, ADescent: Double): Boolean;
+  end;
+
   TGpGlyphRun = record
   private
     FWidth: Double;
@@ -102,6 +108,7 @@ type
     function HasSink: Boolean;
     property Database: TGpFontDatabase read FDatabase;
     function ShapeText(const ARequest: TGpFontRequest; const AText: UnicodeString): TGpGlyphRun;
+    procedure FontMetrics(const ARequest: TGpFontRequest; out AAscent, ADescent: Double);
     class function ParseFamilyList(const AValue: string): TArray<string>; static;
     class function DefaultRequest: TGpFontRequest; static;
   end;
@@ -110,7 +117,7 @@ type
   // via GetGlyphIndicesW/GetCharWidth32W, memory fonts via
   // AddFontMemResourceEx. Oblique is indistinguishable from italic and
   // stretch is reported as normal (staged, see PLAN 38.a).
-  TGpWinGdiFontSink = class(TInterfacedObject, IGpFontSink)
+  TGpWinGdiFontSink = class(TInterfacedObject, IGpFontSink, IGpFontMetricsSink)
   private
     FMemoryFonts: TArray<NativeUInt>;
   public
@@ -120,6 +127,8 @@ type
     function GenericFamily(const AGeneric: string): string;
     function ShapeGlyphs(const AFace: TGpFontFace; const ASizePx: Double; const AText: UnicodeString;
       out AGlyphs: TArray<Word>; out AAdvances: TArray<Double>): Boolean;
+    function FontMetrics(const AFace: TGpFontFace; const ASizePx: Double;
+      out AAscent, ADescent: Double): Boolean;
     function AddMemoryFont(const AData: TBytes; const AFamilyHint: string;
       const AWeight: Integer; const AStyle: TGpFontStyleKind): Boolean;
   end;
@@ -207,15 +216,13 @@ var
   I, N, CPIdx: Integer;
   CP: Cardinal;
 begin
-  ACps := nil;
-  AOffsets := nil;
   N := Length(AText);
+  SetLength(ACps, N);
+  SetLength(AOffsets, N);
   I := 1;
   CPIdx := 0;
   while I <= N do
   begin
-    SetLength(ACps, CPIdx + 1);
-    SetLength(AOffsets, CPIdx + 1);
     AOffsets[CPIdx] := I - 1;
     if (I < N) and TGpUnicode.IsHighSurrogate(AText[I]) and TGpUnicode.IsLowSurrogate(AText[I + 1]) then
     begin
@@ -230,6 +237,8 @@ begin
     ACps[CPIdx] := CP;
     Inc(CPIdx);
   end;
+  SetLength(ACps, CPIdx);
+  SetLength(AOffsets, CPIdx);
 end;
 
 function IsNdCP(const ACP: Cardinal): Boolean;
@@ -326,7 +335,7 @@ var
   Cps: TArray<Cardinal>;
   Offsets: TArray<Integer>;
   Classes: TArray<TGpGcbClass>;
-  I, K, CountRI: Integer;
+  I, K, CountRI, Count: Integer;
   P, C: TGpGcbClass;
   NoBreak: Boolean;
 begin
@@ -335,6 +344,8 @@ begin
   if Length(Cps) = 0 then
     Exit;
   SetLength(Classes, Length(Cps));
+  SetLength(Result, Length(Cps) - 1);
+  Count := 0;
   for I := 0 to High(Cps) do
     Classes[I] := GcbClassOf(Cps[I]);
   for I := 1 to High(Cps) do
@@ -387,10 +398,11 @@ begin
     end;
     if not NoBreak then
     begin
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := Offsets[I];
+      Result[Count] := Offsets[I];
+      Inc(Count);
     end;
   end;
+  SetLength(Result, Count);
 end;
 
 class function TGpTextSegmenter.GraphemeClusters(const AText: UnicodeString): TArray<UnicodeString>;
@@ -522,7 +534,7 @@ var
   Cps: TArray<Cardinal>;
   Offsets: TArray<Integer>;
   Classes, RawClasses: TArray<TGpLbClass>;
-  I, J: Integer;
+  I, J, Count: Integer;
   P, C, PEff: TGpLbClass;
   NoBreak: Boolean;
 
@@ -543,6 +555,8 @@ begin
     Exit;
   SetLength(Classes, Length(Cps));
   SetLength(RawClasses, Length(Cps));
+  SetLength(Result, Length(Cps) - 1);
+  Count := 0;
   for I := 0 to High(Cps) do
     RawClasses[I] := LbClassOf(Cps[I]);
   for I := 0 to High(Cps) do
@@ -674,10 +688,11 @@ begin
       NoBreak := True; // LB23a
     if not NoBreak then
     begin
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := Offsets[I];
+      Result[Count] := Offsets[I];
+      Inc(Count);
     end;
   end;
+  SetLength(Result, Count);
 end;
 
 // ---------- 38.e bidi (staged single-paragraph UAX #9) ----------
@@ -1412,7 +1427,6 @@ begin
   Result := Default(TGpGlyphRun);
   Result.SizePx := ARequest.SizePx;
   Result.Text := AText;
-  SplitCodePoints(AText, Cps, Offsets);
   if (FSink <> nil) and (FDatabase <> nil) and FDatabase.TryMatch(ARequest, Face) then
   begin
     Result.Face := Face;
@@ -1423,20 +1437,45 @@ begin
       Exit;
     end;
   end;
-  // staged fallback: one glyph per code point, 0.5em advance
+  // Fallback advances only at grapheme starts, even though glyph IDs are per code point.
+  SplitCodePoints(AText, Cps, Offsets);
   Result.Face := Default(TGpFontFace);
   Result.Face.Weight := ARequest.Weight;
   Result.Face.Style := ARequest.Style;
   Result.Face.StretchPct := ARequest.StretchPct;
   Result.Face.FaceId := -1;
   SetLength(Result.Glyphs, Length(Cps));
+  Result.Advances := nil;
   SetLength(Result.Advances, Length(Cps));
+  var Breaks := TGpTextSegmenter.GraphemeBreaks(AText);
+  var NextBreak := 0;
   for I := 0 to High(Cps) do
   begin
     Result.Glyphs[I] := Word(Cps[I] and $FFFF);
-    Result.Advances[I] := 0.5 * ARequest.SizePx;
-    Result.FWidth := Result.FWidth + Result.Advances[I];
+    if (I = 0) or ((NextBreak < Length(Breaks)) and (Offsets[I] = Breaks[NextBreak])) then
+    begin
+      if I > 0 then
+        Inc(NextBreak);
+      var Category := TGpUnicode.CategoryOfCodePoint(Cps[I]);
+      if not (Category in [TGpUnicodeCategory.ucFormat, TGpUnicodeCategory.ucNonSpacingMark,
+        TGpUnicodeCategory.ucEnclosingMark]) then
+      begin
+        Result.Advances[I] := 0.5 * ARequest.SizePx;
+        Result.FWidth := Result.FWidth + Result.Advances[I];
+      end;
+    end;
   end;
+end;
+
+procedure TGpTextEngine.FontMetrics(const ARequest: TGpFontRequest; out AAscent, ADescent: Double);
+begin
+  var Metrics: IGpFontMetricsSink;
+  var Face: TGpFontFace;
+  if (ARequest.SizePx > 0) and Supports(FSink, IGpFontMetricsSink, Metrics) and
+    FDatabase.TryMatch(ARequest, Face) and Metrics.FontMetrics(Face, ARequest.SizePx, AAscent, ADescent) then
+    Exit;
+  AAscent := ARequest.SizePx * 0.8;
+  ADescent := ARequest.SizePx - AAscent;
 end;
 
 // ---------- WinGDI sink (38.a/38.c) ----------
@@ -1559,23 +1598,12 @@ begin
     Result := '';
 end;
 
-function TGpWinGdiFontSink.ShapeGlyphs(const AFace: TGpFontFace; const ASizePx: Double;
-  const AText: UnicodeString; out AGlyphs: TArray<Word>; out AAdvances: TArray<Double>): Boolean;
+function CreateGdiFont(const AFace: TGpFontFace; const ASizePx: Double): HFONT;
 var
-  DC: HDC;
-  Font: HFONT;
-  OldFont: HGDIOBJ;
   LF: TLogFontW;
-  I, WUnit: Integer;
-  GlyphBuf: TArray<Word>;
 begin
-  AGlyphs := nil;
-  AAdvances := nil;
-  Result := False;
-  if (AText = '') or (ASizePx <= 0) then
-    Exit(True);
   LF := Default(TLogFontW);
-  LF.lfHeight := -Round(ASizePx);
+  LF.lfHeight := -Max(1, Round(ASizePx));
   LF.lfWeight := AFace.Weight;
   if AFace.Style <> gfsNormal then
     LF.lfItalic := 1;
@@ -1583,8 +1611,52 @@ begin
   LF.lfOutPrecision := OUT_DEFAULT_PRECIS;
   LF.lfQuality := CLEARTYPE_QUALITY;
   LF.lfPitchAndFamily := DEFAULT_PITCH;
-  StrLCopy(@LF.lfFaceName[0], PWideChar(AFace.Family), Length(AFace.Family));
-  Font := CreateFontIndirectW(LF);
+  StrLCopy(@LF.lfFaceName[0], PWideChar(AFace.Family), LF_FACESIZE - 1);
+  Result := CreateFontIndirectW(LF);
+end;
+
+function TGpWinGdiFontSink.FontMetrics(const AFace: TGpFontFace; const ASizePx: Double;
+  out AAscent, ADescent: Double): Boolean;
+begin
+  Result := False;
+  var Font := CreateGdiFont(AFace, ASizePx);
+  if Font = 0 then
+    Exit;
+  var DC := GetDC(0);
+  try
+    if DC = 0 then
+      Exit;
+    var OldFont := SelectObject(DC, Font);
+    var Metrics: TTextMetricW;
+    Result := GetTextMetricsW(DC, Metrics);
+    if Result then
+    begin
+      AAscent := Metrics.tmAscent;
+      ADescent := Metrics.tmDescent;
+    end;
+    SelectObject(DC, OldFont);
+  finally
+    if DC <> 0 then
+      ReleaseDC(0, DC);
+    DeleteObject(Font);
+  end;
+end;
+
+function TGpWinGdiFontSink.ShapeGlyphs(const AFace: TGpFontFace; const ASizePx: Double;
+  const AText: UnicodeString; out AGlyphs: TArray<Word>; out AAdvances: TArray<Double>): Boolean;
+var
+  DC: HDC;
+  Font: HFONT;
+  OldFont: HGDIOBJ;
+  I, Previous, Fit: Integer;
+  GlyphBuf: TArray<Word>;
+begin
+  AGlyphs := nil;
+  AAdvances := nil;
+  Result := False;
+  if (AText = '') or (ASizePx <= 0) then
+    Exit(True);
+  Font := CreateGdiFont(AFace, ASizePx);
   if Font = 0 then
     Exit;
   DC := GetDC(0);
@@ -1599,14 +1671,17 @@ begin
       SetLength(GlyphBuf, Length(AText));
       if GetGlyphIndicesW(DC, PWideChar(AText), Length(AText), @GlyphBuf[0], 0) = GDI_ERROR then // GGO_IDENTITY = 0
         Exit;
-      SetLength(AAdvances, Length(AText));
-      for I := 1 to Length(AText) do
+      var Extent: TSize;
+      var Widths: TArray<Integer>;
+      SetLength(Widths, Length(AText));
+      if not GetTextExtentExPointW(DC, PWideChar(AText), Length(AText), MaxInt, @Fit, @Widths[0], Extent) then
+        Exit;
+      SetLength(AAdvances, Length(Widths));
+      Previous := 0;
+      for I := 0 to High(Widths) do
       begin
-        var Extent: TSize;
-        WUnit := 0;
-        if GetTextExtentPoint32W(DC, @AText[I], 1, Extent) then
-          WUnit := Extent.cx;
-        AAdvances[I - 1] := WUnit;
+        AAdvances[I] := Widths[I] - Previous;
+        Previous := Widths[I];
       end;
       AGlyphs := GlyphBuf;
       Result := True;
