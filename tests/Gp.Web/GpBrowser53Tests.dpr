@@ -106,7 +106,7 @@ begin
   begin
     Resp.Headers.Add('Content-Type', 'text/css');
     Body := 'body { margin: 0; } .main { position: absolute; top: 20px; bottom: 30px; width: 100%; }' +
-      '.pane { position: absolute; left: 100px; right: 20px; height: 100%; }' +
+      '.pane { position: absolute; left: 100px; right: 20px; top: 0; height: 100%; }' +
       '.pane iframe { width: 100%; height: 100%; border: none; }';
   end
   else if UrlStr.EndsWith('/manual/sections/first.html') then

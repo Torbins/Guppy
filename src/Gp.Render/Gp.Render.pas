@@ -1563,8 +1563,13 @@ begin
   AZ := 0;
   P := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('position')));
   IsPositioned := (P = 'relative') or (P = 'absolute') or (P = 'fixed') or (P = 'sticky');
-  IsFlexGridItem := (ABox.ParentBox <> nil) and
-    ((ABox.ParentBox.Kind = gpBoxFlex) or (ABox.ParentBox.Kind = gpBoxGrid));
+  IsFlexGridItem := False;
+  if ABox.ParentBox <> nil then
+  begin
+    var Display := StyleLowerOfR(ABox.ParentBox.Style, 'display');
+    IsFlexGridItem := (Display = 'flex') or (Display = 'inline-flex') or
+      (Display = 'grid') or (Display = 'inline-grid');
+  end;
   ZV := Trim(ABox.Style.GetPropertyValue('z-index'));
   ZAuto := (ZV = '') or SameText(ZV, 'auto');
   if not ZAuto then
@@ -1615,21 +1620,8 @@ begin
 end;
 
 function PaddingRectOf(const ABox: TGpBox): TGpLayoutRect;
-var
-  BL, BR, BT, BB, PW: Double;
-  R: TGpLayoutRect;
 begin
-  R := ABox.Rect;
-  BL := BorderSideWidth(ABox.Style, 'left');
-  BR := BorderSideWidth(ABox.Style, 'right');
-  BT := BorderSideWidth(ABox.Style, 'top');
-  BB := BorderSideWidth(ABox.Style, 'bottom');
-  PW := R.Width;
-  if AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('box-sizing'))) = 'border-box' then
-    PW := PW - BL - BR;
-  if PW < 0 then
-    PW := 0;
-  Result := TGpLayoutRect.Create(R.Left + BL, R.Top + BT, PW, R.Height - BT - BB);
+  Result := ABox.ScrollportRect;
 end;
 
 function SvgPaintValue(const ABox: TGpBox; const AProp: string): string;
@@ -1693,9 +1685,16 @@ begin
     (ATag = 'polyline') or (ATag = 'polygon') or (ATag = 'path');
 end;
 
+type
+  TGpActiveClip = record
+    Box: TGpBox;
+    Item: TGpRenderItem;
+  end;
+
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const AParentM: TGpMatrix; const AHasParentM: Boolean;
-  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource); forward;
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource;
+  const AClips: TArray<TGpActiveClip> = nil); forward;
 
 procedure OffsetPaintItems(var AOut: TArray<TGpRenderItem>; AFirst: Integer;
   DX, DY: Double; const AParentM: TGpMatrix; AHasParentM: Boolean);
@@ -1773,7 +1772,8 @@ end;
 
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const AParentM: TGpMatrix; const AHasParentM: Boolean;
-  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource);
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource;
+  const AClips: TArray<TGpActiveClip>);
 var
   I, J: Integer;
   Tag, Bg, Fill, Stroke: string;
@@ -1785,14 +1785,30 @@ var
   Alpha: Double;
   Radius: TArray<Double>;
   Shadows: TArray<TGpRenderItem>;
+  ChildClips: TArray<TGpActiveClip>;
 begin
   if (ABox = nil) or (ABox.Kind = gpBoxNone) then Exit;
-  if (ABox.Kind = gpBoxFixed) and ((APaint.Scroll.X <> 0) or (APaint.Scroll.Y <> 0)) then
+  if (Length(AClips) > 0) and (ABox.Kind in [gpBoxAbsolute, gpBoxFixed]) then
+  begin
+    var Count := Length(AClips);
+    while (Count > 0) and not ABox.IsClippedBy(AClips[Count - 1].Box) do
+      Dec(Count);
+    if Count < Length(AClips) then
+    begin
+      for I := Count to High(AClips) do
+        AppendItem(AOut, TGpRenderItem.CreateClipEnd);
+      CollectBox(ABox, AOut, AParentM, AHasParentM, APaint, AFrameSource, Copy(AClips, 0, Count));
+      for I := Count to High(AClips) do
+        AppendItem(AOut, AClips[I].Item);
+      Exit;
+    end;
+  end;
+  if ABox.StartsViewportFixed and ((APaint.Scroll.X <> 0) or (APaint.Scroll.Y <> 0)) then
   begin
     var First := Length(AOut);
     var FixedPaint := APaint;
     FixedPaint.Scroll := Default(TGpPointF);
-    CollectBox(ABox, AOut, AParentM, AHasParentM, FixedPaint, AFrameSource);
+    CollectBox(ABox, AOut, AParentM, AHasParentM, FixedPaint, AFrameSource, AClips);
     OffsetPaintItems(AOut, First, APaint.Scroll.X, APaint.Scroll.Y, TGpMatrix.Identity, False);
     Exit;
   end;
@@ -1917,8 +1933,15 @@ begin
   UsesViewportOverflow := (ABox = APaint.Root) or
     ((APaint.OverflowBody <> nil) and (ABox.Element = APaint.OverflowBody));
   Clipped := not UsesViewportOverflow and ABox.ClipsOverflow;
+  ChildClips := AClips;
   if Clipped then
+  begin
     AppendStamped(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox)), TotalM, HasTotal, Radius);
+    var Clip: TGpActiveClip;
+    Clip.Box := ABox;
+    Clip.Item := AOut[High(AOut)];
+    ChildClips := AClips + [Clip];
+  end;
   if Length(ABox.ColumnRules) > 0 then
   begin
     var Style := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('column-rule-style')));
@@ -1949,7 +1972,7 @@ begin
       end;
     end;
   for I := 0 to High(Order) do
-    CollectBox(Order[I], AOut, TotalM, HasTotal, APaint, AFrameSource);
+    CollectBox(Order[I], AOut, TotalM, HasTotal, APaint, AFrameSource, ChildClips);
   if Clipped then
     AppendStamped(AOut, TGpRenderItem.CreateClipEnd, TotalM, HasTotal, nil);
   // 39.e scrollbars paint over the content (outside the clip)

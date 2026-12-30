@@ -93,7 +93,8 @@ type
     function SetContainerScroll(AElement: TGpElement; AX, AY: Double): Boolean;
     procedure FireResizeEvent;
     procedure FireScrollEventOn(AElement: TGpElement; ABubbles: Boolean = True);
-    function HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll): TGpBox;
+    function HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
+      ABlockedBy: TGpBox = nil): TGpBox;
     function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
     constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768);
@@ -544,7 +545,7 @@ begin
   if ABox = nil then
     Exit;
   var Scroll := AScroll;
-  if ABox.Kind = gpBoxFixed then
+  if ABox.StartsViewportFixed then
     Scroll := Default(TGpScroll);
   if EffectiveBoxElement(ABox) = AElement then
   begin
@@ -647,7 +648,8 @@ begin
           end;
         end);
       SyncViewportOverflow;
-      TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss);
+      var Scroll := GetScroll;
+      TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
       SyncScrollMetrics;
     end;
     FLayoutDomSerial := GpDomMutationSerial;
@@ -916,6 +918,7 @@ var
   Next: TGpScroll;
   Limit: TGpScroll;
 begin
+  EnsureLayout;
   SE := ScrollingElement;
   Next := TGpScroll.Create(Max(AX, 0), Max(AY, 0));
   if SE <> nil then
@@ -928,11 +931,12 @@ begin
   if not Result then
     Exit;
   FScrollPos := Next;
+  if (FRootBox <> nil) and FRootBox.HasScrollDependentPosition then
+    TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Next.Left, Next.Top, FOverflowBody);
   var ScrollEvent := FOnScroll;
   if SE <> nil then
   begin
-    // Viewport scrolling translates the existing boxes. Extra mutations
-    // from invalidation hooks must still leave layout stale.
+    // Extra mutations from invalidation hooks must still leave layout stale.
     var Serial := GpDomMutationSerial;
     var ScrollChanges := Ord(Next.Left <> SE.ScrollLeft) + Ord(Next.Top <> SE.ScrollTop);
     SE.ScrollLeft := Next.Left;
@@ -1125,7 +1129,8 @@ end;
 
 { ---- hit testing ---- }
 
-function TGpViewport.HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll): TGpBox;
+function TGpViewport.HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
+  ABlockedBy: TGpBox): TGpBox;
 var
   I: Integer;
   Hit: TGpBox;
@@ -1134,8 +1139,10 @@ begin
   if (ABox = nil) or (ABox.Kind = gpBoxNone) then
     Exit;
   var Scroll := AScroll;
-  if ABox.Kind = gpBoxFixed then
+  if ABox.StartsViewportFixed then
     Scroll := Default(TGpScroll);
+  if (ABlockedBy <> nil) and not ABox.IsClippedBy(ABlockedBy) then
+    ABlockedBy := nil;
   var Inside := ABox.Rect.Contains(AX + Scroll.Left, AY + Scroll.Top);
   if Length(ABox.BoxFragments) > 0 then
   begin
@@ -1147,16 +1154,17 @@ begin
         Break;
       end;
   end;
-  if not Inside and (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) and
-    ABox.ClipsOverflow then
-    Exit;
+  var ChildClip := ABlockedBy;
+  if (ChildClip = nil) and (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) and
+    ABox.ClipsOverflow and not ABox.ScrollportRect.Contains(AX + Scroll.Left, AY + Scroll.Top) then
+    ChildClip := ABox;
   for I := ABox.ChildCount - 1 downto 0 do
   begin
-    Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll);
+    Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClip);
     if Hit <> nil then
       Exit(Hit);
   end;
-  if Inside then
+  if Inside and (ABlockedBy = nil) then
     Result := ABox;
 end;
 
@@ -1218,7 +1226,7 @@ begin
   if ABox = nil then
     Exit;
   var Scroll := AScroll;
-  if ABox.Kind = gpBoxFixed then
+  if ABox.StartsViewportFixed then
     Scroll := Default(TGpScroll);
   if EffectiveBoxElement(ABox) = AElement then
   begin

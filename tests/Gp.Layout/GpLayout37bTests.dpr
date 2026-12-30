@@ -75,7 +75,8 @@ begin
   GBoxes[N] := Result;
 end;
 
-function LayoutDoc(const AHtml, ACss: string): TGpBox;
+function LayoutDoc(const AHtml, ACss: string; const AViewportH: Double = -1;
+  const AX: Double = 0; const AY: Double = 0): TGpBox;
 var
   Doc: TGpDocument;
   Sheet: TGpCssStyleSheet;
@@ -86,7 +87,7 @@ begin
   Sheets := TArray<TGpCssStyleSheet>.Create(Sheet);
   try
     Result := BuildBox(Doc.QuerySelector('#root'), Sheets);
-    TGpLayout.LayoutBlock(Result, 800, 0, 0);
+    TGpLayout.LayoutBlock(Result, 800, AX, AY, AViewportH);
   finally
     Sheet.Free;
     Doc.Free;
@@ -169,7 +170,7 @@ begin
   CheckNear(Root.Child(1).Rect.Top, 150, '37f abs bottom inset');
   CheckNear(Root.Child(2).Rect.Left, 100, '37f abs percent left of CB');
 
-  // ---- 37.f absolute without positioned ancestor -> initial CB staged viewport ----
+  // ---- 37.f absolute without positioned ancestor -> initial containing block ----
   Root := LayoutDoc(
     '<div id="root"><div class="a"></div></div>',
     '#root { display: block; width: 400px; height: 100px; margin: 0; padding: 0; border: 0; }' +
@@ -178,15 +179,104 @@ begin
   CheckNear(Root.Child(0).Rect.Top, 6, '37f abs initial CB top');
   CheckNear(Root.Rect.Height, 100, '37f abs does not grow parent');
 
-  // ---- 37.f fixed + sticky (staged) ----
+  // ---- 37.f fixed + sticky ----
   Root := LayoutDoc(
     '<div id="root"><div class="a"></div><div class="s"></div></div>',
     '#root { display: block; position: relative; width: 400px; height: 200px; margin: 0; padding: 0; border: 0; }' +
     '.a { position: fixed; left: 7px; top: 8px; width: 10px; height: 10px; margin: 0; padding: 0; border: 0; }' +
-    '.s { position: sticky; top: 5px; height: 12px; margin: 0; padding: 0; border: 0; }');
+    '.s { display: block; position: sticky; top: 5px; height: 12px; margin: 0; padding: 0; border: 0; }');
   CheckNear(Root.Child(0).Rect.Left, 7, '37f fixed left (viewport)');
   CheckNear(Root.Child(0).Rect.Top, 8, '37f fixed top (viewport)');
-  CheckNear(Root.Child(1).Rect.Top, 0, '37f sticky stays in flow staged');
+  CheckNear(Root.Child(1).Rect.Top, 5, '37f sticky moves to the viewport inset');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="before"></div><div class="wrap"><div class="abs">aaaa' +
+    '<div class="inner"></div></div></div><div class="after"></div></div>',
+    '#root { display: block; position: relative; width: 200px; height: 100px; padding: 10px; border: 4px solid;' +
+    ' font-size: 20px; line-height: 20px; } .before { display: block; height: 30px; }' +
+    '.wrap { display: block; margin-left: 12px; padding-top: 5px; } .after { display: block; height: 10px; }' +
+    '.abs { display: block; position: absolute; }' +
+    '.inner { display: block; position: absolute; right: 0; bottom: 0; width: 5px; height: 5px; }');
+  CheckNear(Root.Child(1).Child(0).Rect.Left, 26, '37f static position is in the immediate flow container');
+  CheckNear(Root.Child(1).Child(0).Rect.Top, 49, '37f static position follows preceding flow');
+  CheckNear(Root.Child(1).Child(0).Rect.Width, 40, '37f auto-width absolute box shrinks to fit');
+  CheckNear(Root.Child(1).Child(0).Child(1).Rect.Left, 61, '37f nested absolute uses final ancestor geometry');
+  CheckNear(Root.Child(2).Rect.Top, 49, '37f static placeholder consumes no flow height');
+
+  Root := LayoutDoc(
+    '<div id="root">aa<span class="abs"></span>bb</div>',
+    '#root { display: block; width: 120px; font-size: 20px; line-height: 20px; }' +
+    '.abs { display: inline; position: absolute; width: 25px; height: 25px; }');
+  CheckNear(Root.Child(1).Rect.Left, 20, '37f inline static position uses the actual line cursor');
+  CheckNear(Root.Child(2).TextFragment(0).Rect.Left, 20, '37f inline placeholder leaves following text in place');
+  CheckNear(Root.Rect.Height, 20, '37f inline placeholder adds no line height');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="a"></div><div class="f"></div></div>',
+    '#root { display: block; width: 120px; height: 50px; }' +
+    '.a { position: absolute; left: 10%; bottom: 10%; width: 50%; height: 10px; }' +
+    '.f { position: fixed; right: 5%; bottom: 0; width: 20px; height: 10px; }',
+    180, 10, 20);
+  CheckNear(Root.Child(0).Rect.Left, 90, '37f initial CB uses supplied viewport width and origin');
+  CheckNear(Root.Child(0).Rect.Top, 172, '37f initial CB percentage uses viewport height, not root height');
+  CheckNear(Root.Child(0).Rect.Width, 400, '37f absolute percentage width uses the viewport');
+  CheckNear(Root.Child(1).Rect.Left, 750, '37f fixed right inset uses viewport width');
+  CheckNear(Root.Child(1).Rect.Top, 190, '37f fixed bottom uses viewport height and origin');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="rel"><div class="kid"></div><div class="fixed"></div></div>' +
+    '<div class="after"></div></div>',
+    '#root { display: block; width: 200px; height: 200px; }' +
+    '.rel { display: block; position: relative; left: 10%; top: 5px; width: 80px; height: 60px;' +
+    ' padding: 5px; border: 2px solid; transform: translate(0px, 0px); }' +
+    '.kid { display: block; height: 10px; } .after { display: block; height: 10px; }' +
+    '.fixed { position: fixed; right: 0; bottom: 0; width: 12px; height: 10px; }');
+  CheckNear(Root.Child(0).Child(0).Rect.Left, 27, '37f relative shift moves the subtree');
+  CheckNear(Root.Child(0).Child(0).Rect.Top, 12, '37f relative shift moves child y');
+  CheckNear(Root.Child(0).Child(1).Rect.Left, 100, '37f transform establishes a fixed padding-box CB');
+  CheckNear(Root.Child(0).Child(1).Rect.Top, 67, '37f transformed fixed bottom uses padding-box height');
+  Check(not Root.Child(0).Child(1).StartsViewportFixed, '37f locally fixed box scrolls with its containing block');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="stretch"></div><div class="middle"></div><div class="rtl"></div></div>',
+    '#root { display: block; position: relative; direction: rtl; width: 200px; height: 100px; }' +
+    '.stretch { position: absolute; left: 10px; right: 20px; top: 15px; bottom: 5px; padding: 3px; }' +
+    '.middle { position: absolute; inset: 0; width: 40px; height: 20px; margin: auto; }' +
+    '.rtl { position: absolute; left: 10px; right: 20px; width: 40px; height: 10px; }');
+  CheckNear(Root.Child(0).Rect.Width, 170, '37f opposing insets stretch auto width');
+  CheckNear(Root.Child(0).Rect.Height, 80, '37f opposing insets stretch auto height');
+  CheckNear(Root.Child(1).Rect.Left, 80, '37f absolute paired auto margins center horizontally');
+  CheckNear(Root.Child(1).Rect.Top, 40, '37f absolute paired auto margins center vertically');
+  CheckNear(Root.Child(2).Rect.Left, 140, '37f overconstrained RTL abs prefers right');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="flow"></div><div class="abs"></div></div>',
+    '#root { display: grid; position: relative; width: 160px; height: 100px; padding: 5px;' +
+    ' grid-template-columns: 50px 100px; grid-template-rows: 30px 60px; gap: 10px; }' +
+    '.flow { display: block; grid-column: 1; grid-row: 1; }' +
+    '.abs { position: absolute; grid-column: 2 / -1; grid-row: 2 / span 1; inset: 0; }');
+  CheckNear(Root.Child(1).Rect.Left, 65, '37f grid area determines the absolute CB inline start');
+  CheckNear(Root.Child(1).Rect.Top, 45, '37f grid area determines the absolute CB block start');
+  CheckNear(Root.Child(1).Rect.Width, 100, '37f absolute stretches inside its grid area');
+  CheckNear(Root.Child(1).Rect.Height, 60, '37f absolute grid area uses existing tracks only');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="scope"><div class="anchor"></div><div class="a"></div></div>' +
+    '<div class="fallback"></div><div class="ancestor"></div></div>',
+    '#root { display: block; position: relative; width: 400px; height: 100px; anchor-name: --host; }' +
+    '.scope { display: block; position: relative; width: 200px; anchor-scope: --a; }' +
+    '.anchor { display: block; anchor-name: --a; width: 100px; height: 50px; margin-left: 20px; }' +
+    '.a { position: absolute; left: anchor(--a 50%); top: anchor(--a bottom);' +
+    ' width: anchor-size(--a width); height: 10px; }' +
+    '.fallback { position: absolute; left: anchor(--a right, 10%); top: 0; width: 10px; height: 10px; }' +
+    '.ancestor { position: absolute; position-anchor: --host; right: anchor(right); bottom: anchor(bottom);' +
+    ' width: 10px; height: 10px; }');
+  CheckNear(Root.Child(0).Child(1).Rect.Left, 70, '37f named anchor percentage uses its border box');
+  CheckNear(Root.Child(0).Child(1).Rect.Top, 50, '37f named anchor edge');
+  CheckNear(Root.Child(0).Child(1).Rect.Width, 100, '37f anchor-size resolves width');
+  CheckNear(Root.Child(1).Rect.Left, 40, '37f scoped anchor is invisible outside, percentage fallback uses CB');
+  CheckNear(Root.Child(2).Rect.Left, 390, '37f position-anchor resolves named ancestor');
+  CheckNear(Root.Child(2).Rect.Top, 90, '37f bottom anchor aligns the end edge');
 
   // ---- 37.f z-index stacking order in the display list ----
   DL := RenderDoc(
@@ -202,6 +292,27 @@ begin
   CheckNear(DL.Item(2).Rect.Height, 10, '37f normal flow next');
   CheckNear(DL.Item(3).Rect.Height, 30, '37f positioned auto next');
   CheckNear(DL.Item(4).Rect.Height, 40, '37f positive z last');
+
+  DL := RenderDoc(
+    '<div id="root"><div class="clip"><div class="fixed"></div><div class="abs"></div></div></div>',
+    '#root { display: block; width: 200px; }' +
+    '.clip { display: block; position: relative; overflow: hidden; width: 40px; height: 30px; }' +
+    '.fixed { position: fixed; left: 100px; top: 0; width: 11px; height: 10px; }' +
+    '.abs { position: absolute; left: 100px; top: 0; width: 12px; height: 10px; }', Root);
+  ClipCount := 0;
+  var SawEscapedFixed := False;
+  var SawClippedAbsolute := False;
+  for I := 0 to DL.Count - 1 do
+    case DL.Item(I).Kind of
+      gpRenderClip: Inc(ClipCount);
+      gpRenderClipEnd: Dec(ClipCount);
+      gpRenderBoxRect:
+        if DL.Item(I).Rect.Width = 11 then
+          SawEscapedFixed := ClipCount = 0
+        else if DL.Item(I).Rect.Width = 12 then
+          SawClippedAbsolute := ClipCount = 1;
+    end;
+  Check(SawEscapedFixed and SawClippedAbsolute and (ClipCount = 0), '37f paint clips follow positioning CBs');
 
   // ---- 37.g % heights ----
   Root := LayoutDoc(

@@ -347,5 +347,58 @@ begin
     Doc.Free;
   end;
 
+  Doc := TGpDocument.Parse('<!doctype html><style>' +
+    'body { margin: 0; } #lead { height: 50px; } #section { height: 140px; }' +
+    '#sticky { position: sticky; top: 10px; height: 20px; z-index: 2; } #kid { height: 8px; }' +
+    '#following { height: 120px; } #static-fixed { position: fixed; width: 10px; height: 10px; }' +
+    '#scroll { position: relative; width: 100px; height: 60px; overflow: auto; border: 2px solid; }' +
+    '#inside-lead { height: 30px; } #inside-sticky { position: sticky; top: 5px; height: 10px; z-index: 1; }' +
+    '#inside-tail { height: 140px; } #tail { height: 400px; }' +
+    '#fixed { position: fixed; left: 150px; top: 2px; width: 10px; height: 10px; }' +
+    '#abs { position: absolute; top: 2px; left: 145px; width: 10px; height: 10px; }' +
+    '#transform { position: absolute; top: 50px; left: 0; width: 30px; height: 30px; transform: translateX(0px); }' +
+    '#local-fixed { position: fixed; top: 0; left: 0; width: 5px; height: 5px; }' +
+    '</style><body><div id="lead"></div><div id="section"><div id="sticky"><div id="kid"></div></div>' +
+    '<div id="static-fixed"></div><div id="following"></div></div>' +
+    '<div id="scroll"><div id="inside-lead"></div><div id="inside-sticky"></div>' +
+    '<div id="inside-tail"></div><div id="abs"></div><div id="fixed"></div></div>' +
+    '<div id="transform"><div id="local-fixed"></div></div><div id="tail"></div></body>');
+  try
+    VP := TGpViewport.Create(200, 120);
+    try
+      VP.AttachToDocument(Doc);
+      var Sticky := Doc.GetElementById('sticky');
+      var Fixed := Doc.GetElementById('fixed');
+      var StaticFixed := Doc.GetElementById('static-fixed');
+      var LocalFixed := Doc.GetElementById('local-fixed');
+      var Scroll := Doc.GetElementById('scroll');
+      var InsideSticky := Doc.GetElementById('inside-sticky');
+      var StaticTop := VP.BoundingRectFor(StaticFixed).Top;
+      var LocalTop := VP.BoundingRectFor(LocalFixed).Top;
+      var Limit := VP.ScrollLimit.Top;
+      Check(Near(VP.BoundingRectFor(Sticky).Top, 50), '37f sticky starts in normal flow');
+      VP.ScrollTo(0, 70);
+      Check(Near(VP.BoundingRectFor(Sticky).Top, 10), '37f sticky pins during viewport scroll');
+      Check(Near(VP.BoundingRectFor(Doc.GetElementById('kid')).Top, 10), '37f sticky moves descendants');
+      Check(Near(VP.BoundingRectFor(Doc.GetElementById('following')).Top, 0), '37f sticky keeps its flow slot');
+      Check(Near(VP.BoundingRectFor(StaticFixed).Top, StaticTop), '37f viewport fixed static position stays fixed');
+      Check(Near(VP.BoundingRectFor(LocalFixed).Top, LocalTop - 70), '37f locally fixed descendant scrolls');
+      Check(Near(VP.ScrollLimit.Top, Limit), '37f sticky movement leaves scroll range unchanged');
+      Check(VP.ElementFromPoint(155, 5) = Fixed, '37f viewport-fixed hit escapes overflow ancestor');
+      VP.ScrollTo(0, 190);
+      Check(Near(VP.BoundingRectFor(Sticky).Top, -20), '37f sticky releases at its containing block end');
+      Check(VP.ElementFromPoint(149, 5) <> Doc.GetElementById('abs'), '37f absolute hit retains containing-block clip');
+      Check(VP.ScrollContainerTo(Scroll, 0, 60), '37f element scroll updated');
+      Check(Near(VP.BoundingRectFor(InsideSticky).Top, 7), '37f sticky uses the element padding-box scrollport');
+      Check(VP.ElementFromPoint(155, 5) = Fixed, '37f fixed hit remains independent of element scroll');
+      VP.ScrollTo(0, 0);
+      Check(Near(VP.BoundingRectFor(Sticky).Top, 50), '37f scrolling back restores normal sticky position');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.
