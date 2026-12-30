@@ -47,7 +47,7 @@ type
     class function ResolveSvgPattern(const Box: TGpBox; const Paint: string; const ParentPaint: TGpViewportPaintInfo;
       var Item: TGpRenderItem; ACollectTile: TGpSvgTileCollector): Boolean; static;
     class function ActiveSvgClips(const ABox: TGpBox; const Matrix: TGpMatrix;
-      const Scroll: TGpPointF): TArray<TGpSvgViewportClip>; static;
+      const Scroll: TGpPointF; AStopAt: TGpBox): TArray<TGpSvgViewportClip>; static;
   end;
 
 implementation
@@ -445,11 +445,11 @@ begin
 end;
 
 class function TGpSvgPaint.ActiveSvgClips(const ABox: TGpBox; const Matrix: TGpMatrix;
-  const Scroll: TGpPointF): TArray<TGpSvgViewportClip>;
+  const Scroll: TGpPointF; AStopAt: TGpBox): TArray<TGpSvgViewportClip>;
 begin
   Result := nil;
   var Ancestor := ABox.ParentBox;
-  while Ancestor <> nil do
+  while (Ancestor <> nil) and (Ancestor <> AStopAt) do
   begin
     if (TGpSvgGeometry.IsSvgViewportElement(Ancestor.Element) or Ancestor.SvgUseViewport or
       Ancestor.IsSvgMarkerInstance) and

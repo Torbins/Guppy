@@ -311,6 +311,8 @@ begin
   end;
   Reference := FReference;
   M := AAccum * TGpSvgBoxGeometry.SvgElementTransform(AB, Reference);
+  AB.SvgGeometry^.Viewport := Reference;
+  AB.SvgGeometry^.Matrix := M;
   LocalReference := TGpSvgBoxGeometry.SvgBoxReference(AB, IncludeStroke);
   if Tag = 'text' then
   begin
@@ -328,7 +330,10 @@ begin
   if AB.Element <> nil then
   begin
     if Tag = 'use' then
+    begin
       M := M * TGpMatrix.Translation(LengthAttr('x', 0, 'x'), LengthAttr('y', 0, 'y'));
+      AB.SvgGeometry^.Matrix := M;
+    end;
     if (Tag = 'rect') or (Tag = 'image') or (Tag = 'foreignobject') then
     begin
       X := LengthAttr('x', 0, 'x');
@@ -586,6 +591,8 @@ begin
     Reference := TGpLayoutRect.Create(AContentX, AContentY, AContentW, ContentH)
   else if ATransformBounds <> nil then
     Reference := ATransformBounds^;
+  if AResourceBasis <> nil then
+    Reference := AResourceBasis^;
   TransformMatrix := AParentMatrix * TGpSvgBoxGeometry.SvgElementTransform(ABox, Reference);
   ABox.SvgGeometry^.OuterViewport := not ANested;
   ABox.SvgGeometry^.BoxTransform := TGpMatrix.Identity;
@@ -619,6 +626,8 @@ begin
     RootMatrix := RootMatrix * TGpSvgGeometry.SvgViewBoxMapping(AspectRatio,
       FReference, AContentW, ContentH);
   end;
+  ABox.SvgGeometry^.Matrix := RootMatrix;
+  ABox.SvgGeometry^.Viewport := FReference;
   for var I := 0 to ABox.ChildCount - 1 do
     WalkShape(ABox.Child(I), RootMatrix);
 end;

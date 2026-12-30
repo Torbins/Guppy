@@ -42,6 +42,9 @@ type
 
 implementation
 
+uses
+  Gp.Svg.EffectRaster;
+
 function D2DColor(const AColor: TGpRgba): TD2D1ColorF;
 begin
   Result := D2D1ColorF(AColor.R / 255.0, AColor.G / 255.0, AColor.B / 255.0, AColor.A / 255.0);
@@ -805,6 +808,21 @@ begin
               var Size: TD2D1SizeF;
               ACanvas.RenderTarget.GetSize(Size);
               RasterSvgGeometry(It, TGpRectF.Create(0, 0, Size.Width, Size.Height),
+                procedure(X, Y: Integer; const AColor: TGpRgba)
+                begin
+                  D2DFillRectC(ACanvas, TGpRectF.Create(X, Y, 1, 1), nil, 0,
+                    AlphaMulD2D(AColor, CurAlpha), CurClip, HasClip);
+                end);
+            end;
+          gpRenderSvgEffect:
+            if Assigned(ACanvas.RenderTarget) then
+            begin
+              var Size: TD2D1SizeF;
+              ACanvas.RenderTarget.GetSize(Size);
+              var Bounds := TGpRectF.Create(0, 0, Size.Width, Size.Height);
+              if HasClip then
+                Bounds := Bounds.Intersect(CurClip);
+              TGpSvgEffectRaster.Composite(It, Bounds,
                 procedure(X, Y: Integer; const AColor: TGpRgba)
                 begin
                   D2DFillRectC(ACanvas, TGpRectF.Create(X, Y, 1, 1), nil, 0,

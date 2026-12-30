@@ -436,6 +436,7 @@ var
     if not Parent then
       Local := Local * TGpSvgBoxGeometry.SvgElementTransform(Box, Viewport);
     Box.SvgGeometry^.Matrix := Local;
+    Box.SvgGeometry^.Viewport := Viewport;
     var Space := Box.Element.GetAttributeNS('http://www.w3.org/XML/1998/namespace', 'space');
     if Space <> '' then
       XmlPreserve := Space = 'preserve';

@@ -7663,6 +7663,8 @@ begin
     CopyNames(FontNames)
   else if APropKey = 'marker' then
     Result := ['marker-start', 'marker-mid', 'marker-end']
+  else if APropKey = 'mask' then
+    Result := ['mask-image', 'mask-mode']
   else if (APropKey = 'border-top') or (APropKey = 'border-right') or
     (APropKey = 'border-bottom') or (APropKey = 'border-left') then
   begin
@@ -7784,6 +7786,30 @@ begin
       Exit;
     for var Name in ShorthandLonghandNames(APropKey) do
       AddPair(Name, Parts[0]);
+    Result := True;
+  end
+  else if APropKey = 'mask' then
+  begin
+    var Image := '';
+    var Mode := '';
+    for var Part in Parts do
+      if SameText(Part, 'alpha') or SameText(Part, 'luminance') or SameText(Part, 'match-source') then
+      begin
+        if Mode <> '' then
+          Exit;
+        Mode := Part;
+      end
+      else if (Image = '') and (SameText(Part, 'none') or
+        (SameText(Copy(Part, 1, 4), 'url(') and Part.EndsWith(')'))) then
+        Image := Part
+      else
+        Exit;
+    if Image = '' then
+      Image := 'none';
+    if Mode = '' then
+      Mode := 'match-source';
+    AddPair('mask-image', Image);
+    AddPair('mask-mode', Mode);
     Result := True;
   end
   else if APropKey = 'overflow' then

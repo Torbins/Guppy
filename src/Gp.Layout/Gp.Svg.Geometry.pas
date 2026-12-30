@@ -24,10 +24,10 @@ type
   TGpSvgGeometry = class sealed
   private
     class function ReadSvgNumber(const S: string; var I: Integer; out N: Double): Boolean; static;
-    class function ParseSvgNumberList(const S: string; const AMax: Integer): TArray<Double>; static;
     class procedure SvgAddCut(var Cuts: TArray<Double>; T: Double); static;
     class function SvgVector(const M: TGpMatrix; const P: TGpPointF): TGpPointF; static;
   public
+    class function ParseSvgNumberList(const S: string; const AMax: Integer): TArray<Double>; static;
     class function ElemTagLower(const AElement: TGpElement): string; static;
     class function IsSvgTextContainer(const AElement: TGpElement): Boolean; static;
     class function IsSvgViewportElement(const AElement: TGpElement): Boolean; static;

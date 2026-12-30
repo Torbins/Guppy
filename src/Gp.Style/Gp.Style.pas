@@ -1569,6 +1569,17 @@ begin
     Props := Copy(Props);
     AddSvgProperty('fill', 'black', True);
     AddSvgProperty('fill-rule', 'nonzero', True);
+    AddSvgProperty('clip-rule', 'nonzero', True);
+    AddSvgProperty('clip-path', 'none', False);
+    AddSvgProperty('filter', 'none', False);
+    AddSvgProperty('mask', 'none', False);
+    AddSvgProperty('mask-image', 'none', False);
+    AddSvgProperty('mask-mode', 'match-source', False);
+    AddSvgProperty('mask-type', 'luminance', False);
+    AddSvgProperty('flood-color', 'black', False);
+    AddSvgProperty('flood-opacity', '1', False);
+    AddSvgProperty('color-interpolation-filters', 'linearRGB', True);
+    AddSvgProperty('color-interpolation', 'sRGB', True);
     AddSvgProperty('fill-opacity', '1', True);
     AddSvgProperty('stroke', 'none', True);
     AddSvgProperty('stroke-opacity', '1', True);
@@ -1609,8 +1620,9 @@ begin
         'vector-effect', 'pointer-events', 'transform-origin', 'marker-start', 'marker-mid', 'marker-end',
         'stop-color', 'stop-opacity', 'x', 'y', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height',
         'd', 'font-size', 'font-family', 'font-weight', 'font-style', 'visibility', 'text-anchor',
-        'dominant-baseline', 'alignment-baseline', 'baseline-shift', 'direction', 'letter-spacing',
-        'word-spacing', 'white-space'] do
+         'dominant-baseline', 'alignment-baseline', 'baseline-shift', 'direction', 'letter-spacing',
+         'word-spacing', 'white-space', 'clip-path', 'clip-rule', 'mask', 'mask-type', 'filter',
+         'flood-color', 'flood-opacity', 'color-interpolation-filters', 'color-interpolation'] do
       begin
         if not BaseMap.ContainsKey(Name) and AElement.GetAttribute(Name, Value) then
           BaseMap.Add(Name, Trim(Value));
@@ -1619,6 +1631,8 @@ begin
         for var Part in ['marker-start', 'marker-mid', 'marker-end'] do
           if not BaseMap.ContainsKey(Part) then
             BaseMap.Add(Part, Trim(Value));
+      if not BaseMap.ContainsKey('mask-image') and AElement.GetAttribute('mask', Value) then
+        BaseMap.Add('mask-image', Trim(Value));
       if not BaseMap.ContainsKey('transform') and AElement.GetAttribute('transform', Value) then
       begin
         SvgPresentationTransform := True;

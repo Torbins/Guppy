@@ -18,7 +18,8 @@ unit Gp.Render;
 interface
 
 uses
-  System.SysUtils, System.Math, Gp.Types, Gp.Layout, Gp.Style, Gp.Dom, Gp.Text, Gp.Collections;
+  System.SysUtils, System.Math, Gp.Types, Gp.Layout, Gp.Style, Gp.Dom, Gp.Text, Gp.Collections,
+  Gp.Svg.Clip, Gp.Svg.Filter;
 
 type
   TGpSvgGradientStop = record
@@ -48,7 +49,8 @@ type
     gpRenderBoxShadow, // 39.d: Rect=border box; Shadow* fields
     gpRenderSelection, // 39.e: Rect=highlight rect; Color=highlight color
     gpRenderCaret,     // 39.e: Rect=caret rect (1-2px wide); Color=caret color
-    gpRenderScrollbar);// 39.e: Rect=track; ThumbRect=thumb; Tag='v'/'h'; Color=track, StrokeColor=thumb
+    gpRenderScrollbar, // 39.e: Rect=track; ThumbRect=thumb; Tag='v'/'h'; Color=track, StrokeColor=thumb
+    gpRenderSvgEffect);
 
   // 39.c image decoder hook: painters consult a registered sink first
   // (embedder/VCL/WIC JPEG/GIF/WebP...), then their built-in decoder.
@@ -66,6 +68,7 @@ type
   end;
 
   IGpSvgScene = interface;
+  IGpSvgEffect = interface;
 
   TGpRenderItem = record
     Kind: TGpRenderItemKind;
@@ -86,6 +89,7 @@ type
     SvgFillGradient, SvgStrokeGradient: TGpSvgGradient;
     SvgClips: TArray<TGpSvgViewportClip>;
     SvgScene: IGpSvgScene;
+    SvgEffect: IGpSvgEffect;
     SvgTextureInverse: TGpMatrix;
     SvgTextureSize: TGpPointF;
     SvgRepeatTexture: Boolean;
@@ -190,6 +194,22 @@ type
     function Height: Integer;
   end;
 
+  TGpSvgEffectData = record
+    ToPaint, PaintToLayout, PaintToMask: TGpMatrix;
+    Filter: TGpSvgFilterGraph;
+    Clip: IGpSvgClipPath;
+    ViewportClips: TArray<TGpSvgViewportClip>;
+    MaskRegion: TGpRectF;
+    HasMask, LuminanceMask, LinearMask: Boolean;
+    Opacity: Double;
+  end;
+
+  IGpSvgEffect = interface
+    function Data: TGpSvgEffectData;
+    function Source: TGpDisplayList;
+    function Mask: TGpDisplayList;
+  end;
+
   TGpViewportPaintInfo = record
     Bounds: TGpLayoutRect;
     Scroll: TGpPointF;
@@ -197,6 +217,7 @@ type
     OverflowBody: TGpElement;
     Scrollbars: array[TGpScrollAxis] of TGpScrollbarGeometry;
     SvgResourceChain: TArray<TGpElement>;
+    SvgEffectRoot: TGpBox;
   end;
 
   TGpFramePaintSource = function(const ABox: TGpBox; out APaint: TGpViewportPaintInfo): TGpBox of object;
@@ -209,6 +230,8 @@ type
     class function BuildViewportDisplayList(const ABox: TGpBox; const APaint: TGpViewportPaintInfo;
       AFrameSource: TGpFramePaintSource): TGpDisplayList; static;
     class function CollectRects(const ABox: TGpBox): TArray<TGpLayoutRect>; static;
+    class function TransformDisplayList(const AList: TGpDisplayList;
+      const AMatrix: TGpMatrix): TGpDisplayList; static;
     // 39.f deterministic textual dump for snapshot tests (one line per item)
     class function Dump(const AList: TGpDisplayList): string; static;
   end;
@@ -217,7 +240,7 @@ function ResolveCurrentColor(const S: TGpComputedStyle): string;
 
 implementation
 
-uses Gp.Color, Gp.Svg.Paint;
+uses System.StrUtils, Gp.Color, Gp.Svg.Paint;
 
 function AsciiLowerLocal(const S: string): string;
 var
@@ -1720,15 +1743,38 @@ begin
 end;
 
 type
+  TGpSvgEffect = class(TInterfacedObject, IGpSvgEffect)
+    EffectData: TGpSvgEffectData;
+    SourceItems, MaskItems: TGpDisplayList;
+    function Data: TGpSvgEffectData;
+    function Source: TGpDisplayList;
+    function Mask: TGpDisplayList;
+  end;
+
   TGpActiveClip = record
     Box: TGpBox;
     Item: TGpRenderItem;
   end;
 
+function TGpSvgEffect.Data: TGpSvgEffectData;
+begin
+  Result := EffectData;
+end;
+
+function TGpSvgEffect.Source: TGpDisplayList;
+begin
+  Result := SourceItems;
+end;
+
+function TGpSvgEffect.Mask: TGpDisplayList;
+begin
+  Result := MaskItems;
+end;
+
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const AParentM: TGpMatrix; const AHasParentM: Boolean;
   const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource;
-  const AClips: TArray<TGpActiveClip> = nil); forward;
+  const AClips: TArray<TGpActiveClip> = nil; ASvgEffectSource: Boolean = False); forward;
 
 function CollectSvgTile(const ATile: TGpBox; const APaint: TGpViewportPaintInfo): TArray<TGpRenderItem>;
 begin
@@ -1749,6 +1795,17 @@ begin
   for var I := AFirst to High(AOut) do
   begin
     var Item := AOut[I];
+    if Item.Kind = gpRenderSvgEffect then
+    begin
+      if not Item.HasTransform then
+        Item.Transform := TGpMatrix.Identity;
+      Item.Transform := ToParent * Item.Transform;
+      if AHasParentM then
+        Item.Transform := AParentM * Item.Transform;
+      Item.HasTransform := True;
+      AOut[I] := Item;
+      Continue;
+    end;
     // Clips and text use their actual item coordinates on all renderer sinks.
     Item.Rect := Item.Rect.Offset(DX, DY);
     if Item.Kind = gpRenderScrollbar then
@@ -1787,6 +1844,121 @@ begin
     end;
     AOut[I] := Item;
   end;
+end;
+
+class function TGpRender.TransformDisplayList(const AList: TGpDisplayList;
+  const AMatrix: TGpMatrix): TGpDisplayList;
+begin
+  Result := TGpDisplayList.FromItems(Copy(AList.Items));
+  OffsetPaintItems(Result.FItems, 0, 0, 0, AMatrix, not AMatrix.IsIdentity);
+end;
+
+function CollectSvgEffect(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
+  const AParentM, AToPaint: TGpMatrix; AHasParentM: Boolean;
+  const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource): Boolean;
+var
+  Config: TGpSvgEffectData;
+  Bounds: TGpRectF;
+  Source: TArray<TGpRenderItem>;
+begin
+  Result := False;
+  var Tag := AsciiLowerLocal(ABox.Element.LocalName);
+  if not (IsSvgViewportElement(ABox.Element) or ABox.SvgUseViewport or ABox.IsSvgMarkerInstance or
+    TGpSvgPaint.IsSvgShapeTag(Tag) or IsSvgTextContainer(ABox.Element) or
+    MatchText(Tag, ['g', 'a', 'use', 'switch', 'image', 'foreignobject'])) then
+    Exit;
+  if (TGpSvgPaint.IsSvgShapeTag(Tag) or (Tag = 'image')) and
+    not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
+    Exit;
+  var Mask := TGpSvgClipping.Resource(ABox.Element, ABox.Style.GetPropertyValue('mask-image'), 'mask');
+  var Filter := TGpSvgClipping.Resource(ABox.Element, ABox.Style.GetPropertyValue('filter'), 'filter');
+  Config := Default(TGpSvgEffectData);
+  Config.Clip := TGpSvgClipping.Resolve(ABox);
+  if (Config.Clip = nil) and (Mask = nil) and (Filter = nil) then
+    Exit;
+  var Space := TGpSvgEffectSpace.ForBox(ABox);
+  var UserToPaint := AToPaint * Space.ToLayout;
+  if not AToPaint.TryInverse(Config.PaintToLayout) then
+    Exit(True);
+  Config.ToPaint := TGpMatrix.Identity;
+  Config.ViewportClips := TGpSvgPaint.ActiveSvgClips(ABox, AToPaint, APaint.Scroll, APaint.SvgEffectRoot);
+  if (IsSvgViewportElement(ABox.Element) or ABox.SvgUseViewport or ABox.IsSvgMarkerInstance) and
+    (ABox.SvgClip.Axes <> []) then
+    Config.ViewportClips := Config.ViewportClips + [ABox.SvgClip];
+  Config.Opacity := OpacityOf(ABox.Style);
+  var HasFilter := (Filter <> nil) and TGpSvgFilter.Compile(ABox, Filter, Space, Config.Filter);
+  if not HasFilter and (Mask = nil) and (Config.Clip = nil) then
+    Exit;
+  Result := True;
+  if Config.Opacity <= 0 then
+    Exit;
+  if Mask <> nil then
+  begin
+    Config.HasMask := True;
+    if not UserToPaint.TryInverse(Config.PaintToMask) then
+      Exit;
+    var ObjectUnits := not SameText(Mask.GetAttributeOrDefault('maskUnits', ''), 'userSpaceOnUse');
+    Config.MaskRegion := Space.Region(ABox, Mask, ObjectUnits, Space.DefaultRegion(ObjectUnits));
+    if Config.MaskRegion.IsEmpty or (Length(APaint.SvgResourceChain) >= 16) then
+      Exit;
+    for var Seen in APaint.SvgResourceChain do
+      if Seen = Mask then
+        Exit;
+    Bounds := Config.MaskRegion.TransformBounds(UserToPaint);
+  end;
+  if Config.Clip <> nil then
+  begin
+    var ClipBounds := Config.Clip.Bounds.TransformBounds(AToPaint);
+    if Config.HasMask then
+      Bounds := Bounds.Intersect(ClipBounds)
+    else
+      Bounds := ClipBounds;
+    if Bounds.IsEmpty then
+      Exit;
+  end;
+  if HasFilter then
+  begin
+    Bounds := Config.Filter.Region;
+    Config.ToPaint := UserToPaint;
+  end;
+  if Bounds.IsEmpty then
+    Exit;
+  var Effect := TGpSvgEffect.Create;
+  var Item := Default(TGpRenderItem);
+  Item.SvgEffect := Effect;
+  Item.Kind := gpRenderSvgEffect;
+  Item.Rect := Bounds;
+  var SourcePaint := APaint;
+  SourcePaint.SvgEffectRoot := ABox;
+  CollectBox(ABox, Source, AParentM, AHasParentM, SourcePaint, AFrameSource, nil, True);
+  Effect.SourceItems := TGpDisplayList.FromItems(Source);
+  if Mask <> nil then
+  begin
+    var ObjectContent := SameText(Mask.GetAttributeOrDefault('maskContentUnits', ''), 'objectBoundingBox');
+    var Basis := Space.Viewport;
+    if ObjectContent then
+      Basis := TGpRectF.Create(0, 0, 1, 1);
+    var Content := TGpLayout.BuildSvgResourceContent(ABox, Mask, Basis, Space.ToLayout * Space.UnitMap(ObjectContent));
+    try
+      var Mode := LowerCase(Trim(ABox.Style.GetPropertyValue('mask-mode')));
+      Config.LuminanceMask := (Mode = 'luminance') or
+        ((Mode <> 'alpha') and not SameText(Content.Style.GetPropertyValue('mask-type'), 'alpha'));
+      Config.LinearMask := SameText(Content.Style.GetPropertyValue('color-interpolation'), 'linearRGB');
+      if Content.Kind <> gpBoxNone then
+      begin
+        var MaskPaint := Default(TGpViewportPaintInfo);
+        MaskPaint.SvgResourceChain := APaint.SvgResourceChain + [Mask];
+        var Items: TArray<TGpRenderItem>;
+        for var I := 0 to Content.ChildCount - 1 do
+          CollectBox(Content.Child(I), Items, AToPaint, not AToPaint.IsIdentity, MaskPaint, AFrameSource);
+        Effect.MaskItems := TGpDisplayList.FromItems(Items);
+      end;
+    finally
+      Content.Free;
+    end;
+  end;
+  Effect.EffectData := Config;
+  AppendItem(AOut, Item);
 end;
 
 procedure CollectViewport(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
@@ -1830,7 +2002,7 @@ end;
 procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const AParentM: TGpMatrix; const AHasParentM: Boolean;
   const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource;
-  const AClips: TArray<TGpActiveClip>);
+  const AClips: TArray<TGpActiveClip>; ASvgEffectSource: Boolean);
 var
   I, J: Integer;
   Tag, Bg, Fill, Stroke: string;
@@ -1843,6 +2015,14 @@ var
   Radius: TArray<Double>;
   Shadows: TArray<TGpRenderItem>;
   ChildClips: TArray<TGpActiveClip>;
+
+  function BoxAlpha: Double;
+  begin
+    if ASvgEffectSource then
+      Exit(1);
+    Result := OpacityOf(ABox.Style);
+  end;
+
 begin
   if (ABox = nil) or (ABox.Kind = gpBoxNone) or ABox.IsSvgMarkerTemplate then Exit;
   if (Length(AClips) > 0) and (ABox.Kind in [gpBoxAbsolute, gpBoxFixed]) then
@@ -1854,7 +2034,7 @@ begin
     begin
       for I := Count to High(AClips) do
         AppendItem(AOut, TGpRenderItem.CreateClipEnd);
-      CollectBox(ABox, AOut, AParentM, AHasParentM, APaint, AFrameSource, Copy(AClips, 0, Count));
+      CollectBox(ABox, AOut, AParentM, AHasParentM, APaint, AFrameSource, Copy(AClips, 0, Count), ASvgEffectSource);
       for I := Count to High(AClips) do
         AppendItem(AOut, AClips[I].Item);
       Exit;
@@ -1865,7 +2045,7 @@ begin
     var First := Length(AOut);
     var FixedPaint := APaint;
     FixedPaint.Scroll := Default(TGpPointF);
-    CollectBox(ABox, AOut, AParentM, AHasParentM, FixedPaint, AFrameSource, AClips);
+    CollectBox(ABox, AOut, AParentM, AHasParentM, FixedPaint, AFrameSource, AClips, ASvgEffectSource);
     OffsetPaintItems(AOut, First, APaint.Scroll.X, APaint.Scroll.Y, TGpMatrix.Identity, False);
     Exit;
   end;
@@ -1903,11 +2083,16 @@ begin
   end
   else
     Tag := '';
+  if not ASvgEffectSource and not ABox.IsSvgTextRun and
+    (ABox.Element <> nil) and
+    ((ABox.Kind = gpBoxSvgShape) or IsSvgViewportElement(ABox.Element)) and
+    CollectSvgEffect(ABox, AOut, AParentM, TotalM, AHasParentM, APaint, AFrameSource) then
+    Exit;
   if (ABox.Kind = gpBoxSvgShape) and ((Tag = 'image') or (Tag = 'foreignobject')) then
   begin
     if Length(ABox.SvgContours) = 0 then
       Exit;
-    Alpha := OpacityOf(ABox.Style);
+    Alpha := BoxAlpha;
     if Tag = 'image' then
       if not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
         Exit;
@@ -1925,7 +2110,8 @@ begin
     Item.SvgMatrix := ABox.SvgMatrix;
     Item.SvgStrokeWidth := 0;
     Item.SvgFillOpacity := Alpha;
-    Item.SvgClips := TGpSvgPaint.ActiveSvgClips(ABox, TotalM, APaint.Scroll);
+    if not ASvgEffectSource then
+      Item.SvgClips := TGpSvgPaint.ActiveSvgClips(ABox, TotalM, APaint.Scroll, APaint.SvgEffectRoot);
     var Texture := TGpSvgPaint.SvgTextureRect(ABox);
     if not Texture.TryInverse(Item.SvgTextureInverse) then
       Exit;
@@ -1974,10 +2160,11 @@ begin
     Item.SvgFillOpacity := TGpSvgPaint.Opacity(ABox.Style.GetPropertyValue('fill-opacity'));
     Item.SvgStrokeOpacity := TGpSvgPaint.Opacity(ABox.Style.GetPropertyValue('stroke-opacity'));
     Item.SvgStrokeWidth := 0;
-    Item.SvgClips := TGpSvgPaint.ActiveSvgClips(ABox, TotalM, APaint.Scroll);
+    if not ASvgEffectSource then
+      Item.SvgClips := TGpSvgPaint.ActiveSvgClips(ABox, TotalM, APaint.Scroll, APaint.SvgEffectRoot);
     Alpha := 1;
     if not ABox.IsSvgTextRun then
-      Alpha := OpacityOf(ABox.Style);
+      Alpha := BoxAlpha;
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
     var FillItem := Item;
@@ -2011,7 +2198,7 @@ begin
   end;
   if (ABox.Kind = gpBoxSvgShape) and IsSvgTextContainer(ABox.Element) then
   begin
-    Alpha := OpacityOf(ABox.Style);
+    Alpha := BoxAlpha;
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
     for var Index := 0 to ABox.ChildCount - 1 do
@@ -2024,7 +2211,7 @@ begin
     (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'use') and
     (Tag <> 'switch') then
     Exit;
-  Alpha := OpacityOf(ABox.Style);
+  Alpha := BoxAlpha;
   Grouped := Alpha < 1;
   if Grouped then
     AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
@@ -2116,7 +2303,7 @@ begin
   var ClipAxes := ABox.OverflowClipAxes;
   var SvgViewport := IsSvgViewportElement(ABox.Element) or ABox.IsSvgMarkerInstance or ABox.SvgUseViewport;
   Clipped := (SvgViewport or not UsesViewportOverflow) and (ClipAxes <> []);
-  if SvgViewport and TGpSvgPaint.NeedsExactSvgClip(ABox, TotalM, APaint.Scroll) then
+  if SvgViewport and (ASvgEffectSource or TGpSvgPaint.NeedsExactSvgClip(ABox, TotalM, APaint.Scroll)) then
     Clipped := False;
   ChildClips := AClips;
   if Clipped then
@@ -2233,6 +2420,7 @@ begin
     gpRenderBorder: Result := 'border';
     gpRenderClip: Result := 'clip';
     gpRenderSvgShape: Result := 'svgshape';
+    gpRenderSvgEffect: Result := 'svg-effect';
     gpRenderText: Result := 'text';
     gpRenderImage: Result := 'image';
     gpRenderClipEnd: Result := 'clip-end';

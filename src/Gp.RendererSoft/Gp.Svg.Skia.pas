@@ -23,6 +23,9 @@ type
       const AUserToLayout: TGpMatrix; const AOpacity: Double; const AModulate: TAlphaColor;
       out APaint: ISkPaint): Boolean; static;
   public
+    class function TryPaintEffect(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
+      const AClip: TGpRectF; AHasClip: Boolean; AAlpha: Double;
+      const AModulate: TAlphaColor = TAlphaColors.White): Boolean; static;
     class function SvgCanvasMatrix(const AValue: TGpMatrix): TMatrix; static;
     class function TryPaintSvgPathSkia(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
       const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double;
@@ -32,7 +35,115 @@ type
 implementation
 
 uses
-  System.Types, System.Math, Gp.Color, Gp.Layout;
+  System.Types, System.Math, Gp.Color, Gp.Layout, Gp.Svg.Filter, Gp.Svg.EffectRaster;
+
+function SkiaImage(const Pixels: TArray<TGpRgba>; Width, Height: Integer): ISkImage;
+begin
+  Result := TSkImage.MakeRasterCopy(TSkImageInfo.Create(Width, Height, TSkColorType.RGBA8888,
+    TSkAlphaType.Unpremul), @Pixels[0], NativeUInt(Width) * SizeOf(TGpRgba));
+end;
+
+function TryNativeFilter(const Canvas: ISkCanvas; const Graph: TGpSvgFilterGraph;
+  const Source: TArray<TGpRgba>; Width, Height: Integer; const Map: TGpMatrix;
+  out Output: TArray<TGpRgba>): Boolean;
+begin
+  Result := False;
+  var Chain: ISkImageFilter;
+  for var I := 0 to High(Graph.Primitives) do
+  begin
+    var P := Graph.Primitives[I];
+    if P.Input <> I - 1 then
+      Exit;
+    var R := P.Region.TransformBounds(Map);
+    if R.IsEmpty or (Frac(R.Left) <> 0) or (Frac(R.Top) <> 0) or
+      (Frac(R.Right) <> 0) or (Frac(R.Bottom) <> 0) then
+      Exit;
+    var Region := RectF(R.Left, R.Top, R.Right, R.Bottom);
+    case P.Kind of
+      gpFilterOffset:
+        begin
+          var X := P.Delta.X * Map.A;
+          var Y := P.Delta.Y * Map.D;
+          if (Abs(X) > 8192) or (Abs(Y) > 8192) or (Frac(X) <> 0) or (Frac(Y) <> 0) then
+            Exit;
+          Chain := TSkImageFilter.MakeOffset(X, Y, Region, Chain);
+        end;
+      gpFilterBlur:
+        begin
+          var X := P.Radius.X * Map.A;
+          var Y := P.Radius.Y * Map.D;
+          if P.LinearRGB or ((P.Mode <> 'none') and (P.Mode <> '')) or (X > 128) or (Y > 128) then
+            Exit;
+          Chain := TSkImageFilter.MakeBlur(X, Y, Region, Chain, TSkTileMode.Decal);
+        end;
+    else
+      Exit;
+    end;
+    if Chain = nil then
+      Exit;
+  end;
+  var Image := SkiaImage(Source, Width, Height);
+  if Image = nil then
+    Exit;
+  var Info := TSkImageInfo.Create(Width, Height, TSkColorType.RGBA8888, TSkAlphaType.Premul);
+  var Surface := Canvas.MakeSurface(Info);
+  if Surface = nil then
+    Surface := TSkSurface.MakeRaster(Info);
+  if Surface = nil then
+    Exit;
+  var Pass := Surface.Canvas;
+  Pass.Clear(TAlphaColors.Null);
+  var Paint: ISkPaint := TSkPaint.Create;
+  Paint.ImageFilter := Chain;
+  Pass.SaveLayer(Paint);
+  try
+    Pass.DrawImage(Image, 0, 0);
+  finally
+    Pass.Restore;
+  end;
+  SetLength(Output, Width * Height);
+  Info := TSkImageInfo.Create(Width, Height, TSkColorType.RGBA8888, TSkAlphaType.Unpremul);
+  Result := Surface.ReadPixels(Info, @Output[0], NativeUInt(Width) * SizeOf(TGpRgba));
+end;
+
+class function TGpSvgSkia.TryPaintEffect(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
+  const AClip: TGpRectF; AHasClip: Boolean; AAlpha: Double; const AModulate: TAlphaColor): Boolean;
+begin
+  Result := False;
+  if ACanvas = nil then
+    Exit;
+  if AAlpha <= 0 then
+    Exit(True);
+  var R := ACanvas.GetLocalClipBounds;
+  var Visible := TGpRectF.Create(R.Left, R.Top, R.Width, R.Height);
+  if AHasClip then
+    Visible := Visible.Intersect(AClip);
+  var Layer: TGpSvgEffectImage;
+  if not TGpSvgEffectRaster.TryRender(AItem, Visible, Layer,
+    function(const Graph: TGpSvgFilterGraph; const Source: TArray<TGpRgba>;
+      Width, Height: Integer; const Map: TGpMatrix; out Output: TArray<TGpRgba>): Boolean
+    begin
+      Result := TryNativeFilter(ACanvas, Graph, Source, Width, Height, Map, Output);
+    end) then
+    Exit(True);
+  var Image := SkiaImage(Layer.Pixels, Layer.Width, Layer.Height);
+  if Image = nil then
+    Exit;
+  var Paint: ISkPaint := TSkPaint.Create;
+  Paint.AlphaF := AAlpha;
+  if AModulate <> TAlphaColors.White then
+    Paint.ColorFilter := TSkColorFilter.MakeBlend(AModulate, TSkBlendMode.Modulate);
+  ACanvas.Save;
+  try
+    if AHasClip then
+      ACanvas.ClipRect(RectF(AClip.Left, AClip.Top, AClip.Right, AClip.Bottom));
+    ACanvas.Concat(SvgCanvasMatrix(Layer.ToCanvas));
+    ACanvas.DrawImage(Image, 0, 0, TSkSamplingOptions.Create(TSkFilterMode.Linear, TSkMipmapMode.None), Paint);
+  finally
+    ACanvas.Restore;
+  end;
+  Result := True;
+end;
 
 class function TGpSvgSkia.SvgCanvasMatrix(const AValue: TGpMatrix): TMatrix;
 begin

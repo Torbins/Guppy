@@ -21,16 +21,20 @@ uses
   System.Classes,
   Vcl.Imaging.pngimage,
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
+  Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
+  Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
   Gp.Svg.Paint in '..\..\src\Gp.Render\Gp.Svg.Paint.pas',
+  Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
   Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
   Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
   Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
+  Gp.Svg.Clip in '..\..\src\Gp.Layout\Gp.Svg.Clip.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
@@ -410,6 +414,97 @@ begin
   Check(Canvas.Pixel(50, 52) = TGpRgba.Create(255, 0, 0), '37j.1 marker-end follows the path tangent');
 end;
 
+procedure CheckSvgEffects;
+const
+  Css = 'body {margin:0} svg {display:block} .use-clip {clip-path:url(#outer)}';
+  Svg = '<svg width="100" height="70">';
+begin
+  CheckRefEq('SVG nested clip paths, inherited even-odd, object units and CSS precedence',
+    Svg + '<defs><clipPath id="inner" clipPathUnits="objectBoundingBox">' +
+    '<rect width=".75" height="1"/></clipPath>' +
+    '<clipPath id="outer" clip-rule="evenodd" clip-path="url(#inner)" transform="translate(10 0)">' +
+    '<path d="M0 0h60v40h-60z M15 10h20v20h-20z" fill="none" stroke="black" stroke-width="8"/>' +
+    '</clipPath><clipPath id="empty"/></defs>' +
+    '<g class="use-clip" clip-path="url(#empty)" transform="translate(0 8)">' +
+    '<rect width="90" height="50" fill="red"/></g></svg>', Css,
+    Svg + '<path transform="translate(10 8)" d="M0 0h45v40h-45z M15 10h20v20h-20z" ' +
+    'fill-rule="evenodd" fill="red"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG clip children union independently and nested clip cycles are bounded',
+    Svg + '<defs><clipPath id="union"><rect width="20" height="20"/>' +
+    '<rect x="10" width="20" height="20" clip-rule="evenodd"/></clipPath>' +
+    '<clipPath id="cycle" clip-path="url(#cycle)"><rect width="100" height="70"/></clipPath></defs>' +
+    '<g clip-path="url(#union)"><rect width="50" height="20" fill="red"/>' +
+    '<rect width="50" height="20" fill="blue" clip-path="url(#cycle)"/></g></svg>', Css,
+    Svg + '<rect width="30" height="20" fill="red"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG alpha and luminance masks, group opacity and mask region',
+    Svg + '<defs><mask id="a" mask-type="alpha" maskContentUnits="objectBoundingBox" width=".75" x="0">' +
+    '<rect width="1" height="1" fill="black" opacity=".5"/></mask>' +
+    '<mask id="b" maskUnits="userSpaceOnUse" x="50" y="10" width="30" height="20">' +
+    '<rect x="50" y="10" width="20" height="20" fill="black"/>' +
+    '<rect x="70" y="10" width="20" height="20" fill="white"/></mask></defs>' +
+    '<g mask="url(#a)" opacity=".5"><rect x="10" y="10" width="40" height="20" fill="blue"/>' +
+    '<rect x="20" y="10" width="30" height="20" fill="red"/></g>' +
+    '<rect x="50" y="10" width="40" height="20" fill="blue" style="mask-image:url(#b)"/></svg>', Css,
+    Svg + '<g opacity=".25"><rect x="10" y="10" width="10" height="20" fill="blue"/>' +
+    '<rect x="20" y="10" width="20" height="20" fill="red"/></g>' +
+    '<rect x="70" y="10" width="10" height="20" fill="blue"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG mask shorthand and longhands cascade against presentation attributes',
+    Svg + '<defs><mask id="black"><rect width="100" height="70" fill="black"/></mask></defs>' +
+    '<rect x="5" y="10" width="20" height="20" fill="red" mask="url(#black)" style="mask-image:none"/>' +
+    '<rect x="35" y="10" width="20" height="20" fill="blue" style="mask:url(#black) alpha"/>' +
+    '<rect x="65" y="10" width="20" height="20" fill="lime" style="mask:url(#black) alpha;mask-mode:luminance"/>' +
+    '</svg>', Css,
+    Svg + '<rect x="5" y="10" width="20" height="20" fill="red"/>' +
+    '<rect x="35" y="10" width="20" height="20" fill="blue"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG filter graph resolves named results, SourceAlpha, implicit input and merge',
+    Svg + '<defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="80" height="40">' +
+    '<feOffset in="SourceAlpha" dx="20" dy="10" result="shift"/>' +
+    '<feFlood flood-color="red" x="0" y="0" width="40" height="40"/>' +
+    '<feComposite in2="shift" operator="in" result="shadow"/>' +
+    '<feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>' +
+    '</filter></defs><rect x="10" y="5" width="20" height="20" fill="blue" filter="url(#f)"/></svg>', Css,
+    Svg + '<rect x="30" y="15" width="10" height="20" fill="red"/>' +
+    '<rect x="10" y="5" width="20" height="20" fill="blue"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG filter primitive units, subregion, CSS transform and post-filter clipping',
+    Svg + '<defs><filter id="f" x="0" y="0" width="2" height="1" primitiveUnits="objectBoundingBox">' +
+    '<feOffset dx=".5" x=".5" y="0" width=".75" height="1"/></filter>' +
+    '<clipPath id="c"><rect x="0" width="52" height="40"/></clipPath></defs>' +
+    '<g clip-path="url(#c)"><rect x="10" y="5" width="20" height="20" fill="blue" ' +
+    'transform="translate(20 0)" style="filter:url(#f)"/></g></svg>', Css,
+    Svg + '<rect x="40" y="5" width="12" height="20" fill="blue"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG viewport clips the result after filtering in viewBox units',
+    Svg + '<defs><filter id="f" filterUnits="userSpaceOnUse" x="-10" y="0" width="40" height="20">' +
+    '<feOffset dx="12"/></filter></defs>' +
+    '<svg x="20" y="10" width="40" height="30" viewBox="0 0 20 15" filter="url(#f)">' +
+    '<rect x="-7" y="3" width="20" height="8" fill="blue"/></svg></svg>', Css,
+    Svg + '<rect x="30" y="16" width="30" height="16" fill="blue"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG user-space filter defaults use viewport percentages',
+    Svg + '<defs><filter id="f" filterUnits="userSpaceOnUse"><feOffset dx="30"/></filter></defs>' +
+    '<rect x="10" y="10" width="20" height="20" fill="red" filter="url(#f)"/></svg>', Css,
+    Svg + '<rect x="40" y="10" width="20" height="20" fill="red"/></svg>', Css, 100, 70);
+
+  CheckRefEq('SVG color matrix and component transfer retain intermediate color and alpha',
+    Svg + '<defs><filter id="f" color-interpolation-filters="sRGB">' +
+    '<feColorMatrix values="0 0 0 0 0  1 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/>' +
+    '<feComponentTransfer><feFuncA type="linear" slope=".5"/></feComponentTransfer></filter></defs>' +
+    '<rect x="10" y="10" width="20" height="20" fill="red" filter="url(#f)"/></svg>', Css,
+    Svg + '<rect x="10" y="10" width="20" height="20" fill="lime" opacity=".5"/></svg>', Css, 100, 70);
+
+  var Canvas := RenderHtml(Svg + '<defs><filter id="blur" filterUnits="userSpaceOnUse" x="0" y="0" width="70" height="50">' +
+    '<feGaussianBlur stdDeviation="2 0"/><feOffset dx="8"/></filter></defs>' +
+    '<rect x="15" y="15" width="16" height="16" fill="black" filter="url(#blur)"/></svg>', Css, 100, 70);
+  Check((Canvas.Pixel(21, 20).R > 100) and (Canvas.Pixel(21, 20).R < 240) and
+    (Canvas.Pixel(30, 20).R < 3) and (Canvas.Pixel(30, 14).R = 255),
+    'SVG separable blur feeds a chained offset without blurring the zero-radius axis');
+end;
+
 var
   Grad: TGpCanvas;
   PngA, PngB: RawByteString;
@@ -458,6 +553,7 @@ begin
   CheckSvgGeometry;
   CheckSvgResources;
   CheckSvgText;
+  CheckSvgEffects;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',

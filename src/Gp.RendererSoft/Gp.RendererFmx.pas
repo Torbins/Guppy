@@ -43,7 +43,7 @@ type
 implementation
 
 uses
-  System.Math.Vectors, System.Skia, FMX.Skia, FMX.Skia.Canvas, Gp.Layout, Gp.Svg.Skia
+  System.Math.Vectors, System.Skia, FMX.Skia, FMX.Skia.Canvas, Gp.Layout, Gp.Svg.Skia, Gp.Svg.EffectRaster
   {$IFDEF MSWINDOWS}, FMX.Canvas.D2D{$ENDIF};
 
 function FmxColor(const AColor: TGpRgba): TAlphaColor;
@@ -805,6 +805,19 @@ begin
                   FmxFillRectC(ACanvas, RectF(X, Y, X + 1, Y + 1),
                     AlphaMul(AColor, CurAlpha), CurClip, HasClip);
                 end);
+          gpRenderSvgEffect:
+            begin
+              var Clip := TGpRectF.Create(CurClip.Left, CurClip.Top, CurClip.Width, CurClip.Height);
+              if not (ACanvas is TSkCanvasCustom) or
+                not TGpSvgSkia.TryPaintEffect(TSkCanvasCustom(ACanvas).Canvas, It, Clip, HasClip, CurAlpha,
+                  (TSkCanvasCustom(ACanvas) as IModulateCanvas).ModulateColor) then
+                TGpSvgEffectRaster.Composite(It, TGpRectF.Create(0, 0, AWidth, AHeight),
+                  procedure(X, Y: Integer; const AColor: TGpRgba)
+                  begin
+                    FmxFillRectC(ACanvas, RectF(X, Y, X + 1, Y + 1),
+                      AlphaMul(AColor, CurAlpha), CurClip, HasClip);
+                  end);
+            end;
           gpRenderText:
             PaintTextFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
           gpRenderImage:

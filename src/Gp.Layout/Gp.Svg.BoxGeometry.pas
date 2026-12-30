@@ -78,7 +78,7 @@ begin
   if Geometry^.OuterViewport then
     Geometry^.BoxTransform := TGpMatrix.Translation(AX, AY) * Geometry^.BoxTransform *
       TGpMatrix.Translation(-AX, -AY);
-  if (Length(Geometry^.Points) > 0) or TGpSvgGeometry.IsSvgTextContainer(ABox.Element) then
+  if not Geometry^.Viewport.IsEmpty then
     Geometry^.Matrix := TGpMatrix.Translation(AX, AY) * Geometry^.Matrix;
   if ForeignObject and ARebaseForeignObject then
   begin

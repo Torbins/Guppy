@@ -45,6 +45,7 @@ uses
   Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
   Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
   Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
+  Gp.Svg.Clip in '..\..\src\Gp.Layout\Gp.Svg.Clip.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Conformance in '..\WebPlatform\Gp.Conformance.pas';
 

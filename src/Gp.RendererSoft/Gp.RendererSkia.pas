@@ -43,7 +43,7 @@ type
 
 implementation
 
-uses System.Math.Vectors, Gp.Svg.Skia;
+uses System.Math.Vectors, Gp.Svg.Skia, Gp.Svg.EffectRaster;
 
 function SkColor(const AColor: TGpRgba): TAlphaColor;
 begin
@@ -626,6 +626,17 @@ begin
           begin
             var Bounds := ACanvas.GetLocalClipBounds;
             RasterSvgGeometry(It, TGpRectF.Create(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height),
+              procedure(X, Y: Integer; const AColor: TGpRgba)
+              begin
+                SkFillRectC(ACanvas, Paint, TGpRectF.Create(X, Y, 1, 1), nil, 0,
+                  AlphaMulSkia(AColor, CurAlpha), CurClip, HasClip);
+              end);
+          end;
+        gpRenderSvgEffect:
+          if not TGpSvgSkia.TryPaintEffect(ACanvas, It, CurClip, HasClip, CurAlpha) then
+          begin
+            var Bounds := ACanvas.GetLocalClipBounds;
+            TGpSvgEffectRaster.Composite(It, TGpRectF.Create(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height),
               procedure(X, Y: Integer; const AColor: TGpRgba)
               begin
                 SkFillRectC(ACanvas, Paint, TGpRectF.Create(X, Y, 1, 1), nil, 0,

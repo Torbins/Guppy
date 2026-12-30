@@ -175,6 +175,9 @@ type
     function ContainsPoint(const APoint: TGpPointF): Boolean; inline;
     function Offset(const ADX, ADY: Double): TGpRectF; inline;
     function Inflate(const ADX, ADY: Double): TGpRectF; inline;
+    function Intersect(const AOther: TGpRectF): TGpRectF;
+    function Union(const AOther: TGpRectF): TGpRectF;
+    function TransformBounds(const AMatrix: TGpMatrix): TGpRectF;
   end;
 
   { Double-precision insets (Left/Top/Right/Bottom spacing). }
@@ -749,6 +752,38 @@ begin
   Result.Top := Result.Top - ADY;
   Result.Width := Result.Width + ADX * 2;
   Result.Height := Result.Height + ADY * 2;
+end;
+
+function TGpRectF.Intersect(const AOther: TGpRectF): TGpRectF;
+begin
+  var X := Max(Left, AOther.Left);
+  var Y := Max(Top, AOther.Top);
+  Result := Create(X, Y, Max(0, Min(Right, AOther.Right) - X),
+    Max(0, Min(Bottom, AOther.Bottom) - Y));
+end;
+
+function TGpRectF.Union(const AOther: TGpRectF): TGpRectF;
+begin
+  if IsEmpty then
+    Exit(AOther);
+  if AOther.IsEmpty then
+    Exit(Self);
+  var X := Min(Left, AOther.Left);
+  var Y := Min(Top, AOther.Top);
+  Result := Create(X, Y, Max(Right, AOther.Right) - X, Max(Bottom, AOther.Bottom) - Y);
+end;
+
+function TGpRectF.TransformBounds(const AMatrix: TGpMatrix): TGpRectF;
+begin
+  if IsEmpty then
+    Exit(Default(TGpRectF));
+  var P := AMatrix.TransformPoint(TGpPointF.Create(Left, Top));
+  var X := P.X + AMatrix.A * Width;
+  var Y := P.Y + AMatrix.B * Width;
+  var DX := AMatrix.C * Height;
+  var DY := AMatrix.D * Height;
+  Result := Create(Min(P.X, X) + Min(0, DX), Min(P.Y, Y) + Min(0, DY),
+    Abs(AMatrix.A * Width) + Abs(DX), Abs(AMatrix.B * Width) + Abs(DY));
 end;
 
 class function TGpInsets.Create(const ALeft, ATop, ARight, ABottom: Double): TGpInsets;

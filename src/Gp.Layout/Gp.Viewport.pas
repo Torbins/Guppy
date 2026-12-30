@@ -338,6 +338,9 @@ type
 
 implementation
 
+uses
+  Gp.Svg.Clip;
+
 { ---- small records ---- }
 
 class function TGpScroll.Create(const ALeft, ATop: Double): TGpScroll;
@@ -1153,6 +1156,12 @@ begin
   end;
   var Blocked := Length(ChildClips) > 0;
   var P := TGpPointF.Create(AX + Scroll.Left, AY + Scroll.Top);
+  if not ABox.IsSvgTextRun and ((ABox.Kind = gpBoxSvgShape) or SvgViewport) then
+  begin
+    var PathClip := TGpSvgClipping.Resolve(ABox);
+    if (PathClip <> nil) and not PathClip.Contains(P) then
+      Exit;
+  end;
   var Inside := ABox.Rect.Contains(P.X, P.Y);
   if (ABox.Kind = gpBoxSvgShape) and not SvgViewport then
     Inside := ABox.SvgContains(P)

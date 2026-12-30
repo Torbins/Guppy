@@ -132,7 +132,7 @@ procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
 implementation
 
 uses
-  Gp.Svg.Raster;
+  Gp.Svg.Raster, Gp.Svg.EffectRaster;
 
 procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
   const APixel: TGpSvgPixelSink);
@@ -1524,8 +1524,7 @@ var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
   X0, Y0, X1, Y1, DX, DY, SX, SY: Integer;
-  SrcCol, DstCol: TGpRgba;
-  A: Integer;
+  SrcCol: TGpRgba;
 begin
   if Length(AItem.ImageBytes) = 0 then Exit;
   if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
@@ -1573,18 +1572,7 @@ begin
         if SX >= W then SX := W - 1;
         SrcCol := Pixels[SY * W + SX];
       end;
-      A := SrcCol.A;
-      if A = 0 then Continue;
-      if A = 255 then
-      begin
-        ACanvas.SetPixel(DX, DY, SrcCol);
-        Continue;
-      end;
-      DstCol := ACanvas.Pixel(DX, DY);
-      ACanvas.SetPixel(DX, DY, TGpRgba.Create(
-        (SrcCol.R * A + DstCol.R * (255 - A)) div 255,
-        (SrcCol.G * A + DstCol.G * (255 - A)) div 255,
-        (SrcCol.B * A + DstCol.B * (255 - A)) div 255, 255));
+      ACanvas.BlendPixel(DX, DY, SrcCol);
     end;
   end;
 end;
@@ -1605,6 +1593,15 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
           PaintFilledRectItem(ACanvas, AIt, Col, False);
       gpRenderSvgShape:
         TGpSvgRasterizer.PaintSvgShape(ACanvas, AIt);
+      gpRenderSvgEffect:
+        begin
+          var Target: ^TGpCanvas := @ACanvas;
+          TGpSvgEffectRaster.Composite(AIt, TGpRectF.Create(0, 0, AW, AH),
+            procedure(X, Y: Integer; const AColor: TGpRgba)
+            begin
+              Target^.BlendPixel(X, Y, AColor);
+            end);
+        end;
       gpRenderBorder:
         PaintBorder(ACanvas, AIt);
       gpRenderText:
@@ -1620,7 +1617,12 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
       gpRenderScrollbar:
         PaintScrollbarItem(ACanvas, AIt);
       gpRenderClip:
-        ACanvas.PushClip(AIt.ClipRectWithin(AIt.Rect, TGpLayoutRect.Create(0, 0, AW, AH)), AIt.CornerRadius);
+        begin
+          var R := AIt.Rect;
+          if AIt.HasTransform then
+            R := R.TransformBounds(AIt.Transform);
+          ACanvas.PushClip(AIt.ClipRectWithin(R, TGpLayoutRect.Create(0, 0, AW, AH)), AIt.CornerRadius);
+        end;
       gpRenderClipEnd:
         ACanvas.PopClip;
     end;

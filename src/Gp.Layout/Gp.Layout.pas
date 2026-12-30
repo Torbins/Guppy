@@ -264,6 +264,8 @@ type
     class function WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>; static;
     class function BuildSvgPatternContent(const AOwner: TGpBox; const AContent: TGpElement;
       const ABasis: TGpLayoutRect; const AToTile: TGpMatrix): TGpBox; static;
+    class function BuildSvgResourceContent(const AOwner: TGpBox; const AContent: TGpElement;
+      const ABasis: TGpLayoutRect; const AToLayout: TGpMatrix): TGpBox; static;
   end;
 
 function ParseSvgTransform(const S: string): TGpMatrix;
@@ -3475,6 +3477,12 @@ procedure LayoutPositioned(const ARoot: TGpBox; const AViewport: TGpLayoutRect;
 class function TGpLayout.BuildSvgPatternContent(const AOwner: TGpBox; const AContent: TGpElement;
   const ABasis: TGpLayoutRect; const AToTile: TGpMatrix): TGpBox;
 begin
+  Result := BuildSvgResourceContent(AOwner, AContent, ABasis, AToTile);
+end;
+
+class function TGpLayout.BuildSvgResourceContent(const AOwner: TGpBox; const AContent: TGpElement;
+  const ABasis: TGpLayoutRect; const AToLayout: TGpMatrix): TGpBox;
+begin
   var Media := TGpCss.DefaultMediaContext;
   Media.Width := AOwner.FSvgMediaSize.X;
   Media.Height := AOwner.FSvgMediaSize.Y;
@@ -3485,8 +3493,13 @@ begin
   try
     Result := TGpBox.BuildFrom(Tree);
     var Basis := ABasis;
-    LayoutSvgViewport(Result, 0, 0, 1, 1, AToTile, True, 0, 0, nil, @Basis);
-    LayoutPositioned(Result, ABasis, 0, 0, nil);
+    try
+      LayoutSvgViewport(Result, 0, 0, 1, 1, AToLayout, True, 0, 0, nil, @Basis);
+      LayoutPositioned(Result, ABasis, 0, 0, nil);
+    except
+      Result.Free;
+      raise;
+    end;
   finally
     Tree.Free;
   end;

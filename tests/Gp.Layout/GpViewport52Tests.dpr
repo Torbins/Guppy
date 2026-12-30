@@ -22,6 +22,7 @@ uses
   Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
   Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
   Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
+  Gp.Svg.Clip in '..\..\src\Gp.Layout\Gp.Svg.Clip.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
@@ -557,6 +558,28 @@ begin
       var PathBox := VP.BoundingRectFor(Doc.GetElementById('on-path'));
       Check((PathBox.Left > 65) and (PathBox.Right < 75) and (PathBox.Top < 60) and (PathBox.Bottom <= 66),
         '37j.3 centered text tracks the midpoint and tangent of a curved path');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
+  Doc := TGpDocument.Parse('<!doctype html><body style="margin:0">' +
+    '<svg width="100" height="50" style="display:block"><defs>' +
+    '<clipPath id="outer" clip-path="url(#inner)"><rect width="60" height="40"/></clipPath>' +
+    '<clipPath id="inner"><path clip-rule="evenodd" d="M0 0h40v40h-40z M10 10h20v20h-20z"/></clipPath>' +
+    '<mask id="invisible"><rect width="100" height="50" fill="black"/></mask>' +
+    '</defs><g clip-path="url(#outer)" transform="translate(10 0)">' +
+    '<rect id="effect-target" width="80" height="40" mask="url(#invisible)"/></g></svg>');
+  try
+    VP := TGpViewport.Create(100, 50);
+    try
+      VP.AttachToDocument(Doc);
+      var Target := Doc.GetElementById('effect-target');
+      Check(VP.ElementFromPoint(15, 5) = Target, '37j.4 transparent masks preserve hits');
+      Check(VP.ElementFromPoint(25, 15) <> Target, '37j.4 nested even-odd clip excludes hits in holes');
+      Check(VP.ElementFromPoint(55, 5) <> Target, '37j.4 nested clip boundaries constrain hits');
     finally
       VP.Free;
     end;

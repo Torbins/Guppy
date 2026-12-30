@@ -44,7 +44,11 @@ begin
   var Doc := TGpDocument.Parse('<svg id="scene" width="132" height="84" style="display:block"><defs>' +
     '<linearGradient id="linear"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>' +
     '<radialGradient id="radial" fx="30%"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient>' +
-    '</defs><svg x="32" y="8" width="28" height="60">' +
+     '<filter id="effect" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" ' +
+     'x="32" y="67" width="37" height="17"><feGaussianBlur stdDeviation="1 0"/><feOffset dx="7"/></filter>' +
+     '<clipPath id="corner"><path d="M112 5h18v18h-18z M116 9h10v10h-10z" clip-rule="evenodd"/></clipPath>' +
+     '<mask id="half" mask-type="alpha"><rect x="112" y="5" width="18" height="18" fill="black" opacity=".5"/></mask>' +
+     '</defs><svg x="32" y="8" width="28" height="60">' +
     '<g transform="translate(27 0) rotate(90) scale(1.5 1)">' +
     '<path d="M0 0h40v30h-40z M12 10h17v12h-17z" fill-rule="evenodd" fill="url(#linear)"/>' +
     '</g></svg><rect x="72" y="7" width="38" height="38" fill="url(#radial)"/>' +
@@ -55,7 +59,10 @@ begin
      '<svg x="4" y="54" width="20" height="20" transform="rotate(45 14 64)">' +
      '<rect x="-20" y="-20" width="60" height="60" fill="lime"/></svg>' +
      '<text x="3" y="47" font-family="Arial" font-size="28" font-weight="700" ' +
-     'fill="black" stroke="magenta" stroke-width="1">H</text></svg>');
+      'fill="black" stroke="magenta" stroke-width="1">H</text>' +
+      '<rect x="33" y="73" width="18" height="8" fill="blue" filter="url(#effect)"/>' +
+      '<rect x="112" y="5" width="18" height="18" fill="red" clip-path="url(#corner)" mask="url(#half)"/>' +
+      '</svg>');
   try
     var Styled := TGpStyledTree.BuildDefault(Doc.GetElementById('scene'), nil);
     try
@@ -113,6 +120,12 @@ begin
         Inc(StrokePixels);
     end;
   ACheck((FillPixels > 10) and (StrokePixels > 10), 'SVG glyph fill and stroke paint across sinks');
+  P := AGetPixel(46, 76);
+  ACheck((P.B > 240) and (P.R < 10) and (AGetPixel(34, 76) = White),
+    'SVG filter blur and offset paint across sinks');
+  P := AGetPixel(113, 6);
+  ACheck((P.R = 255) and (P.G in [126..129]) and (P.B in [126..129]) and (AGetPixel(120, 14) = White),
+    'SVG clip-path and alpha mask compose across sinks');
 end;
 
 function R(const AX, AY, AW, AH: Double): TGpLayoutRect;
