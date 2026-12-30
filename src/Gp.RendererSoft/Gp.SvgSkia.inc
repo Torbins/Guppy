@@ -63,10 +63,11 @@ begin
     else
     begin
       var Focus := AGradient.FocusOffset;
-      if (Focus.X = 0) and (Focus.Y = 0) then
+      if (Focus.X = 0) and (Focus.Y = 0) and (AGradient.FocalRadius = 0) then
         Shader := TSkShader.MakeGradientRadial(Finish, AGradient.Radius, Colors, Matrix, Positions, Tile)
       else
-        Shader := TSkShader.MakeGradientTwoPointConical(PointF(Finish.X + Focus.X, Finish.Y + Focus.Y), 0,
+        Shader := TSkShader.MakeGradientTwoPointConical(PointF(Finish.X + Focus.X, Finish.Y + Focus.Y),
+          AGradient.FocalRadius,
           Finish, AGradient.Radius, Colors, Matrix, Positions, Tile);
     end;
     if Shader = nil then
@@ -94,7 +95,8 @@ begin
   Result := True;
   if (AHasClip and AClip.IsEmpty) or (Length(AItem.Points) < 2) then
     Exit;
-  if not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
+  if (AItem.SvgScene <> nil) or (Length(AItem.ImageBytes) > 0) or
+    not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
     Exit(False);
   if not TrySvgPaintSkia(AItem.Color, AItem.SvgFillGradient, AItem.SvgMatrix,
     AAlpha * AItem.SvgFillOpacity, AModulate, Fill) then

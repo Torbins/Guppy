@@ -1127,12 +1127,14 @@ begin
     Exit;
   if ABox.IsSvgMarkerTemplate or ABox.IsSvgMarkerInstance then
     Exit;
-  var SvgViewport := IsSvgViewportElement(ABox.Element);
+  var SvgViewport := IsSvgViewportElement(ABox.Element) or ABox.SvgUseViewport;
   var SvgUse := False;
-  if ABox.Kind = gpBoxSvgShape then
+  var ForeignObject := False;
+  if (ABox.Kind = gpBoxSvgShape) and not SvgViewport then
   begin
     var Tag := LowerCase(ABox.Element.LocalName);
-    SvgUse := Tag = 'use';
+    SvgUse := (Tag = 'use') or (Tag = 'image');
+    ForeignObject := Tag = 'foreignobject';
     if not SvgUse and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'switch') and
       (Length(ABox.SvgContours) = 0) then
       Exit;
@@ -1152,7 +1154,7 @@ begin
   var Blocked := Length(ChildClips) > 0;
   var P := TGpPointF.Create(AX + Scroll.Left, AY + Scroll.Top);
   var Inside := ABox.Rect.Contains(P.X, P.Y);
-  if ABox.Kind = gpBoxSvgShape then
+  if (ABox.Kind = gpBoxSvgShape) and not SvgViewport then
     Inside := ABox.SvgContains(P)
   else if SvgViewport then
   begin
@@ -1197,7 +1199,17 @@ begin
         ChildClips := ChildClips + [ABox];
     end;
   end;
-  if not SvgViewport or not ABox.SvgClipRect.IsEmpty then
+  if ForeignObject then
+  begin
+    if not Blocked and (ABox.ChildCount > 0) and ABox.SvgClip.Contains(P) then
+    begin
+      var Local := ABox.SvgClip.ToLocal.TransformPoint(P);
+      Hit := HitBoxAt(ABox.Child(0), Local.X, Local.Y, Default(TGpScroll), ChildClips);
+      if (Hit <> nil) and (Hit.Element <> nil) then
+        Exit(Hit);
+    end;
+  end
+  else if not SvgViewport or not ABox.SvgClipRect.IsEmpty then
     for I := ABox.ChildCount - 1 downto 0 do
     begin
       Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClips);
@@ -1208,7 +1220,7 @@ begin
         Exit(Hit);
       end;
     end;
-  if Inside and not Blocked then
+  if Inside and not Blocked and not ABox.SvgUseViewport then
     Result := ABox;
 end;
 

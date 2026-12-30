@@ -692,7 +692,9 @@ begin
   Result := True;
   if (AHasClip and AClip.IsEmpty) or (Length(AItem.Points) < 2) then
     Exit;
-  if (Length(AItem.SvgClips) <> 0) or not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
+  if (Length(AItem.SvgClips) <> 0) or (AItem.SvgScene <> nil) or (Length(AItem.ImageBytes) > 0) or
+    (AItem.SvgFillGradient.FocalRadius > 0) or (AItem.SvgStrokeGradient.FocalRadius > 0) or
+    not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
     Exit(False);
   if not TrySvgBrushD2D(ATarget, AItem.Color, AItem.SvgFillGradient, AItem.SvgMatrix,
     AAlpha * AItem.SvgFillOpacity, Fill) then

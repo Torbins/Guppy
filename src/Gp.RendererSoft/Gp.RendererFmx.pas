@@ -676,7 +676,9 @@ begin
       TGpRectF.Create(AClip.Left, AClip.Top, AClip.Width, AClip.Height),
       AHasClip, AAlpha, (Skia as IModulateCanvas).ModulateColor));
   end;
-  if (Length(AItem.SvgClips) <> 0) or not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
+  if (Length(AItem.SvgClips) <> 0) or (AItem.SvgScene <> nil) or (Length(AItem.ImageBytes) > 0) or
+    (AItem.SvgFillGradient.FocalRadius > 0) or (AItem.SvgStrokeGradient.FocalRadius > 0) or
+    not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
     Exit(False);
   var Direct2D := {$IFDEF MSWINDOWS}ACanvas is TCustomCanvasD2D{$ELSE}False{$ENDIF};
   var Path := TPathData.Create;

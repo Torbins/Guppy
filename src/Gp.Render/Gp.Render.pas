@@ -30,7 +30,7 @@ type
     Stops: TArray<TGpSvgGradientStop>;
     Inverse: TGpMatrix;   // layout coordinates to gradient coordinates
     StartPoint, EndPoint: TGpPointF; // radial: focus and center
-    Radius: Double;
+    Radius, FocalRadius: Double;
     Radial: Boolean;
     Spread: string;
     function TrySolidColor(out AColor: TGpRgba): Boolean;
@@ -65,6 +65,8 @@ type
       out APixels: TArray<TGpRgba>): Boolean; static;
   end;
 
+  IGpSvgScene = interface;
+
   TGpRenderItem = record
     Kind: TGpRenderItemKind;
     BoxKind: TGpBoxKind;
@@ -83,6 +85,10 @@ type
     SvgMatrix: TGpMatrix; // user coordinates to layout coordinates
     SvgFillGradient, SvgStrokeGradient: TGpSvgGradient;
     SvgClips: TArray<TGpSvgViewportClip>;
+    SvgScene: IGpSvgScene;
+    SvgTextureInverse: TGpMatrix;
+    SvgTextureSize: TGpPointF;
+    SvgRepeatTexture: Boolean;
     SvgStrokeWidth, SvgFillOpacity, SvgStrokeOpacity: Double;
     SvgEvenOdd: Boolean;
     // 39.a per-side border (top,right,bottom,left); gpRenderBorder only.
@@ -177,12 +183,19 @@ type
     procedure Clear;
   end;
 
+  IGpSvgScene = interface
+    function DisplayList: TGpDisplayList;
+    function Width: Integer;
+    function Height: Integer;
+  end;
+
   TGpViewportPaintInfo = record
     Bounds: TGpLayoutRect;
     Scroll: TGpPointF;
     Root: TGpBox;
     OverflowBody: TGpElement;
     Scrollbars: array[TGpScrollAxis] of TGpScrollbarGeometry;
+    SvgResourceChain: TArray<TGpElement>;
   end;
 
   TGpFramePaintSource = function(const ABox: TGpBox; out APaint: TGpViewportPaintInfo): TGpBox of object;
@@ -202,6 +215,41 @@ type
 implementation
 
 uses Gp.Color;
+
+type
+  TGpSvgScene = class(TInterfacedObject, IGpSvgScene)
+  private
+    FList: TGpDisplayList;
+    FWidth, FHeight: Integer;
+  public
+    constructor Create(const AItems: TArray<TGpRenderItem>; AWidth, AHeight: Integer);
+    function DisplayList: TGpDisplayList;
+    function Width: Integer;
+    function Height: Integer;
+  end;
+
+constructor TGpSvgScene.Create(const AItems: TArray<TGpRenderItem>; AWidth, AHeight: Integer);
+begin
+  inherited Create;
+  FList.FItems := AItems;
+  FWidth := AWidth;
+  FHeight := AHeight;
+end;
+
+function TGpSvgScene.DisplayList: TGpDisplayList;
+begin
+  Result := FList;
+end;
+
+function TGpSvgScene.Width: Integer;
+begin
+  Result := FWidth;
+end;
+
+function TGpSvgScene.Height: Integer;
+begin
+  Result := FHeight;
+end;
 
 function AsciiLowerLocal(const S: string): string;
 var
@@ -375,7 +423,7 @@ end;
 function TGpSvgGradient.TrySolidColor(out AColor: TGpRgba): Boolean;
 begin
   Result := (Length(Stops) > 0) and ((Length(Stops) = 1) or
-    (Radial and (Radius <= 0)) or (not Radial and (StartPoint = EndPoint)));
+    (Radial and (Radius <= FocalRadius)) or (not Radial and (StartPoint = EndPoint)));
   if Result then
     AColor := Stops[High(Stops)].Color;
 end;
@@ -384,10 +432,11 @@ function TGpSvgGradient.FocusOffset: TGpPointF;
 begin
   Result := TGpPointF.Create(StartPoint.X - EndPoint.X, StartPoint.Y - EndPoint.Y);
   var Distance := Hypot(Result.X, Result.Y);
-  if (Distance > 0) and (Distance >= Radius) then
+  var Limit := Max(0, Radius - FocalRadius);
+  if (Distance > 0) and (Distance >= Limit) then
   begin
     // Leave room for single-precision native brushes to keep the focus inside.
-    var Scale := Radius * (1 - 1E-6) / Distance;
+    var Scale := Limit * (1 - 1E-6) / Distance;
     Result := TGpPointF.Create(Result.X * Scale, Result.Y * Scale);
   end;
 end;
@@ -1760,7 +1809,7 @@ var
   begin
     Result := nil;
     if Href.StartsWith('#') and (Length(Href) > 1) then
-      Result := Doc.GetElementById(Copy(Href, 2, MaxInt));
+      Result := GpSvgReference(ABox.Element, Href);
     if (Result <> nil) and ((Result.NamespaceURI <> ABox.Element.NamespaceURI) or
       not (SameText(Result.LocalName, 'linearGradient') or SameText(Result.LocalName, 'radialGradient'))) then
       Result := nil;
@@ -1848,6 +1897,8 @@ begin
     if Attr('fy', '') <> '' then
       AGradient.StartPoint.Y := Coordinate('fy', 0.5, Basis.Top, Basis.Height);
     AGradient.Radius := Max(0, Coordinate('r', 0.5, 0, Hypot(Basis.Width, Basis.Height) / Sqrt(2)));
+    AGradient.FocalRadius := EnsureRange(Coordinate('fr', 0, 0,
+      Hypot(Basis.Width, Basis.Height) / Sqrt(2)), 0.0, AGradient.Radius);
   end
   else
   begin
@@ -1910,6 +1961,137 @@ procedure CollectBox(const ABox: TGpBox; var AOut: TArray<TGpRenderItem>;
   const APaint: TGpViewportPaintInfo; AFrameSource: TGpFramePaintSource;
   const AClips: TArray<TGpActiveClip> = nil); forward;
 
+function SvgTextureDimension(A, B: Double): Integer;
+begin
+  Result := Max(1, Ceil(Min(1024, Hypot(A, B))));
+end;
+
+function SvgTextureRect(const Box: TGpBox): TGpMatrix;
+begin
+  var R := Box.SvgLocalBounds;
+  Result := Box.SvgMatrix * TGpMatrix.Translation(R.Left, R.Top) * TGpMatrix.Scaling(R.Width, R.Height);
+end;
+
+function ResolveSvgPattern(const Box: TGpBox; const Paint: string; const ParentPaint: TGpViewportPaintInfo;
+  var Item: TGpRenderItem): Boolean;
+var
+  Chain: TArray<TGpElement>;
+
+  function Attr(const Name, DefaultValue: string): string;
+  begin
+    for var Element in Chain do
+      if Element.GetAttribute(Name, Result) then
+        Exit(Trim(Result));
+    Result := DefaultValue;
+  end;
+
+begin
+  Result := False;
+  var Text := Trim(Paint);
+  if not SameText(Copy(Text, 1, 4), 'url(') then
+    Exit;
+  var Close := Pos(')', Text);
+  if Close < 5 then
+    Exit;
+  var Ref := Trim(Copy(Text, 5, Close - 5));
+  if (Length(Ref) >= 2) and CharInSet(Ref[1], ['"', '''']) then
+    Ref := Ref.DeQuotedString(Ref[1]);
+  var Pattern := GpSvgReference(Box.Element, Ref);
+  var Content: TGpElement := nil;
+  var ViewBox, Basis: TGpLayoutRect;
+  var HasViewBox := False;
+  while (Pattern <> nil) and (Pattern.NamespaceURI = Box.Element.NamespaceURI) and
+    SameText(Pattern.LocalName, 'pattern') do
+  begin
+    if (Length(Chain) >= 32) or (Length(ParentPaint.SvgResourceChain) >= 16) then
+      Exit;
+    for var Seen in Chain do
+      if Seen = Pattern then
+        Exit;
+    for var Seen in ParentPaint.SvgResourceChain do
+      if Seen = Pattern then
+        Exit;
+    Chain := Chain + [Pattern];
+    if not HasViewBox then
+      HasViewBox := SvgViewBox(Pattern, ViewBox);
+    if Content = nil then
+      for var I := 0 to Pattern.ChildCount - 1 do
+        if Pattern.Child[I] is TGpElement then
+        begin
+          Content := Pattern;
+          Break;
+        end;
+    Pattern := GpSvgReference(Pattern, GpSvgHref(Pattern));
+  end;
+  if Content = nil then
+    Exit;
+  var Bounds := Box.SvgLocalBounds;
+  var UnitMap := TGpMatrix.Identity;
+  var ObjectUnits := not SameText(Attr('patternUnits', ''), 'userSpaceOnUse');
+  Basis := Box.SvgViewport;
+  if ObjectUnits then
+  begin
+    if Bounds.IsEmpty then
+      Exit;
+    UnitMap := TGpMatrix.Translation(Bounds.Left, Bounds.Top) * TGpMatrix.Scaling(Bounds.Width, Bounds.Height);
+    Basis := TGpLayoutRect.Create(0, 0, 1, 1);
+  end;
+  var XText := Attr('x', '0');
+  var YText := Attr('y', '0');
+  var X := SvgNumber(XText, 0, Basis.Width);
+  var Y := SvgNumber(YText, 0, Basis.Height);
+  if XText.EndsWith('%') then X := X + Basis.Left;
+  if YText.EndsWith('%') then Y := Y + Basis.Top;
+  var W := SvgNumber(Attr('width', '0'), 0, Basis.Width);
+  var H := SvgNumber(Attr('height', '0'), 0, Basis.Height);
+  if (W <= 0) or (H <= 0) then
+    Exit;
+  var Map := Box.SvgMatrix * UnitMap * ParseSvgTransform(Attr('patternTransform', '')) *
+    TGpMatrix.Translation(X, Y) * TGpMatrix.Scaling(W, H);
+  if not Map.TryInverse(Item.SvgTextureInverse) then
+    Exit;
+  var PixelW := SvgTextureDimension(Map.A, Map.B);
+  var PixelH := SvgTextureDimension(Map.C, Map.D);
+  var TileW := W;
+  var TileH := H;
+  if ObjectUnits then
+  begin
+    TileW := W * Bounds.Width;
+    TileH := H * Bounds.Height;
+  end;
+  if (TileW <= 0) or (TileH <= 0) then
+    Exit;
+  var ToTile := TGpMatrix.Scaling(PixelW / TileW, PixelH / TileH);
+  Basis := Box.SvgViewport;
+  if HasViewBox then
+  begin
+    if ViewBox.IsEmpty then
+      Exit;
+    Basis := ViewBox;
+    ToTile := ToTile * SvgViewBoxMapping(Attr('preserveAspectRatio', ''), Basis, TileW, TileH);
+  end
+  else if SameText(Attr('patternContentUnits', ''), 'objectBoundingBox') then
+  begin
+    if Bounds.IsEmpty then
+      Exit;
+    Basis := TGpLayoutRect.Create(0, 0, 1, 1);
+    ToTile := ToTile * TGpMatrix.Scaling(Bounds.Width, Bounds.Height);
+  end;
+  var Tile := TGpLayout.BuildSvgPatternContent(Box, Content, Basis, ToTile);
+  try
+    var Items: TArray<TGpRenderItem>;
+    var PaintInfo := Default(TGpViewportPaintInfo);
+    PaintInfo.SvgResourceChain := ParentPaint.SvgResourceChain + Chain;
+    for var I := 0 to Tile.ChildCount - 1 do
+      CollectBox(Tile.Child(I), Items, TGpMatrix.Identity, False, PaintInfo, nil);
+    Item.SvgScene := TGpSvgScene.Create(Items, PixelW, PixelH);
+    Item.SvgRepeatTexture := True;
+    Result := True;
+  finally
+    Tile.Free;
+  end;
+end;
+
 function NeedsExactSvgClip(const Box: TGpBox; const Matrix: TGpMatrix; const Scroll: TGpPointF): Boolean;
 begin
   var Clip := Box.SvgClip;
@@ -1921,6 +2103,20 @@ begin
   var B := Matrix.TransformPoint(TGpPointF.Create(Box.SvgClipRect.Right, Box.SvgClipRect.Bottom)) - Scroll;
   Result := ((gpScrollHorizontal in Clip.Axes) and ((Frac(A.X) <> 0) or (Frac(B.X) <> 0))) or
     ((gpScrollVertical in Clip.Axes) and ((Frac(A.Y) <> 0) or (Frac(B.Y) <> 0)));
+end;
+
+function ActiveSvgClips(const ABox: TGpBox; const Matrix: TGpMatrix;
+  const Scroll: TGpPointF): TArray<TGpSvgViewportClip>;
+begin
+  Result := nil;
+  var Ancestor := ABox.ParentBox;
+  while Ancestor <> nil do
+  begin
+    if (IsSvgViewportElement(Ancestor.Element) or Ancestor.SvgUseViewport or Ancestor.IsSvgMarkerInstance) and
+      NeedsExactSvgClip(Ancestor, Matrix, Scroll) then
+      Result := Result + [Ancestor.SvgClip];
+    Ancestor := Ancestor.ParentBox;
+  end;
 end;
 
 procedure OffsetPaintItems(var AOut: TArray<TGpRenderItem>; AFirst: Integer;
@@ -1948,6 +2144,8 @@ begin
     if (Item.Kind = gpRenderSvgShape) and (Length(Item.SvgContours) <> 0) then
     begin
       Item.SvgMatrix := ToParent * Item.SvgMatrix;
+      if (Item.SvgScene <> nil) or (Length(Item.ImageBytes) > 0) then
+        Item.SvgTextureInverse := Item.SvgTextureInverse * ToChild;
       if Length(Item.SvgClips) <> 0 then
       begin
         Item.SvgClips := Copy(Item.SvgClips);
@@ -2087,6 +2285,56 @@ begin
   end
   else
     Tag := '';
+  if (ABox.Kind = gpBoxSvgShape) and ((Tag = 'image') or (Tag = 'foreignobject')) then
+  begin
+    if Length(ABox.SvgContours) = 0 then
+      Exit;
+    Alpha := OpacityOf(ABox.Style);
+    if Tag = 'image' then
+      if not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
+        Exit;
+    if (Tag = 'image') and (ABox.ChildCount > 0) then
+    begin
+      if Alpha < 1 then
+        AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
+      CollectBox(ABox.Child(0), AOut, TotalM, HasTotal, APaint, AFrameSource, AClips);
+      if Alpha < 1 then
+        AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
+      Exit;
+    end;
+    var Item := TGpRenderItem.CreateSvgShape(ABox.Rect, Tag, '', 'none', ABox.SvgPoints);
+    Item.SvgContours := ABox.SvgContours;
+    Item.SvgMatrix := ABox.SvgMatrix;
+    Item.SvgStrokeWidth := 0;
+    Item.SvgFillOpacity := Alpha;
+    Item.SvgClips := ActiveSvgClips(ABox, TotalM, APaint.Scroll);
+    var Texture := SvgTextureRect(ABox);
+    if not Texture.TryInverse(Item.SvgTextureInverse) then
+      Exit;
+    var Local := ABox.SvgLocalBounds;
+    Item.SvgTextureSize := TGpPointF.Create(Local.Width, Local.Height);
+    if Tag = 'image' then
+    begin
+      if Length(ABox.ImageBytes) = 0 then
+        Exit;
+      Item.ImageBytes := ABox.ImageBytes;
+      Item.ObjectFit := ABox.Element.GetAttributeOrDefault('preserveAspectRatio', '');
+    end
+    else if ABox.ChildCount > 0 then
+    begin
+      var W := SvgTextureDimension(Texture.A, Texture.B);
+      var H := SvgTextureDimension(Texture.C, Texture.D);
+      var ToTile := TGpMatrix.Scaling(W / Local.Width, H / Local.Height) *
+        TGpMatrix.Translation(-Local.Left, -Local.Top);
+      var Items: TArray<TGpRenderItem>;
+      var PaintInfo := Default(TGpViewportPaintInfo);
+      PaintInfo.SvgResourceChain := APaint.SvgResourceChain;
+      CollectBox(ABox.Child(0), Items, ToTile, True, PaintInfo, AFrameSource, nil);
+      Item.SvgScene := TGpSvgScene.Create(Items, W, H);
+    end;
+    AppendStamped(AOut, Item, TotalM, HasTotal, nil);
+    Exit;
+  end;
   if (ABox.Kind = gpBoxSvgShape) and IsSvgShapeTag(Tag) then
   begin
     if (Length(ABox.SvgContours) = 0) or SameText(ABox.Style.GetPropertyValue('visibility'), 'hidden') or
@@ -2108,29 +2356,21 @@ begin
     Item.SvgFillOpacity := EnsureRange(SvgNumber(ABox.Style.GetPropertyValue('fill-opacity'), 1, 1), 0.0, 1.0);
     Item.SvgStrokeOpacity := EnsureRange(SvgNumber(ABox.Style.GetPropertyValue('stroke-opacity'), 1, 1), 0.0, 1.0);
     Item.SvgStrokeWidth := 0;
-    var Ancestor := ABox.ParentBox;
-    while Ancestor <> nil do
-    begin
-      if IsSvgViewportElement(Ancestor.Element) or Ancestor.IsSvgMarkerInstance then
-      begin
-        var Clip := Ancestor.SvgClip;
-        if NeedsExactSvgClip(Ancestor, TotalM, APaint.Scroll) then
-          Item.SvgClips := Item.SvgClips + [Clip];
-      end;
-      Ancestor := Ancestor.ParentBox;
-    end;
+    Item.SvgClips := ActiveSvgClips(ABox, TotalM, APaint.Scroll);
     Alpha := OpacityOf(ABox.Style);
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
-    if (Item.Color <> 'none') or (Length(Item.SvgFillGradient.Stops) > 0) then
+    var FillItem := Item;
+    if ResolveSvgPattern(ABox, Fill, APaint, FillItem) or
+      (Item.Color <> 'none') or (Length(Item.SvgFillGradient.Stops) > 0) then
     begin
-      var FillItem := Item;
       FillItem.StrokeColor := 'none';
       FillItem.SvgStrokeGradient := Default(TGpSvgGradient);
       AppendStamped(AOut, FillItem, TotalM, HasTotal, nil);
     end;
     if (Length(ABox.SvgStrokeContours) > 0) and
-      ((Item.StrokeColor <> 'none') or (Length(Item.SvgStrokeGradient.Stops) > 0)) then
+      (ResolveSvgPattern(ABox, Stroke, APaint, Item) or (Item.StrokeColor <> 'none') or
+       (Length(Item.SvgStrokeGradient.Stops) > 0)) then
     begin
       Item.Points := ABox.SvgStrokePoints;
       Item.SvgContours := ABox.SvgStrokeContours;
@@ -2149,7 +2389,8 @@ begin
       AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
     Exit;
   end;
-  if (ABox.Kind = gpBoxSvgShape) and not ABox.IsSvgMarkerInstance and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'use') and
+  if (ABox.Kind = gpBoxSvgShape) and not ABox.IsSvgMarkerInstance and not ABox.SvgUseViewport and
+    (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'use') and
     (Tag <> 'switch') then
     Exit;
   Alpha := OpacityOf(ABox.Style);
@@ -2242,7 +2483,7 @@ begin
   UsesViewportOverflow := (ABox = APaint.Root) or
     ((APaint.OverflowBody <> nil) and (ABox.Element = APaint.OverflowBody));
   var ClipAxes := ABox.OverflowClipAxes;
-  var SvgViewport := IsSvgViewportElement(ABox.Element) or ABox.IsSvgMarkerInstance;
+  var SvgViewport := IsSvgViewportElement(ABox.Element) or ABox.IsSvgMarkerInstance or ABox.SvgUseViewport;
   Clipped := (SvgViewport or not UsesViewportOverflow) and (ClipAxes <> []);
   if SvgViewport and NeedsExactSvgClip(ABox, TotalM, APaint.Scroll) then
     Clipped := False;

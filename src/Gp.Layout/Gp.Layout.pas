@@ -32,6 +32,7 @@ type
     // retained for generated-content boxes (36.b): sheets + media context
     FSheets: TArray<TGpCssStyleSheet>;
     FMediaContext: TGpMediaContext;
+    FSvgImageDocument: Boolean;
     function GetSiblingIndex: Integer;
     function GetParentStyled: TGpStyledTree;
     // Recursive worker: styles are computed top-down, reusing the
@@ -39,7 +40,7 @@ type
     // whole ancestor chain for every node (ComputedStyleCtx).
     class function BuildInternal(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
       const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle;
-      const AHasParent: Boolean): TGpStyledTree; static;
+      const AHasParent: Boolean; const ASvgImageDocument: Boolean = False): TGpStyledTree; static;
   public
     class function Build(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
       const AMediaContext: TGpMediaContext): TGpStyledTree; static;
@@ -148,6 +149,9 @@ type
     FSvgMatrix: TGpMatrix;
     FSvgBoxTransform: TGpMatrix;
     FSvgOuterViewport: Boolean;
+    FSvgUseViewport: Boolean;
+    FSvgImageDocument: Boolean;
+    FSvgSheets: TArray<TGpCssStyleSheet>;
     FSvgClipRect: TGpLayoutRect;
     FSvgClip: TGpSvgViewportClip;
     FSvgMediaSize: TGpPointF;
@@ -229,6 +233,8 @@ type
     property SvgMatrix: TGpMatrix read FSvgMatrix;
     property SvgBoxTransform: TGpMatrix read FSvgBoxTransform;
     property SvgOuterViewport: Boolean read FSvgOuterViewport;
+    property SvgUseViewport: Boolean read FSvgUseViewport;
+    property SvgSheets: TArray<TGpCssStyleSheet> read FSvgSheets;
     property SvgClipRect: TGpLayoutRect read FSvgClipRect;
     property SvgClip: TGpSvgViewportClip read FSvgClip;
     function SvgContains(const P: TGpPointF): Boolean;
@@ -249,9 +255,13 @@ type
     // sheets with the shared UA sheet prepended (UA entry is not caller-owned;
     // prepend is only for readability now — origin sorting decides)
     class function WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>; static;
+    class function BuildSvgPatternContent(const AOwner: TGpBox; const AContent: TGpElement;
+      const ABasis: TGpLayoutRect; const AToTile: TGpMatrix): TGpBox; static;
   end;
 
 function ParseSvgTransform(const S: string): TGpMatrix;
+function SvgViewBox(const El: TGpElement; out R: TGpLayoutRect): Boolean;
+function SvgViewBoxMapping(const PAR: string; const R: TGpLayoutRect; W, H: Double): TGpMatrix;
 function IsSvgViewportElement(const AElement: TGpElement): Boolean;
 function SvgContainsPoint(const APoints: TArray<TGpPointF>; const AContours: TArray<Integer>;
   const P: TGpPointF; const AEvenOdd: Boolean): Boolean;
@@ -259,7 +269,7 @@ function SvgContainsPoint(const APoints: TArray<TGpPointF>; const AContours: TAr
 implementation
 
 uses
-  System.Generics.Collections, System.Generics.Defaults, Gp.Dom.HtmlElements, Gp.Url;
+  System.Generics.Collections, System.Generics.Defaults, System.StrUtils, Gp.Dom.HtmlElements, Gp.Url;
 
 function ClipsAxis(const AOverflow: string): Boolean; inline;
 begin
@@ -305,7 +315,7 @@ end;
 
 class function TGpStyledTree.BuildInternal(const AElement: TGpElement; const ASheets: TArray<TGpCssStyleSheet>;
   const AMediaContext: TGpMediaContext; const AParentStyle: TGpComputedStyle;
-  const AHasParent: Boolean): TGpStyledTree;
+  const AHasParent: Boolean; const ASvgImageDocument: Boolean): TGpStyledTree;
 var
   ChildTree: TGpStyledTree;
 begin
@@ -314,6 +324,7 @@ begin
   Result.FNode := AElement;
   Result.FSheets := ASheets;
   Result.FMediaContext := AMediaContext;
+  Result.FSvgImageDocument := ASvgImageDocument;
   if AElement = nil then
   begin
     Result.FStyle := TGpComputedStyle.Create(nil);
@@ -324,7 +335,7 @@ begin
   begin
     if N.Kind = gpNodeElement then
     begin
-      ChildTree := BuildInternal(TGpElement(N), ASheets, AMediaContext, Result.FStyle, True);
+      ChildTree := BuildInternal(TGpElement(N), ASheets, AMediaContext, Result.FStyle, True, ASvgImageDocument);
       Result.BaseAddChild(ChildTree);
     end
     else if (N.Kind = gpNodeText) or (N.Kind = gpNodeCData) then
@@ -562,6 +573,9 @@ begin
   ABox.FSvgMatrix := TGpMatrix.Identity;
   ABox.FSvgBoxTransform := TGpMatrix.Identity;
   ABox.FSvgOuterViewport := False;
+  ABox.FSvgUseViewport := False;
+  ABox.FSvgImageDocument := False;
+  ABox.FSvgSheets := nil;
   ABox.FSvgClipRect := Default(TGpLayoutRect);
   ABox.FSvgClip := Default(TGpSvgViewportClip);
   ABox.FSvgMediaSize := Default(TGpPointF);
@@ -1326,8 +1340,6 @@ begin
   B.FKind := gpBoxMarker;
   B.FElement := ATree.Element;
   B.FStyle := ATree.Style;
-  if (B.Element <> nil) and (B.Element.NamespaceURI = 'http://www.w3.org/2000/svg') then
-    B.FSvgMediaSize := TGpPointF.Create(ATree.FMediaContext.Width, ATree.FMediaContext.Height);
   if LST = 'circle' then
     B.FText := Char(9675)
   else if LST = 'square' then
@@ -1403,6 +1415,8 @@ end;
 
 function TGpBox.OverflowClipAxes: TGpScrollAxes;
 begin
+  if FSvgUseViewport and (ParentBox <> nil) and SameText(ParentBox.Element.LocalName, 'image') then
+    Exit([gpScrollHorizontal, gpScrollVertical]);
   Result := [];
   if FElement <> nil then
     for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
@@ -1525,7 +1539,7 @@ var
         URL := URL.DeQuotedString(URL[1]);
       if not URL.StartsWith('#') or (Length(URL) < 2) then
         Continue;
-      var Target := B.Element.OwnerDocument.GetElementById(Copy(URL, 2, MaxInt));
+      var Target := GpSvgReference(B.Element, URL);
       if (Target = nil) or (Target.NamespaceURI <> B.Element.NamespaceURI) or
         not SameText(Target.LocalName, 'marker') then
         Continue;
@@ -1567,6 +1581,12 @@ begin
   B.FElement := ATree.Element;
   B.FSourceNode := ATree.Node;
   B.FStyle := ATree.Style;
+  if (B.Element <> nil) and (B.Element.NamespaceURI = 'http://www.w3.org/2000/svg') then
+  begin
+    B.FSvgMediaSize := TGpPointF.Create(ATree.FMediaContext.Width, ATree.FMediaContext.Height);
+    B.FSvgSheets := ATree.FSheets;
+    B.FSvgImageDocument := ATree.FSvgImageDocument;
+  end;
   // 52: element scroll offsets seed the box (applied at layout time for
   // overflow containers, 37.g).
   if ATree.Element <> nil then
@@ -1577,32 +1597,81 @@ begin
   B.FKind := BoxKindForStyle(ATree.Style, ATree.Element);
   if (B.FKind = gpBoxNone) or IsFrameElement(ATree.Element) then
     Exit(B);
-  if (B.FKind = gpBoxSvgShape) and (ElemTagLower(B.Element) = 'use') then
+  var Tag := ElemTagLower(B.Element);
+  if (B.FKind = gpBoxSvgShape) and ((Tag = 'use') or (Tag = 'image')) then
   begin
     var Budget := 256;
     if AUseBudget = nil then
       AUseBudget := @Budget;
     if (AUseBudget^ = 0) or (Length(AUseChain) >= 32) or (B.Element.OwnerDocument = nil) then
       Exit(B);
-    var Href: string;
-    if not B.Element.GetAttribute('href', Href) then
-      Href := B.Element.GetAttributeNS('http://www.w3.org/1999/xlink', 'href');
-    Href := Trim(Href);
-    if not Href.StartsWith('#') or (Length(Href) < 2) then
+    var Href := GpSvgHref(B.Element);
+    var Target: TGpElement := nil;
+    if not ATree.FSvgImageDocument or Href.StartsWith('#') then
+      Target := GpSvgReference(B.Element, Href);
+    if (Tag = 'image') and ((Target = nil) or (Target.OwnerDocument = B.Element.OwnerDocument) or
+      not IsSvgViewportElement(Target)) then
+    begin
+      var Id: string;
+      var URL := GpSvgResourceUrl(B.Element, Href, Id);
+      var Parsed: TGpUrl;
+      if TGpUrl.TryParse(URL, Parsed) and Parsed.IsData then
+      begin
+        var Mime: string;
+        var Encoded: Boolean;
+        if not Parsed.TryDecodeData(Mime, B.FImageBytes, Encoded) then
+          B.FImageBytes := nil;
+      end
+      else if not ATree.FSvgImageDocument then
+        B.Element.OwnerDocument.TryGetImageResource(URL, B.FImageBytes);
       Exit(B);
-    var Target := B.Element.OwnerDocument.GetElementById(Copy(Href, 2, MaxInt));
+    end;
     if (Target = nil) or (Target = B.Element) or (Target.NamespaceURI <> B.Element.NamespaceURI) then
+      Exit(B);
+    if not MatchText(ElemTagLower(Target), ['svg', 'symbol', 'g', 'a', 'switch', 'use', 'image',
+      'foreignobject', 'path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline']) then
       Exit(B);
     for var Ancestor in AUseChain do
       if Target = Ancestor then
         Exit(B);
     Dec(AUseBudget^);
-    var Instance := TGpStyledTree.BuildInternal(Target, ATree.FSheets, ATree.FMediaContext, B.Style, True);
+    var Sheets := ATree.FSheets;
+    if Target.OwnerDocument <> B.Element.OwnerDocument then
+    begin
+      Sheets := nil;
+      var List := Target.OwnerDocument.StyleSheets;
+      for var Index := 0 to List.Length - 1 do
+        if List.Item(Index) is TGpCssStyleSheet then
+          Sheets := Sheets + [TGpCssStyleSheet(List.Item(Index))];
+      Sheets := TGpLayout.WithUA(Sheets);
+    end;
+    var Instance := TGpStyledTree.BuildInternal(Target, Sheets, ATree.FMediaContext, B.Style, Tag = 'use',
+      ATree.FSvgImageDocument or (Tag = 'image'));
     try
       AppendStyledBoxes(B, Instance, APool, AUseChain + [Target], AUseBudget);
+      if (B.ChildCount > 0) and MatchText(ElemTagLower(Target), ['svg', 'symbol']) then
+        B.Child(0).FSvgUseViewport := True;
     finally
       Instance.Free;
     end;
+    Exit(B);
+  end;
+  if (B.FKind = gpBoxSvgShape) and (Tag = 'foreignobject') then
+  begin
+    var Flow := AcquireBox(APool);
+    Flow.FKind := gpBoxBlock;
+    var Containment: TGpStyledProperty;
+    Containment.Name := 'contain';
+    Containment.Value := 'layout';
+    var Items: TGpStyledPropertyList := [Containment];
+    for var Value in B.Style.Items do
+      if TGpStyle.IsInheritedProperty(Value.Name) then
+        Items := Items + [Value];
+    Flow.FStyle := TGpComputedStyle.Create(Items);
+    B.BaseAddChild(Flow);
+    for I := 0 to ATree.ChildCount - 1 do
+      AppendStyledBoxes(Flow, ATree.Child(I), APool, AUseChain, AUseBudget);
+    ApplyFixupTo(Flow, APool);
     Exit(B);
   end;
   if (B.FKind = gpBoxSvgShape) or IsSvgViewportElement(B.Element) then
@@ -1610,7 +1679,31 @@ begin
     for I := 0 to ATree.ChildCount - 1 do
       if (ATree.Child(I).Element <> nil) and
         (ATree.Child(I).Element.NamespaceURI = 'http://www.w3.org/2000/svg') then
+      begin
+        if Tag = 'switch' then
+        begin
+          var Candidate := ATree.Child(I).Element;
+          var UnsupportedExtension := False;
+          for var Extension in Candidate.GetAttributeOrDefault('requiredExtensions', '').Split(
+            [' ', #9, #10, #13], TStringSplitOptions.ExcludeEmpty) do
+            if Extension <> 'http://www.w3.org/1999/xhtml' then
+              UnsupportedExtension := True;
+          if UnsupportedExtension or (Trim(Candidate.GetAttributeOrDefault('requiredFeatures', '')) <> '') then
+            Continue;
+          if Candidate.HasAttribute('systemLanguage') then
+          begin
+            var LanguageMatches := False;
+            for var Language in Candidate.GetAttributeOrDefault('systemLanguage', '').Split([',']) do
+              if MatchText(Trim(Language), ['en-US', 'en']) then
+                LanguageMatches := True;
+            if not LanguageMatches then
+              Continue;
+          end;
+        end;
         AppendStyledBoxes(B, ATree.Child(I), APool, AUseChain, AUseBudget);
+        if Tag = 'switch' then
+          Break;
+      end;
     BuildMarkers;
     Exit(B);
   end;
@@ -3497,23 +3590,23 @@ begin
     R := TGpLayoutRect.Create(Values[0], Values[1], Values[2], Values[3]);
 end;
 
-function SvgViewportMapping(const Box: TGpBox; const R: TGpLayoutRect; W, H: Double): TGpMatrix;
+function SvgViewBoxMapping(const PAR: string; const R: TGpLayoutRect; W, H: Double): TGpMatrix;
 begin
   var SX := W / R.Width;
   var SY := H / R.Height;
-  var PAR := LowerCase(Trim(Box.Element.GetAttributeOrDefault('preserveAspectRatio', '')));
-  if PAR.StartsWith('defer ') then
-    PAR := Trim(Copy(PAR, 7, MaxInt));
+  var AlignmentText := LowerCase(Trim(PAR));
+  if AlignmentText.StartsWith('defer ') then
+    AlignmentText := Trim(Copy(AlignmentText, 7, MaxInt));
   var X := 0.0;
   var Y := 0.0;
-  if not PAR.StartsWith('none') then
+  if not AlignmentText.StartsWith('none') then
   begin
-    if PAR.EndsWith('slice') then
+    if AlignmentText.EndsWith('slice') then
       SX := Max(SX, SY)
     else
       SX := Min(SX, SY);
     SY := SX;
-    var Alignment := PAR.Split([' ', #9, #10, #13], TStringSplitOptions.ExcludeEmpty);
+    var Alignment := AlignmentText.Split([' ', #9, #10, #13], TStringSplitOptions.ExcludeEmpty);
     var Align := 'xmidymid';
     if (Length(Alignment) > 0) and (Length(Alignment[0]) = 8) then
       Align := Alignment[0];
@@ -4046,7 +4139,8 @@ type
 procedure LayoutSvgViewport(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double;
   const AParentMatrix: TGpMatrix; const ANested: Boolean = False;
   const AScrollX: Double = 0; const AScrollY: Double = 0; AMarkerBudget: PInteger = nil;
-  const ATransformBounds: PSvgTransformBounds = nil);
+  const ATransformBounds: PSvgTransformBounds = nil; const AResourceBasis: PSvgTransformBounds = nil;
+  const AImageAspectRatio: PString = nil);
 var
   ViewBox: array[0..3] of Double;
   HasVB: Boolean;
@@ -4063,7 +4157,11 @@ var
     Result.FStyle := Prototype.Style;
     Result.FElement := Prototype.Element;
     Result.FSourceNode := Prototype.SourceNode;
+    Result.FImageBytes := Prototype.FImageBytes;
     Result.FSvgMediaSize := Prototype.FSvgMediaSize;
+    Result.FSvgSheets := Prototype.FSvgSheets;
+    Result.FSvgUseViewport := Prototype.FSvgUseViewport;
+    Result.FSvgImageDocument := Prototype.FSvgImageDocument;
     Result.FSvgMarkerSlot := Prototype.FSvgMarkerSlot;
     for var Index := 0 to Prototype.ChildCount - 1 do
       Result.AttachSvgMarker(CloneMarker(Prototype.Child(Index)));
@@ -4098,7 +4196,7 @@ var
     begin
       if (R.Width = 0) or (R.Height = 0) then
         Exit;
-      Map := SvgViewportMapping(Template, R, W, H);
+      Map := SvgViewBoxMapping(El.GetAttributeOrDefault('preserveAspectRatio', ''), R, W, H);
     end
     else
       R := TGpLayoutRect.Create(0, 0, W, H);
@@ -4259,6 +4357,14 @@ var
       Result := SvgLength(AB, Text, ADefault, Basis);
     end;
 
+    function InstanceLength(const Name: string; Fallback, Basis: Double): Double;
+    begin
+      if not AB.FSvgUseViewport then
+        Exit(Fallback);
+      var Owner := AB.ParentBox;
+      Result := SvgLength(Owner, Owner.Style.GetPropertyValue(Name), Fallback, Basis);
+    end;
+
   begin
     if AB.IsSvgMarkerTemplate then
       Exit;
@@ -4271,10 +4377,13 @@ var
     Tag := ElemTagLower(AB.Element);
     if (AB.Element = nil) or (AB.Kind = gpBoxNone) then
       Exit;
-    if Tag = 'svg' then
+    if (Tag = 'svg') or AB.FSvgUseViewport then
     begin
-      LayoutSvgViewport(AB, LengthAttr('x', 0, 'x'), LengthAttr('y', 0, 'y'),
-        Max(0, LengthAttr('width', VBW, 'x')), Max(0, LengthAttr('height', VBH, 'y')), AAccum, True,
+      X := LengthAttr('x', 0, 'x');
+      Y := LengthAttr('y', 0, 'y');
+      LayoutSvgViewport(AB, X, Y,
+        Max(0, InstanceLength('width', LengthAttr('width', VBW, 'x'), VBW)),
+        Max(0, InstanceLength('height', LengthAttr('height', VBH, 'y'), VBH)), AAccum, True,
         0, 0, AMarkerBudget);
       AB.FRect := AB.FSvgClipRect;
       Exit;
@@ -4307,16 +4416,52 @@ var
     begin
       if Tag = 'use' then
         M := M * TGpMatrix.Translation(LengthAttr('x', 0, 'x'), LengthAttr('y', 0, 'y'));
-      if Tag = 'rect' then
+      if (Tag = 'rect') or (Tag = 'image') or (Tag = 'foreignobject') then
       begin
         X := LengthAttr('x', 0, 'x');
         Y := LengthAttr('y', 0, 'y');
         Wd := LengthAttr('width', 0, 'x');
         Ht := LengthAttr('height', 0, 'y');
+        if Tag = 'image' then
+        begin
+          Wd := LengthAttr('width', -1, 'x');
+          Ht := LengthAttr('height', -1, 'y');
+          var IW, IH: Double;
+          if AB.ChildCount > 0 then
+          begin
+            var Source := AB.Child(0);
+            IW := SvgLength(Source, Source.Style.GetPropertyValue('width'), SvgAutoWidth(Source, -1), -1);
+            var Ratio := SvgIntrinsicRatio(Source);
+            IH := 150;
+            if Ratio > 0 then
+              IH := IW / Ratio;
+            IH := SvgLength(Source, Source.Style.GetPropertyValue('height'), IH, -1);
+          end
+          else if not IntrinsicImageSize(AB, IW, IH) then
+          begin
+            IW := 0;
+            IH := 0;
+          end;
+          if (Wd < 0) and (Ht < 0) then
+          begin
+            Wd := IW;
+            Ht := IH;
+          end
+          else if (IW > 0) and (IH > 0) then
+          begin
+            if Wd < 0 then Wd := Ht * IW / IH;
+            if Ht < 0 then Ht := Wd * IH / IW;
+          end;
+        end;
         if (Wd > 0) and (Ht > 0) then
         begin
-          RX := LengthAttr('rx', -1, 'x');
-          RY := LengthAttr('ry', -1, 'y');
+          RX := 0;
+          RY := 0;
+          if Tag = 'rect' then
+          begin
+            RX := LengthAttr('rx', -1, 'x');
+            RY := LengthAttr('ry', -1, 'y');
+          end;
           if RX < 0 then RX := Max(0, RY);
           if RY < 0 then RY := RX;
           RX := Min(RX, Wd / 2);
@@ -4421,6 +4566,35 @@ var
         WorldPts[I] := M.TransformPoint(LocalPts[I]);
       AB.FSvgPoints := WorldPts;
       AB.FRect := BoundsOf(WorldPts);
+      if (Tag = 'foreignobject') or (Tag = 'image') then
+      begin
+        AB.FSvgHitBounds := AB.FRect;
+        if Tag = 'foreignobject' then
+        begin
+          if (AB.ChildCount > 0) and M.TryInverse(AB.FSvgClip.ToLocal) then
+          begin
+            AB.FSvgClip.Rect := AB.FSvgLocalBounds;
+            AB.FSvgClip.Axes := [gpScrollHorizontal, gpScrollVertical];
+            var Region := AB.FSvgLocalBounds;
+            LayoutBoxInternal(AB.Child(0), Region.Width, Region.Left, Region.Top, Region.Width,
+              Region.Height, True, True, False, Region.Height);
+          end;
+        end
+        else if AB.ChildCount > 0 then
+        begin
+          var Region := AB.FSvgLocalBounds;
+          var Source := AB.Child(0);
+          var AspectRatio := AB.Element.GetAttributeOrDefault('preserveAspectRatio', '');
+          if LowerCase(Trim(AspectRatio)).StartsWith('defer ') then
+            AspectRatio := Source.Element.GetAttributeOrDefault('preserveAspectRatio',
+              Trim(Copy(Trim(AspectRatio), 7, MaxInt)));
+          LayoutSvgViewport(Source, 0, 0, Region.Width, Region.Height,
+            M * TGpMatrix.Translation(Region.Left, Region.Top), True, 0, 0, AMarkerBudget,
+            nil, nil, @AspectRatio);
+          Source.FRect := Source.FSvgClipRect;
+        end;
+        Exit;
+      end;
       var Basis := Hypot(VBW, VBH) / Sqrt(2);
       var StrokeWidth := SvgLength(AB, AB.Style.GetPropertyValue('stroke-width'), 1, Basis);
       BuildSvgStroke(AB, LocalPts, Closed, StrokeWidth, Basis);
@@ -4495,7 +4669,14 @@ begin
   ViewBox[2] := AContentW;
   ViewBox[3] := Max(ADefiniteH, 0);
   HasVB := False;
-  if El <> nil then
+  if AResourceBasis <> nil then
+  begin
+    ViewBox[0] := AResourceBasis^.Left;
+    ViewBox[1] := AResourceBasis^.Top;
+    ViewBox[2] := AResourceBasis^.Width;
+    ViewBox[3] := AResourceBasis^.Height;
+  end
+  else if El <> nil then
   begin
     var R: TGpLayoutRect;
     HasVB := SvgViewBox(El, R);
@@ -4509,7 +4690,7 @@ begin
   end;
   VBW := ViewBox[2];
   VBH := ViewBox[3];
-  if not HasVB then
+  if not HasVB and (AResourceBasis = nil) then
   begin
     VBW := AContentW;
     VBH := ADefiniteH;
@@ -4552,10 +4733,38 @@ begin
     TransformMatrix.TransformPoint(TGpPointF.Create(AContentX + AContentW, AContentY + ContentH))]);
   RootMatrix := TransformMatrix * TGpMatrix.Translation(AContentX - AScrollX, AContentY - AScrollY);
   if HasVB then
-    RootMatrix := RootMatrix * SvgViewportMapping(ABox, TGpLayoutRect.Create(ViewBox[0], ViewBox[1], VBW, VBH),
-      AContentW, ContentH);
+  begin
+    var AspectRatio := El.GetAttributeOrDefault('preserveAspectRatio', '');
+    if AImageAspectRatio <> nil then
+      AspectRatio := AImageAspectRatio^;
+    RootMatrix := RootMatrix * SvgViewBoxMapping(AspectRatio,
+      TGpLayoutRect.Create(ViewBox[0], ViewBox[1], VBW, VBH), AContentW, ContentH);
+  end;
   for CI := 0 to ABox.ChildCount - 1 do
     WalkShape(ABox.Child(CI), RootMatrix);
+end;
+
+procedure LayoutPositioned(const ARoot: TGpBox; const AViewport: TGpLayoutRect;
+  const AScrollX, AScrollY: Double; const AOverflowBody: TGpElement); forward;
+
+class function TGpLayout.BuildSvgPatternContent(const AOwner: TGpBox; const AContent: TGpElement;
+  const ABasis: TGpLayoutRect; const AToTile: TGpMatrix): TGpBox;
+begin
+  var Media := TGpCss.DefaultMediaContext;
+  Media.Width := AOwner.FSvgMediaSize.X;
+  Media.Height := AOwner.FSvgMediaSize.Y;
+  var Parent := AContent.ParentElement;
+  var Style := TGpStyle.ComputedStyleCtx(Parent, AOwner.SvgSheets, Media);
+  var Tree := TGpStyledTree.BuildInternal(AContent, AOwner.SvgSheets, Media, Style, Parent <> nil,
+    AOwner.FSvgImageDocument);
+  try
+    Result := TGpBox.BuildFrom(Tree);
+    var Basis := ABasis;
+    LayoutSvgViewport(Result, 0, 0, 1, 1, AToTile, True, 0, 0, nil, nil, @Basis);
+    LayoutPositioned(Result, ABasis, 0, 0, nil);
+  finally
+    Tree.Free;
+  end;
 end;
 
 function IsBorderBox(const AStyle: TGpComputedStyle): Boolean; forward;
@@ -5977,7 +6186,7 @@ end;
 
 function EstablishesFixedBlock(const ABox: TGpBox): Boolean;
 begin
-  if (ABox.Element = nil) or (ABox.Kind in [gpBoxInline, gpBoxMarker]) then
+  if ABox.Kind in [gpBoxInline, gpBoxMarker] then
     Exit(False);
   var Transform := StyleLowerOf(ABox.Style, 'transform');
   if (Transform <> '') and (Transform <> 'none') then
@@ -6045,7 +6254,9 @@ begin
     Exit;
   ABox.FRect := ABox.FRect.Offset(AX, AY);
   ABox.FSvgHitBounds := ABox.FSvgHitBounds.Offset(AX, AY);
-  if IsSvgViewportElement(ABox.Element) or ABox.IsSvgMarkerInstance then
+  var ForeignObject := SameText(ElemTagLower(ABox.Element), 'foreignobject');
+  if IsSvgViewportElement(ABox.Element) or ABox.FSvgUseViewport or ABox.IsSvgMarkerInstance or
+    ForeignObject then
   begin
     ABox.FSvgClipRect := ABox.FSvgClipRect.Offset(AX, AY);
     ABox.FSvgClip.ToLocal := ABox.FSvgClip.ToLocal * TGpMatrix.Translation(-AX, -AY);
@@ -6055,6 +6266,13 @@ begin
       TGpMatrix.Translation(-AX, -AY);
   if Length(ABox.FSvgPoints) > 0 then
     ABox.FSvgMatrix := TGpMatrix.Translation(AX, AY) * ABox.FSvgMatrix;
+  if ForeignObject then
+  begin
+    ABox.FSvgLocalBounds := ABox.FSvgLocalBounds.Offset(AX, AY);
+    ABox.FSvgClip.Rect := ABox.FSvgClip.Rect.Offset(AX, AY);
+    ABox.FSvgClip.ToLocal := TGpMatrix.Translation(AX, AY) * ABox.FSvgClip.ToLocal;
+    ABox.FSvgMatrix := ABox.FSvgMatrix * TGpMatrix.Translation(-AX, -AY);
+  end;
   ABox.FContentRect := ABox.FContentRect.Offset(AX, AY);
   if IsFrameElement(ABox.Element) then
     ABox.FFrameRect := ABox.FFrameRect.Offset(AX, AY);
@@ -8175,7 +8393,8 @@ var
       if Length(AChild.FSvgPoints) > 0 then
         AChild.FSvgMatrix := TGpMatrix.Translation(Columns[StartCol].DX, Columns[StartCol].DY) *
           AChild.FSvgMatrix;
-      if IsSvgViewportElement(AChild.Element) or AChild.IsSvgMarkerInstance then
+      if IsSvgViewportElement(AChild.Element) or AChild.FSvgUseViewport or AChild.IsSvgMarkerInstance or
+        SameText(ElemTagLower(AChild.Element), 'foreignobject') then
       begin
         AChild.FSvgClipRect := AChild.FSvgClipRect.Offset(Columns[StartCol].DX, Columns[StartCol].DY);
         AChild.FSvgClip.ToLocal := AChild.FSvgClip.ToLocal *

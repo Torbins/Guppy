@@ -325,6 +325,70 @@ begin
   end;
 end;
 
+procedure CheckSvgResources;
+const
+  SvgNs = ' xmlns="http://www.w3.org/2000/svg"';
+  Markup = '<!doctype html><body style="margin:0"><svg width="110" height="20">' +
+    '<rect id="target" width="1" height="1" fill="black"/>' +
+    '<use href="art.svg#tile" x="5" width="15" height="15"/>' +
+    '<use href="art.svg#tile" x="25" width="15" height="15"/>' +
+    '<image href="art.svg" x="45" width="15" height="15"/>' +
+    '<image href="color.png" x="65" width="15" height="15"/>' +
+    '<use href="art.svg#cycle" x="85"/><use href="missing.svg#tile" x="90"/>' +
+    '<image href="missing.png" x="95" width="10" height="10"/></svg>';
+var
+  Browser: TGpBrowser;
+  Canvas: TGpCanvas;
+  Stream: TFileStream;
+begin
+  var Dir := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName);
+  TDirectory.CreateDirectory(Dir);
+  var Art := TPath.Combine(Dir, 'art.svg');
+  var Other := TPath.Combine(Dir, 'other.svg');
+  var Png := TPath.Combine(Dir, 'color.png');
+  var Base := 'file:///' + StringReplace(TPath.Combine(Dir, 'index.html'), '\', '/', [rfReplaceAll]);
+  try
+    TFile.WriteAllText(Art, '<svg' + SvgNs + ' viewBox="0 0 10 10">' +
+      '<style>rect {fill:lime}</style><defs><rect id="target" width="10" height="10"/>' +
+      '<symbol id="tile" viewBox="0 0 10 10"><use href="#target"/></symbol>' +
+      '<g id="cycle"><use href="other.svg#cycle"/></g></defs><use href="#target"/></svg>');
+    TFile.WriteAllText(Other, '<svg' + SvgNs + '><g id="cycle"><use href="art.svg#cycle"/></g></svg>');
+    var Image := TGpCanvas.Create(3, 1, TGpRgba.Create(255, 0, 0)).ToPNG;
+    Stream := TFileStream.Create(Png, fmCreate);
+    try
+      Stream.WriteBuffer(Image[1], Length(Image));
+    finally
+      Stream.Free;
+    end;
+    Browser := TGpBrowser.Create(nil, 120, 40);
+    try
+      Check(Browser.LoadHTML(Markup, Base), 'load external SVG resources');
+      Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 120, 40, TGpRgba.Create(255, 255, 255));
+      for var X in [10, 30, 50] do
+        Check((Canvas.Pixel(X, 7).R = 0) and (Canvas.Pixel(X, 7).G = 255),
+          Format('external scoped SVG instance at %d', [X]));
+      Check((Canvas.Pixel(70, 7).G = 0) and (Canvas.Pixel(70, 2).G = 255),
+        'external raster image uses meet sizing');
+      var Missing := Canvas.Pixel(95, 7);
+      Check((Missing.R = 255) and (Missing.G = 255) and (Missing.B = 255),
+        Format('missing and cyclic references paint nothing (%d,%d,%d)', [Missing.R, Missing.G, Missing.B]));
+      Browser.AllowLocalFileAccess := False;
+      Check(Browser.LoadHTML(Markup, Base), 'load SVG with local resources denied');
+      Canvas := TGpRendererSoft.Render(Browser.BuildDisplayList, 120, 40, TGpRgba.Create(255, 255, 255));
+      for var X in [10, 30, 50, 70] do
+        Check((Canvas.Pixel(X, 7).R = 255) and (Canvas.Pixel(X, 7).G = 255),
+          'SVG resources respect local file access policy');
+    finally
+      Browser.Free;
+    end;
+  finally
+    DeleteFile(Png);
+    DeleteFile(Other);
+    DeleteFile(Art);
+    RemoveDir(Dir);
+  end;
+end;
+
 procedure CheckViewportScrolling;
 const
   TallMarkup = '<style>body { margin: 0; }</style>' +
@@ -843,7 +907,8 @@ begin
     end;
 
     CheckNamedFrame(Loader);
-    CheckLocalImages;
+  CheckLocalImages;
+  CheckSvgResources;
     CheckViewportScrolling;
     CheckWheelRouting;
     CheckWindowHandlerWiring(Loader);

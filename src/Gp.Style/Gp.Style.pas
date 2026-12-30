@@ -1621,7 +1621,8 @@ begin
       SvgDeclaredTransformOrigin := BaseMap.ContainsKey('transform-origin');
       if not BaseMap.ContainsKey('opacity') and AElement.GetAttribute('opacity', Value) then
         BaseMap.Add('opacity', Trim(Value));
-      if SameText(AElement.LocalName, 'svg') or SameText(AElement.LocalName, 'marker') then
+      if SameText(AElement.LocalName, 'svg') or SameText(AElement.LocalName, 'marker') or
+        SameText(AElement.LocalName, 'symbol') or SameText(AElement.LocalName, 'foreignObject') then
       begin
         if not AElement.GetAttribute('overflow', Value) then
         begin

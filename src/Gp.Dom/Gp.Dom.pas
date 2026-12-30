@@ -1751,6 +1751,8 @@ type
     FCachedSheetSources: TArray<string>;
     FImportResolver: TGpImportResolver; // nil = @import unresolved (30.b)
     FImageResources: TDictionary<string, TBytes>;
+    FSvgResources: TObjectDictionary<string, TGpDocument>;
+    FSvgResourceOwner: TGpDocument;
     // W1
     FImplementation: TGpDOMImplementation; // owned, lazy
     FCollections: array[0..7] of TGpHTMLCollection; // owned, lazy (images..applets)
@@ -1821,6 +1823,8 @@ type
     // Encoded image subresources, keyed by their resolved request URL.
     // A nil body records a failed request. Callers treat the bytes as read-only.
     function TryGetImageResource(const AUrl: string; out ABytes: TBytes): Boolean;
+    function TryGetSvgResource(const AUrl: string; out ADocument: TGpDocument): Boolean;
+    procedure StoreSvgResource(const AUrl: string; ADocument: TGpDocument);
     procedure StoreImageResource(const AUrl: string; const ABytes: TBytes);
     { Parser-facing: called by the tree builder when parsing finishes.
       DocumentElement/Title/Head/Body are computed live, so this is a no-op. }
@@ -2405,6 +2409,9 @@ procedure GpSetDocumentImportResolver(ADocument: TGpDocument; const AResolver: T
 procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
 function GpElementSheetText(AElement: TGpElement): string;
 function GpElementSheetLoaded(AElement: TGpElement): Boolean;
+function GpSvgHref(const AElement: TGpElement): string;
+function GpSvgResourceUrl(const AElement: TGpElement; const AHref: string; out AId: string): string;
+function GpSvgReference(const AElement: TGpElement; const AHref: string): TGpElement;
 // Viewport hooks + layout-synced scroll metrics (52).
 procedure GpSetDocumentViewportHooks(ADocument: TGpDocument;
   const AScrollIntoView: TGpScrollIntoViewHook;
@@ -8615,12 +8622,13 @@ var
 begin
   if ANode = nil then
     Exit;
-  if IsHTMLSheetElement(ANode) then
+  if IsHTMLSheetElement(ANode) or ((ANode is TGpElement) and
+    (ANode.NamespaceURI = 'http://www.w3.org/2000/svg') and (TGpElement(ANode).LocalName = 'style')) then
   begin
     El := TGpElement(ANode);
     // <style> sheets and loaded <link rel=stylesheet> sheets (50), in
     // document order. Unloaded/disabled/alternate links are not applied.
-    if SameText(ANode.Name, 'style') or
+    if SameText(El.LocalName, 'style') or
        ((SameText(ANode.Name, 'link') and GpElementSheetLoaded(El) and
         (El.GetAttributeOrDefault('href', '') <> '') and
         RelHasToken(El.GetAttributeOrDefault('rel', ''), 'stylesheet') and
@@ -10165,6 +10173,7 @@ begin
   FCachedSheetElements := nil;
   FCachedSheetSources := nil;
   FImageResources.Free;
+  FSvgResources.Free;
   inherited Destroy;
 end;
 
@@ -10206,6 +10215,111 @@ begin
           SignalSlot(Slot);
         end;
       end;
+end;
+
+function GpSvgHref(const AElement: TGpElement): string;
+begin
+  if not AElement.GetAttribute('href', Result) then
+    Result := AElement.GetAttributeNS('http://www.w3.org/1999/xlink', 'href');
+  Result := Trim(Result);
+end;
+
+function GpSvgResourceUrl(const AElement: TGpElement; const AHref: string; out AId: string): string;
+begin
+  Result := '';
+  AId := '';
+  if AHref.StartsWith('#') then
+  begin
+    AId := TGpPercent.Decode(Copy(AHref, 2, MaxInt));
+    Exit;
+  end;
+  if AHref = '' then
+    Exit;
+  var Base, Url: TGpUrl;
+  if not TGpUrl.TryParse(AHref, Url) and
+    not (TGpUrl.TryParse(AElement.BaseURI, Base) and TGpUrl.TryResolve(Base, AHref, Url)) then
+    Exit;
+  AId := Url.FragmentDecoded;
+  Result := Url.Serialize;
+  if Url.HasFragment then
+    SetLength(Result, Length(Result) - Length(Url.Fragment) - 1);
+end;
+
+function GpSvgReference(const AElement: TGpElement; const AHref: string): TGpElement;
+begin
+  Result := nil;
+  var Doc := AElement.OwnerDocument;
+  if Doc = nil then
+    Exit;
+  var Id: string;
+  var Url := GpSvgResourceUrl(AElement, AHref, Id);
+  if Url = '' then
+  begin
+    if AHref.StartsWith('#') and (Id <> '') then
+      Result := FindById(AElement.GetRootNode, Id);
+    Exit;
+  end;
+  var Current := Doc.URL.Split(['#'], 2)[0];
+  if Url = Current then
+  begin
+    if Id <> '' then
+      Result := FindById(AElement.GetRootNode, Id);
+    Exit;
+  end;
+  if (AElement.LocalName <> 'use') and (AElement.LocalName <> 'image') then
+    Exit;
+  var External: TGpDocument;
+  if Doc.TryGetSvgResource(Url, External) and (External <> nil) then
+  begin
+    if AElement.LocalName = 'use' then
+    begin
+      var Owner, Requested, FinalUrl: TGpUrl;
+      if not TGpUrl.TryParse(Current, Owner) or not TGpUrl.TryParse(Url, Requested) or
+        not TGpUrl.TryParse(External.URL, FinalUrl) or
+        not ((Owner.IsFile and Requested.IsFile and FinalUrl.IsFile) or
+        ((Owner.IsHttp or Owner.IsHttps) and (Owner.OriginString = Requested.OriginString) and
+        (Owner.OriginString = FinalUrl.OriginString))) then
+        Exit;
+    end;
+    if Id = '' then
+      Result := External.DocumentElement
+    else
+      Result := External.GetElementById(Id);
+  end;
+end;
+
+function TGpDocument.TryGetSvgResource(const AUrl: string; out ADocument: TGpDocument): Boolean;
+begin
+  if FSvgResourceOwner <> nil then
+    Exit(FSvgResourceOwner.TryGetSvgResource(AUrl, ADocument));
+  ADocument := nil;
+  Result := (FSvgResources <> nil) and FSvgResources.TryGetValue(AUrl, ADocument);
+end;
+
+procedure TGpDocument.StoreSvgResource(const AUrl: string; ADocument: TGpDocument);
+begin
+  if FSvgResourceOwner <> nil then
+  begin
+    FSvgResourceOwner.StoreSvgResource(AUrl, ADocument);
+    Exit;
+  end;
+  if FSvgResources = nil then
+    FSvgResources := TObjectDictionary<string, TGpDocument>.Create([doOwnsValues]);
+  if ADocument <> nil then
+    ADocument.FSvgResourceOwner := Self;
+  var Existing: TGpDocument;
+  if FSvgResources.TryGetValue(AUrl, Existing) then
+  begin
+    if Existing = ADocument then
+      Exit;
+    if Existing <> nil then
+    begin
+      ADocument.Free;
+      Exit;
+    end;
+  end;
+  FSvgResources.AddOrSetValue(AUrl, ADocument);
+  BumpMutation;
 end;
 
 function TGpDocument.GetWindowTarget: TGpEventTarget;

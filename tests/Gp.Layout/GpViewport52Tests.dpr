@@ -501,5 +501,37 @@ begin
     Doc.Free;
   end;
 
+  Doc := TGpDocument.Parse('<!doctype html><body style="margin:0">' +
+    '<svg width="100" height="50" style="display:block"><defs>' +
+    '<symbol id="tile" viewBox="0 0 10 10"><rect width="20" height="10"/></symbol></defs>' +
+    '<use id="left" href="#tile" x="5" y="5" width="10" height="10"/>' +
+    '<use id="right" href="#tile" x="25" y="5" width="10" height="10"/>' +
+    '<foreignObject x="4" y="12" width="10" height="10" transform="scale(2)">' +
+    '<div id="inside" style="width:20px;height:10px"></div></foreignObject></svg>' +
+    '<div id="host"></div>');
+  try
+    VP := TGpViewport.Create(100, 80);
+    try
+      VP.AttachToDocument(Doc);
+      Check(VP.ElementFromPoint(10, 10) = Doc.GetElementById('left'), '37j.2 first symbol hits its use');
+      Check(VP.ElementFromPoint(30, 10) = Doc.GetElementById('right'), '37j.2 second symbol hits its use');
+      Check(VP.ElementFromPoint(20, 10) <> Doc.GetElementById('left'), '37j.2 symbol clips overflow hits');
+      Check(VP.ElementFromPoint(14, 30) = Doc.GetElementById('inside'), '37j.2 transformed HTML hit');
+      Check(VP.ElementFromPoint(32, 30) <> Doc.GetElementById('inside'), '37j.2 foreignObject clips HTML hits');
+    finally
+      VP.Free;
+    end;
+    var Shadow := Doc.GetElementById('host').AttachShadow(gpShadowOpen);
+    var Scoped := Doc.CreateElementNS('http://www.w3.org/2000/svg', 'use');
+    Shadow.AppendChild(Scoped);
+    Check(GpSvgReference(Scoped, '#tile') = nil, '37j.2 fragments cannot escape the shadow root');
+    var Tile := Doc.CreateElementNS('http://www.w3.org/2000/svg', 'symbol');
+    Tile.SetAttribute('id', 'tile');
+    Shadow.AppendChild(Tile);
+    Check(GpSvgReference(Scoped, '#tile') = Tile, '37j.2 fragments resolve in the local tree scope');
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.

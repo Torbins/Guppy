@@ -576,21 +576,22 @@ begin
   var Finish := AGradient.EndPoint;
   if AGradient.Radial then
   begin
-    if AGradient.Radius <= 0 then
+    if AGradient.Radius <= AGradient.FocalRadius then
       Exit(AGradient.Stops[High(AGradient.Stops)].Color);
     var Focus := AGradient.FocusOffset;
     var FX := Focus.X;
     var FY := Focus.Y;
     var DX := P.X - Finish.X - FX;
     var DY := P.Y - Finish.Y - FY;
-    var A := Sqr(DX) + Sqr(DY);
-    T := 0;
-    if A > 0 then
-    begin
-      var B := FX * DX + FY * DY;
-      var C := Sqr(FX) + Sqr(FY) - Sqr(AGradient.Radius);
-      T := A / (Sqrt(Max(0, Sqr(B) - A * C)) - B);
-    end;
+    var RadiusDelta := AGradient.Radius - AGradient.FocalRadius;
+    var A := Sqr(RadiusDelta) - Sqr(FX) - Sqr(FY);
+    var B := AGradient.FocalRadius * RadiusDelta - FX * DX - FY * DY;
+    var C := Sqr(DX) + Sqr(DY) - Sqr(AGradient.FocalRadius);
+    var Root := Sqrt(Max(0, Sqr(B) + A * C));
+    if (B > 0) and (Root + B > 0) then
+      T := C / (Root + B)
+    else
+      T := (Root - B) / A;
   end
   else
   begin
@@ -623,6 +624,9 @@ begin
   end;
 end;
 
+function BilinearSample(const APixels: TArray<TGpRgba>; const AW, AH: Integer;
+  AX, AY: Double): TGpRgba; forward;
+
 procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
   const APixel: TGpSvgPixelSink);
 const
@@ -633,6 +637,32 @@ var
   FillCol, StrokeCol: TGpRgba;
   HasFill, HasStroke: Boolean;
   HalfStroke: Double;
+  Tile: TGpCanvas;
+  ImagePixels: TArray<TGpRgba>;
+  ImageW, ImageH: Integer;
+  ImageInverse: TGpMatrix;
+
+  function TextureColor(const P: TGpPointF): TGpRgba;
+  begin
+    var UV := AItem.SvgTextureInverse.TransformPoint(P);
+    if AItem.SvgRepeatTexture then
+    begin
+      UV.X := Frac(UV.X);
+      UV.Y := Frac(UV.Y);
+      if UV.X < 0 then UV.X := UV.X + 1;
+      if UV.Y < 0 then UV.Y := UV.Y + 1;
+    end;
+    if AItem.SvgScene <> nil then
+    begin
+      Result := Tile.Pixel(EnsureRange(Floor(UV.X * Tile.Width), 0, Tile.Width - 1),
+        EnsureRange(Floor(UV.Y * Tile.Height), 0, Tile.Height - 1));
+      Exit;
+    end;
+    UV := ImageInverse.TransformPoint(UV);
+    if (UV.X < 0) or (UV.Y < 0) or (UV.X >= ImageW) or (UV.Y >= ImageH) then
+      Exit(Default(TGpRgba));
+    Result := BilinearSample(ImagePixels, ImageW, ImageH, UV.X - 0.5, UV.Y - 0.5);
+  end;
 
   procedure Sample(const P: TGpPointF; out Filled, Stroked: Boolean);
   begin
@@ -677,11 +707,13 @@ var
   end;
 
   procedure PaintSampled(X, Y, Coverage: Integer; AColor: TGpRgba; const AOpacity: Double;
-    const AGradient: TGpSvgGradient);
+    const AGradient: TGpSvgGradient; ATexture: Boolean = False);
   begin
     if Coverage = 0 then
       Exit;
-    if Length(AGradient.Stops) > 0 then
+    if ATexture then
+      AColor := TextureColor(InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)))
+    else if Length(AGradient.Stops) > 0 then
       AColor := SvgGradientColor(AGradient, InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)));
     AColor.A := Round(AColor.A * AOpacity * Coverage / (Samples * Samples));
     if AColor.A <> 0 then
@@ -691,8 +723,24 @@ var
 begin
   FillCol := Default(TGpRgba);
   StrokeCol := Default(TGpRgba);
+  var HasTexture := (AItem.SvgScene <> nil) or (Length(AItem.ImageBytes) > 0);
+  if AItem.SvgScene <> nil then
+    Tile := TGpRendererSoft.Render(AItem.SvgScene.DisplayList, AItem.SvgScene.Width, AItem.SvgScene.Height,
+      TGpRgba.Create(0, 0, 0, 0))
+  else if HasTexture then
+  begin
+    if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, ImageW, ImageH, ImagePixels) then
+      Exit;
+    var Size := AItem.SvgTextureSize;
+    if (Size.X <= 0) or (Size.Y <= 0) or (ImageW <= 0) or (ImageH <= 0) then
+      Exit;
+    var Mapping := TGpMatrix.Scaling(1 / Size.X, 1 / Size.Y) *
+      SvgViewBoxMapping(AItem.ObjectFit, TGpRectF.Create(0, 0, ImageW, ImageH), Size.X, Size.Y);
+    if not Mapping.TryInverse(ImageInverse) then
+      Exit;
+  end;
   HasFill := (AItem.SvgFillOpacity > 0) and ((Length(AItem.SvgFillGradient.Stops) > 0) or
-    TGpColor.TryParseCssColorRgba(AItem.Color, FillCol));
+    HasTexture or TGpColor.TryParseCssColorRgba(AItem.Color, FillCol));
   HasStroke := (AItem.SvgStrokeWidth > 0) and (AItem.SvgStrokeOpacity > 0) and
     ((Length(AItem.SvgStrokeGradient.Stops) > 0) or TGpColor.TryParseCssColorRgba(AItem.StrokeColor, StrokeCol));
   if not (HasFill or HasStroke) or (Length(AItem.Points) < 2) then
@@ -752,7 +800,7 @@ begin
           if Stroked then Inc(StrokeCoverage);
         end;
       if HasFill then
-        PaintSampled(X, Y, FillCoverage, FillCol, AItem.SvgFillOpacity, AItem.SvgFillGradient);
+        PaintSampled(X, Y, FillCoverage, FillCol, AItem.SvgFillOpacity, AItem.SvgFillGradient, HasTexture);
       if HasStroke then
         PaintSampled(X, Y, StrokeCoverage, StrokeCol, AItem.SvgStrokeOpacity, AItem.SvgStrokeGradient);
     end;

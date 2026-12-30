@@ -189,6 +189,70 @@ begin
     (Canvas.Pixel(18, 6) = TGpRgba.Create(0, 0, 255)), 'SVG inline viewports occupy adjacent line atoms');
 end;
 
+procedure CheckSvgResources;
+const
+  Css = 'body{margin:0}';
+var
+  Canvas: TGpCanvas;
+  Pixel: TGpRgba;
+begin
+  CheckRefEq('symbol and svg viewport overrides and repeated instances',
+    '<svg width="100" height="30"><defs>' +
+    '<symbol id="s" viewBox="0 0 10 10" preserveAspectRatio="none"><rect width="10" height="10"/></symbol>' +
+    '<svg id="v" width="5" height="5" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' +
+    '</defs><use href="#s" x="5" y="2" width="20" height="10" fill="red"/>' +
+    '<use href="#s" x="30" width="10" height="20" fill="blue"/>' +
+    '<use href="#v" x="50" width="20" height="20" fill="lime"/>' +
+    '<use href="#missing"/><g id="cycle"><use href="#cycle"/></g></svg>', Css,
+    '<svg width="100" height="30"><rect x="5" y="2" width="20" height="10" fill="red"/>' +
+    '<rect x="30" width="10" height="20" fill="blue"/>' +
+    '<rect x="50" width="20" height="20" fill="lime"/></svg>', Css, 100, 30);
+
+  CheckRefEq('pattern inheritance, repeat, stroke and cyclic fallback',
+    '<svg width="50" height="20"><defs>' +
+    '<pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse" viewBox="0 0 10 10">' +
+    '<rect width="5" height="10" fill="red"/></pattern>' +
+    '<pattern id="link" href="#p" x="2"/><pattern id="loop" href="#loop"/>' +
+    '</defs><rect x="2" width="30" height="10" fill="url(#link)"/>' +
+    '<path d="M2 12H32" stroke="url(#link)" stroke-width="4"/>' +
+    '<rect x="35" width="10" height="10" fill="url(#loop) lime"/></svg>', Css,
+    '<svg width="50" height="20"><rect x="2" width="5" height="14" fill="red"/>' +
+    '<rect x="12" width="5" height="14" fill="red"/><rect x="22" width="5" height="14" fill="red"/>' +
+    '<rect x="35" width="10" height="10" fill="lime"/></svg>', Css, 50, 20);
+
+  CheckRefEq('foreignObject HTML layout and switch selection',
+    '<svg width="70" height="30"><foreignObject x="2" y="3" width="15" height="10" transform="translate(4 2)">' +
+    '<div style="background:blue;width:200%;height:100%"></div></foreignObject>' +
+    '<switch><rect requiredExtensions="urn:unsupported" width="70" height="30"/>' +
+    '<rect systemLanguage="fr" width="70" height="30"/>' +
+    '<rect systemLanguage="fr,en" requiredExtensions="http://www.w3.org/1999/xhtml" ' +
+    'x="30" width="10" height="10" fill="lime"/>' +
+    '<rect width="70" height="30"/></switch></svg>', Css,
+    '<svg width="70" height="30"><rect x="6" y="5" width="15" height="10" fill="blue"/>' +
+    '<rect x="30" width="10" height="10" fill="lime"/></svg>', Css, 70, 30);
+
+  CheckRefEq('foreignObject establishes the positioned containing block',
+    '<svg width="60" height="40"><foreignObject x="5" y="7" width="20" height="20" transform="scale(2)">' +
+    '<div style="position:absolute;left:2px;top:3px;width:4px;height:5px;background:#106080"></div>' +
+    '</foreignObject></svg>', Css,
+    '<svg width="60" height="40"><rect x="14" y="20" width="8" height="10" fill="#106080"/></svg>', Css, 60, 40);
+
+  CheckRefEq('pattern object units and translucent tile',
+    '<svg width="40" height="20"><defs><pattern id="p" width=".5" height="1" ' +
+    'patternContentUnits="objectBoundingBox"><rect width=".25" height="1" fill="#804020" opacity=".5"/>' +
+    '</pattern></defs><rect width="40" height="20" fill="url(#p)"/></svg>', Css,
+    '<svg width="40" height="20"><rect width="10" height="20" fill="#804020" opacity=".5"/>' +
+    '<rect x="20" width="10" height="20" fill="#804020" opacity=".5"/></svg>', Css, 40, 20);
+
+  Canvas := RenderHtml('<svg width="100" height="100"><defs><radialGradient id="f" fr="25%">' +
+    '<stop stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient></defs>' +
+    '<rect width="100" height="100" fill="url(#f)"/></svg>', Css, 100, 100);
+  Pixel := Canvas.Pixel(68, 50);
+  Check((Pixel.R = 255) and (Pixel.B = 0), 'fr keeps the initial circle solid');
+  Pixel := Canvas.Pixel(87, 50);
+  Check((Pixel.R in [126..129]) and (Pixel.B in [126..129]), 'fr interpolates between circles');
+end;
+
 procedure CheckSvgGeometry;
 const
   White: TGpRgba = (R: 255; G: 255; B: 255; A: 255);
@@ -294,6 +358,7 @@ begin
   Check(Grad.Pixel(97, 20).B > 200, 'reftest gradient right is blue-ish');
   CheckSvg;
   CheckSvgGeometry;
+  CheckSvgResources;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',
