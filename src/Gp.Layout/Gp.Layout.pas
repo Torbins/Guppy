@@ -66,8 +66,8 @@ type
     gpBoxReplaced,       // img/input/video/... (geometry is 37.c)
     gpBoxListItem,       // display:list-item (+ gpBoxMarker child)
     gpBoxMarker,         // ::marker-equivalent generated box (staged inside the list item)
-    gpBoxTableWrapper,   // display:table|inline-table (staged: stacks like block, 37.h)
-    gpBoxTable,          // display:table inner table box (staged mapping, 37.h)
+    gpBoxTableWrapper,   // outer table box, including captions
+    gpBoxTable,          // inner table grid
     gpBoxTableRowGroup,  // table-row-group/header/footer
     gpBoxTableRow,       // table-row
     gpBoxTableCell,      // table-cell (also table-caption containment target)
@@ -134,6 +134,7 @@ type
     FScrollLeft, FScrollTop: Double; // 37.g scroll offsets (applied at layout time)
     FSvgPoints: TArray<TGpPointF>; // 37.j transformed paint points for shape boxes
     class function SplitInlineBox(const ABox: TGpBox; const APool: TGpPool<TGpBox>): TArray<TGpBox>; static;
+    class procedure FixTableChildren(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
     class procedure ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGpBox>); static;
     class function BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox; static;
     class procedure AppendStyledBoxes(const AParent: TGpBox; const ATree: TGpStyledTree;
@@ -189,6 +190,7 @@ type
     function PositionContainingBlock: TGpBox;
     function IsClippedBy(const AClip: TGpBox): Boolean;
     function ScrollportRect: TGpLayoutRect;
+    function TableGrid: TGpBox;
     function OverflowFor(AAxis: TGpScrollAxis): string;
     function ScrollableAxes: TGpScrollAxes;
     function OverflowClipAxes: TGpScrollAxes;
@@ -217,7 +219,7 @@ type
 implementation
 
 uses
-  System.Generics.Collections, Gp.Dom.HtmlElements, Gp.Url;
+  System.Generics.Collections, System.Generics.Defaults, Gp.Dom.HtmlElements, Gp.Url;
 
 function ClipsAxis(const AOverflow: string): Boolean; inline;
 begin
@@ -454,6 +456,20 @@ begin
   Result := IsBlockLevelBoxKind(ABox.Kind) and not IsInlineAtomicContainer(ABox);
 end;
 
+function IsTablePart(const ABox: TGpBox): Boolean;
+begin
+  Result := (ABox.Kind in [gpBoxTableRowGroup, gpBoxTableRow, gpBoxTableCell,
+    gpBoxTableColumnGroup, gpBoxTableColumn]) or
+    ((ABox.Kind = gpBoxBlock) and SameText(ABox.Style.GetPropertyValue('display'), 'table-caption'));
+end;
+
+function TGpBox.TableGrid: TGpBox;
+begin
+  Result := nil;
+  if (ChildCount > 0) and (Child(0).Kind = gpBoxTable) then
+    Result := Child(0);
+end;
+
 function IsWhitespaceOnlyText(const S: string): Boolean;
 var
   I: Integer;
@@ -638,6 +654,150 @@ begin
   Result := Grouped;
 end;
 
+class procedure TGpBox.FixTableChildren(const ABox: TGpBox; const APool: TGpPool<TGpBox>);
+var
+  Run, Target: TGpBox;
+  Raw: TArray<TGpBox>;
+  IsTable, IsInternal: Boolean;
+  ColumnIndex: Integer;
+
+  function AnonymousBox(AKind: TGpBoxKind; AParent: TGpBox; AGridStyle: Boolean = False): TGpBox;
+  begin
+    Result := AcquireBox(APool);
+    Result.FKind := AKind;
+    var Items: TGpStyledPropertyList := nil;
+    for var Value in AParent.Style.Items do
+      if TGpStyle.IsInheritedProperty(Value.Name) or
+        (AGridStyle and (Value.Name.StartsWith('border-') or Value.Name.StartsWith('background-') or
+          (Value.Name = 'box-shadow'))) then
+        Items := Items + [Value];
+    if (AKind = gpBoxTableWrapper) and IsInlineLevelBoxKind(AParent.Kind) then
+    begin
+      var Display: TGpStyledProperty;
+      Display.Name := 'display';
+      Display.Value := 'inline-table';
+      Items := Items + [Display];
+    end;
+    Result.FStyle := TGpComputedStyle.Create(Items);
+    AParent.BaseAddChild(Result);
+  end;
+
+  procedure FinishRun;
+  begin
+    if Run <> nil then
+    begin
+      ApplyFixupTo(Run, APool);
+      Run := nil;
+    end;
+  end;
+
+  function RequiredWrapper(const AItem: TGpBox): TGpBoxKind;
+  begin
+    Result := gpBoxNone;
+    if AItem.Kind in [gpBoxAbsolute, gpBoxFixed] then
+      Exit;
+    case Target.Kind of
+      gpBoxTable:
+        if not (AItem.Kind in [gpBoxTableRow, gpBoxTableRowGroup, gpBoxTableColumn, gpBoxTableColumnGroup]) and
+          not ((AItem.Kind = gpBoxBlock) and IsTablePart(AItem)) then
+          Result := gpBoxTableRow;
+      gpBoxTableRowGroup:
+        if AItem.Kind <> gpBoxTableRow then
+          Result := gpBoxTableRow;
+      gpBoxTableRow:
+        if AItem.Kind <> gpBoxTableCell then
+          Result := gpBoxTableCell;
+    else
+      if IsTablePart(AItem) then
+        Result := gpBoxTableWrapper;
+    end;
+  end;
+
+begin
+  if ABox.Kind = gpBoxTableColumn then
+  begin
+    while ABox.ChildCount > 0 do
+    begin
+      var ChildBox := ABox.Child(0);
+      ABox.BaseRemoveChild(ChildBox);
+      ReleaseToPool(ChildBox, APool);
+    end;
+    Exit;
+  end;
+  if ABox.TableGrid <> nil then
+    Exit;
+  IsTable := (ABox.Kind = gpBoxTableWrapper) or
+    ((ABox.Kind in [gpBoxFloat, gpBoxAbsolute, gpBoxFixed]) and
+      (SameText(ABox.Style.GetPropertyValue('display'), 'table') or
+       SameText(ABox.Style.GetPropertyValue('display'), 'inline-table')));
+  IsInternal := ABox.Kind in [gpBoxTable, gpBoxTableRowGroup, gpBoxTableRow, gpBoxTableColumnGroup];
+  if not (IsTable or IsInternal) then
+  begin
+    var HasParts := False;
+    for var I := 0 to ABox.ChildCount - 1 do
+      HasParts := HasParts or IsTablePart(ABox.Child(I));
+    if not HasParts then
+      Exit;
+  end;
+  SetLength(Raw, ABox.ChildCount);
+  for var I := 0 to High(Raw) do
+  begin
+    Raw[I] := ABox.Child(0);
+    ABox.BaseRemoveChild(Raw[I]);
+  end;
+  Target := ABox;
+  if IsTable then
+    Target := AnonymousBox(gpBoxTable, ABox, True);
+  Run := nil;
+  ColumnIndex := 0;
+  for var I := 0 to High(Raw) do
+  begin
+    var Item := Raw[I];
+    var Ws := (Item.Kind = gpBoxInlineText) and IsWhitespaceOnlyText(Item.FText);
+    if Ws and
+      (((IsTable or IsInternal) and ((Run = nil) or (I = High(Raw)) or
+        (RequiredWrapper(Raw[I + 1]) = gpBoxNone))) or
+       (not (IsTable or IsInternal) and (Run <> nil) and (I < High(Raw)) and IsTablePart(Raw[I + 1]))) then
+    begin
+      ReleaseBox(APool, Item);
+      Continue;
+    end;
+    if ABox.Kind = gpBoxTableColumnGroup then
+    begin
+      if Item.Kind = gpBoxTableColumn then
+        ABox.BaseAddChild(Item)
+      else
+        ReleaseToPool(Item, APool);
+      Continue;
+    end;
+    if IsTable and (Item.Kind = gpBoxBlock) and SameText(Item.Style.GetPropertyValue('display'), 'table-caption') then
+    begin
+      FinishRun;
+      ABox.BaseAddChild(Item);
+      Continue;
+    end;
+    var WrapKind := RequiredWrapper(Item);
+    if WrapKind = gpBoxNone then
+    begin
+      FinishRun;
+      if (Target.Kind = gpBoxTable) and (Item.Kind in [gpBoxTableColumn, gpBoxTableColumnGroup]) then
+      begin
+        Target.BaseInsertChildAt(Item, ColumnIndex);
+        Inc(ColumnIndex);
+      end
+      else
+        Target.BaseAddChild(Item);
+    end
+    else
+    begin
+      if Run = nil then
+        Run := AnonymousBox(WrapKind, Target);
+      Run.BaseAddChild(Item);
+    end;
+  end;
+  FinishRun;
+end;
+
 class procedure TGpBox.ApplyFixupTo(const ABox: TGpBox; const APool: TGpPool<TGpBox>);
 // 36.a fix-up for block containers: (1) split inline boxes around
 // block-level children, (2) wrap maximal inline runs in anonymous
@@ -756,6 +916,9 @@ var
   end;
 
 begin
+  FixTableChildren(ABox, APool);
+  if ABox.TableGrid <> nil then
+    Exit;
   InheritedStyleReady := False;
   if IsFlexContainer(ABox) or IsGridContainer(ABox) then
   begin
@@ -3583,406 +3746,642 @@ begin
 end;
 
 function IsBorderBox(const AStyle: TGpComputedStyle): Boolean; forward;
+function SplitSpaceTopLevel(const S: string): TArray<string>; forward;
+procedure MoveBoxGeometry(const ABox: TGpBox; const AX, AY: Double); forward;
+function TextBaseline(const ABox: TGpBox; const ALast: Boolean; out APosition: Double): Boolean; forward;
 
-// ---------- 37.h tables (staged auto + fixed) ----------
+// ---------- 37.h tables ----------
 
-function LayoutTableChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double): Double;
-
-  function CellOuterPrefW(const ACell: TGpBox): Double;
-  var
-    S: TGpComputedStyle;
-    DW: Double;
-    I: Integer;
-    ChildBox: TGpBox;
-    ChildPref, Best: Double;
-  begin
-    S := ACell.Style;
-    DW := WidthPx(S, 'width', AContentW, -1);
-    if DW >= 0 then
-    begin
-      // DW is the declared width (content-box: add edges; border-box: as-is)
-      Result := DW + HEdges(S);
-      if AsciiLower(Trim(S.GetPropertyValue('box-sizing'))) = 'border-box' then
-        Result := DW;
-      Exit;
-    end;
-    Best := 0;
-    for I := 0 to ACell.ChildCount - 1 do
-    begin
-      ChildBox := ACell.Child(I);
-      ChildPref := WidthPx(ChildBox.Style, 'width', AContentW, -1);
-      if ChildPref < 0 then
-      begin
-        if ChildBox.Kind = gpBoxInlineText then
-          ChildPref := Length(ChildBox.FText) * 0.5 * FontSizeOf(ChildBox.Style)
-        else
-          ChildPref := 0;
-      end;
-      ChildPref := ChildPref + HEdges(ChildBox.Style);
-      if ChildPref > Best then
-        Best := ChildPref;
-    end;
-    Result := Best + HEdges(S);
+type
+  TGpTableTrack = record
+    Percent: Double;
+    Specified: Boolean;
   end;
 
+  TGpTableCell = record
+    Box: TGpBox;
+    Column, Row, ColSpan, RowSpan: Integer;
+    MinHeight, Baseline: Double;
+  end;
+
+  TGpTableColumnRun = record
+    Box, Group: TGpBox;
+    First, Count: Integer;
+  end;
+
+  TGpTableWidths = record
+    Minimum, Preferred, Used, FixedBasis: Double;
+  end;
+
+function TableSpan(const ABox: TGpBox; const AName: string; ALimit: Integer; AAllowZero: Boolean = False): Integer;
+begin
+  Result := 1;
+  if ABox.Element = nil then
+    Exit;
+  var Value := Trim(ABox.Element.GetAttributeOrDefault(AName, ''));
+  var I := 1;
+  if Value.StartsWith('+') then
+    Inc(I);
+  if (I > Length(Value)) or not CharInSet(Value[I], ['0'..'9']) then
+    Exit;
+  var N := 0;
+  while (I <= Length(Value)) and CharInSet(Value[I], ['0'..'9']) do
+  begin
+    N := Min(ALimit, N * 10 + Ord(Value[I]) - Ord('0'));
+    Inc(I);
+  end;
+  if (N > 0) or AAllowZero then
+    Result := N;
+end;
+
+function TableCellHorizontalEdges(const AStyle: TGpComputedStyle): Double;
+begin
+  Result := HEdges(AStyle) - PxVal(AStyle, 'margin-left', 0) - PxVal(AStyle, 'margin-right', 0);
+end;
+
+function TableCellVerticalEdges(const AStyle: TGpComputedStyle): Double;
+begin
+  Result := VEdges(AStyle) - PxVal(AStyle, 'margin-top', 0) - PxVal(AStyle, 'margin-bottom', 0);
+end;
+
+function LayoutTableChildren(const ABox: TGpBox; const AContentX, AContentY, AContentW, ADefiniteH: Double;
+  const AWidthOnly, AAutoWidth, AFixed: Boolean; out AWidths: TGpTableWidths;
+  const AFixedBasis: Double = -1): Double;
 var
-  RowCells: TArray<TArray<TGpBox>>;
-  RowBoxes: TArray<TGpBox>;
-  Captions: TArray<TGpBox>;
+  Grid: TGpBox;
+  Rows, Groups, Captions: TArray<TGpBox>;
+  GroupEnds, ColumnEnds: TArray<Integer>;
+  Cells: TArray<TGpTableCell>;
+  ColumnRuns: TArray<TGpTableColumnRun>;
+  Tracks: TArray<TGpTableTrack>;
+  RowY, ColX, RowH, RowBaselines: TArray<Double>;
   I, J, K: Integer;
-  ChildBox, RowBox: TGpBox;
-  PlainCells: TArray<TGpBox>;
-  ColCount, RowCount: Integer;
-  CellCol, CellRow, CellColSpan, CellRowSpan: TArray<Integer>;
-  CellFlat: TArray<TGpBox>;
-  Occupied: TArray<TArray<Boolean>>;
   ColW: TArray<Double>;
-  ColKnown: TArray<Boolean>;
-  BS: Double;
-  FixedLayout: Boolean;
-  AvailCols, SumW: Double;
-  Y: Double;
-  RowH: TArray<Double>;
-  R: TGpLayoutRect;
-  CellW, CellX, ContentCellW: Double;
-  SpanH: Double;
+  ColCount, DeclaredColumns, CellCount: Integer;
+  GapX, GapY, SpacingW, SpacingH, Y, GridTop, Available: Double;
 
-  procedure EnsureOccupied(const AR, AC: Integer);
+  procedure CollectRows(AGroup: TGpBox);
   begin
-    while Length(Occupied) <= AR do
-    begin
-      SetLength(Occupied, Length(Occupied) + 1);
-      SetLength(Occupied[High(Occupied)], 1024);
-    end;
-    if AC >= Length(Occupied[AR]) then
-      SetLength(Occupied[AR], AC + 1);
+    var First := Length(Rows);
+    for var Index := 0 to AGroup.ChildCount - 1 do
+      if AGroup.Child(Index).Kind = gpBoxTableRow then
+        Rows := Rows + [AGroup.Child(Index)];
+    SetLength(GroupEnds, Length(Rows));
+    for var Index := First to High(Rows) do
+      GroupEnds[Index] := Length(Rows);
   end;
 
-  function CellsFree(const AR, AC, ARSpan, ACSpan: Integer): Boolean;
-  var
-    DI, DJ: Integer;
+  procedure AddColumns(AColumn, AGroup: TGpBox);
   begin
-    Result := True;
-    for DI := AR to AR + ARSpan - 1 do
-    begin
-      if DI >= Length(Occupied) then
-        Break;
-      for DJ := AC to AC + ACSpan - 1 do
-        if (DJ < Length(Occupied[DI])) and Occupied[DI][DJ] then
-          Exit(False);
-    end;
+    var Entry: TGpTableColumnRun;
+    Entry.Box := AColumn;
+    Entry.Group := AGroup;
+    Entry.First := DeclaredColumns;
+    Entry.Count := TableSpan(AColumn, 'span', 1000);
+    Inc(DeclaredColumns, Entry.Count);
+    ColumnRuns := ColumnRuns + [Entry];
   end;
 
-  procedure OccupyCells(const AR, AC, ARSpan, ACSpan: Integer);
-  var
-    DI, DJ: Integer;
+  function ColumnWidth(AColumn, AGroup: TGpBox; const ABasis: Double): Double;
   begin
-    EnsureOccupied(AR + ARSpan - 1, AC + ACSpan - 1);
-    for DI := AR to AR + ARSpan - 1 do
-    begin
-      EnsureOccupied(DI, AC + ACSpan - 1);
-      for DJ := AC to AC + ACSpan - 1 do
-        Occupied[DI][DJ] := True;
-    end;
+    Result := WidthPx(AColumn.Style, 'width', ABasis, -1);
+    if (Result < 0) and (AGroup <> nil) and (AGroup <> AColumn) then
+      Result := WidthPx(AGroup.Style, 'width', ABasis, -1);
   end;
 
-  function SpanAttr(const ACell: TGpBox; const AName: string): Integer;
-  var
-    V: string;
-    Code: Integer;
-    N: Double;
+  function HasPercent(AB: TGpBox): Boolean;
   begin
-    Result := 1;
-    if (ACell.Element <> nil) and ACell.Element.GetAttribute(AName, V) then
+    Result := (AB <> nil) and (Pos('%', AB.Style.GetPropertyValue('width')) > 0);
+  end;
+
+  function SpanSize(const ASizes: TArray<Double>; AStart, ACount: Integer; AGap: Double): Double;
+  begin
+    Result := AGap * Max(0, ACount - 1);
+    for var Index := AStart to AStart + ACount - 1 do
+      Result := Result + ASizes[Index];
+  end;
+
+  procedure GrowSpan(var ASizes: TArray<Double>; AStart, ACount: Integer; ATarget: Double);
+  begin
+    var Extra := ATarget - SpanSize(ASizes, AStart, ACount, 0);
+    if Extra > 0 then
+      for var Index := AStart to AStart + ACount - 1 do
+        ASizes[Index] := ASizes[Index] + Extra / ACount;
+  end;
+
+  function CellsBySpan(AColumns: Boolean): TArray<Integer>;
+  begin
+    SetLength(Result, Length(Cells));
+    for var Index := 0 to High(Result) do
+      Result[Index] := Index;
+    TArray.Sort<Integer>(Result, TComparer<Integer>.Construct(
+      function(const L, R: Integer): Integer
+      begin
+        if AColumns then
+          Result := Cells[L].ColSpan - Cells[R].ColSpan
+        else
+          Result := Cells[L].RowSpan - Cells[R].RowSpan;
+        if Result = 0 then
+          Result := L - R;
+      end));
+  end;
+
+  procedure MeasureAutoWidths(out AMinimum, APreferred: TArray<Double>);
+  begin
+    SetLength(AMinimum, ColCount);
+    SetLength(APreferred, ColCount);
+    for var Run in ColumnRuns do
     begin
-      Val(Trim(V), N, Code);
-      if (Code = 0) and (N >= 1) then
-        Result := Trunc(N);
+      var Width := ColumnWidth(Run.Box, Run.Group, 0);
+      for var Index := Run.First to Run.First + Run.Count - 1 do
+        if HasPercent(Run.Box) or ((WidthPx(Run.Box.Style, 'width', 0, -1) < 0) and HasPercent(Run.Group)) then
+          Tracks[Index].Percent := Max(0, ColumnWidth(Run.Box, Run.Group, 1) - Width)
+        else if Width >= 0 then
+        begin
+          Tracks[Index].Specified := True;
+          AMinimum[Index] := Width;
+          APreferred[Index] := Width;
+        end;
     end;
+    // Single-track constraints come first; wider spans only add a deficit.
+    for var Index in CellsBySpan(True) do
+    begin
+      var Cell := Cells[Index];
+      var S := Cell.Box.Style;
+      var MinW, MaxW: Double;
+      IntrinsicWidths(Cell.Box, MinW, MaxW, True);
+      var Edges := TableCellHorizontalEdges(S);
+      var Declared := WidthPx(S, 'width', 0, -1);
+      if HasPercent(Cell.Box) then
+      begin
+        var Percent := Max(0, WidthPx(S, 'width', 1, 0) - Declared);
+        if Cell.ColSpan = 1 then
+          Tracks[Cell.Column].Percent := Max(Tracks[Cell.Column].Percent, Percent)
+        else
+        begin
+          var Unset := 0;
+          for var Track := Cell.Column to Cell.Column + Cell.ColSpan - 1 do
+          begin
+            Percent := Percent - Tracks[Track].Percent;
+            if Tracks[Track].Percent = 0 then
+              Inc(Unset);
+          end;
+          if (Percent > 0) and (Unset > 0) then
+            for var Track := Cell.Column to Cell.Column + Cell.ColSpan - 1 do
+              if Tracks[Track].Percent = 0 then
+                Tracks[Track].Percent := Percent / Unset;
+        end;
+      end
+      else if Declared >= 0 then
+      begin
+        if IsBorderBox(S) then
+          Declared := Max(0, Declared - Edges);
+        MinW := Max(MinW, Declared);
+        MaxW := Max(MaxW, Declared);
+        if Cell.ColSpan = 1 then
+          Tracks[Cell.Column].Specified := True;
+      end;
+      var InternalGaps := GapX * (Cell.ColSpan - 1);
+      GrowSpan(AMinimum, Cell.Column, Cell.ColSpan, MinW + Edges - InternalGaps);
+      GrowSpan(APreferred, Cell.Column, Cell.ColSpan, MaxW + Edges - InternalGaps);
+    end;
+    for var Index := 0 to High(AMinimum) do
+      APreferred[Index] := Max(APreferred[Index], AMinimum[Index]);
+  end;
+
+  procedure SetColumnBounds(AColumn: TGpBox; const ARect: TGpLayoutRect);
+  begin
+    AColumn.FRect := ARect;
+    AColumn.FContentRect := ARect;
+  end;
+
+  procedure PlaceCaption(ACaption: TGpBox; const AWidth, AX: Double);
+  begin
+    var R := LayoutBoxInternal(ACaption, AWidth, AX, Y, 0, 0, False, False, True, -1);
+    Y := R.Bottom + PxVal(ACaption.Style, 'margin-bottom', 0);
+  end;
+
+  procedure MoveTableSubtree(AItem: TGpBox; const AX, AY: Double);
+  begin
+    MoveBoxGeometry(AItem, AX, AY);
+    if AItem.FHasStaticPosition then
+      AItem.FStaticRect := AItem.FStaticRect.Offset(AX, AY);
+    if AItem.FHasGridPositionArea then
+      AItem.FGridPositionArea := AItem.FGridPositionArea.Offset(AX, AY);
+    for var Index := 0 to AItem.ChildCount - 1 do
+      MoveTableSubtree(AItem.Child(Index), AX, AY);
   end;
 
 begin
   Result := 0;
-  RowCells := nil;
-  RowBoxes := nil;
-  Captions := nil;
-  PlainCells := nil;
-  // collect captions / rows / row groups / bare cells (staged anonymous rows)
-  for I := 0 to ABox.ChildCount - 1 do
+  AWidths := Default(TGpTableWidths);
+  Grid := ABox.TableGrid;
+  var EdgesW := TableCellHorizontalEdges(ABox.Style);
+  var TopEdge := PxVal(ABox.Style, 'padding-top', 0) + BorderWidthPx(ABox.Style, 'top');
+  var BottomEdge := PxVal(ABox.Style, 'padding-bottom', 0) + BorderWidthPx(ABox.Style, 'bottom');
+  var LeftEdge := PxVal(ABox.Style, 'padding-left', 0) + BorderWidthPx(ABox.Style, 'left');
+  for I := 1 to ABox.ChildCount - 1 do
+    Captions := Captions + [ABox.Child(I)];
+
+  GapX := 0;
+  GapY := 0;
+  if StyleLowerOf(ABox.Style, 'border-collapse') <> 'collapse' then
   begin
-    ChildBox := ABox.Child(I);
-    if (StyleLowerOf(ChildBox.Style, 'display') = 'table-caption') or
-      (ElemTagLower(ChildBox.Element) = 'caption') then
+    var Values := SplitSpaceTopLevel(Trim(ABox.Style.GetPropertyValue('border-spacing')));
+    if Length(Values) > 0 then
+      TGpStyle.TryResolveLengthPercentage(Values[0], 0, GapX);
+    GapY := GapX;
+    if Length(Values) = 2 then
+      TGpStyle.TryResolveLengthPercentage(Values[1], 0, GapY);
+    GapX := Max(0, GapX);
+    GapY := Max(0, GapY);
+  end;
+
+  DeclaredColumns := 0;
+  var Header, Footer: TGpBox;
+  Header := nil;
+  Footer := nil;
+  for I := 0 to Grid.ChildCount - 1 do
+  begin
+    var Part := Grid.Child(I);
+    case Part.Kind of
+      gpBoxTableRow:
+        Groups := Groups + [Part];
+      gpBoxTableRowGroup:
+        if (Header = nil) and (StyleLowerOf(Part.Style, 'display') = 'table-header-group') then
+          Header := Part
+        else if (Footer = nil) and (StyleLowerOf(Part.Style, 'display') = 'table-footer-group') then
+          Footer := Part
+        else
+          Groups := Groups + [Part];
+      gpBoxTableColumn:
+        AddColumns(Part, nil);
+      gpBoxTableColumnGroup:
+        if Part.ChildCount = 0 then
+          AddColumns(Part, Part)
+        else
+          for J := 0 to Part.ChildCount - 1 do
+            AddColumns(Part.Child(J), Part);
+    end;
+  end;
+  if Header <> nil then
+    Groups := [Header] + Groups;
+  if Footer <> nil then
+    Groups := Groups + [Footer];
+  I := 0;
+  while I < Length(Groups) do
+  begin
+    if Groups[I].Kind = gpBoxTableRowGroup then
     begin
-      SetLength(Captions, Length(Captions) + 1);
-      Captions[High(Captions)] := ChildBox;
+      CollectRows(Groups[I]);
+      Inc(I);
       Continue;
     end;
-    if ChildBox.Kind = gpBoxTableRowGroup then
-    begin
-      for J := 0 to ChildBox.ChildCount - 1 do
-        if ChildBox.Child(J).Kind = gpBoxTableRow then
-        begin
-          RowBox := ChildBox.Child(J);
-          SetLength(RowBoxes, Length(RowBoxes) + 1);
-          RowBoxes[High(RowBoxes)] := RowBox;
-          SetLength(RowCells, Length(RowCells) + 1);
-          RowCells[High(RowCells)] := nil;
-          for K := 0 to RowBox.ChildCount - 1 do
-            if RowBox.Child(K).Kind = gpBoxTableCell then
-            begin
-              SetLength(RowCells[High(RowCells)], Length(RowCells[High(RowCells)]) + 1);
-              RowCells[High(RowCells)][High(RowCells[High(RowCells)])] := RowBox.Child(K);
-            end;
-        end;
-      Continue;
-    end;
-    if ChildBox.Kind = gpBoxTableRow then
-    begin
-      RowBox := ChildBox;
-      SetLength(RowBoxes, Length(RowBoxes) + 1);
-      RowBoxes[High(RowBoxes)] := RowBox;
-      SetLength(RowCells, Length(RowCells) + 1);
-      RowCells[High(RowCells)] := nil;
-      for K := 0 to RowBox.ChildCount - 1 do
-        if RowBox.Child(K).Kind = gpBoxTableCell then
-        begin
-          SetLength(RowCells[High(RowCells)], Length(RowCells[High(RowCells)]) + 1);
-          RowCells[High(RowCells)][High(RowCells[High(RowCells)])] := RowBox.Child(K);
-        end;
-      Continue;
-    end;
-    if ChildBox.Kind = gpBoxTableCell then
-    begin
-      SetLength(PlainCells, Length(PlainCells) + 1);
-      PlainCells[High(PlainCells)] := ChildBox;
-    end;
+    var First := Length(Rows);
+    repeat
+      Rows := Rows + [Groups[I]];
+      Inc(I);
+    until (I = Length(Groups)) or (Groups[I].Kind <> gpBoxTableRow);
+    SetLength(GroupEnds, Length(Rows));
+    for J := First to High(Rows) do
+      GroupEnds[J] := Length(Rows);
   end;
-  if Length(PlainCells) > 0 then
+
+  ColCount := DeclaredColumns;
+  CellCount := 0;
+  for var Row in Rows do
+    Inc(CellCount, Row.ChildCount);
+  SetLength(Cells, CellCount);
+  CellCount := 0;
+  for I := 0 to High(Rows) do
   begin
-    SetLength(RowBoxes, Length(RowBoxes) + 1);
-    RowBoxes[High(RowBoxes)] := nil; // implicit row without a row box
-    SetLength(RowCells, Length(RowCells) + 1);
-    RowCells[High(RowCells)] := PlainCells;
-  end;
-  BS := PxVal(ABox.Style, 'border-spacing', 0);
-  Y := AContentY;
-  for I := 0 to High(Captions) do
-  begin
-    R := LayoutBoxInternal(Captions[I], AContentW, AContentX, Y, 0, 0, False, False, False, ADefiniteH);
-    Y := R.Top + R.Height + PxVal(Captions[I].Style, 'margin-bottom', 0);
-  end;
-  if Length(RowCells) = 0 then
-  begin
-    Result := Y - AContentY;
-    Exit;
-  end;
-  // placement (left-to-right, first free column per row)
-  CellFlat := nil;
-  CellCol := nil;
-  CellRow := nil;
-  CellColSpan := nil;
-  CellRowSpan := nil;
-  Occupied := nil;
-  ColCount := 0;
-  RowCount := Length(RowCells);
-  for I := 0 to High(RowCells) do
-    for J := 0 to High(RowCells[I]) do
+    var NextColumn := 0;
+    for J := 0 to Rows[I].ChildCount - 1 do
     begin
-      var Cell := RowCells[I][J];
-      var CS := SpanAttr(Cell, 'colspan');
-      var RS := SpanAttr(Cell, 'rowspan');
-      var CC := 0;
-      while not CellsFree(I, CC, RS, CS) do
-        Inc(CC);
-      SetLength(CellFlat, Length(CellFlat) + 1);
-      CellFlat[High(CellFlat)] := Cell;
-      SetLength(CellCol, Length(CellCol) + 1);
-      CellCol[High(CellCol)] := CC;
-      SetLength(CellRow, Length(CellRow) + 1);
-      CellRow[High(CellRow)] := I;
-      SetLength(CellColSpan, Length(CellColSpan) + 1);
-      CellColSpan[High(CellColSpan)] := CS;
-      SetLength(CellRowSpan, Length(CellRowSpan) + 1);
-      CellRowSpan[High(CellRowSpan)] := RS;
-      OccupyCells(I, CC, RS, CS);
-      if CC + CS > ColCount then
-        ColCount := CC + CS;
-      if I + RS > RowCount then
-        RowCount := I + RS;
-    end;
-  if ColCount = 0 then
-  begin
-    Result := Y - AContentY;
-    Exit;
-  end;
-  SetLength(ColW, ColCount);
-  SetLength(ColKnown, ColCount);
-  FixedLayout := StyleLowerOf(ABox.Style, 'table-layout') = 'fixed';
-  AvailCols := AContentW - BS * (ColCount + 1);
-  if AvailCols < 0 then
-    AvailCols := 0;
-  if FixedLayout then
-  begin
-    // widths from first-row cells only (spec fixed layout)
-    for I := 0 to High(CellFlat) do
-    begin
-      if CellRow[I] <> 0 then
+      var Cell: TGpTableCell;
+      Cell.Box := Rows[I].Child(J);
+      if Cell.Box.Kind <> gpBoxTableCell then
         Continue;
-      var DW2 := WidthPx(CellFlat[I].Style, 'width', AContentW, -1);
-      if DW2 < 0 then
-        Continue;
-      var OuterW2 := DW2;
-      if AsciiLower(Trim(CellFlat[I].Style.GetPropertyValue('box-sizing'))) <> 'border-box' then
-        OuterW2 := DW2 + HEdges(CellFlat[I].Style);
-      for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
-        if not ColKnown[K] then
-        begin
-          ColW[K] := OuterW2 / CellColSpan[I];
-          ColKnown[K] := True;
-        end;
-    end;
-    SumW := 0;
-    var UnknownCount := 0;
-    for I := 0 to ColCount - 1 do
-    begin
-      if ColKnown[I] then
-        SumW := SumW + ColW[I]
+      Cell.Row := I;
+      Cell.ColSpan := TableSpan(Cell.Box, 'colspan', 1000);
+      Cell.RowSpan := TableSpan(Cell.Box, 'rowspan', 65534, True);
+      if Cell.RowSpan = 0 then
+        Cell.RowSpan := GroupEnds[I] - I
       else
-        Inc(UnknownCount);
+        Cell.RowSpan := Min(Cell.RowSpan, GroupEnds[I] - I);
+      // Each track stores the first row at which it becomes available again.
+      K := NextColumn;
+      while K < Min(Length(ColumnEnds), NextColumn + Cell.ColSpan) do
+      begin
+        if ColumnEnds[K] > I then
+          NextColumn := K + 1;
+        Inc(K);
+      end;
+      Cell.Column := NextColumn;
+      Inc(NextColumn, Cell.ColSpan);
+      if NextColumn > Length(ColumnEnds) then
+        SetLength(ColumnEnds, NextColumn);
+      for K := Cell.Column to NextColumn - 1 do
+        ColumnEnds[K] := I + Cell.RowSpan;
+      Cell.MinHeight := 0;
+      Cell.Baseline := -1;
+      Cells[CellCount] := Cell;
+      Inc(CellCount);
+      ColCount := Max(ColCount, NextColumn);
     end;
-    if UnknownCount > 0 then
+  end;
+  SetLength(Cells, CellCount);
+
+  if ColCount > 0 then
+    SpacingW := GapX * (ColCount + 1)
+  else
+    SpacingW := 0;
+  SetLength(Tracks, ColCount);
+  SetLength(ColW, ColCount);
+  var CaptionMin := 0.0;
+  for var Caption in Captions do
+  begin
+    var MinW, PrefW: Double;
+    IntrinsicWidths(Caption, MinW, PrefW);
+    CaptionMin := Max(CaptionMin, MinW + HEdges(Caption.Style) - EdgesW);
+  end;
+  Available := Max(0, Max(AContentW, CaptionMin) - SpacingW);
+  if AFixed then
+  begin
+    AWidths.FixedBasis := Available;
+    if AFixedBasis >= 0 then
+      AWidths.FixedBasis := AFixedBasis;
+    for var Run in ColumnRuns do
     begin
-      var Share := (AvailCols - SumW) / UnknownCount;
-      if Share < 0 then
-        Share := 0;
-      for I := 0 to ColCount - 1 do
-        if not ColKnown[I] then
-          ColW[I] := Share;
+      var Width := ColumnWidth(Run.Box, Run.Group, AWidths.FixedBasis);
+      if Width >= 0 then
+        for K := Run.First to Run.First + Run.Count - 1 do
+        begin
+          ColW[K] := Width;
+          Tracks[K].Specified := True;
+        end;
+    end;
+    for var Cell in Cells do
+    begin
+      if Cell.Row <> 0 then
+        Break;
+      var Width := WidthPx(Cell.Box.Style, 'width', AWidths.FixedBasis, -1);
+      if Width < 0 then
+        Continue;
+      var Edges := TableCellHorizontalEdges(Cell.Box.Style);
+      if not IsBorderBox(Cell.Box.Style) then
+        Width := Width + Edges;
+      Width := Max(Width, Edges) - SpanSize(ColW, Cell.Column, Cell.ColSpan, GapX);
+      var Unset := 0;
+      for K := Cell.Column to Cell.Column + Cell.ColSpan - 1 do
+        if not Tracks[K].Specified then
+          Inc(Unset);
+      if Unset > 0 then
+        for K := Cell.Column to Cell.Column + Cell.ColSpan - 1 do
+          if not Tracks[K].Specified then
+          begin
+            ColW[K] := Max(0, Width) / Unset;
+            Tracks[K].Specified := True;
+          end;
+    end;
+    var Required := SpanSize(ColW, 0, ColCount, 0);
+    AWidths.Minimum := Max(CaptionMin, Required + SpacingW);
+    AWidths.Preferred := AWidths.Minimum;
+    var Unset := 0;
+    for I := 0 to High(Tracks) do
+      if not Tracks[I].Specified then
+        Inc(Unset);
+    if Unset > 0 then
+    begin
+      for I := 0 to High(Tracks) do
+        if not Tracks[I].Specified then
+          ColW[I] := Max(0, Available - Required) / Unset;
     end
-    else if SumW > 0 then
+    else if (Required > 0) and (Available > Required) then
     begin
-      // all specified: scale proportionally to the available width (staged)
-      var Scale := AvailCols / SumW;
-      for I := 0 to ColCount - 1 do
-        ColW[I] := ColW[I] * Scale;
-    end;
+      for I := 0 to High(ColW) do
+        ColW[I] := ColW[I] * (Available / Required);
+    end
+    else
+      GrowSpan(ColW, 0, ColCount, Available);
   end
   else
   begin
-    for I := 0 to High(CellFlat) do
-    begin
-      var Pref := CellOuterPrefW(CellFlat[I]) / CellColSpan[I];
-      for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
-        if Pref > ColW[K] then
-          ColW[K] := Pref;
-    end;
-    SumW := 0;
-    for I := 0 to ColCount - 1 do
-      SumW := SumW + ColW[I];
-    if (SumW > 0) and (AvailCols > 0) then
-    begin
-      var Scale2 := AvailCols / SumW;
-      for I := 0 to ColCount - 1 do
-        ColW[I] := ColW[I] * Scale2;
-    end
-    else if SumW = 0 then
-      for I := 0 to ColCount - 1 do
-        ColW[I] := AvailCols / ColCount;
-  end;
-  // measure row heights
-  SetLength(RowH, RowCount);
-  for I := 0 to High(CellFlat) do
-  begin
-    CellW := 0;
-    for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
-      CellW := CellW + ColW[K];
-    if CellColSpan[I] > 1 then
-      CellW := CellW + BS * (CellColSpan[I] - 1);
-    CellX := AContentX + BS;
-    for K := 0 to CellCol[I] - 1 do
-      CellX := CellX + ColW[K] + BS;
-    ContentCellW := CellW - HEdges(CellFlat[I].Style);
-    if ContentCellW < 0 then
-      ContentCellW := 0;
-    R := LayoutBoxInternal(CellFlat[I], CellW, CellX, AContentY, ContentCellW, 0, True, False, False, ADefiniteH);
-    var OuterH := R.Height + PxVal(CellFlat[I].Style, 'margin-top', 0) + PxVal(CellFlat[I].Style, 'margin-bottom', 0);
-    var PerRow := OuterH / CellRowSpan[I];
-    for K := CellRow[I] to CellRow[I] + CellRowSpan[I] - 1 do
-      if PerRow > RowH[K] then
-        RowH[K] := PerRow;
-  end;
-  // final placement
-  Y := Y + BS;
-  var RowY: TArray<Double>;
-  SetLength(RowY, RowCount);
-  for I := 0 to RowCount - 1 do
-  begin
-    RowY[I] := Y;
-    Y := Y + RowH[I] + BS;
-  end;
-  for I := 0 to High(CellFlat) do
-  begin
-    CellW := 0;
-    for K := CellCol[I] to CellCol[I] + CellColSpan[I] - 1 do
-      CellW := CellW + ColW[K];
-    if CellColSpan[I] > 1 then
-      CellW := CellW + BS * (CellColSpan[I] - 1);
-    SpanH := 0;
-    for K := CellRow[I] to CellRow[I] + CellRowSpan[I] - 1 do
-      SpanH := SpanH + RowH[K] + BS;
-    if CellRowSpan[I] > 0 then
-      SpanH := SpanH - BS;
-    CellX := AContentX + BS;
-    for K := 0 to CellCol[I] - 1 do
-      CellX := CellX + ColW[K] + BS;
-    ContentCellW := CellW - HEdges(CellFlat[I].Style);
-    if ContentCellW < 0 then
-      ContentCellW := 0;
-    var ForcedCellH := SpanH - VEdges(CellFlat[I].Style);
-    if ForcedCellH < 0 then
-      ForcedCellH := 0;
-    var AutoH := HeightValuePx(CellFlat[I].Style, ADefiniteH) < 0;
-    LayoutBoxInternal(CellFlat[I], CellW, CellX, RowY[CellRow[I]], ContentCellW, ForcedCellH, True, AutoH, False, ADefiniteH);
-  end;
-  for I := 0 to High(RowBoxes) do
-    if RowBoxes[I] <> nil then
-    begin
-      // row box rect over its (possibly spanned) row band
-      var BandTop := RowY[I];
-      var BandH := RowH[I];
-      RowBoxes[I].FRect := TGpLayoutRect.Create(AContentX, BandTop, AContentW, BandH);
-    end;
-  // row-group rects: union of contained row rects
-  for I := 0 to ABox.ChildCount - 1 do
-  begin
-    ChildBox := ABox.Child(I);
-    if ChildBox.Kind <> gpBoxTableRowGroup then
-      Continue;
-    var MinY2 := 0.0;
-    var MaxY2 := 0.0;
-    var HasAny := False;
-    for J := 0 to ChildBox.ChildCount - 1 do
-    begin
-      var RR2 := ChildBox.Child(J).FRect;
-      if not HasAny then
+    var MinTracks, PreferredTracks: TArray<Double>;
+    MeasureAutoWidths(MinTracks, PreferredTracks);
+    var MinSum := SpanSize(MinTracks, 0, ColCount, 0);
+    var PreferredSum := SpanSize(PreferredTracks, 0, ColCount, 0);
+    var PercentSum := 0.0;
+    var OtherPreferred := 0.0;
+    for I := 0 to High(Tracks) do
+      if Tracks[I].Percent > 0 then
       begin
-        MinY2 := RR2.Top;
-        MaxY2 := RR2.Top + RR2.Height;
-        HasAny := True;
+        PreferredSum := Max(PreferredSum, PreferredTracks[I] / Tracks[I].Percent);
+        PercentSum := PercentSum + Tracks[I].Percent;
       end
       else
+        OtherPreferred := OtherPreferred + PreferredTracks[I];
+    if (PercentSum > 0) and (PercentSum < 1) then
+      PreferredSum := Max(PreferredSum, OtherPreferred / (1 - PercentSum));
+    AWidths.Minimum := Max(CaptionMin, MinSum + SpacingW);
+    AWidths.Preferred := Max(CaptionMin, PreferredSum + SpacingW);
+    if AAutoWidth then
+      Available := Min(Available, Max(PreferredSum, CaptionMin - SpacingW));
+    Available := Max(MinSum, Available);
+    ColW := MinTracks;
+    var Guess := Copy(ColW);
+    // CSS table sizing guesses: minimum, percentages, specified widths, max-content.
+    for var Stage := 1 to 3 do
+    begin
+      for I := 0 to High(Guess) do
+        if Tracks[I].Percent > 0 then
+          Guess[I] := Max(Guess[I], Available * Tracks[I].Percent)
+        else if (Stage = 3) or ((Stage = 2) and Tracks[I].Specified) then
+          Guess[I] := Max(Guess[I], PreferredTracks[I]);
+      var Current := SpanSize(ColW, 0, ColCount, 0);
+      var Candidate := SpanSize(Guess, 0, ColCount, 0);
+      if Candidate > Available then
       begin
-        if RR2.Top < MinY2 then
-          MinY2 := RR2.Top;
-        if RR2.Top + RR2.Height > MaxY2 then
-          MaxY2 := RR2.Top + RR2.Height;
+        var Ratio := (Available - Current) / (Candidate - Current);
+        for I := 0 to High(ColW) do
+          ColW[I] := ColW[I] + (Guess[I] - ColW[I]) * Ratio;
+        Break;
       end;
+      ColW := Copy(Guess);
     end;
-    if HasAny then
-      ChildBox.FRect := TGpLayoutRect.Create(AContentX, MinY2, AContentW, MaxY2 - MinY2);
+    var Extra := Available - SpanSize(ColW, 0, ColCount, 0);
+    if Extra > 0 then
+    begin
+      var Weight := 0.0;
+      for I := 0 to High(ColW) do
+        if not Tracks[I].Specified and (Tracks[I].Percent = 0) then
+          Weight := Weight + PreferredTracks[I];
+      if Weight > 0 then
+      begin
+        for I := 0 to High(ColW) do
+          if not Tracks[I].Specified and (Tracks[I].Percent = 0) then
+            ColW[I] := ColW[I] + Extra * PreferredTracks[I] / Weight;
+      end
+      else
+        GrowSpan(ColW, 0, ColCount, Available);
+    end;
   end;
-  Result := Y - AContentY;
+  AWidths.Used := Max(CaptionMin, SpanSize(ColW, 0, ColCount, 0) + SpacingW);
+  if not AAutoWidth then
+    AWidths.Used := Max(AContentW, AWidths.Used);
+  if AWidthOnly then
+    Exit;
+
+  var OuterWidth := AWidths.Used + EdgesW;
+  var OuterX := AContentX - LeftEdge;
+  Y := AContentY - TopEdge;
+  for var Caption in Captions do
+    if StyleLowerOf(Caption.Style, 'caption-side') <> 'bottom' then
+      PlaceCaption(Caption, OuterWidth, OuterX);
+  GridTop := Y + TopEdge;
+  if Length(Rows) > 0 then
+    SpacingH := GapY * (Length(Rows) + 1)
+  else
+    SpacingH := 0;
+
+  SetLength(ColX, ColCount);
+  var X := AContentX + GapX;
+  var Rtl := StyleLowerOf(ABox.Style, 'direction') = 'rtl';
+  for I := 0 to High(ColX) do
+  begin
+    ColX[I] := X;
+    X := X + ColW[I] + GapX;
+  end;
+  if Rtl then
+    for I := 0 to High(ColX) do
+      ColX[I] := AContentX + AWidths.Used - (ColX[I] - AContentX) - ColW[I];
+
+  SetLength(RowH, Length(Rows));
+  SetLength(RowBaselines, Length(Rows));
+  for I := 0 to High(Rows) do
+    RowH[I] := Max(0, HeightValuePx(Rows[I].Style, ADefiniteH));
+  for I := 0 to High(Cells) do
+  begin
+    var Cell := Cells[I];
+    var Width := SpanSize(ColW, Cell.Column, Cell.ColSpan, GapX);
+    var ContentWidth := Max(0, Width - TableCellHorizontalEdges(Cell.Box.Style));
+    var R := LayoutBoxInternal(Cell.Box, Width, 0, 0, ContentWidth, 0, True, False, True, ADefiniteH);
+    Cells[I].MinHeight := R.Height;
+    var Alignment := StyleLowerOf(Cell.Box.Style, 'vertical-align');
+    if (Alignment = '') or (Alignment = 'baseline') then
+    begin
+      var Baseline: Double;
+      if not TextBaseline(Cell.Box, False, Baseline) then
+        Baseline := Cell.Box.FContentRect.Bottom;
+      Cells[I].Baseline := EnsureRange(Baseline - R.Top, 0, R.Height);
+      RowBaselines[Cell.Row] := Max(RowBaselines[Cell.Row], Cells[I].Baseline);
+    end;
+  end;
+  for I := 0 to High(Cells) do
+  begin
+    var Cell := Cells[I];
+    if Cell.Baseline >= 0 then
+      Cells[I].MinHeight := Cell.MinHeight + RowBaselines[Cell.Row] - Cell.Baseline;
+    if Cell.RowSpan = 1 then
+      RowH[Cell.Row] := Max(RowH[Cell.Row], Cells[I].MinHeight);
+  end;
+  for var Index in CellsBySpan(False) do
+  begin
+    var Cell := Cells[Index];
+    if Cell.RowSpan > 1 then
+      GrowSpan(RowH, Cell.Row, Cell.RowSpan, Cell.MinHeight - GapY * (Cell.RowSpan - 1));
+  end;
+  GrowSpan(RowH, 0, Length(Rows), ADefiniteH - SpacingH);
+
+  SetLength(RowY, Length(Rows));
+  Y := GridTop + GapY;
+  for I := 0 to High(Rows) do
+  begin
+    RowY[I] := Y;
+    Rows[I].FRect := TGpLayoutRect.Create(AContentX + GapX, Y, Max(0, AWidths.Used - 2 * GapX), RowH[I]);
+    Rows[I].FContentRect := Rows[I].FRect;
+    Y := Y + RowH[I] + GapY;
+  end;
+  var GridHeight := Max(Max(0, ADefiniteH), SpanSize(RowH, 0, Length(Rows), 0) + SpacingH);
+  Grid.FRect := TGpLayoutRect.Create(OuterX, GridTop - TopEdge, OuterWidth, GridHeight + TopEdge + BottomEdge);
+  Grid.FContentRect := TGpLayoutRect.Create(AContentX, GridTop, AWidths.Used, GridHeight);
+
+  for var Cell in Cells do
+  begin
+    var Width := SpanSize(ColW, Cell.Column, Cell.ColSpan, GapX);
+    var CellX := ColX[Cell.Column];
+    if Rtl then
+      CellX := ColX[Cell.Column + Cell.ColSpan - 1];
+    var Height := SpanSize(RowH, Cell.Row, Cell.RowSpan, GapY);
+    var ContentHeight := Max(0, Height - TableCellVerticalEdges(Cell.Box.Style));
+    if (ADefiniteH >= 0) or (HeightValuePx(Cell.Box.Style, ADefiniteH) >= 0) then
+      LayoutBoxInternal(Cell.Box, Width, CellX, RowY[Cell.Row],
+        Max(0, Width - TableCellHorizontalEdges(Cell.Box.Style)), ContentHeight, True, True, True, ADefiniteH)
+    else
+    begin
+      // A row's natural height does not make an auto cell's percentage basis definite.
+      MoveTableSubtree(Cell.Box, CellX, RowY[Cell.Row]);
+      Cell.Box.FRect.Height := Height;
+      Cell.Box.FContentRect.Height := ContentHeight;
+    end;
+    var Offset := Max(0, Height - Cell.MinHeight);
+    var Align := StyleLowerOf(Cell.Box.Style, 'vertical-align');
+    if Cell.Baseline >= 0 then
+      Offset := RowBaselines[Cell.Row] - Cell.Baseline
+    else if Align = 'middle' then
+      Offset := Offset / 2
+    else if Align <> 'bottom' then
+      Offset := 0;
+    if Offset > 0 then
+    begin
+      for I := 0 to Cell.Box.ChildCount - 1 do
+        MoveTableSubtree(Cell.Box.Child(I), 0, Offset);
+      for I := 0 to High(Cell.Box.FLineRects) do
+        Cell.Box.FLineRects[I] := Cell.Box.FLineRects[I].Offset(0, Offset);
+    end;
+  end;
+  for var Group in Groups do
+    if Group.Kind = gpBoxTableRowGroup then
+    begin
+      Group.FRect := Default(TGpLayoutRect);
+      if Group.ChildCount > 0 then
+      begin
+        var FirstRow, LastRow: TGpBox;
+        FirstRow := nil;
+        LastRow := nil;
+        for I := 0 to Group.ChildCount - 1 do
+          if Group.Child(I).Kind = gpBoxTableRow then
+          begin
+            LastRow := Group.Child(I);
+            if FirstRow = nil then
+              FirstRow := LastRow;
+          end;
+        if FirstRow <> nil then
+          Group.FRect := TGpLayoutRect.Create(FirstRow.Rect.Left, FirstRow.Rect.Top,
+            FirstRow.Rect.Width, LastRow.Rect.Bottom - FirstRow.Rect.Top);
+      end;
+      Group.FContentRect := Group.FRect;
+    end;
+  for var Run in ColumnRuns do
+  begin
+    X := ColX[Run.First];
+    if Rtl then
+      X := ColX[Run.First + Run.Count - 1];
+    SetColumnBounds(Run.Box, TGpLayoutRect.Create(X, GridTop + GapY,
+      SpanSize(ColW, Run.First, Run.Count, GapX), Max(0, GridHeight - 2 * GapY)));
+    if (Run.Group <> nil) and (Run.Group <> Run.Box) then
+    begin
+      if Run.Group.Child(0) = Run.Box then
+        SetColumnBounds(Run.Group, Run.Box.FRect)
+      else
+        SetColumnBounds(Run.Group, UnionInlineRects(Run.Group.FRect, Run.Box.FRect));
+    end;
+  end;
+  Y := Grid.FRect.Bottom;
+  for var Caption in Captions do
+    if StyleLowerOf(Caption.Style, 'caption-side') = 'bottom' then
+      PlaceCaption(Caption, OuterWidth, OuterX);
+  Result := Y - (AContentY - TopEdge) - TopEdge - BottomEdge;
 end;
 
 // lay out ABox's children for flex / grid / multi-column containers and
@@ -4039,7 +4438,20 @@ begin
   AMin := 0;
   AMax := 0;
   var WidthValue := StyleLowerOf(ABox.Style, 'width');
-  if not AIgnoreWidth and DeclaredSize(ABox, 'width') and (Pos('%', WidthValue) = 0) and
+  if ABox.TableGrid <> nil then
+  begin
+    var Widths: TGpTableWidths;
+    var Declared := -1.0;
+    if not AIgnoreWidth and (Pos('%', WidthValue) = 0) then
+      Declared := WidthPx(ABox.Style, 'width', 0, -1);
+    if (Declared >= 0) and IsBorderBox(ABox.Style) then
+      Declared := Max(0, Declared - TableCellHorizontalEdges(ABox.Style));
+    LayoutTableChildren(ABox, 0, 0, Declared, -1, True, Declared < 0,
+      (Declared >= 0) and (StyleLowerOf(ABox.Style, 'table-layout') = 'fixed'), Widths);
+    AMin := Max(Declared, Widths.Minimum);
+    AMax := Max(AMin, Widths.Preferred);
+  end
+  else if not AIgnoreWidth and DeclaredSize(ABox, 'width') and (Pos('%', WidthValue) = 0) and
     (Pos('content', WidthValue) = 0) then
   begin
     AMax := WidthPx(ABox.Style, 'width', 0, 0);
@@ -4170,8 +4582,6 @@ begin
   end;
 end;
 
-function SplitSpaceTopLevel(const S: string): TArray<string>; forward;
-
 function ParseAnchorCall(const AValue, AFunction: string; out AName, AKeyword, AFallback: string): Boolean;
 var
   Comma, Depth: Integer;
@@ -4221,7 +4631,7 @@ function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: D
   const AMeasureOuterWidth: PDouble): TGpLayoutRect;
 var
   S: TGpComputedStyle;
-  ML, MR, MT, MB: Double;
+  ML, MR, MT: Double;
   PL, PR, PT, PB: Double;
   BL, BR, BT, BB: Double;
   ContentX, ContentY, ContentW, ContentH: Double;
@@ -4240,6 +4650,8 @@ var
   Floats: TGpFloatContext;
   InlineRun: TArray<TGpBox>;
   FlowWidth: Double;
+  HasTable, FixedTable: Boolean;
+  TableWidths: TGpTableWidths;
 
   procedure PlaceFloat(const AChild: TGpBox; const AStartY: Double);
   var
@@ -4444,11 +4856,13 @@ begin
     ABox.FBoxFragments := nil;
     ABox.FColumnRules := nil;
   end;
+  HasTable := ABox.TableGrid <> nil;
+  FixedTable := False;
   FlowWidth := AContainingWidth;
   if AFlowWidth >= 0 then
     FlowWidth := AFlowWidth;
   ML := PxVal(S, 'margin-left', 0); MR := PxVal(S, 'margin-right', 0);
-  MT := PxVal(S, 'margin-top', 0); MB := PxVal(S, 'margin-bottom', 0);
+  MT := PxVal(S, 'margin-top', 0);
   // 37.a: the effective top margin (collapsed with the first-child chain
   // and self-collapsing empties) is what this box's rect placement and
   // its parent apply; flex/grid forced items never collapse (37/35).
@@ -4463,11 +4877,15 @@ begin
   // initial values (36.a fix-up invariant, 37.b).
   if ABox.Kind = gpBoxAnonymousBlock then
   begin
-    ML := 0; MR := 0; MT := 0; MB := 0;
+    ML := 0; MR := 0; MT := 0;
     PL := 0; PR := 0; PT := 0; PB := 0;
     BL := 0; BR := 0; BT := 0; BB := 0;
   end;
 
+  if ABox.Kind = gpBoxTableCell then
+  begin
+    ML := 0; MR := 0; MT := 0;
+  end;
   BorderBox := AsciiLower(Trim(S.GetPropertyValue('box-sizing'))) = 'border-box';
   Replaced := (ABox.Kind = gpBoxReplaced) or IsFrameElement(ABox.Element) or
     ((ABox.Kind in [gpBoxFloat, gpBoxAbsolute, gpBoxFixed]) and IsReplacedElement(ABox.Element)) or
@@ -4488,7 +4906,9 @@ begin
     var MinWidth, MaxWidth: Double;
     IntrinsicWidths(ABox, MinWidth, MaxWidth);
     ContentW := MaxWidth;
-    if StyleLowerOf(S, 'width') = 'fit-content' then
+    if StyleLowerOf(S, 'width') = 'min-content' then
+      ContentW := MinWidth
+    else if StyleLowerOf(S, 'width') = 'fit-content' then
       ContentW := Max(MinWidth, Min(MaxWidth, FlowWidth - HEdges(S)));
   end
   else if WidthDecl then
@@ -4523,14 +4943,15 @@ begin
       end;
     end;
   end
-  else if (AMeasureOuterWidth <> nil) or IsInlineAtomicContainer(ABox) then
+  else if not HasTable and ((AMeasureOuterWidth <> nil) or IsInlineAtomicContainer(ABox)) then
     ContentW := ShrinkToFitWidth(ABox, FlowWidth - HEdges(S))
   else
     ContentW := FlowWidth - ML - MR - BL - BR - PL - PR;
   if ContentW < 0 then
     ContentW := 0;
   // min/max-width clamp (staged px; CSS2.1 order: max then min, min wins; 'none'/'auto'=no bound; no % intrinsic)
-  if ABox.Kind <> gpBoxAnonymousBlock then
+  if (ABox.Kind <> gpBoxAnonymousBlock) and not HasTable and
+    not ((ABox.Kind = gpBoxTableCell) and AHasForcedW) then
   begin
     MaxW := PxVal(S, 'max-width', -1);
     if (MaxW >= 0) and (ContentW > MaxW) then ContentW := MaxW;
@@ -4538,8 +4959,26 @@ begin
     if ContentW < MinW then ContentW := MinW;
   end;
 
-  // horizontal auto margins (CSS2.1 §10.3.3; staged: only when width declared; no overconstrain adjust; no % )
-  if WidthDecl and not AHasForcedW and not (ABox.Kind in [gpBoxFloat, gpBoxAbsolute, gpBoxFixed]) then
+  if HasTable then
+  begin
+    var SizingEdges := 0.0;
+    if BorderBox then
+      SizingEdges := PL + PR + BL + BR;
+    MinW := Max(0, WidthPx(S, 'min-width', AContainingWidth, 0) - SizingEdges);
+    MaxW := WidthPx(S, 'max-width', AContainingWidth, -1);
+    if MaxW >= 0 then
+      ContentW := Min(ContentW, MaxW - SizingEdges);
+    ContentW := Max(ContentW, MinW);
+    FixedTable := WidthDecl and (WidthPx(S, 'width', AContainingWidth, -1) >= 0) and
+      (StyleLowerOf(S, 'table-layout') = 'fixed');
+    LayoutTableChildren(ABox, 0, 0, ContentW, -1, True, not WidthDecl and not AHasForcedW,
+      FixedTable, TableWidths);
+    ContentW := Max(TableWidths.Used, MinW);
+  end;
+
+  // horizontal auto margins (CSS2.1 §10.3.3)
+  if (WidthDecl or HasTable) and not AHasForcedW and
+    not (ABox.Kind in [gpBoxFloat, gpBoxAbsolute, gpBoxFixed, gpBoxTableCell]) then
   begin
     MLAuto := AsciiLower(Trim(S.GetPropertyValue('margin-left'))) = 'auto';
     MRAuto := AsciiLower(Trim(S.GetPropertyValue('margin-right'))) = 'auto';
@@ -4576,7 +5015,7 @@ begin
     VerticalEdges := PT + PB + BT + BB;
   MinH := 0;
   MaxH := MaxDouble;
-  if ABox.Kind <> gpBoxAnonymousBlock then
+  if (ABox.Kind <> gpBoxAnonymousBlock) and not ((ABox.Kind = gpBoxTableCell) and AHasForcedH) then
     ContentHeightLimits(S, AContainingHeight, VerticalEdges, MinH, MaxH);
 
   // A clamped definite height supplies the basis for descendant percentages.
@@ -4609,8 +5048,14 @@ begin
     KidsH := LayoutGridChildren(ABox, ContentX, ContentY, ContentW, DefH)
   else if ABox.Kind = gpBoxSvg then
     KidsH := LayoutSvgChildren(ABox, ContentX, ContentY, ContentW, DefH)
-  else if (ABox.Kind = gpBoxTableWrapper) or (ABox.Kind = gpBoxTable) then
-    KidsH := LayoutTableChildren(ABox, ContentX, ContentY, ContentW, DefH)
+  else if HasTable then
+  begin
+    var UsedWidths: TGpTableWidths;
+    KidsH := LayoutTableChildren(ABox, ContentX, ContentY, ContentW, DefH, False, False,
+      FixedTable, UsedWidths, TableWidths.FixedBasis);
+    DefH := -1; // table height is a minimum for the grid, not a limit on rows or captions
+    MaxH := MaxDouble;
+  end
   else
   begin
     KidsH := LayoutMulticolChildren(ABox, ContentX, ContentY, ContentW, DefH);
@@ -4623,6 +5068,8 @@ begin
     ContentH := KidsH
   else
     ContentH := CurY - ContentY;
+  if (ABox.Kind = gpBoxTableCell) and not AHasForcedH then
+    ContentH := Max(ContentH, KidsH);
   ContentH := EnsureRange(ContentH, MinH, MaxH);
 
   H := ContentH + PT + PB + BT + BB;
@@ -4630,6 +5077,8 @@ begin
   BaseLeft := AX + ML + BL; BaseTop := AY + MT + BT;
   if BorderBox then RW := ContentW + PL + PR + BL + BR else RW := ContentW + PL + PR;
   RUnshifted := TGpLayoutRect.Create(BaseLeft, BaseTop, RW, H);
+  if HasTable or (ABox.Kind = gpBoxTableCell) then
+    RUnshifted := TGpLayoutRect.Create(AX + ML, AY + MT, ContentW + PL + PR + BL + BR, H);
 
   ABox.FRect := RUnshifted;
   if IsFrameElement(ABox.Element) then

@@ -999,7 +999,10 @@ var
 const
   GUAStyleSheetFallback =
     'html,body{display:block;margin:0;padding:0}' +
-    'div,p,section,article,header,footer,main,aside,nav,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,blockquote,pre,figure,figcaption,address,hr,form,fieldset,table{display:block}' +
+    'div,p,section,article,header,footer,main,aside,nav,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,blockquote,pre,figure,figcaption,address,hr,form,fieldset{display:block}' +
+    'table{display:table;box-sizing:border-box;border-spacing:2px}caption{display:table-caption}' +
+    'thead{display:table-header-group}tfoot{display:table-footer-group}tbody{display:table-row-group}' +
+    'tr{display:table-row}td,th{display:table-cell;padding:1px}col{display:table-column}colgroup{display:table-column-group}' +
     'body{margin:8px}' +
     'h1{display:block;font-size:2em;font-weight:bold;margin-top:0.67em;margin-bottom:0.67em}' +
     'h2{display:block;font-size:1.5em;font-weight:bold;margin-top:0.83em;margin-bottom:0.83em}' +
@@ -10350,7 +10353,7 @@ begin
   Add('empty-cells', 'show', gpCssPropKeyword, True, False, False, True, 'show,hide');
   // non-inherited subset (same order as the pre-registry staged list)
   Add('display', 'inline', gpCssPropKeyword, False, False, True, True,
-    'inline,block,inline-block,none,flex,grid,inline-flex,inline-grid,table,table-row,table-cell,table-caption,table-column,table-column-group,table-row-group,table-header-group,table-footer-group,list-item,contents,flow-root,run-in,ruby,ruby-base,ruby-text');
+    'inline,block,inline-block,none,flex,grid,inline-flex,inline-grid,table,inline-table,table-row,table-cell,table-caption,table-column,table-column-group,table-row-group,table-header-group,table-footer-group,list-item,contents,flow-root,run-in,ruby,ruby-base,ruby-text');
   Add('position', 'static', gpCssPropKeyword, False, False, True, True, 'static,relative,absolute,fixed,sticky');
   Add('top', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
   Add('right', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
@@ -10477,7 +10480,7 @@ begin
   Add('object-position', '50% 50%', gpCssPropAny, False, True, False, False);
   Add('resize', 'none', gpCssPropKeyword, False, False, False, False, 'none,both,horizontal,vertical');
   Add('table-layout', 'auto', gpCssPropKeyword, False, False, False, False, 'auto,fixed');
-  Add('border-spacing', '0', gpCssPropLengthPct, False, True, False, False);
+  Add('border-spacing', '0', gpCssPropLength, True, True, False, True);
   Add('text-overflow', 'clip', gpCssPropKeyword, False, False, False, False, 'clip,ellipsis');
   Add('unicode-bidi', 'normal', gpCssPropKeyword, False, False, False, False, 'normal,embed,isolate,bidi-override,isolate-override,plaintext');
   Add('mix-blend-mode', 'normal', gpCssPropKeyword, False, False, False, False, 'normal,multiply,screen,overlay,darken,lighten,color-dodge,color-burn,hard-light,soft-light,difference,exclusion,hue,saturation,color,luminosity');
@@ -10620,8 +10623,11 @@ begin
       end;
     gpCssPropLength:
       begin
+        if (AInfo.Name = 'border-spacing') and (Length(Tokens) > 2) then
+          Exit(False);
         for I := 0 to High(Tokens) do
-          if not IsLengthToken(Tokens[I]) then
+          if not IsLengthToken(Tokens[I]) or
+            ((AInfo.Name = 'border-spacing') and Tokens[I].StartsWith('-')) then
             Exit(False);
         Result := True;
       end;

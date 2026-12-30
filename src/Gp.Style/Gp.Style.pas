@@ -1434,6 +1434,14 @@ var
             Ctx.PercentBasisPx := 0;
             Ctx.PercentOk := False;
           end;
+          if AName = 'border-spacing' then
+          begin
+            var Parts := SplitTopLevelSpace(AValue);
+            for var I := 0 to High(Parts) do
+              if TryEvalLengthExpr(Parts[I], Ctx, Number) then
+                Parts[I] := FormatPxValue(Max(0, Number.V));
+            Exit(string.Join(' ', Parts));
+          end;
           if TryEvalLengthExpr(AValue, Ctx, Number) then
           begin
             // An inherited line-height number scales with the child's font.

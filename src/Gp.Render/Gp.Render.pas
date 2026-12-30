@@ -1922,12 +1922,15 @@ begin
       if CutLeft or not Fragment.BlockEnd then Radius[3] := 0;
     end;
     AppendStamped(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, R, Tag), TotalM, HasTotal, nil);
+    // The wrapper includes captions; the inner grid owns the table decoration.
+    if ABox.TableGrid <> nil then
+      Continue;
     Shadows := ParseShadows(ABox.Style, R);
     for I := 0 to High(Shadows) do
       AppendStamped(AOut, Shadows[I], TotalM, HasTotal, Radius);
     if (Bg <> '') and (AsciiLowerLocal(Bg) <> 'transparent') then
       AppendStamped(AOut, TGpRenderItem.CreateBackground(ABox.Kind, R, Tag, Bg), TotalM, HasTotal, Radius);
-    if AnyBorder(ABox.Style) then
+    if AnyBorder(ABox.Style) and not (ABox.Kind in [gpBoxTableColumn, gpBoxTableColumnGroup]) then
     begin
       var Widths: TArray<Double> := [BorderSideWidth(ABox.Style, 'top'), BorderSideWidth(ABox.Style, 'right'),
         BorderSideWidth(ABox.Style, 'bottom'), BorderSideWidth(ABox.Style, 'left')];

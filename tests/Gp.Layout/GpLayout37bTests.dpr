@@ -431,10 +431,12 @@ begin
     '.c2 { display: table-cell; height: 30px; margin: 0; padding: 0; border: 0; }' +
     '.c3 { display: table-cell; height: 5px; margin: 0; padding: 0; border: 0; }');
   Check(Root.Kind = gpBoxTableWrapper, '37h table wrapper kind');
-  CheckNear(Root.Child(0).Child(0).Rect.Width, 100, '37h fixed first column from first row');
-  CheckNear(Root.Child(0).Child(1).Rect.Width, 200, '37h fixed remaining column gets leftover');
-  CheckNear(Root.Child(0).Child(1).Rect.Left, 100, '37h fixed second column left');
-  CheckNear(Root.Child(1).Rect.Top, 30, '37h row height is max cell height');
+  var TableBox := Root.TableGrid;
+  Check((TableBox <> nil) and (TableBox.Kind = gpBoxTable), '37h inner table grid');
+  CheckNear(TableBox.Child(0).Child(0).Rect.Width, 100, '37h fixed first column from first row');
+  CheckNear(TableBox.Child(0).Child(1).Rect.Width, 200, '37h fixed remaining column gets leftover');
+  CheckNear(TableBox.Child(0).Child(1).Rect.Left, 100, '37h fixed second column left');
+  CheckNear(TableBox.Child(1).Rect.Top, 30, '37h row height is max cell height');
   CheckNear(Root.Rect.Height, 35, '37h table auto height sums rows');
 
   // ---- 37.h auto table layout (preferred widths from cell content) ----
@@ -444,9 +446,10 @@ begin
     '.row { display: table-row; }' +
     '.a, .b { display: table-cell; margin: 0; padding: 0; border: 0; }' +
     '.in50 { display: block; width: 50px; height: 10px; } .in150 { display: block; width: 150px; height: 10px; }');
-  CheckNear(Root.Child(0).Child(0).Rect.Width, 50, '37h auto column from preferred width');
-  CheckNear(Root.Child(0).Child(1).Rect.Left, 50, '37h auto second column offset');
-  CheckNear(Root.Child(0).Child(1).Rect.Width, 150, '37h auto second column width');
+  TableBox := Root.TableGrid;
+  CheckNear(TableBox.Child(0).Child(0).Rect.Width, 50, '37h auto column from preferred width');
+  CheckNear(TableBox.Child(0).Child(1).Rect.Left, 50, '37h auto second column offset');
+  CheckNear(TableBox.Child(0).Child(1).Rect.Width, 150, '37h auto second column width');
 
   Root := LayoutDoc(
     '<div id="root"><div class="row"><div class="wide" colspan="2"></div><div class="sml"></div></div></div>',
@@ -454,9 +457,87 @@ begin
     '.row { display: table-row; }' +
     '.wide { display: table-cell; width: 150px; height: 10px; margin: 0; padding: 0; border: 0; }' +
     '.sml { display: table-cell; height: 10px; margin: 0; padding: 0; border: 0; }');
-  CheckNear(Root.Child(0).Child(0).Rect.Width, 150, '37h colspan cell spans two fixed columns');
-  CheckNear(Root.Child(0).Child(1).Rect.Left, 150, '37h cell after colspan offset');
-  CheckNear(Root.Child(0).Child(1).Rect.Width, 150, '37h remaining column gets leftover');
+  TableBox := Root.TableGrid;
+  CheckNear(TableBox.Child(0).Child(0).Rect.Width, 150, '37h colspan cell spans two fixed columns');
+  CheckNear(TableBox.Child(0).Child(1).Rect.Left, 150, '37h cell after colspan offset');
+  CheckNear(TableBox.Child(0).Child(1).Rect.Width, 150, '37h remaining column gets leftover');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="cols"><div class="col" span="2"></div></div>' +
+    '<div class="row"><div class="cell wide" colspan="2"></div><div class="cell"></div></div></div>',
+    '#root { display:table; table-layout:fixed; width:200px; font-size:10px; border-spacing: .5em 7px; }' +
+    '.cols { display:table-column-group; width:40px; } .col { display:table-column; }' +
+    '.row { display:table-row; } .cell { display:table-cell; height:10px; margin:50px; }' +
+    '.wide { width:150px; max-width:60px; }');
+  TableBox := Root.TableGrid;
+  CheckNear(TableBox.Child(0).Rect.Width, 85, '37h column group width applies to each spanned column');
+  CheckNear(TableBox.Child(0).Child(0).Rect.Width, 85, '37h column box spans both tracks and spacing');
+  CheckNear(TableBox.Child(1).Child(0).Rect.Width, 85, '37h fixed column hints take precedence over first-row cell widths');
+  CheckNear(TableBox.Child(1).Child(1).Rect.Left, 95, '37h horizontal spacing uses computed first component');
+  CheckNear(TableBox.Child(1).Child(1).Rect.Top, 7, '37h vertical spacing uses separate second component');
+  CheckNear(Root.Rect.Height, 24, '37h cell margins do not affect the row');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="cell"><div class="content"></div></div>' +
+    '<div class="row"><div class="block"></div><div class="cell"></div></div>' +
+    '<div class="cell"><div class="content"></div></div></div>',
+    '#root { display:table; table-layout:fixed; } .row{ display:table-row; } .cell{ display:table-cell; }' +
+    '.block { display:block; width:70px; height:12px; } .content { display:block; width:60px; height:8px; }');
+  TableBox := Root.TableGrid;
+  Check(TableBox.ChildCount = 3, '37h disjoint runs of bare cells get separate anonymous rows');
+  Check(TableBox.Child(0).Child(0).Kind = gpBoxTableCell, '37h anonymous row retains its bare cell');
+  Check(TableBox.Child(1).Child(0).Child(0).Kind = gpBoxBlock, '37h anonymous cell preserves block content');
+  CheckNear(Root.Rect.Width, 70, '37h fixed mode with auto width falls back to intrinsic auto sizing');
+  CheckNear(Root.Rect.Height, 28, '37h anonymous rows keep document order and consume height');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="row"><div class="cell"><div class="small"></div></div>' +
+    '<div class="cell"><div class="large"></div></div></div></div>',
+    '#root { display:table; width:30px } .row { display:table-row; } .cell { display:table-cell; }' +
+    '.small,.large { display:block; height:10px; } .small { width:40px; } .large { width:90px; }');
+  CheckNear(Root.Rect.Width, 130, '37h table grows rather than squeezing columns below min-content');
+  CheckNear(Root.TableGrid.Child(0).Child(1).Rect.Left, 40, '37h min-content width determines the next track');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="footer"><div class="row"><div class="cell foot"></div></div></div>' +
+    '<div class="body"><div class="row"><div class="cell tall" rowspan="0"></div><div class="cell item"></div></div>' +
+    '<div class="row"><div class="cell item"></div></div></div>' +
+    '<div class="header"><div class="row"><div class="cell head"></div></div></div>' +
+    '<div class="cap top"></div><div class="cap bottom"></div></div>',
+    '#root { display:table; width:100px; height:60px; border:2px solid; border-spacing:0 4px; }' +
+    '.header { display:table-header-group; } .body { display:table-row-group; } .footer { display:table-footer-group; }' +
+    '.row { display:table-row; } .cell { display:table-cell; vertical-align:top; } .tall { height:24px; }' +
+    '.item { height:8px; } .head { height:5px; } .foot { height:7px; }' +
+    '.cap { display:table-caption; height:10px; } .bottom { caption-side:bottom; }');
+  TableBox := Root.TableGrid;
+  CheckNear(Root.Child(1).Rect.Top, 0, '37h top caption sits outside the grid border');
+  CheckNear(TableBox.Rect.Top, 10, '37h grid starts below top caption');
+  CheckNear(TableBox.Rect.Height, 64, '37h definite grid height distributes excess height to its rows');
+  CheckNear(Root.Child(2).Rect.Top, TableBox.Rect.Bottom, '37h bottom caption follows the grid border');
+  CheckNear(Root.Rect.Height, 84, '37h wrapper height includes both captions');
+  Check(TableBox.Child(2).Rect.Top < TableBox.Child(1).Rect.Top, '37h header group lays out before body');
+  Check(TableBox.Child(0).Rect.Top > TableBox.Child(1).Rect.Top, '37h footer group lays out after body');
+  var BodyRows := TableBox.Child(1);
+  CheckNear(BodyRows.Child(0).Child(0).Rect.Bottom, BodyRows.Child(1).Rect.Bottom,
+    '37h rowspan zero reaches the last row in its group');
+  CheckNear(BodyRows.Child(1).Child(0).Rect.Left, BodyRows.Child(0).Child(1).Rect.Left,
+    '37h a row-spanning cell reserves its column in following rows');
+
+  Root := LayoutDoc('<div id="root"><span class="cell"><b></b></span></div>',
+    '#root { display:block; } .cell { display:table-cell; } b { display:block; width:31px; height:8px; }');
+  Check((Root.Child(0).Kind = gpBoxTableWrapper) and (Root.Child(0).TableGrid <> nil),
+    '37h orphan cell receives anonymous table and row ancestors');
+  CheckNear(Root.Child(0).Rect.Width, 31, '37h anonymous table uses its intrinsic width');
+
+  Root := LayoutDoc('<div id="root"><div class="table"><div class="row"><div class="pct"></div>' +
+    '<div class="cell"><div class="content"></div></div></div></div><span>after</span></div>',
+    '#root { display:block; } .table { display:inline-table; } .row { display:table-row; }' +
+    '.cell,.pct { display:table-cell; height:5px; } .pct { width:50%; }' +
+    '.content { display:block; width:40px; height:20px; }');
+  CheckNear(Root.Child(0).Rect.Width, 80, '37h auto table accommodates percentage tracks and intrinsic content');
+  CheckNear(Root.Child(0).TableGrid.Child(0).Rect.Height, 20,
+    '37h cell height declaration does not reduce natural content height');
+  Check(Root.Child(1).Rect.Left >= Root.Child(0).Rect.Right, '37h inline-table participates in inline flow');
 
   // ---- 37.j SVG layout bounds ----
   Root := LayoutDoc(

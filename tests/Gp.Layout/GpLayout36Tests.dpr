@@ -218,8 +218,10 @@ begin
     '.f { display: block; float: left; } .abs { position: absolute; } .fix { position: fixed; }');
   Found := FindBoxByKind(Root, gpBoxTableWrapper);
   Check(Found <> nil, '36b table wrapper kind');
-  Check((Found.ChildCount >= 1) and (Found.Child(0).Kind = gpBoxTableRow), '36b table row kind');
-  Check((Found.Child(0).ChildCount >= 1) and (Found.Child(0).Child(0).Kind = gpBoxTableCell), '36b table cell kind');
+  Check((Found.TableGrid <> nil) and (Found.TableGrid.ChildCount >= 1) and
+    (Found.TableGrid.Child(0).Kind = gpBoxTableRow), '36b table row kind');
+  Check((Found.TableGrid.Child(0).ChildCount >= 1) and
+    (Found.TableGrid.Child(0).Child(0).Kind = gpBoxTableCell), '36b table cell kind');
   Check(FindBoxByKind(Root, gpBoxReplaced) <> nil, '36b replaced img kind');
   Check(FindBoxByKind(Root, gpBoxFloat) <> nil, '36b float kind');
   Check(FindBoxByKind(Root, gpBoxAbsolute) <> nil, '36b absolute kind');

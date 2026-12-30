@@ -397,6 +397,21 @@ begin
     BDoc.Free;
   end;
 
+  C := RenderHtml(
+    '<table><caption></caption><colgroup><col class="blue"><col class="yellow"></colgroup>' +
+    '<tbody><tr><td></td><td></td></tr></tbody></table>',
+    'table { width:80px; border:2px solid black; border-spacing:6px 3px; background:lime; }' +
+    'caption { caption-side:bottom; height:10px; background:red; } td { height:20px; padding:0; }' +
+    'col.blue { background:blue; } col.yellow { background:yellow; }', 100, 60);
+  Px := C.Pixel(10, 10);
+  Check((Px.R = 0) and (Px.G = 0) and (Px.B = 255), '37h HTML column background under transparent cell');
+  Px := C.Pixel(47, 10);
+  Check((Px.R = 255) and (Px.G = 255) and (Px.B = 0), '37h second HTML column background');
+  Px := C.Pixel(40, 10);
+  Check((Px.R = 0) and (Px.G = 255) and (Px.B = 0), '37h spacing shows the grid background');
+  Px := C.Pixel(0, 34);
+  Check((Px.R = 255) and (Px.G = 0) and (Px.B = 0), '37h bottom caption paints outside the grid border');
+
   Writeln('GpRender39dTests PASS');
 end.
 
