@@ -53,7 +53,9 @@ begin
      '<line x1="7" y1="18" x2="28" y2="18" stroke="blue" stroke-width="6" ' +
      'stroke-dasharray="5 9" stroke-linecap="round"/>' +
      '<svg x="4" y="54" width="20" height="20" transform="rotate(45 14 64)">' +
-     '<rect x="-20" y="-20" width="60" height="60" fill="lime"/></svg></svg>');
+     '<rect x="-20" y="-20" width="60" height="60" fill="lime"/></svg>' +
+     '<text x="3" y="47" font-family="Arial" font-size="28" font-weight="700" ' +
+     'fill="black" stroke="magenta" stroke-width="1">H</text></svg>');
   try
     var Styled := TGpStyledTree.BuildDefault(Doc.GetElementById('scene'), nil);
     try
@@ -99,6 +101,18 @@ begin
   P := AGetPixel(14, 64);
   ACheck((P.G > 230) and (P.R < 20) and (AGetPixel(1, 52) = White),
     'SVG viewport clipping follows the rotated viewport across sinks');
+  var FillPixels := 0;
+  var StrokePixels := 0;
+  for var Y := 24 to 48 do
+    for var X := 1 to 29 do
+    begin
+      P := AGetPixel(X, Y);
+      if (P.R < 24) and (P.G < 24) and (P.B < 24) then
+        Inc(FillPixels);
+      if (P.R > 110) and (P.G < 110) and (P.B > 110) then
+        Inc(StrokePixels);
+    end;
+  ACheck((FillPixels > 10) and (StrokePixels > 10), 'SVG glyph fill and stroke paint across sinks');
 end;
 
 function R(const AX, AY, AW, AH: Double): TGpLayoutRect;

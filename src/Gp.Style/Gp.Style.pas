@@ -1597,6 +1597,10 @@ begin
     AddSvgProperty('d', 'none', False);
     AddSvgProperty('stop-color', 'black', False);
     AddSvgProperty('stop-opacity', '1', False);
+    AddSvgProperty('text-anchor', 'start', True);
+    AddSvgProperty('dominant-baseline', 'auto', True);
+    AddSvgProperty('alignment-baseline', 'baseline', False);
+    AddSvgProperty('baseline-shift', '0', False);
     if APseudo = '' then
     begin
       var Value: string;
@@ -1604,7 +1608,9 @@ begin
         'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
         'vector-effect', 'pointer-events', 'transform-origin', 'marker-start', 'marker-mid', 'marker-end',
         'stop-color', 'stop-opacity', 'x', 'y', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height',
-        'd', 'font-size', 'visibility'] do
+        'd', 'font-size', 'font-family', 'font-weight', 'font-style', 'visibility', 'text-anchor',
+        'dominant-baseline', 'alignment-baseline', 'baseline-shift', 'direction', 'letter-spacing',
+        'word-spacing', 'white-space'] do
       begin
         if not BaseMap.ContainsKey(Name) and AElement.GetAttribute(Name, Value) then
           BaseMap.Add(Name, Trim(Value));

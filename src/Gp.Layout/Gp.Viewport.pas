@@ -1135,7 +1135,7 @@ begin
     var Tag := LowerCase(ABox.Element.LocalName);
     SvgUse := (Tag = 'use') or (Tag = 'image');
     ForeignObject := Tag = 'foreignobject';
-    if not SvgUse and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'switch') and
+    if not SvgUse and not IsSvgTextContainer(ABox.Element) and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'switch') and
       (Length(ABox.SvgContours) = 0) then
       Exit;
   end;

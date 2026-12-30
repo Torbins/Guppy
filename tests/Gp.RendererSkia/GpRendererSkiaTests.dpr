@@ -359,7 +359,9 @@ begin
     Recorder.BeginRecording(GP_NATIVE_SVG_W, GP_NATIVE_SVG_H), TGpRgba.Create(255, 255, 255)),
     'Skia records native SVG');
   var Picture := Recorder.FinishRecording;
-  Check((Picture <> nil) and (Picture.ApproximateOpCount < 32), 'Skia submits path draws instead of per-pixel fills');
+  Check(Picture <> nil, 'Skia records the SVG picture');
+  var OpCount := Picture.ApproximateOpCount;
+  Check(OpCount < 40, Format('Skia submits path draws instead of per-pixel fills (%d operations)', [OpCount]));
   if FindCmdLineSwitch('gpu', ['-'], True) then
     CheckGpuSurface(NativeList);
 

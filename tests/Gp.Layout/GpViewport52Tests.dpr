@@ -533,5 +533,32 @@ begin
     Doc.Free;
   end;
 
+  Doc := TGpDocument.Parse('<!doctype html><body style="margin:0">' +
+    '<svg width="140" height="110" style="display:block;font-family:Arial;font-size:24px">' +
+    '<text id="label" x="10 60" y="35" transform="translate(5 2)">I<tspan id="span">I</tspan></text>' +
+    '<text text-anchor="middle"><textPath id="on-path" path="M20 95Q70 35 120 95" ' +
+    'startOffset="50%">I</textPath></text></svg>');
+  try
+    VP := TGpViewport.Create(140, 110);
+    try
+      VP.AttachToDocument(Doc);
+      var LabelBox := VP.BoundingRectFor(Doc.GetElementById('label'));
+      var Span := Doc.GetElementById('span');
+      var SpanBox := VP.BoundingRectFor(Span);
+      Check((LabelBox.Left >= 15) and (LabelBox.Right >= 65) and (LabelBox.Bottom <= 37),
+        '37j.3 text bounds use the glyph positions and text transform');
+      Check((SpanBox.Left >= 65) and (SpanBox.Height > 10), '37j.3 tspan has its own bounds');
+      Check(VP.ElementFromPoint(SpanBox.Left + SpanBox.Width / 2, SpanBox.Top + SpanBox.Height / 2) = Span,
+        '37j.3 glyph hit resolves to the tspan');
+      var PathBox := VP.BoundingRectFor(Doc.GetElementById('on-path'));
+      Check((PathBox.Left > 65) and (PathBox.Right < 75) and (PathBox.Top < 60) and (PathBox.Bottom <= 66),
+        '37j.3 centered text tracks the midpoint and tangent of a curved path');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.

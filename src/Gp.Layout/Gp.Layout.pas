@@ -238,6 +238,7 @@ type
     property SvgClipRect: TGpLayoutRect read FSvgClipRect;
     property SvgClip: TGpSvgViewportClip read FSvgClip;
     function SvgContains(const P: TGpPointF): Boolean;
+    function IsSvgTextRun: Boolean;
     function IsSvgMarkerInstance: Boolean;
     function IsSvgMarkerTemplate: Boolean;
     function ChildCount: Integer; inline;
@@ -263,6 +264,7 @@ function ParseSvgTransform(const S: string): TGpMatrix;
 function SvgViewBox(const El: TGpElement; out R: TGpLayoutRect): Boolean;
 function SvgViewBoxMapping(const PAR: string; const R: TGpLayoutRect; W, H: Double): TGpMatrix;
 function IsSvgViewportElement(const AElement: TGpElement): Boolean;
+function IsSvgTextContainer(const AElement: TGpElement): Boolean;
 function SvgContainsPoint(const APoints: TArray<TGpPointF>; const AContours: TArray<Integer>;
   const P: TGpPointF; const AEvenOdd: Boolean): Boolean;
 
@@ -379,6 +381,18 @@ begin
 end;
 
 function ElemTagLower(const AElement: TGpElement): string; forward;
+
+function IsSvgTextContainer(const AElement: TGpElement): Boolean;
+begin
+  Result := (AElement <> nil) and (AElement.NamespaceURI = 'http://www.w3.org/2000/svg') and
+    MatchText(AElement.LocalName, ['text', 'tspan', 'textPath']);
+end;
+
+function TGpBox.IsSvgTextRun: Boolean;
+begin
+  Result := (FKind = gpBoxSvgShape) and (FSourceNode <> nil) and
+    (FSourceNode.Kind in [gpNodeText, gpNodeCData]);
+end;
 
 function IsSvgViewportElement(const AElement: TGpElement): Boolean;
 begin
@@ -1629,7 +1643,7 @@ begin
     if (Target = nil) or (Target = B.Element) or (Target.NamespaceURI <> B.Element.NamespaceURI) then
       Exit(B);
     if not MatchText(ElemTagLower(Target), ['svg', 'symbol', 'g', 'a', 'switch', 'use', 'image',
-      'foreignobject', 'path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline']) then
+      'foreignobject', 'path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'text']) then
       Exit(B);
     for var Ancestor in AUseChain do
       if Target = Ancestor then
@@ -1677,7 +1691,17 @@ begin
   if (B.FKind = gpBoxSvgShape) or IsSvgViewportElement(B.Element) then
   begin
     for I := 0 to ATree.ChildCount - 1 do
-      if (ATree.Child(I).Element <> nil) and
+      if ATree.Child(I).IsText and (IsSvgTextContainer(B.Element) or (Tag = 'a')) then
+      begin
+        var Run := BuildBoxInternal(ATree.Child(I), APool, AUseChain, AUseBudget);
+        Run.FKind := gpBoxSvgShape;
+        Run.FElement := B.Element;
+        Run.FSvgMediaSize := B.FSvgMediaSize;
+        Run.FSvgSheets := B.FSvgSheets;
+        Run.FSvgImageDocument := B.FSvgImageDocument;
+        B.BaseAddChild(Run);
+      end
+      else if (ATree.Child(I).Element <> nil) and
         (ATree.Child(I).Element.NamespaceURI = 'http://www.w3.org/2000/svg') then
       begin
         if Tag = 'switch' then
@@ -4131,6 +4155,69 @@ begin
   SetLength(AClosed, ContourCount);
 end;
 
+function BoundsOf(const APoints: TArray<TGpPointF>): TGpLayoutRect;
+begin
+  var MinX := APoints[0].X;
+  var MaxX := MinX;
+  var MinY := APoints[0].Y;
+  var MaxY := MinY;
+  for var P in APoints do
+  begin
+    MinX := Min(MinX, P.X);
+    MaxX := Max(MaxX, P.X);
+    MinY := Min(MinY, P.Y);
+    MaxY := Max(MaxY, P.Y);
+  end;
+  Result := TGpLayoutRect.Create(MinX, MinY, MaxX - MinX, MaxY - MinY);
+end;
+
+function SvgRectOutline(const M: TGpMatrix; X, Y, W, H, RX, RY: Double): TArray<TGpPointF>;
+begin
+  Result := nil;
+  if (W <= 0) or (H <= 0) then
+    Exit;
+  if RX < 0 then RX := Max(0, RY);
+  if RY < 0 then RY := RX;
+  RX := Min(RX, W / 2);
+  RY := Min(RY, H / 2);
+  if (RX > 0) and (RY > 0) then
+  begin
+    var U := TGpPointF.Create(RX, 0);
+    var V := TGpPointF.Create(0, RY);
+    Result := SvgEllipseArc(M, TGpPointF.Create(X + W - RX, Y + RY), U, V, -Pi / 2, Pi / 2) +
+      SvgEllipseArc(M, TGpPointF.Create(X + W - RX, Y + H - RY), U, V, 0, Pi / 2) +
+      SvgEllipseArc(M, TGpPointF.Create(X + RX, Y + H - RY), U, V, Pi / 2, Pi / 2) +
+      SvgEllipseArc(M, TGpPointF.Create(X + RX, Y + RY), U, V, Pi, Pi / 2);
+  end
+  else
+    Result := [TGpPointF.Create(X, Y), TGpPointF.Create(X + W, Y),
+      TGpPointF.Create(X + W, Y + H), TGpPointF.Create(X, Y + H)];
+  Result := Result + [Result[0]];
+end;
+
+function SvgPolygonOutline(const Text: string; Closed: Boolean): TArray<TGpPointF>;
+begin
+  var Nums := ParseSvgNumberList(Text, 100000);
+  SetLength(Result, Length(Nums) div 2);
+  for var I := 0 to High(Result) do
+    Result[I] := TGpPointF.Create(Nums[I * 2], Nums[I * 2 + 1]);
+  if Closed and (Length(Result) > 1) then
+    Result := Result + [Result[0]];
+end;
+
+function SvgPathData(const Value: string): string;
+begin
+  Result := Trim(Value);
+  if Result.StartsWith('path(') and Result.EndsWith(')') then
+  begin
+    Result := Trim(Copy(Result, 6, Length(Result) - 6));
+    if (Length(Result) >= 2) and CharInSet(Result[1], ['"', '''']) then
+      Result := Result.DeQuotedString(Result[1]);
+  end;
+end;
+
+{$I Gp.SvgText.inc}
+
 procedure MoveBoxGeometry(const ABox: TGpBox; const AX, AY: Double); forward;
 
 type
@@ -4157,6 +4244,7 @@ var
     Result.FStyle := Prototype.Style;
     Result.FElement := Prototype.Element;
     Result.FSourceNode := Prototype.SourceNode;
+    Result.FText := Prototype.FText;
     Result.FImageBytes := Prototype.FImageBytes;
     Result.FSvgMediaSize := Prototype.FSvgMediaSize;
     Result.FSvgSheets := Prototype.FSvgSheets;
@@ -4249,22 +4337,6 @@ var
     Result := A + Delta / 2;
   end;
 
-  function BoundsOf(const APoints: TArray<TGpPointF>): TGpLayoutRect;
-  begin
-    var MinX := APoints[0].X;
-    var MaxX := MinX;
-    var MinY := APoints[0].Y;
-    var MaxY := MinY;
-    for var P in APoints do
-    begin
-      MinX := Min(MinX, P.X);
-      MaxX := Max(MaxX, P.X);
-      MinY := Min(MinY, P.Y);
-      MaxY := Max(MaxY, P.Y);
-    end;
-    Result := TGpLayoutRect.Create(MinX, MinY, MaxX - MinX, MaxY - MinY);
-  end;
-
   procedure MoveSubtree(const Box: TGpBox; const By: TGpPointF);
   begin
     if Box.IsSvgMarkerTemplate then
@@ -4322,7 +4394,6 @@ var
     LocalPts, WorldPts: TArray<TGpPointF>;
     I: Integer;
     X, Y, Wd, Ht, CXv, CYv, RX, RY: Double;
-    Nums: TArray<Double>;
     DStr: string;
     Closed: TArray<Boolean>;
     Reference: TGpLayoutRect;
@@ -4410,6 +4481,17 @@ var
     Reference := TGpLayoutRect.Create(ViewBox[0], ViewBox[1], VBW, VBH);
     M := AAccum * SvgElementTransform(AB, Reference);
     LocalReference := SvgBoxReference(AB, IncludeStroke);
+    if Tag = 'text' then
+    begin
+      LayoutSvgText(AB, M, Reference);
+      var ToLocal: TGpMatrix;
+      if LocalReference and M.TryInverse(ToLocal) and SubtreeBounds(AB, ToLocal, IncludeStroke, AB.FSvgLocalBounds) then
+      begin
+        var Actual := AAccum * SvgElementTransform(AB, AB.FSvgLocalBounds);
+        MoveSubtree(AB, TGpPointF.Create(Actual.E - M.E, Actual.F - M.F));
+      end;
+      Exit;
+    end;
     ShapeClosed := False;
     LocalPts := nil;
     if AB.Element <> nil then
@@ -4453,36 +4535,15 @@ var
             if Ht < 0 then Ht := Wd * IH / IW;
           end;
         end;
-        if (Wd > 0) and (Ht > 0) then
+        RX := 0;
+        RY := 0;
+        if Tag = 'rect' then
         begin
-          RX := 0;
-          RY := 0;
-          if Tag = 'rect' then
-          begin
-            RX := LengthAttr('rx', -1, 'x');
-            RY := LengthAttr('ry', -1, 'y');
-          end;
-          if RX < 0 then RX := Max(0, RY);
-          if RY < 0 then RY := RX;
-          RX := Min(RX, Wd / 2);
-          RY := Min(RY, Ht / 2);
-          if (RX > 0) and (RY > 0) then
-          begin
-            AddEllipseArc(X + Wd - RX, Y + RY, RX, RY, -16, 0);
-            AddEllipseArc(X + Wd - RX, Y + Ht - RY, RX, RY, 0, 16);
-            AddEllipseArc(X + RX, Y + Ht - RY, RX, RY, 16, 32);
-            AddEllipseArc(X + RX, Y + RY, RX, RY, 32, 48);
-          end
-          else
-          begin
-            AddLocal(X, Y);
-            AddLocal(X + Wd, Y);
-            AddLocal(X + Wd, Y + Ht);
-            AddLocal(X, Y + Ht);
-          end;
-          LocalPts := LocalPts + [LocalPts[0]];
-          ShapeClosed := True;
+          RX := LengthAttr('rx', -1, 'x');
+          RY := LengthAttr('ry', -1, 'y');
         end;
+        LocalPts := SvgRectOutline(M, X, Y, Wd, Ht, RX, RY);
+        ShapeClosed := Length(LocalPts) > 0;
       end
       else if (Tag = 'circle') or (Tag = 'ellipse') then
       begin
@@ -4514,29 +4575,12 @@ var
       end
       else if (Tag = 'polyline') or (Tag = 'polygon') then
       begin
-        var PtsStr: string;
-        if AB.Element.GetAttribute('points', PtsStr) then
-        begin
-          Nums := ParseSvgNumberList(PtsStr, 100000);
-          SetLength(LocalPts, Length(Nums) div 2);
-          for I := 0 to (Length(Nums) div 2) - 1 do
-            LocalPts[I] := TGpPointF.Create(Nums[I * 2], Nums[I * 2 + 1]);
-          if (Tag = 'polygon') and (Length(LocalPts) > 1) then
-          begin
-            LocalPts := LocalPts + [LocalPts[0]];
-            ShapeClosed := True;
-          end;
-        end;
+        LocalPts := SvgPolygonOutline(AB.Element.GetAttributeOrDefault('points', ''), Tag = 'polygon');
+        ShapeClosed := (Tag = 'polygon') and (Length(LocalPts) > 1);
       end
       else if Tag = 'path' then
       begin
-        DStr := Trim(AB.Style.GetPropertyValue('d'));
-        if DStr.StartsWith('path(') and DStr.EndsWith(')') then
-        begin
-          DStr := Trim(Copy(DStr, 6, Length(DStr) - 6));
-          if (Length(DStr) >= 2) and CharInSet(DStr[1], ['"', '''']) then
-            DStr := DStr.DeQuotedString(DStr[1]);
-        end;
+        DStr := SvgPathData(AB.Style.GetPropertyValue('d'));
         var PathVertices: TList<TGpSvgVertex> := nil;
         if HasMarkers then
           PathVertices := TList<TGpSvgVertex>.Create;
@@ -6264,7 +6308,7 @@ begin
   if ABox.FSvgOuterViewport then
     ABox.FSvgBoxTransform := TGpMatrix.Translation(AX, AY) * ABox.FSvgBoxTransform *
       TGpMatrix.Translation(-AX, -AY);
-  if Length(ABox.FSvgPoints) > 0 then
+  if (Length(ABox.FSvgPoints) > 0) or IsSvgTextContainer(ABox.Element) then
     ABox.FSvgMatrix := TGpMatrix.Translation(AX, AY) * ABox.FSvgMatrix;
   if ForeignObject then
   begin
@@ -8390,7 +8434,7 @@ var
         AChild.FSvgPoints[P].X := AChild.FSvgPoints[P].X + Columns[StartCol].DX;
         AChild.FSvgPoints[P].Y := AChild.FSvgPoints[P].Y + Columns[StartCol].DY;
       end;
-      if Length(AChild.FSvgPoints) > 0 then
+      if (Length(AChild.FSvgPoints) > 0) or IsSvgTextContainer(AChild.Element) then
         AChild.FSvgMatrix := TGpMatrix.Translation(Columns[StartCol].DX, Columns[StartCol].DY) *
           AChild.FSvgMatrix;
       if IsSvgViewportElement(AChild.Element) or AChild.FSvgUseViewport or AChild.IsSvgMarkerInstance or

@@ -19,7 +19,7 @@ unit Gp.Text;
 interface
 
 uses
-  System.SysUtils, System.Classes, Gp.Unicode, Gp.Css;
+  System.SysUtils, System.Classes, Gp.Unicode, Gp.Css, Gp.Types;
 
 type
   TGpCodepointRange = record
@@ -75,6 +75,23 @@ type
     property Width: Double read FWidth;
   end;
 
+  TGpGlyphSegment = record
+    Finish, Control1, Control2: TGpPointF;
+    Cubic: Boolean;
+  end;
+
+  TGpGlyphContour = record
+    Start: TGpPointF;
+    Segments: TArray<TGpGlyphSegment>;
+  end;
+
+  TGpGlyphOutline = TArray<TGpGlyphContour>;
+
+  IGpFontOutlineSink = interface
+    ['{71852C3F-6332-4760-A86F-6498B395A494}']
+    function Outlines(const ARun: TGpGlyphRun): TArray<TGpGlyphOutline>;
+  end;
+
   TGpFontLoadFunc = reference to function(const AUrl: string): TBytes;
 
   TGpFontDatabase = class
@@ -99,10 +116,12 @@ type
     FSink: IGpFontSink;
     FDatabase: TGpFontDatabase;
     class var FShared: TGpTextEngine;
+    class var FOutlineEngine: TGpTextEngine;
     procedure SetSink(const ASink: IGpFontSink);
   public
     destructor Destroy; override;
     class function Shared: TGpTextEngine; static;
+    class function ForOutlines: TGpTextEngine; static;
     class procedure FreeShared; static;
     property Sink: IGpFontSink read FSink write SetSink;
     function HasSink: Boolean;
@@ -117,7 +136,7 @@ type
   // via GetGlyphIndicesW/GetCharWidth32W, memory fonts via
   // AddFontMemResourceEx. Oblique is indistinguishable from italic and
   // stretch is reported as normal (staged, see PLAN 38.a).
-  TGpWinGdiFontSink = class(TInterfacedObject, IGpFontSink, IGpFontMetricsSink)
+  TGpWinGdiFontSink = class(TInterfacedObject, IGpFontSink, IGpFontMetricsSink, IGpFontOutlineSink)
   private
     FMemoryFonts: TArray<NativeUInt>;
   public
@@ -129,6 +148,7 @@ type
       out AGlyphs: TArray<Word>; out AAdvances: TArray<Double>): Boolean;
     function FontMetrics(const AFace: TGpFontFace; const ASizePx: Double;
       out AAscent, ADescent: Double): Boolean;
+    function Outlines(const ARun: TGpGlyphRun): TArray<TGpGlyphOutline>;
     function AddMemoryFont(const AData: TBytes; const AFamilyHint: string;
       const AWeight: Integer; const AStyle: TGpFontStyleKind): Boolean;
   end;
@@ -151,7 +171,7 @@ type
 implementation
 
 uses
-  System.Character, System.Math, System.NetEncoding, Winapi.Windows;
+  System.Character, System.Math, System.NetEncoding, System.Generics.Collections, Winapi.Windows;
 
 {$I GpTextBreakTables.inc}
 
@@ -1343,6 +1363,20 @@ end;
 class procedure TGpTextEngine.FreeShared;
 begin
   FreeAndNil(FShared);
+  FreeAndNil(FOutlineEngine);
+end;
+
+class function TGpTextEngine.ForOutlines: TGpTextEngine;
+begin
+  Result := Shared;
+  if Supports(Result.Sink, IGpFontOutlineSink) then
+    Exit;
+  if FOutlineEngine = nil then
+  begin
+    FOutlineEngine := TGpTextEngine.Create;
+    FOutlineEngine.Sink := TGpWinGdiFontSink.Create;
+  end;
+  Result := FOutlineEngine;
 end;
 
 destructor TGpTextEngine.Destroy;
@@ -1710,6 +1744,152 @@ begin
     SetLength(FMemoryFonts, Length(FMemoryFonts) + 1);
     FMemoryFonts[High(FMemoryFonts)] := H;
     Result := True;
+  end;
+end;
+
+function TGpWinGdiFontSink.Outlines(const ARun: TGpGlyphRun): TArray<TGpGlyphOutline>;
+const
+  NativeGlyphOutline = 2 or $0080; // GGO_NATIVE or GGO_GLYPH_INDEX
+  LineSegment = 1;
+  QuadraticSpline = 2;
+  CubicSpline = 3;
+var
+  DC: HDC;
+  Matrix: TMat2;
+
+  function Point(const P: TPointFX): TGpPointF;
+  begin
+    Result := TGpPointF.Create(P.x.value + P.x.fract / 65536, -P.y.value - P.y.fract / 65536);
+  end;
+
+  function Mix(const A, B: TGpPointF; T: Double): TGpPointF;
+  begin
+    Result := TGpPointF.Create(A.X + (B.X - A.X) * T, A.Y + (B.Y - A.Y) * T);
+  end;
+
+  function ReadOutline(Glyph: Word): TGpGlyphOutline;
+  var
+    Metrics: TGlyphMetrics;
+  begin
+    Result := nil;
+    if Glyph = $FFFF then
+      Exit;
+    var Size := GetGlyphOutlineW(DC, Glyph, NativeGlyphOutline, Metrics, 0, nil, Matrix);
+    if (Size = 0) or (Size = GDI_ERROR) or (Size > 1024 * 1024) then
+      Exit;
+    var Data: TBytes;
+    SetLength(Data, Size);
+    if GetGlyphOutlineW(DC, Glyph, NativeGlyphOutline, Metrics, Size, @Data[0], Matrix) <> Size then
+      Exit;
+    var Contours := TList<TGpGlyphContour>.Create;
+    var Segments := TList<TGpGlyphSegment>.Create;
+    try
+      var Offset := 0;
+      while Offset + SizeOf(TTTPolygonHeader) <= Length(Data) do
+      begin
+        var Header := PTTPolygonHeader(@Data[Offset]);
+        if (Header.cb < SizeOf(TTTPolygonHeader)) or (Header.cb > Cardinal(Length(Data) - Offset)) then
+          Exit;
+        var Last := Offset + Integer(Header.cb);
+        var Contour: TGpGlyphContour;
+        Contour.Start := Point(Header.pfxStart);
+        var Previous := Contour.Start;
+        Inc(Offset, SizeOf(TTTPolygonHeader));
+        Segments.Clear;
+        while Offset + 4 <= Last do
+        begin
+          var Curve := PTTPolyCurve(@Data[Offset]);
+          var Count := Integer(Curve.cpfx);
+          Inc(Offset, 4);
+          if (Count = 0) or (Count > (Last - Offset) div SizeOf(TPointFX)) then
+            Exit;
+          var Index := 0;
+          while Index < Count do
+          begin
+            var S := Default(TGpGlyphSegment);
+            var P := Point(PPointFX(@Data[Offset + Index * SizeOf(TPointFX)])^);
+            Inc(Index);
+            S.Finish := P;
+            case Curve.wType of
+              LineSegment: ;
+              QuadraticSpline:
+                begin
+                  if Index >= Count then
+                    Exit;
+                  S.Finish := Point(PPointFX(@Data[Offset + Index * SizeOf(TPointFX)])^);
+                  if Index + 1 = Count then
+                    Inc(Index)
+                  else
+                    S.Finish := Mix(P, S.Finish, 0.5);
+                  S.Cubic := True;
+                  S.Control1 := Mix(Previous, P, 2 / 3);
+                  S.Control2 := Mix(S.Finish, P, 2 / 3);
+                end;
+              CubicSpline:
+                begin
+                  if Index + 1 >= Count then
+                    Exit;
+                  S.Cubic := True;
+                  S.Control1 := P;
+                  S.Control2 := Point(PPointFX(@Data[Offset + Index * SizeOf(TPointFX)])^);
+                  S.Finish := Point(PPointFX(@Data[Offset + (Index + 1) * SizeOf(TPointFX)])^);
+                  Inc(Index, 2);
+                end;
+            else
+              Exit;
+            end;
+            Segments.Add(S);
+            Previous := S.Finish;
+          end;
+          Inc(Offset, Count * SizeOf(TPointFX));
+        end;
+        if Offset <> Last then
+          Exit;
+        Contour.Segments := Segments.ToArray;
+        Contours.Add(Contour);
+      end;
+      if Offset = Length(Data) then
+        Result := Contours.ToArray;
+    finally
+      Segments.Free;
+      Contours.Free;
+    end;
+  end;
+
+begin
+  SetLength(Result, Length(ARun.Glyphs));
+  if (Length(Result) = 0) or (ARun.Face.Family = '') or (ARun.SizePx <= 0) then
+    Exit;
+  var Font := CreateGdiFont(ARun.Face, ARun.SizePx);
+  if Font = 0 then
+    Exit;
+  DC := GetDC(0);
+  try
+    if DC = 0 then
+      Exit;
+    var Old := SelectObject(DC, Font);
+    var Cache := TDictionary<Word, TGpGlyphOutline>.Create;
+    try
+      Matrix := Default(TMat2);
+      Matrix.eM11.value := 1;
+      Matrix.eM22.value := 1;
+      for var I := 0 to High(Result) do
+      begin
+        var Glyph := ARun.Glyphs[I];
+        if not Cache.TryGetValue(Glyph, Result[I]) then
+        begin
+          Result[I] := ReadOutline(Glyph);
+          Cache.Add(Glyph, Result[I]);
+        end;
+      end;
+    finally
+      Cache.Free;
+      SelectObject(DC, Old);
+    end;
+  finally
+    if DC <> 0 then
+      ReleaseDC(0, DC);
+    DeleteObject(Font);
   end;
 end;
 

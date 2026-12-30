@@ -1777,6 +1777,20 @@ begin
   Result := nil;
 end;
 
+function SvgPaintBox(const Box: TGpBox): TGpBox;
+begin
+  Result := Box;
+  if not Box.IsSvgTextRun then
+    Exit;
+  var Ancestor := Box.ParentBox;
+  while Ancestor <> nil do
+  begin
+    if (Ancestor.Element <> nil) and (Ancestor.Element.LocalName = 'text') then
+      Exit(Ancestor);
+    Ancestor := Ancestor.ParentBox;
+  end;
+end;
+
 function ResolveSvgPaint(const ABox: TGpBox; const APaint: string;
   out AGradient: TGpSvgGradient): string;
 var
@@ -1870,11 +1884,12 @@ begin
   end;
   if StopsEl = nil then
     Exit;
-  Map := ABox.SvgMatrix;
+  var PaintBox := SvgPaintBox(ABox);
+  Map := PaintBox.SvgMatrix;
   ObjectUnits := Attr('gradientUnits', 'objectBoundingBox') <> 'userSpaceOnUse';
   if ObjectUnits then
   begin
-    var Bounds := ABox.SvgLocalBounds;
+    var Bounds := PaintBox.SvgLocalBounds;
     if Bounds.IsEmpty then
       Exit;
     Map := Map * TGpMatrix.Translation(Bounds.Left, Bounds.Top) *
@@ -1882,7 +1897,7 @@ begin
     Basis := TGpLayoutRect.Create(0, 0, 1, 1);
   end
   else
-    Basis := ABox.SvgViewport;
+    Basis := PaintBox.SvgViewport;
   Map := Map * ParseSvgTransform(Attr('gradientTransform', ''));
   if not Map.TryInverse(AGradient.Inverse) then
     Exit;
@@ -2025,10 +2040,11 @@ begin
   end;
   if Content = nil then
     Exit;
-  var Bounds := Box.SvgLocalBounds;
+  var PaintBox := SvgPaintBox(Box);
+  var Bounds := PaintBox.SvgLocalBounds;
   var UnitMap := TGpMatrix.Identity;
   var ObjectUnits := not SameText(Attr('patternUnits', ''), 'userSpaceOnUse');
-  Basis := Box.SvgViewport;
+  Basis := PaintBox.SvgViewport;
   if ObjectUnits then
   begin
     if Bounds.IsEmpty then
@@ -2046,7 +2062,7 @@ begin
   var H := SvgNumber(Attr('height', '0'), 0, Basis.Height);
   if (W <= 0) or (H <= 0) then
     Exit;
-  var Map := Box.SvgMatrix * UnitMap * ParseSvgTransform(Attr('patternTransform', '')) *
+  var Map := PaintBox.SvgMatrix * UnitMap * ParseSvgTransform(Attr('patternTransform', '')) *
     TGpMatrix.Translation(X, Y) * TGpMatrix.Scaling(W, H);
   if not Map.TryInverse(Item.SvgTextureInverse) then
     Exit;
@@ -2062,7 +2078,7 @@ begin
   if (TileW <= 0) or (TileH <= 0) then
     Exit;
   var ToTile := TGpMatrix.Scaling(PixelW / TileW, PixelH / TileH);
-  Basis := Box.SvgViewport;
+  Basis := PaintBox.SvgViewport;
   if HasViewBox then
   begin
     if ViewBox.IsEmpty then
@@ -2335,7 +2351,7 @@ begin
     AppendStamped(AOut, Item, TotalM, HasTotal, nil);
     Exit;
   end;
-  if (ABox.Kind = gpBoxSvgShape) and IsSvgShapeTag(Tag) then
+  if (ABox.Kind = gpBoxSvgShape) and (IsSvgShapeTag(Tag) or ABox.IsSvgTextRun) then
   begin
     if (Length(ABox.SvgContours) = 0) or SameText(ABox.Style.GetPropertyValue('visibility'), 'hidden') or
       SameText(ABox.Style.GetPropertyValue('visibility'), 'collapse') then
@@ -2357,7 +2373,9 @@ begin
     Item.SvgStrokeOpacity := EnsureRange(SvgNumber(ABox.Style.GetPropertyValue('stroke-opacity'), 1, 1), 0.0, 1.0);
     Item.SvgStrokeWidth := 0;
     Item.SvgClips := ActiveSvgClips(ABox, TotalM, APaint.Scroll);
-    Alpha := OpacityOf(ABox.Style);
+    Alpha := 1;
+    if not ABox.IsSvgTextRun then
+      Alpha := OpacityOf(ABox.Style);
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
     var FillItem := Item;
@@ -2385,6 +2403,17 @@ begin
     for var Index := 0 to ABox.ChildCount - 1 do
       if ABox.Child(Index).IsSvgMarkerInstance then
         CollectBox(ABox.Child(Index), AOut, TotalM, HasTotal, APaint, AFrameSource, AClips);
+    if Alpha < 1 then
+      AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
+    Exit;
+  end;
+  if (ABox.Kind = gpBoxSvgShape) and IsSvgTextContainer(ABox.Element) then
+  begin
+    Alpha := OpacityOf(ABox.Style);
+    if Alpha < 1 then
+      AppendStamped(AOut, TGpRenderItem.CreateOpacityGroup(Alpha), TotalM, HasTotal, nil);
+    for var Index := 0 to ABox.ChildCount - 1 do
+      CollectBox(ABox.Child(Index), AOut, TotalM, HasTotal, APaint, AFrameSource, AClips);
     if Alpha < 1 then
       AppendStamped(AOut, TGpRenderItem.CreateOpacityEnd, TotalM, HasTotal, nil);
     Exit;

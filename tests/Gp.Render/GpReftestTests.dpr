@@ -253,6 +253,98 @@ begin
   Check((Pixel.R in [126..129]) and (Pixel.B in [126..129]), 'fr interpolates between circles');
 end;
 
+procedure CheckSvgText;
+const
+  Css = 'body{margin:0} text{font-family:Arial;font-size:24px}';
+  OpenSvg = '<svg width="160" height="100">';
+var
+  Canvas: TGpCanvas;
+  Ink, Fill, Stroke: Integer;
+begin
+  Canvas := RenderHtml(OpenSvg + '<text x="10" y="54" style="font-size:44px" ' +
+    'fill="red" stroke="blue" stroke-width="1.5">' +
+    '<tspan>A</tspan><tspan fill="lime">B</tspan></text></svg>', Css, 160, 100);
+  Ink := 0;
+  Fill := 0;
+  Stroke := 0;
+  for var Y := 0 to 99 do
+    for var X := 0 to 159 do
+    begin
+      var P := Canvas.Pixel(X, Y);
+      if (P.R = 255) and (P.G < 32) and (P.B < 32) then Inc(Ink);
+      if (P.R < 32) and (P.G = 255) and (P.B < 32) then Inc(Fill);
+      if (P.R < 32) and (P.G < 32) and (P.B = 255) then Inc(Stroke);
+    end;
+  Check((Ink > 10) and (Fill > 10) and (Stroke > 10),
+    Format('SVG text fills and strokes glyph outlines with tspan style (%d %d %d)', [Ink, Fill, Stroke]));
+
+  CheckRefEq('SVG text positioning lists and repeat-last rotation',
+    OpenSvg + '<text x="20 60 100" y="34 34 34" dx="1 2 3" dy="3 2 1" rotate="0 90">' +
+    'A<tspan>BC</tspan></text></svg>', Css,
+    OpenSvg + '<text x="21" y="37">A</text><text x="62" y="36" rotate="90">B</text>' +
+    '<text x="103" y="35" rotate="90">C</text></svg>', Css, 160, 100);
+
+  CheckRefEq('SVG text scope overrides individual list entries',
+    OpenSvg + '<text x="10 35 60 85" y="34">A<tspan x="50" dy="5">BC</tspan>D</text></svg>', Css,
+    OpenSvg + '<text x="10" y="34">A</text><text x="50 60 85" y="39">BCD</text></svg>', Css, 160, 100);
+
+  CheckRefEq('SVG text anchor and baseline',
+    OpenSvg + '<text x="50" y="30" text-anchor="middle" textLength="40" lengthAdjust="spacingAndGlyphs">' +
+    'AB</text><text x="90" y="30" dominant-baseline="middle">C</text></svg>', Css,
+    OpenSvg + '<text x="30" y="30" textLength="40" lengthAdjust="spacingAndGlyphs">AB</text>' +
+    '<text x="90" y="36">C</text></svg>', Css, 160, 100);
+
+  var Request := TGpTextEngine.DefaultRequest;
+  Request.Families := ['Arial'];
+  Request.SizePx := 24;
+  var Run := TGpTextEngine.ForOutlines.ShapeText(Request, 'II');
+  Check(Run.Width > 0, 'SVG text shaper returns advances');
+  var Advance := Run.Advances[1];
+  var Second := FloatToStr(10 + 60 - Advance, TFormatSettings.Invariant);
+  CheckRefEq('SVG textLength spacing',
+    OpenSvg + '<text x="10" y="34" textLength="60">II</text></svg>', Css,
+    OpenSvg + '<text x="10 ' + Second + '" y="34">II</text></svg>', Css, 160, 100);
+  var Factor := FloatToStr(60 / Run.Width, TFormatSettings.Invariant);
+  CheckRefEq('SVG textLength scales glyph geometry',
+    OpenSvg + '<text x="10" y="34" textLength="60" lengthAdjust="spacingAndGlyphs">II</text></svg>', Css,
+    OpenSvg + '<g transform="translate(10 0) scale(' + Factor + ' 1)"><text y="34">II</text></g></svg>',
+    Css, 160, 100);
+
+  CheckRefEq('SVG textPath mapped offset, path transform and hidden missing reference',
+    OpenSvg + '<defs><path id="track" d="M0 0H100" transform="translate(10 40)"/></defs>' +
+    '<text><textPath href="#track" startOffset="20%">AB</textPath></text>' +
+    '<text><textPath href="#missing">Missing</textPath></text></svg>', Css,
+    OpenSvg + '<text x="30" y="40">AB</text></svg>', Css, 160, 100);
+  CheckRefEq('SVG textPath follows the tangent and omits glyphs outside the path',
+    OpenSvg + '<text><textPath path="M45 20V90" startOffset="10">I</textPath></text>' +
+    '<text><textPath path="M45 20V90" startOffset="100">I</textPath></text></svg>', Css,
+    OpenSvg + '<text x="45" y="30" rotate="90">I</text></svg>', Css, 160, 100);
+  CheckRefEq('SVG textPath follows a basic shape and calibrates startOffset',
+    OpenSvg + '<defs><line id="track" x1="10" x2="110" y1="40" y2="40" pathLength="50"/></defs>' +
+    '<text><textPath href="#track" startOffset="10">AB</textPath></text></svg>', Css,
+    OpenSvg + '<text x="30" y="40">AB</text></svg>', Css, 160, 100);
+  CheckRefEq('SVG textPath wraps on a closed basic shape',
+    OpenSvg + '<defs><rect id="track" x="10" y="40" width="100" height="20"/></defs>' +
+    '<text><textPath href="#track" startOffset="241">AB</textPath></text></svg>', Css,
+    OpenSvg + '<text x="11" y="40">AB</text></svg>', Css, 160, 100);
+
+  CheckRefEq('SVG whitespace across text node boundaries',
+    OpenSvg + '<text x="10" y="34">  A  <tspan>   B </tspan>   </text></svg>', Css,
+    OpenSvg + '<text x="10" y="34">A B</text></svg>', Css, 160, 100);
+  CheckRefEq('SVG legacy whitespace on the outer viewport',
+    '<svg width="160" height="100" xml:space="preserve"><text x="10" y="34">  I</text></svg>', Css,
+    OpenSvg + '<text x="10" y="34" style="white-space:pre">  I</text></svg>', Css, 160, 100);
+  CheckRefEq('SVG gradient coordinates span the whole text element',
+    OpenSvg + '<defs><linearGradient id="ink"><stop stop-color="red"/><stop offset="1" stop-color="blue"/>' +
+    '</linearGradient></defs><text x="10 75" y="40" fill="url(#ink)">I<tspan>I</tspan></text></svg>', Css,
+    OpenSvg + '<defs><linearGradient id="ink"><stop stop-color="red"/><stop offset="1" stop-color="blue"/>' +
+    '</linearGradient></defs><text x="10 75" y="40" fill="url(#ink)">II</text></svg>', Css, 160, 100);
+  CheckRefEq('SVG text instances keep their glyph geometry and baseline shifts',
+    OpenSvg + '<defs><text id="label" x="10" y="40"><tspan baseline-shift="5">I</tspan></text></defs>' +
+    '<use href="#label" x="30" y="5" fill="red"/></svg>', Css,
+    OpenSvg + '<text x="40" y="40" fill="red">I</text></svg>', Css, 160, 100);
+end;
+
 procedure CheckSvgGeometry;
 const
   White: TGpRgba = (R: 255; G: 255; B: 255; A: 255);
@@ -359,6 +451,7 @@ begin
   CheckSvg;
   CheckSvgGeometry;
   CheckSvgResources;
+  CheckSvgText;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',
