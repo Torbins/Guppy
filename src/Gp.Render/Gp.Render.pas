@@ -2283,14 +2283,28 @@ begin
   // 39.c image: <img> replaced boxes paint their content rect
   if Tag = 'img' then
   begin
-    var ImgSrc: string := '';
-    if ABox.Element <> nil then
-      ABox.Element.GetAttribute('src', ImgSrc);
-    var Fit := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('object-fit')));
-    if Fit = '' then
-      Fit := 'fill';
-    AppendStamped(AOut, TGpRenderItem.CreateImage(ContentRectOf(ABox), Trim(ImgSrc),
-      ABox.ImageBytes, Fit), TotalM, HasTotal, Radius);
+    var Content := ContentRectOf(ABox);
+    if ABox.EmbeddedSvg = nil then
+    begin
+      var ImgSrc := ABox.Element.GetAttributeOrDefault('src', '');
+      var Fit := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('object-fit')));
+      if Fit = '' then
+        Fit := 'fill';
+      AppendStamped(AOut, TGpRenderItem.CreateImage(Content, Trim(ImgSrc), ABox.ImageBytes, Fit),
+        TotalM, HasTotal, Radius);
+    end
+    else if not Content.IsEmpty and SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
+    begin
+      var ImageBox := TGpLayout.BuildSvgImage(ABox.EmbeddedSvg, Content.Width, Content.Height);
+      try
+        AppendStamped(AOut, TGpRenderItem.CreateClip(Content), TotalM, HasTotal, Radius);
+        CollectBox(ImageBox, AOut, TotalM * TGpMatrix.Translation(Content.Left, Content.Top), True,
+          Default(TGpViewportPaintInfo), nil);
+        AppendStamped(AOut, TGpRenderItem.CreateClipEnd, TotalM, HasTotal, nil);
+      finally
+        ImageBox.Free;
+      end;
+    end;
   end;
   // 39.e input/textarea selection highlight + caret (inside any clip)
   if (ABox.Kind = gpBoxReplaced) and ((Tag = 'input') or (Tag = 'textarea')) then

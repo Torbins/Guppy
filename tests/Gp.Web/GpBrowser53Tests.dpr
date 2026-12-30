@@ -346,7 +346,12 @@ const
     '<image id="live-image" href="art.svg" x="45" width="15" height="15"/>' +
     '<image href="color.png" x="65" width="15" height="15"/>' +
     '<use href="art.svg#cycle" x="85"/><use href="missing.svg#tile" x="90"/>' +
-    '<image href="missing.png" x="95" width="10" height="10"/></svg>';
+    '<image href="missing.png" x="95" width="10" height="10"/></svg>' +
+    '<img src="art.svg" style="position:absolute;left:4px;top:20px;width:20px;height:16px">' +
+    '<img src="art.svg" style="position:absolute;left:30px;top:20px;width:16px">' +
+    '<img style="position:absolute;left:55px;top:20px;width:20px" ' +
+    'src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%202%201%22%3E' +
+    '%3Crect%20width=%222%22%20height=%221%22%20fill=%22blue%22/%3E%3C/svg%3E">';
 var
   Browser: TGpBrowser;
   Canvas: TGpCanvas;
@@ -388,6 +393,13 @@ begin
       var Missing := Canvas.Pixel(95, 7);
       Check((Missing.R = 255) and (Missing.G = 255) and (Missing.B = 255),
         Format('missing and cyclic references paint nothing (%d,%d,%d)', [Missing.R, Missing.G, Missing.B]));
+      Check((Canvas.Pixel(12, 27) = TGpRgba.Create(0, 255, 0)) and
+        (Canvas.Pixel(37, 27) = TGpRgba.Create(0, 255, 0)) and
+        (Canvas.Pixel(4, 27) = TGpRgba.Create(255, 255, 255)),
+        'HTML img paints external SVG instances with scoped styles and aspect ratio');
+      Check((Canvas.Pixel(60, 25) = TGpRgba.Create(0, 0, 255)) and
+        (Canvas.Pixel(60, 31) = TGpRgba.Create(255, 255, 255)),
+        'SVG data image uses its intrinsic aspect ratio to infer the missing height');
       var LiveUse := Browser.Document.GetElementById('live-use');
       var LiveImage := Browser.Document.GetElementById('live-image');
       LiveUse.SetAttribute('href', 'new.svg#tile');
@@ -404,6 +416,8 @@ begin
       for var X in [10, 30, 50, 70] do
         Check((Canvas.Pixel(X, 7).R = 255) and (Canvas.Pixel(X, 7).G = 255),
           'SVG resources respect local file access policy');
+      Check(Canvas.Pixel(12, 27) = TGpRgba.Create(255, 255, 255),
+        'HTML SVG img respects local file access policy');
     finally
       Browser.Free;
     end;

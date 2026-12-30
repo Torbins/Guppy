@@ -1070,6 +1070,7 @@ function PendingImageUrl(ADocument: TGpDocument; AElement: TGpElement): string;
 var
   Url: TGpUrl;
   Bytes: TBytes;
+  Svg: TGpDocument;
 begin
   Result := '';
   if not (AElement is TGpHTMLImageElement) or
@@ -1077,9 +1078,10 @@ begin
     Exit;
   var Src := TGpHTMLImageElement(AElement).Src;
   if TGpUrl.TryParse(Src, Url) and
-    (Url.SchemeKind in [gpUrlSchemeFile, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeBlob]) and
-    not ADocument.TryGetImageResource(Src, Bytes) then
-    Result := Src; // layout decodes inline data: URLs directly
+    ((Url.SchemeKind in [gpUrlSchemeFile, gpUrlSchemeHttp, gpUrlSchemeHttps, gpUrlSchemeBlob]) or
+      (Url.IsData and (Src.StartsWith('data:image/svg+xml,', True) or Src.StartsWith('data:image/svg+xml;', True)))) and
+    not ADocument.TryGetImageResource(Src, Bytes) and not ADocument.TryGetSvgResource(Src, Svg) then
+    Result := Src;
 end;
 
 procedure StoreImageResponse(const Doc: TGpDocument; const AUrl: string; const AResult: TGpLoadResult);
@@ -1089,6 +1091,15 @@ begin
   if AResult.IsOk and AResult.Value.IsImage and (AResult.Value.StatusCode div 100 = 2) then
     Bytes := AResult.Value.Body;
   Doc.StoreImageResource(AUrl, Bytes);
+end;
+
+procedure StoreHtmlImageResponse(const Doc: TGpDocument; const AUrl: string; const AResult: TGpLoadResult);
+begin
+  if AResult.IsOk and (AResult.Value.StatusCode div 100 = 2) and
+    (AResult.Value.Essence = 'image/svg+xml') then
+    Doc.StoreSvgResource(AUrl, TGpSvgResourceLoader.ParseSvgResource(AResult.Value))
+  else
+    StoreImageResponse(Doc, AUrl, AResult);
 end;
 
 procedure TGpBrowsingContext.RefreshSvgResources(ADocument: TGpDocument);
@@ -1114,7 +1125,7 @@ begin
       if Src = '' then
         Continue;
       if (AFetch <> nil) and AFetch.TryLoad(Src, Res) then
-        StoreImageResponse(ADocument, Src, Res)
+        StoreHtmlImageResponse(ADocument, Src, Res)
       else
         LateFetch.Add(Src);
     end;
@@ -1126,7 +1137,7 @@ begin
     begin
       var Src := PendingImageUrl(ADocument, El);
       if Src <> '' then
-        StoreImageResponse(ADocument, Src, LateFetch.Load(Src));
+        StoreHtmlImageResponse(ADocument, Src, LateFetch.Load(Src));
     end;
   finally
     LateFetch.Free;
