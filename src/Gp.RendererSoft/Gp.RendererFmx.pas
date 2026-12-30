@@ -690,9 +690,10 @@ begin
             end;
           gpRenderClip:
             begin
-              R := RectF(It.Rect.Left, It.Rect.Top, It.Rect.Left + It.Rect.Width, It.Rect.Top + It.Rect.Height);
-              if It.HasTransform then
-                R := ItemAabbFmx(It);
+              R := ItemAabbFmx(It);
+              var CR := It.ClipRectWithin(TGpRectF.Create(R.Left, R.Top, R.Width, R.Height),
+                TGpRectF.Create(0, 0, AWidth, AHeight));
+              R := RectF(CR.Left, CR.Top, CR.Right, CR.Bottom);
               if HasClip then
                 R := IntersectRectF(R, CurClip);
               SetLength(ClipStack, Length(ClipStack) + 1);

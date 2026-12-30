@@ -22,7 +22,7 @@ uses
 
 type
   TGpRenderItemKind = (gpRenderBoxRect, gpRenderBackground, gpRenderBorder,
-    gpRenderClip,      // 37.g: clip rect of an overflow-clipping box (painters may ignore staged)
+    gpRenderClip,      // 37.g: overflow clip on the axes in ClipAxes
     gpRenderSvgShape,  // 37.j: SVG shape with Rect=bounds, Points=paint points
     gpRenderText,      // 39.b: Rect=placed fragment, Text/Glyphs/Advances=shaped run
     gpRenderImage,     // 39.c: Rect=content rect, ImageBytes=encoded image
@@ -91,6 +91,7 @@ type
     // 39.d corner radii (TLh,TLv,TRh,TRv,BRh,BRv,BLh,BLv px, scaled to fit);
     // background/border/image/shadow/clip/selection items only
     CornerRadius: TArray<Double>;
+    ClipAxes: TGpScrollAxes;
     // 39.d accumulated CSS transform (own + ancestors); identity when
     // HasTransform is False. Rect stays in untransformed layout space.
     Transform: TGpMatrix;
@@ -113,7 +114,9 @@ type
     class function CreateBorder(const ABoxKind: TGpBoxKind; const ARect: TGpLayoutRect;
       const ATag, AColor: string; const AWidths: TArray<Double>;
       const AColors, AStyles: TArray<string>): TGpRenderItem; static;
-    class function CreateClip(const ARect: TGpLayoutRect): TGpRenderItem; static;
+    class function CreateClip(const ARect: TGpLayoutRect;
+      const AAxes: TGpScrollAxes = [gpScrollHorizontal, gpScrollVertical]): TGpRenderItem; static;
+    function ClipRectWithin(const AProjectedRect, ABounds: TGpLayoutRect): TGpLayoutRect;
     class function CreateSvgShape(const ARect: TGpLayoutRect; const ATag, AFill, AStroke: string;
       const APoints: TArray<TGpPointF>): TGpRenderItem; static;
     class function CreateText(const ARect: TGpLayoutRect; const AText, AColor: string;
@@ -315,15 +318,32 @@ begin
   Result.ThumbRect := Default(TGpLayoutRect);
 end;
 
-class function TGpRenderItem.CreateClip(const ARect: TGpLayoutRect): TGpRenderItem;
+class function TGpRenderItem.CreateClip(const ARect: TGpLayoutRect;
+  const AAxes: TGpScrollAxes): TGpRenderItem;
 begin
   Result := Default(TGpRenderItem);
   Result.Kind := gpRenderClip;
   Result.BoxKind := gpBoxBlock;
   Result.Rect := ARect;
+  Result.ClipAxes := AAxes;
   Result.Transform := TGpMatrix.Identity;
   Result.Opacity := 1;
   Result.ThumbRect := Default(TGpLayoutRect);
+end;
+
+function TGpRenderItem.ClipRectWithin(const AProjectedRect, ABounds: TGpLayoutRect): TGpLayoutRect;
+begin
+  Result := AProjectedRect;
+  if not (gpScrollHorizontal in ClipAxes) then
+  begin
+    Result.Left := ABounds.Left;
+    Result.Width := ABounds.Width;
+  end;
+  if not (gpScrollVertical in ClipAxes) then
+  begin
+    Result.Top := ABounds.Top;
+    Result.Height := ABounds.Height;
+  end;
 end;
 
 class function TGpRenderItem.CreateSvgShape(const ARect: TGpLayoutRect; const ATag, AFill, AStroke: string;
@@ -1400,20 +1420,25 @@ begin
   if not (HasH or HasV) then
     Exit;
   Pad := PaddingRectOf(ABox);
-  var Extent := ABox.ScrollExtent;
-  ScrollableW := Extent.X - Pad.Left;
-  ScrollableH := Extent.Y - Pad.Top;
+  var Size := ABox.ScrollSize;
+  ScrollableW := Size.X;
+  ScrollableH := Size.Y;
   ClientW := Pad.Width;
   ClientH := Pad.Height;
-  HasV := HasV and (ScrollableH > ClientH + 0.5);
-  HasH := HasH and (ScrollableW > ClientW + 0.5);
+  HasV := (OvY = 'scroll') or (HasV and (ScrollableH > ClientH + 0.5));
+  HasH := (OvX = 'scroll') or (HasH and (ScrollableW > ClientW + 0.5));
   Thickness := 15;
   TrackW := ClientW - Ord(HasV) * Thickness;
   TrackH := ClientH - Ord(HasH) * Thickness;
   if HasV and (TrackH > 0) then
   begin
-    ThumbH := Min(TrackH, Max(Thickness, TrackH * ClientH / ScrollableH));
-    ThumbY := Pad.Top + EnsureRange(ABox.ScrollTop / (ScrollableH - ClientH), 0, 1) * (TrackH - ThumbH);
+    ThumbH := TrackH;
+    ThumbY := Pad.Top;
+    if ScrollableH > ClientH then
+    begin
+      ThumbH := Min(TrackH, Max(Thickness, TrackH * ClientH / ScrollableH));
+      ThumbY := Pad.Top + EnsureRange(ABox.ScrollTop / (ScrollableH - ClientH), 0, 1) * (TrackH - ThumbH);
+    end;
     AppendStamped(AOut, TGpRenderItem.CreateScrollbar(
       TGpLayoutRect.Create(Pad.Right - Thickness, Pad.Top, Thickness, TrackH),
       TGpLayoutRect.Create(Pad.Right - Thickness, ThumbY, Thickness, ThumbH),
@@ -1421,8 +1446,13 @@ begin
   end;
   if HasH and (TrackW > 0) then
   begin
-    ThumbW := Min(TrackW, Max(Thickness, TrackW * ClientW / ScrollableW));
-    ThumbX := Pad.Left + EnsureRange(ABox.ScrollLeft / (ScrollableW - ClientW), 0, 1) * (TrackW - ThumbW);
+    ThumbW := TrackW;
+    ThumbX := Pad.Left;
+    if ScrollableW > ClientW then
+    begin
+      ThumbW := Min(TrackW, Max(Thickness, TrackW * ClientW / ScrollableW));
+      ThumbX := Pad.Left + EnsureRange(ABox.ScrollLeft / (ScrollableW - ClientW), 0, 1) * (TrackW - ThumbW);
+    end;
     AppendStamped(AOut, TGpRenderItem.CreateScrollbar(
       TGpLayoutRect.Create(Pad.Left, Pad.Bottom - Thickness, TrackW, Thickness),
       TGpLayoutRect.Create(ThumbX, Pad.Bottom - Thickness, ThumbW, Thickness),
@@ -1932,11 +1962,15 @@ begin
   // 37.g/39.d: overflow clipping wraps descendants (both axes staged)
   UsesViewportOverflow := (ABox = APaint.Root) or
     ((APaint.OverflowBody <> nil) and (ABox.Element = APaint.OverflowBody));
-  Clipped := not UsesViewportOverflow and ABox.ClipsOverflow;
+  var ClipAxes := ABox.OverflowClipAxes;
+  Clipped := not UsesViewportOverflow and (ClipAxes <> []);
   ChildClips := AClips;
   if Clipped then
   begin
-    AppendStamped(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox)), TotalM, HasTotal, Radius);
+    var ClipRadius: TArray<Double>;
+    if ClipAxes = [gpScrollHorizontal, gpScrollVertical] then
+      ClipRadius := Radius;
+    AppendStamped(AOut, TGpRenderItem.CreateClip(PaddingRectOf(ABox), ClipAxes), TotalM, HasTotal, ClipRadius);
     var Clip: TGpActiveClip;
     Clip.Box := ABox;
     Clip.Item := AOut[High(AOut)];
@@ -2109,7 +2143,13 @@ begin
             ' c[' + DumpJoinStrings(It.BorderColors) + ']';
         end;
       gpRenderClip:
-        Line := Line + ' ' + DumpRect(It.Rect);
+        begin
+          Line := Line + ' ' + DumpRect(It.Rect);
+          if It.ClipAxes = [gpScrollHorizontal] then
+            Line := Line + ' axes=x'
+          else if It.ClipAxes = [gpScrollVertical] then
+            Line := Line + ' axes=y';
+        end;
       gpRenderSvgShape:
         Line := Line + ' ' + DumpRect(It.Rect) + ' fill=' + It.Color + ' stroke=' + It.StrokeColor;
       gpRenderText:

@@ -87,14 +87,14 @@ type
     function MediaContext: TGpMediaContext;
     procedure InstallHooks;
     procedure ClearHooks;
-    procedure SyncScrollMetrics;
+    function SyncScrollMetrics: Boolean;
     procedure SyncViewportOverflow;
     function SetDocumentScroll(AX, AY: Double): Boolean;
     function SetContainerScroll(AElement: TGpElement; AX, AY: Double): Boolean;
     procedure FireResizeEvent;
     procedure FireScrollEventOn(AElement: TGpElement; ABubbles: Boolean = True);
     function HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
-      ABlockedBy: TGpBox = nil): TGpBox;
+      const ABlockedBy: TArray<TGpBox> = nil): TGpBox;
     function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
     constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768);
@@ -499,32 +499,6 @@ end;
 
 { ---- layout + metrics sync ---- }
 
-function BoxStyleValue(ABox: TGpBox; const AProp: string): string;
-begin
-  Result := '';
-  if ABox <> nil then
-    Result := Trim(ABox.Style.GetPropertyValue(AProp));
-end;
-
-function BoxStylePx(ABox: TGpBox; const AProp: string): Double;
-var
-  V: string;
-  D: Extended;
-  Code: Integer;
-begin
-  Result := 0;
-  V := Trim(BoxStyleValue(ABox, AProp));
-  if V = '' then
-    Exit;
-  if V.EndsWith('px') then
-    V := Trim(Copy(V, 1, Length(V) - 2));
-  Val(V, D, Code);
-  if Code > Length(V) then
-    Result := 0
-  else if D > 0 then
-    Result := Double(D);
-end;
-
 function EffectiveBoxElement(ABox: TGpBox): TGpElement;
 begin
   Result := nil;
@@ -619,6 +593,21 @@ var
   Sheets: TArray<TGpCssStyleSheet>;
   List: TGpStyleSheetList;
   I: Integer;
+  SE: TGpElement;
+
+  procedure SyncBoxOffsets(ABox: TGpBox);
+  begin
+    var Element := ABox.Element;
+    if (ABox <> FRootBox) and (Element <> nil) and (Element <> FOverflowBody) and
+      (Element <> SE) then
+    begin
+      ABox.ScrollLeft := Element.ScrollLeft;
+      ABox.ScrollTop := Element.ScrollTop;
+    end;
+    for var ChildIndex := 0 to ABox.ChildCount - 1 do
+      SyncBoxOffsets(ABox.Child(ChildIndex));
+  end;
+
 begin
   if FInLayout then
     Exit;
@@ -648,9 +637,14 @@ begin
           end;
         end);
       SyncViewportOverflow;
+      SE := ScrollingElement;
       var Scroll := GetScroll;
-      TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
-      SyncScrollMetrics;
+      repeat
+        TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
+        if not SyncScrollMetrics then
+          Break;
+        SyncBoxOffsets(FRootBox);
+      until False;
     end;
     FLayoutDomSerial := GpDomMutationSerial;
     FLayoutCssSerial := TGpCssMutationSerial;
@@ -686,9 +680,10 @@ type
   TMetricRec = record
     Element: TGpElement;
     ClientW, ClientH, ScrollW, ScrollH: Double;
+    ScrollAxes: TGpScrollAxes;
   end;
 
-procedure TGpViewport.SyncScrollMetrics;
+function TGpViewport.SyncScrollMetrics: Boolean;
 var
   Metrics: TList<TMetricRec>;
   SE: TGpElement;
@@ -696,7 +691,6 @@ var
   procedure Walk(ABox: TGpBox);
   var
     El: TGpElement;
-    BL, BR, BT, BB, PL, PR, PT, PB: Double;
     ClientW, ClientH, ScrollW, ScrollH: Double;
     I: Integer;
     Found: Boolean;
@@ -706,27 +700,13 @@ var
     El := ABox.Element;
     if El <> nil then
     begin
-      BL := BoxStylePx(ABox, 'border-left-width');
-      BR := BoxStylePx(ABox, 'border-right-width');
-      BT := BoxStylePx(ABox, 'border-top-width');
-      BB := BoxStylePx(ABox, 'border-bottom-width');
-      PL := BoxStylePx(ABox, 'padding-left');
-      PR := BoxStylePx(ABox, 'padding-right');
-      PT := BoxStylePx(ABox, 'padding-top');
-      PB := BoxStylePx(ABox, 'padding-bottom');
-      ClientW := ABox.Rect.Width - BL - BR;
-      ClientH := ABox.Rect.Height - BT - BB;
-      if ClientW < 0 then ClientW := 0;
-      if ClientH < 0 then ClientH := 0;
-      var Extent := ABox.ScrollExtent;
-      var ExtentW := Extent.X - (ABox.Rect.Left + BL + PL);
-      var ExtentH := Extent.Y - (ABox.Rect.Top + BT + PT);
-      ScrollW := ClientW;
-      if PL + ExtentW + PR > ScrollW then
-        ScrollW := PL + ExtentW + PR;
-      ScrollH := ClientH;
-      if PT + ExtentH + PB > ScrollH then
-        ScrollH := PT + ExtentH + PB;
+      var Port := ABox.ScrollportRect;
+      ClientW := Port.Width;
+      ClientH := Port.Height;
+      var Size := ABox.ScrollSize;
+      ScrollW := Size.X;
+      ScrollH := Size.Y;
+      var Axes := ABox.ScrollableAxes;
       Found := False;
       for I := 0 to Metrics.Count - 1 do
         if Metrics[I].Element = El then
@@ -737,6 +717,7 @@ var
           if ClientH > M.ClientH then M.ClientH := ClientH;
           if ScrollW > M.ScrollW then M.ScrollW := ScrollW;
           if ScrollH > M.ScrollH then M.ScrollH := ScrollH;
+          M.ScrollAxes := M.ScrollAxes + Axes;
           Metrics[I] := M;
           Break;
         end;
@@ -750,6 +731,7 @@ var
         M.ClientH := ClientH;
         M.ScrollW := ScrollW;
         M.ScrollH := ScrollH;
+        M.ScrollAxes := Axes;
         Metrics[Metrics.Count - 1] := M;
       end;
     end;
@@ -761,6 +743,7 @@ var
   I: Integer;
   M: TMetricRec;
 begin
+  Result := False;
   if (FDocument = nil) or (FRootBox = nil) then
     Exit;
   Metrics := TList<TMetricRec>.Create;
@@ -781,6 +764,7 @@ begin
           MSE.ClientH := FHeightCss;
           MSE.ScrollW := Max(FWidthCss, Extent.X);
           MSE.ScrollH := Max(FHeightCss, Extent.Y);
+          MSE.ScrollAxes := [gpScrollHorizontal, gpScrollVertical];
           Metrics[I] := MSE;
         end;
       if not Found then
@@ -790,13 +774,16 @@ begin
         M.ClientH := FHeightCss;
         M.ScrollW := Max(FWidthCss, Extent.X);
         M.ScrollH := Max(FHeightCss, Extent.Y);
+        M.ScrollAxes := [gpScrollHorizontal, gpScrollVertical];
         Metrics.Add(M);
       end;
     end;
     for I := 0 to Metrics.Count - 1 do
     begin
       M := Metrics[I];
-      GpSetElementScrollMetrics(M.Element, M.ClientW, M.ClientH, M.ScrollW, M.ScrollH);
+      if GpSetElementScrollMetrics(M.Element, M.ClientW, M.ClientH, M.ScrollW, M.ScrollH,
+        gpScrollHorizontal in M.ScrollAxes, gpScrollVertical in M.ScrollAxes, M.Element <> SE) then
+        Result := True;
     end;
   finally
     Metrics.Free;
@@ -1130,7 +1117,7 @@ end;
 { ---- hit testing ---- }
 
 function TGpViewport.HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
-  ABlockedBy: TGpBox): TGpBox;
+  const ABlockedBy: TArray<TGpBox>): TGpBox;
 var
   I: Integer;
   Hit: TGpBox;
@@ -1141,8 +1128,16 @@ begin
   var Scroll := AScroll;
   if ABox.StartsViewportFixed then
     Scroll := Default(TGpScroll);
-  if (ABlockedBy <> nil) and not ABox.IsClippedBy(ABlockedBy) then
-    ABlockedBy := nil;
+  var ChildClips := ABlockedBy;
+  if ABox.Kind in [gpBoxAbsolute, gpBoxFixed] then
+  begin
+    var Count := Length(ChildClips);
+    while (Count > 0) and not ABox.IsClippedBy(ChildClips[Count - 1]) do
+      Dec(Count);
+    if Count < Length(ChildClips) then
+      ChildClips := Copy(ChildClips, 0, Count);
+  end;
+  var Blocked := Length(ChildClips) > 0;
   var Inside := ABox.Rect.Contains(AX + Scroll.Left, AY + Scroll.Top);
   if Length(ABox.BoxFragments) > 0 then
   begin
@@ -1154,17 +1149,26 @@ begin
         Break;
       end;
   end;
-  var ChildClip := ABlockedBy;
-  if (ChildClip = nil) and (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) and
-    ABox.ClipsOverflow and not ABox.ScrollportRect.Contains(AX + Scroll.Left, AY + Scroll.Top) then
-    ChildClip := ABox;
+  if (ABox <> FRootBox) and ((FOverflowBody = nil) or (ABox.Element <> FOverflowBody)) then
+  begin
+    var Axes := ABox.OverflowClipAxes;
+    if Axes <> [] then
+    begin
+      var Port := ABox.ScrollportRect;
+      var X := AX + Scroll.Left;
+      var Y := AY + Scroll.Top;
+      if ((gpScrollHorizontal in Axes) and ((X < Port.Left) or (X >= Port.Right))) or
+        ((gpScrollVertical in Axes) and ((Y < Port.Top) or (Y >= Port.Bottom))) then
+        ChildClips := ChildClips + [ABox];
+    end;
+  end;
   for I := ABox.ChildCount - 1 downto 0 do
   begin
-    Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClip);
+    Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClips);
     if Hit <> nil then
       Exit(Hit);
   end;
-  if Inside and (ABlockedBy = nil) then
+  if Inside and not Blocked then
     Result := ABox;
 end;
 

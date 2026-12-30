@@ -400,5 +400,39 @@ begin
     Doc.Free;
   end;
 
+  Doc := TGpDocument.Parse('<!doctype html><body style="margin:0"><div id="outer">' +
+    '<div id="port"><div id="child"></div><div id="escaped"></div></div></div>' +
+    '<style>#outer{width:50px;overflow:visible clip;height:70px}' +
+    '#port{width:40px;height:40px;overflow:clip visible}' +
+    '#child{width:120px;height:100px}' +
+    '#escaped{position:absolute;left:130px;top:75px;width:5px;height:5px}</style>');
+  try
+    VP := TGpViewport.Create(100, 90);
+    try
+      VP.AttachToDocument(Doc);
+      var Port := Doc.GetElementById('port');
+      var Child := Doc.GetElementById('child');
+      Check(VP.ElementFromPoint(20, 60) = Child, '37g hit through visible vertical overflow');
+      Check(VP.ElementFromPoint(45, 20) <> Child, '37g hit clipped only horizontally at inner port');
+      Check(VP.ElementFromPoint(20, 80) <> Child, '37g outer clip also applies');
+      Check((Port.ScrollWidth = 120) and (Port.ScrollLeftMax = 0), '37g clip reports overflow without a scroll range');
+      VP.ScrollContainerTo(Port, 30, 30);
+      Check((Port.ScrollTop = 0) and (Port.ScrollLeft = 0), '37g clip/visible does not scroll');
+
+      Port.SetAttribute('style', 'overflow:hidden; border:4px solid; padding:2px');
+      Check((Port.ClientWidth = 44) and (Port.ScrollWidth = 124), '37g padding-box scroll metrics exclude borders');
+      VP.ScrollContainerTo(Port, 200, 200);
+      Check((Port.ScrollLeft = 80) and (Port.ScrollTop = 60), '37g hidden permits programmatic scrolling on both axes');
+      Child.SetAttribute('style', 'height:10px;width:10px');
+      VP.BoundingRectFor(Child);
+      Check((Port.ScrollTop = 0) and (Port.ScrollLeft = 0), '37g offsets clamp when overflow disappears');
+      Check(Near(VP.BoundingRectFor(Child).Top, 6), '37g clamped offset is reflected in layout');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.

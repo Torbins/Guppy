@@ -84,6 +84,7 @@ type
   TGpLayoutRect = TGpRectF;   // PLAN 14.a: replaced by TGpRectF
 
   TGpScrollAxis = (gpScrollHorizontal, gpScrollVertical);
+  TGpScrollAxes = set of TGpScrollAxis;
 
   TGpScrollbarGeometry = record
     Track: TGpLayoutRect;
@@ -144,6 +145,8 @@ type
     class procedure ResetBox(const ABox: TGpBox); static;
     function GetParentBox: TGpBox;
     function ContentScroll: TGpPointF;
+    function ScrollExtentFrom(const ARight, ABottom: Double;
+      AViewportBody: TGpElement; AInFlowOnly: Boolean; AOwnScrollport: Boolean = False): TGpPointF;
   public
     // Builds the box tree (36.a fix-up + 36.b kinds/generated content).
     class function BuildFrom(const ATree: TGpStyledTree): TGpBox; static;
@@ -187,8 +190,11 @@ type
     function IsClippedBy(const AClip: TGpBox): Boolean;
     function ScrollportRect: TGpLayoutRect;
     function OverflowFor(AAxis: TGpScrollAxis): string;
+    function ScrollableAxes: TGpScrollAxes;
+    function OverflowClipAxes: TGpScrollAxes;
     function ClipsOverflow: Boolean;
     function ScrollExtent(AViewportBody: TGpElement = nil; AInFlowOnly: Boolean = False): TGpPointF;
+    function ScrollSize: TGpPointF;
     // 37.j: transformed paint points (viewBox + transforms applied)
     property SvgPoints: TArray<TGpPointF> read FSvgPoints;
     function ChildCount: Integer; inline;
@@ -1147,18 +1153,48 @@ end;
 function TGpBox.OverflowFor(AAxis: TGpScrollAxis): string;
 const
   AxisProperty: array[TGpScrollAxis] of string = ('overflow-x', 'overflow-y');
+  OtherAxis: array[TGpScrollAxis] of TGpScrollAxis = (gpScrollVertical, gpScrollHorizontal);
+
+  function SpecifiedOverflow(AIndex: TGpScrollAxis): string;
+  begin
+    Result := LowerCase(Trim(FStyle.GetPropertyValue(AxisProperty[AIndex])));
+    if Result = '' then
+      Result := LowerCase(Trim(FStyle.GetPropertyValue('overflow')));
+    if Result = '' then
+      Result := 'visible';
+  end;
+
 begin
-  Result := LowerCase(Trim(FStyle.GetPropertyValue(AxisProperty[AAxis])));
-  if Result = '' then
-    Result := LowerCase(Trim(FStyle.GetPropertyValue('overflow')));
-  if Result = '' then
-    Result := 'visible';
+  Result := SpecifiedOverflow(AAxis);
+  if ((Result = 'visible') or (Result = 'clip')) and
+    ScrollsAxis(SpecifiedOverflow(OtherAxis[AAxis])) then
+    if Result = 'visible' then
+      Result := 'auto'
+    else
+      Result := 'hidden';
+end;
+
+function TGpBox.ScrollableAxes: TGpScrollAxes;
+begin
+  Result := [];
+  if FElement <> nil then
+    for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+      if ScrollsAxis(OverflowFor(Axis)) then
+        Include(Result, Axis);
+end;
+
+function TGpBox.OverflowClipAxes: TGpScrollAxes;
+begin
+  Result := [];
+  if FElement <> nil then
+    for var Axis := Low(TGpScrollAxis) to High(TGpScrollAxis) do
+      if ClipsAxis(OverflowFor(Axis)) then
+        Include(Result, Axis);
 end;
 
 function TGpBox.ClipsOverflow: Boolean;
 begin
-  Result := (FElement <> nil) and
-    (ClipsAxis(OverflowFor(gpScrollHorizontal)) or ClipsAxis(OverflowFor(gpScrollVertical)));
+  Result := OverflowClipAxes <> [];
 end;
 
 function TGpBox.ContentScroll: TGpPointF;
@@ -1170,36 +1206,45 @@ begin
     Result.Y := FScrollTop;
 end;
 
-function TGpBox.ScrollExtent(AViewportBody: TGpElement; AInFlowOnly: Boolean): TGpPointF;
+function TGpBox.ScrollExtentFrom(const ARight, ABottom: Double;
+  AViewportBody: TGpElement; AInFlowOnly, AOwnScrollport: Boolean): TGpPointF;
 var
   Right, Bottom: Double;
 
-  procedure IncludeBox(ABox: TGpBox; AX, AY: Double);
+  procedure IncludeBox(ABox: TGpBox; AX, AY: Double; AAxes: TGpScrollAxes);
   begin
-    if ABox.StartsViewportFixed or (AInFlowOnly and (ABox.Kind in [gpBoxAbsolute, gpBoxFixed])) then
+    if (AAxes = []) or ABox.StartsViewportFixed or
+      (AInFlowOnly and (ABox.Kind in [gpBoxAbsolute, gpBoxFixed])) then
+      Exit;
+    // An out-of-flow box positioned outside this scrollport does not scroll with it.
+    if AOwnScrollport and not ABox.IsClippedBy(Self) then
       Exit;
     AX := AX + ABox.FStickyOffset.X;
     AY := AY + ABox.FStickyOffset.Y;
-    Right := Max(Right, ABox.Rect.Right - AX);
-    Bottom := Max(Bottom, ABox.Rect.Bottom - AY);
+    if gpScrollHorizontal in AAxes then
+      Right := Max(Right, ABox.Rect.Right - AX);
+    if gpScrollVertical in AAxes then
+      Bottom := Max(Bottom, ABox.Rect.Bottom - AY);
     for var Fragment in ABox.FBoxFragments do
     begin
-      Right := Max(Right, Fragment.Rect.Right - AX);
-      Bottom := Max(Bottom, Fragment.Rect.Bottom - AY);
+      if gpScrollHorizontal in AAxes then
+        Right := Max(Right, Fragment.Rect.Right - AX);
+      if gpScrollVertical in AAxes then
+        Bottom := Max(Bottom, Fragment.Rect.Bottom - AY);
     end;
-    if ABox.ClipsOverflow and ((AViewportBody = nil) or (ABox.Element <> AViewportBody)) then
-      Exit; // a nested scroll container contributes its box, not its clipped contents
+    if (AViewportBody = nil) or (ABox.Element <> AViewportBody) then
+      AAxes := AAxes - ABox.OverflowClipAxes;
     for var I := 0 to ABox.ChildCount - 1 do
-      IncludeBox(ABox.Child(I), AX, AY);
+      IncludeBox(ABox.Child(I), AX, AY, AAxes);
   end;
 
 begin
   var Scroll := ContentScroll;
-  // The box itself stays in place; only the descendants include the scroll offset.
-  Right := FRect.Right - Scroll.X;
-  Bottom := FRect.Bottom - Scroll.Y;
+  // Descendants are laid out at the scrolled origin; the box edge stays put.
+  Right := ARight - Scroll.X;
+  Bottom := ABottom - Scroll.Y;
   for var I := 0 to ChildCount - 1 do
-    IncludeBox(Child(I), 0, 0);
+    IncludeBox(Child(I), 0, 0, [gpScrollHorizontal, gpScrollVertical]);
   Result := TGpPointF.Create(Right + Scroll.X, Bottom + Scroll.Y);
 end;
 
@@ -1224,6 +1269,11 @@ begin
     ReleaseBox(APool, Box)
   else
     AParent.BaseAddChild(Box);
+end;
+
+function TGpBox.ScrollExtent(AViewportBody: TGpElement; AInFlowOnly: Boolean): TGpPointF;
+begin
+  Result := ScrollExtentFrom(FRect.Right, FRect.Bottom, AViewportBody, AInFlowOnly);
 end;
 
 class function TGpBox.BuildBoxInternal(const ATree: TGpStyledTree; const APool: TGpPool<TGpBox>): TGpBox;
@@ -1419,19 +1469,11 @@ begin
 end;
 
 function EstablishesBFC(const ABox: TGpBox): Boolean;
-var
-  Ov: string;
 begin
   if ABox.Kind = gpBoxAnonymousBlock then
     Exit(False);
-  Ov := StyleLowerOf(ABox.Style, 'overflow');
-  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') then
-    Exit(True);
-  Ov := StyleLowerOf(ABox.Style, 'overflow-x');
-  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') then
-    Exit(True);
-  Ov := StyleLowerOf(ABox.Style, 'overflow-y');
-  if (Ov = 'hidden') or (Ov = 'scroll') or (Ov = 'auto') then
+  if ScrollsAxis(ABox.OverflowFor(gpScrollHorizontal)) or
+    ScrollsAxis(ABox.OverflowFor(gpScrollVertical)) then
     Exit(True);
   if (StyleLowerOf(ABox.Style, 'display') = 'flow-root') or IsInlineAtomicContainer(ABox) then
     Exit(True);
@@ -1513,37 +1555,45 @@ begin
   end;
 end;
 
-function DeclaredHeightPx(const AStyle: TGpComputedStyle): Double;
+function BlockSizePx(const AStyle: TGpComputedStyle; const AProperty: string;
+  const AContainingHeight: Double): Double;
 begin
-  Result := PxVal(AStyle, 'height', -1);
+  if (AContainingHeight < 0) and (Pos('%', AStyle.GetPropertyValue(AProperty)) > 0) then
+    Exit(-1);
+  Result := WidthPx(AStyle, AProperty, Max(0, AContainingHeight), -1);
 end;
 
-function HeightValuePx(const AStyle: TGpComputedStyle; const AContainingHeight: Double): Double;
-// 37.g: px heights always; % heights resolve only against a definite
-// containing-block height (otherwise auto/-1, per spec).
-var
-  V: string;
-  Code: Integer;
-  N: Double;
+function HeightValuePx(const AStyle: TGpComputedStyle; const AContainingHeight: Double): Double; inline;
 begin
-  Result := PxVal(AStyle, 'height', -1);
-  if Result >= 0 then
-    Exit;
-  V := Trim(AStyle.GetPropertyValue('height'));
-  if (Length(V) >= 2) and (V[Length(V)] = '%') and (AContainingHeight >= 0) then
-  begin
-    Val(Trim(Copy(V, 1, Length(V) - 1)), N, Code);
-    if Code = 0 then
-      Result := N * AContainingHeight / 100;
-  end;
+  Result := BlockSizePx(AStyle, 'height', AContainingHeight);
 end;
 
-function IsEmptyCollapsibleBox(const ABox: TGpBox): Boolean;
+function HeightBorderPadding(const AStyle: TGpComputedStyle): Double;
+begin
+  Result := 0;
+  if StyleLowerOf(AStyle, 'box-sizing') = 'border-box' then
+    Result := PxVal(AStyle, 'padding-top', 0) + PxVal(AStyle, 'padding-bottom', 0) +
+      BorderWidthPx(AStyle, 'top') + BorderWidthPx(AStyle, 'bottom');
+end;
+
+procedure ContentHeightLimits(const AStyle: TGpComputedStyle; const ABasis, ABorderPadding: Double;
+  out AMin, AMax: Double);
+begin
+  AMin := Max(0, BlockSizePx(AStyle, 'min-height', ABasis) - ABorderPadding);
+  AMax := BlockSizePx(AStyle, 'max-height', ABasis);
+  if AMax < 0 then
+    AMax := MaxDouble
+  else
+    AMax := Max(AMin, AMax - ABorderPadding);
+end;
+
+function IsEmptyCollapsibleBox(const ABox: TGpBox; const AContainingHeight: Double): Boolean;
 begin
   Result := (ABox.Kind in [gpBoxBlock, gpBoxListItem, gpBoxAnonymousBlock, gpBoxRoot]) and
     (PxVal(ABox.Style, 'padding-top', 0) = 0) and (PxVal(ABox.Style, 'padding-bottom', 0) = 0) and
     (BorderWidthPx(ABox.Style, 'top') = 0) and (BorderWidthPx(ABox.Style, 'bottom') = 0) and
-    (DeclaredHeightPx(ABox.Style) < 0) and (PxVal(ABox.Style, 'min-height', 0) <= 0) and
+    (HeightValuePx(ABox.Style, AContainingHeight) <= 0) and
+    (BlockSizePx(ABox.Style, 'min-height', AContainingHeight) <= 0) and
     not EstablishesBFC(ABox);
   if not Result then
     Exit;
@@ -1570,16 +1620,18 @@ begin
   end;
 end;
 
-function BottomCollapsibleWithLastChild(const ABox: TGpBox; const AHeightDefinite: Boolean): Boolean;
+function BottomCollapsibleWithLastChild(const ABox: TGpBox;
+  const AHeightDefinite: Boolean; const AMinHeight: Double): Boolean;
 begin
-  Result := (not AHeightDefinite) and
+  Result := (not AHeightDefinite) and (AMinHeight <= 0) and
     ((ABox.Kind = gpBoxBlock) or (ABox.Kind = gpBoxListItem) or
     (ABox.Kind = gpBoxAnonymousBlock) or (ABox.Kind = gpBoxRoot)) and
     (PxVal(ABox.Style, 'padding-bottom', 0) = 0) and (BorderWidthPx(ABox.Style, 'bottom') = 0) and
     not EstablishesBFC(ABox);
 end;
 
-function EffectiveMarginTop(const ABox: TGpBox; const AFloatsBefore: Boolean = False): Double;
+function EffectiveMarginTop(const ABox: TGpBox; const AFloatsBefore: Boolean = False;
+  const AContainingHeight: Double = -1): Double;
 var
   MT0, MB0: Double;
 begin
@@ -1587,16 +1639,26 @@ begin
     Exit(0); // anonymous boxes have no margins of their own (36.a)
   MT0 := PxVal(ABox.Style, 'margin-top', 0);
   MB0 := PxVal(ABox.Style, 'margin-bottom', 0);
-  if IsEmptyCollapsibleBox(ABox) then
+  if IsEmptyCollapsibleBox(ABox, AContainingHeight) then
     Exit(CollapseMargin(MT0, MB0));
   Result := MT0;
   var FloatsBefore := AFloatsBefore;
   var C := TopCollapseChild(ABox, FloatsBefore);
   if C <> nil then
-    Result := CollapseMargin(MT0, EffectiveMarginTop(C, FloatsBefore));
+  begin
+    var ChildBasis := HeightValuePx(ABox.Style, AContainingHeight);
+    if ChildBasis >= 0 then
+    begin
+      var Edges := HeightBorderPadding(ABox.Style);
+      var MinHeight, MaxHeight: Double;
+      ContentHeightLimits(ABox.Style, AContainingHeight, Edges, MinHeight, MaxHeight);
+      ChildBasis := EnsureRange(ChildBasis - Edges, MinHeight, MaxHeight);
+    end;
+    Result := CollapseMargin(MT0, EffectiveMarginTop(C, FloatsBefore, ChildBasis));
+  end;
 end;
 
-function EffectiveMarginBottom(const ABox: TGpBox; const AHeightDefinite: Boolean): Double;
+function EffectiveMarginBottom(const ABox: TGpBox; const AContainingHeight: Double): Double;
 var
   MT0, MB0: Double;
   C: TGpBox;
@@ -1605,14 +1667,15 @@ begin
     Exit(0);
   MT0 := PxVal(ABox.Style, 'margin-top', 0);
   MB0 := PxVal(ABox.Style, 'margin-bottom', 0);
-  if IsEmptyCollapsibleBox(ABox) then
+  if IsEmptyCollapsibleBox(ABox, AContainingHeight) then
     Exit(CollapseMargin(MT0, MB0));
   Result := MB0;
-  if BottomCollapsibleWithLastChild(ABox, AHeightDefinite) then
+  if BottomCollapsibleWithLastChild(ABox, HeightValuePx(ABox.Style, AContainingHeight) >= 0,
+    BlockSizePx(ABox.Style, 'min-height', AContainingHeight)) then
   begin
     C := LastInflowBlockChild(ABox);
     if C <> nil then
-      Result := CollapseMargin(MB0, EffectiveMarginBottom(C, DeclaredHeightPx(C.Style) >= 0));
+      Result := CollapseMargin(MB0, EffectiveMarginBottom(C, -1));
   end;
 end;
 
@@ -2137,6 +2200,9 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW, AvailH: Double;
     if AB.Kind = gpBoxReplaced then
     begin
       ReplacedContentSize(AB, AvailW, AvailH, RW, RH);
+      var MinHeight, MaxHeight: Double;
+      ContentHeightLimits(AB.Style, AvailH, HeightBorderPadding(AB.Style), MinHeight, MaxHeight);
+      RH := EnsureRange(RH, MinHeight, MaxHeight);
       if IsFrameElement(AB.Element) then
         AB.FFrameRect := TGpLayoutRect.Create(
           PxVal(AB.Style, 'margin-left', 0) + BorderWidthPx(AB.Style, 'left') + PxVal(AB.Style, 'padding-left', 0),
@@ -3876,7 +3942,7 @@ begin
     var ForcedCellH := SpanH - VEdges(CellFlat[I].Style);
     if ForcedCellH < 0 then
       ForcedCellH := 0;
-    var AutoH := DeclaredHeightPx(CellFlat[I].Style) < 0;
+    var AutoH := HeightValuePx(CellFlat[I].Style, ADefiniteH) < 0;
     LayoutBoxInternal(CellFlat[I], CellW, CellX, RowY[CellRow[I]], ContentCellW, ForcedCellH, True, AutoH, False, ADefiniteH);
   end;
   for I := 0 to High(RowBoxes) do
@@ -4280,7 +4346,7 @@ var
       var FloatsBefore := Floats.Count > 0;
       var ParentTopColl := (not AIsRoot) and (not AHasForcedW) and (not AHasForcedH) and
         (TopCollapseChild(ABox, FloatsBefore) <> nil);
-      var ParentBotColl := BottomCollapsibleWithLastChild(ABox, DefH >= 0);
+      var ParentBotColl := BottomCollapsibleWithLastChild(ABox, DefH >= 0, MinH);
       var ClearedEmpty := False;
       for var I := 0 to ABox.ChildCount - 1 do
       begin
@@ -4319,8 +4385,8 @@ var
           Continue;
         end;
 
-        var ChildEffMT := EffectiveMarginTop(ChildBox, Floats.Count > 0);
-        var IsEmptyChild := IsEmptyCollapsibleBox(ChildBox);
+        var ChildEffMT := EffectiveMarginTop(ChildBox, Floats.Count > 0, DefH);
+        var IsEmptyChild := IsEmptyCollapsibleBox(ChildBox, DefH);
         var TentativeTop := CurY + CollapseMargin(Pend, ChildEffMT);
         if FirstInflow and ParentTopColl then
           TentativeTop := CurY;
@@ -4355,7 +4421,7 @@ var
           PendingMB := PxVal(ChildBox.Style, 'margin-bottom', 0);
         end
         else
-          PendingMB := EffectiveMarginBottom(ChildBox, HeightValuePx(ChildBox.Style, DefH) >= 0);
+          PendingMB := EffectiveMarginBottom(ChildBox, DefH);
         HasPending := True;
         FirstInflow := False;
       end;
@@ -4387,7 +4453,7 @@ begin
   // and self-collapsing empties) is what this box's rect placement and
   // its parent apply; flex/grid forced items never collapse (37/35).
   if (not AIsRoot) and (not AHasForcedW) and (not AHasForcedH) then
-    MT := EffectiveMarginTop(ABox, (AFloatContext <> nil) and (AFloatContext.Count > 0));
+    MT := EffectiveMarginTop(ABox, (AFloatContext <> nil) and (AFloatContext.Count > 0), AContainingHeight);
   PL := PxVal(S, 'padding-left', 0); PR := PxVal(S, 'padding-right', 0);
   PT := PxVal(S, 'padding-top', 0); PB := PxVal(S, 'padding-bottom', 0);
   BL := BorderWidthPx(S, 'left'); BR := BorderWidthPx(S, 'right');
@@ -4402,7 +4468,6 @@ begin
     BL := 0; BR := 0; BT := 0; BB := 0;
   end;
 
-  // box-sizing: border-box -> declared width/height include padding+border (staged; min/max still on content; no %)
   BorderBox := AsciiLower(Trim(S.GetPropertyValue('box-sizing'))) = 'border-box';
   Replaced := (ABox.Kind = gpBoxReplaced) or IsFrameElement(ABox.Element) or
     ((ABox.Kind in [gpBoxFloat, gpBoxAbsolute, gpBoxFixed]) and IsReplacedElement(ABox.Element)) or
@@ -4506,7 +4571,15 @@ begin
   ContentY := ContentY - BoxScroll.Y;
   CurY := ContentY;
 
-  // definite content height (declared px) for flex/grid distribution
+  var VerticalEdges := 0.0;
+  if BorderBox then
+    VerticalEdges := PT + PB + BT + BB;
+  MinH := 0;
+  MaxH := MaxDouble;
+  if ABox.Kind <> gpBoxAnonymousBlock then
+    ContentHeightLimits(S, AContainingHeight, VerticalEdges, MinH, MaxH);
+
+  // A clamped definite height supplies the basis for descendant percentages.
   if AHasForcedH then
     DefH := AForcedContentH
   else
@@ -4516,8 +4589,7 @@ begin
       DefH := HeightValuePx(S, AContainingHeight);
     if DefH >= 0 then
     begin
-      if BorderBox then
-        DefH := Max(0, DefH - PT - PB - BT - BB);
+      DefH := Max(0, DefH - VerticalEdges);
     end
     else if Replaced then
     begin
@@ -4528,6 +4600,8 @@ begin
     else if ABox.Kind = gpBoxSvg then
       DefH := SvgAttrFloat(ABox.Element, 'height', 150); // 37.j attr or default
   end;
+  if DefH >= 0 then
+    DefH := EnsureRange(DefH, MinH, MaxH);
 
   if IsFlexContainer(ABox) then
     KidsH := LayoutFlexChildren(ABox, ContentX, ContentY, ContentW, DefH)
@@ -4543,23 +4617,13 @@ begin
     if KidsH < 0 then
       KidsH := LayoutNormalFlow;
   end;
-
   if DefH >= 0 then
     ContentH := DefH
   else if KidsH >= 0 then
     ContentH := KidsH
   else
     ContentH := CurY - ContentY;
-  if ContentH < 0 then
-    ContentH := 0;
-  // min/max-height clamp (staged px; CSS2.1 order: max then min, min wins; 'none'/'auto'=no bound; no % intrinsic)
-  if ABox.Kind <> gpBoxAnonymousBlock then
-  begin
-    MaxH := PxVal(S, 'max-height', -1);
-    if (MaxH >= 0) and (ContentH > MaxH) then ContentH := MaxH;
-    MinH := PxVal(S, 'min-height', 0);
-    if ContentH < MinH then ContentH := MinH;
-  end;
+  ContentH := EnsureRange(ContentH, MinH, MaxH);
 
   H := ContentH + PT + PB + BT + BB;
   // rect width historically = content + padding (no border); for border-box add border to reach CSS border-box total
@@ -4598,6 +4662,17 @@ begin
     var Top := First.Top + BorderWidthPx(ABox.Style, 'top');
     Exit(TGpLayoutRect.Create(Left, Top, Max(0, Right - Left),
       Max(0, Last.Bottom - BorderWidthPx(ABox.Style, 'bottom') - Top)));
+  end;
+  if (ABox.Kind in [gpBoxSvgShape, gpBoxTableRow, gpBoxTableRowGroup, gpBoxTableColumn,
+    gpBoxTableColumnGroup]) or ((ABox.Kind = gpBoxReplaced) and ABox.FInlineFormatted) then
+  begin
+    // These layout paths record the border box directly.
+    var BoxRect := ABox.FRect;
+    var BL := BorderWidthPx(ABox.Style, 'left');
+    var BT := BorderWidthPx(ABox.Style, 'top');
+    Exit(TGpLayoutRect.Create(BoxRect.Left + BL, BoxRect.Top + BT,
+      Max(0, BoxRect.Width - BL - BorderWidthPx(ABox.Style, 'right')),
+      Max(0, BoxRect.Height - BT - BorderWidthPx(ABox.Style, 'bottom'))));
   end;
   var R := ABox.FContentRect;
   var PL := PxVal(ABox.Style, 'padding-left', 0);
@@ -4672,6 +4747,16 @@ function TGpBox.ScrollportRect: TGpLayoutRect;
 begin
   var Scroll := ContentScroll;
   Result := PaddingBoxOf(Self).Offset(Scroll.X, Scroll.Y);
+end;
+
+function TGpBox.ScrollSize: TGpPointF;
+begin
+  var Port := ScrollportRect;
+  var PR := PxVal(Style, 'padding-right', 0);
+  var PB := PxVal(Style, 'padding-bottom', 0);
+  var Extent := ScrollExtentFrom(Port.Right - PR, Port.Bottom - PB, nil, False, True);
+  Result := TGpPointF.Create(Max(Port.Width, Extent.X - Port.Left + PR),
+    Max(Port.Height, Extent.Y - Port.Top + PB));
 end;
 
 procedure MoveBoxGeometry(const ABox: TGpBox; const AX, AY: Double);
@@ -5548,15 +5633,17 @@ begin
     end;
     if Basis[I] < 0 then
       Basis[I] := 0;
-    var Dimension := 'width';
-    if IsColumn then
-      Dimension := 'height';
     MainMin[I] := 0;
     MainMax[I] := MaxDouble;
     if Items[I].Kind <> gpBoxAnonymousBlock then
     begin
-      MainMin[I] := WidthPx(S, 'min-' + Dimension, Max(0, MainAvail), 0);
-      MainMax[I] := WidthPx(S, 'max-' + Dimension, Max(0, MainAvail), MaxDouble);
+      if IsColumn then
+        ContentHeightLimits(S, MainAvail, HeightBorderPadding(S), MainMin[I], MainMax[I])
+      else
+      begin
+        MainMin[I] := WidthPx(S, 'min-width', MainAvail, 0);
+        MainMax[I] := WidthPx(S, 'max-width', MainAvail, MaxDouble);
+      end;
     end;
     if not IsColumn and ((Items[I].Kind = gpBoxAnonymousBlock) or (BoxStyleLower(Items[I], 'min-width') = 'auto')) and
       not ClipsAxis(Items[I].OverflowFor(gpScrollHorizontal)) then
@@ -6505,8 +6592,17 @@ begin
       if (AlignX[I] <> 'stretch') and (AlignX[I] <> 'normal') and (AlignX[I] <> '') then
         Widths[I] := ShrinkToFitWidth(Item, Widths[I]);
     end;
+    // Intrinsic row sizing must not resolve cyclic percentages against the
+    // grid's own height. Only an already definite grid area supplies a basis.
+    var CellBasis := TrackExtent(RowSizes, ItemRow[I], ItemRowSpan[I], GapY);
+    for K := ItemRow[I] to ItemRow[I] + ItemRowSpan[I] - 1 do
+      if not RowKnown[K] then
+      begin
+        CellBasis := -1;
+        Break;
+      end;
     R := LayoutBoxInternal(Item, CellW, AContentX, AContentY, Widths[I], 0, ForcedWidths[I],
-      False, True, ADefiniteH);
+      False, True, CellBasis);
     OuterHeights[I] := R.Height;
     if Item.Kind <> gpBoxAnonymousBlock then
       OuterHeights[I] := OuterHeights[I] + PxVal(Item.Style, 'margin-top', 0) + PxVal(Item.Style, 'margin-bottom', 0);

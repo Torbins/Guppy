@@ -277,6 +277,12 @@ begin
   Check(ColorBBox(C, 60, 120, 0, BX0, BY0, BX1, BY1), 'clip inner red present');
   Check(BY1 <= ClipBottom + 1, 'red clipped to container height');
 
+  C := RenderHtml('<div class="clip"><div class="child"></div></div>',
+    '.clip { width: 20px; height: 15px; overflow: clip visible; }' +
+    '.child { width: 40px; height: 40px; background: red; }', 60, 60);
+  Check(ColorBBox(C, 60, 60, 0, BX0, BY0, BX1, BY1), '37g one-axis clip paints descendant');
+  Check((BX1 = 19) and (BY1 = 39), '37g paint clips horizontally and leaves vertical overflow visible');
+
   // ---- 39.d stacking: positive z wins the overlap ----
   C := RenderHtml(
     '<div id="root"><div class="rel"><div class="lo"></div><div class="hi"></div></div></div>',

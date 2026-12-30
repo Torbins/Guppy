@@ -24,7 +24,7 @@ unit Gp.RendererDirect2D;
 interface
 
 uses
-  Gp.Color, System.SysUtils, System.Classes, System.Math, System.Types, Winapi.Windows, Winapi.D2D1, Winapi.Wincodec, Winapi.ActiveX, Vcl.Direct2D, Vcl.Graphics, Gp.Types, Gp.Render, Gp.RendererSoft, Gp.RendererVcl;
+  Gp.Color, System.SysUtils, System.Classes, System.Math, System.Types, Winapi.Windows, Winapi.D2D1, Winapi.Wincodec, Winapi.ActiveX, Vcl.Direct2D, Vcl.Graphics, Gp.Types, Gp.Layout, Gp.Render, Gp.RendererSoft, Gp.RendererVcl;
 
 type
   TGpRendererDirect2D = record
@@ -674,8 +674,14 @@ begin
             end;
           gpRenderClip:
             begin
-              var CR := ItemAabbD2D(It);
-              if HasClip then
+               var CR := ItemAabbD2D(It);
+              if It.ClipAxes <> [gpScrollHorizontal, gpScrollVertical] then
+              begin
+                var Size: TD2D1SizeF;
+                ACanvas.RenderTarget.GetSize(Size);
+                CR := It.ClipRectWithin(CR, TGpRectF.Create(0, 0, Size.Width, Size.Height));
+              end;
+               if HasClip then
                 CR := IntersectRectGp(CR, CurClip);
               SetLength(ClipStack, Length(ClipStack) + 1);
               ClipStack[High(ClipStack)] := CR;

@@ -330,6 +330,43 @@ begin
     '.in { display: block; height: 12px; margin: 0; padding: 0; border: 0; }');
   CheckNear(Root.Child(0).Child(0).Rect.Height, 12, '37g percent height with indefinite parent is auto');
 
+  Root := LayoutDoc(
+    '<div id="root"><div class="bounded"><div class="half"></div></div>' +
+    '<div class="minimum"></div><div class="last"></div></div>',
+    'div { display: block; } #root { height: 200px; }' +
+    '.bounded { box-sizing: border-box; height: 100%; max-height: 50%; padding: 10px 0; border: 5px solid; }' +
+    '.half { height: 50%; } .minimum { min-height: 40%; max-height: 20%; } .last { height: 10px; }');
+  CheckNear(Root.Child(0).Rect.Height, 100, '37g border-box percent max-height');
+  CheckNear(Root.Child(0).Child(0).Rect.Height, 35, '37g clamped definite height supplies content-box basis');
+  CheckNear(Root.Child(1).Rect.Height, 80, '37g percent min-height wins over max-height');
+  CheckNear(Root.Child(2).Rect.Top - Root.Child(1).Rect.Top, 80, '37g empty block with percent minimum advances flow');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="auto"><div class="half"><div class="leaf"></div></div></div></div>',
+    'div { display: block; } #root { height: 200px; } .auto { min-height: 50%; }' +
+    '.half { height: 50%; min-height: 60%; max-height: 0%; } .leaf { height: 20px; }');
+  CheckNear(Root.Child(0).Rect.Height, 100, '37g min-height grows auto block');
+  CheckNear(Root.Child(0).Child(0).Rect.Height, 20, '37g constrained auto height remains indefinite for children');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="item"></div><div class="next"></div></div>',
+    '#root { display: flex; flex-direction: column; height: 200px; }' +
+    '.item { box-sizing: border-box; flex: 0 0 100px; min-height: 60%; padding: 5px; }' +
+    '.next { height: 20px; }');
+  CheckNear(Root.Child(0).Rect.Height, 120, '37g column flex percent minimum uses border-box sizing');
+  CheckNear(Root.Child(1).Rect.Top - Root.Child(0).Rect.Top, 120, '37g column flex positions after the clamped size');
+
+  Root := LayoutDoc(
+    '<div id="root"><div class="item"></div></div>',
+    '#root { display: grid; height: 200px; grid-template-rows: 80px; align-items: end; }' +
+    '.item { height: 100%; max-height: 50%; }');
+  CheckNear(Root.Child(0).Rect.Height, 40, '37g grid percent maximum uses the grid area');
+  CheckNear(Root.Child(0).Rect.Top - Root.Rect.Top, 40, '37g grid aligns item using the resolved height');
+
+  Root := LayoutDoc('<div id="root"><img width="15" height="100"></div>',
+    '#root { display: block; height: 100px; } img { max-height: calc(50% - 10px); }');
+  CheckNear(Root.Child(0).Rect.Height, 40, '37g inline replaced max-height resolves calc percentage');
+
   // ---- 37.g overflow clip + scroll offset ----
   // The document must outlive every layout pass over its box tree: each
   // layout dereferences the boxes' borrowed Element pointers (see the
@@ -361,6 +398,29 @@ begin
     SheetG.Free;
     DocG.Free;
   end;
+
+  DL := RenderDoc('<div id="root"><div></div></div>',
+    'div { display: block; } #root { width: 60px; height: 40px; overflow: clip visible; }' +
+    '#root > div { width: 100px; height: 100px; }',
+    Root);
+  Check(Root.OverflowClipAxes = [gpScrollHorizontal], '37g clip/visible keeps the visible axis open');
+  Check(Root.ScrollableAxes = [], '37g clip/visible is not a scroll container');
+  Check(Pos('axes=x', TGpRender.Dump(DL)) > 0, '37g display list records horizontal clipping');
+
+  Root := LayoutDoc('<div id="root"></div>', '#root { overflow: clip auto; }');
+  Check((Root.OverflowFor(gpScrollHorizontal) = 'hidden') and
+    (Root.ScrollableAxes = [gpScrollHorizontal, gpScrollVertical]), '37g clip computes to hidden alongside auto');
+
+  DL := RenderDoc('<div id="root"></div>',
+    '#root { display: block; width: 60px; height: 40px; overflow-y: scroll; }', Root);
+  var SawForcedScrollbar := False;
+  for I := 0 to DL.Count - 1 do
+    if DL.Item(I).Kind = gpRenderScrollbar then
+    begin
+      SawForcedScrollbar := DL.Item(I).Tag = 'v';
+      CheckNear(DL.Item(I).ThumbRect.Height, DL.Item(I).Rect.Height, '37g forced scrollbar without overflow');
+    end;
+  Check(SawForcedScrollbar, '37g scroll forces a bar on its axis without overflow');
 
   // ---- 37.h fixed table layout ----
   Root := LayoutDoc(

@@ -122,6 +122,12 @@ begin
     [Pt(192, 112), Pt(202, 92), Pt(212, 112)]));
   AList.Append(TGpRenderItem.CreateBackground(gpBoxBlock, R(230, 90, 24, 24), 'div', 'rgba(255,0,0,0.5)'));
   AList.Append(TGpRenderItem.CreateSvgShape(R(270, 90, 24, 24), 'circle', '', 'rgb(0,100,0)', nil));
+  AList.Append(TGpRenderItem.CreateClip(R(10, 130, 12, 12), [gpScrollHorizontal]));
+  AList.Append(TGpRenderItem.CreateBackground(gpBoxBlock, R(10, 130, 24, 24), 'div', 'rgb(255,0,0)'));
+  AList.Append(TGpRenderItem.CreateClipEnd);
+  AList.Append(TGpRenderItem.CreateClip(R(50, 130, 12, 12), [gpScrollVertical]));
+  AList.Append(TGpRenderItem.CreateBackground(gpBoxBlock, R(50, 130, 24, 24), 'div', 'rgb(255,0,0)'));
+  AList.Append(TGpRenderItem.CreateClipEnd);
 end;
 
 procedure GpCheckParityScene(const AGetPixel: TGpParityPixelFunc; const ACheck: TGpParityCheckProc);
@@ -166,6 +172,8 @@ var
   DarkCount, RedCount: Integer;
 begin
   // backgrounds / borders / boxrect
+  ACheck(IsColor(15, 150, 255, 0, 0, 16) and IsWhite(30, 135), 'parity clip horizontal axis only');
+  ACheck(IsColor(70, 135, 255, 0, 0, 16) and IsWhite(55, 150), 'parity clip vertical axis only');
   ACheck(IsColor(22, 22, 255, 0, 0, 16), 'parity background');
   ACheck(IsColor(62, 11, 0, 0, 255, 16), 'parity border top');
   ACheck(IsWhite(62, 22), 'parity border interior');

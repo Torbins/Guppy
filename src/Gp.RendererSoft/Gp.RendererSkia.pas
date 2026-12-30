@@ -27,7 +27,7 @@ interface
 
 uses
   Gp.Color, System.SysUtils, System.Math, System.Types, System.UITypes, System.Skia, Vcl.Skia, Vcl.Graphics,
-  Gp.Types, Gp.Render, Gp.RendererSoft, Gp.RendererVcl, Gp.Text;
+  Gp.Types, Gp.Layout, Gp.Render, Gp.RendererSoft, Gp.RendererVcl, Gp.Text;
 
 type
   TGpRendererSkiaDelphi = record
@@ -653,6 +653,11 @@ begin
         gpRenderClip:
           begin
             var CR := ItemAabbSkia(It);
+            if It.ClipAxes <> [gpScrollHorizontal, gpScrollVertical] then
+            begin
+              var Bounds := ACanvas.GetLocalClipBounds;
+              CR := It.ClipRectWithin(CR, TGpRectF.Create(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height));
+            end;
             if HasClip then
               CR := IntersectRectSkia(CR, CurClip);
             SetLength(ClipStack, Length(ClipStack) + 1);

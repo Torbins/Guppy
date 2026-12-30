@@ -1106,6 +1106,7 @@ type
     FScrollLeft, FScrollTop: Double; // scroll offsets (52)
     FClientWidth, FClientHeight: Double; // layout-synced metrics (52)
     FScrollWidthM, FScrollHeightM: Double; // layout-synced metrics (52)
+    FScrollLeftMax, FScrollTopMax: Double;
     FHovered: Boolean;
     FActive: Boolean;
     FFocused: Boolean;
@@ -2409,8 +2410,8 @@ procedure GpSetDocumentViewportHooks(ADocument: TGpDocument;
   const AScrollIntoView: TGpScrollIntoViewHook;
   const AElementFromPoint: TGpElementFromPointHook;
   const AElementsFromPoint: TGpElementsFromPointHook);
-procedure GpSetElementScrollMetrics(AElement: TGpElement;
-  AClientW, AClientH, AScrollW, AScrollH: Double);
+function GpSetElementScrollMetrics(AElement: TGpElement; AClientW, AClientH, AScrollW, AScrollH: Double;
+  ACanScrollX: Boolean = True; ACanScrollY: Boolean = True; AClampOffsets: Boolean = False): Boolean;
 // Geometry hooks (64.c): per-element box rects + caret hit test (52).
 procedure GpSetDocumentGeometryHooks(ADocument: TGpDocument;
   const AElementRects: TGpElementRectsHook;
@@ -7384,16 +7385,14 @@ end;
 
 function TGpElement.GetScrollTopMax: Double;
 begin
-  Result := GetScrollHeight - GetClientHeight;
-  if Result < 0 then
-    Result := 0;
+  EnsureLayoutMetrics;
+  Result := FScrollTopMax;
 end;
 
 function TGpElement.GetScrollLeftMax: Double;
 begin
-  Result := GetScrollWidth - GetClientWidth;
-  if Result < 0 then
-    Result := 0;
+  EnsureLayoutMetrics;
+  Result := FScrollLeftMax;
 end;
 
 procedure FireElementScrollEvent(AElement: TGpElement);
@@ -10354,15 +10353,35 @@ begin
   end;
 end;
 
-procedure GpSetElementScrollMetrics(AElement: TGpElement;
-  AClientW, AClientH, AScrollW, AScrollH: Double);
+function GpSetElementScrollMetrics(AElement: TGpElement; AClientW, AClientH, AScrollW, AScrollH: Double;
+  ACanScrollX, ACanScrollY, AClampOffsets: Boolean): Boolean;
 begin
-  if AElement <> nil then
+  Result := False;
+  if AElement = nil then
+    Exit;
+  AElement.FClientWidth := AClientW;
+  AElement.FClientHeight := AClientH;
+  AElement.FScrollWidthM := AScrollW;
+  AElement.FScrollHeightM := AScrollH;
+  AElement.FScrollLeftMax := 0;
+  AElement.FScrollTopMax := 0;
+  if ACanScrollX and (AScrollW > AClientW) then
+    AElement.FScrollLeftMax := AScrollW - AClientW;
+  if ACanScrollY and (AScrollH > AClientH) then
+    AElement.FScrollTopMax := AScrollH - AClientH;
+
+  if AClampOffsets then
   begin
-    AElement.FClientWidth := AClientW;
-    AElement.FClientHeight := AClientH;
-    AElement.FScrollWidthM := AScrollW;
-    AElement.FScrollHeightM := AScrollH;
+    if AElement.FScrollLeft > AElement.FScrollLeftMax then
+    begin
+      AElement.FScrollLeft := AElement.FScrollLeftMax;
+      Result := True;
+    end;
+    if AElement.FScrollTop > AElement.FScrollTopMax then
+    begin
+      AElement.FScrollTop := AElement.FScrollTopMax;
+      Result := True;
+    end;
   end;
 end;
 

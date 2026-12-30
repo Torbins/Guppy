@@ -193,25 +193,10 @@ begin
 end;
 
 procedure TGpCanvas.PushClip(const ARect: TGpLayoutRect; const ARadius: TArray<Double>);
-var
-  Top: TGpClipRect;
-  L, T, Rr, B: Double;
 begin
-  Top := Default(TGpClipRect);
-  Top.Rect := ARect;
-  Top.CornerRadius := ARadius;
-  if Length(FClips) > 0 then
-  begin
-    L := Max(Top.Rect.Left, FClips[High(FClips)].Rect.Left);
-    T := Max(Top.Rect.Top, FClips[High(FClips)].Rect.Top);
-    Rr := Min(Top.Rect.Left + Top.Rect.Width,
-      FClips[High(FClips)].Rect.Left + FClips[High(FClips)].Rect.Width);
-    B := Min(Top.Rect.Top + Top.Rect.Height,
-      FClips[High(FClips)].Rect.Top + FClips[High(FClips)].Rect.Height);
-    Top.Rect := TGpLayoutRect.Create(L, T, Max(0, Rr - L), Max(0, B - T));
-  end;
   SetLength(FClips, Length(FClips) + 1);
-  FClips[High(FClips)] := Top;
+  FClips[High(FClips)].Rect := ARect;
+  FClips[High(FClips)].CornerRadius := ARadius;
 end;
 
 procedure TGpCanvas.PopClip;
@@ -221,13 +206,11 @@ begin
 end;
 
 function TGpCanvas.IsClipped(const AX, AY: Integer): Boolean;
-var
-  Top: TGpClipRect;
 begin
+  for var I := High(FClips) downto 0 do
+    if not PointInRoundedRect(AX + 0.5, AY + 0.5, FClips[I].Rect, FClips[I].CornerRadius) then
+      Exit(True);
   Result := False;
-  if Length(FClips) = 0 then Exit;
-  Top := FClips[High(FClips)];
-  Result := not PointInRoundedRect(AX + 0.5, AY + 0.5, Top.Rect, Top.CornerRadius);
 end;
 
 // 40.a proper source-over compositing (premultiplied math, 0..255 scale)
@@ -1858,7 +1841,7 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
       gpRenderScrollbar:
         PaintScrollbarItem(ACanvas, AIt);
       gpRenderClip:
-        ACanvas.PushClip(AIt.Rect, AIt.CornerRadius);
+        ACanvas.PushClip(AIt.ClipRectWithin(AIt.Rect, TGpLayoutRect.Create(0, 0, AW, AH)), AIt.CornerRadius);
       gpRenderClipEnd:
         ACanvas.PopClip;
     end;
