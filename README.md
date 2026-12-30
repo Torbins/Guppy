@@ -8,7 +8,12 @@ The engine is intended to be written almost entirely in modern Object Pascal. Fi
 
 ## Status
 
-**Phase 0 + initial Phase 1 executed.** `LICENSE` = **MPL-2.0**, `NOTICE`, `Guppy.dpk`, `Gp.Base` (`TGpResult`, `TGpOption`, `TGpStatus`, `TGpError`), **`Gp.Utf8`, `Gp.Utf16`, `Gp.TextEncoding`, `Gp.Types`, `Gp.Collections`, `Gp.Url`**, `tests/CompilerFeatures`, `tests/Gp.Base`. **Win64 dcc64 37.0 verified:** package compiles; `CompilerFeatures PASS`; `GpBaseTests PASS`; `GpTextEncodingTests PASS`; `GpCollectionsTests PASS`; `GpUrlTests PASS`; `GpHtmlTokenizerTests PASS`; `GpHtmlEntitiesTests PASS`; `GpHtmlTreeBuilderTests PASS`; `GpDomTests PASS`; `GpDomMutationObserverTests PASS`; `GpAbortControllerTests PASS`; `GpCssTests PASS`; `GpStyleTests PASS`. **Gp.Html.Tokenizer**, **Gp.Html.Entities**, **Gp.Html.TreeBuilder**, **Gp.Dom**, **Gp.Css**, **Gp.Style** included (CSS Syntax 3 tokenizer + stylesheet parser + selector matching + staged `getComputedStyle` subset + `Gp.Style` computed style). **No web-engine rendering/networking/full CSS cascade/layout/JS yet**, no Gecko runtime linked, no Gecko component ported.
+**Guppy is an embeddable engine in active development on Win64.** The core loads pages over HTTP(S), parses HTML into a DOM, applies the CSS cascade, lays out and paints pages, and runs scripts through its Object Pascal JavaScript interpreter. The [samples](samples/README.md) include VCL and FMX browser controls and a headless PNG screenshot tool.
+
+- **Latest milestone — CSS layout (step 35.g):** flex intrinsic sizing, baseline alignment, row and column wrapping, and out-of-flow positioning; grid named areas, dense auto-placement, negative lines, and content-sized tracks; cascade-aware container queries; and multicolumn fragmentation, direct `column-span: all`, and column-rule painting.
+- **Win64 verification:** all 128 focused checks and builds passed, including all three Guppy packages and `GpCss35Tests` in default and both SafeMM modes. Browser tests passed 9/9 and DOM style tests passed 3/3. The unfiltered runner reached its command timeout.
+
+Web-platform support remains partial. See [current progress](docs/PROGRESS.md) for verified capabilities and [the plan](docs/PLAN.md) for remaining work.
 
 ## Non-goals
 
