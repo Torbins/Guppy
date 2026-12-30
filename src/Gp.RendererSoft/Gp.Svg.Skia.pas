@@ -2,8 +2,39 @@
 { License, v. 2.0. If a copy of the MPL was not distributed with this }
 { file, You can obtain one at https://mozilla.org/MPL/2.0/. }
 
-// Shared by the FMX and VCL sinks without a dependency between their packages.
-function SvgCanvasMatrix(const AValue: TGpMatrix): TMatrix;
+unit Gp.Svg.Skia;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.Skia, System.UITypes, System.Math.Vectors, Gp.Types, Gp.Render;
+
+type
+  TGpSvgSkia = class sealed
+  private
+    class function SvgSkiaColor(const AColor: TGpRgba; const AOpacity: Double): TAlphaColor; static;
+    class function TrySvgPaintSkia(const AColor: string; const AGradient: TGpSvgGradient;
+      const AUserToLayout: TGpMatrix; const AOpacity: Double; const AModulate: TAlphaColor;
+      out APaint: ISkPaint): Boolean; static;
+  public
+    class function SvgCanvasMatrix(const AValue: TGpMatrix): TMatrix; static;
+    class function TryPaintSvgPathSkia(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
+      const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double;
+      const AModulate: TAlphaColor = TAlphaColors.White): Boolean; static;
+  end;
+
+implementation
+
+uses
+  System.Types, System.Math, Gp.Color, Gp.Layout;
+
+class function TGpSvgSkia.SvgCanvasMatrix(const AValue: TGpMatrix): TMatrix;
 begin
   Result := TMatrix.Identity;
   Result.m11 := AValue.A;
@@ -14,13 +45,13 @@ begin
   Result.m32 := AValue.F;
 end;
 
-function SvgSkiaColor(const AColor: TGpRgba; const AOpacity: Double): TAlphaColor;
+class function TGpSvgSkia.SvgSkiaColor(const AColor: TGpRgba; const AOpacity: Double): TAlphaColor;
 begin
   Result := (Cardinal(EnsureRange(Round(AColor.A * AOpacity), 0, 255)) shl 24) or
     (Cardinal(AColor.R) shl 16) or (Cardinal(AColor.G) shl 8) or AColor.B;
 end;
 
-function TrySvgPaintSkia(const AColor: string; const AGradient: TGpSvgGradient;
+class function TGpSvgSkia.TrySvgPaintSkia(const AColor: string; const AGradient: TGpSvgGradient;
   const AUserToLayout: TGpMatrix; const AOpacity: Double; const AModulate: TAlphaColor;
   out APaint: ISkPaint): Boolean;
 var
@@ -83,7 +114,7 @@ begin
     APaint.Color := SvgSkiaColor(Color, AOpacity);
 end;
 
-function TryPaintSvgPathSkia(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
+class function TGpSvgSkia.TryPaintSvgPathSkia(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
   const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double;
   const AModulate: TAlphaColor = TAlphaColors.White): Boolean;
 var
@@ -186,3 +217,5 @@ begin
       ACanvas.Restore;
   end;
 end;
+
+end.

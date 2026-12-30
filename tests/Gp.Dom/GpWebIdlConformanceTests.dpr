@@ -60,6 +60,10 @@ uses
   Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
   Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
   Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
+  Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
+  Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
+  Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
   Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas';

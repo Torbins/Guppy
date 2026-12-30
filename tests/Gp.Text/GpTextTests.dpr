@@ -41,6 +41,10 @@ uses
   Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
   Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
+  Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
+  Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
+  Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Conformance in '..\WebPlatform\Gp.Conformance.pas';
 

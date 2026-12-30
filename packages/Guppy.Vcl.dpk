@@ -21,7 +21,8 @@ requires
   vclimg,
   Skia.Package.RTL,
   Skia.Package.VCL,
-  Guppy;
+  Guppy,
+  Guppy.Skia;
 
 contains
   Gp.PngImage.Vcl in '..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',

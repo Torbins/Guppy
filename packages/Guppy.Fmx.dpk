@@ -20,7 +20,8 @@ requires
   fmx,
   Skia.Package.RTL,
   Skia.Package.FMX,
-  Guppy;
+  Guppy,
+  Guppy.Skia;
 
 contains
   Gp.RendererFmx in '..\src\Gp.RendererSoft\Gp.RendererFmx.pas',

@@ -1,76 +1,46 @@
-{ This Source Code Form is subject to the terms of the Mozilla Public
-  License, v. 2.0. If a copy of the MPL was not distributed with this
-  file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Svg.BoxGeometry;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  Gp.Types, Gp.Layout;
 
 type
-  TGpSvgVertex = record
-    Point, Incoming, Outgoing: TGpPointF;
-    Move: Boolean;
+  TGpSvgBoxGeometry = class sealed
+  private
+    class function SvgTransform(const Box: TGpBox; const Reference: TGpLayoutRect): TGpMatrix; static;
+    class function SvgOrigin(const Box: TGpBox; const R: TGpLayoutRect): TGpPointF; static;
+  public
+    class function ContainsPoint(const ABox: TGpBox; const P: TGpPointF): Boolean; static;
+    class procedure Offset(const ABox: TGpBox; const AX, AY: Double;
+      const ARebaseForeignObject: Boolean); static;
+    class function SvgLength(const ABox: TGpBox; const AValue: string; ADefault, ABasis: Double): Double; static;
+    class function SvgElementTransform(const Box: TGpBox; const Reference: TGpLayoutRect): TGpMatrix; static;
+    class function SvgBoxReference(const Box: TGpBox; out IncludeStroke: Boolean): Boolean; static;
+    class function SvgIntrinsicRatio(const Box: TGpBox): Double; static;
+    class function SvgAutoWidth(const Box: TGpBox; AHeightBasis: Double; AHeightEdges: Double = 0): Double; static;
+    class procedure BuildSvgStroke(const ABox: TGpBox; const APoints: TArray<TGpPointF>;
+      const AClosed: TArray<Boolean>; const AWidth, ABasis: Double); static;
   end;
 
-function TGpBox.IsSvgMarkerInstance: Boolean;
-begin
-  Result := FSvgMarkerSlot = -1;
-end;
+implementation
 
-function TGpBox.IsSvgMarkerTemplate: Boolean;
-begin
-  Result := FSvgMarkerSlot > 0;
-end;
+uses
+  System.SysUtils, System.Math, System.Generics.Collections, Gp.Style, Gp.Svg.Geometry;
 
-procedure TGpBox.AttachSvgMarker(const AChild: TGpBox);
+class function TGpSvgBoxGeometry.ContainsPoint(const ABox: TGpBox; const P: TGpPointF): Boolean;
 begin
-  BaseAddChild(AChild);
-end;
-
-procedure TGpBox.ReleaseSvgMarker(const AChild: TGpBox);
-begin
-  BaseRemoveChild(AChild);
-  AChild.Free;
-end;
-
-function TGpSvgViewportClip.Contains(const P: TGpPointF): Boolean;
-begin
-  var Local := ToLocal.TransformPoint(P);
-  Result := ((not (gpScrollHorizontal in Axes)) or
-    ((Local.X >= Rect.Left) and (Local.X < Rect.Right))) and
-    ((not (gpScrollVertical in Axes)) or
-    ((Local.Y >= Rect.Top) and (Local.Y < Rect.Bottom)));
-end;
-
-function SvgContainsPoint(const APoints: TArray<TGpPointF>; const AContours: TArray<Integer>;
-  const P: TGpPointF; const AEvenOdd: Boolean): Boolean;
-begin
-  var Winding := 0;
-  for var Contour := 0 to High(AContours) do
-  begin
-    var First := AContours[Contour];
-    var Last := High(APoints);
-    if Contour < High(AContours) then
-      Last := AContours[Contour + 1] - 1;
-    var A := APoints[Last];
-    for var Index := First to Last do
-    begin
-      var B := APoints[Index];
-      if (A.Y <= P.Y) <> (B.Y <= P.Y) then
-      begin
-        var Cross := (B.X - A.X) * (P.Y - A.Y) - (B.Y - A.Y) * (P.X - A.X);
-        if (B.Y > A.Y) and (Cross > 0) then
-          Inc(Winding)
-        else if (B.Y < A.Y) and (Cross < 0) then
-          Dec(Winding);
-      end;
-      A := B;
-    end;
-  end;
-  if AEvenOdd then
-    Result := Odd(Winding)
-  else
-    Result := Winding <> 0;
-end;
-
-function TGpBox.SvgContains(const P: TGpPointF): Boolean;
-begin
+  var Style := ABox.Style;
   var Events := LowerCase(Trim(Style.GetPropertyValue('pointer-events')));
   if Events = 'none' then
     Exit(False);
@@ -78,21 +48,53 @@ begin
     Events := 'visiblepainted';
   if Events.StartsWith('visible') and not SameText(Style.GetPropertyValue('visibility'), 'visible') then
     Exit(False);
+  var Geometry := ABox.SvgGeometry;
   if Events = 'bounding-box' then
-    Exit(FSvgHitBounds.Contains(P.X, P.Y));
-  if Length(FSvgContours) = 0 then
+    Exit(Geometry^.HitBounds.Contains(P.X, P.Y));
+  if Length(Geometry^.Contours) = 0 then
     Exit(False);
   var Painted := (Events = 'painted') or (Events = 'visiblepainted');
   var Fill := (Events <> 'stroke') and (Events <> 'visiblestroke') and
     (not Painted or not SameText(Style.GetPropertyValue('fill'), 'none'));
   var Stroke := (Events <> 'fill') and (Events <> 'visiblefill') and
     (not Painted or not SameText(Style.GetPropertyValue('stroke'), 'none'));
-  Result := (Fill and SvgContainsPoint(FSvgPoints, FSvgContours, P,
+  Result := (Fill and TGpSvgGeometry.SvgContainsPoint(Geometry^.Points, Geometry^.Contours, P,
     SameText(Style.GetPropertyValue('fill-rule'), 'evenodd'))) or
-    (Stroke and SvgContainsPoint(FSvgStrokePoints, FSvgStrokeContours, P, False));
+    (Stroke and TGpSvgGeometry.SvgContainsPoint(Geometry^.StrokePoints, Geometry^.StrokeContours, P, False));
 end;
 
-function SvgLength(const ABox: TGpBox; const AValue: string; ADefault, ABasis: Double): Double;
+class procedure TGpSvgBoxGeometry.Offset(const ABox: TGpBox; const AX, AY: Double;
+  const ARebaseForeignObject: Boolean);
+begin
+  var Geometry := ABox.SvgGeometry;
+  Geometry^.HitBounds := Geometry^.HitBounds.Offset(AX, AY);
+  var ForeignObject := SameText(TGpSvgGeometry.ElemTagLower(ABox.Element), 'foreignobject');
+  if TGpSvgGeometry.IsSvgViewportElement(ABox.Element) or ABox.SvgUseViewport or
+    ABox.IsSvgMarkerInstance or ForeignObject then
+  begin
+    Geometry^.ClipRect := Geometry^.ClipRect.Offset(AX, AY);
+    Geometry^.Clip.ToLocal := Geometry^.Clip.ToLocal * TGpMatrix.Translation(-AX, -AY);
+  end;
+  if Geometry^.OuterViewport then
+    Geometry^.BoxTransform := TGpMatrix.Translation(AX, AY) * Geometry^.BoxTransform *
+      TGpMatrix.Translation(-AX, -AY);
+  if (Length(Geometry^.Points) > 0) or TGpSvgGeometry.IsSvgTextContainer(ABox.Element) then
+    Geometry^.Matrix := TGpMatrix.Translation(AX, AY) * Geometry^.Matrix;
+  if ForeignObject and ARebaseForeignObject then
+  begin
+    Geometry^.LocalBounds := Geometry^.LocalBounds.Offset(AX, AY);
+    Geometry^.Clip.Rect := Geometry^.Clip.Rect.Offset(AX, AY);
+    Geometry^.Clip.ToLocal := TGpMatrix.Translation(AX, AY) * Geometry^.Clip.ToLocal;
+    Geometry^.Matrix := Geometry^.Matrix * TGpMatrix.Translation(-AX, -AY);
+  end;
+  var Delta := TGpPointF.Create(AX, AY);
+  for var I := 0 to High(Geometry^.Points) do
+    Geometry^.Points[I] := Geometry^.Points[I] + Delta;
+  for var I := 0 to High(Geometry^.StrokePoints) do
+    Geometry^.StrokePoints[I] := Geometry^.StrokePoints[I] + Delta;
+end;
+
+class function TGpSvgBoxGeometry.SvgLength(const ABox: TGpBox; const AValue: string; ADefault, ABasis: Double): Double;
 begin
   if AValue = '' then
     Exit(ADefault);
@@ -101,124 +103,157 @@ begin
   while Root.ParentBox <> nil do
     Root := Root.ParentBox;
   if not TGpStyle.TryResolveSvgLength(AValue, ABasis, Font, PxVal(Root.Style, 'font-size', 16),
-    ABox.FSvgMediaSize.X, ABox.FSvgMediaSize.Y, Result) then
+    ABox.SvgMediaSize.X, ABox.SvgMediaSize.Y, Result) then
     Result := ADefault;
 end;
 
-function SvgTokens(const Text: string): TArray<string>;
+class function TGpSvgBoxGeometry.SvgTransform(const Box: TGpBox; const Reference: TGpLayoutRect): TGpMatrix;
 begin
-  Result := nil;
-  var Start := 1;
-  var Depth := 0;
-  for var I := 1 to Length(Text) do
+  var Text := Trim(Box.Style.GetPropertyValue('transform'));
+  if Box.Style.SvgPresentationTransform then
+    Exit(TGpSvgGeometry.ParseSvgTransform(Text));
+  Result := TGpMatrix.Identity;
+  while (Text <> '') and not SameText(Text, 'none') do
   begin
-    if Text[I] = '(' then Inc(Depth);
-    if Text[I] = ')' then Dec(Depth);
-    if (Depth = 0) and CharInSet(Text[I], [',', ' ', #9, #10, #13]) then
+    var Open := Pos('(', Text);
+    if Open = 0 then
+      Break;
+    var Close := Open + 1;
+    var Depth := 1;
+    while (Close <= Length(Text)) and (Depth > 0) do
     begin
-      if I > Start then
-        Result := Result + [Copy(Text, Start, I - Start)];
-      Start := I + 1;
+      if Text[Close] = '(' then Inc(Depth);
+      if Text[Close] = ')' then Dec(Depth);
+      Inc(Close);
     end;
-  end;
-  if Start <= Length(Text) then
-    Result := Result + [Copy(Text, Start, MaxInt)];
-end;
-
-function SvgAngle(const Text: string): Double;
-begin
-  var S := LowerCase(Trim(Text));
-  var Factor := Pi / 180;
-  if S.EndsWith('grad') then
-  begin
-    SetLength(S, Length(S) - 4);
-    Factor := Pi / 200;
-  end
-  else if S.EndsWith('turn') then
-  begin
-    SetLength(S, Length(S) - 4);
-    Factor := 2 * Pi;
-  end
-  else if S.EndsWith('rad') then
-  begin
-    SetLength(S, Length(S) - 3);
-    Factor := 1;
-  end
-  else if S.EndsWith('deg') then
-    SetLength(S, Length(S) - 3);
-  var Code: Integer;
-  Val(S, Result, Code);
-  if (Code <> 0) or IsNan(Result) or IsInfinite(Result) then
-    Exit(0);
-  Result := Factor * Result;
-end;
-
-function SvgArcSteps(const ARadius, AAngle: Double): Integer;
-begin
-  // Bound the sagitta in CSS pixels, including when the viewport magnifies the curve.
-  Result := Max(1, Ceil(Min(4096, Abs(AAngle) /
-    (2 * ArcSin(Sqrt(Min(0.5, 0.0625 / Max(0.125, ARadius))))))));
-end;
-
-procedure SvgAddCut(var Cuts: TArray<Double>; T: Double);
-begin
-  if (T <= 0) or (T >= 1) then
-    Exit;
-  var Index := 0;
-  while (Index < Length(Cuts)) and (Cuts[Index] < T) do
-    Inc(Index);
-  if (Index < Length(Cuts)) and (Abs(Cuts[Index] - T) < 1E-14) then
-    Exit;
-  Insert(T, Cuts, Index);
-end;
-
-function SvgVector(const M: TGpMatrix; const P: TGpPointF): TGpPointF;
-begin
-  Result := TGpPointF.Create(M.A * P.X + M.C * P.Y, M.B * P.X + M.D * P.Y);
-end;
-
-function SvgEllipseArc(const M: TGpMatrix; const Center, U, V: TGpPointF;
-  const Start, Sweep: Double): TArray<TGpPointF>;
-begin
-  var WU := SvgVector(M, U);
-  var WV := SvgVector(M, V);
-  var Cuts: TArray<Double> := [1];
-  if Sweep <> 0 then
-  begin
-    var Angles: TArray<Double> := [ArcTan2(V.X, U.X), ArcTan2(V.Y, U.Y),
-      ArcTan2(WV.X, WU.X), ArcTan2(WV.Y, WU.Y)];
-    for var Angle in Angles do
-      for var Turn := -4 to 4 do
-        SvgAddCut(Cuts, (Angle + Turn * Pi - Start) / Sweep);
-  end;
-  var Radius := Hypot(Hypot(WU.X, WU.Y), Hypot(WV.X, WV.Y));
-  var Count := 1;
-  var Previous := 0.0;
-  for var T in Cuts do
-  begin
-    Inc(Count, SvgArcSteps(Radius, Sweep * (T - Previous)));
-    Previous := T;
-  end;
-  SetLength(Result, Count);
-  Result[0] := TGpPointF.Create(Center.X + U.X * Cos(Start) + V.X * Sin(Start),
-    Center.Y + U.Y * Cos(Start) + V.Y * Sin(Start));
-  Previous := 0;
-  var Index := 1;
-  for var T in Cuts do
-  begin
-    var Steps := SvgArcSteps(Radius, Sweep * (T - Previous));
-    for var Step := 1 to Steps do
+    if Depth <> 0 then
+      Break;
+    var Name := LowerCase(Trim(Copy(Text, 1, Open - 1)));
+    var Args := TGpSvgGeometry.SvgTokens(Copy(Text, Open + 1, Close - Open - 2));
+    Text := Trim(Copy(Text, Close, MaxInt));
+    if Length(Args) = 0 then
+      Break;
+    var Next := TGpMatrix.Identity;
+    if Name = 'translate' then
     begin
-      var Angle := Start + Sweep * (Previous + (T - Previous) * Step / Steps);
-      Result[Index] := TGpPointF.Create(Center.X + U.X * Cos(Angle) + V.X * Sin(Angle),
-        Center.Y + U.Y * Cos(Angle) + V.Y * Sin(Angle));
-      Inc(Index);
-    end;
-    Previous := T;
+      var Y := 0.0;
+      if Length(Args) > 1 then Y := SvgLength(Box, Args[1], 0, Reference.Height);
+      Next := TGpMatrix.Translation(SvgLength(Box, Args[0], 0, Reference.Width), Y);
+    end
+    else if Name = 'translatex' then
+      Next := TGpMatrix.Translation(SvgLength(Box, Args[0], 0, Reference.Width), 0)
+    else if Name = 'translatey' then
+      Next := TGpMatrix.Translation(0, SvgLength(Box, Args[0], 0, Reference.Height))
+    else if (Name = 'rotate') or (Name = 'rotatez') then
+      Next := TGpMatrix.Rotation(TGpSvgGeometry.SvgAngle(Args[0]))
+    else if (Name = 'skew') or (Name = 'skewx') or (Name = 'skewy') then
+    begin
+      if Name = 'skewy' then
+        Next.B := Tan(TGpSvgGeometry.SvgAngle(Args[0]))
+      else
+      begin
+        Next.C := Tan(TGpSvgGeometry.SvgAngle(Args[0]));
+        if (Name = 'skew') and (Length(Args) > 1) then
+          Next.B := Tan(TGpSvgGeometry.SvgAngle(Args[1]));
+      end;
+    end
+    else if Name = 'scalex' then
+      Next := TGpMatrix.Scaling(SvgLength(Box, Args[0], 1, 1), 1)
+    else if Name = 'scaley' then
+      Next := TGpMatrix.Scaling(1, SvgLength(Box, Args[0], 1, 1))
+    else if Name = 'scale' then
+    begin
+      var X := SvgLength(Box, Args[0], 1, 1);
+      var Y := X;
+      if Length(Args) > 1 then Y := SvgLength(Box, Args[1], 1, 1);
+      Next := TGpMatrix.Scaling(X, Y);
+    end
+    else if Name = 'matrix' then
+      Next := TGpSvgGeometry.ParseSvgTransform('matrix(' + string.Join(',', Args) + ')');
+    Result := Result * Next;
   end;
 end;
 
-procedure BuildSvgStroke(const ABox: TGpBox; const APoints: TArray<TGpPointF>;
+class function TGpSvgBoxGeometry.SvgOrigin(const Box: TGpBox; const R: TGpLayoutRect): TGpPointF;
+begin
+  var Tokens := TGpSvgGeometry.SvgTokens(LowerCase(Box.Style.GetPropertyValue('transform-origin')));
+  if Length(Tokens) = 0 then
+    Exit(TGpPointF.Create(R.Left, R.Top));
+  var X := Tokens[0];
+  var Y := 'center';
+  if Length(Tokens) > 1 then
+    Y := Tokens[1];
+  if (X = 'top') or (X = 'bottom') or (Y = 'left') or (Y = 'right') then
+  begin
+    var Swap := X;
+    X := Y;
+    Y := Swap;
+  end;
+  Result := TGpPointF.Create(R.Left, R.Top);
+  if X = 'center' then Result.X := Result.X + R.Width / 2
+  else if X = 'right' then Result.X := Result.X + R.Width
+  else if X <> 'left' then Result.X := Result.X + SvgLength(Box, X, 0, R.Width);
+  if Y = 'center' then Result.Y := Result.Y + R.Height / 2
+  else if Y = 'bottom' then Result.Y := Result.Y + R.Height
+  else if Y <> 'top' then Result.Y := Result.Y + SvgLength(Box, Y, 0, R.Height);
+end;
+
+class function TGpSvgBoxGeometry.SvgElementTransform(const Box: TGpBox; const Reference: TGpLayoutRect): TGpMatrix;
+begin
+  Result := SvgTransform(Box, Reference);
+  if Box.Style.SvgPresentationTransform and not Box.Style.SvgDeclaredTransformOrigin then
+    Exit;
+  var Origin := SvgOrigin(Box, Reference);
+  Result := TGpMatrix.Translation(Origin.X, Origin.Y) * Result * TGpMatrix.Translation(-Origin.X, -Origin.Y);
+end;
+
+class function TGpSvgBoxGeometry.SvgBoxReference(const Box: TGpBox; out IncludeStroke: Boolean): Boolean;
+begin
+  var Kind := LowerCase(Box.Style.GetPropertyValue('transform-box'));
+  IncludeStroke := (Kind = 'stroke-box') or (Kind = 'border-box');
+  Result := IncludeStroke or (Kind = 'fill-box') or (Kind = 'content-box');
+end;
+
+class function TGpSvgBoxGeometry.SvgIntrinsicRatio(const Box: TGpBox): Double;
+begin
+  var Natural := 0.0;
+  var Width := SvgLength(Box, Box.Element.GetAttributeOrDefault('width', ''), -1, -1);
+  var Height := SvgLength(Box, Box.Element.GetAttributeOrDefault('height', ''), -1, -1);
+  if (Width > 0) and (Height > 0) then
+    Natural := Width / Height
+  else
+  begin
+    var R: TGpLayoutRect;
+    if TGpSvgGeometry.SvgViewBox(Box.Element, R) and (R.Width > 0) and (R.Height > 0) then
+      Natural := R.Width / R.Height;
+  end;
+  var Text := LowerCase(Box.Style.GetPropertyValue('aspect-ratio'));
+  if Text.Contains('auto') and (Natural > 0) then
+    Exit(Natural);
+  var Parts := Text.Replace('auto', '').Split(['/']);
+  if (Length(Parts) = 1) or (Length(Parts) = 2) then
+  begin
+    var W := SvgLength(Box, Trim(Parts[0]), 0, -1);
+    var H := 1.0;
+    if Length(Parts) = 2 then H := SvgLength(Box, Trim(Parts[1]), 0, -1);
+    if (W > 0) and (H > 0) then
+      Exit(W / H);
+  end;
+  Result := Natural;
+end;
+
+class function TGpSvgBoxGeometry.SvgAutoWidth(const Box: TGpBox; AHeightBasis: Double; AHeightEdges: Double = 0): Double;
+begin
+  var Ratio := SvgIntrinsicRatio(Box);
+  if Ratio <= 0 then
+    Exit(300);
+  var H := SvgLength(Box, Box.Style.GetPropertyValue('height'), -1, AHeightBasis);
+  if H >= 0 then
+    Exit(Max(0, H - AHeightEdges) * Ratio);
+  Result := Min(300, 150 * Ratio);
+end;
+
+class procedure TGpSvgBoxGeometry.BuildSvgStroke(const ABox: TGpBox; const APoints: TArray<TGpPointF>;
   const AClosed: TArray<Boolean>; const AWidth, ABasis: Double);
 var
   Ink: TList<TGpPointF>;
@@ -275,7 +310,7 @@ var
 
   procedure Disk(const Center: TGpPointF);
   begin
-    var Count := Max(8, SvgArcSteps(Radius * Scale, 2 * Pi));
+    var Count := Max(8, TGpSvgGeometry.SvgArcSteps(Radius * Scale, 2 * Pi));
     var Points: TArray<TGpPointF>;
     SetLength(Points, Count);
     for var I := 0 to Count - 1 do
@@ -384,8 +419,8 @@ var
   end;
 
 begin
-  ABox.FSvgStrokePoints := nil;
-  ABox.FSvgStrokeContours := nil;
+  ABox.SvgGeometry^.StrokePoints := nil;
+  ABox.SvgGeometry^.StrokeContours := nil;
   if AWidth <= 0 then
     Exit;
   var Events := LowerCase(Trim(ABox.Style.GetPropertyValue('pointer-events')));
@@ -393,11 +428,11 @@ begin
     ((Events = '') or (Events = 'auto') or (Events = 'visiblepainted') or
      (Events = 'painted') or (Events = 'none') or (Events = 'fill') or (Events = 'visiblefill')) then
     Exit;
-  ToWorld := ABox.FSvgMatrix;
+  ToWorld := ABox.SvgGeometry^.Matrix;
   var Points := APoints;
   if SameText(ABox.Style.GetPropertyValue('vector-effect'), 'non-scaling-stroke') then
   begin
-    Points := ABox.FSvgPoints;
+    Points := ABox.SvgGeometry^.Points;
     ToWorld := TGpMatrix.Identity;
   end;
   Scale := Hypot(Hypot(ToWorld.A, ToWorld.B), Hypot(ToWorld.C, ToWorld.D));
@@ -408,7 +443,7 @@ begin
   var Dashes: TArray<Double> := nil;
   var Period := 0.0;
   var DashText := ABox.Style.GetPropertyValue('stroke-dasharray');
-  for var Token in SvgTokens(DashText) do
+  for var Token in TGpSvgGeometry.SvgTokens(DashText) do
   begin
     var Value := SvgLength(ABox, Token, -1, ABasis);
     if Value < 0 then
@@ -434,7 +469,7 @@ begin
       var ActualLength := 0.0;
       var Contour := 1;
       for var Index := 1 to High(Points) do
-        if (Contour <= High(ABox.FSvgContours)) and (Index = ABox.FSvgContours[Contour]) then
+        if (Contour <= High(ABox.SvgGeometry^.Contours)) and (Index = ABox.SvgGeometry^.Contours[Contour]) then
           Inc(Contour)
         else
           ActualLength := ActualLength + Hypot(Points[Index].X - Points[Index - 1].X,
@@ -462,12 +497,12 @@ begin
   Runs := TList<TArray<TGpPointF>>.Create;
   Run := TList<TGpPointF>.Create;
   try
-    for var Contour := 0 to High(ABox.FSvgContours) do
+    for var Contour := 0 to High(ABox.SvgGeometry^.Contours) do
     begin
-      var First := ABox.FSvgContours[Contour];
+      var First := ABox.SvgGeometry^.Contours[Contour];
       var Last := High(Points);
-      if Contour < High(ABox.FSvgContours) then
-        Last := ABox.FSvgContours[Contour + 1] - 1;
+      if Contour < High(ABox.SvgGeometry^.Contours) then
+        Last := ABox.SvgGeometry^.Contours[Contour + 1] - 1;
       var Closed := AClosed[Contour];
       if First = Last then
         Continue;
@@ -558,8 +593,8 @@ begin
         StrokeRun(PointsInRun, False);
       Runs.Clear;
     end;
-    ABox.FSvgStrokePoints := Ink.ToArray;
-    ABox.FSvgStrokeContours := Contours.ToArray;
+    ABox.SvgGeometry^.StrokePoints := Ink.ToArray;
+    ABox.SvgGeometry^.StrokeContours := Contours.ToArray;
   finally
     Run.Free;
     Runs.Free;
@@ -567,3 +602,5 @@ begin
     Ink.Free;
   end;
 end;
+
+end.

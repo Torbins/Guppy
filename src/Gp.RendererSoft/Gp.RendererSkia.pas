@@ -43,7 +43,7 @@ type
 
 implementation
 
-uses System.Math.Vectors;
+uses System.Math.Vectors, Gp.Svg.Skia;
 
 function SkColor(const AColor: TGpRgba): TAlphaColor;
 begin
@@ -577,8 +577,6 @@ begin
   end;
 end;
 
-{$I Gp.SvgSkia.inc}
-
 class function TGpRendererSkiaDelphi.RenderToCanvas(const ADisplayList: TGpDisplayList;
   const ACanvas: System.Skia.ISkCanvas; const AClear: TGpRgba): Boolean;
 var
@@ -624,7 +622,7 @@ begin
         gpRenderSvgShape:
           if Length(It.SvgContours) = 0 then
             PaintSvgShapeSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha)
-           else if not TryPaintSvgPathSkia(ACanvas, It, CurClip, HasClip, CurAlpha) then
+           else if not TGpSvgSkia.TryPaintSvgPathSkia(ACanvas, It, CurClip, HasClip, CurAlpha) then
           begin
             var Bounds := ACanvas.GetLocalClipBounds;
             RasterSvgGeometry(It, TGpRectF.Create(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height),

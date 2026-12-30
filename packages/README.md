@@ -1,6 +1,7 @@
 # Packages
 
 - `Guppy.dpk` — engine core; `requires rtl` only (framework-free).
+- `Guppy.Skia.dpk` — shared SVG path painting for the VCL and FMX Skia sinks; build after `Guppy.dpk` and before either UI package.
 - `Guppy.Vcl.dpk` — VCL sinks (`Gp.PngImage.Vcl`, `Gp.RendererVcl`, `Gp.RendererDirect2D`, `Gp.RendererSkia`); requires `vcl` (the Skia unit additionally links the RTL `Skia.Package.VCL` via `Vcl.Skia`, PLAN 41.a).
 - `Guppy.Fmx.dpk` — FMX sinks (`Gp.RendererFmx`, `Gp.PngImage.Fmx`); requires `fmx`.
 

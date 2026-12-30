@@ -50,10 +50,15 @@ uses
   Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
   Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
   Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
+  Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
+  Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
+  Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
   Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas',
+  Gp.Svg.Resource in '..\..\src\Gp.Web\Gp.Svg.Resource.pas',
   Gp.BrowsingContext in '..\..\src\Gp.Web\Gp.BrowsingContext.pas';
 
 var

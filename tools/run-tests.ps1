@@ -136,7 +136,7 @@ try {
   if (-not $SkipPackages) {
     $pkgDcu = Join-Path $OutDir 'pkg\dcu'; $pkgBpl = Join-Path $OutDir 'pkg\bpl'
     New-Item -ItemType Directory -Force $pkgDcu, $pkgBpl | Out-Null
-    foreach ($pkg in 'Guppy', 'Guppy.Vcl', 'Guppy.Fmx') {
+    foreach ($pkg in 'Guppy', 'Guppy.Skia', 'Guppy.Vcl', 'Guppy.Fmx') {
       $log = Join-Path $OutDir "pkg\$pkg.log"
       $rc = Invoke-Dcc (Join-Path $Root 'packages') "$pkg.dpk" @("-NU$pkgDcu", "-LE$pkgBpl", "-LN$pkgBpl", "-U$pkgBpl", '-$R+', '-$Q+') $log
       $ok = ($rc -eq 0)

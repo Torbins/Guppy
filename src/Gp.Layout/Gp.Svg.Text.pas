@@ -1,6 +1,31 @@
-{ This Source Code Form is subject to the terms of the Mozilla Public
-  License, v. 2.0. If a copy of the MPL was not distributed with this
-  file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Svg.Text;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  Gp.Types, Gp.Layout;
+
+type
+  TGpSvgTextLayout = class sealed
+  public
+    class procedure LayoutSvgText(const Root: TGpBox; const Matrix: TGpMatrix; const Viewport: TGpLayoutRect); static;
+  end;
+
+implementation
+
+uses
+  System.SysUtils, System.Math, System.StrUtils, System.Generics.Collections,
+  Gp.Dom, Gp.Css, Gp.Style, Gp.Text, Gp.Svg.Geometry, Gp.Svg.BoxGeometry;
 
 type
   TGpSvgTextPosition = (stX, stY, stDX, stDY, stRotate);
@@ -71,7 +96,7 @@ var
     if Value = '' then
       Value := Source.GetAttributeOrDefault(Name, '');
     if not TGpStyle.TryResolveSvgLength(Value, Basis, Font, Font,
-      Box.FSvgMediaSize.X, Box.FSvgMediaSize.Y, Result) then
+      Box.SvgMediaSize.X, Box.SvgMediaSize.Y, Result) then
       Result := Fallback;
   end;
 
@@ -89,16 +114,16 @@ begin
     if (Source = nil) or (Source.NamespaceURI <> Box.Element.NamespaceURI) then
       Exit;
     var Media := TGpCss.DefaultMediaContext;
-    Media.Width := Box.FSvgMediaSize.X;
-    Media.Height := Box.FSvgMediaSize.Y;
+    Media.Width := Box.SvgMediaSize.X;
+    Media.Height := Box.SvgMediaSize.Y;
     SourceStyle := TGpStyle.ComputedStyleCtx(Source, Box.SvgSheets, Media);
     var Tag := Source.LocalName;
-    PathTransform := ParseSvgTransform(Source.GetAttributeOrDefault('transform', ''));
+    PathTransform := TGpSvgGeometry.ParseSvgTransform(Source.GetAttributeOrDefault('transform', ''));
     var ToWorld := Matrix * PathTransform;
     if Tag = 'path' then
-      Data := SvgPathData(SourceStyle.GetPropertyValue('d'))
+      Data := TGpSvgGeometry.SvgPathData(SourceStyle.GetPropertyValue('d'))
     else if Tag = 'rect' then
-      Points := SvgRectOutline(ToWorld, SourceLength('x', 'x'), SourceLength('y', 'y'),
+      Points := TGpSvgGeometry.SvgRectOutline(ToWorld, SourceLength('x', 'x'), SourceLength('y', 'y'),
         SourceLength('width', 'x'), SourceLength('height', 'y'), SourceLength('rx', 'x', -1),
         SourceLength('ry', 'y', -1))
     else if (Tag = 'circle') or (Tag = 'ellipse') then
@@ -114,7 +139,7 @@ begin
       end;
       if (RX > 0) and (RY > 0) then
       begin
-        Points := SvgEllipseArc(ToWorld, TGpPointF.Create(SourceLength('cx', 'x'), SourceLength('cy', 'y')),
+        Points := TGpSvgGeometry.SvgEllipseArc(ToWorld, TGpPointF.Create(SourceLength('cx', 'x'), SourceLength('cy', 'y')),
           TGpPointF.Create(RX, 0), TGpPointF.Create(0, RY), 0, 2 * Pi);
         Points[High(Points)] := Points[0];
       end;
@@ -123,7 +148,7 @@ begin
       Points := [TGpPointF.Create(SourceLength('x1', 'x'), SourceLength('y1', 'y')),
         TGpPointF.Create(SourceLength('x2', 'x'), SourceLength('y2', 'y'))]
     else if (Tag = 'polyline') or (Tag = 'polygon') then
-      Points := SvgPolygonOutline(Source.GetAttributeOrDefault('points', ''), Tag = 'polygon');
+      Points := TGpSvgGeometry.SvgPolygonOutline(Source.GetAttributeOrDefault('points', ''), Tag = 'polygon');
     if System.Length(Points) > 0 then
     begin
       Contours := [0];
@@ -131,7 +156,7 @@ begin
     end;
   end;
   if Data <> '' then
-    AppendSvgSampledPath(Data, Matrix * PathTransform, Points, Contours, Closed, nil);
+    TGpSvgGeometry.AppendSvgSampledPath(Data, Matrix * PathTransform, Points, Contours, Closed, nil);
   if System.Length(Points) < 2 then
     Exit;
   SetLength(Result.Segments, System.Length(Points) - 1);
@@ -169,14 +194,14 @@ begin
   end;
   SetLength(Result.Segments, Count);
   Result.Closed := (System.Length(Closed) = 1) and Closed[0];
-  var DeclaredLength := SvgLength(Box, Source.GetAttributeOrDefault('pathLength', ''), -1, -1);
+  var DeclaredLength := TGpSvgBoxGeometry.SvgLength(Box, Source.GetAttributeOrDefault('pathLength', ''), -1, -1);
   var OffsetText := Trim(Box.Element.GetAttributeOrDefault('startOffset', ''));
-  Result.Offset := SvgLength(Box, OffsetText, 0, Result.Length);
+  Result.Offset := TGpSvgBoxGeometry.SvgLength(Box, OffsetText, 0, Result.Length);
   if (DeclaredLength > 0) and not OffsetText.EndsWith('%') then
     Result.Offset := Result.Offset * (Result.Length / DeclaredLength);
 end;
 
-procedure LayoutSvgText(const Root: TGpBox; const Matrix: TGpMatrix; const Viewport: TGpLayoutRect);
+class procedure TGpSvgTextLayout.LayoutSvgText(const Root: TGpBox; const Matrix: TGpMatrix; const Viewport: TGpLayoutRect);
 const
   Names: array[TGpSvgTextPosition] of string = ('x', 'y', 'dx', 'dy', 'rotate');
 var
@@ -242,11 +267,11 @@ var
         var Value := Scope.Values[Part][Offset];
         Include(Assigned, Part);
         case Part of
-          stX: Glyph.X := SvgLength(Scope.Box, Value, 0, Viewport.Width);
-          stY: Glyph.Y := SvgLength(Scope.Box, Value, 0, Viewport.Height);
-          stDX: Glyph.DX := SvgLength(Scope.Box, Value, 0, Viewport.Width);
-          stDY: Glyph.DY := SvgLength(Scope.Box, Value, 0, Viewport.Height);
-          stRotate: Glyph.Rotation := SvgAngle(Value);
+          stX: Glyph.X := TGpSvgBoxGeometry.SvgLength(Scope.Box, Value, 0, Viewport.Width);
+          stY: Glyph.Y := TGpSvgBoxGeometry.SvgLength(Scope.Box, Value, 0, Viewport.Height);
+          stDX: Glyph.DX := TGpSvgBoxGeometry.SvgLength(Scope.Box, Value, 0, Viewport.Width);
+          stDY: Glyph.DY := TGpSvgBoxGeometry.SvgLength(Scope.Box, Value, 0, Viewport.Height);
+          stRotate: Glyph.Rotation := TGpSvgGeometry.SvgAngle(Value);
         end;
       end;
       Inc(Scope.Index);
@@ -283,14 +308,14 @@ var
   procedure ShapeRun(const Box: TGpBox; const ToWorld: TGpMatrix; Path: Integer;
     Preserve: Boolean; BaselineShift: Double);
   begin
-    Box.FSvgPoints := nil;
-    Box.FSvgContours := nil;
-    Box.FSvgStrokePoints := nil;
-    Box.FSvgStrokeContours := nil;
-    Box.FRect := Default(TGpLayoutRect);
-    Box.FSvgHitBounds := Box.FRect;
-    Box.FSvgMatrix := ToWorld;
-    Box.FSvgViewport := Viewport;
+    Box.SvgGeometry^.Points := nil;
+    Box.SvgGeometry^.Contours := nil;
+    Box.SvgGeometry^.StrokePoints := nil;
+    Box.SvgGeometry^.StrokeContours := nil;
+    Box.SetSvgLayoutRect(Default(TGpLayoutRect));
+    Box.SvgGeometry^.HitBounds := Box.Rect;
+    Box.SvgGeometry^.Matrix := ToWorld;
+    Box.SvgGeometry^.Viewport := Viewport;
     var Text := Normalize(Box.Text, Preserve);
     if Text = '' then
       Exit;
@@ -300,8 +325,8 @@ var
     var Shaped := Engine.ShapeText(Request, Text);
     var Outlines := Outliner.Outlines(Shaped);
     var Baseline := BaselineOffset(Box, Request) - BaselineShift;
-    var LetterSpacing := SvgLength(Box, Box.Style.GetPropertyValue('letter-spacing'), 0, Request.SizePx);
-    var WordSpacing := SvgLength(Box, Box.Style.GetPropertyValue('word-spacing'), 0, Request.SizePx);
+    var LetterSpacing := TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('letter-spacing'), 0, Request.SizePx);
+    var WordSpacing := TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('word-spacing'), 0, Request.SizePx);
     var Utf16Glyphs := Length(Shaped.Advances) = Length(Text);
     var Offset := 1;
     var Index := 0;
@@ -345,7 +370,7 @@ var
     end;
 
   begin
-    var Target := SvgLength(Box, Box.Element.GetAttributeOrDefault('textLength', ''), -1, Viewport.Width);
+    var Target := TGpSvgBoxGeometry.SvgLength(Box, Box.Element.GetAttributeOrDefault('textLength', ''), -1, Viewport.Width);
     if (Target < 0) or (First >= Glyphs.Count) then
       Exit;
     var Natural := 0.0;
@@ -405,12 +430,12 @@ var
     if Box.Kind = gpBoxNone then
       Exit;
     var Parent := Box = Root;
-    if not Parent and not IsSvgTextContainer(Box.Element) and (ElemTagLower(Box.Element) <> 'a') then
+    if not Parent and not TGpSvgGeometry.IsSvgTextContainer(Box.Element) and (TGpSvgGeometry.ElemTagLower(Box.Element) <> 'a') then
       Exit;
     var Local := ToWorld;
     if not Parent then
-      Local := Local * SvgElementTransform(Box, Viewport);
-    Box.FSvgMatrix := Local;
+      Local := Local * TGpSvgBoxGeometry.SvgElementTransform(Box, Viewport);
+    Box.SvgGeometry^.Matrix := Local;
     var Space := Box.Element.GetAttributeNS('http://www.w3.org/XML/1998/namespace', 'space');
     if Space <> '' then
       XmlPreserve := Space = 'preserve';
@@ -422,8 +447,8 @@ var
     else if Shift = 'sub' then
       BaselineShift := BaselineShift - FontSize * 0.2
     else
-      BaselineShift := BaselineShift + SvgLength(Box, Shift, 0, FontSize);
-    if ElemTagLower(Box.Element) = 'textpath' then
+      BaselineShift := BaselineShift + TGpSvgBoxGeometry.SvgLength(Box, Shift, 0, FontSize);
+    if TGpSvgGeometry.ElemTagLower(Box.Element) = 'textpath' then
     begin
       Path := Paths.Count;
       Paths.Add(BuildSvgTextPath(Box, Local, Viewport));
@@ -431,7 +456,7 @@ var
     var Scope := Default(TGpSvgTextScope);
     Scope.Box := Box;
     for var Part := Low(TGpSvgTextPosition) to High(TGpSvgTextPosition) do
-      Scope.Values[Part] := SvgTokens(Box.Element.GetAttributeOrDefault(Names[Part], ''));
+      Scope.Values[Part] := TGpSvgGeometry.SvgTokens(Box.Element.GetAttributeOrDefault(Names[Part], ''));
     Scopes.Add(Scope);
     var First := Glyphs.Count;
     for var I := 0 to Box.ChildCount - 1 do
@@ -504,15 +529,15 @@ var
     if (Box <> nil) and (Points.Count > 0) then
     begin
       var Local := Points.ToArray;
-      Box.FSvgLocalBounds := BoundsOf(Local);
-      Box.FSvgContours := Contours.ToArray;
-      SetLength(Box.FSvgPoints, Length(Local));
+      Box.SvgGeometry^.LocalBounds := TGpSvgGeometry.BoundsOf(Local);
+      Box.SvgGeometry^.Contours := Contours.ToArray;
+      SetLength(Box.SvgGeometry^.Points, Length(Local));
       for var I := 0 to High(Local) do
       begin
-        Box.FSvgPoints[I] := Box.SvgMatrix.TransformPoint(Local[I]);
+        Box.SvgGeometry^.Points[I] := Box.SvgMatrix.TransformPoint(Local[I]);
         if not InvertibleRoot then
           Continue;
-        var P := ToRoot.TransformPoint(Box.FSvgPoints[I]);
+        var P := ToRoot.TransformPoint(Box.SvgGeometry^.Points[I]);
         if not HasBounds then
         begin
           RootLeft := P.X;
@@ -529,13 +554,13 @@ var
           RootBottom := Max(RootBottom, P.Y);
         end;
       end;
-      Box.FRect := BoundsOf(Box.FSvgPoints);
-      Box.FSvgHitBounds := Box.FRect;
+      Box.SetSvgLayoutRect(TGpSvgGeometry.BoundsOf(Box.SvgGeometry^.Points));
+      Box.SvgGeometry^.HitBounds := Box.Rect;
       var Closed: TArray<Boolean>;
       SetLength(Closed, Contours.Count);
       for var I := 0 to High(Closed) do
         Closed[I] := True;
-      BuildSvgStroke(Box, Local, Closed, SvgLength(Box, Box.Style.GetPropertyValue('stroke-width'), 1, Basis), Basis);
+      TGpSvgBoxGeometry.BuildSvgStroke(Box, Local, Closed, TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('stroke-width'), 1, Basis), Basis);
     end;
     Points.Clear;
     Contours.Clear;
@@ -636,7 +661,7 @@ var
   begin
     if Box.IsSvgTextRun or (Box.Kind = gpBoxNone) then
       Exit;
-    Box.FRect := Default(TGpLayoutRect);
+    Box.SetSvgLayoutRect(Default(TGpLayoutRect));
     for var I := 0 to Box.ChildCount - 1 do
     begin
       var Child := Box.Child(I);
@@ -644,17 +669,17 @@ var
       var R := Child.Rect;
       if R.IsEmpty then
         Continue;
-      if Box.FRect.IsEmpty then
-        Box.FRect := R
+      if Box.Rect.IsEmpty then
+        Box.SetSvgLayoutRect(R)
       else
       begin
         var Left := Min(Box.Rect.Left, R.Left);
         var Top := Min(Box.Rect.Top, R.Top);
-        Box.FRect := TGpLayoutRect.Create(Left, Top,
-          Max(Box.Rect.Right, R.Right) - Left, Max(Box.Rect.Bottom, R.Bottom) - Top);
+        Box.SetSvgLayoutRect(TGpLayoutRect.Create(Left, Top,
+          Max(Box.Rect.Right, R.Right) - Left, Max(Box.Rect.Bottom, R.Bottom) - Top));
       end;
     end;
-    Box.FSvgHitBounds := Box.FRect;
+    Box.SvgGeometry^.HitBounds := Box.Rect;
   end;
 
 begin
@@ -672,8 +697,8 @@ begin
     HasBounds := False;
     InvertibleRoot := Matrix.TryInverse(ToRoot);
     Basis := Hypot(Viewport.Width, Viewport.Height) / Sqrt(2);
-    Root.FSvgViewport := Viewport;
-    Root.FSvgLocalBounds := Default(TGpLayoutRect);
+    Root.SvgGeometry^.Viewport := Viewport;
+    Root.SvgGeometry^.LocalBounds := Default(TGpLayoutRect);
     var Preserve := False;
     var Ancestor := Root.Element.ParentElement;
     while Ancestor <> nil do
@@ -690,7 +715,7 @@ begin
     PlaceGlyphs;
     UpdateBounds(Root);
     if HasBounds then
-      Root.FSvgLocalBounds := TGpLayoutRect.Create(RootLeft, RootTop, RootRight - RootLeft, RootBottom - RootTop);
+      Root.SvgGeometry^.LocalBounds := TGpLayoutRect.Create(RootLeft, RootTop, RootRight - RootLeft, RootBottom - RootTop);
   finally
     Contours.Free;
     Points.Free;
@@ -699,3 +724,5 @@ begin
     Glyphs.Free;
   end;
 end;
+
+end.

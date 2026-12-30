@@ -18,6 +18,10 @@ program GpViewport52Tests;
 
 uses
   System.SysUtils,
+  Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
+  Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
+  Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
+  Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
   Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',

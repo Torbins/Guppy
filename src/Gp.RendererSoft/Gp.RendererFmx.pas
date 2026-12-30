@@ -43,10 +43,8 @@ type
 implementation
 
 uses
-  System.Math.Vectors, System.Skia, FMX.Skia, FMX.Skia.Canvas, Gp.Layout
+  System.Math.Vectors, System.Skia, FMX.Skia, FMX.Skia.Canvas, Gp.Layout, Gp.Svg.Skia
   {$IFDEF MSWINDOWS}, FMX.Canvas.D2D{$ENDIF};
-
-{$I Gp.SvgSkia.inc}
 
 function FmxColor(const AColor: TGpRgba): TAlphaColor;
 begin
@@ -672,7 +670,7 @@ begin
     var Skia := TSkCanvasCustom(ACanvas);
     if Skia.Canvas = nil then
       Exit(False);
-    Exit(TryPaintSvgPathSkia(Skia.Canvas, AItem,
+    Exit(TGpSvgSkia.TryPaintSvgPathSkia(Skia.Canvas, AItem,
       TGpRectF.Create(AClip.Left, AClip.Top, AClip.Width, AClip.Height),
       AHasClip, AAlpha, (Skia as IModulateCanvas).ModulateColor));
   end;
@@ -733,7 +731,7 @@ begin
     try
       if AHasClip then
         ACanvas.IntersectClipRect(AClip);
-      ACanvas.SetMatrix(SvgCanvasMatrix(UserToCanvas) * ACanvas.Matrix);
+      ACanvas.SetMatrix(TGpSvgSkia.SvgCanvasMatrix(UserToCanvas) * ACanvas.Matrix);
       if Fill.Kind <> TBrushKind.None then
         ACanvas.FillPath(Path, 1, Fill);
       if (Stroke <> nil) and (Stroke.Kind <> TBrushKind.None) then
