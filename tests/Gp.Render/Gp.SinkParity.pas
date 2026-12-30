@@ -18,7 +18,7 @@ unit Gp.SinkParity;
 interface
 
 uses
-  System.SysUtils, System.Math, Gp.Types, Gp.Layout, Gp.Render, Gp.PngImage;
+  System.SysUtils, System.Math, Gp.Types, Gp.Dom, Gp.Layout, Gp.Render, Gp.PngImage;
 
 type
   TGpParityPixelFunc = reference to function(const AX, AY: Integer): TGpRgba;
@@ -28,11 +28,68 @@ type
 const
   GP_PARITY_W = 360;
   GP_PARITY_H = 240;
+  GP_NATIVE_SVG_W = 132;
+  GP_NATIVE_SVG_H = 84;
 
 procedure GpBuildParityList(out AList: TGpDisplayList);
 procedure GpCheckParityScene(const AGetPixel: TGpParityPixelFunc; const ACheck: TGpParityCheckProc);
+function GpNativeSvgList: TGpDisplayList;
+procedure GpCheckNativeSvg(const AGetPixel: TGpParityPixelFunc; const ACheck: TGpParityCheckProc;
+  const ACheckMiter: Boolean = True);
 
 implementation
+
+function GpNativeSvgList: TGpDisplayList;
+begin
+  var Doc := TGpDocument.Parse('<svg id="scene" width="132" height="84" style="display:block"><defs>' +
+    '<linearGradient id="linear"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>' +
+    '<radialGradient id="radial" fx="30%"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient>' +
+    '</defs><svg x="32" y="8" width="28" height="60">' +
+    '<g transform="translate(27 0) rotate(90) scale(1.5 1)">' +
+    '<path d="M0 0h40v30h-40z M12 10h17v12h-17z" fill-rule="evenodd" fill="url(#linear)"/>' +
+    '</g></svg><rect x="72" y="7" width="38" height="38" fill="url(#radial)"/>' +
+    '<path d="M73 76 L90 52 107 76" fill="none" stroke="red" stroke-width="8"/>' +
+    '<path d="M114 67 L122 51 130 67 Z" fill="none" stroke="red" stroke-width="5"/></svg>');
+  try
+    var Styled := TGpStyledTree.BuildDefault(Doc.GetElementById('scene'), nil);
+    try
+      var Box := TGpBox.BuildFrom(Styled);
+      try
+        TGpLayout.LayoutBlock(Box, GP_NATIVE_SVG_W, 0, 0);
+        Result := TGpRender.BuildDisplayList(Box);
+      finally
+        Box.Free;
+      end;
+    finally
+      Styled.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure GpCheckNativeSvg(const AGetPixel: TGpParityPixelFunc; const ACheck: TGpParityCheckProc;
+  const ACheckMiter: Boolean);
+begin
+  var White := TGpRgba.Create(255, 255, 255);
+  var P := AGetPixel(50, 12);
+  ACheck((P.R > 220) and (P.B < 35), 'native SVG transformed linear gradient start');
+  P := AGetPixel(50, 63);
+  ACheck((P.B > 220) and (P.R < 35), 'native SVG transformed linear gradient end');
+  ACheck(AGetPixel(42, 35) = White, 'native SVG even-odd hole');
+  ACheck(AGetPixel(30, 14) = White, 'native SVG clips before applying path transform');
+  P := AGetPixel(83, 26);
+  ACheck((P.R > 235) and (P.B < 20), 'native SVG radial gradient focus');
+  P := AGetPixel(108, 26);
+  ACheck((P.B > 220) and (P.R < 35), 'native SVG radial gradient edge');
+  if ACheckMiter then
+    P := AGetPixel(90, 46)
+  else
+    P := AGetPixel(90, 53);
+  ACheck((P.R > 230) and (P.G < 110), 'native SVG rasterizes the stroke join');
+  P := AGetPixel(122, 47);
+  ACheck((P.R > 230) and (P.G < 110), 'native SVG closed stroke keeps its miter join');
+end;
 
 function R(const AX, AY, AW, AH: Double): TGpLayoutRect;
 begin
@@ -128,6 +185,21 @@ begin
   AList.Append(TGpRenderItem.CreateClip(R(50, 130, 12, 12), [gpScrollVertical]));
   AList.Append(TGpRenderItem.CreateBackground(gpBoxBlock, R(50, 130, 24, 24), 'div', 'rgb(255,0,0)'));
   AList.Append(TGpRenderItem.CreateClipEnd);
+  It := TGpRenderItem.CreateSvgShape(R(100, 130, 40, 24), 'path', '', 'none',
+    [Pt(100, 130), Pt(140, 130), Pt(140, 154), Pt(100, 154), Pt(100, 130),
+     Pt(113, 136), Pt(127, 136), Pt(127, 148), Pt(113, 148), Pt(113, 136)]);
+  It.SvgContours := [0, 5];
+  It.SvgMatrix := TGpMatrix.Identity;
+  It.SvgEvenOdd := True;
+  It.SvgFillOpacity := 1;
+  It.SvgFillGradient.Inverse := TGpMatrix.Identity;
+  It.SvgFillGradient.StartPoint := Pt(100, 130);
+  It.SvgFillGradient.EndPoint := Pt(100, 154);
+  SetLength(It.SvgFillGradient.Stops, 2);
+  It.SvgFillGradient.Stops[0].Color := TGpRgba.Create(255, 0, 0);
+  It.SvgFillGradient.Stops[1].Color := TGpRgba.Create(0, 0, 255);
+  It.SvgFillGradient.Stops[1].Offset := 1;
+  AList.Append(It);
 end;
 
 procedure GpCheckParityScene(const AGetPixel: TGpParityPixelFunc; const ACheck: TGpParityCheckProc);
@@ -174,6 +246,8 @@ begin
   // backgrounds / borders / boxrect
   ACheck(IsColor(15, 150, 255, 0, 0, 16) and IsWhite(30, 135), 'parity clip horizontal axis only');
   ACheck(IsColor(70, 135, 255, 0, 0, 16) and IsWhite(55, 150), 'parity clip vertical axis only');
+  ACheck(IsWhite(120, 142) and IsColor(105, 132, 228, 0, 27, 12) and
+    IsColor(105, 151, 27, 0, 228, 12), 'parity SVG compound path and typed vertical gradient');
   ACheck(IsColor(22, 22, 255, 0, 0, 16), 'parity background');
   ACheck(IsColor(62, 11, 0, 0, 255, 16), 'parity border top');
   ACheck(IsWhite(62, 22), 'parity border interior');

@@ -32,7 +32,8 @@ uses
 type
   TGpRendererSkiaDelphi = record
   public
-    // render display list onto an existing Skia canvas; false on failure
+    // SVG uses native paths/shaders, including on a caller-supplied GPU canvas.
+    // Returns false on failure.
     class function RenderToCanvas(const ADisplayList: TGpDisplayList; const ACanvas: System.Skia.ISkCanvas;
       const AClear: TGpRgba): Boolean; static;
     // render display list into an existing VCL bitmap via Vcl.Skia.SkiaDraw; false on failure
@@ -41,6 +42,8 @@ type
   end;
 
 implementation
+
+uses System.Math.Vectors;
 
 function SkColor(const AColor: TGpRgba): TAlphaColor;
 begin
@@ -574,6 +577,8 @@ begin
   end;
 end;
 
+{$I Gp.SvgSkia.inc}
+
 class function TGpRendererSkiaDelphi.RenderToCanvas(const ADisplayList: TGpDisplayList;
   const ACanvas: System.Skia.ISkCanvas; const AClear: TGpRgba): Boolean;
 var
@@ -617,7 +622,18 @@ begin
         gpRenderBorder:
           PaintBorderSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
         gpRenderSvgShape:
-          PaintSvgShapeSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
+          if Length(It.SvgContours) = 0 then
+            PaintSvgShapeSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha)
+           else if not TryPaintSvgPathSkia(ACanvas, It, CurClip, HasClip, CurAlpha) then
+          begin
+            var Bounds := ACanvas.GetLocalClipBounds;
+            RasterSvgGeometry(It, TGpRectF.Create(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height),
+              procedure(X, Y: Integer; const AColor: TGpRgba)
+              begin
+                SkFillRectC(ACanvas, Paint, TGpRectF.Create(X, Y, 1, 1), nil, 0,
+                  AlphaMulSkia(AColor, CurAlpha), CurClip, HasClip);
+              end);
+          end;
         gpRenderText:
           PaintTextSkia(ACanvas, Paint, It, CurClip, HasClip, CurAlpha);
         gpRenderImage:

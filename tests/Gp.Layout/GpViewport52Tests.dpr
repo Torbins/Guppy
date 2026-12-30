@@ -434,5 +434,28 @@ begin
     Doc.Free;
   end;
 
+  Doc := TGpDocument.Parse('<!doctype html><body style="margin:0">' +
+    '<svg id="svg" width="60" height="40" style="display:block"><defs><rect id="source" width="20" height="18"/></defs>' +
+    '<use id="instance" href="#source" x="5" y="5"/>' +
+    '<svg x="30" y="5" width="10" height="10"><rect id="clipped" width="20" height="20"/></svg>' +
+    '<rect id="overflow" x="58" y="20" width="20" height="15"/>' +
+    '</svg>');
+  try
+    VP := TGpViewport.Create(80, 50);
+    try
+      VP.AttachToDocument(Doc);
+      Check(VP.ElementFromPoint(10, 10) = Doc.GetElementById('instance'), '37j hit on use targets the instance');
+      Check(VP.ElementFromPoint(33, 10) = Doc.GetElementById('clipped'), '37j hit inside nested SVG viewport');
+      Check(VP.ElementFromPoint(45, 10) <> Doc.GetElementById('clipped'), '37j nested SVG clips hits');
+      VP.ScrollContainerTo(Doc.GetElementById('svg'), 8, 0);
+      Check(VP.ElementFromPoint(55, 25) = Doc.GetElementById('overflow'), '37j scroll shifts SVG contents');
+      Check(VP.ElementFromPoint(65, 25) <> Doc.GetElementById('overflow'), '37j scroll leaves SVG clipping in place');
+    finally
+      VP.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+
   Writeln('GpViewport52Tests PASS');
 end.

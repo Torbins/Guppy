@@ -22,6 +22,7 @@ uses
   System.SysUtils,
   System.Classes,
   System.Skia,
+  Winapi.Windows, Winapi.OpenGL,
   Vcl.Graphics,
   Vcl.Skia,
   Vcl.Imaging.pngimage,
@@ -184,6 +185,84 @@ begin
   Result := TGpRgba.Create(Byte(Col and $FF), Byte((Col shr 8) and $FF), Byte((Col shr 16) and $FF));
 end;
 
+procedure CheckNativeSvgSurface(const AList: TGpDisplayList; const ASurface: ISkSurface);
+begin
+  Check(TGpRendererSkiaDelphi.RenderToCanvas(AList, ASurface.Canvas, TGpRgba.Create(255, 255, 255)),
+    'Skia native SVG surface draw');
+  var Pixels: TArray<TGpRgba>;
+  SetLength(Pixels, GP_NATIVE_SVG_W * GP_NATIVE_SVG_H);
+  var Info := TSkImageInfo.Create(GP_NATIVE_SVG_W, GP_NATIVE_SVG_H, TSkColorType.RGBA8888, TSkAlphaType.Unpremul);
+  Check(ASurface.ReadPixels(Info, @Pixels[0], GP_NATIVE_SVG_W * SizeOf(TGpRgba)),
+    'Skia native SVG surface readback');
+  GpCheckNativeSvg(
+    function(const AX, AY: Integer): TGpRgba begin Result := Pixels[AY * GP_NATIVE_SVG_W + AX]; end,
+    procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
+end;
+
+procedure CheckGpuSurface(const AList: TGpDisplayList);
+var
+  Context: IGrDirectContext;
+  Surface: ISkSurface;
+begin
+  var Window := CreateWindowEx(0, 'STATIC', nil, WS_POPUP,
+    0, 0, GP_NATIVE_SVG_W, GP_NATIVE_SVG_H, 0, 0, HInstance, nil);
+  Check(Window <> 0, 'Skia GPU test window created');
+  try
+    var DC := GetDC(Window);
+    Check(DC <> 0, 'Skia GPU test device context acquired');
+    try
+      var Format := Default(TPixelFormatDescriptor);
+      Format.nSize := SizeOf(Format);
+      Format.nVersion := 1;
+      Format.dwFlags := PFD_DRAW_TO_WINDOW or PFD_SUPPORT_OPENGL or PFD_DOUBLEBUFFER;
+      Format.iPixelType := PFD_TYPE_RGBA;
+      Format.cColorBits := 24;
+      Format.cStencilBits := 8;
+      var Index := ChoosePixelFormat(DC, @Format);
+      if (Index = 0) or not SetPixelFormat(DC, Index, @Format) then
+      begin
+        Writeln('OpenGL pixel format unavailable; Skia GPU check skipped');
+        Exit;
+      end;
+      var GL := wglCreateContext(DC);
+      if GL = 0 then
+      begin
+        Writeln('OpenGL context unavailable; Skia GPU check skipped');
+        Exit;
+      end;
+      try
+        if not wglMakeCurrent(DC, GL) then
+        begin
+          Writeln('Could not bind OpenGL context; Skia GPU check skipped');
+          Exit;
+        end;
+        try
+          Context := TGrDirectContext.MakeGl;
+          if Context <> nil then
+            Surface := TSkSurface.MakeRenderTarget(Context, False, TSkImageInfo.Create(GP_NATIVE_SVG_W, GP_NATIVE_SVG_H));
+          if Surface = nil then
+          begin
+            Writeln('Skia OpenGL surface unavailable; GPU check skipped');
+            Exit;
+          end;
+          CheckNativeSvgSurface(AList, Surface);
+          Writeln('Skia OpenGL SVG check PASS: ', glGetString(GL_RENDERER));
+        finally
+          Surface := nil;
+          Context := nil;
+          wglMakeCurrent(0, 0);
+        end;
+      finally
+        wglDeleteContext(GL);
+      end;
+    finally
+      ReleaseDC(Window, DC);
+    end;
+  finally
+    DestroyWindow(Window);
+  end;
+end;
+
 var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
@@ -270,6 +349,19 @@ begin
   end;
   Check(not TGpRendererSkiaDelphi.RenderToBitmap(ParityList, 4, 4,
     TGpRgba.Create(0, 0, 0), nil), 'nil bitmap false');
+
+  var NativeList := GpNativeSvgList;
+  var NativeSurface := TSkSurface.MakeRaster(GP_NATIVE_SVG_W, GP_NATIVE_SVG_H, TSkColorType.RGBA8888);
+  Check(NativeSurface <> nil, 'Skia native SVG raster surface created');
+  CheckNativeSvgSurface(NativeList, NativeSurface);
+  var Recorder: ISkPictureRecorder := TSkPictureRecorder.Create;
+  Check(TGpRendererSkiaDelphi.RenderToCanvas(NativeList,
+    Recorder.BeginRecording(GP_NATIVE_SVG_W, GP_NATIVE_SVG_H), TGpRgba.Create(255, 255, 255)),
+    'Skia records native SVG');
+  var Picture := Recorder.FinishRecording;
+  Check((Picture <> nil) and (Picture.ApproximateOpCount < 32), 'Skia submits path draws instead of per-pixel fills');
+  if FindCmdLineSwitch('gpu', ['-'], True) then
+    CheckGpuSurface(NativeList);
 
   // empty list -> clear color
   var EmptyBmp := Vcl.Graphics.TBitmap.Create;

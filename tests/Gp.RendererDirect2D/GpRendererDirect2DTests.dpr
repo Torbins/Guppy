@@ -11,6 +11,7 @@ program GpRendererDirect2DTests;
 
 uses
   System.SysUtils,
+  Winapi.Windows, Winapi.D2D1,
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Vcl.Graphics,
   Vcl.Direct2D,
@@ -66,6 +67,30 @@ begin
   end;
 end;
 
+procedure CheckHardwareWindow(const AList: TGpDisplayList);
+begin
+  var Window := CreateWindowEx(0, 'STATIC', nil, WS_POPUP,
+    0, 0, GP_NATIVE_SVG_W, GP_NATIVE_SVG_H, 0, 0, HInstance, nil);
+  Check(Window <> 0, 'Direct2D test window created');
+  try
+    var Canvas := TDirect2DCanvas.Create(Window);
+    try
+      if not Canvas.RenderTarget.IsSupported(D2D1RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE)) then
+      begin
+        Writeln('Direct2D hardware window target unavailable; GPU check skipped');
+        Exit;
+      end;
+      Check(TGpRendererDirect2D.RenderToCanvas(AList, Canvas, TGpRgba.Create(255, 255, 255)),
+        'native SVG on hardware Direct2D window canvas');
+      Writeln('Direct2D hardware window SVG check PASS');
+    finally
+      Canvas.Free;
+    end;
+  finally
+    DestroyWindow(Window);
+  end;
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   // existing VCL Direct2D bindings used; check availability honestly
@@ -116,6 +141,24 @@ begin
       end,
       procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
   finally ParityBmp.Free; end;
+
+  var NativeList := GpNativeSvgList;
+  var NativeBmp := TBitmap.Create;
+  try
+    Check(TGpRendererDirect2D.RenderToBitmap(NativeList, GP_NATIVE_SVG_W, GP_NATIVE_SVG_H,
+      TGpRgba.Create(255, 255, 255), NativeBmp), 'Direct2D native SVG bitmap');
+    GpCheckNativeSvg(
+      function(const AX, AY: Integer): TGpRgba
+      begin
+        var Col := NativeBmp.Canvas.Pixels[AX, AY];
+        Result := TGpRgba.Create(GetRValue(Col), GetGValue(Col), GetBValue(Col));
+      end,
+      procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
+  finally
+    NativeBmp.Free;
+  end;
+  if FindCmdLineSwitch('gpu', ['-'], True) then
+    CheckHardwareWindow(NativeList);
 
   Writeln('GpRendererDirect2DTests PASS');
 end.

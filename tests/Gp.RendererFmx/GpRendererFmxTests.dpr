@@ -15,6 +15,7 @@ uses
   System.UITypes,
   FMX.Types,
   FMX.Graphics,
+  FMX.Forms, FMX.Skia, FMX.Skia.Canvas, FMX.Canvas.D2D,
   Gp.RendererFmx in '..\..\src\Gp.RendererSoft\Gp.RendererFmx.pas',
   Gp.SinkParity in '..\Gp.Render\Gp.SinkParity.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
@@ -81,6 +82,10 @@ end;
 
 begin
   ReportMemoryLeaksOnShutdown := True;
+  GlobalUseSkia := FindCmdLineSwitch('skia', ['-'], True);
+  var CheckGpu := FindCmdLineSwitch('gpu', ['-'], True);
+  GlobalUseSkiaRasterWhenAvailable := not CheckGpu;
+  Application.Initialize;
   // real pipeline: CSS background -> layout -> display list -> FMX bitmap sink
   var Doc := TGpDocument.Parse('<div id="root"><div class="a">a</div></div>');
   var Sheet := TGpCss.ParseStyleSheet(
@@ -138,6 +143,51 @@ begin
       end,
       procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end);
   finally ParityBmp.Free; end;
+
+  var NativeList := GpNativeSvgList;
+  var NativeBmp := TGpRendererFmx.CreateBitmap(NativeList, GP_NATIVE_SVG_W, GP_NATIVE_SVG_H,
+    TGpRgba.Create(255, 255, 255));
+  Check(NativeBmp <> nil, 'FMX SVG bitmap rendered');
+  try
+    var UsesSkia := NativeBmp.Canvas is TSkCanvasCustom;
+    Check(UsesSkia = GlobalUseSkia, 'FMX selected the requested canvas backend');
+    GpCheckNativeSvg(
+      function(const AX, AY: Integer): TGpRgba
+      begin
+        var Col := PixelAt(NativeBmp, AX, AY);
+        Result := TGpRgba.Create(Red(Col), Green(Col), Blue(Col), Byte(Col shr 24));
+      end,
+      procedure(const ACondition: Boolean; const AName: string) begin Check(ACondition, AName); end,
+      UsesSkia);
+    Writeln('FMX SVG bitmap check PASS: ', NativeBmp.Canvas.ClassName);
+  finally
+    NativeBmp.Free;
+  end;
+
+  if CheckGpu then
+  begin
+    var Form := TForm.CreateNew(nil);
+    try
+      Form.SetBounds(0, 0, 200, 180);
+      var Canvas := Form.Canvas;
+      Check(Canvas <> nil, 'FMX window canvas created');
+      Check(Canvas.BeginScene, 'FMX window scene started');
+      try
+        Check(TGpRendererFmx.RenderToCanvas(NativeList, Canvas, GP_NATIVE_SVG_W, GP_NATIVE_SVG_H,
+          TGpRgba.Create(255, 255, 255)), 'FMX draws SVG in an active window scene');
+        if Canvas is TGrCanvas then
+          Check(TGrCanvas(Canvas).GrDirectContext <> nil, 'FMX window has a Skia GPU context')
+        else
+          Check((Canvas is TCustomCanvasD2D) and TCustomCanvasD2D.Direct3DHardware,
+            'FMX window has a Direct2D hardware device');
+        Writeln('FMX SVG hardware window check PASS: ', Canvas.ClassName);
+      finally
+        Canvas.EndScene;
+      end;
+    finally
+      Form.Free;
+    end;
+  end;
 
   Writeln('GpRendererFmxTests PASS');
 end.

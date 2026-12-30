@@ -111,6 +111,84 @@ begin
   Check(Diff = 0, ACase);
 end;
 
+procedure CheckSvg;
+const
+  Css = 'body { margin: 0 } .stroke { fill: none; stroke: blue; stroke-width: 4 } ' +
+    '.override { fill: blue } stop.middle { stop-color: lime }';
+var
+  Canvas: TGpCanvas;
+begin
+  Canvas := RenderHtml('<svg width="100" height="80">' +
+    '<g fill="red"><rect x="10" y="10" width="20" height="20" transform="rotate(45 20 20)"/>' +
+    '<rect class="override" fill="red" x="40" y="10" width="20" height="20" rx="5"/>' +
+    '<path d="M10 65 A15 15 0 0130 50 L30 65 Z"/>' +
+    '<path fill-rule="evenodd" d="M40 40h25v25h-25z M46 46h13v13h-13z"/>' +
+    '<path d="M72 40h25v25h-25z M78 46h13v13h-13z"/>' +
+    '<polyline points="72,10 97,10 97,28"/></g>' +
+    '<path class="stroke" d="M3 73h17 M30 73h17"/>' +
+    '<line x1="60" y1="73" x2="95" y2="73" fill="none"/>' +
+    '<polygon points="invalid"/></svg>', Css, 100, 80);
+  Check(Canvas.Pixel(20, 20) = TGpRgba.Create(255, 0, 0), 'SVG rotated rectangle and inherited fill');
+  Check(Canvas.Pixel(8, 8) = TGpRgba.Create(255, 255, 255), 'SVG rotated rectangle excludes AABB corner');
+  Check(Canvas.Pixel(50, 20) = TGpRgba.Create(0, 0, 255), 'SVG CSS fill overrides presentation attribute');
+  Check(Canvas.Pixel(40, 10) = TGpRgba.Create(255, 255, 255), 'SVG rounded rectangle excludes corner');
+  Check(Canvas.Pixel(24, 53) = TGpRgba.Create(255, 0, 0), 'SVG compact arc flags and arc bulge');
+  Check(Canvas.Pixel(51, 51) = TGpRgba.Create(255, 255, 255), 'SVG even-odd contour hole');
+  Check(Canvas.Pixel(84, 51) = TGpRgba.Create(255, 0, 0), 'SVG default nonzero winding');
+  Check(Canvas.Pixel(93, 13) = TGpRgba.Create(255, 0, 0), 'SVG polyline fills implicit closure');
+  Check(Canvas.Pixel(10, 73) = TGpRgba.Create(0, 0, 255), 'SVG CSS stroke on open contour');
+  Check(Canvas.Pixel(25, 73) = TGpRgba.Create(255, 255, 255), 'SVG moveto does not join stroke contours');
+  Check(Canvas.Pixel(75, 73) = TGpRgba.Create(255, 255, 255), 'SVG line has no implicit stroke');
+
+  Canvas := RenderHtml('<svg width="100" height="55">' +
+    '<defs><g id="tile"><rect width="12" height="12"/></g>' +
+    '<use id="a" href="#b"/><use id="b" href="#a"/></defs>' +
+    '<use x="25" y="5" href="#tile" fill="red"/><use x="40" y="5" href="#tile" fill="blue"/>' +
+    '<use href="#a"/><use href="#missing"/>' +
+    '<svg x="30%" y="20" width="40" height="20" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice">' +
+    '<rect x="25%" width="50%" height="100%" fill="lime"/>' +
+    '<rect x="-5" y="-5" width="5" height="15" fill="red"/></svg>' +
+    '</svg>', Css, 100, 55);
+  Check(Canvas.Pixel(5, 5) = TGpRgba.Create(255, 255, 255), 'SVG definitions and cyclic uses do not paint');
+  Check(Canvas.Pixel(30, 10) = TGpRgba.Create(255, 0, 0), 'SVG use inherits instance fill');
+  Check(Canvas.Pixel(45, 10) = TGpRgba.Create(0, 0, 255), 'SVG uses are independent');
+  Check(Canvas.Pixel(50, 21) = TGpRgba.Create(0, 255, 0), 'SVG nested viewBox slice and percentages');
+  Check(Canvas.Pixel(25, 28) = TGpRgba.Create(255, 255, 255), 'SVG nested viewport clips overflow');
+
+  Canvas := RenderHtml('<svg width="100" height="50"><defs>' +
+    '<linearGradient id="base"><stop offset="0" stop-color="red"/>' +
+    '<stop offset="50%" class="middle"/><stop offset="100%" stop-color="blue"/></linearGradient>' +
+    '<linearGradient id="vertical" href="#base" x2="0" y2="100%"/>' +
+    '<radialGradient id="radial"><stop offset="0" stop-color="red"/>' +
+    '<stop offset="100%" stop-color="blue"/></radialGradient></defs>' +
+    '<rect width="40" height="41" fill="url(&quot;#vertical&quot;)"/>' +
+    '<rect x="40" width="41" height="41" fill="url(#radial)"/>' +
+    '<rect x="82" width="18" height="41" fill="url(#missing) red" fill-opacity="50%"/></svg>', Css, 100, 50);
+  Check((Canvas.Pixel(20, 20).G > 240) and (Canvas.Pixel(20, 2).R > 200) and
+    (Canvas.Pixel(20, 39).B > 200), 'SVG vertical linked gradient interpolates three CSS-colored stops');
+  Check((Canvas.Pixel(60, 20).R > 240) and (Canvas.Pixel(79, 20).B > 220),
+    'SVG radial gradient uses radius, not horizontal position');
+  Check((Canvas.Pixel(90, 20).R = 255) and (Canvas.Pixel(90, 20).G in [127, 128]),
+    'SVG missing paint server uses fallback and source-over opacity');
+
+  Canvas := RenderHtml('<svg width="80" height="32"><defs>' +
+    '<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="20" ' +
+    'gradientTransform="translate(10 0)" spreadMethod="reflect">' +
+    '<stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>' +
+    '</defs><rect x="4" width="70" height="15" fill="url(#g)"/>' +
+    '<line x1="4" y1="24" x2="74" y2="24" stroke-width="4" stroke="url(#g)"/></svg>', Css, 80, 32);
+  Check((Canvas.Pixel(10, 8).R > 240) and (Canvas.Pixel(29, 8).B > 240) and
+    (Canvas.Pixel(49, 8).R > 240), 'SVG user-space gradient transform and reflect spread');
+  Check((Canvas.Pixel(29, 24).B > 240) and (Canvas.Pixel(29, 21) = TGpRgba.Create(255, 255, 255)),
+    'SVG paint server applies to the width-aware stroke');
+
+  Canvas := RenderHtml('<div><svg width="12px" height="12"><rect width="12" height="12" fill="red"/></svg>' +
+    '<svg width="12" height="12"><rect width="12" height="12" fill="blue"/></svg></div>',
+    Css + ' div {font-size: 0}', 32, 20);
+  Check((Canvas.Pixel(6, 6) = TGpRgba.Create(255, 0, 0)) and
+    (Canvas.Pixel(18, 6) = TGpRgba.Create(0, 0, 255)), 'SVG inline viewports occupy adjacent line atoms');
+end;
+
 var
   Grad: TGpCanvas;
   PngA, PngB: RawByteString;
@@ -155,6 +233,7 @@ begin
     100, 40);
   Check(Grad.Pixel(2, 20).R > 200, 'reftest gradient left is red-ish');
   Check(Grad.Pixel(97, 20).B > 200, 'reftest gradient right is blue-ish');
+  CheckSvg;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',

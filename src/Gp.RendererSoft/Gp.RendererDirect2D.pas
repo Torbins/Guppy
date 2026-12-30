@@ -29,7 +29,8 @@ uses
 type
   TGpRendererDirect2D = record
   public
-    // render display list onto an existing TDirect2DCanvas; false on failure / D2D unsupported
+    // SVG uses native geometry/brushes. An HWND canvas can use a hardware target.
+    // Returns false on failure or when Direct2D is unsupported.
     class function RenderToCanvas(const ADisplayList: TGpDisplayList; const ACanvas: Vcl.Direct2D.TDirect2DCanvas;
       const AClear: TGpRgba): Boolean; static;
     // render display list into an existing VCL bitmap via offscreen Direct2D canvas; false on failure
@@ -597,6 +598,161 @@ begin
   Result := Vcl.Direct2D.TDirect2DCanvas.Supported;
 end;
 
+function D2DSvgMatrix(const AValue: TGpMatrix): TD2D1Matrix3x2F;
+begin
+  Result._11 := AValue.A;
+  Result._12 := AValue.B;
+  Result._21 := AValue.C;
+  Result._22 := AValue.D;
+  Result._31 := AValue.E;
+  Result._32 := AValue.F;
+end;
+
+function TrySvgBrushD2D(const ATarget: ID2D1RenderTarget; const AColor: string;
+  const AGradient: TGpSvgGradient; const AUserToLayout: TGpMatrix; const AOpacity: Double;
+  out ABrush: ID2D1Brush): Boolean;
+var
+  Color: TGpRgba;
+  GradientToUser: TGpMatrix;
+  Stops: TArray<TD2D1GradientStop>;
+  Collection: ID2D1GradientStopCollection;
+  Solid: ID2D1SolidColorBrush;
+  Linear: ID2D1LinearGradientBrush;
+  Radial: ID2D1RadialGradientBrush;
+  LinearProps: TD2D1LinearGradientBrushProperties;
+  RadialProps: TD2D1RadialGradientBrushProperties;
+begin
+  Result := True;
+  ABrush := nil;
+  if AOpacity <= 0 then
+    Exit;
+  if (Length(AGradient.Stops) = 0) or AGradient.TrySolidColor(Color) then
+  begin
+    if (Length(AGradient.Stops) = 0) and not TGpColor.TryParseCssColorRgba(AColor, Color) then
+      Exit;
+    if Failed(ATarget.CreateSolidColorBrush(D2DColor(Color), nil, Solid)) then
+      Exit(False);
+    ABrush := Solid;
+  end
+  else
+  begin
+    if not (AGradient.Inverse * AUserToLayout).TryInverse(GradientToUser) then
+      Exit(False);
+    var Extend: TD2D1ExtendMode := D2D1_EXTEND_MODE_CLAMP;
+    if AGradient.Spread = 'repeat' then
+      Extend := D2D1_EXTEND_MODE_WRAP
+    else if AGradient.Spread = 'reflect' then
+      Extend := D2D1_EXTEND_MODE_MIRROR;
+    SetLength(Stops, Length(AGradient.Stops));
+    for var I := 0 to High(Stops) do
+    begin
+      Stops[I].position := AGradient.Stops[I].Offset;
+      Stops[I].color := D2DColor(AGradient.Stops[I].Color);
+    end;
+    if Failed(ATarget.CreateGradientStopCollection(@Stops[0], Length(Stops),
+      D2D1_GAMMA_2_2, Extend, Collection)) then
+      Exit(False);
+    if AGradient.Radial then
+    begin
+      var Focus := AGradient.FocusOffset;
+      RadialProps.center := D2D1PointF(AGradient.EndPoint.X, AGradient.EndPoint.Y);
+      RadialProps.gradientOriginOffset := D2D1PointF(Focus.X, Focus.Y);
+      RadialProps.radiusX := AGradient.Radius;
+      RadialProps.radiusY := AGradient.Radius;
+      if Failed(ATarget.CreateRadialGradientBrush(RadialProps, nil, Collection, Radial)) then
+        Exit(False);
+      ABrush := Radial;
+    end
+    else
+    begin
+      LinearProps.startPoint := D2D1PointF(AGradient.StartPoint.X, AGradient.StartPoint.Y);
+      LinearProps.endPoint := D2D1PointF(AGradient.EndPoint.X, AGradient.EndPoint.Y);
+      if Failed(ATarget.CreateLinearGradientBrush(LinearProps, nil, Collection, Linear)) then
+        Exit(False);
+      ABrush := Linear;
+    end;
+    ABrush.SetTransform(D2DSvgMatrix(GradientToUser));
+  end;
+  ABrush.SetOpacity(AOpacity);
+end;
+
+function TryPaintSvgPathD2D(const ATarget: ID2D1RenderTarget; const AItem: TGpRenderItem;
+  const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double): Boolean;
+var
+  LayoutToUser, UserToCanvas: TGpMatrix;
+  Factory: ID2D1Factory;
+  Path: ID2D1PathGeometry;
+  Sink: ID2D1GeometrySink;
+  Fill, Stroke: ID2D1Brush;
+  Previous: TD2D1Matrix3x2F;
+  Clip: TD2D1RectF;
+  First, Last: Integer;
+  Closed: Boolean;
+begin
+  Result := True;
+  if (AHasClip and AClip.IsEmpty) or (Length(AItem.Points) < 2) then
+    Exit;
+  if not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
+    Exit(False);
+  if not TrySvgBrushD2D(ATarget, AItem.Color, AItem.SvgFillGradient, AItem.SvgMatrix,
+    AAlpha * AItem.SvgFillOpacity, Fill) then
+    Exit(False);
+  if AItem.SvgStrokeWidth > 0 then
+    if not TrySvgBrushD2D(ATarget, AItem.StrokeColor, AItem.SvgStrokeGradient, AItem.SvgMatrix,
+      AAlpha * AItem.SvgStrokeOpacity, Stroke) then
+      Exit(False);
+  if (Fill = nil) and (Stroke = nil) then
+    Exit;
+  ATarget.GetFactory(Factory);
+  if (Factory = nil) or Failed(Factory.CreatePathGeometry(Path)) or Failed(Path.Open(Sink)) then
+    Exit(False);
+  if AItem.SvgEvenOdd then
+    Sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE)
+  else
+    Sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+  for var I := 0 to High(AItem.SvgContours) do
+  begin
+    AItem.SvgContourRange(I, First, Last, Closed);
+    if Last <= First then
+      Continue;
+    var P := LayoutToUser.TransformPoint(AItem.Points[First]);
+    Sink.BeginFigure(D2D1PointF(P.X, P.Y), D2D1_FIGURE_BEGIN_FILLED);
+    if Closed then
+      Dec(Last);
+    for var J := First + 1 to Last do
+    begin
+      P := LayoutToUser.TransformPoint(AItem.Points[J]);
+      Sink.AddLine(D2D1PointF(P.X, P.Y));
+    end;
+    if Closed then
+      Sink.EndFigure(D2D1_FIGURE_END_CLOSED)
+    else
+      Sink.EndFigure(D2D1_FIGURE_END_OPEN);
+  end;
+  if Failed(Sink.Close) then
+    Exit(False);
+  ATarget.GetTransform(Previous);
+  if AHasClip then
+  begin
+    Clip.left := AClip.Left;
+    Clip.top := AClip.Top;
+    Clip.right := AClip.Right;
+    Clip.bottom := AClip.Bottom;
+    ATarget.PushAxisAlignedClip(Clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  end;
+  try
+    ATarget.SetTransform(D2DSvgMatrix(UserToCanvas) * Previous);
+    if Fill <> nil then
+      ATarget.FillGeometry(Path, Fill);
+    if Stroke <> nil then
+      ATarget.DrawGeometry(Path, Stroke, AItem.SvgStrokeWidth);
+  finally
+    ATarget.SetTransform(Previous);
+    if AHasClip then
+      ATarget.PopAxisAlignedClip;
+  end;
+end;
+
 class function TGpRendererDirect2D.RenderToCanvas(const ADisplayList: TGpDisplayList;
   const ACanvas: Vcl.Direct2D.TDirect2DCanvas; const AClear: TGpRgba): Boolean;
 var
@@ -639,7 +795,20 @@ begin
           gpRenderBorder:
             PaintBorderD2D(ACanvas, It, CurClip, HasClip, CurAlpha);
           gpRenderSvgShape:
-            PaintSvgShapeD2D(ACanvas, It, CurClip, HasClip, CurAlpha);
+            if Length(It.SvgContours) = 0 then
+              PaintSvgShapeD2D(ACanvas, It, CurClip, HasClip, CurAlpha)
+             else if Assigned(ACanvas.RenderTarget) and
+               not TryPaintSvgPathD2D(ACanvas.RenderTarget, It, CurClip, HasClip, CurAlpha) then
+            begin
+              var Size: TD2D1SizeF;
+              ACanvas.RenderTarget.GetSize(Size);
+              RasterSvgGeometry(It, TGpRectF.Create(0, 0, Size.Width, Size.Height),
+                procedure(X, Y: Integer; const AColor: TGpRgba)
+                begin
+                  D2DFillRectC(ACanvas, TGpRectF.Create(X, Y, 1, 1), nil, 0,
+                    AlphaMulD2D(AColor, CurAlpha), CurClip, HasClip);
+                end);
+            end;
           gpRenderText:
             PaintTextD2D(ACanvas, It, CurClip, HasClip, CurAlpha);
           gpRenderImage:

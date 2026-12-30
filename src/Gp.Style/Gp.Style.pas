@@ -1321,6 +1321,15 @@ var
     Result := (L = 'inherit') or (L = 'initial') or (L = 'unset') or (L = 'revert') or (L = 'revert-layer');
   end;
 
+  procedure AddSvgProperty(const AName, AInitial: string; AInherit: Boolean);
+  begin
+    var Prop: TGpStylePropInfo;
+    Prop.Name := AName;
+    Prop.Initial := AInitial;
+    Prop.Inherit := AInherit;
+    Props := Props + [Prop];
+  end;
+
   // @property registration lookup by exact (case-sensitive) name (32.e)
   function FindReg(const AName: string): Integer;
   var
@@ -1484,6 +1493,45 @@ begin
     var BKey := PropKey(Base.Items[BI].Name);
     if not BaseMap.ContainsKey(BKey) then
       BaseMap.Add(BKey, Base.Items[BI].Value);
+  end;
+  if AElement.NamespaceURI = 'http://www.w3.org/2000/svg' then
+  begin
+    var FirstSvgProp := Length(Props);
+    AddSvgProperty('fill', 'black', True);
+    AddSvgProperty('fill-rule', 'nonzero', True);
+    AddSvgProperty('fill-opacity', '1', True);
+    AddSvgProperty('stroke', 'none', True);
+    AddSvgProperty('stroke-opacity', '1', True);
+    AddSvgProperty('stroke-width', '1', True);
+    AddSvgProperty('stop-color', 'black', False);
+    AddSvgProperty('stop-opacity', '1', False);
+    if APseudo = '' then
+    begin
+      var Value: string;
+      for var Index := FirstSvgProp to High(Props) do
+      begin
+        var Name := Props[Index].Name;
+        if not BaseMap.ContainsKey(Name) and AElement.GetAttribute(Name, Value) then
+          BaseMap.Add(Name, Trim(Value));
+      end;
+      if not BaseMap.ContainsKey('opacity') and AElement.GetAttribute('opacity', Value) then
+        BaseMap.Add('opacity', Trim(Value));
+      if SameText(AElement.LocalName, 'svg') then
+      begin
+        if not AElement.GetAttribute('overflow', Value) then
+        begin
+          Value := 'visible';
+          if AElement.ParentElement <> nil then
+            Value := 'hidden';
+        end;
+        for var Axis in ['x', 'y'] do
+        begin
+          var Name := 'overflow-' + Axis;
+          if not BaseMap.ContainsKey(Name) then
+            BaseMap.Add(Name, Value);
+        end;
+      end;
+    end;
   end;
   ParentMap := TDictionary<string, string>.Create(AParentStyle.Count + 16);
   if AHasParent then

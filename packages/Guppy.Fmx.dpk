@@ -18,6 +18,8 @@ package Guppy.Fmx;
 requires
   rtl,
   fmx,
+  Skia.Package.RTL,
+  Skia.Package.FMX,
   Guppy;
 
 contains

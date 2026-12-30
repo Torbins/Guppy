@@ -1,0 +1,147 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+// Shared by the FMX and VCL sinks without a dependency between their packages.
+function SvgCanvasMatrix(const AValue: TGpMatrix): TMatrix;
+begin
+  Result := TMatrix.Identity;
+  Result.m11 := AValue.A;
+  Result.m12 := AValue.B;
+  Result.m21 := AValue.C;
+  Result.m22 := AValue.D;
+  Result.m31 := AValue.E;
+  Result.m32 := AValue.F;
+end;
+
+function SvgSkiaColor(const AColor: TGpRgba; const AOpacity: Double): TAlphaColor;
+begin
+  Result := (Cardinal(EnsureRange(Round(AColor.A * AOpacity), 0, 255)) shl 24) or
+    (Cardinal(AColor.R) shl 16) or (Cardinal(AColor.G) shl 8) or AColor.B;
+end;
+
+function TrySvgPaintSkia(const AColor: string; const AGradient: TGpSvgGradient;
+  const AUserToLayout: TGpMatrix; const AOpacity: Double; const AModulate: TAlphaColor;
+  out APaint: ISkPaint): Boolean;
+var
+  Color: TGpRgba;
+  GradientToUser: TGpMatrix;
+  Shader: ISkShader;
+begin
+  Result := True;
+  APaint := nil;
+  if AOpacity <= 0 then
+    Exit;
+  if Length(AGradient.Stops) = 0 then
+  begin
+    if not TGpColor.TryParseCssColorRgba(AColor, Color) then
+      Exit;
+  end
+  else if not AGradient.TrySolidColor(Color) then
+  begin
+    if not (AGradient.Inverse * AUserToLayout).TryInverse(GradientToUser) then
+      Exit(False);
+    var Tile := TSkTileMode.Clamp;
+    if AGradient.Spread = 'repeat' then
+      Tile := TSkTileMode.&Repeat
+    else if AGradient.Spread = 'reflect' then
+      Tile := TSkTileMode.Mirror;
+    var Colors: TArray<TAlphaColor>;
+    var Positions: TArray<Single>;
+    SetLength(Colors, Length(AGradient.Stops));
+    SetLength(Positions, Length(Colors));
+    for var I := 0 to High(Colors) do
+    begin
+      Colors[I] := SvgSkiaColor(AGradient.Stops[I].Color, AOpacity);
+      Positions[I] := AGradient.Stops[I].Offset;
+    end;
+    var Finish := PointF(AGradient.EndPoint.X, AGradient.EndPoint.Y);
+    var Matrix := SvgCanvasMatrix(GradientToUser);
+    if not AGradient.Radial then
+      Shader := TSkShader.MakeGradientLinear(PointF(AGradient.StartPoint.X, AGradient.StartPoint.Y), Finish,
+        Colors, Matrix, Positions, Tile)
+    else
+    begin
+      var Focus := AGradient.FocusOffset;
+      if (Focus.X = 0) and (Focus.Y = 0) then
+        Shader := TSkShader.MakeGradientRadial(Finish, AGradient.Radius, Colors, Matrix, Positions, Tile)
+      else
+        Shader := TSkShader.MakeGradientTwoPointConical(PointF(Finish.X + Focus.X, Finish.Y + Focus.Y), 0,
+          Finish, AGradient.Radius, Colors, Matrix, Positions, Tile);
+    end;
+    if Shader = nil then
+      Exit(False);
+  end;
+  APaint := TSkPaint.Create;
+  APaint.AntiAlias := True;
+  if AModulate <> TAlphaColors.White then
+    APaint.ColorFilter := TSkColorFilter.MakeBlend(AModulate, TSkBlendMode.Modulate);
+  if Shader <> nil then
+    APaint.Shader := Shader
+  else
+    APaint.Color := SvgSkiaColor(Color, AOpacity);
+end;
+
+function TryPaintSvgPathSkia(const ACanvas: ISkCanvas; const AItem: TGpRenderItem;
+  const AClip: TGpRectF; const AHasClip: Boolean; const AAlpha: Double;
+  const AModulate: TAlphaColor = TAlphaColors.White): Boolean;
+var
+  LayoutToUser, UserToCanvas: TGpMatrix;
+  Fill, Stroke: ISkPaint;
+  First, Last: Integer;
+  Closed: Boolean;
+begin
+  Result := True;
+  if (AHasClip and AClip.IsEmpty) or (Length(AItem.Points) < 2) then
+    Exit;
+  if not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
+    Exit(False);
+  if not TrySvgPaintSkia(AItem.Color, AItem.SvgFillGradient, AItem.SvgMatrix,
+    AAlpha * AItem.SvgFillOpacity, AModulate, Fill) then
+    Exit(False);
+  if AItem.SvgStrokeWidth > 0 then
+    if not TrySvgPaintSkia(AItem.StrokeColor, AItem.SvgStrokeGradient, AItem.SvgMatrix,
+      AAlpha * AItem.SvgStrokeOpacity, AModulate, Stroke) then
+      Exit(False);
+  if (Fill = nil) and (Stroke = nil) then
+    Exit;
+  var Builder: ISkPathBuilder := TSkPathBuilder.Create;
+  if AItem.SvgEvenOdd then
+    Builder.FillType := TSkPathFillType.EvenOdd;
+  for var I := 0 to High(AItem.SvgContours) do
+  begin
+    AItem.SvgContourRange(I, First, Last, Closed);
+    if Last <= First then
+      Continue;
+    var P := LayoutToUser.TransformPoint(AItem.Points[First]);
+    Builder.MoveTo(P.X, P.Y);
+    if Closed then
+      Dec(Last);
+    for var J := First + 1 to Last do
+    begin
+      P := LayoutToUser.TransformPoint(AItem.Points[J]);
+      Builder.LineTo(P.X, P.Y);
+    end;
+    if Closed then
+      Builder.Close;
+  end;
+  var Path := Builder.Snapshot;
+  if Path = nil then
+    Exit(False);
+  ACanvas.Save;
+  try
+    if AHasClip then
+      ACanvas.ClipRect(RectF(AClip.Left, AClip.Top, AClip.Right, AClip.Bottom));
+    ACanvas.Concat(SvgCanvasMatrix(UserToCanvas));
+    if Fill <> nil then
+      ACanvas.DrawPath(Path, Fill);
+    if Stroke <> nil then
+    begin
+      Stroke.Style := TSkPaintStyle.Stroke;
+      Stroke.StrokeWidth := AItem.SvgStrokeWidth;
+      ACanvas.DrawPath(Path, Stroke);
+    end;
+  finally
+    ACanvas.Restore;
+  end;
+end;

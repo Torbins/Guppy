@@ -1125,6 +1125,16 @@ begin
   Result := nil;
   if (ABox = nil) or (ABox.Kind = gpBoxNone) then
     Exit;
+  var SvgViewport := IsSvgViewportElement(ABox.Element);
+  var SvgUse := False;
+  if ABox.Kind = gpBoxSvgShape then
+  begin
+    var Tag := LowerCase(ABox.Element.LocalName);
+    SvgUse := Tag = 'use';
+    if not SvgUse and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'switch') and
+      (Length(ABox.SvgContours) = 0) then
+      Exit;
+  end;
   var Scroll := AScroll;
   if ABox.StartsViewportFixed then
     Scroll := Default(TGpScroll);
@@ -1155,6 +1165,8 @@ begin
     if Axes <> [] then
     begin
       var Port := ABox.ScrollportRect;
+      if SvgViewport then
+        Port := ABox.SvgClipRect;
       var X := AX + Scroll.Left;
       var Y := AY + Scroll.Top;
       if ((gpScrollHorizontal in Axes) and ((X < Port.Left) or (X >= Port.Right))) or
@@ -1162,12 +1174,20 @@ begin
         ChildClips := ChildClips + [ABox];
     end;
   end;
-  for I := ABox.ChildCount - 1 downto 0 do
-  begin
-    Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClips);
-    if Hit <> nil then
-      Exit(Hit);
-  end;
+  if not SvgViewport or not ABox.SvgClipRect.IsEmpty then
+    for I := ABox.ChildCount - 1 downto 0 do
+    begin
+      Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClips);
+      if Hit <> nil then
+      begin
+        if SvgUse then
+          Exit(ABox);
+        Exit(Hit);
+      end;
+    end;
+  if (ABox.Kind = gpBoxSvgShape) and
+    not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
+    Exit;
   if Inside and not Blocked then
     Result := ABox;
 end;

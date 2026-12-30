@@ -10,7 +10,7 @@ unit Gp.RendererFmx;
 // the actual rendering technology (Direct2D / GPU / Skia / software). No engine
 // pixel copying. Staged: backgrounds/borders/decorations via
 // fills, text via FillText, images via decoded 1x1 fills (slow, staged),
-// SVG shapes via stepped 1px segments and center-sampled fills (41.b).
+// SVG paths use native FMX or Skia draws where supported.
 // Engine units stay framework-free; only this unit uses Gp.Color, FMX.
 
 {$ALIGN 8}
@@ -41,6 +41,12 @@ type
   end;
 
 implementation
+
+uses
+  System.Math.Vectors, System.Skia, FMX.Skia, FMX.Skia.Canvas
+  {$IFDEF MSWINDOWS}, FMX.Canvas.D2D{$ENDIF};
+
+{$I Gp.SvgSkia.inc}
 
 function FmxColor(const AColor: TGpRgba): TAlphaColor;
 begin
@@ -602,6 +608,145 @@ begin
   end;
 end;
 
+function TrySvgBrushFmx(const ABrush: TBrush; const AColor: string; const AGradient: TGpSvgGradient;
+  const AUserToLayout: TGpMatrix; const ABounds: TRectF; const AOpacity: Double;
+  const ADirect2D: Boolean): Boolean;
+var
+  Color: TGpRgba;
+begin
+  Result := True;
+  if AOpacity <= 0 then
+    Exit;
+  if Length(AGradient.Stops) = 0 then
+  begin
+    if not TGpColor.TryParseCssColorRgba(AColor, Color) then
+      Exit;
+  end
+  else if not AGradient.TrySolidColor(Color) then
+  begin
+    if not ADirect2D or AGradient.Radial or (AGradient.Spread = 'repeat') or
+      (AGradient.Spread = 'reflect') or (ABounds.Width <= 0) or (ABounds.Height <= 0) then
+      Exit(False);
+    // Project the SVG gradient parameter into path space. Mapping just the
+    // endpoints would change the gradient under a shear or nonuniform scale.
+    var UserToGradient := AGradient.Inverse * AUserToLayout;
+    var DX := AGradient.EndPoint.X - AGradient.StartPoint.X;
+    var DY := AGradient.EndPoint.Y - AGradient.StartPoint.Y;
+    var GX := UserToGradient.A * DX + UserToGradient.B * DY;
+    var GY := UserToGradient.C * DX + UserToGradient.D * DY;
+    var Norm := Sqr(GX) + Sqr(GY);
+    if Norm <= 0 then
+      Exit(False);
+    var Start := UserToGradient.TransformPoint(TGpPointF.Create(ABounds.Left, ABounds.Top));
+    var Offset := ((AGradient.StartPoint.X - Start.X) * DX +
+      (AGradient.StartPoint.Y - Start.Y) * DY) / Norm;
+    var Extent := Offset + (Sqr(DX) + Sqr(DY)) / Norm;
+    ABrush.Kind := TBrushKind.Gradient;
+    ABrush.Gradient.Style := TGradientStyle.Linear;
+    ABrush.Gradient.StartPosition.Point := PointF(GX * Offset / ABounds.Width, GY * Offset / ABounds.Height);
+    ABrush.Gradient.StopPosition.Point := PointF(GX * Extent / ABounds.Width, GY * Extent / ABounds.Height);
+    ABrush.Gradient.Points.Clear;
+    for var Stop in AGradient.Stops do
+    begin
+      var Point := TGradientPoint(ABrush.Gradient.Points.Add);
+      Point.Offset := Stop.Offset;
+      Point.Color := FmxColor(AlphaMul(Stop.Color, AOpacity));
+    end;
+    Exit;
+  end;
+  ABrush.Kind := TBrushKind.Solid;
+  ABrush.Color := FmxColor(AlphaMul(Color, AOpacity));
+end;
+
+function TryPaintSvgPathFmx(const ACanvas: TCanvas; const AItem: TGpRenderItem;
+  const AClip: TRectF; const AHasClip: Boolean; const AAlpha: Double): Boolean;
+var
+  LayoutToUser, UserToCanvas: TGpMatrix;
+  First, Last: Integer;
+  Closed: Boolean;
+begin
+  if (AHasClip and AClip.IsEmpty) or (Length(AItem.Points) < 2) or (AAlpha <= 0) then
+    Exit(True);
+  if ACanvas is TSkCanvasCustom then
+  begin
+    var Skia := TSkCanvasCustom(ACanvas);
+    if Skia.Canvas = nil then
+      Exit(False);
+    Exit(TryPaintSvgPathSkia(Skia.Canvas, AItem,
+      TGpRectF.Create(AClip.Left, AClip.Top, AClip.Width, AClip.Height),
+      AHasClip, AAlpha, (Skia as IModulateCanvas).ModulateColor));
+  end;
+  if not AItem.TrySvgTransforms(LayoutToUser, UserToCanvas) then
+    Exit(False);
+  var Direct2D := {$IFDEF MSWINDOWS}ACanvas is TCustomCanvasD2D{$ELSE}False{$ENDIF};
+  var Path := TPathData.Create;
+  var Fill: TBrush := nil;
+  var Stroke: TStrokeBrush := nil;
+  try
+    var AllClosed := True;
+    for var I := 0 to High(AItem.SvgContours) do
+    begin
+      AItem.SvgContourRange(I, First, Last, Closed);
+      if Last <= First then
+        Continue;
+      var P := LayoutToUser.TransformPoint(AItem.Points[First]);
+      Path.MoveTo(PointF(P.X, P.Y));
+      if Closed then
+        Dec(Last);
+      for var J := First + 1 to Last do
+      begin
+        P := LayoutToUser.TransformPoint(AItem.Points[J]);
+        Path.LineTo(PointF(P.X, P.Y));
+      end;
+      if Closed then
+        Path.ClosePath
+      else
+        AllClosed := False;
+    end;
+    if Path.Count < 2 then
+      Exit(True);
+    var Bounds := Path.GetBounds;
+    Fill := TBrush.Create(TBrushKind.None, 0);
+    if not TrySvgBrushFmx(Fill, AItem.Color, AItem.SvgFillGradient, AItem.SvgMatrix,
+      Bounds, AAlpha * AItem.SvgFillOpacity, Direct2D) then
+      Exit(False);
+    // FMX cannot select the fill rule. Basic convex shapes agree under both rules.
+    if (Fill.Kind <> TBrushKind.None) and not (AItem.SvgEvenOdd and Direct2D) and
+      ((Length(AItem.SvgContours) <> 1) or
+      ((AItem.Tag <> 'rect') and (AItem.Tag <> 'circle') and (AItem.Tag <> 'ellipse'))) then
+      Exit(False);
+    if AItem.SvgStrokeWidth > 0 then
+    begin
+      Stroke := TStrokeBrush.Create(TBrushKind.None, 0);
+      if not TrySvgBrushFmx(Stroke, AItem.StrokeColor, AItem.SvgStrokeGradient, AItem.SvgMatrix,
+        Bounds, AAlpha * AItem.SvgStrokeOpacity, Direct2D) then
+        Exit(False);
+      // FMX's flat cap maps to a square cap on Direct2D.
+      if (Stroke.Kind <> TBrushKind.None) and not AllClosed then
+        Exit(False);
+      Stroke.Thickness := AItem.SvgStrokeWidth;
+      Stroke.Join := TStrokeJoin.Miter;
+    end;
+    var State := ACanvas.SaveState;
+    try
+      if AHasClip then
+        ACanvas.IntersectClipRect(AClip);
+      ACanvas.SetMatrix(SvgCanvasMatrix(UserToCanvas) * ACanvas.Matrix);
+      if Fill.Kind <> TBrushKind.None then
+        ACanvas.FillPath(Path, 1, Fill);
+      if (Stroke <> nil) and (Stroke.Kind <> TBrushKind.None) then
+        ACanvas.DrawPath(Path, 1, Stroke);
+    finally
+      ACanvas.RestoreState(State);
+    end;
+    Result := True;
+  finally
+    Stroke.Free;
+    Fill.Free;
+    Path.Free;
+  end;
+end;
+
 class function TGpRendererFmx.RenderToCanvas(const ADisplayList: TGpDisplayList; const ACanvas: FMX.Graphics.TCanvas;
   const AWidth, AHeight: Integer; const AClear: TGpRgba; const ADoClear: Boolean): Boolean;
 var
@@ -651,7 +796,15 @@ begin
           gpRenderBorder:
             PaintBorderFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
           gpRenderSvgShape:
-            PaintSvgShapeFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
+            if Length(It.SvgContours) = 0 then
+              PaintSvgShapeFmx(ACanvas, It, CurClip, HasClip, CurAlpha)
+            else if not TryPaintSvgPathFmx(ACanvas, It, CurClip, HasClip, CurAlpha) then
+              RasterSvgGeometry(It, TGpRectF.Create(0, 0, AWidth, AHeight),
+                procedure(X, Y: Integer; const AColor: TGpRgba)
+                begin
+                  FmxFillRectC(ACanvas, RectF(X, Y, X + 1, Y + 1),
+                    AlphaMul(AColor, CurAlpha), CurClip, HasClip);
+                end);
           gpRenderText:
             PaintTextFmx(ACanvas, It, CurClip, HasClip, CurAlpha);
           gpRenderImage:

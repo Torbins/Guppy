@@ -121,6 +121,12 @@ type
 
 // CSS color parsing moved to Gp.Color.TGpColor (PLAN 14.c)
 
+type
+  TGpSvgPixelSink = reference to procedure(X, Y: Integer; const AColor: TGpRgba);
+
+procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
+  const APixel: TGpSvgPixelSink);
+
 implementation
 
 
@@ -562,6 +568,193 @@ begin
     Round(A.A + (B.A - A.A) * T));
 end;
 
+function SvgGradientColor(const AGradient: TGpSvgGradient; const APoint: TGpPointF): TGpRgba;
+begin
+  var P := AGradient.Inverse.TransformPoint(APoint);
+  var T: Double;
+  var Start := AGradient.StartPoint;
+  var Finish := AGradient.EndPoint;
+  if AGradient.Radial then
+  begin
+    if AGradient.Radius <= 0 then
+      Exit(AGradient.Stops[High(AGradient.Stops)].Color);
+    var Focus := AGradient.FocusOffset;
+    var FX := Focus.X;
+    var FY := Focus.Y;
+    var DX := P.X - Finish.X - FX;
+    var DY := P.Y - Finish.Y - FY;
+    var A := Sqr(DX) + Sqr(DY);
+    T := 0;
+    if A > 0 then
+    begin
+      var B := FX * DX + FY * DY;
+      var C := Sqr(FX) + Sqr(FY) - Sqr(AGradient.Radius);
+      T := A / (Sqrt(Max(0, Sqr(B) - A * C)) - B);
+    end;
+  end
+  else
+  begin
+    var DX := Finish.X - Start.X;
+    var DY := Finish.Y - Start.Y;
+    var LengthSquared := Sqr(DX) + Sqr(DY);
+    if LengthSquared <= 0 then
+      Exit(AGradient.Stops[High(AGradient.Stops)].Color);
+    T := ((P.X - Start.X) * DX + (P.Y - Start.Y) * DY) / LengthSquared;
+  end;
+  if AGradient.Spread = 'repeat' then
+  begin
+    T := Frac(T);
+    if T < 0 then T := T + 1;
+  end
+  else if AGradient.Spread = 'reflect' then
+    T := 1 - Abs(1 - 2 * Abs(Frac(T / 2)));
+  var Stops := AGradient.Stops;
+  Result := Stops[0].Color;
+  for var I := 1 to High(Stops) do
+  begin
+    if T < Stops[I].Offset then
+    begin
+      if T <= Stops[I - 1].Offset then
+        Exit(Stops[I - 1].Color);
+      Exit(LerpRgba(Stops[I - 1].Color, Stops[I].Color,
+        (T - Stops[I - 1].Offset) / (Stops[I].Offset - Stops[I - 1].Offset)));
+    end;
+    Result := Stops[I].Color;
+  end;
+end;
+
+procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
+  const APixel: TGpSvgPixelSink);
+const
+  Samples = 4;
+var
+  ToLayout, InverseLayout, Matrix, InverseUser: TGpMatrix;
+  Points: TArray<TGpPointF>;
+  FillCol, StrokeCol: TGpRgba;
+  HasFill, HasStroke: Boolean;
+  HalfStroke: Double;
+
+  procedure Sample(const P: TGpPointF; out Filled, Stroked: Boolean);
+  begin
+    var Winding := 0;
+    Stroked := False;
+    for var Contour := 0 to High(AItem.SvgContours) do
+    begin
+      var First := AItem.SvgContours[Contour];
+      var Last := High(Points);
+      if Contour < High(AItem.SvgContours) then
+        Last := AItem.SvgContours[Contour + 1] - 1;
+      for var Index := First to Last do
+      begin
+        var A := Points[Index];
+        var B := Points[First]; // fill implicitly closes open contours
+        if Index < Last then
+          B := Points[Index + 1];
+        var DX := B.X - A.X;
+        var DY := B.Y - A.Y;
+        var PX := P.X - A.X;
+        var PY := P.Y - A.Y;
+        var Cross := DX * PY - DY * PX;
+        if HasFill then
+          if (A.Y <= P.Y) and (B.Y > P.Y) and (Cross > 0) then
+            Inc(Winding)
+          else if (B.Y <= P.Y) and (A.Y > P.Y) and (Cross < 0) then
+            Dec(Winding);
+        if HasStroke and not Stroked and (Index < Last) then
+        begin
+          var LengthSquared := Sqr(DX) + Sqr(DY);
+          var Along := PX * DX + PY * DY;
+          Stroked := (LengthSquared > 0) and (Along >= 0) and (Along <= LengthSquared) and
+            (Sqr(Cross) <= Sqr(HalfStroke) * LengthSquared);
+        end;
+      end;
+    end;
+    if AItem.SvgEvenOdd then
+      Filled := Odd(Winding)
+    else
+      Filled := Winding <> 0;
+  end;
+
+  procedure PaintSampled(X, Y, Coverage: Integer; AColor: TGpRgba; const AOpacity: Double;
+    const AGradient: TGpSvgGradient);
+  begin
+    if Coverage = 0 then
+      Exit;
+    if Length(AGradient.Stops) > 0 then
+      AColor := SvgGradientColor(AGradient, InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)));
+    AColor.A := Round(AColor.A * AOpacity * Coverage / (Samples * Samples));
+    if AColor.A <> 0 then
+      APixel(X, Y, AColor);
+  end;
+
+begin
+  FillCol := Default(TGpRgba);
+  StrokeCol := Default(TGpRgba);
+  HasFill := (AItem.SvgFillOpacity > 0) and ((Length(AItem.SvgFillGradient.Stops) > 0) or
+    TGpColor.TryParseCssColorRgba(AItem.Color, FillCol));
+  HasStroke := (AItem.SvgStrokeWidth > 0) and (AItem.SvgStrokeOpacity > 0) and
+    ((Length(AItem.SvgStrokeGradient.Stops) > 0) or TGpColor.TryParseCssColorRgba(AItem.StrokeColor, StrokeCol));
+  if not (HasFill or HasStroke) or (Length(AItem.Points) < 2) then
+    Exit;
+  ToLayout := TGpMatrix.Identity;
+  if AItem.HasTransform then
+    ToLayout := AItem.Transform;
+  Matrix := ToLayout * AItem.SvgMatrix;
+  if not ToLayout.TryInverse(InverseLayout) or not Matrix.TryInverse(InverseUser) then
+    Exit;
+  SetLength(Points, Length(AItem.Points));
+  var ToUser := InverseUser * ToLayout;
+  var First := ToLayout.TransformPoint(AItem.Points[0]);
+  var Left := First.X;
+  var Right := Left;
+  var Top := First.Y;
+  var Bottom := Top;
+  for var I := 0 to High(Points) do
+  begin
+    Points[I] := ToUser.TransformPoint(AItem.Points[I]);
+    var P := ToLayout.TransformPoint(AItem.Points[I]);
+    Left := Min(Left, P.X);
+    Right := Max(Right, P.X);
+    Top := Min(Top, P.Y);
+    Bottom := Max(Bottom, P.Y);
+  end;
+  HalfStroke := AItem.SvgStrokeWidth / 2;
+  if HasStroke then
+  begin
+    var PadX := HalfStroke * Hypot(Matrix.A, Matrix.C);
+    var PadY := HalfStroke * Hypot(Matrix.B, Matrix.D);
+    Left := Left - PadX;
+    Top := Top - PadY;
+    Right := Right + PadX;
+    Bottom := Bottom + PadY;
+  end;
+  Left := Max(ABounds.Left, Left);
+  Top := Max(ABounds.Top, Top);
+  Right := Min(ABounds.Right, Right);
+  Bottom := Min(ABounds.Bottom, Bottom);
+  if (Left >= Right) or (Top >= Bottom) then
+    Exit;
+  for var Y := Floor(Top) to Ceil(Bottom) - 1 do
+    for var X := Floor(Left) to Ceil(Right) - 1 do
+    begin
+      var FillCoverage := 0;
+      var StrokeCoverage := 0;
+      for var SY := 0 to Samples - 1 do
+        for var SX := 0 to Samples - 1 do
+        begin
+          var Filled, Stroked: Boolean;
+          Sample(InverseUser.TransformPoint(TGpPointF.Create(X + (SX + 0.5) / Samples,
+            Y + (SY + 0.5) / Samples)), Filled, Stroked);
+          if Filled then Inc(FillCoverage);
+          if Stroked then Inc(StrokeCoverage);
+        end;
+      if HasFill then
+        PaintSampled(X, Y, FillCoverage, FillCol, AItem.SvgFillOpacity, AItem.SvgFillGradient);
+      if HasStroke then
+        PaintSampled(X, Y, StrokeCoverage, StrokeCol, AItem.SvgStrokeOpacity, AItem.SvgStrokeGradient);
+    end;
+end;
+
 procedure PaintSvgShape(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
 var
   FillCol, StrokeCol, ColA, ColB: TGpRgba;
@@ -584,6 +777,16 @@ var
   end;
 
 begin
+  if Length(AItem.SvgContours) <> 0 then
+  begin
+    var Canvas: ^TGpCanvas := @ACanvas;
+    RasterSvgGeometry(AItem, TGpRectF.Create(0, 0, ACanvas.Width, ACanvas.Height),
+      procedure(X, Y: Integer; const AColor: TGpRgba)
+      begin
+        Canvas^.BlendPixel(X, Y, AColor);
+      end);
+    Exit;
+  end;
   // 41.b: honor the stamped transform (was ignored, unlike every other
   // kind): repaint a copy with transformed rect/points, staged as the
   // axis-aligned bounds of the transformed rect (shapes are sampled).
@@ -607,6 +810,7 @@ begin
       if Pts[PI].Y > TMaxY then TMaxY := Pts[PI].Y;
     end;
     TItem.Rect := TGpLayoutRect.Create(TMinX, TMinY, TMaxX - TMinX, TMaxY - TMinY);
+    TItem.Points := Copy(AItem.Points);
     for I := 0 to High(TItem.Points) do
       TItem.Points[I] := AItem.Transform.TransformPoint(TItem.Points[I]);
     TItem.Transform := TGpMatrix.Identity;
