@@ -16,6 +16,8 @@ program GpImageVclTests;
 uses
   System.SysUtils,
   System.Classes,
+  System.IOUtils,
+  Winapi.Windows,
   Vcl.Graphics,
   Vcl.Imaging.pngimage,
   Vcl.Imaging.jpeg,
@@ -28,6 +30,14 @@ uses
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
   Gp.Image.Vcl in '..\..\src\Gp.RendererSoft\Gp.Image.Vcl.pas',
+  Gp.Svg.Image.Vcl in '..\..\src\Gp.RendererSoft\Gp.Svg.Image.Vcl.pas',
+  Gp.Svg.Image in '..\..\src\Gp.RendererSoft\Gp.Svg.Image.pas',
+  Gp.Svg.Resource in '..\..\src\Gp.Web\Gp.Svg.Resource.pas',
+  Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
+  Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
+  Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
+  Gp.Stream in '..\..\src\Gp.Base\Gp.Stream.pas',
+  Gp.MimeType in '..\..\src\Gp.Base\Gp.MimeType.pas',
   Gp.Svg.Paint in '..\..\src\Gp.Render\Gp.Svg.Paint.pas',
   Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
@@ -234,6 +244,54 @@ begin
   end;
 end;
 
+procedure CheckSvgCodec;
+const
+  Svg = '<?xml version="1.0"?><!-- fixture -->' +
+    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">' +
+    '<style>rect {fill:red;fill-opacity:.5}</style><rect width="5" height="10"/></svg>';
+begin
+  var FileName := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName + '.svg');
+  var Picture := TPicture.Create;
+  var Bitmap := TBitmap.Create;
+  var Stream := TMemoryStream.Create;
+  try
+    TFile.WriteAllText(FileName, Svg, TEncoding.UTF8);
+    Picture.LoadFromFile(FileName);
+    Check(Picture.Graphic is TGpSvgGraphic, 'VCL opens registered SVG file');
+    Check(Picture.Graphic.Transparent, 'VCL preserves the background behind SVG');
+    Bitmap.Assign(Picture.Graphic);
+    Check((Bitmap.Width = 256) and (Bitmap.Height = 256), 'VCL SVG default raster size');
+    Bitmap.SetSize(80, 40);
+    Bitmap.Assign(Picture.Graphic);
+    Check((Bitmap.Width = 80) and (Bitmap.Height = 40), 'VCL SVG uses destination bitmap size');
+    var Line := PRGBQuad(Bitmap.ScanLine[20]);
+    Inc(Line, 25);
+    Check((Line.rgbRed = 128) and (Line.rgbReserved = 128), 'VCL SVG preserves premultiplied alpha');
+    var Padding := PRGBQuad(Bitmap.ScanLine[20]);
+    Check(Padding.rgbReserved = 0, 'VCL SVG preserves aspect ratio and transparent padding');
+
+    var Prefix: Byte := 0;
+    Stream.WriteBuffer(Prefix, SizeOf(Prefix));
+    Picture.SaveToStream(Stream);
+    Stream.Position := 1;
+    Check(TGpSvgGraphic.CanLoadFromStream(Stream) and (Stream.Position = 1), 'VCL SVG probe preserves position');
+    Picture.LoadFromStream(Stream);
+    Check(Picture.Graphic is TGpSvgGraphic, 'VCL recognizes SVG from stream');
+
+    Bitmap.AlphaFormat := afIgnored;
+    Bitmap.Canvas.Brush.Color := clWhite;
+    Bitmap.Canvas.FillRect(Rect(0, 0, 80, 40));
+    Bitmap.Canvas.StretchDraw(Rect(0, 0, 20, 40), Picture.Graphic);
+    Check((Bitmap.Canvas.Pixels[5, 20] = RGB(255, 127, 127)) and
+      (Bitmap.Canvas.Pixels[5, 5] = clWhite), 'VCL SVG draws at the canvas rectangle size');
+  finally
+    Stream.Free;
+    Bitmap.Free;
+    Picture.Free;
+    TFile.Delete(FileName);
+  end;
+end;
+
 var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
@@ -247,6 +305,7 @@ begin
   ReportMemoryLeaksOnShutdown := True;
 
   Check(TGpImageDecoder.Sink <> nil, 'VCL sink registered by Gp.Image.Vcl');
+  CheckSvgCodec;
 
   // JPEG (Vcl.Imaging.jpeg): solid red decodes approximately red
   JpegRed := JpegBytesOf(clRed);

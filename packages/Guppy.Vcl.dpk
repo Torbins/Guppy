@@ -30,6 +30,7 @@ contains
   Gp.RendererDirect2D in '..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
   Gp.RendererSkia in '..\src\Gp.RendererSoft\Gp.RendererSkia.pas',
   Gp.Image.Vcl in '..\src\Gp.RendererSoft\Gp.Image.Vcl.pas',
+  Gp.Svg.Image.Vcl in '..\src\Gp.RendererSoft\Gp.Svg.Image.Vcl.pas',
   Gp.Browser.Vcl in '..\src\Gp.Ui\Gp.Browser.Vcl.pas';
 
 end.

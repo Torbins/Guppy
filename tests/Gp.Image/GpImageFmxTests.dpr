@@ -17,6 +17,9 @@ program GpImageFmxTests;
 uses
   System.SysUtils,
   System.Classes,
+  System.IOUtils,
+  FMX.Graphics,
+  FMX.Surfaces,
   Vcl.Graphics,
   Vcl.Imaging.pngimage,
   Vcl.Imaging.jpeg,
@@ -29,6 +32,14 @@ uses
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
   Gp.Image.Fmx in '..\..\src\Gp.RendererSoft\Gp.Image.Fmx.pas',
+  Gp.Svg.Image.Fmx in '..\..\src\Gp.RendererSoft\Gp.Svg.Image.Fmx.pas',
+  Gp.Svg.Image in '..\..\src\Gp.RendererSoft\Gp.Svg.Image.pas',
+  Gp.Svg.Resource in '..\..\src\Gp.Web\Gp.Svg.Resource.pas',
+  Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
+  Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
+  Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
+  Gp.Stream in '..\..\src\Gp.Base\Gp.Stream.pas',
+  Gp.MimeType in '..\..\src\Gp.Base\Gp.MimeType.pas',
   Gp.Svg.Paint in '..\..\src\Gp.Render\Gp.Svg.Paint.pas',
   Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
@@ -235,6 +246,45 @@ begin
   end;
 end;
 
+procedure CheckSvgCodec;
+const
+  Svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+    '<rect width="5" height="10" fill="red" fill-opacity=".5"/></svg>';
+begin
+  var FileName := TPath.Combine(TPath.GetTempPath, TPath.GetRandomFileName + '.svg');
+  var Bitmap := FMX.Graphics.TBitmap.Create;
+  var Surface := TBitmapSurface.Create;
+  var Stream := TStringStream.Create('prefix' + Svg, TEncoding.UTF8);
+  try
+    TFile.WriteAllText(FileName, Svg, TEncoding.UTF8);
+    Check(TBitmapCodecManager.CodecExists(FileName), 'FMX SVG codec registered');
+    Bitmap.LoadFromFile(FileName);
+    Check((Bitmap.Width = 256) and (Bitmap.Height = 256), 'FMX SVG default raster size');
+    Bitmap.LoadThumbnailFromFile(FileName, 80, 40);
+    Check((Bitmap.Width = 80) and (Bitmap.Height = 40), 'FMX SVG thumbnail uses requested size');
+    Check(TBitmapCodecManager.LoadFromFile(FileName, Surface, 32) and
+      (Surface.Width = 32) and (Surface.Height = 32), 'FMX codec honors maximum size');
+
+    Stream.Position := Length('prefix');
+    Check(TGpSvgBitmapCodec.IsValid(Stream) and (Stream.Position = Length('prefix')),
+      'FMX SVG probe preserves position');
+    Bitmap.SetSize(60, 40);
+    Check(GpLoadSvgBitmap(Stream, Bitmap), 'FMX explicit SVG stream load');
+    Check((Bitmap.Width = 60) and (Bitmap.Height = 40), 'FMX SVG stream uses destination bitmap size');
+    Surface.Assign(Bitmap);
+    Check((Surface.Pixels[15, 20] = $80800000) and (Surface.Pixels[0, 20] = 0),
+      'FMX SVG preserves premultiplied alpha and transparent padding');
+    Stream.Position := 0;
+    Check(not GpLoadSvgBitmap(Stream, Bitmap) and (Stream.Position = 0) and (Bitmap.Width = 60),
+      'FMX rejects invalid SVG and keeps the destination');
+  finally
+    Stream.Free;
+    Surface.Free;
+    Bitmap.Free;
+    TFile.Delete(FileName);
+  end;
+end;
+
 var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
@@ -248,6 +298,7 @@ begin
   ReportMemoryLeaksOnShutdown := True;
 
   Check(TGpImageDecoder.Sink <> nil, 'FMX sink registered by Gp.Image.Fmx');
+  CheckSvgCodec;
 
   // JPEG: solid red decodes approximately red
   JpegRed := JpegBytesOf(clRed);

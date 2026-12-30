@@ -58,6 +58,7 @@ contains
   Gp.Svg.FilterRaster in '..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
   Gp.RendererSoft in '..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.Svg.Image in '..\src\Gp.RendererSoft\Gp.Svg.Image.pas',
   Gp.PngImage in '..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.Js in '..\src\Gp.Js\Gp.Js.pas',
   Gp.Js.Parser in '..\src\Gp.Js\Gp.Js.Parser.pas',

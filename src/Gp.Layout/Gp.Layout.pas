@@ -262,6 +262,7 @@ type
     // sheets with the shared UA sheet prepended (UA entry is not caller-owned;
     // prepend is only for readability now — origin sorting decides)
     class function WithUA(const ASheets: TArray<TGpCssStyleSheet>): TArray<TGpCssStyleSheet>; static;
+    class function BuildSvgImage(const ADocument: TGpDocument; AWidth, AHeight: Integer): TGpBox; static;
     class function BuildSvgPatternContent(const AOwner: TGpBox; const AContent: TGpElement;
       const ABasis: TGpLayoutRect; const AToTile: TGpMatrix): TGpBox; static;
     class function BuildSvgResourceContent(const AOwner: TGpBox; const AContent: TGpElement;
@@ -5515,6 +5516,39 @@ begin
     Height := Result.Height;
   LayoutPositioned(ABox, TGpLayoutRect.Create(AX, AY, AContainingWidth, Height),
     AViewportScrollX, AViewportScrollY, AViewportOverflowBody);
+end;
+
+class function TGpLayout.BuildSvgImage(const ADocument: TGpDocument; AWidth, AHeight: Integer): TGpBox;
+begin
+  var Media := DefaultMediaCtx;
+  Media.Width := AWidth;
+  Media.Height := AHeight;
+  if AWidth > AHeight then
+    Media.Orientation := 'landscape'
+  else
+    Media.Orientation := 'portrait';
+  var DocumentSheets := ADocument.StyleSheets;
+  var Sheets: TArray<TGpCssStyleSheet>;
+  SetLength(Sheets, DocumentSheets.Length);
+  for var I := 0 to High(Sheets) do
+    Sheets[I] := TGpCssStyleSheet(DocumentSheets.Item(I));
+  var Styled := TGpStyledTree.BuildInternal(ADocument.DocumentElement, WithUA(Sheets),
+    Media, TGpComputedStyle.Create(nil), False, True);
+  try
+    Result := TGpBox.BuildFrom(Styled);
+    try
+      if Result <> nil then
+      begin
+        LayoutBoxInternal(Result, AWidth, 0, 0, AWidth, AHeight, True, True, True, AHeight);
+        LayoutPositioned(Result, TGpLayoutRect.Create(0, 0, AWidth, AHeight), 0, 0, nil);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    Styled.Free;
+  end;
 end;
 
 // ---------- 35.a flex / 35.b grid / 35.e multi-column (staged) ----------

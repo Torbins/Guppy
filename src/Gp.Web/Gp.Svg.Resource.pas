@@ -21,9 +21,9 @@ type
   TGpSvgResourceLoader = class sealed
   private
     class function ImportSvgDocument(const Text, Url: string): TGpDocument; static;
-    class function ParseSvgResource(const AResource: TGpResource): TGpDocument; static;
     class function SvgUseOriginAllowed(const Owner, Resource: TGpUrl): Boolean; static;
   public
+    class function ParseSvgResource(const AResource: TGpResource): TGpDocument; static;
     class procedure LoadReferences(const ADocument: TGpDocument; const ALoader: TGpLoader;
       AStoreImage: TGpSvgImageStore); static;
   end;
