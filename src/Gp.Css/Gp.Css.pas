@@ -89,6 +89,7 @@ type
     // Resolved imports keep their own bindings when rules move to the parent sheet.
     FImported: Boolean;
     FImportNamespaces: TArray<TGpCssNamespace>;
+    FImportBaseUrl: string;
     function SelectorNamespaces: TArray<TGpCssNamespace>;
     function GetCssText: string;
     procedure SetCssText(const AValue: string);
@@ -101,6 +102,7 @@ type
   public
     constructor Create(const AKind: TGpCssRuleKind);
     property Kind: TGpCssRuleKind read FKind;
+    property ImportBaseUrl: string read FImportBaseUrl;
     // CSSOM (W4): CSSRule.type / cssText / parentRule / parentStyleSheet.
     // The cssText setter accepts a same-kind replacement only (staged:
     // a rule cannot change its class in place).
@@ -5281,6 +5283,7 @@ begin
                   begin
                     W.FImported := True;
                     W.FImportNamespaces := Imported.FNamespaces;
+                    W.FImportBaseUrl := Resolved;
                   end;
                   BaseList.Add(W);
                 end;

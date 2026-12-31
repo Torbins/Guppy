@@ -58,6 +58,7 @@ type
 
   TGpViewportScrollEvent = procedure of object;
   TGpViewportBeforeLayoutEvent = procedure(ADocument: TGpDocument) of object;
+  TGpViewportFontLoad = function(ADocument: TGpDocument; const AUrl: string): TBytes of object;
 
   TGpViewport = class
   strict private
@@ -76,6 +77,13 @@ type
       FLayoutCurrent, FInLayout: Boolean;
       FLayoutDomSerial, FLayoutCssSerial, FLayoutFontSerial: UInt64;
       FPositionedFontOverride: TGpPositionedFontOverride;
+      FOpenFont: TGpMemoryFontOpener;
+      FLoadFont: TGpViewportFontLoad;
+      FStyleFonts: TGpFontDatabase;
+      FStyleFontSheets: TArray<TGpCssStyleSheet>;
+      FStyleFontSerial: UInt64;
+      FStyleFontBase: string;
+      FStyleFontWidth, FStyleFontHeight, FStyleFontDpi: Double;
       FOverflow: array[TGpScrollAxis] of string;
       FOverflowBody: TGpElement; // body whose overflow propagates to the viewport
       FOnScroll: TGpViewportScrollEvent;
@@ -99,11 +107,13 @@ type
     function HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
       const ABlockedBy: TArray<TGpBox> = nil; ATextOffset: PInteger = nil): TGpBox;
     function TextOffsetFromPoint(AX, AY: Double; out AOffset: Integer): TGpNode;
+    procedure RefreshStyleFonts(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext);
+    function LayoutFontOverride: TGpPositionedFontOverride;
     function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
     constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768); overload;
     constructor Create(AWidthCss, AHeightCss: Double;
-      const APositionedFonts: TGpPositionedFontOverride); overload;
+      const APositionedFonts: TGpPositionedFontOverride; const AOpenFont: TGpMemoryFontOpener = nil); overload;
     destructor Destroy; override;
     { Attaches to a document: installs DOM hooks (scrollIntoView,
       elementFromPoint(s)), seeds scroll from the scrolling element,
@@ -148,6 +158,7 @@ type
     function DispatchPointerAt(const AType: string; AX, AY: Double; AButton: Integer = 0): Boolean;
     property Document: TGpDocument read FDocument;
     property BeforeLayout: TGpViewportBeforeLayoutEvent read FBeforeLayout write FBeforeLayout;
+    property LoadFont: TGpViewportFontLoad read FLoadFont write FLoadFont;
     property RootBox: TGpBox read GetRootBox;
     property OverflowBody: TGpElement read GetOverflowBody;
     property WidthCss: Double read FWidthCss;
@@ -346,7 +357,7 @@ type
 implementation
 
 uses
-  Gp.Svg.Clip;
+  Gp.Svg.Clip, Gp.Url;
 
 { ---- small records ---- }
 
@@ -405,10 +416,11 @@ begin
 end;
 
 constructor TGpViewport.Create(AWidthCss, AHeightCss: Double;
-  const APositionedFonts: TGpPositionedFontOverride);
+  const APositionedFonts: TGpPositionedFontOverride; const AOpenFont: TGpMemoryFontOpener);
 begin
   inherited Create;
   FPositionedFontOverride := APositionedFonts;
+  FOpenFont := AOpenFont;
   FWidthCss := AWidthCss;
   FHeightCss := AHeightCss;
   FDpi := TGpDpi.Create(96);
@@ -494,6 +506,9 @@ begin
   FScrollPos := Default(TGpScroll);
   FLayoutCurrent := False;
   FreeAndNil(FRootBox);
+  FreeAndNil(FStyleFonts);
+  FStyleFontSheets := nil;
+  FStyleFontBase := '';
 end;
 
 function TGpViewport.ScrollingElement: TGpElement;
@@ -602,6 +617,73 @@ begin
   end;
 end;
 
+procedure TGpViewport.RefreshStyleFonts(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext);
+begin
+  if not Assigned(FOpenFont) or not Assigned(FLoadFont) then Exit;
+  var Active: TArray<TGpCssStyleSheet>;
+  for var Sheet in ASheets do
+    if (Sheet <> nil) and not Sheet.Disabled and TGpCss.MediaMatches(Sheet.Media.MediaText, AMedia) then
+      Active := Active + [Sheet];
+  var Base := FDocument.BaseURI;
+  var Serial := TGpCssMutationSerial;
+  var Same := (FStyleFonts <> nil) and (Serial = FStyleFontSerial) and (Base = FStyleFontBase) and
+    (AMedia.Width = FStyleFontWidth) and (AMedia.Height = FStyleFontHeight) and
+    (AMedia.ResolutionDpi = FStyleFontDpi) and (Length(Active) = Length(FStyleFontSheets));
+  if Same then
+    for var I := 0 to High(Active) do
+      if Active[I] <> FStyleFontSheets[I] then
+      begin
+        Same := False;
+        Break;
+      end;
+  if Same then Exit;
+
+  var Fonts := TGpFontDatabase.Create(nil);
+  try
+    Fonts.RegisterFontFaces(Active,
+      function(const AUrl, ASheetUrl: string): string
+      begin
+        Result := '';
+        if AUrl = '' then Exit;
+        var SheetUrl, Resolved: TGpUrl;
+        if not TGpUrl.TryParse(ASheetUrl, SheetUrl) then
+          TGpUrl.TryParse(Base, SheetUrl);
+        if TGpUrl.TryParse(AUrl, Resolved) or TGpUrl.TryResolve(SheetUrl, AUrl, Resolved) then
+          Result := Resolved.Serialize;
+      end, AMedia);
+    Fonts.LoadRegisteredFaces(
+      function(const AUrl: string): TBytes
+      begin
+        Result := FLoadFont(FDocument, AUrl);
+      end, FOpenFont, FStyleFonts);
+    FreeAndNil(FStyleFonts);
+    FStyleFonts := Fonts;
+    Fonts := nil;
+    FStyleFontSheets := Active;
+    FStyleFontSerial := Serial;
+    FStyleFontBase := Base;
+    FStyleFontWidth := AMedia.Width;
+    FStyleFontHeight := AMedia.Height;
+    FStyleFontDpi := AMedia.ResolutionDpi;
+  finally
+    Fonts.Free;
+  end;
+end;
+
+function TGpViewport.LayoutFontOverride: TGpPositionedFontOverride;
+begin
+  Result := FPositionedFontOverride;
+  if (FStyleFonts = nil) or (FStyleFonts.RegisteredFaceCount = 0) then Exit;
+  var Installed := FPositionedFontOverride.ValueOr(TGpTextEngine.Shared.PositionedFonts);
+  Result := TGpPositionedFontOverride.Some(
+    function(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper
+    begin
+      Result := FStyleFonts.FindPositionedFace(AFamily, ARequest);
+      if (Result = nil) and Assigned(Installed) then
+        Result := Installed(AFamily, ARequest);
+    end);
+end;
+
 procedure TGpViewport.Relayout;
 var
   Sheets: TArray<TGpCssStyleSheet>;
@@ -640,8 +722,9 @@ begin
       SetLength(Sheets, List.Length);
       for I := 0 to High(Sheets) do
         Sheets[I] := TGpCssStyleSheet(List.Item(I));
-      Sheets := TGpLayout.WithUA(Sheets);
       var Media := MediaContext;
+      RefreshStyleFonts(Sheets, Media);
+      Sheets := TGpLayout.WithUA(Sheets);
       TGpCss.WithPreparedCascade(Sheets, Media,
         procedure
         begin
@@ -656,7 +739,7 @@ begin
       SE := ScrollingElement;
       var Scroll := GetScroll;
       repeat
-        TGpTextEngine.WithPositionedFontOverride(FPositionedFontOverride,
+        TGpTextEngine.WithPositionedFontOverride(LayoutFontOverride,
           procedure
           begin
             TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);

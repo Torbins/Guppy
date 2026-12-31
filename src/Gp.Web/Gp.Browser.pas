@@ -202,6 +202,7 @@ begin
   if not TextEngine.HasSink then
     TextEngine.Sink := TGpWinGdiFontSink.Create;
   var Fonts := TGpPositionedFontOverride.Some(nil);
+  var OpenFont: TGpMemoryFontOpener := nil;
   FTextShaping := gpTextGdi;
   if ATextShaping = gpTextHarfBuzz then
   begin
@@ -210,6 +211,7 @@ begin
     if not Loaded.IsError then
     begin
       Fonts := TGpPositionedFontOverride.Some(TGpHarfBuzz.InstalledFontLookup(Loaded.Value));
+      OpenFont := TGpHarfBuzz.MemoryFontOpener(Loaded.Value);
       FTextShaping := gpTextHarfBuzz;
     end
     else
@@ -242,7 +244,7 @@ begin
     FOwnLoader := True;
     ApplyFileAccessPolicy; // drive roots for file: URLs (53 fix)
   end;
-  FContext := TGpBrowsingContext.Create(FLoader, Fonts);
+  FContext := TGpBrowsingContext.Create(FLoader, Fonts, OpenFont);
   FContext.ProgressCallback := procedure(AContext: TGpBrowsingContext;
     ADocument: TGpDocument; APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64)
@@ -256,8 +258,9 @@ begin
         Ctx.FOnConsole(ALevel, AMessage);
     end;
   FHost.InstallOn(FContext);
-  FViewport := TGpViewport.Create(AWidthCss, AHeightCss, Fonts);
+  FViewport := TGpViewport.Create(AWidthCss, AHeightCss, Fonts, OpenFont);
   FViewport.BeforeLayout := FContext.RefreshSvgResources;
+  FViewport.LoadFont := FContext.LoadStyleFont;
   FViewport.OnScroll := RequestRepaint;
   FContext.OnDocumentChange := FollowDocument;
   FContext.OnFrameChange := FrameChanged;

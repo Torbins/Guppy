@@ -131,8 +131,23 @@ def case_equivalents(source):
     return {cp: sorted(group - {cp}) for group in groups.values() for cp in group}
 
 
-def generate(source, destination):
+def generate(source, destination, script_destination=None):
     version, aliases, ranges = property_ranges(source / "ppucd.txt")
+    if script_destination is not None:
+        scripts = sorted(
+            (first, last, tag)
+            for key, entries in ranges.items()
+            if key.startswith("sc=") and (tag := key[3:]) not in {"Zyyy", "Zinh", "Zzzz"}
+            for first, last in entries
+        )
+        with script_destination.open("w", encoding="utf-8", newline="\n") as output:
+            output.write(f"{{ Generated from Unicode {version}; see NOTICE. }}\nconst\n")
+            output.write(f"  UnicodeScripts: array[0..{len(scripts) - 1}] of TUnicodeScriptRange = (\n")
+            output.write(",\n".join(
+                f"    (First: ${first:X}; Last: ${last:X}; Tag: ${tag.encode('ascii').hex().upper()}) {{ {tag} }}"
+                for first, last, tag in scripts
+            ))
+            output.write(");\n")
     folds = case_equivalents(source / "CaseFolding.txt")
     offsets = {}
     flattened = []
@@ -169,5 +184,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("unidata", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--script-destination", type=Path)
     args = parser.parse_args()
-    generate(args.unidata, args.destination)
+    generate(args.unidata, args.destination, args.script_destination)

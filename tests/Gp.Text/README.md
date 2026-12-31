@@ -123,3 +123,26 @@ all three allocator modes. The browser regression also passed with the
 pinned DLL installed, and the B3 integration passed in all three modes.
 The standard Win64 regression suite passed 526/526 checks, including all
 four package builds.
+
+## B3.2 itemization, line breaks and stylesheet fonts
+
+The ordinary browser test covers fallback of a whole grapheme with a combining
+mark, inherited language, and new contextual glyphs on both sides of a legal
+unsafe line break. It uses a deterministic shaper for those checks.
+
+Pass the B2 Roboto fixture to the B3.1 runner to also exercise the HarfBuzz
+browser path in each allocator mode:
+
+```powershell
+.\tests\Gp.Text\run-harfbuzz-b31.ps1 -HarfBuzzDll C:\path\to\harfbuzz.dll `
+  -FontFixture C:\dev\harfbuzz-12.3.2\test\api\fonts\Roboto-Regular.gsub.fil.ttf
+```
+
+The browser tests check distinct scripts in one bidi span, a missing
+supplementary cluster, new layout geometry after adding `@font-face`, relative
+URLs in linked and imported stylesheets, and document isolation.
+
+Verified on Win64 with Delphi 37.0 and HarfBuzz 12.3.2 in all three allocator
+modes. The nine B3.1 DLL scenarios and the native B3 layout and paint checks
+also passed, and the B2 oracle still matched all 36 glyphs.
+The standard Win64 suite passed 526/526 checks, including all four package builds.

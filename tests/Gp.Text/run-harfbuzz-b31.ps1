@@ -6,11 +6,15 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$HarfBuzzDll,
-  [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) ('Guppy-hb-b31-' + [Guid]::NewGuid().ToString('N')))
+  [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) ('Guppy-hb-b31-' + [Guid]::NewGuid().ToString('N'))),
+  [string]$FontFixture
 )
 
 $ErrorActionPreference = 'Stop'
 $dll = (Resolve-Path -LiteralPath $HarfBuzzDll).Path
+if ($FontFixture) {
+  $FontFixture = (Resolve-Path -LiteralPath $FontFixture).Path
+}
 New-Item -ItemType Directory -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $run = Join-Path $OutDir 'run'
@@ -23,6 +27,24 @@ if ($builds.Count -ne 3) { throw 'Expected browser test executables for all thre
 $positive = Join-Path $OutDir 'harfbuzz'
 New-Item -ItemType Directory -Path $positive | Out-Null
 Copy-Item -LiteralPath $dll -Destination (Join-Path $positive 'harfbuzz.dll')
+
+function Invoke-BrowserCase($Exe, $Arguments, $Expected, $Log) {
+  # The valid DLL is in the working directory even for the missing-DLL case.
+  $proc = Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory $positive `
+    -NoNewWindow -PassThru -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+  $null = $proc.Handle
+  if (-not $proc.WaitForExit(120000)) {
+    $proc.Kill()
+    throw "$Expected timed out: $Exe"
+  }
+  $text = (Get-Content -Raw $Log) + (Get-Content -Raw "$Log.err")
+  Write-Host "$(Split-Path -Leaf $Exe): $text"
+  if ($proc.ExitCode -ne 0 -or $text -match '(?m)^\s*FAIL\b|Unexpected Memory Leak' -or
+      $text -notmatch "(?m)^$([regex]::Escape($Expected))\r?$") {
+    throw "$Expected failed: $Exe"
+  }
+}
+
 foreach ($scenario in 'harfbuzz', 'missing', 'incompatible') {
   $folder = Join-Path $OutDir $scenario
   if ($folder -ne $positive) {
@@ -35,20 +57,9 @@ foreach ($scenario in 'harfbuzz', 'missing', 'incompatible') {
   foreach ($build in $builds) {
     $exe = Join-Path $folder $build.Name
     Copy-Item -LiteralPath $build.FullName -Destination $exe
-    $log = "$exe.log"
-    # The valid DLL is in the working directory even for the missing-DLL case.
-    $proc = Start-Process -FilePath $exe -ArgumentList '--b31', $scenario -WorkingDirectory $positive `
-      -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-    $null = $proc.Handle
-    if (-not $proc.WaitForExit(120000)) {
-      $proc.Kill()
-      throw "$scenario $($build.Name) timed out."
-    }
-    $text = (Get-Content -Raw $log) + (Get-Content -Raw "$log.err")
-    Write-Host "$($build.Name): $text"
-    if ($proc.ExitCode -ne 0 -or $text -match '(?m)^\s*FAIL\b|Unexpected Memory Leak' -or
-        $text -notmatch "(?m)^B3\.1 $scenario PASS\r?$") {
-      throw "$scenario $($build.Name) failed."
+    Invoke-BrowserCase $exe @('--b31', $scenario) "B3.1 $scenario PASS" "$exe.log"
+    if ($scenario -eq 'harfbuzz' -and $FontFixture) {
+      Invoke-BrowserCase $exe @('--b32', "`"$FontFixture`"") 'B3.2 PASS' "$exe.b32.log"
     }
   }
 }

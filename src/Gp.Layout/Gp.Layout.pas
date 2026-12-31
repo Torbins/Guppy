@@ -2596,6 +2596,7 @@ type
     HyphenBefore: Integer; // one-based index of the discretionary hyphen at this break
     SrcOffset: Integer; // UTF-16 offset within Src.Text (39.e)
     Positioned: TGpPositionedText;
+    UnsafeBreaks: TArray<Integer>; // legal UTF-16 breaks that need new glyphs on both sides
   end;
 
 function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
@@ -2660,6 +2661,24 @@ begin
     Result.Style := gfsItalic
   else if Pos('oblique', FStyle) = 1 then
     Result.Style := gfsOblique;
+end;
+
+function InlineTextLanguage(const ABox: TGpBox): string;
+const
+  XmlNamespace = 'http://www.w3.org/XML/1998/namespace';
+begin
+  Result := '';
+  var Node := ABox.SourceNode;
+  while Node <> nil do
+  begin
+    if Node is TGpElement then
+    begin
+      var Element := TGpElement(Node);
+      if Element.GetAttributeNS(XmlNamespace, 'lang', Result) or Element.GetAttribute('lang', Result) then
+        Exit;
+    end;
+    Node := Node.ParentNode;
+  end;
 end;
 
 function InlineAscent(const AStyle: TGpComputedStyle; const ALineHeight: Double): Double;
@@ -3512,7 +3531,7 @@ var
     Previous, FirstOpen, Hyphen: Integer;
     LastBox: TGpBox;
 
-    procedure AddMeasured(var AAtom: TGpInlineAtom);
+    procedure AddMeasured(var AAtom: TGpInlineAtom; ATryPositioned: Boolean = True);
     begin
       if LastBox <> AAtom.Src then
       begin
@@ -3527,7 +3546,7 @@ var
       if Odd(AAtom.Level) then Direction := gtdRightToLeft;
       var Engine := TGpTextEngine.Shared;
       if (AAtom.Positioned.Run.Face <> nil) or
-        ((Text <> '') and (AAtom.Kind <> ikOpportunity) and
+        (ATryPositioned and (Text <> '') and (AAtom.Kind <> ikOpportunity) and
          Engine.TryLayoutPositioned(Request, Text, Direction, AAtom.Positioned)) then
       begin
         var Metrics := AAtom.Positioned.Run.Metrics;
@@ -3560,56 +3579,81 @@ var
 
     procedure AddTextSpan(const AAtom: TGpInlineAtom; AOffset, AStart, AEnd: Integer);
 
-      procedure AddPiece(AFrom, ATo: Integer; const APositioned: TGpPositionedText);
+      procedure AddPiece(AFrom, ATo: Integer; const APositioned: TGpPositionedText;
+        const AUnsafeBreaks: TArray<Integer> = nil);
       begin
         var Piece := AAtom;
         Piece.Text := Copy(AAtom.Text, AFrom + 1, ATo - AFrom);
         Piece.SrcOffset := AAtom.SrcOffset + AFrom;
         Piece.Level := Levels[AOffset + AFrom];
         Piece.Positioned := APositioned;
+        Piece.UnsafeBreaks := AUnsafeBreaks;
         if AFrom > 0 then
         begin
           Piece.BreakBefore := not AAtom.NoWrap and Breaks[AOffset + AFrom];
           Piece.HyphenBefore := 0;
         end;
-        AddMeasured(Piece);
+        AddMeasured(Piece, False);
       end;
 
-    begin
-      var Direction := gtdLeftToRight;
-      if Odd(Levels[AOffset + AStart]) then Direction := gtdRightToLeft;
-      var Positioned: TGpPositionedText;
-      var Engine := TGpTextEngine.Shared;
-      if Assigned(Engine.PositionedFonts) and Engine.TryLayoutPositioned(InlineFontRequest(AAtom.Src.Style),
-        Copy(AAtom.Text, AStart + 1, AEnd - AStart), Direction, Positioned) then
+      procedure AddPositioned(const APositioned: TGpPositionedText);
       begin
+        var Origin := APositioned.Request.TextStart;
         var First := 0;
-        var Start := AStart;
-        var Count := Length(Positioned.Clusters);
-        // Only boundaries that preserve both sides of the shaped run can reuse its glyphs.
+        var Start := Origin;
+        var Count := Length(APositioned.Clusters);
+        var Unsafe: TArray<Integer>;
+        var Cluster := 1;
         if not AAtom.NoWrap then
-          for var I := 1 to Count - 1 do
+          for var Boundary := Origin + 1 to Origin + APositioned.Request.TextLength - 1 do
           begin
-            var Boundary := AStart + Positioned.Clusters[I].Start;
-            if Breaks[AOffset + Boundary] and not Positioned.Clusters[I].UnsafeToBreak then
+            if not Breaks[AOffset + Boundary] then Continue;
+            while (Cluster < Count) and (Origin + APositioned.Clusters[Cluster].Start < Boundary) do
+              Inc(Cluster);
+            if (Cluster < Count) and (Origin + APositioned.Clusters[Cluster].Start = Boundary) and
+              not APositioned.Clusters[Cluster].UnsafeToBreak then
             begin
-              AddPiece(Start, Boundary, Positioned.Slice(First, I - First));
-              First := I;
+              AddPiece(Start, Boundary, APositioned.Slice(First, Cluster - First), Unsafe);
+              First := Cluster;
               Start := Boundary;
-            end;
+              Unsafe := nil;
+            end
+            else
+              Unsafe := Unsafe + [Boundary - Start];
           end;
-        AddPiece(Start, AEnd, Positioned.Slice(First, Count - First));
-      end
-      else
+        AddPiece(Start, Origin + APositioned.Request.TextLength, APositioned.Slice(First, Count - First), Unsafe);
+      end;
+
+      procedure AddLegacy(AFrom, ATo: Integer);
       begin
-        var Start := AStart;
-        for var J := AStart + 1 to AEnd do
-          if (J = AEnd) or (not AAtom.NoWrap and Breaks[AOffset + J]) then
+        var Start := AFrom;
+        for var J := AFrom + 1 to ATo do
+          if (J = ATo) or (not AAtom.NoWrap and Breaks[AOffset + J]) then
           begin
             AddPiece(Start, J, Default(TGpPositionedText));
             Start := J;
           end;
       end;
+
+    begin
+      var Engine := TGpTextEngine.Shared;
+      if not Assigned(Engine.PositionedFonts) then
+      begin
+        AddLegacy(AStart, AEnd);
+        Exit;
+      end;
+      var TextRequest := Default(TGpPositionedTextRequest);
+      TextRequest.Text := AAtom.Text;
+      TextRequest.TextStart := AStart;
+      TextRequest.TextLength := AEnd - AStart;
+      TextRequest.Language := InlineTextLanguage(AAtom.Src);
+      TextRequest.Direction := gtdLeftToRight;
+      if Odd(Levels[AOffset + AStart]) then TextRequest.Direction := gtdRightToLeft;
+      for var Item in Engine.ItemizePositioned(InlineFontRequest(AAtom.Src.Style), TextRequest) do
+        if Item.Run.Face <> nil then
+          AddPositioned(Item)
+        else
+          AddLegacy(Item.Request.TextStart, Item.Request.TextStart + Item.Request.TextLength);
     end;
 
   begin
@@ -3737,6 +3781,48 @@ begin
   Result := AAtom.W;
   if (AAtom.Kind = ikTab) and (Result > 0) then
     Result := (Floor(AX / Result) + 1) * Result - AX;
+end;
+
+function ReshapeInlinePart(const AAtom: TGpInlineAtom; ABreak: Integer; APrefix: Boolean): TGpInlineAtom;
+begin
+  Result := AAtom;
+  Result.UnsafeBreaks := nil;
+  var Request := AAtom.Positioned.Request;
+  if APrefix then
+  begin
+    Request.TextLength := ABreak;
+    SetLength(Request.Text, Request.TextStart + ABreak);
+    SetLength(Result.Text, ABreak);
+  end
+  else
+  begin
+    Delete(Request.Text, 1, Request.TextStart + ABreak);
+    Request.TextStart := 0;
+    Dec(Request.TextLength, ABreak);
+    Delete(Result.Text, 1, ABreak);
+    Inc(Result.SrcOffset, ABreak);
+    Result.BreakBefore := True;
+    Result.HyphenBefore := 0;
+    for var Boundary in AAtom.UnsafeBreaks do
+      if Boundary > ABreak then
+        Result.UnsafeBreaks := Result.UnsafeBreaks + [Boundary - ABreak];
+  end;
+  Result.Positioned := Default(TGpPositionedText);
+  if TGpPositionedText.TryShape(AAtom.Positioned.Shaper, Request, Result.Positioned) then
+  begin
+    var Metrics := Result.Positioned.Run.Metrics;
+    Result.W := Result.Positioned.Width;
+    Result.Ascent := Metrics.Ascent + (Result.H - Metrics.Ascent - Metrics.Descent) / 2;
+  end
+  else
+  begin
+    var Font := InlineFontRequest(Result.Src.Style);
+    Result.W := TGpTextEngine.Shared.ShapeText(Font, Result.Text).Width;
+    Result.Ascent := InlineAscent(Result.Src.Style, Result.H);
+    Result.Positioned.Request := Request;
+    Result.Positioned.Shaper := AAtom.Positioned.Shaper;
+  end;
+  Result.MinW := Result.W;
 end;
 
 function InlineEdge(const AAtom: TGpInlineAtom): Boolean; inline;
@@ -4194,6 +4280,8 @@ begin
       Available := Max(0, LineRight - LineLeft);
       var Measure := Default(TGpInlineMeasure);
       var Candidate := -1;
+      var CandidateOffset := 0;
+      var CandidatePrefix: TGpInlineAtom;
       var I := Start;
       while I < Length(Atoms) do
       begin
@@ -4208,23 +4296,62 @@ begin
           if Atom.HyphenBefore > 0 then
             BreakWidth := BreakWidth + Atoms[Atom.HyphenBefore - 1].MinW;
           if BreakWidth <= Available then
+          begin
             Candidate := I;
+            CandidateOffset := 0;
+          end;
+        end;
+        for var Boundary in Atom.UnsafeBreaks do
+        begin
+          var Prefix := ReshapeInlinePart(Atom, Boundary, True);
+          if Measure.Width + Prefix.W <= Available then
+          begin
+            Candidate := I;
+            CandidateOffset := Boundary;
+            CandidatePrefix := Prefix;
+          end;
         end;
         Measure.Add(Atom);
-        if (Measure.TrimmedWidth > Available) and (Candidate > Start) then
+        if Measure.TrimmedWidth > Available then
         begin
-          I := Candidate;
-          Break;
+          if (Candidate < 0) and (Length(Atom.UnsafeBreaks) > 0) then
+          begin
+            Candidate := I;
+            CandidateOffset := Atom.UnsafeBreaks[0];
+            CandidatePrefix := ReshapeInlinePart(Atom, CandidateOffset, True);
+          end;
+          if Candidate >= Start then
+          begin
+            I := Candidate;
+            Break;
+          end;
         end;
         Inc(I);
       end;
       var Forced := (I < Length(Atoms)) and (Atoms[I].Kind = ikBreak);
       if Forced then
         Inc(I);
+      var BeforeSplit: TArray<TGpInlineAtom> := nil;
+      if (I = Candidate) and (CandidateOffset > 0) then
+      begin
+        var Suffix := ReshapeInlinePart(Atoms[I], CandidateOffset, False);
+        BeforeSplit := Atoms;
+        Atoms := Copy(Atoms, 0, I) + [CandidatePrefix, Suffix] + Copy(Atoms, I + 1, MaxInt);
+        for var J := I + 2 to High(Atoms) do
+          if Atoms[J].HyphenBefore > I + 1 then
+            Inc(Atoms[J].HyphenBefore);
+        SetLength(PlacedText, Length(Atoms));
+        Inc(I);
+      end;
       if FlushLine(Start, I, not Forced and (I < Length(Atoms))) then
       begin
         Start := I;
         BandHeight := 0;
+      end
+      else if BeforeSplit <> nil then
+      begin
+        Atoms := BeforeSplit;
+        SetLength(PlacedText, Length(Atoms));
       end;
     end;
   finally
@@ -4981,7 +5108,17 @@ var
         Continue;
       end;
       Line.Add(Atom);
-      Segment.Add(Atom, True);
+      var Part := Atom;
+      var Start := 0;
+      for var Boundary in Atom.UnsafeBreaks do
+      begin
+        Segment.Add(ReshapeInlinePart(Part, Boundary - Start, True), True);
+        AMin := Max(AMin, Segment.TrimmedWidth);
+        Segment := Default(TGpInlineMeasure);
+        Part := ReshapeInlinePart(Part, Boundary - Start, False);
+        Start := Boundary;
+      end;
+      Segment.Add(Part, True);
     end;
     AMax := Max(AMax, Line.TrimmedWidth);
     AMin := Max(AMin, Segment.TrimmedWidth);

@@ -40,6 +40,7 @@ type
     class function OpenFace(const ALibrary: IGpHarfBuzzLibrary; const ABytes: TBytes;
       AFaceIndex: UInt32): TGpResult<IGpHarfBuzzFace, TGpHarfBuzzError>; static;
     class function InstalledFontLookup(const ALibrary: IGpHarfBuzzLibrary): TGpPositionedFontLookup; static;
+    class function MemoryFontOpener(const ALibrary: IGpHarfBuzzLibrary): TGpMemoryFontOpener; static;
   end;
 
 implementation
@@ -445,6 +446,19 @@ begin
     function(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper
     begin
       Result := Lookup.Find(AFamily, ARequest);
+    end;
+end;
+
+class function TGpHarfBuzz.MemoryFontOpener(const ALibrary: IGpHarfBuzzLibrary): TGpMemoryFontOpener;
+begin
+  var LibraryRef := ALibrary;
+  Result :=
+    function(const ABytes: TBytes): IGpPositionedTextShaper
+    begin
+      Result := nil;
+      var Face := OpenFace(LibraryRef, ABytes, 0);
+      if Face.IsOk then
+        Supports(Face.Value, IGpPositionedTextShaper, Result);
     end;
 end;
 

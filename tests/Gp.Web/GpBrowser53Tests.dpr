@@ -95,6 +95,51 @@ type
       const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
   end;
 
+  TContextShaper = class(TInterfacedObject, IGpPositionedFontFace, IGpPositionedTextShaper, IGpPositionedOutlineSink)
+    OmitCombiningMark: Boolean;
+    function CollectionIndex: UInt32;
+    function Shape(const ARequest: TGpPositionedTextRequest): TGpResult<TGpPositionedGlyphRun, TGpError>;
+    function TryOutlines(const ARun: TGpPositionedGlyphRun; out AOutlines: TArray<TGpGlyphOutline>): Boolean;
+  end;
+
+function TContextShaper.CollectionIndex: UInt32;
+begin
+  Result := 0;
+end;
+
+function TContextShaper.Shape(const ARequest: TGpPositionedTextRequest): TGpResult<TGpPositionedGlyphRun, TGpError>;
+begin
+  var Run: TGpPositionedGlyphRun;
+  Run.Face := Self;
+  Run.Text := ARequest.Text;
+  Run.TextStart := ARequest.TextStart;
+  Run.TextLength := ARequest.TextLength;
+  Run.Direction := ARequest.Direction;
+  Run.Metrics.Ascent := 12;
+  Run.Metrics.Descent := 4;
+  SetLength(Run.Glyphs, Run.TextLength);
+  for var I := 0 to High(Run.Glyphs) do
+  begin
+    Run.Glyphs[I].Cluster := Run.TextStart + I;
+    Run.Glyphs[I].Id := 1;
+    if Run.Glyphs[I].Cluster > 0 then Inc(Run.Glyphs[I].Id);
+    if Run.Glyphs[I].Cluster + 1 < UInt32(Length(Run.Text)) then Inc(Run.Glyphs[I].Id, 2);
+    if ARequest.Language = 'ja' then Inc(Run.Glyphs[I].Id, 4);
+    if OmitCombiningMark and (Run.Text[Run.TextStart + I + 1] = #$0301) then
+      Run.Glyphs[I].Id := 0;
+    Run.Glyphs[I].UnsafeToBreak := I > 0;
+    Run.Glyphs[I].Advance := TGpPointF.Create(20, 0);
+  end;
+  Result := TGpResult<TGpPositionedGlyphRun, TGpError>.Ok(Run);
+end;
+
+function TContextShaper.TryOutlines(const ARun: TGpPositionedGlyphRun;
+  out AOutlines: TArray<TGpGlyphOutline>): Boolean;
+begin
+  SetLength(AOutlines, Length(ARun.Glyphs));
+  Result := True;
+end;
+
 function MockFactory: IGpHttpSink;
 begin
   Result := TMockSink.Create;
@@ -112,6 +157,28 @@ begin
   Resp.StatusText := 'OK';
   Resp.Url := ARequest.Url;
   Resp.Headers := Default(TGpHeaders);
+  if UrlStr.EndsWith('/assets/test-font.ttf') or UrlStr.EndsWith('/assets/nested/import-font.ttf') then
+  begin
+    Resp.Headers.Add('Content-Type', 'font/ttf');
+    Resp.Body := TFile.ReadAllBytes(ParamStr(2));
+    Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Resp));
+  end;
+  if UrlStr.EndsWith('/assets/fonts.css') then
+  begin
+    Resp.Headers.Add('Content-Type', 'text/css');
+    Resp.Body := TEncoding.UTF8.GetBytes('@font-face { font-family: Fixture; src: url(test-font.ttf); }');
+    Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Resp));
+  end;
+  if UrlStr.EndsWith('/assets/imports.css') or UrlStr.EndsWith('/assets/nested/definitions.css') then
+  begin
+    Resp.Headers.Add('Content-Type', 'text/css');
+    if UrlStr.EndsWith('/assets/imports.css') then
+      Body := '@import url(nested/definitions.css);'
+    else
+      Body := '@font-face { font-family: Fixture; src: url(invalid.ttf), url(import-font.ttf); }';
+    Resp.Body := TEncoding.UTF8.GetBytes(Body);
+    Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Resp));
+  end;
   if UrlStr.EndsWith('/guide/index.html') then
     Body := '<!doctype html><title>Guide</title><base href="/manual/">' +
       '<link rel="stylesheet" href="guide.css"><div class="main">' + sLineBreak +
@@ -356,6 +423,146 @@ begin
   finally
     Legacy.Free;
     Browser.Free;
+  end;
+end;
+
+procedure CheckContextualWrap;
+const
+  WideText = #$4E00#$4E8C;
+
+  function TextBox(ABox: TGpBox; ANode: TGpNode): TGpBox;
+  begin
+    if ABox.SourceNode = ANode then Exit(ABox);
+    for var I := 0 to ABox.ChildCount - 1 do
+    begin
+      Result := TextBox(ABox.Child(I), ANode);
+      if Result <> nil then Exit;
+    end;
+    Result := nil;
+  end;
+
+begin
+  var Shaper: IGpPositionedTextShaper := TContextShaper.Create;
+  var Fonts := TGpPositionedFontOverride.Some(
+    function(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper
+    begin
+      Result := Shaper;
+    end);
+  var Doc := TGpDocument.Parse('<body lang="ja" style="margin:0"><div id="sample">' + WideText + '</div>');
+  var Viewport := TGpViewport.Create(100, 100, Fonts);
+  try
+    Viewport.AttachToDocument(Doc);
+    var Sample := Doc.GetElementById('sample');
+    var Box := TextBox(Viewport.RootBox, Sample.FirstChild);
+    Check((Box <> nil) and (Box.TextFragmentCount = 1), 'unbroken unsafe boundary stays in one shaped fragment');
+    Check((Box.TextFragment(0).Positioned.Run.Glyphs[0].Id = 7) and
+      (Box.TextFragment(0).Positioned.Run.Glyphs[1].Id = 6), 'unbroken glyphs retain context and inherited language');
+    Sample.SetAttribute('style', 'width:25px');
+    Box := TextBox(Viewport.RootBox, Sample.FirstChild);
+    Check((Box <> nil) and (Box.TextFragmentCount = 2), 'a legal unsafe boundary wraps');
+    Check((Box.TextFragment(0).Positioned.Run.Glyphs[0].Id = 5) and
+      (Box.TextFragment(1).Positioned.Run.Glyphs[0].Id = 5), 'both sides reshape without context across the line');
+    Check(Box.TextFragment(1).Rect.Top > Box.TextFragment(0).Rect.Top, 'reshaped pieces use separate lines');
+  finally
+    Viewport.Free;
+    Doc.Free;
+  end;
+end;
+
+procedure CheckClusterFallback;
+begin
+  var PrimaryObject := TContextShaper.Create;
+  PrimaryObject.OmitCombiningMark := True;
+  var Primary: IGpPositionedTextShaper := PrimaryObject;
+  var Secondary: IGpPositionedTextShaper := TContextShaper.Create;
+  var Fonts := TGpPositionedFontOverride.Some(
+    function(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper
+    begin
+      if AFamily = 'Test Primary' then Result := Primary else Result := Secondary;
+    end);
+  TGpTextEngine.WithPositionedFontOverride(Fonts,
+    procedure
+    begin
+      var Font := Default(TGpFontRequest);
+      Font.Families := ['Test Primary', 'Test Secondary'];
+      Font.SizePx := 20;
+      var Request := Default(TGpPositionedTextRequest);
+      Request.Text := 'BA' + #$0301 + 'C';
+      Request.TextLength := Length(Request.Text);
+      Request.Direction := gtdLeftToRight;
+      var Items := TGpTextEngine.Shared.ItemizePositioned(Font, Request);
+      Check(Length(Items) = 3, 'only the unsupported grapheme changes face');
+      Check((Items[0].Shaper = Primary) and (Items[2].Shaper = Primary) and
+        (Items[1].Shaper = Secondary) and (Items[1].Run.TextStart = 1) and (Items[1].Run.TextLength = 2),
+        'base and combining mark fall back together');
+      Request.Text := 'A' + #$03A9 + 'B';
+      Request.TextLength := Length(Request.Text);
+      Items := TGpTextEngine.Shared.ItemizePositioned(Font, Request);
+      Check((Length(Items) = 3) and (Items[0].Request.Script = $4C61746E) and
+        (Items[1].Request.Script = $4772656B) and (Items[2].Request.Script = $4C61746E),
+        'Latin and Greek form distinct script runs even with the same face and direction');
+    end);
+end;
+
+procedure CheckStylesheetFonts;
+const
+  Markup = '<body style="font:30px Fixture, Arial"><span>ffi</span>';
+  BaseUrl = 'http://example.test/page.html';
+
+  function FixtureText(const AList: TGpDisplayList): TGpRenderItem;
+  begin
+    for var Item in AList.Items do
+      if (Item.PositionedRun.Face <> nil) and (Item.PositionedRun.Text = 'ffi') then
+        Exit(Item);
+    Check(False, 'fixture text is positioned');
+    Result := Default(TGpRenderItem);
+  end;
+
+begin
+  var Loader := TGpLoader.Create(MockFactory);
+  var Browser := TGpBrowser.Create(Loader, 300, 100);
+  try
+    Check(Browser.TextShaping = gpTextHarfBuzz, 'B3.2 uses the pinned HarfBuzz DLL');
+    Check(Browser.LoadHTML(Markup, BaseUrl), 'load before font registration');
+    var Original := FixtureText(Browser.BuildDisplayList);
+    Browser.InsertCSS('@font-face { font-family: Fixture; src: url(/assets/test-font.ttf); }');
+    var Loaded := FixtureText(Browser.BuildDisplayList);
+    Check(Original.PositionedRun.Face <> Loaded.PositionedRun.Face, 'stylesheet font load updates the face');
+    Check(Abs(Original.Rect.Width - Loaded.Rect.Width) > 0.1, 'stylesheet font load updates layout geometry');
+    Check(Browser.LoadHTML('<link rel="stylesheet" href="/assets/fonts.css">' + Markup, BaseUrl),
+      'load linked stylesheet with relative font URL');
+    var Linked := FixtureText(Browser.BuildDisplayList);
+    Check(Abs(Linked.Rect.Width - Loaded.Rect.Width) < 0.01, 'relative src resolves against the linked sheet');
+    Check(Browser.LoadHTML('<link rel="stylesheet" href="/assets/imports.css">' + Markup, BaseUrl),
+      'load imported stylesheet with relative font URL');
+    var Imported := FixtureText(Browser.BuildDisplayList);
+    Check(Abs(Imported.Rect.Width - Loaded.Rect.Width) < 0.01,
+      'imported sheet keeps its own base and tries the next font source');
+    Check(Browser.LoadHTML(Markup, BaseUrl), 'navigate to document without the font');
+    Check(FixtureText(Browser.BuildDisplayList).PositionedRun.Face = Original.PositionedRun.Face,
+      'stylesheet fonts stay in the document that loaded them');
+
+    Check(Browser.LoadHTML('<body style="font:30px Fixture, Arial"><style>' +
+      '@font-face { font-family: Fixture; src: url(/assets/test-font.ttf); }</style>' +
+      'f' + #$03A9 + 'i' + #$DBFF#$DFFF + 'l', BaseUrl), 'load mixed script and missing cluster');
+    var Found: set of 0..4 := [];
+    for var Item in Browser.BuildDisplayList.Items do
+      if Item.PositionedRun.Face <> nil then
+      begin
+        var Run := Item.PositionedRun;
+        var Text := Copy(Run.Text, Run.TextStart + 1, Run.TextLength);
+        if (Text = 'f') and (Run.Face <> Original.PositionedRun.Face) then Include(Found, 0);
+        if (Text = #$03A9) and (Run.Face = Original.PositionedRun.Face) then Include(Found, 1);
+        if (Text = 'i') and (Run.Face <> Original.PositionedRun.Face) then Include(Found, 2);
+        if (Text = 'l') and (Run.Face <> Original.PositionedRun.Face) then Include(Found, 4);
+      end
+      else if Item.Text = #$DBFF#$DFFF then
+        Include(Found, 3);
+    Check(Found = [0..4], 'mixed scripts itemize within one bidi span with GDI only for the missing cluster');
+    Writeln('B3.2 PASS');
+  finally
+    Browser.Free;
+    Loader.Free;
   end;
 end;
 
@@ -1049,11 +1256,18 @@ var
 begin
   ReportMemoryLeaksOnShutdown := True;
   TGpImageDecoder.Sink := nil; // keep the core decoder for the existing browser image checks
+  if ParamStr(1) = '--b32' then
+  begin
+    CheckStylesheetFonts;
+    Exit;
+  end;
   if ParamStr(1) = '--b31' then
   begin
     CheckTextShaping(ParamStr(2));
     Exit;
   end;
+  CheckContextualWrap;
+  CheckClusterFallback;
   CheckProportionalText;
   LoadCount := 0;
   ReadyCount := 0;

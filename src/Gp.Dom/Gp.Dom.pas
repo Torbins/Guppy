@@ -1083,7 +1083,7 @@ type
   TGpElement = class(TGpNode)
   private
     FStyleDecl: TGpCSSStyleDeclaration;
-    FSheetText: string; // loaded <link rel=stylesheet> CSS text (50)
+    FSheetText, FSheetUrl: string;
     FHasSheetText: Boolean;
     FRetainedAttrs: TArray<TGpAttr>; // detached, exposed Attrs owned by this element (ADR-0007)
     FClassListObj: TGpDOMTokenList; // owned; bound to this element (29.b)
@@ -2415,7 +2415,7 @@ function GpExecuteDocumentScript(ADocument: TGpDocument; const ASource, ABaseUrl
 // @import resolver setter (the ImportResolver property is the read side).
 procedure GpSetDocumentImportResolver(ADocument: TGpDocument; const AResolver: TGpImportResolver);
 // Loaded <link rel=stylesheet> text storage (50), read by EnsureStyleSheets.
-procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
+procedure GpSetElementSheetText(AElement: TGpElement; const AText: string; const AUrl: string = '');
 function GpElementSheetText(AElement: TGpElement): string;
 function GpElementSheetLoaded(AElement: TGpElement): Boolean;
 function GpSvgHref(const AElement: TGpElement): string;
@@ -8750,7 +8750,7 @@ begin
       begin
         Found := True;
         Sheet := TGpCssStyleSheet(FCachedSheets[I]);
-        if FCachedSheetSources[I] <> Source then
+        if (FCachedSheetSources[I] <> Source) or (Sheet.Href <> E.FSheetUrl) then
         begin
           Sheet.ReplaceSync(Source);
           SourceChanged := True;
@@ -8759,6 +8759,7 @@ begin
       end;
     if not Found then
       Sheet := TGpCss.ParseStyleSheet(Source);
+    Sheet.Href := E.FSheetUrl;
     // Resolve @import (30.b) on creation and after text-driven re-parse.
     if Assigned(FImportResolver) and (SourceChanged or not Found) then
     begin
@@ -8771,7 +8772,9 @@ begin
           Result.Ok := R.Ok;
           Result.Text := R.Text;
         end;
-      TGpCss.ResolveImports(Sheet, BaseURI, LoadFunc);
+      var SheetBase := Sheet.Href;
+      if SheetBase = '' then SheetBase := BaseURI;
+      TGpCss.ResolveImports(Sheet, SheetBase, LoadFunc);
     end;
     SetLength(NewElements, System.Length(NewElements) + 1);
     SetLength(NewSheets, System.Length(NewSheets) + 1);
@@ -10490,13 +10493,14 @@ begin
     ADocument.FImportResolver := AResolver;
 end;
 
-procedure GpSetElementSheetText(AElement: TGpElement; const AText: string);
+procedure GpSetElementSheetText(AElement: TGpElement; const AText: string; const AUrl: string);
 begin
   if AElement <> nil then
   begin
-    if not AElement.FHasSheetText or (AElement.FSheetText <> AText) then
+    if not AElement.FHasSheetText or (AElement.FSheetText <> AText) or (AElement.FSheetUrl <> AUrl) then
       BumpMutation;
     AElement.FSheetText := AText;
+    AElement.FSheetUrl := AUrl;
     AElement.FHasSheetText := True;
   end;
 end;

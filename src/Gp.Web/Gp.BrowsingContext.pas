@@ -173,6 +173,7 @@ type
       FFrameOwner: TGpDocument;      // owned by the parent's history
       FFrameViewport: TGpViewport;   // owned, created when the frame is displayed
       FPositionedFontOverride: TGpPositionedFontOverride;
+      FOpenFont: TGpMemoryFontOpener;
       FOnFrameChange: TGpFrameChangeEvent;
       FSandbox: string;              // raw sandbox attribute; enforcement is 57
       FDataNavigationAllowed: Boolean;
@@ -238,7 +239,7 @@ type
       loader is borrowed (children/popups share it and never free it). }
     constructor Create(const ALoader: TGpLoader = nil); overload;
     constructor Create(const ALoader: TGpLoader;
-      const APositionedFonts: TGpPositionedFontOverride); overload;
+      const APositionedFonts: TGpPositionedFontOverride; const AOpenFont: TGpMemoryFontOpener = nil); overload;
     destructor Destroy; override;
     { Full navigation. AUrl is resolved against the current URL; the
       target (options) context then loads it. On failure the current
@@ -287,6 +288,7 @@ type
     procedure SyncFrames;
     function FrameViewport(AWidth, AHeight: Double): TGpViewport;
     procedure RefreshSvgResources(ADocument: TGpDocument);
+    function LoadStyleFont(ADocument: TGpDocument; const AUrl: string): TBytes;
     property OnFrameChange: TGpFrameChangeEvent read FOnFrameChange write FOnFrameChange;
     function OriginString: string;
     { True when both origins are non-opaque and equal; opaque origins are
@@ -424,7 +426,7 @@ begin
 end;
 
 constructor TGpBrowsingContext.Create(const ALoader: TGpLoader;
-  const APositionedFonts: TGpPositionedFontOverride);
+  const APositionedFonts: TGpPositionedFontOverride; const AOpenFont: TGpMemoryFontOpener);
 var
   Doc: TGpDocument;
   E: TEntry;
@@ -432,6 +434,7 @@ begin
   inherited Create;
   FChildren := TList<TGpBrowsingContext>.Create;
   FPositionedFontOverride := APositionedFonts;
+  FOpenFont := AOpenFont;
   FSpawned := TList<TGpBrowsingContext>.Create;
   FEntries := TList<TEntry>.Create;
   FIndex := -1;
@@ -739,8 +742,9 @@ function TGpBrowsingContext.FrameViewport(AWidth, AHeight: Double): TGpViewport;
 begin
   if FFrameViewport = nil then
   begin
-    FFrameViewport := TGpViewport.Create(AWidth, AHeight, Top.FPositionedFontOverride);
+    FFrameViewport := TGpViewport.Create(AWidth, AHeight, Top.FPositionedFontOverride, Top.FOpenFont);
     FFrameViewport.BeforeLayout := RefreshSvgResources;
+    FFrameViewport.LoadFont := LoadStyleFont;
     GetWindow.Viewport := FFrameViewport;
     FFrameViewport.AttachToDocument(GetDocument, True);
   end
@@ -1064,10 +1068,14 @@ begin
       Continue;
     Txt := '';
     var Res := AFetch.Load(Href);
+    var SheetUrl := Href;
     if Res.IsOk then
+    begin
       Res.Value.TryDecodeText(Txt);
+      if Res.Value.FinalUrl.IsValid then SheetUrl := Res.Value.FinalUrl.Serialize;
+    end;
     // Mark loaded even on failure (empty sheet; no retry in this load).
-    GpSetElementSheetText(El, Txt);
+    GpSetElementSheetText(El, Txt, SheetUrl);
   end;
   // Force <style> and <link> sheet creation incl. @import resolution.
   for var El in PipelineElements(ADocument, 'style') do
@@ -1120,6 +1128,28 @@ begin
   TGpSvgResourceLoader.LoadReferences(ADocument, FLoader, StoreImageResponse);
   FSvgResourceDocument := ADocument;
   FSvgResourceSerial := GpDomMutationSerial;
+end;
+
+function TGpBrowsingContext.LoadStyleFont(ADocument: TGpDocument; const AUrl: string): TBytes;
+var
+  Url, DocumentUrl: TGpUrl;
+
+  function Allowed(const ATarget: TGpUrl): Boolean;
+  begin
+    if ATarget.IsData then Exit(True);
+    if ATarget.SchemeKind = gpUrlSchemeFile then
+      Exit(DocumentUrl.SchemeKind = gpUrlSchemeFile); // the loader still enforces its file roots
+    Result := (ATarget.SchemeKind in [gpUrlSchemeHttp, gpUrlSchemeHttps]) and
+      IsSameOrigin(Origin, ATarget.Origin);
+  end;
+
+begin
+  Result := nil;
+  if (ADocument <> GetDocument) or not TGpUrl.TryParse(AUrl, Url) or
+    not TGpUrl.TryParse(ADocument.URL, DocumentUrl) or not Allowed(Url) then Exit;
+  var Loaded := FLoader.Load(AUrl);
+  if Loaded.IsOk and (Loaded.Value.StatusCode div 100 = 2) and Allowed(Loaded.Value.FinalUrl) then
+    Result := Loaded.Value.Body;
 end;
 
 procedure TGpBrowsingContext.LoadImages(ADocument: TGpDocument; AFetch: TResourceFetch);
@@ -1777,7 +1807,7 @@ end;
 function TGpBrowsingContext.Spawn(const AName: string;
   AOpener: TGpBrowsingContext): TGpBrowsingContext;
 begin
-  Result := TGpBrowsingContext.Create(FLoader, Top.FPositionedFontOverride);
+  Result := TGpBrowsingContext.Create(FLoader, Top.FPositionedFontOverride, Top.FOpenFont);
   Result.FName := AName;
   Result.FOpener := AOpener;
   if AOpener <> nil then

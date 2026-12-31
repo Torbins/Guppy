@@ -1956,8 +1956,33 @@ function TGpUnicodeCCC(const ACodePoint: Cardinal): Byte; inline;
 function TGpUnicodeIsDefaultIgnorable(const ACodePoint: Cardinal): Boolean;
 function TGpUnicodeIsIdStart(const ACodePoint: Cardinal): Boolean;
 function TGpUnicodeIsIdContinue(const ACodePoint: Cardinal): Boolean;
+function TGpUnicodeScriptTag(const ACodePoint: Cardinal): UInt32;
 
 implementation
+
+type
+  TUnicodeScriptRange = record
+    First, Last, Tag: UInt32;
+  end;
+
+{$I Gp.UnicodeScripts.inc}
+
+function TGpUnicodeScriptTag(const ACodePoint: Cardinal): UInt32;
+begin
+  var Low := 0;
+  var High := System.High(UnicodeScripts);
+  while Low <= High do
+  begin
+    var Middle := (Low + High) shr 1;
+    if ACodePoint < UnicodeScripts[Middle].First then
+      High := Middle - 1
+    else if ACodePoint > UnicodeScripts[Middle].Last then
+      Low := Middle + 1
+    else
+      Exit(UnicodeScripts[Middle].Tag);
+  end;
+  Result := 0;
+end;
 
 function TGpUnicodeCCC(const ACodePoint: Cardinal): Byte;
 var
