@@ -17,7 +17,7 @@ blocks count, and only under the headings `## Imported`, `## W<n> …`,
 - the `Imported` list differs from the `.webidl` files present in `webidl/`;
 - `firefox/dom/webidl` is present and a file there is unclassified, or a
   name here has no upstream file (skipped with a `SKIP` line when the
-  ignored `firefox/` checkout is absent);
+  optional `firefox/` submodule is absent);
 - an imported file does not parse, an imported interface has no Delphi
   type, or a web-exposed attribute/operation of it (own, partial, or from an
   imported `includes` mixin) is missing from that type's RTTI.

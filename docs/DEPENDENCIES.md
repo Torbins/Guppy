@@ -3,7 +3,7 @@
 ## Current tracked source
 
 - Guppy itself: MPL-2.0; no third-party source incorporated in initial skeleton.
-- `firefox/`: ignored read-only Gecko reference; not linked; not distributed; not required at build time.
+- `firefox/`: optional read-only Gecko source submodule pinned to a public revision in [Mozilla's GitHub mirror](https://github.com/mozilla-firefox/firefox); not linked, distributed with Guppy, or required at build time.
 - `llvm-project/`: ignored upstream LLVM source checkout for optional LLVM 24 JIT; not linked as source from `firefox`; not edited; not required unless LLVM JIT is enabled. Build separately from pinned source.
 
 ## Always-required runtime baseline

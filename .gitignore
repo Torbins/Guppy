@@ -1,5 +1,4 @@
-# Upstream checkouts (separate git repositories)
-/firefox/
+# Optional upstream LLVM checkout
 /llvm-project/
 
 # Delphi build artifacts

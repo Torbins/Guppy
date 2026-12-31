@@ -9,7 +9,7 @@ The product is **Guppy**, a **Delphi-native web engine**. The `Gp` unit/type pre
 - Keep new work outside `firefox/`.
 - Do not edit `firefox/`. If upstream changes are ever required, stop and ask; also read `firefox/AGENTS.md` and relevant nested `AGENTS.md`.
 - Source under `src/`, packages under `packages/`, tests under `tests/`, samples under `samples/`, docs under `docs/`.
-- `firefox/` is an ignored upstream checkout.
+- `firefox/` is an optional upstream submodule pinned by this repository.
 
 ## Language rules
 

@@ -10,7 +10,7 @@ No Gecko or SpiderMonkey runtime is linked or distributed.
 No LLVM runtime artifact is committed. ADR-0004 approves optional source-built LLVM 24 `LLVM-C.dll` as a non-Gecko JIT backend; a product shipping LLVM must include LLVM's Apache-2.0 WITH LLVM-exception notice, third-party notices, and matching runtime requirements. No LLVM source is copied into Guppy.
 
 Firefox Gecko source reference:
-- `firefox/` is an ignored upstream checkout, not part of Guppy commits, not distributed, not linked, and not required at build time.
+- `firefox/` is an optional upstream source submodule. Guppy commits record the pinned revision; they do not include Firefox source files. Firefox is not distributed with or linked into Guppy and is not required at build time.
 - Gecko upstream is Mozilla Public License 2.0; see `firefox/toolkit/content/license.html`, `firefox/third_party`, and per-file headers.
 - When Guppy copies or adapts Gecko files, tests, data, or algorithms, preserve upstream copyright + MPL-2.0 notices, mark modifications, and add attribution below.
 - `firefox/third_party` components have their own licenses; verify before copying.

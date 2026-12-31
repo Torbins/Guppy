@@ -6,7 +6,7 @@
 # No -U search path: each test must name its units, so a missing unit fails.
 # Every *.dcu/*.dcp in the repo tree (and this run's OutDir) is deleted
 # before anything is built, so stale IDE/manual-build artifacts can never
-# poison a run; the ignored upstream firefox/ checkout and .git are never
+# poison a run; the upstream firefox/ submodule and .git are never
 # touched.
 # Exit code 0 only if every package builds, every test builds, exits 0,
 # prints no FAIL line, and reports no memory leak.
@@ -94,7 +94,7 @@ function Invoke-Check([string]$Check, [string[]]$CheckArgs) {
 # ************************************************************************
 function Clear-StaleDcus([string]$Path) {
   # Delete every *.dcu/*.dcp under $Path (recursive), skipping .git and the
-  # ignored upstream firefox/ checkout. Old compiled units left by IDE or
+  # upstream firefox/ submodule. Old compiled units left by IDE or
   # manual builds must never be able to poison a test run.
   $stack = New-Object System.Collections.Generic.Stack[string]
   $stack.Push($Path)

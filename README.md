@@ -32,7 +32,20 @@ Web-platform support remains partial. See [current progress](docs/PROGRESS.md) f
 - No C++ shim.
 - No C++ JavaScript engine. Optional source-built **LLVM 24** `LLVM-C` native JIT backend for `Gp.Js` is approved (`docs/adr/0004-llvm-24-optional-jit-backend.md`, `docs/LLVM-JIT.md`); it does not replace Pascal `Gp.Js`, does not link Gecko/SpiderMonkey, and pure-Pascal interpreter remains correctness fallback.
 - No requirement to build the Firefox tree in `firefox/`.
-- `firefox/` is upstream source reference and is ignored by this repo (`.gitignore`).
+
+## Firefox reference checkout
+
+An ordinary Guppy clone is sufficient to build the engine. To populate the
+pinned Firefox source for reference or Firefox-backed conformance tests, run
+this from the Guppy repository root:
+
+```sh
+git submodule update --init --depth 1 -- firefox
+```
+
+Omit `--depth 1` on first initialization if you also need upstream history.
+GitHub source archives do not include submodule contents; use a Git clone
+when you need the reference checkout.
 
 ## Layout
 
@@ -49,7 +62,7 @@ Guppy/
 ├─ tools/           Pascal/Python generators, checkers (empty skeleton)
 ├─ webidl/          WebIDL references / Pascal API design notes
 ├─ resources/       images, fonts, UA stylesheet, test pages
-└─ firefox/         upstream Gecko source checkout (ignored)
+└─ firefox/         upstream Gecko source submodule (optional)
 ```
 
 ## Targets

@@ -14,7 +14,7 @@ No C++ shim is added. The `llvm-c` C API is called directly from Delphi. `LLVM-C
 
 ## Firefox Gecko source reference
 
-`firefox/` is an upstream checkout and is ignored by this repository. Gecko is **Mozilla Public License 2.0 (MPL-2.0)**. See `firefox/LICENSE`, `firefox/third_party`, and per-file headers.
+`firefox/` is a pinned upstream submodule. Gecko is **Mozilla Public License 2.0 (MPL-2.0)**. See `firefox/LICENSE`, `firefox/third_party`, and per-file headers.
 
 If you copy or adapt Gecko code/tests/data:
 

@@ -1,6 +1,6 @@
 # Borrowing from Firefox Gecko (source only)
 
-`firefox/` is an upstream checkout, ignored by this repository. **Use it as a reference; do not link it; do not edit it.**
+`firefox/` is a pinned upstream submodule. **Use it as a reference; do not link it; do not edit it.**
 
 ## Allowed
 
