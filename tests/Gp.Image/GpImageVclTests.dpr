@@ -259,6 +259,7 @@ begin
     TFile.WriteAllText(FileName, Svg, TEncoding.UTF8);
     Picture.LoadFromFile(FileName);
     Check(Picture.Graphic is TGpSvgGraphic, 'VCL opens registered SVG file');
+    Check(Picture.Graphic.SupportsPartialTransparency, 'VCL SVG advertises partial transparency');
     Check(Picture.Graphic.Transparent, 'VCL preserves the background behind SVG');
     Bitmap.Assign(Picture.Graphic);
     Check((Bitmap.Width = 256) and (Bitmap.Height = 256), 'VCL SVG default raster size');

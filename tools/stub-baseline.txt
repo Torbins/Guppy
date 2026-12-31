@@ -7,6 +7,7 @@
 # its scanner was not committed, so the delta is not fully reconstructable;
 # the initial entries were verified by -SelfTest and spot checks.
 # Eight constant object dispatch methods from 65.l and 65.o are recorded as intentional behavior.
+# Three SVG codec overrides from 39.c are recorded as intentional behavior (rendering A1.1).
 # Rules: a stub not listed here fails tools/check-stubs.ps1 (no new silent
 # stubs); fixing a stub removes its line in the same commit; the total
 # ratchets down only.
@@ -267,6 +268,9 @@ src/Gp.Js/Gp.Js.Objects.pas|CONST-RETURN|TGpJsObject.HasOrdinaryPrototype|65.l (
 src/Gp.Js/Gp.Js.Objects.pas|COMMENT-ONLY|TGpJsInternalData.ClearGCRefs|64.g
 src/Gp.Layout/Gp.Viewport.pas|CONST-RETURN|TGpScreenOrientation.Lock|W7
 src/Gp.Layout/Gp.Viewport.pas|COMMENT-ONLY|TGpScreenOrientation.Unlock|W7
+src/Gp.RendererSoft/Gp.Svg.Image.Fmx.pas|CONST-RETURN|TGpSvgBitmapCodec.SaveToFile|39.c (required override for a load-only codec)
+src/Gp.RendererSoft/Gp.Svg.Image.Fmx.pas|CONST-RETURN|TGpSvgBitmapCodec.SaveToStream|39.c (required override for a load-only codec)
+src/Gp.RendererSoft/Gp.Svg.Image.Vcl.pas|CONST-RETURN|TGpSvgGraphic.GetSupportsPartialTransparency|39.c (advertises premultiplied-alpha drawing)
 src/Gp.Web/Gp.Window.pas|EMPTY|TGpExternal.AddSearchProvider|deferred
 src/Gp.Web/Gp.Window.pas|CONST-RETURN|TGpExternal.IsSearchProviderInstalled|deferred
 src/Gp.Web/Gp.Window.pas|EMPTY|TGpNavigateEvent.Scroll|W7

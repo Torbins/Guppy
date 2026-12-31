@@ -20,6 +20,7 @@ type
       const UseEmbedded: Boolean; const ABitmap: TBitmapSurface): Boolean; override;
     function LoadFromStream(const AStream: TStream; const ABitmap: TBitmapSurface;
       const AMaxSizeLimit: Cardinal = 0): Boolean; override;
+    // Required by TCustomBitmapCodec even when registered as load-only.
     function SaveToFile(const AFileName: string; const ABitmap: TBitmapSurface;
       const ASaveParams: PBitmapCodecSaveParams = nil): Boolean; override;
     function SaveToStream(const AStream: TStream; const ABitmap: TBitmapSurface;

@@ -277,6 +277,19 @@ begin
     Stream.Position := 0;
     Check(not GpLoadSvgBitmap(Stream, Bitmap) and (Stream.Position = 0) and (Bitmap.Width = 60),
       'FMX rejects invalid SVG and keeps the destination');
+
+    var Codec := TGpSvgBitmapCodec.Create;
+    try
+      Check(not Codec.SaveToFile(FileName, Surface), 'FMX SVG codec rejects file export');
+      Check(not Codec.SaveToStream(Stream, Surface, '.svg'), 'FMX SVG codec rejects stream export');
+    finally
+      Codec.Free;
+    end;
+    Check(not TBitmapCodecManager.SaveToFile(FileName, Surface), 'FMX registers SVG as load-only for files');
+    Check(not TBitmapCodecManager.SaveToStream(Stream, Surface, '.svg'), 'FMX registers SVG as load-only for streams');
+    Check(TFile.ReadAllText(FileName, TEncoding.UTF8) = Svg, 'FMX rejected SVG export leaves the file intact');
+    Check((Stream.DataString = 'prefix' + Svg) and (Stream.Position = 0),
+      'FMX rejected SVG export leaves stream contents and position intact');
   finally
     Stream.Free;
     Surface.Free;
