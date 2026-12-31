@@ -10,7 +10,7 @@ program GpRenderTilesTests;
 {$INLINE ON}
 
 uses
-  System.SysUtils, System.Diagnostics, System.IOUtils,
+  System.SysUtils, System.Diagnostics, System.IOUtils, System.Math,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
@@ -71,6 +71,7 @@ uses
   Gp.Svg.Paint in '..\..\src\Gp.Render\Gp.Svg.Paint.pas',
   Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Render.Scene in '..\..\src\Gp.Render\Gp.Render.Scene.pas',
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
@@ -107,6 +108,32 @@ begin
      AIterations], TFormatSettings.Invariant));
 end;
 
+function CaptureScene(const AName: string; const AList: TGpDisplayList;
+  AWidth, AHeight: Integer; const AClear: TGpRgba): TGpRenderScene;
+begin
+  var Captured := TGpRenderScene.Capture(AList, AWidth, AHeight, AClear);
+  if Captured.IsError then
+    Check(False, Format('%s scene capture: issue %d at item %d',
+      [AName, Ord(Captured.Error.Code), Captured.Error.ItemIndex]));
+  Result := Captured.Value;
+end;
+
+function ReplayScene(const AScene: TGpRenderScene): TGpCanvas;
+begin
+  // Reuse the software painter for A2; A3 will replay the encoded batch.
+  var Items: TArray<TGpRenderItem>;
+  SetLength(Items, AScene.DrawCount);
+  for var I := 0 to High(Items) do
+  begin
+    var Draw := AScene.DrawAt(I);
+    var Color := Draw.Color;
+    Items[I] := TGpRenderItem.CreateBackground(gpBoxBlock, Draw.Bounds, '',
+      Format('#%.2x%.2x%.2x%.2x', [Color.R, Color.G, Color.B, Color.A]));
+  end;
+  Result := TGpRendererSoft.Render(TGpDisplayList.FromItems(Items),
+    AScene.Width, AScene.Height, AScene.ClearColor);
+end;
+
 procedure CheckReplay(const AName: string; const AList: TGpDisplayList;
   AWidth, AHeight: Integer; const AClear: TGpRgba; const AExpected: TExpectedPixel);
 const
@@ -119,7 +146,10 @@ begin
   Timer.Stop;
   ReportTime(AName + ' software replay', Timer, Iterations);
 
+  var SceneCanvas := ReplayScene(CaptureScene(AName, AList, AWidth, AHeight, AClear));
   Check((Canvas.Width = AWidth) and (Canvas.Height = AHeight), AName + ' dimensions');
+  Check((SceneCanvas.Width = AWidth) and (SceneCanvas.Height = AHeight),
+    AName + ' snapshot dimensions');
   for var Y := 0 to AHeight - 1 do
     for var X := 0 to AWidth - 1 do
     begin
@@ -129,6 +159,10 @@ begin
          (Actual.B <> Expected.B) or (Actual.A <> Expected.A) then
         Check(False, Format('%s pixel (%d,%d): expected %s, got %s',
           [AName, X, Y, RgbaText(Expected), RgbaText(Actual)]));
+      var Captured := SceneCanvas.Pixel(X, Y);
+      if Captured <> Expected then
+        Check(False, Format('%s snapshot pixel (%d,%d): expected %s, got %s',
+          [AName, X, Y, RgbaText(Expected), RgbaText(Captured)]));
     end;
 end;
 
@@ -285,6 +319,107 @@ begin
     end);
 end;
 
+procedure TestSnapshotOwnership;
+begin
+  var ClipItem := Clip(0, 0, 3, 3);
+  SetLength(ClipItem.CornerRadius, 8);
+  var List := TGpDisplayList.FromItems([ClipItem, Fill('#ff0000', 0, 0, 4, 4),
+    TGpRenderItem.CreateClipEnd, Fill('#0000ff', 2, 2, 2, 2)]);
+  var Scene := CaptureScene('snapshot ownership', List, 4, 4, Transparent);
+  Check(Scene.DrawCount = 2, 'snapshot stores two fills');
+  var Before := ReplayScene(Scene);
+  Check((Before.Pixel(1, 1) = TGpRgba.Create(255, 0, 0)) and
+    (Before.Pixel(2, 2) = TGpRgba.Create(0, 0, 255)) and (Before.Pixel(3, 0) = Transparent),
+    'snapshot applies clip before restoring it for the next fill');
+
+  var SourceItems := List.Items;
+  ClipItem.CornerRadius[0] := 2;
+  Check(SourceItems[0].CornerRadius[0] = 2, 'source radius storage was shared');
+  SourceItems[1] := Fill('#00ff00', 0, 0, 1, 1);
+  SourceItems[3].Color := '#ffffff';
+  Check(List.Item(1).Color = '#00ff00', 'source item storage was mutated');
+  List.Clear;
+  SourceItems := nil;
+  ClipItem := Default(TGpRenderItem);
+  var CopyOfScene := Scene;
+  Scene := Default(TGpRenderScene);
+  var Draw := CopyOfScene.DrawAt(0);
+  Draw.Color := TGpRgba.Create(0, 255, 0);
+  Check(Draw.Color <> CopyOfScene.DrawAt(0).Color, 'draw accessor returns a value');
+  var After := ReplayScene(CopyOfScene);
+  for var Y := 0 to 3 do
+    for var X := 0 to 3 do
+      Check(Before.Pixel(X, Y) = After.Pixel(X, Y), 'replay unchanged after source mutation');
+end;
+
+procedure TestClipBounds;
+begin
+  var Scene := CaptureScene('fractional axis clips', TGpDisplayList.FromItems([
+    TGpRenderItem.CreateClip(TGpRectF.Create(15.25, 90, 1.5, 0), [gpScrollHorizontal]),
+    Fill('#ff0000', -2, -2, 35, 35),
+    TGpRenderItem.CreateClip(TGpRectF.Create(90, 16.5, 0, 1.25), [gpScrollVertical]),
+    Fill('#0000ff80', 15.5, 16, 2, 3),
+    TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateClipEnd,
+    Fill('transparent', 0, 0, 33, 33), Fill('white', 35, 35, 1, 1)]),
+    33, 33, Transparent);
+  Check(Scene.DrawCount = 2, 'discard transparent and off-target fills');
+  Check(Scene.DrawAt(0).Bounds = TGpRectF.Create(15.25, 0, 1.5, 33),
+    'horizontal clip constrains only X');
+  Check(Scene.DrawAt(1).Bounds = TGpRectF.Create(15.5, 16.5, 1.25, 1.25),
+    'fractional fill intersects both clip axes in paint order');
+  Check(Scene.DrawAt(1).Color = HalfBlue, 'snapshot retains straight RGBA');
+end;
+
+procedure CheckSceneIssue(const AName: string; const AItems: TArray<TGpRenderItem>;
+  ACode: TGpSceneIssue; AIndex: Integer; AKind: TGpRenderItemKind; AFallback: Boolean;
+  AWidth: Integer = 4);
+begin
+  var Captured := TGpRenderScene.Capture(TGpDisplayList.FromItems(AItems),
+    AWidth, 4, Transparent);
+  Check(Captured.IsError, AName + ' returns no partial scene');
+  var Issue := Captured.Error;
+  Check((Issue.Code = ACode) and (Issue.ItemIndex = AIndex) and
+    ((AIndex < 0) or (Issue.ItemKind = AKind)), AName + ' diagnostic');
+  Check(Issue.RequiresSoftwareFallback = AFallback, AName + ' fallback classification');
+end;
+
+procedure TestSceneDiagnostics;
+begin
+  var Red := Fill('red', 0, 0, 4, 4);
+  var Item := TGpRenderItem.CreateCaret(TGpRectF.Create(10, 10, 1, 1), 'black');
+  CheckSceneIssue('unsupported paint even offscreen', [Red, Item, Red],
+    gpSceneUnsupportedItem, 1, gpRenderCaret, True);
+  CheckSceneIssue('balanced opacity scope', [Red, TGpRenderItem.CreateOpacityGroup(0.5),
+    Clip(0, 0, 4, 4), Red, TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateOpacityEnd],
+    gpSceneUnsupportedItem, 1, gpRenderOpacityGroup, True);
+  Item := Clip(0, 0, 4, 4);
+  Item.HasTransform := True;
+  CheckSceneIssue('transformed clip', [Item, TGpRenderItem.CreateClipEnd],
+    gpSceneUnsupportedTransform, 0, gpRenderClip, True);
+  Item := Red;
+  Item.CornerRadius := [1, 1, 0, 0, 0, 0, 0, 0];
+  CheckSceneIssue('rounded fill', [Item], gpSceneUnsupportedRadius, 0, gpRenderBackground, True);
+  Item := Fill('currentcolor', 0, 0, 4, 4);
+  CheckSceneIssue('unresolved color', [Item], gpSceneUnsupportedColor, 0, gpRenderBackground, True);
+  CheckSceneIssue('clip stack underflow', [TGpRenderItem.CreateClipEnd],
+    gpSceneUnexpectedEnd, 0, gpRenderClipEnd, False);
+  CheckSceneIssue('unclosed clip', [Clip(0, 0, 4, 4), Red],
+    gpSceneUnclosedScope, 0, gpRenderClip, False);
+  CheckSceneIssue('unclosed opacity group', [Red, TGpRenderItem.CreateOpacityGroup(0.5)],
+    gpSceneUnclosedScope, 1, gpRenderOpacityGroup, False);
+  CheckSceneIssue('crossed scopes after unsupported paint', [Clip(0, 0, 4, 4),
+    TGpRenderItem.CreateOpacityGroup(0.5), TGpRenderItem.CreateClipEnd,
+    TGpRenderItem.CreateOpacityEnd], gpSceneMismatchedEnd, 2, gpRenderClipEnd, False);
+  CheckSceneIssue('empty target', [], gpSceneInvalidTarget, -1, gpRenderBoxRect, False, 0);
+  Item := Fill('red', Infinity, 0, 4, 4);
+  CheckSceneIssue('nonfinite origin', [Item], gpSceneInvalidGeometry, 0, gpRenderBackground, False);
+  Item := Fill('red', 0, 0, 4, NaN);
+  CheckSceneIssue('nonfinite extent', [Item], gpSceneInvalidGeometry, 0, gpRenderBackground, False);
+  Item := Fill('red', MaxDouble, 0, MaxDouble, 4);
+  CheckSceneIssue('end coordinate overflow', [Item],
+    gpSceneInvalidGeometry, 0, gpRenderBackground, False);
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   try
@@ -299,6 +434,9 @@ begin
     TestOverlap(17, 15);
     TestOverlap(33, 33);
     TestOverlap(33, 33, True);
+    TestSnapshotOwnership;
+    TestClipBounds;
+    TestSceneDiagnostics;
     Writeln('GpRenderTilesTests PASS');
   except
     on E: Exception do

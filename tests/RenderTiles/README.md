@@ -1,4 +1,4 @@
-# RenderTiles software baseline (A1)
+# RenderTiles software baseline and scene capture (A1/A2)
 
 From the repository root:
 
@@ -41,3 +41,15 @@ Example Win64 baseline (Delphi 37.0, AMD Ryzen 7 9850X3D, default allocator):
 | Alpha-overlap replay, 17 × 15 | 10.447 |
 | Alpha-overlap replay, 33 × 33 | 48.134 |
 | Reversed alpha-overlap replay, 33 × 33 | 66.684 |
+
+## Scene capture (A2)
+
+The same fixtures replay the captured fills through the software painter and
+check against the A1 pixels. The capture tests also mutate the display list
+and its shared radius array, then replay a copy of the snapshot. They check
+ordered bounds for intersecting fractional axis clips and distinguish a
+whole-frame fallback from an invalid target, geometry or scope stack.
+
+Fractional clip tests assert the intersected geometry. The snapshot keeps
+fractional edges for area coverage; the legacy software clip tests pixel
+centers. The encoded-batch interpreter and its pixel comparisons are A3.

@@ -54,6 +54,7 @@ contains
   Gp.Svg.Paint in '..\src\Gp.Render\Gp.Svg.Paint.pas',
   Gp.Svg.Filter in '..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\src\Gp.Render\Gp.Render.pas',
+  Gp.Render.Scene in '..\src\Gp.Render\Gp.Render.Scene.pas',
   Gp.Svg.Raster in '..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
