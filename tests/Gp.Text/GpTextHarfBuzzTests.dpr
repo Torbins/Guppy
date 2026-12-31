@@ -8,6 +8,7 @@ program GpTextHarfBuzzTests;
 
 uses
   System.SysUtils, System.IOUtils, Winapi.Windows, Winapi.D2D1,
+  Gp.Text.Positioned.Tests in 'Gp.Text.Positioned.Tests.pas',
   Gp.HarfBuzz.Api in '..\..\src\Gp.Text\Gp.HarfBuzz.Api.pas',
   Gp.Text.HarfBuzz in '..\..\src\Gp.Text\Gp.Text.HarfBuzz.pas',
   Gp.Text.WinFontFiles in '..\..\src\Gp.Text\Gp.Text.WinFontFiles.pas',
@@ -104,6 +105,8 @@ type
   TInfoAlignment = record Pad: Byte; Value: THbGlyphInfo end;
   TPositionAlignment = record Pad: Byte; Value: THbGlyphPosition end;
   TDrawAlignment = record Pad: Byte; Value: THbDrawState end;
+  TVariationAlignment = record Pad: Byte; Value: THbVariation end;
+  TExtentsAlignment = record Pad: Byte; Value: THbFontExtents end;
 var
   Count: TCount;
   Value: TValue;
@@ -112,6 +115,8 @@ var
   Info: TInfoAlignment;
   Position: TPositionAlignment;
   Draw: TDrawAlignment;
+  Variation: TVariationAlignment;
+  Extents: TExtentsAlignment;
 begin
   var Load := TGpHarfBuzz.Load(AProbePath);
   Check(Load.IsError and (Load.Error.Code = gpHbMissingExport), 'missing export reason');
@@ -136,7 +141,14 @@ begin
       NativeUInt(@Position.Value.Reserved) - NativeUInt(@Position.Value),
       SizeOf(THbDrawState), NativeUInt(@Draw.Value) - NativeUInt(@Draw),
       NativeUInt(@Draw.Value.CurrentY) - NativeUInt(@Draw.Value),
-      NativeUInt(@Draw.Value.Reserved[0]) - NativeUInt(@Draw.Value));
+      NativeUInt(@Draw.Value.Reserved[0]) - NativeUInt(@Draw.Value),
+      SizeOf(THbVariation), NativeUInt(@Variation.Value) - NativeUInt(@Variation),
+      NativeUInt(@Variation.Value.Value) - NativeUInt(@Variation.Value),
+      SizeOf(THbFontExtents), NativeUInt(@Extents.Value) - NativeUInt(@Extents),
+      NativeUInt(@Extents.Value.LineGap) - NativeUInt(@Extents.Value),
+      NativeUInt(@Extents.Value.Reserved[8]) - NativeUInt(@Extents.Value),
+      HbDirectionLtr, HbDirectionRtl, HbDirectionTtb, HbDirectionBtt,
+      HbGlyphFlagUnsafeToBreak, SizeOf(THbLanguage));
     Check(Count() = UInt32(Length(Expected)), 'C ABI value count');
     for var I := 0 to High(Expected) do
       Check(Value(I) = Expected[I], Format('C ABI value %d', [I]));
@@ -280,6 +292,7 @@ begin
     TestAbi(Probe);
     TestNativeFaces(Dll, Fixture);
   end;
+  TestPositionedRuns;
 end;
 
 begin

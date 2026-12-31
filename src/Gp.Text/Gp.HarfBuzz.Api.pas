@@ -13,6 +13,11 @@ const
   GpHarfBuzzMinor = 3;
   GpHarfBuzzMicro = 2;
   HbMemoryModeDuplicate = 0;
+  HbDirectionLtr = 4;
+  HbDirectionRtl = 5;
+  HbDirectionTtb = 6;
+  HbDirectionBtt = 7;
+  HbGlyphFlagUnsafeToBreak = 1;
 
 type
   THbBlob = type Pointer;
@@ -21,10 +26,22 @@ type
   THbBuffer = type Pointer;
   THbDrawFuncs = type Pointer;
   THbBool = type Int32;
+  THbLanguage = type Pointer;
 
   PHbFeature = ^THbFeature;
   THbFeature = record
     Tag, Value, Start, Finish: UInt32;
+  end;
+
+  PHbVariation = ^THbVariation;
+  THbVariation = record
+    Tag: UInt32;
+    Value: Single;
+  end;
+
+  THbFontExtents = record
+    Ascender, Descender, LineGap: Int32;
+    Reserved: array[0..8] of Int32;
   end;
 
   PHbGlyphInfo = ^THbGlyphInfo;
@@ -68,7 +85,11 @@ type
     FaceGetUpem: function(Face: THbFace): UInt32; cdecl;
     FontCreate: function(Face: THbFace): THbFont; cdecl;
     FontDestroy: procedure(Font: THbFont); cdecl;
+    FontGetFace: function(Font: THbFont): THbFace; cdecl;
     FontSetScale: procedure(Font: THbFont; XScale, YScale: Int32); cdecl;
+    FontSetVariations: procedure(Font: THbFont; Variations: PHbVariation; Count: UInt32); cdecl;
+    FontGetExtentsForDirection: procedure(Font: THbFont; Direction: Int32;
+      out Extents: THbFontExtents); cdecl;
     OtFontSetFuncs: procedure(Font: THbFont); cdecl;
     BufferCreate: function: THbBuffer; cdecl;
     BufferDestroy: procedure(Buffer: THbBuffer); cdecl;
@@ -76,10 +97,19 @@ type
     BufferAddUtf16: procedure(Buffer: THbBuffer; Text: PWord; TextLength: Int32;
       ItemOffset: UInt32; ItemLength: Int32); cdecl;
     BufferGuessSegmentProperties: procedure(Buffer: THbBuffer); cdecl;
+    BufferSetDirection: procedure(Buffer: THbBuffer; Direction: Int32); cdecl;
+    BufferGetDirection: function(Buffer: THbBuffer): Int32; cdecl;
+    BufferSetScript: procedure(Buffer: THbBuffer; Script: UInt32); cdecl;
+    BufferSetLanguage: procedure(Buffer: THbBuffer; Language: THbLanguage); cdecl;
+    ScriptFromIso15924Tag: function(Tag: UInt32): UInt32; cdecl;
+    LanguageFromString: function(Text: PAnsiChar; Length: Int32): THbLanguage; cdecl;
     BufferGetGlyphInfos: function(Buffer: THbBuffer; out Length: UInt32): PHbGlyphInfo; cdecl;
     BufferGetGlyphPositions: function(Buffer: THbBuffer; out Length: UInt32): PHbGlyphPosition; cdecl;
+    GlyphInfoGetGlyphFlags: function(Info: PHbGlyphInfo): UInt32; cdecl;
     Shape: procedure(Font: THbFont; Buffer: THbBuffer; Features: PHbFeature;
       FeatureCount: UInt32); cdecl;
+    ShapeFull: function(Font: THbFont; Buffer: THbBuffer; Features: PHbFeature;
+      FeatureCount: UInt32; Shapers: PPAnsiChar): THbBool; cdecl;
     DrawFuncsCreate: function: THbDrawFuncs; cdecl;
     DrawFuncsDestroy: procedure(Funcs: THbDrawFuncs); cdecl;
     DrawFuncsSetMoveTo: procedure(Funcs: THbDrawFuncs; Callback: THbDrawPointFunc;

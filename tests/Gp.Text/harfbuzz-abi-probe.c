@@ -13,7 +13,11 @@ static const unsigned values[] = {
   LAYOUT(hb_feature_t, end),
   LAYOUT(hb_glyph_info_t, cluster), offsetof(hb_glyph_info_t, var2),
   LAYOUT(hb_glyph_position_t, x_offset), offsetof(hb_glyph_position_t, var),
-  LAYOUT(hb_draw_state_t, current_y), offsetof(hb_draw_state_t, reserved1)
+  LAYOUT(hb_draw_state_t, current_y), offsetof(hb_draw_state_t, reserved1),
+  LAYOUT(hb_variation_t, value), LAYOUT(hb_font_extents_t, line_gap),
+  offsetof(hb_font_extents_t, reserved1),
+  HB_DIRECTION_LTR, HB_DIRECTION_RTL, HB_DIRECTION_TTB, HB_DIRECTION_BTT,
+  HB_GLYPH_FLAG_UNSAFE_TO_BREAK, sizeof(hb_language_t)
 };
 
 __declspec(dllexport) unsigned gp_hb_abi_count(void)

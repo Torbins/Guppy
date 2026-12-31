@@ -1,6 +1,6 @@
 # Guppy GPU rendering implementation plan
 
-Status: **A1 through A6 and B1 implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
+Status: **A1 through A6 and B1–B2 implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
 
 ## Execution rules
 
@@ -33,8 +33,8 @@ HarfBuzz is the target browser default for shaping, with GDI as the fallback. Th
 | Step | Deliverable | Required evidence |
 | --- | --- | --- |
 | B1 (implemented) | Pin HarfBuzz 12.3.2 with OpenType and drawing APIs enabled. `Gp.Text.HarfBuzz` owns the DLL and memory faces; `Gp.Text.WinFontFiles` resolves installed font bytes and collection indices. | [Required Win64 run](../tests/Gp.Text/README.md#b1-harfbuzz) passed 8/8, including 21 C ABI values, a drawing callback, resource release, missing-library fallback, invalid face indices and shaping after the caller releases the input. |
-| B2 | Add an optional positioned-run interface to `Gp.Text`. Store clusters, offsets, advances, direction, metrics and face identity. | Compare glyph IDs and positions with `hb-shape` from the same build, normalizing scale and cluster units. Include `ffi`, combining accents, Arabic, Devanagari, supplementary characters and a missing glyph. |
-| B3 | Migrate measurement, breaking, hit testing, SVG text and display-list construction to final runs. Add outline callbacks and a CPU mask painter. | Assert identical line breaks, baselines, cluster selections and pen origins across CPU and GPU input. Check mixed RTL/LTR, marks, fallback fonts, text on paths and late font loading. Run existing GDI tests unchanged. |
+| B2 (implemented) | `Gp.Text` defines `IGpPositionedTextShaper` and a run with clusters, offsets, advances, direction, metrics and retained face identity. | The [required Win64 run](../tests/Gp.Text/README.md#b2-positioned-runs) matched `hb-shape` for all 36 glyphs in ten cases, including `ffi`, combining accents, Arabic, Devanagari, supplementary characters and a missing glyph. |
+| B3 | Migrate measurement, breaking, hit testing, SVG text and display-list construction to final runs. Build logical cluster maps for these consumers; add outline callbacks and a CPU mask painter. | Assert identical line breaks, baselines, cluster selections and pen origins across CPU and GPU input. Check mixed RTL/LTR, marks, fallback fonts, text on paths and late font loading. Run existing GDI tests unchanged. |
 | B3.1 | After B3, make HarfBuzz the default browser shaping path using the trusted application DLL path. Fall back to GDI when the DLL is missing or incompatible or a face is unsupported; keep an explicit GDI selection. | On the normal browser path, assert selection of HarfBuzz with the pinned DLL, the reported reason and GDI output without it, and GDI output when explicitly selected. Verify that CPU and GPU rendering use the same shaping selection. |
 | B4 | Upload grayscale glyph masks into a padded atlas. Emit positioned quads with pinned page generations. | Compare GPU and CPU using identical masks. Exercise fractional origins, zoom, eviction during flight, font replacement and unsupported color glyphs. Verify a forced GPU failure preserves measured widths. |
 

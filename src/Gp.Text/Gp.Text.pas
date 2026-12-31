@@ -19,7 +19,7 @@ unit Gp.Text;
 interface
 
 uses
-  System.SysUtils, System.Classes, Gp.Unicode, Gp.Css, Gp.Types;
+  System.SysUtils, System.Classes, Gp.Unicode, Gp.Css, Gp.Types, Gp.Base;
 
 type
   TGpCodepointRange = record
@@ -73,6 +73,63 @@ type
     Glyphs: TArray<Word>;
     Advances: TArray<Double>; // px per UTF-16 code unit (staged)
     property Width: Double read FWidth;
+  end;
+
+  TGpTextDirection = (gtdAuto, gtdLeftToRight, gtdRightToLeft, gtdTopToBottom, gtdBottomToTop);
+
+  TGpOpenTypeFeature = record
+    Tag, Value: UInt32;
+    // Half-open, absolute UTF-16 range. Use 0 and High(UInt32) for the whole run.
+    Start, Finish: UInt32;
+  end;
+
+  TGpFontVariation = record
+    Tag: UInt32;
+    Value: Single;
+  end;
+
+  IGpPositionedFontFace = interface
+    ['{395C18E8-854E-45EF-AB2B-3A2D0059F33D}']
+    // The retained interface identifies this particular immutable face.
+    function CollectionIndex: UInt32;
+  end;
+
+  TGpPositionedTextRequest = record
+    Text: UnicodeString;
+    TextStart, TextLength: Integer; // zero-based UTF-16 range in Text; the rest is shaping context
+    SizePx: Double;
+    Direction: TGpTextDirection;
+    Script: UInt32; // ISO 15924 tag, most significant byte first; zero guesses
+    Language: string; // BCP 47; empty means undetermined
+    Features: TArray<TGpOpenTypeFeature>;
+    Variations: TArray<TGpFontVariation>;
+  end;
+
+  TGpPositionedGlyph = record
+    Id: UInt32; // zero is the missing glyph
+    Cluster: UInt32; // zero-based UTF-16 offset in the original Text
+    Advance, Offset: TGpPointF; // CSS pixels, X right and Y down
+    UnsafeToBreak: Boolean;
+  end;
+
+  TGpPositionedFontMetrics = record
+    Ascent, Descent, LineGap: Double; // CSS pixels across the baseline, with positive descent
+  end;
+
+  TGpPositionedGlyphRun = record
+    Face: IGpPositionedFontFace;
+    Text: UnicodeString;
+    TextStart, TextLength: Integer;
+    SizePx: Double; // effective size used by the shaper
+    Variations: TArray<TGpFontVariation>;
+    Direction: TGpTextDirection;
+    Metrics: TGpPositionedFontMetrics;
+    Glyphs: TArray<TGpPositionedGlyph>; // visual order, including decreasing RTL clusters
+  end;
+
+  IGpPositionedTextShaper = interface(IGpPositionedFontFace)
+    ['{E6CECC92-E5C2-4C70-A65D-9CB567871E47}']
+    function Shape(const ARequest: TGpPositionedTextRequest): TGpResult<TGpPositionedGlyphRun, TGpError>;
   end;
 
   TGpGlyphSegment = record

@@ -7,7 +7,7 @@ unit Gp.Text.HarfBuzz;
 interface
 
 uses
-  System.SysUtils, Gp.Base, Gp.HarfBuzz.Api;
+  System.SysUtils, Gp.Base, Gp.Text, Gp.HarfBuzz.Api;
 
 type
   TGpHarfBuzzIssue = (gpHbInvalidPath, gpHbDllNotFound, gpHbLoadFailed,
@@ -27,6 +27,7 @@ type
   end;
 
   IGpHarfBuzzFace = interface
+    ['{F69DD551-A980-410B-A081-B4912371D203}']
     // Borrowed immutable face and API, valid while this interface is retained.
     function Handle: THbFace;
     function Api: TGpHarfBuzzApi;
@@ -43,7 +44,7 @@ type
 implementation
 
 uses
-  Winapi.Windows;
+  System.Character, System.Math, Winapi.Windows, Gp.Types, Gp.Unicode;
 
 type
   TGpHarfBuzzLibrary = class(TInterfacedObject, IGpHarfBuzzLibrary)
@@ -55,14 +56,17 @@ type
     function Api: TGpHarfBuzzApi;
   end;
 
-  TGpHarfBuzzFace = class(TInterfacedObject, IGpHarfBuzzFace)
+  TGpHarfBuzzFace = class(TInterfacedObject, IGpPositionedFontFace, IGpPositionedTextShaper, IGpHarfBuzzFace)
   private
     FLibrary: IGpHarfBuzzLibrary;
     FFace: THbFace;
+    FCollectionIndex: UInt32;
   public
     destructor Destroy; override;
     function Handle: THbFace;
     function Api: TGpHarfBuzzApi;
+    function CollectionIndex: UInt32;
+    function Shape(const ARequest: TGpPositionedTextRequest): TGpResult<TGpPositionedGlyphRun, TGpError>;
   end;
 
 class function TGpHarfBuzzError.Create(ACode: TGpHarfBuzzIssue;
@@ -99,6 +103,156 @@ end;
 function TGpHarfBuzzFace.Api: TGpHarfBuzzApi;
 begin
   Result := FLibrary.Api;
+end;
+
+function TGpHarfBuzzFace.CollectionIndex: UInt32;
+begin
+  Result := FCollectionIndex;
+end;
+
+const
+  HbDirections: array[TGpTextDirection] of Int32 =
+    (0, HbDirectionLtr, HbDirectionRtl, HbDirectionTtb, HbDirectionBtt);
+  CssSubpixels = 64;
+
+function SplitsSurrogate(const AText: UnicodeString; AOffset: Integer): Boolean;
+begin
+  Result := (AOffset > 0) and (AOffset < Length(AText)) and
+    TGpUnicode.IsHighSurrogate(AText[AOffset]) and TGpUnicode.IsLowSurrogate(AText[AOffset + 1]);
+end;
+
+function ValidateShapeRequest(const ARequest: TGpPositionedTextRequest): string;
+begin
+  var TextLength := Length(ARequest.Text);
+  if (ARequest.TextStart < 0) or (ARequest.TextStart > TextLength) or
+     (ARequest.TextLength < 0) or (ARequest.TextLength > TextLength - ARequest.TextStart) then
+    Exit('Invalid UTF-16 shaping range');
+  if SplitsSurrogate(ARequest.Text, ARequest.TextStart) or
+     SplitsSurrogate(ARequest.Text, ARequest.TextStart + ARequest.TextLength) then
+    Exit('Shaping range splits a surrogate pair');
+  if IsNan(ARequest.SizePx) or IsInfinite(ARequest.SizePx) or
+     (ARequest.SizePx < 0) or (ARequest.SizePx > High(Int32) / CssSubpixels) then
+    Exit('Font size is outside the supported range');
+  for var C in ARequest.Language do
+    if not CharInSet(C, ['A'..'Z', 'a'..'z', '0'..'9', '-']) then
+      Exit('Language must be a BCP 47 tag');
+  for var Feature in ARequest.Features do
+    if (Feature.Start > Feature.Finish) or (Feature.Start > UInt32(TextLength)) or
+       ((Feature.Finish <> High(UInt32)) and (Feature.Finish > UInt32(TextLength))) then
+      Exit('Invalid OpenType feature range');
+  for var Variation in ARequest.Variations do
+    if IsNan(Variation.Value) or IsInfinite(Variation.Value) then
+      Exit('OpenType variation must be finite');
+  Result := '';
+end;
+
+function TGpHarfBuzzFace.Shape(const ARequest: TGpPositionedTextRequest):
+  TGpResult<TGpPositionedGlyphRun, TGpError>;
+type
+  TShapeResult = TGpResult<TGpPositionedGlyphRun, TGpError>;
+begin
+  var Problem := ValidateShapeRequest(ARequest);
+  if Problem <> '' then
+    Exit(TShapeResult.Err(TGpError.Create(GpStatusInvalidArgument, Problem)));
+  var Functions := Api;
+  var Font := Functions.FontCreate(FFace);
+  try
+    if Functions.FontGetFace(Font) <> FFace then
+      Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'Unable to create HarfBuzz font')));
+    Functions.OtFontSetFuncs(Font);
+    var Scale := Int32(Round(ARequest.SizePx * CssSubpixels));
+    Functions.FontSetScale(Font, Scale, Scale);
+
+    var Variations: TArray<THbVariation>;
+    SetLength(Variations, Length(ARequest.Variations));
+    for var I := 0 to High(Variations) do
+    begin
+      Variations[I].Tag := ARequest.Variations[I].Tag;
+      Variations[I].Value := ARequest.Variations[I].Value;
+    end;
+    Functions.FontSetVariations(Font, PHbVariation(Pointer(Variations)), Length(Variations));
+
+    var Buffer := Functions.BufferCreate();
+    try
+      if ARequest.Text <> '' then
+        Functions.BufferAddUtf16(Buffer, System.PWord(PChar(ARequest.Text)), Length(ARequest.Text),
+          ARequest.TextStart, ARequest.TextLength);
+      if ARequest.Direction <> gtdAuto then
+        Functions.BufferSetDirection(Buffer, HbDirections[ARequest.Direction]);
+      if ARequest.Script <> 0 then
+        Functions.BufferSetScript(Buffer, Functions.ScriptFromIso15924Tag(ARequest.Script));
+      var Language := UTF8String(ARequest.Language);
+      if Language = '' then
+        Language := 'und';
+      Functions.BufferSetLanguage(Buffer, Functions.LanguageFromString(PAnsiChar(Language), Length(Language)));
+      Functions.BufferGuessSegmentProperties(Buffer);
+      if Functions.BufferAllocationSuccessful(Buffer) = 0 then
+        Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'Unable to allocate HarfBuzz buffer')));
+
+      var Features: TArray<THbFeature>;
+      SetLength(Features, Length(ARequest.Features));
+      for var I := 0 to High(Features) do
+      begin
+        Features[I].Tag := ARequest.Features[I].Tag;
+        Features[I].Value := ARequest.Features[I].Value;
+        Features[I].Start := ARequest.Features[I].Start;
+        Features[I].Finish := ARequest.Features[I].Finish;
+      end;
+      var Shapers: array[0..1] of PAnsiChar;
+      Shapers[0] := 'ot';
+      Shapers[1] := nil;
+      if (Functions.ShapeFull(Font, Buffer, PHbFeature(Pointer(Features)), Length(Features),
+        @Shapers[0]) = 0) or (Functions.BufferAllocationSuccessful(Buffer) = 0) then
+        Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'OpenType shaping failed')));
+
+      var Run: TGpPositionedGlyphRun;
+      Run.Face := Self;
+      Run.Text := ARequest.Text;
+      Run.TextStart := ARequest.TextStart;
+      Run.TextLength := ARequest.TextLength;
+      Run.SizePx := Scale / CssSubpixels;
+      Run.Variations := Copy(ARequest.Variations);
+      var Direction := Functions.BufferGetDirection(Buffer);
+      case Direction of
+        HbDirectionLtr: Run.Direction := gtdLeftToRight;
+        HbDirectionRtl: Run.Direction := gtdRightToLeft;
+        HbDirectionTtb: Run.Direction := gtdTopToBottom;
+        HbDirectionBtt: Run.Direction := gtdBottomToTop;
+      else
+        Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'Invalid shaped text direction')));
+      end;
+      var Extents: THbFontExtents;
+      Functions.FontGetExtentsForDirection(Font, Direction, Extents);
+      Run.Metrics.Ascent := Extents.Ascender / CssSubpixels;
+      Run.Metrics.Descent := -(Extents.Descender / CssSubpixels);
+      Run.Metrics.LineGap := Extents.LineGap / CssSubpixels;
+
+      var InfoCount, PositionCount: UInt32;
+      var Info := Functions.BufferGetGlyphInfos(Buffer, InfoCount);
+      var Position := Functions.BufferGetGlyphPositions(Buffer, PositionCount);
+      if (InfoCount <> PositionCount) or (InfoCount > UInt32(High(Integer))) or
+         ((InfoCount <> 0) and ((Info = nil) or (Position = nil))) then
+        Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'Invalid HarfBuzz glyph array')));
+      SetLength(Run.Glyphs, Integer(InfoCount));
+      for var I := 0 to High(Run.Glyphs) do
+      begin
+        Run.Glyphs[I].Id := Info.Codepoint;
+        Run.Glyphs[I].Cluster := Info.Cluster;
+        Run.Glyphs[I].Advance := TGpPointF.Create(Position.XAdvance / CssSubpixels,
+          -(Position.YAdvance / CssSubpixels));
+        Run.Glyphs[I].Offset := TGpPointF.Create(Position.XOffset / CssSubpixels,
+          -(Position.YOffset / CssSubpixels));
+        Run.Glyphs[I].UnsafeToBreak := (Functions.GlyphInfoGetGlyphFlags(Info) and HbGlyphFlagUnsafeToBreak) <> 0;
+        Inc(Info);
+        Inc(Position);
+      end;
+      Result := TShapeResult.Ok(Run);
+    finally
+      Functions.BufferDestroy(Buffer);
+    end;
+  finally
+    Functions.FontDestroy(Font);
+  end;
 end;
 
 class function TGpHarfBuzz.Load(const ADllPath: string):
@@ -146,16 +300,27 @@ begin
     @Functions.FaceGetUpem := Resolve('hb_face_get_upem');
     @Functions.FontCreate := Resolve('hb_font_create');
     @Functions.FontDestroy := Resolve('hb_font_destroy');
+    @Functions.FontGetFace := Resolve('hb_font_get_face');
     @Functions.FontSetScale := Resolve('hb_font_set_scale');
+    @Functions.FontSetVariations := Resolve('hb_font_set_variations');
+    @Functions.FontGetExtentsForDirection := Resolve('hb_font_get_extents_for_direction');
     @Functions.OtFontSetFuncs := Resolve('hb_ot_font_set_funcs');
     @Functions.BufferCreate := Resolve('hb_buffer_create');
     @Functions.BufferDestroy := Resolve('hb_buffer_destroy');
     @Functions.BufferAllocationSuccessful := Resolve('hb_buffer_allocation_successful');
     @Functions.BufferAddUtf16 := Resolve('hb_buffer_add_utf16');
     @Functions.BufferGuessSegmentProperties := Resolve('hb_buffer_guess_segment_properties');
+    @Functions.BufferSetDirection := Resolve('hb_buffer_set_direction');
+    @Functions.BufferGetDirection := Resolve('hb_buffer_get_direction');
+    @Functions.BufferSetScript := Resolve('hb_buffer_set_script');
+    @Functions.BufferSetLanguage := Resolve('hb_buffer_set_language');
+    @Functions.ScriptFromIso15924Tag := Resolve('hb_script_from_iso15924_tag');
+    @Functions.LanguageFromString := Resolve('hb_language_from_string');
     @Functions.BufferGetGlyphInfos := Resolve('hb_buffer_get_glyph_infos');
     @Functions.BufferGetGlyphPositions := Resolve('hb_buffer_get_glyph_positions');
+    @Functions.GlyphInfoGetGlyphFlags := Resolve('hb_glyph_info_get_glyph_flags');
     @Functions.Shape := Resolve('hb_shape');
+    @Functions.ShapeFull := Resolve('hb_shape_full');
     @Functions.DrawFuncsCreate := Resolve('hb_draw_funcs_create');
     @Functions.DrawFuncsDestroy := Resolve('hb_draw_funcs_destroy');
     @Functions.DrawFuncsSetMoveTo := Resolve('hb_draw_funcs_set_move_to_func');
@@ -214,6 +379,7 @@ begin
       var FaceObject := TGpHarfBuzzFace.Create;
       FaceObject.FLibrary := ALibrary;
       FaceObject.FFace := Face;
+      FaceObject.FCollectionIndex := AFaceIndex;
       Face := nil;
       Result := TFaceResult.Ok(FaceObject);
     finally
