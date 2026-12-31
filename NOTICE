@@ -21,6 +21,9 @@ Attributed material:
   Copyright (c) 2019, "WebGPU native" developers). The optional DLL and C
   headers are not bundled. See docs/DEPENDENCIES.md for pinned sources,
   license texts and redistribution requirements.
+- `Gp.HarfBuzz.Api` declares a C ABI subset from HarfBuzz 12.3.2
+  (Old MIT). The optional DLL, upstream headers and test fixture are not
+  bundled. See docs/DEPENDENCIES.md for the source pin and upstream notices.
 - SafeMM 0.6 in `tools/SafeMM/` is a build-time test dependency. See
   `tools/SafeMM/README.md` for provenance and `tools/SafeMM/SafeMM.pas`
   for upstream copyright notices.

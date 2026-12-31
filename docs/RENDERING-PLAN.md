@@ -1,13 +1,13 @@
 # Guppy GPU rendering implementation plan
 
-Status: **A1 through A6 implemented; first pixels ready for design review**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
+Status: **A1 through A6 and B1 implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
 
 ## Execution rules
 
 * Follow [the main plan](PLAN.md): one artifact and its test per change. Split each row further when needed. Build cleanly with `tools/run-tests.ps1 -Filter '*Render*'` for renderer tests, `-Filter '*Text*'` for text, then the full script at each milestone. Add new units explicitly to test projects and applicable packages.
 * Keep portable tests runnable without native DLLs. Run native suites in an explicit required mode on a provisioned Win64 machine; a missing adapter or DLL in that mode fails the run. Record adapter, driver, backend, limits, DLL hashes and shader version. Report skips separately elsewhere.
 * Place fixtures under `tests/`, WGSL and Delphi units under `src/`. Use synthetic scenes and redistributable pinned fonts. Record source and license for imported fixtures. Preserve MPL notices where applicable. Keep generated binaries out of Git.
-* Maintain separate switches for shaping and rendering. Keep software as default until the release gates below pass. A fallback test must assert the reason; a GPU correctness test must assert that GPU execution actually occurred.
+* Maintain separate switches for shaping and rendering. Keep software rendering as default until the release gates below pass. A fallback test must assert the reason; a GPU correctness test must assert that GPU execution actually occurred.
 
 ## A. First pixels
 
@@ -28,13 +28,14 @@ Status: **A1 through A6 implemented; first pixels ready for design review**. The
 
 ## B. Text and fonts
 
-Start B1 independently. B4 integrates with A6 and the sampled image support in C1.
+HarfBuzz is the target browser default for shaping, with GDI as the fallback. The shaping default does not depend on GPU availability. B4 integrates with A6 and the sampled image support in C1.
 
 | Step | Deliverable | Required evidence |
 | --- | --- | --- |
-| B1 | Pin HarfBuzz with OpenType and drawing APIs enabled. Bind the C subset, retain memory-font bytes and resolve installed font bytes and collection indices. | Verify ABI as in A4, resource release and missing-library fallback. Shape a pinned memory font after the caller has released its input. Test an invalid face index. |
+| B1 (implemented) | Pin HarfBuzz 12.3.2 with OpenType and drawing APIs enabled. `Gp.Text.HarfBuzz` owns the DLL and memory faces; `Gp.Text.WinFontFiles` resolves installed font bytes and collection indices. | [Required Win64 run](../tests/Gp.Text/README.md#b1-harfbuzz) passed 8/8, including 21 C ABI values, a drawing callback, resource release, missing-library fallback, invalid face indices and shaping after the caller releases the input. |
 | B2 | Add an optional positioned-run interface to `Gp.Text`. Store clusters, offsets, advances, direction, metrics and face identity. | Compare glyph IDs and positions with `hb-shape` from the same build, normalizing scale and cluster units. Include `ffi`, combining accents, Arabic, Devanagari, supplementary characters and a missing glyph. |
 | B3 | Migrate measurement, breaking, hit testing, SVG text and display-list construction to final runs. Add outline callbacks and a CPU mask painter. | Assert identical line breaks, baselines, cluster selections and pen origins across CPU and GPU input. Check mixed RTL/LTR, marks, fallback fonts, text on paths and late font loading. Run existing GDI tests unchanged. |
+| B3.1 | After B3, make HarfBuzz the default browser shaping path using the trusted application DLL path. Fall back to GDI when the DLL is missing or incompatible or a face is unsupported; keep an explicit GDI selection. | On the normal browser path, assert selection of HarfBuzz with the pinned DLL, the reported reason and GDI output without it, and GDI output when explicitly selected. Verify that CPU and GPU rendering use the same shaping selection. |
 | B4 | Upload grayscale glyph masks into a padded atlas. Emit positioned quads with pinned page generations. | Compare GPU and CPU using identical masks. Exercise fractional origins, zoom, eviction during flight, font replacement and unsupported color glyphs. Verify a forced GPU failure preserves measured widths. |
 
 ## C. Browser paint coverage
