@@ -12,9 +12,15 @@ unit Gp.Wgpu.Compute;
 interface
 
 uses
-  System.SysUtils, Gp.Base, Gp.Wgpu, Gp.Wgpu.Api;
+  System.SysUtils, System.Diagnostics, Gp.Base, Gp.Wgpu, Gp.Wgpu.Api,
+  Gp.Render.Scene, Gp.Render.Tiles;
 
 type
+  TGpWgpuTileStats = record
+    References, UploadBytes: Cardinal;
+    PrepareUs, UploadUs, ComputeUs, ReadbackUs: Double;
+  end;
+
   TGpWgpuPixels = record
     Width, Height, RowPitch: Integer;
     Bytes: TBytes; // RGBA8, including padding at the end of each row
@@ -22,6 +28,7 @@ type
 
   TGpWgpuReadback = class
   strict private type
+    PGpRenderScene = ^TGpRenderScene;
     TState = (pending, consumed, cancelled);
     PNotice = ^TNotice;
     TNotice = record
@@ -46,6 +53,14 @@ type
     FTexture: TWGPUTexture;
     FView: TWGPUTextureView;
     FBuffer: TWGPUBuffer;
+    FInputs: array[TGpTileBuffer] of TWGPUBuffer;
+    FInputSizes: array[TGpTileBuffer] of Cardinal;
+    FLimits: TWGPULimits;
+    FSpan: Integer;
+    FMeasure: Boolean;
+    FTimer: TStopwatch;
+    FStats: TGpWgpuTileStats;
+    FDispatch: TWGPUCommandBuffer;
     FEncoder: TWGPUCommandEncoder;
     FCommands: TWGPUCommandBuffer;
     FMap, FLost, FUncaptured: TNotice;
@@ -66,6 +81,10 @@ type
     function PopScope(AIssue: TGpWgpuIssue): TGpOption<TGpWgpuError>;
     function PopScopes(const AOperationError: TGpOption<TGpWgpuError>): TGpOption<TGpWgpuError>;
     function CreatePipeline(const AShader: UTF8String): TGpOption<TGpWgpuError>;
+    function Upload(const AScene: TGpRenderScene): TGpOption<TGpWgpuError>;
+    class function StartJob(const AAdapter: IGpWgpuAdapter; AWidth, AHeight: Integer;
+      const AShader: UTF8String; AScene: PGpRenderScene; AMeasure: Boolean):
+      TGpResult<TGpWgpuReadback, TGpWgpuError>; static;
     function Encode: TGpOption<TGpWgpuError>;
     function SubmitAndMap: TGpOption<TGpWgpuError>;
   public
@@ -74,6 +93,10 @@ type
     // WGSL entry point: main, 8x8 workgroups, storage texture at group 0 binding 0.
     class function Start(const AAdapter: IGpWgpuAdapter; AWidth, AHeight: Integer;
       const AShader: UTF8String): TGpResult<TGpWgpuReadback, TGpWgpuError>; static;
+    // rectangles.wgsl, tile wire v1. Measurement serializes upload and dispatch.
+    class function StartRectangles(const AAdapter: IGpWgpuAdapter; const AScene: TGpRenderScene;
+      const AShader: UTF8String; AMeasure: Boolean = False): TGpResult<TGpWgpuReadback, TGpWgpuError>; static;
+    property TileStats: TGpWgpuTileStats read FStats;
     function Finish(ATimeoutMs: Cardinal = 5000): TGpResult<TGpWgpuPixels, TGpWgpuError>;
     procedure Cancel;
   end;
@@ -113,8 +136,11 @@ begin
     FApi.BufferRelease(FBuffer);
   end;
   if FCommands <> nil then FApi.CommandBufferRelease(FCommands);
+  if FDispatch <> nil then FApi.CommandBufferRelease(FDispatch);
   if FEncoder <> nil then FApi.CommandEncoderRelease(FEncoder);
   if FGroup <> nil then FApi.BindGroupRelease(FGroup);
+  for var Kind := Low(TGpTileBuffer) to High(TGpTileBuffer) do
+    if FInputs[Kind] <> nil then FApi.BufferRelease(FInputs[Kind]);
   if FView <> nil then FApi.TextureViewRelease(FView);
   if FTexture <> nil then FApi.TextureRelease(FTexture);
   if FLayout <> nil then FApi.BindGroupLayoutRelease(FLayout);
@@ -194,10 +220,11 @@ begin
      (Limits.MaxComputeWorkgroupSizeX < WorkgroupSize) or
      (Limits.MaxComputeWorkgroupSizeY < WorkgroupSize) or
      (Limits.MaxComputeInvocationsPerWorkgroup < WorkgroupSize * WorkgroupSize) or
-     ((UInt32(AWidth) + WorkgroupSize - 1) div WorkgroupSize > Limits.MaxComputeWorkgroupsPerDimension) or
-     ((UInt32(AHeight) + WorkgroupSize - 1) div WorkgroupSize > Limits.MaxComputeWorkgroupsPerDimension) or
+     ((UInt32(AWidth) + FSpan - 1) div FSpan > Limits.MaxComputeWorkgroupsPerDimension) or
+     ((UInt32(AHeight) + FSpan - 1) div FSpan > Limits.MaxComputeWorkgroupsPerDimension) or
      (Size > Limits.MaxBufferSize) or (Size > MaxReadbackBytes) then
     Exit(Failure(gpWgpuInvalidTarget, 'Target exceeds device or readback limits'));
+  FLimits := Limits;
   FWidth := AWidth;
   FHeight := AHeight;
   FRowPitch := Integer(Pitch);
@@ -270,7 +297,55 @@ begin
   Result := TIssue.None;
 end;
 
+function Microseconds(const ATimer: TStopwatch): Double;
+begin
+  Result := ATimer.ElapsedTicks * (1000000.0 / TStopwatch.Frequency);
+end;
+
+function TGpWgpuReadback.Upload(const AScene: TGpRenderScene): TIssue;
+begin
+  if FMeasure then FTimer := TStopwatch.StartNew;
+  var Limits := GpDefaultTileLimits;
+  if FLimits.MaxBufferSize < Limits.MaxBufferBytes then
+    Limits.MaxBufferBytes := FLimits.MaxBufferSize;
+  if FLimits.MaxStorageBufferBindingSize < Limits.MaxBufferBytes then
+    Limits.MaxBufferBytes := FLimits.MaxStorageBufferBindingSize;
+  var Built := TGpTileBatch.Build(AScene, Limits);
+  if Built.IsError then
+    Exit(Failure(gpWgpuInvalidTarget, Format('Tile encoding failed (issue %d)', [Ord(Built.Error)])));
+  var Batch := Built.Value;
+  FStats.References := Batch.ReferenceCount;
+  if FMeasure then
+  begin
+    FStats.PrepareUs := Microseconds(FTimer);
+    FTimer := TStopwatch.StartNew;
+  end;
+  for var Kind := Low(TGpTileBuffer) to High(TGpTileBuffer) do
+  begin
+    var Bytes := Batch.CopyBuffer(Kind);
+    var Desc := Default(TWGPUBufferDescriptor);
+    Desc.Size := Length(Bytes);
+    if Kind = gpTileUniform then
+    begin
+      if Desc.Size > FLimits.MaxUniformBufferBindingSize then
+        Exit(Failure(gpWgpuInvalidTarget, 'Frame exceeds uniform binding limit'));
+      Desc.Usage := WGPUBufferUsage_Uniform or WGPUBufferUsage_CopyDst;
+    end
+    else
+      Desc.Usage := WGPUBufferUsage_Storage or WGPUBufferUsage_CopyDst;
+    FInputs[Kind] := FApi.DeviceCreateBuffer(FDevice, @Desc);
+    if FInputs[Kind] = nil then
+      Exit(Failure(gpWgpuComputeFailed, 'Could not create tile buffer'));
+    FInputSizes[Kind] := Length(Bytes);
+    Inc(FStats.UploadBytes, FInputSizes[Kind]);
+    FApi.QueueWriteBuffer(FQueue, FInputs[Kind], 0, @Bytes[0], Length(Bytes));
+  end;
+  Result := TIssue.None;
+end;
+
 function TGpWgpuReadback.Encode: TIssue;
+type
+  TEntries = array[0..4] of TWGPUBindGroupEntry;
 begin
   var TextureDesc := Default(TWGPUTextureDescriptor);
   TextureDesc.Usage := WGPUTextureUsage_StorageBinding or WGPUTextureUsage_CopySrc;
@@ -288,12 +363,21 @@ begin
   FLayout := FApi.ComputePipelineGetBindGroupLayout(FPipeline, 0);
   if (FView = nil) or (FLayout = nil) then
     Exit(Failure(gpWgpuComputeFailed, 'Could not create texture view or bind group layout'));
-  var Entry := Default(TWGPUBindGroupEntry);
-  Entry.TextureView := FView;
+  var Entries := Default(TEntries);
+  Entries[0].TextureView := FView;
   var BindDesc := Default(TWGPUBindGroupDescriptor);
   BindDesc.Layout := FLayout;
   BindDesc.EntryCount := 1;
-  BindDesc.Entries := @Entry;
+  BindDesc.Entries := @Entries[0];
+  if FInputs[gpTileUniform] <> nil then
+    for var Kind := Low(TGpTileBuffer) to High(TGpTileBuffer) do
+    begin
+      var Index := Ord(Kind) + 1;
+      Entries[Index].Binding := Index;
+      Entries[Index].Buffer := FInputs[Kind];
+      Entries[Index].Size := FInputSizes[Kind];
+      Inc(BindDesc.EntryCount);
+    end;
   FGroup := FApi.DeviceCreateBindGroup(FDevice, @BindDesc);
   var BufferDesc := Default(TWGPUBufferDescriptor);
   BufferDesc.Usage := WGPUBufferUsage_CopyDst or WGPUBufferUsage_MapRead;
@@ -309,11 +393,19 @@ begin
   try
     FApi.ComputePassEncoderSetPipeline(Pass, FPipeline);
     FApi.ComputePassEncoderSetBindGroup(Pass, 0, FGroup, 0, nil);
-    FApi.ComputePassEncoderDispatchWorkgroups(Pass, (FWidth + WorkgroupSize - 1) div WorkgroupSize,
-      (FHeight + WorkgroupSize - 1) div WorkgroupSize, 1);
+    FApi.ComputePassEncoderDispatchWorkgroups(Pass, (FWidth + FSpan - 1) div FSpan,
+      (FHeight + FSpan - 1) div FSpan, 1);
     FApi.ComputePassEncoderEnd(Pass);
   finally
     FApi.ComputePassEncoderRelease(Pass);
+  end;
+  if FMeasure then
+  begin
+    FDispatch := FApi.CommandEncoderFinish(FEncoder, nil);
+    FApi.CommandEncoderRelease(FEncoder);
+    FEncoder := FApi.DeviceCreateCommandEncoder(FDevice, nil);
+    if (FDispatch = nil) or (FEncoder = nil) then
+      Exit(Failure(gpWgpuComputeFailed, 'Could not split dispatch and copy'));
   end;
   var Source := Default(TWGPUTexelCopyTextureInfo);
   Source.Texture := FTexture;
@@ -332,6 +424,16 @@ end;
 function TGpWgpuReadback.SubmitAndMap: TIssue;
 begin
   // Submit only after both encoding scopes are clean. The mapped destination fences the copy.
+  if FMeasure then
+  begin
+    FTimer := TStopwatch.StartNew;
+    FApi.QueueSubmit(FQueue, 1, @FDispatch);
+    FApi.DevicePoll(FDevice, 1, nil);
+    FStats.ComputeUs := Microseconds(FTimer);
+    Result := DeviceError;
+    if Result.IsSome then Exit;
+    FTimer := TStopwatch.StartNew;
+  end;
   FApi.QueueSubmit(FQueue, 1, @FCommands);
   var Callback := Default(TWGPUBufferMapCallbackInfo);
   Callback.Mode := WGPUCallbackMode_AllowSpontaneous;
@@ -343,6 +445,20 @@ end;
 
 class function TGpWgpuReadback.Start(const AAdapter: IGpWgpuAdapter; AWidth, AHeight: Integer;
   const AShader: UTF8String): TGpResult<TGpWgpuReadback, TGpWgpuError>;
+begin
+  Result := StartJob(AAdapter, AWidth, AHeight, AShader, nil, False);
+end;
+
+class function TGpWgpuReadback.StartRectangles(const AAdapter: IGpWgpuAdapter;
+  const AScene: TGpRenderScene; const AShader: UTF8String; AMeasure: Boolean):
+  TGpResult<TGpWgpuReadback, TGpWgpuError>;
+begin
+  Result := StartJob(AAdapter, AScene.Width, AScene.Height, AShader, @AScene, AMeasure);
+end;
+
+class function TGpWgpuReadback.StartJob(const AAdapter: IGpWgpuAdapter; AWidth, AHeight: Integer;
+  const AShader: UTF8String; AScene: PGpRenderScene; AMeasure: Boolean):
+  TGpResult<TGpWgpuReadback, TGpWgpuError>;
 type
   TStartResult = TGpResult<TGpWgpuReadback, TGpWgpuError>;
 begin
@@ -352,11 +468,28 @@ begin
     Exit(TStartResult.Err(TGpWgpuError.Create(gpWgpuInvalidTarget, 'Expected a positive texture size')));
   var Job := TGpWgpuReadback.Create(AAdapter);
   try
+    Job.FMeasure := AMeasure;
+    Job.FSpan := WorkgroupSize;
+    if AScene <> nil then Job.FSpan := GpTileSize;
     var Error := Job.OpenDevice(AWidth, AHeight);
     if Error.IsSome then Exit(TStartResult.Err(Error.Value));
     Job.PushScopes;
     Error := Job.PopScopes(Job.CreatePipeline(AShader));
     if Error.IsSome then Exit(TStartResult.Err(Error.Value));
+    if AScene <> nil then
+    begin
+      Job.PushScopes;
+      Error := Job.PopScopes(Job.Upload(AScene^));
+      if Error.IsSome then Exit(TStartResult.Err(Error.Value));
+      if AMeasure then
+      begin
+        Job.FApi.QueueSubmit(Job.FQueue, 0, nil);
+        Job.FApi.DevicePoll(Job.FDevice, 1, nil);
+        Job.FStats.UploadUs := Microseconds(Job.FTimer);
+        Error := Job.DeviceError;
+        if Error.IsSome then Exit(TStartResult.Err(Error.Value));
+      end;
+    end;
     Job.PushScopes;
     Error := Job.PopScopes(Job.Encode);
     if Error.IsSome then Exit(TStartResult.Err(Error.Value));
@@ -407,6 +540,7 @@ begin
     Result := TReadResult.Ok(Pixels);
   finally
     FApi.BufferUnmap(FBuffer);
+    if FMeasure then FStats.ReadbackUs := Microseconds(FTimer);
   end;
 end;
 

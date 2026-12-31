@@ -104,3 +104,54 @@ submitted work on device release, so the `Finish` deadline does not bound
 teardown. The pinned DLL also treats some native submit and poll failures
 as fatal; the Delphi error results cover failures exposed through the
 native callbacks and validation scopes.
+
+## A6 rectangle compute
+
+The required native command above also exercises `StartRectangles` with
+[`rectangles-v1`](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl).
+Each 8 × 8 workgroup paints one 16 × 16 tile. Each lane checks four pixel
+positions against the frame bounds and blends the tile's ordered draws
+over the clear color using pixel-square coverage. The output is premultiplied
+RGBA8. Tests verify the upload byte and reference counts, padded row layout
+and every visible pixel. The 64 seeded cases use normal asynchronous submission.
+
+Two required runs passed 8/8 each, including 173 ABI entries and the callback,
+with the [pinned DLL and headers](../../docs/DEPENDENCIES.md#optional-wgpu-native-a4).
+Win64 D3D12: AMD Radeon RX 7900 XT (1002:744C), driver 32.0.32031.5009.
+Reported limits: 16,384 texture dimension, 2,147,483,647 buffer bytes,
+2,147,483,644 storage binding bytes and 1,024 invocations per workgroup.
+Vulkan and integrated GPUs remain unverified.
+
+Single default-allocator samples, in microseconds except counts and bytes:
+
+| Scene | CPU batch | References | Upload bytes | Upload | Compute | Readback |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clear 1 × 1 | 3.9 | 0 | 92 | 533.2 | 203.3 | 4088.3 |
+| Browser overlap 33 × 33 | 8.3 | 8 | 232 | 544.0 | 206.8 | 4327.0 |
+| Hand-built overlap 33 × 33 | 4.2 | 12 | 248 | 482.9 | 151.0 | 9154.1 |
+
+These are host elapsed times with separate waits after upload and dispatch.
+Upload includes buffer creation and dummy storage for empty arrays. Readback
+includes the copy, polling, mapping, CPU copy and unmap. Device and pipeline
+creation are excluded. These small samples cannot establish warm frame rates.
+
+All three allocators gave a maximum GPU-to-scalar channel delta of zero
+across 76 scenes. Reversing the 33 × 33 overlap changed pixel (0,0) from
+blue-dominant to red-dominant. Software replay differed at 7,722 pixels
+(maximum channel delta 156). Examples in premultiplied RGBA8:
+
+| Scene and pixel | Software | Scalar and GPU |
+| --- | --- | --- |
+| Browser overlap (14,14) | (64,0,127,191) | (64,0,128,192) |
+| Seeded 2 (31,12) | (4,6,0,130) | (5,6,131,131) |
+| Seeded 30 (32,12) | (117,0,145,155) | (117,156,145,156) |
+
+Software quantizes after each draw, explaining the small browser difference.
+The two large differences expose overflow in `BlendedOver`: it truncates
+output alpha before dividing the straight RGB numerators. In scene 2, source
+alpha 6 over blue at alpha 128 gives output alpha 130 and blue quotient 256.
+In scene 30, two green channels of 255 at alpha 96 give output alpha 155
+and green quotient 256. Converting either quotient to `Byte` yields zero.
+See A6.1 for the software correction. Software differences are diagnostic;
+the scalar comparison enforces exact clear and opaque integral fills and
+allows at most one step per channel for fractional or translucent draws.

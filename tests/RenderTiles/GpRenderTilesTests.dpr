@@ -160,6 +160,25 @@ begin
     Max(Abs(Integer(ALeft.B) - ARight.B), Abs(Integer(ALeft.A) - ARight.A)));
 end;
 
+type
+  TTileFixture = record
+    Name: string;
+    Scene: TGpRenderScene;
+    Tolerance: Integer;
+  end;
+
+var
+  TileFixtures: TArray<TTileFixture>;
+
+procedure AddTileFixture(const AName: string; const AScene: TGpRenderScene; ATolerance: Integer);
+begin
+  var I := Length(TileFixtures);
+  SetLength(TileFixtures, I + 1);
+  TileFixtures[I].Name := AName;
+  TileFixtures[I].Scene := AScene;
+  TileFixtures[I].Tolerance := ATolerance;
+end;
+
 procedure CheckReplay(const AName: string; const AList: TGpDisplayList;
   AWidth, AHeight: Integer; const AClear: TGpRgba; const AExpected: TExpectedPixel;
   AScalarTolerance: Integer = 0);
@@ -174,6 +193,7 @@ begin
   ReportTime(AName + ' software replay', Timer, Iterations);
 
   var Scene := CaptureScene(AName, AList, AWidth, AHeight, AClear);
+  AddTileFixture(AName, Scene, AScalarTolerance);
   var SceneCanvas := ReplayScene(Scene);
   var Batch := BuildBatch(AName, Scene);
   var Replay := Batch.Replay;
@@ -536,6 +556,7 @@ begin
     var Name := Format('seeded scene %d', [I]);
     var List := TGpDisplayList.FromItems(Items);
     var Scene := CaptureScene(Name, List, Width, Height, Transparent);
+    AddTileFixture(Name, Scene, Ord(not Odd(I)));
     var Batch := BuildBatch(Name, Scene);
     CheckTileOrder(Scene, Batch, Name);
     if Odd(I) then
@@ -638,6 +659,7 @@ begin
     Clip(15.75, 0, 0.5, 1), Fill('red', 15.5, 0.5, 1, 1), TGpRenderItem.CreateClipEnd]),
     17, 1, Transparent);
   var Batch := BuildBatch('joint coverage', Scene);
+  AddTileFixture('joint coverage', Scene, 1);
   CheckTileOrder(Scene, Batch, 'joint coverage');
   var Replayed := Batch.Replay;
   Check(Replayed.IsOk, 'fractional clip replay');
@@ -653,6 +675,91 @@ begin
     TGpDisplayList.FromItems([Fill('red', 0, 0, 1, 1)]), 2, 1, Transparent);
   Check((Canvas.Pixel(0, 0) = TGpRgba.Create(255, 0, 0)) and
     (Canvas.Pixel(1, 0) = Transparent), 'software paint remains usable after wgpu failure');
+end;
+
+procedure CheckWgpuTiles(AAdapter: IGpWgpuAdapter);
+const
+  ShaderPath = '..\..\src\Gp.RendererWgpu\shaders\rectangles.wgsl';
+begin
+  var Shader := UTF8Encode(TFile.ReadAllText(ShaderPath, TEncoding.UTF8));
+  var Narrow := CaptureScene('sub-f32 rectangle',
+    TGpDisplayList.FromItems([Fill('red', 16, 0, 0.00000001, 1)]), 17, 1, Transparent);
+  var Rejected := TGpWgpuReadback.StartRectangles(AAdapter, Narrow, Shader);
+  if Rejected.IsOk then Rejected.Value.Free;
+  Check(Rejected.IsError and (Rejected.Error.Code = gpWgpuInvalidTarget),
+    'unrepresentable tile bounds reject the GPU job');
+  CheckWgpuSoftwareReplay;
+
+  var MaxScalar := 0;
+  var MaxSoft := 0;
+  var Differences := 0;
+  var ForwardPixel := Transparent;
+  var ReversePixel := Transparent;
+  for var Fixture in TileFixtures do
+  begin
+    var Name := Fixture.Name;
+    var Scene := Fixture.Scene;
+    var Batch := BuildBatch(Name, Scene);
+    var Replay := Batch.Replay;
+    Check(Replay.IsOk, Name + ' scalar replay for GPU');
+    var Scalar := Replay.Value;
+    var Soft := ReplayScene(Scene);
+    var Measure := not Name.StartsWith('seeded');
+    var Started := TGpWgpuReadback.StartRectangles(AAdapter, Scene, Shader, Measure);
+    if Started.IsError then Check(False, Name + ' start: ' + Started.Error.Message);
+    var Job := Started.Value;
+    try
+      var Completed := Job.Finish;
+      if Completed.IsError then Check(False, Name + ' finish: ' + Completed.Error.Message);
+      var Pixels := Completed.Value;
+      var Stats := Job.TileStats;
+      var Bytes: Cardinal := 0;
+      for var Kind := Low(TGpTileBuffer) to High(TGpTileBuffer) do
+        Inc(Bytes, Length(Batch.CopyBuffer(Kind)));
+      Check((Stats.References = Batch.ReferenceCount) and (Stats.UploadBytes = Bytes),
+        Name + ' GPU upload accounting');
+      if Measure then
+        Writeln(Format('WGPU A6 %s: prepare=%.1fus refs=%d bytes=%d upload=%.1fus compute=%.1fus readback=%.1fus',
+          [Name, Stats.PrepareUs, Stats.References, Stats.UploadBytes, Stats.UploadUs,
+           Stats.ComputeUs, Stats.ReadbackUs], TFormatSettings.Invariant));
+      Check((Pixels.Width = Scene.Width) and (Pixels.Height = Scene.Height) and
+        (Pixels.RowPitch = ((Scene.Width * 4 + 255) div 256) * 256) and
+        (Length(Pixels.Bytes) = Pixels.RowPitch * Scene.Height), Name + ' GPU layout');
+      for var Y := 0 to Scene.Height - 1 do
+        for var X := 0 to Scene.Width - 1 do
+        begin
+          var Offset := Y * Pixels.RowPitch + 4 * X;
+          var Actual := TGpRgba.Create(Pixels.Bytes[Offset], Pixels.Bytes[Offset + 1],
+            Pixels.Bytes[Offset + 2], Pixels.Bytes[Offset + 3]);
+          var Expected := Scalar[Y * Scene.Width + X];
+          var Delta := ChannelDelta(Actual, Expected);
+          if Delta > Fixture.Tolerance then
+            Check(False, Format('%s GPU (%d,%d): scalar %s, GPU %s',
+              [Name, X, Y, RgbaText(Expected), RgbaText(Actual)]));
+          MaxScalar := Max(MaxScalar, Delta);
+          var Software := Premultiply(Soft.Pixel(X, Y));
+          Delta := ChannelDelta(Actual, Software);
+          if Delta > 0 then Inc(Differences);
+          if Delta > MaxSoft then
+          begin
+            MaxSoft := Delta;
+            Writeln(Format('WGPU A6 %s (%d,%d): software %s scalar %s GPU %s',
+              [Name, X, Y, RgbaText(Software), RgbaText(Expected), RgbaText(Actual)]));
+          end;
+          if Offset = 0 then
+          begin
+            if Name = 'overlap 33x33' then ForwardPixel := Actual;
+            if Name = 'overlap 33x33 reversed' then ReversePixel := Actual;
+          end;
+        end;
+    finally
+      Job.Free;
+    end;
+  end;
+  Check((ForwardPixel.B > ForwardPixel.R) and (ReversePixel.R > ReversePixel.B),
+    'reversing draw order changes the dominant channel');
+  Writeln(Format('WGPU A6 %d scenes: max scalar delta=%d, software differences=%d pixels, max delta=%d',
+    [Length(TileFixtures), MaxScalar, Differences, MaxSoft]));
 end;
 
 begin
@@ -676,7 +783,7 @@ begin
     TestTileWire;
     TestTileLimits;
     TestFractionalClipCoverage;
-    CheckWgpu(CheckWgpuSoftwareReplay);
+    CheckWgpu(CheckWgpuSoftwareReplay, CheckWgpuTiles);
     Writeln('GpRenderTilesTests PASS');
   except
     on E: Exception do

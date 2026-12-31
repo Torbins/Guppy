@@ -64,6 +64,8 @@ const
   WGPUTextureUsage_StorageBinding = UInt64(8);
   WGPUBufferUsage_MapRead = UInt64(1);
   WGPUBufferUsage_CopyDst = UInt64(8);
+  WGPUBufferUsage_Uniform = UInt64(64);
+  WGPUBufferUsage_Storage = UInt64(128);
 
 type
   TWGPUStringView = record
@@ -312,6 +314,8 @@ type
     DeviceDestroy: procedure(ADevice: TWGPUDevice); cdecl;
     DeviceRelease: procedure(ADevice: TWGPUDevice); cdecl;
     QueueSubmit: procedure(AQueue: TWGPUQueue; ACount: NativeUInt; ACommands: Pointer); cdecl;
+    QueueWriteBuffer: procedure(AQueue: TWGPUQueue; ABuffer: TWGPUBuffer;
+      AOffset: UInt64; AData: Pointer; ASize: NativeUInt); cdecl;
     QueueRelease: procedure(AQueue: TWGPUQueue); cdecl;
     DeviceCreateShaderModule: function(ADevice: TWGPUDevice;
       ADescriptor: PWGPUShaderModuleDescriptor): TWGPUShaderModule; cdecl;

@@ -178,6 +178,7 @@ begin
     @Api.DeviceDestroy := Resolve('wgpuDeviceDestroy');
     @Api.DeviceRelease := Resolve('wgpuDeviceRelease');
     @Api.QueueSubmit := Resolve('wgpuQueueSubmit');
+    @Api.QueueWriteBuffer := Resolve('wgpuQueueWriteBuffer');
     @Api.QueueRelease := Resolve('wgpuQueueRelease');
     @Api.DeviceCreateShaderModule := Resolve('wgpuDeviceCreateShaderModule');
     @Api.ShaderModuleRelease := Resolve('wgpuShaderModuleRelease');

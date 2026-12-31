@@ -11,14 +11,14 @@ unit Gp.Wgpu.Tests;
 interface
 
 uses
-  System.SysUtils;
+  System.SysUtils, Gp.Wgpu;
 
-procedure CheckWgpu(const ACheckSoftware: TProc);
+procedure CheckWgpu(const ACheckSoftware: TProc; const ACheckTiles: TProc<IGpWgpuAdapter>);
 
 implementation
 
 uses
-  System.IOUtils, Winapi.Windows, Gp.Base, Gp.Wgpu, Gp.Wgpu.Api, Gp.Wgpu.Compute;
+  System.IOUtils, Winapi.Windows, Gp.Base, Gp.Wgpu.Api, Gp.Wgpu.Compute;
 
 type
   TProbeCount = function: NativeUInt; cdecl;
@@ -127,6 +127,7 @@ begin
     WGPUMapMode_Read, WGPUSType_ShaderSourceWGSL, WGPUTextureAspect_All, WGPUTextureDimension_2D,
     WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_CopySrc, WGPUTextureUsage_StorageBinding,
     WGPUBufferUsage_MapRead, WGPUBufferUsage_CopyDst,
+    WGPUBufferUsage_Uniform, WGPUBufferUsage_Storage,
     SizeOf(UInt64), SizeOf(Texture.Usage), SizeOf(Buffer.Usage),
     SizeOf(RequestDevice), Offset(@RequestDevice, @@RequestDevice.Callback),
     Offset(@RequestDevice, @RequestDevice.Userdata1), Offset(@RequestDevice, @RequestDevice.Userdata2),
@@ -312,7 +313,8 @@ begin
   Writeln('WGPU compute: validation, cancellation, deadline, pending destruction and four re-creations PASS');
 end;
 
-procedure CheckAdapter(const ADllPath: string; const ACheckSoftware: TProc);
+procedure CheckAdapter(const ADllPath: string; const ACheckSoftware: TProc;
+  const ACheckTiles: TProc<IGpWgpuAdapter>);
 begin
   var Loaded := TGpWgpu.Load(ADllPath);
   if Loaded.IsError then
@@ -355,10 +357,11 @@ begin
   Writeln('WGPU limits: texture2D=', Info.Limits.MaxTextureDimension2D, '; buffer=', Info.Limits.MaxBufferSize,
     '; storage binding=', Info.Limits.MaxStorageBufferBindingSize,
     '; compute invocations=', Info.Limits.MaxComputeInvocationsPerWorkgroup);
+  ACheckTiles(Adapter);
   CheckCompute(Adapter, ACheckSoftware);
 end;
 
-procedure CheckWgpu(const ACheckSoftware: TProc);
+procedure CheckWgpu(const ACheckSoftware: TProc; const ACheckTiles: TProc<IGpWgpuAdapter>);
 begin
   CheckLoaderFailures(ACheckSoftware);
   var DllPath := GetEnvironmentVariable('GP_WGPU_A4_DLL');
@@ -370,7 +373,7 @@ begin
   end;
   Require((DllPath <> '') and (ProbePath <> ''), 'required WGPU mode needs both DLL paths');
   CheckAbi(ProbePath);
-  CheckAdapter(DllPath, ACheckSoftware);
+  CheckAdapter(DllPath, ACheckSoftware, ACheckTiles);
 end;
 
 end.

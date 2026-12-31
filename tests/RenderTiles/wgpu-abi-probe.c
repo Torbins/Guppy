@@ -61,6 +61,7 @@ __declspec(dllexport) size_t __cdecl gpWgpuAbiValue(size_t index)
     WGPUMapMode_Read, WGPUSType_ShaderSourceWGSL, WGPUTextureAspect_All, WGPUTextureDimension_2D,
     WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_CopySrc, WGPUTextureUsage_StorageBinding,
     WGPUBufferUsage_MapRead, WGPUBufferUsage_CopyDst,
+    WGPUBufferUsage_Uniform, WGPUBufferUsage_Storage,
     WIDTH(WGPUMapMode), WIDTH(WGPUTextureUsage), WIDTH(WGPUBufferUsage),
     WIDTH(WGPURequestDeviceCallbackInfo), FIELD(WGPURequestDeviceCallbackInfo, callback),
     FIELD(WGPURequestDeviceCallbackInfo, userdata1), FIELD(WGPURequestDeviceCallbackInfo, userdata2),

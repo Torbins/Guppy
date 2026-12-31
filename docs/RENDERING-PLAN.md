@@ -1,6 +1,6 @@
 # Guppy GPU rendering implementation plan
 
-Status: **A1 through A5 implemented; first-pixels milestone in progress**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
+Status: **A1 through A6 implemented; first pixels ready for design review**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
 
 ## Execution rules
 
@@ -19,9 +19,12 @@ Status: **A1 through A5 implemented; first-pixels milestone in progress**. The [
 | A3 (implemented) | `Gp.Render.Tiles`: bounded count/scan/scatter, little-endian wire buffers and scalar replay to premultiplied RGBA8. | RenderTiles checks ordered indices against brute-force intersection, verifies exact wire bytes, compares scalar and direct software pixels, and tests rejection at buffer and work caps. |
 | A4 (implemented) | Pin the [Win64 wgpu-native ABI](DEPENDENCIES.md#optional-wgpu-native-a4) and add explicit dynamic loading and headless adapter selection primitives. | The required Win64 C probe compares ABI values and a by-value callback. RenderTiles checks native D3D12 adapter creation, native adapter rejection, missing DLL/export, and successful software paint after failure. |
 | A5 (implemented) | `Gp.Wgpu.Compute`: headless device, queue, WGSL dispatch to an RGBA8 storage texture, mapped readback and teardown. | The required native run passed 8/8 on D3D12, including 171 ABI values and every byte of a 17 × 19 target with 256-byte rows. It exercises invalid WGSL, cancellation, timeout, pending destruction and repeated create/destroy. |
-| A6 | Upload A3 buffers, run the rectangle kernel, read back and compare. | Exact for clear and opaque integral fills. For fractional/alpha fixtures require at most one 8-bit step per premultiplied channel versus the scalar interpreter. Inspect and document any software differences from intermediate quantization. Reverse draw order to prove the fixture detects a change. |
+| A6 (implemented) | Upload A3 buffers, run the rectangle kernel, read back and compare. | All 76 D3D12 scenes matched scalar replay exactly. Require exact clear and opaque integral fills and at most one 8-bit step per premultiplied channel for fractional/alpha fixtures. Reversing draw order changed the dominant channel. See [measurements and software differences](../tests/RenderTiles/README.md#a6-rectangle-compute). |
+| A6.1 (follow-up) | Correct channel overflow in software `BlendedOver` and review rounding changes to default rendering. | Add software-only regression tests for seeded scenes 2 and 30 at the documented pixels. Verify saturated channels survive blending, review changed software fixtures and rerun the A6 comparison. |
+| A6.2 (follow-up) | Repeat rectangle validation on an integrated GPU and on Vulkan. | Record the selected adapter, backend, driver, limits, pixel deltas and separate stage timings. Apply the same A6 tolerances and require clean validation. |
+| A6.3 (verification follow-up) | Resolve the five outstanding full-suite results (520/525 passed). | Compare against the unchanged baseline. Investigate `GpDomHTMLElementTests` (`factory foreign input plain` in all three modes, with a leak report in default mode). Rerun `GpTest262Tests` with a longer timeout in both SafeMM modes (each exceeded 900 seconds). Confirm the full suite passes. |
 
-A4–A5 can proceed alongside A1–A3. A6 needs both. **Stop here for a design review:** report CPU preparation, reference counts, upload bytes, compute and readback separately. This milestone establishes correctness; bitmap readback timings do not predict direct presentation performance.
+**Stop here for a design review.** The A3 layout and ordered per-tile dispatch passed on one discrete GPU. Readback dominated the small measured fixtures. Keep software as default and review the software rounding policy before changing it. Bitmap readback timings do not predict direct presentation performance.
 
 ## B. Text and fonts
 
