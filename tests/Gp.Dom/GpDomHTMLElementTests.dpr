@@ -151,7 +151,7 @@ begin
     Check(F10.ClassName = 'TGpHTMLInputElement', 'factory case-insensitive tag');
     F10.Free;
     El := Doc.CreateElementNS('http://www.w3.org/2000/svg', 'input');
-    Check(El.ClassName = 'TGpElement', 'factory foreign input plain');
+    Check(El is TGpSvgElement, 'factory SVG input uses the SVG interface');
     El.Free;
     El := Doc.CreateElementNS('http://www.w3.org/1999/xhtml', 'input');
     Check(El.ClassName = 'TGpHTMLInputElement', 'factory xhtml input dispatched');

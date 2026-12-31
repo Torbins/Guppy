@@ -10,10 +10,10 @@
 # touched.
 # Exit code 0 only if every package builds, every test builds, exits 0,
 # prints no FAIL line, and reports no memory leak.
-# -Test262All forwards --all to GpTest262Tests only (whole test262
-# runtime tree instead of the default bounded subset; slow, and the
-# default -TimeoutSec will not cover it - raise it or run the exe
-# directly). Without the switch the test262 subset runs as before.
+# The bounded Test262 subset runs with the default allocator. Use
+# -Test262SafeMM to add both guard modes, or -Test262All to run the whole
+# runtime tree in all three modes. Set -TimeoutSec to override the
+# per-process limit (900 s for default Test262, 3600 s for SafeMM Test262).
 
 [CmdletBinding()]
 param(
@@ -23,7 +23,8 @@ param(
   [switch]$SkipPackages,
   [switch]$SkipChecks,
   [switch]$Keep,
-  [switch]$Test262All
+  [switch]$Test262All,
+  [switch]$Test262SafeMM
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,7 +147,7 @@ try {
   }
 
   # tracked + new not-ignored programs, so uncommitted tests are run too.
-  # Every test is executed three times:
+  # Tests normally run three times:
   #   1. default     - no SafeMM, FastMM memory-leak reporting (ReportMemoryLeaksOnShutdown)
   #   2. safemm-footer - SafeMM memory manager, footer guard mode (protects writes past block end)
   #   3. safemm-header - SafeMM memory manager, header guard mode (protects reads/writes before block start)
@@ -163,7 +164,12 @@ try {
   foreach ($t in $tests) {
     $name = [IO.Path]::GetFileNameWithoutExtension($t)
     $dir = Join-Path $Root (Split-Path $t -Parent)
-    foreach ($pass in $testPasses) {
+    $passes = $testPasses
+    if ($name -eq 'GpTest262Tests' -and -not ($Test262SafeMM -or $Test262All)) {
+      Write-Host 'SKIP GpTest262Tests (safemm-footer, safemm-header): use -Test262SafeMM to include both guard modes'
+      $passes = $testPasses | Where-Object { -not $_.SafeMM }
+    }
+    foreach ($pass in $passes) {
       $passName = $pass.Name
       $dcu = Join-Path $OutDir "dcu\$name\$passName"
       New-Item -ItemType Directory -Force $dcu | Out-Null
@@ -192,7 +198,9 @@ try {
           Write-Host "GpTest262Tests ($passName): full-tree progress in $outFile"
         }
         # SafeMM spends more time creating and tearing down each fresh realm.
-        if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) { $waitSec = 900 }
+        if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) {
+          $waitSec = if ($pass.SafeMM) { 3600 } else { 900 }
+        }
       }
       $proc = Start-Process @procArgs
       $null = $proc.Handle  # PS 5.1: ExitCode stays $null unless the handle is opened while running

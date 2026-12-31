@@ -26,17 +26,28 @@ remaining blockers and the rationale for expanding the runtime selection.
 and `browser.js`/`shell.js` wrappers, and uses `expectations/test262-all.txt`.
 Use `--area=prefix` and `--max=N` to narrow a run. `--echo` prints each
 file before execution and its elapsed time afterward.
-Partial runs do not update expectations. `tools/run-tests.ps1 -Test262All`
-runs the full tree; increase `-TimeoutSec` for that run.
+Partial runs do not update expectations.
+
+`tools/run-tests.ps1` runs the subset with the default allocator and reports
+the two SafeMM passes as skipped. To run just Test262 in all three allocator
+modes, use:
+
+```powershell
+powershell -File tools/run-tests.ps1 -Filter GpTest262Tests -SkipPackages -Test262SafeMM
+```
+
+`-Test262All` runs the full tree in all three modes. The default process
+limits are 900 s for the default allocator and 3600 s for each SafeMM pass.
+Use `-TimeoutSec` to override these limits, especially for full-tree runs.
 
 The runner loads requested helpers from generated Firefox `shell.js` sections
 or standalone `harness/` files. Async tests must signal `$DONE`. The per-test
 heap deadline (`--timeout-ms=N`, executable default 10000, 0 disables) covers
 JS execution, including harness code and async driving. The PowerShell runner
-passes 60000 ms per case and gives the Test262 process 300 s by default because
-the exhaustive Unicode comment checks can exceed the interactive budget under
-SafeMM. Parser and native operations that never re-enter the evaluator are
-outside that deadline. Full-tree runs also have a hard per-file wall timeout:
+passes 60000 ms per case because the exhaustive Unicode comment checks can
+exceed the interactive budget under SafeMM. Parser and native operations that
+never re-enter the evaluator are outside that deadline. Full-tree runs also
+have a hard per-file wall timeout:
 120 s or 30 s beyond the cooperative deadline, whichever is greater.
 `--wall-timeout-ms=N` overrides it; zero disables it. A wall timeout names
 the stuck file and exits with code 124 without writing expectations or a
