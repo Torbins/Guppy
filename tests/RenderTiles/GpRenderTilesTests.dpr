@@ -523,6 +523,15 @@ var
     Result := Seed mod ALimit;
   end;
 
+  procedure CheckSoftwarePixel(const AName: string; const AList: TGpDisplayList;
+    AWidth, AHeight, X, Y: Integer; const AExpected: TGpRgba);
+  begin
+    var Canvas := TGpRendererSoft.Render(AList, AWidth, AHeight, Transparent);
+    var Actual := Canvas.Pixel(X, Y);
+    Check(Actual = AExpected, Format('%s software pixel (%d,%d): expected %s, got %s',
+      [AName, X, Y, RgbaText(AExpected), RgbaText(Actual)]));
+  end;
+
 begin
   Seed := 15791;
   for var I := 0 to 63 do
@@ -559,6 +568,10 @@ begin
     AddTileFixture(Name, Scene, Ord(not Odd(I)));
     var Batch := BuildBatch(Name, Scene);
     CheckTileOrder(Scene, Batch, Name);
+    case I of
+      2: CheckSoftwarePixel(Name, List, Width, Height, 31, 12, TGpRgba.Create(8, 11, 255, 130));
+      30: CheckSoftwarePixel(Name, List, Width, Height, 32, 12, TGpRgba.Create(193, 255, 239, 155));
+    end;
     if Odd(I) then
     begin
       var Actual := Batch.Replay;

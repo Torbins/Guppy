@@ -245,10 +245,11 @@ begin
   OA := SA + DA * (255 - SA) div 255;
   if OA <= 0 then
     Exit(TGpRgba.Create(0, 0, 0, 0));
+  // Truncated output alpha can make the straight RGB quotients exceed 255.
   Result := TGpRgba.Create(
-    Byte((ASrc.R * SA + ADst.R * DA * (255 - SA) div 255) div OA),
-    Byte((ASrc.G * SA + ADst.G * DA * (255 - SA) div 255) div OA),
-    Byte((ASrc.B * SA + ADst.B * DA * (255 - SA) div 255) div OA),
+    Byte(Min(255, (ASrc.R * SA + ADst.R * DA * (255 - SA) div 255) div OA)),
+    Byte(Min(255, (ASrc.G * SA + ADst.G * DA * (255 - SA) div 255) div OA)),
+    Byte(Min(255, (ASrc.B * SA + ADst.B * DA * (255 - SA) div 255) div OA)),
     Byte(OA));
 end;
 

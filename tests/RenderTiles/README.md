@@ -135,7 +135,7 @@ Upload includes buffer creation and dummy storage for empty arrays. Readback
 includes the copy, polling, mapping, CPU copy and unmap. Device and pipeline
 creation are excluded. These small samples cannot establish warm frame rates.
 
-All three allocators gave a maximum GPU-to-scalar channel delta of zero
+Before A6.1, all three allocators gave a maximum GPU-to-scalar channel delta of zero
 across 76 scenes. Reversing the 33 × 33 overlap changed pixel (0,0) from
 blue-dominant to red-dominant. Software replay differed at 7,722 pixels
 (maximum channel delta 156). Examples in premultiplied RGBA8:
@@ -152,6 +152,20 @@ output alpha before dividing the straight RGB numerators. In scene 2, source
 alpha 6 over blue at alpha 128 gives output alpha 130 and blue quotient 256.
 In scene 30, two green channels of 255 at alpha 96 give output alpha 155
 and green quotient 256. Converting either quotient to `Byte` yields zero.
-See A6.1 for the software correction. Software differences are diagnostic;
-the scalar comparison enforces exact clear and opaque integral fills and
-allows at most one step per channel for fractional or translucent draws.
+
+### A6.1 software saturation
+
+`BlendedOver` now clamps the straight RGB quotients to 255 before converting
+to bytes. Alpha, coverage and in-range channel rounding are unchanged. The
+portable test renders the seeded display lists through the software painter
+and checks straight RGBA `(8,11,255,130)` at scene 2 (31,12) and
+`(193,255,239,155)` at scene 30 (32,12). The existing browser, translucent
+overlap, and opaque fixtures keep their original expected pixels.
+
+The required D3D12 rerun on the same adapter passed 8/8. All 76 scenes still
+matched scalar replay exactly under all three allocators. In premultiplied
+RGBA8, software now differs at 7,718 pixels with a maximum channel delta of
+2 (previously 7,722 pixels and a maximum delta of 156). Software differences
+are diagnostic; the scalar comparison enforces exact clear and opaque
+integral fills and allows at most one step per channel for fractional or
+translucent draws.
