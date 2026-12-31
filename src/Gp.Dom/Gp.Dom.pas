@@ -1600,6 +1600,9 @@ type
   end;
 
 
+  TGpMathMLElement = class(TGpElement)
+  end;
+
   TGpSvgElement = class(TGpElement)
   public
     function OwnerSVGElement: TGpSvgElement;
@@ -6968,6 +6971,8 @@ var
 begin
   if ANamespaceURI = 'http://www.w3.org/2000/svg' then
     Exit(TGpSvgElement.Create(ATagName, ANamespaceURI));
+  if ANamespaceURI = 'http://www.w3.org/1998/Math/MathML' then
+    Exit(TGpMathMLElement.Create(ATagName, ANamespaceURI));
   // Dispatch lives in Gp.Dom.HtmlElements (TGpHTML* classes); nil means no
   // specific interface applies and a plain TGpElement is created here.
   Result := GpCreateHtmlElementForTag(ATagName, ANamespaceURI);

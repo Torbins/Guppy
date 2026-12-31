@@ -517,6 +517,58 @@ begin
   end;
 end;
 
+procedure CheckLiveMathPaint;
+
+  function FractionRule(const AList: TGpDisplayList): TGpRenderItem;
+  begin
+    for var Index := 0 to AList.Count - 1 do
+    begin
+      var Item := AList.Item(Index);
+      if (Item.Kind = gpRenderBackground) and (Item.Tag = 'mfrac') then
+        Exit(Item);
+    end;
+    Result := Default(TGpRenderItem);
+  end;
+
+begin
+  var Browser := TGpBrowser.Create(nil, 240, 120);
+  try
+    Check(Browser.LoadHTML('<!doctype html><body style="margin:0"><math display="block">' +
+      '<mfrac id="fraction" linethickness="3px" mathcolor="red">' +
+      '<mi id="numerator">x</mi><mn>2</mn></mfrac></math>'), 'load live MathML');
+    var Before := Browser.BuildDisplayList;
+    var OldRule := FractionRule(Before);
+    var Red := TGpRgba.Create(255, 0, 0);
+    var Clear := TGpRgba.Create(255, 255, 255);
+    var OldX := Round(OldRule.Rect.Left + OldRule.Rect.Width / 2);
+    var OldY := Round(OldRule.Rect.Top + OldRule.Rect.Height / 2);
+    var Canvas := TGpRendererSoft.Render(Before, 240, 120, Clear);
+    Check((OldRule.Rect.Height = 3) and (Canvas.Pixel(OldX, OldY) = Red), 'MathML paints the initial rule');
+    var Fraction := Browser.Document.GetElementById('fraction');
+    Fraction.SetAttribute('mathcolor', 'blue');
+    Browser.Document.GetElementById('numerator').TextContent := 'identifier';
+    var After := Browser.BuildDisplayList;
+    var NewRule := FractionRule(After);
+    var X := Round(NewRule.Rect.Left + NewRule.Rect.Width / 2);
+    var Y := Round(NewRule.Rect.Top + NewRule.Rect.Height / 2);
+    Canvas := TGpRendererSoft.Render(After, 240, 120, Clear);
+    Check((NewRule.Rect.Width > OldRule.Rect.Width) and (Canvas.Pixel(X, Y) = TGpRgba.Create(0, 0, 255)),
+      'MathML text and presentation attributes invalidate geometry and paint');
+    Fraction.Style.SetProperty('visibility', 'hidden', '');
+    var Hidden := Browser.BuildDisplayList;
+    Check(FractionRule(Hidden).Rect.IsEmpty, 'MathML hidden fraction does not paint a rule');
+    for var Index := 0 to Hidden.Count - 1 do
+      Check(Hidden.Item(Index).Kind <> gpRenderText, 'MathML hidden fraction does not paint its inherited text');
+    Fraction.Style.RemoveProperty('visibility');
+    Fraction.SetAttribute('linethickness', '0');
+    Check(FractionRule(Browser.BuildDisplayList).Rect.IsEmpty, 'MathML thickness zero removes the rule');
+    Canvas := TGpRendererSoft.Render(Before, 240, 120, Clear);
+    Check(Canvas.Pixel(OldX, OldY) = Red, 'MathML relayout preserves the previous display list');
+  finally
+    Browser.Free;
+  end;
+end;
+
 procedure CheckViewportScrolling;
 const
   TallMarkup = '<style>body { margin: 0; }</style>' +
@@ -1039,6 +1091,7 @@ begin
   CheckLocalImages;
   CheckSvgResources;
   CheckLiveSvgPaint;
+  CheckLiveMathPaint;
     CheckViewportScrolling;
     CheckWheelRouting;
     CheckWindowHandlerWiring(Loader);

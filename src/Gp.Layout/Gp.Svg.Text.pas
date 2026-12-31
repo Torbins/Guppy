@@ -13,7 +13,10 @@ unit Gp.Svg.Text;
 interface
 
 uses
-  Gp.Types, Gp.Layout;
+  System.Generics.Collections, Gp.Types, Gp.Layout, Gp.Text;
+
+procedure AppendGlyphOutline(const AOutline: TGpGlyphOutline; const APlace, AToWorld: TGpMatrix;
+  const APoints: TList<TGpPointF>; const AContours: TList<Integer>);
 
 type
   TGpSvgTextLayout = class sealed
@@ -24,8 +27,55 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Math, System.StrUtils, System.Generics.Collections,
-  Gp.Dom, Gp.Css, Gp.Style, Gp.Text, Gp.Svg.Geometry, Gp.Svg.BoxGeometry;
+  System.SysUtils, System.Math, System.StrUtils,
+  Gp.Dom, Gp.Css, Gp.Style, Gp.Svg.Geometry, Gp.Svg.BoxGeometry;
+
+procedure AppendGlyphOutline(const AOutline: TGpGlyphOutline; const APlace, AToWorld: TGpMatrix;
+  const APoints: TList<TGpPointF>; const AContours: TList<Integer>);
+
+  procedure Flatten(const A, B, C, D: TGpPointF; Depth: Integer);
+  begin
+    var Error1 := AToWorld.TransformVector(TGpPointF.Create(B.X - (2 * A.X + D.X) / 3,
+      B.Y - (2 * A.Y + D.Y) / 3));
+    var Error2 := AToWorld.TransformVector(TGpPointF.Create(C.X - (A.X + 2 * D.X) / 3,
+      C.Y - (A.Y + 2 * D.Y) / 3));
+    if (Depth >= 12) or ((Hypot(Error1.X, Error1.Y) <= 0.125) and (Hypot(Error2.X, Error2.Y) <= 0.125)) then
+    begin
+      APoints.Add(D);
+      Exit;
+    end;
+    var AB := TGpPointF.Create((A.X + B.X) / 2, (A.Y + B.Y) / 2);
+    var BC := TGpPointF.Create((B.X + C.X) / 2, (B.Y + C.Y) / 2);
+    var CD := TGpPointF.Create((C.X + D.X) / 2, (C.Y + D.Y) / 2);
+    var L := TGpPointF.Create((AB.X + BC.X) / 2, (AB.Y + BC.Y) / 2);
+    var R := TGpPointF.Create((BC.X + CD.X) / 2, (BC.Y + CD.Y) / 2);
+    var Middle := TGpPointF.Create((L.X + R.X) / 2, (L.Y + R.Y) / 2);
+    Flatten(A, AB, L, Middle, Depth + 1);
+    Flatten(Middle, R, CD, D, Depth + 1);
+  end;
+
+begin
+  for var Contour in AOutline do
+  begin
+    if Length(Contour.Segments) = 0 then
+      Continue;
+    AContours.Add(APoints.Count);
+    var Start := APlace.TransformPoint(Contour.Start);
+    var Previous := Start;
+    APoints.Add(Start);
+    for var Segment in Contour.Segments do
+    begin
+      var Finish := APlace.TransformPoint(Segment.Finish);
+      if Segment.Cubic then
+        Flatten(Previous, APlace.TransformPoint(Segment.Control1), APlace.TransformPoint(Segment.Control2), Finish, 0)
+      else
+        APoints.Add(Finish);
+      Previous := Finish;
+    end;
+    if Previous <> Start then
+      APoints.Add(Start);
+  end;
+end;
 
 type
   TGpSvgTextPosition = (stX, stY, stDX, stDY, stRotate);
@@ -473,56 +523,12 @@ var
   end;
 
   procedure AddOutline(const Glyph: TGpSvgTextGlyph; const At: TGpPointF; Angle: Double);
-  var
-    Place, ToWorld: TGpMatrix;
-
-    procedure Flatten(const A, B, C, D: TGpPointF; Depth: Integer);
-    begin
-      var Error1 := ToWorld.TransformVector(TGpPointF.Create(B.X - (2 * A.X + D.X) / 3,
-        B.Y - (2 * A.Y + D.Y) / 3));
-      var Error2 := ToWorld.TransformVector(TGpPointF.Create(C.X - (A.X + 2 * D.X) / 3,
-        C.Y - (A.Y + 2 * D.Y) / 3));
-      if (Depth >= 12) or ((Hypot(Error1.X, Error1.Y) <= 0.125) and (Hypot(Error2.X, Error2.Y) <= 0.125)) then
-      begin
-        Points.Add(D);
-        Exit;
-      end;
-      var AB := TGpPointF.Create((A.X + B.X) / 2, (A.Y + B.Y) / 2);
-      var BC := TGpPointF.Create((B.X + C.X) / 2, (B.Y + C.Y) / 2);
-      var CD := TGpPointF.Create((C.X + D.X) / 2, (C.Y + D.Y) / 2);
-      var L := TGpPointF.Create((AB.X + BC.X) / 2, (AB.Y + BC.Y) / 2);
-      var R := TGpPointF.Create((BC.X + CD.X) / 2, (BC.Y + CD.Y) / 2);
-      var Middle := TGpPointF.Create((L.X + R.X) / 2, (L.Y + R.Y) / 2);
-      Flatten(A, AB, L, Middle, Depth + 1);
-      Flatten(Middle, R, CD, D, Depth + 1);
-    end;
-
   begin
     if (Glyph.Scale <= 0) or (Length(Glyph.Outline) = 0) then
       Exit;
-    Place := TGpMatrix.Translation(At.X, At.Y) * TGpMatrix.Rotation(Angle) *
+    var Place := TGpMatrix.Translation(At.X, At.Y) * TGpMatrix.Rotation(Angle) *
       TGpMatrix.Scaling(Glyph.Scale, 1);
-    ToWorld := Glyph.Box.SvgMatrix;
-    for var Contour in Glyph.Outline do
-    begin
-      if Length(Contour.Segments) = 0 then
-        Continue;
-      Contours.Add(Points.Count);
-      var Start := Place.TransformPoint(Contour.Start);
-      var Previous := Start;
-      Points.Add(Start);
-      for var S in Contour.Segments do
-      begin
-        var Finish := Place.TransformPoint(S.Finish);
-        if S.Cubic then
-          Flatten(Previous, Place.TransformPoint(S.Control1), Place.TransformPoint(S.Control2), Finish, 0)
-        else
-          Points.Add(Finish);
-        Previous := Finish;
-      end;
-      if Previous <> Start then
-        Points.Add(Start);
-    end;
+    AppendGlyphOutline(Glyph.Outline, Place, Glyph.Box.SvgMatrix, Points, Contours);
   end;
 
   procedure FinishRun(const Box: TGpBox);

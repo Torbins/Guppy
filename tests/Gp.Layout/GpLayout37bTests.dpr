@@ -153,6 +153,79 @@ begin
   end;
 end;
 
+procedure CheckMathLayout;
+begin
+  var Doc := TGpDocument.Parse('<div id="root"><math mathsize="24px">' +
+    '<mo>(</mo><mfrac linethickness="2px" mathcolor="red"><msubsup><mi>x</mi><mn>1</mn><mn>2</mn></msubsup>' +
+    '<mroot><mspace width="18px" height="14px" depth="3px"/><mn>3</mn></mroot></mfrac><mo>)</mo>' +
+    '<mover><mspace width="48px" height="8px"/><mo accent="true">&#x2192;</mo></mover>' +
+    '</math> tail</div>');
+  var Sheet := TGpCss.ParseStyleSheet('#root {display:block} math {font-size:20px} ');
+  try
+    var Root := BuildBox(Doc.GetElementById('root'), [Sheet]);
+    TGpLayout.LayoutBlock(Root, 400, 0, 0);
+    var Math := FindByTag(Root, 'math');
+    var Fraction := FindByTag(Math, 'mfrac');
+    var Scripts := Fraction.Child(0);
+    var Radical := Fraction.Child(1);
+    Check(Fraction.ChildCount = 2, '37k fraction keeps numerator and denominator');
+    CheckNear(Fraction.MathRule.Height, 2, '37k resolves explicit fraction bar thickness');
+    Check((Scripts.Rect.Bottom < Fraction.MathRule.Top) and (Radical.Rect.Top > Fraction.MathRule.Bottom),
+      '37k fraction puts its children on opposite sides of the bar');
+    CheckNear(Scripts.Rect.Left + Scripts.Rect.Width / 2, Radical.Rect.Left + Radical.Rect.Width / 2,
+      '37k fraction horizontally centers both operands');
+    var Identifier := Scripts.Child(0).Child(0).TextFragment(0);
+    var Subscript := Scripts.Child(1).Child(0).TextFragment(0);
+    var Superscript := Scripts.Child(2).Child(0).TextFragment(0);
+    var Baseline := Identifier.Rect.Top + Identifier.BaselineOffset;
+    CheckNear(Identifier.FontSizePx, 20 * 0.71, '37k CSS font size overrides mathsize');
+    Check(Identifier.MathItalic and (Subscript.FontSizePx < Identifier.FontSizePx) and
+      (Subscript.Rect.Top + Subscript.BaselineOffset > Baseline) and
+      (Superscript.Rect.Top + Superscript.BaselineOffset < Baseline), '37k measures scripts around an italic identifier');
+    Check(not Radical.MathRule.IsEmpty and (Radical.MathRule.Bottom < Radical.Child(0).Rect.Top) and
+      (Radical.Child(1).Child(0).TextFragment(0).FontSizePx < Subscript.FontSizePx),
+      '37k indexed root draws an overbar and uses a smaller degree');
+    Check(Math.Child(0).Child(0).TextFragment(0).ScaleY > 1, '37k row stretches the opening fence around the fraction');
+    Check(Math.Child(2).Child(0).TextFragment(0).ScaleY > 1, '37k row stretches the closing fence around the fraction');
+    var Accent := Math.Child(3).Child(1).Child(0).TextFragment(0);
+    Check(Accent.ScaleX > 1, '37k stretches a horizontal operator over its base');
+    var Tail := Root.Child(Root.ChildCount - 1).TextFragment(0);
+    CheckNear(Tail.Rect.Top + Tail.BaselineOffset, Math.Child(3).Child(0).Rect.Bottom,
+      '37k inline formula shares the surrounding text baseline');
+    var List := TGpRender.BuildDisplayList(Root);
+    var PaintedRule := False;
+    var StretchedGlyphs := 0;
+    for var Index := 0 to List.Count - 1 do
+    begin
+      var Item := List.Item(Index);
+      PaintedRule := PaintedRule or ((Item.Kind = gpRenderBackground) and (Item.Tag = 'mfrac') and
+        (Item.Rect.Top = Fraction.MathRule.Top) and (Item.Color = 'red'));
+      if (Item.Kind = gpRenderSvgShape) and (Item.Tag = 'mo') and (Length(Item.SvgContours) > 0) then
+        Inc(StretchedGlyphs);
+    end;
+    Check(PaintedRule, '37k paints a fraction rule using mathcolor');
+    Check(StretchedGlyphs = 3, '37k emits vector outlines for both fences and the stretched accent');
+    var Before := Fraction.MathRule;
+    TGpLayout.LayoutBlock(Root, 400, 20, 30);
+    CheckNear(Fraction.MathRule.Left, Before.Left + 20, '37k relayout translates the fraction rule horizontally');
+    CheckNear(Fraction.MathRule.Top, Before.Top + 30, '37k relayout translates the fraction rule vertically');
+  finally
+    Sheet.Free;
+    Doc.Free;
+  end;
+
+  var Root := LayoutDoc('<div id="root"><math display="block" dir="rtl"><mmultiscripts>' +
+    '<mspace width="20px" height="20px"/><mspace width="10px" height="4px"/><none/>' +
+    '<mprescripts/><none/><mspace width="8px" height="5px"/>' +
+    '</mmultiscripts></math></div>', '#root {display:block}');
+  var Math := Root.Child(0);
+  var Tensor := Math.Child(0);
+  var Base := Tensor.Child(0);
+  CheckNear(Tensor.Rect.Left + Tensor.Rect.Width / 2, Math.Rect.Width / 2, '37k centers display math');
+  Check((Tensor.Child(1).Rect.Right <= Base.Rect.Left) and (Tensor.Child(5).Rect.Left >= Base.Rect.Right),
+    '37k puts pre- and post-scripts on the correct sides in RTL');
+end;
+
 var
   Root: TGpBox;
   DL: TGpDisplayList;
@@ -616,6 +689,7 @@ begin
   CheckNear(Shapes[1].Rect.Left, 30, '37j.1 group rotates around the center of child geometry');
   CheckNear(Shapes[2].Rect.Left, 10, '37j.1 CSS transform none suppresses presentation transform');
 
+  CheckMathLayout;
   for var BuiltBox in GBoxes do
     BuiltBox.Free;
   GBoxes := nil;

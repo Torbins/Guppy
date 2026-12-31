@@ -948,6 +948,7 @@ implementation
 
 uses
   System.Math,
+  System.StrUtils,
   Gp.Url, // @import resolution against the sheet base URL (30.b)
   Gp.Color, // precise color token classification for shorthands (33.a)
   Gp.Types, // TGpRgba (color parsing)
@@ -10402,7 +10403,7 @@ begin
   Add('empty-cells', 'show', gpCssPropKeyword, True, False, False, True, 'show,hide');
   // non-inherited subset (same order as the pre-registry staged list)
   Add('display', 'inline', gpCssPropKeyword, False, False, True, True,
-    'inline,block,inline-block,none,flex,grid,inline-flex,inline-grid,table,inline-table,table-row,table-cell,table-caption,table-column,table-column-group,table-row-group,table-header-group,table-footer-group,list-item,contents,flow-root,run-in,ruby,ruby-base,ruby-text');
+    'inline,block,inline-block,none,flex,grid,inline-flex,inline-grid,table,inline-table,table-row,table-cell,table-caption,table-column,table-column-group,table-row-group,table-header-group,table-footer-group,list-item,contents,flow-root,run-in,ruby,ruby-base,ruby-text,math');
   Add('position', 'static', gpCssPropKeyword, False, False, True, True, 'static,relative,absolute,fixed,sticky');
   Add('top', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
   Add('right', 'auto', gpCssPropLengthPctAuto, False, True, True, True, 'auto');
@@ -10795,6 +10796,9 @@ begin
   case AInfo.Kind of
     gpCssPropKeyword:
       begin
+        if (AInfo.Name = 'display') and (Length(Tokens) > 1) and MatchStr('math', Tokens) then
+          Exit((Length(Tokens) = 2) and
+            (MatchStr(Tokens[0], ['inline', 'block']) or MatchStr(Tokens[1], ['inline', 'block'])));
         // font-weight also accepts a number in 1..1000
         if (AInfo.Name = 'font-weight') and (Length(Tokens) = 1) and
           TryParseDotFloat(Tokens[0], Num) and (Num >= 1) and (Num <= 1000) then

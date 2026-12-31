@@ -250,6 +250,7 @@ begin
      '<div id="app" class="a"><p id="txt">hello</p><span>x</span></div>' +
      '<svg id="svg"><g id="svg-group"><rect id="svg-rect" class="old"/>' +
      '<use id="svg-use" xlink:href="#svg-rect"/></g></svg>' +
+     '<math id="math"><mi id="math-token">x</mi></math>' +
      '</body></html>');
   Doc.URL := 'https://example.test/page?x=1#top';
   Realm := TGpJsRealm.Create;
@@ -289,6 +290,12 @@ begin
       'document.querySelector("#svg").ownerSVGElement === null', True, 'SVG viewport ownership');
     CheckBool('document.createElementNS("http://www.w3.org/2000/svg", "s:rect") instanceof SVGRectElement && ' +
       'document.querySelector("#svg-rect").cloneNode() instanceof SVGRectElement', True, 'SVG factory and cloning');
+    CheckBool('(function(){var math = document.querySelector("#math"); var token = document.querySelector("#math-token"); ' +
+      'return math instanceof MathMLElement && token instanceof MathMLElement && token instanceof Element && ' +
+      '!(token instanceof HTMLElement) && Object.getPrototypeOf(MathMLElement) === Element && ' +
+      'token.cloneNode() instanceof MathMLElement && ' +
+      'document.createElementNS("http://www.w3.org/1998/Math/MathML", "m:mi") instanceof MathMLElement && ' +
+      '!(document.createElement("math") instanceof MathMLElement);})()', True, 'MathML namespace factory and prototype');
     CheckBool('(function(){var svgUse = document.querySelector("#svg-use"); var svgHref = svgUse.href; ' +
       'return svgHref === svgUse.href && svgHref instanceof SVGAnimatedString && svgHref.baseVal === "#svg-rect";})()',
       True, 'SVG href reflects XLink with stable wrapper identity');

@@ -37,6 +37,13 @@ Upstream paths are preserved relative to that directory. The 3-Clause BSD
 license is in `svg-reftests/LICENSE.md`; `CheckUpstreamSvg` in `GpReftestTests`
 lists the selected pairs and crash fixtures.
 
+`mathml-reftests/` contains eight unmodified WPT reference pairs from the Firefox
+checkout at `46b47ff24af5662c33b8651a14f683c6eb03b1f6`,
+under `testing/web-platform/tests/mathml/presentation-markup/`. The 3-Clause BSD
+license is in `mathml-reftests/LICENSE.md`. `CheckUpstreamMathML` in
+`GpReftestTests` runs the static render comparisons; it does not execute the
+feature-detection scripts or fetch external fonts.
+
 Copied 2026-12-13 from the local `firefox/` checkout (vendored ICU4X test data):
 
 | Directory | Upstream path in `firefox/` | Origin | License |

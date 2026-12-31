@@ -124,6 +124,7 @@ type
 implementation
 
 uses
+  System.StrUtils,
   Gp.Color, // modern color computed-value serialization (33.b/33.d)
   System.Math; // Min/Max for viewport units
 
@@ -1597,6 +1598,36 @@ begin
   end;
   var SvgPresentationTransform := False;
   var SvgDeclaredTransformOrigin := False;
+  if (AElement is TGpMathMLElement) and (APseudo = '') then
+  begin
+    var Value: string;
+    if AElement.LocalName = 'mfrac' then
+    begin
+      BaseMap.TryAdd('padding-left', '1px');
+      BaseMap.TryAdd('padding-right', '1px');
+    end;
+    if AElement.LocalName = 'math' then
+    begin
+      BaseMap.TryAdd('font-family', 'Cambria Math, Cambria, serif');
+      if SameText(Trim(AElement.GetAttributeOrDefault('display', '')), 'block') then
+      begin
+        BaseMap.TryAdd('display', 'block');
+        BaseMap.TryAdd('text-align', 'center');
+      end;
+    end;
+    if not BaseMap.ContainsKey('direction') and AElement.GetAttribute('dir', Value) and
+      (SameText(Value, 'ltr') or SameText(Value, 'rtl')) then
+      BaseMap.Add('direction', LowerCase(Value));
+    if not BaseMap.ContainsKey('color') and AElement.GetAttribute('mathcolor', Value) and
+      TGpCss.SupportsPropertyValue('color', Value) then
+      BaseMap.Add('color', Value);
+    if not BaseMap.ContainsKey('background-color') and AElement.GetAttribute('mathbackground', Value) and
+      TGpCss.SupportsPropertyValue('background-color', Value) then
+      BaseMap.Add('background-color', Value);
+    if not BaseMap.ContainsKey('font-size') and AElement.GetAttribute('mathsize', Value) and
+      TGpCss.SupportsPropertyValue('font-size', Value) then
+      BaseMap.Add('font-size', Value);
+  end;
   if AElement.NamespaceURI = 'http://www.w3.org/2000/svg' then
   begin
     Props := Copy(Props);
@@ -1921,6 +1952,17 @@ begin
     // font-size resolves first (sets OwnFontPx for the rest)
     if Declared then
       FinalValue := TypedValue(PName, FinalValue);
+    if (PName = 'display') and (Pos('math', LowerCase(FinalValue)) > 0) then
+    begin
+      var DisplayTokens := LowerCase(FinalValue).Split([' ', #9, #10, #13], TStringSplitOptions.ExcludeEmpty);
+      if Length(DisplayTokens) = 2 then
+      begin
+        if (DisplayTokens[0] = 'math') and MatchStr(DisplayTokens[1], ['inline', 'block']) then
+          FinalValue := DisplayTokens[1] + ' math'
+        else if (DisplayTokens[1] = 'math') and MatchStr(DisplayTokens[0], ['inline', 'block']) then
+          FinalValue := DisplayTokens[0] + ' math';
+      end;
+    end;
 
     AddItem(PName, FinalValue);
   end;

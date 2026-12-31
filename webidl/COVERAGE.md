@@ -258,13 +258,15 @@ CanvasRenderingContext2D ImageBitmap ImageBitmapRenderingContext ImageData
 ImageDecoder OffscreenCanvas OffscreenCanvasRenderingContext2D
 ```
 
-## W15 — SVG and MathML DOM [23.f, 37.j]
+## W15 — SVG and MathML DOM [23.f, 37.j, 37.k]
 
 37.j.5 establishes the SVG element factory and JS prototype hierarchy used by
 inline SVG, namespace creation, and cloning. `GpJs46Tests` covers
 `ownerSVGElement`, `viewportElement`, and live `SVGAnimatedString` reflection
-for `className` and URI-reference `href`. This is a partial implementation;
-these files remain assigned to W15 until their full interfaces can be imported.
+for `className` and URI-reference `href`. 37.k adds the namespace-aware
+`TGpMathMLElement` factory and the JS `MathMLElement` prototype (also covered by
+`GpJs46Tests`). The full interfaces, including the MathML-specific members and
+`MathMLAnchorElement`, remain assigned to W15.
 
 ```
 MathMLAnchorElement MathMLElement SVGAElement SVGAngle SVGAnimateElement

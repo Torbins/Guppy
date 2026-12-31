@@ -319,6 +319,7 @@ type
     FNodeProto: IGpJsObject;
     FElementProto: IGpJsObject;
     FHTMLElementProto: IGpJsObject;
+    FMathMLElementProto: IGpJsObject;
     FSvgPrototypes: TDictionary<string, IGpJsObject>;
     FDocumentProto: IGpJsObject;
     FTextProto: IGpJsObject;
@@ -1170,6 +1171,8 @@ begin
     Proto := FShadowProto
   else if ANode is TGpDocument then
     Proto := FDocumentProto
+  else if ANode is TGpMathMLElement then
+    Proto := FMathMLElementProto
   else if ANode is TGpSvgElement then
   begin
     var Tag := TGpSvgElement(ANode).LocalName;
@@ -3217,6 +3220,7 @@ begin
   FNodeProto := NewObj(ObjProto);
   FElementProto := NewObj(FNodeProto);
   FHTMLElementProto := NewObj(FElementProto);
+  FMathMLElementProto := NewObj(FElementProto);
   BuildSvgPrototypes(ObjProto);
   FDocumentProto := NewObj(FNodeProto);
   FTextProto := NewObj(FNodeProto);
@@ -5986,6 +5990,12 @@ begin
     FHTMLElementProto);
   MirrorGlobal('HTMLElement', TGpJsValue.MakeObject(CtorObj),
     True, False, True);
+  CtorObj := MakeCtor('MathMLElement', Illegal('MathMLElement'), 0, FMathMLElementProto);
+  var ElementCtor: TGpJsValue;
+  var ElementCtorObj: IGpJsObject;
+  if FElementProto.TryGetOwnValue('constructor', ElementCtor) and TryAsObj(ElementCtor, ElementCtorObj) then
+    CtorObj.TrySetPrototype(ElementCtorObj);
+  MirrorGlobal('MathMLElement', TGpJsValue.MakeObject(CtorObj), True, False, True);
   for var Svg in FSvgPrototypes do
   begin
     CtorObj := MakeCtor(Svg.Key, Illegal(Svg.Key), 0, Svg.Value);

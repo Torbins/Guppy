@@ -13,8 +13,7 @@ program GpReftestTests;
   TGpStyledTree -> TGpBox -> TGpLayout.LayoutBlock -> TGpRender ->
   TGpRendererSoft and pixel-compares against a reference document
   rendered the same way. Cases assert exact equality (diff count 0)
-  unless a tolerance is given; text cases are excluded until glyph
-  paint exists (39.b). }
+  unless a tolerance is given. }
 
 uses
   System.SysUtils,
@@ -190,6 +189,38 @@ begin
     TGpRgba.Create(255, 255, 255), 'WPT negative viewBox renders safely');
   Check(RenderHtml(Input('svg/painting/marker-with-clip-path-cycle-crash.html'), '', 130, 130).Pixel(50, 50) =
     TGpRgba.Create(0, 128, 0), 'WPT marker and clip reference cycle preserves the source path');
+end;
+
+procedure CheckUpstreamMathML;
+var
+  Root: string;
+
+  procedure Compare(const AName: string; W, H: Integer; const ASuffix: string = '');
+  begin
+    var Actual := TFile.ReadAllText(TPath.Combine(Root, AName + ASuffix + '.html'), TEncoding.UTF8);
+    var Reference := TFile.ReadAllText(TPath.Combine(Root, AName + ASuffix + '-ref.html'), TEncoding.UTF8);
+    CheckRefEq('WPT MathML ' + AName, Actual, '', Reference, '', W, H);
+  end;
+
+begin
+  Root := ExpandFileName('../WebPlatform/data/mathml-reftests');
+  if not TDirectory.Exists(Root) then
+    Root := ExpandFileName('tests/WebPlatform/data/mathml-reftests');
+  var Engine := TGpTextEngine.Shared;
+  var PreviousSink := Engine.Sink;
+  Engine.Sink := TGpWinGdiFontSink.Create;
+  try
+    Compare('fractions/frac-invalid', 360, 100);
+    Compare('fractions/frac-color-002', 400, 500);
+    Compare('fractions/frac-linethickness-004', 400, 140);
+    Compare('mrow/semantics-002', 720, 440);
+    Compare('operators/mo-invisibleoperators', 200, 150);
+    Compare('radicals/empty-msqrt', 120, 100);
+    Compare('tokens/ms-001', 160, 100);
+    Compare('scripts/subsup-legacy-scriptshift-attributes-001', 720, 180, '.tentative');
+  finally
+    Engine.Sink := PreviousSink;
+  end;
 end;
 
 procedure CheckSvgPaintValidation;
@@ -752,6 +783,7 @@ begin
   CheckSvgEffects;
   CheckSvgPaintValidation;
   CheckUpstreamSvg;
+  CheckUpstreamMathML;
 
   // PNG path: identical renders encode to identical PNG bytes
   PngA := RenderHtml('<div id="root"><div class="a"></div></div>',

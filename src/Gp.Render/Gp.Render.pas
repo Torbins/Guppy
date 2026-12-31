@@ -240,7 +240,7 @@ function ResolveCurrentColor(const S: TGpComputedStyle): string;
 
 implementation
 
-uses System.StrUtils, Gp.Color, Gp.Svg.Paint;
+uses System.StrUtils, System.Generics.Collections, Gp.Color, Gp.Svg.Paint, Gp.Svg.Text, Gp.Svg.Geometry;
 
 function AsciiLowerLocal(const S: string): string;
 var
@@ -879,6 +879,46 @@ var
       LengthOrPctPx(ABox.Style, 'text-underline-offset', Request.SizePx, Request.SizePx * 0.15));
   end;
 
+  function AppendStretchedGlyphs: Boolean;
+  begin
+    var Engine := TGpTextEngine.ForOutlines;
+    var Outliner: IGpFontOutlineSink;
+    if not Supports(Engine.Sink, IGpFontOutlineSink, Outliner) then
+      Exit(False);
+    var Run := Engine.ShapeText(Request, Frag.Text);
+    if Run.Width <= 0 then
+      Exit(False);
+    var Points := TList<TGpPointF>.Create;
+    var Contours := TList<Integer>.Create;
+    try
+      var X := 0.0;
+      var OriginX := Frag.Rect.Left;
+      if Frag.ScaleX < 0 then OriginX := Frag.Rect.Right;
+      var Place := TGpMatrix.Translation(OriginX, Frag.Rect.Top + Frag.BaselineOffset) *
+        TGpMatrix.Scaling(Sign(Frag.ScaleX) * Frag.Rect.Width / Run.Width, Frag.ScaleY);
+      var Outlines := Outliner.Outlines(Run);
+      for var Index := 0 to High(Outlines) do
+      begin
+        AppendGlyphOutline(Outlines[Index], Place * TGpMatrix.Translation(X, 0), ATotal, Points, Contours);
+        if Index < Length(Run.Advances) then
+          X := X + Run.Advances[Index];
+      end;
+      Result := Points.Count > 0;
+      if Result then
+      begin
+        var Path := Points.ToArray;
+        var Item := TGpRenderItem.CreateSvgShape(TGpSvgGeometry.BoundsOf(Path),
+          ABox.ParentBox.Element.LocalName, ColorVal, 'none', Path);
+        Item.BoxKind := gpBoxInlineText;
+        Item.SvgContours := Contours.ToArray;
+        AppendStamped(AOut, Item, ATotal, AHasTotal, nil);
+      end;
+    finally
+      Contours.Free;
+      Points.Free;
+    end;
+  end;
+
 begin
   ColorVal := ResolveCurrentColor(ABox.Style);
   Request := InlineFontRequest(ABox.Style);
@@ -897,15 +937,39 @@ begin
     for I := 0 to ABox.TextFragmentCount - 1 do
     begin
       Frag := ABox.TextFragment(I);
+      if (Frag.FontSizePx > 0) and not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
+        Continue;
       // 39.e: selection highlight paints below the glyphs of this fragment
       if FragmentSelected(ABox, Frag, SelRange) then
         AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
           ATotal, AHasTotal, nil);
-      var Item := TextItem(Frag.Rect, Frag.Text);
+      var Rect := Frag.Rect;
+      var Matrix := ATotal;
+      var HasMatrix := AHasTotal;
+      if Frag.FontSizePx > 0 then
+      begin
+        Request.SizePx := Frag.FontSizePx;
+        if Frag.MathItalic then
+          Request.Style := gfsItalic;
+        if (Frag.ScaleX <> 1) or (Frag.ScaleY <> 1) then
+        begin
+          if (Length(DecorationLinesOf(ABox.Style)) = 0) and AppendStretchedGlyphs then
+            Continue;
+          var OriginX := Rect.Left;
+          if Frag.ScaleX < 0 then OriginX := Rect.Right;
+          Matrix := Matrix * TGpMatrix.Translation(OriginX, Rect.Top) *
+            TGpMatrix.Scaling(Frag.ScaleX, Frag.ScaleY) * TGpMatrix.Translation(-Rect.Left, -Rect.Top);
+          Rect.Width := Rect.Width / Abs(Frag.ScaleX);
+          Rect.Height := Rect.Height / Frag.ScaleY;
+          Frag.BaselineOffset := Frag.BaselineOffset / Frag.ScaleY;
+          HasMatrix := True;
+        end;
+      end;
+      var Item := TextItem(Rect, Frag.Text);
       Item.HasBaseline := True;
       Item.BaselineOffset := Frag.BaselineOffset;
       Item.RightToLeft := Frag.RightToLeft;
-      AppendStamped(AOut, Item, ATotal, AHasTotal, nil);
+      AppendStamped(AOut, Item, Matrix, HasMatrix, nil);
     end;
   end
   else if not ABox.InlineFormatted and (ABox.Text <> '') and (ABox.Rect.Width > 0) and (ABox.Rect.Height > 0) then
@@ -1635,6 +1699,8 @@ begin
     Exit;
   end;
   case ABox.Kind of
+    gpBoxMath:
+      Result := IfThen(MatchText(ABox.Style.GetPropertyValue('display'), ['block', 'block math']), 1, 3);
     gpBoxInline, gpBoxInlineText, gpBoxReplaced, gpBoxAnonymousInline,
     gpBoxMarker, gpBoxSvg, gpBoxSvgShape:
       Result := 3;
@@ -1931,6 +1997,8 @@ var
 
 begin
   if (ABox = nil) or (ABox.Kind = gpBoxNone) or ABox.IsSvgMarkerTemplate then Exit;
+  if (ABox.Element is TGpMathMLElement) and (ABox.Element.LocalName = 'mphantom') then
+    Exit;
   if (Length(AClips) > 0) and (ABox.Kind in [gpBoxAbsolute, gpBoxFixed]) then
   begin
     var Count := Length(AClips);
@@ -2136,6 +2204,8 @@ begin
     Fragments[0].BlockStart := True;
     Fragments[0].BlockEnd := True;
   end;
+  var PaintMathBox := not (ABox.Element is TGpMathMLElement) or
+    SameText(ABox.Style.GetPropertyValue('visibility'), 'visible');
   Bg := Trim(ABox.Style.GetPropertyValue('background-color'));
   for var Fragment in Fragments do
   begin
@@ -2162,7 +2232,7 @@ begin
     end;
     AppendStamped(AOut, TGpRenderItem.CreateBoxRect(ABox.Kind, R, Tag), TotalM, HasTotal, nil);
     // The wrapper includes captions; the inner grid owns the table decoration.
-    if ABox.TableGrid <> nil then
+    if (ABox.TableGrid <> nil) or not PaintMathBox then
       Continue;
     Shadows := ParseShadows(ABox.Style, R);
     for I := 0 to High(Shadows) do
@@ -2185,6 +2255,9 @@ begin
         TotalM, HasTotal, Radius);
     end;
   end;
+  if not ABox.MathRule.IsEmpty and PaintMathBox then
+    AppendStamped(AOut, TGpRenderItem.CreateBackground(ABox.Kind, ABox.MathRule, Tag,
+      ResolveCurrentColor(ABox.Style)), TotalM, HasTotal, nil);
   Radius := CornerRadiusOf(ABox.Style, ABox.Rect);
   // 39.c image: <img> replaced boxes paint their content rect
   if Tag = 'img' then
