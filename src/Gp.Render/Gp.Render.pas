@@ -119,7 +119,8 @@ type
     // 39.c image (gpRenderImage only)
     ImageBytes: TBytes;   // encoded resource bytes; nil if unavailable
     Src: string;
-    ObjectFit: string;    // computed object-fit (painters stage 'fill')
+    ObjectFit: string;
+    ObjectPosition: string;
     // 39.d corner radii (TLh,TLv,TRh,TRv,BRh,BRv,BLh,BLv px, scaled to fit);
     // background/border/image/shadow/clip/selection items only
     CornerRadius: TArray<Double>;
@@ -160,7 +161,9 @@ type
       const ADecorationColor, ADecorationStyle: string;
       const ADecorationThicknessPx, AUnderlineOffsetPx: Double): TGpRenderItem; static;
     class function CreateImage(const ARect: TGpLayoutRect; const ASrc: string;
-      const ABytes: TBytes; const AObjectFit: string): TGpRenderItem; static;
+      const ABytes: TBytes; const AObjectFit: string; const AObjectPosition: string = ''): TGpRenderItem; static;
+    function ImageObjectRect(const AWidth, AHeight: Double): TGpLayoutRect;
+    function ProjectImageRect(const AWidth, AHeight: Integer; out ADestination: TGpLayoutRect): TGpLayoutRect;
     class function CreateClipEnd: TGpRenderItem; static;
     class function CreateOpacityGroup(const AAlpha: Double): TGpRenderItem; static;
     class function CreateOpacityEnd: TGpRenderItem; static;
@@ -519,7 +522,7 @@ begin
 end;
 
 class function TGpRenderItem.CreateImage(const ARect: TGpLayoutRect; const ASrc: string;
-  const ABytes: TBytes; const AObjectFit: string): TGpRenderItem;
+  const ABytes: TBytes; const AObjectFit, AObjectPosition: string): TGpRenderItem;
 begin
   Result.Kind := gpRenderImage;
   Result.BoxKind := gpBoxReplaced;
@@ -547,6 +550,7 @@ begin
   Result.ImageBytes := ABytes;
   Result.Src := ASrc;
   Result.ObjectFit := AObjectFit;
+  Result.ObjectPosition := AObjectPosition;
   Result.CornerRadius := nil;
   Result.Transform := TGpMatrix.Identity;
   Result.HasTransform := False;
@@ -666,7 +670,15 @@ begin
   AWidth := 0;
   AHeight := 0;
   APixels := nil;
-  Result := (Sink <> nil) and Sink.DecodeImage(ABytes, AWidth, AHeight, APixels);
+  var Decoder := Sink;
+  Result := (Decoder <> nil) and Decoder.DecodeImage(ABytes, AWidth, AHeight, APixels) and
+    (AWidth > 0) and (AHeight > 0) and (Int64(AWidth) * AHeight = Length(APixels));
+  if not Result then
+  begin
+    AWidth := 0;
+    AHeight := 0;
+    APixels := nil;
+  end;
 end;
 
 function TGpDisplayList.Count: Integer;
@@ -1176,6 +1188,123 @@ begin
     end;
   end;
   Result := TGpPointF.Create(X, Y);
+end;
+
+function ImagePositionOffset(const APosition: string; const AFreeX, AFreeY: Double): TGpPointF;
+var
+  Parts: TArray<string>;
+  X, Y: string;
+
+  function IsHorizontal(const APart: string): Boolean;
+  begin
+    Result := (APart = 'left') or (APart = 'right');
+  end;
+
+  function IsVertical(const APart: string): Boolean;
+  begin
+    Result := (APart = 'top') or (APart = 'bottom');
+  end;
+
+  function OffsetOf(const APart: string; const AFree: Double): Double;
+  begin
+    if (APart = '') or (APart = 'center') then
+      Exit(AFree / 2);
+    if (APart = 'left') or (APart = 'top') then
+      Exit(0);
+    if (APart = 'right') or (APart = 'bottom') then
+      Exit(AFree);
+    if not TGpStyle.TryResolveLengthPercentage(APart, AFree, Result) then
+      Result := AFree / 2;
+  end;
+
+begin
+  Parts := TokensOf(AsciiLowerLocal(Trim(APosition)));
+  X := 'center';
+  Y := 'center';
+  case Length(Parts) of
+    1:
+      if IsVertical(Parts[0]) then
+        Y := Parts[0]
+      else
+        X := Parts[0];
+    2:
+      if IsVertical(Parts[0]) or IsHorizontal(Parts[1]) then
+      begin
+        X := Parts[1];
+        Y := Parts[0];
+      end
+      else
+      begin
+        X := Parts[0];
+        Y := Parts[1];
+      end;
+  end;
+  Result := TGpPointF.Create(OffsetOf(X, AFreeX), OffsetOf(Y, AFreeY));
+  // Three/four components are edge-relative, e.g. right 10px bottom 20%.
+  if Length(Parts) in [3, 4] then
+  begin
+    var I := 0;
+    while I < Length(Parts) do
+    begin
+      var Edge := Parts[I];
+      Inc(I);
+      if not (IsHorizontal(Edge) or IsVertical(Edge)) then
+        Continue;
+      var FreeSpace := AFreeX;
+      if IsVertical(Edge) then
+        FreeSpace := AFreeY;
+      var Inset: Double := 0;
+      if (I < Length(Parts)) and not (IsHorizontal(Parts[I]) or IsVertical(Parts[I]) or (Parts[I] = 'center')) then
+      begin
+        TGpStyle.TryResolveLengthPercentage(Parts[I], FreeSpace, Inset);
+        Inc(I);
+      end;
+      if (Edge = 'right') or (Edge = 'bottom') then
+        Inset := FreeSpace - Inset;
+      if IsHorizontal(Edge) then
+        Result.X := Inset
+      else
+        Result.Y := Inset;
+    end;
+  end;
+end;
+
+function TGpRenderItem.ImageObjectRect(const AWidth, AHeight: Double): TGpLayoutRect;
+begin
+  Result := Rect;
+  if Rect.IsEmpty or (AWidth <= 0) or (AHeight <= 0) then
+    Exit;
+  var Scale: Double := 1;
+  if ObjectFit = 'cover' then
+    Scale := Max(Rect.Width / AWidth, Rect.Height / AHeight)
+  else if (ObjectFit = 'contain') or (ObjectFit = 'scale-down') then
+  begin
+    Scale := Min(Rect.Width / AWidth, Rect.Height / AHeight);
+    if ObjectFit = 'scale-down' then
+      Scale := Min(Scale, 1);
+  end;
+  if (ObjectFit = 'cover') or (ObjectFit = 'contain') or
+    (ObjectFit = 'none') or (ObjectFit = 'scale-down') then
+  begin
+    Result.Width := AWidth * Scale;
+    Result.Height := AHeight * Scale;
+  end;
+  var Offset := ImagePositionOffset(ObjectPosition, Rect.Width - Result.Width, Rect.Height - Result.Height);
+  Result := Result.Offset(Offset.X, Offset.Y);
+end;
+
+function TGpRenderItem.ProjectImageRect(const AWidth, AHeight: Integer;
+  out ADestination: TGpLayoutRect): TGpLayoutRect;
+begin
+  ADestination := ImageObjectRect(AWidth, AHeight);
+  var Content := Rect;
+  // Native sinks currently paint transformed raster images into their AABB.
+  if HasTransform then
+  begin
+    ADestination := ADestination.TransformBounds(Transform);
+    Content := Content.TransformBounds(Transform);
+  end;
+  Result := ADestination.Intersect(Content);
 end;
 
 function ParseTransformMatrix(const S: TGpComputedStyle; const ARect: TGpLayoutRect;
@@ -2260,28 +2389,33 @@ begin
       ResolveCurrentColor(ABox.Style)), TotalM, HasTotal, nil);
   Radius := CornerRadiusOf(ABox.Style, ABox.Rect);
   // 39.c image: <img> replaced boxes paint their content rect
-  if Tag = 'img' then
+  if (Tag = 'img') and SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
   begin
     var Content := ContentRectOf(ABox);
+    var ImgSrc := ABox.Element.GetAttributeOrDefault('src', '');
+    var Fit := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('object-fit')));
+    if Fit = '' then
+      Fit := 'fill';
+    var Image := TGpRenderItem.CreateImage(Content, Trim(ImgSrc), ABox.ImageBytes, Fit,
+      ABox.Style.GetPropertyValue('object-position'));
     if ABox.EmbeddedSvg = nil then
+      AppendStamped(AOut, Image, TotalM, HasTotal, Radius)
+    else if not Content.IsEmpty then
     begin
-      var ImgSrc := ABox.Element.GetAttributeOrDefault('src', '');
-      var Fit := AsciiLowerLocal(Trim(ABox.Style.GetPropertyValue('object-fit')));
-      if Fit = '' then
-        Fit := 'fill';
-      AppendStamped(AOut, TGpRenderItem.CreateImage(Content, Trim(ImgSrc), ABox.ImageBytes, Fit),
-        TotalM, HasTotal, Radius);
-    end
-    else if not Content.IsEmpty and SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
-    begin
-      var ImageBox := TGpLayout.BuildSvgImage(ABox.EmbeddedSvg, Content.Width, Content.Height);
-      try
-        AppendStamped(AOut, TGpRenderItem.CreateClip(Content), TotalM, HasTotal, Radius);
-        CollectBox(ImageBox, AOut, TotalM * TGpMatrix.Translation(Content.Left, Content.Top), True,
-          Default(TGpViewportPaintInfo), nil);
-        AppendStamped(AOut, TGpRenderItem.CreateClipEnd, TotalM, HasTotal, nil);
-      finally
-        ImageBox.Free;
+      var W, H: Double;
+      TGpLayout.SvgImageIntrinsicSize(ABox.EmbeddedSvg, W, H);
+      var ObjectRect := Image.ImageObjectRect(W, H);
+      if not Content.Intersect(ObjectRect).IsEmpty then
+      begin
+        var ImageBox := TGpLayout.BuildSvgImage(ABox.EmbeddedSvg, ObjectRect.Width, ObjectRect.Height);
+        try
+          AppendStamped(AOut, TGpRenderItem.CreateClip(Content), TotalM, HasTotal, Radius);
+          CollectBox(ImageBox, AOut, TotalM * TGpMatrix.Translation(ObjectRect.Left, ObjectRect.Top), True,
+            Default(TGpViewportPaintInfo), nil);
+          AppendStamped(AOut, TGpRenderItem.CreateClipEnd, TotalM, HasTotal, nil);
+        finally
+          ImageBox.Free;
+        end;
       end;
     end;
   end;

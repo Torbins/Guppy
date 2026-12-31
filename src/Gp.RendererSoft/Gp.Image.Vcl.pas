@@ -33,7 +33,8 @@ type
 implementation
 
 uses
-  Vcl.Graphics, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Vcl.Imaging.GIFImg;
+  System.Math, Winapi.Windows, Vcl.Graphics, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Vcl.Imaging.GIFImg,
+  Gp.RendererSoft;
 
 var
   // held through an interface ref only: Sink assignment shares it, and
@@ -52,9 +53,10 @@ begin
   APixels := nil;
   Result := False;
   if (ABmp = nil) or (ABmp.Width <= 0) or (ABmp.Height <= 0) then Exit;
-  // VCL pf24->pf32 conversion leaves the alpha byte 0; only trust the
-  // alpha channel when the source bitmap was already pf32bit.
+  if Int64(ABmp.Width) * ABmp.Height > High(Integer) div SizeOf(TGpRgba) then Exit;
+  // BI_RGB stores padding instead of alpha even in a 32-bit bitmap.
   var Was32 := ABmp.PixelFormat = pf32bit;
+  var AlphaFormat := ABmp.AlphaFormat;
   if not Was32 then
     ABmp.PixelFormat := pf32bit;
   AWidth := ABmp.Width;
@@ -66,13 +68,47 @@ begin
     for X := 0 to AWidth - 1 do
     begin
       // pf32bit scanlines are BGRA bytes
-      if Was32 then
-        Px := TGpRgba.Create(Line[X * 4 + 2], Line[X * 4 + 1], Line[X * 4], Line[X * 4 + 3])
-      else
-        Px := TGpRgba.Create(Line[X * 4 + 2], Line[X * 4 + 1], Line[X * 4], 255);
+      Px := TGpRgba.Create(Line[X * 4 + 2], Line[X * 4 + 1], Line[X * 4], 255);
+      if Was32 and (AlphaFormat <> afIgnored) then
+        Px.A := Line[X * 4 + 3];
+      if (AlphaFormat = afPremultiplied) and (Px.A > 0) and (Px.A < 255) then
+      begin
+        Px.R := Byte(Min(255, (Integer(Px.R) * 255 + Px.A div 2) div Px.A));
+        Px.G := Byte(Min(255, (Integer(Px.G) * 255 + Px.A div 2) div Px.A));
+        Px.B := Byte(Min(255, (Integer(Px.B) * 255 + Px.A div 2) div Px.A));
+      end;
       APixels[Y * AWidth + X] := Px;
     end;
   end;
+  Result := True;
+end;
+
+function TransparentGifToPixels(const AGif: TGIFImage; out AWidth, AHeight: Integer;
+  out APixels: TArray<TGpRgba>): Boolean;
+begin
+  var Frame := AGif.Images[0];
+  var Width := AGif.Width;
+  var Height := AGif.Height;
+  if (Width <= 0) or (Height <= 0) or (Int64(Width) * Height > High(Integer) div SizeOf(TGpRgba)) then Exit(False);
+  var Pixels: TArray<TGpRgba>;
+  SetLength(Pixels, Width * Height);
+  var Palette := Frame.ActiveColorMap;
+  if Palette = nil then Exit(False);
+  var TransparentIndex := Frame.GraphicControlExtension.TransparentColorIndex;
+  for var Y := 0 to Min(Frame.Height, Height - Frame.Top) - 1 do
+    for var X := 0 to Min(Frame.Width, Width - Frame.Left) - 1 do
+    begin
+      var Index := Frame.Pixels[X, Y];
+      if Index <> TransparentIndex then
+      begin
+        var Color := Palette.Colors[Index];
+        Pixels[(Y + Frame.Top) * Width + X + Frame.Left] :=
+          TGpRgba.Create(GetRValue(Color), GetGValue(Color), GetBValue(Color));
+      end;
+    end;
+  AWidth := Width;
+  AHeight := Height;
+  APixels := Pixels;
   Result := True;
 end;
 
@@ -101,6 +137,9 @@ begin
           Png := TPngImage.Create;
           try
             Png.LoadFromStream(MS);
+            // Assigning to TBitmap loses color-key transparency and composites partial alpha.
+            if Png.TransparencyMode <> ptmNone then
+              Exit(TGpRendererSoft.DecodePngBytes(ABytes, AWidth, AHeight, APixels));
             Bmp.Assign(Png);
           finally
             Png.Free;
@@ -122,6 +161,8 @@ begin
           Gif := TGIFImage.Create;
           try
             Gif.LoadFromStream(MS);
+            if (Gif.Images.Count > 0) and Gif.Images[0].Transparent then
+              Exit(TransparentGifToPixels(Gif, AWidth, AHeight, APixels));
             Bmp.Assign(Gif.Bitmap);
           finally
             Gif.Free;

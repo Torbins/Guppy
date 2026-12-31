@@ -17,6 +17,7 @@ uses
   System.SysUtils,
   System.Classes,
   System.IOUtils,
+  System.NetEncoding,
   Winapi.Windows,
   Vcl.Graphics,
   Vcl.Imaging.pngimage,
@@ -324,16 +325,25 @@ begin
   Check((W = 4) and (H = 4), 'GIF dimensions 4x4');
   Px := Pixels[5];
   Check((Px.G > 150) and (Px.R < 120), 'GIF pixel greenish');
+  var TrnsGif := TNetEncoding.Base64.DecodeStringToBytes('R0lGODlhAgABAIAAAP8AAAAA/yH5BAEAAAAALAAAAAACAAEAAAICBFMAOw==');
+  Check(TGpImageDecoder.TryDecode(TrnsGif, W, H, Pixels), 'VCL sink decodes GIF with a transparent palette index');
+  Check((W = 2) and (H = 1) and (Pixels[0].A = 0) and (Pixels[1] = TGpRgba.Create(0, 0, 255)),
+    'VCL sink preserves GIF transparency');
 
   // PNG via the sink (Vcl.Imaging.pngimage), solid blue
   Check(TGpRendererSoft.DecodeImageBytes(PngBytesOf(0, 0, 255), W, H, Pixels), 'PNG decodes via VCL sink');
   Px := Pixels[0];
   Check((Px.B = 255) and (Px.R = 0), 'PNG pixel blue');
+  var TrnsPng := TNetEncoding.Base64.DecodeStringToBytes(
+    'iVBORw0KGgoAAAANSUhEUgAAAAMAAAABAgAAAAB0O1PJAAAAAnRSTlMAA++anIIAAAAFSURBVHicY7AA3Ox3GgAAAAVJREFU' +
+    'AAA6ADk6dbGHAAAAAElFTkSuQmCC');
+  Check(TGpImageDecoder.TryDecode(TrnsPng, W, H, Pixels), 'VCL sink decodes PNG with a transparency key');
+  Check((Pixels[1].A = 0) and (Pixels[2] = TGpRgba.Create(170, 170, 170)), 'VCL sink preserves the PNG transparency key');
 
   // BMP via VCL TBitmap
   Check(TGpRendererSoft.DecodeImageBytes(BmpBytesOf(clBlue), W, H, Pixels), 'BMP decodes via VCL sink');
   Px := Pixels[0];
-  Check(Px.B > 180, 'BMP pixel blueish');
+  Check((Px.B > 180) and (Px.A = 255), 'BMP pixel blueish and opaque');
 
   // Unsupported bytes fail cleanly (core PNG fallback also fails)
   Check(not TGpRendererSoft.DecodeImageBytes(TBytes.Create(1, 2, 3, 4), W, H, Pixels),

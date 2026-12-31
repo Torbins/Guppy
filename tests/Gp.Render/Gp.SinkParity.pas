@@ -237,6 +237,12 @@ begin
   It.SvgFillGradient.Stops[1].Color := TGpRgba.Create(0, 0, 255);
   It.SvgFillGradient.Stops[1].Offset := 1;
   AList.Append(It);
+  var ImageBytes := Image2x2Bytes;
+  AList.Append(TGpRenderItem.CreateImage(R(250, 130, 24, 16), '', ImageBytes, 'contain', 'right'));
+  It := TGpRenderItem.CreateImage(R(290, 130, 8, 24), '', ImageBytes, 'cover', 'right');
+  It.Transform := TGpMatrix.Translation(10, 0);
+  It.HasTransform := True;
+  AList.Append(It);
 end;
 
 procedure GpCheckParityScene(const AGetPixel: TGpParityPixelFunc; const ACheck: TGpParityCheckProc);
@@ -320,6 +326,9 @@ begin
   ACheck((C.G > 170) and (C.R < 110) and (C.B < 110), 'parity image TR green');
   C := Px(56, 68);
   ACheck((C.B > 170) and (C.R < 110) and (C.G < 110), 'parity image BL blue');
+  ACheck(IsWhite(254, 132) and IsColor(259, 131, 255, 0, 0, 16), 'parity contain with right alignment');
+  ACheck(IsWhite(299, 132) and IsColor(305, 132, 0, 255, 0, 16) and IsWhite(308, 132),
+    'parity cover crops to the translated content box and samples the right edge');
   // selection / caret / scrollbar / shadow
   ACheck(IsColor(102, 62, 10, 120, 250, 24), 'parity selection');
   ACheck(IsColor(130, 62, 20, 20, 20, 24) and IsColor(131, 62, 20, 20, 20, 24), 'parity caret');

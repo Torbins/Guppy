@@ -369,11 +369,13 @@ begin
   if Length(AItem.ImageBytes) = 0 then Exit;
   if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
   if (W <= 0) or (H <= 0) then Exit;
-  var Aabb := ItemAabbD2D(AItem); // staged: transformed images use the AABB
-  X0 := Round(Aabb.Left);
-  Y0 := Round(Aabb.Top);
-  X1 := Round(Aabb.Left + Aabb.Width);
-  Y1 := Round(Aabb.Top + Aabb.Height);
+  var Aabb: TGpRectF;
+  var Bounds := AItem.ProjectImageRect(W, H, Aabb);
+  if Bounds.IsEmpty then Exit;
+  X0 := Round(Bounds.Left);
+  Y0 := Round(Bounds.Top);
+  X1 := Round(Bounds.Right);
+  Y1 := Round(Bounds.Bottom);
   if AHasClip then
   begin
     X0 := Max(X0, Round(AClip.Left));
@@ -384,12 +386,12 @@ begin
   if (X1 <= X0) or (Y1 <= Y0) then Exit;
   for DY := Y0 to Y1 - 1 do
   begin
-    SY := (DY - Round(Aabb.Top)) * H div Max(1, Round(Aabb.Height));
+    SY := Int64(DY - Round(Aabb.Top)) * H div Max(1, Round(Aabb.Bottom) - Round(Aabb.Top));
     if SY >= H then SY := H - 1;
     if SY < 0 then SY := 0;
     for DX := X0 to X1 - 1 do
     begin
-      SX := (DX - Round(Aabb.Left)) * W div Max(1, Round(Aabb.Width));
+      SX := Int64(DX - Round(Aabb.Left)) * W div Max(1, Round(Aabb.Right) - Round(Aabb.Left));
       if SX >= W then SX := W - 1;
       if SX < 0 then SX := 0;
       // staged: one fill per destination pixel (slow for large images)

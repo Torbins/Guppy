@@ -15,6 +15,7 @@ program GpRender39Tests;
 uses
   System.SysUtils,
   System.Classes,
+  System.NetEncoding,
   Vcl.Imaging.pngimage,
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
@@ -207,6 +208,61 @@ begin
     end;
 end;
 
+procedure TestCorePng;
+const
+  Adam7 = 'iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJAgMAAAHq+N4VAAAADFBMVEX/AAAA/wAAAP///wDWAo97AAAA' +
+    'A3RSTlMAUKCWGzpiAAAABUlEQVR4nGNgYBBm010AAAA0SURBVGZgZGBhYGRgXsDEwLiAUekegxIDQzlTGsssxrvMnEwdHQ0sSgzXGDsY' +
+    'fjCnCb4GAK2gCk57GDyUAAAAAElFTkSuQmCC';
+  Rgb16 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAIAAAAr0DSeAAAABnRSTlMSNKvNVnjFOyKMAAAABUlEQVR4nGMQMro8mnMA' +
+    'AAAOSURBVFl9NqxCyBREAgAeqAUagEsIuwAAAABJRU5ErkJggg==';
+  Gray = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAABAgAAAAB0O1PJAAAAAnRSTlMAA++anIIAAAAFSURBVHicY7AA3Ox3GgAAAAVJREFU' +
+    'AAA6ADk6dbGHAAAAAElFTkSuQmCC';
+  BadFilter = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAABUlEQVR4nGNtAOh6zEgAAAAFSURBVAAAjACGoHidOAAA' +
+    'AABJRU5ErkJggg==';
+  TruncatedZlib = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAABUlEQVR4nGNoAJUNOA0AAAADSURBVAAAgvp8rK4AAAAASUVORK5CYII=';
+var
+  W, H: Integer;
+  Pixels: TArray<TGpRgba>;
+  Palette: array[0..3] of TGpRgba;
+
+  procedure Reject(const ABytes: TBytes; const AName: string);
+  begin
+    Check(not TGpRendererSoft.DecodeImageBytes(ABytes, W, H, Pixels), AName);
+    Check((W = 0) and (H = 0) and (Pixels = nil), AName + ' clears outputs');
+  end;
+
+begin
+  var Bytes := TNetEncoding.Base64.DecodeStringToBytes(Adam7);
+  Check(TGpRendererSoft.DecodeImageBytes(Bytes, W, H, Pixels) and (W = 9) and (H = 9),
+    'Adam7 2-bit indexed split-IDAT PNG decodes');
+  Palette[0] := TGpRgba.Create(255, 0, 0, 0);
+  Palette[1] := TGpRgba.Create(0, 255, 0, 80);
+  Palette[2] := TGpRgba.Create(0, 0, 255, 160);
+  Palette[3] := TGpRgba.Create(255, 255, 0);
+  for var Y := 0 to H - 1 do
+    for var X := 0 to W - 1 do
+      Check(Pixels[Y * W + X] = Palette[(X + 2 * Y + X * Y) mod 4], 'Adam7 pass/filter/palette pixel');
+
+  Bytes[29] := Bytes[29] xor 1;
+  Reject(Bytes, 'invalid PNG chunk CRC');
+  Bytes := TNetEncoding.Base64.DecodeStringToBytes(Adam7);
+  SetLength(Bytes, Length(Bytes) - 12);
+  Reject(Bytes, 'missing PNG IEND');
+  Reject(TNetEncoding.Base64.DecodeStringToBytes(BadFilter), 'invalid PNG scanline filter');
+  Reject(TNetEncoding.Base64.DecodeStringToBytes(TruncatedZlib), 'truncated PNG zlib checksum');
+
+  Check(TGpRendererSoft.DecodeImageBytes(TNetEncoding.Base64.DecodeStringToBytes(Rgb16), W, H, Pixels),
+    '16-bit RGB transparency PNG decodes');
+  Check((Pixels[0] = TGpRgba.Create($12, $AB, $56, 0)) and (Pixels[1] = TGpRgba.Create($12, $AB, $56)),
+    'truecolor tRNS comparison uses the full sample depth');
+  Check(TGpRendererSoft.DecodeImageBytes(TNetEncoding.Base64.DecodeStringToBytes(Gray), W, H, Pixels),
+    'packed grayscale transparency PNG decodes');
+  Check((Pixels[1] = TGpRgba.Create(255, 255, 255, 0)) and (Pixels[2] = TGpRgba.Create(170, 170, 170)),
+    'grayscale tRNS and packed samples');
+  Check(TGpRendererSoft.BilinearSample(Pixels, W, H, 1.5, 0) = TGpRgba.Create(170, 170, 170, 128),
+    'scaling ignores the RGB channels of transparent pixels');
+end;
+
 var
   C: TGpCanvas;
   Px: TGpRgba;
@@ -267,7 +323,8 @@ begin
     end;
   Check(RedBelow > 3, 'underline decoration painted red below baseline');
 
-  // ---- 39.c core PNG decoder + nearest-neighbour image paint ----
+  // ---- 39.c core PNG decoder + image paint ----
+  TestCorePng;
   PngBytes := MakePng22Bytes;
   Check(TGpRendererSoft.DecodeImageBytes(PngBytes, DecW, DecH, DecPixels), 'PNG bytes decode');
   Check((DecW = 2) and (DecH = 2), 'PNG decode dimensions 2x2');
@@ -283,6 +340,14 @@ begin
   Check((C.Pixel(BX0, BY0).R > 200) and (C.Pixel(BX0, BY0).G < 80), 'image paint (0,0) red');
   Check(C.Pixel(BX0 + 3, BY0).G > 200, 'image paint (1,0) green scaled');
   Check(C.Pixel(BX0, BY0 + 3).B > 200, 'image paint (0,1) blue scaled');
+
+  var Img := '<img src="data:image/png;base64,' + Base64Encode(PngBytes) + '">';
+  C := RenderHtml(Img, 'img { display: block; width: 8px; height: 6px; ' +
+    'object-fit: scale-down; object-position: right 1px bottom 2px; }', 12, 10);
+  Check(C.Pixel(5, 2) = TGpRgba.Create(255, 0, 0), 'scale-down positions the natural-size image from the right/bottom');
+  Check(C.Pixel(4, 2) = TGpRgba.Create(255, 255, 255), 'scale-down leaves the rest of the box clear');
+  C := RenderHtml(Img, 'img { display: block; visibility: hidden; width: 4px; height: 4px; }', 12, 10);
+  Check(not ColorBBox(C, 12, 10, 3, BX0, BY0, BX1, BY1), 'hidden raster img does not paint');
 
   // ---- 39.c IGpImageSink routing: non-PNG bytes go to the sink, alpha blends ----
   Fake := TFakeImageSink.Create;

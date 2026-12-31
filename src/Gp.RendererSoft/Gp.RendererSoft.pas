@@ -117,6 +117,8 @@ type
     // (JPEG/GIF/WebP) need a sink — pure-Pascal decoders are step 63.
     class function DecodeImageBytes(const ABytes: TBytes; out AWidth, AHeight: Integer;
       out APixels: TArray<TGpRgba>): Boolean; static;
+    class function DecodePngBytes(const ABytes: TBytes; out AWidth, AHeight: Integer;
+      out APixels: TArray<TGpRgba>): Boolean; static;
     class function BilinearSample(const APixels: TArray<TGpRgba>; const AW, AH: Integer;
       AX, AY: Double): TGpRgba; static;
   end;
@@ -548,7 +550,7 @@ begin
   Result := FCanvas.ToPNG;
 end;
 
-// ---------- 39.c PNG decoding (core, staged subset) ----------
+// ---------- 39.c core PNG decoding ----------
 
 function PngBe32At(const B: TBytes; const AOff: Integer): Integer;
 begin
@@ -566,228 +568,286 @@ begin
       Exit(False);
 end;
 
-// Staged PNG decoder (39.c/40.b): color types 0/2/3/4/6, bit depths
-// 1/2/4/8/16 (16 takes the high byte), no interlace, CRCs ignored.
-function DecodePngBytes(const ABytes: TBytes; out AWidth, AHeight: Integer;
+class function TGpRendererSoft.DecodePngBytes(const ABytes: TBytes; out AWidth, AHeight: Integer;
   out APixels: TArray<TGpRgba>): Boolean;
+const
+  // Pass zero is non-interlaced; passes 1–7 are Adam7.
+  StartX: array[0..7] of Integer = (0, 0, 4, 0, 2, 0, 1, 0);
+  StartY: array[0..7] of Integer = (0, 0, 0, 4, 0, 2, 0, 1);
+  StepX: array[0..7] of Integer = (1, 8, 8, 4, 4, 2, 2, 1);
+  StepY: array[0..7] of Integer = (1, 8, 8, 8, 4, 4, 2, 2);
 var
-  W, H, Depth, ColorType, Interlace, Channels, Pos, Len: Integer;
-  Palette, Trns, Idat, Raw: TBytes;
-  MS: TStream;
-  ZS: TZDecompressionStream;
-  Buf: array[0..8191] of Byte;
-  NRead, RowBytes, Bpp, X, Y: Integer;
-  ExpectedSize, PackedRowBytes: Int64;
-  PrevRow, CurRow: TBytes;
-  FType, LeftB, UpB, UpLeftB, P: Integer;
-  function SampleRaw(const ARow, AChan: Integer): Integer;
+  W, H, Depth, ColorType, Interlace, Channels, FirstPass, LastPass: Integer;
+  Palette, Trns: TBytes;
+  Idat, Raw: TMemoryStream;
+  Pixels: TArray<TGpRgba>;
+  ExpectedSize: Int64;
+  PassW, PassH, RowBytes: array[0..7] of Integer;
+
+  function ReadChunks: Boolean;
   var
-    BitPos, ByteIdx, Shift: Integer;
+    Pos, Len: Integer;
+    SeenPalette, SeenTrns, SeenIdat, EndedIdat: Boolean;
   begin
-    BitPos := (X * Channels + AChan) * Depth;
-    ByteIdx := BitPos div 8;
-    if Depth = 16 then
-      Result := (Integer(CurRow[ByteIdx]) shl 8) or Integer(CurRow[ByteIdx + 1])
-    else if Depth = 8 then
-      Result := CurRow[ByteIdx]
+    Result := False;
+    if (Length(ABytes) < 33) or (Length(ABytes) > High(Integer)) then Exit;
+    if (PngBe32At(ABytes, 0) <> Integer($89504E47)) or (PngBe32At(ABytes, 4) <> $0D0A1A0A) then Exit;
+    if (PngBe32At(ABytes, 8) <> 13) or not PngChunkIs(ABytes, 12, 'IHDR') then Exit;
+    if crc32(0, @ABytes[12], 17) <> Cardinal(PngBe32At(ABytes, 29)) then Exit;
+    W := PngBe32At(ABytes, 16);
+    H := PngBe32At(ABytes, 20);
+    if (W <= 0) or (H <= 0) or (Int64(W) * H > High(Integer) div SizeOf(TGpRgba)) then Exit;
+    Depth := ABytes[24];
+    ColorType := ABytes[25];
+    Interlace := ABytes[28];
+    if (ABytes[26] <> 0) or (ABytes[27] <> 0) or (Interlace > 1) then Exit;
+    case ColorType of
+      0: Channels := 1;
+      2: Channels := 3;
+      3: Channels := 1;
+      4: Channels := 2;
+      6: Channels := 4;
     else
+      Exit;
+    end;
+    if not (Depth in [1, 2, 4, 8, 16]) or ((ColorType in [2, 4, 6]) and (Depth < 8)) or
+      ((ColorType = 3) and (Depth = 16)) then Exit;
+
+    SeenPalette := False;
+    SeenTrns := False;
+    SeenIdat := False;
+    EndedIdat := False;
+    Pos := 33;
+    while Pos <= Length(ABytes) - 12 do
     begin
-      Shift := 8 - Depth - (BitPos mod 8);
-      Result := (CurRow[ByteIdx] shr Shift) and ((1 shl Depth) - 1);
+      Len := PngBe32At(ABytes, Pos);
+      if (Len < 0) or (Len > Length(ABytes) - Pos - 12) then Exit;
+      if crc32(0, @ABytes[Pos + 4], Len + 4) <> Cardinal(PngBe32At(ABytes, Pos + 8 + Len)) then Exit;
+      if PngChunkIs(ABytes, Pos + 4, 'IDAT') then
+      begin
+        if EndedIdat or ((ColorType = 3) and not SeenPalette) then Exit;
+        SeenIdat := True;
+        if Len > 0 then
+          Idat.WriteBuffer(ABytes[Pos + 8], Len);
+      end
+      else
+      begin
+        EndedIdat := SeenIdat;
+        if PngChunkIs(ABytes, Pos + 4, 'IEND') then
+          Exit((Len = 0) and (Idat.Size > 0));
+        if PngChunkIs(ABytes, Pos + 4, 'PLTE') then
+        begin
+          if SeenPalette or SeenTrns or SeenIdat or (ColorType in [0, 4]) or
+            (Len = 0) or (Len > 768) or (Len mod 3 <> 0) or
+            ((ColorType = 3) and (Len div 3 > 1 shl Depth)) then Exit;
+          SeenPalette := True;
+          Palette := Copy(ABytes, Pos + 8, Len);
+        end
+        else if PngChunkIs(ABytes, Pos + 4, 'tRNS') then
+        begin
+          if SeenTrns or SeenIdat then Exit;
+          case ColorType of
+            0: if Len <> 2 then Exit;
+            2: if Len <> 6 then Exit;
+            3: if not SeenPalette or (Len = 0) or (Len > Length(Palette) div 3) then Exit;
+          else
+            Exit;
+          end;
+          SeenTrns := True;
+          Trns := Copy(ABytes, Pos + 8, Len);
+        end
+        else if (ABytes[Pos + 4] and $20) = 0 then
+          Exit; // unknown critical chunk (including a repeated IHDR)
+      end;
+      Inc(Pos, Len + 12);
     end;
   end;
-  function Sample8(const ARow, AChan: Integer): Integer;
+
+  function InflateImage: Boolean;
   var
-    V: Integer;
+    ZS: z_stream;
+    Buf: array[0..8191] of Byte;
+    Status, Count: Integer;
   begin
-    V := SampleRaw(ARow, AChan);
-    if Depth = 16 then
-      Result := V shr 8
-    else if Depth = 8 then
-      Result := V
-    else if Depth = 1 then
-      Result := V * 255
-    else
-      Result := V * 255 div ((1 shl Depth) - 1);
+    ZS := Default(z_stream);
+    if inflateInit(ZS) <> Z_OK then Exit(False);
+    try
+      ZS.next_in := Idat.Memory;
+      ZS.avail_in := Idat.Size;
+      repeat
+        ZS.next_out := @Buf[0];
+        ZS.avail_out := SizeOf(Buf);
+        Status := inflate(ZS, Z_NO_FLUSH);
+        if (Status <> Z_OK) and (Status <> Z_STREAM_END) then Exit(False);
+        Count := SizeOf(Buf) - Integer(ZS.avail_out);
+        if Count > ExpectedSize - Raw.Size then Exit(False);
+        Raw.WriteBuffer(Buf, Count);
+      until Status = Z_STREAM_END;
+      Result := Raw.Size = ExpectedSize;
+    finally
+      inflateEnd(ZS);
+    end;
   end;
+
+  function DecodePass(const APass: Integer): Boolean;
+  var
+    PrevRow, CurRow: TBytes;
+    X, Y, Bpp: Integer;
+    Filter: Byte;
+
+    function Sample(const AChannel: Integer): Integer;
+    begin
+      var BitPos := (Int64(X) * Channels + AChannel) * Depth;
+      var BytePos := Integer(BitPos div 8);
+      if Depth = 16 then
+        Exit((Integer(CurRow[BytePos]) shl 8) or CurRow[BytePos + 1]);
+      Result := (CurRow[BytePos] shr (8 - Depth - Integer(BitPos mod 8))) and ((1 shl Depth) - 1);
+    end;
+
+    function ToByte(const AValue: Integer): Byte;
+    begin
+      if Depth = 16 then
+        Exit(Byte(AValue shr 8));
+      if Depth = 8 then
+        Exit(Byte(AValue));
+      Result := Byte(AValue * 255 div ((1 shl Depth) - 1));
+    end;
+
+    function TransparentSample(const AOffset: Integer): Integer;
+    begin
+      Result := (Integer(Trns[AOffset]) shl 8) or Trns[AOffset + 1];
+    end;
+
+    function Paeth(const ALeft, AUp, AUpperLeft: Integer): Integer;
+    begin
+      var Pred := ALeft + AUp - AUpperLeft;
+      var LeftError := Abs(Pred - ALeft);
+      var UpError := Abs(Pred - AUp);
+      var UpperLeftError := Abs(Pred - AUpperLeft);
+      if (LeftError <= UpError) and (LeftError <= UpperLeftError) then
+        Exit(ALeft);
+      if UpError <= UpperLeftError then
+        Exit(AUp);
+      Result := AUpperLeft;
+    end;
+
+  begin
+    if (PassW[APass] = 0) or (PassH[APass] = 0) then Exit(True);
+    Bpp := (Channels * Depth + 7) div 8;
+    SetLength(PrevRow, RowBytes[APass]);
+    SetLength(CurRow, RowBytes[APass]);
+    for Y := 0 to PassH[APass] - 1 do
+    begin
+      Raw.ReadBuffer(Filter, 1);
+      if Filter > 4 then Exit(False);
+      Raw.ReadBuffer(CurRow[0], RowBytes[APass]);
+      if Filter <> 0 then
+        for var I := 0 to High(CurRow) do
+        begin
+          var LeftByte := 0;
+          var UpperLeft := 0;
+          var Up := Integer(PrevRow[I]);
+          if I >= Bpp then
+          begin
+            LeftByte := CurRow[I - Bpp];
+            UpperLeft := PrevRow[I - Bpp];
+          end;
+          var Predictor: Integer;
+          case Filter of
+            1: Predictor := LeftByte;
+            2: Predictor := Up;
+            3: Predictor := (LeftByte + Up) div 2;
+          else
+            Predictor := Paeth(LeftByte, Up, UpperLeft);
+          end;
+          CurRow[I] := (CurRow[I] + Predictor) and $FF;
+        end;
+      for X := 0 to PassW[APass] - 1 do
+      begin
+        var Pixel: TGpRgba;
+        var A: Byte := 255;
+        case ColorType of
+          0, 4:
+            begin
+              var Gray := Sample(0);
+              if ColorType = 4 then
+                A := ToByte(Sample(1))
+              else if (Length(Trns) <> 0) and (Gray = TransparentSample(0)) then
+                A := 0;
+              var G := ToByte(Gray);
+              Pixel := TGpRgba.Create(G, G, G, A);
+            end;
+          3:
+            begin
+              var Index := Sample(0);
+              if Index * 3 + 2 >= Length(Palette) then Exit(False);
+              if Index < Length(Trns) then
+                A := Trns[Index];
+              Pixel := TGpRgba.Create(Palette[Index * 3], Palette[Index * 3 + 1], Palette[Index * 3 + 2], A);
+            end;
+        else
+          begin
+            var R := Sample(0);
+            var G := Sample(1);
+            var B := Sample(2);
+            if ColorType = 6 then
+              A := ToByte(Sample(3))
+            else if (Length(Trns) <> 0) and (R = TransparentSample(0)) and
+              (G = TransparentSample(2)) and (B = TransparentSample(4)) then
+              A := 0;
+            Pixel := TGpRgba.Create(ToByte(R), ToByte(G), ToByte(B), A);
+          end;
+        end;
+        Pixels[(StartY[APass] + Y * StepY[APass]) * W + StartX[APass] + X * StepX[APass]] := Pixel;
+      end;
+      var Swap := PrevRow;
+      PrevRow := CurRow;
+      CurRow := Swap;
+    end;
+    Result := True;
+  end;
+
 begin
   AWidth := 0;
   AHeight := 0;
   APixels := nil;
   Result := False;
-  Palette := nil;
-  Trns := nil;
-  Idat := nil;
-  if Length(ABytes) < 8 then Exit;
-  if (ABytes[0] <> $89) or (ABytes[1] <> $50) or (ABytes[2] <> $4E) or (ABytes[3] <> $47) then Exit;
-  if (ABytes[4] <> $0D) or (ABytes[5] <> $0A) or (ABytes[6] <> $1A) or (ABytes[7] <> $0A) then Exit;
-  W := 0; H := 0; Depth := 8; ColorType := 6; Interlace := 0;
-  Pos := 8;
-  while Pos <= Length(ABytes) - 12 do
-  begin
-    Len := PngBe32At(ABytes, Pos);
-    if (Len < 0) or (Len > Length(ABytes) - Pos - 12) then Exit;
-    if PngChunkIs(ABytes, Pos + 4, 'IHDR') and (Len >= 13) then
-    begin
-      W := PngBe32At(ABytes, Pos + 8);
-      H := PngBe32At(ABytes, Pos + 12);
-      Depth := ABytes[Pos + 16];
-      ColorType := ABytes[Pos + 17];
-      Interlace := ABytes[Pos + 20];
-    end
-    else if PngChunkIs(ABytes, Pos + 4, 'PLTE') then
-    begin
-      SetLength(Palette, Len);
-      if Len > 0 then
-        Move(ABytes[Pos + 8], Palette[0], Len);
-    end
-    else if PngChunkIs(ABytes, Pos + 4, 'tRNS') then
-    begin
-      SetLength(Trns, Len);
-      if Len > 0 then
-        Move(ABytes[Pos + 8], Trns[0], Len);
-    end
-    else if (Len > 0) and PngChunkIs(ABytes, Pos + 4, 'IDAT') then
-    begin
-      NRead := Length(Idat);
-      SetLength(Idat, NRead + Len);
-      Move(ABytes[Pos + 8], Idat[NRead], Len);
-    end
-    else if PngChunkIs(ABytes, Pos + 4, 'IEND') then
-      Break;
-    Pos := Pos + 8 + Len + 4;
-  end;
-  if (W <= 0) or (H <= 0) or (Interlace <> 0) or (Length(Idat) = 0) then Exit;
-  case ColorType of
-    0: Channels := 1;
-    2: Channels := 3;
-    3: Channels := 1;
-    4: Channels := 2;
-    6: Channels := 4;
-  else
-    Exit;
-  end;
-  if not (Depth in [1, 2, 4, 8, 16]) then Exit;
-  if (ColorType = 3) and (Length(Palette) = 0) then Exit;
-  PackedRowBytes := (Int64(W) * Channels * Depth + 7) div 8;
-  if (PackedRowBytes + 1 > High(Integer) div H) or
-    (Int64(W) * H > High(Integer) div SizeOf(TGpRgba)) then Exit;
-  ExpectedSize := (PackedRowBytes + 1) * H;
-  RowBytes := Integer(PackedRowBytes);
-  Bpp := Max(1, (Channels * Depth + 7) div 8);
   Raw := nil;
-  MS := TMemoryStream.Create;
+  Idat := TMemoryStream.Create;
   try
-    try
-      MS.WriteBuffer(Idat[0], Length(Idat));
-      MS.Position := 0;
-      ZS := TZDecompressionStream.Create(MS);
-      try
-        repeat
-          NRead := ZS.Read(Buf, SizeOf(Buf));
-          if NRead > 0 then
-          begin
-            var OldLen := Length(Raw);
-            if NRead > ExpectedSize - OldLen then
-              Exit;
-            SetLength(Raw, OldLen + NRead);
-            Move(Buf[0], Raw[OldLen], NRead);
-          end;
-        until NRead = 0;
-      finally
-        ZS.Free;
-      end;
-    except
-      Exit; // corrupt zlib stream: decode failure
+    if not ReadChunks then Exit;
+    FirstPass := 0;
+    LastPass := 0;
+    if Interlace = 1 then
+    begin
+      FirstPass := 1;
+      LastPass := 7;
     end;
+    ExpectedSize := 0;
+    for var Pass := FirstPass to LastPass do
+    begin
+      PassW[Pass] := (Max(0, W - StartX[Pass]) + StepX[Pass] - 1) div StepX[Pass];
+      PassH[Pass] := (Max(0, H - StartY[Pass]) + StepY[Pass] - 1) div StepY[Pass];
+      if (PassW[Pass] = 0) or (PassH[Pass] = 0) then Continue;
+      var PackedBytes := (Int64(PassW[Pass]) * Channels * Depth + 7) div 8;
+      Inc(ExpectedSize, (PackedBytes + 1) * PassH[Pass]);
+      if ExpectedSize > High(Integer) then Exit;
+      RowBytes[Pass] := Integer(PackedBytes);
+    end;
+    Raw := TMemoryStream.Create;
+    if not InflateImage then Exit;
+    Raw.Position := 0;
+    SetLength(Pixels, W * H);
+    for var Pass := FirstPass to LastPass do
+      if not DecodePass(Pass) then Exit;
+    AWidth := W;
+    AHeight := H;
+    APixels := Pixels;
+    Result := True;
   finally
-    MS.Free;
+    Raw.Free;
+    Idat.Free;
   end;
-  if Length(Raw) <> ExpectedSize then Exit;
-  SetLength(APixels, W * H);
-  PrevRow := nil;
-  SetLength(PrevRow, RowBytes);
-  CurRow := nil;
-  SetLength(CurRow, RowBytes);
-  for Y := 0 to H - 1 do
-  begin
-    FType := Raw[Y * (RowBytes + 1)];
-    Move(Raw[Y * (RowBytes + 1) + 1], CurRow[0], RowBytes);
-    for X := 0 to RowBytes - 1 do
-    begin
-      LeftB := 0;
-      if X >= Bpp then
-        LeftB := CurRow[X - Bpp];
-      UpB := PrevRow[X];
-      UpLeftB := 0;
-      if X >= Bpp then
-        UpLeftB := PrevRow[X - Bpp];
-      case FType of
-        1: CurRow[X] := Byte(CurRow[X] + LeftB);
-        2: CurRow[X] := Byte(CurRow[X] + UpB);
-        3: CurRow[X] := Byte(CurRow[X] + ((LeftB + UpB) div 2));
-        4:
-          begin
-            P := Abs(LeftB + UpB - UpLeftB);
-            var Pa := Abs(P - LeftB);
-            var Pb := Abs(P - UpB);
-            var Pc := Abs(P - UpLeftB);
-            var Pred: Integer;
-            if (Pa <= Pb) and (Pa <= Pc) then
-              Pred := LeftB
-            else if Pb <= Pc then
-              Pred := UpB
-            else
-              Pred := UpLeftB;
-            CurRow[X] := Byte(CurRow[X] + Pred);
-          end;
-      else
-        begin
-          // filter 0 (none) and unknown filters staged as none
-        end;
-      end;
-    end;
-    for X := 0 to W - 1 do
-    begin
-      var Px: TGpRgba;
-      case ColorType of
-        0:
-          begin
-            var G := Sample8(0, 0);
-            Px := TGpRgba.Create(G, G, G, 255);
-          end;
-        2:
-          Px := TGpRgba.Create(Sample8(0, 0), Sample8(0, 1), Sample8(0, 2), 255);
-        3:
-          begin
-            var Idx := SampleRaw(0, 0);
-            var R, G, B, A: Integer;
-            R := 0; G := 0; B := 0; A := 255;
-            if Idx * 3 + 2 < Length(Palette) then
-            begin
-              R := Palette[Idx * 3];
-              G := Palette[Idx * 3 + 1];
-              B := Palette[Idx * 3 + 2];
-            end;
-            if Idx < Length(Trns) then
-              A := Trns[Idx];
-            Px := TGpRgba.Create(R, G, B, A);
-          end;
-        4:
-          begin
-            var G := Sample8(0, 0);
-            Px := TGpRgba.Create(G, G, G, Sample8(0, 1));
-          end;
-      else
-        Px := TGpRgba.Create(Sample8(0, 0), Sample8(0, 1), Sample8(0, 2), Sample8(0, 3));
-      end;
-      APixels[Y * W + X] := Px;
-    end;
-    Move(CurRow[0], PrevRow[0], RowBytes);
-  end;
-  AWidth := W;
-  AHeight := H;
-  Result := True;
 end;
 
 class function TGpRendererSoft.DecodeImageBytes(const ABytes: TBytes; out AWidth, AHeight: Integer;
@@ -1500,8 +1560,8 @@ var
 begin
   if (AW <= 0) or (AH <= 0) then
     Exit(TGpRgba.Create(0, 0, 0, 0));
-  AX := Max(0, Min(AW - 1.001, AX));
-  AY := Max(0, Min(AH - 1.001, AY));
+  AX := EnsureRange(AX, 0, AW - 1);
+  AY := EnsureRange(AY, 0, AH - 1);
   X0 := Floor(AX);
   Y0 := Floor(AY);
   X1 := Min(X0 + 1, AW - 1);
@@ -1512,66 +1572,72 @@ begin
   C10 := APixels[Y0 * AW + X1];
   C01 := APixels[Y1 * AW + X0];
   C11 := APixels[Y1 * AW + X1];
+  // Weight RGB by alpha so hidden colors do not bleed into visible pixels.
+  var W00 := (1 - FX) * (1 - FY) * C00.A;
+  var W10 := FX * (1 - FY) * C10.A;
+  var W01 := (1 - FX) * FY * C01.A;
+  var W11 := FX * FY * C11.A;
+  var Alpha := W00 + W10 + W01 + W11;
+  if Round(Alpha) = 0 then
+    Exit(TGpRgba.Create(0, 0, 0, 0));
   Result := TGpRgba.Create(
-    Byte(Round((C00.R * (1 - FX) + C10.R * FX) * (1 - FY) + (C01.R * (1 - FX) + C11.R * FX) * FY)),
-    Byte(Round((C00.G * (1 - FX) + C10.G * FX) * (1 - FY) + (C01.G * (1 - FX) + C11.G * FX) * FY)),
-    Byte(Round((C00.B * (1 - FX) + C10.B * FX) * (1 - FY) + (C01.B * (1 - FX) + C11.B * FX) * FY)),
-    Byte(Round((C00.A * (1 - FX) + C10.A * FX) * (1 - FY) + (C01.A * (1 - FX) + C11.A * FX) * FY)));
+    Round((C00.R * W00 + C10.R * W10 + C01.R * W01 + C11.R * W11) / Alpha),
+    Round((C00.G * W00 + C10.G * W10 + C01.G * W01 + C11.G * W11) / Alpha),
+    Round((C00.B * W00 + C10.B * W10 + C01.B * W01 + C11.B * W11) / Alpha),
+    Round(Alpha));
 end;
 
 procedure PaintImageItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
 var
   W, H: Integer;
   Pixels: TArray<TGpRgba>;
-  X0, Y0, X1, Y1, DX, DY, SX, SY: Integer;
+  DX, DY: Integer;
   SrcCol: TGpRgba;
 begin
-  if Length(AItem.ImageBytes) = 0 then Exit;
+  if AItem.Rect.IsEmpty or (Length(AItem.ImageBytes) = 0) then Exit;
   if not TGpRendererSoft.DecodeImageBytes(AItem.ImageBytes, W, H, Pixels) then Exit;
   if (W <= 0) or (H <= 0) then Exit;
+  var Dest := AItem.ImageObjectRect(W, H);
+  var Bounds := Dest.Intersect(AItem.Rect);
+  if Bounds.IsEmpty then Exit;
   // 39.d: transformed images inverse-map each destination pixel
   if AItem.HasTransform then
   begin
     var Inv: TGpMatrix;
     if not AItem.Transform.TryInverse(Inv) then Exit;
     var BX0, BY0, BX1, BY1: Integer;
-    TransformedBounds(AItem, AItem.Rect, BX0, BY0, BX1, BY1);
-    for DY := BY0 to BY1 - 1 do
-      for DX := BX0 to BX1 - 1 do
+    TransformedBounds(AItem, Bounds, BX0, BY0, BX1, BY1);
+    for DY := Max(0, BY0) to Min(ACanvas.Height, BY1) - 1 do
+      for DX := Max(0, BX0) to Min(ACanvas.Width, BX1) - 1 do
       begin
         var Local := Inv.TransformPoint(TGpPointF.Create(DX + 0.5, DY + 0.5));
+        if not Bounds.ContainsPoint(Local) then Continue;
         if not PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then Continue;
-        var FX := (Local.X - AItem.Rect.Left) / AItem.Rect.Width * W - 0.5;
-        var FY := (Local.Y - AItem.Rect.Top) / AItem.Rect.Height * H - 0.5;
+        var FX := (Local.X - Dest.Left) / Dest.Width * W - 0.5;
+        var FY := (Local.Y - Dest.Top) / Dest.Height * H - 0.5;
         BlendPixel(ACanvas, DX, DY, TGpRendererSoft.BilinearSample(Pixels, W, H, FX, FY));
       end;
     Exit;
   end;
-  X0 := Round(AItem.Rect.Left);
-  Y0 := Round(AItem.Rect.Top);
-  X1 := Round(AItem.Rect.Left + AItem.Rect.Width);
-  Y1 := Round(AItem.Rect.Top + AItem.Rect.Height);
-  if (X1 <= X0) or (Y1 <= Y0) then Exit;
-  for DY := Y0 to Y1 - 1 do
+  var X0 := Round(Dest.Left);
+  var Y0 := Round(Dest.Top);
+  var DestW := Round(Dest.Right) - X0;
+  var DestH := Round(Dest.Bottom) - Y0;
+  if (DestW <= 0) or (DestH <= 0) then Exit;
+  for DY := Max(0, Round(Bounds.Top)) to Min(ACanvas.Height, Round(Bounds.Bottom)) - 1 do
   begin
-    SY := (DY - Y0) * H div (Y1 - Y0);
-    if SY >= H then SY := H - 1;
-    for DX := X0 to X1 - 1 do
+    for DX := Max(0, Round(Bounds.Left)) to Min(ACanvas.Width, Round(Bounds.Right)) - 1 do
     begin
       if (Length(AItem.CornerRadius) = 8) and
         (not PointInRoundedRect(DX + 0.5, DY + 0.5, AItem.Rect, AItem.CornerRadius)) then
         Continue;
-      if ((X1 - X0) <> W) or ((Y1 - Y0) <> H) then
+      if (DestW <> W) or (DestH <> H) then
         // 40.a bilinear when scaled; nearest at 1:1 (exact pixels)
         SrcCol := TGpRendererSoft.BilinearSample(Pixels, W, H,
-          (DX - X0 + 0.5) * (W / (X1 - X0)) - 0.5,
-          (DY - Y0 + 0.5) * (H / (Y1 - Y0)) - 0.5)
+          (DX - X0 + 0.5) * (W / DestW) - 0.5,
+          (DY - Y0 + 0.5) * (H / DestH) - 0.5)
       else
-      begin
-        SX := (DX - X0) * W div (X1 - X0);
-        if SX >= W then SX := W - 1;
-        SrcCol := Pixels[SY * W + SX];
-      end;
+        SrcCol := Pixels[(DY - Y0) * W + DX - X0];
       ACanvas.BlendPixel(DX, DY, SrcCol);
     end;
   end;
