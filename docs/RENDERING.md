@@ -1,0 +1,115 @@
+# Guppy rendering architecture
+
+**Proposal · Win64 first.** Use HarfBuzz on the CPU to position glyphs and wgpu-native to run Guppy's WGSL tile renderer. Keep scene construction, scheduling, resource policy and platform integration in Delphi. Both native libraries are optional for the existing software build. See the [implementation plan](RENDERING-PLAN.md) for rollout gates.
+
+## Where rendering starts
+
+Today [`TGpBrowser.BuildDisplayList`](../src/Gp.Web/Gp.Browser.pas) produces an ordered [`TGpDisplayList`](../src/Gp.Render/Gp.Render.pas). VCL and FMX request bitmaps; the browser also renders through [`TGpRendererSoft`](../src/Gp.RendererSoft/Gp.RendererSoft.pas). Its `TGpCanvas` owns CPU pixels. Putting GPU calls in `BlendPixel` would lose the opportunity to batch a frame.
+
+```text
+Font bytes + text -> HarfBuzz -> positioned runs -> layout and paint
+                                                        |
+Browser display list -----------------------------------+
+                                                        v
+Future Canvas 2D recorder -> persistent surface    Delphi scene compiler
+                               |                        |
+                               +-> versioned image -----+-> passes in dependency order
+                                                               |
+                                          ordered tile lists + resource uploads
+                                                               |
+                                              WGSL compute -> RGBA texture
+                                                               |
+                                            present pass / explicit readback
+```
+
+The two producers share draw encoding and the tile executor. Page paint describes a complete frame. Canvas commands update a bitmap over time. Keep these lifetimes separate.
+
+## What to borrow
+
+| Reference | Observation | Guppy decision |
+| --- | --- | --- |
+| WebRender `picture.rs` | Scene building groups primitives into pictures. Some fold into parents; others need intermediate surfaces. Cached slices track primitive dependencies across frames. | Isolate effects when semantics require it. Cache large regions only after full redraw works. |
+| WebRender `render_task_graph.rs` | Dependencies determine when render tasks can run and which targets they need. | Schedule masks, layers and filters before their consumers. Start with a small ordered pass list. |
+| Vello [compute renderer](https://github.com/linebender/vello/blob/b14c41d4efb5aa1127c8509366185559cbd08720/research/vello_research/src/render.rs) | Flattening, binning, path counting, backdrop and coarse processing prepare data for fine rasterization. | Start with CPU preparation. Move individual stages to compute only where measurements justify the extra buffers and dispatches. |
+| Vello [coarse](https://github.com/linebender/vello/blob/b14c41d4efb5aa1127c8509366185559cbd08720/research/vello_shaders/shader/coarse.wgsl) and [fine](https://github.com/linebender/vello/blob/b14c41d4efb5aa1127c8509366185559cbd08720/research/vello_shaders/shader/fine.wgsl) shaders | Coarse emits commands per tile; fine interprets them locally. Dynamic command storage can overflow. | Use bounded ranges of indices into shared draws. Each pixel has one writer and sees the original paint order. |
+
+WebRender references: local `firefox/gfx/wr/webrender/src/` at `46b47ff24af5662c33b8651a14f683c6eb03b1f6`, especially the module notes in `picture.rs`. Vello's [project overview](https://github.com/linebender/vello/blob/b14c41d4efb5aa1127c8509366185559cbd08720/README.md) distinguishes the experimental compute design from its other backends. These are design references only. Write Guppy's shaders independently; no Gecko or Vello build dependency.
+
+## Delphi boundaries and ownership
+
+Proposed modules, with dependencies pointing toward portable data:
+
+* `Gp.Text` owns the positioned run contract. `Gp.Text.HarfBuzz` implements shaping and outline extraction through the C API. Layout and paint consume identical runs regardless of GPU availability.
+* `Gp.Render` keeps the public display list. `Gp.Render.Scene` resolves colors, transforms, clip chains, image references and text into immutable batches. `Gp.Render.Tiles` builds tile ranges and a CPU interpreter for tests. Neither imports a GPU header.
+* `Gp.RendererWgpu` owns the C bindings, adapter, device, queue, shader pipelines, caches and submission lifetime. A presenter in `Gp.Ui` supplies a native surface or receives a completed bitmap. Keep platform handles out of layout.
+
+The browser owner thread captures `(frame ID, viewport generation, device scale, clear color, ordered items, resource versions)`. Resolve thread-affine sinks there or on their designated owner. Copy mutable arrays or transfer exclusive ownership; assigning Delphi dynamic arrays only shares their storage. Never queue a DOM node, live box, framework bitmap or mutable SVG interface for later traversal.
+
+Preflight the whole list before submission. Return a supported snapshot, a specific fallback reason or a `TGpResult` failure. Keep enough input to repaint using software on the owner thread. Start synchronously in headless tests. For interactive use, one render worker owns wgpu; bound the queue to two submitted frames and one replaceable pending page snapshot. Apply backpressure to incremental canvas updates. Deliver completion via `TGpStatus` and generation-tagged messages; discard stale frames after resize or navigation. No Delphi exception crosses a native callback, worker or UI boundary.
+
+## From a display list to pixels
+
+### 1. Compile passes
+
+Resolve CSS strings and decode image bytes through `TGpImageDecoder` before upload. Use stable resource IDs with content generations. Map viewport-relative CSS coordinates to device pixels once, retaining `Double` through clipping and origin rebasing. Reject non-finite values and unsupported transforms before narrowing to `Single`. Keep local geometry and inverse transforms for coverage. Respect already transformed SVG points and the untransformed `Rect` convention.
+
+Walk in paint order. Resolve push/pop into immutable clip IDs, honoring axis-specific overflow. Intersect rectangular clips directly; use coverage masks for complex chains. Compute conservative bounds including stroke, antialiasing and filter support. A group at 50% opacity with overlapping children draws to transparent pixels first, then composites once at 50%. Applying alpha to each child changes the overlap.
+
+Each pass names an output, its origin, bounds, clear or previous content, ordered draws and input surfaces. Example: rasterize shadow mask → horizontal blur → vertical blur → page pass sampling the result behind the box. Include neighboring pixels in blur inputs even when only one tile is dirty. Reuse scratch textures after their last consumer. Reject cycles and excessive nesting. Unsupported effects initially route the entire frame to software; later allow a software-produced image only for self-contained groups with equivalent blending.
+
+### 2. Encode a bounded batch
+
+First wire format, version 1. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
+
+| Buffer | Initial layout |
+| --- | --- |
+| Pass uniform | `vec4<u32>` width, height, tiles across, draw count; `vec4<f32>` premultiplied clear color |
+| Draw storage | 48-byte stride: `vec4<u32>` opcode, clip ID, payload index, flags; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color |
+| Tile ranges | Row-major `vec2<u32>` first index, count; offsets measured in indices |
+| Draw indices | `array<u32>` indexing draws in paint order within each range |
+
+Initially support solid rectangles with clips baked into bounds. Reserve zero for absent clip/payload. Add versioned tables for transforms, edges, glyph masks, image descriptors and paint parameters as needed. Check offsets, strides, binding alignment and shader version with binary fixtures. Validate sizes in checked 64-bit arithmetic against device limits and per-frame budgets before allocation. Bind a valid minimum buffer for empty arrays.
+
+### 3. Bin in Delphi
+
+Start with **16 × 16 device-pixel tiles**. Intersect half-open bounds with the target; skip empty intersections. Tile interval per axis is `[floor(min/16), ceil(max/16))`. Count references per tile, exclusive-scan counts to offsets, then scatter indices by iterating draws in original order with a cursor per tile. For a 32 × 16 surface, full-width draw A, left-only B and full-width C produce `[A,B,C]` and `[A,C]`. Sorting by texture would break translucent overlaps.
+
+Cost is proportional to tiles plus draws plus references. At 3840 × 2160 a full-screen draw adds 32,400 indices (~127 KiB); 100 such draws add ~12.4 MiB before geometry. Cap total references and work per tile. Split into disjoint tile bands if that fits; otherwise fall back before dispatch. If GPU binning is added, require stable ordering, bounded writes and an overflow flag. Atomic append order alone is insufficient.
+
+### 4. Rasterize and composite
+
+Dispatch one `@workgroup_size(8,8,1)` group per tile. Each lane owns four pixels at offsets `(0,0), (8,0), (0,8), (8,8)` from its local coordinate. For each valid pixel:
+
+```text
+dst = pass clear color or previous surface pixel
+for i in tile range, in order:
+    src = premultiplied paint(draw[i], pixel) * joint shape/clip coverage
+    dst = src + dst * (1 - src.a)
+store dst once
+```
+
+Use exact pixel-square intersection area for axis-aligned fills. Guard partial edge tiles; if staging draws in workgroup memory later, every lane must reach each barrier. Keep accumulation in `f32`. Start with premultiplied sRGB-encoded components in `rgba8unorm` storage, sampled as unorm. Premultiply decoded texels before interpolation. Convert explicitly at presentation/readback for channel order, transfer function and alpha convention; avoid double sRGB conversion. Test against software rounding and declare tolerances. Effects requiring other color spaces need explicit conversions or fallback.
+
+For paths, flatten curves to a device-space error bound, expand strokes with correct joins/caps and preserve winding and fill rule. An interior tile can have **no local edges**. Carry winding at the left boundary per sample row plus local crossings, or use a precomputed mask. Use consistent half-open edge rules. Compare with Vello's [backdrop scan](https://github.com/linebender/vello/blob/b14c41d4efb5aa1127c8509366185559cbd08720/research/vello_shaders/shader/backdrop.wgsl). Begin with CPU masks for difficult paths and glyphs; measure before implementing GPU edge processing.
+
+## Text is shared with layout
+
+[`IGpFontSink.ShapeGlyphs` and `TGpGlyphRun`](../src/Gp.Text/Gp.Text.pas) currently expose `Word` glyph IDs and staged advances per UTF-16 code unit. [`Gp.Svg.Text`](../src/Gp.Layout/Gp.Svg.Text.pas) also consumes these advances. A ligature can span several code units, and a mark can have an offset and zero advance. Add a versioned shaping interface alongside the existing GUID.
+
+1. Resolve bidi levels, script, language, font fallback and style in Guppy. Obtain immutable font bytes plus collection face index from a memory font or a Windows font provider. A family name alone cannot identify the face. Keep bytes alive for the HarfBuzz blob lifetime.
+2. Set OpenType font functions, variations and scale (initially 64 units per CSS pixel). Feed a UTF-16 slice with context using `hb_buffer_add_utf16`; set direction, script, language and features, then `hb_shape`. Convert to CSS pixels and invert upward Y offsets for the screen coordinate system.
+3. Store font instance ID, text range, direction, metrics and a vector of 32-bit glyph IDs, UTF-16 cluster offsets, X/Y advances and offsets. Normalize offsets to zero-based source indices once. Preserve visual glyph order, including decreasing RTL clusters. Keep a separate logical cluster map for selection, breaking and hit testing. Respect grapheme boundaries and unsafe breaks; reshape around line breaks when context changes.
+4. Carry the final positioned run through layout, SVG and display items. Use the same advances for width and pen placement. Provide a CPU mask painter for these runs so GPU failure cannot change line breaks. Keep the legacy GDI path for configurations without HarfBuzz.
+5. Use `hb_font_draw_glyph` callbacks on the same face to collect contours, then rasterize grayscale masks in Delphi. Atlas keys include face generation, variations, glyph ID, device size, transform policy and fractional origin. Store bearings separately, pad atlas entries and pin through completion. Route unsupported color/bitmap fonts to a verified platform path. HarfBuzz supplies shaping and outlines; Guppy remains responsible for fallback, line layout and pixels.
+
+API references: HarfBuzz [buffers](https://github.com/harfbuzz/harfbuzz/blob/main/src/hb-buffer.h), [shaping](https://github.com/harfbuzz/harfbuzz/blob/main/src/hb-shape.h) and [font functions](https://github.com/harfbuzz/harfbuzz/blob/main/src/hb-font.h).
+
+## Presentation, retention and recovery
+
+Use [wgpu-native](https://github.com/gfx-rs/wgpu-native) through the matching `ffi/webgpu-headers/webgpu.h` and [native extensions](https://github.com/gfx-rs/wgpu-native/blob/trunk/ffi/wgpu.h). Pin a release and its exact header revision together. Probe DX12 first on Win64, then Vulkan where available. Validate compute limits, texture usages and surface capabilities. Load DLLs from trusted application paths. Drive callbacks and polling according to the pinned ABI; retire uploads, atlas slots and textures only after queue completion.
+
+* **Headless / bitmap bridge:** copy the output into a staging buffer with rows padded to 256 bytes, map asynchronously, strip padding and convert to the consumer's pixel format. Keep synchronous export off the interactive frame path.
+* **Interactive:** draw a full-screen triangle sampling the offscreen result into a supported surface format. Start with a dedicated VCL child HWND. Reconfigure on resize or outdated surface, skip zero-size windows and retry transient timeouts. FMX keeps the bitmap bridge until native surface ownership and overlay composition are verified.
+* **Retention:** first redraw every pixel. Later compare ordered dependencies for larger cache regions (trial: 256 × 256 pixels) covering many compute tiles. Include geometry, paint, clip, transform, scale, resource versions and pass inputs. Damage old and new bounds, including removals and filter outsets. Redraw dirty regions from clear with all intersecting draws. Preserve clean pixels in a persistent texture; acquired surface contents are disposable. Reuse scroll pixels only for proven integral translations of independent layers.
+* **Canvas 2D:** record resolved state and ordered commands into a persistent surface. Flush on sampling, readback or presentation. Sample a distinct old texture and write a new one, preserving untouched pixels. Snapshot self-copies before writing. Publish a new image generation on completion. Resize resets state and pixels. Keep origin-clean checks in the browser before readback. Bound replay history with CPU checkpoints or retain a CPU backing store until recovery is proven.
+* **Failure:** track device epochs and memory budgets. Evict unpinned caches first. On device loss invalidate GPU handles and pending results, repaint from CPU inputs, restore canvas checkpoints plus subsequent commands and retry device creation with bounded backoff. Report irrecoverable canvas loss explicitly. Never present partial batches or silently skip a draw.

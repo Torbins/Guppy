@@ -60,6 +60,8 @@ See `docs/STYLE.md` and `docs/DELPHI-FEATURES.md`.
 
 ## Rendering
 
+The proposed [GPU rendering architecture](RENDERING.md) and [implementation plan](RENDERING-PLAN.md) cover shared HarfBuzz shaping, Delphi scene preparation and tiled WGSL compute via wgpu-native.
+
 `TGpRenderer` interface. First renderer: **`TGpRendererSoft`** to `TGpBitmap`. VCL/FMX `TGuppyBrowser` blits output. Optional Direct2D/FMX/Skia4Delphi are **sinks**, not engine replacements. No Gecko rendering. No screenshot-comparison against Gecko inside engine tests except offline reference data.
 
 ## JavaScript

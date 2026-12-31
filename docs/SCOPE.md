@@ -45,6 +45,7 @@ Allowed external boundaries, each explicitly documented:
 
 - OS APIs: windows, message loop, files, sockets, TLS provider, fonts, clipboard, drag-drop, IME, printing.
 - Optional **Delphi** libraries for rendering (e.g. FMX output, Skia4Delphi as sink) or TLS, clearly outside engine core.
+- Proposed optional native rendering boundaries: wgpu-native and HarfBuzz via their C APIs, as described in the [rendering architecture](RENDERING.md).
 - OS crypto/TLS provider (e.g. SChannel) initially, isolated; pure-Pascal replacement later.
 - Optional **LLVM 24** `LLVM-C` source-built native JIT backend for `Gp.Js`, clearly outside engine semantics; see `docs/adr/0004-llvm-24-optional-jit-backend.md`.
 - Not allowed: Gecko runtime, SpiderMonkey, C++ JavaScript engine, C++ shim, “ask Firefox to render.”

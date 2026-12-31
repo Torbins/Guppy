@@ -2,6 +2,8 @@
 
 This plan supersedes any earlier Gecko-embedding plan. **Guppy is Delphi-native.** Firefox Gecko is source reference only. See `SCOPE.md`, `ARCHITECTURE.md`, `BORROWING.md`, `STYLE.md`, `DELPHI-FEATURES.md`. **MPL-2.0.** Detailed per-module state: `docs/PROGRESS.md`.
 
+Rendering workstream: [architecture](RENDERING.md) and [implementation steps and verification gates](RENDERING-PLAN.md).
+
 ## Rules for every step
 
 - **Small:** one artifact + one test.
