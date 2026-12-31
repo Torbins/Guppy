@@ -72,6 +72,7 @@ uses
   Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Render.Scene in '..\..\src\Gp.Render\Gp.Render.Scene.pas',
+  Gp.Render.Tiles in '..\..\src\Gp.Render\Gp.Render.Tiles.pas',
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
@@ -120,7 +121,7 @@ end;
 
 function ReplayScene(const AScene: TGpRenderScene): TGpCanvas;
 begin
-  // Reuse the software painter for A2; A3 will replay the encoded batch.
+  // Replay the scene independently of tile encoding using the software painter.
   var Items: TArray<TGpRenderItem>;
   SetLength(Items, AScene.DrawCount);
   for var I := 0 to High(Items) do
@@ -134,8 +135,30 @@ begin
     AScene.Width, AScene.Height, AScene.ClearColor);
 end;
 
+function BuildBatch(const AName: string; const AScene: TGpRenderScene): TGpTileBatch;
+begin
+  var Built := TGpTileBatch.Build(AScene, GpDefaultTileLimits);
+  if Built.IsError then
+    Check(False, Format('%s batch build: error %d', [AName, Ord(Built.Error)]));
+  Result := Built.Value;
+end;
+
+function Premultiply(const AColor: TGpRgba): TGpRgba;
+begin
+  Result := TGpRgba.Create(Byte(Round(AColor.R * AColor.A / 255)),
+    Byte(Round(AColor.G * AColor.A / 255)), Byte(Round(AColor.B * AColor.A / 255)),
+    AColor.A);
+end;
+
+function ChannelDelta(const ALeft, ARight: TGpRgba): Integer;
+begin
+  Result := Max(Max(Abs(Integer(ALeft.R) - ARight.R), Abs(Integer(ALeft.G) - ARight.G)),
+    Max(Abs(Integer(ALeft.B) - ARight.B), Abs(Integer(ALeft.A) - ARight.A)));
+end;
+
 procedure CheckReplay(const AName: string; const AList: TGpDisplayList;
-  AWidth, AHeight: Integer; const AClear: TGpRgba; const AExpected: TExpectedPixel);
+  AWidth, AHeight: Integer; const AClear: TGpRgba; const AExpected: TExpectedPixel;
+  AScalarTolerance: Integer = 0);
 const
   Iterations = 32;
 begin
@@ -146,10 +169,17 @@ begin
   Timer.Stop;
   ReportTime(AName + ' software replay', Timer, Iterations);
 
-  var SceneCanvas := ReplayScene(CaptureScene(AName, AList, AWidth, AHeight, AClear));
+  var Scene := CaptureScene(AName, AList, AWidth, AHeight, AClear);
+  var SceneCanvas := ReplayScene(Scene);
+  var Batch := BuildBatch(AName, Scene);
+  var Replay := Batch.Replay;
+  Check(Replay.IsOk, AName + ' scalar replay succeeds');
+  var Pixels := Replay.Value;
   Check((Canvas.Width = AWidth) and (Canvas.Height = AHeight), AName + ' dimensions');
   Check((SceneCanvas.Width = AWidth) and (SceneCanvas.Height = AHeight),
     AName + ' snapshot dimensions');
+  Check((Batch.Width = AWidth) and (Batch.Height = AHeight) and
+    (Length(Pixels) = AWidth * AHeight), AName + ' scalar dimensions');
   for var Y := 0 to AHeight - 1 do
     for var X := 0 to AWidth - 1 do
     begin
@@ -163,6 +193,11 @@ begin
       if Captured <> Expected then
         Check(False, Format('%s snapshot pixel (%d,%d): expected %s, got %s',
           [AName, X, Y, RgbaText(Expected), RgbaText(Captured)]));
+      var Scalar := Pixels[Y * AWidth + X];
+      var Delta := ChannelDelta(Scalar, Premultiply(Actual));
+      if Delta > AScalarTolerance then
+        Check(False, Format('%s scalar pixel (%d,%d): software %s, scalar %s (delta %d)',
+          [AName, X, Y, RgbaText(Premultiply(Actual)), RgbaText(Scalar), Delta]));
     end;
 end;
 
@@ -220,7 +255,7 @@ begin
         if InRed then
           Exit(HalfRed);
         Result := Transparent;
-      end);
+      end, 1);
   finally
     Browser.Free;
   end;
@@ -316,7 +351,7 @@ begin
       if X < 32 then
         Exit(HalfRed);
       Result := Transparent;
-    end);
+    end, 1);
 end;
 
 procedure TestSnapshotOwnership;
@@ -420,6 +455,194 @@ begin
     gpSceneInvalidGeometry, 0, gpRenderBackground, False);
 end;
 
+procedure CheckTileOrder(const AScene: TGpRenderScene; const ABatch: TGpTileBatch;
+  const AName: string);
+begin
+  var Across := (AScene.Width - 1) div GpTileSize + 1;
+  var Down := (AScene.Height - 1) div GpTileSize + 1;
+  Check((ABatch.TilesAcross = Across) and (ABatch.TilesDown = Down), AName + ' tile grid');
+  var ExpectedOffset: Cardinal := 0;
+  for var Y := 0 to Down - 1 do
+    for var X := 0 to Across - 1 do
+    begin
+      var Left := X * GpTileSize;
+      var Top := Y * GpTileSize;
+      var Right := Min(Left + GpTileSize, AScene.Width);
+      var Bottom := Min(Top + GpTileSize, AScene.Height);
+      var Range := ABatch.RangeAt(X, Y);
+      Check(Range.FirstIndex = ExpectedOffset, AName + ' exclusive offset');
+      var Matched: Cardinal := 0;
+      for var I := 0 to AScene.DrawCount - 1 do
+      begin
+        var Rect := AScene.DrawAt(I).Bounds;
+        if (Rect.Left >= Right) or (Rect.Right <= Left) or
+           (Rect.Top >= Bottom) or (Rect.Bottom <= Top) then
+          Continue;
+        Check(Matched < Range.Count, AName + ' missing tile reference');
+        Check(ABatch.DrawIndexAt(Range.FirstIndex + Matched) = Cardinal(I),
+          AName + ' tile paint order');
+        Inc(Matched);
+      end;
+      Check(Matched = Range.Count, AName + ' extra tile reference');
+      Inc(ExpectedOffset, Matched);
+    end;
+  Check(ExpectedOffset = ABatch.ReferenceCount, AName + ' total references');
+end;
+
+procedure TestSeededTiles;
+var
+  Seed: Integer;
+
+  function Next(ALimit: Integer): Integer;
+  begin
+    Seed := Integer(Int64(Seed) * 48271 mod 2147483647);
+    Result := Seed mod ALimit;
+  end;
+
+begin
+  Seed := 15791;
+  for var I := 0 to 63 do
+  begin
+    var Width := 1 + Next(80);
+    var Height := 1 + Next(80);
+    var Items: TArray<TGpRenderItem>;
+    SetLength(Items, 3 + Next(30));
+    if I mod 4 < 2 then
+      Items[0] := Fill('red', 0, 0, Width, Height)
+    else
+      Items[0] := Fill('red', Width - 1, Height - 1, 1, 1);
+    Items[1] := Fill('lime', 0, 0, 16, 16);
+    var Divisor := 4;
+    var Color := '#c0ffee60';
+    Items[2] := Fill('#0000ff80', 16, 0, 16, Height);
+    if Odd(I) then
+    begin
+      Divisor := 1;
+      Color := '#c0ffee';
+      Items[2] := Fill('blue', 16, 0, 16, Height);
+    end;
+    for var J := 3 to High(Items) do
+    begin
+      var X := (Next(100 * Divisor) - 10 * Divisor) / Divisor;
+      var Y := (Next(100 * Divisor) - 10 * Divisor) / Divisor;
+      var W := Next(25 * Divisor) / Divisor;
+      var H := Next(25 * Divisor) / Divisor;
+      Items[J] := Fill(Color, X, Y, W, H);
+    end;
+    var Name := Format('seeded scene %d', [I]);
+    var List := TGpDisplayList.FromItems(Items);
+    var Scene := CaptureScene(Name, List, Width, Height, Transparent);
+    var Batch := BuildBatch(Name, Scene);
+    CheckTileOrder(Scene, Batch, Name);
+    if Odd(I) then
+    begin
+      var Actual := Batch.Replay;
+      Check(Actual.IsOk, Name + ' scalar replay');
+      var Pixels := Actual.Value;
+      var Expected := TGpRendererSoft.Render(List, Width, Height, Transparent);
+      for var Y := 0 to Height - 1 do
+        for var X := 0 to Width - 1 do
+          if Pixels[Y * Width + X] <> Expected.Pixel(X, Y) then
+            Check(False, Format('%s opaque pixel (%d,%d) differs from software', [Name, X, Y]));
+    end;
+  end;
+end;
+
+procedure CheckBytes(const ABytes: TBytes; const AExpected: array of Byte; const AName: string);
+begin
+  Check(Length(ABytes) = Length(AExpected), AName + ' byte size');
+  for var I := 0 to High(AExpected) do
+    if ABytes[I] <> AExpected[I] then
+      Check(False, Format('%s byte %d: expected %.2x, got %.2x', [AName, I, AExpected[I], ABytes[I]]));
+end;
+
+procedure TestTileWire;
+begin
+  Check(GpTileWireVersion = 1, 'wire version');
+  var Scene := CaptureScene('wire fixture',
+    TGpDisplayList.FromItems([Fill('red', 0, 0, 16, 1), Fill('#0000ff80', 16, 0, 1, 1)]),
+    17, 1, TGpRgba.Create(0, 0, 255));
+  var Batch := BuildBatch('wire fixture', Scene);
+  Check(Batch.DrawCount = 2, 'wire fixture draw count');
+  CheckBytes(Batch.CopyBuffer(gpTileUniform), [
+    $11,0,0,0, 1,0,0,0, 2,0,0,0, 2,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,$80,$3F, 0,0,$80,$3F], 'uniform v1');
+  CheckBytes(Batch.CopyBuffer(gpTileDraws), [
+    1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,0,0, 0,0,0,0, 0,0,$80,$41, 0,0,$80,$3F,
+    0,0,$80,$3F, 0,0,0,0, 0,0,0,0, 0,0,$80,$3F,
+    1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    0,0,$80,$41, 0,0,0,0, 0,0,$88,$41, 0,0,$80,$3F,
+    0,0,0,0, 0,0,0,0, $81,$80,0,$3F, $81,$80,0,$3F], 'draws v1');
+  CheckBytes(Batch.CopyBuffer(gpTileRanges), [0,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0], 'ranges v1');
+  CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0, 1,0,0,0], 'indices v1');
+  var Upload := Batch.CopyBuffer(gpTileIndices);
+  Upload[4] := 3;
+  Check(Batch.DrawIndexAt(1) = 1, 'upload bytes cannot change the encoded batch');
+
+  Scene := CaptureScene('empty bindings', Default(TGpDisplayList), 1, 1, Transparent);
+  Batch := BuildBatch('empty bindings', Scene);
+  Check((Batch.DrawCount = 0) and (Batch.ReferenceCount = 0) and
+    (Batch.RangeAt(0, 0).Count = 0), 'empty frame has no logical draws or references');
+  Check(Length(Batch.CopyBuffer(gpTileDraws)) = 48, 'minimum draw binding');
+  CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0], 'minimum index binding');
+end;
+
+procedure TestTileLimits;
+begin
+  var Scene := CaptureScene('tile budget', TGpDisplayList.FromItems([Fill('red', 0, 0, 33, 17)]),
+    33, 17, Transparent);
+  var Limits := GpDefaultTileLimits;
+  // 32 uniform + 48 draw + 6*8 ranges + 6*4 indices.
+  Limits.MaxBatchBytes := 151;
+  var Built := TGpTileBatch.Build(Scene, Limits);
+  Check(Built.IsError and (Built.Error = gpTileBufferLimit), 'one byte short rejects the entire batch');
+  Limits.MaxBatchBytes := 152;
+  Built := TGpTileBatch.Build(Scene, Limits);
+  Check(Built.IsOk, 'exact batch cap succeeds');
+  var Batch := Built.Value;
+  CheckTileOrder(Scene, Batch, 'exact cap');
+  var Replayed := Batch.Replay(33 * 17 * 4 - 1);
+  Check(Replayed.IsError and (Replayed.Error = gpTilePixelLimit), 'scalar output cap rejects whole frame');
+  Check(Batch.Replay(33 * 17 * 4).IsOk, 'exact output cap succeeds');
+  Limits.MaxBufferBytes := 47;
+  Built := TGpTileBatch.Build(Scene, Limits);
+  Check(Built.IsError and (Built.Error = gpTileBufferLimit), 'per-buffer binding cap');
+
+  Scene := CaptureScene('tile work cap', TGpDisplayList.FromItems([
+    Fill('red', 0, 0, 1, 1), Fill('blue', 0, 0, 1, 1)]), 1, 1, Transparent);
+  Limits := GpDefaultTileLimits;
+  Limits.MaxReferencesPerTile := 1;
+  Built := TGpTileBatch.Build(Scene, Limits);
+  Check(Built.IsError and (Built.Error = gpTileWorkLimit), 'per-tile work cap rejects the whole batch');
+
+  Scene := CaptureScene('large grid', Default(TGpDisplayList), 1 shl 24, 1 shl 24, Transparent);
+  Built := TGpTileBatch.Build(Scene, GpDefaultTileLimits);
+  Check(Built.IsError and (Built.Error = gpTileBufferLimit), 'huge tile grid cannot overflow buffer sizes');
+  Scene := CaptureScene('out-of-range target', Default(TGpDisplayList), (1 shl 24) + 1, 1, Transparent);
+  Built := TGpTileBatch.Build(Scene, GpDefaultTileLimits);
+  Check(Built.IsError and (Built.Error = gpTileInvalidTarget), 'target pixel edges must fit in binary32');
+  Scene := CaptureScene('sub-f32 rectangle',
+    TGpDisplayList.FromItems([Fill('red', 16, 0, 0.00000001, 1)]), 17, 1, Transparent);
+  Built := TGpTileBatch.Build(Scene, GpDefaultTileLimits);
+  Check(Built.IsError and (Built.Error = gpTileBoundsPrecision), 'narrowing cannot silently drop a draw');
+end;
+
+procedure TestFractionalClipCoverage;
+begin
+  var Scene := CaptureScene('joint coverage', TGpDisplayList.FromItems([
+    Clip(15.75, 0, 0.5, 1), Fill('red', 15.5, 0.5, 1, 1), TGpRenderItem.CreateClipEnd]),
+    17, 1, Transparent);
+  var Batch := BuildBatch('joint coverage', Scene);
+  CheckTileOrder(Scene, Batch, 'joint coverage');
+  var Replayed := Batch.Replay;
+  Check(Replayed.IsOk, 'fractional clip replay');
+  var Pixels := Replayed.Value;
+  var Edge := TGpRgba.Create(32, 0, 0, 32);
+  Check((Pixels[14] = Transparent) and (Pixels[15] = Edge) and (Pixels[16] = Edge),
+    'shape and clip intersection covers one eighth of both seam pixels');
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   try
@@ -437,6 +660,10 @@ begin
     TestSnapshotOwnership;
     TestClipBounds;
     TestSceneDiagnostics;
+    TestSeededTiles;
+    TestTileWire;
+    TestTileLimits;
+    TestFractionalClipCoverage;
     Writeln('GpRenderTilesTests PASS');
   except
     on E: Exception do

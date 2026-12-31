@@ -1,4 +1,4 @@
-# RenderTiles software baseline and scene capture (A1/A2)
+# RenderTiles software baseline, scene capture and tile replay (A1–A3)
 
 From the repository root:
 
@@ -52,4 +52,21 @@ whole-frame fallback from an invalid target, geometry or scope stack.
 
 Fractional clip tests assert the intersected geometry. The snapshot keeps
 fractional edges for area coverage; the legacy software clip tests pixel
-centers. The encoded-batch interpreter and its pixel comparisons are A3.
+centers.
+
+## Encoded tiles (A3)
+
+The tests compare every tile range and ordered draw index against brute-force
+intersection on 64 seeded scenes. Seeded opaque integral scenes and the A1
+fixtures also compare scalar pixels with direct software pixels. Clear,
+integral opaque fills and the isolated fractional fill match exactly. The
+translucent overlap fixtures allow one 8-bit step per premultiplied channel:
+software quantizes after each draw in straight RGBA, whereas the scalar
+interpreter accumulates premultiplied `f32` and quantizes once. A separate
+seam test checks joint fractional fill/clip coverage with exact expected
+bytes.
+
+A byte-for-byte wire fixture checks the uniform, draws, ranges and indices.
+Budget tests force whole-batch rejection and verify complete tile lists at the
+exact byte budget. The suite also tests a per-tile work cap, a separate
+scalar output cap and a draw that would collapse when narrowed to `f32`.

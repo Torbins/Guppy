@@ -1,0 +1,394 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+unit Gp.Render.Tiles;
+
+{$ALIGN 8}
+{$MINENUMSIZE 4}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+interface
+
+uses
+  System.SysUtils, Gp.Base, Gp.Types, Gp.Render.Scene;
+
+const
+  GpTileWireVersion = 1;
+  GpTileSize = 16;
+
+type
+  TGpTileBuffer = (gpTileUniform, gpTileDraws, gpTileRanges, gpTileIndices);
+  TGpTileError = (gpTileInvalidTarget, gpTileBoundsPrecision, gpTileBufferLimit,
+    gpTileWorkLimit, gpTileAllocationFailed, gpTileInvalidBatch, gpTilePixelLimit);
+
+  TGpTileLimits = record
+    MaxBatchBytes: UInt64;
+    MaxBufferBytes: UInt64;
+    MaxReferencesPerTile: Cardinal;
+  end;
+
+  TGpTileRange = record
+    FirstIndex, Count: Cardinal;
+  end;
+
+const
+  GpDefaultTileLimits: TGpTileLimits = (MaxBatchBytes: 64 * 1024 * 1024;
+    MaxBufferBytes: 64 * 1024 * 1024; MaxReferencesPerTile: 4096);
+  GpDefaultTilePixelBytes = 64 * 1024 * 1024;
+
+type
+  TGpTileBatch = record
+  strict private
+    FBuffers: array[TGpTileBuffer] of TBytes;
+    FReferenceCount: Cardinal;
+    function GetWidth: Integer; inline;
+    function GetHeight: Integer; inline;
+    function GetTilesAcross: Integer; inline;
+    function GetTilesDown: Integer; inline;
+    function GetDrawCount: Integer; inline;
+  public
+    class function Build(const AScene: TGpRenderScene;
+      const ALimits: TGpTileLimits): TGpResult<TGpTileBatch, TGpTileError>; static;
+    // Read-only access; CopyBuffer returns independent bytes suitable for upload.
+    function CopyBuffer(ABuffer: TGpTileBuffer): TBytes;
+    // Coordinates and reference indices must be within the logical grid and count.
+    function RangeAt(ATileX, ATileY: Integer): TGpTileRange;
+    function DrawIndexAt(AIndex: Cardinal): Cardinal; inline;
+    // Scalar replay of the wire buffers. Returns row-major premultiplied RGBA8.
+    function Replay(AMaxPixelBytes: UInt64 = GpDefaultTilePixelBytes):
+      TGpResult<TArray<TGpRgba>, TGpTileError>;
+    property Width: Integer read GetWidth;
+    property Height: Integer read GetHeight;
+    property TilesAcross: Integer read GetTilesAcross;
+    property TilesDown: Integer read GetTilesDown;
+    property DrawCount: Integer read GetDrawCount;
+    property ReferenceCount: Cardinal read FReferenceCount;
+  end;
+
+implementation
+
+uses
+  System.Math;
+
+const
+  WordBytes = 4;
+  UniformBytes = 8 * WordBytes;
+  DrawBytes = 12 * WordBytes;
+  RangeBytes = 2 * WordBytes;
+  BoundsOffset = 4 * WordBytes;
+  DrawColorOffset = 8 * WordBytes;
+  ClearColorOffset = 4 * WordBytes;
+  SolidRectOpcode = 1;
+  // Every integer pixel edge is exactly representable in binary32 up to this size.
+  MaxTargetDimension = 1 shl 24;
+
+type
+  TTileBounds = record
+    X0, Y0, X1, Y1: Integer;
+  end;
+
+  TDeviceBounds = record
+    X0, Y0, X1, Y1: Single;
+  end;
+
+  TPremultiplied = record
+    R, G, B, A: Single;
+  end;
+
+procedure WriteWord(const ABuffer: TBytes; AOffset: Integer; AValue: Cardinal); inline;
+begin
+  ABuffer[AOffset] := Byte(AValue and $FF);
+  ABuffer[AOffset + 1] := Byte((AValue shr 8) and $FF);
+  ABuffer[AOffset + 2] := Byte((AValue shr 16) and $FF);
+  ABuffer[AOffset + 3] := Byte(AValue shr 24);
+end;
+
+function ReadWord(const ABuffer: TBytes; AOffset: Integer): Cardinal; inline;
+begin
+  Result := Cardinal(ABuffer[AOffset]) or (Cardinal(ABuffer[AOffset + 1]) shl 8) or
+    (Cardinal(ABuffer[AOffset + 2]) shl 16) or (Cardinal(ABuffer[AOffset + 3]) shl 24);
+end;
+
+procedure WriteFloat(const ABuffer: TBytes; AOffset: Integer; AValue: Single); inline;
+var
+  Bits: Cardinal;
+begin
+  Move(AValue, Bits, WordBytes);
+  WriteWord(ABuffer, AOffset, Bits);
+end;
+
+function ReadFloat(const ABuffer: TBytes; AOffset: Integer): Single; inline;
+begin
+  var Bits := ReadWord(ABuffer, AOffset);
+  Move(Bits, Result, WordBytes);
+end;
+
+procedure WriteColor(const ABuffer: TBytes; AOffset: Integer; const AColor: TGpRgba);
+begin
+  var Alpha: Single := AColor.A / 255;
+  WriteFloat(ABuffer, AOffset, (AColor.R / 255) * Alpha);
+  WriteFloat(ABuffer, AOffset + WordBytes, (AColor.G / 255) * Alpha);
+  WriteFloat(ABuffer, AOffset + 2 * WordBytes, (AColor.B / 255) * Alpha);
+  WriteFloat(ABuffer, AOffset + 3 * WordBytes, Alpha);
+end;
+
+function ReadColor(const ABuffer: TBytes; AOffset: Integer): TPremultiplied;
+begin
+  Result.R := ReadFloat(ABuffer, AOffset);
+  Result.G := ReadFloat(ABuffer, AOffset + WordBytes);
+  Result.B := ReadFloat(ABuffer, AOffset + 2 * WordBytes);
+  Result.A := ReadFloat(ABuffer, AOffset + 3 * WordBytes);
+end;
+
+function ReadBounds(const ABuffer: TBytes; AOffset: Integer): TDeviceBounds;
+begin
+  Result.X0 := ReadFloat(ABuffer, AOffset);
+  Result.Y0 := ReadFloat(ABuffer, AOffset + WordBytes);
+  Result.X1 := ReadFloat(ABuffer, AOffset + 2 * WordBytes);
+  Result.Y1 := ReadFloat(ABuffer, AOffset + 3 * WordBytes);
+end;
+
+function TileBounds(const ADraws: TBytes; ADraw: Integer): TTileBounds;
+begin
+  // Bin the same narrowed values that coverage will read.
+  var Bounds := ReadBounds(ADraws, ADraw * DrawBytes + BoundsOffset);
+  Result.X0 := Floor(Double(Bounds.X0) / GpTileSize);
+  Result.Y0 := Floor(Double(Bounds.Y0) / GpTileSize);
+  Result.X1 := Ceil(Double(Bounds.X1) / GpTileSize);
+  Result.Y1 := Ceil(Double(Bounds.Y1) / GpTileSize);
+end;
+
+function TileSpan(APixels: Integer): Integer; inline;
+begin
+  Result := (APixels + GpTileSize - 1) div GpTileSize;
+end;
+
+class function TGpTileBatch.Build(const AScene: TGpRenderScene;
+  const ALimits: TGpTileLimits): TGpResult<TGpTileBatch, TGpTileError>;
+type
+  TBuildResult = TGpResult<TGpTileBatch, TGpTileError>;
+var
+  Batch: TGpTileBatch;
+begin
+  if (AScene.Width <= 0) or (AScene.Height <= 0) or
+     (AScene.Width > MaxTargetDimension) or (AScene.Height > MaxTargetDimension) then
+    Exit(TBuildResult.Err(gpTileInvalidTarget));
+  var Across := TileSpan(AScene.Width);
+  var Down := TileSpan(AScene.Height);
+  var TileCount := UInt64(Across) * UInt64(Down);
+  var DrawSize := UInt64(Max(AScene.DrawCount, 1)) * DrawBytes;
+  var RangeSize := TileCount * RangeBytes;
+  var BaseSize := UInt64(UniformBytes) + DrawSize + RangeSize;
+  var BufferLimit := Min(ALimits.MaxBufferBytes, UInt64(High(Integer)));
+  if (BufferLimit < UniformBytes) or (DrawSize > BufferLimit) or (RangeSize > BufferLimit) or
+     (BaseSize + WordBytes > ALimits.MaxBatchBytes) then
+    Exit(TBuildResult.Err(gpTileBufferLimit));
+  // Both bounds are checked before subtracting; every reference consumes one wire word.
+  var RefLimit := Min(BufferLimit, ALimits.MaxBatchBytes - BaseSize) div WordBytes;
+
+  try
+    SetLength(Batch.FBuffers[gpTileUniform], UniformBytes);
+    var Uniform := Batch.FBuffers[gpTileUniform];
+    WriteWord(Uniform, 0, Cardinal(AScene.Width));
+    WriteWord(Uniform, WordBytes, Cardinal(AScene.Height));
+    WriteWord(Uniform, 2 * WordBytes, Cardinal(Across));
+    WriteWord(Uniform, 3 * WordBytes, Cardinal(AScene.DrawCount));
+    WriteColor(Uniform, ClearColorOffset, AScene.ClearColor);
+
+    SetLength(Batch.FBuffers[gpTileDraws], Integer(DrawSize));
+    var Draws := Batch.FBuffers[gpTileDraws];
+    var References: UInt64 := 0;
+    for var I := 0 to AScene.DrawCount - 1 do
+    begin
+      var Draw := AScene.DrawAt(I);
+      var Bounds := Draw.Bounds;
+      var X0 := Single(Bounds.Left);
+      var Y0 := Single(Bounds.Top);
+      var X1 := Single(Min(Bounds.Right, Double(AScene.Width)));
+      var Y1 := Single(Min(Bounds.Bottom, Double(AScene.Height)));
+      if (X1 <= X0) or (Y1 <= Y0) then
+        Exit(TBuildResult.Err(gpTileBoundsPrecision));
+      var Offset := I * DrawBytes;
+      WriteWord(Draws, Offset, SolidRectOpcode);
+      WriteFloat(Draws, Offset + BoundsOffset, X0);
+      WriteFloat(Draws, Offset + BoundsOffset + WordBytes, Y0);
+      WriteFloat(Draws, Offset + BoundsOffset + 2 * WordBytes, X1);
+      WriteFloat(Draws, Offset + BoundsOffset + 3 * WordBytes, Y1);
+      WriteColor(Draws, Offset + DrawColorOffset, Draw.Color);
+      var Tiles := TileBounds(Draws, I);
+      References := References +
+        UInt64(Tiles.X1 - Tiles.X0) * UInt64(Tiles.Y1 - Tiles.Y0);
+      if References > RefLimit then
+        Exit(TBuildResult.Err(gpTileBufferLimit));
+    end;
+
+    SetLength(Batch.FBuffers[gpTileRanges], Integer(RangeSize));
+    var Ranges := Batch.FBuffers[gpTileRanges];
+    for var I := 0 to AScene.DrawCount - 1 do
+    begin
+      var Tiles := TileBounds(Draws, I);
+      for var Y := Tiles.Y0 to Tiles.Y1 - 1 do
+        for var X := Tiles.X0 to Tiles.X1 - 1 do
+        begin
+          var CountOffset := (Y * Across + X) * RangeBytes + WordBytes;
+          var Count := ReadWord(Ranges, CountOffset);
+          if Count >= ALimits.MaxReferencesPerTile then
+            Exit(TBuildResult.Err(gpTileWorkLimit));
+          WriteWord(Ranges, CountOffset, Count + 1);
+        end;
+    end;
+
+    // The checked reference-byte budget also bounds the entire prefix sum.
+    var Next: Cardinal := 0;
+    for var I := 0 to Integer(TileCount) - 1 do
+    begin
+      var Offset := I * RangeBytes;
+      WriteWord(Ranges, Offset, Next);
+      Inc(Next, ReadWord(Ranges, Offset + WordBytes));
+    end;
+
+    Batch.FReferenceCount := Next;
+    // Give even an empty storage binding one element; logical count stays zero.
+    SetLength(Batch.FBuffers[gpTileIndices], Integer(Max(Next, Cardinal(1)) * WordBytes));
+    var Indices := Batch.FBuffers[gpTileIndices];
+    for var I := 0 to AScene.DrawCount - 1 do
+    begin
+      var Tiles := TileBounds(Draws, I);
+      for var Y := Tiles.Y0 to Tiles.Y1 - 1 do
+        for var X := Tiles.X0 to Tiles.X1 - 1 do
+        begin
+          var Offset := (Y * Across + X) * RangeBytes;
+          var Cursor := ReadWord(Ranges, Offset);
+          WriteWord(Indices, Integer(Cursor * WordBytes), Cardinal(I));
+          WriteWord(Ranges, Offset, Cursor + 1);
+        end;
+    end;
+    // The range starts served as scatter cursors. Restore the exclusive offsets.
+    for var I := 0 to Integer(TileCount) - 1 do
+    begin
+      var Offset := I * RangeBytes;
+      WriteWord(Ranges, Offset, ReadWord(Ranges, Offset) - ReadWord(Ranges, Offset + WordBytes));
+    end;
+    Result := TBuildResult.Ok(Batch);
+  except
+    on E: EOutOfMemory do
+      Result := TBuildResult.Err(gpTileAllocationFailed);
+  end;
+end;
+
+function TGpTileBatch.GetWidth: Integer;
+begin
+  Result := Integer(ReadWord(FBuffers[gpTileUniform], 0));
+end;
+
+function TGpTileBatch.GetHeight: Integer;
+begin
+  Result := Integer(ReadWord(FBuffers[gpTileUniform], WordBytes));
+end;
+
+function TGpTileBatch.GetTilesAcross: Integer;
+begin
+  Result := Integer(ReadWord(FBuffers[gpTileUniform], 2 * WordBytes));
+end;
+
+function TGpTileBatch.GetTilesDown: Integer;
+begin
+  Result := TileSpan(Height);
+end;
+
+function TGpTileBatch.GetDrawCount: Integer;
+begin
+  Result := Integer(ReadWord(FBuffers[gpTileUniform], 3 * WordBytes));
+end;
+
+function TGpTileBatch.CopyBuffer(ABuffer: TGpTileBuffer): TBytes;
+begin
+  Result := Copy(FBuffers[ABuffer]);
+end;
+
+function TGpTileBatch.RangeAt(ATileX, ATileY: Integer): TGpTileRange;
+begin
+  var Offset := (ATileY * TilesAcross + ATileX) * RangeBytes;
+  Result.FirstIndex := ReadWord(FBuffers[gpTileRanges], Offset);
+  Result.Count := ReadWord(FBuffers[gpTileRanges], Offset + WordBytes);
+end;
+
+function TGpTileBatch.DrawIndexAt(AIndex: Cardinal): Cardinal;
+begin
+  Result := ReadWord(FBuffers[gpTileIndices], Integer(AIndex * WordBytes));
+end;
+
+function Coverage(X, Y: Integer; const ABounds: TDeviceBounds): Single; inline;
+begin
+  var W := Min(Single(X + 1), ABounds.X1) - Max(Single(X), ABounds.X0);
+  var H := Min(Single(Y + 1), ABounds.Y1) - Max(Single(Y), ABounds.Y0);
+  if (W <= 0) or (H <= 0) then
+    Exit(0);
+  Result := W * H;
+end;
+
+procedure Composite(var ADest: TPremultiplied; const ASrc: TPremultiplied;
+  ACoverage: Single); inline;
+begin
+  var Alpha: Single := ASrc.A * ACoverage;
+  var Keep: Single := 1 - Alpha;
+  ADest.R := ASrc.R * ACoverage + ADest.R * Keep;
+  ADest.G := ASrc.G * ACoverage + ADest.G * Keep;
+  ADest.B := ASrc.B * ACoverage + ADest.B * Keep;
+  ADest.A := Alpha + ADest.A * Keep;
+end;
+
+function ToByte(AValue: Single): Byte; inline;
+begin
+  Result := Byte(Round(EnsureRange(AValue, 0.0, 1.0) * 255));
+end;
+
+function TGpTileBatch.Replay(AMaxPixelBytes: UInt64):
+  TGpResult<TArray<TGpRgba>, TGpTileError>;
+type
+  TReplayResult = TGpResult<TArray<TGpRgba>, TGpTileError>;
+var
+  Pixels: TArray<TGpRgba>;
+begin
+  if Length(FBuffers[gpTileUniform]) = 0 then
+    Exit(TReplayResult.Err(gpTileInvalidBatch));
+  var W := Width;
+  var H := Height;
+  var PixelCount := UInt64(W) * UInt64(H);
+  var PixelBytes := PixelCount * SizeOf(TGpRgba);
+  if (PixelBytes > AMaxPixelBytes) or (PixelBytes > UInt64(High(Integer))) then
+    Exit(TReplayResult.Err(gpTilePixelLimit));
+  try
+    SetLength(Pixels, Integer(PixelCount));
+  except
+    on E: EOutOfMemory do
+      Exit(TReplayResult.Err(gpTileAllocationFailed));
+  end;
+  var ClearColor := ReadColor(FBuffers[gpTileUniform], ClearColorOffset);
+  var Draws := FBuffers[gpTileDraws];
+  for var Y := 0 to H - 1 do
+    for var X := 0 to W - 1 do
+    begin
+      var Dest := ClearColor;
+      var Range := RangeAt(X div GpTileSize, Y div GpTileSize);
+      var Index := Range.FirstIndex;
+      var EndIndex := Index + Range.Count;
+      while Index < EndIndex do
+      begin
+        // Build only emits SolidRectOpcode. The buffers are private and immutable.
+        var Offset := Integer(DrawIndexAt(Index)) * DrawBytes;
+        var AlphaCoverage := Coverage(X, Y, ReadBounds(Draws, Offset + BoundsOffset));
+        if AlphaCoverage > 0 then
+          Composite(Dest, ReadColor(Draws, Offset + DrawColorOffset), AlphaCoverage);
+        Inc(Index);
+      end;
+      Pixels[Y * W + X] := TGpRgba.Create(ToByte(Dest.R), ToByte(Dest.G),
+        ToByte(Dest.B), ToByte(Dest.A));
+    end;
+  Result := TReplayResult.Ok(Pixels);
+end;
+
+end.
