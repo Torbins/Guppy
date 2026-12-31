@@ -124,6 +124,8 @@ type
       UserData: Pointer; Destroy: THbDestroyFunc); cdecl;
     FontDrawGlyph: procedure(Font: THbFont; Glyph: UInt32; Funcs: THbDrawFuncs;
       DrawData: Pointer); cdecl;
+    FontDrawGlyphOrFail: function(Font: THbFont; Glyph: UInt32; Funcs: THbDrawFuncs;
+      DrawData: Pointer): THbBool; cdecl;
   end;
 
 implementation

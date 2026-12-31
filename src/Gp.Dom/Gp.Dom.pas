@@ -246,7 +246,7 @@ type
   // element (empty when the element has no box); CaretHit reports the deepest
   // text node under a point (nil when none; the caret offset is staged at 0).
   TGpElementRectsHook = reference to function(AElement: TGpElement): TArray<TGpRectF>;
-  TGpCaretHitHook = reference to function(AX, AY: Double): TGpNode;
+  TGpCaretHitHook = reference to function(AX, AY: Double; out AOffset: Integer): TGpNode;
 
   // Script execution seam (50): the load pipeline calls the document's
   // executor for parser-inserted scripts; the JS bindings install one
@@ -11863,34 +11863,33 @@ end;
 function TGpDocument.CaretPositionFromPoint(AX, AY: Double): TObject;
 var
   N: TGpNode;
+  Offset: Integer;
 begin
-  // 52 hit test (64.c): the deepest text node under a viewport point, with
-  // the caret offset staged at 0 (no character-level precision). nil when no
-  // viewport is attached or the point hits no text. Caller owns the result.
   Result := nil;
   if not Assigned(FCaretHitHook) then
     Exit;
-  N := FCaretHitHook(AX, AY);
+  N := FCaretHitHook(AX, AY, Offset);
   if N = nil then
     Exit;
-  Result := TGpCaretPosition.Create(N, 0);
+  Result := TGpCaretPosition.Create(N, Offset);
 end;
 
 function TGpDocument.CaretRangeFromPoint(AX, AY: Double): TGpRange;
 var
   N: TGpNode;
+  Offset: Integer;
 begin
   // Collapsed range at the caret position (64.c/52 hit test). nil when no
   // viewport is attached or the point hits no text. Caller owns the result.
   Result := nil;
   if not Assigned(FCaretHitHook) then
     Exit;
-  N := FCaretHitHook(AX, AY);
+  N := FCaretHitHook(AX, AY, Offset);
   if N = nil then
     Exit;
   Result := TGpRange.Create(Self);
-  Result.SetStart(N, 0);
-  Result.SetEnd(N, 0);
+  Result.SetStart(N, Offset);
+  Result.SetEnd(N, Offset);
 end;
 
 function TGpDocument.CreateTouch: TObject;

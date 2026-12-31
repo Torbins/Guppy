@@ -144,6 +144,31 @@ type
 
   TGpGlyphOutline = TArray<TGpGlyphContour>;
 
+  IGpPositionedOutlineSink = interface
+    ['{A9FE013E-4E62-4B79-91E0-ECD507F97E47}']
+    function TryOutlines(const ARun: TGpPositionedGlyphRun; out AOutlines: TArray<TGpGlyphOutline>): Boolean;
+  end;
+
+  TGpTextCluster = record
+    Start, Finish: Integer; // UTF-16 offsets relative to the run
+    FirstGlyph, GlyphCount: Integer; // indices into the visual glyph array
+    Left, Right: Double;    // pen bounds relative to the baseline origin
+    UnsafeToBreak: Boolean;
+  end;
+
+  TGpPositionedText = record
+    Run: TGpPositionedGlyphRun;
+    Origins: TArray<TGpPointF>;
+    Outlines: TArray<TGpGlyphOutline>;
+    Clusters: TArray<TGpTextCluster>; // logical order
+    Width: Double;
+    function OffsetAt(AX: Double): Integer;
+    function Slice(AFirst, ACount: Integer): TGpPositionedText;
+  end;
+
+  TGpPositionedFontLookup = reference to function(const AFamily: string;
+    const ARequest: TGpFontRequest): IGpPositionedTextShaper;
+
   IGpFontOutlineSink = interface
     ['{71852C3F-6332-4760-A86F-6498B395A494}']
     function Outlines(const ARun: TGpGlyphRun): TArray<TGpGlyphOutline>;
@@ -171,20 +196,29 @@ type
   TGpTextEngine = class
   private
     FSink: IGpFontSink;
+    FPositionedFonts: TGpPositionedFontLookup;
     FDatabase: TGpFontDatabase;
     class var FShared: TGpTextEngine;
     class var FOutlineEngine: TGpTextEngine;
+    class var FFontSerial: UInt64;
     procedure SetSink(const ASink: IGpFontSink);
+    procedure SetPositionedFonts(const ALookup: TGpPositionedFontLookup);
     function MatchFace(const ARequest: TGpFontRequest; out AFace: TGpFontFace): Boolean;
   public
     destructor Destroy; override;
     class function Shared: TGpTextEngine; static;
     class function ForOutlines: TGpTextEngine; static;
     class procedure FreeShared; static;
+    class function FontSerial: UInt64; static;
+    // Call on the layout thread when an existing face lookup gains or replaces a face.
+    class procedure NotifyFontsChanged; static;
     property Sink: IGpFontSink read FSink write SetSink;
+    property PositionedFonts: TGpPositionedFontLookup read FPositionedFonts write SetPositionedFonts;
     function HasSink: Boolean;
     property Database: TGpFontDatabase read FDatabase;
     function ShapeText(const ARequest: TGpFontRequest; const AText: UnicodeString): TGpGlyphRun;
+    function TryLayoutPositioned(const ARequest: TGpFontRequest; const AText: UnicodeString;
+      ADirection: TGpTextDirection; out ATextRun: TGpPositionedText): Boolean;
     procedure FontMetrics(const ARequest: TGpFontRequest; out AAscent, ADescent: Double);
     class function ParseFamilyList(const AValue: string): TArray<string>; static;
     class function DefaultRequest: TGpFontRequest; static;
@@ -223,6 +257,7 @@ type
   public
     class function BaseDirection(const AText: UnicodeString): string; static; // 'ltr' | 'rtl'
     class function Levels(const AText: UnicodeString; const ABase: string = 'auto'): TArray<Integer>; static; // per code point
+    class function Utf16Levels(const AText: UnicodeString; const ABase: string): TArray<Integer>; static;
     class function VisualOrder(const AText: UnicodeString; const ABase: string = 'auto'): UnicodeString; static;
   end;
 
@@ -956,6 +991,25 @@ begin
   end;
 end;
 
+class function TGpBidi.Utf16Levels(const AText: UnicodeString; const ABase: string): TArray<Integer>;
+begin
+  SetLength(Result, Length(AText) + 1);
+  var Offset := 0;
+  for var Level in Levels(AText, ABase) do
+  begin
+    Result[Offset] := Level;
+    if (Offset + 1 < Length(AText)) and (Ord(AText[Offset + 1]) >= $D800) and
+      (Ord(AText[Offset + 1]) <= $DBFF) and (Ord(AText[Offset + 2]) >= $DC00) and
+      (Ord(AText[Offset + 2]) <= $DFFF) then
+    begin
+      Inc(Offset);
+      Result[Offset] := Level;
+    end;
+    Inc(Offset);
+  end;
+  Result[High(Result)] := Ord(ABase = 'rtl');
+end;
+
 class function TGpBidi.VisualOrder(const AText: UnicodeString; const ABase: string): UnicodeString;
 var
   Lev: TArray<Integer>;
@@ -1398,6 +1452,7 @@ begin
         FSink.AddMemoryFont(Bytes, FCustomFaces[I].Family, FCustomFaces[I].Weight, FCustomFaces[I].Style) then
       begin
         FLoaded[I] := True;
+        TGpTextEngine.NotifyFontsChanged;
         Break;
       end;
       if (Length(Bytes) > 0) and (FSink = nil) then
@@ -1422,6 +1477,17 @@ class procedure TGpTextEngine.FreeShared;
 begin
   FreeAndNil(FShared);
   FreeAndNil(FOutlineEngine);
+  NotifyFontsChanged;
+end;
+
+class function TGpTextEngine.FontSerial: UInt64;
+begin
+  Result := FFontSerial;
+end;
+
+class procedure TGpTextEngine.NotifyFontsChanged;
+begin
+  Inc(FFontSerial);
 end;
 
 class function TGpTextEngine.ForOutlines: TGpTextEngine;
@@ -1454,6 +1520,15 @@ begin
   FreeAndNil(FDatabase);
   if FSink <> nil then
     FDatabase := TGpFontDatabase.Create(FSink);
+  if Self = FShared then
+    NotifyFontsChanged;
+end;
+
+procedure TGpTextEngine.SetPositionedFonts(const ALookup: TGpPositionedFontLookup);
+begin
+  FPositionedFonts := ALookup;
+  if Self = FShared then
+    NotifyFontsChanged;
 end;
 
 class function TGpTextEngine.DefaultRequest: TGpFontRequest;
@@ -1557,6 +1632,148 @@ begin
       end;
     end;
   end;
+end;
+
+function TGpPositionedText.OffsetAt(AX: Double): Integer;
+begin
+  Result := 0;
+  var BestDistance := Infinity;
+  var RTL := Run.Direction = gtdRightToLeft;
+  for var Cluster in Clusters do
+  begin
+    var LeftOffset := Cluster.Start;
+    var RightOffset := Cluster.Finish;
+    if RTL then
+    begin
+      LeftOffset := Cluster.Finish;
+      RightOffset := Cluster.Start;
+    end;
+    var Distance := Abs(AX - Cluster.Left);
+    if Distance < BestDistance then
+    begin
+      BestDistance := Distance;
+      Result := LeftOffset;
+    end;
+    Distance := Abs(AX - Cluster.Right);
+    if Distance < BestDistance then
+    begin
+      BestDistance := Distance;
+      Result := RightOffset;
+    end;
+  end;
+end;
+
+function TGpPositionedText.Slice(AFirst, ACount: Integer): TGpPositionedText;
+begin
+  if (AFirst = 0) and (ACount = Length(Clusters)) then
+    Exit(Self);
+  var First := Clusters[AFirst];
+  var Last := Clusters[AFirst + ACount - 1];
+  var Left := Min(First.Left, Last.Left);
+  var FirstGlyph := Min(First.FirstGlyph, Last.FirstGlyph);
+  var AfterGlyph := Max(First.FirstGlyph + First.GlyphCount, Last.FirstGlyph + Last.GlyphCount);
+  var Count := AfterGlyph - FirstGlyph;
+  Result.Run := Run;
+  Inc(Result.Run.TextStart, First.Start);
+  Result.Run.TextLength := Last.Finish - First.Start;
+  Result.Run.Glyphs := Copy(Run.Glyphs, FirstGlyph, Count);
+  Result.Outlines := Copy(Outlines, FirstGlyph, Count);
+  Result.Origins := Copy(Origins, FirstGlyph, Count);
+  for var I := 0 to High(Result.Origins) do
+    Result.Origins[I].X := Result.Origins[I].X - Left;
+  Result.Clusters := Copy(Clusters, AFirst, ACount);
+  for var I := 0 to High(Result.Clusters) do
+  begin
+    Dec(Result.Clusters[I].Start, First.Start);
+    Dec(Result.Clusters[I].Finish, First.Start);
+    Dec(Result.Clusters[I].FirstGlyph, FirstGlyph);
+    Result.Clusters[I].Left := Result.Clusters[I].Left - Left;
+    Result.Clusters[I].Right := Result.Clusters[I].Right - Left;
+  end;
+  Result.Width := Max(First.Right, Last.Right) - Left;
+end;
+
+function TGpTextEngine.TryLayoutPositioned(const ARequest: TGpFontRequest; const AText: UnicodeString;
+  ADirection: TGpTextDirection; out ATextRun: TGpPositionedText): Boolean;
+begin
+  ATextRun := Default(TGpPositionedText);
+  if not Assigned(FPositionedFonts) or not (ADirection in [gtdAuto, gtdLeftToRight, gtdRightToLeft]) then
+    Exit(False);
+  var Request := Default(TGpPositionedTextRequest);
+  Request.Text := AText;
+  Request.TextLength := Length(AText);
+  Request.SizePx := ARequest.SizePx;
+  Request.Direction := ADirection;
+  for var Family in ARequest.Families do
+  begin
+    var Name := Family;
+    if FSink <> nil then
+    begin
+      var Generic := FSink.GenericFamily(AsciiLowerT(Family));
+      if Generic <> '' then
+        Name := Generic;
+    end;
+    var Shaper := FPositionedFonts(Name, ARequest);
+    var Outliner: IGpPositionedOutlineSink;
+    if not Supports(Shaper, IGpPositionedOutlineSink, Outliner) then
+      Continue;
+    var Shaped := Shaper.Shape(Request);
+    if Shaped.IsError then
+      Continue;
+    var Run := Shaped.Value;
+    var Missing := False;
+    for var Glyph in Run.Glyphs do
+      if Glyph.Id = 0 then
+      begin
+        Missing := True;
+        Break;
+      end;
+    var Outlines: TArray<TGpGlyphOutline>;
+    if Missing or not Outliner.TryOutlines(Run, Outlines) then
+      Continue;
+
+    ATextRun.Run := Run;
+    ATextRun.Outlines := Outlines;
+    SetLength(ATextRun.Origins, Length(Run.Glyphs));
+    SetLength(ATextRun.Clusters, Length(Run.Glyphs));
+    var Pen := Default(TGpPointF);
+    var Count := 0;
+    for var I := 0 to High(Run.Glyphs) do
+    begin
+      var Glyph := Run.Glyphs[I];
+      if (Count = 0) or (ATextRun.Clusters[Count - 1].Start <> Integer(Glyph.Cluster)) then
+      begin
+        ATextRun.Clusters[Count].Start := Integer(Glyph.Cluster);
+        ATextRun.Clusters[Count].Left := Pen.X;
+        ATextRun.Clusters[Count].FirstGlyph := I;
+        Inc(Count);
+      end;
+      Inc(ATextRun.Clusters[Count - 1].GlyphCount);
+      ATextRun.Origins[I] := Pen + Glyph.Offset;
+      Pen := Pen + Glyph.Advance;
+      ATextRun.Clusters[Count - 1].Right := Pen.X;
+      if Glyph.UnsafeToBreak then
+        ATextRun.Clusters[Count - 1].UnsafeToBreak := True;
+    end;
+    SetLength(ATextRun.Clusters, Count);
+    if Run.Direction = gtdRightToLeft then
+      for var I := 0 to Count div 2 - 1 do
+      begin
+        var Temp := ATextRun.Clusters[I];
+        ATextRun.Clusters[I] := ATextRun.Clusters[Count - 1 - I];
+        ATextRun.Clusters[Count - 1 - I] := Temp;
+      end;
+    if Count > 0 then
+    begin
+      ATextRun.Clusters[0].Start := 0;
+      for var I := 0 to Count - 2 do
+        ATextRun.Clusters[I].Finish := ATextRun.Clusters[I + 1].Start;
+      ATextRun.Clusters[Count - 1].Finish := Length(AText);
+    end;
+    ATextRun.Width := Pen.X;
+    Exit(True);
+  end;
+  Result := False;
 end;
 
 function TGpTextEngine.MatchFace(const ARequest: TGpFontRequest; out AFace: TGpFontFace): Boolean;

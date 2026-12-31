@@ -44,7 +44,7 @@ type
 implementation
 
 uses
-  System.Character, System.Math, Winapi.Windows, Gp.Types, Gp.Unicode;
+  System.Character, System.Math, System.Generics.Collections, Winapi.Windows, Gp.Types, Gp.Unicode;
 
 type
   TGpHarfBuzzLibrary = class(TInterfacedObject, IGpHarfBuzzLibrary)
@@ -56,17 +56,20 @@ type
     function Api: TGpHarfBuzzApi;
   end;
 
-  TGpHarfBuzzFace = class(TInterfacedObject, IGpPositionedFontFace, IGpPositionedTextShaper, IGpHarfBuzzFace)
+  TGpHarfBuzzFace = class(TInterfacedObject, IGpPositionedFontFace, IGpPositionedTextShaper,
+    IGpHarfBuzzFace, IGpPositionedOutlineSink)
   private
     FLibrary: IGpHarfBuzzLibrary;
     FFace: THbFace;
     FCollectionIndex: UInt32;
+    function CreateFont(AScale: Int32; const AVariations: TArray<TGpFontVariation>): THbFont;
   public
     destructor Destroy; override;
     function Handle: THbFace;
     function Api: TGpHarfBuzzApi;
     function CollectionIndex: UInt32;
     function Shape(const ARequest: TGpPositionedTextRequest): TGpResult<TGpPositionedGlyphRun, TGpError>;
+    function TryOutlines(const ARun: TGpPositionedGlyphRun; out AOutlines: TArray<TGpGlyphOutline>): Boolean;
   end;
 
 class function TGpHarfBuzzError.Create(ACode: TGpHarfBuzzIssue;
@@ -146,6 +149,134 @@ begin
   Result := '';
 end;
 
+function TGpHarfBuzzFace.CreateFont(AScale: Int32; const AVariations: TArray<TGpFontVariation>): THbFont;
+begin
+  var Variations: TArray<THbVariation>;
+  SetLength(Variations, Length(AVariations));
+  for var I := 0 to High(Variations) do
+  begin
+    Variations[I].Tag := AVariations[I].Tag;
+    Variations[I].Value := AVariations[I].Value;
+  end;
+  var Functions := Api;
+  Result := Functions.FontCreate(FFace);
+  if Functions.FontGetFace(Result) <> FFace then
+  begin
+    Functions.FontDestroy(Result);
+    Exit(nil);
+  end;
+  Functions.OtFontSetFuncs(Result);
+  Functions.FontSetScale(Result, AScale, AScale);
+  Functions.FontSetVariations(Result, PHbVariation(Pointer(Variations)), Length(Variations));
+end;
+
+type
+  PGpOutlineBuilder = ^TGpOutlineBuilder;
+  TGpOutlineBuilder = record
+    Start: TGpPointF;
+    Contours: TList<TGpGlyphContour>;
+    Segments: TList<TGpGlyphSegment>;
+    Failed: Boolean;
+  end;
+
+function DrawPoint(X, Y: Single): TGpPointF; inline;
+begin
+  Result := TGpPointF.Create(X / CssSubpixels, -(Y / CssSubpixels));
+end;
+
+procedure OutlineMove(Funcs: THbDrawFuncs; Data: Pointer; State: PHbDrawState;
+  X, Y: Single; UserData: Pointer); cdecl;
+begin
+  PGpOutlineBuilder(Data).Start := DrawPoint(X, Y);
+end;
+
+procedure OutlineLine(Funcs: THbDrawFuncs; Data: Pointer; State: PHbDrawState;
+  X, Y: Single; UserData: Pointer); cdecl;
+begin
+  var Builder := PGpOutlineBuilder(Data);
+  if Builder.Failed then Exit;
+  try
+    var Segment := Default(TGpGlyphSegment);
+    Segment.Finish := DrawPoint(X, Y);
+    Builder.Segments.Add(Segment);
+  except
+    Builder.Failed := True;
+  end;
+end;
+
+procedure OutlineCubic(Funcs: THbDrawFuncs; Data: Pointer; State: PHbDrawState;
+  C1X, C1Y, C2X, C2Y, X, Y: Single; UserData: Pointer); cdecl;
+begin
+  var Builder := PGpOutlineBuilder(Data);
+  if Builder.Failed then Exit;
+  try
+    var Segment: TGpGlyphSegment;
+    Segment.Finish := DrawPoint(X, Y);
+    Segment.Control1 := DrawPoint(C1X, C1Y);
+    Segment.Control2 := DrawPoint(C2X, C2Y);
+    Segment.Cubic := True;
+    Builder.Segments.Add(Segment);
+  except
+    Builder.Failed := True;
+  end;
+end;
+
+procedure OutlineClose(Funcs: THbDrawFuncs; Data: Pointer; State: PHbDrawState;
+  UserData: Pointer); cdecl;
+begin
+  var Builder := PGpOutlineBuilder(Data);
+  if Builder.Failed then Exit;
+  try
+    var Contour: TGpGlyphContour;
+    Contour.Start := Builder.Start;
+    Contour.Segments := Builder.Segments.ToArray;
+    Builder.Contours.Add(Contour);
+    Builder.Segments.Clear;
+  except
+    Builder.Failed := True;
+  end;
+end;
+
+function TGpHarfBuzzFace.TryOutlines(const ARun: TGpPositionedGlyphRun;
+  out AOutlines: TArray<TGpGlyphOutline>): Boolean;
+begin
+  AOutlines := nil;
+  var Face: IGpPositionedFontFace := Self;
+  if (ARun.Face <> Face) or IsNan(ARun.SizePx) or IsInfinite(ARun.SizePx) or
+     (ARun.SizePx < 0) or (ARun.SizePx > High(Int32) / CssSubpixels) then
+    Exit(False);
+  var Functions := Api;
+  var Font := CreateFont(Int32(Round(ARun.SizePx * CssSubpixels)), ARun.Variations);
+  if Font = nil then
+    Exit(False);
+  var Draw := Functions.DrawFuncsCreate();
+  var Builder := Default(TGpOutlineBuilder);
+  try
+    Builder.Contours := TList<TGpGlyphContour>.Create;
+    Builder.Segments := TList<TGpGlyphSegment>.Create;
+    Functions.DrawFuncsSetMoveTo(Draw, OutlineMove, nil, nil);
+    Functions.DrawFuncsSetLineTo(Draw, OutlineLine, nil, nil);
+    Functions.DrawFuncsSetCubicTo(Draw, OutlineCubic, nil, nil);
+    Functions.DrawFuncsSetClosePath(Draw, OutlineClose, nil, nil);
+    var Outlines: TArray<TGpGlyphOutline>;
+    SetLength(Outlines, Length(ARun.Glyphs));
+    for var I := 0 to High(ARun.Glyphs) do
+    begin
+      if (Functions.FontDrawGlyphOrFail(Font, ARun.Glyphs[I].Id, Draw, @Builder) = 0) or Builder.Failed then
+        Exit(False);
+      Outlines[I] := Builder.Contours.ToArray;
+      Builder.Contours.Clear;
+    end;
+    AOutlines := Outlines;
+    Result := True;
+  finally
+    Builder.Segments.Free;
+    Builder.Contours.Free;
+    Functions.DrawFuncsDestroy(Draw);
+    Functions.FontDestroy(Font);
+  end;
+end;
+
 function TGpHarfBuzzFace.Shape(const ARequest: TGpPositionedTextRequest):
   TGpResult<TGpPositionedGlyphRun, TGpError>;
 type
@@ -155,23 +286,12 @@ begin
   if Problem <> '' then
     Exit(TShapeResult.Err(TGpError.Create(GpStatusInvalidArgument, Problem)));
   var Functions := Api;
-  var Font := Functions.FontCreate(FFace);
+  var Scale := Int32(Round(ARequest.SizePx * CssSubpixels));
+  var Variations := Copy(ARequest.Variations);
+  var Font := CreateFont(Scale, Variations);
+  if Font = nil then
+    Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'Unable to create HarfBuzz font')));
   try
-    if Functions.FontGetFace(Font) <> FFace then
-      Exit(TShapeResult.Err(TGpError.Create(GpStatusError, 'Unable to create HarfBuzz font')));
-    Functions.OtFontSetFuncs(Font);
-    var Scale := Int32(Round(ARequest.SizePx * CssSubpixels));
-    Functions.FontSetScale(Font, Scale, Scale);
-
-    var Variations: TArray<THbVariation>;
-    SetLength(Variations, Length(ARequest.Variations));
-    for var I := 0 to High(Variations) do
-    begin
-      Variations[I].Tag := ARequest.Variations[I].Tag;
-      Variations[I].Value := ARequest.Variations[I].Value;
-    end;
-    Functions.FontSetVariations(Font, PHbVariation(Pointer(Variations)), Length(Variations));
-
     var Buffer := Functions.BufferCreate();
     try
       if ARequest.Text <> '' then
@@ -211,7 +331,7 @@ begin
       Run.TextStart := ARequest.TextStart;
       Run.TextLength := ARequest.TextLength;
       Run.SizePx := Scale / CssSubpixels;
-      Run.Variations := Copy(ARequest.Variations);
+      Run.Variations := Variations;
       var Direction := Functions.BufferGetDirection(Buffer);
       case Direction of
         HbDirectionLtr: Run.Direction := gtdLeftToRight;
@@ -329,6 +449,7 @@ begin
     @Functions.DrawFuncsSetCubicTo := Resolve('hb_draw_funcs_set_cubic_to_func');
     @Functions.DrawFuncsSetClosePath := Resolve('hb_draw_funcs_set_close_path_func');
     @Functions.FontDrawGlyph := Resolve('hb_font_draw_glyph');
+    @Functions.FontDrawGlyphOrFail := Resolve('hb_font_draw_glyph_or_fail');
     if Missing <> '' then
       Exit(TLoadResult.Err(TGpHarfBuzzError.Create(gpHbMissingExport, Missing)));
     var Major, Minor, Micro: UInt32;

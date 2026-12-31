@@ -1504,6 +1504,12 @@ begin
   if not TGpColor.TryParseCssColorRgba(AItem.Color, Col) then
     Col := TGpRgba.Create(0, 0, 0, 255);
   PaintTextGlyphsGdi(ACanvas, AItem, Col, TextTopY, BaselineY, Ascent);
+  if AItem.PositionedRun.Face <> nil then
+  begin
+    BaselineY := Round(AItem.Rect.Top + AItem.BaselineOffset);
+    Ascent := Round(AItem.PositionedRun.Metrics.Ascent);
+    TextTopY := BaselineY - Ascent;
+  end;
   if Length(AItem.DecorationLines) = 0 then Exit;
   if TGpColor.TryParseCssColorRgba(AItem.DecorationColor, DecoCol) then
     Col := DecoCol

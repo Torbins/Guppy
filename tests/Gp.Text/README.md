@@ -76,3 +76,27 @@ The B1 regression run also passed 8/8 with the expanded 34-value C ABI probe.
 The filtered text suite passed 24/24 checks and the standard Win64 regression
 suite passed 526/526. The standard run skips the opt-in native checks and
 the two SafeMM Test262 runs.
+
+## B3 layout and paint
+
+Set the paths to the B1 Win64 Release DLL and B2 ligature fixture, then run
+the render integration test in all three allocator modes:
+
+```powershell
+$env:GP_HARFBUZZ_B3_DLL = 'C:\path\to\harfbuzz.dll'
+$env:GP_HARFBUZZ_B3_FONT = 'C:\dev\harfbuzz-12.3.2\test\api\fonts\Roboto-Regular.gsub.fil.ttf'
+.\tools\run-tests.ps1 -Filter GpRender39Tests -SkipPackages
+```
+
+The test also requires installed Arial for fallback. It verifies a late face
+change on an attached viewport, wrapping without splitting clusters, DOM range
+hits on either side of an `ffi` ligature, partial ligature selection, mixed bidi
+and marks, SVG text on a path, and fractional software coverage. When Direct2D
+is available, the test rasterizes the same display item and compares ink
+placement. The standard run leaves the opt-in DLL test disabled.
+
+Verified on Win64 with Delphi 37.0 and HarfBuzz 12.3.2: the integration test
+and Direct2D comparison passed in all three allocator modes. The viewport
+regression passed 3/3, the B1 ABI and lifetime checks passed in all three
+allocator modes, and the B2 oracle regression passed 8/8.
+The standard Win64 regression suite passed 526/526 checks.

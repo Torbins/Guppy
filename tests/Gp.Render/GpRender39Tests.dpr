@@ -15,12 +15,18 @@ program GpRender39Tests;
 uses
   System.SysUtils,
   System.Classes,
+  System.IOUtils,
+  System.Math,
   System.NetEncoding,
+  Winapi.D2D1,
+  Vcl.Graphics,
   Vcl.Imaging.pngimage,
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
+  Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.PngImage.Vcl in '..\..\src\Gp.RendererSoft\Gp.PngImage.Vcl.pas',
@@ -33,7 +39,11 @@ uses
   Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
   Gp.Svg.Clip in '..\..\src\Gp.Layout\Gp.Svg.Clip.pas',
   Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.HarfBuzz.Api in '..\..\src\Gp.Text\Gp.HarfBuzz.Api.pas',
+  Gp.Text.HarfBuzz in '..\..\src\Gp.Text\Gp.Text.HarfBuzz.pas',
+  Gp.Text.WinFontFiles in '..\..\src\Gp.Text\Gp.Text.WinFontFiles.pas',
   Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
   Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
   Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
@@ -263,6 +273,188 @@ begin
     'scaling ignores the RGB channels of transparent pixels');
 end;
 
+procedure TestPositionedText(const ADll, AFont: string);
+var
+  Primary, Fallback: IGpPositionedTextShaper;
+  LateFontReady: Boolean;
+
+  function FindText(ABox: TGpBox; const ASource: TGpNode): TGpBox;
+  begin
+    if (ABox.SourceNode = ASource) and (ABox.TextFragmentCount > 0) then
+      Exit(ABox);
+    for var I := 0 to ABox.ChildCount - 1 do
+    begin
+      Result := FindText(ABox.Child(I), ASource);
+      if Result <> nil then Exit;
+    end;
+    Result := nil;
+  end;
+
+begin
+  var LibraryResult := TGpHarfBuzz.Load(ADll);
+  Check(not LibraryResult.IsError, 'load pinned B3 DLL');
+  var Hb := LibraryResult.Value;
+  var FaceResult := TGpHarfBuzz.OpenFace(Hb, TFile.ReadAllBytes(AFont), 0);
+  Check(not FaceResult.IsError and Supports(FaceResult.Value, IGpPositionedTextShaper, Primary),
+    'open ligature fixture');
+  var Installed := TGpWinFontFiles.ResolveInstalled('Arial', DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL);
+  Check(not Installed.IsError, 'read installed fallback font');
+  var FontData := Installed.Value;
+  FaceResult := TGpHarfBuzz.OpenFace(Hb, FontData.Bytes, FontData.FaceIndex);
+  Check(not FaceResult.IsError and Supports(FaceResult.Value, IGpPositionedTextShaper, Fallback),
+    'open fallback face');
+
+  var Engine := TGpTextEngine.Shared;
+  var SavedLookup := Engine.PositionedFonts;
+  var SavedSink := Engine.Sink;
+  Engine.Sink := TGpWinGdiFontSink.Create;
+  LateFontReady := False;
+  Engine.PositionedFonts :=
+    function(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper
+    begin
+      Result := nil;
+      if SameText(AFamily, 'Fixture') and LateFontReady then Result := Primary;
+      if SameText(AFamily, 'Arial') then Result := Fallback;
+    end;
+  var Doc := TGpDocument.Parse('<style>html,body,p { margin:0 } p, text { font: 30px Fixture, Arial } ' +
+    '#words { width:32px } #hyphen { width:42px; font-family:Arial }</style>' +
+    '<p id="words">ffi ffi</p><p id="mixed">ffi &#x633;&#x644;&#x627;&#x645; x&#x301;</p><p id="hyphen">ffi-ffi</p>' +
+    '<svg width="150" height="60"><path id="route" d="M 4,45 Q 60,8 146,37" fill="none"/>' +
+    '<text><textPath href="#route">ffi</textPath></text></svg>');
+  var View := TGpViewport.Create(160, 240);
+  try
+    View.AttachToDocument(Doc);
+    var Node := Doc.GetElementById('words').FirstChild;
+    var Box := FindText(View.RootBox, Node);
+    Check(Box <> nil, 'fallback text laid out');
+    var Before := Box.TextFragment(0);
+    Check(Before.Positioned.Run.Face = Fallback as IGpPositionedFontFace, 'late font uses fallback first');
+    LateFontReady := True;
+    TGpTextEngine.NotifyFontsChanged;
+    Box := FindText(View.RootBox, Node);
+    Check((Box <> nil) and (Box.TextFragmentCount = 2), 'two words laid out');
+    var First := Box.TextFragment(0);
+    var Second := Box.TextFragment(1);
+    Check((First.Positioned.Run.Face = Primary as IGpPositionedFontFace) and
+      (Length(First.Positioned.Run.Glyphs) = 1) and (Length(First.Positioned.Clusters) = 1),
+      'late font rebuilds layout with a single ligature cluster');
+    Check((Second.Rect.Top > First.Rect.Top) and (Second.Offset = 4), 'positioned advances wrap words');
+    var HyphenBox := FindText(View.RootBox, Doc.GetElementById('hyphen').FirstChild);
+    Check((HyphenBox <> nil) and (HyphenBox.TextFragmentCount = 2), 'break inside a shaped span');
+    var Prefix := HyphenBox.TextFragment(0);
+    var Suffix := HyphenBox.TextFragment(1);
+    Check((Prefix.Text = 'ffi-') and (Suffix.Text = 'ffi') and (Suffix.Rect.Top > Prefix.Rect.Top) and
+      (Suffix.Positioned.Run.Text = 'ffi-ffi') and (Suffix.Positioned.Run.TextStart = 4) and
+      (Suffix.Positioned.Run.Glyphs[0].Cluster = 4) and
+      (Suffix.Positioned.Clusters[0].Start = 0) and (Suffix.Positioned.Origins[0].X = 0),
+      'safe slice retains absolute source clusters and rebases the line origin');
+    var Caret := Doc.CaretRangeFromPoint(First.Rect.Left + First.Rect.Width * 0.25,
+      First.Rect.Top + First.Rect.Height / 2);
+    try
+      Check((Caret <> nil) and (Caret.StartContainer = Node) and (Caret.StartOffset = 0),
+        'hit left of ligature midpoint');
+    finally
+      Caret.Free;
+    end;
+    Caret := Doc.CaretRangeFromPoint(First.Rect.Left + First.Rect.Width * 0.75,
+      First.Rect.Top + First.Rect.Height / 2);
+    try
+      Check((Caret <> nil) and (Caret.StartContainer = Node) and (Caret.StartOffset = 3),
+        'hit right of ligature midpoint');
+    finally
+      Caret.Free;
+    end;
+
+    Doc.GetSelection.SetBaseAndExtent(Node, 1, Node, 2);
+    var Display := TGpRender.BuildDisplayList(View.RootBox);
+    var Ligatures := 0;
+    var FirstItem := Default(TGpRenderItem);
+    var Selections := 0;
+    var LigatureContours := Length(First.Positioned.Outlines[0]);
+    var PathInk := False;
+    var RTLInk := False;
+    var MarkCluster := False;
+    for var Item in Display.Items do
+      if (Item.Kind = gpRenderSvgShape) and (Item.BoxKind = gpBoxInlineText) and
+         (Item.PositionedRun.Face = Primary as IGpPositionedFontFace) and
+         (Item.PositionedRun.Text = 'ffi') and (Item.TextOrigin.Y < Second.Rect.Bottom) then
+      begin
+        var Frag := Box.TextFragment(Ligatures);
+        Check(SameValue(Item.TextOrigin.X, Frag.Rect.Left) and
+          SameValue(Item.TextOrigin.Y, Frag.Rect.Top + Frag.BaselineOffset),
+          'display-list pen and baseline match layout');
+        if Ligatures = 0 then FirstItem := Item;
+        Inc(Ligatures);
+      end
+      else if Item.Kind = gpRenderSelection then
+      begin
+        Check(SameValue(Item.Rect.Width, First.Rect.Width), 'selection inside ligature covers full cluster');
+        Inc(Selections);
+      end
+      else if (Item.Kind = gpRenderSvgShape) and (Length(Item.SvgContours) > 0) then
+      begin
+        if Item.BoxKind = gpBoxSvgShape then
+          PathInk := PathInk or (Length(Item.SvgContours) = LigatureContours)
+        else if Item.PositionedRun.Direction = gtdRightToLeft then
+          RTLInk := Item.PositionedRun.Face = Fallback as IGpPositionedFontFace;
+      end;
+    var Mixed := FindText(View.RootBox, Doc.GetElementById('mixed').FirstChild);
+    for var I := 0 to Mixed.TextFragmentCount - 1 do
+    begin
+      var Frag := Mixed.TextFragment(I);
+      if Frag.Text = 'x' + #$301 then
+        MarkCluster := (Length(Frag.Positioned.Clusters) = 1) and
+          (Frag.Positioned.Clusters[0].Finish = 2);
+    end;
+    Check((Ligatures = 2) and (Selections = 1) and RTLInk and MarkCluster and PathInk,
+      'shared display list contains ligatures, selection, fallback RTL, marks and SVG text path');
+
+    var Canvas := TGpRendererSoft.Render(Display, 160, 240, TGpRgba.Create(255, 255, 255));
+    var EdgePixel := False;
+    for var Y := Floor(First.Rect.Top) to Ceil(First.Rect.Bottom) - 1 do
+      for var X := Floor(First.Rect.Left) to Ceil(First.Rect.Right) - 1 do
+      begin
+        var Pixel := Canvas.Pixel(X, Y);
+        EdgePixel := EdgePixel or ((Pixel.R > 0) and (Pixel.R < $B3));
+      end;
+    Check(EdgePixel, 'CPU outline has fractional coverage');
+
+    if TGpRendererDirect2D.Supported then
+    begin
+      var SingleGlyph := TGpDisplayList.FromItems([FirstItem]);
+      var Clear := TGpRgba.Create(255, 255, 255);
+      var Cpu := TGpRendererSoft.Render(SingleGlyph, 160, 180, Clear);
+      var Bitmap := TBitmap.Create;
+      try
+        Check(TGpRendererDirect2D.RenderToBitmap(SingleGlyph, 160, 180, Clear, Bitmap),
+          'Direct2D consumes the same positioned outline item');
+        var CommonInk := 0;
+        var CpuInk := 0;
+        for var Y := Floor(First.Rect.Top) to Ceil(First.Rect.Bottom) - 1 do
+          for var X := Floor(First.Rect.Left) to Ceil(First.Rect.Right) - 1 do
+            if Cpu.Pixel(X, Y).R < 128 then
+            begin
+              Inc(CpuInk);
+              if (ColorToRGB(Bitmap.Canvas.Pixels[X, Y]) and $FF) < 128 then Inc(CommonInk);
+            end;
+        Check((CpuInk > 0) and (CommonInk * 10 >= CpuInk * 8), 'CPU and Direct2D ink align');
+        Writeln('B3 Direct2D outline PASS');
+      finally
+        Bitmap.Free;
+      end;
+    end
+    else
+      Writeln('B3 Direct2D check skipped (unavailable)');
+    Writeln('B3 positioned text PASS');
+  finally
+    View.Free;
+    Doc.Free;
+    Engine.PositionedFonts := SavedLookup;
+    Engine.Sink := SavedSink;
+  end;
+end;
+
 var
   C: TGpCanvas;
   Px: TGpRgba;
@@ -273,6 +465,7 @@ var
 
 begin
   ReportMemoryLeaksOnShutdown := True;
+  TGpImageDecoder.Sink := nil; // Direct2D registers WIC; these PNG checks exercise the core decoder.
 
   // ---- 39.a solid border paints all four sides inside the box rect ----
   C := RenderHtml(
@@ -365,5 +558,8 @@ begin
     Fake := nil;
   end;
 
+  var HbDll := GetEnvironmentVariable('GP_HARFBUZZ_B3_DLL');
+  if HbDll <> '' then
+    TestPositionedText(HbDll, GetEnvironmentVariable('GP_HARFBUZZ_B3_FONT'));
   Writeln('GpRender39Tests PASS');
 end.

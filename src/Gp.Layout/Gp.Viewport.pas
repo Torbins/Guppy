@@ -74,7 +74,7 @@ type
       FScrollPos: TGpScroll;
       FRootBox: TGpBox; // owned
       FLayoutCurrent, FInLayout: Boolean;
-      FLayoutDomSerial, FLayoutCssSerial: UInt64;
+      FLayoutDomSerial, FLayoutCssSerial, FLayoutFontSerial: UInt64;
       FOverflow: array[TGpScrollAxis] of string;
       FOverflowBody: TGpElement; // body whose overflow propagates to the viewport
       FOnScroll: TGpViewportScrollEvent;
@@ -96,7 +96,8 @@ type
     procedure FireResizeEvent;
     procedure FireScrollEventOn(AElement: TGpElement; ABubbles: Boolean = True);
     function HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
-      const ABlockedBy: TArray<TGpBox> = nil): TGpBox;
+      const ABlockedBy: TArray<TGpBox> = nil; ATextOffset: PInteger = nil): TGpBox;
+    function TextOffsetFromPoint(AX, AY: Double; out AOffset: Integer): TGpNode;
     function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
     constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768);
@@ -342,7 +343,7 @@ type
 implementation
 
 uses
-  Gp.Svg.Clip;
+  Gp.Svg.Clip, Gp.Text;
 
 { ---- small records ---- }
 
@@ -438,12 +439,9 @@ begin
       begin
         Result := Ctx.BoxRectsFor(AElement);
       end,
-    function(AX, AY: Double): TGpNode
+    function(AX, AY: Double; out AOffset: Integer): TGpNode
       begin
-        Result := nil;
-        var B := Ctx.HitTest(AX, AY);
-        if (B <> nil) and (B.Kind = gpBoxInlineText) and (B.SourceNode <> nil) then
-          Result := B.SourceNode; // caret offset staged at 0 (64.c)
+        Result := Ctx.TextOffsetFromPoint(AX, AY, AOffset);
       end,
     procedure
       begin
@@ -656,6 +654,7 @@ begin
     end;
     FLayoutDomSerial := GpDomMutationSerial;
     FLayoutCssSerial := TGpCssMutationSerial;
+    FLayoutFontSerial := TGpTextEngine.FontSerial;
     FLayoutCurrent := True;
     var Cur := GetScroll;
     SetDocumentScroll(Cur.Left, Cur.Top);
@@ -668,7 +667,8 @@ procedure TGpViewport.EnsureLayout;
 begin
   if (FDocument <> nil) and not FInLayout and
     (not FLayoutCurrent or (FLayoutDomSerial <> GpDomMutationSerial) or
-     (FLayoutCssSerial <> TGpCssMutationSerial)) then
+     (FLayoutCssSerial <> TGpCssMutationSerial) or
+     (FLayoutFontSerial <> TGpTextEngine.FontSerial)) then
     Relayout;
 end;
 
@@ -1125,7 +1125,7 @@ end;
 { ---- hit testing ---- }
 
 function TGpViewport.HitBoxAt(ABox: TGpBox; AX, AY: Double; const AScroll: TGpScroll;
-  const ABlockedBy: TArray<TGpBox>): TGpBox;
+  const ABlockedBy: TArray<TGpBox>; ATextOffset: PInteger): TGpBox;
 var
   I: Integer;
   Hit: TGpBox;
@@ -1218,24 +1218,43 @@ begin
     if not Blocked and (ABox.ChildCount > 0) and ABox.SvgClip.Contains(P) then
     begin
       var Local := ABox.SvgClip.ToLocal.TransformPoint(P);
-      Hit := HitBoxAt(ABox.Child(0), Local.X, Local.Y, Default(TGpScroll), ChildClips);
-      if (Hit <> nil) and (Hit.Element <> nil) then
+      Hit := HitBoxAt(ABox.Child(0), Local.X, Local.Y, Default(TGpScroll), ChildClips, ATextOffset);
+      if (Hit <> nil) and ((Hit.Element <> nil) or
+        ((ATextOffset <> nil) and (ATextOffset^ >= 0))) then
         Exit(Hit);
     end;
   end
   else if not SvgViewport or not ABox.SvgClipRect.IsEmpty then
     for I := ABox.ChildCount - 1 downto 0 do
     begin
-      Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClips);
+      Hit := HitBoxAt(ABox.Child(I), AX, AY, Scroll, ChildClips, ATextOffset);
       if Hit <> nil then
       begin
         if SvgUse then
+        begin
+          if ATextOffset <> nil then ATextOffset^ := -1;
           Exit(ABox);
+        end;
         Exit(Hit);
       end;
     end;
   if Inside and not Blocked and not ABox.SvgUseViewport then
+  begin
+    if (ATextOffset <> nil) and (ABox.Kind = gpBoxInlineText) then
+    begin
+      if ABox.SourceNode <> nil then ATextOffset^ := 0;
+      for I := 0 to ABox.TextFragmentCount - 1 do
+      begin
+        var Fragment := ABox.TextFragment(I);
+        if (Fragment.Positioned.Run.Face <> nil) and Fragment.Rect.Contains(P.X, P.Y) then
+        begin
+          ATextOffset^ := Fragment.OffsetAt(P.X);
+          Break;
+        end;
+      end;
+    end;
     Result := ABox;
+  end;
 end;
 
 function TGpViewport.HitTest(AX, AY: Double): TGpBox;
@@ -1245,6 +1264,23 @@ begin
   if (FRootBox = nil) or (AX < 0) or (AY < 0) or (AX >= FWidthCss) or (AY >= FHeightCss) then
     Exit;
   Result := HitBoxAt(FRootBox, AX, AY, GetScroll);
+end;
+
+function TGpViewport.TextOffsetFromPoint(AX, AY: Double; out AOffset: Integer): TGpNode;
+begin
+  EnsureLayout;
+  AOffset := -1;
+  Result := nil;
+  if (FRootBox = nil) or (AX < 0) or (AY < 0) or (AX >= FWidthCss) or (AY >= FHeightCss) then
+    Exit;
+  var Box := HitBoxAt(FRootBox, AX, AY, GetScroll, nil, @AOffset);
+  if (Box <> nil) and (AOffset >= 0) and (Box.SourceNode is TGpCharacterData) then
+  begin
+    Result := Box.SourceNode;
+    AOffset := Min(AOffset, TGpCharacterData(Result).Length);
+  end;
+  if Result = nil then
+    AOffset := -1;
 end;
 
 function TGpViewport.ElementFromPoint(AX, AY: Double): TGpElement;

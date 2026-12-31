@@ -122,6 +122,8 @@ type
     FontSizePx: Double; // positive for MathML runs measured at a script size
     ScaleX, ScaleY: Double; // zero denotes the identity
     MathItalic: Boolean;
+    Positioned: TGpPositionedText;
+    function OffsetAt(AX: Double): Integer;
   end;
 
   TGpMathMetrics = record
@@ -130,6 +132,7 @@ type
     FontSize, GlyphAscent, GlyphDescent, ScaleX, ScaleY, GlyphShift: Double;
     GlyphText: string;
     Italic: Boolean;
+    Positioned: TGpPositionedText;
     Rule: TGpLayoutRect; // relative to the box's left edge and baseline
   end;
 
@@ -736,6 +739,20 @@ end;
 function TGpBox.TextFragment(Index: Integer): TGpTextFragment;
 begin
   Result := FTextFragments[Index];
+end;
+
+function TGpTextFragment.OffsetAt(AX: Double): Integer;
+begin
+  var X := AX - Rect.Left;
+  if (Text = ' ') or (Text = #9) then
+  begin
+    if Rect.Width > 0 then X := X * Positioned.Width / Rect.Width;
+  end
+  else if ScaleX > 0 then
+    X := X / ScaleX
+  else if ScaleX < 0 then
+    X := (AX - Rect.Right) / ScaleX;
+  Result := Offset + Positioned.OffsetAt(X);
 end;
 
 class function TGpBox.AcquireBox(const APool: TGpPool<TGpBox>): TGpBox;
@@ -2578,6 +2595,7 @@ type
     ParagraphOffset: Integer;
     HyphenBefore: Integer; // one-based index of the discretionary hyphen at this break
     SrcOffset: Integer; // UTF-16 offset within Src.Text (39.e)
+    Positioned: TGpPositionedText;
   end;
 
 function LayoutBoxInternal(const ABox: TGpBox; const AContainingWidth, AX, AY: Double;
@@ -2744,9 +2762,20 @@ begin
   if AItalic then
     Request.Style := gfsItalic;
   var Engine := TGpTextEngine.Shared;
-  var Run := Engine.ShapeText(Request, AText);
-  M.Width := Run.Width;
-  Engine.FontMetrics(Request, M.GlyphAscent, M.GlyphDescent);
+  var Run: TGpGlyphRun;
+  var Positioned := Engine.TryLayoutPositioned(Request, AText, gtdAuto, M.Positioned);
+  if Positioned then
+  begin
+    M.Width := M.Positioned.Width;
+    M.GlyphAscent := M.Positioned.Run.Metrics.Ascent;
+    M.GlyphDescent := M.Positioned.Run.Metrics.Descent;
+  end
+  else
+  begin
+    Run := Engine.ShapeText(Request, AText);
+    M.Width := Run.Width;
+    Engine.FontMetrics(Request, M.GlyphAscent, M.GlyphDescent);
+  end;
   M.Ascent := M.GlyphAscent;
   M.Descent := M.GlyphDescent;
   AInk := TGpLayoutRect.Create(0, -M.Ascent, M.Width, M.Ascent + M.Descent);
@@ -2754,41 +2783,47 @@ begin
   // Stretch against the ink, since a font's ascent/descent includes blank space.
   if not AStretch then
     Exit;
-  var OutlineEngine := TGpTextEngine.ForOutlines;
-  var Outliner: IGpFontOutlineSink;
-  if not Supports(OutlineEngine.Sink, IGpFontOutlineSink, Outliner) then
-    Exit;
-  if OutlineEngine <> Engine then
-    Run := OutlineEngine.ShapeText(Request, AText);
+  var Outlines := M.Positioned.Outlines;
+  if not Positioned then
+  begin
+    var OutlineEngine := TGpTextEngine.ForOutlines;
+    var Outliner: IGpFontOutlineSink;
+    if not Supports(OutlineEngine.Sink, IGpFontOutlineSink, Outliner) then
+      Exit;
+    if OutlineEngine <> Engine then
+      Run := OutlineEngine.ShapeText(Request, AText);
+    Outlines := Outliner.Outlines(Run);
+  end;
   var Left := MaxDouble;
   var Top := MaxDouble;
   var Right := -MaxDouble;
   var Bottom := -MaxDouble;
-  var X := 0.0;
-  var Outlines := Outliner.Outlines(Run);
+  var Origin := Default(TGpPointF);
   for var I := 0 to High(Outlines) do
   begin
+    if Positioned then
+      Origin := M.Positioned.Origins[I];
     for var Contour in Outlines[I] do
     begin
-      Left := Min(Left, X + Contour.Start.X);
-      Right := Max(Right, X + Contour.Start.X);
-      Top := Min(Top, Contour.Start.Y);
-      Bottom := Max(Bottom, Contour.Start.Y);
+      Left := Min(Left, Origin.X + Contour.Start.X);
+      Right := Max(Right, Origin.X + Contour.Start.X);
+      Top := Min(Top, Origin.Y + Contour.Start.Y);
+      Bottom := Max(Bottom, Origin.Y + Contour.Start.Y);
       for var Segment in Contour.Segments do
       begin
-        Left := Min(Left, X + Segment.Finish.X);
-        Right := Max(Right, X + Segment.Finish.X);
-        Top := Min(Top, Segment.Finish.Y);
-        Bottom := Max(Bottom, Segment.Finish.Y);
+        Left := Min(Left, Origin.X + Segment.Finish.X);
+        Right := Max(Right, Origin.X + Segment.Finish.X);
+        Top := Min(Top, Origin.Y + Segment.Finish.Y);
+        Bottom := Max(Bottom, Origin.Y + Segment.Finish.Y);
       end;
     end;
-    if I < Length(Run.Advances) then
-      X := X + Run.Advances[I];
+    if not Positioned and (I < Length(Run.Advances)) then
+      Origin.X := Origin.X + Run.Advances[I];
   end;
   if (Right > Left) and (Bottom > Top) then
   begin
     var ScaleX := 1.0;
-    if Run.Width > 0 then ScaleX := M.Width / Run.Width;
+    if not Positioned and (Run.Width > 0) then ScaleX := M.Width / Run.Width;
     AInk := TGpLayoutRect.Create(Left * ScaleX, Top, (Right - Left) * ScaleX, Bottom - Top);
   end;
 end;
@@ -3248,6 +3283,8 @@ begin
     Fragment.ScaleX := M.ScaleX;
     Fragment.ScaleY := M.ScaleY;
     Fragment.MathItalic := M.Italic;
+    Fragment.Positioned := M.Positioned;
+    Fragment.RightToLeft := M.Positioned.Run.Direction = gtdRightToLeft;
     ABox.FTextFragments := [Fragment];
     Exit;
   end;
@@ -3483,18 +3520,96 @@ var
         Request := InlineFontRequest(LastBox.Style);
         TGpTextEngine.Shared.FontMetrics(Request, Ascent, Descent);
       end;
-      if (AAtom.Kind <> ikObject) or (AAtom.Text <> '') then
-        AAtom.Ascent := Ascent + (AAtom.H - Ascent - Descent) / 2;
-      if AAtom.Kind = ikHyphen then
-        AAtom.MinW := TGpTextEngine.Shared.ShapeText(Request, '-').Width
-      else if AAtom.Kind = ikTab then
-        AAtom.W := TGpTextEngine.Shared.ShapeText(Request, ' ').Width * 8
-      else if (AAtom.Kind <> ikOpportunity) and (AAtom.Text <> '') then
+      var Text := AAtom.Text;
+      if AAtom.Kind = ikHyphen then Text := '-';
+      if AAtom.Kind = ikTab then Text := ' ';
+      var Direction := gtdLeftToRight;
+      if Odd(AAtom.Level) then Direction := gtdRightToLeft;
+      var Engine := TGpTextEngine.Shared;
+      if (AAtom.Positioned.Run.Face <> nil) or
+        ((Text <> '') and (AAtom.Kind <> ikOpportunity) and
+         Engine.TryLayoutPositioned(Request, Text, Direction, AAtom.Positioned)) then
       begin
-        AAtom.W := TGpTextEngine.Shared.ShapeText(Request, AAtom.Text).Width;
-        AAtom.MinW := AAtom.W;
+        var Metrics := AAtom.Positioned.Run.Metrics;
+        AAtom.Ascent := Metrics.Ascent + (AAtom.H - Metrics.Ascent - Metrics.Descent) / 2;
+        if AAtom.Kind = ikHyphen then
+          AAtom.MinW := AAtom.Positioned.Width
+        else
+        begin
+          AAtom.W := AAtom.Positioned.Width;
+          if AAtom.Kind = ikTab then AAtom.W := AAtom.W * 8;
+          AAtom.MinW := AAtom.W;
+        end;
+      end
+      else
+      begin
+        if (AAtom.Kind <> ikObject) or (AAtom.Text <> '') then
+          AAtom.Ascent := Ascent + (AAtom.H - Ascent - Descent) / 2;
+        if AAtom.Kind = ikHyphen then
+          AAtom.MinW := Engine.ShapeText(Request, '-').Width
+        else if AAtom.Kind = ikTab then
+          AAtom.W := TGpTextEngine.Shared.ShapeText(Request, ' ').Width * 8
+        else if (AAtom.Kind <> ikOpportunity) and (AAtom.Text <> '') then
+        begin
+          AAtom.W := TGpTextEngine.Shared.ShapeText(Request, AAtom.Text).Width;
+          AAtom.MinW := AAtom.W;
+        end;
       end;
       Prepared.Add(AAtom);
+    end;
+
+    procedure AddTextSpan(const AAtom: TGpInlineAtom; AOffset, AStart, AEnd: Integer);
+
+      procedure AddPiece(AFrom, ATo: Integer; const APositioned: TGpPositionedText);
+      begin
+        var Piece := AAtom;
+        Piece.Text := Copy(AAtom.Text, AFrom + 1, ATo - AFrom);
+        Piece.SrcOffset := AAtom.SrcOffset + AFrom;
+        Piece.Level := Levels[AOffset + AFrom];
+        Piece.Positioned := APositioned;
+        if AFrom > 0 then
+        begin
+          Piece.BreakBefore := not AAtom.NoWrap and Breaks[AOffset + AFrom];
+          Piece.HyphenBefore := 0;
+        end;
+        AddMeasured(Piece);
+      end;
+
+    begin
+      var Direction := gtdLeftToRight;
+      if Odd(Levels[AOffset + AStart]) then Direction := gtdRightToLeft;
+      var Positioned: TGpPositionedText;
+      var Engine := TGpTextEngine.Shared;
+      if Assigned(Engine.PositionedFonts) and Engine.TryLayoutPositioned(InlineFontRequest(AAtom.Src.Style),
+        Copy(AAtom.Text, AStart + 1, AEnd - AStart), Direction, Positioned) then
+      begin
+        var First := 0;
+        var Start := AStart;
+        var Count := Length(Positioned.Clusters);
+        // Only boundaries that preserve both sides of the shaped run can reuse its glyphs.
+        if not AAtom.NoWrap then
+          for var I := 1 to Count - 1 do
+          begin
+            var Boundary := AStart + Positioned.Clusters[I].Start;
+            if Breaks[AOffset + Boundary] and not Positioned.Clusters[I].UnsafeToBreak then
+            begin
+              AddPiece(Start, Boundary, Positioned.Slice(First, I - First));
+              First := I;
+              Start := Boundary;
+            end;
+          end;
+        AddPiece(Start, AEnd, Positioned.Slice(First, Count - First));
+      end
+      else
+      begin
+        var Start := AStart;
+        for var J := AStart + 1 to AEnd do
+          if (J = AEnd) or (not AAtom.NoWrap and Breaks[AOffset + J]) then
+          begin
+            AddPiece(Start, J, Default(TGpPositionedText));
+            Start := J;
+          end;
+      end;
     end;
 
   begin
@@ -3529,21 +3644,7 @@ var
     Clusters[Length(Text)] := True;
     for var Offset in TGpTextSegmenter.LineBreakOpportunities(Text) do
       Breaks[Offset] := Clusters[Offset];
-    var CodePointLevels := TGpBidi.Levels(Text, ABase);
-    SetLength(Levels, Length(Text) + 1);
-    var U := 1;
-    for var Level in CodePointLevels do
-    begin
-      Levels[U - 1] := Level;
-      if (U < Length(Text)) and (Ord(Text[U]) >= $D800) and (Ord(Text[U]) <= $DBFF) and
-        (Ord(Text[U + 1]) >= $DC00) and (Ord(Text[U + 1]) <= $DFFF) then
-      begin
-        Inc(U);
-        Levels[U - 1] := Level;
-      end;
-      Inc(U);
-    end;
-    Levels[High(Levels)] := Ord(ABase = 'rtl');
+    Levels := TGpBidi.Utf16Levels(Text, ABase);
     Previous := -1;
     FirstOpen := -1;
     Hyphen := 0;
@@ -3599,15 +3700,9 @@ var
       var Start := 0;
       for var J := 1 to Length(Atom.Text) do
         if (J = Length(Atom.Text)) or (Clusters[Offset + J] and
-          ((not Atom.NoWrap and Breaks[Offset + J]) or (Levels[Offset + J] <> Levels[Offset + Start]))) then
+          (Levels[Offset + J] <> Levels[Offset + Start])) then
         begin
-          var Piece := Atom;
-          Piece.Text := Copy(Atom.Text, Start + 1, J - Start);
-          Piece.SrcOffset := Atom.SrcOffset + Start;
-          Piece.Level := Levels[Offset + Start];
-          if Start > 0 then
-            Piece.BreakBefore := not Atom.NoWrap and Breaks[Offset + Start];
-          AddMeasured(Piece);
+          AddTextSpan(Atom, Offset, Start, J);
           Start := J;
         end;
     end;
@@ -3795,7 +3890,8 @@ var
       if IsFrameElement(Box.Element) then
         Box.FFrameRect := Box.FFrameRect.Offset(AX, AY);
     end;
-    if (AAtom.Text <> '') and (AAtom.Kind in [ikText, ikObject, ikHyphen]) then
+    if (AAtom.Text <> '') and ((AAtom.Kind in [ikText, ikObject, ikHyphen]) or
+      ((AAtom.Kind in [ikSpace, ikTab]) and (AAtom.Positioned.Run.Face <> nil))) then
     begin
       PlacedText[AIndex].Rect := R;
       PlacedText[AIndex].Text := AAtom.Text;
@@ -3804,6 +3900,7 @@ var
       PlacedText[AIndex].Offset := AAtom.SrcOffset;
       PlacedText[AIndex].BaselineOffset := AAtom.Ascent;
       PlacedText[AIndex].RightToLeft := Odd(AAtom.Level);
+      PlacedText[AIndex].Positioned := AAtom.Positioned;
     end;
     var LineIndex := AContainer.LineCount;
     while (Box <> nil) and (Box <> AContainer) do
@@ -4006,7 +4103,7 @@ var
       Extra := Max(0, Available - LineW) / SpaceCount
     else if (TextAlign = 'justify') and (BaseLevel = 1) then
       AlignOff := Available - LineW;
-    // UAX #9 L2: reorder whole shaped pieces, leaving each piece in logical order.
+    // UAX #9 L2: reorder whole pieces; glyphs inside each positioned run are already visual.
     for var Level := HighestLevel downto 1 do
     begin
       var I := 0;

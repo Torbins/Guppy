@@ -109,6 +109,8 @@ type
     FaceFamily: string;   // matched face family from shaping ('' = fallback)
     Glyphs: TArray<Word>;
     Advances: TArray<Double>; // px per UTF-16 code unit
+    PositionedRun: TGpPositionedGlyphRun; // positioned text emitted as outline geometry
+    TextOrigin: TGpPointF; // in layout space before Transform
     BaselineOffset: Double;
     HasBaseline, RightToLeft: Boolean;
     DecorationLines: TArray<string>; // 'underline' | 'overline' | 'line-through'
@@ -868,6 +870,8 @@ procedure AppendStamped(var AOut: TArray<TGpRenderItem>; const AItem: TGpRenderI
 function SelectionRangeOf(const ABox: TGpBox): TGpRange; forward;
 function FragmentSelected(const ABox: TGpBox; const AFrag: TGpTextFragment;
   const ARange: TGpRange): Boolean; forward;
+function TextRangeSelected(const ANode: TGpNode; AStart, AEnd: Integer;
+  const ARange: TGpRange): Boolean; forward;
 
 procedure AppendTextItems(var AOut: TArray<TGpRenderItem>; const ABox: TGpBox;
   const ATotal: TGpMatrix; const AHasTotal: Boolean);
@@ -878,6 +882,37 @@ var
   Request: TGpFontRequest;
   DecoColor, DecoStyle: string;
   SelRange: TGpRange;
+
+  procedure AppendPositioned(const ARect: TGpLayoutRect; const AMatrix: TGpMatrix;
+    AHasMatrix: Boolean);
+  begin
+    var Origin := TGpPointF.Create(ARect.Left, ARect.Top + Frag.BaselineOffset);
+    var Text := Frag.Positioned;
+    var Points := TList<TGpPointF>.Create;
+    var Contours := TList<Integer>.Create;
+    try
+      for var Index := 0 to High(Text.Outlines) do
+      begin
+        var Pen := Origin + Text.Origins[Index];
+        AppendGlyphOutline(Text.Outlines[Index], TGpMatrix.Translation(Pen.X, Pen.Y),
+          AMatrix, Points, Contours);
+      end;
+      if Points.Count > 0 then
+      begin
+        var Path := Points.ToArray;
+        var Item := TGpRenderItem.CreateSvgShape(TGpSvgGeometry.BoundsOf(Path), 'text',
+          ColorVal, 'none', Path);
+        Item.BoxKind := gpBoxInlineText;
+        Item.SvgContours := Contours.ToArray;
+        Item.PositionedRun := Text.Run;
+        Item.TextOrigin := Origin;
+        AppendStamped(AOut, Item, AMatrix, AHasMatrix, nil);
+      end;
+    finally
+      Contours.Free;
+      Points.Free;
+    end;
+  end;
 
   function TextItem(const ARect: TGpLayoutRect; const AText: string): TGpRenderItem;
   const
@@ -952,7 +987,36 @@ begin
       if (Frag.FontSizePx > 0) and not SameText(ABox.Style.GetPropertyValue('visibility'), 'visible') then
         Continue;
       // 39.e: selection highlight paints below the glyphs of this fragment
-      if FragmentSelected(ABox, Frag, SelRange) then
+      if Frag.Positioned.Run.Face <> nil then
+      begin
+        for var Cluster in Frag.Positioned.Clusters do
+          if TextRangeSelected(ABox.SourceNode, Frag.Offset + Cluster.Start,
+            Frag.Offset + Cluster.Finish, SelRange) then
+          begin
+            var X := Frag.Rect.Left + Cluster.Left;
+            var Width := Cluster.Right - Cluster.Left;
+            if (Frag.Text = ' ') or (Frag.Text = #9) then
+            begin
+              X := Frag.Rect.Left;
+              Width := Frag.Rect.Width;
+            end
+            else if Frag.ScaleX > 0 then
+            begin
+              X := Frag.Rect.Left + Cluster.Left * Frag.ScaleX;
+              Width := Width * Frag.ScaleX;
+            end
+            else if Frag.ScaleX < 0 then
+            begin
+              X := Frag.Rect.Right + Cluster.Right * Frag.ScaleX;
+              Width := -Width * Frag.ScaleX;
+            end;
+            if Width > 0 then
+              AppendStamped(AOut, TGpRenderItem.CreateSelection(
+                TGpLayoutRect.Create(X, Frag.Rect.Top, Width, Frag.Rect.Height), '#b3d7ff'),
+                ATotal, AHasTotal, nil);
+          end;
+      end
+      else if FragmentSelected(ABox, Frag, SelRange) then
         AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
           ATotal, AHasTotal, nil);
       var Rect := Frag.Rect;
@@ -965,7 +1029,8 @@ begin
           Request.Style := gfsItalic;
         if (Frag.ScaleX <> 1) or (Frag.ScaleY <> 1) then
         begin
-          if (Length(DecorationLinesOf(ABox.Style)) = 0) and AppendStretchedGlyphs then
+          if (Frag.Positioned.Run.Face = nil) and (Length(DecorationLinesOf(ABox.Style)) = 0) and
+            AppendStretchedGlyphs then
             Continue;
           var OriginX := Rect.Left;
           if Frag.ScaleX < 0 then OriginX := Rect.Right;
@@ -977,7 +1042,22 @@ begin
           HasMatrix := True;
         end;
       end;
-      var Item := TextItem(Rect, Frag.Text);
+      var Item: TGpRenderItem;
+      if Frag.Positioned.Run.Face <> nil then
+      begin
+        AppendPositioned(Rect, Matrix, HasMatrix);
+        var Lines := DecorationLinesOf(ABox.Style);
+        if Length(Lines) = 0 then
+          Continue;
+        Item := TGpRenderItem.CreateText(Rect, '', ColorVal, Request.SizePx, Family, Request.Weight,
+          '', '', nil, nil, Lines, DecoColor, DecoStyle,
+          LengthOrPctPx(ABox.Style, 'text-decoration-thickness', Request.SizePx, 0),
+          LengthOrPctPx(ABox.Style, 'text-underline-offset', Request.SizePx, Request.SizePx * 0.15));
+        Item.PositionedRun := Frag.Positioned.Run;
+        Item.TextOrigin := TGpPointF.Create(Rect.Left, Rect.Top + Frag.BaselineOffset);
+      end
+      else
+        Item := TextItem(Rect, Frag.Text);
       Item.HasBaseline := True;
       Item.BaselineOffset := Frag.BaselineOffset;
       Item.RightToLeft := Frag.RightToLeft;
@@ -1862,6 +1942,17 @@ begin
   Result := EffectData;
 end;
 
+function TextRangeSelected(const ANode: TGpNode; AStart, AEnd: Integer; const ARange: TGpRange): Boolean;
+begin
+  if (ARange = nil) or not (ANode is TGpCharacterData) then
+    Exit(False);
+  AEnd := Min(AEnd, TGpCharacterData(ANode).Length);
+  Result := (AStart < AEnd) and
+    ((ARange.EndContainer <> ANode) or (AStart < ARange.EndOffset)) and
+    ((ARange.StartContainer <> ANode) or (AEnd > ARange.StartOffset)) and
+    (ARange.ComparePoint(ANode, AStart) <= 0) and (ARange.ComparePoint(ANode, AEnd) >= 0);
+end;
+
 function TGpSvgEffect.Source: TGpDisplayList;
 begin
   Result := SourceItems;
@@ -1909,6 +2000,8 @@ begin
     end;
     // Clips and text use their actual item coordinates on all renderer sinks.
     Item.Rect := Item.Rect.Offset(DX, DY);
+    if Item.PositionedRun.Face <> nil then
+      Item.TextOrigin := Item.TextOrigin + TGpPointF.Create(DX, DY);
     if Item.Kind = gpRenderScrollbar then
       Item.ThumbRect := Item.ThumbRect.Offset(DX, DY);
     if Length(Item.Points) <> 0 then
