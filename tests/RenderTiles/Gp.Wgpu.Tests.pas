@@ -79,6 +79,7 @@ begin
     SizeOf(TWGPUPowerPreference), SizeOf(TWGPUAdapterType), SizeOf(TWGPUCallbackMode),
     SizeOf(TWGPURequestAdapterStatus), SizeOf(TWGPUStatus),
     WGPUBackendType_D3D12, WGPUBackendType_Metal, WGPUBackendType_Vulkan,
+    WGPUPowerPreference_LowPower, WGPUAdapterType_DiscreteGPU, WGPUAdapterType_IntegratedGPU,
     WGPUCallbackMode_AllowSpontaneous, WGPURequestAdapterStatus_Success,
     WGPURequestAdapterStatus_Unavailable, WGPUStatus_Success,
 
@@ -316,6 +317,23 @@ end;
 procedure CheckAdapter(const ADllPath: string; const ACheckSoftware: TProc;
   const ACheckTiles: TProc<IGpWgpuAdapter>);
 begin
+  var Selection := GetEnvironmentVariable('GP_WGPU_TEST_BACKEND');
+  var AutoBackend := (Selection = '') or SameText(Selection, 'Auto');
+  var Backend := WGPUBackendType_D3D12;
+  var BackendName := 'D3D12';
+  if SameText(Selection, 'Vulkan') then
+  begin
+    Backend := WGPUBackendType_Vulkan;
+    BackendName := 'Vulkan';
+  end
+  else
+    Require(AutoBackend or SameText(Selection, 'D3D12'), 'unknown required WGPU backend: ' + Selection);
+
+  var RequireIntegrated := GetEnvironmentVariable('GP_WGPU_TEST_INTEGRATED') = '1';
+  var PowerPreference: TWGPUPowerPreference := 0;
+  if RequireIntegrated then
+    PowerPreference := WGPUPowerPreference_LowPower;
+
   var Loaded := TGpWgpu.Load(ADllPath);
   if Loaded.IsError then
     Require(False, Format('required wgpu DLL: %s (issue %d, native %d)',
@@ -327,15 +345,13 @@ begin
     (Failed.Error.Message <> ''), 'Win64 Metal adapter fails with the pinned native status and message');
   ACheckSoftware();
 
-  var Backend := WGPUBackendType_D3D12;
-  var BackendName := 'D3D12';
-  var Requested := TGpWgpu.RequestAdapter(LibraryRef, Backend);
-  if Requested.IsError and (Requested.Error.Code = gpWgpuAdapterUnavailable) then
+  var Requested := TGpWgpu.RequestAdapter(LibraryRef, Backend, PowerPreference);
+  if AutoBackend and Requested.IsError and (Requested.Error.Code = gpWgpuAdapterUnavailable) then
   begin
     Writeln('WGPU D3D12 unavailable: ', Requested.Error.Message);
     Backend := WGPUBackendType_Vulkan;
     BackendName := 'Vulkan';
-    Requested := TGpWgpu.RequestAdapter(LibraryRef, Backend);
+    Requested := TGpWgpu.RequestAdapter(LibraryRef, Backend, PowerPreference);
   end;
   if Requested.IsError then
     Require(False, Format('required %s adapter: %s (issue %d, native %d)',
@@ -351,12 +367,24 @@ begin
   Require((Info.Name <> '') and (Info.Backend = Backend) and
     (Info.Limits.MaxTextureDimension2D > 0) and (Info.Limits.MaxBufferSize > 0) and
     (Info.Limits.MaxComputeInvocationsPerWorkgroup > 0), 'native reports adapter and compute limits');
-  Writeln('WGPU adapter: ', Info.Name, '; backend=', BackendName,
+  var AdapterKind: string;
+  case Info.AdapterType of
+    WGPUAdapterType_DiscreteGPU: AdapterKind := 'discrete';
+    WGPUAdapterType_IntegratedGPU: AdapterKind := 'integrated';
+  else
+    AdapterKind := IntToStr(Info.AdapterType);
+  end;
+  Writeln('WGPU adapter: ', Info.Name, '; backend=', BackendName, '; type=', AdapterKind,
     '; vendor=', IntToHex(Info.VendorId, 4), '; device=', IntToHex(Info.DeviceId, 4));
   Writeln('WGPU driver as reported by backend: ', Info.Driver, ' ', Info.DriverDescription);
   Writeln('WGPU limits: texture2D=', Info.Limits.MaxTextureDimension2D, '; buffer=', Info.Limits.MaxBufferSize,
     '; storage binding=', Info.Limits.MaxStorageBufferBindingSize,
     '; compute invocations=', Info.Limits.MaxComputeInvocationsPerWorkgroup);
+  if RequireIntegrated then
+    Require(Info.AdapterType = WGPUAdapterType_IntegratedGPU, 'required integrated GPU; selected ' + AdapterKind)
+  else if not AutoBackend then
+    Require((Info.AdapterType = WGPUAdapterType_DiscreteGPU) or
+      (Info.AdapterType = WGPUAdapterType_IntegratedGPU), 'required hardware GPU; selected ' + AdapterKind);
   ACheckTiles(Adapter);
   CheckCompute(Adapter, ACheckSoftware);
 end;

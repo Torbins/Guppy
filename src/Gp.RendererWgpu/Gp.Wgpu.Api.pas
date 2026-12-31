@@ -43,6 +43,9 @@ const
   WGPUBackendType_D3D12 = TWGPUBackendType(4);
   WGPUBackendType_Metal = TWGPUBackendType(5);
   WGPUBackendType_Vulkan = TWGPUBackendType(6);
+  WGPUPowerPreference_LowPower = TWGPUPowerPreference(1);
+  WGPUAdapterType_DiscreteGPU = TWGPUAdapterType(1);
+  WGPUAdapterType_IntegratedGPU = TWGPUAdapterType(2);
   WGPUCallbackMode_AllowSpontaneous = TWGPUCallbackMode(3);
   WGPURequestAdapterStatus_Success = TWGPURequestAdapterStatus(1);
   WGPURequestAdapterStatus_Unavailable = TWGPURequestAdapterStatus(3);

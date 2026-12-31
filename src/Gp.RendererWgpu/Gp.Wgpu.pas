@@ -42,6 +42,7 @@ type
   TGpWgpuAdapterDetails = record
     Name, Driver, DriverDescription: string;
     Backend: TWGPUBackendType;
+    AdapterType: TWGPUAdapterType;
     VendorId, DeviceId: UInt32;
     Limits: TWGPULimits;
   end;
@@ -62,7 +63,8 @@ type
     // A trusted local absolute file path supplied by the embedder. Never searches PATH.
     class function Load(const ADllPath: string): TGpResult<IGpWgpuLibrary, TGpWgpuError>; static;
     class function RequestAdapter(const ALibrary: IGpWgpuLibrary;
-      ABackend: TWGPUBackendType): TGpResult<IGpWgpuAdapter, TGpWgpuError>; static;
+      ABackend: TWGPUBackendType; APowerPreference: TWGPUPowerPreference = 0):
+      TGpResult<IGpWgpuAdapter, TGpWgpuError>; static;
   end;
 
 implementation
@@ -305,7 +307,8 @@ begin
 end;
 
 class function TGpWgpu.RequestAdapter(const ALibrary: IGpWgpuLibrary;
-  ABackend: TWGPUBackendType): TGpResult<IGpWgpuAdapter, TGpWgpuError>;
+  ABackend: TWGPUBackendType; APowerPreference: TWGPUPowerPreference):
+  TGpResult<IGpWgpuAdapter, TGpWgpuError>;
 type
   TAdapterResult = TGpResult<IGpWgpuAdapter, TGpWgpuError>;
 var
@@ -326,6 +329,7 @@ begin
   try
     var Options := Default(TWGPURequestAdapterOptions);
     Options.BackendType := ABackend;
+    Options.PowerPreference := APowerPreference;
     var Callback := Default(TWGPURequestAdapterCallbackInfo);
     Callback.Mode := WGPUCallbackMode_AllowSpontaneous;
     Callback.Callback := ReceiveAdapter;
@@ -351,6 +355,7 @@ begin
       Details.Driver := DecodeString(Info.Vendor);
       Details.DriverDescription := DecodeString(Info.Description);
       Details.Backend := Info.BackendType;
+      Details.AdapterType := Info.AdapterType;
       Details.VendorId := Info.VendorId;
       Details.DeviceId := Info.DeviceId;
     finally

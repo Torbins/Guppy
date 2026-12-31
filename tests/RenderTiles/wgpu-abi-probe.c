@@ -16,6 +16,7 @@ __declspec(dllexport) size_t __cdecl gpWgpuAbiValue(size_t index)
     WIDTH(WGPUPowerPreference), WIDTH(WGPUAdapterType), WIDTH(WGPUCallbackMode),
     WIDTH(WGPURequestAdapterStatus), WIDTH(WGPUStatus),
     WGPUBackendType_D3D12, WGPUBackendType_Metal, WGPUBackendType_Vulkan,
+    WGPUPowerPreference_LowPower, WGPUAdapterType_DiscreteGPU, WGPUAdapterType_IntegratedGPU,
     WGPUCallbackMode_AllowSpontaneous, WGPURequestAdapterStatus_Success,
     WGPURequestAdapterStatus_Unavailable, WGPUStatus_Success,
 

@@ -120,7 +120,7 @@ with the [pinned DLL and headers](../../docs/DEPENDENCIES.md#optional-wgpu-nativ
 Win64 D3D12: AMD Radeon RX 7900 XT (1002:744C), driver 32.0.32031.5009.
 Reported limits: 16,384 texture dimension, 2,147,483,647 buffer bytes,
 2,147,483,644 storage binding bytes and 1,024 invocations per workgroup.
-Vulkan and integrated GPUs remain unverified.
+See [A6.2](#a62-integrated-gpu-and-vulkan) for the additional configurations.
 
 Single default-allocator samples, in microseconds except counts and bytes:
 
@@ -169,3 +169,48 @@ RGBA8, software now differs at 7,718 pixels with a maximum channel delta of
 are diagnostic; the scalar comparison enforces exact clear and opaque
 integral fills and allows at most one step per channel for fractional or
 translucent draws.
+
+### A6.2 integrated GPU and Vulkan
+
+Run from the same x64 Visual Studio developer environment with the pinned
+v29.0.1.1 files:
+
+```powershell
+powershell -File tests/RenderTiles/run-wgpu-a4.ps1 -WgpuRoot C:\deps\wgpu-v29.0.1.1 -Backend D3D12 -RequireIntegrated
+powershell -File tests/RenderTiles/run-wgpu-a4.ps1 -WgpuRoot C:\deps\wgpu-v29.0.1.1 -Backend Vulkan
+powershell -File tests/RenderTiles/run-wgpu-a4.ps1 -WgpuRoot C:\deps\wgpu-v29.0.1.1 -Backend Vulkan -RequireIntegrated
+```
+
+An explicit backend requires a hardware GPU on that backend. `-RequireIntegrated`
+requests a low-power adapter and fails unless WebGPU reports an integrated GPU.
+The default `Auto` still tries D3D12 first and uses Vulkan if D3D12 is unavailable.
+
+| Backend | Selected adapter | Driver reported by backend | Maximum buffer bytes |
+| --- | --- | --- | ---: |
+| D3D12 | AMD Radeon(TM) Graphics, integrated (1002:13C0) | 32.0.21043.10005 | 2,147,483,647 |
+| Vulkan | AMD Radeon RX 7900 XT, discrete (1002:744C) | AMD proprietary driver 26.12.1 (LLPC) | 2,147,483,648 |
+| Vulkan | AMD Radeon(TM) Graphics, integrated (1002:13C0) | AMD proprietary driver 26.5.2 (AMD proprietary shader compiler) | 2,147,483,648 |
+
+All three reported a maximum 2D texture dimension of 16,384, storage binding
+size of 2,147,483,644 bytes, and 1,024 compute invocations per workgroup.
+Windows reported driver 32.0.21043.10005 for the integrated GPU and
+32.0.32031.5009 for the discrete GPU.
+
+Each run passed 8/8, including 176 ABI values and the callback. With the
+same `rectangles-v1` shader and A6 tolerances, all 76 scenes matched scalar
+replay exactly in all three allocator modes on each configuration. Software
+differed at 7,718 pixels, with a maximum channel delta of 2. The successful
+jobs reported no WebGPU validation errors, and the invalid shader test
+returned the expected validation error.
+
+Single default-allocator host samples for the browser overlap (33 × 33,
+8 references, 232 upload bytes), in microseconds:
+
+| Adapter / backend | CPU batch | Upload | Compute | Readback |
+| --- | ---: | ---: | ---: | ---: |
+| Integrated / D3D12 | 4.4 | 1187.8 | 485.1 | 8074.6 |
+| Discrete / Vulkan | 5.4 | 351.3 | 691.9 | 16452.8 |
+| Integrated / Vulkan | 4.3 | 298.1 | 601.3 | 1135.4 |
+
+These samples use the same separate waits and timing boundaries as A6.
+The runner prints the stage timings for the other measured fixtures as well.
