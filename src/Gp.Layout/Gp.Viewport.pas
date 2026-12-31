@@ -31,7 +31,7 @@ interface
 
 uses
   System.SysUtils, System.Math, System.Generics.Collections,
-  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry, Gp.Collections;
+  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry, Gp.Collections, Gp.Text;
 
 const
   GpViewportUnitVersion = 1;
@@ -75,6 +75,7 @@ type
       FRootBox: TGpBox; // owned
       FLayoutCurrent, FInLayout: Boolean;
       FLayoutDomSerial, FLayoutCssSerial, FLayoutFontSerial: UInt64;
+      FPositionedFontOverride: TGpPositionedFontOverride;
       FOverflow: array[TGpScrollAxis] of string;
       FOverflowBody: TGpElement; // body whose overflow propagates to the viewport
       FOnScroll: TGpViewportScrollEvent;
@@ -100,7 +101,9 @@ type
     function TextOffsetFromPoint(AX, AY: Double; out AOffset: Integer): TGpNode;
     function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
-    constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768);
+    constructor Create(AWidthCss: Double = 1024; AHeightCss: Double = 768); overload;
+    constructor Create(AWidthCss, AHeightCss: Double;
+      const APositionedFonts: TGpPositionedFontOverride); overload;
     destructor Destroy; override;
     { Attaches to a document: installs DOM hooks (scrollIntoView,
       elementFromPoint(s)), seeds scroll from the scrolling element,
@@ -343,7 +346,7 @@ type
 implementation
 
 uses
-  Gp.Svg.Clip, Gp.Text;
+  Gp.Svg.Clip;
 
 { ---- small records ---- }
 
@@ -398,7 +401,14 @@ end;
 
 constructor TGpViewport.Create(AWidthCss: Double = 1024; AHeightCss: Double = 768);
 begin
+  Create(AWidthCss, AHeightCss, TGpPositionedFontOverride.None);
+end;
+
+constructor TGpViewport.Create(AWidthCss, AHeightCss: Double;
+  const APositionedFonts: TGpPositionedFontOverride);
+begin
   inherited Create;
+  FPositionedFontOverride := APositionedFonts;
   FWidthCss := AWidthCss;
   FHeightCss := AHeightCss;
   FDpi := TGpDpi.Create(96);
@@ -646,7 +656,11 @@ begin
       SE := ScrollingElement;
       var Scroll := GetScroll;
       repeat
-        TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
+        TGpTextEngine.WithPositionedFontOverride(FPositionedFontOverride,
+          procedure
+          begin
+            TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
+          end);
         if not SyncScrollMetrics then
           Break;
         SyncBoxOffsets(FRootBox);

@@ -14,7 +14,8 @@ program GpBrowser53Tests;
 {$INLINE ON}
 
 uses
-  System.SysUtils, System.Classes, System.IOUtils,
+  Winapi.Windows, Winapi.D2D1,
+  System.SysUtils, System.Classes, System.IOUtils, System.Math, Vcl.Graphics, Vcl.Direct2D,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
@@ -63,6 +64,9 @@ uses
   Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
   Gp.Js.DomBindings in '..\..\src\Gp.Js\Gp.Js.DomBindings.pas',
   Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.HarfBuzz.Api in '..\..\src\Gp.Text\Gp.HarfBuzz.Api.pas',
+  Gp.Text.HarfBuzz in '..\..\src\Gp.Text\Gp.Text.HarfBuzz.pas',
+  Gp.Text.WinFontFiles in '..\..\src\Gp.Text\Gp.Text.WinFontFiles.pas',
   Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
   Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
   Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
@@ -79,6 +83,8 @@ uses
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
   Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.RendererVcl in '..\..\src\Gp.RendererSoft\Gp.RendererVcl.pas',
+  Gp.RendererDirect2D in '..\..\src\Gp.RendererSoft\Gp.RendererDirect2D.pas',
   Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
   Gp.Browser in '..\..\src\Gp.Web\Gp.Browser.pas';
 
@@ -241,11 +247,123 @@ begin
   end;
 end;
 
+procedure CheckTextShaping(const AScenario: string);
+const
+  MissingGlyph = #$DBFF#$DFFF;
+  Markup = '<!doctype html><style>body { margin:0; font: 24px ''No Such Test Font'', Arial }</style>' +
+    '<div>Browser</div><div>' + MissingGlyph + '</div>' +
+    '<iframe width="140" height="45" srcdoc="<div style=''font:18px Arial''>Frame</div>"></iframe>';
+
+  function CheckItems(const AList: TGpDisplayList; APositioned: Boolean): TGpRenderItem;
+  begin
+    Result := Default(TGpRenderItem);
+    var MainFound := False;
+    var FrameFound := False;
+    var FallbackFound := False;
+    for var Item in AList.Items do
+    begin
+      var Positioned := Item.PositionedRun.Face <> nil;
+      var Text := Item.Text;
+      if Positioned then Text := Item.PositionedRun.Text;
+      if (Text = 'Browser') or (Text = 'Frame') then
+      begin
+        Check(Positioned = APositioned, Text + ' uses the browser-selected shaper');
+        if Text = 'Browser' then
+        begin
+          MainFound := True;
+          Result := Item;
+        end
+        else
+          FrameFound := True;
+      end;
+      if (Text = MissingGlyph) and (Item.Kind = gpRenderText) and not Positioned then
+        FallbackFound := True;
+    end;
+    Check(MainFound and FrameFound and FallbackFound, 'main, frame and GDI fallback items are present');
+  end;
+
+  procedure CheckHardwareTarget(const AList: TGpDisplayList; const AClear: TGpRgba);
+  begin
+    var Window := CreateWindowEx(0, 'STATIC', nil, WS_POPUP, 0, 0, 180, 120, 0, 0, HInstance, nil);
+    Check(Window <> 0, 'create Direct2D test window');
+    try
+      var Canvas := TDirect2DCanvas.Create(Window);
+      try
+        if Canvas.RenderTarget.IsSupported(D2D1RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE)) then
+        begin
+          Check(TGpRendererDirect2D.RenderToCanvas(AList, Canvas, AClear), 'hardware target paints the browser list');
+          Writeln('B3.1 Direct2D hardware PASS');
+        end
+        else
+          Writeln('B3.1 Direct2D hardware skipped (unavailable)');
+      finally
+        Canvas.Free;
+      end;
+    finally
+      DestroyWindow(Window);
+    end;
+  end;
+
+begin
+  var Browser := TGpBrowser.Create(nil, 180, 120);
+  var Legacy := TGpBrowser.Create(nil, 180, 120, gpTextGdi);
+  try
+    var Positioned := AScenario = 'harfbuzz';
+    var Reason := Browser.TextShapingFallbackReason;
+    if Positioned then
+      Check((Browser.TextShaping = gpTextHarfBuzz) and (Reason = ''), 'valid application DLL selects HarfBuzz')
+    else
+    begin
+      Check(Browser.TextShaping = gpTextGdi, 'unavailable application DLL selects GDI');
+      if AScenario = 'missing' then
+        Check(Reason.StartsWith('HarfBuzz DLL not found:'), 'reports why the DLL was unavailable')
+      else
+        Check(Reason.StartsWith('HarfBuzz DLL rejected:'), 'reports the incompatible library');
+    end;
+    Check((Legacy.TextShaping = gpTextGdi) and (Legacy.TextShapingFallbackReason = ''),
+      'explicit GDI does not attempt to load a DLL');
+    Check(Browser.LoadHTML(Markup) and Legacy.LoadHTML(Markup), 'load text and frame in both browsers');
+    CheckItems(Legacy.BuildDisplayList, False);
+    var List := Browser.BuildDisplayList;
+    var Item := CheckItems(List, Positioned);
+    CheckItems(Legacy.BuildDisplayList, False);
+    Check(Browser.ScreenshotPng <> '', 'browser software screenshot uses its selected text path');
+
+    if Positioned and TGpRendererDirect2D.Supported then
+    begin
+      var Clear := TGpRgba.Create(255, 255, 255);
+      var Cpu := TGpRendererSoft.Render(List, 180, 120, Clear);
+      var Bitmap := TBitmap.Create;
+      try
+        Check(TGpRendererDirect2D.RenderToBitmap(List, 180, 120, Clear, Bitmap), 'Direct2D paints the browser list');
+        var SharedInk := 0;
+        var CpuInk := 0;
+        for var Y := Floor(Item.Rect.Top) to Ceil(Item.Rect.Bottom) - 1 do
+          for var X := Floor(Item.Rect.Left) to Ceil(Item.Rect.Right) - 1 do
+            if Cpu.Pixel(X, Y).R < 128 then
+            begin
+              Inc(CpuInk);
+              if (ColorToRGB(Bitmap.Canvas.Pixels[X, Y]) and $FF) < 128 then Inc(SharedInk);
+            end;
+        Check((CpuInk > 0) and (SharedInk * 10 >= CpuInk * 8), 'software and Direct2D positioned text aligns');
+        Writeln('B3.1 Direct2D outline PASS');
+      finally
+        Bitmap.Free;
+      end;
+      CheckHardwareTarget(List, Clear);
+    end;
+    Writeln('B3.1 ', AScenario, ' PASS');
+  finally
+    Legacy.Free;
+    Browser.Free;
+  end;
+end;
+
 procedure CheckProportionalText;
 const
   FirstWords: array[0..1] of string = ('click', 'About');
 begin
-  var Browser := TGpBrowser.Create(nil, 400, 160);
+  var Browser := TGpBrowser.Create(nil, 400, 160, gpTextGdi);
   var Native := TGpTextEngine.Create;
   try
     Native.Sink := TGpWinGdiFontSink.Create;
@@ -930,6 +1048,12 @@ var
 
 begin
   ReportMemoryLeaksOnShutdown := True;
+  TGpImageDecoder.Sink := nil; // keep the core decoder for the existing browser image checks
+  if ParamStr(1) = '--b31' then
+  begin
+    CheckTextShaping(ParamStr(2));
+    Exit;
+  end;
   CheckProportionalText;
   LoadCount := 0;
   ReadyCount := 0;

@@ -57,7 +57,7 @@ interface
 uses
   System.SysUtils, System.Generics.Collections,
   Gp.Base, Gp.Url, Gp.Loader, Gp.Dom, Gp.Dom.HtmlElements, Gp.Events,
-  Gp.TextEncoding, Gp.Window, Gp.Viewport;
+  Gp.TextEncoding, Gp.Window, Gp.Viewport, Gp.Text;
 
 const
   GpBrowsingContextUnitVersion = 1;
@@ -172,6 +172,7 @@ type
       FFrameElement: TGpElement;     // non-owning; nil for non-frame contexts
       FFrameOwner: TGpDocument;      // owned by the parent's history
       FFrameViewport: TGpViewport;   // owned, created when the frame is displayed
+      FPositionedFontOverride: TGpPositionedFontOverride;
       FOnFrameChange: TGpFrameChangeEvent;
       FSandbox: string;              // raw sandbox attribute; enforcement is 57
       FDataNavigationAllowed: Boolean;
@@ -235,7 +236,9 @@ type
   public
     { ALoader nil = this context owns a fresh TGpLoader; otherwise the
       loader is borrowed (children/popups share it and never free it). }
-    constructor Create(const ALoader: TGpLoader = nil);
+    constructor Create(const ALoader: TGpLoader = nil); overload;
+    constructor Create(const ALoader: TGpLoader;
+      const APositionedFonts: TGpPositionedFontOverride); overload;
     destructor Destroy; override;
     { Full navigation. AUrl is resolved against the current URL; the
       target (options) context then loads it. On failure the current
@@ -416,12 +419,19 @@ end;
 { ---- construction / destruction ---- }
 
 constructor TGpBrowsingContext.Create(const ALoader: TGpLoader = nil);
+begin
+  Create(ALoader, TGpPositionedFontOverride.None);
+end;
+
+constructor TGpBrowsingContext.Create(const ALoader: TGpLoader;
+  const APositionedFonts: TGpPositionedFontOverride);
 var
   Doc: TGpDocument;
   E: TEntry;
 begin
   inherited Create;
   FChildren := TList<TGpBrowsingContext>.Create;
+  FPositionedFontOverride := APositionedFonts;
   FSpawned := TList<TGpBrowsingContext>.Create;
   FEntries := TList<TEntry>.Create;
   FIndex := -1;
@@ -729,7 +739,7 @@ function TGpBrowsingContext.FrameViewport(AWidth, AHeight: Double): TGpViewport;
 begin
   if FFrameViewport = nil then
   begin
-    FFrameViewport := TGpViewport.Create(AWidth, AHeight);
+    FFrameViewport := TGpViewport.Create(AWidth, AHeight, Top.FPositionedFontOverride);
     FFrameViewport.BeforeLayout := RefreshSvgResources;
     GetWindow.Viewport := FFrameViewport;
     FFrameViewport.AttachToDocument(GetDocument, True);
@@ -1767,7 +1777,7 @@ end;
 function TGpBrowsingContext.Spawn(const AName: string;
   AOpener: TGpBrowsingContext): TGpBrowsingContext;
 begin
-  Result := TGpBrowsingContext.Create(FLoader);
+  Result := TGpBrowsingContext.Create(FLoader, Top.FPositionedFontOverride);
   Result.FName := AName;
   Result.FOpener := AOpener;
   if AOpener <> nil then

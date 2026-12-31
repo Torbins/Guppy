@@ -51,7 +51,7 @@ type
     FOnPrint: TNotifyEvent;
     FOnBlankWindowRequest: TGuppyWindowRequestEvent;
     FRendererKind: TGpVclRendererKind;
-    procedure InitBrowser(const ALoader: TGpLoader);
+    procedure InitBrowser(const ALoader: TGpLoader; ATextShaping: TGpBrowserTextShaping);
     function GetLocation: string;
     procedure SetLocation(const AValue: string);
     function GetTitle: string;
@@ -73,7 +73,8 @@ type
     { ALoader <> nil: the core borrows it — the caller owns it, keeps it
       alive past this control, and its own policy applies (no drive roots
       are added); nil: the core owns a fresh loader. }
-    constructor Create(AOwner: TComponent; const ALoader: TGpLoader); reintroduce; overload;
+    constructor Create(AOwner: TComponent; const ALoader: TGpLoader;
+      ATextShaping: TGpBrowserTextShaping = gpTextHarfBuzz); reintroduce; overload;
     destructor Destroy; override;
     { Full navigation (synchronous). }
     function Navigate(const AUrl: string): Boolean;
@@ -185,21 +186,22 @@ end;
 constructor TGuppyBrowser.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  InitBrowser(nil);
+  InitBrowser(nil, gpTextHarfBuzz);
 end;
 
-constructor TGuppyBrowser.Create(AOwner: TComponent; const ALoader: TGpLoader);
+constructor TGuppyBrowser.Create(AOwner: TComponent; const ALoader: TGpLoader;
+  ATextShaping: TGpBrowserTextShaping);
 begin
   inherited Create(AOwner);
-  InitBrowser(ALoader);
+  InitBrowser(ALoader, ATextShaping);
 end;
 
-procedure TGuppyBrowser.InitBrowser(const ALoader: TGpLoader);
+procedure TGuppyBrowser.InitBrowser(const ALoader: TGpLoader; ATextShaping: TGpBrowserTextShaping);
 begin
   // TabStop is left at the TCustomControl default: setting it here
   // raises on a handle-less control (no parent window). Embedders set
   // TabStop := True when parenting.
-  FBrowser := TGpBrowser.Create(ALoader, Width, Height);
+  FBrowser := TGpBrowser.Create(ALoader, Width, Height, ATextShaping);
   FBrowser.OnRepaint := procedure begin Invalidate; end;
   FBrowser.OnLoad := procedure
     begin

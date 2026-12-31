@@ -168,6 +168,8 @@ type
 
   TGpPositionedFontLookup = reference to function(const AFamily: string;
     const ARequest: TGpFontRequest): IGpPositionedTextShaper;
+  // None inherits the shared lookup; Some(nil) explicitly selects legacy shaping.
+  TGpPositionedFontOverride = TGpOption<TGpPositionedFontLookup>;
 
   IGpFontOutlineSink = interface
     ['{71852C3F-6332-4760-A86F-6498B395A494}']
@@ -202,6 +204,7 @@ type
     class var FOutlineEngine: TGpTextEngine;
     class var FFontSerial: UInt64;
     procedure SetSink(const ASink: IGpFontSink);
+    function GetPositionedFonts: TGpPositionedFontLookup;
     procedure SetPositionedFonts(const ALookup: TGpPositionedFontLookup);
     function MatchFace(const ARequest: TGpFontRequest; out AFace: TGpFontFace): Boolean;
   public
@@ -212,8 +215,10 @@ type
     class function FontSerial: UInt64; static;
     // Call on the layout thread when an existing face lookup gains or replaces a face.
     class procedure NotifyFontsChanged; static;
+    class procedure WithPositionedFontOverride(const AOverride: TGpPositionedFontOverride;
+      const ALayout: TProc); static;
     property Sink: IGpFontSink read FSink write SetSink;
-    property PositionedFonts: TGpPositionedFontLookup read FPositionedFonts write SetPositionedFonts;
+    property PositionedFonts: TGpPositionedFontLookup read GetPositionedFonts write SetPositionedFonts;
     function HasSink: Boolean;
     property Database: TGpFontDatabase read FDatabase;
     function ShapeText(const ARequest: TGpFontRequest; const AText: UnicodeString): TGpGlyphRun;
@@ -1466,6 +1471,28 @@ end;
 
 // ---------- text engine / shaping (38.c) ----------
 
+threadvar
+  LayoutFontOverride: ^TGpPositionedFontOverride;
+
+class procedure TGpTextEngine.WithPositionedFontOverride(const AOverride: TGpPositionedFontOverride;
+  const ALayout: TProc);
+begin
+  var Previous := LayoutFontOverride;
+  LayoutFontOverride := @AOverride;
+  try
+    ALayout();
+  finally
+    LayoutFontOverride := Previous;
+  end;
+end;
+
+function TGpTextEngine.GetPositionedFonts: TGpPositionedFontLookup;
+begin
+  if (Self = FShared) and (LayoutFontOverride <> nil) then
+    Exit(LayoutFontOverride^.ValueOr(FPositionedFonts));
+  Result := FPositionedFonts;
+end;
+
 class function TGpTextEngine.Shared: TGpTextEngine;
 begin
   if FShared = nil then
@@ -1697,7 +1724,8 @@ function TGpTextEngine.TryLayoutPositioned(const ARequest: TGpFontRequest; const
   ADirection: TGpTextDirection; out ATextRun: TGpPositionedText): Boolean;
 begin
   ATextRun := Default(TGpPositionedText);
-  if not Assigned(FPositionedFonts) or not (ADirection in [gtdAuto, gtdLeftToRight, gtdRightToLeft]) then
+  var Lookup := PositionedFonts;
+  if not Assigned(Lookup) or not (ADirection in [gtdAuto, gtdLeftToRight, gtdRightToLeft]) then
     Exit(False);
   var Request := Default(TGpPositionedTextRequest);
   Request.Text := AText;
@@ -1713,7 +1741,7 @@ begin
       if Generic <> '' then
         Name := Generic;
     end;
-    var Shaper := FPositionedFonts(Name, ARequest);
+    var Shaper := Lookup(Name, ARequest);
     var Outliner: IGpPositionedOutlineSink;
     if not Supports(Shaper, IGpPositionedOutlineSink, Outliner) then
       Continue;

@@ -100,3 +100,26 @@ and Direct2D comparison passed in all three allocator modes. The viewport
 regression passed 3/3, the B1 ABI and lifetime checks passed in all three
 allocator modes, and the B2 oracle regression passed 8/8.
 The standard Win64 regression suite passed 526/526 checks.
+
+## B3.1 browser default
+
+Run the browser test with the B1 Win64 Release DLL:
+
+```powershell
+.\tests\Gp.Text\run-harfbuzz-b31.ps1 -HarfBuzzDll C:\path\to\harfbuzz.dll
+```
+
+The runner builds the browser tests in all three allocator modes and runs
+copies of each executable in isolated directories with a valid, missing, or
+incompatible application DLL. The missing-DLL scenario keeps a valid DLL in
+the working directory to verify that the browser only loads beside the
+executable. The test covers the reported fallback reason, an explicit GDI
+browser alongside the default one, frame text, fallback for a missing glyph,
+and software/Direct2D paint from the same browser display list.
+
+Verified on Win64 with Delphi 37.0 and HarfBuzz 12.3.2: all nine B3.1
+scenario runs passed. Direct2D bitmap and hardware window targets passed in
+all three allocator modes. The browser regression also passed with the
+pinned DLL installed, and the B3 integration passed in all three modes.
+The standard Win64 regression suite passed 526/526 checks, including all
+four package builds.

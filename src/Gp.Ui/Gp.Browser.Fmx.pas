@@ -50,7 +50,7 @@ type
     FOnPrompt: TGuppyFmxPromptEvent;
     FOnPrint: TNotifyEvent;
     FOnBlankWindowRequest: TGuppyFmxWindowRequestEvent;
-    procedure InitBrowser(const ALoader: TGpLoader);
+    procedure InitBrowser(const ALoader: TGpLoader; ATextShaping: TGpBrowserTextShaping);
     function GetLocation: string;
     procedure SetLocation(const AValue: string);
     function GetTitle: string;
@@ -69,7 +69,8 @@ type
     { ALoader <> nil: the core borrows it — the caller owns it, keeps it
       alive past this control, and its own policy applies (no drive roots
       are added); nil: the core owns a fresh loader. }
-    constructor Create(AOwner: TComponent; const ALoader: TGpLoader); reintroduce; overload;
+    constructor Create(AOwner: TComponent; const ALoader: TGpLoader;
+      ATextShaping: TGpBrowserTextShaping = gpTextHarfBuzz); reintroduce; overload;
     destructor Destroy; override;
     function Navigate(const AUrl: string): Boolean;
     function LoadHTML(const AHtml: string; const ABaseUrl: string = ''): Boolean;
@@ -202,20 +203,21 @@ begin
   inherited Create(AOwner);
   CanFocus := True;
   AutoCapture := True;
-  InitBrowser(nil);
+  InitBrowser(nil, gpTextHarfBuzz);
 end;
 
-constructor TGuppyBrowserFmx.Create(AOwner: TComponent; const ALoader: TGpLoader);
+constructor TGuppyBrowserFmx.Create(AOwner: TComponent; const ALoader: TGpLoader;
+  ATextShaping: TGpBrowserTextShaping);
 begin
   inherited Create(AOwner);
   CanFocus := True;
   AutoCapture := True;
-  InitBrowser(ALoader);
+  InitBrowser(ALoader, ATextShaping);
 end;
 
-procedure TGuppyBrowserFmx.InitBrowser(const ALoader: TGpLoader);
+procedure TGuppyBrowserFmx.InitBrowser(const ALoader: TGpLoader; ATextShaping: TGpBrowserTextShaping);
 begin
-  FBrowser := TGpBrowser.Create(ALoader, Width, Height);
+  FBrowser := TGpBrowser.Create(ALoader, Width, Height, ATextShaping);
   FBrowser.OnRepaint := procedure begin Repaint; end;
   FBrowser.OnLoad := procedure
     begin

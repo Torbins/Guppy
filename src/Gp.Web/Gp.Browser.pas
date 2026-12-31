@@ -41,6 +41,7 @@ type
   TGpBrowserProgressEvent = reference to procedure(APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64);
   TGpBrowserConsoleEvent = reference to procedure(const ALevel, AMessage: string);
+  TGpBrowserTextShaping = (gpTextHarfBuzz, gpTextGdi);
   TGpBrowser = class
   strict private
     type
@@ -67,6 +68,8 @@ type
     FScrollbarPress: TScrollbarPress;
     FHost: TGpJsDocumentScripts; // owned; freed before context/viewport
     FEnableJavaScript: Boolean;
+    FTextShaping: TGpBrowserTextShaping;
+    FTextShapingFallbackReason: string;
     FAllowLocalFileAccess: Boolean;
     FBusy: Boolean;
     FLastTitle, FLastUrl: string;
@@ -103,7 +106,8 @@ type
     { ALoader nil = owned fresh TGpLoader; otherwise borrowed (the
       context shares it; the caller keeps its lifetime past this browser). }
     constructor Create(const ALoader: TGpLoader = nil;
-      AWidthCss: Double = 1024; AHeightCss: Double = 768);
+      AWidthCss: Double = 1024; AHeightCss: Double = 768;
+      ATextShaping: TGpBrowserTextShaping = gpTextHarfBuzz);
     destructor Destroy; override;
     { Full navigation; False + OnError on failure. }
     function Navigate(const AUrl: string): Boolean;
@@ -144,6 +148,9 @@ type
     property CanGoForward: Boolean read GetCanGoForward;
     property Busy: Boolean read FBusy;
     property EnableJavaScript: Boolean read FEnableJavaScript write SetEnableJavaScript;
+    { Effective browser policy. HarfBuzz can still fall back to GDI for individual runs. }
+    property TextShaping: TGpBrowserTextShaping read FTextShaping;
+    property TextShapingFallbackReason: string read FTextShapingFallbackReason;
     { Local file: access (53 fix). Default True: a browser-owned loader
       gets every existing drive root so file: URLs typed by the user
       load (like a desktop browser); embedder-supplied loaders keep
@@ -169,10 +176,24 @@ type
 implementation
 
 uses
-  Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements, Gp.Events, Gp.Text;
+  Winapi.Windows, Gp.Url, Gp.Js.Evaluator, Gp.Dom.HtmlElements, Gp.Events, Gp.Text, Gp.Text.HarfBuzz;
+
+function HarfBuzzApplicationDll: string;
+const
+  PathCapacity = 32768;
+begin
+  var ExePath: string;
+  SetLength(ExePath, PathCapacity);
+  var Count := GetModuleFileNameW(0, PChar(ExePath), PathCapacity);
+  if (Count = 0) or (Count >= PathCapacity) then
+    Exit('');
+  SetLength(ExePath, Count);
+  Result := ExtractFilePath(ExePath) + 'harfbuzz.dll';
+end;
 
 constructor TGpBrowser.Create(const ALoader: TGpLoader = nil;
-  AWidthCss: Double = 1024; AHeightCss: Double = 768);
+  AWidthCss: Double = 1024; AHeightCss: Double = 768;
+  ATextShaping: TGpBrowserTextShaping = gpTextHarfBuzz);
 var
   Ctx: TGpBrowser;
 begin
@@ -180,6 +201,31 @@ begin
   var TextEngine := TGpTextEngine.Shared;
   if not TextEngine.HasSink then
     TextEngine.Sink := TGpWinGdiFontSink.Create;
+  var Fonts := TGpPositionedFontOverride.Some(nil);
+  FTextShaping := gpTextGdi;
+  if ATextShaping = gpTextHarfBuzz then
+  begin
+    var DllPath := HarfBuzzApplicationDll;
+    var Loaded := TGpHarfBuzz.Load(DllPath);
+    if not Loaded.IsError then
+    begin
+      Fonts := TGpPositionedFontOverride.Some(TGpHarfBuzz.InstalledFontLookup(Loaded.Value));
+      FTextShaping := gpTextHarfBuzz;
+    end
+    else
+    begin
+      var Failure := Loaded.Error;
+      case Failure.Code of
+        gpHbDllNotFound:
+          FTextShapingFallbackReason := 'HarfBuzz DLL not found: ' + DllPath;
+        gpHbLoadFailed:
+          FTextShapingFallbackReason := Format('HarfBuzz DLL could not be loaded: %s (Win32 error %d)',
+            [DllPath, Failure.NativeCode]);
+      else
+        FTextShapingFallbackReason := 'HarfBuzz DLL rejected: ' + Failure.Message;
+      end;
+    end;
+  end;
   Ctx := Self;
   FEnableJavaScript := True;
   FAllowLocalFileAccess := True;
@@ -196,7 +242,7 @@ begin
     FOwnLoader := True;
     ApplyFileAccessPolicy; // drive roots for file: URLs (53 fix)
   end;
-  FContext := TGpBrowsingContext.Create(FLoader);
+  FContext := TGpBrowsingContext.Create(FLoader, Fonts);
   FContext.ProgressCallback := procedure(AContext: TGpBrowsingContext;
     ADocument: TGpDocument; APhase: TGpLoadPhase;
     ABytesDone, ABytesTotal: Int64)
@@ -210,7 +256,7 @@ begin
         Ctx.FOnConsole(ALevel, AMessage);
     end;
   FHost.InstallOn(FContext);
-  FViewport := TGpViewport.Create(AWidthCss, AHeightCss);
+  FViewport := TGpViewport.Create(AWidthCss, AHeightCss, Fonts);
   FViewport.BeforeLayout := FContext.RefreshSvgResources;
   FViewport.OnScroll := RequestRepaint;
   FContext.OnDocumentChange := FollowDocument;

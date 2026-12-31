@@ -39,12 +39,14 @@ type
       TGpResult<IGpHarfBuzzLibrary, TGpHarfBuzzError>; static;
     class function OpenFace(const ALibrary: IGpHarfBuzzLibrary; const ABytes: TBytes;
       AFaceIndex: UInt32): TGpResult<IGpHarfBuzzFace, TGpHarfBuzzError>; static;
+    class function InstalledFontLookup(const ALibrary: IGpHarfBuzzLibrary): TGpPositionedFontLookup; static;
   end;
 
 implementation
 
 uses
-  System.Character, System.Math, System.Generics.Collections, Winapi.Windows, Gp.Types, Gp.Unicode;
+  System.Character, System.Math, System.Generics.Collections, Winapi.Windows, Winapi.D2D1,
+  Gp.Types, Gp.Unicode, Gp.Text.WinFontFiles;
 
 type
   TGpHarfBuzzLibrary = class(TInterfacedObject, IGpHarfBuzzLibrary)
@@ -54,6 +56,20 @@ type
   public
     destructor Destroy; override;
     function Api: TGpHarfBuzzApi;
+  end;
+
+  IGpInstalledFontLookup = interface
+    function Find(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper;
+  end;
+
+  TGpInstalledFontLookup = class(TInterfacedObject, IGpInstalledFontLookup)
+  private
+    FLibrary: IGpHarfBuzzLibrary;
+    FFaces: TDictionary<string, IGpPositionedTextShaper>;
+  public
+    constructor Create(const ALibrary: IGpHarfBuzzLibrary);
+    destructor Destroy; override;
+    function Find(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper;
   end;
 
   TGpHarfBuzzFace = class(TInterfacedObject, IGpPositionedFontFace, IGpPositionedTextShaper,
@@ -373,6 +389,63 @@ begin
   finally
     Functions.FontDestroy(Font);
   end;
+end;
+
+constructor TGpInstalledFontLookup.Create(const ALibrary: IGpHarfBuzzLibrary);
+begin
+  inherited Create;
+  FLibrary := ALibrary;
+  FFaces := TDictionary<string, IGpPositionedTextShaper>.Create;
+end;
+
+destructor TGpInstalledFontLookup.Destroy;
+begin
+  FFaces.Free;
+  inherited Destroy;
+end;
+
+function TGpInstalledFontLookup.Find(const AFamily: string;
+  const ARequest: TGpFontRequest): IGpPositionedTextShaper;
+const
+  Styles: array[TGpFontStyleKind] of DWRITE_FONT_STYLE =
+    (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_OBLIQUE);
+  StretchPct: array[1..9] of Double = (50, 62.5, 75, 87.5, 100, 112.5, 125, 150, 200);
+  CacheLimit = 32;
+begin
+  var Stretch := Ord(DWRITE_FONT_STRETCH_NORMAL);
+  for var I := Low(StretchPct) to High(StretchPct) do
+    if Abs(StretchPct[I] - ARequest.StretchPct) < Abs(StretchPct[Stretch] - ARequest.StretchPct) then
+      Stretch := I;
+  var Weight := EnsureRange(ARequest.Weight, 1, 999);
+  var Style := Styles[ARequest.Style];
+  var Key := UpperCase(AFamily) + #0 + IntToStr(Weight) + ':' + IntToStr(Stretch) + ':' + IntToStr(Ord(Style));
+  if FFaces.TryGetValue(Key, Result) then
+    Exit;
+  Result := nil;
+  var FileResult := TGpWinFontFiles.ResolveInstalled(AFamily, DWRITE_FONT_WEIGHT(Weight),
+    DWRITE_FONT_STRETCH(Stretch), Style);
+  if not FileResult.IsError then
+  begin
+    var Data := FileResult.Value;
+    var Face := TGpHarfBuzz.OpenFace(FLibrary, Data.Bytes, Data.FaceIndex);
+    if not Face.IsError then
+      Supports(Face.Value, IGpPositionedTextShaper, Result);
+  end;
+  if FFaces.Count = CacheLimit then
+    FFaces.Clear;
+  FFaces.Add(Key, Result);
+end;
+
+class function TGpHarfBuzz.InstalledFontLookup(const ALibrary: IGpHarfBuzzLibrary): TGpPositionedFontLookup;
+begin
+  if ALibrary = nil then
+    Exit(nil);
+  var Lookup: IGpInstalledFontLookup := TGpInstalledFontLookup.Create(ALibrary);
+  Result :=
+    function(const AFamily: string; const ARequest: TGpFontRequest): IGpPositionedTextShaper
+    begin
+      Result := Lookup.Find(AFamily, ARequest);
+    end;
 end;
 
 class function TGpHarfBuzz.Load(const ADllPath: string):
