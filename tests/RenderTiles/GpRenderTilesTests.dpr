@@ -1,0 +1,312 @@
+{ This Source Code Form is subject to the terms of the Mozilla Public }
+{ License, v. 2.0. If a copy of the MPL was not distributed with this }
+{ file, You can obtain one at https://mozilla.org/MPL/2.0/. }
+
+program GpRenderTilesTests;
+
+{$APPTYPE CONSOLE}
+{$ZEROBASEDSTRINGS OFF}
+{$HIGHCHARUNICODE ON}
+{$INLINE ON}
+
+uses
+  System.SysUtils, System.Diagnostics, System.IOUtils,
+  Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
+  Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
+  Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
+  Gp.EventLoop in '..\..\src\Gp.Base\Gp.EventLoop.pas',
+  Gp.Events in '..\..\src\Gp.Events\Gp.Events.pas',
+  Gp.Idna in '..\..\src\Gp.Base\Gp.Idna.pas',
+  Gp.IdnaTables in '..\..\src\Gp.Base\Gp.IdnaTables.pas',
+  Gp.Punycode in '..\..\src\Gp.Base\Gp.Punycode.pas',
+  Gp.TextEncoding in '..\..\src\Gp.Base\Gp.TextEncoding.pas',
+  Gp.Types in '..\..\src\Gp.Base\Gp.Types.pas',
+  Gp.Utf8 in '..\..\src\Gp.Base\Gp.Utf8.pas',
+  Gp.Utf16 in '..\..\src\Gp.Base\Gp.Utf16.pas',
+  Gp.Unicode in '..\..\src\Gp.Base\Gp.Unicode.pas',
+  Gp.UnicodeTables in '..\..\src\Gp.Base\Gp.UnicodeTables.pas',
+  Gp.Url in '..\..\src\Gp.Url\Gp.Url.pas',
+  Gp.Html.Tokenizer in '..\..\src\Gp.Html\Gp.Html.Tokenizer.pas',
+  Gp.Html.Entities in '..\..\src\Gp.Html\Gp.Html.Entities.pas',
+  Gp.Html.TreeBuilder in '..\..\src\Gp.Html\Gp.Html.TreeBuilder.pas',
+  Gp.Dom in '..\..\src\Gp.Dom\Gp.Dom.pas',
+  Gp.Dom.Markup in '..\..\src\Gp.Dom\Gp.Dom.Markup.pas',
+  Gp.Dom.HtmlElements in '..\..\src\Gp.Dom\Gp.Dom.HtmlElements.pas',
+  Gp.Css in '..\..\src\Gp.Css\Gp.Css.pas',
+  Gp.Cssom in '..\..\src\Gp.Css\Gp.Cssom.pas',
+  Gp.CssTypedOM in '..\..\src\Gp.Css\Gp.CssTypedOM.pas',
+  Gp.Style in '..\..\src\Gp.Style\Gp.Style.pas',
+  Gp.Net in '..\..\src\Gp.Net\Gp.Net.pas',
+  Gp.Net.Sink.HttpClient in '..\..\src\Gp.Net\Gp.Net.Sink.HttpClient.pas',
+  Gp.Stream in '..\..\src\Gp.Base\Gp.Stream.pas',
+  Gp.MimeType in '..\..\src\Gp.Base\Gp.MimeType.pas',
+  Gp.Task in '..\..\src\Gp.Base\Gp.Task.pas',
+  Gp.Loader in '..\..\src\Gp.Net\Gp.Loader.pas',
+  Gp.Svg.Resource in '..\..\src\Gp.Web\Gp.Svg.Resource.pas',
+  Gp.BrowsingContext in '..\..\src\Gp.Web\Gp.BrowsingContext.pas',
+  Gp.Js in '..\..\src\Gp.Js\Gp.Js.pas',
+  Gp.Js.Value in '..\..\src\Gp.Js\Gp.Js.Value.pas',
+  Gp.Js.Parser in '..\..\src\Gp.Js\Gp.Js.Parser.pas',
+  Gp.Js.GC in '..\..\src\Gp.Js\Gp.Js.GC.pas',
+  Gp.Js.RegExp in '..\..\src\Gp.Js\Gp.Js.RegExp.pas',
+  Gp.Js.Objects in '..\..\src\Gp.Js\Gp.Js.Objects.pas',
+  Gp.Js.Scope in '..\..\src\Gp.Js\Gp.Js.Scope.pas',
+  Gp.Js.Realm in '..\..\src\Gp.Js\Gp.Js.Realm.pas',
+  Gp.Js.Environment in '..\..\src\Gp.Js\Gp.Js.Environment.pas',
+  Gp.Js.Functions in '..\..\src\Gp.Js\Gp.Js.Functions.pas',
+  Gp.Js.Promise in '..\..\src\Gp.Js\Gp.Js.Promise.pas',
+  Gp.Js.Evaluator in '..\..\src\Gp.Js\Gp.Js.Evaluator.pas',
+  Gp.Js.Builtins in '..\..\src\Gp.Js\Gp.Js.Builtins.pas',
+  Gp.Js.DomBindings in '..\..\src\Gp.Js\Gp.Js.DomBindings.pas',
+  Gp.Text in '..\..\src\Gp.Text\Gp.Text.pas',
+  Gp.Svg.Geometry in '..\..\src\Gp.Layout\Gp.Svg.Geometry.pas',
+  Gp.Svg.BoxGeometry in '..\..\src\Gp.Layout\Gp.Svg.BoxGeometry.pas',
+  Gp.Svg.Text in '..\..\src\Gp.Layout\Gp.Svg.Text.pas',
+  Gp.Svg.Layout in '..\..\src\Gp.Layout\Gp.Svg.Layout.pas',
+  Gp.Svg.Clip in '..\..\src\Gp.Layout\Gp.Svg.Clip.pas',
+  Gp.Layout in '..\..\src\Gp.Layout\Gp.Layout.pas',
+  Gp.Viewport in '..\..\src\Gp.Layout\Gp.Viewport.pas',
+  Gp.Geometry in '..\..\src\Gp.Layout\Gp.Geometry.pas',
+  Gp.Window in '..\..\src\Gp.Web\Gp.Window.pas',
+  Gp.Svg.Paint in '..\..\src\Gp.Render\Gp.Svg.Paint.pas',
+  Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
+  Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
+  Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
+  Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
+  Gp.RendererSoft in '..\..\src\Gp.RendererSoft\Gp.RendererSoft.pas',
+  Gp.PngImage in '..\..\src\Gp.RendererSoft\Gp.PngImage.pas',
+  Gp.Browser in '..\..\src\Gp.Web\Gp.Browser.pas';
+
+type
+  TExpectedPixel = reference to function(X, Y: Integer): TGpRgba;
+
+const
+  Transparent: TGpRgba = (R: 0; G: 0; B: 0; A: 0);
+  HalfRed: TGpRgba = (R: 255; G: 0; B: 0; A: 128);
+  HalfBlue: TGpRgba = (R: 0; G: 0; B: 255; A: 128);
+  BlueOverRed: TGpRgba = (R: 85; G: 0; B: 170; A: 191);
+  RedOverBlue: TGpRgba = (R: 170; G: 0; B: 85; A: 191);
+
+procedure Check(Condition: Boolean; const AName: string);
+begin
+  if not Condition then
+    raise Exception.Create(AName);
+end;
+
+function RgbaText(const AColor: TGpRgba): string;
+begin
+  Result := Format('(%d,%d,%d,%d)', [AColor.R, AColor.G, AColor.B, AColor.A]);
+end;
+
+procedure ReportTime(const AName: string; const ATimer: TStopwatch;
+  const AIterations: Integer);
+begin
+  Writeln(Format('TIME %s: %.3f us/call (%d calls)',
+    [AName, ATimer.ElapsedTicks * (1000000.0 / TStopwatch.Frequency) / AIterations,
+     AIterations], TFormatSettings.Invariant));
+end;
+
+procedure CheckReplay(const AName: string; const AList: TGpDisplayList;
+  AWidth, AHeight: Integer; const AClear: TGpRgba; const AExpected: TExpectedPixel);
+const
+  Iterations = 32;
+begin
+  var Canvas := TGpRendererSoft.Render(AList, AWidth, AHeight, AClear);
+  var Timer := TStopwatch.StartNew;
+  for var I := 1 to Iterations do
+    Canvas := TGpRendererSoft.Render(AList, AWidth, AHeight, AClear);
+  Timer.Stop;
+  ReportTime(AName + ' software replay', Timer, Iterations);
+
+  Check((Canvas.Width = AWidth) and (Canvas.Height = AHeight), AName + ' dimensions');
+  for var Y := 0 to AHeight - 1 do
+    for var X := 0 to AWidth - 1 do
+    begin
+      var Actual := Canvas.Pixel(X, Y);
+      var Expected := AExpected(X, Y);
+      if (Actual.R <> Expected.R) or (Actual.G <> Expected.G) or
+         (Actual.B <> Expected.B) or (Actual.A <> Expected.A) then
+        Check(False, Format('%s pixel (%d,%d): expected %s, got %s',
+          [AName, X, Y, RgbaText(Expected), RgbaText(Actual)]));
+    end;
+end;
+
+function Fill(const AColor: string; X, Y, AWidth, AHeight: Double): TGpRenderItem;
+begin
+  Result := TGpRenderItem.CreateBackground(gpBoxBlock,
+    TGpLayoutRect.Create(X, Y, AWidth, AHeight), '', AColor);
+end;
+
+function Clip(X, Y, AWidth, AHeight: Double): TGpRenderItem;
+begin
+  Result := TGpRenderItem.CreateClip(TGpLayoutRect.Create(X, Y, AWidth, AHeight));
+end;
+
+procedure TestBrowser;
+const
+  Iterations = 32;
+  ExpectedList =
+    'clip 0,0,33,33'#10 +
+    'boxrect html 0,0,33,30'#10 +
+    'boxrect body 0,0,33,30'#10 +
+    'boxrect div 0,0,30,30'#10 +
+    'clip 0,0,30,30'#10 +
+    'boxrect div 2,2,20,19'#10 +
+    'background div 2,2,20,19 #ff000080'#10 +
+    'boxrect div 14,14,18,18'#10 +
+    'background div 14,14,18,18 #0000ff80'#10 +
+    'clip-end'#10 +
+    'clip-end';
+var
+  List: TGpDisplayList;
+begin
+  var Browser := TGpBrowser.Create(nil, 33, 33);
+  try
+    Check(Browser.LoadHTML(TFile.ReadAllText('overlap.html', TEncoding.UTF8)),
+      'load overlap.html');
+    List := Browser.BuildDisplayList;
+    var Timer := TStopwatch.StartNew;
+    for var I := 1 to Iterations do
+      List := Browser.BuildDisplayList;
+    Timer.Stop;
+    ReportTime('browser BuildDisplayList', Timer, Iterations);
+
+    var Dump := TGpRender.Dump(List);
+    Check(Dump = ExpectedList, 'browser display-list sequence:' + sLineBreak + Dump);
+    CheckReplay('browser overlap 33x33', List, 33, 33, Transparent,
+      function(X, Y: Integer): TGpRgba
+      begin
+        var InRed := (X >= 2) and (X < 22) and (Y >= 2) and (Y < 21);
+        var InBlue := (X >= 14) and (X < 30) and (Y >= 14) and (Y < 30);
+        if InRed and InBlue then
+          Exit(BlueOverRed);
+        if InBlue then
+          Exit(HalfBlue);
+        if InRed then
+          Exit(HalfRed);
+        Result := Transparent;
+      end);
+  finally
+    Browser.Free;
+  end;
+end;
+
+procedure TestClear;
+const
+  ClearColor: TGpRgba = (R: 12; G: 34; B: 56; A: 78);
+begin
+  CheckReplay('clear only 1x1', Default(TGpDisplayList), 1, 1, ClearColor,
+    function(X, Y: Integer): TGpRgba
+    begin
+      Result := ClearColor;
+    end);
+end;
+
+procedure TestFractionalEdges;
+begin
+  CheckReplay('fractional edges 33x33',
+    TGpDisplayList.FromItems([Fill('#ff0000', 15.5, 15.5, 2, 2)]),
+    33, 33, Transparent,
+    function(X, Y: Integer): TGpRgba
+    begin
+      if (X < 15) or (X > 17) or (Y < 15) or (Y > 17) then
+        Exit(Transparent);
+      if (X = 16) and (Y = 16) then
+        Exit(TGpRgba.Create(255, 0, 0));
+      if (X = 16) or (Y = 16) then
+        Exit(HalfRed);
+      Result := TGpRgba.Create(255, 0, 0, 64);
+    end);
+end;
+
+procedure TestNegativeOrigin;
+begin
+  CheckReplay('negative origin 15x1',
+    TGpDisplayList.FromItems([Fill('#ff0000', -2, -1, 3, 2)]),
+    15, 1, Transparent,
+    function(X, Y: Integer): TGpRgba
+    begin
+      if X = 0 then
+        Exit(TGpRgba.Create(255, 0, 0));
+      Result := Transparent;
+    end);
+end;
+
+procedure TestEmptyClips;
+begin
+  CheckReplay('empty clips 16x16', TGpDisplayList.FromItems([
+    Clip(4, 0, 0, 16), Fill('#ff0000', 0, 0, 16, 16), TGpRenderItem.CreateClipEnd,
+    Clip(0, 0, 8, 16),
+      Clip(8, 0, 8, 16), Fill('#ffffff', 0, 0, 16, 16), TGpRenderItem.CreateClipEnd,
+      Fill('#00ff00', 0, 0, 16, 1),
+    TGpRenderItem.CreateClipEnd,
+    Fill('#0000ff', 15, 15, 1, 1)]), 16, 16, Transparent,
+    function(X, Y: Integer): TGpRgba
+    begin
+      if (X < 8) and (Y = 0) then
+        Exit(TGpRgba.Create(0, 255, 0));
+      if (X = 15) and (Y = 15) then
+        Exit(TGpRgba.Create(0, 0, 255));
+      Result := Transparent;
+    end);
+end;
+
+procedure TestOverlap(AWidth, AHeight: Integer; AReverse: Boolean = False);
+var
+  List: TGpDisplayList;
+  Overlap: TGpRgba;
+  Name: string;
+begin
+  var Red := Fill('#ff000080', 0, 0, 32, 33);
+  var Blue := Fill('#0000ff80', 0, 0, 33, 32);
+  Name := Format('overlap %dx%d', [AWidth, AHeight]);
+  if AReverse then
+  begin
+    List := TGpDisplayList.FromItems([Blue, Red]);
+    Overlap := RedOverBlue;
+    Name := Name + ' reversed';
+  end
+  else
+  begin
+    List := TGpDisplayList.FromItems([Red, Blue]);
+    Overlap := BlueOverRed;
+  end;
+  CheckReplay(Name, List, AWidth, AHeight, Transparent,
+    function(X, Y: Integer): TGpRgba
+    begin
+      if (X < 32) and (Y < 32) then
+        Exit(Overlap);
+      if Y < 32 then
+        Exit(HalfBlue);
+      if X < 32 then
+        Exit(HalfRed);
+      Result := Transparent;
+    end);
+end;
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+  try
+    TestBrowser;
+    TestClear;
+    TestFractionalEdges;
+    TestNegativeOrigin;
+    TestEmptyClips;
+    TestOverlap(1, 1);
+    TestOverlap(15, 17);
+    TestOverlap(16, 16);
+    TestOverlap(17, 15);
+    TestOverlap(33, 33);
+    TestOverlap(33, 33, True);
+    Writeln('GpRenderTilesTests PASS');
+  except
+    on E: Exception do
+    begin
+      Writeln('FAIL ', E.Message);
+      ExitCode := 1;
+    end;
+  end;
+  if ExitCode <> 0 then
+    Halt(1);
+end.

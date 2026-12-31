@@ -1,6 +1,6 @@
 # Guppy GPU rendering implementation plan
 
-Status: **proposed, no steps implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
+Status: **A1 implemented; first-pixels milestone in progress**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
 
 ## Execution rules
 
@@ -13,7 +13,8 @@ Status: **proposed, no steps implemented**. The [architecture](RENDERING.md) def
 
 | Step | Deliverable | Required evidence |
 | --- | --- | --- |
-| A1 | `tests/RenderTiles`: capture a small HTML fixture through `TGpBrowser.BuildDisplayList` plus hand-built lists. Record software pixels and timings. | Assert the actual item sequence. Cover clear-only, fractional edges, negative origin, empty clips, overlapping alpha and 1, 15, 16, 17 and 33 pixel dimensions. |
+| A1 (implemented) | [`tests/RenderTiles`](../tests/RenderTiles/README.md): capture a small HTML fixture through `TGpBrowser.BuildDisplayList` plus hand-built lists. Record software pixels and timings. | Assert the actual item sequence. Cover clear-only, fractional edges, negative origin, empty clips, overlapping alpha and 1, 15, 16, 17 and 33 pixel dimensions. |
+| A1.1 | Resolve the SVG codec findings that block a clean renderer verification run: FMX `TGpSvgBitmapCodec.SaveToFile` and `SaveToStream`, and VCL `TGpSvgGraphic.GetSupportsPartialTransparency`. Check each override against the codec contract and baseline intentional constant returns. | `tools/run-tests.ps1 -Filter '*Render*'` exits 0 with repository checks enabled. A1 verification passed all 30 renderer runs and four package builds; `check-stubs.ps1` flagged these three existing overrides. |
 | A2 | `Gp.Render.Scene`: immutable snapshot, supported-item classifier, solid fills and rectangular clips. | Mutate source arrays after capture. Replay must be unchanged. Unsupported items select whole-frame fallback; malformed stacks return a diagnostic. |
 | A3 | `Gp.Render.Tiles`: checked count/scan/scatter and scalar interpretation of the encoded batch. | Compare every tile's ordered indices to brute-force intersection on seeded random scenes. Compare pixels to direct CPU replay. Force an allocation cap and verify no truncation. |
 | A4 | Pin a wgpu-native Win64 release, matching WebGPU headers and build options. Document provenance, licenses, redistribution, hashes and minimum driver assumptions in [dependencies](DEPENDENCIES.md). Add a dynamic loader and a minimal Delphi C binding. | Check record sizes, field offsets, enum widths, callbacks and calling conventions against the pinned headers with a test-only C probe. Missing DLL/export and failed adapter creation leave software usable. |

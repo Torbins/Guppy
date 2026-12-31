@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RenderTiles overlap</title>
+<style>
+  html, body { margin: 0; }
+  #clip { position: relative; width: 30px; height: 30px; overflow: clip; }
+  #clip div { position: absolute; }
+  #back { left: 2px; top: 2px; width: 20px; height: 19px; background-color: #ff000080; }
+  #front { left: 14px; top: 14px; width: 18px; height: 18px; background-color: #0000ff80; }
+</style>
+<div id="clip"><div id="back"></div><div id="front"></div></div>
