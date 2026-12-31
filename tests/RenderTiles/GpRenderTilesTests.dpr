@@ -75,6 +75,7 @@ uses
   Gp.Render.Tiles in '..\..\src\Gp.Render\Gp.Render.Tiles.pas',
   Gp.Wgpu.Api in '..\..\src\Gp.RendererWgpu\Gp.Wgpu.Api.pas',
   Gp.Wgpu in '..\..\src\Gp.RendererWgpu\Gp.Wgpu.pas',
+  Gp.Wgpu.Compute in '..\..\src\Gp.RendererWgpu\Gp.Wgpu.Compute.pas',
   Gp.Wgpu.Tests in 'Gp.Wgpu.Tests.pas',
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',

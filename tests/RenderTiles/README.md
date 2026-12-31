@@ -71,10 +71,10 @@ Budget tests force whole-batch rejection and verify complete tile lists at the
 exact byte budget. The suite also tests a per-tile work cap, a separate
 scalar output cap and a draw that would collapse when narrowed to `f32`.
 
-## A4 Win64 WebGPU ABI and adapter
+## A4/A5 Win64 WebGPU ABI, adapter and compute
 
 The default test covers missing DLLs and exports without installing wgpu-native.
-It reports the native ABI and adapter checks as skipped. For required mode,
+It reports the native ABI, adapter and compute checks as skipped. For required mode,
 extract the [pinned release](../../docs/DEPENDENCIES.md#optional-wgpu-native-a4)
 and run from an x64 Visual Studio Developer PowerShell with `dcc64` on `PATH`:
 
@@ -87,5 +87,20 @@ and runs the Delphi tests under the default allocator and both SafeMM modes.
 It prints the driver inventory, selected adapter/backend and compute limits.
 Missing files, ABI mismatches, or no D3D12 or Vulkan adapter fail required
 mode. The negative adapter test requests Metal on Win64 and checks the
-native unavailable status before painting again with software. No device or
-shader is created by the probe.
+native unavailable status before painting again with software.
+
+The Delphi compute test dispatches `readback-pattern-v1`
+([WGSL](../../src/Gp.RendererWgpu/shaders/readback-pattern.wgsl)) into a
+17 × 19 RGBA8 storage texture. It checks all 4,864 bytes of the copied
+buffer, including zero padding in every 256-byte row. It also verifies a
+native validation message for invalid WGSL, cancellation, a zero deadline,
+destruction with a map pending, and four successful device re-creations.
+
+`TGpWgpuReadback.Start`, `Finish`, `Cancel` and destruction run on one render
+thread. The job holds the adapter and DLL. `Finish` polls until the map
+callback completes, then copies the bytes before unmapping. `Cancel` aborts
+the map; it does not retract submitted GPU work. The pinned DLL can wait for
+submitted work on device release, so the `Finish` deadline does not bound
+teardown. The pinned DLL also treats some native submit and poll failures
+as fatal; the Delphi error results cover failures exposed through the
+native callbacks and validation scopes.

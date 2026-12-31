@@ -8,7 +8,9 @@
 #define WIDTH(T) sizeof(T)
 #define FIELD(T, F) offsetof(T, F)
 
-static const size_t layout[] = {
+__declspec(dllexport) size_t __cdecl gpWgpuAbiValue(size_t index)
+{
+    const size_t layout[] = {
     WIDTH(WGPUInstance), WIDTH(WGPUAdapter), WIDTH(WGPUSurface), WIDTH(WGPUBool),
     WIDTH(WGPUSType), WIDTH(WGPUBackendType), WIDTH(WGPUFeatureLevel),
     WIDTH(WGPUPowerPreference), WIDTH(WGPUAdapterType), WIDTH(WGPUCallbackMode),
@@ -51,17 +53,53 @@ static const size_t layout[] = {
     FIELD(WGPULimits, maxColorAttachmentBytesPerSample), FIELD(WGPULimits, maxComputeWorkgroupStorageSize),
     FIELD(WGPULimits, maxComputeInvocationsPerWorkgroup), FIELD(WGPULimits, maxComputeWorkgroupSizeX),
     FIELD(WGPULimits, maxComputeWorkgroupSizeY), FIELD(WGPULimits, maxComputeWorkgroupSizeZ),
-    FIELD(WGPULimits, maxComputeWorkgroupsPerDimension), FIELD(WGPULimits, maxImmediateSize)
-};
+    FIELD(WGPULimits, maxComputeWorkgroupsPerDimension), FIELD(WGPULimits, maxImmediateSize),
+
+    WGPURequestDeviceStatus_Success, WGPUPopErrorScopeStatus_Success,
+    WGPUErrorFilter_Validation, WGPUErrorFilter_OutOfMemory,
+    WGPUErrorType_NoError, WGPUErrorType_Validation, WGPUMapAsyncStatus_Success, WGPUMapAsyncStatus_Aborted,
+    WGPUMapMode_Read, WGPUSType_ShaderSourceWGSL, WGPUTextureAspect_All, WGPUTextureDimension_2D,
+    WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_CopySrc, WGPUTextureUsage_StorageBinding,
+    WGPUBufferUsage_MapRead, WGPUBufferUsage_CopyDst,
+    WIDTH(WGPUMapMode), WIDTH(WGPUTextureUsage), WIDTH(WGPUBufferUsage),
+    WIDTH(WGPURequestDeviceCallbackInfo), FIELD(WGPURequestDeviceCallbackInfo, callback),
+    FIELD(WGPURequestDeviceCallbackInfo, userdata1), FIELD(WGPURequestDeviceCallbackInfo, userdata2),
+    WIDTH(WGPUPopErrorScopeCallbackInfo), FIELD(WGPUPopErrorScopeCallbackInfo, callback),
+    FIELD(WGPUPopErrorScopeCallbackInfo, userdata1), FIELD(WGPUPopErrorScopeCallbackInfo, userdata2),
+    WIDTH(WGPUBufferMapCallbackInfo), FIELD(WGPUBufferMapCallbackInfo, callback),
+    FIELD(WGPUBufferMapCallbackInfo, userdata1), FIELD(WGPUBufferMapCallbackInfo, userdata2),
+    WIDTH(WGPUDeviceLostCallbackInfo), FIELD(WGPUDeviceLostCallbackInfo, callback),
+    FIELD(WGPUDeviceLostCallbackInfo, userdata1),
+    WIDTH(WGPUUncapturedErrorCallbackInfo), FIELD(WGPUUncapturedErrorCallbackInfo, callback),
+    FIELD(WGPUUncapturedErrorCallbackInfo, userdata1),
+    WIDTH(WGPUDeviceDescriptor), FIELD(WGPUDeviceDescriptor, requiredFeatureCount),
+    FIELD(WGPUDeviceDescriptor, requiredLimits), FIELD(WGPUDeviceDescriptor, defaultQueue),
+    FIELD(WGPUDeviceDescriptor, deviceLostCallbackInfo), FIELD(WGPUDeviceDescriptor, uncapturedErrorCallbackInfo),
+    WIDTH(WGPUShaderSourceWGSL), FIELD(WGPUShaderSourceWGSL, code), WIDTH(WGPUShaderModuleDescriptor),
+    WIDTH(WGPUComputePipelineDescriptor), FIELD(WGPUComputePipelineDescriptor, layout),
+    FIELD(WGPUComputePipelineDescriptor, compute), WIDTH(WGPUComputeState),
+    FIELD(WGPUComputeState, module), FIELD(WGPUComputeState, entryPoint),
+    WIDTH(WGPUExtent3D), WIDTH(WGPUTextureDescriptor), FIELD(WGPUTextureDescriptor, usage),
+    FIELD(WGPUTextureDescriptor, dimension), FIELD(WGPUTextureDescriptor, size),
+    FIELD(WGPUTextureDescriptor, format), FIELD(WGPUTextureDescriptor, viewFormats),
+    WIDTH(WGPUBufferDescriptor), FIELD(WGPUBufferDescriptor, usage), FIELD(WGPUBufferDescriptor, size),
+    FIELD(WGPUBufferDescriptor, mappedAtCreation),
+    WIDTH(WGPUBindGroupEntry), FIELD(WGPUBindGroupEntry, binding), FIELD(WGPUBindGroupEntry, textureView),
+    WIDTH(WGPUBindGroupDescriptor), FIELD(WGPUBindGroupDescriptor, layout),
+    FIELD(WGPUBindGroupDescriptor, entryCount), FIELD(WGPUBindGroupDescriptor, entries),
+    WIDTH(WGPUTexelCopyTextureInfo), FIELD(WGPUTexelCopyTextureInfo, mipLevel),
+    FIELD(WGPUTexelCopyTextureInfo, origin), FIELD(WGPUTexelCopyTextureInfo, aspect),
+    WIDTH(WGPUTexelCopyBufferInfo), FIELD(WGPUTexelCopyBufferInfo, buffer),
+    WIDTH(WGPUTexelCopyBufferLayout), FIELD(WGPUTexelCopyBufferLayout, bytesPerRow),
+    FIELD(WGPUTexelCopyBufferLayout, rowsPerImage)
+    };
+    const size_t count = sizeof(layout) / sizeof(layout[0]);
+    return index < count ? layout[index] : count;
+}
 
 __declspec(dllexport) size_t __cdecl gpWgpuAbiCount(void)
 {
-    return sizeof(layout) / sizeof(layout[0]);
-}
-
-__declspec(dllexport) size_t __cdecl gpWgpuAbiValue(size_t index)
-{
-    return layout[index];
+    return gpWgpuAbiValue(SIZE_MAX);
 }
 
 /* Exercise aggregate arguments and return, both userdata slots and a length-based string. */

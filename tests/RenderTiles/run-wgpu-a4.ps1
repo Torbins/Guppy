@@ -49,7 +49,12 @@ try {
   Get-ChildItem (Join-Path $run 'bin') -Filter 'GpRenderTilesTests*.out.txt' |
     ForEach-Object {
       Write-Host $_.Name
-      Get-Content $_.FullName | Where-Object { $_ -match '^(WGPU|FAIL|SKIP)' } | Write-Host
+       $lines = Get-Content $_.FullName
+       if ($lines -match '^FAIL') {
+         $lines | Write-Host
+       } else {
+         $lines | Where-Object { $_ -match '^(WGPU|SKIP)' } | Write-Host
+       }
     }
   exit $status
 } finally {

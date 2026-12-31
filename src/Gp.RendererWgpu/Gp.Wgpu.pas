@@ -18,12 +18,25 @@ type
   TGpWgpuIssue = (gpWgpuInvalidPath, gpWgpuDllNotFound, gpWgpuLoadFailed,
     gpWgpuMissingExport, gpWgpuWrongVersion, gpWgpuInvalidBackend, gpWgpuInstanceFailed,
     gpWgpuAdapterUnavailable, gpWgpuAdapterFailed, gpWgpuAdapterInfoFailed,
-    gpWgpuAdapterLimitsFailed);
+    gpWgpuAdapterLimitsFailed, gpWgpuDeviceFailed, gpWgpuDeviceLost, gpWgpuUncapturedError,
+    gpWgpuValidationFailed, gpWgpuOutOfMemory, gpWgpuInvalidTarget, gpWgpuComputeFailed,
+    gpWgpuReadbackFailed, gpWgpuReadbackCancelled, gpWgpuReadbackTimedOut, gpWgpuReadbackClosed);
 
   TGpWgpuError = record
     Code: TGpWgpuIssue;
     NativeCode: UInt32;
     Message: string;
+    class function Create(ACode: TGpWgpuIssue; const AMessage: string;
+      ANativeCode: UInt32 = 0): TGpWgpuError; static;
+  end;
+
+  TGpWgpuCallbackMessage = record
+  strict private
+    FLength: NativeUInt;
+    FBytes: array[0..1023] of AnsiChar;
+  public
+    procedure Capture(const AView: TWGPUStringView);
+    function Text: string;
   end;
 
   TGpWgpuAdapterDetails = record
@@ -39,6 +52,7 @@ type
   end;
 
   IGpWgpuAdapter = interface
+    function Api: TGpWgpuApi;
     function Handle: TWGPUAdapter;
     function Instance: TWGPUInstance;
     function Details: TGpWgpuAdapterDetails;
@@ -78,6 +92,7 @@ type
     FDetails: TGpWgpuAdapterDetails;
   public
     destructor Destroy; override;
+    function Api: TGpWgpuApi;
     function Handle: TWGPUAdapter;
     function Instance: TWGPUInstance;
     function Details: TGpWgpuAdapterDetails;
@@ -88,11 +103,11 @@ type
     Called: Boolean;
     Status: TWGPURequestAdapterStatus;
     Adapter: TWGPUAdapter;
-    MessageLength: NativeUInt;
-    MessageBytes: array[0..1023] of AnsiChar;
+    Message: TGpWgpuCallbackMessage;
   end;
 
-function Failure(ACode: TGpWgpuIssue; const AMessage: string; ANativeCode: UInt32 = 0): TGpWgpuError;
+class function TGpWgpuError.Create(ACode: TGpWgpuIssue; const AMessage: string;
+  ANativeCode: UInt32): TGpWgpuError;
 begin
   Result.Code := ACode;
   Result.NativeCode := ANativeCode;
@@ -133,7 +148,7 @@ var
 
 begin
   if not IsAbsoluteLocalPath(ADllPath) then
-    Exit(TLoadResult.Err(Failure(gpWgpuInvalidPath, 'Expected an absolute local DLL path')));
+    Exit(TLoadResult.Err(TGpWgpuError.Create(gpWgpuInvalidPath, 'Expected an absolute local DLL path')));
   Module := LoadLibraryExW(PChar(ADllPath), 0, SearchDllLoadDir or SearchSystem32);
   if Module = 0 then
   begin
@@ -141,8 +156,8 @@ begin
     if ((NativeCode = ERROR_FILE_NOT_FOUND) or (NativeCode = ERROR_PATH_NOT_FOUND) or
         (NativeCode = ERROR_MOD_NOT_FOUND)) and
        not FileExists(ADllPath) then
-      Exit(TLoadResult.Err(Failure(gpWgpuDllNotFound, ADllPath, NativeCode)));
-    Exit(TLoadResult.Err(Failure(gpWgpuLoadFailed, ADllPath, NativeCode)));
+      Exit(TLoadResult.Err(TGpWgpuError.Create(gpWgpuDllNotFound, ADllPath, NativeCode)));
+    Exit(TLoadResult.Err(TGpWgpuError.Create(gpWgpuLoadFailed, ADllPath, NativeCode)));
   end;
   try
     var Api: TGpWgpuApi;
@@ -154,11 +169,50 @@ begin
     @Api.AdapterGetInfo := Resolve('wgpuAdapterGetInfo');
     @Api.AdapterInfoFreeMembers := Resolve('wgpuAdapterInfoFreeMembers');
     @Api.AdapterGetLimits := Resolve('wgpuAdapterGetLimits');
+    @Api.AdapterRequestDevice := Resolve('wgpuAdapterRequestDevice');
+    @Api.DeviceGetLimits := Resolve('wgpuDeviceGetLimits');
+    @Api.DeviceGetQueue := Resolve('wgpuDeviceGetQueue');
+    @Api.DevicePushErrorScope := Resolve('wgpuDevicePushErrorScope');
+    @Api.DevicePopErrorScope := Resolve('wgpuDevicePopErrorScope');
+    @Api.DevicePoll := Resolve('wgpuDevicePoll');
+    @Api.DeviceDestroy := Resolve('wgpuDeviceDestroy');
+    @Api.DeviceRelease := Resolve('wgpuDeviceRelease');
+    @Api.QueueSubmit := Resolve('wgpuQueueSubmit');
+    @Api.QueueRelease := Resolve('wgpuQueueRelease');
+    @Api.DeviceCreateShaderModule := Resolve('wgpuDeviceCreateShaderModule');
+    @Api.ShaderModuleRelease := Resolve('wgpuShaderModuleRelease');
+    @Api.DeviceCreateComputePipeline := Resolve('wgpuDeviceCreateComputePipeline');
+    @Api.ComputePipelineGetBindGroupLayout := Resolve('wgpuComputePipelineGetBindGroupLayout');
+    @Api.ComputePipelineRelease := Resolve('wgpuComputePipelineRelease');
+    @Api.BindGroupLayoutRelease := Resolve('wgpuBindGroupLayoutRelease');
+    @Api.DeviceCreateBindGroup := Resolve('wgpuDeviceCreateBindGroup');
+    @Api.BindGroupRelease := Resolve('wgpuBindGroupRelease');
+    @Api.DeviceCreateTexture := Resolve('wgpuDeviceCreateTexture');
+    @Api.TextureCreateView := Resolve('wgpuTextureCreateView');
+    @Api.TextureViewRelease := Resolve('wgpuTextureViewRelease');
+    @Api.TextureRelease := Resolve('wgpuTextureRelease');
+    @Api.DeviceCreateBuffer := Resolve('wgpuDeviceCreateBuffer');
+    @Api.BufferMapAsync := Resolve('wgpuBufferMapAsync');
+    @Api.BufferGetConstMappedRange := Resolve('wgpuBufferGetConstMappedRange');
+    @Api.BufferUnmap := Resolve('wgpuBufferUnmap');
+    @Api.BufferDestroy := Resolve('wgpuBufferDestroy');
+    @Api.BufferRelease := Resolve('wgpuBufferRelease');
+    @Api.DeviceCreateCommandEncoder := Resolve('wgpuDeviceCreateCommandEncoder');
+    @Api.CommandEncoderBeginComputePass := Resolve('wgpuCommandEncoderBeginComputePass');
+    @Api.ComputePassEncoderSetPipeline := Resolve('wgpuComputePassEncoderSetPipeline');
+    @Api.ComputePassEncoderSetBindGroup := Resolve('wgpuComputePassEncoderSetBindGroup');
+    @Api.ComputePassEncoderDispatchWorkgroups := Resolve('wgpuComputePassEncoderDispatchWorkgroups');
+    @Api.ComputePassEncoderEnd := Resolve('wgpuComputePassEncoderEnd');
+    @Api.ComputePassEncoderRelease := Resolve('wgpuComputePassEncoderRelease');
+    @Api.CommandEncoderCopyTextureToBuffer := Resolve('wgpuCommandEncoderCopyTextureToBuffer');
+    @Api.CommandEncoderFinish := Resolve('wgpuCommandEncoderFinish');
+    @Api.CommandEncoderRelease := Resolve('wgpuCommandEncoderRelease');
+    @Api.CommandBufferRelease := Resolve('wgpuCommandBufferRelease');
     if Missing <> '' then
-      Exit(TLoadResult.Err(Failure(gpWgpuMissingExport, Missing)));
+      Exit(TLoadResult.Err(TGpWgpuError.Create(gpWgpuMissingExport, Missing)));
     var Version := Api.GetVersion();
     if Version <> GpWgpuNativeVersion then
-      Exit(TLoadResult.Err(Failure(gpWgpuWrongVersion, 'Expected wgpu-native v29.0.1.1', Version)));
+      Exit(TLoadResult.Err(TGpWgpuError.Create(gpWgpuWrongVersion, 'Expected wgpu-native v29.0.1.1', Version)));
 
     var LibraryObject := TGpWgpuLibrary.Create;
     LibraryObject.FApi := Api;
@@ -177,6 +231,11 @@ begin
   Api.AdapterRelease(FAdapter);
   Api.InstanceRelease(FInstance);
   inherited;
+end;
+
+function TGpWgpuAdapter.Api: TGpWgpuApi;
+begin
+  Result := FLibrary.Api;
 end;
 
 function TGpWgpuAdapter.Handle: TWGPUAdapter;
@@ -201,21 +260,27 @@ begin
   Request.Called := True;
   Request.Status := AStatus;
   Request.Adapter := AAdapter;
-  // Copy the borrowed UTF-8 bytes without allocating or raising through C.
-  if AMessage.Data = nil then
+  Request.Message.Capture(AMessage);
+end;
+
+procedure TGpWgpuCallbackMessage.Capture(const AView: TWGPUStringView);
+begin
+  // Callback memory is borrowed. Copy bytes without allocating or raising through C.
+  FLength := 0;
+  if AView.Data = nil then
     Exit;
-  var Count := AMessage.Length;
-  if Count > Length(Request.MessageBytes) then
-    Count := Length(Request.MessageBytes);
-  if AMessage.Length = High(NativeUInt) then
+  var Count := AView.Length;
+  if Count > Length(FBytes) then
+    Count := Length(FBytes);
+  if AView.Length = High(NativeUInt) then
   begin
     Count := 0;
-    while (Count < Length(Request.MessageBytes)) and (AMessage.Data[Count] <> #0) do
+    while (Count < Length(FBytes)) and (AView.Data[Count] <> #0) do
       Inc(Count);
   end;
   if Count <> 0 then
-    Move(AMessage.Data^, Request.MessageBytes[0], Count);
-  Request.MessageLength := Count;
+    Move(AView.Data^, FBytes[0], Count);
+  FLength := Count;
 end;
 
 function DecodeString(const AView: TWGPUStringView): string;
@@ -230,6 +295,14 @@ begin
   Result := UTF8ToString(Utf8);
 end;
 
+function TGpWgpuCallbackMessage.Text: string;
+begin
+  var View: TWGPUStringView;
+  View.Data := @FBytes[0];
+  View.Length := FLength;
+  Result := DecodeString(View);
+end;
+
 class function TGpWgpu.RequestAdapter(const ALibrary: IGpWgpuLibrary;
   ABackend: TWGPUBackendType): TGpResult<IGpWgpuAdapter, TGpWgpuError>;
 type
@@ -240,14 +313,14 @@ var
 begin
   if (ABackend <> WGPUBackendType_D3D12) and (ABackend <> WGPUBackendType_Vulkan) and
      (ABackend <> WGPUBackendType_Metal) then
-    Exit(TAdapterResult.Err(Failure(gpWgpuInvalidBackend, 'Unsupported adapter backend', ABackend)));
+    Exit(TAdapterResult.Err(TGpWgpuError.Create(gpWgpuInvalidBackend, 'Unsupported adapter backend', ABackend)));
   if ALibrary = nil then
-    Exit(TAdapterResult.Err(Failure(gpWgpuLoadFailed, 'The wgpu-native library is not loaded')));
+    Exit(TAdapterResult.Err(TGpWgpuError.Create(gpWgpuLoadFailed, 'The wgpu-native library is not loaded')));
   var Api := ALibrary.Api;
   var Descriptor := Default(TWGPUInstanceDescriptor);
   var Instance := Api.CreateInstance(@Descriptor);
   if Instance = nil then
-    Exit(TAdapterResult.Err(Failure(gpWgpuInstanceFailed, 'wgpuCreateInstance returned no instance')));
+    Exit(TAdapterResult.Err(TGpWgpuError.Create(gpWgpuInstanceFailed, 'wgpuCreateInstance returned no instance')));
   Request := Default(TAdapterRequest);
   try
     var Options := Default(TWGPURequestAdapterOptions);
@@ -259,22 +332,19 @@ begin
     // v29.0.1.1 completes this request inline and returns a null future.
     var Future := Api.InstanceRequestAdapter(Instance, @Options, Callback);
     if (Future.Id <> 0) or not Request.Called then
-      Exit(TAdapterResult.Err(Failure(gpWgpuAdapterFailed, 'Unexpected adapter callback behavior')));
+      Exit(TAdapterResult.Err(TGpWgpuError.Create(gpWgpuAdapterFailed, 'Unexpected adapter callback behavior')));
     if (Request.Status <> WGPURequestAdapterStatus_Success) or (Request.Adapter = nil) then
     begin
       var Issue := gpWgpuAdapterFailed;
       if Request.Status = WGPURequestAdapterStatus_Unavailable then
         Issue := gpWgpuAdapterUnavailable;
-      var Message: TWGPUStringView;
-      Message.Data := @Request.MessageBytes[0];
-      Message.Length := Request.MessageLength;
-      Exit(TAdapterResult.Err(Failure(Issue, DecodeString(Message), Request.Status)));
+      Exit(TAdapterResult.Err(TGpWgpuError.Create(Issue, Request.Message.Text, Request.Status)));
     end;
 
     var Info := Default(TWGPUAdapterInfo);
     var Status := Api.AdapterGetInfo(Request.Adapter, @Info);
     if Status <> WGPUStatus_Success then
-      Exit(TAdapterResult.Err(Failure(gpWgpuAdapterInfoFailed, 'wgpuAdapterGetInfo', Status)));
+      Exit(TAdapterResult.Err(TGpWgpuError.Create(gpWgpuAdapterInfoFailed, 'wgpuAdapterGetInfo', Status)));
     try
       Details.Name := DecodeString(Info.Device);
       Details.Driver := DecodeString(Info.Vendor);
@@ -288,7 +358,7 @@ begin
     Details.Limits := Default(TWGPULimits);
     Status := Api.AdapterGetLimits(Request.Adapter, @Details.Limits);
     if Status <> WGPUStatus_Success then
-      Exit(TAdapterResult.Err(Failure(gpWgpuAdapterLimitsFailed, 'wgpuAdapterGetLimits', Status)));
+      Exit(TAdapterResult.Err(TGpWgpuError.Create(gpWgpuAdapterLimitsFailed, 'wgpuAdapterGetLimits', Status)));
 
     var AdapterObject := TGpWgpuAdapter.Create;
     AdapterObject.FLibrary := ALibrary;

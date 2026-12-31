@@ -18,7 +18,7 @@ procedure CheckWgpu(const ACheckSoftware: TProc);
 implementation
 
 uses
-  System.IOUtils, Winapi.Windows, Gp.Base, Gp.Wgpu, Gp.Wgpu.Api;
+  System.IOUtils, Winapi.Windows, Gp.Base, Gp.Wgpu, Gp.Wgpu.Api, Gp.Wgpu.Compute;
 
 type
   TProbeCount = function: NativeUInt; cdecl;
@@ -56,6 +56,22 @@ var
   Future: TWGPUFuture;
   Info: TWGPUAdapterInfo;
   Limits: TWGPULimits;
+  RequestDevice: TWGPURequestDeviceCallbackInfo;
+  PopScope: TWGPUPopErrorScopeCallbackInfo;
+  Map: TWGPUBufferMapCallbackInfo;
+  Lost: TWGPUDeviceLostCallbackInfo;
+  Uncaptured: TWGPUUncapturedErrorCallbackInfo;
+  Device: TWGPUDeviceDescriptor;
+  Source: TWGPUShaderSourceWGSL;
+  Pipeline: TWGPUComputePipelineDescriptor;
+  Compute: TWGPUComputeState;
+  Texture: TWGPUTextureDescriptor;
+  Buffer: TWGPUBufferDescriptor;
+  Entry: TWGPUBindGroupEntry;
+  Group: TWGPUBindGroupDescriptor;
+  CopyTexture: TWGPUTexelCopyTextureInfo;
+  CopyBuffer: TWGPUTexelCopyBufferInfo;
+  CopyLayout: TWGPUTexelCopyBufferLayout;
 begin
   Result := [
     SizeOf(TWGPUInstance), SizeOf(TWGPUAdapter), SizeOf(TWGPUSurface), SizeOf(TWGPUBool),
@@ -103,7 +119,39 @@ begin
     Offset(@Limits, @Limits.MaxColorAttachmentBytesPerSample), Offset(@Limits, @Limits.MaxComputeWorkgroupStorageSize),
     Offset(@Limits, @Limits.MaxComputeInvocationsPerWorkgroup), Offset(@Limits, @Limits.MaxComputeWorkgroupSizeX),
     Offset(@Limits, @Limits.MaxComputeWorkgroupSizeY), Offset(@Limits, @Limits.MaxComputeWorkgroupSizeZ),
-    Offset(@Limits, @Limits.MaxComputeWorkgroupsPerDimension), Offset(@Limits, @Limits.MaxImmediateSize)];
+    Offset(@Limits, @Limits.MaxComputeWorkgroupsPerDimension), Offset(@Limits, @Limits.MaxImmediateSize),
+
+    WGPURequestDeviceStatus_Success, WGPUPopErrorScopeStatus_Success,
+    WGPUErrorFilter_Validation, WGPUErrorFilter_OutOfMemory,
+    WGPUErrorType_NoError, WGPUErrorType_Validation, WGPUMapAsyncStatus_Success, WGPUMapAsyncStatus_Aborted,
+    WGPUMapMode_Read, WGPUSType_ShaderSourceWGSL, WGPUTextureAspect_All, WGPUTextureDimension_2D,
+    WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_CopySrc, WGPUTextureUsage_StorageBinding,
+    WGPUBufferUsage_MapRead, WGPUBufferUsage_CopyDst,
+    SizeOf(UInt64), SizeOf(Texture.Usage), SizeOf(Buffer.Usage),
+    SizeOf(RequestDevice), Offset(@RequestDevice, @@RequestDevice.Callback),
+    Offset(@RequestDevice, @RequestDevice.Userdata1), Offset(@RequestDevice, @RequestDevice.Userdata2),
+    SizeOf(PopScope), Offset(@PopScope, @@PopScope.Callback),
+    Offset(@PopScope, @PopScope.Userdata1), Offset(@PopScope, @PopScope.Userdata2),
+    SizeOf(Map), Offset(@Map, @@Map.Callback), Offset(@Map, @Map.Userdata1), Offset(@Map, @Map.Userdata2),
+    SizeOf(Lost), Offset(@Lost, @@Lost.Callback), Offset(@Lost, @Lost.Userdata1),
+    SizeOf(Uncaptured), Offset(@Uncaptured, @@Uncaptured.Callback), Offset(@Uncaptured, @Uncaptured.Userdata1),
+    SizeOf(Device), Offset(@Device, @Device.RequiredFeatureCount), Offset(@Device, @Device.RequiredLimits),
+    Offset(@Device, @Device.DefaultQueue), Offset(@Device, @Device.DeviceLostCallbackInfo),
+    Offset(@Device, @Device.UncapturedErrorCallbackInfo),
+    SizeOf(Source), Offset(@Source, @Source.Code), SizeOf(TWGPUShaderModuleDescriptor),
+    SizeOf(Pipeline), Offset(@Pipeline, @Pipeline.Layout), Offset(@Pipeline, @Pipeline.Compute),
+    SizeOf(Compute), Offset(@Compute, @Compute.ShaderModule), Offset(@Compute, @Compute.EntryPoint),
+    SizeOf(TWGPUExtent3D), SizeOf(Texture), Offset(@Texture, @Texture.Usage),
+    Offset(@Texture, @Texture.Dimension), Offset(@Texture, @Texture.Size),
+    Offset(@Texture, @Texture.Format), Offset(@Texture, @Texture.ViewFormats),
+    SizeOf(Buffer), Offset(@Buffer, @Buffer.Usage), Offset(@Buffer, @Buffer.Size),
+    Offset(@Buffer, @Buffer.MappedAtCreation),
+    SizeOf(Entry), Offset(@Entry, @Entry.Binding), Offset(@Entry, @Entry.TextureView),
+    SizeOf(Group), Offset(@Group, @Group.Layout), Offset(@Group, @Group.EntryCount), Offset(@Group, @Group.Entries),
+    SizeOf(CopyTexture), Offset(@CopyTexture, @CopyTexture.MipLevel),
+    Offset(@CopyTexture, @CopyTexture.Origin), Offset(@CopyTexture, @CopyTexture.Aspect),
+    SizeOf(CopyBuffer), Offset(@CopyBuffer, @CopyBuffer.Buffer),
+    SizeOf(CopyLayout), Offset(@CopyLayout, @CopyLayout.BytesPerRow), Offset(@CopyLayout, @CopyLayout.RowsPerImage)];
 end;
 
 procedure ProbeCallback(AStatus: TWGPURequestAdapterStatus; AAdapter: TWGPUAdapter;
@@ -173,6 +221,97 @@ begin
   ACheckSoftware();
 end;
 
+function StartReadback(const AAdapter: IGpWgpuAdapter; const AShader: UTF8String): TGpWgpuReadback;
+begin
+  var Started := TGpWgpuReadback.Start(AAdapter, 17, 19, AShader);
+  if Started.IsError then
+    Require(False, Format('wgpu compute start: %s (issue %d, native %d)',
+      [Started.Error.Message, Ord(Started.Error.Code), Started.Error.NativeCode]));
+  Result := Started.Value;
+end;
+
+procedure CheckPattern(const APixels: TGpWgpuPixels);
+begin
+  Require((APixels.Width = 17) and (APixels.Height = 19) and (APixels.RowPitch = 256) and
+    (Length(APixels.Bytes) = 256 * 19), 'wgpu padded readback layout');
+  for var Y := 0 to 18 do
+  begin
+    var Row := Y * APixels.RowPitch;
+    for var X := 0 to 16 do
+    begin
+      var Offset := Row + 4 * X;
+      if (APixels.Bytes[Offset] <> ((17 * X + 3 * Y) and $FF)) or
+         (APixels.Bytes[Offset + 1] <> ((29 * Y + X) and $FF)) or
+         (APixels.Bytes[Offset + 2] <> (X xor Y)) or (APixels.Bytes[Offset + 3] <> 255) then
+        Require(False, Format('wgpu pattern mismatch at (%d,%d)', [X, Y]));
+    end;
+    for var P := 17 * 4 to APixels.RowPitch - 1 do
+      if APixels.Bytes[Row + P] <> 0 then
+        Require(False, Format('wgpu row %d padding byte %d was written', [Y, P]));
+  end;
+end;
+
+procedure CheckCompute(var AAdapter: IGpWgpuAdapter; const ACheckSoftware: TProc);
+const
+  ShaderPath = '..\..\src\Gp.RendererWgpu\shaders\readback-pattern.wgsl';
+begin
+  var Shader := UTF8Encode(TFile.ReadAllText(ShaderPath, TEncoding.UTF8));
+  var Invalid := TGpWgpuReadback.Start(AAdapter, 17, 19, '@compute fn main( {');
+  if Invalid.IsOk then Invalid.Value.Free;
+  Require(Invalid.IsError and (Invalid.Error.Code = gpWgpuValidationFailed) and
+    (Invalid.Error.NativeCode = WGPUErrorType_Validation) and (Invalid.Error.Message <> ''),
+    'invalid WGSL reports the native validation error');
+  ACheckSoftware();
+
+  var Job := StartReadback(AAdapter, Shader);
+  try
+    Job.Cancel;
+    Job.Cancel;
+    var Cancelled := Job.Finish;
+    Require(Cancelled.IsError and (Cancelled.Error.Code = gpWgpuReadbackCancelled) and
+      (Cancelled.Error.NativeCode = WGPUMapAsyncStatus_Aborted),
+      'cancellation aborts the pending native map without returning pixels');
+  finally
+    Job.Free;
+  end;
+
+  Job := StartReadback(AAdapter, Shader);
+  try
+    var TimedOut := Job.Finish(0);
+    Require(TimedOut.IsError and (TimedOut.Error.Code = gpWgpuReadbackTimedOut),
+      'readback deadline cancels a pending map');
+  finally
+    Job.Free;
+  end;
+
+  // Destroy the owner while a callback is still registered, without Finish or Cancel.
+  Job := StartReadback(AAdapter, Shader);
+  Job.Free;
+  for var I := 1 to 4 do
+  begin
+    Job := StartReadback(AAdapter, Shader);
+    var Pixels: TGpWgpuPixels;
+    try
+      if I = 4 then
+        AAdapter := nil;
+      var Completed := Job.Finish;
+      if Completed.IsError then
+        Require(False, Format('wgpu readback: %s (issue %d, native %d)',
+          [Completed.Error.Message, Ord(Completed.Error.Code), Completed.Error.NativeCode]));
+      Pixels := Completed.Value;
+      var Second := Job.Finish;
+      Require(Second.IsError and (Second.Error.Code = gpWgpuReadbackClosed),
+        'successful readback is consumed only once');
+    finally
+      Job.Free;
+    end;
+    CheckPattern(Pixels);
+  end;
+  Require(GetModuleHandle('wgpu_native.dll') = 0, 'last readback releases the adapter and DLL');
+  Writeln('WGPU compute: readback-pattern-v1, 17x19, row pitch 256, GPU pixels and padding PASS');
+  Writeln('WGPU compute: validation, cancellation, deadline, pending destruction and four re-creations PASS');
+end;
+
 procedure CheckAdapter(const ADllPath: string; const ACheckSoftware: TProc);
 begin
   var Loaded := TGpWgpu.Load(ADllPath);
@@ -200,6 +339,7 @@ begin
     Require(False, Format('required %s adapter: %s (issue %d, native %d)',
       [BackendName, Requested.Error.Message, Ord(Requested.Error.Code), Requested.Error.NativeCode]));
   var Adapter := Requested.Value;
+  Requested := Default(TGpResult<IGpWgpuAdapter, TGpWgpuError>);
   Loaded := Default(TGpResult<IGpWgpuLibrary, TGpWgpuError>);
   LibraryRef := nil;
   Require((Adapter.Handle <> nil) and (Adapter.Instance <> nil) and
@@ -215,7 +355,7 @@ begin
   Writeln('WGPU limits: texture2D=', Info.Limits.MaxTextureDimension2D, '; buffer=', Info.Limits.MaxBufferSize,
     '; storage binding=', Info.Limits.MaxStorageBufferBindingSize,
     '; compute invocations=', Info.Limits.MaxComputeInvocationsPerWorkgroup);
-  Writeln('WGPU shader: n/a (adapter probe only)');
+  CheckCompute(Adapter, ACheckSoftware);
 end;
 
 procedure CheckWgpu(const ACheckSoftware: TProc);
@@ -225,10 +365,10 @@ begin
   var ProbePath := GetEnvironmentVariable('GP_WGPU_A4_ABI_PROBE');
   if (DllPath = '') and (ProbePath = '') then
   begin
-    Writeln('SKIP WGPU A4 native ABI and adapter (run-wgpu-a4.ps1 enables required mode)');
+    Writeln('SKIP WGPU native ABI, adapter and compute (run-wgpu-a4.ps1 enables required mode)');
     Exit;
   end;
-  Require((DllPath <> '') and (ProbePath <> ''), 'required WGPU A4 mode needs both DLL paths');
+  Require((DllPath <> '') and (ProbePath <> ''), 'required WGPU mode needs both DLL paths');
   CheckAbi(ProbePath);
   CheckAdapter(DllPath, ACheckSoftware);
 end;
