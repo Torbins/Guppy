@@ -56,6 +56,8 @@ contains
   Gp.Render in '..\src\Gp.Render\Gp.Render.pas',
   Gp.Render.Scene in '..\src\Gp.Render\Gp.Render.Scene.pas',
   Gp.Render.Tiles in '..\src\Gp.Render\Gp.Render.Tiles.pas',
+  Gp.Wgpu.Api in '..\src\Gp.RendererWgpu\Gp.Wgpu.Api.pas',
+  Gp.Wgpu in '..\src\Gp.RendererWgpu\Gp.Wgpu.pas',
   Gp.Svg.Raster in '..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',

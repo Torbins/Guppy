@@ -73,6 +73,9 @@ uses
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
   Gp.Render.Scene in '..\..\src\Gp.Render\Gp.Render.Scene.pas',
   Gp.Render.Tiles in '..\..\src\Gp.Render\Gp.Render.Tiles.pas',
+  Gp.Wgpu.Api in '..\..\src\Gp.RendererWgpu\Gp.Wgpu.Api.pas',
+  Gp.Wgpu in '..\..\src\Gp.RendererWgpu\Gp.Wgpu.pas',
+  Gp.Wgpu.Tests in 'Gp.Wgpu.Tests.pas',
   Gp.Svg.Raster in '..\..\src\Gp.RendererSoft\Gp.Svg.Raster.pas',
   Gp.Svg.FilterRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.FilterRaster.pas',
   Gp.Svg.EffectRaster in '..\..\src\Gp.RendererSoft\Gp.Svg.EffectRaster.pas',
@@ -643,6 +646,14 @@ begin
     'shape and clip intersection covers one eighth of both seam pixels');
 end;
 
+procedure CheckWgpuSoftwareReplay;
+begin
+  var Canvas := TGpRendererSoft.Render(
+    TGpDisplayList.FromItems([Fill('red', 0, 0, 1, 1)]), 2, 1, Transparent);
+  Check((Canvas.Pixel(0, 0) = TGpRgba.Create(255, 0, 0)) and
+    (Canvas.Pixel(1, 0) = Transparent), 'software paint remains usable after wgpu failure');
+end;
+
 begin
   ReportMemoryLeaksOnShutdown := True;
   try
@@ -664,6 +675,7 @@ begin
     TestTileWire;
     TestTileLimits;
     TestFractionalClipCoverage;
+    CheckWgpu(CheckWgpuSoftwareReplay);
     Writeln('GpRenderTilesTests PASS');
   except
     on E: Exception do

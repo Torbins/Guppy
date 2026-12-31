@@ -70,3 +70,22 @@ A byte-for-byte wire fixture checks the uniform, draws, ranges and indices.
 Budget tests force whole-batch rejection and verify complete tile lists at the
 exact byte budget. The suite also tests a per-tile work cap, a separate
 scalar output cap and a draw that would collapse when narrowed to `f32`.
+
+## A4 Win64 WebGPU ABI and adapter
+
+The default test covers missing DLLs and exports without installing wgpu-native.
+It reports the native ABI and adapter checks as skipped. For required mode,
+extract the [pinned release](../../docs/DEPENDENCIES.md#optional-wgpu-native-a4)
+and run from an x64 Visual Studio Developer PowerShell with `dcc64` on `PATH`:
+
+```powershell
+powershell -File tests/RenderTiles/run-wgpu-a4.ps1 -WgpuRoot C:\deps\wgpu-v29.0.1.1
+```
+
+This verifies the DLL and header hashes, compiles the standalone C probe,
+and runs the Delphi tests under the default allocator and both SafeMM modes.
+It prints the driver inventory, selected adapter/backend and compute limits.
+Missing files, ABI mismatches, or no D3D12 or Vulkan adapter fail required
+mode. The negative adapter test requests Metal on Win64 and checks the
+native unavailable status before painting again with software. No device or
+shader is created by the probe.

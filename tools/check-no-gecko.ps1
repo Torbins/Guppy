@@ -3,7 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # PLAN steps 15/62: Guppy must not link or embed Gecko/SpiderMonkey/XPCOM.
-# 1. No native sources/binaries tracked outside firefox/ + llvm-project/.
+# 1. No native sources/binaries tracked outside firefox/ + llvm-project/,
+#    except the standalone test-only WebGPU C ABI probe.
 # 2. No Gecko/XPCOM/SpiderMonkey identifiers in Pascal + include code (comments ignored).
 # 3. No Gecko runtime DLL names in Pascal + include string literals (external/LoadLibrary).
 # 4. With -BinDir: no built .exe/.dll/.bpl imports a Gecko runtime DLL.
@@ -20,6 +21,7 @@ $geckoDll = '(?i)\b(xul|mozglue|nss3|nspr4|plc4|plds4|smime3|ssl3|softokn3|freeb
 $geckoIdent = '\b(nsI[A-Z]\w*|nsCOMPtr|nsresult|NS_[A-Z_]{3,}|XPCOM\w*|XRE_\w+|JSContext|JSObject|JSRuntime|JSAutoRealm|jsval|JS::\w+|SpiderMonkey|GuppyShim)\b'
 
 foreach ($f in Get-TrackedFiles @('*')) {
+  if ($f -ceq 'tests/RenderTiles/wgpu-abi-probe.c') { continue }
   if ($f -match '(?i)\.(c|cc|cpp|cxx|h|hh|hpp|hxx|lib|a|obj|o|dll|so|dylib|bpl|dcp|dcu|exe)$') {
     $problems.Add("native/binary file tracked: $f")
   }

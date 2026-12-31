@@ -16,6 +16,11 @@ Firefox Gecko source reference:
 - `firefox/third_party` components have their own licenses; verify before copying.
 
 Attributed material:
+- `Gp.Wgpu.Api` declares the C ABI subset from wgpu-native v29.0.1.1
+  (MIT OR Apache-2.0) and the matching WebGPU C header (BSD-3-Clause,
+  Copyright (c) 2019, "WebGPU native" developers). The optional DLL and C
+  headers are not bundled. See docs/DEPENDENCIES.md for pinned sources,
+  license texts and redistribution requirements.
 - SafeMM 0.6 in `tools/SafeMM/` is a build-time test dependency. See
   `tools/SafeMM/README.md` for provenance and `tools/SafeMM/SafeMM.pas`
   for upstream copyright notices.
