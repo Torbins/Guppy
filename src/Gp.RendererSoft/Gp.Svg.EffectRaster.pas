@@ -21,6 +21,8 @@ type
     ToCanvas: TGpMatrix;
   end;
 
+  TGpSvgPremulSink = reference to procedure(X, Y: Integer; const AColor: TGpPremulPixel);
+
   TGpSvgFilterAccelerator = reference to function(const AGraph: TGpSvgFilterGraph;
     const ASource: TArray<TGpRgba>; AWidth, AHeight: Integer; const AMap: TGpMatrix;
     out AOutput: TArray<TGpRgba>): Boolean;
@@ -33,6 +35,9 @@ type
     class procedure Composite(const AItem: TGpRenderItem; const AVisible: TGpRectF;
       const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip = nil; ASamples: Integer = 4;
       const AOnEdge: TGpSvgClipEdgeSink = nil); static;
+    class procedure CompositePremul(const AItem: TGpRenderItem; const AVisible: TGpRectF;
+      const APixel: TGpSvgPremulSink; const AClip: TGpSvgSampleClip; ASamples: Integer;
+      const AOnEdge: TGpSvgClipEdgeSink); static;
   end;
 
 implementation
@@ -48,20 +53,26 @@ begin
       Result[Y * Canvas.Width + X] := Canvas.Pixel(X, Y);
 end;
 
-function MaskAlpha(const Pixel: TGpRgba; const Config: TGpSvgEffectData): Double;
+type
+  TEffectSurface = record
+    Pixels: TArray<TGpPremulPixel>;
+    Width, Height: Integer;
+    ToCanvas: TGpMatrix;
+  end;
+
+function MaskAlpha(const Pixel: TGpPremulPixel; const Config: TGpSvgEffectData): Double;
 begin
-  if not Config.LuminanceMask or (Pixel.A = 0) then
-    Exit(Pixel.A / 255);
-  var R := Pixel.R / 255;
-  var G := Pixel.G / 255;
-  var B := Pixel.B / 255;
+  if not Config.LuminanceMask or (Pixel[3] <= 0) then Exit(Pixel[3]);
+  var R := Pixel[0] / Pixel[3];
+  var G := Pixel[1] / Pixel[3];
+  var B := Pixel[2] / Pixel[3];
   if Config.LinearMask then
   begin
     R := TGpSvgFilterRaster.SrgbToLinear(R);
     G := TGpSvgFilterRaster.SrgbToLinear(G);
     B := TGpSvgFilterRaster.SrgbToLinear(B);
   end;
-  Result := (0.2125 * R + 0.7154 * G + 0.0721 * B) * Pixel.A / 255;
+  Result := (0.2125 * R + 0.7154 * G + 0.0721 * B) * Pixel[3];
 end;
 
 function InEffects(const Config: TGpSvgEffectData; const PaintPoint: TGpPointF): Boolean;
@@ -75,8 +86,8 @@ begin
   Result := True;
 end;
 
-class function TGpSvgEffectRaster.TryRender(const AItem: TGpRenderItem; const AVisible: TGpRectF;
-  out AImage: TGpSvgEffectImage; const AAccelerator: TGpSvgFilterAccelerator;
+function TryRenderSurface(const AItem: TGpRenderItem; const AVisible: TGpRectF;
+  out AImage: TEffectSurface; const AAccelerator: TGpSvgFilterAccelerator;
   ADeferClip: Boolean): Boolean;
 var
   Config: TGpSvgEffectData;
@@ -85,7 +96,7 @@ var
 
 begin
   Result := False;
-  AImage := Default(TGpSvgEffectImage);
+  AImage := Default(TEffectSurface);
   if AItem.SvgEffect = nil then
     Exit;
   Config := AItem.SvgEffect.Data;
@@ -138,14 +149,26 @@ begin
   PaintToPixels := UserToPixels * PaintToPixels;
   var Clear := TGpRgba.Create(0, 0, 0, 0);
   var Source := TGpRendererSoft.Render(TGpRender.TransformDisplayList(AItem.SvgEffect.Source, PaintToPixels),
-    AImage.Width, AImage.Height, Clear);
-  var Pixels := PixelsOf(Source);
-  if (GraphSize = 0) or not Assigned(AAccelerator) or
-    not AAccelerator(Config.Filter, Pixels, AImage.Width, AImage.Height, UserToPixels, AImage.Pixels) then
-    AImage.Pixels := TGpSvgFilterRaster.Apply(Config.Filter, Pixels, AImage.Width, AImage.Height, UserToPixels);
+    AImage.Width, AImage.Height, Clear, False, True);
+  var Accelerated: TArray<TGpRgba>;
+  SetLength(AImage.Pixels, AImage.Width * AImage.Height);
+  if (GraphSize <> 0) and Assigned(AAccelerator) and
+    AAccelerator(Config.Filter, PixelsOf(Source), AImage.Width, AImage.Height, UserToPixels, Accelerated) and
+    (Length(Accelerated) = Length(AImage.Pixels)) then
+  begin
+    for var I := 0 to High(Accelerated) do AImage.Pixels[I] := Accelerated[I].ToPremul;
+  end
+  else
+  begin
+    for var PY := 0 to AImage.Height - 1 do
+      for var PX := 0 to AImage.Width - 1 do
+        AImage.Pixels[PY * AImage.Width + PX] := Source.PremulPixel(PX, PY);
+    AImage.Pixels := TGpSvgFilterRaster.ApplyPremul(Config.Filter, AImage.Pixels,
+      AImage.Width, AImage.Height, UserToPixels);
+  end;
   if Config.HasMask then
     Mask := TGpRendererSoft.Render(TGpRender.TransformDisplayList(AItem.SvgEffect.Mask, PaintToPixels),
-      AImage.Width, AImage.Height, Clear);
+      AImage.Width, AImage.Height, Clear, False, True);
   var HasCoverage := not ADeferClip and
     (Config.HasMask or (Config.Clip <> nil) or (Length(Config.ViewportClips) > 0));
   for var PY := 0 to AImage.Height - 1 do
@@ -153,11 +176,11 @@ begin
     begin
       var Index := PY * AImage.Width + PX;
       var Color := AImage.Pixels[Index];
-      if Color.A = 0 then
+       if Color[3] <= 0 then
         Continue;
       var Opacity := Config.Opacity;
       if Config.HasMask then
-        Opacity := Opacity * MaskAlpha(Mask.Pixel(PX, PY), Config);
+         Opacity := Opacity * MaskAlpha(Mask.PremulPixel(PX, PY), Config);
       if HasCoverage and (Opacity > 0) then
       begin
         var Covered := 0;
@@ -168,56 +191,74 @@ begin
               Inc(Covered);
         Opacity := Opacity * Covered / 16;
       end;
-      AImage.Pixels[Index].A := Round(Color.A * Opacity);
+       for var C := 0 to 3 do AImage.Pixels[Index][C] := Color[C] * Opacity;
     end;
   Result := True;
 end;
 
-function Sample(const Image: TGpSvgEffectImage; const P: TGpPointF;
-  AClipOwnsEdge: Boolean = False): TGpRgba;
+class function TGpSvgEffectRaster.TryRender(const AItem: TGpRenderItem; const AVisible: TGpRectF;
+  out AImage: TGpSvgEffectImage; const AAccelerator: TGpSvgFilterAccelerator;
+  ADeferClip: Boolean): Boolean;
+begin
+  var Surface: TEffectSurface;
+  Result := TryRenderSurface(AItem, AVisible, Surface, AAccelerator, ADeferClip);
+  AImage := Default(TGpSvgEffectImage);
+  if not Result then Exit;
+  AImage.Width := Surface.Width;
+  AImage.Height := Surface.Height;
+  AImage.ToCanvas := Surface.ToCanvas;
+  SetLength(AImage.Pixels, Length(Surface.Pixels));
+  for var I := 0 to High(Surface.Pixels) do AImage.Pixels[I] := TGpRgba.FromPremul(Surface.Pixels[I]);
+end;
+
+function Sample(const Image: TEffectSurface; const P: TGpPointF;
+  AClipOwnsEdge: Boolean = False): TGpPremulPixel;
 begin
   var X := P.X - 0.5;
   var Y := P.Y - 0.5;
   if (X <= -1) or (Y <= -1) or (X >= Image.Width) or (Y >= Image.Height) or IsNan(X) or IsNan(Y) then
-    Exit(Default(TGpRgba));
+    Exit(Default(TGpPremulPixel));
   if AClipOwnsEdge then
   begin
     // The output sample test already covers the surface edge; do not fade it a second time.
     if (P.X < 0) or (P.Y < 0) or (P.X >= Image.Width) or (P.Y >= Image.Height) then
-      Exit(Default(TGpRgba));
+      Exit(Default(TGpPremulPixel));
     X := EnsureRange(X, 0.0, Double(Image.Width - 1));
     Y := EnsureRange(Y, 0.0, Double(Image.Height - 1));
   end;
   var Left := Floor(X);
   var Top := Floor(Y);
-  var R := 0.0;
-  var G := 0.0;
-  var B := 0.0;
-  var Alpha := 0.0;
+  Result := Default(TGpPremulPixel);
   for var J := Max(0, Top) to Min(Image.Height - 1, Top + 1) do
     for var I := Max(0, Left) to Min(Image.Width - 1, Left + 1) do
     begin
       var Pixel := Image.Pixels[J * Image.Width + I];
-      var Weight := (1 - Abs(I - X)) * (1 - Abs(J - Y)) * Pixel.A;
-      R := R + Pixel.R * Weight;
-      G := G + Pixel.G * Weight;
-      B := B + Pixel.B * Weight;
-      Alpha := Alpha + Weight;
+      var Weight := (1 - Abs(I - X)) * (1 - Abs(J - Y));
+      for var C := 0 to 3 do Result[C] := Result[C] + Pixel[C] * Weight;
     end;
-  if Alpha <= 0 then
-    Exit(Default(TGpRgba));
-  Result := TGpRgba.Create(Round(R / Alpha), Round(G / Alpha), Round(B / Alpha), Round(Alpha));
 end;
 
 class procedure TGpSvgEffectRaster.Composite(const AItem: TGpRenderItem; const AVisible: TGpRectF;
   const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip; ASamples: Integer;
+  const AOnEdge: TGpSvgClipEdgeSink);
+begin
+  CompositePremul(AItem, AVisible,
+    procedure(X, Y: Integer; const AColor: TGpPremulPixel)
+    begin
+      var Pixel := TGpRgba.FromPremul(AColor);
+      if Pixel.A > 0 then APixel(X, Y, Pixel);
+    end, AClip, ASamples, AOnEdge);
+end;
+
+class procedure TGpSvgEffectRaster.CompositePremul(const AItem: TGpRenderItem; const AVisible: TGpRectF;
+  const APixel: TGpSvgPremulSink; const AClip: TGpSvgSampleClip; ASamples: Integer;
   const AOnEdge: TGpSvgClipEdgeSink);
 const
   TileSide = 16;
 var
   ToPaint, ToImage, ToCanvas: TGpMatrix;
   Config: TGpSvgEffectData;
-  Image: TGpSvgEffectImage;
+  Image: TEffectSurface;
   Joint, Filtered: Boolean;
 
   function Allowed(const P: TGpPointF): Boolean;
@@ -230,30 +271,30 @@ var
     Source, Mask: TGpCanvas;
     Ready: Boolean;
 
-    function SourceSample(X, Y, SX, SY: Integer): TGpRgba;
+    function SourceSample(X, Y, SX, SY: Integer): TGpPremulPixel;
     begin
       if not Ready then
       begin
         var Map := TGpMatrix.Scaling(ASamples, ASamples) * TGpMatrix.Translation(-X0, -Y0) * ToCanvas;
         Source := TGpRendererSoft.Render(TGpRender.TransformDisplayList(AItem.SvgEffect.Source, Map),
-          (X1 - X0) * ASamples, (Y1 - Y0) * ASamples, Default(TGpRgba), True);
+           (X1 - X0) * ASamples, (Y1 - Y0) * ASamples, Default(TGpRgba), True, True);
         if Config.HasMask then
           Mask := TGpRendererSoft.Render(TGpRender.TransformDisplayList(AItem.SvgEffect.Mask, Map),
-            Source.Width, Source.Height, Default(TGpRgba), True);
+             Source.Width, Source.Height, Default(TGpRgba), True, True);
         Ready := True;
       end;
       var PX := (X - X0) * ASamples + SX;
       var PY := (Y - Y0) * ASamples + SY;
-      Result := Source.Pixel(PX, PY);
+       Result := Source.PremulPixel(PX, PY);
       var Opacity := Config.Opacity;
-      if Config.HasMask then Opacity := Opacity * MaskAlpha(Mask.Pixel(PX, PY), Config);
-      Result.A := Round(Result.A * Opacity);
+       if Config.HasMask then Opacity := Opacity * MaskAlpha(Mask.PremulPixel(PX, PY), Config);
+       for var C := 0 to 3 do Result[C] := Result[C] * Opacity;
     end;
 
     procedure PaintPixel(X, Y: Integer);
     begin
       var Center := TGpPointF.Create(X + 0.5, Y + 0.5);
-      var Pixel: TGpRgba;
+       var Pixel: TGpPremulPixel;
       if not Joint then Pixel := Sample(Image, ToImage.TransformPoint(Center))
       else if ASamples = 1 then
       begin
@@ -261,7 +302,7 @@ var
         if Filtered then Pixel := Sample(Image, ToImage.TransformPoint(Center))
         else Pixel := SourceSample(X, Y, 0, 0);
       end
-      else
+       else
       begin
         var Bits: Word := 0;
         for var SY := 0 to 3 do
@@ -273,10 +314,7 @@ var
         else
         begin
           if Assigned(AOnEdge) then AOnEdge(X, Y);
-          var Alpha := 0;
-          var R := 0;
-          var G := 0;
-          var B := 0;
+           var Sum := Default(TGpPremulPixel);
           for var SY := 0 to 3 do
             for var SX := 0 to 3 do
             begin
@@ -284,16 +322,12 @@ var
               var P := TGpPointF.Create(X + (SX + 0.5) / 4, Y + (SY + 0.5) / 4);
               if Filtered then Pixel := Sample(Image, ToImage.TransformPoint(P), True)
               else Pixel := SourceSample(X, Y, SX, SY);
-              Inc(Alpha, Pixel.A);
-              Inc(R, Pixel.R * Pixel.A);
-              Inc(G, Pixel.G * Pixel.A);
-              Inc(B, Pixel.B * Pixel.A);
+               for var C := 0 to 3 do Sum[C] := Sum[C] + Pixel[C];
             end;
-          if Alpha = 0 then Exit;
-          Pixel := TGpRgba.Create(Round(R / Alpha), Round(G / Alpha), Round(B / Alpha), Round(Alpha / 16));
+           for var C := 0 to 3 do Pixel[C] := Sum[C] / 16;
         end;
       end;
-      if Pixel.A > 0 then
+       if Pixel[3] > 0 then
         APixel(X, Y, Pixel);
     end;
 
@@ -319,7 +353,7 @@ begin
   var Bounds: TGpRectF;
   if Filtered or (ASamples <> 1) then
   begin
-    if not TryRender(AItem, AVisible, Image, nil, Joint) or not Image.ToCanvas.TryInverse(ToImage) then Exit;
+     if not TryRenderSurface(AItem, AVisible, Image, nil, Joint) or not Image.ToCanvas.TryInverse(ToImage) then Exit;
     Bounds := TGpRectF.Create(0, 0, Image.Width, Image.Height).TransformBounds(Image.ToCanvas);
   end
   else

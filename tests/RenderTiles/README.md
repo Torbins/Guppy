@@ -356,3 +356,22 @@ occurs at `2533f25`: 400 differing pixels, with a maximum channel delta of 26.
 
 Tile shader v6 SHA-256:
 `C8DE145B93E46547B5AE747B1D8A28E27A71F899CFE463BB188DBB95042F1814`.
+
+## C2.1b shared clip prefixes and nested effects
+
+Twenty-four distinct transformed leaves share a nine-node prefix and two child
+clips on one tile. The preprocessing charge is 143,360 geometry sample tests
+instead of 983,040 when every leaf tests its complete geometry chain.
+
+The software fixtures check overlapping GDI glyphs and a transformed raster
+image at fractional clip edges. The nested SVG fixture combines two sub-byte
+sources, an offset filter, a mask, and two opacity groups; the final red pixel
+has alpha 1.
+
+The Win64 SVG reference suite passed 8/8 checks, including
+`bad-mask-image-svg-2.html`. Axis-aligned SVG fills now use the same area
+coverage as the CSS reference rectangle at fractional edges.
+
+The ten C2.1–C2.1b GPU fixtures matched scalar replay and software exactly on
+D3D12 and Vulkan in all three allocator modes. `GpBrowser53Tests` passed in
+all three modes as well.

@@ -20,6 +20,8 @@ type
     class function SrgbToLinear(AValue: Double): Double; static;
     class function Apply(const AGraph: TGpSvgFilterGraph; const ASource: TArray<TGpRgba>;
       AWidth, AHeight: Integer; const AUserToPixels: TGpMatrix): TArray<TGpRgba>; static;
+    class function ApplyPremul(const AGraph: TGpSvgFilterGraph; const ASource: TArray<TGpPremulPixel>;
+      AWidth, AHeight: Integer; const AUserToPixels: TGpMatrix): TArray<TGpPremulPixel>; static;
   end;
 
 implementation
@@ -29,8 +31,8 @@ uses
 
 type
   // Filter math works in premultiplied float; conversion and quantization happen at the edges.
-  TGpFilterPixel = array[0..3] of Single;
-  TGpFilterPixels = TArray<TGpFilterPixel>;
+  TGpFilterPixel = TGpPremulPixel;
+  TGpFilterPixels = TArray<TGpPremulPixel>;
 
   TGpFilterSurface = record
     Pixels: TGpFilterPixels;
@@ -633,6 +635,19 @@ end;
 
 class function TGpSvgFilterRaster.Apply(const AGraph: TGpSvgFilterGraph; const ASource: TArray<TGpRgba>;
   AWidth, AHeight: Integer; const AUserToPixels: TGpMatrix): TArray<TGpRgba>;
+begin
+  if Length(AGraph.Primitives) = 0 then Exit(ASource);
+  var Pixels: TGpFilterPixels;
+  SetLength(Pixels, Length(ASource));
+  for var I := 0 to High(ASource) do Pixels[I] := ASource[I].ToPremul;
+  Pixels := ApplyPremul(AGraph, Pixels, AWidth, AHeight, AUserToPixels);
+  SetLength(Result, Length(Pixels));
+  for var I := 0 to High(Pixels) do Result[I] := TGpRgba.FromPremul(Pixels[I]);
+end;
+
+class function TGpSvgFilterRaster.ApplyPremul(const AGraph: TGpSvgFilterGraph;
+  const ASource: TArray<TGpPremulPixel>; AWidth, AHeight: Integer;
+  const AUserToPixels: TGpMatrix): TArray<TGpPremulPixel>;
 var
   Source: TGpFilterSurface;
   Outputs: TArray<TGpFilterSurface>;
@@ -664,10 +679,8 @@ var
 begin
   if Length(AGraph.Primitives) = 0 then
     Exit(ASource);
-  SetLength(Source.Pixels, Length(ASource));
+  Source.Pixels := ASource;
   Source.Linear := False;
-  for var I := 0 to High(ASource) do
-    Source.Pixels[I] := FromColor(ASource[I], False);
   SetLength(Outputs, Length(AGraph.Primitives));
   SetLength(LastUse, Length(Outputs));
   for var I := 0 to High(LastUse) do
@@ -706,14 +719,7 @@ begin
     if (I < High(Outputs)) and (LastUse[I] = I) then
       Outputs[I].Pixels := nil;
   end;
-  var Pixels := InSpace(Outputs[High(Outputs)], False);
-  SetLength(Result, Length(ASource));
-  for var I := 0 to High(Pixels) do
-  begin
-    var P := Straight(Pixels[I]);
-    Result[I] := TGpRgba.Create(Round(255 * P[0]), Round(255 * P[1]), Round(255 * P[2]),
-      Round(255 * Clamp(P[3])));
-  end;
+  Result := InSpace(Outputs[High(Outputs)], False);
 end;
 
 end.

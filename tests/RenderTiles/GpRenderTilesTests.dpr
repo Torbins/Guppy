@@ -908,6 +908,29 @@ begin
   Deep := CaptureScene('C2.1a dense mask budget', TGpDisplayList.FromItems(Items), 1024, 1024, Transparent);
   Limited := TGpTileBatch.Build(Deep, GpDefaultTileLimits);
   Check(Limited.IsError and (Limited.Error = gpTileWorkLimit), 'C2.1 mask precomputation has a work ceiling');
+
+  SetLength(Items, 9);
+  for var B := 0 to 1 do
+  begin
+    var Branch := Clip(0.5, B * 8, 15.5, 8);
+    Branch.HasTransform := True;
+    Items := Items + [Branch];
+    for var I := 0 to 11 do
+    begin
+      var Leaf := Fill('blue', (I mod 6) * 2, B * 8 + (I div 6) * 4, 1.5, 4);
+      Leaf.HasTransform := True;
+      Leaf.Transform := TGpMatrix.Translation(0.25, 0);
+      Items := Items + [Leaf];
+    end;
+    Items := Items + [TGpRenderItem.CreateClipEnd];
+  end;
+  for var I := 1 to 9 do Items := Items + [TGpRenderItem.CreateClipEnd];
+  List := TGpDisplayList.FromItems(Items);
+  Deep := CaptureScene('C2.1b shared clip prefix', List, 16, 16, Transparent);
+  Sparse := BuildBatch('C2.1b shared clip prefix', Deep);
+  Check(Sparse.MaskSampleTests = (9 + 2 + 24) * 16 * 16 * 16,
+    'C2.1b builds the shared prefix and its two branches once per tile');
+  CheckPaintReplay('C2.1b shared clip prefix', Deep, List);
 end;
 
 procedure TestRebasedClips;
@@ -974,6 +997,7 @@ type
   TClipTestEffect = class(TInterfacedObject, IGpSvgEffect)
     Config: TGpSvgEffectData;
     Paint: TGpDisplayList;
+    MaskPaint: TGpDisplayList;
     function Data: TGpSvgEffectData;
     function Source: TGpDisplayList;
     function Mask: TGpDisplayList;
@@ -991,7 +1015,7 @@ end;
 
 function TClipTestEffect.Mask: TGpDisplayList;
 begin
-  Result := Default(TGpDisplayList);
+  Result := MaskPaint;
 end;
 
 procedure TestIsolatedClipSamples;
@@ -1055,6 +1079,85 @@ begin
   Canvas := TGpRendererSoft.Render(List, 18, 5, Transparent);
   Check(Canvas.Pixel(11, 0) = TGpRgba.Create(255, 0, 0, 48),
     'C2.1a output clip applies coverage once at a filtered surface edge');
+end;
+
+procedure TestNestedEffectPrecision;
+begin
+  var Inner := TClipTestEffect.Create;
+  Inner.Config.ToPaint := TGpMatrix.Identity;
+  Inner.Config.PaintToLayout := TGpMatrix.Identity;
+  Inner.Config.Opacity := 0.0015;
+  Inner.Paint := TGpDisplayList.FromItems([Fill('red', 1, 0, 4, 4)]);
+  var Item := Default(TGpRenderItem);
+  Item.Kind := gpRenderSvgEffect;
+  Item.Rect := TGpRectF.Create(0, 0, 8, 4);
+  Item.SvgEffect := Inner;
+
+  var Outer := TClipTestEffect.Create;
+  Outer.Config.ToPaint := TGpMatrix.Identity;
+  Outer.Config.PaintToLayout := TGpMatrix.Identity;
+  Outer.Config.PaintToMask := TGpMatrix.Identity;
+  Outer.Config.Opacity := 1;
+  Outer.Config.HasMask := True;
+  Outer.Config.MaskRegion := Item.Rect;
+  Outer.Paint := TGpDisplayList.FromItems([Item, Item]);
+  Outer.MaskPaint := TGpDisplayList.FromItems([TGpRenderItem.CreateOpacityGroup(0.75),
+    Fill('white', 0, 0, 8, 4), TGpRenderItem.CreateOpacityEnd]);
+  var Offset := Default(TGpSvgFilterPrimitive);
+  Offset.Kind := gpFilterOffset;
+  Offset.Input := GpFilterSourceGraphic;
+  Offset.Delta := TGpPointF.Create(2, 0);
+  Offset.Region := Item.Rect;
+  Outer.Config.Filter.Region := Offset.Region;
+  Outer.Config.Filter.Primitives := [Offset];
+  Item.SvgEffect := Outer;
+  var List := TGpDisplayList.FromItems([TGpRenderItem.CreateOpacityGroup(0.95),
+    TGpRenderItem.CreateOpacityGroup(0.95), Item, TGpRenderItem.CreateOpacityEnd, TGpRenderItem.CreateOpacityEnd]);
+  var Canvas := TGpRendererSoft.Render(List, 8, 4, Transparent);
+  Check((Canvas.Pixel(4, 1) = TGpRgba.Create(255, 0, 0, 1)) and (Canvas.Pixel(2, 1) = Transparent),
+    'C2.1b sub-byte SVG paint survives the filter, mask and nested opacity groups until final resolve');
+end;
+
+procedure TestClippedRasterText;
+begin
+  var Item := TGpRenderItem.CreateText(TGpRectF.Create(4, 0, 48, 44), 'H', 'red', 40, 'Arial',
+    700, '', '', nil, nil, nil, '', '', 0, 0);
+  var Canvas := TGpRendererSoft.Render(TGpDisplayList.FromItems([Item]), 52, 44, Transparent);
+  var EdgeX := -1;
+  var EdgeY := -1;
+  for var Y := 1 to 42 do
+  begin
+    for var X := 2 to 49 do
+      if (Canvas.Pixel(X - 1, Y - 1).A = 255) and (Canvas.Pixel(X + 1, Y - 1).A = 255) and
+         (Canvas.Pixel(X - 1, Y + 1).A = 255) and (Canvas.Pixel(X + 1, Y + 1).A = 255) then
+      begin
+        EdgeX := X;
+        EdgeY := Y;
+        Break;
+      end;
+    if EdgeX >= 0 then Break;
+  end;
+  Check(EdgeX >= 0, 'C2.1b legacy raster text paints alpha into a transparent surface');
+  var List := TGpDisplayList.FromItems([TGpRenderItem.CreateOpacityGroup(0.5),
+    Clip(EdgeX + 0.5, 0, 52 - EdgeX, 44), Item, Item,
+    TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateOpacityEnd]);
+  Canvas := TGpRendererSoft.Render(List, 52, 44, Transparent);
+  Check((Canvas.Pixel(EdgeX - 1, EdgeY) = Transparent) and
+    (Canvas.Pixel(EdgeX, EdgeY) = TGpRgba.Create(255, 0, 0, 64)),
+    'C2.1b overlapping GDI glyphs resolve their shared fractional clip before group opacity');
+end;
+
+procedure TestClippedRasterImage;
+begin
+  var Image := TGpRenderItem.CreateImage(TGpRectF.Create(0, 0, 0.5, 2), '',
+    TNetEncoding.Base64.DecodeStringToBytes(GreenPng), 'fill');
+  Image.HasTransform := True;
+  Image.Transform := TGpMatrix.Translation(1.625, 0);
+  var List := TGpDisplayList.FromItems([TGpRenderItem.CreateOpacityGroup(0.5),
+    Clip(1.5, 0, 0.5, 2), Image, TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateOpacityEnd]);
+  var Canvas := TGpRendererSoft.Render(List, 3, 2, Transparent);
+  Check((Canvas.Pixel(1, 0) = TGpRgba.Create(0, 255, 0, 64)) and (Canvas.Pixel(2, 0) = Transparent),
+    'C2.1b an isolated transformed image can paint surviving samples even when its pixel center misses');
 end;
 
 procedure TestBordersAndControls;
@@ -1539,7 +1642,7 @@ begin
     var Name := Fixture.Name;
     var IsImage := Name.StartsWith('C1 ');
     var IsPaint := Name.StartsWith('C2 ');
-    var IsClip := Name.StartsWith('C2.1 ') or Name.StartsWith('C2.1a ');
+    var IsClip := Name.StartsWith('C2.1 ') or Name.StartsWith('C2.1a ') or Name.StartsWith('C2.1b ');
     if IsImage then Inc(ImageScenes);
     if IsPaint then Inc(PaintScenes);
     if IsClip then Inc(ClipScenes);
@@ -1619,7 +1722,7 @@ begin
     [Length(TileFixtures), MaxScalar, Differences, MaxSoft]));
   Writeln(Format('WGPU C1 %d scenes: max scalar delta=%d', [ImageScenes, MaxImageDelta]));
   Writeln(Format('WGPU C2 %d scenes: max scalar delta=%d', [PaintScenes, MaxPaintDelta]));
-  Writeln(Format('WGPU C2.1/C2.1a %d scenes: max scalar delta=%d, max software delta=%d',
+  Writeln(Format('WGPU C2.1/C2.1a/C2.1b %d scenes: max scalar delta=%d, max software delta=%d',
     [ClipScenes, MaxClipDelta, MaxClipSoftwareDelta]));
 end;
 
@@ -1652,6 +1755,9 @@ begin
     TestRebasedClips;
     TestLargeTargetSubpixels;
     TestIsolatedClipSamples;
+    TestNestedEffectPrecision;
+    TestClippedRasterText;
+    TestClippedRasterImage;
     TestBordersAndControls;
     TestBrowserGradient;
     TestDecorations;

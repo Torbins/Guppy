@@ -16,6 +16,8 @@ uses
   Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
+  TGpSvgCoverageSink = reference to procedure(X, Y: Integer; const AColor: TGpRgba; ACoverage: Double);
+
   TGpSvgRasterizer = class sealed
   private
     class procedure PaintSvgSegment(var ACanvas: TGpCanvas; const AX0, AY0, AX1, AY1: Double; const AColor: TGpRgba); static;
@@ -23,7 +25,8 @@ type
     class function SvgGradientColor(const AGradient: TGpSvgGradient; const APoint: TGpPointF): TGpRgba; static;
   public
     class procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
-      const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip = nil; ASamples: Integer = 4); static;
+      const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip = nil; ASamples: Integer = 4;
+      const ACoveredPixel: TGpSvgCoverageSink = nil); static;
     class procedure PaintSvgShape(var ACanvas: TGpCanvas; const AItem: TGpRenderItem); static;
   end;
 
@@ -119,7 +122,8 @@ begin
 end;
 
 class procedure TGpSvgRasterizer.RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
-  const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip; ASamples: Integer);
+  const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip; ASamples: Integer;
+  const ACoveredPixel: TGpSvgCoverageSink);
 var
   ToLayout, InverseLayout, Matrix, InverseUser: TGpMatrix;
   Points: TArray<TGpPointF>;
@@ -204,7 +208,13 @@ var
       AColor := TextureColor(InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)))
     else if Length(AGradient.Stops) > 0 then
       AColor := SvgGradientColor(AGradient, InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)));
-    AColor.A := Round(AColor.A * AOpacity * Coverage / (ASamples * ASamples));
+    var Weight := AOpacity * Coverage / (ASamples * ASamples);
+    if Assigned(ACoveredPixel) then
+    begin
+      ACoveredPixel(X, Y, AColor, Weight);
+      Exit;
+    end;
+    AColor.A := Round(AColor.A * Weight);
     if AColor.A <> 0 then
       APixel(X, Y, AColor);
   end;
@@ -295,6 +305,51 @@ begin
     end;
 end;
 
+function TryFillAxisRect(var ACanvas: TGpCanvas; const AItem: TGpRenderItem): Boolean;
+begin
+  Result := False;
+  if (AItem.Tag <> 'rect') or (Length(AItem.SvgContours) <> 1) or (AItem.SvgContours[0] <> 0) or
+     (Length(AItem.Points) <> 5) or (AItem.Points[0] <> AItem.Points[4]) or
+     (Length(AItem.SvgFillGradient.Stops) <> 0) or
+     (Length(AItem.ImageBytes) <> 0) or (AItem.SvgScene <> nil) then Exit;
+  var Stroke: TGpRgba;
+  if (AItem.SvgStrokeWidth > 0) and (AItem.SvgStrokeOpacity > 0) and
+     ((Length(AItem.SvgStrokeGradient.Stops) <> 0) or
+       TGpColor.TryParseCssColorRgba(AItem.StrokeColor, Stroke)) then Exit;
+  var ToCanvas := TGpMatrix.Identity;
+  if AItem.HasTransform then ToCanvas := AItem.Transform;
+  var Points: array[0..3] of TGpPointF;
+  for var I := 0 to 3 do Points[I] := ToCanvas.TransformPoint(AItem.Points[I]);
+  var Horizontal := Points[0].Y = Points[1].Y;
+  for var I := 0 to 3 do
+  begin
+    var A := Points[I];
+    var B := Points[(I + 1) mod 4];
+    if Horizontal then
+    begin
+      if (A.Y <> B.Y) or (A.X = B.X) then Exit;
+    end
+    else if (A.X <> B.X) or (A.Y = B.Y) then Exit;
+    Horizontal := not Horizontal;
+  end;
+  var Bounds := TGpRectF.Create(Min(Points[0].X, Points[2].X), Min(Points[0].Y, Points[2].Y),
+    Abs(Points[2].X - Points[0].X), Abs(Points[2].Y - Points[0].Y));
+  for var Clip in AItem.SvgClips do
+  begin
+    var FromLocal: TGpMatrix;
+    if Clip.Rect.IsEmpty or not Clip.ToLocal.TryInverse(FromLocal) then Exit;
+    FromLocal := ToCanvas * FromLocal;
+    if (FromLocal.B <> 0) or (FromLocal.C <> 0) then Exit;
+    var Active := Clip.Rect.TransformBounds(FromLocal);
+    var Axes := TGpRenderItem.CreateClip(Active, Clip.Axes);
+    Bounds := Bounds.Intersect(Axes.ClipRectWithin(Active, Bounds));
+  end;
+  var Fill: TGpRgba;
+  if TGpColor.TryParseCssColorRgba(AItem.Color, Fill) then
+    ACanvas.FillRect(Bounds, Fill, EnsureRange(AItem.SvgFillOpacity, 0.0, 1.0));
+  Result := True;
+end;
+
 class procedure TGpSvgRasterizer.PaintSvgShape(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
 var
   FillCol, StrokeCol, ColA, ColB: TGpRgba;
@@ -317,18 +372,19 @@ var
   end;
 
 begin
+  if TryFillAxisRect(ACanvas, AItem) then Exit;
   if Length(AItem.SvgContours) <> 0 then
   begin
     var Canvas: ^TGpCanvas := @ACanvas;
-    RasterSvgGeometry(AItem, TGpRectF.Create(0, 0, ACanvas.Width, ACanvas.Height),
-      procedure(X, Y: Integer; const AColor: TGpRgba)
-      begin
-        Canvas^.BlendCoveredPixel(X, Y, AColor, 1);
-      end,
+    RasterSvgGeometry(AItem, TGpRectF.Create(0, 0, ACanvas.Width, ACanvas.Height), nil,
       function(const P: TGpPointF): Boolean
       begin
         Result := Canvas^.ClipAllowsSample(P);
-      end, ACanvas.SampleGrid);
+      end, ACanvas.SampleGrid,
+      procedure(X, Y: Integer; const AColor: TGpRgba; ACoverage: Double)
+      begin
+        Canvas^.BlendCoveredPixel(X, Y, AColor, ACoverage);
+      end);
     Exit;
   end;
   // 41.b: honor the stamped transform (was ignored, unlike every other

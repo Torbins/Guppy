@@ -194,6 +194,8 @@ type
     function IsEmpty: Boolean; inline;
   end;
 
+  TGpPremulPixel = array[0..3] of Single; // sRGB components and alpha in [0,1]
+
   TGpRgba = record
     R: Byte;
     G: Byte;
@@ -201,6 +203,8 @@ type
     A: Byte;
     class function Create(const AR, AG, AB: Byte; const AA: Byte = 255): TGpRgba; static; inline;
     class function FromRgb(const AR, AG, AB: Byte): TGpRgba; static; inline;
+    class function FromPremul(const AValue: TGpPremulPixel): TGpRgba; static;
+    function ToPremul: TGpPremulPixel; inline;
     class operator Equal(const ALeft, ARight: TGpRgba): Boolean; inline;
     class operator NotEqual(const ALeft, ARight: TGpRgba): Boolean; inline;
     class operator Implicit(const AValue: Cardinal): TGpRgba; inline;
@@ -833,6 +837,24 @@ end;
 class function TGpRgba.FromRgb(const AR, AG, AB: Byte): TGpRgba;
 begin
   Result := Create(AR, AG, AB, 255);
+end;
+
+class function TGpRgba.FromPremul(const AValue: TGpPremulPixel): TGpRgba;
+begin
+  var Alpha := AValue[3];
+  if Alpha <= 0 then Exit(Default(TGpRgba));
+  Result := Create(Round(255 * EnsureRange(AValue[0] / Alpha, 0.0, 1.0)),
+    Round(255 * EnsureRange(AValue[1] / Alpha, 0.0, 1.0)),
+    Round(255 * EnsureRange(AValue[2] / Alpha, 0.0, 1.0)),
+    Round(255 * EnsureRange(Alpha, 0.0, 1.0)));
+end;
+
+function TGpRgba.ToPremul: TGpPremulPixel;
+begin
+  Result[3] := A / 255;
+  Result[0] := R / 255 * Result[3];
+  Result[1] := G / 255 * Result[3];
+  Result[2] := B / 255 * Result[3];
 end;
 
 class operator TGpRgba.Equal(const ALeft, ARight: TGpRgba): Boolean;

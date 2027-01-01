@@ -44,6 +44,7 @@ type
   strict private
     FBuffers: array[TGpTileBuffer] of TBytes;
     FReferenceCount: Cardinal;
+    FMaskSampleTests: UInt64;
     function GetWidth: Integer; inline;
     function GetHeight: Integer; inline;
     function GetTilesAcross: Integer; inline;
@@ -66,6 +67,7 @@ type
     property TilesDown: Integer read GetTilesDown;
     property DrawCount: Integer read GetDrawCount;
     property ReferenceCount: Cardinal read FReferenceCount;
+    property MaskSampleTests: UInt64 read FMaskSampleTests; // worst case before sample rejection
   end;
 
 implementation
@@ -109,13 +111,19 @@ type
     Shape, Clip, Tile: Integer;
   end;
 
+  TMaskJob = record
+    Key: TMaskTile;
+    Base, StopAt, Nodes: Integer;
+  end;
+
   TDrawCoverage = record
     Mask: TMaskTile;
     Bake: Boolean;
   end;
 
   TClipCoverage = record
-    Nodes: Integer;
+    Nodes, BaseClip: Integer;
+    Consumers: Byte;
     Bake: Boolean;
   end;
 
@@ -207,14 +215,32 @@ begin
   for var I := 1 to AScene.GeometryCount do
   begin
     var Node := AScene.GeometryAt(I - 1);
-    var Parent := Result[Node.Parent];
-    Result[I].Nodes := Parent.Nodes + 1;
-    Result[I].Bake := Parent.Bake or Node.Precise or not Node.MaskBounds.IsEmpty;
+    Result[I].Nodes := Result[Node.Parent].Nodes + 1;
+    Result[I].Bake := Result[Node.Parent].Bake or Node.Precise or not Node.MaskBounds.IsEmpty;
+  end;
+  for var I := 0 to AScene.DrawCount - 1 do
+  begin
+    var Draw := AScene.DrawAt(I);
+    if (Draw.Clip <> 0) and (Result[Draw.Clip].Bake or Result[Draw.Shape].Bake) then
+      Result[Draw.Clip].Consumers := Min(2, Result[Draw.Clip].Consumers + 1);
+  end;
+  // A shared checkpoint belongs at a fan-out, rather than at every node in a long chain.
+  for var I := AScene.GeometryCount downto 1 do
+    if Result[I].Consumers <> 0 then
+    begin
+      var Parent := AScene.GeometryAt(I - 1).Parent;
+      Result[Parent].Consumers := Min(2, Result[Parent].Consumers + 1);
+    end;
+  for var I := 1 to AScene.GeometryCount do
+  begin
+    var Parent := AScene.GeometryAt(I - 1).Parent;
+    Result[I].BaseClip := Result[Parent].BaseClip;
+    if Result[Parent].Consumers > 1 then Result[I].BaseClip := Parent;
   end;
 end;
 
 procedure WriteMaskTile(const AScene: TGpRenderScene; const AAtlas: TBytes;
-  const AMask: TMaskTile; ANodeCount, AAcross, AStart: Integer); forward;
+  const AJob: TMaskJob; AAcross, AMaskStart, AStart: Integer); forward;
 
 procedure WriteGeometry(const AScene: TGpRenderScene; const AAtlas: TBytes;
   ATransforms, AGeometry: Integer);
@@ -276,7 +302,64 @@ type
 var
   Batch: TGpTileBatch;
   Masks: TDictionary<TMaskTile, Integer>;
+  Jobs: TList<TMaskJob>;
+  Pending: TList<Integer>;
+  Clips: TArray<TClipCoverage>;
+  MaskLimit: UInt64;
+
+  function TryAddJob(const AKey: TMaskTile; ABase, AStopAt, ANodes: Integer;
+    out AError: TGpTileError): Boolean;
+  begin
+    Inc(Batch.FMaskSampleTests, UInt64(ANodes) * GpTileSize * GpTileSize * ComplexSamples);
+    if Batch.FMaskSampleTests > MaxClipMaskWork then
+    begin
+      AError := gpTileWorkLimit;
+      Exit(False);
+    end;
+    if UInt64(Jobs.Count) >= MaskLimit then
+    begin
+      AError := gpTileBufferLimit;
+      Exit(False);
+    end;
+    var Job: TMaskJob;
+    Job.Key := AKey;
+    Job.Base := ABase;
+    Job.StopAt := AStopAt;
+    Job.Nodes := ANodes;
+    Masks.Add(AKey, Jobs.Add(Job));
+    Result := True;
+  end;
+
+  function TryPlanMask(const AKey: TMaskTile; out AError: TGpTileError): Boolean;
+  begin
+    if Masks.ContainsKey(AKey) then Exit(True);
+    Pending.Clear;
+    var Prefix := AKey;
+    Prefix.Shape := 0;
+    if (AKey.Shape <> 0) and (Clips[AKey.Clip].Consumers < 2) then
+      Prefix.Clip := Clips[AKey.Clip].BaseClip;
+    var Base := -1;
+    while Prefix.Clip <> 0 do
+    begin
+      if Masks.TryGetValue(Prefix, Base) then Break;
+      Base := -1;
+      Pending.Add(Prefix.Clip);
+      Prefix.Clip := Clips[Prefix.Clip].BaseClip;
+    end;
+    for var I := Pending.Count - 1 downto 0 do
+    begin
+      var StopAt := Prefix.Clip;
+      Prefix.Clip := Pending[I];
+      if not TryAddJob(Prefix, Base, StopAt, Clips[Prefix.Clip].Nodes - Clips[StopAt].Nodes, AError) then
+        Exit(False);
+      Base := Jobs.Count - 1;
+    end;
+    Result := (AKey.Shape = 0) or TryAddJob(AKey, Base, Prefix.Clip,
+      1 + Clips[AKey.Clip].Nodes - Clips[Prefix.Clip].Nodes, AError);
+  end;
+
 begin
+  Batch.FMaskSampleTests := 0;
   if (AScene.Width <= 0) or (AScene.Height <= 0) or
      (AScene.Width > MaxTargetDimension) or (AScene.Height > MaxTargetDimension) then
     Exit(TBuildResult.Err(gpTileInvalidTarget));
@@ -309,9 +392,13 @@ begin
   var RefLimit := Min(BufferLimit, ALimits.MaxBatchBytes - BaseSize) div IndexBytes;
 
   Masks := nil;
+  Jobs := nil;
+  Pending := nil;
   try
   try
     Masks := TDictionary<TMaskTile, Integer>.Create;
+    Jobs := TList<TMaskJob>.Create;
+    Pending := TList<Integer>.Create;
     var PageStarts: TArray<Integer>;
     SetLength(PageStarts, AScene.PageCount);
     SetLength(Batch.FBuffers[gpTileAtlas], Integer(AtlasSize));
@@ -414,8 +501,9 @@ begin
     var Ranges := Batch.FBuffers[gpTileRanges];
     var CoveragePlans: TArray<TDrawCoverage>;
     SetLength(CoveragePlans, AScene.DrawCount);
-    var Clips := PlanClips(AScene);
-    var MaskWork: UInt64 := 0;
+    Clips := PlanClips(AScene);
+    MaskLimit := Min(BufferLimit - AtlasSize,
+      ALimits.MaxBatchBytes - BaseSize - Max(References, UInt64(1)) * IndexBytes) div MaskTileBytes;
     for var I := 0 to AScene.DrawCount - 1 do
     begin
       var Tiles := TileBounds(Draws, I);
@@ -446,17 +534,8 @@ begin
           if Plan.Bake then
           begin
             Plan.Mask.Tile := Tile;
-            if not Masks.ContainsKey(Plan.Mask) then
-            begin
-              Inc(MaskWork, UInt64(Nodes) * GpTileSize * GpTileSize * ComplexSamples);
-              if MaskWork > MaxClipMaskWork then Exit(TBuildResult.Err(gpTileWorkLimit));
-              Inc(AtlasSize, MaskTileBytes);
-              if (AtlasSize > BufferLimit) or
-                 (BaseSize + UInt64(Masks.Count + 1) * MaskTileBytes +
-                  Max(References, UInt64(1)) * IndexBytes > ALimits.MaxBatchBytes) then
-                Exit(TBuildResult.Err(gpTileBufferLimit));
-              Masks.Add(Plan.Mask, Masks.Count);
-            end;
+            var Error: TGpTileError;
+            if not TryPlanMask(Plan.Mask, Error) then Exit(TBuildResult.Err(Error));
           end;
         end;
     end;
@@ -499,10 +578,9 @@ begin
       var Offset := I * RangeBytes;
       WriteWord(Ranges, Offset, ReadWord(Ranges, Offset) - ReadWord(Ranges, Offset + WordBytes));
     end;
-    SetLength(Atlas, Integer(AtlasSize));
-    for var Entry in Masks do
-      WriteMaskTile(AScene, Atlas, Entry.Key, Clips[Entry.Key.Clip].Nodes + Clips[Entry.Key.Shape].Nodes,
-        Across, MaskStart + Entry.Value * MaskTileBytes);
+    SetLength(Atlas, Integer(AtlasSize + UInt64(Jobs.Count) * MaskTileBytes));
+    for var I := 0 to Jobs.Count - 1 do
+      WriteMaskTile(AScene, Atlas, Jobs[I], Across, MaskStart, MaskStart + I * MaskTileBytes);
     Batch.FBuffers[gpTileAtlas] := Atlas;
     Result := TBuildResult.Ok(Batch);
   except
@@ -510,6 +588,8 @@ begin
       Result := TBuildResult.Err(gpTileAllocationFailed);
   end;
   finally
+    Pending.Free;
+    Jobs.Free;
     Masks.Free;
   end;
 end;
@@ -652,7 +732,7 @@ begin
 end;
 
 procedure WriteMaskTile(const AScene: TGpRenderScene; const AAtlas: TBytes;
-  const AMask: TMaskTile; ANodeCount, AAcross, AStart: Integer);
+  const AJob: TMaskJob; AAcross, AMaskStart, AStart: Integer);
 type
   TNode = record
     Shape: TGpSceneGeometry;
@@ -677,24 +757,33 @@ var
   end;
 
 begin
-  SetLength(Nodes, ANodeCount);
+  var Mask := AJob.Key;
+  SetLength(Nodes, AJob.Nodes);
   Next := 0;
-  if AMask.Shape <> 0 then Append(AMask.Shape);
-  var Link := AMask.Clip;
-  while Link <> 0 do
+  if Mask.Shape <> 0 then Append(Mask.Shape);
+  var Link := Mask.Clip;
+  while Link <> AJob.StopAt do
   begin
     Append(Link);
     Link := Nodes[Next - 1].Shape.Parent;
   end;
-  var Left := (AMask.Tile mod AAcross) * GpTileSize;
-  var Top := (AMask.Tile div AAcross) * GpTileSize;
+  var Left := (Mask.Tile mod AAcross) * GpTileSize;
+  var Top := (Mask.Tile div AAcross) * GpTileSize;
+  var BaseAddress := (AMaskStart + AJob.Base * MaskTileBytes) div SizeOf(Word);
   for var Y := Top to Top + GpTileSize - 1 do
     for var X := Left to Left + GpTileSize - 1 do
     begin
       var Bits: Word := 0;
+      var Candidates := High(Word);
+      if AJob.Base >= 0 then
+      begin
+        Candidates := ReadSamples(AAtlas, BaseAddress);
+        Inc(BaseAddress);
+      end;
       for var SY := 0 to 3 do
         for var SX := 0 to 3 do
-          if Contains(TGpPointF.Create(X + (SX + 0.5) / 4, Y + (SY + 0.5) / 4)) then
+          if ((Candidates and (1 shl (SY * 4 + SX))) <> 0) and
+             Contains(TGpPointF.Create(X + (SX + 0.5) / 4, Y + (SY + 0.5) / 4)) then
             Bits := Bits or (1 shl (SY * 4 + SX));
       AAtlas[AStart] := Byte(Bits and $FF);
       AAtlas[AStart + 1] := Byte(Bits shr 8);
