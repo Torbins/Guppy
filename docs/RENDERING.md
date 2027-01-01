@@ -53,33 +53,37 @@ Preflight the whole list before submission. Return a supported snapshot, a speci
 
 Resolve CSS strings and decode image bytes through `TGpImageDecoder` before upload. Use stable resource IDs with content generations. Map viewport-relative CSS coordinates to device pixels once, retaining `Double` through clipping and origin rebasing. Reject non-finite values and unsupported transforms before narrowing to `Single`. Keep local geometry and inverse transforms for coverage. Respect already transformed SVG points and the untransformed `Rect` convention.
 
-Walk in paint order. Resolve push/pop into immutable clip IDs, honoring axis-specific overflow. Intersect rectangular clips directly; use coverage masks for complex chains. Compute conservative bounds including stroke, antialiasing and filter support. A group at 50% opacity with overlapping children draws to transparent pixels first, then composites once at 50%. Applying alpha to each child changes the overlap.
+Walk in paint order. Resolve push/pop into immutable clip IDs, honoring axis-specific overflow. Intersect untransformed rectangular clips directly. Rounded and affine clips use parent-linked geometry; a transformed single-axis clip is a strip in its local space. Compute conservative bounds including stroke, antialiasing and filter support. A group at 50% opacity with overlapping children draws to transparent pixels first, then composites once at 50%. Applying alpha to each child changes the overlap.
 
 Each pass names an output, its origin, bounds, clear or previous content, ordered draws and input surfaces. Example: rasterize shadow mask → horizontal blur → vertical blur → page pass sampling the result behind the box. Include neighboring pixels in blur inputs even when only one tile is dirty. Reuse scratch textures after their last consumer. Reject cycles and excessive nesting. Unsupported effects initially route the entire frame to software; later allow a software-produced image only for self-contained groups with equivalent blending.
 
 ### 2. Encode a bounded batch
 
-Tile wire format, version 3. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
+Tile wire format, version 4. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
 
 | Buffer | Layout |
 | --- | --- |
 | Pass uniform | `vec4<u32>` width, height, tiles across, draw count; `vec4<f32>` premultiplied clear color |
-| Draw storage | 48-byte stride: `vec4<u32>` opcode and resource parameters; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color or normalized image bounds |
+| Draw storage | 64-byte stride: `vec4<u32>` opcode and resource parameters; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color or normalized image bounds; `vec4<u32>` shape, clip, gradient and reserved words |
 | Tile ranges | Row-major `vec2<u32>` first index, count; offsets measured in indices |
 | Draw indices | `array<u32>` indexing draws in paint order within each range |
-| Atlas | Packed 8-bit glyph coverage pages followed by tightly packed RGBA8 image entries; all starts aligned to four bytes, uploaded as `array<u32>` |
+| Atlas | Packed 8-bit glyph coverage pages, tightly packed RGBA8 images, inverse transforms, geometry entries, then gradients. All starts are aligned to four bytes and uploaded as `array<u32>`. |
 
-Solid rectangles (opcode 1) keep the original wire layout with clips baked into bounds. Glyph quads (opcode 2) use integral device bounds and advance the mask offset when clipped. The scalar interpreter and WGSL read the same coverage bytes. Encoding checks per-buffer and total byte limits and rejects the whole batch if narrowing to `f32` would collapse a draw. Empty draw, index and atlas buffers carry one zeroed element each; logical counts stay zero.
+Solid draws (opcode 1) include rectangles with optional geometry or a gradient. Glyph quads (opcode 2) use integral device bounds and advance the mask offset when clipped. The scalar interpreter and WGSL read the same coverage bytes. Encoding checks per-buffer and total byte limits and rejects the whole batch if narrowing to `f32` would collapse a draw or local clip axis. Empty draw, index and atlas buffers carry one zeroed element each; logical counts stay zero.
 
 Raster image draws (opcode 3) carry an atlas word offset, width and height. Capture shares the software raster decoder, including PNG fallback, and resolves the same `object-fit` and `object-position` geometry. It intersects the destination with the element's content box and the active rectangular clip, then computes the corresponding source bounds. Scalar replay and WGSL bilinearly sample at the pixel center clamped to that visible destination, clamp both taps per axis to the image entry, premultiply each tap before interpolation, and apply pixel-square coverage before compositing. The software image painter currently rounds axis-aligned bounds, so fractional edges can differ; parity is tracked in C1.1. Transformed and rounded raster images request software fallback. Missing bytes or a rejected decode produce no image draw.
 
 Document image URLs have a stable resource ID and a content generation that advances when the stored bytes change. Each capture stores decoded bytes independently and shares an atlas entry for repeated draws of a document generation. A pending frame retains its old pixels after a same-URL replacement. Data URLs and caller-supplied display items without a version are captured by value. Capture caps retained image bytes at 64 MiB; glyph and image bytes share the tile batch's atlas buffer budget.
 
+Nonzero shape, clip and gradient references are atlas word offsets plus one. A transform is two rows of three `f32` coefficients mapping device to local coordinates; matching inverses share an entry. A geometry entry contains a parent clip reference, transform word offset, axis bits, rounded flag, four local edges and eight elliptical radii in clockwise order. The active chain holds at most eight complex clips. Scalar replay and WGSL test the same 4 × 4 device sample grid against the joint draw/clip shape. Axis-only batches without complex coverage retain exact pixel-square intersection. Sampled raster images can use complex clips; positioned glyph masks under complex clips still fall back. The software clip stack currently uses pixel centers and projected bounds, so complex-clip parity is tracked in C2.1.
+
+A two-stop SVG rectangle gradient stores three `f32` coefficients mapping the device pixel center to the stop interval, followed by two straight RGBA8 stops. Evaluation clamps to that interval, interpolates the straight channels, and premultiplies the sample for compositing. Square borders and supported text decorations compile to ordered rectangles, as do selections, carets and scrollbar tracks/thumbs. See the [rendering plan](RENDERING-PLAN.md#c-browser-paint-coverage) for variants that still fall back.
+
 ### 3. Bin in Delphi
 
 Start with **16 × 16 device-pixel tiles**. Intersect half-open bounds with the target; skip empty intersections. Tile interval per axis is `[floor(min/16), ceil(max/16))`, calculated from the same `f32` bounds the batch consumer sees. Count references per tile, exclusive-scan counts to offsets, then scatter indices by iterating draws in original order with a cursor per tile. For a 32 × 16 surface, full-width draw A, left-only B and full-width C produce `[A,B,C]` and `[A,C]`. Sorting by texture would break translucent overlaps.
 
-Cost is proportional to tiles plus draws plus references. At 3840 × 2160 a full-screen draw adds 32,400 indices (~127 KiB); 100 such draws add ~12.4 MiB before geometry. Cap total references and work per tile. Split into disjoint tile bands if that fits; otherwise fall back before dispatch. If GPU binning is added, require stable ordering, bounded writes and an overflow flag. Atomic append order alone is insufficient.
+Cost is proportional to tiles plus draws plus references. At 3840 × 2160 a full-screen draw adds 32,400 indices (~127 KiB); 100 such draws add ~12.4 MiB before geometry. Cap total references and work per tile. A reference costs one work unit plus 16 for each sampled shape or clip node. Split into disjoint tile bands if that fits; otherwise fall back before dispatch. If GPU binning is added, require stable ordering, bounded writes and an overflow flag. Atomic append order alone is insufficient.
 
 ### 4. Rasterize and composite
 

@@ -16,7 +16,7 @@ uses
   System.SysUtils, Gp.Base, Gp.Types, Gp.Render.Scene;
 
 const
-  GpTileWireVersion = 3;
+  GpTileWireVersion = 4;
   GpTileSize = 16;
 
 type
@@ -27,7 +27,7 @@ type
   TGpTileLimits = record
     MaxBatchBytes: UInt64;
     MaxBufferBytes: UInt64;
-    MaxReferencesPerTile: Cardinal;
+    MaxReferencesPerTile: Cardinal; // each reference plus 16 units per sampled geometry node
   end;
 
   TGpTileRange = record
@@ -76,10 +76,15 @@ uses
 const
   WordBytes = 4;
   UniformBytes = 8 * WordBytes;
-  DrawBytes = 12 * WordBytes;
+  DrawBytes = 16 * WordBytes;
   RangeBytes = 2 * WordBytes;
+  TransformBytes = 6 * WordBytes;
+  GeometryBytes = 16 * WordBytes;
+  GradientBytes = 5 * WordBytes;
+  ComplexSamples = 16;
   BoundsOffset = 4 * WordBytes;
   DrawColorOffset = 8 * WordBytes;
+  DrawGeometryOffset = 12 * WordBytes;
   ClearColorOffset = 4 * WordBytes;
   SolidRectOpcode = 1;
   GlyphMaskOpcode = 2;
@@ -153,6 +158,50 @@ begin
   Result.Y1 := ReadFloat(ABuffer, AOffset + 3 * WordBytes);
 end;
 
+function GeometryRef(AStart, AId: Integer): Cardinal; inline;
+begin
+  if AId = 0 then Exit(0);
+  Result := (AStart + (AId - 1) * GeometryBytes) div WordBytes + 1;
+end;
+
+procedure WriteGeometry(const AScene: TGpRenderScene; const AAtlas: TBytes;
+  ATransforms, AGeometry: Integer);
+begin
+  for var I := 0 to AScene.TransformCount - 1 do
+  begin
+    var M := AScene.TransformAt(I);
+    var Offset := ATransforms + I * TransformBytes;
+    WriteFloat(AAtlas, Offset, M.A);
+    WriteFloat(AAtlas, Offset + WordBytes, M.C);
+    WriteFloat(AAtlas, Offset + 2 * WordBytes, M.E);
+    WriteFloat(AAtlas, Offset + 3 * WordBytes, M.B);
+    WriteFloat(AAtlas, Offset + 4 * WordBytes, M.D);
+    WriteFloat(AAtlas, Offset + 5 * WordBytes, M.F);
+  end;
+  for var I := 0 to AScene.GeometryCount - 1 do
+  begin
+    var Shape := AScene.GeometryAt(I);
+    var Offset := AGeometry + I * GeometryBytes;
+    WriteWord(AAtlas, Offset, GeometryRef(AGeometry, Shape.Parent));
+    WriteWord(AAtlas, Offset + WordBytes, (ATransforms + Shape.TransformIndex * TransformBytes) div WordBytes);
+    WriteWord(AAtlas, Offset + 2 * WordBytes, Shape.Axes);
+    WriteWord(AAtlas, Offset + 3 * WordBytes, Ord(Shape.Rounded));
+    WriteFloat(AAtlas, Offset + 4 * WordBytes, Shape.Rect.Left);
+    WriteFloat(AAtlas, Offset + 5 * WordBytes, Shape.Rect.Top);
+    WriteFloat(AAtlas, Offset + 6 * WordBytes, Shape.Rect.Right);
+    WriteFloat(AAtlas, Offset + 7 * WordBytes, Shape.Rect.Bottom);
+    for var J := 0 to 7 do WriteFloat(AAtlas, Offset + (8 + J) * WordBytes, Shape.Radius[J]);
+  end;
+end;
+
+procedure WriteRgba(const AAtlas: TBytes; AOffset: Integer; const AColor: TGpRgba); inline;
+begin
+  AAtlas[AOffset] := AColor.R;
+  AAtlas[AOffset + 1] := AColor.G;
+  AAtlas[AOffset + 2] := AColor.B;
+  AAtlas[AOffset + 3] := AColor.A;
+end;
+
 function TileBounds(const ADraws: TBytes; ADraw: Integer): TTileBounds;
 begin
   // Bin the same narrowed values that coverage will read.
@@ -194,6 +243,9 @@ begin
     var Image := AScene.ImageAt(I);
     Inc(AtlasSize, UInt64(Image.Width) * UInt64(Image.Height) * WordBytes);
   end;
+  Inc(AtlasSize, UInt64(AScene.TransformCount) * TransformBytes + UInt64(AScene.GeometryCount) * GeometryBytes);
+  for var I := 0 to AScene.DrawCount - 1 do
+    if AScene.DrawAt(I).HasGradient then Inc(AtlasSize, GradientBytes);
   AtlasSize := Max(AtlasSize, UInt64(WordBytes));
   var BaseSize := UInt64(UniformBytes) + DrawSize + RangeSize + AtlasSize;
   var BufferLimit := Min(ALimits.MaxBufferBytes, UInt64(High(Integer)));
@@ -203,6 +255,14 @@ begin
     Exit(TBuildResult.Err(gpTileBufferLimit));
   // Both bounds are checked before subtracting; every reference consumes one wire word.
   var RefLimit := Min(BufferLimit, ALimits.MaxBatchBytes - BaseSize) div WordBytes;
+
+  for var I := 0 to AScene.GeometryCount - 1 do
+  begin
+    var Shape := AScene.GeometryAt(I);
+    if (((Shape.Axes and 1) <> 0) and (Single(Shape.Rect.Right) <= Single(Shape.Rect.Left))) or
+       (((Shape.Axes and 2) <> 0) and (Single(Shape.Rect.Bottom) <= Single(Shape.Rect.Top))) then
+      Exit(TBuildResult.Err(gpTileBoundsPrecision));
+  end;
 
   try
     var PageStarts: TArray<Integer>;
@@ -225,6 +285,10 @@ begin
       Move(Pixels[0], Batch.FBuffers[gpTileAtlas][Start], Length(Pixels));
       Inc(Start, Length(Pixels));
     end;
+    var GeometryStart := Start + AScene.TransformCount * TransformBytes;
+    var GradientStart := GeometryStart + AScene.GeometryCount * GeometryBytes;
+    var Atlas := Batch.FBuffers[gpTileAtlas];
+    WriteGeometry(AScene, Atlas, Start, GeometryStart);
     SetLength(Batch.FBuffers[gpTileUniform], UniformBytes);
     var Uniform := Batch.FBuffers[gpTileUniform];
     WriteWord(Uniform, 0, Cardinal(AScene.Width));
@@ -247,6 +311,18 @@ begin
       if (X1 <= X0) or (Y1 <= Y0) then
         Exit(TBuildResult.Err(gpTileBoundsPrecision));
       var Offset := I * DrawBytes;
+      WriteWord(Draws, Offset + DrawGeometryOffset, GeometryRef(GeometryStart, Draw.Shape));
+      WriteWord(Draws, Offset + DrawGeometryOffset + WordBytes, GeometryRef(GeometryStart, Draw.Clip));
+      if Draw.HasGradient then
+      begin
+        WriteWord(Draws, Offset + DrawGeometryOffset + 2 * WordBytes, GradientStart div WordBytes + 1);
+        WriteFloat(Atlas, GradientStart, Draw.GradientX);
+        WriteFloat(Atlas, GradientStart + WordBytes, Draw.GradientY);
+        WriteFloat(Atlas, GradientStart + 2 * WordBytes, Draw.GradientBias);
+        WriteRgba(Atlas, GradientStart + 3 * WordBytes, Draw.Color);
+        WriteRgba(Atlas, GradientStart + 4 * WordBytes, Draw.GradientEnd);
+        Inc(GradientStart, GradientBytes);
+      end;
       if Draw.ImageIndex <> 0 then
       begin
         // Images use the final vec4 for UV bounds instead of color.
@@ -291,14 +367,26 @@ begin
     for var I := 0 to AScene.DrawCount - 1 do
     begin
       var Tiles := TileBounds(Draws, I);
+      var Draw := AScene.DrawAt(I);
+      var Work: Cardinal := 1;
+      if Draw.Shape <> 0 then Inc(Work, ComplexSamples);
+      var ClipId := Draw.Clip;
+      while ClipId <> 0 do
+      begin
+        Inc(Work, ComplexSamples);
+        ClipId := AScene.GeometryAt(ClipId - 1).Parent;
+      end;
       for var Y := Tiles.Y0 to Tiles.Y1 - 1 do
         for var X := Tiles.X0 to Tiles.X1 - 1 do
         begin
-          var CountOffset := (Y * Across + X) * RangeBytes + WordBytes;
-          var Count := ReadWord(Ranges, CountOffset);
-          if Count >= ALimits.MaxReferencesPerTile then
+          // The first word holds temporary work units until the prefix scan writes the start.
+          var Offset := (Y * Across + X) * RangeBytes;
+          var Used := ReadWord(Ranges, Offset);
+          if UInt64(Used) + Work > ALimits.MaxReferencesPerTile then
             Exit(TBuildResult.Err(gpTileWorkLimit));
-          WriteWord(Ranges, CountOffset, Count + 1);
+          WriteWord(Ranges, Offset, Used + Work);
+          var Count := ReadWord(Ranges, Offset + WordBytes);
+          WriteWord(Ranges, Offset + WordBytes, Count + 1);
         end;
     end;
 
@@ -391,6 +479,79 @@ begin
   Result := W * H;
 end;
 
+function GeometryContains(const AAtlas: TBytes; AOffset: Integer; X, Y: Single): Boolean;
+begin
+  var M := Integer(ReadWord(AAtlas, AOffset + WordBytes)) * WordBytes;
+  var LocalX: Single := ReadFloat(AAtlas, M) * X + ReadFloat(AAtlas, M + WordBytes) * Y +
+    ReadFloat(AAtlas, M + 2 * WordBytes);
+  var LocalY: Single := ReadFloat(AAtlas, M + 3 * WordBytes) * X +
+    ReadFloat(AAtlas, M + 4 * WordBytes) * Y + ReadFloat(AAtlas, M + 5 * WordBytes);
+  var R := ReadBounds(AAtlas, AOffset + 4 * WordBytes);
+  var Axes := ReadWord(AAtlas, AOffset + 2 * WordBytes);
+  if ((Axes and 1 <> 0) and ((LocalX < R.X0) or (LocalX >= R.X1))) or
+     ((Axes and 2 <> 0) and ((LocalY < R.Y0) or (LocalY >= R.Y1))) then Exit(False);
+  if ReadWord(AAtlas, AOffset + 3 * WordBytes) = 0 then Exit(True);
+
+  for var I := 0 to 3 do
+  begin
+    var RX := ReadFloat(AAtlas, AOffset + (8 + 2 * I) * WordBytes);
+    var RY := ReadFloat(AAtlas, AOffset + (9 + 2 * I) * WordBytes);
+    if (RX <= 0) or (RY <= 0) then Continue;
+    var DX: Single := LocalX - R.X0;
+    if I in [1, 2] then DX := R.X1 - LocalX;
+    var DY: Single := LocalY - R.Y0;
+    if I >= 2 then DY := R.Y1 - LocalY;
+    if (DX < RX) and (DY < RY) then
+      Exit(Sqr(1 - DX / RX) + Sqr(1 - DY / RY) <= 1);
+  end;
+  Result := True;
+end;
+
+function SampleInGeometry(const AAtlas: TBytes; AShape, AClip: Cardinal; X, Y: Single): Boolean;
+begin
+  if (AShape <> 0) and not GeometryContains(AAtlas, Integer(AShape - 1) * WordBytes, X, Y) then
+    Exit(False);
+  while AClip <> 0 do
+  begin
+    var Offset := Integer(AClip - 1) * WordBytes;
+    if not GeometryContains(AAtlas, Offset, X, Y) then Exit(False);
+    AClip := ReadWord(AAtlas, Offset);
+  end;
+  Result := True;
+end;
+
+function ComplexCoverage(const AAtlas: TBytes; AShape, AClip: Cardinal; X, Y: Integer;
+  const ABounds: TDeviceBounds): Single;
+begin
+  var Hits := 0;
+  for var I := 0 to 3 do
+  begin
+    var SY: Single := Y + (I + 0.5) / 4;
+    if (SY < ABounds.Y0) or (SY >= ABounds.Y1) then Continue;
+    for var J := 0 to 3 do
+    begin
+      var SX: Single := X + (J + 0.5) / 4;
+      if (SX >= ABounds.X0) and (SX < ABounds.X1) and SampleInGeometry(AAtlas, AShape, AClip, SX, SY) then
+        Inc(Hits);
+    end;
+  end;
+  Result := Hits / ComplexSamples;
+end;
+
+function SampleGradient(const AAtlas: TBytes; ARef: Cardinal; X, Y: Integer): TPremultiplied;
+begin
+  var Offset := Integer(ARef - 1) * WordBytes;
+  var T: Single := EnsureRange(ReadFloat(AAtlas, Offset) * (X + 0.5) +
+    ReadFloat(AAtlas, Offset + WordBytes) * (Y + 0.5) +
+    ReadFloat(AAtlas, Offset + 2 * WordBytes), 0.0, 1.0);
+  var A := Offset + 3 * WordBytes;
+  var B := A + WordBytes;
+  Result.A := (AAtlas[A + 3] + (Integer(AAtlas[B + 3]) - AAtlas[A + 3]) * T) / 255;
+  Result.R := (AAtlas[A] + (Integer(AAtlas[B]) - AAtlas[A]) * T) / 255 * Result.A;
+  Result.G := (AAtlas[A + 1] + (Integer(AAtlas[B + 1]) - AAtlas[A + 1]) * T) / 255 * Result.A;
+  Result.B := (AAtlas[A + 2] + (Integer(AAtlas[B + 2]) - AAtlas[A + 2]) * T) / 255 * Result.A;
+end;
+
 function ImageTexel(const AAtlas: TBytes; AOffset: Integer): TPremultiplied; inline;
 begin
   Result.A := AAtlas[AOffset + 3] / 255;
@@ -472,6 +633,7 @@ begin
   end;
   var ClearColor := ReadColor(FBuffers[gpTileUniform], ClearColorOffset);
   var Draws := FBuffers[gpTileDraws];
+  var Atlas := FBuffers[gpTileAtlas];
   for var Y := 0 to H - 1 do
     for var X := 0 to W - 1 do
     begin
@@ -487,17 +649,27 @@ begin
         if AlphaCoverage > 0 then
         begin
           var Opcode := ReadWord(Draws, Offset);
+          var Shape := ReadWord(Draws, Offset + DrawGeometryOffset);
+          var Clip := ReadWord(Draws, Offset + DrawGeometryOffset + WordBytes);
+          var Gradient := ReadWord(Draws, Offset + DrawGeometryOffset + 2 * WordBytes);
+          if (Shape <> 0) or (Clip <> 0) then
+            AlphaCoverage := ComplexCoverage(Atlas, Shape, Clip, X, Y, Bounds);
           if Opcode = GlyphMaskOpcode then
           begin
             var Position := ReadWord(Draws, Offset + WordBytes) +
               Cardinal(Y - Trunc(Bounds.Y0)) * ReadWord(Draws, Offset + 2 * WordBytes) +
               Cardinal(X - Trunc(Bounds.X0));
-            AlphaCoverage := FBuffers[gpTileAtlas][Position] / 255;
+            AlphaCoverage := Atlas[Position] / 255;
           end;
-          if Opcode = ImageOpcode then
-            Composite(Dest, SampleImage(Draws, FBuffers[gpTileAtlas], Offset, X, Y, Bounds), AlphaCoverage)
-          else
-            Composite(Dest, ReadColor(Draws, Offset + DrawColorOffset), AlphaCoverage);
+          if AlphaCoverage > 0 then
+          begin
+            if Opcode = ImageOpcode then
+              Composite(Dest, SampleImage(Draws, Atlas, Offset, X, Y, Bounds), AlphaCoverage)
+            else if Gradient <> 0 then
+              Composite(Dest, SampleGradient(Atlas, Gradient, X, Y), AlphaCoverage)
+            else
+              Composite(Dest, ReadColor(Draws, Offset + DrawColorOffset), AlphaCoverage);
+          end;
         end;
         Inc(Index);
       end;

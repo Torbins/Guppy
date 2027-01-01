@@ -109,7 +109,7 @@ native callbacks and validation scopes.
 
 The required native command above also exercises `StartRectangles` with
 the [tile shader](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl)
-(originally version 1; B4 uses version 2 and C1 uses version 3).
+(originally version 1; B4 used version 2, C1 used version 3, and C2 uses version 4).
 Each 8 × 8 workgroup paints one 16 × 16 tile. Each lane checks four pixel
 positions against the frame bounds and blends the tile's ordered draws
 over the clear color using pixel-square coverage. The output is premultiplied
@@ -277,3 +277,32 @@ wgpu-native DLL SHA-256 was
 `5E26249C40DCDAC43F5ADCA3195FCF40E4EC6C67472B38510165F411FCC198E7`.
 Tile shader v3 SHA-256:
 `ECDB2838DCB6EE9ECDE1D51C58E2716C26BC9B98B8172E16E048F50805168ECD`.
+
+## C2 basic paint
+
+Fixtures cover shared affine transforms, asymmetric rounded fills, independent
+axis clips, solid and double square borders, a two-stop SVG gradient from a
+browser display list, selection, caret, scrollbar and positioned decorations.
+The native browser fixture also captures a HarfBuzz run with a CSS underline.
+The tests assert bounded clip depth, weighted tile work and shared atlas bytes,
+and exercise explicit fallbacks for unsupported shapes and decoration styles.
+
+An independent sample-grid reference checks every pixel of nested rounded and
+transformed clips at device scales 1, 1.25 and 2. It clips a sampled image with
+a transformed single-axis strip, then checks that a subsequent unclipped draw
+survives the clip pops. This reference tests geometry that the software clip
+stack currently approximates. The other basic-paint fixtures with corresponding
+software behavior compare against `TGpRendererSoft` to within one channel step.
+
+The Win64 `*Render*` matrix with native Vulkan required passed 39/39 checks.
+All 14 C2 fixtures matched scalar replay exactly in all three allocator
+modes on the Radeon RX 7900 XT (1002:744C): D3D12 (driver 32.0.32031.5009,
+2,147,483,647-byte buffer limit) and Vulkan (AMD proprietary driver
+26.12.1 LLPC, 2,147,483,648-byte buffer limit). Both reported limits of
+16,384 for 2D textures, 2,147,483,644 storage binding bytes and 1,024
+compute invocations per workgroup. The final native RenderTiles runs took
+about 39 seconds per allocator mode on D3D12 and 10 seconds on Vulkan.
+The portable RenderTiles run passed 8/8 and the text matrix passed 20/20.
+The runs used the pinned wgpu-native and HarfBuzz DLLs recorded above.
+Tile shader v4 SHA-256:
+`949D0BB8E6055B417CC54F5DD8B138A90BB6E144675FD8DC75CDFF7B22CCC0E6`.

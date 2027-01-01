@@ -20,7 +20,7 @@ type
     gpSceneUnsupportedRadius, gpSceneUnsupportedColor, gpSceneInvalidTarget,
     gpSceneInvalidGeometry, gpSceneUnexpectedEnd, gpSceneMismatchedEnd,
     gpSceneUnclosedScope, gpSceneUnsupportedColorGlyph, gpSceneUnsupportedGlyph,
-    gpSceneGlyphAtlasLimit, gpSceneImageAtlasLimit);
+    gpSceneGlyphAtlasLimit, gpSceneImageAtlasLimit, gpSceneClipLimit);
 
   TGpSceneDiagnostic = record
     Code: TGpSceneIssue;
@@ -36,6 +36,18 @@ type
     MaskX, MaskY: Integer;
     ImageIndex: Integer; // 1-based; zero means no image
     ImageUV: TGpRectF;   // normalized source bounds corresponding to the clipped draw
+    Shape, Clip: Integer; // 1-based geometry IDs
+    HasGradient: Boolean;
+    GradientEnd: TGpRgba;
+    GradientX, GradientY, GradientBias: Double; // device pixel center to gradient parameter
+  end;
+
+  TGpSceneGeometry = record
+    Rect: TGpRectF;
+    Radius: array[0..7] of Double;
+    TransformIndex, Parent: Integer; // zero-based transform, 1-based parent clip
+    Axes: Cardinal; // bit 0 = local X, bit 1 = local Y
+    Rounded: Boolean;
   end;
 
   TGpSceneImage = record
@@ -57,6 +69,8 @@ type
     FDraws: TArray<TGpSceneDraw>;
     FPages: TArray<IGpGlyphAtlasPage>;
     FImages: TArray<TGpSceneImage>;
+    FTransforms: TArray<TGpMatrix>;
+    FGeometry: TArray<TGpSceneGeometry>;
   public
     // Synchronous owner-thread capture. No mutable source data is retained.
     class function Capture(const AList: TGpDisplayList; AWidth, AHeight: Integer;
@@ -68,6 +82,10 @@ type
     function PageAt(AIndex: Integer): IGpGlyphAtlasPage; inline;
     function ImageCount: Integer; inline;
     function ImageAt(AIndex: Integer): TGpSceneImage; inline;
+    function TransformCount: Integer; inline;
+    function TransformAt(AIndex: Integer): TGpMatrix; inline;
+    function GeometryCount: Integer; inline;
+    function GeometryAt(AIndex: Integer): TGpSceneGeometry; inline;
     property Width: Integer read FWidth;
     property Height: Integer read FHeight;
     property ClearColor: TGpRgba read FClearColor;
@@ -76,20 +94,48 @@ type
 implementation
 
 uses
-  System.Math, System.Generics.Collections, Gp.Color, Gp.Text;
+  System.Math, System.Generics.Collections, Gp.Color, Gp.Text, Gp.Layout;
 
 type
+  TGpSceneClip = record
+    Bounds: TGpRectF;
+    Head, Depth: Integer;
+  end;
+
   TGpSceneScope = record
     EndKind: TGpRenderItemKind;
     ItemIndex: Integer;
-    PreviousClip: TGpRectF;
+    PreviousClip: TGpSceneClip;
+  end;
+
+  TGpSceneGeometryBuilder = class
+  private
+    FScale: Double;
+    FTarget, FCssTarget: TGpRectF;
+    FDraws: TList<TGpSceneDraw>;
+    FTransforms: TList<TGpMatrix>;
+    FTransformIds: TDictionary<TGpMatrix, Integer>;
+    FGeometry: TList<TGpSceneGeometry>;
+    function Prepare(const AItem: TGpRenderItem; AAxes: Cardinal;
+      out AShape: TGpSceneGeometry; out AInverse: TGpMatrix; out ABounds: TGpRectF): TGpSceneIssue;
+    function AddGeometry(AShape: TGpSceneGeometry; const AInverse: TGpMatrix): Integer;
+    function AddRect(const AItem: TGpRenderItem; const AClip: TGpSceneClip;
+      ADraw: TGpSceneDraw; AUseShape: Boolean = False): TGpSceneIssue;
+    function AddBorder(const AItem: TGpRenderItem; const AClip: TGpSceneClip): TGpSceneIssue;
+    function AddDecorations(const AItem: TGpRenderItem; const AClip: TGpSceneClip): TGpSceneIssue;
+    function AddGradient(const AItem: TGpRenderItem; const AClip: TGpSceneClip): TGpSceneIssue;
+  public
+    constructor Create(AScale: Double; const ATarget: TGpRectF; ADraws: TList<TGpSceneDraw>);
+    destructor Destroy; override;
+    function PushClip(const AItem: TGpRenderItem; var AClip: TGpSceneClip): TGpSceneIssue;
+    function AddPaint(const AItem: TGpRenderItem; const AClip: TGpSceneClip): TGpSceneIssue;
   end;
 
 function TGpSceneDiagnostic.RequiresSoftwareFallback: Boolean;
 begin
   Result := Code in [gpSceneUnsupportedItem, gpSceneUnsupportedTransform,
     gpSceneUnsupportedRadius, gpSceneUnsupportedColor, gpSceneUnsupportedColorGlyph,
-    gpSceneUnsupportedGlyph, gpSceneGlyphAtlasLimit, gpSceneImageAtlasLimit];
+    gpSceneUnsupportedGlyph, gpSceneGlyphAtlasLimit, gpSceneImageAtlasLimit, gpSceneClipLimit];
 end;
 
 function Diagnostic(ACode: TGpSceneIssue; AIndex: Integer;
@@ -121,33 +167,377 @@ begin
   Result := TGpRectF.Create(Left, Top, Right - Left, Bottom - Top);
 end;
 
-function ClassifyPaint(const AItem: TGpRenderItem; const ATarget: TGpRectF;
-  out ADraw: TGpSceneDraw): TGpSceneIssue;
+function IsBounded(AValue, ALimit: Double): Boolean; inline;
 begin
-  if not (AItem.Kind in [gpRenderBackground, gpRenderClip]) then
-    Exit(gpSceneUnsupportedItem);
-  if AItem.HasTransform then
-    Exit(gpSceneUnsupportedTransform);
-  for var Radius in AItem.CornerRadius do
-    if IsNan(Radius) or (Radius <> 0) then
-      Exit(gpSceneUnsupportedRadius);
+  Result := not (IsNan(AValue) or IsInfinite(AValue)) and (Abs(AValue) <= ALimit);
+end;
 
-  ADraw.Bounds := AItem.Rect;
-  if AItem.Kind = gpRenderClip then
-    ADraw.Bounds := AItem.ClipRectWithin(ADraw.Bounds, ATarget);
-  if not (FiniteSpan(ADraw.Bounds.Left, ADraw.Bounds.Width) and
-          FiniteSpan(ADraw.Bounds.Top, ADraw.Bounds.Height)) then
-    Exit(gpSceneInvalidGeometry);
-  if AItem.Kind = gpRenderBackground then
-    try
-      if not TGpColor.TryParseCssColorRgba(AItem.Color, ADraw.Color) then
-        Exit(gpSceneUnsupportedColor);
-    except
-      // The CSS parser can raise on extreme numeric components with FP traps enabled.
-      on E: EMathError do
-        Exit(gpSceneUnsupportedColor);
-    end;
+function TryColor(const AValue: string; out AColor: TGpRgba): Boolean;
+begin
+  try
+    Result := TGpColor.TryParseCssColorRgba(AValue, AColor);
+  except
+    on E: EMathError do Result := False;
+  end;
+end;
+
+constructor TGpSceneGeometryBuilder.Create(AScale: Double; const ATarget: TGpRectF;
+  ADraws: TList<TGpSceneDraw>);
+begin
+  inherited Create;
+  FScale := AScale;
+  FTarget := ATarget;
+  FCssTarget := TGpRectF.Create(0, 0, ATarget.Width / AScale, ATarget.Height / AScale);
+  FDraws := ADraws;
+end;
+
+destructor TGpSceneGeometryBuilder.Destroy;
+begin
+  FGeometry.Free;
+  FTransformIds.Free;
+  FTransforms.Free;
+  inherited;
+end;
+
+function TGpSceneGeometryBuilder.Prepare(const AItem: TGpRenderItem; AAxes: Cardinal;
+  out AShape: TGpSceneGeometry; out AInverse: TGpMatrix; out ABounds: TGpRectF): TGpSceneIssue;
+const
+  LocalLimit = 1 shl 16;
+begin
   Result := gpSceneNoIssue;
+  AShape := Default(TGpSceneGeometry);
+  var Rect := AItem.Rect;
+  if (AItem.Kind = gpRenderClip) and not AItem.HasTransform then
+    Rect := AItem.ClipRectWithin(Rect, FCssTarget);
+  AShape.Rect := Rect;
+  AShape.Axes := AAxes;
+  ABounds := Default(TGpRectF);
+  AInverse := TGpMatrix.Identity;
+  if not (FiniteSpan(Rect.Left, Rect.Width) and FiniteSpan(Rect.Top, Rect.Height)) then
+    Exit(gpSceneInvalidGeometry);
+  for var I := 0 to High(AItem.CornerRadius) do
+  begin
+    var Radius := AItem.CornerRadius[I];
+    if not IsBounded(Radius, LocalLimit) or (Radius < 0) then Exit(gpSceneUnsupportedRadius);
+    if Radius = 0 then Continue;
+    if (Length(AItem.CornerRadius) <> 8) or (AAxes <> 3) then Exit(gpSceneUnsupportedRadius);
+    AShape.Radius[I] := Radius;
+    AShape.Rounded := True;
+  end;
+
+  if not AItem.HasTransform then
+  begin
+    Rect := IntersectBounds(Rect, FCssTarget);
+    ABounds := TGpRectF.Create(Rect.Left * FScale, Rect.Top * FScale,
+      Rect.Width * FScale, Rect.Height * FScale);
+    AInverse := TGpMatrix.Scaling(1 / FScale, 1 / FScale);
+    if not AShape.Rounded then Exit;
+  end;
+  if not (IsBounded(AShape.Rect.Left, LocalLimit) and IsBounded(AShape.Rect.Top, LocalLimit) and
+          IsBounded(AShape.Rect.Right, LocalLimit) and IsBounded(AShape.Rect.Bottom, LocalLimit)) then
+    Exit(gpSceneUnsupportedTransform);
+  if not AItem.HasTransform then Exit;
+
+  var M := AItem.Transform;
+  if not (IsBounded(M.A, 256) and IsBounded(M.B, 256) and
+          IsBounded(M.C, 256) and IsBounded(M.D, 256) and
+          IsBounded(M.E, LocalLimit) and IsBounded(M.F, LocalLimit)) then
+    Exit(gpSceneUnsupportedTransform);
+  if Abs(M.A * M.D - M.B * M.C) < 1 / (1 shl 16) then Exit(gpSceneUnsupportedTransform);
+  M := TGpMatrix.Scaling(FScale, FScale) * M;
+  if not M.TryInverse(AInverse) then Exit(gpSceneUnsupportedTransform);
+  if not (IsBounded(AInverse.A, 256) and IsBounded(AInverse.B, 256) and
+          IsBounded(AInverse.C, 256) and IsBounded(AInverse.D, 256) and
+          IsBounded(AInverse.E, LocalLimit) and IsBounded(AInverse.F, LocalLimit)) then
+    Exit(gpSceneUnsupportedTransform);
+  if AAxes = 3 then
+  begin
+    if not Rect.IsEmpty then ABounds := IntersectBounds(Rect.TransformBounds(M), FTarget);
+  end
+  else if (((AAxes and 1) = 0) or (Rect.Width > 0)) and
+          (((AAxes and 2) = 0) or (Rect.Height > 0)) then
+    ABounds := FTarget; // a local single-axis clip becomes an unbounded strip
+end;
+
+function TGpSceneGeometryBuilder.AddGeometry(AShape: TGpSceneGeometry;
+  const AInverse: TGpMatrix): Integer;
+begin
+  if FGeometry = nil then
+  begin
+    FGeometry := TList<TGpSceneGeometry>.Create;
+    FTransforms := TList<TGpMatrix>.Create;
+    FTransformIds := TDictionary<TGpMatrix, Integer>.Create;
+  end;
+  if not FTransformIds.TryGetValue(AInverse, AShape.TransformIndex) then
+  begin
+    AShape.TransformIndex := FTransforms.Add(AInverse);
+    FTransformIds.Add(AInverse, AShape.TransformIndex);
+  end;
+  Result := FGeometry.Add(AShape) + 1;
+end;
+
+function TGpSceneGeometryBuilder.PushClip(const AItem: TGpRenderItem;
+  var AClip: TGpSceneClip): TGpSceneIssue;
+begin
+  var Axes: Cardinal := 0;
+  if gpScrollHorizontal in AItem.ClipAxes then Axes := Axes or 1;
+  if gpScrollVertical in AItem.ClipAxes then Axes := Axes or 2;
+  if Axes = 0 then Exit(gpSceneNoIssue);
+  var Shape: TGpSceneGeometry;
+  var Inverse: TGpMatrix;
+  var Bounds: TGpRectF;
+  Result := Prepare(AItem, Axes, Shape, Inverse, Bounds);
+  if Result <> gpSceneNoIssue then Exit;
+  AClip.Bounds := IntersectBounds(Bounds, AClip.Bounds);
+  if AClip.Bounds.IsEmpty or not (AItem.HasTransform or Shape.Rounded) then Exit;
+  if AClip.Depth >= 8 then Exit(gpSceneClipLimit);
+  Shape.Parent := AClip.Head;
+  AClip.Head := AddGeometry(Shape, Inverse);
+  Inc(AClip.Depth);
+end;
+
+function TGpSceneGeometryBuilder.AddRect(const AItem: TGpRenderItem; const AClip: TGpSceneClip;
+  ADraw: TGpSceneDraw; AUseShape: Boolean): TGpSceneIssue;
+begin
+  var Shape: TGpSceneGeometry;
+  var Inverse: TGpMatrix;
+  Result := Prepare(AItem, 3, Shape, Inverse, ADraw.Bounds);
+  if Result <> gpSceneNoIssue then Exit;
+  ADraw.Bounds := IntersectBounds(ADraw.Bounds, AClip.Bounds);
+  if ADraw.Bounds.IsEmpty or ((ADraw.Color.A = 0) and
+    (not ADraw.HasGradient or (ADraw.GradientEnd.A = 0))) then Exit;
+  ADraw.Clip := AClip.Head;
+  if AItem.HasTransform or Shape.Rounded or AUseShape then ADraw.Shape := AddGeometry(Shape, Inverse);
+  FDraws.Add(ADraw);
+end;
+
+function TGpSceneGeometryBuilder.AddBorder(const AItem: TGpRenderItem;
+  const AClip: TGpSceneClip): TGpSceneIssue;
+begin
+  Result := gpSceneNoIssue;
+  if Length(AItem.BorderWidths) < 4 then Exit;
+  if AItem.HasTransform then Exit(gpSceneUnsupportedTransform);
+  for var Radius in AItem.CornerRadius do
+    if IsNan(Radius) or (Radius <> 0) then Exit(gpSceneUnsupportedRadius);
+  if not (FiniteSpan(AItem.Rect.Left, AItem.Rect.Width) and
+          FiniteSpan(AItem.Rect.Top, AItem.Rect.Height)) then Exit(gpSceneInvalidGeometry);
+  var Widths: array[0..3] of Integer;
+  for var I := 0 to 3 do
+  begin
+    if not IsBounded(AItem.BorderWidths[I], 1 shl 16) then Exit(gpSceneUnsupportedItem);
+    Widths[I] := Max(0, Round(AItem.BorderWidths[I]));
+  end;
+  var R := AItem.Rect;
+  if R.IsEmpty then Exit;
+  if (Widths[0] + Widths[2] > R.Height) or (Widths[1] + Widths[3] > R.Width) then
+    Exit(gpSceneUnsupportedItem);
+  var Item := AItem;
+  for var I := 0 to 3 do
+  begin
+    if Widths[I] = 0 then Continue;
+    var DoubleRule := False;
+    if I < Length(AItem.BorderStyles) then
+    begin
+      var Style := AItem.BorderStyles[I];
+      if (Style = 'none') or (Style = '') then Continue;
+      DoubleRule := Style = 'double';
+      if (Style <> 'solid') and not DoubleRule then Exit(gpSceneUnsupportedItem);
+    end;
+    if I >= Length(AItem.BorderColors) then Continue;
+    var Draw := Default(TGpSceneDraw);
+    if not TryColor(AItem.BorderColors[I], Draw.Color) then Exit(gpSceneUnsupportedColor);
+    if Draw.Color.A <> 255 then Exit(gpSceneUnsupportedItem);
+    case I of
+      0: Item.Rect := TGpRectF.Create(R.Left, R.Top, R.Width, Widths[0]);
+      1: Item.Rect := TGpRectF.Create(R.Right - Widths[1], R.Top + Widths[0], Widths[1],
+           R.Height - Widths[0] - Widths[2]);
+      2: Item.Rect := TGpRectF.Create(R.Left, R.Bottom - Widths[2], R.Width, Widths[2]);
+      3: Item.Rect := TGpRectF.Create(R.Left, R.Top + Widths[0], Widths[3],
+           R.Height - Widths[0] - Widths[2]);
+    end;
+    if DoubleRule then
+    begin
+      var Thickness := Max(1, Widths[I] div 3);
+      if I in [0, 2] then Item.Rect.Height := Thickness
+      else Item.Rect.Width := Thickness;
+    end;
+    Result := AddRect(Item, AClip, Draw);
+    if Result <> gpSceneNoIssue then Exit;
+    if DoubleRule and (Widths[I] > 1) then
+    begin
+      if I in [0, 2] then Item.Rect.Top := Item.Rect.Top + Widths[I] - Item.Rect.Height
+      else Item.Rect.Left := Item.Rect.Left + Widths[I] - Item.Rect.Width;
+      Result := AddRect(Item, AClip, Draw);
+      if Result <> gpSceneNoIssue then Exit;
+    end;
+  end;
+end;
+
+function TGpSceneGeometryBuilder.AddDecorations(const AItem: TGpRenderItem;
+  const AClip: TGpSceneClip): TGpSceneIssue;
+begin
+  if (AItem.Text <> '') or (Length(AItem.Glyphs) <> 0) or not AItem.HasBaseline or
+     (AItem.PositionedRun.Face = nil) or (Length(AItem.DecorationLines) > 3) then
+    Exit(gpSceneUnsupportedItem);
+  if AItem.HasTransform then Exit(gpSceneUnsupportedTransform);
+  var Style := AItem.DecorationStyle;
+  if not ((Style = '') or (Style = 'solid') or (Style = 'double') or
+          (Style = 'dotted') or (Style = 'dashed')) then Exit(gpSceneUnsupportedItem);
+  var AscentPx := AItem.PositionedRun.Metrics.Ascent;
+  if not (IsBounded(AItem.Rect.Left, 1 shl 20) and IsBounded(AItem.Rect.Top, 1 shl 20) and
+          IsBounded(AItem.Rect.Width, 1 shl 20) and IsBounded(AItem.BaselineOffset, 1 shl 20) and
+          IsBounded(AItem.DecorationThicknessPx, 1 shl 16) and IsBounded(AItem.UnderlineOffsetPx, 1 shl 16) and
+          IsBounded(AItem.FontSizePx, 1 shl 16) and IsBounded(AscentPx, 1 shl 16)) then
+    Exit(gpSceneInvalidGeometry);
+  var Draw := Default(TGpSceneDraw);
+  if not TryColor(AItem.DecorationColor, Draw.Color) and not TryColor(AItem.Color, Draw.Color) then
+    Draw.Color := TGpRgba.Create(0, 0, 0);
+  var Baseline := Round(AItem.Rect.Top + AItem.BaselineOffset);
+  var Ascent := Round(AscentPx);
+  var Thickness := Max(1, Round(AItem.DecorationThicknessPx));
+  var Offset := Round(AItem.UnderlineOffsetPx);
+  if Offset <= 0 then Offset := Max(1, Round(AItem.FontSizePx * 0.15));
+  var Left := Round(AItem.Rect.Left);
+  var Width := Round(AItem.Rect.Width);
+  var Step: Int64 := 0;
+  var Stroke := Thickness;
+  if Style = 'dotted' then Step := 2 * Thickness
+  else if Style = 'dashed' then
+  begin
+    Step := 5 * Thickness;
+    Stroke := 3 * Thickness;
+  end;
+  if (Step <> 0) and (Width > Step * 512) then Exit(gpSceneUnsupportedItem);
+  var Item := AItem;
+  Result := gpSceneNoIssue;
+  for var Line in AItem.DecorationLines do
+  begin
+    var Y: Int64;
+    if Line = 'underline' then Y := Baseline + Offset
+    else if Line = 'overline' then Y := Baseline - Ascent
+    else if Line = 'line-through' then Y := Baseline - Max(1, Ascent div 4)
+    else Continue;
+    if Step <> 0 then
+    begin
+      var X: Int64 := 0;
+      while X < Width do
+      begin
+        var Run := Stroke;
+        if Style = 'dashed' then Run := Min(Run, Width - X);
+        Item.Rect := TGpRectF.Create(Left + X, Y, Run, Thickness);
+        Result := AddRect(Item, AClip, Draw);
+        if Result <> gpSceneNoIssue then Exit;
+        Inc(X, Step);
+      end;
+      Continue;
+    end;
+    Item.Rect := TGpRectF.Create(Left, Y, Width, Thickness);
+    Result := AddRect(Item, AClip, Draw);
+    if Result <> gpSceneNoIssue then Exit;
+    if Style = 'double' then
+    begin
+      Item.Rect.Top := Item.Rect.Top + Thickness + 1;
+      Result := AddRect(Item, AClip, Draw);
+      if Result <> gpSceneNoIssue then Exit;
+    end;
+  end;
+end;
+
+function TGpSceneGeometryBuilder.AddGradient(const AItem: TGpRenderItem;
+  const AClip: TGpSceneClip): TGpSceneIssue;
+begin
+  var Gradient := AItem.SvgFillGradient;
+  if (AItem.Tag <> 'rect') or (Length(Gradient.Stops) <> 2) or Gradient.Radial or
+     ((Gradient.Spread <> '') and (Gradient.Spread <> 'pad')) or
+     (AItem.SvgFillOpacity <> 1) or (AItem.SvgStrokeWidth <> 0) or
+     (Length(AItem.SvgStrokeGradient.Stops) <> 0) or
+     (Length(AItem.ImageBytes) <> 0) or (AItem.SvgScene <> nil) then
+    Exit(gpSceneUnsupportedItem);
+  var StartOffset := Gradient.Stops[0].Offset;
+  var EndOffset := Gradient.Stops[1].Offset;
+  if not (IsBounded(StartOffset, 1) and IsBounded(EndOffset, 1) and
+          (StartOffset >= 0) and (EndOffset > StartOffset)) then Exit(gpSceneUnsupportedItem);
+  if (Length(AItem.SvgContours) <> 1) or (AItem.SvgContours[0] <> 0) or
+     (Length(AItem.Points) <> 5) then Exit(gpSceneUnsupportedItem);
+  var R := AItem.Rect;
+  if not (IsBounded(R.Left, 1 shl 16) and IsBounded(R.Top, 1 shl 16) and
+          IsBounded(R.Width, 1 shl 16) and IsBounded(R.Height, 1 shl 16) and
+          IsBounded(R.Right, 1 shl 16) and IsBounded(R.Bottom, 1 shl 16)) then
+    Exit(gpSceneUnsupportedItem);
+  var P := AItem.Points;
+  if (P[0] <> TGpPointF.Create(R.Left, R.Top)) or (P[1] <> TGpPointF.Create(R.Right, R.Top)) or
+     (P[2] <> TGpPointF.Create(R.Right, R.Bottom)) or
+     (P[3] <> TGpPointF.Create(R.Left, R.Bottom)) or (P[4] <> P[0]) then
+    Exit(gpSceneUnsupportedItem);
+  var Draw := Default(TGpSceneDraw);
+  Draw.Color := Gradient.Stops[0].Color;
+  Draw.GradientEnd := Gradient.Stops[1].Color;
+  var Clip := AClip;
+  try
+    var ToLayout := TGpMatrix.Identity;
+    if AItem.HasTransform then ToLayout := AItem.Transform;
+    var ToLocal: TGpMatrix;
+    if not ToLayout.TryInverse(ToLocal) then Exit(gpSceneUnsupportedTransform);
+    for var SvgClip in AItem.SvgClips do
+    begin
+      var ClipItem := TGpRenderItem.CreateClip(SvgClip.Rect, SvgClip.Axes);
+      if not SvgClip.ToLocal.TryInverse(ClipItem.Transform) then Exit(gpSceneUnsupportedTransform);
+      ClipItem.Transform := ToLayout * ClipItem.Transform;
+      ClipItem.HasTransform := not ClipItem.Transform.IsIdentity;
+      Result := PushClip(ClipItem, Clip);
+      if Result <> gpSceneNoIssue then Exit;
+    end;
+    var DX := Gradient.EndPoint.X - Gradient.StartPoint.X;
+    var DY := Gradient.EndPoint.Y - Gradient.StartPoint.Y;
+    var Len2 := Sqr(DX) + Sqr(DY);
+    if Len2 = 0 then
+      Draw.Color := Draw.GradientEnd
+    else
+    begin
+      var M := Gradient.Inverse * ToLocal;
+      var Span := EndOffset - StartOffset;
+      Draw.GradientX := (M.A * DX + M.B * DY) / Len2 / FScale / Span;
+      Draw.GradientY := (M.C * DX + M.D * DY) / Len2 / FScale / Span;
+      Draw.GradientBias := (((M.E - Gradient.StartPoint.X) * DX +
+        (M.F - Gradient.StartPoint.Y) * DY) / Len2 - StartOffset) / Span;
+      if not (IsBounded(Draw.GradientX, 256) and IsBounded(Draw.GradientY, 256) and
+              IsBounded(Draw.GradientBias, 1 shl 16)) then Exit(gpSceneUnsupportedItem);
+      Draw.HasGradient := True;
+    end;
+  except
+    on E: EMathError do Exit(gpSceneUnsupportedItem);
+  end;
+  Result := AddRect(AItem, Clip, Draw, True);
+end;
+
+function TGpSceneGeometryBuilder.AddPaint(const AItem: TGpRenderItem;
+  const AClip: TGpSceneClip): TGpSceneIssue;
+begin
+  var Draw := Default(TGpSceneDraw);
+  case AItem.Kind of
+    gpRenderBorder: Exit(AddBorder(AItem, AClip));
+    gpRenderText: Exit(AddDecorations(AItem, AClip));
+    gpRenderSvgShape: Exit(AddGradient(AItem, AClip));
+    gpRenderBackground, gpRenderSelection, gpRenderCaret, gpRenderScrollbar:
+      if not TryColor(AItem.Color, Draw.Color) then
+        case AItem.Kind of
+          gpRenderScrollbar: Draw.Color := TGpRgba.Create(240, 240, 240);
+          gpRenderCaret: Draw.Color := TGpRgba.Create(0, 0, 0);
+          gpRenderSelection: Exit(gpSceneNoIssue);
+        else
+          Exit(gpSceneUnsupportedColor);
+        end;
+  else
+    Exit(gpSceneUnsupportedItem);
+  end;
+  if AItem.Kind <> gpRenderScrollbar then Exit(AddRect(AItem, AClip, Draw));
+  var Item := AItem;
+  Item.CornerRadius := nil;
+  Result := AddRect(Item, AClip, Draw);
+  if Result <> gpSceneNoIssue then Exit;
+  Item.Rect := AItem.ThumbRect;
+  if not TryColor(AItem.StrokeColor, Draw.Color) then Draw.Color := TGpRgba.Create(160, 160, 160);
+  Result := AddRect(Item, AClip, Draw);
 end;
 
 function AddGlyphDraws(const AItem: TGpRenderItem; const AClip: TGpRectF; AScale: Double;
@@ -216,21 +606,21 @@ begin
   Result := gpSceneNoIssue;
 end;
 
-function AddImageDraw(const AItem: TGpRenderItem; const AClip: TGpRectF; AScale: Double;
+function AddImageDraw(const AItem: TGpRenderItem; const AClip: TGpSceneClip; AScale: Double;
   ADraws: TList<TGpSceneDraw>; AImages: TList<TGpSceneImage>;
   AVersions: TDictionary<Int64, Integer>; var AImageBytes: Int64): TGpSceneIssue;
 const
   MaxImageBytes = 64 * 1024 * 1024;
 begin
   Result := gpSceneNoIssue;
-  if (Length(AItem.ImageBytes) = 0) or AClip.IsEmpty then Exit;
+  if (Length(AItem.ImageBytes) = 0) or AClip.Bounds.IsEmpty then Exit;
   if AItem.HasTransform then Exit(gpSceneUnsupportedTransform);
   for var Radius in AItem.CornerRadius do
     if IsNan(Radius) or (Radius <> 0) then Exit(gpSceneUnsupportedRadius);
   if not (FiniteSpan(AItem.Rect.Left, AItem.Rect.Width) and
           FiniteSpan(AItem.Rect.Top, AItem.Rect.Height)) then Exit(gpSceneInvalidGeometry);
-  var CssClip := TGpRectF.Create(AClip.Left / AScale, AClip.Top / AScale,
-    AClip.Width / AScale, AClip.Height / AScale);
+  var CssClip := TGpRectF.Create(AClip.Bounds.Left / AScale, AClip.Bounds.Top / AScale,
+    AClip.Bounds.Width / AScale, AClip.Bounds.Height / AScale);
   var Visible := IntersectBounds(AItem.Rect, CssClip);
   if Visible.IsEmpty then Exit;
 
@@ -278,6 +668,7 @@ begin
   var V1 := EnsureRange((Visible.Bottom - Dest.Top) / Dest.Height, V0, 1.0);
   Draw.ImageUV := TGpRectF.Create(U0, V0, U1 - U0, V1 - V0);
   Draw.ImageIndex := Index + 1;
+  Draw.Clip := AClip.Head;
   ADraws.Add(Draw);
 end;
 
@@ -289,7 +680,6 @@ type
 var
   Scene: TGpRenderScene;
   Scope: TGpSceneScope;
-  Draw: TGpSceneDraw;
   FirstIssue: TGpSceneDiagnostic;
 begin
   if (AWidth <= 0) or (AHeight <= 0) or not ((AScale >= 1 / 64) and (AScale <= 64)) then
@@ -298,17 +688,19 @@ begin
   Scene.FHeight := AHeight;
   Scene.FClearColor := AClearColor;
   var Target := TGpRectF.Create(0, 0, AWidth, AHeight);
-  var CssTarget := TGpRectF.Create(0, 0, AWidth / AScale, AHeight / AScale);
-  var Clip := Target;
+  var Clip := Default(TGpSceneClip);
+  Clip.Bounds := Target;
   FirstIssue.Code := gpSceneNoIssue;
   var Scopes := TList<TGpSceneScope>.Create;
   var Draws: TList<TGpSceneDraw> := nil;
+  var Geometry: TGpSceneGeometryBuilder := nil;
   var Images: TList<TGpSceneImage> := nil;
   var Versions: TDictionary<Int64, Integer> := nil;
   var ImageBytes: Int64 := 0;
   try
     try
       Draws := TList<TGpSceneDraw>.Create;
+      Geometry := TGpSceneGeometryBuilder.Create(AScale, Target, Draws);
       for var Index := 0 to AList.Count - 1 do
       begin
         var Item := AList.Item(Index);
@@ -358,24 +750,18 @@ begin
         end;
         if (AAtlas <> nil) and (Item.Kind = gpRenderSvgShape) and (Item.PositionedRun.Face <> nil) then
         begin
-          var GlyphIssue := AddGlyphDraws(Item, Clip, AScale, AAtlas, Draws, Scene.FPages);
+          var GlyphIssue := gpSceneUnsupportedGlyph;
+          if Clip.Head = 0 then
+            GlyphIssue := AddGlyphDraws(Item, Clip.Bounds, AScale, AAtlas, Draws, Scene.FPages);
           if GlyphIssue <> gpSceneNoIssue then FirstIssue := Diagnostic(GlyphIssue, Index, Item.Kind);
           Continue;
         end;
-        Draw := Default(TGpSceneDraw);
-        var Code := ClassifyPaint(Item, CssTarget, Draw);
-        if Code <> gpSceneNoIssue then
-        begin
-          FirstIssue := Diagnostic(Code, Index, Item.Kind);
-          Continue;
-        end;
-        Draw.Bounds := IntersectBounds(Draw.Bounds, CssTarget);
-        Draw.Bounds := IntersectBounds(TGpRectF.Create(Draw.Bounds.Left * AScale,
-          Draw.Bounds.Top * AScale, Draw.Bounds.Width * AScale, Draw.Bounds.Height * AScale), Clip);
+        var Code: TGpSceneIssue;
         if Item.Kind = gpRenderClip then
-          Clip := Draw.Bounds
-        else if not Draw.Bounds.IsEmpty and (Draw.Color.A <> 0) then
-          Draws.Add(Draw);
+          Code := Geometry.PushClip(Item, Clip)
+        else
+          Code := Geometry.AddPaint(Item, Clip);
+        if Code <> gpSceneNoIssue then FirstIssue := Diagnostic(Code, Index, Item.Kind);
       end;
       if Scopes.Count <> 0 then
       begin
@@ -386,10 +772,16 @@ begin
         Exit(TCaptureResult.Err(FirstIssue));
       Scene.FDraws := Draws.ToArray;
       if Images <> nil then Scene.FImages := Images.ToArray;
+      if Geometry.FGeometry <> nil then
+      begin
+        Scene.FGeometry := Geometry.FGeometry.ToArray;
+        Scene.FTransforms := Geometry.FTransforms.ToArray;
+      end;
       Result := TCaptureResult.Ok(Scene);
     finally
       Versions.Free;
       Images.Free;
+      Geometry.Free;
       Draws.Free;
     end;
   finally
@@ -411,6 +803,26 @@ end;
 function TGpRenderScene.ImageAt(AIndex: Integer): TGpSceneImage;
 begin
   Result := FImages[AIndex];
+end;
+
+function TGpRenderScene.TransformCount: Integer;
+begin
+  Result := Length(FTransforms);
+end;
+
+function TGpRenderScene.TransformAt(AIndex: Integer): TGpMatrix;
+begin
+  Result := FTransforms[AIndex];
+end;
+
+function TGpRenderScene.GeometryCount: Integer;
+begin
+  Result := Length(FGeometry);
+end;
+
+function TGpRenderScene.GeometryAt(AIndex: Integer): TGpSceneGeometry;
+begin
+  Result := FGeometry[AIndex];
 end;
 
 function TGpRenderScene.PageCount: Integer;

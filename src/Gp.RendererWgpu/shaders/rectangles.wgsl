@@ -11,6 +11,7 @@ struct Draw {
     header: vec4u,
     bounds: vec4f,
     color: vec4f,
+    geometry: vec4u,
 }
 
 @group(0) @binding(0) var output: texture_storage_2d<rgba8unorm, write>;
@@ -41,6 +42,68 @@ fn sample_image(draw: Draw, p: vec2f) -> vec4f {
     return mix(top, bottom, f.y);
 }
 
+fn atlas_float(index: u32) -> f32 {
+    return bitcast<f32>(atlas[index]);
+}
+
+fn geometry_contains(offset: u32, p: vec2f) -> bool {
+    let m = atlas[offset + 1u];
+    let local = vec2f(
+        atlas_float(m) * p.x + atlas_float(m + 1u) * p.y + atlas_float(m + 2u),
+        atlas_float(m + 3u) * p.x + atlas_float(m + 4u) * p.y + atlas_float(m + 5u));
+    let axes = atlas[offset + 2u];
+    let low = vec2f(atlas_float(offset + 4u), atlas_float(offset + 5u));
+    let high = vec2f(atlas_float(offset + 6u), atlas_float(offset + 7u));
+    if ((axes & 1u) != 0u && (local.x < low.x || local.x >= high.x)) ||
+       ((axes & 2u) != 0u && (local.y < low.y || local.y >= high.y)) { return false; }
+    if atlas[offset + 3u] == 0u { return true; }
+
+    for (var i = 0u; i < 4u; i++) {
+        let radius = vec2f(atlas_float(offset + 8u + i * 2u), atlas_float(offset + 9u + i * 2u));
+        let delta = select(local - low, high - local, vec2<bool>(i == 1u || i == 2u, i >= 2u));
+        if all(radius > vec2f(0)) && all(delta < radius) {
+            let d = vec2f(1) - delta / radius;
+            return dot(d, d) <= 1.0;
+        }
+    }
+    return true;
+}
+
+fn sample_in_geometry(shape: u32, clip: u32, p: vec2f) -> bool {
+    if shape != 0u && !geometry_contains(shape - 1u, p) { return false; }
+    var link = clip;
+    while link != 0u {
+        let offset = link - 1u;
+        if !geometry_contains(offset, p) { return false; }
+        link = atlas[offset];
+    }
+    return true;
+}
+
+fn complex_coverage(draw: Draw, p: vec2f) -> f32 {
+    var hits = 0u;
+    for (var y = 0u; y < 4u; y++) {
+        for (var x = 0u; x < 4u; x++) {
+            let sample_position = p + (vec2f(f32(x), f32(y)) + vec2f(0.5)) / 4.0;
+            if all(sample_position >= draw.bounds.xy) && all(sample_position < draw.bounds.zw) &&
+               sample_in_geometry(draw.geometry.x, draw.geometry.y, sample_position) {
+                hits++;
+            }
+        }
+    }
+    return f32(hits) / 16.0;
+}
+
+fn sample_gradient(offset: u32, p: vec2f) -> vec4f {
+    let center = p + vec2f(0.5);
+    let t = clamp(atlas_float(offset) * center.x + atlas_float(offset + 1u) * center.y +
+                  atlas_float(offset + 2u), 0.0, 1.0);
+    let a = unpack4x8unorm(atlas[offset + 3u]);
+    let b = unpack4x8unorm(atlas[offset + 4u]);
+    let rgba = mix(a, b, t);
+    return vec4f(rgba.rgb * rgba.a, rgba.a);
+}
+
 fn paint(pixel: vec2u, span: vec2u) {
     if any(pixel >= frame.grid.xy) { return; }
     let p = vec2f(pixel);
@@ -50,6 +113,10 @@ fn paint(pixel: vec2u, span: vec2u) {
         let extent = max(vec2f(0), min(p + vec2f(1), draw.bounds.zw) - max(p, draw.bounds.xy));
         var coverage = extent.x * extent.y;
         if coverage <= 0.0 { continue; }
+        if draw.geometry.x != 0u || draw.geometry.y != 0u {
+            coverage = complex_coverage(draw, p);
+            if coverage == 0.0 { continue; }
+        }
         var color = draw.color;
         if draw.header.x == 2u {
             let offset = vec2u(p - draw.bounds.xy);
@@ -58,6 +125,8 @@ fn paint(pixel: vec2u, span: vec2u) {
             coverage = f32((packed >> ((address % 4u) * 8u)) & 255u) / 255.0;
         } else if draw.header.x == 3u {
             color = sample_image(draw, p);
+        } else if draw.geometry.z != 0u {
+            color = sample_gradient(draw.geometry.z - 1u, p);
         }
         let src = color * coverage;
         dst = src + dst * (1.0 - src.a);
@@ -69,8 +138,7 @@ fn paint(pixel: vec2u, span: vec2u) {
 fn main(@builtin(workgroup_id) tile: vec3u, @builtin(local_invocation_id) lane: vec3u) {
     let span = ranges[tile.y * frame.grid.z + tile.x];
     let p = tile.xy * 16u + lane.xy;
-    paint(p, span);
-    paint(p + vec2u(8, 0), span);
-    paint(p + vec2u(0, 8), span);
-    paint(p + vec2u(8, 8), span);
+    for (var quadrant = 0u; quadrant < 4u; quadrant++) {
+        paint(p + vec2u(quadrant & 1u, quadrant >> 1u) * 8u, span);
+    }
 }
