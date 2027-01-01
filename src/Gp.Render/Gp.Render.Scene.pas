@@ -44,6 +44,7 @@ type
 
   TGpSceneGeometry = record
     Rect: TGpRectF;
+    MaskBounds: TGpRectF; // nonempty when this node flattens its chain
     Radius: array[0..7] of Double;
     TransformIndex, Parent: Integer; // zero-based transform, 1-based parent clip
     Axes: Cardinal; // bit 0 = local X, bit 1 = local Y
@@ -203,11 +204,13 @@ function TGpSceneGeometryBuilder.Prepare(const AItem: TGpRenderItem; AAxes: Card
   out AShape: TGpSceneGeometry; out AInverse: TGpMatrix; out ABounds: TGpRectF): TGpSceneIssue;
 const
   LocalLimit = 1 shl 16;
+  RebasedLimit = 1 shl 20;
+  OriginLimit = 1.0e12;
 begin
   Result := gpSceneNoIssue;
   AShape := Default(TGpSceneGeometry);
   var Rect := AItem.Rect;
-  if (AItem.Kind = gpRenderClip) and not AItem.HasTransform then
+  if AItem.Kind = gpRenderClip then
     Rect := AItem.ClipRectWithin(Rect, FCssTarget);
   AShape.Rect := Rect;
   AShape.Axes := AAxes;
@@ -227,32 +230,59 @@ begin
 
   if not AItem.HasTransform then
   begin
-    Rect := IntersectBounds(Rect, FCssTarget);
-    ABounds := TGpRectF.Create(Rect.Left * FScale, Rect.Top * FScale,
-      Rect.Width * FScale, Rect.Height * FScale);
-    AInverse := TGpMatrix.Scaling(1 / FScale, 1 / FScale);
-    if not AShape.Rounded then Exit;
+    var Visible := IntersectBounds(Rect, FCssTarget);
+    ABounds := TGpRectF.Create(Visible.Left * FScale, Visible.Top * FScale,
+      Visible.Width * FScale, Visible.Height * FScale);
+    if not AShape.Rounded then
+    begin
+      AInverse := TGpMatrix.Scaling(1 / FScale, 1 / FScale);
+      Exit;
+    end;
   end;
-  if not (IsBounded(AShape.Rect.Left, LocalLimit) and IsBounded(AShape.Rect.Top, LocalLimit) and
-          IsBounded(AShape.Rect.Right, LocalLimit) and IsBounded(AShape.Rect.Bottom, LocalLimit)) then
-    Exit(gpSceneUnsupportedTransform);
-  if not AItem.HasTransform then Exit;
-
-  var M := AItem.Transform;
+  var M := TGpMatrix.Identity;
+  if AItem.HasTransform then M := AItem.Transform;
   if not (IsBounded(M.A, 256) and IsBounded(M.B, 256) and
           IsBounded(M.C, 256) and IsBounded(M.D, 256) and
-          IsBounded(M.E, LocalLimit) and IsBounded(M.F, LocalLimit)) then
+          IsBounded(M.E, OriginLimit) and IsBounded(M.F, OriginLimit) and
+          IsBounded(Rect.Left, OriginLimit) and IsBounded(Rect.Top, OriginLimit) and
+          IsBounded(Rect.Width, OriginLimit) and IsBounded(Rect.Height, OriginLimit)) then
     Exit(gpSceneUnsupportedTransform);
-  if Abs(M.A * M.D - M.B * M.C) < 1 / (1 shl 16) then Exit(gpSceneUnsupportedTransform);
+  var Largest := Max(Max(Abs(M.A), Abs(M.B)), Max(Abs(M.C), Abs(M.D)));
+  if (Largest < 1e-6) or (Abs(M.A * M.D - M.B * M.C) <= Sqr(Largest) * 1e-6) then
+    Exit(gpSceneUnsupportedTransform);
+  if not M.TryInverse(AInverse) then Exit(gpSceneUnsupportedTransform);
+  if (Abs(Rect.Left) > LocalLimit) or (Abs(Rect.Top) > LocalLimit) or
+     (Abs(AInverse.E) > LocalLimit) or (Abs(AInverse.F) > LocalLimit) then
+  begin
+    // Move the local origin before inversion; the large translation cancels in Double.
+    M := M * TGpMatrix.Translation(Rect.Left, Rect.Top);
+    Rect.Left := 0;
+    Rect.Top := 0;
+    AShape.Rect := Rect;
+  end;
   M := TGpMatrix.Scaling(FScale, FScale) * M;
   if not M.TryInverse(AInverse) then Exit(gpSceneUnsupportedTransform);
-  if not (IsBounded(AInverse.A, 256) and IsBounded(AInverse.B, 256) and
-          IsBounded(AInverse.C, 256) and IsBounded(AInverse.D, 256) and
-          IsBounded(AInverse.E, LocalLimit) and IsBounded(AInverse.F, LocalLimit)) then
+  if (((AAxes and 1) <> 0) and not
+      (IsBounded(AInverse.A, 4096) and IsBounded(AInverse.C, 4096) and
+       IsBounded(AInverse.E, RebasedLimit) and IsBounded(Rect.Right, RebasedLimit))) or
+     (((AAxes and 2) <> 0) and not
+      (IsBounded(AInverse.B, 4096) and IsBounded(AInverse.D, 4096) and
+       IsBounded(AInverse.F, RebasedLimit) and IsBounded(Rect.Bottom, RebasedLimit))) then
     Exit(gpSceneUnsupportedTransform);
   if AAxes = 3 then
   begin
-    if not Rect.IsEmpty then ABounds := IntersectBounds(Rect.TransformBounds(M), FTarget);
+    if not Rect.IsEmpty then
+    begin
+      var Projected := Rect.TransformBounds(M);
+      if AItem.HasTransform then
+      begin
+        // A reflected local low edge can lie on the projected high edge.
+        var Pad := Max(1 / 1024, Max(FTarget.Width, FTarget.Height) / (1 shl 22));
+        if (M.A <= 0) and (M.C <= 0) then Projected.Width := Projected.Width + Pad;
+        if (M.B <= 0) and (M.D <= 0) then Projected.Height := Projected.Height + Pad;
+      end;
+      ABounds := IntersectBounds(Projected, FTarget);
+    end;
   end
   else if (((AAxes and 1) = 0) or (Rect.Width > 0)) and
           (((AAxes and 2) = 0) or (Rect.Height > 0)) then
@@ -290,8 +320,12 @@ begin
   if Result <> gpSceneNoIssue then Exit;
   AClip.Bounds := IntersectBounds(Bounds, AClip.Bounds);
   if AClip.Bounds.IsEmpty or not (AItem.HasTransform or Shape.Rounded) then Exit;
-  if AClip.Depth >= 8 then Exit(gpSceneClipLimit);
   Shape.Parent := AClip.Head;
+  if AClip.Depth = 8 then
+  begin
+    Shape.MaskBounds := AClip.Bounds;
+    AClip.Depth := 0;
+  end;
   AClip.Head := AddGeometry(Shape, Inverse);
   Inc(AClip.Depth);
 end;
@@ -540,7 +574,7 @@ begin
   Result := AddRect(Item, AClip, Draw);
 end;
 
-function AddGlyphDraws(const AItem: TGpRenderItem; const AClip: TGpRectF; AScale: Double;
+function AddGlyphDraws(const AItem: TGpRenderItem; const AClip: TGpSceneClip; AScale: Double;
   AAtlas: TGpGlyphAtlas; ADraws: TList<TGpSceneDraw>;
   var APages: TArray<IGpGlyphAtlasPage>): TGpSceneIssue;
 const
@@ -569,7 +603,11 @@ begin
   except
     on E: EMathError do Exit(gpSceneUnsupportedColor);
   end;
-  if (Draw.Color.A = 0) or AClip.IsEmpty then Exit(gpSceneNoIssue);
+  if (Draw.Color.A = 0) or AClip.Bounds.IsEmpty then Exit(gpSceneNoIssue);
+  Draw.Clip := AClip.Head;
+  var JointClip := (AClip.Head <> 0) or (Frac(AClip.Bounds.Left) <> 0) or
+    (Frac(AClip.Bounds.Top) <> 0) or (Frac(AClip.Bounds.Right) <> 0) or
+    (Frac(AClip.Bounds.Bottom) <> 0);
   var FirstDraw := ADraws.Count;
   for var I := 0 to High(Run.Glyphs) do
   begin
@@ -578,8 +616,13 @@ begin
     if Length(AItem.GlyphOutlines[I]) = 0 then Continue;
     if not ((Abs(Origin.X) <= MaxOrigin / AScale) and (Abs(Origin.Y) <= MaxOrigin / AScale)) then
       Exit(gpSceneInvalidGeometry);
-    var X := Round(Origin.X * AScale * PhaseSteps) / PhaseSteps;
-    var Y := Round(Origin.Y * AScale * PhaseSteps) / PhaseSteps;
+    var X := Origin.X * AScale;
+    var Y := Origin.Y * AScale;
+    if not JointClip then
+    begin
+      X := Round(X * PhaseSteps) / PhaseSteps;
+      Y := Round(Y * PhaseSteps) / PhaseSteps;
+    end;
     var IX := Floor(X);
     var IY := Floor(Y);
     var Mask: TGpGlyphMask;
@@ -587,16 +630,14 @@ begin
       TGpPointF.Create(X - IX, Y - IY), Mask) then Exit(gpSceneGlyphAtlasLimit);
     if Mask.Page = nil then Continue;
     var Quad := TGpRectF.Create(IX + Mask.LeftBearing, IY + Mask.TopBearing, Mask.Width, Mask.Height);
-    Draw.Bounds := IntersectBounds(Quad, AClip);
+    Draw.Bounds := IntersectBounds(Quad, AClip.Bounds);
     if Draw.Bounds.IsEmpty then Continue;
-    if (Frac(Draw.Bounds.Left) <> 0) or (Frac(Draw.Bounds.Top) <> 0) or
-      (Frac(Draw.Bounds.Right) <> 0) or (Frac(Draw.Bounds.Bottom) <> 0) then Exit(gpSceneUnsupportedGlyph);
     // Software fills the run's contours together. Separate draws can change
     // coverage when more than one glyph in that run contributes to a pixel.
     for var J := FirstDraw to ADraws.Count - 1 do
       if not IntersectBounds(Draw.Bounds, ADraws[J].Bounds).IsEmpty then Exit(gpSceneUnsupportedGlyph);
-    Draw.MaskX := Mask.X + Trunc(Draw.Bounds.Left - Quad.Left);
-    Draw.MaskY := Mask.Y + Trunc(Draw.Bounds.Top - Quad.Top);
+    Draw.MaskX := Mask.X + Floor(Draw.Bounds.Left - Quad.Left);
+    Draw.MaskY := Mask.Y + Floor(Draw.Bounds.Top - Quad.Top);
     var PageIndex := 0;
     while (PageIndex < Length(APages)) and (APages[PageIndex] <> Mask.Page) do Inc(PageIndex);
     if PageIndex = Length(APages) then APages := APages + [Mask.Page];
@@ -750,9 +791,7 @@ begin
         end;
         if (AAtlas <> nil) and (Item.Kind = gpRenderSvgShape) and (Item.PositionedRun.Face <> nil) then
         begin
-          var GlyphIssue := gpSceneUnsupportedGlyph;
-          if Clip.Head = 0 then
-            GlyphIssue := AddGlyphDraws(Item, Clip.Bounds, AScale, AAtlas, Draws, Scene.FPages);
+          var GlyphIssue := AddGlyphDraws(Item, Clip, AScale, AAtlas, Draws, Scene.FPages);
           if GlyphIssue <> gpSceneNoIssue then FirstIssue := Diagnostic(GlyphIssue, Index, Item.Kind);
           Continue;
         end;

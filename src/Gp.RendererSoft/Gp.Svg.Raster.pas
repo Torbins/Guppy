@@ -16,6 +16,8 @@ uses
   Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
+  TGpSvgSampleClip = reference to function(const P: TGpPointF): Boolean;
+
   TGpSvgRasterizer = class sealed
   private
     class procedure PaintSvgSegment(var ACanvas: TGpCanvas; const AX0, AY0, AX1, AY1: Double; const AColor: TGpRgba); static;
@@ -23,7 +25,7 @@ type
     class function SvgGradientColor(const AGradient: TGpSvgGradient; const APoint: TGpPointF): TGpRgba; static;
   public
     class procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
-      const APixel: TGpSvgPixelSink); static;
+      const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip = nil); static;
     class procedure PaintSvgShape(var ACanvas: TGpCanvas; const AItem: TGpRenderItem); static;
   end;
 
@@ -119,7 +121,7 @@ begin
 end;
 
 class procedure TGpSvgRasterizer.RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
-  const APixel: TGpSvgPixelSink);
+  const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip);
 const
   Samples = 4;
 var
@@ -284,7 +286,7 @@ begin
         begin
           var Filled, Stroked: Boolean;
           var P := TGpPointF.Create(X + (SX + 0.5) / Samples, Y + (SY + 0.5) / Samples);
-          if not InClips(P) then
+           if (Assigned(AClip) and not AClip(P)) or not InClips(P) then
             Continue;
           Sample(InverseUser.TransformPoint(P), Filled, Stroked);
           if Filled then Inc(FillCoverage);
@@ -325,7 +327,11 @@ begin
     RasterSvgGeometry(AItem, TGpRectF.Create(0, 0, ACanvas.Width, ACanvas.Height),
       procedure(X, Y: Integer; const AColor: TGpRgba)
       begin
-        Canvas^.BlendPixel(X, Y, AColor);
+        Canvas^.BlendCoveredPixel(X, Y, AColor, 1);
+      end,
+      function(const P: TGpPointF): Boolean
+      begin
+        Result := Canvas^.ClipAllowsSample(P);
       end);
     Exit;
   end;

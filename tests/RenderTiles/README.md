@@ -109,7 +109,8 @@ native callbacks and validation scopes.
 
 The required native command above also exercises `StartRectangles` with
 the [tile shader](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl)
-(originally version 1; B4 used version 2, C1 used version 3, and C2 uses version 4).
+(originally version 1; B4 used version 2, C1 used version 3, C2 used version 4,
+and C2.1 uses version 5).
 Each 8 × 8 workgroup paints one 16 × 16 tile. Each lane checks four pixel
 positions against the frame bounds and blends the tile's ordered draws
 over the clear color using pixel-square coverage. The output is premultiplied
@@ -290,9 +291,10 @@ and exercise explicit fallbacks for unsupported shapes and decoration styles.
 An independent sample-grid reference checks every pixel of nested rounded and
 transformed clips at device scales 1, 1.25 and 2. It clips a sampled image with
 a transformed single-axis strip, then checks that a subsequent unclipped draw
-survives the clip pops. This reference tests geometry that the software clip
-stack currently approximates. The other basic-paint fixtures with corresponding
-software behavior compare against `TGpRendererSoft` to within one channel step.
+survives the clip pops. The software clip stack approximated this geometry in
+C2; C2.1 adds the software comparison. The other basic-paint fixtures with
+corresponding software behavior compare against `TGpRendererSoft` to within
+one channel step.
 
 The Win64 `*Render*` matrix with native Vulkan required passed 39/39 checks.
 All 14 C2 fixtures matched scalar replay exactly in all three allocator
@@ -306,3 +308,25 @@ The portable RenderTiles run passed 8/8 and the text matrix passed 20/20.
 The runs used the pinned wgpu-native and HarfBuzz DLLs recorded above.
 Tile shader v4 SHA-256:
 `949D0BB8E6055B417CC54F5DD8B138A90BB6E144675FD8DC75CDFF7B22CCC0E6`.
+
+## C2.1 clip coverage
+
+The nested rounded and affine strip fixture compares scalar replay with an
+independent sample-grid reference and software at scales 1, 1.25 and 2. The
+deep-chain fixture exercises two mask checkpoints, a new clip after the second
+mask, and restoration after popping the chain. It also checks the atlas byte
+and mask preprocessing work limits.
+
+The glyph fixtures check that disjoint fractional glyph and clip samples
+produce no ink, and that an affine rounded clip gives the same partial outline
+as software. The transform fixtures check a reflected half-open edge on a
+sample center with billion-unit local origins, a well-conditioned transform
+with a small determinant, and software fallback for an ill-conditioned matrix.
+
+The Win64 `*Render*` matrix with Vulkan required passed 39/39 checks,
+including four package builds. On the Radeon RX 7900 XT, all eight C2.1
+fixtures matched both scalar replay and `TGpRendererSoft` exactly on D3D12
+and Vulkan in the default and both SafeMM allocator modes. The portable
+RenderTiles run passed 8/8 checks and the text matrix passed 20/20.
+Tile shader v5 SHA-256:
+`F1C26A027D93338065BE0042AF912C735340FF9DD9C1396F2A81A9AF0424D7A1`.

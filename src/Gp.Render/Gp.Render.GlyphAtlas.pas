@@ -20,6 +20,7 @@ type
     function Generation: UInt64;
     function Side: Integer;
     function CopyPixels: TBytes;
+    function CopySamples: TArray<Word>;
   end;
 
   TGpGlyphMask = record
@@ -65,14 +66,15 @@ type
   public
     Id, LastUse: UInt64;
     Size, NextX, NextY, RowHeight: Integer;
-    Pixels: TBytes;
+    Samples: TArray<Word>;
     Slots: TDictionary<string, TSlot>;
     constructor Create(AId: UInt64; ASize: Integer);
     destructor Destroy; override;
     function Generation: UInt64;
     function Side: Integer;
     function CopyPixels: TBytes;
-    function Pack(var ASlot: TSlot; const ABytes: TBytes): Boolean;
+    function CopySamples: TArray<Word>;
+    function Pack(var ASlot: TSlot; const ASamples: TArray<Word>): Boolean;
   end;
 
 constructor TPage.Create(AId: UInt64; ASize: Integer);
@@ -80,7 +82,7 @@ begin
   inherited Create;
   Id := AId;
   Size := ASize;
-  SetLength(Pixels, ASize * ASize);
+  SetLength(Samples, ASize * ASize);
   Slots := TDictionary<string, TSlot>.Create;
 end;
 
@@ -102,10 +104,26 @@ end;
 
 function TPage.CopyPixels: TBytes;
 begin
-  Result := Copy(Pixels);
+  SetLength(Result, Length(Samples));
+  for var I := 0 to High(Samples) do
+  begin
+    var Bits := Samples[I];
+    var Hits := 0;
+    while Bits <> 0 do
+    begin
+      Inc(Hits);
+      Bits := Bits and (Bits - 1);
+    end;
+    Result[I] := Round(Hits * (255 / 16));
+  end;
 end;
 
-function TPage.Pack(var ASlot: TSlot; const ABytes: TBytes): Boolean;
+function TPage.CopySamples: TArray<Word>;
+begin
+  Result := Copy(Samples);
+end;
+
+function TPage.Pack(var ASlot: TSlot; const ASamples: TArray<Word>): Boolean;
 begin
   var W := ASlot.Width + 2;
   var H := ASlot.Height + 2;
@@ -124,8 +142,8 @@ begin
   ASlot.X := X + 1;
   ASlot.Y := Y + 1;
   for var Row := 0 to ASlot.Height - 1 do
-    Move(ABytes[Row * ASlot.Width],
-      Pixels[(ASlot.Y + Row) * Size + ASlot.X], ASlot.Width);
+    Move(ASamples[Row * ASlot.Width],
+      Samples[(ASlot.Y + Row) * Size + ASlot.X], ASlot.Width * SizeOf(Word));
   Result := True;
 end;
 
@@ -183,7 +201,7 @@ begin
 end;
 
 function Rasterize(const AOutline: TGpGlyphOutline; AScale: Double; const APhase: TGpPointF;
-  AMaxSide: Integer; out ASlot: TSlot; out ABytes: TBytes): Boolean;
+  AMaxSide: Integer; out ASlot: TSlot; out AMasks: TArray<Word>): Boolean;
 const
   Samples = 4;
 begin
@@ -225,19 +243,20 @@ begin
       ASlot.Height := Ceil(Bounds.Bottom) - ASlot.TopBearing;
       if (ASlot.Width > AMaxSide - 2) or (ASlot.Height > AMaxSide - 2) then Exit;
       if UInt64(ASlot.Width) * UInt64(ASlot.Height) * UInt64(Points.Count) > 4000000 then Exit;
-      SetLength(ABytes, ASlot.Width * ASlot.Height);
+       SetLength(AMasks, ASlot.Width * ASlot.Height);
       for var Y := 0 to ASlot.Height - 1 do
         for var X := 0 to ASlot.Width - 1 do
         begin
-          var Coverage := 0;
+           var Mask: Word := 0;
           for var SY := 0 to Samples - 1 do
             for var SX := 0 to Samples - 1 do
             begin
               var Sample := TGpPointF.Create(ASlot.LeftBearing + X + (SX + 0.5) / Samples,
                 ASlot.TopBearing + Y + (SY + 0.5) / Samples);
-              if TGpSvgGeometry.SvgContainsPoint(Path, Starts, Sample, False) then Inc(Coverage);
+               if TGpSvgGeometry.SvgContainsPoint(Path, Starts, Sample, False) then
+                 Mask := Mask or (1 shl (SY * Samples + SX));
             end;
-          ABytes[Y * ASlot.Width + X] := Round(Coverage * (255 / (Samples * Samples)));
+           AMasks[Y * ASlot.Width + X] := Mask;
         end;
       Result := True;
     finally
@@ -271,17 +290,17 @@ begin
   if Page = nil then
   begin
     Slot := Default(TSlot);
-    var Bytes: TBytes;
-    if not Rasterize(AOutline, AScale, APhase, FSide, Slot, Bytes) then Exit(False);
-    if Length(Bytes) = 0 then Exit(True);
+    var Samples: TArray<Word>;
+    if not Rasterize(AOutline, AScale, APhase, FSide, Slot, Samples) then Exit(False);
+    if Length(Samples) = 0 then Exit(True);
     if FOpenPage = nil then
       if not OpenPage then Exit(False);
     Page := TPage(FOpenPage);
-    if not Page.Pack(Slot, Bytes) then
+    if not Page.Pack(Slot, Samples) then
     begin
       if not OpenPage then Exit(False);
       Page := TPage(FOpenPage);
-      if not Page.Pack(Slot, Bytes) then Exit(False);
+      if not Page.Pack(Slot, Samples) then Exit(False);
     end;
     Slot.Face := ARun.Face;
     Page.Slots.Add(Key, Slot);

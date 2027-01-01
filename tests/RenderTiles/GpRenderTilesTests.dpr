@@ -644,7 +644,7 @@ end;
 
 procedure TestTileWire;
 begin
-  Check(GpTileWireVersion = 4, 'wire version');
+  Check(GpTileWireVersion = 5, 'wire version');
   var Scene := CaptureScene('wire fixture',
     TGpDisplayList.FromItems([Fill('red', 0, 0, 16, 1), Fill('#0000ff80', 16, 0, 1, 1)]),
     17, 1, TGpRgba.Create(0, 0, 255));
@@ -820,7 +820,7 @@ begin
     TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateClipEnd, Fill('blue', 24, 0, 2, 2)]);
   for var Scale in TArray<Double>.Create(1.0, 1.25, 2.0) do
   begin
-    var Name := 'C2 nested transformed clips scale ' + FloatToStr(Scale, TFormatSettings.Invariant);
+    var Name := 'C2.1 nested transformed clips scale ' + FloatToStr(Scale, TFormatSettings.Invariant);
     var Captured := TGpRenderScene.Capture(List, Width, Height, Transparent, nil, Scale);
     Check(Captured.IsOk, Name + ' capture');
     var Scene := Captured.Value;
@@ -863,13 +863,75 @@ begin
           Check(False, Format('%s at (%d,%d): expected %s, got %s',
             [Name, X, Y, RgbaText(Expected), RgbaText(Pixels[Y * Width + X])]));
       end;
-    AddTileFixture(Name, Scene, 1, False); // the software clip stack currently tests AABBs at pixel centers
+    var DeviceOuter := Outer;
+    var DeviceInner := Inner;
+    var DeviceImage := Image;
+    var DeviceScale := TGpMatrix.Scaling(Scale, Scale);
+    DeviceOuter.Transform := DeviceScale * Outer.Transform;
+    DeviceInner.Transform := DeviceScale * Inner.Transform;
+    DeviceImage.Rect := Image.Rect.TransformBounds(DeviceScale);
+    CheckPaintReplay(Name, Scene, TGpDisplayList.FromItems([DeviceOuter, DeviceInner, DeviceImage,
+      TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateClipEnd, Fill('blue', 24 * Scale, 0, 2 * Scale, 2 * Scale)]));
   end;
 
   var Items: TArray<TGpRenderItem>;
-  for var I := 1 to 9 do Items := Items + [Outer];
+  for var I := 1 to 8 do Items := Items + [Outer];
+  Items := Items + [Inner];
+  for var I := 10 to 17 do Items := Items + [Outer];
+  Items := Items + [Inner, Fill('red', -8, 0, 36, 14), TGpRenderItem.CreateClipEnd];
+  for var I := 1 to 17 do Items := Items + [TGpRenderItem.CreateClipEnd];
+  Items := Items + [Fill('blue', 24, 0, 2, 2)];
+  List := TGpDisplayList.FromItems(Items);
+  var Deep := CaptureScene('C2.1 deep clips', List, Width, Height, Transparent);
+  Check(not Deep.GeometryAt(8).MaskBounds.IsEmpty and not Deep.GeometryAt(16).MaskBounds.IsEmpty,
+    'C2.1 mask checkpoints bound the live clip chain');
+  CheckPaintReplay('C2.1 deep clips', Deep, List);
+  var Limits := GpDefaultTileLimits;
+  Limits.MaxBufferBytes := 1300;
+  var Limited := TGpTileBatch.Build(Deep, Limits);
+  Check(Limited.IsError and (Limited.Error = gpTileBufferLimit), 'C2.1 deep masks share the atlas budget');
+
+  Items := nil;
+  var Broad := Clip(0, 0, 1024, 1024);
+  Broad.HasTransform := True;
+  for var I := 1 to 9 do Items := Items + [Broad];
+  Items := Items + [Fill('red', 0, 0, 1, 1)];
   for var I := 1 to 9 do Items := Items + [TGpRenderItem.CreateClipEnd];
-  CheckSceneIssue('C2 clip depth budget', Items, gpSceneClipLimit, 8, gpRenderClip, True);
+  List := TGpDisplayList.FromItems(Items);
+  Deep := CaptureScene('C2.1 large mask budget', List, 1024, 1024, Transparent);
+  Limited := TGpTileBatch.Build(Deep, GpDefaultTileLimits);
+  Check(Limited.IsError and (Limited.Error = gpTileWorkLimit), 'C2.1 mask precomputation has a work ceiling');
+end;
+
+procedure TestRebasedClips;
+const
+  Origin = 1000000000.0;
+begin
+  var Reflected := Clip(Origin, Origin, 6, 6);
+  Reflected.HasTransform := True;
+  Reflected.Transform := TGpMatrix.Translation(Origin + 16.125, 3.25 - Origin);
+  Reflected.Transform.A := -1;
+  Reflected.CornerRadius := [0, 0, 1, 2, 0, 0, 0, 0];
+  var List := TGpDisplayList.FromItems([Reflected, Fill('red', 0, 0, 20, 12), TGpRenderItem.CreateClipEnd]);
+  var Scene := CaptureScene('C2.1 rebased reflected clip', List, 20, 12, Transparent);
+  Check((Scene.GeometryAt(0).Rect.Left = 0) and (Scene.GeometryAt(0).Rect.Top = 0) and
+    (Scene.GeometryAt(0).Rect.Width = 6), 'C2.1 large local origins are removed before narrowing');
+  var Pixels := CheckPaintReplay('C2.1 rebased reflected clip', Scene, List);
+  Check((Pixels[5 * 20 + 16] = TGpRgba.Create(64, 0, 0, 64)) and
+    (Pixels[5 * 20 + 17] = Transparent), 'C2.1 reflected low edge survives conservative bounds');
+
+  var Small := Clip(0, 0, 2048, 2048);
+  Small.HasTransform := True;
+  Small.Transform := TGpMatrix.Translation(4.25, 2.5) * TGpMatrix.Scaling(1 / 512, 1 / 512);
+  List := TGpDisplayList.FromItems([Small, Fill('blue', 0, 0, 20, 12), TGpRenderItem.CreateClipEnd]);
+  Scene := CaptureScene('C2.1 small determinant', List, 20, 12, Transparent);
+  Pixels := CheckPaintReplay('C2.1 small determinant', Scene, List);
+  Check(Pixels[3 * 20 + 5] = TGpRgba.Create(0, 0, 255), 'C2.1 small well-conditioned transforms remain usable');
+  Small.Transform.C := 1 / 512;
+  Small.Transform.B := 1 / 512;
+  Small.Transform.D := Small.Transform.D * (1 + 1e-8);
+  CheckSceneIssue('C2.1 ill-conditioned matrix', [Small, TGpRenderItem.CreateClipEnd],
+    gpSceneUnsupportedTransform, 0, gpRenderClip, True);
 end;
 
 procedure TestBordersAndControls;
@@ -1196,6 +1258,34 @@ begin
   end;
 end;
 
+procedure TestJointGlyphClips;
+begin
+  var Atlas := TGpGlyphAtlas.Create(32, 2);
+  try
+    var Glyph := MaskItem(True);
+    var Axis := Clip(15, 0, 0.25, 12);
+    var List := TGpDisplayList.FromItems([Axis, Glyph, TGpRenderItem.CreateClipEnd]);
+    var Captured := TGpRenderScene.Capture(List, 32, 12, Transparent, Atlas);
+    Check(Captured.IsOk, 'C2.1 fractional glyph clip capture');
+    var Pixels := CheckPaintReplay('C2.1 disjoint glyph and clip samples', Captured.Value, List);
+    Check(Pixels[3 * 32 + 15] = Transparent, 'C2.1 disjoint sample sets do not multiply coverage');
+
+    var Rounded := Clip(14.75, 2.0, 3.8, 4);
+    Rounded.CornerRadius := [2, 2, 0, 0, 0, 0, 0, 0];
+    Rounded.HasTransform := True;
+    Rounded.Transform.C := 0.25;
+    List := TGpDisplayList.FromItems([Rounded, Glyph, TGpRenderItem.CreateClipEnd]);
+    Captured := TGpRenderScene.Capture(List, 32, 12, Transparent, Atlas);
+    Check(Captured.IsOk and (Captured.Value.DrawAt(0).Clip <> 0), 'C2.1 rounded glyph clip capture');
+    Pixels := CheckPaintReplay('C2.1 affine rounded glyph clip', Captured.Value, List);
+    Check((Pixels[2 * 32 + 15] = TGpRgba.Create(16, 0, 0, 16)) and
+      (Pixels[4 * 32 + 18] = TGpRgba.Create(255, 0, 0)),
+      'C2.1 rounded glyph clip retains one joint corner sample and full interior ink');
+  finally
+    Atlas.Free;
+  end;
+end;
+
 procedure CheckWgpuGlyphAtlas(AAdapter: IGpWgpuAdapter; const AShader: UTF8String);
 var
   Generation: UInt64;
@@ -1316,6 +1406,9 @@ begin
   var MaxImageDelta := 0;
   var PaintScenes := 0;
   var MaxPaintDelta := 0;
+  var ClipScenes := 0;
+  var MaxClipDelta := 0;
+  var MaxClipSoftwareDelta := 0;
   var ForwardPixel := Transparent;
   var ReversePixel := Transparent;
   for var Fixture in TileFixtures do
@@ -1323,8 +1416,10 @@ begin
     var Name := Fixture.Name;
     var IsImage := Name.StartsWith('C1 ');
     var IsPaint := Name.StartsWith('C2 ');
+    var IsClip := Name.StartsWith('C2.1 ');
     if IsImage then Inc(ImageScenes);
     if IsPaint then Inc(PaintScenes);
+    if IsClip then Inc(ClipScenes);
     var Scene := Fixture.Scene;
     var Batch := BuildBatch(Name, Scene);
     var Replay := Batch.Replay;
@@ -1367,10 +1462,16 @@ begin
           MaxScalar := Max(MaxScalar, Delta);
           if IsImage then MaxImageDelta := Max(MaxImageDelta, Delta);
           if IsPaint then MaxPaintDelta := Max(MaxPaintDelta, Delta);
+          if IsClip then MaxClipDelta := Max(MaxClipDelta, Delta);
           if Fixture.CompareSoftware then
           begin
             var Software := Premultiply(Soft.Pixel(X, Y));
             Delta := ChannelDelta(Actual, Software);
+            if IsClip then
+            begin
+              MaxClipSoftwareDelta := Max(MaxClipSoftwareDelta, Delta);
+              Check(Delta <= 1, Format('%s GPU/software at (%d,%d)', [Name, X, Y]));
+            end;
             if Delta > 0 then Inc(Differences);
             if Delta > MaxSoft then
             begin
@@ -1395,6 +1496,8 @@ begin
     [Length(TileFixtures), MaxScalar, Differences, MaxSoft]));
   Writeln(Format('WGPU C1 %d scenes: max scalar delta=%d', [ImageScenes, MaxImageDelta]));
   Writeln(Format('WGPU C2 %d scenes: max scalar delta=%d', [PaintScenes, MaxPaintDelta]));
+  Writeln(Format('WGPU C2.1 %d scenes: max scalar delta=%d, max software delta=%d',
+    [ClipScenes, MaxClipDelta, MaxClipSoftwareDelta]));
 end;
 
 begin
@@ -1423,11 +1526,13 @@ begin
     TestBrowserImageReplacement;
     TestAffinePaint;
     TestNestedTransformedClips;
+    TestRebasedClips;
     TestBordersAndControls;
     TestBrowserGradient;
     TestDecorations;
     TestGlyphAtlas;
     TestMultiPageGlyphClip;
+    TestJointGlyphClips;
     CheckWgpu(CheckWgpuSoftwareReplay, CheckWgpuTiles);
     Writeln('GpRenderTilesTests PASS');
   except

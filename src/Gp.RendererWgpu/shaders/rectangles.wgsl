@@ -69,24 +69,37 @@ fn geometry_contains(offset: u32, p: vec2f) -> bool {
     return true;
 }
 
-fn sample_in_geometry(shape: u32, clip: u32, p: vec2f) -> bool {
+fn read_samples(address: u32) -> u32 {
+    return (atlas[address / 2u] >> ((address & 1u) * 16u)) & 65535u;
+}
+
+fn sample_in_geometry(shape: u32, clip: u32, p: vec2f, bit: u32) -> bool {
     if shape != 0u && !geometry_contains(shape - 1u, p) { return false; }
     var link = clip;
     while link != 0u {
         let offset = link - 1u;
+        if atlas[offset + 2u] == 0u {
+            let pos = vec2i(p) - vec2i(i32(atlas[offset + 4u]), i32(atlas[offset + 5u]));
+            let size = vec2i(i32(atlas[offset + 6u]), i32(atlas[offset + 7u]));
+            if any(pos < vec2i(0)) || any(pos >= size) { return false; }
+            let address = atlas[offset + 1u] + u32(pos.y * size.x + pos.x);
+            return (read_samples(address) & bit) != 0u;
+        }
         if !geometry_contains(offset, p) { return false; }
         link = atlas[offset];
     }
     return true;
 }
 
-fn complex_coverage(draw: Draw, p: vec2f) -> f32 {
+fn complex_coverage(draw: Draw, p: vec2f, candidates: u32) -> f32 {
     var hits = 0u;
     for (var y = 0u; y < 4u; y++) {
         for (var x = 0u; x < 4u; x++) {
+            let bit = 1u << (y * 4u + x);
+            if (candidates & bit) == 0u { continue; }
             let sample_position = p + (vec2f(f32(x), f32(y)) + vec2f(0.5)) / 4.0;
             if all(sample_position >= draw.bounds.xy) && all(sample_position < draw.bounds.zw) &&
-               sample_in_geometry(draw.geometry.x, draw.geometry.y, sample_position) {
+               sample_in_geometry(draw.geometry.x, draw.geometry.y, sample_position, bit) {
                 hits++;
             }
         }
@@ -113,17 +126,20 @@ fn paint(pixel: vec2u, span: vec2u) {
         let extent = max(vec2f(0), min(p + vec2f(1), draw.bounds.zw) - max(p, draw.bounds.xy));
         var coverage = extent.x * extent.y;
         if coverage <= 0.0 { continue; }
-        if draw.geometry.x != 0u || draw.geometry.y != 0u {
-            coverage = complex_coverage(draw, p);
+        var candidates = 65535u;
+        let glyph = draw.header.x == 2u;
+        if glyph {
+            let offset = vec2u(p - floor(draw.bounds.xy));
+            candidates = read_samples(draw.header.y + offset.y * draw.header.z + offset.x);
+        }
+        if draw.geometry.x != 0u || draw.geometry.y != 0u || (glyph && coverage < 1.0) {
+            coverage = complex_coverage(draw, p, candidates);
             if coverage == 0.0 { continue; }
+        } else if glyph {
+            coverage = round(f32(countOneBits(candidates)) * (255.0 / 16.0)) / 255.0;
         }
         var color = draw.color;
-        if draw.header.x == 2u {
-            let offset = vec2u(p - draw.bounds.xy);
-            let address = draw.header.y + offset.y * draw.header.z + offset.x;
-            let packed = atlas[address / 4u];
-            coverage = f32((packed >> ((address % 4u) * 8u)) & 255u) / 255.0;
-        } else if draw.header.x == 3u {
+        if draw.header.x == 3u {
             color = sample_image(draw, p);
         } else if draw.geometry.z != 0u {
             color = sample_gradient(draw.geometry.z - 1u, p);

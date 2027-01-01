@@ -26,6 +26,10 @@ type
   TGpClipRect = record
     Rect: TGpLayoutRect;
     CornerRadius: TArray<Double>;
+    Axes: TGpScrollAxes;
+    ToLocal: TGpMatrix;
+    AxisBounds, VisibleBounds: TGpRectF;
+    Complex, HasComplex, Empty: Boolean;
   end;
 
   TGpCanvas = record
@@ -34,6 +38,7 @@ type
     FHeight: Integer;
     FPixels: TArray<TGpRgba>;
     FClips: TArray<TGpClipRect>; // 39.d clip stack
+    function RectClipCoverage(X, Y: Integer; const ARect: TGpRectF): Double;
   public
     class function Create(const AWidth, AHeight: Integer; const AClear: TGpRgba): TGpCanvas; static;
     function Width: Integer; inline;
@@ -46,9 +51,12 @@ type
     procedure FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
     // 39.d: push an intersecting clip rect (radius for rounded clips);
     // SetPixel/FillRect are clipped while pushed. PopClip on empty is a no-op.
-    procedure PushClip(const ARect: TGpLayoutRect; const ARadius: TArray<Double>);
+    procedure PushClip(const ARect: TGpLayoutRect; const ARadius: TArray<Double>); overload;
+    procedure PushClip(const AItem: TGpRenderItem); overload;
     procedure PopClip;
     function IsClipped(const AX, AY: Integer): Boolean; // True when outside the current clip
+    function ClipAllowsSample(const P: TGpPointF): Boolean;
+    procedure BlendCoveredPixel(X, Y: Integer; const AColor: TGpRgba; ACoverage: Double);
     function ToPPM: RawByteString; // P6 PPM (binary), opaque (alpha ignored)
     function ToPNG: RawByteString; // PNG RGB8, non-interlaced (Gp.PngImage proxy); '' if empty/failed
   end;
@@ -206,15 +214,60 @@ end;
 procedure TGpCanvas.SetPixel(X, Y: Integer; const AColor: TGpRgba);
 begin
   if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
-  if IsClipped(X, Y) then Exit;
-  FPixels[Y * FWidth + X] := AColor;
+  var Coverage := RectClipCoverage(X, Y, TGpRectF.Create(X, Y, 1, 1));
+  if Coverage = 1 then FPixels[Y * FWidth + X] := AColor
+  else BlendCoveredPixel(X, Y, AColor, Coverage);
 end;
 
 procedure TGpCanvas.PushClip(const ARect: TGpLayoutRect; const ARadius: TArray<Double>);
 begin
+  var Item := TGpRenderItem.CreateClip(ARect);
+  Item.CornerRadius := ARadius;
+  PushClip(Item);
+end;
+
+function HasRoundedCorners(const ARadius: TArray<Double>): Boolean;
+begin
+  if Length(ARadius) = 8 then
+    for var Radius in ARadius do
+      if Radius > 0 then Exit(True);
+  Result := False;
+end;
+
+procedure TGpCanvas.PushClip(const AItem: TGpRenderItem);
+begin
+  var Clip := Default(TGpClipRect);
+  Clip.Rect := AItem.Rect;
+  Clip.Axes := AItem.ClipAxes;
+  Clip.ToLocal := TGpMatrix.Identity;
+  Clip.AxisBounds := TGpRectF.Create(0, 0, FWidth, FHeight);
+  var Active := Clip.Axes <> [];
+  if Active and AItem.HasTransform then
+    Clip.Empty := not AItem.Transform.TryInverse(Clip.ToLocal);
+  var Rounded := (Clip.Axes = [gpScrollHorizontal, gpScrollVertical]) and HasRoundedCorners(AItem.CornerRadius);
+  Clip.Complex := Active and (AItem.HasTransform or Rounded);
+  Clip.HasComplex := Clip.Complex;
+  if Clip.Complex and (Clip.Axes = [gpScrollHorizontal, gpScrollVertical]) then
+    Clip.CornerRadius := AItem.CornerRadius;
+  if Active and not Clip.Complex then
+    Clip.AxisBounds := AItem.ClipRectWithin(Clip.Rect, Clip.AxisBounds);
+  Clip.VisibleBounds := Clip.AxisBounds;
+  if Clip.Complex and (Clip.Axes = [gpScrollHorizontal, gpScrollVertical]) then
+  begin
+    var Bounds := Clip.Rect;
+    if AItem.HasTransform then Bounds := Bounds.TransformBounds(AItem.Transform);
+    Clip.VisibleBounds := Clip.VisibleBounds.Intersect(Bounds);
+  end;
+  if Length(FClips) <> 0 then
+  begin
+    var Previous := FClips[High(FClips)];
+    Clip.AxisBounds := Clip.AxisBounds.Intersect(Previous.AxisBounds);
+    Clip.VisibleBounds := Clip.VisibleBounds.Intersect(Previous.VisibleBounds);
+    Clip.HasComplex := Clip.HasComplex or Previous.HasComplex;
+    Clip.Empty := Clip.Empty or Previous.Empty;
+  end;
   SetLength(FClips, Length(FClips) + 1);
-  FClips[High(FClips)].Rect := ARect;
-  FClips[High(FClips)].CornerRadius := ARadius;
+  FClips[High(FClips)] := Clip;
 end;
 
 procedure TGpCanvas.PopClip;
@@ -225,10 +278,27 @@ end;
 
 function TGpCanvas.IsClipped(const AX, AY: Integer): Boolean;
 begin
+  Result := RectClipCoverage(AX, AY, TGpRectF.Create(AX, AY, 1, 1)) = 0;
+end;
+
+function TGpCanvas.ClipAllowsSample(const P: TGpPointF): Boolean;
+begin
+  if Length(FClips) = 0 then Exit(True);
+  var Active := FClips[High(FClips)];
+  if Active.Empty or not Active.AxisBounds.ContainsPoint(P) then Exit(False);
+  if not Active.HasComplex then Exit(True);
   for var I := High(FClips) downto 0 do
-    if not PointInRoundedRect(AX + 0.5, AY + 0.5, FClips[I].Rect, FClips[I].CornerRadius) then
-      Exit(True);
-  Result := False;
+  begin
+    var Clip := FClips[I];
+    if not Clip.Complex then Continue;
+    var Local := Clip.ToLocal.TransformPoint(P);
+    if ((gpScrollHorizontal in Clip.Axes) and ((Local.X < Clip.Rect.Left) or (Local.X >= Clip.Rect.Right))) or
+       ((gpScrollVertical in Clip.Axes) and ((Local.Y < Clip.Rect.Top) or (Local.Y >= Clip.Rect.Bottom))) then
+      Exit(False);
+    if (Length(Clip.CornerRadius) <> 0) and
+       not PointInRoundedRect(Local.X, Local.Y, Clip.Rect, Clip.CornerRadius) then Exit(False);
+  end;
+  Result := True;
 end;
 
 // 40.a proper source-over compositing (premultiplied math, 0..255 scale)
@@ -265,24 +335,45 @@ begin
     Result := OW * OH;
 end;
 
+function TGpCanvas.RectClipCoverage(X, Y: Integer; const ARect: TGpRectF): Double;
+begin
+  if Length(FClips) = 0 then Exit(RectCoverage(X, Y, ARect));
+  var Active := FClips[High(FClips)];
+  if Active.Empty then Exit(0);
+  var Bounds := Active.AxisBounds.Intersect(ARect);
+  var Area := RectCoverage(X, Y, Bounds);
+  if (Area = 0) or not Active.HasComplex then Exit(Area);
+  var Hits := 0;
+  for var SY := 0 to 3 do
+    for var SX := 0 to 3 do
+    begin
+      var P := TGpPointF.Create(X + (SX + 0.5) / 4, Y + (SY + 0.5) / 4);
+      if Bounds.ContainsPoint(P) and ClipAllowsSample(P) then Inc(Hits);
+    end;
+  Result := Hits / 16;
+end;
+
+procedure TGpCanvas.BlendCoveredPixel(X, Y: Integer; const AColor: TGpRgba; ACoverage: Double);
+begin
+  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) or (ACoverage <= 0) then Exit;
+  var Color := AColor;
+  Color.A := Round(Color.A * ACoverage);
+  if Color.A <> 0 then
+  begin
+    var Index := Y * FWidth + X;
+    FPixels[Index] := BlendedOver(Color, FPixels[Index]);
+  end;
+end;
+
 procedure TGpCanvas.BlendPixel(X, Y: Integer; const AColor: TGpRgba);
 begin
-  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
-  if AColor.A = 0 then Exit;
-  if IsClipped(X, Y) then Exit;
-  if AColor.A >= 255 then
-  begin
-    FPixels[Y * FWidth + X] := AColor;
-    Exit;
-  end;
-  FPixels[Y * FWidth + X] := BlendedOver(AColor, FPixels[Y * FWidth + X]);
+  if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) or (AColor.A = 0) then Exit;
+  BlendCoveredPixel(X, Y, AColor, RectClipCoverage(X, Y, TGpRectF.Create(X, Y, 1, 1)));
 end;
 
 procedure TGpCanvas.FillRect(const ARect: TGpLayoutRect; const AColor: TGpRgba);
 var
-  X0, Y0, X1, Y1, X, Y, EffA: Integer;
-  Cov: Double;
-  Col: TGpRgba;
+  X0, Y0, X1, Y1, X, Y: Integer;
 begin
   if (ARect.Width <= 0) or (ARect.Height <= 0) or (AColor.A = 0) then Exit;
   X0 := Floor(ARect.Left); Y0 := Floor(ARect.Top);
@@ -291,20 +382,7 @@ begin
   if X1 > FWidth then X1 := FWidth; if Y1 > FHeight then Y1 := FHeight;
   for Y := Y0 to Y1 - 1 do
     for X := X0 to X1 - 1 do
-    begin
-      Cov := RectCoverage(X, Y, ARect);
-      if Cov <= 0 then Continue;
-      EffA := Round(AColor.A * Cov);
-      if EffA <= 0 then Continue;
-      if EffA >= 255 then
-        SetPixel(X, Y, AColor)
-      else
-      begin
-        Col := AColor;
-        Col.A := Byte(EffA);
-        BlendPixel(X, Y, Col);
-      end;
-    end;
+      BlendCoveredPixel(X, Y, AColor, RectClipCoverage(X, Y, ARect));
 end;
 
 function TGpCanvas.ToPPM: RawByteString;
@@ -838,7 +916,7 @@ end;
 // fill AItem.Rect honoring corner radius + transform (inverse mapping);
 // 40.a: 4x4 supersampled coverage at edges blends partial pixels
 procedure PaintFilledRectItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem;
-  const AColor: TGpRgba; const ABlend: Boolean);
+  const AColor: TGpRgba);
 var
   Inv: TGpMatrix;
   HasInv: Boolean;
@@ -854,6 +932,7 @@ var
       for I := 0 to 3 do
       begin
         Pt := TGpPointF.Create(AX + (I + 0.5) / 4, AY + (J + 0.5) / 4);
+        if not ACanvas.ClipAllowsSample(Pt) then Continue;
         if AItem.HasTransform then
           Local := Inv.TransformPoint(Pt)
         else
@@ -864,12 +943,9 @@ var
     Result := N / 16;
   end;
 
-var
-  Cov: Double;
-  Scaled: TGpRgba;
 begin
   if (AItem.Rect.Width <= 0) or (AItem.Rect.Height <= 0) then Exit;
-  if (not AItem.HasTransform) and (Length(AItem.CornerRadius) = 0) then
+  if not AItem.HasTransform and not HasRoundedCorners(AItem.CornerRadius) then
   begin
     ACanvas.FillRect(AItem.Rect, AColor); // coverage AA built in
     Exit;
@@ -887,20 +963,9 @@ begin
     AX1 := Ceil(AItem.Rect.Left + AItem.Rect.Width);
     AY1 := Ceil(AItem.Rect.Top + AItem.Rect.Height);
   end;
-  for Y := AY0 to AY1 - 1 do
-    for X := AX0 to AX1 - 1 do
-    begin
-      Cov := CoverageAt(X, Y);
-      if Cov <= 0 then Continue;
-      if (Cov >= 1) and (not ABlend) and (AColor.A >= 255) then
-        ACanvas.SetPixel(X, Y, AColor)
-      else
-      begin
-        Scaled := AColor;
-        Scaled.A := Byte(Round(AColor.A * Cov));
-        BlendPixel(ACanvas, X, Y, Scaled);
-      end;
-    end;
+  for Y := Max(0, AY0) to Min(ACanvas.Height, AY1) - 1 do
+    for X := Max(0, AX0) to Min(ACanvas.Width, AX1) - 1 do
+      ACanvas.BlendCoveredPixel(X, Y, AColor, CoverageAt(X, Y));
 end;
 
 procedure PaintBoxShadow(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
@@ -968,7 +1033,7 @@ var
   Col: TGpRgba;
 begin
   if TGpColor.TryParseCssColorRgba(AItem.Color, Col) then
-    PaintFilledRectItem(ACanvas, AItem, Col, False);
+    PaintFilledRectItem(ACanvas, AItem, Col);
 end;
 
 procedure PaintCaretItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
@@ -977,7 +1042,7 @@ var
 begin
   if not TGpColor.TryParseCssColorRgba(AItem.Color, Col) then
     Col := TGpRgba.Create(0, 0, 0, 255);
-  PaintFilledRectItem(ACanvas, AItem, Col, False);
+  PaintFilledRectItem(ACanvas, AItem, Col);
 end;
 
 procedure PaintScrollbarItem(var ACanvas: TGpCanvas; const AItem: TGpRenderItem);
@@ -991,9 +1056,9 @@ begin
     Thumb := TGpRgba.Create(160, 160, 160, 255);
   Fake := AItem;
   Fake.CornerRadius := nil;
-  PaintFilledRectItem(ACanvas, Fake, Track, False);
+  PaintFilledRectItem(ACanvas, Fake, Track);
   Fake.Rect := AItem.ThumbRect;
-  PaintFilledRectItem(ACanvas, Fake, Thumb, False);
+  PaintFilledRectItem(ACanvas, Fake, Thumb);
 end;
 
 // ---------- 39.b text painting (WinGDI glyphs + decorations) ----------
@@ -1332,6 +1397,23 @@ begin
       end;
     Exit;
   end;
+  if (Length(ACanvas.FClips) <> 0) and not HasRoundedCorners(AItem.CornerRadius) then
+  begin
+    var Visible := Bounds.Intersect(ACanvas.FClips[High(ACanvas.FClips)].VisibleBounds);
+    if Visible.IsEmpty then Exit;
+    for DY := Floor(Visible.Top) to Ceil(Visible.Bottom) - 1 do
+      for DX := Floor(Visible.Left) to Ceil(Visible.Right) - 1 do
+      begin
+        var Coverage := ACanvas.RectClipCoverage(DX, DY, Bounds);
+        if Coverage = 0 then Continue;
+        var PX := EnsureRange(DX + 0.5, Visible.Left, Visible.Right);
+        var PY := EnsureRange(DY + 0.5, Visible.Top, Visible.Bottom);
+        SrcCol := TGpRendererSoft.BilinearSample(Pixels, W, H,
+          (PX - Dest.Left) * W / Dest.Width - 0.5, (PY - Dest.Top) * H / Dest.Height - 0.5);
+        ACanvas.BlendCoveredPixel(DX, DY, SrcCol, Coverage);
+      end;
+    Exit;
+  end;
   var X0 := Round(Dest.Left);
   var Y0 := Round(Dest.Top);
   var DestW := Round(Dest.Right) - X0;
@@ -1369,7 +1451,7 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
     case AIt.Kind of
       gpRenderBackground:
         if TGpColor.TryParseCssColorRgba(AIt.Color, Col) then
-          PaintFilledRectItem(ACanvas, AIt, Col, False);
+           PaintFilledRectItem(ACanvas, AIt, Col);
       gpRenderSvgShape:
         TGpSvgRasterizer.PaintSvgShape(ACanvas, AIt);
       gpRenderSvgEffect:
@@ -1396,12 +1478,7 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
       gpRenderScrollbar:
         PaintScrollbarItem(ACanvas, AIt);
       gpRenderClip:
-        begin
-          var R := AIt.Rect;
-          if AIt.HasTransform then
-            R := R.TransformBounds(AIt.Transform);
-          ACanvas.PushClip(AIt.ClipRectWithin(R, TGpLayoutRect.Create(0, 0, AW, AH)), AIt.CornerRadius);
-        end;
+        ACanvas.PushClip(AIt);
       gpRenderClipEnd:
         ACanvas.PopClip;
     end;

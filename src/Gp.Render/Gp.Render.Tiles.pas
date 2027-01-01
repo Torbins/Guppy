@@ -16,7 +16,7 @@ uses
   System.SysUtils, Gp.Base, Gp.Types, Gp.Render.Scene;
 
 const
-  GpTileWireVersion = 4;
+  GpTileWireVersion = 5;
   GpTileSize = 16;
 
 type
@@ -82,6 +82,7 @@ const
   GeometryBytes = 16 * WordBytes;
   GradientBytes = 5 * WordBytes;
   ComplexSamples = 16;
+  MaxClipMaskWork = 128 * 1024 * 1024;
   BoundsOffset = 4 * WordBytes;
   DrawColorOffset = 8 * WordBytes;
   DrawGeometryOffset = 12 * WordBytes;
@@ -164,6 +165,15 @@ begin
   Result := (AStart + (AId - 1) * GeometryBytes) div WordBytes + 1;
 end;
 
+function ClipMaskSize(const ABounds: TGpRectF): UInt64;
+begin
+  Result := UInt64(Ceil(ABounds.Right) - Floor(ABounds.Left)) *
+    UInt64(Ceil(ABounds.Bottom) - Floor(ABounds.Top));
+end;
+
+procedure WriteClipMasks(const AScene: TGpRenderScene; const AAtlas: TBytes;
+  AGeometry, AStart: Integer); forward;
+
 procedure WriteGeometry(const AScene: TGpRenderScene; const AAtlas: TBytes;
   ATransforms, AGeometry: Integer);
 begin
@@ -236,7 +246,7 @@ begin
   for var I := 0 to AScene.PageCount - 1 do
   begin
     var Side := UInt64(AScene.PageAt(I).Side);
-    AtlasSize := AtlasSize + ((Side * Side + 3) and not UInt64(3));
+    AtlasSize := AtlasSize + ((2 * Side * Side + 3) and not UInt64(3));
   end;
   for var I := 0 to AScene.ImageCount - 1 do
   begin
@@ -244,6 +254,16 @@ begin
     Inc(AtlasSize, UInt64(Image.Width) * UInt64(Image.Height) * WordBytes);
   end;
   Inc(AtlasSize, UInt64(AScene.TransformCount) * TransformBytes + UInt64(AScene.GeometryCount) * GeometryBytes);
+  var ClipMaskWork: UInt64 := 0;
+  for var I := 0 to AScene.GeometryCount - 1 do
+  begin
+    var Bounds := AScene.GeometryAt(I).MaskBounds;
+    if Bounds.IsEmpty then Continue;
+    var Pixels := ClipMaskSize(Bounds);
+    Inc(ClipMaskWork, Pixels * (9 * ComplexSamples));
+    if ClipMaskWork > MaxClipMaskWork then Exit(TBuildResult.Err(gpTileWorkLimit));
+    Inc(AtlasSize, ((Pixels + 1) div 2) * WordBytes);
+  end;
   for var I := 0 to AScene.DrawCount - 1 do
     if AScene.DrawAt(I).HasGradient then Inc(AtlasSize, GradientBytes);
   AtlasSize := Max(AtlasSize, UInt64(WordBytes));
@@ -271,10 +291,11 @@ begin
     var Start := 0;
     for var I := 0 to High(PageStarts) do
     begin
-      var Pixels := AScene.PageAt(I).CopyPixels;
-      PageStarts[I] := Start;
-      Move(Pixels[0], Batch.FBuffers[gpTileAtlas][Start], Length(Pixels));
-      Inc(Start, (Length(Pixels) + 3) and not 3);
+      var Samples := AScene.PageAt(I).CopySamples;
+      PageStarts[I] := Start div SizeOf(Word);
+      var Bytes := Length(Samples) * SizeOf(Word);
+      Move(Samples[0], Batch.FBuffers[gpTileAtlas][Start], Bytes);
+      Inc(Start, (Bytes + 3) and not 3);
     end;
     var ImageStarts: TArray<Integer>;
     SetLength(ImageStarts, AScene.ImageCount);
@@ -287,6 +308,9 @@ begin
     end;
     var GeometryStart := Start + AScene.TransformCount * TransformBytes;
     var GradientStart := GeometryStart + AScene.GeometryCount * GeometryBytes;
+    var MaskStart := GradientStart;
+    for var I := 0 to AScene.DrawCount - 1 do
+      if AScene.DrawAt(I).HasGradient then Inc(MaskStart, GradientBytes);
     var Atlas := Batch.FBuffers[gpTileAtlas];
     WriteGeometry(AScene, Atlas, Start, GeometryStart);
     SetLength(Batch.FBuffers[gpTileUniform], UniformBytes);
@@ -370,11 +394,16 @@ begin
       var Draw := AScene.DrawAt(I);
       var Work: Cardinal := 1;
       if Draw.Shape <> 0 then Inc(Work, ComplexSamples);
+      if (Draw.MaskPage <> 0) and (Draw.Clip = 0) and
+        ((Frac(Draw.Bounds.Left) <> 0) or (Frac(Draw.Bounds.Top) <> 0) or
+         (Frac(Draw.Bounds.Right) <> 0) or (Frac(Draw.Bounds.Bottom) <> 0)) then Inc(Work, ComplexSamples);
       var ClipId := Draw.Clip;
       while ClipId <> 0 do
       begin
         Inc(Work, ComplexSamples);
-        ClipId := AScene.GeometryAt(ClipId - 1).Parent;
+        var Node := AScene.GeometryAt(ClipId - 1);
+        if not Node.MaskBounds.IsEmpty then Break;
+        ClipId := Node.Parent;
       end;
       for var Y := Tiles.Y0 to Tiles.Y1 - 1 do
         for var X := Tiles.X0 to Tiles.X1 - 1 do
@@ -421,6 +450,7 @@ begin
       var Offset := I * RangeBytes;
       WriteWord(Ranges, Offset, ReadWord(Ranges, Offset) - ReadWord(Ranges, Offset + WordBytes));
     end;
+    WriteClipMasks(AScene, Atlas, GeometryStart, MaskStart);
     Result := TBuildResult.Ok(Batch);
   except
     on E: EOutOfMemory do
@@ -507,23 +537,39 @@ begin
   Result := True;
 end;
 
-function SampleInGeometry(const AAtlas: TBytes; AShape, AClip: Cardinal; X, Y: Single): Boolean;
+function ReadSamples(const AAtlas: TBytes; AIndex: Cardinal): Word; inline;
+begin
+  Result := Word(AAtlas[2 * AIndex]) or (Word(AAtlas[2 * AIndex + 1]) shl 8);
+end;
+
+function SampleInGeometry(const AAtlas: TBytes; AShape, AClip: Cardinal;
+  X, Y: Single; ABit: Cardinal): Boolean;
 begin
   if (AShape <> 0) and not GeometryContains(AAtlas, Integer(AShape - 1) * WordBytes, X, Y) then
     Exit(False);
   while AClip <> 0 do
   begin
     var Offset := Integer(AClip - 1) * WordBytes;
+    if ReadWord(AAtlas, Offset + 2 * WordBytes) = 0 then
+    begin
+      var PX := Trunc(X) - Integer(ReadWord(AAtlas, Offset + 4 * WordBytes));
+      var PY := Trunc(Y) - Integer(ReadWord(AAtlas, Offset + 5 * WordBytes));
+      var Width := Integer(ReadWord(AAtlas, Offset + 6 * WordBytes));
+      var Height := Integer(ReadWord(AAtlas, Offset + 7 * WordBytes));
+      if (PX < 0) or (PY < 0) or (PX >= Width) or (PY >= Height) then Exit(False);
+      var Address := ReadWord(AAtlas, Offset + WordBytes) + Cardinal(PY * Width + PX);
+      Exit((ReadSamples(AAtlas, Address) and ABit) <> 0);
+    end;
     if not GeometryContains(AAtlas, Offset, X, Y) then Exit(False);
     AClip := ReadWord(AAtlas, Offset);
   end;
   Result := True;
 end;
 
-function ComplexCoverage(const AAtlas: TBytes; AShape, AClip: Cardinal; X, Y: Integer;
-  const ABounds: TDeviceBounds): Single;
+function CoveredSamples(const AAtlas: TBytes; AShape, AClip: Cardinal; X, Y: Integer;
+  const ABounds: TDeviceBounds; ACandidates: Word): Word;
 begin
-  var Hits := 0;
+  Result := 0;
   for var I := 0 to 3 do
   begin
     var SY: Single := Y + (I + 0.5) / 4;
@@ -531,11 +577,59 @@ begin
     for var J := 0 to 3 do
     begin
       var SX: Single := X + (J + 0.5) / 4;
-      if (SX >= ABounds.X0) and (SX < ABounds.X1) and SampleInGeometry(AAtlas, AShape, AClip, SX, SY) then
-        Inc(Hits);
+      var Bit := Cardinal(1) shl (I * 4 + J);
+      if ((ACandidates and Bit) <> 0) and (SX >= ABounds.X0) and (SX < ABounds.X1) and
+        SampleInGeometry(AAtlas, AShape, AClip, SX, SY, Bit) then Result := Result or Bit;
     end;
   end;
-  Result := Hits / ComplexSamples;
+end;
+
+procedure WriteClipMasks(const AScene: TGpRenderScene; const AAtlas: TBytes;
+  AGeometry, AStart: Integer);
+begin
+  for var I := 0 to AScene.GeometryCount - 1 do
+  begin
+    var Bounds := AScene.GeometryAt(I).MaskBounds;
+    if Bounds.IsEmpty then Continue;
+    var Left := Floor(Bounds.Left);
+    var Top := Floor(Bounds.Top);
+    var Right := Ceil(Bounds.Right);
+    var Bottom := Ceil(Bounds.Bottom);
+    var MaskBounds: TDeviceBounds;
+    MaskBounds.X0 := Left;
+    MaskBounds.Y0 := Top;
+    MaskBounds.X1 := Right;
+    MaskBounds.Y1 := Bottom;
+    var Address := AStart;
+    var Clip := GeometryRef(AGeometry, I + 1);
+    for var Y := Top to Bottom - 1 do
+      for var X := Left to Right - 1 do
+      begin
+        var Bits := CoveredSamples(AAtlas, 0, Clip, X, Y, MaskBounds, High(Word));
+        AAtlas[Address] := Byte(Bits and $FF);
+        AAtlas[Address + 1] := Byte(Bits shr 8);
+        Inc(Address, SizeOf(Word));
+      end;
+    var Offset := AGeometry + I * GeometryBytes;
+    WriteWord(AAtlas, Offset, 0);
+    WriteWord(AAtlas, Offset + WordBytes, AStart div SizeOf(Word));
+    WriteWord(AAtlas, Offset + 2 * WordBytes, 0);
+    WriteWord(AAtlas, Offset + 4 * WordBytes, Left);
+    WriteWord(AAtlas, Offset + 5 * WordBytes, Top);
+    WriteWord(AAtlas, Offset + 6 * WordBytes, Right - Left);
+    WriteWord(AAtlas, Offset + 7 * WordBytes, Bottom - Top);
+    AStart := (Address + 3) and not 3;
+  end;
+end;
+
+function SampleCount(ABits: Word): Integer; inline;
+begin
+  Result := 0;
+  while ABits <> 0 do
+  begin
+    Inc(Result);
+    ABits := ABits and (ABits - 1);
+  end;
 end;
 
 function SampleGradient(const AAtlas: TBytes; ARef: Cardinal; X, Y: Integer): TPremultiplied;
@@ -652,15 +746,19 @@ begin
           var Shape := ReadWord(Draws, Offset + DrawGeometryOffset);
           var Clip := ReadWord(Draws, Offset + DrawGeometryOffset + WordBytes);
           var Gradient := ReadWord(Draws, Offset + DrawGeometryOffset + 2 * WordBytes);
-          if (Shape <> 0) or (Clip <> 0) then
-            AlphaCoverage := ComplexCoverage(Atlas, Shape, Clip, X, Y, Bounds);
+          var Candidates := High(Word);
           if Opcode = GlyphMaskOpcode then
           begin
             var Position := ReadWord(Draws, Offset + WordBytes) +
               Cardinal(Y - Trunc(Bounds.Y0)) * ReadWord(Draws, Offset + 2 * WordBytes) +
               Cardinal(X - Trunc(Bounds.X0));
-            AlphaCoverage := Atlas[Position] / 255;
+            Candidates := ReadSamples(Atlas, Position);
           end;
+          if (Shape <> 0) or (Clip <> 0) or ((Opcode = GlyphMaskOpcode) and (AlphaCoverage < 1)) then
+            AlphaCoverage := SampleCount(CoveredSamples(Atlas, Shape, Clip, X, Y, Bounds,
+              Candidates)) / ComplexSamples
+          else if Opcode = GlyphMaskOpcode then
+            AlphaCoverage := Round(SampleCount(Candidates) * (255 / ComplexSamples)) / 255;
           if AlphaCoverage > 0 then
           begin
             if Opcode = ImageOpcode then
