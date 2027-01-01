@@ -644,7 +644,7 @@ end;
 
 procedure TestTileWire;
 begin
-  Check(GpTileWireVersion = 5, 'wire version');
+  Check(GpTileWireVersion = 6, 'wire version');
   var Scene := CaptureScene('wire fixture',
     TGpDisplayList.FromItems([Fill('red', 0, 0, 16, 1), Fill('#0000ff80', 16, 0, 1, 1)]),
     17, 1, TGpRgba.Create(0, 0, 255));
@@ -655,25 +655,27 @@ begin
     0,0,0,0, 0,0,0,0, 0,0,$80,$3F, 0,0,$80,$3F], 'uniform v1');
   CheckBytes(Batch.CopyBuffer(gpTileDraws), [
     1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
-    0,0,0,0, 0,0,0,0, 0,0,$80,$41, 0,0,$80,$3F,
+     0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
     0,0,$80,$3F, 0,0,0,0, 0,0,0,0, 0,0,$80,$3F,
-    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+     0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+     0,0,0,0, 0,0,0,0, 16,0,0,0, 1,0,0,0,
     1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
-    0,0,$80,$41, 0,0,0,0, 0,0,$88,$41, 0,0,$80,$3F,
+     0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
     0,0,0,0, 0,0,0,0, $81,$80,0,$3F, $81,$80,0,$3F,
-    0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0], 'draws v4');
+     0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+     16,0,0,0, 0,0,0,0, 17,0,0,0, 1,0,0,0], 'draws v6');
   CheckBytes(Batch.CopyBuffer(gpTileRanges), [0,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0], 'ranges v1');
-  CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0, 1,0,0,0], 'indices v1');
+  CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0], 'references v6');
   var Upload := Batch.CopyBuffer(gpTileIndices);
-  Upload[4] := 3;
+  Upload[8] := 3;
   Check(Batch.DrawIndexAt(1) = 1, 'upload bytes cannot change the encoded batch');
 
   Scene := CaptureScene('empty bindings', Default(TGpDisplayList), 1, 1, Transparent);
   Batch := BuildBatch('empty bindings', Scene);
   Check((Batch.DrawCount = 0) and (Batch.ReferenceCount = 0) and
     (Batch.RangeAt(0, 0).Count = 0), 'empty frame has no logical draws or references');
-  Check(Length(Batch.CopyBuffer(gpTileDraws)) = 64, 'minimum draw binding');
-  CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0], 'minimum index binding');
+  Check(Length(Batch.CopyBuffer(gpTileDraws)) = 80, 'minimum draw binding');
+  CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0, 0,0,0,0], 'minimum reference binding');
   CheckBytes(Batch.CopyBuffer(gpTileAtlas), [0,0,0,0], 'minimum atlas binding');
 end;
 
@@ -682,11 +684,11 @@ begin
   var Scene := CaptureScene('tile budget', TGpDisplayList.FromItems([Fill('red', 0, 0, 33, 17)]),
     33, 17, Transparent);
   var Limits := GpDefaultTileLimits;
-  // 32 uniform + 64 draw + 6*8 ranges + 6*4 indices + 4 atlas.
-  Limits.MaxBatchBytes := 171;
+  // 32 uniform + 80 draw + 6*8 ranges + 6*8 references + 4 atlas.
+  Limits.MaxBatchBytes := 211;
   var Built := TGpTileBatch.Build(Scene, Limits);
   Check(Built.IsError and (Built.Error = gpTileBufferLimit), 'one byte short rejects the entire batch');
-  Limits.MaxBatchBytes := 172;
+  Limits.MaxBatchBytes := 212;
   Built := TGpTileBatch.Build(Scene, Limits);
   Check(Built.IsOk, 'exact batch cap succeeds');
   var Batch := Built.Value;
@@ -710,9 +712,9 @@ begin
   Check(Built.IsError and (Built.Error = gpTileBufferLimit), 'huge tile grid cannot overflow buffer sizes');
   Scene := CaptureScene('out-of-range target', Default(TGpDisplayList), (1 shl 24) + 1, 1, Transparent);
   Built := TGpTileBatch.Build(Scene, GpDefaultTileLimits);
-  Check(Built.IsError and (Built.Error = gpTileInvalidTarget), 'target pixel edges must fit in binary32');
+  Check(Built.IsError and (Built.Error = gpTileInvalidTarget), 'maximum tile target dimension');
   Scene := CaptureScene('sub-f32 rectangle',
-    TGpDisplayList.FromItems([Fill('red', 16, 0, 0.00000001, 1)]), 17, 1, Transparent);
+    TGpDisplayList.FromItems([Fill('red', 16.75, 0, 0.00000001, 1)]), 17, 1, Transparent);
   Built := TGpTileBatch.Build(Scene, GpDefaultTileLimits);
   Check(Built.IsError and (Built.Error = gpTileBoundsPrecision), 'narrowing cannot silently drop a draw');
 end;
@@ -895,10 +897,15 @@ begin
   var Broad := Clip(0, 0, 1024, 1024);
   Broad.HasTransform := True;
   for var I := 1 to 9 do Items := Items + [Broad];
-  Items := Items + [Fill('red', 0, 0, 1, 1)];
+  Items := Items + [Fill('red', 0, 0, 1, 1), Fill('blue', 2, 0, 1, 1)];
   for var I := 1 to 9 do Items := Items + [TGpRenderItem.CreateClipEnd];
   List := TGpDisplayList.FromItems(Items);
-  Deep := CaptureScene('C2.1 large mask budget', List, 1024, 1024, Transparent);
+  Deep := CaptureScene('C2.1a sparse mask', List, 1024, 1024, Transparent);
+  var Sparse := BuildBatch('C2.1a sparse mask', Deep);
+  Check(Length(Sparse.CopyBuffer(gpTileAtlas)) = 24 + 9 * 64 + 16 * 16 * 2,
+    'C2.1a two draws in one tile share one mask on a large surface');
+  Items[9] := Fill('red', 0, 0, 1024, 1024);
+  Deep := CaptureScene('C2.1a dense mask budget', TGpDisplayList.FromItems(Items), 1024, 1024, Transparent);
   Limited := TGpTileBatch.Build(Deep, GpDefaultTileLimits);
   Check(Limited.IsError and (Limited.Error = gpTileWorkLimit), 'C2.1 mask precomputation has a work ceiling');
 end;
@@ -929,9 +936,125 @@ begin
   Check(Pixels[3 * 20 + 5] = TGpRgba.Create(0, 0, 255), 'C2.1 small well-conditioned transforms remain usable');
   Small.Transform.C := 1 / 512;
   Small.Transform.B := 1 / 512;
-  Small.Transform.D := Small.Transform.D * (1 + 1e-8);
+  Small.Transform.D := Small.Transform.D * (1 + 1e-14);
   CheckSceneIssue('C2.1 ill-conditioned matrix', [Small, TGpRenderItem.CreateClipEnd],
     gpSceneUnsupportedTransform, 0, gpRenderClip, True);
+
+  var Thin := Clip(0, 0, 5000000, 4);
+  Thin.HasTransform := True;
+  Thin.Transform := TGpMatrix.Translation(15.25, 2) * TGpMatrix.Scaling(1e-7, 1);
+  List := TGpDisplayList.FromItems([Thin, Fill('blue', 0, 0, 24, 8), TGpRenderItem.CreateClipEnd]);
+  Scene := CaptureScene('C2.1a ill-conditioned clip', List, 24, 8, Transparent);
+  Check(Scene.GeometryAt(0).Precise, 'C2.1a ill-conditioned geometry uses a Double mask');
+  Pixels := CheckPaintReplay('C2.1a ill-conditioned clip', Scene, List);
+  Check((Pixels[3 * 24 + 15] = TGpRgba.Create(0, 0, 128, 128)) and
+    (Pixels[3 * 24 + 16] = Transparent), 'C2.1a keeps the half-pixel strip');
+end;
+
+procedure TestLargeTargetSubpixels;
+const
+  FarX = 1 shl 23;
+begin
+  var Stripe := Clip(FarX + 2.25, 0, 0.5, 1);
+  Stripe.HasTransform := True;
+  var List := TGpDisplayList.FromItems([Fill('red', FarX + 0.25, 0, 0.5, 1), Stripe,
+    Fill('blue', FarX, 0, 4, 1), TGpRenderItem.CreateClipEnd]);
+  var Scene := CaptureScene('C2.1a large target', List, FarX + 4, 1, Transparent);
+  var Batch := BuildBatch('C2.1a large target', Scene);
+  Check(Batch.ReferenceCount = 2, 'C2.1a far edge draws reference only their one tile');
+  var Replay := Batch.Replay;
+  Check(Replay.IsOk, 'C2.1a large target replay');
+  var Pixels := Replay.Value;
+  Check((Pixels[FarX] = TGpRgba.Create(128, 0, 0, 128)) and (Pixels[FarX + 1] = Transparent) and
+    (Pixels[FarX + 2] = TGpRgba.Create(0, 0, 128, 128)) and (Pixels[FarX + 3] = Transparent),
+    'C2.1a integer pixel offsets preserve fractional edges past binary32 subpixel precision');
+end;
+
+type
+  TClipTestEffect = class(TInterfacedObject, IGpSvgEffect)
+    Config: TGpSvgEffectData;
+    Paint: TGpDisplayList;
+    function Data: TGpSvgEffectData;
+    function Source: TGpDisplayList;
+    function Mask: TGpDisplayList;
+  end;
+
+function TClipTestEffect.Data: TGpSvgEffectData;
+begin
+  Result := Config;
+end;
+
+function TClipTestEffect.Source: TGpDisplayList;
+begin
+  Result := Paint;
+end;
+
+function TClipTestEffect.Mask: TGpDisplayList;
+begin
+  Result := Default(TGpDisplayList);
+end;
+
+procedure TestIsolatedClipSamples;
+begin
+  var ClipItem := Clip(15.5, 0, 1, 4);
+  var Red := Fill('red', 15, 0, 2, 4);
+  var Blue := Fill('blue', 15, 0, 0.5, 4);
+  var List := TGpDisplayList.FromItems([ClipItem, TGpRenderItem.CreateOpacityGroup(0.5), Red, Blue,
+    TGpRenderItem.CreateOpacityEnd, TGpRenderItem.CreateClipEnd]);
+  var Canvas := TGpRendererSoft.Render(List, 18, 4, Transparent);
+  Check((Canvas.Pixel(15, 1) = TGpRgba.Create(255, 0, 0, 64)) and
+    (Canvas.Pixel(16, 1) = TGpRgba.Create(255, 0, 0, 64)),
+    'C2.1a layer blends children per sample and applies group opacity once across a tile seam');
+  List := TGpDisplayList.FromItems([TGpRenderItem.CreateOpacityGroup(0.5), ClipItem, Red,
+    Fill('blue', 15, 0, 2, 4), TGpRenderItem.CreateClipEnd, TGpRenderItem.CreateOpacityEnd]);
+  Canvas := TGpRendererSoft.Render(List, 18, 4, Transparent);
+  Check((Canvas.Pixel(15, 1) = TGpRgba.Create(0, 0, 255, 64)) and
+    (Canvas.Pixel(16, 1) = TGpRgba.Create(0, 0, 255, 64)),
+    'C2.1a clipped children in an isolated layer share the same surviving samples');
+
+  var Effect := TClipTestEffect.Create;
+  Effect.Config.ToPaint := TGpMatrix.Identity;
+  Effect.Config.PaintToLayout := TGpMatrix.Identity;
+  Effect.Config.Opacity := 0.5;
+  Effect.Paint := TGpDisplayList.FromItems([Red, Blue]);
+  var Item := Default(TGpRenderItem);
+  Item.Kind := gpRenderSvgEffect;
+  Item.Rect := TGpRectF.Create(15, 0, 2, 4);
+  Item.SvgEffect := Effect;
+  List := TGpDisplayList.FromItems([ClipItem, Item, TGpRenderItem.CreateClipEnd]);
+  Canvas := TGpRendererSoft.Render(List, 18, 4, Transparent);
+  Check((Canvas.Pixel(15, 1) = TGpRgba.Create(255, 0, 0, 64)) and
+    (Canvas.Pixel(16, 1) = TGpRgba.Create(255, 0, 0, 64)), 'C2.1a clip samples the SVG effect source jointly');
+
+  var Viewport := Default(TGpSvgViewportClip);
+  Viewport.Rect := TGpRectF.Create(15, 0, 0.5, 4);
+  Viewport.Axes := [gpScrollHorizontal];
+  Viewport.ToLocal := TGpMatrix.Identity;
+  Effect.Config.ViewportClips := [Viewport];
+  Canvas := TGpRendererSoft.Render(List, 18, 4, Transparent);
+  Check(Canvas.Pixel(15, 1) = Transparent, 'C2.1a disjoint surface and output clips have no joint samples');
+
+  Effect.Config.ViewportClips := nil;
+  Effect.Paint := TGpDisplayList.FromItems([Fill('red', 2, 0, 4, 4)]);
+  var Offset := Default(TGpSvgFilterPrimitive);
+  Offset.Kind := gpFilterOffset;
+  Offset.Input := GpFilterSourceGraphic;
+  Offset.Delta := TGpPointF.Create(8, 0);
+  Offset.Region := TGpRectF.Create(0, 0, 18, 4);
+  Effect.Config.Filter.Region := Offset.Region;
+  Effect.Config.Filter.Primitives := [Offset];
+  Item.Rect := Offset.Region;
+  List := TGpDisplayList.FromItems([Clip(11.25, 0, 0.5, 4), Item, TGpRenderItem.CreateClipEnd]);
+  Canvas := TGpRendererSoft.Render(List, 18, 4, Transparent);
+  Check((Canvas.Pixel(11, 1) = TGpRgba.Create(255, 0, 0, 64)) and
+    (Canvas.Pixel(3, 1) = Transparent), 'C2.1a output clipping preserves the filter input outside the clip');
+
+  Item.HasTransform := True;
+  Item.Transform := TGpMatrix.Translation(0, 0.25);
+  List := TGpDisplayList.FromItems([Clip(11.25, 0.25, 0.5, 4), Item, TGpRenderItem.CreateClipEnd]);
+  Canvas := TGpRendererSoft.Render(List, 18, 5, Transparent);
+  Check(Canvas.Pixel(11, 0) = TGpRgba.Create(255, 0, 0, 48),
+    'C2.1a output clip applies coverage once at a filtered surface edge');
 end;
 
 procedure TestBordersAndControls;
@@ -1026,7 +1149,7 @@ begin
   Check(BuildBatch('C1 copied atlas', Scene).CopyBuffer(gpTileAtlas)[0] = 255,
     'C1 exported bytes cannot change a snapshot');
   var Limits := GpDefaultTileLimits;
-  Limits.MaxBatchBytes := 32 + 3 * 64 + 2 * 8 + 5 * 4 + Length(Atlas) - 1;
+  Limits.MaxBatchBytes := 32 + 3 * 80 + 2 * 8 + 5 * 8 + Length(Atlas) - 1;
   var Limited := TGpTileBatch.Build(Scene, Limits);
   Check(Limited.IsError and (Limited.Error = gpTileBufferLimit), 'C1 atlas consumes batch budget');
 
@@ -1392,7 +1515,7 @@ begin
   else
     Writeln('SKIP B4 browser HarfBuzz fixture: no application harfbuzz.dll');
   var Narrow := CaptureScene('sub-f32 rectangle',
-    TGpDisplayList.FromItems([Fill('red', 16, 0, 0.00000001, 1)]), 17, 1, Transparent);
+    TGpDisplayList.FromItems([Fill('red', 16.75, 0, 0.00000001, 1)]), 17, 1, Transparent);
   var Rejected := TGpWgpuReadback.StartRectangles(AAdapter, Narrow, Shader);
   if Rejected.IsOk then Rejected.Value.Free;
   Check(Rejected.IsError and (Rejected.Error.Code = gpWgpuInvalidTarget),
@@ -1416,7 +1539,7 @@ begin
     var Name := Fixture.Name;
     var IsImage := Name.StartsWith('C1 ');
     var IsPaint := Name.StartsWith('C2 ');
-    var IsClip := Name.StartsWith('C2.1 ');
+    var IsClip := Name.StartsWith('C2.1 ') or Name.StartsWith('C2.1a ');
     if IsImage then Inc(ImageScenes);
     if IsPaint then Inc(PaintScenes);
     if IsClip then Inc(ClipScenes);
@@ -1496,7 +1619,7 @@ begin
     [Length(TileFixtures), MaxScalar, Differences, MaxSoft]));
   Writeln(Format('WGPU C1 %d scenes: max scalar delta=%d', [ImageScenes, MaxImageDelta]));
   Writeln(Format('WGPU C2 %d scenes: max scalar delta=%d', [PaintScenes, MaxPaintDelta]));
-  Writeln(Format('WGPU C2.1 %d scenes: max scalar delta=%d, max software delta=%d',
+  Writeln(Format('WGPU C2.1/C2.1a %d scenes: max scalar delta=%d, max software delta=%d',
     [ClipScenes, MaxClipDelta, MaxClipSoftwareDelta]));
 end;
 
@@ -1527,6 +1650,8 @@ begin
     TestAffinePaint;
     TestNestedTransformedClips;
     TestRebasedClips;
+    TestLargeTargetSubpixels;
+    TestIsolatedClipSamples;
     TestBordersAndControls;
     TestBrowserGradient;
     TestDecorations;

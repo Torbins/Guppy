@@ -110,7 +110,7 @@ native callbacks and validation scopes.
 The required native command above also exercises `StartRectangles` with
 the [tile shader](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl)
 (originally version 1; B4 used version 2, C1 used version 3, C2 used version 4,
-and C2.1 uses version 5).
+C2.1 used version 5, and C2.1a uses version 6).
 Each 8 × 8 workgroup paints one 16 × 16 tile. Each lane checks four pixel
 positions against the frame bounds and blends the tile's ordered draws
 over the clear color using pixel-square coverage. The output is premultiplied
@@ -330,3 +330,29 @@ and Vulkan in the default and both SafeMM allocator modes. The portable
 RenderTiles run passed 8/8 checks and the text matrix passed 20/20.
 Tile shader v5 SHA-256:
 `F1C26A027D93338065BE0042AF912C735340FF9DD9C1396F2A81A9AF0424D7A1`.
+
+## C2.1a sparse masks and isolated layers
+
+Two draws inside a nine-level clip chain on a 1,024 × 1,024 target share one
+512-byte tile mask. A dense draw on the same target exceeds the preprocessing
+budget. Wire fixtures exercise split device edges and mask references. Scalar
+replay checks half-pixel edges at device X = 8,388,608, and the native fixture checks
+a half-pixel affine strip whose inverse needs `Double` coverage.
+
+Software fixtures check overlapping children in a clipped opacity group
+across a tile seam, a clip pushed inside an opacity group, disjoint SVG effect
+and output clips, and an SVG offset filter whose source lies outside the output
+clip. A translated filter verifies that clipping a surface edge applies
+coverage once. The portable Win64 RenderTiles run passed 8/8 checks.
+
+The native Vulkan renderer matrix passed 39/39 checks, including all four
+package builds. The D3D12 RenderTiles run passed 8/8 checks. The nine C2.1 and
+C2.1a fixtures matched scalar replay and `TGpRendererSoft` exactly on both
+backends in all three allocator modes.
+
+`GpBrowser53Tests` passed 8/8. The SVG reftest run passed the filter offset
+and flood cases and stopped at `bad-mask-image-svg-2.html`. The same mismatch
+occurs at `2533f25`: 400 differing pixels, with a maximum channel delta of 26.
+
+Tile shader v6 SHA-256:
+`C8DE145B93E46547B5AE747B1D8A28E27A71F899CFE463BB188DBB95042F1814`.

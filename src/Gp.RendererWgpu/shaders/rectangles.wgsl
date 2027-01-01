@@ -12,13 +12,14 @@ struct Draw {
     bounds: vec4f,
     color: vec4f,
     geometry: vec4u,
+    edges: vec4u,
 }
 
 @group(0) @binding(0) var output: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(1) var<uniform> frame: Frame;
 @group(0) @binding(2) var<storage, read> draws: array<Draw>;
 @group(0) @binding(3) var<storage, read> ranges: array<vec2u>;
-@group(0) @binding(4) var<storage, read> indices: array<u32>;
+@group(0) @binding(4) var<storage, read> indices: array<vec2u>;
 @group(0) @binding(5) var<storage, read> atlas: array<u32>;
 
 fn image_texel(address: u32) -> vec4f {
@@ -26,10 +27,10 @@ fn image_texel(address: u32) -> vec4f {
     return vec4f(rgba.rgb * rgba.a, rgba.a);
 }
 
-fn sample_image(draw: Draw, p: vec2f) -> vec4f {
+fn sample_image(draw: Draw, low_edge: vec2f, high_edge: vec2f) -> vec4f {
     let size = draw.header.zw;
-    let center = clamp(p + vec2f(0.5), draw.bounds.xy, draw.bounds.zw);
-    let t = (center - draw.bounds.xy) / (draw.bounds.zw - draw.bounds.xy);
+    let center = clamp(vec2f(0.5), low_edge, high_edge);
+    let t = (center - low_edge) / (high_edge - low_edge);
     let uv = draw.color.xy + (draw.color.zw - draw.color.xy) * t;
     let s = clamp(uv * vec2f(size) - vec2f(0.5), vec2f(0), vec2f(size - vec2u(1)));
     let low = vec2u(s);
@@ -73,33 +74,27 @@ fn read_samples(address: u32) -> u32 {
     return (atlas[address / 2u] >> ((address & 1u) * 16u)) & 65535u;
 }
 
-fn sample_in_geometry(shape: u32, clip: u32, p: vec2f, bit: u32) -> bool {
+fn sample_in_geometry(shape: u32, clip: u32, p: vec2f) -> bool {
     if shape != 0u && !geometry_contains(shape - 1u, p) { return false; }
     var link = clip;
     while link != 0u {
         let offset = link - 1u;
-        if atlas[offset + 2u] == 0u {
-            let pos = vec2i(p) - vec2i(i32(atlas[offset + 4u]), i32(atlas[offset + 5u]));
-            let size = vec2i(i32(atlas[offset + 6u]), i32(atlas[offset + 7u]));
-            if any(pos < vec2i(0)) || any(pos >= size) { return false; }
-            let address = atlas[offset + 1u] + u32(pos.y * size.x + pos.x);
-            return (read_samples(address) & bit) != 0u;
-        }
         if !geometry_contains(offset, p) { return false; }
         link = atlas[offset];
     }
     return true;
 }
 
-fn complex_coverage(draw: Draw, p: vec2f, candidates: u32) -> f32 {
+fn complex_coverage(geometry: vec2u, p: vec2f, low_edge: vec2f, high_edge: vec2f,
+                    candidates: u32) -> f32 {
     var hits = 0u;
     for (var y = 0u; y < 4u; y++) {
         for (var x = 0u; x < 4u; x++) {
             let bit = 1u << (y * 4u + x);
             if (candidates & bit) == 0u { continue; }
-            let sample_position = p + (vec2f(f32(x), f32(y)) + vec2f(0.5)) / 4.0;
-            if all(sample_position >= draw.bounds.xy) && all(sample_position < draw.bounds.zw) &&
-               sample_in_geometry(draw.geometry.x, draw.geometry.y, sample_position, bit) {
+            let subpixel = (vec2f(f32(x), f32(y)) + vec2f(0.5)) / 4.0;
+            if all(subpixel >= low_edge) && all(subpixel < high_edge) &&
+               sample_in_geometry(geometry.x, geometry.y, p + subpixel) {
                 hits++;
             }
         }
@@ -122,27 +117,36 @@ fn paint(pixel: vec2u, span: vec2u) {
     let p = vec2f(pixel);
     var dst = frame.clear;
     for (var i = 0u; i < span.y; i++) {
-        let draw = draws[indices[span.x + i]];
-        let extent = max(vec2f(0), min(p + vec2f(1), draw.bounds.zw) - max(p, draw.bounds.xy));
+        let reference = indices[span.x + i];
+        let draw = draws[reference.x];
+        let lo = vec2f(vec2i(draw.edges.xy) - vec2i(pixel)) + draw.bounds.xy;
+        let hi = vec2f(vec2i(draw.edges.zw) - vec2i(pixel)) + draw.bounds.zw;
+        let extent = max(vec2f(0), min(vec2f(1), hi) - max(vec2f(0), lo));
         var coverage = extent.x * extent.y;
         if coverage <= 0.0 { continue; }
         var candidates = 65535u;
         let glyph = draw.header.x == 2u;
         if glyph {
-            let offset = vec2u(p - floor(draw.bounds.xy));
+            let offset = pixel - draw.edges.xy;
             candidates = read_samples(draw.header.y + offset.y * draw.header.z + offset.x);
         }
-        if draw.geometry.x != 0u || draw.geometry.y != 0u || (glyph && coverage < 1.0) {
-            coverage = complex_coverage(draw, p, candidates);
+        var geometry = draw.geometry.xy;
+        if reference.y != 0u {
+            let local = pixel % vec2u(16);
+            candidates &= read_samples(reference.y - 1u + local.y * 16u + local.x);
+            geometry = vec2u(0);
+        }
+        if reference.y != 0u || any(geometry != vec2u(0)) || (glyph && coverage < 1.0) {
+            coverage = complex_coverage(geometry, p, lo, hi, candidates);
             if coverage == 0.0 { continue; }
         } else if glyph {
             coverage = round(f32(countOneBits(candidates)) * (255.0 / 16.0)) / 255.0;
         }
         var color = draw.color;
         if draw.header.x == 3u {
-            color = sample_image(draw, p);
+            color = sample_image(draw, lo, hi);
         } else if draw.geometry.z != 0u {
-            color = sample_gradient(draw.geometry.z - 1u, p);
+            color = sample_gradient(draw.geometry.z - 1u, vec2f(pixel - draw.edges.xy));
         }
         let src = color * coverage;
         dst = src + dst * (1.0 - src.a);

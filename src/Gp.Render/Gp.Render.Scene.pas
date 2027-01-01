@@ -45,6 +45,8 @@ type
   TGpSceneGeometry = record
     Rect: TGpRectF;
     MaskBounds: TGpRectF; // nonempty when this node flattens its chain
+    Precise: Boolean; // evaluate in Double while baking the referenced tile
+    DeviceOrigin: TGpPointF; // mapped local origin, before inverting translation
     Radius: array[0..7] of Double;
     TransformIndex, Parent: Integer; // zero-based transform, 1-based parent clip
     Axes: Cardinal; // bit 0 = local X, bit 1 = local Y
@@ -248,7 +250,8 @@ begin
           IsBounded(Rect.Width, OriginLimit) and IsBounded(Rect.Height, OriginLimit)) then
     Exit(gpSceneUnsupportedTransform);
   var Largest := Max(Max(Abs(M.A), Abs(M.B)), Max(Abs(M.C), Abs(M.D)));
-  if (Largest < 1e-6) or (Abs(M.A * M.D - M.B * M.C) <= Sqr(Largest) * 1e-6) then
+  var RelativeDet := Abs(M.A * M.D - M.B * M.C) / Max(Sqr(Largest), 1e-24);
+  if (Largest < 1e-10) or (RelativeDet <= 1e-12) then
     Exit(gpSceneUnsupportedTransform);
   if not M.TryInverse(AInverse) then Exit(gpSceneUnsupportedTransform);
   if (Abs(Rect.Left) > LocalLimit) or (Abs(Rect.Top) > LocalLimit) or
@@ -261,14 +264,17 @@ begin
     AShape.Rect := Rect;
   end;
   M := TGpMatrix.Scaling(FScale, FScale) * M;
+  AShape.DeviceOrigin := TGpPointF.Create(M.E, M.F);
   if not M.TryInverse(AInverse) then Exit(gpSceneUnsupportedTransform);
-  if (((AAxes and 1) <> 0) and not
-      (IsBounded(AInverse.A, 4096) and IsBounded(AInverse.C, 4096) and
-       IsBounded(AInverse.E, RebasedLimit) and IsBounded(Rect.Right, RebasedLimit))) or
-     (((AAxes and 2) <> 0) and not
-      (IsBounded(AInverse.B, 4096) and IsBounded(AInverse.D, 4096) and
-       IsBounded(AInverse.F, RebasedLimit) and IsBounded(Rect.Bottom, RebasedLimit))) then
+  if not (IsBounded(AInverse.A, OriginLimit) and IsBounded(AInverse.B, OriginLimit) and
+          IsBounded(AInverse.C, OriginLimit) and IsBounded(AInverse.D, OriginLimit) and
+          IsBounded(AInverse.E, 1e16) and IsBounded(AInverse.F, 1e16)) then
     Exit(gpSceneUnsupportedTransform);
+  AShape.Precise := (RelativeDet <= 1e-6) or
+    not (IsBounded(AInverse.A, 4096) and IsBounded(AInverse.B, 4096) and
+         IsBounded(AInverse.C, 4096) and IsBounded(AInverse.D, 4096) and
+         IsBounded(AInverse.E, RebasedLimit) and IsBounded(AInverse.F, RebasedLimit) and
+         IsBounded(Rect.Right, RebasedLimit) and IsBounded(Rect.Bottom, RebasedLimit));
   if AAxes = 3 then
   begin
     if not Rect.IsEmpty then
@@ -277,7 +283,7 @@ begin
       if AItem.HasTransform then
       begin
         // A reflected local low edge can lie on the projected high edge.
-        var Pad := Max(1 / 1024, Max(FTarget.Width, FTarget.Height) / (1 shl 22));
+        const Pad = 1 / 1024;
         if (M.A <= 0) and (M.C <= 0) then Projected.Width := Projected.Width + Pad;
         if (M.B <= 0) and (M.D <= 0) then Projected.Height := Projected.Height + Pad;
       end;
@@ -292,6 +298,9 @@ end;
 function TGpSceneGeometryBuilder.AddGeometry(AShape: TGpSceneGeometry;
   const AInverse: TGpMatrix): Integer;
 begin
+  AShape.Precise := AShape.Precise or (Max(FTarget.Width, FTarget.Height) > (1 shl 18)) or
+    (((AShape.Axes and 1) <> 0) and (Single(AShape.Rect.Right) <= Single(AShape.Rect.Left))) or
+    (((AShape.Axes and 2) <> 0) and (Single(AShape.Rect.Bottom) <= Single(AShape.Rect.Top)));
   if FGeometry = nil then
   begin
     FGeometry := TList<TGpSceneGeometry>.Create;

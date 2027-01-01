@@ -32,13 +32,20 @@ type
     Complex, HasComplex, Empty: Boolean;
   end;
 
+  TGpSvgSampleClip = reference to function(const P: TGpPointF): Boolean;
+  TGpSvgClipEdgeSink = reference to procedure(X, Y: Integer);
+
   TGpCanvas = record
   private
     FWidth: Integer;
     FHeight: Integer;
     FPixels: TArray<TGpRgba>;
     FClips: TArray<TGpClipRect>; // 39.d clip stack
+    FPointSamples: Boolean;
+    FTrackClipEdges: Boolean;
+    FClipEdges: TBytes;
     function RectClipCoverage(X, Y: Integer; const ARect: TGpRectF): Double;
+    procedure MarkClipEdge(X, Y: Integer);
   public
     class function Create(const AWidth, AHeight: Integer; const AClear: TGpRgba): TGpCanvas; static;
     function Width: Integer; inline;
@@ -56,6 +63,7 @@ type
     procedure PopClip;
     function IsClipped(const AX, AY: Integer): Boolean; // True when outside the current clip
     function ClipAllowsSample(const P: TGpPointF): Boolean;
+    function SampleGrid: Integer; inline;
     procedure BlendCoveredPixel(X, Y: Integer; const AColor: TGpRgba; ACoverage: Double);
     function ToPPM: RawByteString; // P6 PPM (binary), opaque (alpha ignored)
     function ToPNG: RawByteString; // PNG RGB8, non-interlaced (Gp.PngImage proxy); '' if empty/failed
@@ -113,7 +121,7 @@ type
   public
     // render display list (staged: background-color fills only); canvas WxH; default clear white
     class function Render(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
-      const AClear: TGpRgba): TGpCanvas; static;
+      const AClear: TGpRgba; APointSamples: Boolean = False): TGpCanvas; static;
     // PPM string
     class function RenderPPM(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
       const AClear: TGpRgba): RawByteString; static;
@@ -337,6 +345,11 @@ end;
 
 function TGpCanvas.RectClipCoverage(X, Y: Integer; const ARect: TGpRectF): Double;
 begin
+  if FPointSamples then
+  begin
+    var Center := TGpPointF.Create(X + 0.5, Y + 0.5);
+    Exit(Ord(ARect.ContainsPoint(Center) and ClipAllowsSample(Center)));
+  end;
   if Length(FClips) = 0 then Exit(RectCoverage(X, Y, ARect));
   var Active := FClips[High(FClips)];
   if Active.Empty then Exit(0);
@@ -353,9 +366,24 @@ begin
   Result := Hits / 16;
 end;
 
+function TGpCanvas.SampleGrid: Integer;
+begin
+  if FPointSamples then Exit(1);
+  Result := 4;
+end;
+
+procedure TGpCanvas.MarkClipEdge(X, Y: Integer);
+begin
+  if not FTrackClipEdges then Exit;
+  if Length(FClipEdges) = 0 then SetLength(FClipEdges, Length(FPixels));
+  FClipEdges[Y * FWidth + X] := 1;
+end;
+
 procedure TGpCanvas.BlendCoveredPixel(X, Y: Integer; const AColor: TGpRgba; ACoverage: Double);
 begin
   if (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) or (ACoverage <= 0) then Exit;
+  if FTrackClipEdges and (Length(FClips) > 0) and ((ACoverage < 1) or (AColor.A < 255)) and
+     (RectClipCoverage(X, Y, TGpRectF.Create(X, Y, 1, 1)) < 1) then MarkClipEdge(X, Y);
   var Color := AColor;
   Color.A := Round(Color.A * ACoverage);
   if Color.A <> 0 then
@@ -928,10 +956,11 @@ var
     Pt, Local: TGpPointF;
   begin
     N := 0;
-    for J := 0 to 3 do
-      for I := 0 to 3 do
+    var Samples := ACanvas.SampleGrid;
+    for J := 0 to Samples - 1 do
+      for I := 0 to Samples - 1 do
       begin
-        Pt := TGpPointF.Create(AX + (I + 0.5) / 4, AY + (J + 0.5) / 4);
+        Pt := TGpPointF.Create(AX + (I + 0.5) / Samples, AY + (J + 0.5) / Samples);
         if not ACanvas.ClipAllowsSample(Pt) then Continue;
         if AItem.HasTransform then
           Local := Inv.TransformPoint(Pt)
@@ -940,7 +969,7 @@ var
         if PointInRoundedRect(Local.X, Local.Y, AItem.Rect, AItem.CornerRadius) then
           Inc(N);
       end;
-    Result := N / 16;
+    Result := N / (Samples * Samples);
   end;
 
 begin
@@ -1441,6 +1470,80 @@ end;
 // 39.d paint loop: display-list order (39.d stacking handled in
 // Gp.Render); clip stack on the canvas; opacity groups render to an
 // offscreen canvas then blend with the group alpha.
+procedure CompositeOpacity(var ACanvas: TGpCanvas; const AInner: TGpCanvas;
+  const AList: TGpDisplayList; AFirst, AEnd: Integer; AOpacity: Double);
+const
+  TileSide = 16;
+type
+  TSampleSum = record
+    R, G, B, Alpha: Integer;
+  end;
+var
+  Source: TGpDisplayList;
+  HasSource: Boolean;
+begin
+  if AOpacity <= 0 then Exit;
+  var Clear := Default(TGpRgba);
+  var Clipped := Length(ACanvas.FClips) > 0;
+  var HasInnerEdges := Length(AInner.FClipEdges) > 0;
+  HasSource := False;
+  for var Top := 0 to (ACanvas.Height - 1) div TileSide do
+    for var Left := 0 to (ACanvas.Width - 1) div TileSide do
+    begin
+      var X0 := Left * TileSide;
+      var Y0 := Top * TileSide;
+      var X1 := Min(X0 + TileSide, ACanvas.Width);
+      var Y1 := Min(Y0 + TileSide, ACanvas.Height);
+      var Sampled := False;
+      var Layer: TGpCanvas;
+      for var Y := Y0 to Y1 - 1 do
+        for var X := X0 to X1 - 1 do
+        begin
+          var Coverage := 1.0;
+          if Clipped then Coverage := ACanvas.RectClipCoverage(X, Y, TGpRectF.Create(X, Y, 1, 1));
+          if Coverage = 0 then Continue;
+          var Pixel := AInner.Pixel(X, Y);
+          if (Coverage = 1) and
+             (not HasInnerEdges or (AInner.FClipEdges[Y * AInner.Width + X] = 0)) then
+          begin
+            ACanvas.BlendCoveredPixel(X, Y, Pixel, AOpacity);
+            Continue;
+          end;
+          if not Sampled then
+          begin
+            if not HasSource then
+            begin
+              Source := TGpDisplayList.FromItems(Copy(AList.Items, AFirst, AEnd - AFirst));
+              HasSource := True;
+            end;
+            var Map := TGpMatrix.Scaling(4, 4) * TGpMatrix.Translation(-X0, -Y0);
+            Layer := TGpRendererSoft.Render(TGpRender.TransformDisplayList(Source, Map),
+              4 * (X1 - X0), 4 * (Y1 - Y0), Clear, True);
+            Sampled := True;
+          end;
+          var Sum := Default(TSampleSum);
+          for var SY := 0 to 3 do
+            for var SX := 0 to 3 do
+            begin
+              if not ACanvas.ClipAllowsSample(TGpPointF.Create(X + (SX + 0.5) / 4, Y + (SY + 0.5) / 4)) then
+                Continue;
+              Pixel := Layer.Pixel(4 * (X - X0) + SX, 4 * (Y - Y0) + SY);
+              Inc(Sum.Alpha, Pixel.A);
+              Inc(Sum.R, Pixel.R * Pixel.A);
+              Inc(Sum.G, Pixel.G * Pixel.A);
+              Inc(Sum.B, Pixel.B * Pixel.A);
+            end;
+          if Sum.Alpha <> 0 then
+          begin
+            Pixel := TGpRgba.Create(Round(Sum.R / Sum.Alpha), Round(Sum.G / Sum.Alpha),
+              Round(Sum.B / Sum.Alpha), Round(Sum.Alpha * AOpacity / 16));
+            ACanvas.BlendCoveredPixel(X, Y, Pixel, 1);
+            ACanvas.MarkClipEdge(X, Y);
+          end;
+        end;
+    end;
+end;
+
 procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
   var AIndex: Integer; const AW, AH: Integer);
 
@@ -1456,12 +1559,27 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
         TGpSvgRasterizer.PaintSvgShape(ACanvas, AIt);
       gpRenderSvgEffect:
         begin
+          if AIt.SvgEffect = nil then Exit;
           var Target: ^TGpCanvas := @ACanvas;
+          var Clip: TGpSvgSampleClip := nil;
+          var OnEdge: TGpSvgClipEdgeSink := nil;
+          var Effect := AIt.SvgEffect.Data;
+          if (Length(ACanvas.FClips) <> 0) or (Effect.Clip <> nil) or Effect.HasMask or
+             (Length(Effect.ViewportClips) <> 0) then
+            Clip := function(const P: TGpPointF): Boolean
+              begin
+                Result := Target^.ClipAllowsSample(P);
+              end;
+          if ACanvas.FTrackClipEdges then
+            OnEdge := procedure(X, Y: Integer)
+              begin
+                Target^.MarkClipEdge(X, Y);
+              end;
           TGpSvgEffectRaster.Composite(AIt, TGpRectF.Create(0, 0, AW, AH),
             procedure(X, Y: Integer; const AColor: TGpRgba)
             begin
-              Target^.BlendPixel(X, Y, AColor);
-            end);
+              Target^.BlendCoveredPixel(X, Y, AColor, 1);
+            end, Clip, ACanvas.SampleGrid, OnEdge);
         end;
       gpRenderBorder:
         PaintBorder(ACanvas, AIt);
@@ -1487,9 +1605,6 @@ procedure PaintRange(var ACanvas: TGpCanvas; const AList: TGpDisplayList;
 var
   It: TGpRenderItem;
   Inner: TGpCanvas;
-  X, Y: Integer;
-  Src: TGpRgba;
-  A: Integer;
 begin
   while AIndex < AList.Count do
   begin
@@ -1499,16 +1614,12 @@ begin
       Exit;
     if It.Kind = gpRenderOpacityGroup then
     begin
+      var First := AIndex;
       Inner := TGpCanvas.Create(AW, AH, TGpRgba.Create(0, 0, 0, 0));
+      Inner.FPointSamples := ACanvas.FPointSamples;
+      Inner.FTrackClipEdges := not ACanvas.FPointSamples;
       PaintRange(Inner, AList, AIndex, AW, AH);
-      for Y := 0 to AH - 1 do
-        for X := 0 to AW - 1 do
-        begin
-          Src := Inner.Pixel(X, Y);
-          A := Round(Src.A * It.Opacity);
-          if A <= 0 then Continue;
-          BlendPixel(ACanvas, X, Y, TGpRgba.Create(Src.R, Src.G, Src.B, Byte(Min(255, A))));
-        end;
+      CompositeOpacity(ACanvas, Inner, AList, First, AIndex, EnsureRange(It.Opacity, 0.0, 1.0));
       Continue;
     end;
     PaintOne(It);
@@ -1516,11 +1627,12 @@ begin
 end;
 
 class function TGpRendererSoft.Render(const ADisplayList: TGpDisplayList; const AWidth, AHeight: Integer;
-  const AClear: TGpRgba): TGpCanvas;
+  const AClear: TGpRgba; APointSamples: Boolean): TGpCanvas;
 var
   Idx: Integer;
 begin
   Result := TGpCanvas.Create(AWidth, AHeight, AClear);
+  Result.FPointSamples := APointSamples;
   Idx := 0;
   PaintRange(Result, ADisplayList, Idx, AWidth, AHeight);
 end;

@@ -16,8 +16,6 @@ uses
   Gp.Types, Gp.Render, Gp.RendererSoft;
 
 type
-  TGpSvgSampleClip = reference to function(const P: TGpPointF): Boolean;
-
   TGpSvgRasterizer = class sealed
   private
     class procedure PaintSvgSegment(var ACanvas: TGpCanvas; const AX0, AY0, AX1, AY1: Double; const AColor: TGpRgba); static;
@@ -25,7 +23,7 @@ type
     class function SvgGradientColor(const AGradient: TGpSvgGradient; const APoint: TGpPointF): TGpRgba; static;
   public
     class procedure RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
-      const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip = nil); static;
+      const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip = nil; ASamples: Integer = 4); static;
     class procedure PaintSvgShape(var ACanvas: TGpCanvas; const AItem: TGpRenderItem); static;
   end;
 
@@ -121,9 +119,7 @@ begin
 end;
 
 class procedure TGpSvgRasterizer.RasterSvgGeometry(const AItem: TGpRenderItem; const ABounds: TGpRectF;
-  const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip);
-const
-  Samples = 4;
+  const APixel: TGpSvgPixelSink; const AClip: TGpSvgSampleClip; ASamples: Integer);
 var
   ToLayout, InverseLayout, Matrix, InverseUser: TGpMatrix;
   Points: TArray<TGpPointF>;
@@ -208,7 +204,7 @@ var
       AColor := TextureColor(InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)))
     else if Length(AGradient.Stops) > 0 then
       AColor := SvgGradientColor(AGradient, InverseLayout.TransformPoint(TGpPointF.Create(X + 0.5, Y + 0.5)));
-    AColor.A := Round(AColor.A * AOpacity * Coverage / (Samples * Samples));
+    AColor.A := Round(AColor.A * AOpacity * Coverage / (ASamples * ASamples));
     if AColor.A <> 0 then
       APixel(X, Y, AColor);
   end;
@@ -281,11 +277,11 @@ begin
     begin
       var FillCoverage := 0;
       var StrokeCoverage := 0;
-      for var SY := 0 to Samples - 1 do
-        for var SX := 0 to Samples - 1 do
+      for var SY := 0 to ASamples - 1 do
+        for var SX := 0 to ASamples - 1 do
         begin
           var Filled, Stroked: Boolean;
-          var P := TGpPointF.Create(X + (SX + 0.5) / Samples, Y + (SY + 0.5) / Samples);
+           var P := TGpPointF.Create(X + (SX + 0.5) / ASamples, Y + (SY + 0.5) / ASamples);
            if (Assigned(AClip) and not AClip(P)) or not InClips(P) then
             Continue;
           Sample(InverseUser.TransformPoint(P), Filled, Stroked);
@@ -332,7 +328,7 @@ begin
       function(const P: TGpPointF): Boolean
       begin
         Result := Canvas^.ClipAllowsSample(P);
-      end);
+      end, ACanvas.SampleGrid);
     Exit;
   end;
   // 41.b: honor the stamped transform (was ignored, unlike every other
