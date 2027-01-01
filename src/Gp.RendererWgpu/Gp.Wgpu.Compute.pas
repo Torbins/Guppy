@@ -54,6 +54,7 @@ type
     FView: TWGPUTextureView;
     FBuffer: TWGPUBuffer;
     FInputs: array[TGpTileBuffer] of TWGPUBuffer;
+    FPinnedScene: TGpRenderScene;
     FInputSizes: array[TGpTileBuffer] of Cardinal;
     FLimits: TWGPULimits;
     FSpan: Integer;
@@ -304,6 +305,8 @@ end;
 
 function TGpWgpuReadback.Upload(const AScene: TGpRenderScene): TIssue;
 begin
+  if FLimits.MaxStorageBuffersPerShaderStage < 4 then
+    Exit(Failure(gpWgpuInvalidTarget, 'Tile pipeline requires four storage buffers'));
   if FMeasure then FTimer := TStopwatch.StartNew;
   var Limits := GpDefaultTileLimits;
   if FLimits.MaxBufferSize < Limits.MaxBufferBytes then
@@ -314,6 +317,7 @@ begin
   if Built.IsError then
     Exit(Failure(gpWgpuInvalidTarget, Format('Tile encoding failed (issue %d)', [Ord(Built.Error)])));
   var Batch := Built.Value;
+  FPinnedScene := AScene;
   FStats.References := Batch.ReferenceCount;
   if FMeasure then
   begin
@@ -345,7 +349,7 @@ end;
 
 function TGpWgpuReadback.Encode: TIssue;
 type
-  TEntries = array[0..4] of TWGPUBindGroupEntry;
+  TEntries = array[0..Ord(High(TGpTileBuffer)) + 1] of TWGPUBindGroupEntry;
 begin
   var TextureDesc := Default(TWGPUTextureDescriptor);
   TextureDesc.Usage := WGPUTextureUsage_StorageBinding or WGPUTextureUsage_CopySrc;

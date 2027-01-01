@@ -108,7 +108,8 @@ native callbacks and validation scopes.
 ## A6 rectangle compute
 
 The required native command above also exercises `StartRectangles` with
-[`rectangles-v1`](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl).
+the [tile shader](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl)
+(originally version 1; B4 uses version 2).
 Each 8 × 8 workgroup paints one 16 × 16 tile. Each lane checks four pixel
 positions against the frame bounds and blends the tile's ordered draws
 over the clear color using pixel-square coverage. The output is premultiplied
@@ -214,3 +215,36 @@ Single default-allocator host samples for the browser overlap (33 × 33,
 
 These samples use the same separate waits and timing boundaries as A6.
 The runner prints the stage timings for the other measured fixtures as well.
+
+## B4 glyph atlas
+
+The portable renderer tests check generation reuse and retention, padding,
+fractional coverage across tile boundaries, zoom, clipping into a second
+atlas page, and a fallback diagnostic for a color-capable face. The native
+run compares premultiplied RGBA8 readback against scalar replay from the same
+mask bytes, and checks eviction after a submitted job releases its page.
+The Win64 renderer suite passed 39/39 checks and the standard Win64 suite
+passed 526/526, including all four package builds.
+
+From an x64 Visual Studio Developer PowerShell, provision the optional
+[HarfBuzz 12.3.2 build](../../docs/DEPENDENCIES.md#optional-harfbuzz-b1)
+alongside the pinned wgpu-native files:
+
+```powershell
+powershell -File tests/RenderTiles/run-wgpu-a4.ps1 -WgpuRoot C:\deps\wgpu-v29.0.1.1 -HarfBuzzDll C:\deps\harfbuzz.dll -Backend D3D12
+```
+
+`-HarfBuzzDll` makes the browser case required. It captures positioned text
+from a DOM display list, forces a GPU validation failure and checks that
+the software renderer still paints the text and the browser retains its
+measured width.
+
+The required Win64 D3D12 and Vulkan runs each passed 8/8 checks on the
+Radeon RX 7900 XT (1002:744C). D3D12 reported driver 32.0.32031.5009 and
+a 2,147,483,647-byte buffer limit; Vulkan reported AMD proprietary driver
+26.12.1 (LLPC) and a 2,147,483,648-byte buffer limit. Both reported 16,384
+for 2D texture dimensions, 2,147,483,644 storage binding bytes, and 1,024
+compute invocations per workgroup. Tile shader v2 matched scalar glyph
+coverage exactly in all three allocator modes on both backends. The runner
+verified the pinned wgpu-native hashes and recorded HarfBuzz DLL SHA-256
+`EB9C1527660051B547F9A1E0AA501D2B7D488D15D9E5B7D2A3B29B51AFFCAB28`.

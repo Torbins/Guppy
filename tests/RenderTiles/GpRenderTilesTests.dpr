@@ -74,6 +74,7 @@ uses
   Gp.Svg.Paint in '..\..\src\Gp.Render\Gp.Svg.Paint.pas',
   Gp.Svg.Filter in '..\..\src\Gp.Render\Gp.Svg.Filter.pas',
   Gp.Render in '..\..\src\Gp.Render\Gp.Render.pas',
+  Gp.Render.GlyphAtlas in '..\..\src\Gp.Render\Gp.Render.GlyphAtlas.pas',
   Gp.Render.Scene in '..\..\src\Gp.Render\Gp.Render.Scene.pas',
   Gp.Render.Tiles in '..\..\src\Gp.Render\Gp.Render.Tiles.pas',
   Gp.Wgpu.Api in '..\..\src\Gp.RendererWgpu\Gp.Wgpu.Api.pas',
@@ -599,7 +600,7 @@ end;
 
 procedure TestTileWire;
 begin
-  Check(GpTileWireVersion = 1, 'wire version');
+  Check(GpTileWireVersion = 2, 'wire version');
   var Scene := CaptureScene('wire fixture',
     TGpDisplayList.FromItems([Fill('red', 0, 0, 16, 1), Fill('#0000ff80', 16, 0, 1, 1)]),
     17, 1, TGpRgba.Create(0, 0, 255));
@@ -627,6 +628,7 @@ begin
     (Batch.RangeAt(0, 0).Count = 0), 'empty frame has no logical draws or references');
   Check(Length(Batch.CopyBuffer(gpTileDraws)) = 48, 'minimum draw binding');
   CheckBytes(Batch.CopyBuffer(gpTileIndices), [0,0,0,0], 'minimum index binding');
+  CheckBytes(Batch.CopyBuffer(gpTileAtlas), [0,0,0,0], 'minimum atlas binding');
 end;
 
 procedure TestTileLimits;
@@ -634,11 +636,11 @@ begin
   var Scene := CaptureScene('tile budget', TGpDisplayList.FromItems([Fill('red', 0, 0, 33, 17)]),
     33, 17, Transparent);
   var Limits := GpDefaultTileLimits;
-  // 32 uniform + 48 draw + 6*8 ranges + 6*4 indices.
-  Limits.MaxBatchBytes := 151;
+  // 32 uniform + 48 draw + 6*8 ranges + 6*4 indices + 4 atlas.
+  Limits.MaxBatchBytes := 155;
   var Built := TGpTileBatch.Build(Scene, Limits);
   Check(Built.IsError and (Built.Error = gpTileBufferLimit), 'one byte short rejects the entire batch');
-  Limits.MaxBatchBytes := 152;
+  Limits.MaxBatchBytes := 156;
   Built := TGpTileBatch.Build(Scene, Limits);
   Check(Built.IsOk, 'exact batch cap succeeds');
   var Batch := Built.Value;
@@ -693,11 +695,205 @@ begin
     (Canvas.Pixel(1, 0) = Transparent), 'software paint remains usable after wgpu failure');
 end;
 
+type
+  TMaskTestFace = class(TInterfacedObject, IGpPositionedFontFace, IGpGlyphMaskFace)
+    Monochrome: Boolean;
+    function CollectionIndex: UInt32;
+    function CanUseGrayscaleMasks: Boolean;
+  end;
+
+function TMaskTestFace.CollectionIndex: UInt32;
+begin
+  Result := 0;
+end;
+
+function TMaskTestFace.CanUseGrayscaleMasks: Boolean;
+begin
+  Result := Monochrome;
+end;
+
+function MaskItem(AMonochrome: Boolean; AX: Double = 15.25): TGpRenderItem;
+begin
+  var Face := TMaskTestFace.Create;
+  Face.Monochrome := AMonochrome;
+  Result := TGpRenderItem.CreateSvgShape(TGpRectF.Create(AX, 2.25, 4, 4), 'text',
+    'red', 'none', [TGpPointF.Create(AX, 2.25), TGpPointF.Create(AX + 4, 2.25),
+      TGpPointF.Create(AX + 4, 6.25), TGpPointF.Create(AX, 6.25)]);
+  Result.SvgContours := [0];
+  Result.PositionedRun.Face := Face;
+  Result.PositionedRun.SizePx := 12;
+  SetLength(Result.PositionedRun.Glyphs, 1);
+  Result.PositionedRun.Glyphs[0].Id := 1;
+  Result.TextOrigin := TGpPointF.Create(AX, 2.25);
+  Result.GlyphOrigins := [TGpPointF.Create(0, 0)];
+  SetLength(Result.GlyphOutlines, 1, 1);
+  SetLength(Result.GlyphOutlines[0][0].Segments, 3);
+  Result.GlyphOutlines[0][0].Segments[0].Finish := TGpPointF.Create(4, 0);
+  Result.GlyphOutlines[0][0].Segments[1].Finish := TGpPointF.Create(4, 4);
+  Result.GlyphOutlines[0][0].Segments[2].Finish := TGpPointF.Create(0, 4);
+end;
+
+function CaptureMask(const AItem: TGpRenderItem; AAtlas: TGpGlyphAtlas; AScale: Double = 1):
+  TGpResult<TGpRenderScene, TGpSceneDiagnostic>;
+begin
+  Result := TGpRenderScene.Capture(TGpDisplayList.FromItems([
+    Fill('blue', 0, 0, 40, 24), AItem]), 40, 24, Transparent, AAtlas, AScale);
+end;
+
+procedure TestGlyphAtlas;
+begin
+  var Atlas := TGpGlyphAtlas.Create(16, 2);
+  try
+    var Item := MaskItem(True);
+    var Captured := CaptureMask(Item, Atlas);
+    Check(Captured.IsOk, 'capture fractional glyph');
+    var Scene := Captured.Value;
+    Check((Scene.DrawCount = 2) and (Scene.PageCount = 1), 'ordered fill and mask');
+    var Draw := Scene.DrawAt(1);
+    Check((Draw.Bounds.Left = 15) and (Draw.Bounds.Width = 5), 'fractional glyph bounds');
+    var Page := Scene.PageAt(0);
+    var Pixels := Page.CopyPixels;
+    Check((Pixels[(Draw.MaskY - 1) * 16 + Draw.MaskX] = 0) and
+      (Pixels[Draw.MaskY * 16 + Draw.MaskX - 1] = 0) and
+      (Pixels[Draw.MaskY * 16 + Draw.MaskX] = 143), 'zero padding and 4x4 coverage');
+    Pixels[Draw.MaskY * 16 + Draw.MaskX] := 0;
+    var Replay := BuildBatch('fractional glyph', Scene).Replay;
+    Check(Replay.IsOk, 'fractional glyph scalar replay');
+    var Colors := Replay.Value;
+    Check((Colors[2 * 40 + 15] = TGpRgba.Create(143, 0, 112)) and
+      (Colors[3 * 40 + 16] = TGpRgba.Create(255, 0, 0)), 'mask samples across tile boundary');
+    var RepeatCapture := CaptureMask(Item, Atlas);
+    Check(RepeatCapture.IsOk and (RepeatCapture.Value.PageAt(0) = Page), 'unchanged glyph reuses page');
+    var Zoom := CaptureMask(Item, Atlas, 2);
+    Check(Zoom.IsOk and (Zoom.Value.PageAt(0) <> Page) and
+      (Zoom.Value.DrawAt(1).Bounds.Width = 9), 'zoom uses larger coverage and a new slot');
+    var Replacement := CaptureMask(MaskItem(True), Atlas);
+    Check(Replacement.IsError and (Replacement.Error.Code = gpSceneGlyphAtlasLimit),
+      'live captures pin both generations during font replacement');
+    var Color := CaptureMask(MaskItem(False), Atlas);
+    Check(Color.IsError and (Color.Error.Code = gpSceneUnsupportedColorGlyph) and
+      Color.Error.RequiresSoftwareFallback, 'color font requests whole-frame fallback');
+  finally
+    Atlas.Free;
+  end;
+end;
+
+procedure TestMultiPageGlyphClip;
+begin
+  var Atlas := TGpGlyphAtlas.Create(16, 2);
+  try
+    var List := TGpDisplayList.FromItems([MaskItem(True, 2.25), Clip(13, 0, 7, 12),
+      MaskItem(True, 11.25), TGpRenderItem.CreateClipEnd]);
+    var Captured := TGpRenderScene.Capture(List, 40, 24, Transparent, Atlas, 2);
+    Check(Captured.IsOk, 'capture two zoomed glyphs and a device-aligned clip');
+    var Scene := Captured.Value;
+    Check((Scene.PageCount = 2) and (Scene.DrawAt(1).MaskX = 5), 'second page with clipped mask offset');
+    var Replay := BuildBatch('clipped multiple pages', Scene).Replay;
+    Check(Replay.IsOk, 'replay multiple atlas pages');
+    var Pixels := Replay.Value;
+    Check((Pixels[6 * 40 + 5] = TGpRgba.Create(255, 0, 0)) and
+      (Pixels[6 * 40 + 25] = Transparent) and
+      (Pixels[6 * 40 + 26] = TGpRgba.Create(255, 0, 0)) and
+      (Pixels[6 * 40 + 30] = TGpRgba.Create(128, 0, 0, 128)),
+      'page base and clipping preserve atlas samples');
+  finally
+    Atlas.Free;
+  end;
+end;
+
+procedure CheckWgpuGlyphAtlas(AAdapter: IGpWgpuAdapter; const AShader: UTF8String);
+var
+  Generation: UInt64;
+  Expected: TArray<TGpRgba>;
+
+  function StartGlyphJob(AAtlas: TGpGlyphAtlas): TGpWgpuReadback;
+  begin
+    var Captured := CaptureMask(MaskItem(True), AAtlas);
+    Check(Captured.IsOk, 'native glyph capture');
+    var Scene := Captured.Value;
+    Generation := Scene.PageAt(0).Generation;
+    var Replay := BuildBatch('native glyph', Scene).Replay;
+    Check(Replay.IsOk, 'native glyph scalar replay');
+    Expected := Replay.Value;
+    var Started := TGpWgpuReadback.StartRectangles(AAdapter, Scene, AShader);
+    if Started.IsError then Check(False, 'native glyph start: ' + Started.Error.Message);
+    Result := Started.Value;
+  end;
+
+begin
+  var Atlas := TGpGlyphAtlas.Create(16, 1);
+  try
+    var Job := StartGlyphJob(Atlas);
+    try
+      var Rejected := CaptureMask(MaskItem(True), Atlas);
+      Check(Rejected.IsError and (Rejected.Error.Code = gpSceneGlyphAtlasLimit),
+        'pending GPU job pins the atlas generation');
+      var Completed := Job.Finish;
+      if Completed.IsError then Check(False, 'native glyph finish: ' + Completed.Error.Message);
+      var Actual := Completed.Value;
+      var MaxDelta := 0;
+      for var Y := 0 to Actual.Height - 1 do
+        for var X := 0 to Actual.Width - 1 do
+        begin
+          var Offset := Y * Actual.RowPitch + X * 4;
+          var Pixel := TGpRgba.Create(Actual.Bytes[Offset], Actual.Bytes[Offset + 1],
+            Actual.Bytes[Offset + 2], Actual.Bytes[Offset + 3]);
+          MaxDelta := Max(MaxDelta, ChannelDelta(Pixel, Expected[Y * Actual.Width + X]));
+        end;
+      Check(MaxDelta <= 1, 'native and CPU coverage differ by at most one channel value');
+      Writeln('WGPU B4 tile shader v2: glyph mask max scalar delta=', MaxDelta);
+    finally
+      Job.Free;
+    end;
+    var Captured := CaptureMask(MaskItem(True), Atlas);
+    Check(Captured.IsOk and (Captured.Value.PageAt(0).Generation > Generation),
+      'font replacement evicts the retired generation');
+  finally
+    Atlas.Free;
+  end;
+end;
+
 procedure CheckWgpuTiles(AAdapter: IGpWgpuAdapter);
 const
   ShaderPath = '..\..\src\Gp.RendererWgpu\shaders\rectangles.wgsl';
 begin
   var Shader := UTF8Encode(TFile.ReadAllText(ShaderPath, TEncoding.UTF8));
+  CheckWgpuGlyphAtlas(AAdapter, Shader);
+  if FileExists(ExtractFilePath(ParamStr(0)) + 'harfbuzz.dll') or
+    (GetEnvironmentVariable('GP_WGPU_REQUIRE_HARFBUZZ') = '1') then
+  begin
+    var Browser := TGpBrowser.Create(nil, 80, 32);
+    var Atlas := TGpGlyphAtlas.Create;
+    try
+      Check(Browser.TextShaping = gpTextHarfBuzz, Browser.TextShapingFallbackReason);
+      Check(Browser.LoadHTML('<style>body{margin:0;font:16px Arial}</style><span id="text">H</span>'),
+        'load HarfBuzz browser glyph fixture');
+      var Element := Browser.Document.GetElementById('text');
+      var Width := Browser.Viewport.BoundingRectFor(Element).Width;
+      var List := Browser.BuildDisplayList;
+      var Captured := TGpRenderScene.Capture(List, 80, 32, Transparent, Atlas);
+      if Captured.IsError then
+        Check(False, Format('browser glyph capture: issue %d at item %d',
+          [Ord(Captured.Error.Code), Captured.Error.ItemIndex]));
+      Check(Captured.Value.PageCount > 0, 'browser outlines reach the glyph atlas');
+      var Rejected := TGpWgpuReadback.StartRectangles(AAdapter, Captured.Value, 'invalid wgsl');
+      if Rejected.IsOk then Rejected.Value.Free;
+      Check(Rejected.IsError, 'force GPU failure with a shaped frame');
+      var Software := TGpRendererSoft.Render(List, 80, 32, Transparent);
+      var Painted := False;
+      for var Y := 0 to Software.Height - 1 do
+        for var X := 0 to Software.Width - 1 do
+          if Software.Pixel(X, Y).A <> 0 then Painted := True;
+      Check(Painted and (Width > 0) and (Browser.Viewport.BoundingRectFor(Element).Width = Width),
+        'software preserves browser paint and measured width after GPU failure');
+      Writeln('WGPU B4: captured browser HarfBuzz glyph; forced GPU failure preserves width');
+    finally
+      Atlas.Free;
+      Browser.Free;
+    end;
+  end
+  else
+    Writeln('SKIP B4 browser HarfBuzz fixture: no application harfbuzz.dll');
   var Narrow := CaptureScene('sub-f32 rectangle',
     TGpDisplayList.FromItems([Fill('red', 16, 0, 0.00000001, 1)]), 17, 1, Transparent);
   var Rejected := TGpWgpuReadback.StartRectangles(AAdapter, Narrow, Shader);
@@ -799,6 +995,8 @@ begin
     TestTileWire;
     TestTileLimits;
     TestFractionalClipCoverage;
+    TestGlyphAtlas;
+    TestMultiPageGlyphClip;
     CheckWgpu(CheckWgpuSoftwareReplay, CheckWgpuTiles);
     Writeln('GpRenderTilesTests PASS');
   except

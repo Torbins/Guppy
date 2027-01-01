@@ -110,6 +110,8 @@ type
     Glyphs: TArray<Word>;
     Advances: TArray<Double>; // px per UTF-16 code unit
     PositionedRun: TGpPositionedGlyphRun; // positioned text emitted as outline geometry
+    GlyphOutlines: TArray<TGpGlyphOutline>;
+    GlyphOrigins: TArray<TGpPointF>;
     TextOrigin: TGpPointF; // in layout space before Transform
     BaselineOffset: Double;
     HasBaseline, RightToLeft: Boolean;
@@ -905,6 +907,8 @@ var
         Item.BoxKind := gpBoxInlineText;
         Item.SvgContours := Contours.ToArray;
         Item.PositionedRun := Text.Run;
+        Item.GlyphOutlines := Text.Outlines;
+        Item.GlyphOrigins := Text.Origins;
         Item.TextOrigin := Origin;
         AppendStamped(AOut, Item, AMatrix, AHasMatrix, nil);
       end;

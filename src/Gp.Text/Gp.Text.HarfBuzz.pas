@@ -74,17 +74,19 @@ type
   end;
 
   TGpHarfBuzzFace = class(TInterfacedObject, IGpPositionedFontFace, IGpPositionedTextShaper,
-    IGpHarfBuzzFace, IGpPositionedOutlineSink)
+    IGpHarfBuzzFace, IGpPositionedOutlineSink, IGpGlyphMaskFace)
   private
     FLibrary: IGpHarfBuzzLibrary;
     FFace: THbFace;
     FCollectionIndex: UInt32;
+    FGrayscaleMasks: Boolean;
     function CreateFont(AScale: Int32; const AVariations: TArray<TGpFontVariation>): THbFont;
   public
     destructor Destroy; override;
     function Handle: THbFace;
     function Api: TGpHarfBuzzApi;
     function CollectionIndex: UInt32;
+    function CanUseGrayscaleMasks: Boolean;
     function Shape(const ARequest: TGpPositionedTextRequest): TGpResult<TGpPositionedGlyphRun, TGpError>;
     function TryOutlines(const ARun: TGpPositionedGlyphRun; out AOutlines: TArray<TGpGlyphOutline>): Boolean;
   end;
@@ -128,6 +130,28 @@ end;
 function TGpHarfBuzzFace.CollectionIndex: UInt32;
 begin
   Result := FCollectionIndex;
+end;
+
+function TGpHarfBuzzFace.CanUseGrayscaleMasks: Boolean;
+begin
+  Result := FGrayscaleMasks;
+end;
+
+function HasOnlyMonochromeTables(const AApi: TGpHarfBuzzApi; AFace: THbFace): Boolean;
+const
+  ColorTags: array[0..4] of UInt32 = ($434F4C52, $53564720, $43424454, $73626978, $45424454);
+begin
+  if not Assigned(AApi.FaceReferenceTable) or not Assigned(AApi.BlobGetLength) then Exit(False);
+  for var Tag in ColorTags do
+  begin
+    var Blob := AApi.FaceReferenceTable(AFace, Tag);
+    try
+      if AApi.BlobGetLength(Blob) > 0 then Exit(False);
+    finally
+      AApi.BlobDestroy(Blob);
+    end;
+  end;
+  Result := True;
 end;
 
 const
@@ -499,12 +523,14 @@ begin
     @Functions.Version := Resolve('hb_version');
     @Functions.BlobCreateOrFail := Resolve('hb_blob_create_or_fail');
     @Functions.BlobDestroy := Resolve('hb_blob_destroy');
+    @Functions.BlobGetLength := GetProcAddress(Module, 'hb_blob_get_length');
     @Functions.FaceCount := Resolve('hb_face_count');
     @Functions.FaceCreate := Resolve('hb_face_create');
     @Functions.FaceDestroy := Resolve('hb_face_destroy');
     @Functions.FaceMakeImmutable := Resolve('hb_face_make_immutable');
     @Functions.FaceGetGlyphCount := Resolve('hb_face_get_glyph_count');
     @Functions.FaceGetUpem := Resolve('hb_face_get_upem');
+    @Functions.FaceReferenceTable := GetProcAddress(Module, 'hb_face_reference_table');
     @Functions.FontCreate := Resolve('hb_font_create');
     @Functions.FontDestroy := Resolve('hb_font_destroy');
     @Functions.FontGetFace := Resolve('hb_font_get_face');
@@ -584,10 +610,12 @@ begin
       if (Face = nil) or (Functions.FaceGetGlyphCount(Face) = 0) then
         Exit(TFaceResult.Err(TGpHarfBuzzError.Create(gpHbInvalidFont, 'Face has no usable glyphs')));
       Functions.FaceMakeImmutable(Face);
+      var GrayscaleMasks := HasOnlyMonochromeTables(Functions, Face);
       var FaceObject := TGpHarfBuzzFace.Create;
       FaceObject.FLibrary := ALibrary;
       FaceObject.FFace := Face;
       FaceObject.FCollectionIndex := AFaceIndex;
+      FaceObject.FGrayscaleMasks := GrayscaleMasks;
       Face := nil;
       Result := TFaceResult.Ok(FaceObject);
     finally

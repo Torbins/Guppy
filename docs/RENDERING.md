@@ -59,16 +59,17 @@ Each pass names an output, its origin, bounds, clear or previous content, ordere
 
 ### 2. Encode a bounded batch
 
-First wire format, version 1. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
+Tile wire format, version 2. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
 
-| Buffer | Initial layout |
+| Buffer | Layout |
 | --- | --- |
 | Pass uniform | `vec4<u32>` width, height, tiles across, draw count; `vec4<f32>` premultiplied clear color |
-| Draw storage | 48-byte stride: `vec4<u32>` opcode, clip ID, payload index, flags; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color |
+| Draw storage | 48-byte stride: `vec4<u32>` opcode, mask byte offset, mask row stride in bytes, reserved; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color |
 | Tile ranges | Row-major `vec2<u32>` first index, count; offsets measured in indices |
 | Draw indices | `array<u32>` indexing draws in paint order within each range |
+| Glyph atlas | Packed 8-bit coverage, uploaded as `array<u32>` with each page start aligned to four bytes |
 
-Initially support solid rectangles (opcode 1) with clips baked into bounds. Reserve zero for absent clip/payload. Add versioned tables for transforms, edges, glyph masks, image descriptors and paint parameters as needed. A3 checks the version 1 layout byte for byte and exposes independent copies of the buffers for upload. Encoding checks per-buffer and total byte limits and rejects a whole batch if narrowing to `f32` would collapse a draw. Empty draw and index buffers carry one zeroed storage element each; the logical counts stay zero. A6 must pass the device limits to the encoder and verify shader binding compatibility.
+Solid rectangles (opcode 1) keep the original wire layout with clips baked into bounds. Glyph quads (opcode 2) use integral device bounds and advance the mask offset when clipped. The scalar interpreter and WGSL read the same coverage bytes. Encoding checks per-buffer and total byte limits and rejects the whole batch if narrowing to `f32` would collapse a draw. Empty draw, index and atlas buffers carry one zeroed element each; logical counts stay zero.
 
 ### 3. Bin in Delphi
 
@@ -110,7 +111,9 @@ The browser's shaping policy is independent of the renderer. [`IGpFontSink.Shape
 2. Set OpenType font functions, variations and scale (initially 64 units per CSS pixel). Feed a UTF-16 slice with context using `hb_buffer_add_utf16`; set direction, script, language and features, then `hb_shape`. Convert to CSS pixels and invert upward Y offsets for the screen coordinate system.
 3. Identify the font instance by the retained face, effective size and variations. Preserve 32-bit glyph IDs, absolute UTF-16 clusters, X/Y advances and offsets, unsafe-to-break flags and visual glyph order. The logical cluster map links UTF-16 intervals to visual glyph ranges and pen bounds. Layout slices runs at safe grapheme boundaries and reuses their positions. Reshaping at legal but unsafe breaks is tracked in B3.2.
 4. Use the same advances for width, caret hits, selection and pen placement. SVG places outlined clusters with their glyph offsets on the baseline or text path. HTML display items carry the run and baseline origin alongside reusable contour geometry. The software and native renderers consume this same display list.
-5. Use `hb_font_draw_glyph_or_fail` with the same face, size and variation settings. The software path rasterizes the contours into coverage with the antialiased path rasterizer, and native renderers use the same geometry. B4 adds reusable grayscale masks and the wgpu atlas; its keys include face generation, variations, glyph ID, device size, transform policy and fractional origin. Store bearings separately, pad atlas entries and pin through completion.
+5. Use `hb_font_draw_glyph_or_fail` with the same face, size and variation settings. The software path rasterizes the contours into coverage with the antialiased path rasterizer, and native renderers use the same geometry. For B4, a caller-owned atlas rasterizes positioned outlines at 4 × 4 samples per pixel. It keys by retained face identity, variations, glyph ID, CSS size, uniform device scale and origin rounded to an eighth of a device pixel. Store bearings separately and leave one zero pixel on each side of each slot. Capture seals the pages it filled; later captures reuse matching slots or allocate a new page, evicting the least recently used unpinned page at the limit. Snapshots and submitted jobs retain their page generations. The current headless pipeline uploads referenced pages per job.
+
+   B4 accepts solid monochrome inline text under translations and positive uniform scaling. Color-capable faces, SVG text placement, fractional clip edges through a mask, and glyph quads that overlap within one run request whole-frame software fallback. Separate glyph compositing would change coverage in overlapping pixels. GPU submission and fallback consume the existing display list and do not change layout or shaping.
 
 API references: HarfBuzz [buffers](https://github.com/harfbuzz/harfbuzz/blob/main/src/hb-buffer.h), [shaping](https://github.com/harfbuzz/harfbuzz/blob/main/src/hb-shape.h) and [font functions](https://github.com/harfbuzz/harfbuzz/blob/main/src/hb-font.h).
 

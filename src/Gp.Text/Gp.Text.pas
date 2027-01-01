@@ -99,6 +99,11 @@ type
     function CollectionIndex: UInt32;
   end;
 
+  IGpGlyphMaskFace = interface
+    ['{895D3437-D750-42D9-80C2-BC6C98C3446E}']
+    function CanUseGrayscaleMasks: Boolean;
+  end;
+
   TGpPositionedTextRequest = record
     Text: UnicodeString;
     TextStart, TextLength: Integer; // zero-based UTF-16 range in Text; the rest is shaping context

@@ -77,12 +77,14 @@ type
     BlobCreateOrFail: function(Data: PAnsiChar; Length: UInt32; Mode: Int32;
       UserData: Pointer; Destroy: THbDestroyFunc): THbBlob; cdecl;
     BlobDestroy: procedure(Blob: THbBlob); cdecl;
+    BlobGetLength: function(Blob: THbBlob): UInt32; cdecl;
     FaceCount: function(Blob: THbBlob): UInt32; cdecl;
     FaceCreate: function(Blob: THbBlob; Index: UInt32): THbFace; cdecl;
     FaceDestroy: procedure(Face: THbFace); cdecl;
     FaceMakeImmutable: procedure(Face: THbFace); cdecl;
     FaceGetGlyphCount: function(Face: THbFace): UInt32; cdecl;
     FaceGetUpem: function(Face: THbFace): UInt32; cdecl;
+    FaceReferenceTable: function(Face: THbFace; Tag: UInt32): THbBlob; cdecl;
     FontCreate: function(Face: THbFace): THbFont; cdecl;
     FontDestroy: procedure(Font: THbFont); cdecl;
     FontGetFace: function(Font: THbFont): THbFace; cdecl;

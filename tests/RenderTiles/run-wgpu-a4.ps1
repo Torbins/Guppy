@@ -9,6 +9,7 @@ param(
   [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) ('Guppy-wgpu-a4-' + [Guid]::NewGuid().ToString('N'))),
   [ValidateSet('Auto', 'D3D12', 'Vulkan')]
   [string]$Backend = 'Auto',
+  [string]$HarfBuzzDll,
   [switch]$RequireIntegrated
 )
 
@@ -44,12 +45,20 @@ $dllWas = $env:GP_WGPU_A4_DLL
 $probeWas = $env:GP_WGPU_A4_ABI_PROBE
 $backendWas = $env:GP_WGPU_TEST_BACKEND
 $integratedWas = $env:GP_WGPU_TEST_INTEGRATED
+$harfBuzzWas = $env:GP_WGPU_REQUIRE_HARFBUZZ
 try {
   $env:GP_WGPU_A4_DLL = Join-Path $WgpuRoot 'lib\wgpu_native.dll'
   $env:GP_WGPU_A4_ABI_PROBE = $probe
   $env:GP_WGPU_TEST_BACKEND = $Backend
   $env:GP_WGPU_TEST_INTEGRATED = [string][int]$RequireIntegrated.IsPresent
   $run = Join-Path $OutDir 'run'
+  if ($HarfBuzzDll) {
+    $bin = Join-Path $run 'bin'
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    Write-Host "HarfBuzz SHA-256 $((Get-FileHash -LiteralPath $HarfBuzzDll -Algorithm SHA256).Hash)"
+    Copy-Item -LiteralPath $HarfBuzzDll -Destination (Join-Path $bin 'harfbuzz.dll') -Force
+    $env:GP_WGPU_REQUIRE_HARFBUZZ = '1'
+  }
   & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '..\..\tools\run-tests.ps1') `
     -Filter GpRenderTilesTests -SkipPackages -OutDir $run
   $status = $LASTEXITCODE
@@ -69,4 +78,5 @@ try {
   $env:GP_WGPU_A4_ABI_PROBE = $probeWas
   $env:GP_WGPU_TEST_BACKEND = $backendWas
   $env:GP_WGPU_TEST_INTEGRATED = $integratedWas
+  $env:GP_WGPU_REQUIRE_HARFBUZZ = $harfBuzzWas
 }

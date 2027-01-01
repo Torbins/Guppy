@@ -1,6 +1,6 @@
 # Guppy GPU rendering implementation plan
 
-Status: **A1 through A6 and B1–B2 implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
+Status: **A1 through A6 and B1 through B4 implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
 
 ## Execution rules
 
@@ -39,7 +39,7 @@ HarfBuzz is the browser default for shaping when the pinned application DLL is a
 | B3.2 (implemented) | Extend inline text itemization and fallback across script, language and font boundaries. Reshape at a legal line break when HarfBuzz marks it unsafe to reuse, and wire loaded CSS font bytes to the positioned lookup. | [Win64 browser checks](../tests/Gp.Text/README.md#b32-itemization-line-breaks-and-stylesheet-fonts) passed in all three allocator modes, covering contextual forms at an unsafe break, mixed scripts in one bidi span, cluster-level font fallback and relayout after a stylesheet font loads. |
 | B3.3 (implemented) | Map SVG per-character positions and DOM caret hits through normalized text, ligatures and text paths. Extend caret hit geometry to transformed and collapsed text. | [Win64 caret checks](../tests/Gp.Text/README.md#b33-svg-placement-and-caret-geometry) passed in all three allocator modes, covering per-character positioning inside a ligature, bidi across `tspan` boundaries, whitespace offsets and transformed hits. |
 | B3.4 (implemented) | Load stylesheet fonts asynchronously with `font-display`, `FontFaceSet`, WOFF/WOFF2, CORS and `unicode-range`. | [Win64 browser checks](../tests/Gp.Text/README.md#b34-asynchronous-stylesheet-fonts) cover readiness and relayout, malformed fonts, cross-origin loads, and multiple subsets of a family. |
-| B4 | Upload grayscale glyph masks into a padded atlas. Emit positioned quads with pinned page generations. | Compare GPU and CPU using identical masks. Exercise fractional origins, zoom, eviction during flight, font replacement and unsupported color glyphs. Verify a forced GPU failure preserves measured widths. |
+| B4 (implemented) | Capture positioned outlines as padded grayscale atlas quads and pin page generations through GPU readback. | The [Win64 glyph atlas tests](../tests/RenderTiles/README.md#b4-glyph-atlas) compare GPU and CPU using identical masks and exercise fractional origins, zoom, clipping, reusing and evicting pages, font replacement and color-face fallback. A forced GPU failure preserves measured text widths. |
 
 B3.4 follow-ups: fetch subsets on first use rather than loading active declarations eagerly; extend the JavaScript Font Loading API with script-created faces and full shorthand matching; support web fonts in the explicit GDI backend.
 

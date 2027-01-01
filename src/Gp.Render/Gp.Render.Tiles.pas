@@ -16,11 +16,11 @@ uses
   System.SysUtils, Gp.Base, Gp.Types, Gp.Render.Scene;
 
 const
-  GpTileWireVersion = 1;
+  GpTileWireVersion = 2;
   GpTileSize = 16;
 
 type
-  TGpTileBuffer = (gpTileUniform, gpTileDraws, gpTileRanges, gpTileIndices);
+  TGpTileBuffer = (gpTileUniform, gpTileDraws, gpTileRanges, gpTileIndices, gpTileAtlas);
   TGpTileError = (gpTileInvalidTarget, gpTileBoundsPrecision, gpTileBufferLimit,
     gpTileWorkLimit, gpTileAllocationFailed, gpTileInvalidBatch, gpTilePixelLimit);
 
@@ -82,6 +82,7 @@ const
   DrawColorOffset = 8 * WordBytes;
   ClearColorOffset = 4 * WordBytes;
   SolidRectOpcode = 1;
+  GlyphMaskOpcode = 2;
   // Every integer pixel edge is exactly representable in binary32 up to this size.
   MaxTargetDimension = 1 shl 24;
 
@@ -181,15 +182,34 @@ begin
   var TileCount := UInt64(Across) * UInt64(Down);
   var DrawSize := UInt64(Max(AScene.DrawCount, 1)) * DrawBytes;
   var RangeSize := TileCount * RangeBytes;
-  var BaseSize := UInt64(UniformBytes) + DrawSize + RangeSize;
+  var AtlasSize: UInt64 := 0;
+  for var I := 0 to AScene.PageCount - 1 do
+  begin
+    var Side := UInt64(AScene.PageAt(I).Side);
+    AtlasSize := AtlasSize + ((Side * Side + 3) and not UInt64(3));
+  end;
+  AtlasSize := Max(AtlasSize, UInt64(WordBytes));
+  var BaseSize := UInt64(UniformBytes) + DrawSize + RangeSize + AtlasSize;
   var BufferLimit := Min(ALimits.MaxBufferBytes, UInt64(High(Integer)));
   if (BufferLimit < UniformBytes) or (DrawSize > BufferLimit) or (RangeSize > BufferLimit) or
+     (AtlasSize > BufferLimit) or
      (BaseSize + WordBytes > ALimits.MaxBatchBytes) then
     Exit(TBuildResult.Err(gpTileBufferLimit));
   // Both bounds are checked before subtracting; every reference consumes one wire word.
   var RefLimit := Min(BufferLimit, ALimits.MaxBatchBytes - BaseSize) div WordBytes;
 
   try
+    var PageStarts: TArray<Integer>;
+    SetLength(PageStarts, AScene.PageCount);
+    SetLength(Batch.FBuffers[gpTileAtlas], Integer(AtlasSize));
+    var Start := 0;
+    for var I := 0 to High(PageStarts) do
+    begin
+      var Pixels := AScene.PageAt(I).CopyPixels;
+      PageStarts[I] := Start;
+      Move(Pixels[0], Batch.FBuffers[gpTileAtlas][Start], Length(Pixels));
+      Inc(Start, (Length(Pixels) + 3) and not 3);
+    end;
     SetLength(Batch.FBuffers[gpTileUniform], UniformBytes);
     var Uniform := Batch.FBuffers[gpTileUniform];
     WriteWord(Uniform, 0, Cardinal(AScene.Width));
@@ -212,7 +232,16 @@ begin
       if (X1 <= X0) or (Y1 <= Y0) then
         Exit(TBuildResult.Err(gpTileBoundsPrecision));
       var Offset := I * DrawBytes;
-      WriteWord(Draws, Offset, SolidRectOpcode);
+      if Draw.MaskPage = 0 then
+        WriteWord(Draws, Offset, SolidRectOpcode)
+      else
+      begin
+        var Page := Draw.MaskPage - 1;
+        var Stride := AScene.PageAt(Page).Side;
+        WriteWord(Draws, Offset, GlyphMaskOpcode);
+        WriteWord(Draws, Offset + WordBytes, PageStarts[Page] + Draw.MaskY * Stride + Draw.MaskX);
+        WriteWord(Draws, Offset + 2 * WordBytes, Stride);
+      end;
       WriteFloat(Draws, Offset + BoundsOffset, X0);
       WriteFloat(Draws, Offset + BoundsOffset + WordBytes, Y0);
       WriteFloat(Draws, Offset + BoundsOffset + 2 * WordBytes, X1);
@@ -378,9 +407,16 @@ begin
       var EndIndex := Index + Range.Count;
       while Index < EndIndex do
       begin
-        // Build only emits SolidRectOpcode. The buffers are private and immutable.
         var Offset := Integer(DrawIndexAt(Index)) * DrawBytes;
-        var AlphaCoverage := Coverage(X, Y, ReadBounds(Draws, Offset + BoundsOffset));
+        var Bounds := ReadBounds(Draws, Offset + BoundsOffset);
+        var AlphaCoverage := Coverage(X, Y, Bounds);
+        if (AlphaCoverage > 0) and (ReadWord(Draws, Offset) = GlyphMaskOpcode) then
+        begin
+          var Position := ReadWord(Draws, Offset + WordBytes) +
+            Cardinal(Y - Trunc(Bounds.Y0)) * ReadWord(Draws, Offset + 2 * WordBytes) +
+            Cardinal(X - Trunc(Bounds.X0));
+          AlphaCoverage := FBuffers[gpTileAtlas][Position] / 255;
+        end;
         if AlphaCoverage > 0 then
           Composite(Dest, ReadColor(Draws, Offset + DrawColorOffset), AlphaCoverage);
         Inc(Index);

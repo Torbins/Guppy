@@ -18,6 +18,7 @@ struct Draw {
 @group(0) @binding(2) var<storage, read> draws: array<Draw>;
 @group(0) @binding(3) var<storage, read> ranges: array<vec2u>;
 @group(0) @binding(4) var<storage, read> indices: array<u32>;
+@group(0) @binding(5) var<storage, read> atlas: array<u32>;
 
 fn paint(pixel: vec2u, span: vec2u) {
     if any(pixel >= frame.grid.xy) { return; }
@@ -26,7 +27,14 @@ fn paint(pixel: vec2u, span: vec2u) {
     for (var i = 0u; i < span.y; i++) {
         let draw = draws[indices[span.x + i]];
         let extent = max(vec2f(0), min(p + vec2f(1), draw.bounds.zw) - max(p, draw.bounds.xy));
-        let src = draw.color * (extent.x * extent.y);
+        var coverage = extent.x * extent.y;
+        if draw.header.x == 2u && coverage > 0.0 {
+            let offset = vec2u(p - draw.bounds.xy);
+            let address = draw.header.y + offset.y * draw.header.z + offset.x;
+            let packed = atlas[address / 4u];
+            coverage = f32((packed >> ((address % 4u) * 8u)) & 255u) / 255.0;
+        }
+        let src = draw.color * coverage;
         dst = src + dst * (1.0 - src.a);
     }
     textureStore(output, pixel, dst);
