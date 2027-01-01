@@ -98,6 +98,7 @@ type
   end;
 
   TGpSvgTextGlyph = record
+    FontBlocked: Boolean;
     Box, LengthOwner, ChunkOwner: TGpBox;
     Outline: TGpGlyphOutline;
     Positioned: TGpPositionedText;
@@ -465,6 +466,10 @@ var
         if Index >= Length(Shaped.Advances) then Break;
         var Input := Inputs[I];
         var Glyph := Positions[I - First];
+        var TextEnd := AEnd;
+        if I + 1 < InputAt[AEnd] then TextEnd := Inputs[I + 1].TextStart;
+        Glyph.FontBlocked := TGpTextEngine.TextBlocked(Request,
+          Copy(Text, Input.TextStart + 1, TextEnd - Input.TextStart));
         Glyph.Baseline := Baseline;
         Glyph.Ascent := Ascent;
         Glyph.Descent := Descent;
@@ -496,6 +501,7 @@ var
         var Start := Item.Run.TextStart + Cluster.Start;
         var After := Item.Run.TextStart + Cluster.Finish;
         var Glyph := Positions[InputAt[Start] - First];
+        Glyph.FontBlocked := TGpTextEngine.TextBlocked(Request, Copy(Text, Start + 1, After - Start));
         Glyph.Baseline := Baseline;
         Glyph.Ascent := Item.Run.Metrics.Ascent;
         Glyph.Descent := Item.Run.Metrics.Descent;
@@ -704,6 +710,7 @@ var
       Hit.Carets := Glyph.Carets;
       Hits.Add(Hit);
     end;
+    if Glyph.FontBlocked then Exit;
     if Glyph.Positioned.Run.Face <> nil then
     begin
       for var I := Glyph.Cluster.FirstGlyph to Glyph.Cluster.FirstGlyph + Glyph.Cluster.GlyphCount - 1 do

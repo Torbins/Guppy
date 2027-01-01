@@ -546,6 +546,14 @@ type
       const AStyle: string = 'undefined'; AIndex: Integer = -1): Integer;
   end;
 
+  TGpCssUnicodeRange = record
+  private
+    FRanges: TArray<TPair<Cardinal, Cardinal>>;
+  public
+    class function Parse(const ARange: string): TGpCssUnicodeRange; static;
+    function MatchesText(const AText: string; ARequireAll: Boolean): Boolean;
+  end;
+
   // FontFaceDescriptors dictionary (W4 CSSOM / CSS Font Loading):
   // descriptor defaults per spec.
   TGpCssFontFaceDescriptors = record
@@ -567,9 +575,8 @@ type
 
   // FontFace (W4 CSSOM), named TGpCssFontFace to avoid clashing with
   // the Gp.Text font-face metrics record of the same WebIDL name.
-  // The source is kept as text (URL/CSS src descriptor) and/or bytes;
-  // Load() is staged: byte sources and data: URLs load, anything else
-  // errors (no network fetch here; embedders load via Gp.Text 38.d).
+  // The viewport settles stylesheet faces after fetch and layout. Standalone
+  // faces retain the W4 byte/data source behavior.
   TGpCssFontFace = class
   private
     FFamily, FStyle, FWeight, FWidth, FUnicodeRange: string;
@@ -579,6 +586,7 @@ type
     FSourceBytes: TBytes;
     FStatus: string; // unloaded | loading | loaded | error
     FLoadedPromise: TGpPromise<TGpCssFontFace>;
+    FStylesheetFace: Boolean;
     function GetStretch: string;
     procedure SetStretch(const AValue: string);
     function GetLoaded: TGpPromise<TGpCssFontFace>;
@@ -655,15 +663,13 @@ type
 
   // FontFaceSet (W4 CSSOM): a set of TGpCssFontFace (non-owning; the
   // caller owns the faces, except faces created by FromSheets which
-  // the set owns). check/load matching is staged to set contents:
-  // the font shorthand's family tokens are matched
-  // (case-insensitively) against face families; system fonts and
-  // unicode-range/text shaping are not consulted (38.d owns loading
-  // into Gp.Text).
+  // the set owns). Matching uses stylesheet families and Unicode ranges.
   TGpCssFontFaceSet = class(TGpEventTarget)
   private
     FItems: TArray<TGpCssFontFace>;
     FOwnedFaces: TArray<TGpCssFontFace>; // faces created by FromSheets, freed here
+    FStyleFaces: TArray<TGpCssFontFace>;
+    FReadyPromises: TArray<TGpPromise<TObject>>;
     FOnLoading, FOnLoadingDone, FOnLoadingError: TGpEventHandler;
     function GetSize: Integer;
     function GetStatus: string;
@@ -671,7 +677,7 @@ type
     procedure SetOnLoading(const AValue: TGpEventHandler);
     procedure SetOnLoadingDone(const AValue: TGpEventHandler);
     procedure SetOnLoadingError(const AValue: TGpEventHandler);
-    function MatchingFaces(const AFont: string): TArray<TGpCssFontFace>;
+    function MatchingFaces(const AFont, AText: string): TArray<TGpCssFontFace>;
     procedure FireLoadEvent(const AType: string; const AFaces: TArray<TGpCssFontFace>);
   public
     constructor Create; reintroduce;
@@ -680,9 +686,13 @@ type
     // The set owns the faces it creates here (freed with the set);
     // faces passed to Add() stay caller-owned.
     class function FromSheets(const ASheets: TArray<TGpCssStyleSheet>): TGpCssFontFaceSet; static;
+    procedure BeginStylesheetLoad(const ARules: TArray<TGpCssAtRule>);
+    procedure NotifyStylesheetLoading;
+    procedure SetStylesheetResult(AIndex: Integer; ALoaded: Boolean);
+    procedure FinishStylesheetLoad;
     property Size: Integer read GetSize;
-    property Status: string read GetStatus; // 'loaded' when all faces are loaded, else 'loading'
-    property Ready: TGpPromise<TObject> read GetReady; // Promise<undefined>, resolved
+    property Status: string read GetStatus;
+    property Ready: TGpPromise<TObject> read GetReady; // set-owned, one promise per loading cycle
     property OnLoading: TGpEventHandler read FOnLoading write SetOnLoading;
     property OnLoadingDone: TGpEventHandler read FOnLoadingDone write SetOnLoadingDone;
     property OnLoadingError: TGpEventHandler read FOnLoadingError write SetOnLoadingError;
@@ -3439,16 +3449,18 @@ function TGpCssFontFace.GetLoaded: TGpPromise<TGpCssFontFace>;
 begin
   if FLoadedPromise = nil then
   begin
-    FLoadedPromise := TGpPromise<TGpCssFontFace>.Create;
+    FLoadedPromise := TGpPromise<TGpCssFontFace>.Create(FStylesheetFace);
     if FStatus = 'loaded' then
-      FLoadedPromise.Resolve(Self);
+      FLoadedPromise.Resolve(Self)
+    else if FStatus = 'error' then
+      FLoadedPromise.Reject(TGpError.Create(GpStatusInvalidArgument, 'Font source could not be loaded'));
   end;
   Result := FLoadedPromise;
 end;
 
 function TGpCssFontFace.Load: TGpPromise<TGpCssFontFace>;
 begin
-  if FStatus = 'loaded' then
+  if FStylesheetFace or (FStatus = 'loaded') then
     Exit(GetLoaded);
   if (System.Length(FSourceBytes) > 0) or (Pos('data:', AsciiLower(Trim(FSourceText))) = 1) then
   begin
@@ -3558,9 +3570,76 @@ destructor TGpCssFontFaceSet.Destroy;
 var
   F: TGpCssFontFace;
 begin
+  for var Promise in FReadyPromises do Promise.Free;
   for F in FOwnedFaces do
     F.Free;
   inherited Destroy;
+end;
+
+procedure TGpCssFontFaceSet.BeginStylesheetLoad(const ARules: TArray<TGpCssAtRule>);
+begin
+  if Length(FStyleFaces) = 0 then
+    for var Face in FOwnedFaces do Delete(Face);
+  for var Face in FStyleFaces do
+  begin
+    if Face.Status = 'loading' then
+    begin
+      Face.FStatus := 'error';
+      Face.GetLoaded.Reject(TGpError.Create(GpStatusInvalidArgument, 'Font load cancelled'));
+    end;
+    Delete(Face);
+  end;
+  FStyleFaces := nil;
+  for var Rule in ARules do
+  begin
+    var Face := TGpCssFontFace.FromFontFaceRule(Rule);
+    Face.FStylesheetFace := True;
+    Face.FStatus := 'loading';
+    FOwnedFaces := FOwnedFaces + [Face];
+    FStyleFaces := FStyleFaces + [Face];
+    Add(Face);
+  end;
+  if Length(FStyleFaces) > 0 then
+  begin
+    if (Length(FReadyPromises) = 0) or FReadyPromises[High(FReadyPromises)].IsResolved then
+      FReadyPromises := FReadyPromises + [TGpPromise<TObject>.Create(True)];
+  end
+  else if Length(FReadyPromises) > 0 then
+    FReadyPromises[High(FReadyPromises)].Resolve(Self);
+end;
+
+procedure TGpCssFontFaceSet.NotifyStylesheetLoading;
+begin
+  if Length(FStyleFaces) > 0 then FireLoadEvent('loading', FStyleFaces);
+end;
+
+procedure TGpCssFontFaceSet.SetStylesheetResult(AIndex: Integer; ALoaded: Boolean);
+begin
+  var Face := FStyleFaces[AIndex];
+  if ALoaded then
+  begin
+    Face.FStatus := 'loaded';
+    Face.GetLoaded.Resolve(Face);
+  end
+  else
+  begin
+    Face.FStatus := 'error';
+    Face.GetLoaded.Reject(TGpError.Create(GpStatusInvalidArgument, 'Font source could not be loaded'));
+  end;
+end;
+
+procedure TGpCssFontFaceSet.FinishStylesheetLoad;
+begin
+  var Loaded, Errors: TArray<TGpCssFontFace>;
+  for var Face in FStyleFaces do
+    if Face.Status = 'loaded' then Loaded := Loaded + [Face]
+    else if Face.Status = 'error' then Errors := Errors + [Face]
+    else Exit;
+  var Ready := GetReady;
+  var Guard := Ready.Cancellation;
+  Ready.Resolve(Self);
+  FireLoadEvent('loadingdone', Loaded);
+  if not Guard.IsCancelled and (Length(Errors) > 0) then FireLoadEvent('loadingerror', Errors);
 end;
 
 class function TGpCssFontFaceSet.FromSheets(const ASheets: TArray<TGpCssStyleSheet>): TGpCssFontFaceSet;
@@ -3618,18 +3697,18 @@ function TGpCssFontFaceSet.GetStatus: string;
 var
   F: TGpCssFontFace;
 begin
-  // FontFaceSetStatus is 'loaded' only when every face is loaded
-  // (an empty set counts as loaded); loading is synchronous here
-  // (FontFace.Load), so any face not yet 'loaded' reports 'loading'.
+  // Preserve the standalone W4 set's status semantics.
   Result := 'loaded';
   for F in FItems do
-    if F.Status <> 'loaded' then
+    if (F.Status = 'loading') or (not F.FStylesheetFace and (F.Status <> 'loaded')) then
       Exit('loading');
 end;
 
 function TGpCssFontFaceSet.GetReady: TGpPromise<TObject>;
 begin
-  Result := TGpPromise<TObject>.Resolved(nil);
+  if Length(FReadyPromises) = 0 then
+    FReadyPromises := [TGpPromise<TObject>.Resolved(Self)];
+  Result := FReadyPromises[High(FReadyPromises)];
 end;
 
 procedure TGpCssFontFaceSet.SetOnLoading(const AValue: TGpEventHandler);
@@ -3714,7 +3793,7 @@ begin
     ACallback(F, F, Self);
 end;
 
-function TGpCssFontFaceSet.MatchingFaces(const AFont: string): TArray<TGpCssFontFace>;
+function TGpCssFontFaceSet.MatchingFaces(const AFont, AText: string): TArray<TGpCssFontFace>;
 var
   Haystack, Fam: string;
   F: TGpCssFontFace;
@@ -3724,7 +3803,8 @@ begin
   for F in FItems do
   begin
     Fam := AsciiLower(Trim(UnquoteCssString(F.Family)));
-    if (Fam <> '') and (Pos(Fam, Haystack) > 0) then
+    if (Fam <> '') and (Pos(Fam, Haystack) > 0) and
+      TGpCssUnicodeRange.Parse(F.UnicodeRange).MatchesText(AText, False) then
     begin
       SetLength(Result, System.Length(Result) + 1);
       Result[High(Result)] := F;
@@ -3755,7 +3835,38 @@ var
   P: TGpPromise<TGpCssFontFace>;
   AnyError: Boolean;
 begin
-  Matched := MatchingFaces(AFont);
+  Matched := MatchingFaces(AFont, AText);
+  for var Face in Matched do
+    if Face.FStylesheetFace then
+    begin
+      var Promise := TGpPromise<TArray<TGpCssFontFace>>.Create(True);
+      var Cancellation := Promise.Cancellation;
+      var Remaining := Length(Matched);
+      var CompleteFace: TGpPromise<TGpCssFontFace>.TContinuation :=
+        procedure(const AResult: TGpResult<TGpCssFontFace, TGpError>)
+        begin
+          if Cancellation.IsCancelled then Exit;
+          if AResult.IsError then
+            Promise.Reject(AResult.Error)
+          else
+          begin
+            Dec(Remaining);
+            if Remaining = 0 then Promise.Resolve(Matched);
+          end;
+        end;
+      for var Match in Matched do
+      begin
+        var Loaded := Match.Load;
+        if not Match.FStylesheetFace and Loaded.IsRejected then
+        begin
+          Promise.Reject(Loaded.Result.Error);
+          Loaded.Free;
+        end
+        else
+          Loaded.&Then(CompleteFace);
+      end;
+      Exit(Promise);
+    end;
   AnyError := False;
   for F in Matched do
   begin
@@ -3763,7 +3874,7 @@ begin
     if F.Status = 'error' then
     begin
       AnyError := True;
-      P.Free; // rejected promise created by Load; loaded promises are face-owned
+      if not F.FStylesheetFace then P.Free;
     end;
   end;
   if System.Length(Matched) > 0 then
@@ -3781,7 +3892,7 @@ var
   Matched: TArray<TGpCssFontFace>;
   F: TGpCssFontFace;
 begin
-  Matched := MatchingFaces(AFont);
+  Matched := MatchingFaces(AFont, AText);
   Result := System.Length(Matched) > 0;
   if not Result then
     Exit;
@@ -5007,6 +5118,60 @@ begin
   Inc(I);
   SkipWhitespace;
   Result := Kind = gpCssEof;
+end;
+
+class function TGpCssUnicodeRange.Parse(const ARange: string): TGpCssUnicodeRange;
+begin
+  Result := Default(TGpCssUnicodeRange);
+  if (ARange = '') or SameText(ARange, 'U+0-10FFFF') then Exit;
+  for var Token in ARange.Split([',']) do
+  begin
+    var Value := UpperCase(Trim(Token));
+    if not Value.StartsWith('U+') then Continue;
+    Delete(Value, 1, 2);
+    var Parts := Value.Split(['-']);
+    var First, Last: Integer;
+    if (Length(Parts) = 1) and (Length(Value) <= 6) then
+    begin
+      if not TryStrToInt('$' + StringReplace(Value, '?', '0', [rfReplaceAll]), First) or
+        not TryStrToInt('$' + StringReplace(Value, '?', 'F', [rfReplaceAll]), Last) then Continue;
+    end
+    else if Length(Parts) = 2 then
+    begin
+      if (Length(Parts[0]) > 6) or (Length(Parts[1]) > 6) or
+        not TryStrToInt('$' + Parts[0], First) or not TryStrToInt('$' + Parts[1], Last) then Continue;
+    end
+    else
+      Continue;
+    if (First >= 0) and (First <= Last) and (First <= $10FFFF) then
+      Result.FRanges := Result.FRanges + [TPair<Cardinal, Cardinal>.Create(First, Last)];
+  end;
+end;
+
+function TGpCssUnicodeRange.MatchesText(const AText: string; ARequireAll: Boolean): Boolean;
+begin
+  if (Length(FRanges) = 0) or (AText = '') then Exit(True);
+  var I := 1;
+  while I <= Length(AText) do
+  begin
+    var Code := Cardinal(Ord(AText[I]));
+    Inc(I);
+    if (Code >= $D800) and (Code <= $DBFF) and (I <= Length(AText)) and
+      (Ord(AText[I]) >= $DC00) and (Ord(AText[I]) <= $DFFF) then
+    begin
+      Code := $10000 + (Code - $D800) * $400 + Cardinal(Ord(AText[I]) - $DC00);
+      Inc(I);
+    end;
+    var Found := False;
+    for var Span in FRanges do
+      if (Code >= Span.Key) and (Code <= Span.Value) then
+      begin
+        Found := True;
+        Break;
+      end;
+    if Found <> ARequireAll then Exit(Found);
+  end;
+  Result := ARequireAll;
 end;
 
 function FindNamespace(const ANamespaces: TArray<TGpCssNamespace>; const APrefix: string;

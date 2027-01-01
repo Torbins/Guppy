@@ -7,7 +7,9 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$HarfBuzzDll,
   [string]$OutDir = (Join-Path ([IO.Path]::GetTempPath()) ('Guppy-hb-b31-' + [Guid]::NewGuid().ToString('N'))),
-  [string]$FontFixture
+  [string]$FontFixture,
+  [string]$WoffFixture,
+  [string]$Woff2Fixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +17,8 @@ $dll = (Resolve-Path -LiteralPath $HarfBuzzDll).Path
 if ($FontFixture) {
   $FontFixture = (Resolve-Path -LiteralPath $FontFixture).Path
 }
+if ($WoffFixture) { $WoffFixture = (Resolve-Path -LiteralPath $WoffFixture).Path }
+if ($Woff2Fixture) { $Woff2Fixture = (Resolve-Path -LiteralPath $Woff2Fixture).Path }
 New-Item -ItemType Directory -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $run = Join-Path $OutDir 'run'
@@ -60,6 +64,8 @@ foreach ($scenario in 'harfbuzz', 'missing', 'incompatible') {
     Invoke-BrowserCase $exe @('--b31', $scenario) "B3.1 $scenario PASS" "$exe.log"
     if ($scenario -eq 'harfbuzz' -and $FontFixture) {
       Invoke-BrowserCase $exe @('--b32', "`"$FontFixture`"") 'B3.2 PASS' "$exe.b32.log"
+      Invoke-BrowserCase $exe @('--b34', "`"$FontFixture`"", "`"$WoffFixture`"", "`"$Woff2Fixture`"") `
+        'B3.4 PASS' "$exe.b34.log"
     }
   }
 }

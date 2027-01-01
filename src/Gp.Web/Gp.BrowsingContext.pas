@@ -289,6 +289,7 @@ type
     function FrameViewport(AWidth, AHeight: Double): TGpViewport;
     procedure RefreshSvgResources(ADocument: TGpDocument);
     function LoadStyleFont(ADocument: TGpDocument; const AUrl: string): TBytes;
+    function StyleFontFetcher(ADocument: TGpDocument): TGpViewportFontFetch;
     property OnFrameChange: TGpFrameChangeEvent read FOnFrameChange write FOnFrameChange;
     function OriginString: string;
     { True when both origins are non-opaque and equal; opaque origins are
@@ -744,7 +745,7 @@ begin
   begin
     FFrameViewport := TGpViewport.Create(AWidth, AHeight, Top.FPositionedFontOverride, Top.FOpenFont);
     FFrameViewport.BeforeLayout := RefreshSvgResources;
-    FFrameViewport.LoadFont := LoadStyleFont;
+    FFrameViewport.FetchFont := StyleFontFetcher;
     GetWindow.Viewport := FFrameViewport;
     FFrameViewport.AttachToDocument(GetDocument, True);
   end
@@ -1131,25 +1132,25 @@ begin
 end;
 
 function TGpBrowsingContext.LoadStyleFont(ADocument: TGpDocument; const AUrl: string): TBytes;
-var
-  Url, DocumentUrl: TGpUrl;
+begin
+  var Fetch := StyleFontFetcher(ADocument);
+  if not Assigned(Fetch) then Exit(nil);
+  Result := Fetch(AUrl, nil);
+end;
 
-  function Allowed(const ATarget: TGpUrl): Boolean;
-  begin
-    if ATarget.IsData then Exit(True);
-    if ATarget.SchemeKind = gpUrlSchemeFile then
-      Exit(DocumentUrl.SchemeKind = gpUrlSchemeFile); // the loader still enforces its file roots
-    Result := (ATarget.SchemeKind in [gpUrlSchemeHttp, gpUrlSchemeHttps]) and
-      IsSameOrigin(Origin, ATarget.Origin);
-  end;
-
+function TGpBrowsingContext.StyleFontFetcher(ADocument: TGpDocument): TGpViewportFontFetch;
 begin
   Result := nil;
-  if (ADocument <> GetDocument) or not TGpUrl.TryParse(AUrl, Url) or
-    not TGpUrl.TryParse(ADocument.URL, DocumentUrl) or not Allowed(Url) then Exit;
-  var Loaded := FLoader.Load(AUrl);
-  if Loaded.IsOk and (Loaded.Value.StatusCode div 100 = 2) and Allowed(Loaded.Value.FinalUrl) then
-    Result := Loaded.Value.Body;
+  if ADocument <> GetDocument then Exit;
+  var DocumentUrl: TGpUrl;
+  var AllowFile := TGpUrl.TryParse(ADocument.URL, DocumentUrl) and DocumentUrl.IsFile;
+  var SerializedOrigin := Origin.Serialize;
+  var Loader := FLoader;
+  Result :=
+    function(const AUrl: string; const ACancellation: TGpCancellation): TBytes
+    begin
+      Result := Loader.LoadFont(AUrl, SerializedOrigin, AllowFile, ACancellation);
+    end;
 end;
 
 procedure TGpBrowsingContext.LoadImages(ADocument: TGpDocument; AFetch: TResourceFetch);

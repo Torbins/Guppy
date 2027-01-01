@@ -42,10 +42,11 @@ type
     FResult: TGpResult<T, TGpError>;
     FContinuations: TList<TContinuation>;
     FCancellation: IGpPromiseCancellation;
+    FDeferContinuations: Boolean;
     procedure QueueContinuation(const AContinuation: TContinuation;
       const AResult: TGpResult<T, TGpError>);
   public
-    constructor Create;
+    constructor Create(ADeferContinuations: Boolean = False);
     destructor Destroy; override;
     class function Resolved(const AValue: T): TGpPromise<T>; static;
     class function Rejected(const AError: TGpError): TGpPromise<T>; static;
@@ -94,13 +95,14 @@ begin
   Result := TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0;
 end;
 
-constructor TGpPromise<T>.Create;
+constructor TGpPromise<T>.Create(ADeferContinuations: Boolean);
 begin
   inherited Create;
   FCriticalSection := TCriticalSection.Create;
   FResolved := False;
   FContinuations := TList<TContinuation>.Create;
   FCancellation := TGpPromiseCancellation.Create;
+  FDeferContinuations := ADeferContinuations;
 end;
 
 destructor TGpPromise<T>.Destroy;
@@ -136,7 +138,7 @@ var
   Cancellation: IGpPromiseCancellation;
 begin
   Cancellation := FCancellation;
-  TThread.Queue(nil,
+  var Notify: TThreadProcedure :=
     procedure
     begin
       if Cancellation.IsCancelled then
@@ -145,7 +147,9 @@ begin
         AContinuation(AResult);   // no exception crosses async/UI boundary
       except
       end;
-    end);
+    end;
+  if FDeferContinuations then TThread.ForceQueue(nil, Notify)
+  else TThread.Queue(nil, Notify);
 end;
 
 procedure TGpPromise<T>.Complete(const AResult: TGpResult<T, TGpError>);

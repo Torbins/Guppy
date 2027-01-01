@@ -15,7 +15,7 @@ program GpBrowser53Tests;
 
 uses
   Winapi.Windows, Winapi.D2D1,
-  System.SysUtils, System.Classes, System.IOUtils, System.Math, Vcl.Graphics, Vcl.Direct2D,
+  System.SysUtils, System.Classes, System.IOUtils, System.Math, System.SyncObjs, Vcl.Graphics, Vcl.Direct2D,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
@@ -145,6 +145,9 @@ begin
   Result := TMockSink.Create;
 end;
 
+var
+  FontResponseGate: TEvent;
+
 function TMockSink.Send(const ARequest: TGpRequest;
   const ACancellation: TGpCancellation): TGpResult<TGpResponse, TGpNetError>;
 var
@@ -157,6 +160,32 @@ begin
   Resp.StatusText := 'OK';
   Resp.Url := ARequest.Url;
   Resp.Headers := Default(TGpHeaders);
+  if UrlStr.EndsWith('/webfont.woff') or UrlStr.EndsWith('/webfont.woff2') then
+  begin
+    var Index := 3;
+    if UrlStr.EndsWith('.woff2') then Index := 4;
+    Resp.Body := TFile.ReadAllBytes(ParamStr(Index));
+    Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Resp));
+  end;
+  if UrlStr.EndsWith('/cors-redirect.ttf') then
+  begin
+    Resp.StatusCode := 302;
+    Resp.Headers.Add('Location', 'http://other.test/allowed.ttf');
+    Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Resp));
+  end;
+  if UrlStr.EndsWith('/allowed.ttf') or UrlStr.EndsWith('/blocked.ttf') or
+    UrlStr.EndsWith('/delayed.ttf') or UrlStr.EndsWith('/optional.ttf') then
+  begin
+    if UrlStr.EndsWith('/delayed.ttf') or UrlStr.EndsWith('/optional.ttf') then
+      while FontResponseGate.WaitFor(10) = wrTimeout do
+        if (ACancellation <> nil) and ACancellation.IsCancelled then
+          Exit(TGpResult<TGpResponse, TGpNetError>.Err(TGpNetError.Create(GpNetCancelled, 'Cancelled')));
+    if UrlStr.EndsWith('/allowed.ttf') and (ARequest.Headers.Get('Origin') = 'http://example.test') and
+      (ARequest.Headers.Get('Cookie') = '') then
+      Resp.Headers.Add('Access-Control-Allow-Origin', 'http://example.test');
+    Resp.Body := TFile.ReadAllBytes(ParamStr(2));
+    Exit(TGpResult<TGpResponse, TGpNetError>.Ok(Resp));
+  end;
   if UrlStr.EndsWith('/assets/test-font.ttf') or UrlStr.EndsWith('/assets/nested/import-font.ttf') then
   begin
     Resp.Headers.Add('Content-Type', 'font/ttf');
@@ -504,6 +533,14 @@ begin
     end);
 end;
 
+procedure AwaitFonts(ADocument: TGpDocument);
+begin
+  var Ready := TGpCssFontFaceSet(ADocument.Fonts).Ready;
+  var Deadline := GetTickCount64 + 5000;
+  while not Ready.IsResolved and (GetTickCount64 < Deadline) do CheckSynchronize(10);
+  Check(Ready.IsResolved, 'document fonts reached readiness');
+end;
+
 procedure CheckStylesheetFonts;
 const
   Markup = '<body style="font:30px Fixture, Arial"><span>ffi</span>';
@@ -526,15 +563,18 @@ begin
     Check(Browser.LoadHTML(Markup, BaseUrl), 'load before font registration');
     var Original := FixtureText(Browser.BuildDisplayList);
     Browser.InsertCSS('@font-face { font-family: Fixture; src: url(/assets/test-font.ttf); }');
+    AwaitFonts(Browser.Document);
     var Loaded := FixtureText(Browser.BuildDisplayList);
     Check(Original.PositionedRun.Face <> Loaded.PositionedRun.Face, 'stylesheet font load updates the face');
     Check(Abs(Original.Rect.Width - Loaded.Rect.Width) > 0.1, 'stylesheet font load updates layout geometry');
     Check(Browser.LoadHTML('<link rel="stylesheet" href="/assets/fonts.css">' + Markup, BaseUrl),
       'load linked stylesheet with relative font URL');
+    AwaitFonts(Browser.Document);
     var Linked := FixtureText(Browser.BuildDisplayList);
     Check(Abs(Linked.Rect.Width - Loaded.Rect.Width) < 0.01, 'relative src resolves against the linked sheet');
     Check(Browser.LoadHTML('<link rel="stylesheet" href="/assets/imports.css">' + Markup, BaseUrl),
       'load imported stylesheet with relative font URL');
+    AwaitFonts(Browser.Document);
     var Imported := FixtureText(Browser.BuildDisplayList);
     Check(Abs(Imported.Rect.Width - Loaded.Rect.Width) < 0.01,
       'imported sheet keeps its own base and tries the next font source');
@@ -545,6 +585,7 @@ begin
     Check(Browser.LoadHTML('<body style="font:30px Fixture, Arial"><style>' +
       '@font-face { font-family: Fixture; src: url(/assets/test-font.ttf); }</style>' +
       'f' + #$03A9 + 'i' + #$DBFF#$DFFF + 'l', BaseUrl), 'load mixed script and missing cluster');
+    AwaitFonts(Browser.Document);
     var Found: set of 0..4 := [];
     for var Item in Browser.BuildDisplayList.Items do
       if Item.PositionedRun.Face <> nil then
@@ -563,6 +604,106 @@ begin
   finally
     Browser.Free;
     Loader.Free;
+  end;
+end;
+
+procedure CheckAsyncStylesheetFonts;
+const
+  BaseUrl = 'http://example.test/page.html';
+  Markup = '<style>body { font:30px Fixture, Arial }' +
+    '@font-face { font-family:Fixture; src:url(/delayed.ttf); unicode-range:U+66; font-display:swap }' +
+    '@font-face { font-family:Fixture; src:url(/cors-redirect.ttf); unicode-range:U+69; font-display:swap }' +
+    '@font-face { font-family:Fixture; src:url(http://other.test/blocked.ttf); unicode-range:U+6C; font-display:swap }' +
+    '@font-face { font-family:Malformed; src:url(/invalid.ttf) }' +
+    '@font-face { font-family:Optional; src:url(/optional.ttf); font-display:optional }' +
+    '</style><body>fil<span style="font-family:Optional,Arial">ffi</span>' +
+    '<script>document.fonts.ready.then(function(set) {' +
+    'document.body.setAttribute("data-ready", set === document.fonts ? set.status : "wrong-set"); });' +
+    'document.fonts.load("30px Fixture", "fi").then(function(faces) {' +
+    'document.body.setAttribute("data-fonts", String(faces.length)); });</script>';
+begin
+  FontResponseGate := TEvent.Create(nil, True, False, '');
+  var Loader := TGpLoader.Create(MockFactory);
+  var Browser := TGpBrowser.Create(Loader, 300, 100);
+  try
+    Check(Browser.LoadHTML(Markup, BaseUrl), 'font delay does not block document layout');
+    var Fonts := TGpCssFontFaceSet(Browser.Document.Fonts);
+    Check((Fonts.Status = 'loading') and not Fonts.Ready.IsResolved, 'stylesheet fonts keep ready pending');
+    var Subsets := Fonts.Load('30px Fixture', 'fi');
+    var Denied := Fonts.Load('30px Fixture', 'l');
+    var Malformed := Fonts.Load('30px Malformed');
+    try
+      var InitialFace: IGpPositionedFontFace := nil;
+      for var Item in Browser.BuildDisplayList.Items do
+      begin
+        if (Item.PositionedRun.Text = 'fil') then InitialFace := Item.PositionedRun.Face;
+        Check(Item.PositionedRun.Text <> 'ffi', 'optional blocks ink during its short block period');
+      end;
+      Check(InitialFace <> nil, 'swap paints fallback while fetch is pending');
+      var UntilTick := GetTickCount64 + 150;
+      while GetTickCount64 < UntilTick do CheckSynchronize(10);
+      var Visible := False;
+      for var Item in Browser.BuildDisplayList.Items do
+        Visible := Visible or (Item.PositionedRun.Text = 'ffi');
+      Check(Visible, 'optional paints fallback after the block period while fetch is pending');
+      FontResponseGate.SetEvent;
+      AwaitFonts(Browser.Document);
+      UntilTick := GetTickCount64 + 5000;
+      while not (Subsets.IsResolved and Denied.IsResolved and Malformed.IsResolved) and
+        (GetTickCount64 < UntilTick) do CheckSynchronize(10);
+      Check((Fonts.Status = 'loaded') and Fonts.Check('30px Fixture', 'fi'), 'ready follows successful relayout');
+      Check(Subsets.Result.IsOk and (Length(Subsets.Result.Value) = 2), 'load resolves matching subsets');
+      Check(Denied.IsRejected and Malformed.IsRejected, 'CORS and malformed fonts reject');
+      var Body := Browser.Document.Body;
+      while ((Body.GetAttributeOrDefault('data-ready', '') = '') or
+        (Body.GetAttributeOrDefault('data-fonts', '') = '')) and
+        (GetTickCount64 < UntilTick) do CheckSynchronize(10);
+      Check((Body.GetAttributeOrDefault('data-ready', '') = 'loaded') and
+        (Body.GetAttributeOrDefault('data-fonts', '') = '2'), 'JavaScript ready and load promises settle: ' +
+        Body.GetAttributeOrDefault('data-ready', '(missing)') + ', ' + Body.GetAttributeOrDefault('data-fonts', '(missing)'));
+      var SubsetFaces: array[0..1] of IGpPositionedFontFace;
+      var FallbackL, OptionalFallback: Boolean;
+      FallbackL := False;
+      OptionalFallback := False;
+      for var Item in Browser.BuildDisplayList.Items do
+      begin
+        var Run := Item.PositionedRun;
+        var Text := Copy(Run.Text, Run.TextStart + 1, Run.TextLength);
+        if Text = 'f' then SubsetFaces[0] := Run.Face;
+        if Text = 'i' then SubsetFaces[1] := Run.Face;
+        if Text = 'l' then FallbackL := Run.Face = InitialFace;
+        if Text = 'ffi' then OptionalFallback := Run.Face = InitialFace;
+      end;
+      Check((SubsetFaces[0] <> nil) and (SubsetFaces[1] <> nil) and
+        (SubsetFaces[0] <> SubsetFaces[1]) and (SubsetFaces[0] <> InitialFace) and
+        (SubsetFaces[1] <> InitialFace) and FallbackL, 'distinct range faces and blocked font fallback');
+      Check(OptionalFallback, 'optional keeps fallback after its block period');
+    finally
+      Subsets.Free;
+      Denied.Free;
+      Malformed.Free;
+    end;
+    for var I := 3 to 4 do
+      if ParamStr(I) <> '' then
+      begin
+        var Extension := 'woff';
+        if I = 4 then Extension := 'woff2';
+        Check(Browser.LoadHTML('<style>@font-face { font-family: Web; src:url(/webfont.' +
+          Extension + ') }</style><p style="font-family:Web,Arial">A</p>', BaseUrl), Extension + ' page');
+        AwaitFonts(Browser.Document);
+        Check(TGpCssFontFaceSet(Browser.Document.Fonts).Check('30px Web', 'A'), Extension + ' stylesheet decoded');
+      end;
+    FontResponseGate.ResetEvent;
+    Check(Browser.LoadHTML('<style>@font-face { font-family: Pending; src:url(/delayed.ttf) }</style>' +
+      '<p style="font-family:Pending">A</p>', BaseUrl), 'start a font load before navigation');
+    Check(Browser.LoadHTML('<p>new document</p>', BaseUrl), 'navigation cancels pending stylesheet fonts');
+    Check(TGpCssFontFaceSet(Browser.Document.Fonts).Size = 0, 'cancelled font cannot enter the new document');
+    Writeln('B3.4 PASS');
+  finally
+    FontResponseGate.SetEvent;
+    Browser.Free;
+    Loader.Free;
+    FreeAndNil(FontResponseGate);
   end;
 end;
 
@@ -1259,6 +1400,11 @@ begin
   if ParamStr(1) = '--b32' then
   begin
     CheckStylesheetFonts;
+    Exit;
+  end;
+  if ParamStr(1) = '--b34' then
+  begin
+    CheckAsyncStylesheetFonts;
     Exit;
   end;
   if ParamStr(1) = '--b31' then

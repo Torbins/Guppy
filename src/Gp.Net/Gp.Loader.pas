@@ -130,7 +130,7 @@ type
     function CreateClient: TGpHttpClient;
     function LoadOne(const AUrl: string; const ACancellation: TGpCancellation;
       const AClient: TGpHttpClient; const AOnChunk: TGpLoadChunkProc = nil;
-      const AChunkSize: Integer = 0): TGpLoadResult;
+      const AChunkSize: Integer = 0; const ACorsOrigin: string = ''): TGpLoadResult;
     function LoadFile(const AUrl: TGpUrl; const ACancellation: TGpCancellation;
       const AOnChunk: TGpLoadChunkProc = nil; const AChunkSize: Integer = 0): TGpLoadResult;
     function LoadBlob(const AUrl: string; const ARequested: TGpUrl): TGpLoadResult;
@@ -145,6 +145,8 @@ type
     destructor Destroy; override;
     { Synchronous load. ACancellation is not owned. }
     function Load(const AUrl: string; const ACancellation: TGpCancellation = nil): TGpLoadResult;
+    function LoadFont(const AUrl, AOrigin: string; AAllowFile: Boolean;
+      const ACancellation: TGpCancellation): TBytes;
     { Load with chunk delivery: AOnChunk (if assigned) receives the body
       in order, in slices of AChunkSize bytes (<=0 = transport slices as
       they arrive), before the result is returned. file: bodies are read
@@ -1325,7 +1327,7 @@ end;
 function TGpLoader.LoadOne(const AUrl: string;
   const ACancellation: TGpCancellation;
   const AClient: TGpHttpClient; const AOnChunk: TGpLoadChunkProc;
-  const AChunkSize: Integer): TGpLoadResult;
+  const AChunkSize: Integer; const ACorsOrigin: string): TGpLoadResult;
 var
   Url: TGpUrl;
   Source: TGpResourceSource;
@@ -1387,6 +1389,7 @@ begin
 
   Request := TGpRequest.GetUrl(Url);
   Request.TimeoutMs := FTimeoutMs;
+  Request.CorsOrigin := ACorsOrigin;
   if Assigned(AOnChunk) then
   begin
     { Streaming delivery through an inner cancellation token: the size
@@ -1477,6 +1480,23 @@ begin
   Client := CreateClient;
   try
     Result := LoadOne(AUrl, ACancellation, Client);
+  finally
+    Client.Free;
+  end;
+end;
+
+function TGpLoader.LoadFont(const AUrl, AOrigin: string; AAllowFile: Boolean;
+  const ACancellation: TGpCancellation): TBytes;
+begin
+  Result := nil;
+  var Url: TGpUrl;
+  if not TGpUrl.TryParse(AUrl, Url) or (Url.UserInfo <> '') or
+    not (Url.IsData or Url.IsHttp or Url.IsHttps or (AAllowFile and Url.IsFile)) then Exit;
+  var Client := CreateClient;
+  try
+    var Loaded := LoadOne(AUrl, ACancellation, Client, nil, 0, AOrigin);
+    if Loaded.IsOk and (Loaded.Value.StatusCode div 100 = 2) then
+      Result := Loaded.Value.Body;
   finally
     Client.Free;
   end;

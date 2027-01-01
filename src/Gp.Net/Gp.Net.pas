@@ -82,6 +82,8 @@ type
     Body: TBytes;
     TimeoutMs: Integer;    // 0 = sink default
     Cancellation: TGpCancellation;  // not owned; caller keeps it alive during Send
+    CorsOrigin: string; // empty for ordinary requests; serialized origin for font fetches
+    OmitCookies: Boolean;
     class function Get(const AUrl: string): TGpRequest; static; inline;
     class function GetUrl(const AUrl: TGpUrl): TGpRequest; static; inline;
   end;
@@ -747,6 +749,8 @@ var
   NewUrl: TGpUrl;
   Req: TGpRequest;
   IsRedirect: Boolean;
+  CorsOrigin: string;
+  CorsTainted: Boolean;
 begin
   Result := Default(TGpResult<TGpResponse, TGpNetError>);
   if not ARequest.Url.IsValid then
@@ -759,6 +763,8 @@ begin
   Headers := ARequest.Headers;
   Cancellation := ARequest.Cancellation;
   Redirects := 0;
+  CorsOrigin := ARequest.CorsOrigin;
+  CorsTainted := False;
 
   while True do
   begin
@@ -774,6 +780,17 @@ begin
     Req.Body := Body;
     Req.TimeoutMs := ARequest.TimeoutMs;
     Req.Cancellation := Cancellation;
+    Req.OmitCookies := ARequest.OmitCookies;
+    if (CorsOrigin <> '') and not Url.IsData then
+    begin
+      if not (Url.IsHttp or Url.IsHttps) then
+        Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetUnsupportedScheme, 'Disallowed font redirect')));
+      CorsTainted := CorsTainted or (Url.Origin.Serialize <> CorsOrigin);
+      Req.OmitCookies := CorsTainted;
+      Req.Headers.Add('Origin', CorsOrigin);
+      Req.Headers.Add('Cache-Control', 'no-store');
+    end;
 
     if Url.IsData then
       Resp := SendData(Url, AOnChunk)
@@ -788,6 +805,14 @@ begin
 
     if not Resp.IsOk then
       Exit(Resp);
+    if CorsTainted then
+    begin
+      var Allowed := Resp.Value.Headers.GetAll('Access-Control-Allow-Origin');
+      if (Length(Allowed) <> 1) or
+        ((Trim(Allowed[0]) <> '*') and (Trim(Allowed[0]) <> CorsOrigin)) then
+        Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+          TGpNetError.Create(GpNetConnectionFailed, 'Font response blocked by CORS')));
+    end;
     if (Cancellation <> nil) and Cancellation.IsCancelled then
       Exit(TGpResult<TGpResponse, TGpNetError>.Err(
         TGpNetError.Create(GpNetCancelled, 'Request cancelled')));
@@ -805,6 +830,14 @@ begin
         Break;
       if not NewUrl.IsValid then
         Break;
+      if CorsOrigin <> '' then
+      begin
+        if not (NewUrl.IsHttp or NewUrl.IsHttps) or (NewUrl.UserInfo <> '') then
+          Exit(TGpResult<TGpResponse, TGpNetError>.Err(
+            TGpNetError.Create(GpNetUnsupportedScheme, 'Disallowed font redirect')));
+        if CorsTainted and (Url.Origin.Serialize <> NewUrl.Origin.Serialize) then
+          CorsOrigin := 'null';
+      end;
       if Redirects >= FMaxRedirects then
         Exit(TGpResult<TGpResponse, TGpNetError>.Err(
           TGpNetError.Create(GpNetTooManyRedirects, 'Too many redirects')));
@@ -967,7 +1000,7 @@ begin
     end;
   end;
   { Attach cookies from the jar. }
-  if FCookieJar.Get(Req.Url) <> '' then
+  if not Req.OmitCookies and (FCookieJar.Get(Req.Url) <> '') then
     Req.Headers.Add('Cookie', FCookieJar.Get(Req.Url));
 
   if Assigned(AOnChunk) and Supports(FSink, IGpHttpStreamSink, StreamSink) then
@@ -1013,7 +1046,8 @@ begin
   end;
 
   { Store Set-Cookie cookies from the response. }
-  StoreSetCookies(Result.Value);
+  if not Req.OmitCookies then
+    StoreSetCookies(Result.Value);
   { Cache only plain, variant-free GET 200 responses: no Authorization
     request, no Vary / Set-Cookie / no-store response, no no-store request. }
   if (Req.Method = hmGet) and (Result.Value.StatusCode = 200) and

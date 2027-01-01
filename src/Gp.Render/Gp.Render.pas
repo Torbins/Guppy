@@ -1019,6 +1019,7 @@ begin
       else if FragmentSelected(ABox, Frag, SelRange) then
         AppendStamped(AOut, TGpRenderItem.CreateSelection(Frag.Rect, '#b3d7ff'),
           ATotal, AHasTotal, nil);
+      if Frag.FontBlocked then Continue;
       var Rect := Frag.Rect;
       var Matrix := ATotal;
       var HasMatrix := AHasTotal;

@@ -260,7 +260,7 @@ begin
   FHost.InstallOn(FContext);
   FViewport := TGpViewport.Create(AWidthCss, AHeightCss, Fonts, OpenFont);
   FViewport.BeforeLayout := FContext.RefreshSvgResources;
-  FViewport.LoadFont := FContext.LoadStyleFont;
+  FViewport.FetchFont := FContext.StyleFontFetcher;
   FViewport.OnScroll := RequestRepaint;
   FContext.OnDocumentChange := FollowDocument;
   FContext.OnFrameChange := FrameChanged;

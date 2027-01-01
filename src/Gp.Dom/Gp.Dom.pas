@@ -1822,6 +1822,7 @@ type
     // (Gp.Css), lazily created and seeded from @font-face rules in the
     // document's sheets; same instance on every access (document-owned).
     property Fonts: TObject read GetFonts;
+    procedure EnsureLayout;
     // Computed style for AElement via Gp.Style over this document's
     // sheets (29.e); APseudo (31.b) accepts '::before' / ':before' /
     // 'before' (case-insensitive) and returns that pseudo-element's style.
@@ -10277,6 +10278,11 @@ begin
           SignalSlot(Slot);
         end;
       end;
+end;
+
+procedure TGpDocument.EnsureLayout;
+begin
+  if Assigned(FEnsureLayout) then FEnsureLayout();
 end;
 
 function GpSvgHref(const AElement: TGpElement): string;

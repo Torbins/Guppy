@@ -159,3 +159,20 @@ transformed caret hits and collapsed whitespace with explicit GDI.
 Verified with HarfBuzz 12.3.2 in all three Win64 allocator modes. The SVG
 reftests, viewport tests, and B3.1/B3.2 browser checks also passed.
 The standard Win64 suite passed 526/526 checks, including all four package builds.
+
+## B3.4 asynchronous stylesheet fonts
+
+The [B3.1 browser command](#b31-browser-default) also runs the B3.4 integration
+case when `-FontFixture` is supplied. To include real WOFF and WOFF2 decoding,
+pass `-WoffFixture` and `-Woff2Fixture`. The optional Firefox source tree has
+fixtures at `testing/web-platform/tests/css/css-writing-modes/support/DejaVuSerif-webfont.woff`
+and `testing/web-platform/tests/css/WOFF2/support/valid-001.woff2`.
+
+`B3.4 PASS` exercises a delayed fetch with `swap` and `optional`, font readiness
+and relayout, JavaScript `document.fonts` promises, two Unicode subsets of the
+same family, malformed and cross-origin responses, a CORS-approved redirect,
+and navigation during a pending load.
+
+Verified with HarfBuzz 12.3.2 and both WOFF fixtures in all three Win64
+allocator modes. The standard Win64 suite passed 526/526 checks, including
+all four package builds.

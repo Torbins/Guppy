@@ -38,6 +38,7 @@ uses
   System.Classes,
   System.SysUtils,
   Gp.Css,
+  Gp.Task,
   Gp.Dom,
   Gp.Js.GC,
   Gp.Js.Realm,
@@ -316,6 +317,12 @@ type
     FConsoleObj: IGpJsObject;
     FCustomDefs: TDictionary<string, TGpJsValue>;
     FWhenDefined: TArray<TWhenDefinedRec>;
+    FFontSetObj: IGpJsObject;
+    FFontReady: TGpPromise<TObject>;
+    FJsFontReady: TGpJsPromise;
+    FPendingFontLoads: TObjectList<TGpPromise<TArray<TGpCssFontFace>>>;
+    FJsFontLoads: TArray<TGpJsPromise>;
+    FFontCallbacks: IGpPromiseCancellation;
     FNodeProto: IGpJsObject;
     FElementProto: IGpJsObject;
     FHTMLElementProto: IGpJsObject;
@@ -399,6 +406,8 @@ type
       const AOwned: Boolean): TGpJsValue;
     function WrapClassList(AList: TGpDOMTokenList): TGpJsValue;
     function WrapStyle(ADecl: TGpCSSStyleDeclaration): TGpJsValue;
+    function WrapFontSet(ADocument: TGpDocument): TGpJsValue;
+    function WrapLoadedFont(AFace: TGpCssFontFace): TGpJsValue;
     function WrapEventInternal(AEvent: TGpEvent;
       const AOwned: Boolean; const ADetail: TGpJsValue;
       const AHasDetail: Boolean): TGpJsValue;
@@ -808,6 +817,9 @@ begin
   for WRec in FWhenDefined do
     if WRec.Promise <> nil then
       ATracer.VisitObject(WRec.Promise);
+  if FFontSetObj <> nil then ATracer.VisitValue(TGpJsValue.MakeObject(FFontSetObj));
+  if FJsFontReady <> nil then ATracer.VisitObject(FJsFontReady);
+  for var Promise in FJsFontLoads do ATracer.VisitObject(Promise);
   for K in FCustomDefs.Keys do
     if FCustomDefs.TryGetValue(K, S) then
       ATracer.VisitValue(S);
@@ -848,6 +860,11 @@ begin
   if FDisposed then
     Exit;
   FDisposed := True;
+  if FFontCallbacks <> nil then FFontCallbacks.Cancel;
+  FreeAndNil(FPendingFontLoads);
+  FJsFontLoads := nil;
+  FFontSetObj := nil;
+  FJsFontReady := nil;
   if FDocument <> nil then
     FDocument.SetSlotEventLoop(nil);
   for Rec in FListeners do
@@ -2011,8 +2028,124 @@ begin
     else if N = 'location' then
       AResult := TGpJsValue.MakeObject(FLocationObj)
     else if N = 'activeElement' then
-      AResult := WrapNode(Doc.ActiveElement);
+      AResult := WrapNode(Doc.ActiveElement)
+    else if N = 'fonts' then
+      AResult := WrapFontSet(Doc);
   end;
+end;
+
+function TGpJsDomBindingState.WrapLoadedFont(AFace: TGpCssFontFace): TGpJsValue;
+begin
+  var Obj := NewObj(Builtins.ObjectPrototype);
+  DefData(Obj, 'family', TGpJsValue.MakeString(AFace.Family), False, True, True);
+  DefData(Obj, 'status', TGpJsValue.MakeString(AFace.Status), False, True, True);
+  DefData(Obj, 'unicodeRange', TGpJsValue.MakeString(AFace.UnicodeRange), False, True, True);
+  Result := TGpJsValue.MakeObject(Obj);
+end;
+
+function TGpJsDomBindingState.WrapFontSet(ADocument: TGpDocument): TGpJsValue;
+begin
+  ADocument.EnsureLayout;
+  if FFontSetObj <> nil then Exit(TGpJsValue.MakeObject(FFontSetObj));
+  var Fonts := TGpCssFontFaceSet(ADocument.Fonts);
+  FFontCallbacks := TGpPromiseCancellation.Create;
+  FPendingFontLoads := TObjectList<TGpPromise<TArray<TGpCssFontFace>>>.Create(True);
+  FFontSetObj := NewObj(FEventTargetProto);
+  var Holder := TEventTargetHolder.Create;
+  Holder.Target := Fonts;
+  FFontSetObj.SetInternalData(Holder);
+  GpJsGCBarrierValue(Self, TGpJsValue.MakeObject(FFontSetObj));
+  DefGetter(FFontSetObj, 'status',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>; out AValue: TGpJsValue): Boolean
+    begin
+      AValue := TGpJsValue.MakeString(Fonts.Status);
+      Result := True;
+    end);
+  DefGetter(FFontSetObj, 'size',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>; out AValue: TGpJsValue): Boolean
+    begin
+      AValue := TGpJsValue.MakeNumber(Fonts.Size);
+      Result := True;
+    end);
+  DefGetter(FFontSetObj, 'ready',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>; out AValue: TGpJsValue): Boolean
+    begin
+      ADocument.EnsureLayout;
+      var Ready := Fonts.Ready;
+      if Ready <> FFontReady then
+      begin
+        FFontReady := Ready;
+        var Promise := MakePromise;
+        FJsFontReady := Promise;
+        GpJsGCBarrierObject(Self, Promise);
+        var Guard := FFontCallbacks;
+        var Pending := not Ready.IsResolved;
+        Ready.&Then(
+          procedure(const AResult: TGpResult<TObject, TGpError>)
+          begin
+            if Guard.IsCancelled then Exit;
+            Promise.ResolveValue(TGpJsValue.MakeObject(FFontSetObj));
+            if Pending and (FHeap <> nil) then FHeap.EventLoop.RunMicrotasks;
+          end);
+      end;
+      AValue := TGpJsValue.MakeObject(FJsFontReady);
+      Result := True;
+    end);
+  DefMethod(FFontSetObj, 'check',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>; out AValue: TGpJsValue): Boolean
+    begin
+      var Font, Text: string;
+      Text := ' ';
+      if not StrArg(AArgs, 0, Font) or ((Length(AArgs) > 1) and not StrArg(AArgs, 1, Text)) then Exit(False);
+      ADocument.EnsureLayout;
+      AValue := TGpJsValue.MakeBoolean(Fonts.Check(Font, Text));
+      Result := True;
+    end, 1);
+  DefMethod(FFontSetObj, 'load',
+    function(const AThis: TGpJsValue; const AArgs: TArray<TGpJsValue>; out AValue: TGpJsValue): Boolean
+    begin
+      var Font, Text: string;
+      Text := ' ';
+      if not StrArg(AArgs, 0, Font) or ((Length(AArgs) > 1) and not StrArg(AArgs, 1, Text)) then Exit(False);
+      ADocument.EnsureLayout;
+      var Load := Fonts.Load(Font, Text);
+      FPendingFontLoads.Add(Load);
+      var Promise := MakePromise;
+      FJsFontLoads := FJsFontLoads + [Promise];
+      GpJsGCBarrierObject(Self, Promise);
+      AValue := TGpJsValue.MakeObject(Promise);
+      var Guard := FFontCallbacks;
+      var Pending := not Load.IsResolved;
+      Load.&Then(
+        procedure(const AResult: TGpResult<TArray<TGpCssFontFace>, TGpError>)
+        begin
+          if Guard.IsCancelled then Exit;
+          if AResult.IsOk then
+          begin
+            var Faces: TArray<TGpJsValue>;
+            for var Face in AResult.Value do Faces := Faces + [WrapLoadedFont(Face)];
+            Promise.ResolveValue(ArrayOf(Faces));
+          end
+          else
+          begin
+            var Error: TGpJsValue;
+            if not MakeNamedError('NetworkError', AResult.Error.Message, Error) then
+              Error := TGpJsValue.MakeString(AResult.Error.Message);
+            Promise.RejectValue(Error);
+          end;
+          for var I := High(FJsFontLoads) downto 0 do
+            if FJsFontLoads[I] = Promise then
+            begin
+              FJsFontLoads[I] := FJsFontLoads[High(FJsFontLoads)];
+              SetLength(FJsFontLoads, Length(FJsFontLoads) - 1);
+              Break;
+            end;
+          FPendingFontLoads.Remove(Load);
+          if Pending and (FHeap <> nil) then FHeap.EventLoop.RunMicrotasks;
+        end);
+      Result := True;
+    end, 1);
+  Result := TGpJsValue.MakeObject(FFontSetObj);
 end;
 
 function TGpJsDomBindingState.DocumentSetterFor(const AProp: string): TGpJsNativeFunc;
@@ -3500,7 +3633,7 @@ begin
     'domain', 'readyState', 'characterSet', 'contentType',
     'compatMode', 'doctype', 'referrer', 'lastModified', 'images',
     'links', 'forms', 'scripts', 'anchors', 'defaultView', 'location',
-    'activeElement'] do
+    'activeElement', 'fonts'] do
     DefGetter(FDocumentProto, Name, DocumentGetterFor(Name));
   for Name in ['title', 'cookie', 'body'] do
     DefGetterSetter(FDocumentProto, Name, DocumentGetterFor(Name),

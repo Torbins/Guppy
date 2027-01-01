@@ -16,6 +16,7 @@ type
   end;
 
   TGpWinFontFiles = record
+    class function DecodeWebFont(const ABytes: TBytes): TBytes; static;
     class function ResolveInstalled(const AFamily: string; AWeight: DWRITE_FONT_WEIGHT;
       AStretch: DWRITE_FONT_STRETCH; AStyle: DWRITE_FONT_STYLE):
       TGpResult<TGpFontFileData, TGpError>; static;
@@ -30,6 +31,51 @@ uses
 
 type
   TFontFileResult = TGpResult<TGpFontFileData, TGpError>;
+  TGpUnpackFontFile = function(AFactory: Pointer; AContainer: Cardinal; AData: Pointer;
+    ASize: Cardinal; out AStream: IDWriteFontFileStream): HRESULT; stdcall;
+  TGpDWriteFactory5Slots = array[0..47] of Pointer;
+  PGpDWriteFactory5Slots = ^TGpDWriteFactory5Slots;
+
+class function TGpWinFontFiles.DecodeWebFont(const ABytes: TBytes): TBytes;
+const
+  Factory5: TGUID = '{958DB99A-BE2A-4F09-AF7D-65189803D1D3}';
+  MaxDecodedSize = 64 * 1024 * 1024;
+begin
+  Result := nil;
+  if Length(ABytes) < 4 then Exit;
+  var Container: Cardinal;
+  if (ABytes[0] = Ord('w')) and (ABytes[1] = Ord('O')) and (ABytes[2] = Ord('F')) then
+    case ABytes[3] of
+      Ord('F'): Container := 1;
+      Ord('2'): Container := 2;
+    else Exit;
+    end
+  else
+    Exit(ABytes);
+  if Length(ABytes) < 20 then Exit;
+  var Expanded := (Cardinal(ABytes[16]) shl 24) or (Cardinal(ABytes[17]) shl 16) or
+    (Cardinal(ABytes[18]) shl 8) or ABytes[19];
+  if (Expanded = 0) or (Expanded > MaxDecodedSize) then Exit;
+  var Factory: IUnknown;
+  if Failed(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, Factory5, Factory)) then Exit;
+  // Delphi's DirectWrite headers stop before IDWriteFactory5::UnpackFontFile.
+  var Slots := PGpDWriteFactory5Slots(PPointer(Pointer(Factory))^);
+  var Unpack: TGpUnpackFontFile;
+  Pointer(Unpack) := Slots^[47];
+  var Stream: IDWriteFontFileStream;
+  if Failed(Unpack(Pointer(Factory), Container, @ABytes[0], Length(ABytes), Stream)) or
+    (Stream = nil) then Exit;
+  var Size: UInt64 := 0;
+  if Failed(Stream.GetFileSize(Size)) or (Size = 0) or (Size > MaxDecodedSize) then Exit;
+  var Fragment, Context: Pointer;
+  if Failed(Stream.ReadFileFragment(Fragment, 0, Size, Context)) then Exit;
+  try
+    SetLength(Result, Integer(Size));
+    Move(Fragment^, Result[0], Integer(Size));
+  finally
+    Stream.ReleaseFileFragment(Context);
+  end;
+end;
 
 function FontFileError(AStatus: HRESULT; const AMessage: string): TFontFileResult;
 begin

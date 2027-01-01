@@ -30,8 +30,8 @@ unit Gp.Viewport;
 interface
 
 uses
-  System.SysUtils, System.Math, System.Generics.Collections,
-  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry, Gp.Collections, Gp.Text;
+  System.SysUtils, System.Classes, System.Math, System.Generics.Collections,
+  Gp.Base, Gp.Types, Gp.Dom, Gp.Css, Gp.Layout, Gp.Events, Gp.Geometry, Gp.Collections, Gp.Text, Gp.Task;
 
 const
   GpViewportUnitVersion = 1;
@@ -58,7 +58,10 @@ type
 
   TGpViewportScrollEvent = procedure of object;
   TGpViewportBeforeLayoutEvent = procedure(ADocument: TGpDocument) of object;
+  TGpViewportFontFetch = reference to function(const AUrl: string;
+    const ACancellation: TGpCancellation): TBytes;
   TGpViewportFontLoad = function(ADocument: TGpDocument; const AUrl: string): TBytes of object;
+  TGpViewportFontFetchFactory = function(ADocument: TGpDocument): TGpViewportFontFetch of object;
 
   TGpViewport = class
   strict private
@@ -79,7 +82,12 @@ type
       FPositionedFontOverride: TGpPositionedFontOverride;
       FOpenFont: TGpMemoryFontOpener;
       FLoadFont: TGpViewportFontLoad;
+      FFetchFont: TGpViewportFontFetchFactory;
       FStyleFonts: TGpFontDatabase;
+      FFontWorker: TThread;
+      FFontTimer: TThread;
+      FRetiredFontWorkers: TArray<TThread>;
+      FFontStart: UInt64;
       FStyleFontSheets: TArray<TGpCssStyleSheet>;
       FStyleFontSerial: UInt64;
       FStyleFontBase: string;
@@ -108,6 +116,13 @@ type
       const ABlockedBy: TArray<TGpBox> = nil; ATextOffset: PInteger = nil): TGpBox;
     function TextOffsetFromPoint(AX, AY: Double; out AOffset: Integer): TGpNode;
     procedure RefreshStyleFonts(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext);
+    procedure StopStyleFonts;
+    procedure ReapStyleFontWorkers(AWait: Boolean);
+    procedure ApplyStyleFont(AIndex: Integer; const AUrl: string; const AFace: IGpPositionedTextShaper;
+      AElapsed: UInt64);
+    procedure FinishStyleFonts;
+    procedure NotifyStyleFontsLoading;
+    procedure RefreshFontDisplay;
     function LayoutFontOverride: TGpPositionedFontOverride;
     function UnionRectFor(AElement: TGpElement; const AScroll: TGpScroll; out AFound: Boolean): TGpRectF;
   public
@@ -159,6 +174,7 @@ type
     property Document: TGpDocument read FDocument;
     property BeforeLayout: TGpViewportBeforeLayoutEvent read FBeforeLayout write FBeforeLayout;
     property LoadFont: TGpViewportFontLoad read FLoadFont write FLoadFont;
+    property FetchFont: TGpViewportFontFetchFactory read FFetchFont write FFetchFont;
     property RootBox: TGpBox read GetRootBox;
     property OverflowBody: TGpElement read GetOverflowBody;
     property WidthCss: Double read FWidthCss;
@@ -357,7 +373,134 @@ type
 implementation
 
 uses
-  Gp.Svg.Clip, Gp.Url;
+  Winapi.Windows, System.SyncObjs, Gp.Svg.Clip, Gp.Url;
+
+type
+  TGpStyleFontResult = procedure(AIndex: Integer; const AUrl: string;
+    const AFace: IGpPositionedTextShaper; AElapsed: UInt64) of object;
+
+  TGpStyleFontWorker = class(TThread)
+  private
+    procedure Publish(AIndex: Integer; const AUrl: string; const AFace: IGpPositionedTextShaper);
+  public
+    Cancellation: TGpCancellation;
+    Delivery: IGpPromiseCancellation;
+    Fetch: TGpViewportFontFetch;
+    OpenFont: TGpMemoryFontOpener;
+    Sources: TArray<TArray<string>>;
+    StartedAt: UInt64;
+    Loading, Completed: TThreadMethod;
+    FontResult: TGpStyleFontResult;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Execute; override;
+  end;
+
+  TGpFontDisplayTimer = class(TThread)
+  public
+    Stopped: TEvent;
+    Delivery: IGpPromiseCancellation;
+    Refresh: TThreadMethod;
+    constructor Create(const ARefresh: TThreadMethod);
+    destructor Destroy; override;
+    procedure Execute; override;
+  end;
+
+constructor TGpFontDisplayTimer.Create(const ARefresh: TThreadMethod);
+begin
+  inherited Create(True);
+  Refresh := ARefresh;
+  Delivery := TGpPromiseCancellation.Create;
+  Stopped := TEvent.Create(nil, True, False, '');
+end;
+
+destructor TGpFontDisplayTimer.Destroy;
+begin
+  Delivery.Cancel;
+  Stopped.SetEvent;
+  inherited Destroy;
+  Stopped.Free;
+end;
+
+procedure TGpFontDisplayTimer.Execute;
+begin
+  var Guard := Delivery;
+  var Update := Refresh;
+  var Notify: TThreadProcedure :=
+    procedure
+    begin
+      if not Guard.IsCancelled then Update();
+    end;
+  if Stopped.WaitFor(100) <> wrTimeout then Exit;
+  TThread.Queue(Self, Notify);
+  if Stopped.WaitFor(2900) = wrTimeout then TThread.Queue(Self, Notify);
+end;
+
+constructor TGpStyleFontWorker.Create;
+begin
+  inherited Create(True);
+  Cancellation := TGpCancellation.Create;
+  Delivery := TGpPromiseCancellation.Create;
+end;
+
+destructor TGpStyleFontWorker.Destroy;
+begin
+  inherited Destroy;
+  Cancellation.Free;
+end;
+
+procedure TGpStyleFontWorker.Publish(AIndex: Integer; const AUrl: string;
+  const AFace: IGpPositionedTextShaper);
+begin
+  var Guard := Delivery;
+  var OnResult := FontResult;
+  var Url := AUrl;
+  var Face := AFace;
+  var Elapsed := GetTickCount64 - StartedAt;
+  TThread.ForceQueue(Self,
+    procedure
+    begin
+      if not Guard.IsCancelled then OnResult(AIndex, Url, Face, Elapsed);
+    end);
+end;
+
+procedure TGpStyleFontWorker.Execute;
+begin
+  var Guard := Delivery;
+  var OnLoading := Loading;
+  var OnComplete := Completed;
+  TThread.ForceQueue(Self,
+    procedure
+    begin
+      if not Guard.IsCancelled then OnLoading();
+    end);
+  for var I := 0 to High(Sources) do
+  begin
+    var Face: IGpPositionedTextShaper := nil;
+    var LoadedUrl := '';
+    for var Url in Sources[I] do
+    begin
+      if Cancellation.IsCancelled then Exit;
+      try
+        var Bytes := Fetch(Url, Cancellation);
+        if Length(Bytes) > 0 then Face := OpenFont(Bytes);
+      except
+        on E: Exception do Face := nil;
+      end;
+      if Face = nil then Continue;
+      LoadedUrl := Url;
+      Break;
+    end;
+    if Cancellation.IsCancelled then Exit;
+    Publish(I, LoadedUrl, Face);
+  end;
+  if not Cancellation.IsCancelled then
+    TThread.ForceQueue(Self,
+      procedure
+      begin
+        if not Guard.IsCancelled then OnComplete();
+      end);
+end;
 
 { ---- small records ---- }
 
@@ -431,6 +574,7 @@ end;
 destructor TGpViewport.Destroy;
 begin
   DetachDocument;
+  ReapStyleFontWorkers(True);
   inherited Destroy;
 end;
 
@@ -500,6 +644,9 @@ end;
 
 procedure TGpViewport.DetachDocument;
 begin
+  if (FFontWorker <> nil) and (FDocument <> nil) then
+    TGpCssFontFaceSet(FDocument.Fonts).BeginStylesheetLoad(nil);
+  StopStyleFonts;
   ClearHooks;
   FDocument := nil;
   FOverflowBody := nil;
@@ -509,6 +656,69 @@ begin
   FreeAndNil(FStyleFonts);
   FStyleFontSheets := nil;
   FStyleFontBase := '';
+end;
+
+procedure TGpViewport.StopStyleFonts;
+begin
+  if FFontWorker = nil then Exit;
+  var Worker := TGpStyleFontWorker(FFontWorker);
+  FFontWorker := nil;
+  Worker.Delivery.Cancel;
+  FreeAndNil(FFontTimer);
+  Worker.Cancellation.Cancel;
+  TThread.RemoveQueuedEvents(Worker);
+  FRetiredFontWorkers := FRetiredFontWorkers + [Worker];
+  ReapStyleFontWorkers(False);
+end;
+
+procedure TGpViewport.ReapStyleFontWorkers(AWait: Boolean);
+begin
+  var Remaining: TArray<TThread>;
+  for var Worker in FRetiredFontWorkers do
+    if AWait or Worker.Finished then
+    begin
+      if AWait then Worker.WaitFor;
+      TThread.RemoveQueuedEvents(Worker);
+      Worker.Free;
+    end
+    else
+      Remaining := Remaining + [Worker];
+  FRetiredFontWorkers := Remaining;
+end;
+
+procedure TGpViewport.NotifyStyleFontsLoading;
+begin
+  if FFontWorker <> nil then TGpCssFontFaceSet(FDocument.Fonts).NotifyStylesheetLoading;
+end;
+
+procedure TGpViewport.RefreshFontDisplay;
+begin
+  if FFontWorker = nil then Exit;
+  FLayoutCurrent := False;
+  if Assigned(FOnScroll) then FOnScroll;
+end;
+
+procedure TGpViewport.ApplyStyleFont(AIndex: Integer; const AUrl: string;
+  const AFace: IGpPositionedTextShaper; AElapsed: UInt64);
+begin
+  if FFontWorker = nil then Exit;
+  var Doc := FDocument;
+  var Guard := TGpStyleFontWorker(FFontWorker).Delivery;
+  var Face := AFace;
+  if not FStyleFonts.AcceptsLateFace(AIndex, AElapsed) then Face := nil;
+  FStyleFonts.SetPositionedFace(AIndex, AUrl, Face);
+  FLayoutCurrent := False;
+  EnsureLayout;
+  if Guard.IsCancelled then Exit;
+  TGpCssFontFaceSet(Doc.Fonts).SetStylesheetResult(AIndex, AFace <> nil);
+  if Assigned(FOnScroll) then FOnScroll;
+end;
+
+procedure TGpViewport.FinishStyleFonts;
+begin
+  if FFontWorker = nil then Exit;
+  StopStyleFonts;
+  TGpCssFontFaceSet(FDocument.Fonts).FinishStylesheetLoad;
 end;
 
 function TGpViewport.ScrollingElement: TGpElement;
@@ -619,7 +829,8 @@ end;
 
 procedure TGpViewport.RefreshStyleFonts(const ASheets: TArray<TGpCssStyleSheet>; const AMedia: TGpMediaContext);
 begin
-  if not Assigned(FOpenFont) or not Assigned(FLoadFont) then Exit;
+  ReapStyleFontWorkers(False);
+  if not Assigned(FOpenFont) or (not Assigned(FFetchFont) and not Assigned(FLoadFont)) then Exit;
   var Active: TArray<TGpCssStyleSheet>;
   for var Sheet in ASheets do
     if (Sheet <> nil) and not Sheet.Disabled and TGpCss.MediaMatches(Sheet.Media.MediaText, AMedia) then
@@ -651,20 +862,47 @@ begin
         if TGpUrl.TryParse(AUrl, Resolved) or TGpUrl.TryResolve(SheetUrl, AUrl, Resolved) then
           Result := Resolved.Serialize;
       end, AMedia);
-    Fonts.LoadRegisteredFaces(
-      function(const AUrl: string): TBytes
-      begin
-        Result := FLoadFont(FDocument, AUrl);
-      end, FOpenFont, FStyleFonts);
-    FreeAndNil(FStyleFonts);
-    FStyleFonts := Fonts;
-    Fonts := nil;
     FStyleFontSheets := Active;
     FStyleFontSerial := Serial;
     FStyleFontBase := Base;
     FStyleFontWidth := AMedia.Width;
     FStyleFontHeight := AMedia.Height;
     FStyleFontDpi := AMedia.ResolutionDpi;
+    if Fonts.SameRegistrations(FStyleFonts) then Exit;
+    StopStyleFonts;
+    if not Assigned(FFetchFont) then
+      Fonts.LoadRegisteredFaces(
+        function(const AUrl: string): TBytes
+        begin
+          Result := FLoadFont(FDocument, AUrl);
+        end, FOpenFont, FStyleFonts);
+    FreeAndNil(FStyleFonts);
+    FStyleFonts := Fonts;
+    Fonts := nil;
+    if not Assigned(FFetchFont) then Exit;
+    var FontSet := TGpCssFontFaceSet(FDocument.Fonts);
+    var Count := FStyleFonts.RegisteredFaceCount;
+    var Rules: TArray<TGpCssAtRule>;
+    SetLength(Rules, Count);
+    for var I := 0 to Count - 1 do Rules[I] := FStyleFonts.RegisteredRule(I);
+    FontSet.BeginStylesheetLoad(Rules);
+    if Count > 0 then
+    begin
+      var Worker := TGpStyleFontWorker.Create;
+      FFontWorker := Worker;
+      Worker.Fetch := FFetchFont(FDocument);
+      Worker.OpenFont := FOpenFont;
+      SetLength(Worker.Sources, Count);
+      for var I := 0 to Count - 1 do Worker.Sources[I] := FStyleFonts.RegisteredSources(I);
+      Worker.Loading := NotifyStyleFontsLoading;
+      Worker.Completed := FinishStyleFonts;
+      Worker.FontResult := ApplyStyleFont;
+      FFontStart := GetTickCount64;
+      Worker.StartedAt := FFontStart;
+      Worker.Start;
+      FFontTimer := TGpFontDisplayTimer.Create(RefreshFontDisplay);
+      FFontTimer.Start;
+    end;
   finally
     Fonts.Free;
   end;
@@ -742,8 +980,12 @@ begin
         TGpTextEngine.WithPositionedFontOverride(LayoutFontOverride,
           procedure
           begin
-            TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
-          end);
+             TGpLayout.LayoutBlock(FRootBox, FWidthCss, 0, 0, FHeightCss, Scroll.Left, Scroll.Top, FOverflowBody);
+           end, (FStyleFonts <> nil) and FStyleFonts.HasUnicodeSubsets,
+           function(const ARequest: TGpFontRequest): Boolean
+           begin
+             Result := (FFontWorker <> nil) and FStyleFonts.BlocksText(ARequest, GetTickCount64 - FFontStart);
+           end);
         if not SyncScrollMetrics then
           Break;
         SyncBoxOffsets(FRootBox);

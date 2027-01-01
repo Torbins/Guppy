@@ -456,7 +456,7 @@ begin
     function(const ABytes: TBytes): IGpPositionedTextShaper
     begin
       Result := nil;
-      var Face := OpenFace(LibraryRef, ABytes, 0);
+      var Face := OpenFace(LibraryRef, TGpWinFontFiles.DecodeWebFont(ABytes), 0);
       if Face.IsOk then
         Supports(Face.Value, IGpPositionedTextShaper, Result);
     end;

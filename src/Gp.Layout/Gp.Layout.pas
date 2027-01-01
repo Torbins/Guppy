@@ -130,6 +130,7 @@ type
     FontSizePx: Double; // positive for MathML runs measured at a script size
     ScaleX, ScaleY: Double; // zero denotes the identity
     MathItalic: Boolean;
+    FontBlocked: Boolean;
     Positioned: TGpPositionedText;
     function OffsetAt(AX: Double): Integer; overload;
     function OffsetAt(AX: Double; const AFont: TGpFontRequest): Integer; overload;
@@ -4180,6 +4181,8 @@ var
       PlacedText[AIndex].SourceLength := AAtom.SourceLength;
       PlacedText[AIndex].BaselineOffset := AAtom.Ascent;
       PlacedText[AIndex].RightToLeft := Odd(AAtom.Level);
+      PlacedText[AIndex].FontBlocked := TGpTextEngine.TextBlocked(InlineFontRequest(Box.Style),
+        PlacedText[AIndex].Text);
       PlacedText[AIndex].Positioned := AAtom.Positioned;
     end;
     var LineIndex := AContainer.LineCount;
