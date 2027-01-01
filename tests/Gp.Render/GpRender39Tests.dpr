@@ -273,6 +273,150 @@ begin
     'scaling ignores the RGB channels of transparent pixels');
 end;
 
+procedure TestFallbackCarets;
+begin
+  var Doc := TGpDocument.Parse('<style>body { margin:0 } #text { font:24px Arial; width:100px;' +
+    'transform:translate(45px,30px); transform-origin:0 0 }</style><div id="text">A   B</div>');
+  var View := TGpViewport.Create(180, 100, TGpPositionedFontOverride.Some(nil));
+  try
+    View.AttachToDocument(Doc);
+    var Node := Doc.GetElementById('text').FirstChild;
+    var Offset := 0;
+    var Found := False;
+    for var X := 46 to 110 do
+    begin
+      var Range := Doc.CaretRangeFromPoint(X, 43);
+      try
+        if (Range <> nil) and (Range.StartContainer = Node) then
+        begin
+          Check((Range.StartOffset <> 2) and (Range.StartOffset <> 3),
+            'GDI caret never lands inside omitted whitespace');
+          Found := Found or (Range.StartOffset = 4);
+          Offset := Max(Offset, Range.StartOffset);
+        end;
+      finally
+        Range.Free;
+      end;
+    end;
+    Check(Found and (Offset = 5), 'GDI caret follows the transform and includes the text end');
+    var Outside := Doc.CaretRangeFromPoint(5, 13);
+    try
+      Check(Outside = nil, 'untransformed text location does not hit');
+    finally
+      Outside.Free;
+    end;
+  finally
+    View.Free;
+    Doc.Free;
+  end;
+end;
+
+procedure TestTextCarets;
+var
+  Doc: TGpDocument;
+  View: TGpViewport;
+
+  function FindBox(ABox: TGpBox; const ANode: TGpNode): TGpBox;
+  begin
+    if ABox.SourceNode = ANode then Exit(ABox);
+    for var I := 0 to ABox.ChildCount - 1 do
+    begin
+      Result := FindBox(ABox.Child(I), ANode);
+      if Result <> nil then Exit;
+    end;
+    Result := nil;
+  end;
+
+  function TextBox(const AId: string): TGpBox;
+  begin
+    Result := FindBox(View.RootBox, Doc.GetElementById(AId).FirstChild);
+    Check(Result <> nil, AId + ' has a text box');
+  end;
+
+  procedure CheckCaret(const APoint: TGpPointF; ABox: TGpBox; AOffset: Integer; const AName: string);
+  begin
+    var Range := Doc.CaretRangeFromPoint(APoint.X, APoint.Y);
+    try
+      Check(Range <> nil, AName + ': no range');
+      Check(Range.StartContainer = ABox.SourceNode, AName + ': wrong source node');
+      Check(Range.StartOffset = AOffset, AName + ': offset ' + IntToStr(Range.StartOffset));
+    finally
+      Range.Free;
+    end;
+  end;
+
+  function SvgPoint(ABox: TGpBox; AHit: Integer; AX: Double): TGpPointF;
+  begin
+    Check(AHit < Length(ABox.SvgGeometry^.TextHits), 'SVG text has a placed hit region');
+    var Hit := ABox.SvgGeometry^.TextHits[AHit];
+    var FromGlyph: TGpMatrix;
+    Check(Hit.ToGlyph.TryInverse(FromGlyph), 'SVG glyph has an invertible transform');
+    Result := (ABox.SvgMatrix * FromGlyph).TransformPoint(
+      TGpPointF.Create(AX * Hit.Bounds.Width, Hit.Bounds.Top + Hit.Bounds.Height * 0.6));
+  end;
+
+begin
+  Doc := TGpDocument.Parse('<style>html,body,p { margin:0 } p,text { font:30px Fixture,Arial }' +
+    '#turn { width:40px; transform-origin:left top; transform:translate(90px,30px) rotate(90deg) }' +
+    '#collapse { position:absolute; top:60px; left:120px } svg { position:absolute; top:115px; left:0 }</style>' +
+    '<p id="turn">ffi</p><p id="collapse">f   i</p>' +
+    '<svg width="320" height="190">' +
+    '<text id="positioned" x="10 65 115" y="38" rotate="0 20 -10">ffi</text>' +
+    '<text id="relative" x="180" y="38" dx="0 20" dy="0 12" rotate="0 30">ffi</text>' +
+    '<text id="normalized" x="10" y="82">  f   <tspan id="after">  i</tspan></text>' +
+    '<text x="220" y="122" style="direction:rtl;font-family:Arial"><tspan id="right">&#x5D0;&#x5D1;</tspan>' +
+    '<tspan id="middle">XY</tspan><tspan id="left">&#x5D2;&#x5D3;</tspan></text>' +
+    '<text><textPath id="path" path="M10 180 L150 142" startOffset="20" rotate="12">ffi</textPath></text></svg>');
+  View := TGpViewport.Create(360, 320);
+  try
+    View.AttachToDocument(Doc);
+    var Turn := TextBox('turn');
+    var Frag := Turn.TextFragment(0);
+    CheckCaret(TGpPointF.Create(90 - (Frag.Rect.Top + Frag.Rect.Height / 2),
+      30 + Frag.Rect.Left + Frag.Rect.Width / 3), Turn, 1, 'rotated HTML caret reaches inside a ligature');
+    var Collapsed := TextBox('collapse');
+    var Blank := Collapsed.TextFragment(1);
+    CheckCaret(TGpPointF.Create(Blank.Rect.Left + Blank.Rect.Width * 0.8, Blank.Rect.Top + Blank.Rect.Height / 2),
+      Collapsed, 4, 'collapsed HTML whitespace maps to the end of its source span');
+
+    var Positioned := TextBox('positioned');
+    Check(Length(Positioned.SvgGeometry^.TextHits) = 3, 'interior SVG positions split a discretionary ligature');
+    var Second := SvgPoint(Positioned, 1, 0.25);
+    var Third := SvgPoint(Positioned, 2, 0.25);
+    Check((Second.X > 60) and (Third.X > 110), 'positioned SVG glyphs use the interior x values');
+    CheckCaret(Second, Positioned, 1, 'second positioned SVG glyph keeps its UTF-16 offset');
+    CheckCaret(Third, Positioned, 2, 'rotated SVG glyph keeps its UTF-16 offset');
+    var Relative := TextBox('relative');
+    Check(Length(Relative.SvgGeometry^.TextHits) >= 2, 'relative positioning also splits a ligature');
+    var A := SvgPoint(Relative, 0, 0);
+    var B := SvgPoint(Relative, 1, 0);
+    var C := SvgPoint(Relative, 1, 0.75);
+    Check((B.X > A.X + 20) and (B.Y > A.Y + 8) and (C.Y > B.Y + 1),
+      'relative positioning applies dx, dy and clockwise rotation');
+
+    var Normalized := TextBox('normalized');
+    CheckCaret(SvgPoint(Normalized, 0, 0.1), Normalized, 2, 'SVG drops leading whitespace without losing offsets');
+    CheckCaret(SvgPoint(Normalized, 1, 0.85), Normalized, 6, 'SVG collapsed space belongs to the preceding text node');
+    var After := TextBox('after');
+    CheckCaret(SvgPoint(After, 0, 0.15), After, 2, 'SVG skips adjacent whitespace across tspan');
+
+    var Left := TextBox('left');
+    var Middle := TextBox('middle');
+    var Right := TextBox('right');
+    Check((Left.Rect.Right <= Middle.Rect.Left + 1) and (Middle.Rect.Right <= Right.Rect.Left + 1),
+      'SVG bidi visual order spans multiple tspans');
+    CheckCaret(SvgPoint(Left, 1, 0.15), Left, 2, 'RTL glyph caret follows visual direction');
+
+    var Path := TextBox('path');
+    Check(Length(Path.SvgGeometry^.TextHits) = 1, 'undisturbed SVG text path retains its ligature');
+    CheckCaret(SvgPoint(Path, 0, 0.33), Path, 1, 'rotated text path maps to the interior ligature caret');
+    Writeln('B3.3 text caret PASS');
+  finally
+    View.Free;
+    Doc.Free;
+  end;
+end;
+
 procedure TestPositionedText(const ADll, AFont: string);
 var
   Primary, Fallback: IGpPositionedTextShaper;
@@ -352,16 +496,16 @@ begin
     var Caret := Doc.CaretRangeFromPoint(First.Rect.Left + First.Rect.Width * 0.25,
       First.Rect.Top + First.Rect.Height / 2);
     try
-      Check((Caret <> nil) and (Caret.StartContainer = Node) and (Caret.StartOffset = 0),
-        'hit left of ligature midpoint');
+      Check((Caret <> nil) and (Caret.StartContainer = Node) and (Caret.StartOffset = 1),
+        'first interior ligature caret');
     finally
       Caret.Free;
     end;
     Caret := Doc.CaretRangeFromPoint(First.Rect.Left + First.Rect.Width * 0.75,
       First.Rect.Top + First.Rect.Height / 2);
     try
-      Check((Caret <> nil) and (Caret.StartContainer = Node) and (Caret.StartOffset = 3),
-        'hit right of ligature midpoint');
+      Check((Caret <> nil) and (Caret.StartContainer = Node) and (Caret.StartOffset = 2),
+        'second interior ligature caret');
     finally
       Caret.Free;
     end;
@@ -447,6 +591,7 @@ begin
     else
       Writeln('B3 Direct2D check skipped (unavailable)');
     Writeln('B3 positioned text PASS');
+    TestTextCarets;
   finally
     View.Free;
     Doc.Free;
@@ -558,6 +703,7 @@ begin
     Fake := nil;
   end;
 
+  TestFallbackCarets;
   var HbDll := GetEnvironmentVariable('GP_HARFBUZZ_B3_DLL');
   if HbDll <> '' then
     TestPositionedText(HbDll, GetEnvironmentVariable('GP_HARFBUZZ_B3_FONT'));

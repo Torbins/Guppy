@@ -1240,7 +1240,8 @@ begin
     var Tag := LowerCase(ABox.Element.LocalName);
     SvgUse := (Tag = 'use') or (Tag = 'image');
     ForeignObject := Tag = 'foreignobject';
-    if not SvgUse and not IsSvgTextContainer(ABox.Element) and (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'switch') and
+    if not SvgUse and not ABox.IsSvgTextRun and not IsSvgTextContainer(ABox.Element) and
+      (Tag <> 'g') and (Tag <> 'a') and (Tag <> 'switch') and
       (Length(ABox.SvgContours) = 0) then
       Exit;
   end;
@@ -1258,6 +1259,14 @@ begin
   end;
   var Blocked := Length(ChildClips) > 0;
   var P := TGpPointF.Create(AX + Scroll.Left, AY + Scroll.Top);
+  var Matrix, Inverse: TGpMatrix;
+  if ABox.CssTransform(Matrix) then
+  begin
+    if not Matrix.TryInverse(Inverse) then Exit;
+    P := Inverse.TransformPoint(P);
+    AX := P.X - Scroll.Left;
+    AY := P.Y - Scroll.Top;
+  end;
   if not ABox.IsSvgTextRun and ((ABox.Kind = gpBoxSvgShape) or SvgViewport) then
   begin
     var PathClip := TGpSvgClipping.Resolve(ABox);
@@ -1335,20 +1344,27 @@ begin
         Exit(Hit);
       end;
     end;
+  if not Blocked and (ATextOffset <> nil) and ABox.IsSvgTextRun then
+  begin
+    if ABox.SvgTextOffset(P, ATextOffset^) then Result := ABox;
+    Exit;
+  end;
   if Inside and not Blocked and not ABox.SvgUseViewport then
   begin
     if (ATextOffset <> nil) and (ABox.Kind = gpBoxInlineText) then
     begin
-      if ABox.SourceNode <> nil then ATextOffset^ := 0;
+      if not (ABox.SourceNode is TGpCharacterData) or
+        SameText(ABox.Style.GetPropertyValue('visibility'), 'hidden') then Exit;
       for I := 0 to ABox.TextFragmentCount - 1 do
       begin
         var Fragment := ABox.TextFragment(I);
-        if (Fragment.Positioned.Run.Face <> nil) and Fragment.Rect.Contains(P.X, P.Y) then
+        if Fragment.Rect.Contains(P.X, P.Y) then
         begin
-          ATextOffset^ := Fragment.OffsetAt(P.X);
+          ATextOffset^ := Fragment.OffsetAt(P.X, InlineFontRequest(ABox.Style));
           Break;
         end;
       end;
+      if ATextOffset^ < 0 then Exit;
     end;
     Result := ABox;
   end;

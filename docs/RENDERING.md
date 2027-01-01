@@ -100,6 +100,8 @@ The browser resolves installed families through DirectWrite and caches the opene
 
 The HarfBuzz path loads stylesheet `@font-face` OpenType bytes through the browser loader during layout. Relative URLs use the stylesheet's URL (or the document base for inline CSS). Faces are scoped to the document, including in frames. Font requests support same-origin HTTP(S), data URLs, and local document loads subject to the loader's file policy.
 
+SVG text resolves per-character `x`, `y`, `dx`, `dy`, and `rotate` on the normalized text stream. Position changes at grapheme boundaries can split a ligature, while uninterrupted text keeps the shaped cluster. Bidi visual order spans `tspan` boundaries in the same text chunk. DOM caret hits use the placed glyph geometry, including the tangent and rotation on a `textPath`, and return UTF-16 offsets in the original text node. Carets inside a ligature are interpolated at grapheme boundaries. HTML text hits use the same CSS transform as paint and map a displayed collapsed space to its source span.
+
 The browser's shaping policy is independent of the renderer. [`IGpFontSink.ShapeGlyphs` and `TGpGlyphRun`](../src/Gp.Text/Gp.Text.pas) supply the GDI path with `Word` glyph IDs and staged UTF-16 advances. Standalone layout can still supply its own lookup with `TGpTextEngine.Shared.PositionedFonts`. Call `TGpTextEngine.NotifyFontsChanged` on the layout thread when that lookup gains a font so the next viewport layout or geometry read rebuilds the runs.
 
 1. Resolve bidi levels, script, language, font fallback and style in Guppy. Obtain immutable font bytes plus collection face index from a memory font or a Windows font provider. A family name alone cannot identify the face. Keep bytes alive for the HarfBuzz blob lifetime.

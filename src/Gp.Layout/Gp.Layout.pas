@@ -95,8 +95,15 @@ type
     function Contains(const P: TGpPointF): Boolean;
   end;
 
+  TGpSvgTextHit = record
+    ToGlyph: TGpMatrix;
+    Bounds: TGpLayoutRect;
+    Carets: TArray<TGpTextCaret>;
+  end;
+
   PGpSvgBoxData = ^TGpSvgBoxData;
   TGpSvgBoxData = record
+    TextHits: TArray<TGpSvgTextHit>;
     Points, StrokePoints: TArray<TGpPointF>;
     Contours, StrokeContours: TArray<Integer>;
     LocalBounds, Viewport, HitBounds, ClipRect: TGpLayoutRect;
@@ -117,13 +124,15 @@ type
     Rect: TGpLayoutRect;
     Text: string;
     Offset: Integer; // UTF-16 offset of Text within the source text box (39.e)
+    SourceLength: Integer; // nonzero when a displayed space covers a source range
     BaselineOffset: Double; // relative to Rect.Top, including half-leading
     RightToLeft: Boolean;
     FontSizePx: Double; // positive for MathML runs measured at a script size
     ScaleX, ScaleY: Double; // zero denotes the identity
     MathItalic: Boolean;
     Positioned: TGpPositionedText;
-    function OffsetAt(AX: Double): Integer;
+    function OffsetAt(AX: Double): Integer; overload;
+    function OffsetAt(AX: Double; const AFont: TGpFontRequest): Integer; overload;
   end;
 
   TGpMathMetrics = record
@@ -266,6 +275,8 @@ type
     procedure ReleaseSvgMarker(const AChild: TGpBox);
     function SvgContains(const P: TGpPointF): Boolean;
     function IsSvgTextRun: Boolean;
+    function SvgTextOffset(const APoint: TGpPointF; out AOffset: Integer): Boolean;
+    function CssTransform(out AMatrix: TGpMatrix): Boolean;
     function IsSvgMarkerInstance: Boolean;
     function IsSvgMarkerTemplate: Boolean;
     function ChildCount: Integer; inline;
@@ -302,6 +313,7 @@ function SvgContainsPoint(const APoints: TArray<TGpPointF>; const AContours: TAr
 function PxVal(const S: TGpComputedStyle; const Name: string; const Default: Double): Double;
 function FontSizeOf(const AStyle: TGpComputedStyle): Double;
 function InlineFontRequest(const AStyle: TGpComputedStyle): TGpFontRequest;
+function InlineTextLanguage(const ABox: TGpBox): string;
 function StyleLowerOf(const AStyle: TGpComputedStyle; const AProp: string): string;
 
 implementation
@@ -741,6 +753,142 @@ begin
   Result := FTextFragments[Index];
 end;
 
+function TGpBox.SvgTextOffset(const APoint: TGpPointF; out AOffset: Integer): Boolean;
+begin
+  AOffset := -1;
+  var Inverse: TGpMatrix;
+  if (Length(FSvgGeometry.TextHits) = 0) or not SvgMatrix.TryInverse(Inverse) or
+    SameText(Style.GetPropertyValue('visibility'), 'hidden') then Exit(False);
+  var Local := Inverse.TransformPoint(APoint);
+  var Best := Infinity;
+  for var Hit in FSvgGeometry.TextHits do
+  begin
+    var P := Hit.ToGlyph.TransformPoint(Local);
+    if not Hit.Bounds.Contains(P.X, P.Y) then Continue;
+    for var Caret in Hit.Carets do
+    begin
+      var Dist := Abs(P.X - Caret.X);
+      if Dist >= Best then Continue;
+      Best := Dist;
+      AOffset := Caret.Offset;
+    end;
+  end;
+  Result := AOffset >= 0;
+end;
+
+function TGpBox.CssTransform(out AMatrix: TGpMatrix): Boolean;
+
+  function Number(const S: string; ADefault: Double): Double;
+  begin
+    var Code: Integer;
+    Val(Trim(S), Result, Code);
+    if (Code <> 0) or IsNan(Result) or IsInfinite(Result) then Result := ADefault;
+  end;
+
+  function Measure(const S: string; ABasis: Double): Double;
+  begin
+    if not TGpStyle.TryResolveLengthPercentage(S, ABasis, Result) then
+      Result := Number(S, 0);
+  end;
+
+  function Origin(const S, AStart, AEnd: string; ABasis: Double): Double;
+  begin
+    if (S = '') or SameText(S, 'center') then Exit(ABasis / 2);
+    if SameText(S, AStart) then Exit(0);
+    if SameText(S, AEnd) then Exit(ABasis);
+    Result := Measure(S, ABasis);
+  end;
+
+begin
+  AMatrix := TGpMatrix.Identity;
+  Result := False;
+  if (Element = nil) or (Kind = gpBoxSvgShape) or IsSvgViewportElement(Element) then Exit;
+  var Rest := Trim(Style.GetPropertyValue('transform'));
+  var M := TGpMatrix.Identity;
+  while Rest <> '' do
+  begin
+    var OpenAt := Pos('(', Rest);
+    if OpenAt = 0 then Break;
+    var Name := LowerCase(Trim(Copy(Rest, 1, OpenAt - 1)));
+    Delete(Rest, 1, OpenAt);
+    var Depth := 1;
+    var CloseAt := 0;
+    var Start := 1;
+    var Args: TArray<string> := nil;
+    for var I := 1 to Length(Rest) do
+    begin
+      case Rest[I] of
+        '(': Inc(Depth);
+        ')': Dec(Depth);
+        ',':
+          if Depth = 1 then
+          begin
+            Args := Args + [Copy(Rest, Start, I - Start)];
+            Start := I + 1;
+          end;
+      end;
+      if Depth = 0 then
+      begin
+        CloseAt := I;
+        Break;
+      end;
+    end;
+    if CloseAt = 0 then Break;
+    Args := Args + [Copy(Rest, Start, CloseAt - Start)];
+    Delete(Rest, 1, CloseAt);
+    Rest := Trim(Rest);
+    var Next := TGpMatrix.Identity;
+    if (Name = 'translate') or (Name = 'translate3d') then
+    begin
+      var Y := 0.0;
+      if Length(Args) > 1 then Y := Measure(Args[1], Rect.Height);
+      Next := TGpMatrix.Translation(Measure(Args[0], Rect.Width), Y);
+    end
+    else if Name = 'translatex' then
+      Next := TGpMatrix.Translation(Measure(Args[0], Rect.Width), 0)
+    else if Name = 'translatey' then
+      Next := TGpMatrix.Translation(0, Measure(Args[0], Rect.Height))
+    else if (Name = 'scale') or (Name = 'scale3d') then
+    begin
+      var X := Number(Args[0], 1);
+      var Y := X;
+      if Length(Args) > 1 then Y := Number(Args[1], 1);
+      Next := TGpMatrix.Scaling(X, Y);
+    end
+    else if Name = 'scalex' then
+      Next := TGpMatrix.Scaling(Number(Args[0], 1), 1)
+    else if Name = 'scaley' then
+      Next := TGpMatrix.Scaling(1, Number(Args[0], 1))
+    else if (Name = 'rotate') or (Name = 'rotatez') then
+      Next := TGpMatrix.Rotation(TGpSvgGeometry.SvgAngle(Args[0]))
+    else if Name = 'skew' then
+    begin
+      var Y := 0.0;
+      if Length(Args) > 1 then Y := Tan(TGpSvgGeometry.SvgAngle(Args[1]));
+      Next := TGpMatrix.Create(1, Y, Tan(TGpSvgGeometry.SvgAngle(Args[0])), 1, 0, 0);
+    end
+    else if Name = 'skewx' then
+      Next := TGpMatrix.Create(1, 0, Tan(TGpSvgGeometry.SvgAngle(Args[0])), 1, 0, 0)
+    else if Name = 'skewy' then
+      Next := TGpMatrix.Create(1, Tan(TGpSvgGeometry.SvgAngle(Args[0])), 0, 1, 0, 0)
+    else if (Name = 'matrix') and (Length(Args) >= 6) then
+      Next := TGpMatrix.Create(Number(Args[0], 1), Number(Args[1], 0), Number(Args[2], 0),
+        Number(Args[3], 1), Number(Args[4], 0), Number(Args[5], 0))
+    else if Name <> 'rotate3d' then
+      Continue;
+    M := M * Next;
+    Result := True;
+  end;
+  if not Result then Exit;
+  var Parts := Style.GetPropertyValue('transform-origin').Split([' ', #9], TStringSplitOptions.ExcludeEmpty);
+  var XToken, YToken: string;
+  if Length(Parts) > 0 then XToken := Parts[0];
+  if Length(Parts) > 1 then YToken := Parts[1];
+  var X := Rect.Left + Origin(XToken, 'left', 'right', Rect.Width);
+  var Y := Rect.Top + Origin(YToken, 'top', 'bottom', Rect.Height);
+  AMatrix := TGpMatrix.Translation(X, Y) * M * TGpMatrix.Translation(-X, -Y);
+end;
+
 function TGpTextFragment.OffsetAt(AX: Double): Integer;
 begin
   var X := AX - Rect.Left;
@@ -752,7 +900,42 @@ begin
     X := X / ScaleX
   else if ScaleX < 0 then
     X := (AX - Rect.Right) / ScaleX;
-  Result := Offset + Positioned.OffsetAt(X);
+  var Within := Positioned.OffsetAt(X);
+  if (SourceLength > 0) and (Within = Length(Text)) then Within := SourceLength;
+  Result := Offset + Within;
+end;
+
+function TGpTextFragment.OffsetAt(AX: Double; const AFont: TGpFontRequest): Integer;
+begin
+  if Positioned.Run.Face <> nil then Exit(OffsetAt(AX));
+  var X := AX - Rect.Left;
+  if RightToLeft then X := Rect.Width - X;
+  var Run := TGpTextEngine.Shared.ShapeText(AFont, Text);
+  var Boundaries := TGpTextSegmenter.GraphemeBreaks(Text) + [Length(Text)];
+  var Width := 0.0;
+  var Previous := 0;
+  var Glyph := 0;
+  for var After in Boundaries do
+  begin
+    var NextWidth := Width;
+    for var I := Previous + 1 to After do
+    begin
+      if (Length(Run.Advances) <> Length(Text)) and (Ord(Text[I]) >= $DC00) and
+        (Ord(Text[I]) <= $DFFF) and (I > 1) and (Ord(Text[I - 1]) >= $D800) and
+        (Ord(Text[I - 1]) <= $DBFF) then
+        Continue;
+      if Glyph < Length(Run.Advances) then NextWidth := NextWidth + Run.Advances[Glyph];
+      Inc(Glyph);
+    end;
+    if (Run.Width > 0) and (X * Run.Width < (Width + NextWidth) * Rect.Width / 2) then
+      Exit(Offset + Previous);
+    Previous := After;
+    Width := NextWidth;
+  end;
+  if SourceLength > 0 then
+    Result := Offset + SourceLength
+  else
+    Result := Offset + Length(Text);
 end;
 
 class function TGpBox.AcquireBox(const APool: TGpPool<TGpBox>): TGpBox;
@@ -2595,6 +2778,7 @@ type
     ParagraphOffset: Integer;
     HyphenBefore: Integer; // one-based index of the discretionary hyphen at this break
     SrcOffset: Integer; // UTF-16 offset within Src.Text (39.e)
+    SourceLength: Integer;
     Positioned: TGpPositionedText;
     UnsafeBreaks: TArray<Integer>; // legal UTF-16 breaks that need new glyphs on both sides
   end;
@@ -3406,7 +3590,12 @@ procedure CollectInlineAtoms(const AItem: TGpBox; const AvailW, AvailH: Double;
       else if Preserve and (Ch = #9) then
         AppendAtom(ABox, ikTab, 0, AtomH, #9, Start - 1)
       else if CharInSet(Ch, [' ', #9, #10, #13]) then
-        AppendAtom(ABox, ikSpace, 0, AtomH, ' ', Start - 1)
+      begin
+        AppendAtom(ABox, ikSpace, 0, AtomH, ' ', Start - 1);
+        var Space := AAtoms.Last;
+        Space.SourceLength := I - Start;
+        AAtoms[AAtoms.Count - 1] := Space;
+      end
       else
       begin
         while (I <= Length(S)) and not CharInSet(S[I], [' ', #9, #10, #11, #12, #13, #$85, #$AD]) and
@@ -3660,6 +3849,7 @@ var
     Paragraph.Clear;
     // Inline edges carry width but no textual boundary. Objects participate as U+FFFC.
     var InCollapsedSpace := False;
+    var CollapsedIndex := -1;
     for var I := AStart to AEnd - 1 do
     begin
       var Atom := Raw[I];
@@ -3669,9 +3859,12 @@ var
       if Atom.Collapse and InCollapsedSpace then
       begin
         Raw[I].ParagraphOffset := -1;
+        if Raw[CollapsedIndex].Src = Atom.Src then
+          Raw[CollapsedIndex].SourceLength := Atom.SrcOffset + Atom.SourceLength - Raw[CollapsedIndex].SrcOffset;
         Continue;
       end;
       InCollapsedSpace := Atom.Collapse;
+      if InCollapsedSpace then CollapsedIndex := I;
       if Atom.Kind = ikObject then
         Paragraph.Append(Char($FFFC))
       else if Atom.Kind = ikTab then
@@ -3984,6 +4177,7 @@ var
       if AAtom.Kind = ikHyphen then
         PlacedText[AIndex].Text := '-';
       PlacedText[AIndex].Offset := AAtom.SrcOffset;
+      PlacedText[AIndex].SourceLength := AAtom.SourceLength;
       PlacedText[AIndex].BaselineOffset := AAtom.Ascent;
       PlacedText[AIndex].RightToLeft := Odd(AAtom.Level);
       PlacedText[AIndex].Positioned := AAtom.Positioned;

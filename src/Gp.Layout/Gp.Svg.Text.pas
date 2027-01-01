@@ -27,7 +27,7 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Math, System.StrUtils,
+  System.SysUtils, System.Math, System.StrUtils, System.Generics.Defaults,
   Gp.Dom, Gp.Css, Gp.Style, Gp.Svg.Geometry, Gp.Svg.BoxGeometry;
 
 procedure AppendGlyphOutline(const AOutline: TGpGlyphOutline; const APlace, AToWorld: TGpMatrix;
@@ -98,14 +98,22 @@ type
   end;
 
   TGpSvgTextGlyph = record
-    Box, LengthOwner: TGpBox;
+    Box, LengthOwner, ChunkOwner: TGpBox;
     Outline: TGpGlyphOutline;
     Positioned: TGpPositionedText;
     Cluster: TGpTextCluster;
-    Path, Level: Integer;
+    Path, Level, TextStart: Integer;
     X, Y, DX, DY, Rotation, Baseline: Double;
-    Advance, GlyphAdvance, Scale: Double;
-    HasX, HasY: Boolean;
+    Advance, GlyphAdvance, Scale, Ascent, Descent: Double;
+    At: TGpPointF;
+    Angle: Double;
+    Carets: TArray<TGpTextCaret>;
+    HasX, HasY, Visible: Boolean;
+  end;
+
+  TGpSvgTextInput = record
+    Box: TGpBox;
+    TextStart, SourceStart, SourceEnd: Integer;
   end;
 
 function TGpSvgTextPath.Locate(Distance: Double; out Point: TGpPointF; out Angle: Double): Boolean;
@@ -264,42 +272,81 @@ var
   Scopes: TList<TGpSvgTextScope>;
   Points: TList<TGpPointF>;
   Contours: TList<Integer>;
-  HasText, PendingSpace: Boolean;
+  Hits: TList<TGpSvgTextHit>;
+  Inputs: TList<TGpSvgTextInput>;
+  Paragraph: TStringBuilder;
+  Pending: TGpSvgTextInput;
+  Text: string;
+  Levels, InputAt: TArray<Integer>;
+  InputIndex: Integer;
   Basis: Double;
   ToRoot: TGpMatrix;
   RootLeft, RootTop, RootRight, RootBottom: Double;
   HasBounds, InvertibleRoot: Boolean;
 
-  function Normalize(const Raw: string; Preserve: Boolean): string;
+  procedure Emit(Input: TGpSvgTextInput; const Value: string);
   begin
-    SetLength(Result, Length(Raw) + 1);
-    var Count := 0;
-    for var Character in Raw do
-    begin
-      var Ch := Character;
-      if CharInSet(Ch, [' ', #9, #10, #12, #13]) then
-      begin
-        if not Preserve then
-        begin
-          PendingSpace := HasText;
-          Continue;
-        end;
-        Ch := ' ';
-      end;
-      if PendingSpace then
-      begin
-        Inc(Count);
-        Result[Count] := ' ';
-        PendingSpace := False;
-      end;
-      Inc(Count);
-      Result[Count] := Ch;
-      HasText := True;
-    end;
-    SetLength(Result, Count);
+    Input.TextStart := Paragraph.Length;
+    Inputs.Add(Input);
+    Paragraph.Append(Value);
   end;
 
-  procedure ReadPositions(var Glyph: TGpSvgTextGlyph; ACharacters: Integer = 1);
+  function TextContainer(const Box: TGpBox): Boolean;
+  begin
+    Result := (Box.Kind <> gpBoxNone) and ((Box = Root) or
+      TGpSvgGeometry.IsSvgTextContainer(Box.Element) or (TGpSvgGeometry.ElemTagLower(Box.Element) = 'a'));
+  end;
+
+  procedure NormalizeTree(const Box: TGpBox; XmlPreserve: Boolean);
+  begin
+    if not TextContainer(Box) then Exit;
+    var Space := Box.Element.GetAttributeNS('http://www.w3.org/XML/1998/namespace', 'space');
+    if Space <> '' then XmlPreserve := Space = 'preserve';
+    var Preserve := XmlPreserve or MatchText(StyleLowerOf(Box.Style, 'white-space'), ['pre', 'pre-wrap', 'break-spaces']);
+    for var I := 0 to Box.ChildCount - 1 do
+    begin
+      var Child := Box.Child(I);
+      if not Child.IsSvgTextRun then
+      begin
+        NormalizeTree(Child, XmlPreserve);
+        Continue;
+      end;
+      var Raw := Child.Text;
+      var Offset := 1;
+      while Offset <= Length(Raw) do
+      begin
+        var Start := Offset;
+        var Ch := Raw[Offset];
+        Inc(Offset);
+        if (Ord(Ch) >= $D800) and (Ord(Ch) <= $DBFF) and (Offset <= Length(Raw)) and
+          (Ord(Raw[Offset]) >= $DC00) and (Ord(Raw[Offset]) <= $DFFF) then Inc(Offset);
+        var Input := Default(TGpSvgTextInput);
+        Input.Box := Child;
+        Input.SourceStart := Start - 1;
+        Input.SourceEnd := Offset - 1;
+        var Whitespace := CharInSet(Ch, [' ', #9, #10, #12, #13]);
+        if Whitespace and not Preserve then
+        begin
+          if (Pending.Box = nil) and (Paragraph.Length > 0) then Pending := Input;
+          if Pending.Box = Child then Pending.SourceEnd := Input.SourceEnd;
+        end
+        else
+        begin
+          if Pending.Box <> nil then
+          begin
+            Emit(Pending, ' ');
+            Pending.Box := nil;
+          end;
+          if Whitespace then
+            Emit(Input, ' ')
+          else
+            Emit(Input, Copy(Raw, Start, Offset - Start));
+        end;
+      end;
+    end;
+  end;
+
+  procedure ReadPositions(var Glyph: TGpSvgTextGlyph);
   var
     Assigned: set of TGpSvgTextPosition;
   begin
@@ -326,7 +373,7 @@ var
           stRotate: Glyph.Rotation := TGpSvgGeometry.SvgAngle(Value);
         end;
       end;
-      Inc(Scope.Index, ACharacters);
+      Inc(Scope.Index);
       Scopes[I] := Scope;
     end;
     Glyph.HasX := stX in Assigned;
@@ -364,105 +411,133 @@ var
       Result := Ascent / 2;
   end;
 
-  procedure ShapeRun(const Box: TGpBox; const ToWorld: TGpMatrix; Path: Integer;
-    Preserve: Boolean; BaselineShift: Double);
-
-    procedure ReorderChunk(First, After: Integer);
+  procedure ReorderChunk(First, After: Integer);
+  begin
+    var Anchor := Glyphs[First];
+    var Highest := 0;
+    for var I := First to After - 1 do Highest := Max(Highest, Glyphs[I].Level);
+    var Entry := Anchor;
+    Entry.HasX := False;
+    Entry.HasY := False;
+    Glyphs[First] := Entry;
+    for var Level := Highest downto 1 do
     begin
-      var Anchor := Glyphs[First];
-      var Highest := 0;
-      for var I := First to After - 1 do
-        Highest := Max(Highest, Glyphs[I].Level);
-      var Entry := Anchor;
-      Entry.HasX := False;
-      Entry.HasY := False;
-      Glyphs[First] := Entry;
-      // UAX #9 L2 operates on clusters; glyphs inside each cluster stay in visual order.
-      for var Level := Highest downto 1 do
+      var I := First;
+      while I < After do
       begin
-        var I := First;
-        while I < After do
+        if Glyphs[I].Level < Level then
         begin
-          if Glyphs[I].Level < Level then
-          begin
-            Inc(I);
-            Continue;
-          end;
-          var Start := I;
-          while (I < After) and (Glyphs[I].Level >= Level) do Inc(I);
-          for var J := 0 to (I - Start) div 2 - 1 do
-            Glyphs.Exchange(Start + J, I - 1 - J);
+          Inc(I);
+          Continue;
         end;
+        var Start := I;
+        while (I < After) and (Glyphs[I].Level >= Level) do Inc(I);
+        for var J := 0 to (I - Start) div 2 - 1 do Glyphs.Exchange(Start + J, I - 1 - J);
       end;
-      Entry := Glyphs[First];
-      Entry.HasX := Anchor.HasX;
-      Entry.HasY := Anchor.HasY;
-      Entry.X := Anchor.X;
-      Entry.Y := Anchor.Y;
-      Glyphs[First] := Entry;
+    end;
+    Entry := Glyphs[First];
+    Entry.HasX := Anchor.HasX;
+    Entry.HasY := Anchor.HasY;
+    Entry.X := Anchor.X;
+    Entry.Y := Anchor.Y;
+    Entry.ChunkOwner := Anchor.Box;
+    Glyphs[First] := Entry;
+  end;
+
+  procedure ShapeRun(const Box: TGpBox; const ToWorld: TGpMatrix; Path: Integer; BaselineShift: Double);
+  var
+    Request: TGpFontRequest;
+    First: Integer;
+    Positions: TArray<TGpSvgTextGlyph>;
+    LetterSpacing, WordSpacing: Double;
+
+    procedure AddLegacy(AStart, AEnd: Integer);
+    begin
+      var Shaped := Engine.ShapeText(Request, Copy(Text, AStart + 1, AEnd - AStart));
+      var Outlines := Outliner.Outlines(Shaped);
+      var Baseline := BaselineOffset(Box, Request, Default(TGpPositionedText)) - BaselineShift;
+      var Ascent, Descent: Double;
+      Engine.FontMetrics(Request, Ascent, Descent);
+      var Utf16Glyphs := Length(Shaped.Advances) = AEnd - AStart;
+      var Index := 0;
+      for var I := InputAt[AStart] to InputAt[AEnd] - 1 do
+      begin
+        if Index >= Length(Shaped.Advances) then Break;
+        var Input := Inputs[I];
+        var Glyph := Positions[I - First];
+        Glyph.Baseline := Baseline;
+        Glyph.Ascent := Ascent;
+        Glyph.Descent := Descent;
+        Glyph.GlyphAdvance := Shaped.Advances[Index];
+        if Index < Length(Outlines) then Glyph.Outline := Outlines[Index];
+        Inc(Index);
+        if Utf16Glyphs and (Index < Length(Shaped.Advances)) and
+          ((Input.SourceEnd - Input.SourceStart = 2) and (Ord(Text[Input.TextStart + 1]) >= $D800) and
+          (Ord(Text[Input.TextStart + 1]) <= $DBFF)) then
+        begin
+          Glyph.GlyphAdvance := Glyph.GlyphAdvance + Shaped.Advances[Index];
+          Inc(Index);
+        end;
+        Glyph.Advance := Glyph.GlyphAdvance + LetterSpacing;
+        if Text[Input.TextStart + 1] = ' ' then Glyph.Advance := Glyph.Advance + WordSpacing;
+        SetLength(Glyph.Carets, 2);
+        Glyph.Carets[0].Offset := Input.SourceStart;
+        Glyph.Carets[1].Offset := Input.SourceEnd;
+        Glyph.Carets[1 - Ord(Odd(Glyph.Level))].X := Glyph.GlyphAdvance;
+        Glyphs.Add(Glyph);
+      end;
     end;
 
-    function TryPositioned(const Request: TGpFontRequest; const Text: string;
-      LetterSpacing, WordSpacing: Double): Boolean;
+    procedure AddPositioned(const Item: TGpPositionedText);
+    begin
+      var Baseline := BaselineOffset(Box, Request, Item) - BaselineShift;
+      for var Cluster in Item.Clusters do
+      begin
+        var Start := Item.Run.TextStart + Cluster.Start;
+        var After := Item.Run.TextStart + Cluster.Finish;
+        var Glyph := Positions[InputAt[Start] - First];
+        Glyph.Baseline := Baseline;
+        Glyph.Ascent := Item.Run.Metrics.Ascent;
+        Glyph.Descent := Item.Run.Metrics.Descent;
+        Glyph.Positioned := Item;
+        Glyph.Cluster := Cluster;
+        Glyph.GlyphAdvance := Cluster.Right - Cluster.Left;
+        Glyph.Advance := Glyph.GlyphAdvance + LetterSpacing;
+        if Text[Start + 1] = ' ' then Glyph.Advance := Glyph.Advance + WordSpacing;
+        Glyph.Carets := Item.ClusterCarets(Cluster);
+        for var I := 0 to High(Glyph.Carets) do
+        begin
+          var Stop := Glyph.Carets[I].Offset;
+          if Stop = Cluster.Finish then
+            Glyph.Carets[I].Offset := Inputs[InputAt[After] - 1].SourceEnd
+          else
+            Glyph.Carets[I].Offset := Inputs[InputAt[Item.Run.TextStart + Stop]].SourceStart;
+          Glyph.Carets[I].X := Glyph.Carets[I].X - Cluster.Left;
+        end;
+        Glyphs.Add(Glyph);
+      end;
+    end;
+
+    procedure AddSpan(AStart, AEnd: Integer);
     begin
       var Shaper := TGpTextEngine.Shared;
       if not Assigned(Shaper.PositionedFonts) then
-        Exit(False);
-      var Levels := TGpBidi.Utf16Levels(Text, StyleLowerOf(Box.Style, 'direction'));
-      var Breaks := TGpTextSegmenter.GraphemeBreaks(Text) + [Length(Text)];
-      var Start := 0;
-      var Pending := TList<TGpSvgTextGlyph>.Create;
-      try
-        for var After in Breaks do
-        begin
-          if (After < Length(Text)) and (Levels[After] = Levels[Start]) then
-            Continue;
-          var Direction := gtdLeftToRight;
-          if Odd(Levels[Start]) then Direction := gtdRightToLeft;
-          var Positioned: TGpPositionedText;
-          if not Shaper.TryLayoutPositioned(Request, Copy(Text, Start + 1, After - Start), Direction, Positioned) then
-            Exit(False);
-          var Baseline := BaselineOffset(Box, Request, Positioned) - BaselineShift;
-          for var Cluster in Positioned.Clusters do
-          begin
-            var Glyph := Default(TGpSvgTextGlyph);
-            Glyph.Box := Box;
-            Glyph.Path := Path;
-            Glyph.Level := Levels[Start];
-            Glyph.Baseline := Baseline;
-            Glyph.Scale := 1;
-            Glyph.Positioned := Positioned;
-            Glyph.Cluster := Cluster;
-            Glyph.GlyphAdvance := Cluster.Right - Cluster.Left;
-            Glyph.Advance := Glyph.GlyphAdvance + LetterSpacing;
-            if Text[Start + Cluster.Start + 1] = ' ' then
-              Glyph.Advance := Glyph.Advance + WordSpacing;
-            Pending.Add(Glyph);
-          end;
-          Start := After;
-        end;
-        var First := Glyphs.Count;
-        for var Glyph in Pending do
-        begin
-          var Entry := Glyph;
-          var Characters := 0;
-          for var I := Entry.Cluster.Start + 1 to Entry.Cluster.Finish do
-            if (Ord(Entry.Positioned.Run.Text[I]) < $DC00) or (Ord(Entry.Positioned.Run.Text[I]) > $DFFF) then
-              Inc(Characters);
-          ReadPositions(Entry, Characters);
-          Glyphs.Add(Entry);
-        end;
-        Start := First;
-        for var I := First + 1 to Glyphs.Count do
-          if (I = Glyphs.Count) or Glyphs[I].HasX or Glyphs[I].HasY then
-          begin
-            ReorderChunk(Start, I);
-            Start := I;
-          end;
-        Result := True;
-      finally
-        Pending.Free;
+      begin
+        AddLegacy(AStart, AEnd);
+        Exit;
       end;
+      var ShapeRequest := Default(TGpPositionedTextRequest);
+      ShapeRequest.Text := Text;
+      ShapeRequest.TextStart := AStart;
+      ShapeRequest.TextLength := AEnd - AStart;
+      ShapeRequest.Language := InlineTextLanguage(Box);
+      ShapeRequest.Direction := gtdLeftToRight;
+      if Odd(Levels[AStart]) then ShapeRequest.Direction := gtdRightToLeft;
+      for var Item in Shaper.ItemizePositioned(Request, ShapeRequest) do
+        if Item.Run.Face <> nil then
+          AddPositioned(Item)
+        else
+          AddLegacy(Item.Request.TextStart, Item.Request.TextStart + Item.Request.TextLength);
     end;
 
   begin
@@ -470,55 +545,46 @@ var
     Box.SvgGeometry^.Contours := nil;
     Box.SvgGeometry^.StrokePoints := nil;
     Box.SvgGeometry^.StrokeContours := nil;
+    Box.SvgGeometry^.TextHits := nil;
+    Box.SvgGeometry^.LocalBounds := Default(TGpLayoutRect);
     Box.SetSvgLayoutRect(Default(TGpLayoutRect));
     Box.SvgGeometry^.HitBounds := Box.Rect;
     Box.SvgGeometry^.Matrix := ToWorld;
     Box.SvgGeometry^.Viewport := Viewport;
-    var Text := Normalize(Box.Text, Preserve);
-    if Text = '' then
-      Exit;
-    var Request := InlineFontRequest(Box.Style);
-    if Request.SizePx <= 0 then
-      Exit;
-    var LetterSpacing := TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('letter-spacing'), 0, Request.SizePx);
-    var WordSpacing := TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('word-spacing'), 0, Request.SizePx);
-    if TryPositioned(Request, Text, LetterSpacing, WordSpacing) then
-      Exit;
-    var Shaped := Engine.ShapeText(Request, Text);
-    var Outlines := Outliner.Outlines(Shaped);
-    var Baseline := BaselineOffset(Box, Request, Default(TGpPositionedText)) - BaselineShift;
-    var Utf16Glyphs := Length(Shaped.Advances) = Length(Text);
-    var Offset := 1;
-    var Index := 0;
-    while (Offset <= Length(Text)) and (Index < Length(Shaped.Advances)) do
+    First := InputIndex;
+    while (InputIndex < Inputs.Count) and (Inputs[InputIndex].Box = Box) do Inc(InputIndex);
+    if First = InputIndex then Exit;
+    Request := InlineFontRequest(Box.Style);
+    SetLength(Positions, InputIndex - First);
+    for var I := 0 to High(Positions) do
     begin
-      var Glyph := Default(TGpSvgTextGlyph);
-      Glyph.Box := Box;
-      Glyph.Path := Path;
-      Glyph.Baseline := Baseline;
-      Glyph.Scale := 1;
-      Glyph.Advance := Shaped.Advances[Index];
-      if Index < Length(Outlines) then
-        Glyph.Outline := Outlines[Index];
-      if Text[Offset] = ' ' then
-        Glyph.Advance := Glyph.Advance + WordSpacing;
-      if (Offset < Length(Text)) and (Ord(Text[Offset]) >= $D800) and (Ord(Text[Offset]) <= $DBFF) and
-        (Ord(Text[Offset + 1]) >= $DC00) and (Ord(Text[Offset + 1]) <= $DFFF) then
-      begin
-        Inc(Offset);
-        if Utf16Glyphs and (Index < High(Shaped.Advances)) then
-        begin
-          Inc(Index);
-          Glyph.Advance := Glyph.Advance + Shaped.Advances[Index];
-        end;
-      end;
-      Glyph.GlyphAdvance := Glyph.Advance;
-      Glyph.Advance := Glyph.Advance + LetterSpacing;
-      ReadPositions(Glyph);
-      Glyphs.Add(Glyph);
-      Inc(Offset);
-      Inc(Index);
+      Positions[I].Box := Box;
+      Positions[I].Path := Path;
+      Positions[I].TextStart := Inputs[First + I].TextStart;
+      Positions[I].Level := Levels[Positions[I].TextStart];
+      Positions[I].Scale := 1;
+      ReadPositions(Positions[I]);
     end;
+    if Request.SizePx <= 0 then Exit;
+    LetterSpacing := TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('letter-spacing'), 0, Request.SizePx);
+    WordSpacing := TGpSvgBoxGeometry.SvgLength(Box, Box.Style.GetPropertyValue('word-spacing'), 0, Request.SizePx);
+    var Start := Inputs[First].TextStart;
+    var Finish := Length(Text);
+    if InputIndex < Inputs.Count then Finish := Inputs[InputIndex].TextStart;
+    var Span := Start;
+    for var Boundary in TGpTextSegmenter.GraphemeBreaks(Copy(Text, Start + 1, Finish - Start)) do
+    begin
+      var After := Start + Boundary;
+      var Next := Positions[InputAt[After] - First];
+      var Current := Positions[InputAt[Span] - First];
+      if (Next.Level <> Current.Level) or Next.HasX or Next.HasY or
+        (Next.DX <> 0) or (Next.DY <> 0) or (Next.Rotation <> Current.Rotation) then
+      begin
+        AddSpan(Span, After);
+        Span := After;
+      end;
+    end;
+    AddSpan(Span, Finish);
   end;
 
   procedure AdjustLength(const Box: TGpBox; First: Integer);
@@ -584,23 +650,15 @@ var
     end;
   end;
 
-  procedure Collect(const Box: TGpBox; const ToWorld: TGpMatrix; Path: Integer;
-    XmlPreserve: Boolean; BaselineShift: Double);
+  procedure Collect(const Box: TGpBox; const ToWorld: TGpMatrix; Path: Integer; BaselineShift: Double);
   begin
-    if Box.Kind = gpBoxNone then
-      Exit;
+    if not TextContainer(Box) then Exit;
     var Parent := Box = Root;
-    if not Parent and not TGpSvgGeometry.IsSvgTextContainer(Box.Element) and (TGpSvgGeometry.ElemTagLower(Box.Element) <> 'a') then
-      Exit;
     var Local := ToWorld;
     if not Parent then
       Local := Local * TGpSvgBoxGeometry.SvgElementTransform(Box, Viewport);
     Box.SvgGeometry^.Matrix := Local;
     Box.SvgGeometry^.Viewport := Viewport;
-    var Space := Box.Element.GetAttributeNS('http://www.w3.org/XML/1998/namespace', 'space');
-    if Space <> '' then
-      XmlPreserve := Space = 'preserve';
-    var Preserve := XmlPreserve or MatchText(StyleLowerOf(Box.Style, 'white-space'), ['pre', 'pre-wrap', 'break-spaces']);
     var Shift := StyleLowerOf(Box.Style, 'baseline-shift');
     var FontSize := FontSizeOf(Box.Style);
     if Shift = 'super' then
@@ -624,20 +682,28 @@ var
     begin
       var Child := Box.Child(I);
       if Child.IsSvgTextRun then
-        ShapeRun(Child, Local, Path, Preserve, BaselineShift)
+        ShapeRun(Child, Local, Path, BaselineShift)
       else
-        Collect(Child, Local, Path, XmlPreserve, BaselineShift);
+        Collect(Child, Local, Path, BaselineShift);
     end;
     AdjustLength(Box, First);
     Scopes.Delete(Scopes.Count - 1);
   end;
 
-  procedure AddOutline(const Glyph: TGpSvgTextGlyph; const At: TGpPointF; Angle: Double);
+  procedure AddGeometry(const Glyph: TGpSvgTextGlyph);
   begin
     if Glyph.Scale <= 0 then
       Exit;
-    var Place := TGpMatrix.Translation(At.X, At.Y) * TGpMatrix.Rotation(Angle) *
+    var Place := TGpMatrix.Translation(Glyph.At.X, Glyph.At.Y) * TGpMatrix.Rotation(Glyph.Angle) *
       TGpMatrix.Scaling(Glyph.Scale, 1);
+    var Hit: TGpSvgTextHit;
+    if (Length(Glyph.Carets) > 0) and Place.TryInverse(Hit.ToGlyph) then
+    begin
+      Hit.Bounds := TGpLayoutRect.Create(0, -Glyph.Ascent, Max(Glyph.GlyphAdvance, Glyph.Advance) / Glyph.Scale,
+        Glyph.Ascent + Glyph.Descent);
+      Hit.Carets := Glyph.Carets;
+      Hits.Add(Hit);
+    end;
     if Glyph.Positioned.Run.Face <> nil then
     begin
       for var I := Glyph.Cluster.FirstGlyph to Glyph.Cluster.FirstGlyph + Glyph.Cluster.GlyphCount - 1 do
@@ -654,6 +720,7 @@ var
 
   procedure FinishRun(const Box: TGpBox);
   begin
+    if Box <> nil then Box.SvgGeometry^.TextHits := Hits.ToArray;
     if (Box <> nil) and (Points.Count > 0) then
     begin
       var Local := Points.ToArray;
@@ -692,11 +759,11 @@ var
     end;
     Points.Clear;
     Contours.Clear;
+    Hits.Clear;
   end;
 
   procedure PlaceGlyphs;
   begin
-    var Current: TGpBox := nil;
     var Cursor := Default(TGpPointF);
     var ChunkOffset := 0.0;
     var CircuitStart := 0.0;
@@ -706,11 +773,6 @@ var
     for var I := 0 to Glyphs.Count - 1 do
     begin
       var G := Glyphs[I];
-      if G.Box <> Current then
-      begin
-        FinishRun(Current);
-        Current := G.Box;
-      end;
       if G.Path <> PathIndex then
       begin
         PathIndex := G.Path;
@@ -743,8 +805,8 @@ var
           Width := Width + Next.DX + Next.Advance;
           Inc(ChunkEnd);
         end;
-        var Anchor := StyleLowerOf(G.Box.Style, 'text-anchor');
-        var RTL := StyleLowerOf(G.Box.Style, 'direction') = 'rtl';
+        var Anchor := StyleLowerOf(G.ChunkOwner.Style, 'text-anchor');
+        var RTL := StyleLowerOf(G.ChunkOwner.Style, 'direction') = 'rtl';
         ChunkOffset := 0;
         CircuitStart := Path.Offset;
         if Anchor = 'middle' then
@@ -760,7 +822,11 @@ var
       end;
       var Position := TGpPointF.Create(Cursor.X + ChunkOffset, Cursor.Y + G.Baseline);
       if PathIndex < 0 then
-        AddOutline(G, Position, G.Rotation)
+      begin
+        G.At := Position;
+        G.Angle := G.Rotation;
+        G.Visible := True;
+      end
       else
       begin
         var Angle: Double;
@@ -776,11 +842,29 @@ var
         if OnCircuit and Path.Locate(Distance, Center, Angle) then
         begin
           var Anchor := TGpMatrix.Translation(Center.X, Center.Y) * TGpMatrix.Rotation(Angle);
-          Position := Anchor.TransformPoint(TGpPointF.Create(-G.GlyphAdvance / 2, Position.Y));
-          AddOutline(G, Position, Angle + G.Rotation);
+          G.At := Anchor.TransformPoint(TGpPointF.Create(-G.GlyphAdvance / 2, Position.Y));
+          G.Angle := Angle + G.Rotation;
+          G.Visible := True;
         end;
       end;
       Cursor.X := Cursor.X + G.Advance;
+      Glyphs[I] := G;
+    end;
+    // Bidi placement can interleave text boxes. Build each box's contours and hit regions together.
+    Glyphs.Sort(TComparer<TGpSvgTextGlyph>.Construct(
+      function(const A, B: TGpSvgTextGlyph): Integer
+      begin
+        Result := A.TextStart - B.TextStart;
+      end));
+    var Current: TGpBox := nil;
+    for var Glyph in Glyphs do
+    begin
+      if Glyph.Box <> Current then
+      begin
+        FinishRun(Current);
+        Current := Glyph.Box;
+      end;
+      if Glyph.Visible then AddGeometry(Glyph);
     end;
     FinishRun(Current);
   end;
@@ -819,9 +903,11 @@ begin
   Scopes := TList<TGpSvgTextScope>.Create;
   Points := TList<TGpPointF>.Create;
   Contours := TList<Integer>.Create;
+  Hits := TList<TGpSvgTextHit>.Create;
+  Inputs := TList<TGpSvgTextInput>.Create;
+  Paragraph := TStringBuilder.Create;
   try
-    HasText := False;
-    PendingSpace := False;
+    Pending := Default(TGpSvgTextInput);
     HasBounds := False;
     InvertibleRoot := Matrix.TryInverse(ToRoot);
     Basis := Hypot(Viewport.Width, Viewport.Height) / Sqrt(2);
@@ -839,12 +925,39 @@ begin
       end;
       Ancestor := Ancestor.ParentElement;
     end;
-    Collect(Root, Matrix, -1, Preserve, 0);
+    NormalizeTree(Root, Preserve);
+    Text := Paragraph.ToString;
+    Levels := TGpBidi.Utf16Levels(Text, StyleLowerOf(Root.Style, 'direction'));
+    SetLength(InputAt, Length(Text) + 1);
+    var Offset := 0;
+    for var I := 1 to Inputs.Count do
+    begin
+      var After := Length(Text);
+      if I < Inputs.Count then After := Inputs[I].TextStart;
+      while Offset < After do
+      begin
+        InputAt[Offset] := I - 1;
+        Inc(Offset);
+      end;
+    end;
+    InputAt[Length(Text)] := Inputs.Count;
+    InputIndex := 0;
+    Collect(Root, Matrix, -1, 0);
+    var Chunk := 0;
+    for var I := 1 to Glyphs.Count do
+      if (I = Glyphs.Count) or (Glyphs[I].Path <> Glyphs[Chunk].Path) or Glyphs[I].HasX or Glyphs[I].HasY then
+      begin
+        ReorderChunk(Chunk, I);
+        Chunk := I;
+      end;
     PlaceGlyphs;
     UpdateBounds(Root);
     if HasBounds then
       Root.SvgGeometry^.LocalBounds := TGpLayoutRect.Create(RootLeft, RootTop, RootRight - RootLeft, RootBottom - RootTop);
   finally
+    Paragraph.Free;
+    Inputs.Free;
+    Hits.Free;
     Contours.Free;
     Points.Free;
     Scopes.Free;

@@ -156,6 +156,11 @@ type
     UnsafeToBreak: Boolean;
   end;
 
+  TGpTextCaret = record
+    Offset: Integer;
+    X: Double;
+  end;
+
   TGpPositionedText = record
     Request: TGpPositionedTextRequest;
     Shaper: IGpPositionedTextShaper;
@@ -165,6 +170,7 @@ type
     Clusters: TArray<TGpTextCluster>; // logical order
     Width: Double;
     function OffsetAt(AX: Double): Integer;
+    function ClusterCarets(const ACluster: TGpTextCluster): TArray<TGpTextCaret>;
     function Slice(AFirst, ACount: Integer): TGpPositionedText;
     class function TryShape(const AShaper: IGpPositionedTextShaper;
       const ARequest: TGpPositionedTextRequest; out AText: TGpPositionedText): Boolean; static;
@@ -1727,33 +1733,58 @@ begin
   end;
 end;
 
-function TGpPositionedText.OffsetAt(AX: Double): Integer;
+function TGpPositionedText.ClusterCarets(const ACluster: TGpTextCluster): TArray<TGpTextCaret>;
 begin
-  Result := 0;
-  var BestDistance := Infinity;
-  var RTL := Run.Direction = gtdRightToLeft;
+  var Interior: TArray<Integer>;
+  var Count := ACluster.Finish - ACluster.Start;
+  if Count > 1 then
+    Interior := TGpTextSegmenter.GraphemeBreaks(
+      Copy(Run.Text, Run.TextStart + ACluster.Start + 1, Count));
+  SetLength(Result, Length(Interior) + 2);
+  Result[0].Offset := ACluster.Start;
+  Result[High(Result)].Offset := ACluster.Finish;
+  for var I := 0 to High(Interior) do Result[I + 1].Offset := ACluster.Start + Interior[I];
+  for var I := 0 to High(Result) do
+  begin
+    var Fraction := I / High(Result);
+    if Run.Direction = gtdRightToLeft then Fraction := 1 - Fraction;
+    Result[I].X := ACluster.Left + (ACluster.Right - ACluster.Left) * Fraction;
+  end;
+end;
+
+function TGpPositionedText.OffsetAt(AX: Double): Integer;
+var
+  BestDistance: Double;
+  BestOffset: Integer;
+
+  procedure Consider(AOffset: Integer; X: Double);
+  begin
+    var Distance := Abs(AX - X);
+    if Distance >= BestDistance then Exit;
+    BestDistance := Distance;
+    BestOffset := AOffset;
+  end;
+
+begin
+  BestOffset := 0;
+  BestDistance := Infinity;
   for var Cluster in Clusters do
   begin
-    var LeftOffset := Cluster.Start;
-    var RightOffset := Cluster.Finish;
-    if RTL then
+    if Run.Direction = gtdRightToLeft then
     begin
-      LeftOffset := Cluster.Finish;
-      RightOffset := Cluster.Start;
-    end;
-    var Distance := Abs(AX - Cluster.Left);
-    if Distance < BestDistance then
+      Consider(Cluster.Start, Cluster.Right);
+      Consider(Cluster.Finish, Cluster.Left);
+    end
+    else
     begin
-      BestDistance := Distance;
-      Result := LeftOffset;
+      Consider(Cluster.Start, Cluster.Left);
+      Consider(Cluster.Finish, Cluster.Right);
     end;
-    Distance := Abs(AX - Cluster.Right);
-    if Distance < BestDistance then
-    begin
-      BestDistance := Distance;
-      Result := RightOffset;
-    end;
+    if (Cluster.Finish - Cluster.Start > 1) and
+      (AX > Min(Cluster.Left, Cluster.Right)) and (AX < Max(Cluster.Left, Cluster.Right)) then
+      for var Caret in ClusterCarets(Cluster) do Consider(Caret.Offset, Caret.X);
   end;
+  Result := BestOffset;
 end;
 
 function TGpPositionedText.Slice(AFirst, ACount: Integer): TGpPositionedText;

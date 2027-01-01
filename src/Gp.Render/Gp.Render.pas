@@ -1166,39 +1166,6 @@ begin
   end;
 end;
 
-function ParseAngleDeg(const S: string): Double;
-var
-  V: string;
-  N: Double;
-  Code: Integer;
-begin
-  Result := 0;
-  V := AsciiLowerLocal(Trim(S));
-  if V = '' then Exit;
-  if (Length(V) >= 3) and (Copy(V, Length(V) - 2, 3) = 'rad') then
-  begin
-    Val(Copy(V, 1, Length(V) - 3), N, Code);
-    if Code = 0 then Result := N * 180 / Pi;
-    Exit;
-  end;
-  if (Length(V) >= 4) and (Copy(V, Length(V) - 3, 4) = 'turn') then
-  begin
-    Val(Copy(V, 1, Length(V) - 4), N, Code);
-    if Code = 0 then Result := N * 360;
-    Exit;
-  end;
-  if (Length(V) >= 5) and (Copy(V, Length(V) - 4, 5) = 'grad') then
-  begin
-    Val(Copy(V, 1, Length(V) - 5), N, Code);
-    if Code = 0 then Result := N * 0.9;
-    Exit;
-  end;
-  if (Length(V) >= 3) and (Copy(V, Length(V) - 2, 3) = 'deg') then
-    V := Copy(V, 1, Length(V) - 3);
-  Val(V, N, Code);
-  if Code = 0 then Result := N;
-end;
-
 function ParseLengthRef(const S: string; const ARef: Double): Double;
 var
   V: string;
@@ -1232,42 +1199,6 @@ begin
   Result := ADefault;
   Val(Trim(S), N, Code);
   if Code = 0 then Result := N;
-end;
-
-function TransformOriginOf(const S: TGpComputedStyle; const ARect: TGpLayoutRect): TGpPointF;
-var
-  V: string;
-  Toks: TArray<string>;
-  X, Y: Double;
-  I: Integer;
-  Tok: string;
-begin
-  X := ARect.Left + ARect.Width / 2;
-  Y := ARect.Top + ARect.Height / 2;
-  V := Trim(S.GetPropertyValue('transform-origin'));
-  // '' (initial not materialized in computed style) keeps the 50%/50% defaults above
-  Toks := TokensOf(V);
-  // staged two-value subset (third value = z, ignored): keywords or
-  // lengths/% per axis; a single value sets x, y stays center
-  for I := 0 to Min(High(Toks), 1) do
-  begin
-    Tok := AsciiLowerLocal(Toks[I]);
-    if I = 0 then
-    begin
-      if Tok = 'left' then X := ARect.Left
-      else if Tok = 'right' then X := ARect.Left + ARect.Width
-      else if Tok = 'center' then X := ARect.Left + ARect.Width / 2
-      else X := ARect.Left + ParseLengthRef(Tok, ARect.Width);
-    end
-    else
-    begin
-      if Tok = 'top' then Y := ARect.Top
-      else if Tok = 'bottom' then Y := ARect.Top + ARect.Height
-      else if Tok = 'center' then Y := ARect.Top + ARect.Height / 2
-      else Y := ARect.Top + ParseLengthRef(Tok, ARect.Height);
-    end;
-  end;
-  Result := TGpPointF.Create(X, Y);
 end;
 
 function ImagePositionOffset(const APosition: string; const AFreeX, AFreeY: Double): TGpPointF;
@@ -1385,87 +1316,6 @@ begin
     Content := Content.TransformBounds(Transform);
   end;
   Result := ADestination.Intersect(Content);
-end;
-
-function ParseTransformMatrix(const S: TGpComputedStyle; const ARect: TGpLayoutRect;
-  out AMatrix: TGpMatrix): Boolean;
-var
-  V, Rest, Name, ArgStr: string;
-  P, CloseP: Integer;
-  Args: TArray<string>;
-  M, Next: TGpMatrix;
-  Origin: TGpPointF;
-  A1, A2: Double;
-begin
-  AMatrix := TGpMatrix.Identity;
-  Result := False;
-  V := Trim(S.GetPropertyValue('transform'));
-  if (V = '') or SameText(V, 'none') then Exit;
-  M := TGpMatrix.Identity;
-  Rest := V;
-  while Trim(Rest) <> '' do
-  begin
-    Rest := Trim(Rest);
-    P := Pos('(', Rest);
-    if P <= 0 then Break;
-    Name := AsciiLowerLocal(Trim(Copy(Rest, 1, P - 1)));
-    CloseP := Pos(')', Copy(Rest, P, MaxInt));
-    if CloseP <= 0 then Break;
-    ArgStr := Copy(Rest, P + 1, CloseP - 2);
-    Rest := Copy(Rest, P + CloseP, MaxInt);
-    Args := SplitTopLevel(ArgStr, ',');
-    Next := TGpMatrix.Identity;
-    if (Name = 'translate') or (Name = 'translate3d') then
-    begin
-      A1 := ParseLengthRef(Args[0], ARect.Width);
-      A2 := 0;
-      if Length(Args) > 1 then A2 := ParseLengthRef(Args[1], ARect.Height);
-      Next := TGpMatrix.Translation(A1, A2);
-    end
-    else if Name = 'translatex' then
-      Next := TGpMatrix.Translation(ParseLengthRef(Args[0], ARect.Width), 0)
-    else if Name = 'translatey' then
-      Next := TGpMatrix.Translation(0, ParseLengthRef(Args[0], ARect.Height))
-    else if (Name = 'scale') or (Name = 'scale3d') then
-    begin
-      A1 := ParsePlainNumber(Args[0], 1);
-      A2 := A1;
-      if Length(Args) > 1 then A2 := ParsePlainNumber(Args[1], 1);
-      Next := TGpMatrix.Scaling(A1, A2);
-    end
-    else if Name = 'scalex' then
-      Next := TGpMatrix.Scaling(ParsePlainNumber(Args[0], 1), 1)
-    else if Name = 'scaley' then
-      Next := TGpMatrix.Scaling(1, ParsePlainNumber(Args[0], 1))
-    else if (Name = 'rotate') or (Name = 'rotatez') then
-      Next := TGpMatrix.Rotation(ParseAngleDeg(Args[0]) * Pi / 180)
-    else if (Name = 'rotate3d') then
-      Next := TGpMatrix.Identity // staged: 3d rotations ignored
-    else if (Name = 'skew') then
-    begin
-      A1 := ParseAngleDeg(Args[0]) * Pi / 180;
-      A2 := 0;
-      if Length(Args) > 1 then A2 := ParseAngleDeg(Args[1]) * Pi / 180;
-      Next := TGpMatrix.Create(1, Tan(A2), Tan(A1), 1, 0, 0);
-    end
-    else if Name = 'skewx' then
-      Next := TGpMatrix.Create(1, 0, Tan(ParseAngleDeg(Args[0]) * Pi / 180), 1, 0, 0)
-    else if Name = 'skewy' then
-      Next := TGpMatrix.Create(1, Tan(ParseAngleDeg(Args[0]) * Pi / 180), 0, 1, 0, 0)
-    else if (Name = 'matrix') and (Length(Args) >= 6) then
-      Next := TGpMatrix.Create(
-        ParsePlainNumber(Args[0], 1), ParsePlainNumber(Args[1], 0),
-        ParsePlainNumber(Args[2], 0), ParsePlainNumber(Args[3], 1),
-        ParsePlainNumber(Args[4], 0), ParsePlainNumber(Args[5], 0))
-    else
-      Continue; // unknown/unsupported function: staged skip
-    M := M * Next;
-    Result := True;
-  end;
-  if not Result then Exit;
-  Origin := TransformOriginOf(S, ARect);
-  AMatrix := TGpMatrix.Translation(Origin.X, Origin.Y) * M *
-    TGpMatrix.Translation(-Origin.X, -Origin.Y);
 end;
 
 function OpacityOf(const S: TGpComputedStyle): Double;
@@ -2246,9 +2096,7 @@ begin
     Exit;
   end;
   // 39.d: accumulated CSS transform (own transform over ancestors)
-  OwnM := TGpMatrix.Identity;
-  HasOwn := (ABox.Kind <> gpBoxSvgShape) and not IsSvgViewportElement(ABox.Element) and
-    ParseTransformMatrix(ABox.Style, ABox.Rect, OwnM);
+  HasOwn := ABox.CssTransform(OwnM);
   if AHasParentM and HasOwn then
   begin
     TotalM := AParentM * OwnM;

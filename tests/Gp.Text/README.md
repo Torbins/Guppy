@@ -146,3 +146,16 @@ Verified on Win64 with Delphi 37.0 and HarfBuzz 12.3.2 in all three allocator
 modes. The nine B3.1 DLL scenarios and the native B3 layout and paint checks
 also passed, and the B2 oracle still matched all 36 glyphs.
 The standard Win64 suite passed 526/526 checks, including all four package builds.
+
+## B3.3 SVG placement and caret geometry
+
+Use the [B3 integration command](#b3-layout-and-paint) to run `GpRender39Tests`
+with the pinned DLL and Roboto fixture. `B3.3 text caret PASS` covers SVG
+positions inside `ffi`, bidi across `tspan` boundaries, SVG and HTML collapsed
+whitespace offsets, a rotated CSS ancestor, and the interior caret in an
+unbroken ligature on a rotated text path. The ordinary test also checks
+transformed caret hits and collapsed whitespace with explicit GDI.
+
+Verified with HarfBuzz 12.3.2 in all three Win64 allocator modes. The SVG
+reftests, viewport tests, and B3.1/B3.2 browser checks also passed.
+The standard Win64 suite passed 526/526 checks, including all four package builds.
