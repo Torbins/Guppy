@@ -59,17 +59,21 @@ Each pass names an output, its origin, bounds, clear or previous content, ordere
 
 ### 2. Encode a bounded batch
 
-Tile wire format, version 2. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
+Tile wire format, version 3. Use explicit little-endian 32-bit words and matching WGSL layouts. No Delphi managed records, pointers, implicit enum sizes or native booleans on the wire.
 
 | Buffer | Layout |
 | --- | --- |
 | Pass uniform | `vec4<u32>` width, height, tiles across, draw count; `vec4<f32>` premultiplied clear color |
-| Draw storage | 48-byte stride: `vec4<u32>` opcode, mask byte offset, mask row stride in bytes, reserved; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color |
+| Draw storage | 48-byte stride: `vec4<u32>` opcode and resource parameters; `vec4<f32>` device bounds `(x0,y0,x1,y1)`; `vec4<f32>` premultiplied color or normalized image bounds |
 | Tile ranges | Row-major `vec2<u32>` first index, count; offsets measured in indices |
 | Draw indices | `array<u32>` indexing draws in paint order within each range |
-| Glyph atlas | Packed 8-bit coverage, uploaded as `array<u32>` with each page start aligned to four bytes |
+| Atlas | Packed 8-bit glyph coverage pages followed by tightly packed RGBA8 image entries; all starts aligned to four bytes, uploaded as `array<u32>` |
 
 Solid rectangles (opcode 1) keep the original wire layout with clips baked into bounds. Glyph quads (opcode 2) use integral device bounds and advance the mask offset when clipped. The scalar interpreter and WGSL read the same coverage bytes. Encoding checks per-buffer and total byte limits and rejects the whole batch if narrowing to `f32` would collapse a draw. Empty draw, index and atlas buffers carry one zeroed element each; logical counts stay zero.
+
+Raster image draws (opcode 3) carry an atlas word offset, width and height. Capture shares the software raster decoder, including PNG fallback, and resolves the same `object-fit` and `object-position` geometry. It intersects the destination with the element's content box and the active rectangular clip, then computes the corresponding source bounds. Scalar replay and WGSL bilinearly sample at the pixel center clamped to that visible destination, clamp both taps per axis to the image entry, premultiply each tap before interpolation, and apply pixel-square coverage before compositing. The software image painter currently rounds axis-aligned bounds, so fractional edges can differ; parity is tracked in C1.1. Transformed and rounded raster images request software fallback. Missing bytes or a rejected decode produce no image draw.
+
+Document image URLs have a stable resource ID and a content generation that advances when the stored bytes change. Each capture stores decoded bytes independently and shares an atlas entry for repeated draws of a document generation. A pending frame retains its old pixels after a same-URL replacement. Data URLs and caller-supplied display items without a version are captured by value. Capture caps retained image bytes at 64 MiB; glyph and image bytes share the tile batch's atlas buffer budget.
 
 ### 3. Bin in Delphi
 

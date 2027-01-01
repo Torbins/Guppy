@@ -16,7 +16,7 @@ uses
   System.SysUtils, Gp.Base, Gp.Types, Gp.Render.Scene;
 
 const
-  GpTileWireVersion = 2;
+  GpTileWireVersion = 3;
   GpTileSize = 16;
 
 type
@@ -83,6 +83,7 @@ const
   ClearColorOffset = 4 * WordBytes;
   SolidRectOpcode = 1;
   GlyphMaskOpcode = 2;
+  ImageOpcode = 3;
   // Every integer pixel edge is exactly representable in binary32 up to this size.
   MaxTargetDimension = 1 shl 24;
 
@@ -188,6 +189,11 @@ begin
     var Side := UInt64(AScene.PageAt(I).Side);
     AtlasSize := AtlasSize + ((Side * Side + 3) and not UInt64(3));
   end;
+  for var I := 0 to AScene.ImageCount - 1 do
+  begin
+    var Image := AScene.ImageAt(I);
+    Inc(AtlasSize, UInt64(Image.Width) * UInt64(Image.Height) * WordBytes);
+  end;
   AtlasSize := Max(AtlasSize, UInt64(WordBytes));
   var BaseSize := UInt64(UniformBytes) + DrawSize + RangeSize + AtlasSize;
   var BufferLimit := Min(ALimits.MaxBufferBytes, UInt64(High(Integer)));
@@ -209,6 +215,15 @@ begin
       PageStarts[I] := Start;
       Move(Pixels[0], Batch.FBuffers[gpTileAtlas][Start], Length(Pixels));
       Inc(Start, (Length(Pixels) + 3) and not 3);
+    end;
+    var ImageStarts: TArray<Integer>;
+    SetLength(ImageStarts, AScene.ImageCount);
+    for var I := 0 to High(ImageStarts) do
+    begin
+      var Pixels := AScene.ImageAt(I).CopyBytes;
+      ImageStarts[I] := Start div WordBytes;
+      Move(Pixels[0], Batch.FBuffers[gpTileAtlas][Start], Length(Pixels));
+      Inc(Start, Length(Pixels));
     end;
     SetLength(Batch.FBuffers[gpTileUniform], UniformBytes);
     var Uniform := Batch.FBuffers[gpTileUniform];
@@ -232,21 +247,38 @@ begin
       if (X1 <= X0) or (Y1 <= Y0) then
         Exit(TBuildResult.Err(gpTileBoundsPrecision));
       var Offset := I * DrawBytes;
-      if Draw.MaskPage = 0 then
-        WriteWord(Draws, Offset, SolidRectOpcode)
-      else
+      if Draw.ImageIndex <> 0 then
+      begin
+        // Images use the final vec4 for UV bounds instead of color.
+        var ImageIndex := Draw.ImageIndex - 1;
+        var Image := AScene.ImageAt(ImageIndex);
+        WriteWord(Draws, Offset, ImageOpcode);
+        WriteWord(Draws, Offset + WordBytes, ImageStarts[ImageIndex]);
+        WriteWord(Draws, Offset + 2 * WordBytes, Image.Width);
+        WriteWord(Draws, Offset + 3 * WordBytes, Image.Height);
+        WriteFloat(Draws, Offset + DrawColorOffset, Draw.ImageUV.Left);
+        WriteFloat(Draws, Offset + DrawColorOffset + WordBytes, Draw.ImageUV.Top);
+        WriteFloat(Draws, Offset + DrawColorOffset + 2 * WordBytes, Draw.ImageUV.Right);
+        WriteFloat(Draws, Offset + DrawColorOffset + 3 * WordBytes, Draw.ImageUV.Bottom);
+      end
+      else if Draw.MaskPage <> 0 then
       begin
         var Page := Draw.MaskPage - 1;
         var Stride := AScene.PageAt(Page).Side;
         WriteWord(Draws, Offset, GlyphMaskOpcode);
         WriteWord(Draws, Offset + WordBytes, PageStarts[Page] + Draw.MaskY * Stride + Draw.MaskX);
         WriteWord(Draws, Offset + 2 * WordBytes, Stride);
+        WriteColor(Draws, Offset + DrawColorOffset, Draw.Color);
+      end
+      else
+      begin
+        WriteWord(Draws, Offset, SolidRectOpcode);
+        WriteColor(Draws, Offset + DrawColorOffset, Draw.Color);
       end;
       WriteFloat(Draws, Offset + BoundsOffset, X0);
       WriteFloat(Draws, Offset + BoundsOffset + WordBytes, Y0);
       WriteFloat(Draws, Offset + BoundsOffset + 2 * WordBytes, X1);
       WriteFloat(Draws, Offset + BoundsOffset + 3 * WordBytes, Y1);
-      WriteColor(Draws, Offset + DrawColorOffset, Draw.Color);
       var Tiles := TileBounds(Draws, I);
       References := References +
         UInt64(Tiles.X1 - Tiles.X0) * UInt64(Tiles.Y1 - Tiles.Y0);
@@ -359,6 +391,48 @@ begin
   Result := W * H;
 end;
 
+function ImageTexel(const AAtlas: TBytes; AOffset: Integer): TPremultiplied; inline;
+begin
+  Result.A := AAtlas[AOffset + 3] / 255;
+  Result.R := (AAtlas[AOffset] / 255) * Result.A;
+  Result.G := (AAtlas[AOffset + 1] / 255) * Result.A;
+  Result.B := (AAtlas[AOffset + 2] / 255) * Result.A;
+end;
+
+function Mix(const A, B: TPremultiplied; T: Single): TPremultiplied; inline;
+begin
+  Result.R := A.R + (B.R - A.R) * T;
+  Result.G := A.G + (B.G - A.G) * T;
+  Result.B := A.B + (B.B - A.B) * T;
+  Result.A := A.A + (B.A - A.A) * T;
+end;
+
+function SampleImage(const ADraws, AAtlas: TBytes; AOffset, X, Y: Integer;
+  const ABounds: TDeviceBounds): TPremultiplied;
+begin
+  var Start := Integer(ReadWord(ADraws, AOffset + WordBytes));
+  var Width := Integer(ReadWord(ADraws, AOffset + 2 * WordBytes));
+  var Height := Integer(ReadWord(ADraws, AOffset + 3 * WordBytes));
+  var UV := ReadBounds(ADraws, AOffset + DrawColorOffset);
+  var PX := EnsureRange(Single(X) + 0.5, ABounds.X0, ABounds.X1);
+  var PY := EnsureRange(Single(Y) + 0.5, ABounds.Y0, ABounds.Y1);
+  var TX := (PX - ABounds.X0) / (ABounds.X1 - ABounds.X0);
+  var TY := (PY - ABounds.Y0) / (ABounds.Y1 - ABounds.Y0);
+  var SX: Single := EnsureRange((UV.X0 + (UV.X1 - UV.X0) * TX) * Width - 0.5, 0.0, Double(Width - 1));
+  var SY: Single := EnsureRange((UV.Y0 + (UV.Y1 - UV.Y0) * TY) * Height - 0.5, 0.0, Double(Height - 1));
+  var X0 := Trunc(SX);
+  var Y0 := Trunc(SY);
+  var X1 := Min(X0 + 1, Width - 1);
+  var Y1 := Min(Y0 + 1, Height - 1);
+  var Row0 := Start + Y0 * Width;
+  var Row1 := Start + Y1 * Width;
+  var Top := Mix(ImageTexel(AAtlas, (Row0 + X0) * WordBytes),
+    ImageTexel(AAtlas, (Row0 + X1) * WordBytes), SX - X0);
+  var Bottom := Mix(ImageTexel(AAtlas, (Row1 + X0) * WordBytes),
+    ImageTexel(AAtlas, (Row1 + X1) * WordBytes), SX - X0);
+  Result := Mix(Top, Bottom, SY - Y0);
+end;
+
 procedure Composite(var ADest: TPremultiplied; const ASrc: TPremultiplied;
   ACoverage: Single); inline;
 begin
@@ -410,15 +484,21 @@ begin
         var Offset := Integer(DrawIndexAt(Index)) * DrawBytes;
         var Bounds := ReadBounds(Draws, Offset + BoundsOffset);
         var AlphaCoverage := Coverage(X, Y, Bounds);
-        if (AlphaCoverage > 0) and (ReadWord(Draws, Offset) = GlyphMaskOpcode) then
-        begin
-          var Position := ReadWord(Draws, Offset + WordBytes) +
-            Cardinal(Y - Trunc(Bounds.Y0)) * ReadWord(Draws, Offset + 2 * WordBytes) +
-            Cardinal(X - Trunc(Bounds.X0));
-          AlphaCoverage := FBuffers[gpTileAtlas][Position] / 255;
-        end;
         if AlphaCoverage > 0 then
-          Composite(Dest, ReadColor(Draws, Offset + DrawColorOffset), AlphaCoverage);
+        begin
+          var Opcode := ReadWord(Draws, Offset);
+          if Opcode = GlyphMaskOpcode then
+          begin
+            var Position := ReadWord(Draws, Offset + WordBytes) +
+              Cardinal(Y - Trunc(Bounds.Y0)) * ReadWord(Draws, Offset + 2 * WordBytes) +
+              Cardinal(X - Trunc(Bounds.X0));
+            AlphaCoverage := FBuffers[gpTileAtlas][Position] / 255;
+          end;
+          if Opcode = ImageOpcode then
+            Composite(Dest, SampleImage(Draws, FBuffers[gpTileAtlas], Offset, X, Y, Bounds), AlphaCoverage)
+          else
+            Composite(Dest, ReadColor(Draws, Offset + DrawColorOffset), AlphaCoverage);
+        end;
         Inc(Index);
       end;
       Pixels[Y * W + X] := TGpRgba.Create(ToByte(Dest.R), ToByte(Dest.G),

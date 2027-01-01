@@ -10,7 +10,7 @@ program GpRenderTilesTests;
 {$INLINE ON}
 
 uses
-  System.SysUtils, System.Diagnostics, System.IOUtils, System.Math,
+  System.SysUtils, System.Diagnostics, System.IOUtils, System.Math, System.NetEncoding,
   Gp.Base in '..\..\src\Gp.Base\Gp.Base.pas',
   Gp.Collections in '..\..\src\Gp.Base\Gp.Collections.pas',
   Gp.Color in '..\..\src\Gp.Base\Gp.Color.pas',
@@ -169,6 +169,7 @@ type
     Name: string;
     Scene: TGpRenderScene;
     Tolerance: Integer;
+    Software: TGpCanvas;
   end;
 
 var
@@ -483,6 +484,34 @@ begin
     gpSceneInvalidGeometry, 0, gpRenderBackground, False);
 end;
 
+type
+  TPaintCoverage = (pcMetadata, pcSolid, pcClip, pcPositionedGlyphOrFallback, pcImage, pcFallback);
+
+const
+  PaintCoverage: array[TGpRenderItemKind] of TPaintCoverage = (
+    pcMetadata, pcSolid, pcFallback, pcClip, pcPositionedGlyphOrFallback,
+    pcFallback, pcImage, pcClip, pcFallback, pcFallback, pcFallback, pcFallback,
+    pcFallback, pcFallback, pcFallback);
+
+procedure TestPaintCoverage;
+begin
+  // The enum-indexed table requires a classification when a new kind is added.
+  for var Kind := Low(TGpRenderItemKind) to High(TGpRenderItemKind) do
+    if PaintCoverage[Kind] in [pcFallback, pcPositionedGlyphOrFallback] then
+    begin
+      var Item := Default(TGpRenderItem);
+      Item.Kind := Kind;
+      var Name := 'paint coverage for ' + IntToStr(Ord(Kind));
+      case Kind of
+        gpRenderOpacityGroup, gpRenderOpacityEnd:
+          CheckSceneIssue(Name, [TGpRenderItem.CreateOpacityGroup(0.5), TGpRenderItem.CreateOpacityEnd],
+            gpSceneUnsupportedItem, 0, gpRenderOpacityGroup, True);
+      else
+        CheckSceneIssue(Name, [Item], gpSceneUnsupportedItem, 0, Kind, True);
+      end;
+    end;
+end;
+
 procedure CheckTileOrder(const AScene: TGpRenderScene; const ABatch: TGpTileBatch;
   const AName: string);
 begin
@@ -600,7 +629,7 @@ end;
 
 procedure TestTileWire;
 begin
-  Check(GpTileWireVersion = 2, 'wire version');
+  Check(GpTileWireVersion = 3, 'wire version');
   var Scene := CaptureScene('wire fixture',
     TGpDisplayList.FromItems([Fill('red', 0, 0, 16, 1), Fill('#0000ff80', 16, 0, 1, 1)]),
     17, 1, TGpRgba.Create(0, 0, 255));
@@ -685,6 +714,137 @@ begin
   var Edge := TGpRgba.Create(32, 0, 0, 32);
   Check((Pixels[14] = Transparent) and (Pixels[15] = Edge) and (Pixels[16] = Edge),
     'shape and clip intersection covers one eighth of both seam pixels');
+end;
+
+function CheckImageReplay(const AName: string; const AScene: TGpRenderScene;
+  const AList: TGpDisplayList): TArray<TGpRgba>;
+begin
+  var Batch := BuildBatch(AName, AScene);
+  CheckTileOrder(AScene, Batch, AName);
+  var Replay := Batch.Replay;
+  Check(Replay.IsOk, AName + ' scalar replay');
+  Result := Replay.Value;
+  var Software := TGpRendererSoft.Render(AList, AScene.Width, AScene.Height, AScene.ClearColor);
+  for var Y := 0 to AScene.Height - 1 do
+    for var X := 0 to AScene.Width - 1 do
+      Check(ChannelDelta(Premultiply(Software.Pixel(X, Y)), Result[Y * AScene.Width + X]) <= 1,
+        Format('%s software/scalar at (%d,%d)', [AName, X, Y]));
+  AddTileFixture(AName, AScene, 1);
+  TileFixtures[High(TileFixtures)].Software := Software;
+end;
+
+const
+  OddWidthPng = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAF0lEQVR4nGP4z8AAQSDw/z+E8/////8AcagK9sXdZhIAAAAASUVORK5CYII=';
+  GreenPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==';
+
+procedure TestSampledImages;
+begin
+  var OddBytes := TNetEncoding.Base64.DecodeStringToBytes(OddWidthPng);
+  var GreenBytes := TNetEncoding.Base64.DecodeStringToBytes(GreenPng);
+  var Image := TGpRenderItem.CreateImage(TGpRectF.Create(12, 0, 6, 4), '', OddBytes, 'fill');
+  var Green := TGpRenderItem.CreateImage(TGpRectF.Create(18, 0, 3, 4), '', GreenBytes, 'fill');
+  var List := TGpDisplayList.FromItems([Image, Green, Fill('#00000080', 12, 3, 6, 1)]);
+  var Scene := CaptureScene('C1 adjacent atlas entries', List, 21, 4, Transparent);
+  var Pixels := CheckImageReplay('C1 adjacent atlas entries', Scene, List);
+  Check((Scene.ImageCount = 2) and (Scene.ImageAt(0).Width = 3) and
+    (Scene.ImageAt(0).Height = 2), 'C1 three texels per row without padding');
+  var Atlas := BuildBatch('C1 atlas', Scene).CopyBuffer(gpTileAtlas);
+  CheckBytes(Atlas, [255,0,0,255, 0,0,255,0, 0,0,0,0,
+    255,255,0,255, 0,0,255,0, 255,255,255,255, 0,255,0,255], 'C1 packed adjacent RGBA slots');
+  Check((Pixels[13] = TGpRgba.Create(191, 0, 0, 191)) and (Pixels[17] = Transparent) and
+    (Pixels[18] = TGpRgba.Create(0, 255, 0)) and
+    (Pixels[2 * 21 + 17] = TGpRgba.Create(191, 191, 191, 191)),
+    'C1 premultiplied filtering and independent right/bottom edges');
+  var Copied := Scene.ImageAt(0).CopyBytes;
+  Copied[0] := 0;
+  Check(BuildBatch('C1 copied atlas', Scene).CopyBuffer(gpTileAtlas)[0] = 255,
+    'C1 exported bytes cannot change a snapshot');
+  var Limits := GpDefaultTileLimits;
+  Limits.MaxBatchBytes := 32 + 3 * 48 + 2 * 8 + 5 * 4 + Length(Atlas) - 1;
+  var Limited := TGpTileBatch.Build(Scene, Limits);
+  Check(Limited.IsError and (Limited.Error = gpTileBufferLimit), 'C1 atlas consumes batch budget');
+
+  Image.Rect := TGpRectF.Create(13, 0, 4, 4);
+  Image.ObjectFit := 'cover';
+  Image.ObjectPosition := 'right top';
+  List := TGpDisplayList.FromItems([Clip(14, 0, 3, 4), Image, TGpRenderItem.CreateClipEnd]);
+  Scene := CaptureScene('C1 cover crop', List, 17, 4, Transparent);
+  Pixels := CheckImageReplay('C1 cover crop', Scene, List);
+  Check((Pixels[13] = Transparent) and (Pixels[14] = Transparent) and
+    (Pixels[3 * 17 + 15] = TGpRgba.Create(191, 191, 191, 191)) and
+    (Pixels[3 * 17 + 16] = TGpRgba.Create(255, 255, 255)), 'C1 clipped right-aligned cover mapping');
+
+  Image.Rect := TGpRectF.Create(0, 0, 12, 4);
+  Image.ObjectFit := 'contain';
+  List := TGpDisplayList.FromItems([Image]);
+  Pixels := CheckImageReplay('C1 contain', CaptureScene('C1 contain', List, 12, 4, Transparent), List);
+  Check((Pixels[5] = Transparent) and (Pixels[6] = TGpRgba.Create(255, 0, 0)), 'C1 contain letterboxes');
+  for var Fit in TArray<string>.Create('none', 'scale-down') do
+  begin
+    Image.ObjectFit := Fit;
+    Image.ObjectPosition := 'right 2px bottom 1px';
+    List := TGpDisplayList.FromItems([Image]);
+    Pixels := CheckImageReplay('C1 ' + Fit, CaptureScene(Fit, List, 12, 4, Transparent), List);
+    Check((Pixels[7] = Transparent) and (Pixels[12 + 7] = TGpRgba.Create(255, 0, 0)),
+      'C1 ' + Fit + ' uses natural size and edge-relative position');
+  end;
+
+  Image.HasTransform := True;
+  CheckSceneIssue('C1 transformed raster fallback', [Image], gpSceneUnsupportedTransform, 0, gpRenderImage, True);
+  Image.HasTransform := False;
+  Image.CornerRadius := [1, 1, 1, 1, 1, 1, 1, 1];
+  CheckSceneIssue('C1 rounded raster fallback', [Image], gpSceneUnsupportedRadius, 0, gpRenderImage, True);
+end;
+
+procedure TestBrowserImageReplacement;
+const
+  Url = 'about:blank#photo.png'; // Installed directly in the document; no resource fetch.
+begin
+  var Browser := TGpBrowser.Create(nil, 8, 4);
+  try
+    Check(Browser.LoadHTML('<body style="margin:0;font-size:0">' +
+      '<img src="' + Url + '" style="width:3px;height:2px;vertical-align:top">' +
+      '<img src="' + Url + '" style="width:3px;height:2px;vertical-align:top">'), 'C1 load browser images');
+    var Bytes := TNetEncoding.Base64.DecodeStringToBytes(OddWidthPng);
+    Browser.Document.StoreImageResource(Url, Bytes);
+    Bytes[0] := 0;
+    var List := Browser.BuildDisplayList;
+    var Original := CaptureScene('C1 browser original', List, 8, 4, Transparent);
+    var OriginalPixels := CheckImageReplay('C1 browser original', Original, List);
+    Check(Original.ImageCount = 1, 'C1 two draws share one resource generation');
+    var Version := Original.ImageAt(0).Version;
+    Check((Version.Id <> 0) and (Version.Generation <> 0), 'C1 browser capture has resource version');
+    var ReadBack: TGpImageResourceVersion;
+    Check(Browser.Document.TryGetImageResource(Url, Bytes, ReadBack), 'C1 resource lookup');
+    Browser.Document.StoreImageResource(Url, Bytes);
+    Check(Browser.Document.TryGetImageResource(Url, Bytes, ReadBack) and
+      (ReadBack.Generation = Version.Generation), 'C1 identical bytes keep generation');
+    Bytes[0] := 0;
+
+    Bytes := TNetEncoding.Base64.DecodeStringToBytes(GreenPng);
+    Browser.Document.StoreImageResource(Url, Bytes);
+    List := Browser.BuildDisplayList;
+    var Replaced := CaptureScene('C1 browser replacement', List, 8, 4, Transparent);
+    var ReplacementPixels := CheckImageReplay('C1 browser replacement', Replaced, List);
+    Check(Replaced.ImageCount = 1, 'C1 replacement is shared');
+    var Replacement := Replaced.ImageAt(0).Version;
+    Check((Replacement.Id = Version.Id) and (Replacement.Generation > Version.Generation),
+      'C1 same URL keeps identity and changes generation');
+    Check((OriginalPixels[1] = Transparent) and (ReplacementPixels[1] = TGpRgba.Create(0, 255, 0)),
+      'C1 replacement repaints at the same URL');
+    Check(BuildBatch('C1 original after replacement', Original).Replay.Value[1] = Transparent,
+      'C1 older captured frame keeps its pixels');
+
+    Browser.Document.StoreImageResource(Url, [137, 80, 78, 71]);
+    List := Browser.BuildDisplayList;
+    var Scene := CaptureScene('C1 browser decode failure', List, 8, 4, Transparent);
+    var FailedPixels := CheckImageReplay('C1 browser decode failure', Scene, List);
+    Check((Scene.ImageCount = 0) and (Scene.DrawCount = 0), 'C1 failed decoder adds no atlas entry');
+    for var Pixel in FailedPixels do
+      Check(Pixel = Transparent, 'C1 failed resource paints no stale pixels');
+  finally
+    Browser.Free;
+  end;
 end;
 
 procedure CheckWgpuSoftwareReplay;
@@ -808,13 +968,18 @@ var
 
   function StartGlyphJob(AAtlas: TGpGlyphAtlas): TGpWgpuReadback;
   begin
-    var Captured := CaptureMask(MaskItem(True), AAtlas);
-    Check(Captured.IsOk, 'native glyph capture');
+    var Image := TGpRenderItem.CreateImage(TGpRectF.Create(4, 3, 3, 4), '',
+      TNetEncoding.Base64.DecodeStringToBytes(GreenPng), 'fill');
+    var Captured := TGpRenderScene.Capture(TGpDisplayList.FromItems([
+      Fill('blue', 0, 0, 40, 24), MaskItem(True), Image]), 40, 24, Transparent, AAtlas);
+    Check(Captured.IsOk, 'native glyph and image capture');
     var Scene := Captured.Value;
+    Check((Scene.PageCount = 1) and (Scene.ImageCount = 1), 'C1 shared glyph/image binding');
     Generation := Scene.PageAt(0).Generation;
     var Replay := BuildBatch('native glyph', Scene).Replay;
     Check(Replay.IsOk, 'native glyph scalar replay');
     Expected := Replay.Value;
+    Check(Expected[3 * 40 + 4] = TGpRgba.Create(0, 255, 0), 'C1 image after the glyph page and draw');
     var Started := TGpWgpuReadback.StartRectangles(AAdapter, Scene, AShader);
     if Started.IsError then Check(False, 'native glyph start: ' + Started.Error.Message);
     Result := Started.Value;
@@ -841,7 +1006,7 @@ begin
           MaxDelta := Max(MaxDelta, ChannelDelta(Pixel, Expected[Y * Actual.Width + X]));
         end;
       Check(MaxDelta <= 1, 'native and CPU coverage differ by at most one channel value');
-      Writeln('WGPU B4 tile shader v2: glyph mask max scalar delta=', MaxDelta);
+      Writeln('WGPU B4/C1 tile shader v', GpTileWireVersion, ': mixed atlas max scalar delta=', MaxDelta);
     finally
       Job.Free;
     end;
@@ -905,17 +1070,22 @@ begin
   var MaxScalar := 0;
   var MaxSoft := 0;
   var Differences := 0;
+  var ImageScenes := 0;
+  var MaxImageDelta := 0;
   var ForwardPixel := Transparent;
   var ReversePixel := Transparent;
   for var Fixture in TileFixtures do
   begin
     var Name := Fixture.Name;
+    var IsImage := Name.StartsWith('C1 ');
+    if IsImage then Inc(ImageScenes);
     var Scene := Fixture.Scene;
     var Batch := BuildBatch(Name, Scene);
     var Replay := Batch.Replay;
     Check(Replay.IsOk, Name + ' scalar replay for GPU');
     var Scalar := Replay.Value;
-    var Soft := ReplayScene(Scene);
+    var Soft := Fixture.Software;
+    if Soft.Width = 0 then Soft := ReplayScene(Scene);
     var Measure := not Name.StartsWith('seeded');
     var Started := TGpWgpuReadback.StartRectangles(AAdapter, Scene, Shader, Measure);
     if Started.IsError then Check(False, Name + ' start: ' + Started.Error.Message);
@@ -948,7 +1118,8 @@ begin
           if Delta > Fixture.Tolerance then
             Check(False, Format('%s GPU (%d,%d): scalar %s, GPU %s',
               [Name, X, Y, RgbaText(Expected), RgbaText(Actual)]));
-          MaxScalar := Max(MaxScalar, Delta);
+           MaxScalar := Max(MaxScalar, Delta);
+           if IsImage then MaxImageDelta := Max(MaxImageDelta, Delta);
           var Software := Premultiply(Soft.Pixel(X, Y));
           Delta := ChannelDelta(Actual, Software);
           if Delta > 0 then Inc(Differences);
@@ -972,6 +1143,7 @@ begin
     'reversing draw order changes the dominant channel');
   Writeln(Format('WGPU A6 %d scenes: max scalar delta=%d, software differences=%d pixels, max delta=%d',
     [Length(TileFixtures), MaxScalar, Differences, MaxSoft]));
+  Writeln(Format('WGPU C1 %d scenes: max scalar delta=%d', [ImageScenes, MaxImageDelta]));
 end;
 
 begin
@@ -991,10 +1163,13 @@ begin
     TestSnapshotOwnership;
     TestClipBounds;
     TestSceneDiagnostics;
+    TestPaintCoverage;
     TestSeededTiles;
     TestTileWire;
     TestTileLimits;
     TestFractionalClipCoverage;
+    TestSampledImages;
+    TestBrowserImageReplacement;
     TestGlyphAtlas;
     TestMultiPageGlyphClip;
     CheckWgpu(CheckWgpuSoftwareReplay, CheckWgpuTiles);

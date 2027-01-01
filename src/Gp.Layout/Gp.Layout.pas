@@ -167,6 +167,7 @@ type
     FStickyOffset: TGpPointF;
     FScrollContentSize: TGpPointF;
     FImageBytes: TBytes;
+    FImageVersion: TGpImageResourceVersion;
     FEmbeddedSvg: TGpDocument; // owned by the containing document's resource cache
     FText: string; // text for inline-text/marker/generated-content boxes, '' otherwise
     FLineRects: TArray<TGpLayoutRect>; // 37.b: line boxes of this box's inline formatting contexts
@@ -222,6 +223,7 @@ type
     property ColumnRules: TArray<TGpLayoutRect> read FColumnRules;
     property FrameRect: TGpLayoutRect read FFrameRect;
     property ImageBytes: TBytes read FImageBytes;
+    property ImageVersion: TGpImageResourceVersion read FImageVersion;
     property EmbeddedSvg: TGpDocument read FEmbeddedSvg;
     property MathRule: TGpLayoutRect read FMathRule;
     property Text: string read FText;
@@ -393,6 +395,7 @@ begin
   Result.FSourceNode := SourceNode;
   Result.FText := FText;
   Result.FImageBytes := FImageBytes;
+  Result.FImageVersion := FImageVersion;
   Result.FEmbeddedSvg := FEmbeddedSvg;
   Result.FSvgMediaSize := FSvgMediaSize;
   Result.FSvgSheets := FSvgSheets;
@@ -705,6 +708,7 @@ begin
   ABox.FStickyOffset := Default(TGpPointF);
   ABox.FScrollContentSize := Default(TGpPointF);
   ABox.FImageBytes := nil;
+  ABox.FImageVersion := Default(TGpImageResourceVersion);
   ABox.FEmbeddedSvg := nil;
   ABox.FText := '';
   ABox.FLineRects := nil;
@@ -1673,12 +1677,13 @@ begin
   Result := B;
 end;
 
-function ImageBytesForElement(AElement: TGpElement): TBytes;
+function ImageBytesForElement(AElement: TGpElement; out AVersion: TGpImageResourceVersion): TBytes;
 var
   Src, MimeType: string;
   IsBase64: Boolean;
 begin
   Result := nil;
+  AVersion := Default(TGpImageResourceVersion);
   if AElement = nil then
     Exit;
   Src := Trim(AElement.GetAttributeOrDefault('src', ''));
@@ -1687,7 +1692,7 @@ begin
   if Src.StartsWith('data:', True) then
     TGpUrl.TryDecodeData(Src, MimeType, Result, IsBase64)
   else if (AElement is TGpHTMLImageElement) and (AElement.OwnerDocument <> nil) then
-    AElement.OwnerDocument.TryGetImageResource(TGpHTMLImageElement(AElement).Src, Result);
+    AElement.OwnerDocument.TryGetImageResource(TGpHTMLImageElement(AElement).Src, Result, AVersion);
 end;
 
 function TGpBox.IsFixedToViewport: Boolean;
@@ -2097,7 +2102,7 @@ begin
     (B.Element.OwnerDocument <> nil) then
     B.Element.OwnerDocument.TryGetSvgResource(TGpHTMLImageElement(B.Element).Src, B.FEmbeddedSvg);
   if (B.EmbeddedSvg = nil) and ((B.FKind = gpBoxReplaced) or (B.Element is TGpHTMLImageElement)) then
-    B.FImageBytes := ImageBytesForElement(B.Element);
+    B.FImageBytes := ImageBytesForElement(B.Element, B.FImageVersion);
   GenBox := MakePseudoBox(ATree, 'before', APool);
   if GenBox <> nil then
     B.BaseAddChild(GenBox);

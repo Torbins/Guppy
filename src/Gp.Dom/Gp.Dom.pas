@@ -1731,6 +1731,16 @@ type
 
   TGpReadyState = (gpReadyLoading, gpReadyInteractive, gpReadyComplete);
 
+  TGpImageResourceVersion = record
+    Id: Int64;         // stable for one URL in one document
+    Generation: Int64; // process-unique content publication; zero means unversioned
+  end;
+
+  TGpStoredImage = record
+    Bytes: TBytes;
+    Version: TGpImageResourceVersion;
+  end;
+
   TGpDocument = class(TGpNode)
   private
     FScriptingEnabled: Boolean;
@@ -1759,7 +1769,7 @@ type
     FCachedSheets: TArray<TObject>;
     FCachedSheetSources: TArray<string>;
     FImportResolver: TGpImportResolver; // nil = @import unresolved (30.b)
-    FImageResources: TDictionary<string, TBytes>;
+    FImageResources: TDictionary<string, TGpStoredImage>;
     FSvgResources: TObjectDictionary<string, TGpDocument>;
     FSvgResourceOwner: TGpDocument;
     // W1
@@ -1832,7 +1842,9 @@ type
     property ImportResolver: TGpImportResolver read FImportResolver write FImportResolver;
     // Encoded image subresources, keyed by their resolved request URL.
     // A nil body records a failed request. Callers treat the bytes as read-only.
-    function TryGetImageResource(const AUrl: string; out ABytes: TBytes): Boolean;
+    function TryGetImageResource(const AUrl: string; out ABytes: TBytes): Boolean; overload;
+    function TryGetImageResource(const AUrl: string; out ABytes: TBytes;
+      out AVersion: TGpImageResourceVersion): Boolean; overload;
     function TryGetSvgResource(const AUrl: string; out ADocument: TGpDocument): Boolean;
     procedure StoreSvgResource(const AUrl: string; ADocument: TGpDocument);
     procedure StoreImageResource(const AUrl: string; const ABytes: TBytes);
@@ -2437,6 +2449,7 @@ procedure GpSetDocumentGeometryHooks(ADocument: TGpDocument;
 implementation
 
 uses
+  System.SyncObjs,
   Gp.Css, // selector engine + declaration parser; Gp.Css interface uses Gp.Dom (implementation-level cycle)
   Gp.CssTypedOM, // CSS Typed OM value types + StylePropertyMap (W5: interface uses Gp.Dom)
   Gp.Style, // computed style for getComputedStyle (29.e)
@@ -2450,6 +2463,7 @@ uses
 var
   GMutationObservers: TArray<TGpMutationObserver> = nil;
   GMutationSerial: UInt64 = 0; // bumped on any mutation; invalidates live-collection snapshots
+  GImageGeneration: Int64 = 0;
   // Nodes detached by Clear whose removal records are still pending;
   // owned by those records and freed when no queue references them (27.b).
   GRetainedDetached: TGpNodeList = nil;
@@ -10242,20 +10256,37 @@ end;
 
 function TGpDocument.TryGetImageResource(const AUrl: string; out ABytes: TBytes): Boolean;
 begin
+  var Version: TGpImageResourceVersion;
+  Result := TryGetImageResource(AUrl, ABytes, Version);
+end;
+
+function TGpDocument.TryGetImageResource(const AUrl: string; out ABytes: TBytes;
+  out AVersion: TGpImageResourceVersion): Boolean;
+begin
   ABytes := nil;
-  Result := (FImageResources <> nil) and FImageResources.TryGetValue(AUrl, ABytes);
+  AVersion := Default(TGpImageResourceVersion);
+  var Image: TGpStoredImage;
+  Result := (FImageResources <> nil) and FImageResources.TryGetValue(AUrl, Image);
+  if Result then
+  begin
+    ABytes := Copy(Image.Bytes);
+    AVersion := Image.Version;
+  end;
 end;
 
 procedure TGpDocument.StoreImageResource(const AUrl: string; const ABytes: TBytes);
-var
-  Previous: TBytes;
 begin
   if FImageResources = nil then
-    FImageResources := TDictionary<string, TBytes>.Create;
-  FImageResources.TryGetValue(AUrl, Previous);
-  FImageResources.AddOrSetValue(AUrl, ABytes);
-  if Pointer(Previous) <> Pointer(ABytes) then
-    BumpMutation;
+    FImageResources := TDictionary<string, TGpStoredImage>.Create;
+  var Image: TGpStoredImage;
+  if FImageResources.TryGetValue(AUrl, Image) and (Length(Image.Bytes) = Length(ABytes)) and
+     ((Length(ABytes) = 0) or CompareMem(@Image.Bytes[0], @ABytes[0], Length(ABytes))) then
+    Exit;
+  Image.Bytes := Copy(ABytes);
+  Image.Version.Generation := TInterlocked.Increment(GImageGeneration);
+  if Image.Version.Id = 0 then Image.Version.Id := Image.Version.Generation;
+  FImageResources.AddOrSetValue(AUrl, Image);
+  BumpMutation;
 end;
 
 procedure TGpDocument.SetSlotEventLoop(ALoop: TGpEventLoop);

@@ -109,7 +109,7 @@ native callbacks and validation scopes.
 
 The required native command above also exercises `StartRectangles` with
 the [tile shader](../../src/Gp.RendererWgpu/shaders/rectangles.wgsl)
-(originally version 1; B4 uses version 2).
+(originally version 1; B4 uses version 2 and C1 uses version 3).
 Each 8 × 8 workgroup paints one 16 × 16 tile. Each lane checks four pixel
 positions against the frame bounds and blends the tile's ordered draws
 over the clear color using pixel-square coverage. The output is premultiplied
@@ -248,3 +248,32 @@ compute invocations per workgroup. Tile shader v2 matched scalar glyph
 coverage exactly in all three allocator modes on both backends. The runner
 verified the pinned wgpu-native hashes and recorded HarfBuzz DLL SHA-256
 `EB9C1527660051B547F9A1E0AA501D2B7D488D15D9E5B7D2A3B29B51AFFCAB28`.
+
+## C1 sampled raster images
+
+The portable tests compare scalar replay with `TGpRendererSoft` on synthetic
+PNGs and real browser display lists. The 3 × 2 PNG has 13-byte filtered
+scanlines and a tight three-texel atlas stride. Transparent blue texels
+beside opaque red and yellow detect straight-alpha interpolation. Two
+adjacent image entries, a clip crossing a tile boundary, and draws composited
+over the image exercise entry clamping, source mapping and order. Additional
+fixtures cover all five `object-fit` values, edge-relative positions,
+same-URL replacement, generation sharing, and a rejected decode. The browser
+fixture installs bytes directly in the document for an `about:` URL.
+Rounded and transformed images assert explicit fallback reasons.
+
+The native suite compares every pixel of the eight C1 fixtures with
+scalar replay (one-channel-step tolerance) and separately dispatches a
+mixed glyph/image batch against the same atlas binding. Both Win64
+backends matched scalar output exactly in all three allocator modes on
+the Radeon RX 7900 XT (1002:744C): D3D12 (driver 32.0.32031.5009,
+2,147,483,647-byte buffer limit) and Vulkan (AMD proprietary driver
+26.12.1 LLPC, 2,147,483,648-byte buffer limit). Both reported a 16,384
+texture dimension limit, a 2,147,483,644-byte storage binding limit, and
+1,024 compute invocations per workgroup. The renderer matrix with Vulkan
+required passed 39/39 checks; the portable image matrix passed 20/20.
+The runs reused the [B4 HarfBuzz DLL](#b4-glyph-atlas). The pinned
+wgpu-native DLL SHA-256 was
+`5E26249C40DCDAC43F5ADCA3195FCF40E4EC6C67472B38510165F411FCC198E7`.
+Tile shader v3 SHA-256:
+`ECDB2838DCB6EE9ECDE1D51C58E2716C26BC9B98B8172E16E048F50805168ECD`.

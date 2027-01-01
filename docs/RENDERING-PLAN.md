@@ -1,6 +1,6 @@
 # Guppy GPU rendering implementation plan
 
-Status: **A1 through A6 and B1 through B4 implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
+Status: **A1 through A6, B1 through B4, and C1 raster images implemented**. The [architecture](RENDERING.md) defines the data formats, rendering semantics and ownership rules. The first milestone is a Win64 headless test that takes real browser paint, renders overlapping translucent rectangles across tile boundaries with WGSL, and checks the pixels against two CPU paths.
 
 ## Execution rules
 
@@ -49,7 +49,10 @@ Begin after A6. Maintain a table in the tests mapping every `TGpRenderItemKind` 
 
 | Step | Deliverable | Required evidence |
 | --- | --- | --- |
-| C1 | Versioned image resources, sampling, object fit/position and atlas bounds. | Compare transparent edges, scaled crops, odd strides, adjacent atlas entries and replacement with unchanged URL. Verify decode failure behavior. |
+| C1 (implemented) | Versioned document raster resources, ordered bilinear sampling, `object-fit`/`object-position`, and per-entry atlas bounds. | [RenderTiles](../tests/RenderTiles/README.md#c1-sampled-raster-images) compares transparent edges, scaled crops, odd-width rows, adjacent image and glyph entries, and replacement at an unchanged URL. A rejected decode leaves the image unpainted. |
+| C1.1 | Compile SVG raster `<image>` draws, including `preserveAspectRatio` and SVG clipping. Extend GPU sampling to rounded and transformed HTML images with C2 and align fractional-edge coverage with software. | Compare SVG `meet`, `slice`, and `none`, SVG clip intersections, and rotated, fractional, rounded HTML image draws against software. |
+| C1.2 | Add a bounded decoder interface that can accept explicitly strided pixel rows. Enforce byte/work ceilings before allocation or decompression in the built-in decoder and optional codec sinks. | Exercise padded and odd byte strides, oversized decoder output, compressed images exceeding the decode budget, and software fallback on budget exhaustion. |
+| C1.3 | Reuse decoded and uploaded image generations across frames under the D2/D4 resource budgets, including stable identities for repeated data URLs. | Show that warm frames skip unchanged decode/upload work and that in-flight generations survive eviction and same-URL replacement. |
 | C2 | Transform tables, rounded and axis clips, borders, gradients, selections, carets, scrollbars and decorations. | Add a fixture per feature. Test nested transformed clips, asymmetric radii, partial offscreen draws and device scales 1, 1.25 and 2. |
 | C3 | Ordered offscreen passes for opacity groups, masks, shadows and supported filters. | Test overlapping children at group opacity, nested layers, blur crossing tile edges, scratch reuse and excessive graph depth. Unsupported blends must trigger fallback. |
 | C4 | SVG fill/stroke and clip masks from CPU geometry; add tiled edge evaluation as a separate experiment. | Test holes, both fill rules, winding across edge-free tiles, self-intersections, joins and degenerate transforms. Compare tiled output with a whole-image mask at seams. |

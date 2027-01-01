@@ -13,14 +13,14 @@ unit Gp.Render.Scene;
 interface
 
 uses
-  Gp.Base, Gp.Types, Gp.Render, Gp.Render.GlyphAtlas;
+  System.SysUtils, Gp.Base, Gp.Types, Gp.Dom, Gp.Render, Gp.Render.GlyphAtlas;
 
 type
   TGpSceneIssue = (gpSceneNoIssue, gpSceneUnsupportedItem, gpSceneUnsupportedTransform,
     gpSceneUnsupportedRadius, gpSceneUnsupportedColor, gpSceneInvalidTarget,
     gpSceneInvalidGeometry, gpSceneUnexpectedEnd, gpSceneMismatchedEnd,
     gpSceneUnclosedScope, gpSceneUnsupportedColorGlyph, gpSceneUnsupportedGlyph,
-    gpSceneGlyphAtlasLimit);
+    gpSceneGlyphAtlasLimit, gpSceneImageAtlasLimit);
 
   TGpSceneDiagnostic = record
     Code: TGpSceneIssue;
@@ -32,8 +32,22 @@ type
   TGpSceneDraw = record
     Bounds: TGpRectF; // half-open device bounds, clipped to the target and active clips
     Color: TGpRgba;   // straight sRGB RGBA; premultiply when encoding the batch
-    MaskPage: Integer; // 1-based; zero is a solid rectangle
+    MaskPage: Integer; // 1-based; zero means no glyph mask
     MaskX, MaskY: Integer;
+    ImageIndex: Integer; // 1-based; zero means no image
+    ImageUV: TGpRectF;   // normalized source bounds corresponding to the clipped draw
+  end;
+
+  TGpSceneImage = record
+  private
+    FWidth, FHeight: Integer;
+    FVersion: TGpImageResourceVersion;
+    FBytes: TBytes;
+  public
+    function CopyBytes: TBytes;
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    property Version: TGpImageResourceVersion read FVersion;
   end;
 
   TGpRenderScene = record
@@ -42,8 +56,9 @@ type
     FClearColor: TGpRgba;
     FDraws: TArray<TGpSceneDraw>;
     FPages: TArray<IGpGlyphAtlasPage>;
+    FImages: TArray<TGpSceneImage>;
   public
-    // Synchronous owner-thread capture at device scale 1. No source data is retained.
+    // Synchronous owner-thread capture. No mutable source data is retained.
     class function Capture(const AList: TGpDisplayList; AWidth, AHeight: Integer;
       const AClearColor: TGpRgba; AAtlas: TGpGlyphAtlas = nil; AScale: Double = 1):
       TGpResult<TGpRenderScene, TGpSceneDiagnostic>; static;
@@ -51,6 +66,8 @@ type
     function DrawAt(AIndex: Integer): TGpSceneDraw; inline;
     function PageCount: Integer; inline;
     function PageAt(AIndex: Integer): IGpGlyphAtlasPage; inline;
+    function ImageCount: Integer; inline;
+    function ImageAt(AIndex: Integer): TGpSceneImage; inline;
     property Width: Integer read FWidth;
     property Height: Integer read FHeight;
     property ClearColor: TGpRgba read FClearColor;
@@ -59,7 +76,7 @@ type
 implementation
 
 uses
-  System.Math, System.SysUtils, System.Generics.Collections, Gp.Color, Gp.Text;
+  System.Math, System.Generics.Collections, Gp.Color, Gp.Text;
 
 type
   TGpSceneScope = record
@@ -72,7 +89,7 @@ function TGpSceneDiagnostic.RequiresSoftwareFallback: Boolean;
 begin
   Result := Code in [gpSceneUnsupportedItem, gpSceneUnsupportedTransform,
     gpSceneUnsupportedRadius, gpSceneUnsupportedColor, gpSceneUnsupportedColorGlyph,
-    gpSceneUnsupportedGlyph, gpSceneGlyphAtlasLimit];
+    gpSceneUnsupportedGlyph, gpSceneGlyphAtlasLimit, gpSceneImageAtlasLimit];
 end;
 
 function Diagnostic(ACode: TGpSceneIssue; AIndex: Integer;
@@ -156,7 +173,7 @@ begin
     ((AItem.SvgStrokeWidth > 0) and not SameText(AItem.StrokeColor, 'none')) or
     (Length(AItem.SvgClips) <> 0) or (Length(AItem.SvgFillGradient.Stops) <> 0) or
     (Length(AItem.ImageBytes) <> 0) or (AItem.SvgScene <> nil) then Exit(gpSceneUnsupportedGlyph);
-  var Draw: TGpSceneDraw;
+  var Draw := Default(TGpSceneDraw);
   try
     if not TGpColor.TryParseCssColorRgba(AItem.Color, Draw.Color) then Exit(gpSceneUnsupportedColor);
   except
@@ -199,6 +216,71 @@ begin
   Result := gpSceneNoIssue;
 end;
 
+function AddImageDraw(const AItem: TGpRenderItem; const AClip: TGpRectF; AScale: Double;
+  ADraws: TList<TGpSceneDraw>; AImages: TList<TGpSceneImage>;
+  AVersions: TDictionary<Int64, Integer>; var AImageBytes: Int64): TGpSceneIssue;
+const
+  MaxImageBytes = 64 * 1024 * 1024;
+begin
+  Result := gpSceneNoIssue;
+  if (Length(AItem.ImageBytes) = 0) or AClip.IsEmpty then Exit;
+  if AItem.HasTransform then Exit(gpSceneUnsupportedTransform);
+  for var Radius in AItem.CornerRadius do
+    if IsNan(Radius) or (Radius <> 0) then Exit(gpSceneUnsupportedRadius);
+  if not (FiniteSpan(AItem.Rect.Left, AItem.Rect.Width) and
+          FiniteSpan(AItem.Rect.Top, AItem.Rect.Height)) then Exit(gpSceneInvalidGeometry);
+  var CssClip := TGpRectF.Create(AClip.Left / AScale, AClip.Top / AScale,
+    AClip.Width / AScale, AClip.Height / AScale);
+  var Visible := IntersectBounds(AItem.Rect, CssClip);
+  if Visible.IsEmpty then Exit;
+
+  var Image: TGpSceneImage;
+  var Pixels: TArray<TGpRgba>;
+  var Index: Integer;
+  var Generation := AItem.ImageVersion.Generation;
+  var Known := (Generation <> 0) and AVersions.TryGetValue(Generation, Index);
+  if Known then
+    Image := AImages[Index]
+  else
+  begin
+    if not TGpImageDecoder.TryDecodeRaster(AItem.ImageBytes, Image.FWidth, Image.FHeight, Pixels) then
+      Exit; // The software painter also leaves missing or undecodable images unpainted.
+    Image.FVersion := AItem.ImageVersion;
+  end;
+
+  var Dest: TGpRectF;
+  try
+    Dest := AItem.ImageObjectRect(Image.Width, Image.Height);
+  except
+    on E: EMathError do Exit(gpSceneInvalidGeometry);
+  end;
+  if not (FiniteSpan(Dest.Left, Dest.Width) and FiniteSpan(Dest.Top, Dest.Height)) then
+    Exit(gpSceneInvalidGeometry);
+  Visible := IntersectBounds(Dest, Visible);
+  if Visible.IsEmpty then Exit;
+  if not Known then
+  begin
+    var ByteCount := Int64(Length(Pixels)) * SizeOf(TGpRgba);
+    if ByteCount > MaxImageBytes - AImageBytes then Exit(gpSceneImageAtlasLimit);
+    SetLength(Image.FBytes, Integer(ByteCount));
+    Move(Pixels[0], Image.FBytes[0], Integer(ByteCount));
+    Inc(AImageBytes, ByteCount);
+    Index := AImages.Add(Image);
+    if Generation <> 0 then AVersions.Add(Generation, Index);
+  end;
+
+  var Draw := Default(TGpSceneDraw);
+  Draw.Bounds := TGpRectF.Create(Visible.Left * AScale, Visible.Top * AScale,
+    Visible.Width * AScale, Visible.Height * AScale);
+  var U0 := EnsureRange((Visible.Left - Dest.Left) / Dest.Width, 0.0, 1.0);
+  var V0 := EnsureRange((Visible.Top - Dest.Top) / Dest.Height, 0.0, 1.0);
+  var U1 := EnsureRange((Visible.Right - Dest.Left) / Dest.Width, U0, 1.0);
+  var V1 := EnsureRange((Visible.Bottom - Dest.Top) / Dest.Height, V0, 1.0);
+  Draw.ImageUV := TGpRectF.Create(U0, V0, U1 - U0, V1 - V0);
+  Draw.ImageIndex := Index + 1;
+  ADraws.Add(Draw);
+end;
+
 class function TGpRenderScene.Capture(const AList: TGpDisplayList; AWidth, AHeight: Integer;
   const AClearColor: TGpRgba; AAtlas: TGpGlyphAtlas; AScale: Double):
   TGpResult<TGpRenderScene, TGpSceneDiagnostic>;
@@ -220,9 +302,13 @@ begin
   var Clip := Target;
   FirstIssue.Code := gpSceneNoIssue;
   var Scopes := TList<TGpSceneScope>.Create;
+  var Draws: TList<TGpSceneDraw> := nil;
+  var Images: TList<TGpSceneImage> := nil;
+  var Versions: TDictionary<Int64, Integer> := nil;
+  var ImageBytes: Int64 := 0;
   try
-    var Draws := TList<TGpSceneDraw>.Create;
     try
+      Draws := TList<TGpSceneDraw>.Create;
       for var Index := 0 to AList.Count - 1 do
       begin
         var Item := AList.Item(Index);
@@ -254,6 +340,22 @@ begin
         // Continue checking scope syntax even when the frame cannot be compiled.
         if FirstIssue.Code <> gpSceneNoIssue then
           Continue;
+        if Item.Kind = gpRenderImage then
+        begin
+          var ImageIssue: TGpSceneIssue;
+          try
+            if Images = nil then
+            begin
+              Images := TList<TGpSceneImage>.Create;
+              Versions := TDictionary<Int64, Integer>.Create;
+            end;
+            ImageIssue := AddImageDraw(Item, Clip, AScale, Draws, Images, Versions, ImageBytes);
+          except
+            on E: EOutOfMemory do ImageIssue := gpSceneImageAtlasLimit;
+          end;
+          if ImageIssue <> gpSceneNoIssue then FirstIssue := Diagnostic(ImageIssue, Index, Item.Kind);
+          Continue;
+        end;
         if (AAtlas <> nil) and (Item.Kind = gpRenderSvgShape) and (Item.PositionedRun.Face <> nil) then
         begin
           var GlyphIssue := AddGlyphDraws(Item, Clip, AScale, AAtlas, Draws, Scene.FPages);
@@ -283,14 +385,32 @@ begin
       if FirstIssue.Code <> gpSceneNoIssue then
         Exit(TCaptureResult.Err(FirstIssue));
       Scene.FDraws := Draws.ToArray;
+      if Images <> nil then Scene.FImages := Images.ToArray;
       Result := TCaptureResult.Ok(Scene);
     finally
+      Versions.Free;
+      Images.Free;
       Draws.Free;
     end;
   finally
     Scopes.Free;
     if AAtlas <> nil then AAtlas.Seal;
   end;
+end;
+
+function TGpSceneImage.CopyBytes: TBytes;
+begin
+  Result := Copy(FBytes);
+end;
+
+function TGpRenderScene.ImageCount: Integer;
+begin
+  Result := Length(FImages);
+end;
+
+function TGpRenderScene.ImageAt(AIndex: Integer): TGpSceneImage;
+begin
+  Result := FImages[AIndex];
 end;
 
 function TGpRenderScene.PageCount: Integer;
